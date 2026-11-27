@@ -2415,3 +2415,21 @@ Values replaced in [PerformanceLeague.md](../../PerformanceLeague.md) by the 202
 Rows added on 2026-11-25 (no earlier CPU row existed): OLMoE-1B-7B-0924-Instruct-Q4_K_M (516 tok), Qwen3-Coder-30B-A3B-Instruct-Q4_K_M (482 tok).
 
 **Cross-date note.** The 2026-11-25 values differ from the earlier ones by more than the OLMoE A/B spread for several models (for example Qwen1.5-MoE prefill 102.2 → 64.3, DeepSeek-V2-Lite prefill 45.5 → 57.0). That is not attributed to the change set, since the OLMoE A/B showed no measurable difference. The cause is not established: the earlier values were measured on other dates, and a same-session A/B on each model would be needed to attribute any of it.
+
+## Small-model CPU decode: candidates tried 2026-11-27 (none kept)
+
+Qwen2.5-0.5B-Instruct Q4_K_M, `-g 0`, 128 new tokens, long-form prompt (78 prompt tokens), greedy, default 8 threads. Shapes from `stingray list-tensors`: attn q/o and ffn gate/up are Q5_0, attn k is Q5_0, attn v is Q8_0, ffn down is Q6_K, output head is Q8_0 (145 MB per token).
+
+| Candidate | Decode t/s | Prefill t/s | Result |
+|---|---|---|---|
+| Default | 72.1 to 74.4 (interleaved medians) | about 298 | reference |
+| `-t 6` | 80.7 (+8%) | 275 (−8%) | decode only; on Qwen2.5-1.5B decode 32.5 vs 33.7 and prefill 95 vs 120 |
+| `-t 4` | 67.9 | 205 | worse |
+| `-t 12` | 74.3 | 300 | no change |
+| `STINGRAY_CPU_POOL=spin` | 45.1 | 169 | worse |
+| `MinRowsForParallel` 256 (k and v serial) | 70.1 | 285 | QKV −0.15 ms per token, about 1%, reverted |
+| `MinRowsForParallel` 1000 (896-row matrices serial too), interleaved A/B | 42.1 (base 71.0 to 72.6) | 134 (base 295) | much worse, reverted |
+
+Isolated matvec, Q4_0, parallel `MatVec` against a plain serial loop: 896×896 135 µs vs 93 µs; 128×896 31 µs vs 13 µs; 4864×896 107 µs vs 499 µs. Outputs identical. The serial win for small shapes does not carry over to the engine's Q5_0, Q8_0 and Q6_K kernels at 896 rows.
+
+Profile, current build, 128 tokens: FFN gate+up about 4.2 ms per token (about 34 GB/s), FFN down about 2.7 ms (about 32 GB/s), output head about 3.7 ms (about 39 GB/s), QKV about 1.4 ms on about 18 MB (about 13 GB/s), attention about 0.8 ms. Isolated single-matrix calls at 896×896 run at 5.4 GB/s (Q5_0) and 11.3 GB/s (Q8_0). Isolated Q5_0 dual and single benchmarks disagreed with the engine's own wall clock, so they were not used as evidence.
