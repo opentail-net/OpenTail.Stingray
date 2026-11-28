@@ -245,6 +245,7 @@ public static partial class PreTokenizerPatterns
                 return true;
 
             case "gpt-2":
+            case "modern-bert":
             case "mpt":
             case "olmo":
             case "jais":
@@ -437,6 +438,6 @@ public static partial class PreTokenizerPatterns
         "qwen35",
         "tekken",
         "spark2_5", "laguna",
-        "hunyuan-dense", "deepseek3-llm", "joyai-llm", "flint",
+        "hunyuan-dense", "deepseek3-llm", "joyai-llm", "flint", "modern-bert",
     ];
 }
