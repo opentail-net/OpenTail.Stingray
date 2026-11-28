@@ -19,6 +19,74 @@ namespace OpenTail.Stingray.Cpu;
 public static class KdaKernels
 {
     /// <summary>
+    /// The per-channel KDA decay gate (bailingmoe3.cpp): <c>g = lowerBound * sigmoid(a[h] * (pre + dtBias))</c>, where
+    /// <paramref name="pre"/> is <c>ssm_f_a · x</c> and <c>[tokens, heads * headDim]</c> token-major, <paramref name="dtBias"/> is
+    /// <c>ssm_dt_b</c> (<c>heads * headDim</c>), and <paramref name="a"/> is <c>ssm_a</c> (one value per head). With
+    /// <c>lowerBound &lt; 0</c> every <c>g</c> is <c>&lt;= 0</c>, so <c>exp(g)</c> is a decay in (0, 1].
+    /// </summary>
+    public static void ComputeGate(
+        ReadOnlySpan<float> pre,
+        ReadOnlySpan<float> dtBias,
+        ReadOnlySpan<float> a,
+        float lowerBound,
+        Span<float> g,
+        int tokens,
+        int heads,
+        int headDim)
+    {
+        int width = heads * headDim;
+        if (pre.Length < (long)tokens * width || g.Length < (long)tokens * width)
+            throw new ArgumentException("pre and g must hold tokens * heads * headDim values.");
+        if (dtBias.Length < width || a.Length < heads)
+            throw new ArgumentException("dtBias must hold heads * headDim values and a must hold heads values.");
+        for (int t = 0; t < tokens; t++)
+            for (int h = 0; h < heads; h++)
+            {
+                float ah = a[h];
+                for (int c = 0; c < headDim; c++)
+                {
+                    int idx = t * width + h * headDim + c;
+                    float x = ah * (pre[idx] + dtBias[h * headDim + c]);
+                    g[idx] = lowerBound / (1f + MathF.Exp(-x));
+                }
+            }
+    }
+
+    /// <summary>
+    /// The KDA output path after the recurrence (bailingmoe3.cpp): per head, RMS-normalise the output with
+    /// <paramref name="normWeight"/> (<c>ssm_o_norm</c>, one value per channel), then multiply by <c>sigmoid(gatePre)</c>, where
+    /// <paramref name="gatePre"/> is <c>ssm_g_a · x</c>. Updates <paramref name="output"/> in place (token-major <c>[T, H, D]</c>).
+    /// </summary>
+    public static void OutputGate(
+        Span<float> output,
+        ReadOnlySpan<float> gatePre,
+        ReadOnlySpan<float> normWeight,
+        float eps,
+        int tokens,
+        int heads,
+        int headDim)
+    {
+        int width = heads * headDim;
+        if (output.Length < (long)tokens * width || gatePre.Length < (long)tokens * width)
+            throw new ArgumentException("output and gatePre must hold tokens * heads * headDim values.");
+        if (normWeight.Length < headDim) throw new ArgumentException("normWeight must hold headDim values.", nameof(normWeight));
+        for (int t = 0; t < tokens; t++)
+            for (int h = 0; h < heads; h++)
+            {
+                int baseIdx = t * width + h * headDim;
+                double ss = 0;
+                for (int c = 0; c < headDim; c++) ss += (double)output[baseIdx + c] * output[baseIdx + c];
+                float inv = (float)(1.0 / Math.Sqrt(ss / headDim + eps));
+                for (int c = 0; c < headDim; c++)
+                {
+                    float normed = output[baseIdx + c] * inv * normWeight[c];
+                    float gate = 1f / (1f + MathF.Exp(-gatePre[baseIdx + c]));
+                    output[baseIdx + c] = normed * gate;
+                }
+            }
+    }
+
+    /// <summary>
     /// Runs the recurrence over <paramref name="tokens"/> tokens for every head, updating <paramref name="state"/> in place.
     /// </summary>
     public static void Recurrence(
