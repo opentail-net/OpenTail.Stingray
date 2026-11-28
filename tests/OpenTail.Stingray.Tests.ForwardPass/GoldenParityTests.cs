@@ -33,7 +33,7 @@ public sealed class GoldenParityTests : HeavyTestBase
 
     [Theory]
     [MemberData(nameof(GoldenFiles))]
-    public void Golden_MatchesTheRecordedReference(string goldenFile)
+    public void Golden_MatchesTheRecordedReference(string goldenFile, bool requireExact = false)
     {
         var dir = GoldensDir();
         Assert.SkipWhen(dir is null || goldenFile.StartsWith('(') || !File.Exists(Path.Combine(dir, goldenFile)), "no golden to run");
@@ -57,6 +57,8 @@ public sealed class GoldenParityTests : HeavyTestBase
         var result = GoldenParityRunner.Run(golden, source.Create);
         string pinLine = pin.Describe(golden.Model.FileName);
         Assert.True(result.Passed, (pin.Status == PinStatus.Mismatch ? pinLine + Environment.NewLine : "") + result.Format());
+        // requireExact: a NearTie verdict is not enough (it still passes when per-case matches drop, e.g. with YaRN disabled).
+        if (requireExact) Assert.DoesNotContain("NearTie", result.Format());
         Console.WriteLine(pinLine);
         Console.WriteLine(result.Format());   // visible with -verbose: near-ties are reported even when they pass
     }
@@ -73,7 +75,14 @@ public sealed class GoldenParityTests : HeavyTestBase
     /// The long prompt is the one that exercises the YaRN low-frequency rope dimensions past the short-prompt range.
     /// </summary>
     [Fact]
-    public void K2Horizon_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("k2-horizon.golden.json");
+    public void K2Horizon_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("k2-horizon.golden.json", requireExact: true);
+
+    /// <summary>
+    /// Named entry for the arcee receipt (AFM-4.5B Q8_0, llama.cpp 36d818e16): a short and a long prompt, teacher-forced, both reproduced exactly.
+    /// Exercises the non-gated ReLU-squared FFN (ffn_up and ffn_down only) and the YaRN rope (factor 20, original context 4096).
+    /// </summary>
+    [Fact]
+    public void Arcee_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("arcee.golden.json", requireExact: true);
 
     /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a

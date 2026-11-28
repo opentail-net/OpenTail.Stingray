@@ -62,7 +62,7 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
   - **Gap to check next:** `ForwardPassFamily.HybridGdn` with `CommonForwardPassFactory.CreateHybridGdn` (granitehybrid) is a sequential hybrid. Read whether its Mamba-2 path can run attention and SSM in the same layer. If not, the port needs a parallel layer path.
   - **Estimator gap:** `HostMemoryEstimator` models Mamba-2 state as Unknown. The exact per-layer state (conv `(d_conv-1) x conv_dim` plus SSM `heads x head_dim x d_state`) must be added with a test, per the playbook step 6(a).
 - [ ] **2. seed-oss** (dense Llama-style, QKV bias, `attn_post_norm` used as the pre-FFN norm). `src/models/seed-oss.cpp` (140 lines). Checkpoint: Seed-OSS 36B is about 21 GB at Q4_K_M, which is over the models budget for a download; verify on a synthetic model first, and defer the real checkpoint until disk allows.
-- [ ] **3. arcee** (`src/models/arcee.cpp`, 143 lines). Check the checkpoint size before choosing.
+- [x] **3. arcee** (ADMITTED 2026-11-28, CPU text generation, AFM-4.5B Q8_0 `arcee-ai/AFM-4.5B-GGUF` @ `741fded55739`). Evidence: Exact golden 16 of 16 in both cases (short and ~60-token prompt); heavy test green with `requireExact`; ReLU² off diverges (0 of 16); YaRN off fails the Exact requirement (14 and 9 of 16). CLI decode 8.3 tokens/s over three 128-token runs (prefill 55.8); scout allowed. Not verified: other AFM sizes, contexts past the golden prompts, GPU backends.
 - [ ] **4. bitnet** (BitNet b1.58 2B4T, ternary weights). `src/models/bitnet.cpp` (159 lines). Needs the ternary dtype: check `DType` for the I2_S-style format before starting.
 - [ ] **5. minicpm3** (`src/models/minicpm3.cpp`, 240 lines). Read the attention layout (MLA-style) before sizing.
 - [ ] **6. limite** (`src/models/limite.cpp`, 265 lines; about 1B). Size unconfirmed.
@@ -109,6 +109,10 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
 - **NearTie verdict is weaker than the per-case counts.** With YaRN disabled, the K2-Horizon golden still reads `PASS (NearTie)` while the matched counts fall from 16 to 13 and 15 of 16. Decide whether admitted families should require Exact (or a per-case matched threshold) in the golden test, rather than the NearTie verdict alone.
 
 ## Log
+
+- 2026-11-28 (scout, no downloads): **maion-coder (item 14) is not the Maincoder-1B checkpoint.** `Maincode/Maincoder-1B-GGUF` @ `602967f81be4` (Apache-2.0) declares `general.architecture = maincoder`, which the registry already admits (`OtherAdmittedArchitectures.Maincoder`). llama.cpp has both `LLM_ARCH_MAINCODER` ("maincoder") and `LLM_ARCH_MAION_CODER` ("maion-coder"). No checkpoint for `maion-coder` has been found yet; item 14 is parked until one is identified.
+- 2026-11-28 (scout, no downloads): `openbmb/MiniCPM3-4B-GGUF` @ `816dc79b35f9` (arch `minicpm3`, licence not stated); `microsoft/bitnet-b1.58-2B-4T-gguf` @ `a1f2f1c76581` (MIT; the file declares arch `bitnet-b1.58`, which is not the llama.cpp name `bitnet`, so the name mapping needs checking before any port).
+- 2026-11-28: **arcee (item 3) started with `arcee-ai/AFM-4.5B-GGUF` @ `741fded55739`** (Apache-2.0); admitted the same day (see item 3). Graph: Llama dense, NORM RoPE, non-gated ReLU² FFN (`UsesReluSquared`, the same as jais2). `ArceeArchitecture.cs` added NotAdmitted. Q8_0 downloaded to `E:\_models\afm-4.5b\AFM-4.5B-Q8_0.gguf` (4,452,606,073 bytes at the time of writing; the download was still finishing).
 
 - 2026-11-28: inventory done (108 unmatched names; oracle signal from `llama.dll`); queue written.
 - 2026-11-28: item 1 started. Falcon-H1 0.5B Q8_0 downloaded to `E:\_models\falcon-h1-05b`, SHA verified; scout run; reference graph read; gaps recorded above. No code changed yet.
