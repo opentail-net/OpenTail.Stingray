@@ -94,7 +94,9 @@ public sealed class HfEncoderEmbeddingPipeline : IEmbeddingPipeline
         var config = EncoderConfig.FromGguf(md, typeVocab);
         var encoder = TransformerEncoder.LoadGguf(config, model);
 
-        var pooling = md.TryGetValue("bert.pooling_type", out var pt)
+        // Pooling is keyed by the file's own architecture (bert.pooling_type, nomic-bert.pooling_type); the reference reads the same key.
+        string garch = md.TryGetValue("general.architecture", out var ga) && ga is string gas ? gas : "bert";
+        var pooling = md.TryGetValue($"{garch}.pooling_type", out var pt)
             ? (PoolingType)Convert.ToInt32(pt, System.Globalization.CultureInfo.InvariantCulture)
             : PoolingType.Mean;
         if (pooling == PoolingType.None) pooling = PoolingType.Mean;

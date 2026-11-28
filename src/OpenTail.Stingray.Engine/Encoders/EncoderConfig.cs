@@ -49,17 +49,38 @@ public sealed record EncoderConfig
     public int MaxSequenceLength => MaxPositions - PositionOffset;
 
     /// <summary>
-    /// Config from a GGUF <c>bert</c>-architecture header (llama.cpp layout). GGUF stores positions already offset
+    /// Config from a GGUF <c>bert</c> or <c>nomic-bert</c> header (llama.cpp layout). GGUF stores positions already offset
     /// (the converter drops the first <c>pad+1</c> RoBERTa/XLM-R rows), so positions start at 0.
     /// </summary>
     public static EncoderConfig FromGguf(IReadOnlyDictionary<string, object> md, int typeVocabSize)
     {
         string arch = md.TryGetValue("general.architecture", out var a) ? a as string ?? "" : "";
-        if (arch != "bert")
-            throw new NotSupportedException($"GGUF encoder architecture '{arch}' is not supported (only 'bert').");
+        if (arch is not ("bert" or "nomic-bert"))
+            throw new NotSupportedException($"GGUF encoder architecture '{arch}' is not supported (only 'bert' and 'nomic-bert').");
         int Int(string key) => md.TryGetValue(key, out var v) ? Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture)
             : throw new InvalidDataException($"GGUF is missing '{key}'.");
-        float eps = md.TryGetValue("bert.attention.layer_norm_epsilon", out var e) ? Convert.ToSingle(e, System.Globalization.CultureInfo.InvariantCulture) : 1e-12f;
+        float Float(string key, float fallback) => md.TryGetValue(key, out var v) ? Convert.ToSingle(v, System.Globalization.CultureInfo.InvariantCulture) : fallback;
+        float eps = Float($"{arch}.attention.layer_norm_epsilon", 1e-12f);
+        if (arch == "nomic-bert")
+        {
+            // llama.cpp nomic-bert.cpp / bert.cpp NOMIC branch: rotary (NeoX halves, base rope.freq_base), SwiGLU FFN, no position table.
+            return new EncoderConfig
+            {
+                ModelType = arch,
+                Family = EncoderFamily.NomicBert,
+                HiddenSize = Int("nomic-bert.embedding_length"),
+                NumLayers = Int("nomic-bert.block_count"),
+                NumHeads = Int("nomic-bert.attention.head_count"),
+                IntermediateSize = Int("nomic-bert.feed_forward_length"),
+                VocabSize = md.TryGetValue("nomic-bert.vocab_size", out var nvs) ? Convert.ToInt32(nvs, System.Globalization.CultureInfo.InvariantCulture) : 0,
+                MaxPositions = Int("nomic-bert.context_length"),
+                TypeVocabSize = typeVocabSize,
+                LayerNormEps = eps,
+                HiddenAct = "swiglu",
+                PositionOffset = 0,
+                RopeTheta = Float("nomic-bert.rope.freq_base", 10000f),
+            };
+        }
         return new EncoderConfig
         {
             ModelType = "bert",

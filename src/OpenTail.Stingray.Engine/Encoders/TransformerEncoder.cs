@@ -124,10 +124,14 @@ public sealed class TransformerEncoder : IDisposable
     {
         float[] R(string name) => ReadGgufF32(m, name);
         bool Has(string name) => m.FindTensor(name) is not null;
-        int h = c.HiddenSize;
+        int h = c.HiddenSize, inter = c.IntermediateSize;
+        // nomic-bert (llama.cpp bert.cpp NOMIC branch): no position table, no projection or FFN biases, SwiGLU FFN with
+        // gate and up as separate tensors (converter: ffn_gate <- mlp.fc12, ffn_up <- mlp.fc11). An absent bias is zeros: adding an
+        // exact zero leaves every value unchanged. The bert branch below reads exactly what it always has.
+        bool nomic = c.Family == EncoderFamily.NomicBert;
 
         var word = R("token_embd.weight");
-        var pos = R("position_embd.weight");
+        var pos = nomic ? null : R("position_embd.weight");
         float[]? type = c.TypeVocabSize > 0 && Has("token_types.weight") ? R("token_types.weight") : null;
         var lnW = R("token_embd_norm.weight");
         var lnB = R("token_embd_norm.bias");
@@ -141,7 +145,7 @@ public sealed class TransformerEncoder : IDisposable
             if (Has(l + "attn_qkv.weight"))
             {
                 R(l + "attn_qkv.weight").CopyTo(qkvW, 0);
-                R(l + "attn_qkv.bias").CopyTo(qkvB, 0);
+                if (!nomic) R(l + "attn_qkv.bias").CopyTo(qkvB, 0);
             }
             else
             {
@@ -152,14 +156,27 @@ public sealed class TransformerEncoder : IDisposable
                     R($"{l}{names[j]}.bias").CopyTo(qkvB, j * h);
                 }
             }
+            PackedLinearF32 ffn1;
+            if (nomic)
+            {
+                var gateUp = new float[2 * inter * h];
+                R(l + "ffn_gate.weight").CopyTo(gateUp, 0);
+                R(l + "ffn_up.weight").CopyTo(gateUp, inter * h);
+                ffn1 = new PackedLinearF32(gateUp, new float[2 * inter], 2 * inter, h);
+            }
+            else
+            {
+                ffn1 = new PackedLinearF32(R(l + "ffn_up.weight"), R(l + "ffn_up.bias"), inter, h);
+            }
             layers[i] = new Layer
             {
                 Qkv = new PackedLinearF32(qkvW, qkvB, 3 * h, h),
-                AttnOut = new PackedLinearF32(R(l + "attn_output.weight"), R(l + "attn_output.bias"), h, h),
-                Ffn1 = new PackedLinearF32(R(l + "ffn_up.weight"), R(l + "ffn_up.bias"), c.IntermediateSize, h),
-                Ffn2 = new PackedLinearF32(R(l + "ffn_down.weight"), R(l + "ffn_down.bias"), h, c.IntermediateSize),
+                AttnOut = new PackedLinearF32(R(l + "attn_output.weight"), nomic ? new float[h] : R(l + "attn_output.bias"), h, h),
+                Ffn1 = ffn1,
+                Ffn2 = new PackedLinearF32(R(l + "ffn_down.weight"), nomic ? new float[h] : R(l + "ffn_down.bias"), h, inter),
                 AttnLnW = R(l + "attn_output_norm.weight"), AttnLnB = R(l + "attn_output_norm.bias"),
                 OutLnW = R(l + "layer_output_norm.weight"), OutLnB = R(l + "layer_output_norm.bias"),
+                SwiGlu = nomic,
             };
         }
         return new TransformerEncoder(c, "", word, pos, type, lnW, lnB, null, layers);
