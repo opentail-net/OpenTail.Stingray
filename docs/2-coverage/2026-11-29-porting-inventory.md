@@ -19,19 +19,21 @@ This version corrects the first one (59e3c31f). That version took "not admitted"
 
 Rule 14 applies: a family stays refused until a real checkpoint, an independent reference, timed runs and a STATUS row all exist.
 
-| Family (registry id) | Status | Local checkpoint | Size | Next step |
-|---|---|---|---|---|
-| `refact` | NotAdmitted | `E:\_models\refact-1.6b-q8` (FIM variant, Q8_0) | 1.57 GB | scout, golden, timed run |
-| `spark2_5` (top group) | NotAdmitted | `E:\_models\spark-x2.6-4b` (Q4_K_M) | 3.30 GB | scout, golden, timed run |
-| `nanbeige` | NotAdmitted | `models\_models\nanbeige42-3b-q8` (Nanbeige4.2-3B Q8_0) | 4.13 GB | scout, golden, timed run |
-| `smallthinker` | NotAdmitted | `E:\_models\smallthinker-4b` (Q8_0) | 4.23 GB | scout, golden, timed run |
-| `minicpm3` | NotAdmitted | `E:\_models\minicpm3-4b-f16` (F16) | 7.59 GB | scout, golden, timed run |
-| `bailingmoe3` | NotAdmitted | `E:\_models\ling3-tiny-q8` (Ling-3.0-tiny Q8_0) | 7.83 GB | scout, golden, timed run |
-| `bailingmoe2` | NotAdmitted | `E:\_models\ring-mini-2-q8` (Ring-mini-2.0 Q8_0; MoE) | 16.12 GB | scout (RAM gate), golden, timed run |
-| `laguna` (top group) | NotAdmitted | `E:\_models\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | scout, golden, timed run |
-| `nemotron_h_moe` (top group) | NotAdmitted | `E:\_models\nemotron-3.5-lightning-30b-a3b` (Q4_0) | 17.60 GB | scout first: confirm the GGUF's `general.architecture` before any claim |
-| `diffusion-gemma` | NotAdmitted | `E:\_models\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | diffusion LM with its own port plan (`2026-10-03-diffusiongemma-port-plan.md`) |
-| `flint` | NotAdmitted | `H:\_models\flint-slice-l6-e32` (3.52 GB); `flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | **Owner decision (NearTie) pending. Do not act.** |
+| Family (registry id) | Status | Local checkpoint | Size | State in the family plan (2026-11-29) | What blocks admission |
+|---|---|---|---|---|---|
+| `refact` | NotAdmitted | `E:\_models\refact-1.6b-q8` (Q8_0) | 1.57 GB | golden: Harwick 32/32 Exact; "The capital of France is" 15/16 NearTie (2026-11-28) | owner NearTie decision (plan step 8); the tokenizer golden test (step 7) is not written |
+| `spark2_5` (top group) | NotAdmitted | `E:\_models\spark-x2.6-4b` (Q4_K_M) | 3.30 GB | three Exact cases, the 640-token case included (2026-11-25, llama.cpp 33aeb17); timed CPU runs 2026-11-26 | position-logit certificate open at k=2 and k=3 (plan section "Not verified"); STATUS row; admission "not requested" (plan, open decision 3) |
+| `nanbeige` | NotAdmitted | `models\_models\nanbeige42-3b-q8` (Q8_0) | 4.13 GB | no golden: a looped model (22 blocks, loop count 2, block count 44); the pinned reference 36d818e16 cannot load it (2026-11-28) | reference-side blocker: a reference build that reads the loop keys (`nanbeige.num_loops` is absent here) |
+| `smallthinker` | NotAdmitted | `E:\_models\smallthinker-4b` (Q8_0) | 4.23 GB | short 16/16 Exact; long (158-token prompt, 32 tokens) 31/32 NearTie | owner NearTie decision, or an Exact long case |
+| `minicpm3` | NotAdmitted | `E:\_models\minicpm3-4b-f16` (F16) | 7.59 GB | F16 short 16/16 Exact; F16 long 31/32 NearTie; Q4_K_M short 15/16 NearTie | owner NearTie decision |
+| `bailingmoe3` | NotAdmitted | `E:\_models\ling3-tiny-q8` (Q8_0) | 7.83 GB | long (158-token passage, 32 tokens) 32/32 Exact; short 15/16 NearTie | owner NearTie decision for the short case |
+| `bailingmoe2` | NotAdmitted | `E:\_models\ring-mini-2-q8` (Q8_0; MoE) | 16.12 GB | short 15/16 NearTie; prompt tokens equal llama-tokenize; the long case has not been run | owner NearTie decision; run the long case |
+| `laguna` (top group) | NotAdmitted | `E:\_models\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | one short prompt. The plan header says NEAR-TIE PASS, but its line 59 says PASS (Exact) 16/16 for the same prompt: reconcile | more prompts, a prompt beyond the 512-token window, YaRN beyond 8192, timed runs, STATUS row (owner decision) |
+| `nemotron_h_moe` (top group) | NotAdmitted | `E:\_models\nemotron-3.5-lightning-30b-a3b` (Q4_0) | 17.60 GB | Exact on the default, second and long cases (2026-11-25; re-run 2026-11-27) | rule-7 performance and DRY passes (open); STATUS row and descriptor flip (owner decision; the plan says "AFK: not done") |
+| `diffusion-gemma` | NotAdmitted | `E:\_models\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | its own port plan | a diffusion LM, a separate runtime |
+| `flint` | NotAdmitted | `H:\_models\flint-slice-l6-e32` (3.52 GB); `flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | — | **Owner decision (NearTie) pending. Do not act.** |
+
+Descriptor status is the source for "NotAdmitted". The family plans are the source for the golden states, and the plans' own status lines were read on 2026-11-29; no new golden was run for this table.
 
 ### A2. Not admitted, no usable checkpoint here
 
@@ -69,9 +71,18 @@ Grouped by what they are. Effort is the line count of the llama.cpp file (a prox
 
 ## C. Ranking for the next work (value on CPU, cost, blocker)
 
-1. **Verify A1, in size order:** `refact` (1.57 GB), `spark2_5` (3.30 GB), `nanbeige` (4.13 GB), `smallthinker` (4.23 GB), `minicpm3` (7.59 GB), `bailingmoe3` (7.83 GB), `bailingmoe2` (16.12 GB), `laguna` (18.88 GB). `nemotron_h_moe` joins once scout confirms its architecture. Each: scout (rule 15, with the real `--budget`), tokenizer and tensor triage with `admit-arch`, a reference token sequence from llama-server 36d818e16 or `llama-tokenize`, a token-for-token comparison, then timed runs. A family that fails is recorded as a blocker, not forced. A family that is admitted gets its descriptor status, its STATUS row and a golden together (rule 14).
-2. **Ports from B, once a checkpoint is in hand:** `bitnet` (new sub-norms, a download needed), `qwen3vlmoe` (a variant of an admitted VL family), `cohere2moe` and `exaone-moe` (variants). Each needs a checkpoint first.
-3. **Not now:** `deepseek4`, `glm-dsa` (checkpoints exceed the host RAM; scout's gate must decide first). Section B7 (large MoE). Section B4 (not decoders). `diffusion-gemma` (its own port plan). `flint` (owner decision).
+1. **Work the loop can do without an owner decision** (engineering evidence or passes, in this order):
+   - `nemotron_h_moe`: the rule-7 performance and DRY passes (the plan's lines 71 and 72). Measurable; the golden is already Exact.
+   - `bailingmoe2`: run the long golden case (the short case is NearTie).
+   - `refact`: write `Golden_TokenizerAgreesWithTheOracle` (plan step 7).
+   - `spark2_5`: the position-logit certificate at k=2 and k=3, with the per-layer diff at those positions (the numerics method); positions 6 and 7 are not yet diffed.
+   - `laguna`: a second prompt, a prompt beyond 512 tokens, and timed CPU runs; first reconcile the NEAR-TIE and Exact status lines.
+   - `nanbeige`: find a reference build that reads the loop keys. This is a reference-side blocker, not a model-side one.
+   - The stale comment in `BuiltInArchitectures.cs` (section A3).
+   Each family that becomes Exact on every case still needs the descriptor flip and the STATUS row, which are owner decisions (item 2).
+2. **Owner decisions to record, not act on:** the NearTie rule (`refact`, `smallthinker`, `minicpm3`, `bailingmoe2`, `bailingmoe3`'s short case, `laguna`'s header, `flint`); admission requests (`spark2_5` is "not requested" in its plan; `nemotron_h_moe` and `laguna` need the owner's STATUS row and descriptor flip).
+3. **Ports from B, once a checkpoint is in hand:** `bitnet` (new sub-norms, a download needed), `qwen3vlmoe` (a variant of an admitted VL family), `cohere2moe` and `exaone-moe` (variants). Each needs a checkpoint first.
+4. **Not now:** `deepseek4`, `glm-dsa` (checkpoints exceed the host RAM; scout's gate must decide first). Section B7 (large MoE). Section B4 (not decoders). `diffusion-gemma` (its own port plan). `flint` (owner decision).
 
 ## D. Open items and blockers
 
