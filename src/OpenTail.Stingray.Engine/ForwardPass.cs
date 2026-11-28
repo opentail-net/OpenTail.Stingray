@@ -828,6 +828,10 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
             // either" rather than accidentally reusing a tensor that doesn't exist.
             _ffnNorm[i] = _model.FindTensor($"blk.{i}.ffn_norm.weight") is not null
                 ? ResolveTensor($"blk.{i}.ffn_norm.weight")
+                // Falcon-H1 writes its FFN norm with no ".weight" suffix (llama.cpp falcon-h1.cpp: tn(LLM_TENSOR_FFN_NORM, i)).
+                // Without this, the attention norm would be used as the FFN norm (found 2026-11-28 by a stage diff against llama.cpp).
+                : _model.FindTensor($"blk.{i}.ffn_norm") is not null
+                    ? ResolveTensor($"blk.{i}.ffn_norm")
                 : hp.PostAttnNormIsFfnNorm && _model.FindTensor($"blk.{i}.post_attention_norm.weight") is not null
                     ? ResolveTensor($"blk.{i}.post_attention_norm.weight")
                     : _attnNorm[i];
