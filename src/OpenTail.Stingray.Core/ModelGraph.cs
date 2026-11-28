@@ -100,6 +100,10 @@ public sealed record ModelHyperparams
     /// Set by the architecture descriptor's semantics; false for every other model.</summary>
     public bool EmbeddingLayerNorm { get; init; }
 
+    /// <summary>The QKV clamp value (<c>attention.clamp_kqv</c>): Q, K and V are clamped to [-c, c] after their bias add
+    /// (llama.cpp <c>build_qkv</c>). Read for MPT only; the forward pass refuses a positive value until the clamp is implemented.</summary>
+    public float AttentionClampKqv { get; init; }
+
     /// <summary>ggml_soft_max_ext's per-head ALiBi slope: <c>m0^(h+1)</c> for the first power-of-two block of heads, <c>m1^(2*(h-n)+1)</c> after.</summary>
     public static float AlibiSlope(float maxBias, int numHeads, int head)
     {
@@ -1000,6 +1004,9 @@ public sealed record ModelHyperparams
         float residualScale = 1f;
         float attentionScaleOverride = 0f;
         float alibiMaxBias = GetFloat(metadata, $"{arch}.attention.max_alibi_bias");
+        // The QKV clamp value (attention.clamp_kqv). Read generically; only an architecture descriptor acts on it (MPT refuses a positive
+        // value, since the clamp is not implemented). Nothing else reads it, so the other architectures that carry the key are unchanged.
+        float clampKqv = GetFloat(metadata, $"{arch}.attention.clamp_kqv");
         float logitScale = 1f;
         bool hasPerLayerTokenEmbd = false;
         bool hasLayerOutputScale = false;
@@ -1241,6 +1248,7 @@ public sealed record ModelHyperparams
             ResidualScale = residualScale,
             AttentionScaleOverride = attentionScaleOverride,
             AlibiMaxBias = alibiMaxBias,
+            AttentionClampKqv = clampKqv,
             LogitScale = logitScale,
             XieluAlphaN = xieluAlphaN,
             XieluAlphaP = xieluAlphaP,

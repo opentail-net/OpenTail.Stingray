@@ -107,6 +107,14 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Bloom_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bloom.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for the MPT-7B Q8_0 receipt (QuantFactory/mpt-7b-GGUF, llama.cpp 36d818e16): ALiBi (max bias 8, from the GGUF), no RoPE,
+    /// LayerNorm without a bias, no projection biases, a non-gated tanh-GELU FFN and a tied output. Teacher-forced, a short and a long prompt,
+    /// both required exact. The checkpoint sets no attention.clamp_kqv (the QKV clamp is refused by the engine when a file sets it).
+    /// </summary>
+    [Fact]
+    public void Mpt_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("mpt.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>

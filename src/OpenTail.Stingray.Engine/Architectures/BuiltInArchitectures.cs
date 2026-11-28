@@ -95,5 +95,6 @@ internal static class BuiltInArchitectures
         yield return BailingMoe3Architecture.Descriptor;
         yield return JambaArchitecture.Descriptor;
         yield return BloomArchitecture.Descriptor;
+        yield return MptArchitecture.Descriptor;
     }
 }

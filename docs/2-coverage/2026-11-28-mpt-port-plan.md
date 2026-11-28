@@ -29,13 +29,13 @@ Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/mpt.c
 
 - [x] 1. Read `mpt.cpp` and the QKV clamp in `llama-graph.cpp` (2026-11-28).
 - [x] 2. Scout (remote) of `QuantFactory/mpt-7b-GGUF`; revision and Q8_0 size recorded.
-- [ ] 3. Q8_0 download (7.07 GB), SHA-256 verified; `list-metadata` (clamp key, ALiBi key, head counts) and `list-tensors` (bias presence, output tensor).
-- [ ] 4. Engine: `ModelHyperparams` clamp value (read from the GGUF key, applied only when positive); clamp after the QKV projections on every CPU path; the descriptor sets `UsesLayerNorm`.
-- [ ] 5. Descriptor `MptArchitecture` (NotAdmitted, `AlibiMaxBias` from the GGUF, `NoRopeLayerStep = 1`, `UsesLayerNorm`), registered; takeaways row; facts baseline regenerated.
-- [ ] 6. Golden (llama-server 36d818e16): "The capital of France is" (16 tokens) and the Harwick passage (32 tokens); `admit-arch --golden`.
-- [ ] 7. Mutants on the golden, each must change the verdict: clamp removed; LayerNorm replaced by RMSNorm; ALiBi bias changed.
-- [ ] 8. Tokenizer: `Golden_TokenizerAgreesWithTheOracle` on the golden prompts.
-- [ ] 9. Admission only if both cases are Exact: descriptor Admitted, STATUS row, timed CLI runs (median of three).
+- [x] 3. Q8_0 download (7.07 GB), SHA-256 verified (`3d80e1de560c...`, 2026-11-28; ALiBi 8, no clamp key, no biases, output tied, pre-tokenizer `olmo`); `list-metadata` (clamp key, ALiBi key, head counts) and `list-tensors` (bias presence, output tensor).
+- [~] 4. Engine (partly done 2026-11-28: 4a refusal guard only, 4b the clamp itself is OPEN). 4a: `ModelGraph` reads `attention.clamp_kqv` for `mpt` only into `AttentionClampKqv`, and `ForwardPass` throws `NotSupportedException` when it is positive. 4b (open): `ModelHyperparams` clamp value (read from the GGUF key, applied only when positive); clamp after the QKV projections on every CPU path; the descriptor sets `UsesLayerNorm`.
+- [x] 5. Descriptor `MptArchitecture` (done 2026-11-28, Admitted after step 9; was NotAdmitted, `AlibiMaxBias` from the GGUF, `NoRopeLayerStep = 1`, `UsesLayerNorm`), registered; takeaways row; facts baseline regenerated.
+- [x] 6. Golden (done 2026-11-28; `Goldens/mpt.golden.json`, `admit-arch --golden` PASS (Exact) 32/32 and 16/16, stepwise-vs-prefill 0; named test passes): "The capital of France is" (16 tokens) and the Harwick passage (32 tokens); `admit-arch --golden`.
+- [x] 7. Mutants on the golden (done 2026-11-28): LayerNorm replaced by RMSNorm, Diverged 0/32 and 0/16; ALiBi bias 4, Diverged 6/32 and NearTie 15/16. The clamp mutant does not apply until step 4b is done.
+- [x] 8. Tokenizer: `Golden_TokenizerAgreesWithTheOracle` (heavy, all golden rows): 33 rows, 0 failed, 2 skipped (no checkpoint on this machine); the MPT rows pass.
+- [x] 9. Admission (2026-11-28) for the checkpoint as it stands: both cases Exact; descriptor Admitted; STATUS row; timed CLI runs with raw prompts (three each, medians): decode 5.4 t/s (64 tokens), prefill 34.4 t/s on the 151-token passage, 17.5 t/s on the 5-token prompt. The refusal guard stands in for the clamp: a file that sets the key is refused until step 4b.
 
 ## Open questions
 
@@ -44,4 +44,13 @@ Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/mpt.c
 
 ## Log
 
-- 2026-11-28: plan opened. Steps 1 and 2 done; step 3 (download) in progress.
+- 2026-11-28: plan opened. Steps 1 and 2 done.
+- 2026-11-28: download verified (SHA-256 `3d80e1de560c...`). Metadata: 32 blocks, 4096 embedding, 32 heads (no GQA), FFN 16384, context 2048, vocab 50432, `mpt.attention.max_alibi_bias` 8, `layer_norm_epsilon` 1e-5, no `attention.clamp_kqv`, tokenizer `gpt2` with pre `olmo`. Tensors: 0 bias tensors, weight-only norms, no `output.weight` (tied to `token_embd`).
+- 2026-11-28: golden from llama-server 36d818e16 (CPU build) on the Q8_0 file: `admit-arch --golden` PASS (Exact), `harwick-history` 32/32 and `france-capital` 16/16; stepwise-vs-prefill max |diff| 0. The bypass forward pass runs cleanly.
+- 2026-11-28: mutants as in step 7. The RMSNorm mutant and the ALiBi-bias-4 mutant both change the verdict.
+- 2026-11-28: a first timing run decoded 32 tokens, not 64: the CLI's ChatML fallback wrapper was applied (MPT has no chat template) and the output ran into `<|im_end|>` text. The timings above are raw prompts (`STINGRAY_RAW_PROMPT=1`), matching the golden. The CLI's own warning names that variable.
+- 2026-11-28: the clamp (step 4b) is not implemented. The reference clamps the fused QKV in `build_qkv` (`llama-graph.cpp`, when `f_clamp_kqv > 0`) in three architectures: `mpt`, `dbrx` and `olmo`. The engine refuses an MPT file that sets the key. OLMo (admitted) does NOT read the key here and does not clamp: a finding for OLMo, not checked, since no local OLMo checkpoint sets or lacks the key. Open: check OLMo's converter and the key on its checkpoint, then decide between clamping OLMo and refusing it.
+- Status: Admitted (STATUS row written). Step 4b (the clamp) is the next MPT item; it touches the QKV projections at the decode, batched-I/O and embedding-batch sites.
+- 2026-11-28: the refusal is in the MPT descriptor (`ApplyModelSemantics` throws for a positive `AttentionClampKqv`), not in the forward pass: `ModelGraph` reads `attention.clamp_kqv` generically, so no quoted architecture id is added outside `Engine/Architectures`. The first version (`arch == "mpt"` in `ModelGraph`) grew `ArchitectureLiterals.txt` by one; that is removed. Registration still grows the literal count for the pre-tokenizer's quoted `mpt` entries (`PreTokenizerPatterns.cs` 37 to 39); the baseline is regenerated with this reason.
+- 2026-11-28: the refusal has no test yet: no local MPT file sets the key, and the descriptor is internal to the Engine assembly. Verified by reading; a unit test is an open item.
+- 2026-11-28, unrelated open item: `SimdKernelsQ8KSTests.MatVec4In_BitwiseMatchesSingleMatVec` failed once in the Fast suite (Q5_K, rows=5 cols=512 r=0 slot=3: ref 289.16373, got 289.24243) and passed in five reruns (three class runs, one full suite). No CPU code changed in this step. Possible thread-ordering nondeterminism in `MatVec4In`; to investigate.
