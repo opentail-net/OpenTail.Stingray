@@ -60,6 +60,23 @@ Tensors (138; weights F16, norms F32): `token_embd` [768, 50368], `token_embd_no
 - The rank pooling (mean or CLS) is decided by the golden, not by reading.
 - Licence: the Hub pages checked give Apache-2.0 for both the base model and the GGUF. No licence wording is added to the repository.
 
+## Embedding route (owner approved 2026-11-29: "worth a try, sure. Go ahead")
+
+Contracts, verified in the 36d818e16 tree (not from memory):
+
+- E1. Framing: `[BOS] + tokens + [EOS]`, since the GGUF sets `add_bos_token` and `add_eos_token` (BOS 50281, EOS 50282). Checked by the golden's prompt token counts.
+- E2. Pooling MEAN over the final-normed states of every token (`src/llama-graph.cpp`, `build_pooling`, case `LLAMA_POOLING_TYPE_MEAN`). No classifier head: the head is built only under case `RANK` (`llama-graph.cpp`, the RANK branch).
+- E3. Output: 768 dimensions, L2-normalised by default (`common/common.h` 646: `embd_normalize = 2`, and the server applies it, `tools/server/server-context.cpp` 2482).
+- E4. No decision head. `src/models/modern-bert.cpp` 37 reads `decision.block_count` as optional with default 0, and the GGUF has no such key (checked from the header).
+- E5. Refused, as in the Gemma pipeline: a `Dimensions` value other than 768 (no Matryoshka), and any pooling other than `Mean`.
+
+Steps:
+
+- [x] 11. Golden. Done 2026-11-29: llama-server 36d818e16 with `--embedding --pooling mean` on the file, `POST /v1/embeddings` with three inputs. Prompt tokens 410 (framed lengths 12, 394 and 4), vectors 768-dimensional and unit norm (the server's default normalisation, `embd_normalize = 2`). Fixture `Fixtures/modernbert-embedding-llama.json`; each framed input is checked against the server's total.
+- [x] 12. Implementation. Done 2026-11-29: `ModernBertEncoder.HiddenSize`; `ModernBertEmbeddingPipeline.cs` (IEmbeddingPipeline; framing E1, mean pooling E2, normalisation E3, refusals E5); `EncoderPipelineFactory.CreateEmbedding` routes modern-bert before the `EmbeddingEngine` fallback. Engine builds with 0 errors and 0 warnings.
+- [x] 13. Tests. Done 2026-11-29. `ModernBertEmbeddingGoldenTests` 4 of 4, none skipped (routing, the golden, framing with the reference ids, and cutting to the context). Measured gaps against llama-server: largest component 1.39e-5, smallest cosine 0.99999988; bounds tightened to 1e-4 and 0.99999. Deviations: (a) no Fast synthetic embedding test, because the synthetic GGUF has no tokenizer, so `Load` cannot run; the framing and the golden cover it. (b) No classifier-head mutant: `Embed` never reaches the head (it exists only in `Score`). Mutants, one at a time, each run against the embedding golden and the rerank golden: E1 no normalisation fails the embedding golden; E2 EOS replaced by BOS fails the embedding golden and both framing tests; E3 CLS pooling fails the embedding golden and both rerank queries; E4 final norm skipped fails the embedding golden and both rerank queries. Each source file was restored byte for byte. Fast synthetic (`ModernBertSyntheticTests` 5 of 5) and `GemmaEmbeddingSyntheticTests` (4 of 4) still pass after the change.
+- [ ] 14. Timed embed (3 runs, median) against llama-server; update the STATUS row and the encoder doc (the reranker-only text changes).
+
 ## Log
 
 - 2026-11-29: plan opened. Steps 1 and 2 done; no engine code yet.

@@ -58,8 +58,8 @@ public static class EncoderPipelineFactory
         return m.Metadata.TryGetValue("general.architecture", out var a) && a as string == "gemma-embedding";
     }
 
-    /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is <c>modern-bert</c> (a cross-encoder reranker here; see
-    /// <see cref="ModernBertRerankPipeline"/>). It is not routed for embeddings yet.</summary>
+    /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is <c>modern-bert</c>. It is a cross-encoder reranker
+    /// (<see cref="ModernBertRerankPipeline"/>) and its backbone is an embedder (<see cref="ModernBertEmbeddingPipeline"/>).</summary>
     public static bool IsGgufModernBert(string path)
     {
         if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
@@ -72,6 +72,7 @@ public static class EncoderPipelineFactory
     {
         if (IsHfEncoderDirectory(model)) return HfEncoderEmbeddingPipeline.Load(model);
         if (IsGgufGemmaEmbedding(model)) return GemmaEmbeddingPipeline.LoadGguf(model);
+        if (IsGgufModernBert(model)) return ModernBertEmbeddingPipeline.Load(model);
         if (IsGgufBertEncoder(model)) return HfEncoderEmbeddingPipeline.LoadGguf(model);
         if (model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && File.Exists(model)) return new EmbeddingEngine(model);
         throw new FileNotFoundException(

@@ -28,6 +28,9 @@ public sealed unsafe class ModernBertEncoder : IDisposable
     /// <summary>Longest input the position scheme takes (<c>context_length</c>).</summary>
     public int MaxSequenceLength => _maxPositions;
 
+    /// <summary>Width of the final states and of the pooled embedding (<c>embedding_length</c>).</summary>
+    public int HiddenSize => _hidden;
+
     private sealed class Layer : IDisposable
     {
         public required float[]? AttnNorm;   // null on block 0 (identity)
