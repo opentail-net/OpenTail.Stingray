@@ -69,4 +69,31 @@ public sealed class FlintDescriptorTests
         Assert.Equal(expectedFirstSix, ggufPattern.Take(6).ToArray());
         Assert.Equal(new[] { false, false, true, true, true, false }, ggufPattern.Take(6).ToArray());
     }
+
+    private static long[] Dims(GgufModel model, string name) =>
+        model.FindTensor(name) is { } t ? t.Dimensions : throw new InvalidDataException($"slice is missing {name}");
+
+    [Fact]
+    public void SliceShapes_MatchTheSlicedFlintLayout()
+    {
+        string path = SlicePath;
+        Assert.SkipUnless(File.Exists(path), "flint slice GGUF not present; set STINGRAY_FLINT_SLICE to run this check");
+
+        using var model = GgufModel.Open(path);
+        Assert.Equal(6u, Convert.ToUInt32(model.Metadata["flint.block_count"]));
+        Assert.Equal(32u, Convert.ToUInt32(model.Metadata["flint.expert_count"]));
+
+        // Dimensions are ne order (ne0 first). Expert tensors carry the expert count last; 32 kept of 256.
+        Assert.Equal(new long[] { 2048, 150144 }, Dims(model, "token_embd.weight"));
+        Assert.Equal(new long[] { 2048, 150144 }, Dims(model, "output.weight"));
+        Assert.Equal(new long[] { 32 }, Dims(model, "blk.0.attn_sinks.weight"));
+        Assert.Equal(new long[] { 2048, 6144 }, Dims(model, "blk.0.ffn_gate.weight"));
+        Assert.Equal(new long[] { 2048, 4096 }, Dims(model, "blk.2.attn_q.weight"));
+        Assert.Equal(new long[] { 2048, 512, 32 }, Dims(model, "blk.2.ffn_gate_exps.weight"));
+        Assert.Equal(new long[] { 512, 2048, 32 }, Dims(model, "blk.2.ffn_down_exps.weight"));
+        Assert.Equal(new long[] { 2048, 32 }, Dims(model, "blk.2.ffn_gate_inp.weight"));
+        Assert.Equal(new long[] { 2048, 1024 }, Dims(model, "blk.2.ffn_gate_shexp.weight"));
+        Assert.NotNull(model.FindTensor("blk.5.attn_q.weight"));
+        Assert.Null(model.FindTensor("blk.6.attn_q.weight"));
+    }
 }
