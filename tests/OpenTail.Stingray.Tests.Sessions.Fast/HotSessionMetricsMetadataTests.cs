@@ -135,7 +135,9 @@ public sealed class HotSessionMetricsMetadataTests
         // thread while it waits for ReleaseDecode, so an async continuation here could queue behind
         // the other parallel tests on a two-processor run and miss the fake's 10 s release window
         // ("The test did not release decode.", CI). Cancel and release run back to back on this thread.
-        if (!fwd.DecodeStartedSignal.Wait(TimeSpan.FromSeconds(10)))
+        // 60 s, not 10: on the CI runner this wait timed out (run 46000456813, 2026-11-27) while the other Sessions.Fast tests
+        // shared the two processors. The test is about the cancelled finish reason, not about start-up latency.
+        if (!fwd.DecodeStartedSignal.Wait(TimeSpan.FromSeconds(60)))
             throw new TimeoutException("The decode step never started.");
         cts.Cancel();
         fwd.ReleaseDecode.Set();
