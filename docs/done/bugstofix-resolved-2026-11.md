@@ -10,3 +10,11 @@ Evidence is recorded in [A9c](../00-current-work.md) and `Q8PrefillGreedyParityT
 - First-64 teacher-forced checks: SmolLM2 mean absolute NLL error was 0.3097 per-token vs 0.1141 Q8; Qwen2.5-0.5B was 0.0575 vs 0.0565. Differences vary by model and metric.
 - Raw greedy/logprob checks cover SmolLM2, Qwen2.5, Granite 4 H 350M MoE, Phi-2, and Gemma 1.1. Q8 sometimes matches more reference tokens, but other prompts favor per-token or both modes agree; neither is a universal numerical winner. Gemma's `The answer is` check has a shared divergence after eight tokens, while its math prompt matches all 16 reference tokens in both modes with identical per-position logprobs.
 - `Q8PrefillGreedyParityTests` built without warnings/errors and passed 5/5 on 2026-11-21 with local model assets.
+
+## 26. Batched embedding dropped the gated-FFN biases (jais) — fixed 2026-11-29
+
+`ForwardPass.ExtractHiddenStatesBatch` (the path `EmbeddingEngine` takes for a GGUF with more than one input) ran the gated FFN of `EmbedBatch` without the gate, up and down biases. `PrefillCore` and llama.cpp `build_ffn` apply them (gate and up before the activation, down after the down matmul). Found by comparing batched with one-at-a-time embeddings of the same two sentences: jais `jais-family-590m-chat.Q4_K_M` gave cosine 0.19 and 0.35 against the single vectors (1.0 expected). Qwen3-0.6B, which has no FFN biases, was already bit-identical.
+
+Fix: `ForwardPass.EmbedBatch.cs`, gated branch, the same bias placement as `PrefillCore`. After the fix the jais batch is bit-identical to the single path (cosine 1.0, max |diff| 0); Qwen3 is unchanged.
+
+Regression test: `tests/OpenTail.Stingray.Tests.Embeddings/BatchedEmbeddingBiasTests.cs` (jais, and Qwen3 as the control; real weights, 3.1 s, none skipped). Against the pre-fix code the jais test fails (cosine 0.189837, max |diff| 0.537), so it catches the bug. Other families are not touched: the branch runs only when the FFN has biases.
