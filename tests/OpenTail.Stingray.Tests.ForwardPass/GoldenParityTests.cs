@@ -115,6 +115,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Mpt_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("mpt.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for the pure Mamba-1 receipt (Felladrin/gguf-mamba-130m-hf F16, llama.cpp 36d818e16): every block is a Mamba-1 mixer with no
+    /// attention and no FFN; the dt, B and C norms are absent (optional in the reference). Teacher-forced, a short and a long prompt, both exact.
+    /// </summary>
+    [Fact]
+    public void Mamba_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("mamba.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>

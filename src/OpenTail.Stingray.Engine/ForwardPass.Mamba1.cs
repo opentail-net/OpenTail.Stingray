@@ -52,9 +52,14 @@ public sealed unsafe partial class ForwardPass
             _m1DtB[i] = GetNormWeight(ResolveTensor($"blk.{i}.ssm_dt.bias"));
             _m1A[i] = GetNormWeight(ResolveTensor($"blk.{i}.ssm_a"));
             _m1D[i] = GetNormWeight(ResolveTensor($"blk.{i}.ssm_d"));
-            _m1DtNorm[i] = GetNormWeight(ResolveTensor($"blk.{i}.ssm_dt_norm.weight"));
-            _m1BNorm[i] = GetNormWeight(ResolveTensor($"blk.{i}.ssm_b_norm.weight"));
-            _m1CNorm[i] = GetNormWeight(ResolveTensor($"blk.{i}.ssm_c_norm.weight"));
+            // dt, B and C RMS norms: applied only when all three tensors exist (mamba-base.cpp build_mamba_layer). Jamba has them;
+            // the pure Mamba checkpoints do not.
+            bool bcNorms = _model.FindTensor($"blk.{i}.ssm_dt_norm.weight") is not null
+                        && _model.FindTensor($"blk.{i}.ssm_b_norm.weight") is not null
+                        && _model.FindTensor($"blk.{i}.ssm_c_norm.weight") is not null;
+            _m1DtNorm[i] = bcNorms ? GetNormWeight(ResolveTensor($"blk.{i}.ssm_dt_norm.weight")) : null;
+            _m1BNorm[i] = bcNorms ? GetNormWeight(ResolveTensor($"blk.{i}.ssm_b_norm.weight")) : null;
+            _m1CNorm[i] = bcNorms ? GetNormWeight(ResolveTensor($"blk.{i}.ssm_c_norm.weight")) : null;
             _m1ConvState[i] = Alloc(k1 * inner);
             _m1SsmState[i] = Alloc(inner * state);
         }
@@ -144,9 +149,12 @@ public sealed unsafe partial class ForwardPass
                 float* c = cv + (long)t * state;
                 for (int r = 0; r < dtr; r++) dt[r] = row[r];
                 for (int k = 0; k < state; k++) { b[k] = row[dtr + k]; c[k] = row[dtr + state + k]; }
-                FastNorm(dt, dt, _m1DtNorm![layer], null, dtr, eps);
-                FastNorm(b, b, _m1BNorm![layer], null, state, eps);
-                FastNorm(c, c, _m1CNorm![layer], null, state, eps);
+                if (_m1DtNorm![layer] is not null)
+                {
+                    FastNorm(dt, dt, _m1DtNorm[layer], null, dtr, eps);
+                    FastNorm(b, b, _m1BNorm![layer], null, state, eps);
+                    FastNorm(c, c, _m1CNorm![layer], null, state, eps);
+                }
             }
 
             // dt = ssm_dt . dt + ssm_dt.bias (raw; the scan applies softplus).

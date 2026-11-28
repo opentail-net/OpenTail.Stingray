@@ -131,6 +131,7 @@ public sealed class ArchitectureDescriptorContractTests
             "jamba", // admitted 2026-11-28, CPU text generation, F16 3B (see STATUS.md)
             "bloom", // admitted 2026-11-28, CPU text generation, bloom-560m F16 (see STATUS.md)
             "mpt", // admitted 2026-11-28, CPU text generation, mpt-7b Q8_0 (see STATUS.md)
+            "mamba", // admitted 2026-11-28, CPU text generation, mamba-130m F16 (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)
