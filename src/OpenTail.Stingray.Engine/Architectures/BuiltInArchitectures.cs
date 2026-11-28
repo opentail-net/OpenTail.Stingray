@@ -98,5 +98,6 @@ internal static class BuiltInArchitectures
         yield return MptArchitecture.Descriptor;
         yield return RefactArchitecture.Descriptor;
         yield return MambaArchitecture.Descriptor;
+        yield return NanbeigeArchitecture.Descriptor;
     }
 }
