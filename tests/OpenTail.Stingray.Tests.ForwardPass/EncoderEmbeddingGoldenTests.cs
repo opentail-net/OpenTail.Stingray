@@ -7,19 +7,13 @@ using OpenTail.Stingray.Engine.Verification;
 namespace OpenTail.Stingray.Tests.ForwardPass;
 
 /// <summary>
-/// Encoder embedding golden: the GGUF encoder pipeline against llama-server's <c>/embedding</c> at llama.cpp 36d818e16, both sides L2-normalised
-/// (the server's default <c>embd_normalize</c> 2). Vectors, not logits: the token ids are compared first (llama-tokenize), then each vector
-/// (max absolute difference and cosine). Real weights; a missing checkpoint skips loudly with the file name wanted.
+/// Encoder embedding goldens: the GGUF encoder pipeline against llama-server's <c>/v1/embeddings</c> at llama.cpp 36d818e16, both sides
+/// L2-normalised (the server's default <c>embd_normalize</c> 2). Vectors, not logits: the token ids are compared first (llama-tokenize), then
+/// each vector (max absolute difference and cosine). Real weights; a missing checkpoint skips loudly with the file name wanted.
 /// Goldens live in <c>EmbeddingGoldens/</c>, one JSON file per receipt.
 /// </summary>
 public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
 {
-    /// <summary>Largest per-component difference allowed between two L2-normalised vectors.</summary>
-    private const double MaxAbsDiff = 1e-4;
-
-    /// <summary>Smallest cosine allowed between the two vectors.</summary>
-    private const double MinCosine = 0.9999;
-
     private static string? RepoRoot()
     {
         string? dir = AppContext.BaseDirectory;
@@ -35,10 +29,36 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
     /// Checked on three texts (short, the France sentence, a passage of about 60 tokens).
     /// </summary>
     [Fact]
-    public void NomicBert_F16_EmbeddingMatchesTheRecordedReference()
+    public void NomicBert_F16_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("nomic-bert.embedding.json", maxAbsDiff: 1e-4, minCosine: 0.9999);
+
+    /// <summary>
+    /// Named entry for jina-embeddings-v2-base-en (jina-bert-v2, Q8_0, ggml-org revision c4e88d96): ALiBi attention (bidirectional),
+    /// GELU-gated FFN, no position table, mean pooling. Same three texts. The reference quantises activations for Q8_0 matmuls and this engine
+    /// dequantises to F32, so the tolerance is the measured quantisation gap (see the plan), not the nomic F16 bound.
+    /// </summary>
+    [Fact]
+    public void JinaBertV2_Q8_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("jina-bert-v2.embedding.json", maxAbsDiff: JinaMaxAbsDiff, minCosine: JinaMinCosine);
+
+    /// <summary>
+    /// The same weights as F16 (llama-quantize from the Q8_0 file), against the F16 reference: the nomic bound. This is the check that the
+    /// ALiBi and GELU-gated arithmetic is right; the Q8 test below only adds the quantisation effect.
+    /// </summary>
+    /// <remarks>The max-difference bound is 4e-5, not the nomic 1e-4: the correct port sits at 1.7e-5 to 2.5e-5, and the erf-GELU mutant
+    /// (tanh form replaced) moves the embeddings to 4.9e-5 to 5.1e-5, which a 1e-4 bound does not see.</remarks>
+    [Fact]
+    public void JinaBertV2_F16_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("jina-bert-v2.f16.embedding.json", maxAbsDiff: 4e-5, minCosine: 0.9999);
+
+    /// <summary>
+    /// Jina Q8_0 tolerance: the reference's own Q8_0 gap (its Q8_0 output against its F16 output on the same texts) is maxAbs 0.0032 and
+    /// cosine 0.99966 (plan step 8). Our Q8 output sits at that same distance from the Q8 reference, so the bound is that gap with a margin.
+    /// </summary>
+    private const double JinaMaxAbsDiff = 3.5e-3;
+    private const double JinaMinCosine = 0.9995;
+
+    private static void AssertEmbeddingGolden(string goldenFile, double maxAbsDiff, double minCosine)
     {
         var dir = GoldensDir();
-        string? file = dir is null ? null : Path.Combine(dir, "nomic-bert.embedding.json");
+        string? file = dir is null ? null : Path.Combine(dir, goldenFile);
         Assert.SkipWhen(file is null || !File.Exists(file), "no embedding golden to run");
 
         using var doc = JsonDocument.Parse(File.ReadAllBytes(file!));
@@ -73,8 +93,8 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
             }
             double cosine = dot / Math.Sqrt(normA * normB);
             report.Add($"{name}: tokens={ids.Length} dims={expected.Length} maxAbsDiff={maxAbs:G3} cosine={cosine:F7}");
-            Assert.True(maxAbs <= MaxAbsDiff && cosine >= MinCosine,
-                $"{name}: embedding differs from llama-server (maxAbsDiff {maxAbs:G3} > {MaxAbsDiff:G3} or cosine {cosine:F7} < {MinCosine}).");
+            Assert.True(maxAbs <= maxAbsDiff && cosine >= minCosine,
+                $"{name}: embedding differs from llama-server (maxAbsDiff {maxAbs:G3} > {maxAbsDiff:G3} or cosine {cosine:F7} < {minCosine}).");
         }
         foreach (var line in report) Console.WriteLine(line);
     }

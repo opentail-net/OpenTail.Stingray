@@ -14,6 +14,10 @@ public enum EncoderFamily
 
     /// <summary>NomicBERT: rotary positions (NeoX halves), fused bias-free Wqkv, SwiGLU FFN without biases.</summary>
     NomicBert,
+
+    /// <summary>JinaBERT v2 (llama.cpp <c>jina-bert-v2</c>): no position table, ALiBi attention (bidirectional, <c>-slope·|i-j|</c>),
+    /// separate biased Q/K/V, a gated GELU FFN (<c>gelu_tanh(gate) · up</c>) with biases on the down projection only.</summary>
+    JinaBertV2,
 }
 
 /// <summary>
@@ -43,6 +47,9 @@ public sealed record EncoderConfig
     /// <summary>NomicBERT rotary base (<c>rotary_emb_base</c>).</summary>
     public float RopeTheta { get; init; }
 
+    /// <summary>JinaBERT v2 ALiBi maximum bias (llama.cpp <c>f_max_alibi_bias</c>, 8 in its loader; the GGUF stores no key for it). 0 when unused.</summary>
+    public float AlibiMaxBias { get; init; }
+
     public int HeadDim => HiddenSize / NumHeads;
 
     /// <summary>Longest input the position scheme takes.</summary>
@@ -55,8 +62,28 @@ public sealed record EncoderConfig
     public static EncoderConfig FromGguf(IReadOnlyDictionary<string, object> md, int typeVocabSize)
     {
         string arch = md.TryGetValue("general.architecture", out var a) ? a as string ?? "" : "";
-        if (arch is not ("bert" or "nomic-bert"))
-            throw new NotSupportedException($"GGUF encoder architecture '{arch}' is not supported (only 'bert' and 'nomic-bert').");
+        if (arch is not ("bert" or "nomic-bert" or "jina-bert-v2"))
+            throw new NotSupportedException($"GGUF encoder architecture '{arch}' is not supported (only 'bert', 'nomic-bert' and 'jina-bert-v2').");
+        if (arch == "jina-bert-v2")
+        {
+            // llama.cpp jina-bert-v2.cpp: f_max_alibi_bias = 8 (hard-coded in the loader); no position table; gated GELU FFN.
+            return new EncoderConfig
+            {
+                ModelType = arch,
+                Family = EncoderFamily.JinaBertV2,
+                HiddenSize = Int("jina-bert-v2.embedding_length"),
+                NumLayers = Int("jina-bert-v2.block_count"),
+                NumHeads = Int("jina-bert-v2.attention.head_count"),
+                IntermediateSize = Int("jina-bert-v2.feed_forward_length"),
+                VocabSize = md.TryGetValue("jina-bert-v2.vocab_size", out var jvs) ? Convert.ToInt32(jvs, System.Globalization.CultureInfo.InvariantCulture) : 0,
+                MaxPositions = Int("jina-bert-v2.context_length"),
+                TypeVocabSize = typeVocabSize,
+                LayerNormEps = Float($"{arch}.attention.layer_norm_epsilon", 1e-12f),
+                HiddenAct = "gelu-glu",
+                PositionOffset = 0,
+                AlibiMaxBias = 8f,
+            };
+        }
         int Int(string key) => md.TryGetValue(key, out var v) ? Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture)
             : throw new InvalidDataException($"GGUF is missing '{key}'.");
         float Float(string key, float fallback) => md.TryGetValue(key, out var v) ? Convert.ToSingle(v, System.Globalization.CultureInfo.InvariantCulture) : fallback;

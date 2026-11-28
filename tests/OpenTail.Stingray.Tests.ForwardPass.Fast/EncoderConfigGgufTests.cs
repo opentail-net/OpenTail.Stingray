@@ -77,6 +77,35 @@ public sealed class EncoderConfigGgufTests
     }
 
     [Fact]
+    public void JinaBertV2_Header_ReadsTheGatedFamily_AlibiBiasAndTheLongContext()
+    {
+        var md = new Dictionary<string, object>
+        {
+            ["general.architecture"] = "jina-bert-v2",
+            ["jina-bert-v2.embedding_length"] = 768,
+            ["jina-bert-v2.block_count"] = 12,
+            ["jina-bert-v2.attention.head_count"] = 12,
+            ["jina-bert-v2.feed_forward_length"] = 3072,
+            ["jina-bert-v2.context_length"] = 8192,
+            ["jina-bert-v2.vocab_size"] = 30528,
+            ["jina-bert-v2.attention.layer_norm_epsilon"] = 1e-12f,
+            ["jina-bert-v2.pooling_type"] = 1,
+        };
+
+        var c = EncoderConfig.FromGguf(md, typeVocabSize: 2);
+
+        Assert.Equal(EncoderFamily.JinaBertV2, c.Family);
+        Assert.Equal("jina-bert-v2", c.ModelType);
+        Assert.Equal(12, c.NumHeads);
+        Assert.Equal(8192, c.MaxPositions);
+        Assert.Equal(30528, c.VocabSize);
+        Assert.Equal(0, c.PositionOffset);
+        Assert.Equal("gelu-glu", c.HiddenAct);
+        Assert.Equal(8f, c.AlibiMaxBias);   // llama.cpp jina-bert-v2.cpp: f_max_alibi_bias = 8 (no GGUF key)
+        Assert.Equal(0f, c.RopeTheta);      // no rotary
+    }
+
+    [Fact]
     public void UnknownArchitecture_IsRefused_NamingTheSupportedOnes()
     {
         var md = NomicHeader();

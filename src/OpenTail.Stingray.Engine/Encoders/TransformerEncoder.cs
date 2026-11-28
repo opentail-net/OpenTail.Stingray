@@ -28,6 +28,7 @@ public sealed class TransformerEncoder : IDisposable
     private readonly float[] _embLnW, _embLnB;
     private readonly float[]? _relBias;   // MPNet: [buckets, heads]
     private readonly float[]? _ropeInvFreq; // NomicBERT: [headDim / 2]
+    private readonly float[]? _alibiSlopes; // JinaBERT v2: [heads], the ALiBi slope per head (bias = -slope · |i - j|)
     private readonly Layer[] _layers;
 
     public EncoderConfig Config { get; }
@@ -35,13 +36,16 @@ public sealed class TransformerEncoder : IDisposable
     /// <summary>Tensor-name prefix of the encoder inside the checkpoint ("" or e.g. "bert.").</summary>
     public string Prefix { get; }
 
+    /// <summary>The FFN gate: none (one GELU input), SwiGLU (nomic-bert) or GELU-tanh gated (jina-bert-v2, ggml <c>geglu_split</c>).</summary>
+    private enum GluKind { None, SwiGlu, GeluTanh }
+
     private sealed class Layer : IDisposable
     {
         public required PackedLinearF32 Qkv, AttnOut, Ffn1, Ffn2;
         public required float[] AttnLnW, AttnLnB, OutLnW, OutLnB;
 
-        /// <summary>Ffn1 outputs [gate | up] (2 × intermediate) for SwiGLU instead of one GELU input.</summary>
-        public bool SwiGlu;
+        /// <summary>Ffn1 outputs [gate | up] (2 × intermediate) for a gated FFN instead of one GELU input.</summary>
+        public GluKind Glu;
 
         public void Dispose()
         {
@@ -66,6 +70,23 @@ public sealed class TransformerEncoder : IDisposable
             int half = config.HeadDim / 2;
             _ropeInvFreq = new float[half];
             for (int i = 0; i < half; i++) _ropeInvFreq[i] = 1f / MathF.Pow(config.RopeTheta, 2f * i / config.HeadDim);
+        }
+        if (config.AlibiMaxBias > 0f)
+        {
+            _alibiSlopes = new float[config.NumHeads];
+            for (int hd = 0; hd < config.NumHeads; hd++)
+                _alibiSlopes[hd] = OpenTail.Stingray.Core.ModelHyperparams.AlibiSlope(config.AlibiMaxBias, config.NumHeads, hd);
+        }
+    }
+
+    /// <summary>In-place GELU, tanh form: <c>0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))</c> (ggml <c>gelu</c>, not the erf form).</summary>
+    private static void GeluTanhInPlace(Span<float> x)
+    {
+        const float sqrt2OverPi = 0.7978845608028654f;
+        for (int i = 0; i < x.Length; i++)
+        {
+            float v = x[i];
+            x[i] = 0.5f * v * (1f + MathF.Tanh(sqrt2OverPi * (v + 0.044715f * v * v * v)));
         }
     }
 
@@ -129,9 +150,14 @@ public sealed class TransformerEncoder : IDisposable
         // gate and up as separate tensors (converter: ffn_gate <- mlp.fc12, ffn_up <- mlp.fc11). An absent bias is zeros: adding an
         // exact zero leaves every value unchanged. The bert branch below reads exactly what it always has.
         bool nomic = c.Family == EncoderFamily.NomicBert;
+        // jina-bert-v2 (llama.cpp jina-bert-v2.cpp): separate biased Q/K/V, a gated GELU FFN whose gate and up tensors have no bias,
+        // no position table. Like nomic, an absent bias reads as zeros (exact: adding zero changes nothing). bert stays strict.
+        bool jina = c.Family == EncoderFamily.JinaBertV2;
+        bool lenient = c.Family != EncoderFamily.Bert;
+        float[] Bias(string name, int n) => lenient && !Has(name) ? new float[n] : R(name);
 
         var word = R("token_embd.weight");
-        var pos = nomic ? null : R("position_embd.weight");
+        var pos = Has("position_embd.weight") ? R("position_embd.weight") : null;
         float[]? type = c.TypeVocabSize > 0 && Has("token_types.weight") ? R("token_types.weight") : null;
         var lnW = R("token_embd_norm.weight");
         var lnB = R("token_embd_norm.bias");
@@ -153,12 +179,13 @@ public sealed class TransformerEncoder : IDisposable
                 for (int j = 0; j < 3; j++)
                 {
                     R($"{l}{names[j]}.weight").CopyTo(qkvW, j * h * h);
-                    R($"{l}{names[j]}.bias").CopyTo(qkvB, j * h);
+                    Bias($"{l}{names[j]}.bias", h).CopyTo(qkvB, j * h);
                 }
             }
             PackedLinearF32 ffn1;
-            if (nomic)
+            if (nomic || jina)
             {
+                // Gated FFN, gate first: [gate | up] rows (nomic: SwiGLU; jina: GELU(gate) * up). No gate or up bias in either family.
                 var gateUp = new float[2 * inter * h];
                 R(l + "ffn_gate.weight").CopyTo(gateUp, 0);
                 R(l + "ffn_up.weight").CopyTo(gateUp, inter * h);
@@ -166,17 +193,22 @@ public sealed class TransformerEncoder : IDisposable
             }
             else
             {
-                ffn1 = new PackedLinearF32(R(l + "ffn_up.weight"), R(l + "ffn_up.bias"), inter, h);
+                ffn1 = new PackedLinearF32(R(l + "ffn_up.weight"), Bias(l + "ffn_up.bias", inter), inter, h);
             }
             layers[i] = new Layer
             {
                 Qkv = new PackedLinearF32(qkvW, qkvB, 3 * h, h),
-                AttnOut = new PackedLinearF32(R(l + "attn_output.weight"), nomic ? new float[h] : R(l + "attn_output.bias"), h, h),
+                AttnOut = new PackedLinearF32(R(l + "attn_output.weight"), Bias(l + "attn_output.bias", h), h, h),
                 Ffn1 = ffn1,
-                Ffn2 = new PackedLinearF32(R(l + "ffn_down.weight"), nomic ? new float[h] : R(l + "ffn_down.bias"), h, inter),
+                Ffn2 = new PackedLinearF32(R(l + "ffn_down.weight"), Bias(l + "ffn_down.bias", h), h, inter),
                 AttnLnW = R(l + "attn_output_norm.weight"), AttnLnB = R(l + "attn_output_norm.bias"),
                 OutLnW = R(l + "layer_output_norm.weight"), OutLnB = R(l + "layer_output_norm.bias"),
-                SwiGlu = nomic,
+                Glu = c.Family switch
+                {
+                    EncoderFamily.NomicBert => GluKind.SwiGlu,
+                    EncoderFamily.JinaBertV2 => GluKind.GeluTanh,
+                    _ => GluKind.None,
+                },
             };
         }
         return new TransformerEncoder(c, "", word, pos, type, lnW, lnB, null, layers);
@@ -237,7 +269,7 @@ public sealed class TransformerEncoder : IDisposable
             Ffn1 = new PackedLinearF32(gateUp, null, 2 * inter, h),
             Ffn2 = new PackedLinearF32(st.ReadF32(l + "mlp.fc2.weight"), null, h, inter),
             AttnLnW = aW, AttnLnB = aB, OutLnW = oW, OutLnB = oB,
-            SwiGlu = true,
+            Glu = GluKind.SwiGlu,
         };
     }
 
@@ -264,9 +296,9 @@ public sealed class TransformerEncoder : IDisposable
         var qkv = new float[t * 3 * h];
         var ctx = new float[t * h];
         var tmp = new float[t * h];
-        bool swiGlu = _layers.Length > 0 && _layers[0].SwiGlu;
-        var ffn = new float[t * inter * (swiGlu ? 2 : 1)];
-        var act = swiGlu ? new float[t * inter] : ffn;
+        bool gated = _layers.Length > 0 && _layers[0].Glu != GluKind.None;
+        var ffn = new float[t * inter * (gated ? 2 : 1)];
+        var act = gated ? new float[t * inter] : ffn;
         foreach (var layer in _layers)
         {
             layer.Qkv.Forward(x, qkv, t);
@@ -275,7 +307,7 @@ public sealed class TransformerEncoder : IDisposable
             layer.AttnOut.Forward(ctx, tmp, t);
             AddLayerNorm(tmp, x, layer.AttnLnW, layer.AttnLnB, t);   // x = LN(x + attn)
             layer.Ffn1.Forward(x, ffn, t);
-            if (layer.SwiGlu)
+            if (layer.Glu == GluKind.SwiGlu)
                 Parallel.For(0, t, r =>
                 {
                     var gate = ffn.AsSpan(r * 2 * inter, inter);
@@ -284,6 +316,15 @@ public sealed class TransformerEncoder : IDisposable
                     TensorPrimitives.Sigmoid(gate, o);          // silu(gate) * up
                     TensorPrimitives.Multiply(o, gate, o);
                     TensorPrimitives.Multiply(o, up, o);
+                });
+            else if (layer.Glu == GluKind.GeluTanh)
+                Parallel.For(0, t, r =>
+                {
+                    var gate = ffn.AsSpan(r * 2 * inter, inter);
+                    var up = ffn.AsSpan(r * 2 * inter + inter, inter);
+                    var o = act.AsSpan(r * inter, inter);
+                    GeluTanhInPlace(gate);                       // gelu_tanh(gate) * up (ggml geglu_split)
+                    TensorPrimitives.Multiply(gate, up, o);
                 });
             else
                 Parallel.For(0, t, r => ErfGelu.InPlace(ffn.AsSpan(r * inter, inter)));
@@ -450,6 +491,12 @@ public sealed class TransformerEncoder : IDisposable
                 if (bucketOf is not null)
                     for (int j = 0; j < len; j++)
                         sc[j] += _relBias![bucketOf[j - i + maxLen] * heads + hd];
+                if (_alibiSlopes is not null)
+                {
+                    // JinaBERT v2 (llama.cpp: the non-causal mask holds -|i - j|, and softmax adds slope · mask): both sides of i.
+                    float slope = _alibiSlopes[hd];
+                    for (int j = 0; j < len; j++) sc[j] -= slope * MathF.Abs(j - i);
+                }
                 float max = TensorPrimitives.Max(sc);
                 TensorPrimitives.Subtract(sc, max, sc);
                 TensorPrimitives.Exp(sc, sc);

@@ -41,13 +41,13 @@ public static class EncoderPipelineFactory
         }
     }
 
-    /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is an encoder this factory loads (<c>bert</c>, <c>nomic-bert</c>),
+    /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is an encoder this factory loads (<c>bert</c>, <c>nomic-bert</c>, <c>jina-bert-v2</c>),
     /// not a decoder embedder.</summary>
     public static bool IsGgufBertEncoder(string path)
     {
         if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
         using var m = OpenTail.Stingray.Core.GgufModel.Open(path);
-        return m.Metadata.TryGetValue("general.architecture", out var a) && a as string is "bert" or "nomic-bert";
+        return m.Metadata.TryGetValue("general.architecture", out var a) && a as string is "bert" or "nomic-bert" or "jina-bert-v2";
     }
 
     /// <summary>New embedding pipeline for <paramref name="model"/> (caller disposes).</summary>
