@@ -649,7 +649,7 @@ public sealed unsafe partial class ForwardPass
         MoeBatchedPrefillEnabled
         && _hp.IsMoE
         // KDA layers keep destructive recurrent state: prefill runs token by token (see ForwardPass.Kda.cs).
-        && !_kda
+        && !_kda && !_m1
         // Gated-ReLU experts and a pre-norm router are only in the decode path; those models prefill one token at a time (correct, slower).
         && !_hp.ExpertGatedRelu && !_hp.MoeRouterFromLayerInput && !_hp.GroupLimitedMoeRouting
         && _wGateInp is not null

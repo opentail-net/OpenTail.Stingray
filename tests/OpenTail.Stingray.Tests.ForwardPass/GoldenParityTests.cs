@@ -92,6 +92,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Ernie45Moe_Q5_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("ernie4_5-moe.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for the AI21 Jamba Reasoning 3B receipt (F16, llama.cpp 36d818e16): Mamba-1 recurrent layers (per-channel decay,
+    /// dt/B/C RMS norms) interleaved with attention layers without RoPE, dense FFN. Teacher-forced, a short and a long prompt, both required exact.
+    /// </summary>
+    [Fact]
+    public void Jamba_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("jamba.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>

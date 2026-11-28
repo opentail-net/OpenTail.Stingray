@@ -442,6 +442,24 @@ public sealed record ModelHyperparams
     /// <summary>Causal conv width of the KDA q, k and v projections (<c>{arch}.ssm.conv_kernel</c>).</summary>
     public int KdaConvKernel { get; init; }
 
+    /// <summary>
+    /// Mamba-1 recurrent layers (Jamba): true where the GGUF's <c>attention.head_count_kv</c> is 0 and the descriptor declares
+    /// <see cref="HybridKind.Mamba1"/>. Null for every other model.
+    /// </summary>
+    public IReadOnlyList<bool>? IsMamba1Layer { get; init; }
+
+    /// <summary>Mamba-1 channel count (<c>{arch}.ssm.inner_size</c>, d_inner).</summary>
+    public int Mamba1InnerSize { get; init; }
+
+    /// <summary>Mamba-1 state size per channel (<c>{arch}.ssm.state_size</c>, d_state).</summary>
+    public int Mamba1StateSize { get; init; }
+
+    /// <summary>Mamba-1 dt projection rank (<c>{arch}.ssm.time_step_rank</c>, dt_rank).</summary>
+    public int Mamba1DtRank { get; init; }
+
+    /// <summary>Mamba-1 causal conv width (<c>{arch}.ssm.conv_kernel</c>).</summary>
+    public int Mamba1ConvKernel { get; init; }
+
     /// <summary>KDA decay gate lower bound (<c>{arch}.kda.gate_lower_bound</c>, -5); the gate is <c>lower * sigmoid(...)</c>.</summary>
     public float KdaGateLowerBound { get; init; }
 
@@ -852,7 +870,9 @@ public sealed record ModelHyperparams
         bool isMamba2Parallel = traits.Hybrid == HybridKind.Mamba2Parallel;
         // Liquid LFM2: gated short-conv layers (head_count_kv 0) + attention layers (llama.cpp lfm2.cpp).
         bool isShortConvHybrid = traits.Hybrid == HybridKind.ShortConv;
-        if (isMamba2Hybrid || isMamba2Parallel || isShortConvHybrid) isHybridSsm = false;
+        // Jamba: its Mamba-1 layers carry ssm.* tensors too (the probe fires), but run in the dense pass, not the GDN hybrid pass.
+        bool isMamba1Hybrid = traits.Hybrid == HybridKind.Mamba1;
+        if (isMamba2Hybrid || isMamba2Parallel || isShortConvHybrid || isMamba1Hybrid) isHybridSsm = false;
 
         // {arch}.block_count is the total block count in the file, which on MTP-enabled
         // models (qwen35 27B-MTP, qwen35moe-MTP) includes the MTP head blocks appended
@@ -884,6 +904,21 @@ public sealed record ModelHyperparams
             }
             isShortConvLayer = sc;
         }
+        // Mamba-1 layers (Jamba): recurrent where head_count_kv is 0; the config comes from the ssm.* keys.
+        IReadOnlyList<bool>? isMamba1Layer = null;
+        if (traits.Hybrid == HybridKind.Mamba1 && numLayers > 0)
+        {
+            var kvArr = GetIntArray(metadata, $"{arch}.attention.head_count_kv");
+            var m1 = new bool[numLayers];
+            for (int i = 0; i < numLayers; i++)
+            {
+                int kv = kvArr is { Count: > 0 } ? kvArr[i % kvArr.Count] : GetInt(metadata, $"{arch}.attention.head_count_kv");
+                m1[i] = kv == 0;
+                mamba2KvHeads = Math.Max(mamba2KvHeads, kv);   // the attention layers' KV head count (Jamba: 1)
+            }
+            isMamba1Layer = m1;
+        }
+
         // Kimi Delta Attention layers (bailingmoe3): recurrent where head_count_kv is 0, attention (MLA) elsewhere.
         IReadOnlyList<bool>? isKdaLayer = null;
         if (GetInt(metadata, $"{arch}.kda.head_dim", 0) > 0 && numLayers > 0)
@@ -1231,6 +1266,11 @@ public sealed record ModelHyperparams
             KdaHeadDim = GetInt(metadata, $"{arch}.kda.head_dim", 0),
             KdaConvKernel = GetInt(metadata, $"{arch}.ssm.conv_kernel", 0),
             KdaGateLowerBound = GetFloat(metadata, $"{arch}.kda.gate_lower_bound", 0f),
+            IsMamba1Layer = isMamba1Layer,
+            Mamba1InnerSize = GetInt(metadata, $"{arch}.ssm.inner_size", 0),
+            Mamba1StateSize = GetInt(metadata, $"{arch}.ssm.state_size", 0),
+            Mamba1DtRank = GetInt(metadata, $"{arch}.ssm.time_step_rank", 0),
+            Mamba1ConvKernel = GetInt(metadata, $"{arch}.ssm.conv_kernel", 0),
             HybridFfnOnlyLayer = hybridFfnOnlyLayer,
             IsShortConvLayer = isShortConvLayer,
             ShortConvKernel = isShortConvHybrid ? GetInt(metadata, $"{arch}.shortconv.l_cache") : 0,

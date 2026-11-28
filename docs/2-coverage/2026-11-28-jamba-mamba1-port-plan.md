@@ -42,18 +42,18 @@ Status: reading done 2026-11-28; download in progress; implementation not starte
 ## Steps
 
 - [x] **1. Read llama.cpp** (`jamba.cpp`, `mamba-base.cpp` `build_mamba_layer`, ggml scan Mamba-1 branch). Done 2026-11-28.
-- [~] **2. Download the F16 checkpoint** to `E:\_models\jamba3b-f16` (in progress 2026-11-28; 5.96 GiB).
-- [ ] **3. Metadata and tensors.** `list-metadata` and `list-tensors`: layer pattern (`head_count_kv` per layer), `ssm.*` keys, expert counts and the expert period, tensor shapes of `ssm_conv1d`, `ssm_a`, `ssm_x`, `ssm_dt`, `ssm_dt.bias`, bias presence on attention, RoPE dims. Confirm each "to verify" item before coding.
+- [x] **2. Download the F16 checkpoint** to `E:\_models\jamba3b-f16` (in progress 2026-11-28; 5.96 GiB).
+- [x] **3. Metadata and tensors.** `list-metadata` and `list-tensors`: layer pattern (`head_count_kv` per layer), `ssm.*` keys, expert counts and the expert period, tensor shapes of `ssm_conv1d`, `ssm_a`, `ssm_x`, `ssm_dt`, `ssm_dt.bias`, bias presence on attention, RoPE dims. Confirm each "to verify" item before coding.
 - [x] **4. `Mamba1Kernels` (CPU)** (done 2026-11-28: `Mamba1Kernels.SelectiveScan` and `Softplus`; `Mamba1ScanTests` 4 of 4; scalar-decay mutant fails 3 of 4). Original step text: the conv-with-bias-and-SiLU step is a small helper; the scan (per channel, per state element, the equations above) with a naive double-precision reference test over several shapes (`d_inner`, `d_state`, tokens), varying `A` and `dt`. Mutation: scalar decay (`A[i,0]` for all k) must fail; a missing softplus must fail.
-- [ ] **5. Mamba-1 mixer** (`ForwardPass.Mamba1.cs`): ssm_in split, conv (bias, SiLU), ssm_x split, dt/B/C RMS norms, ssm_dt with bias, the scan, D skip, SiLU(z) gate, ssm_out. Per-layer conv and ssm state; reset; decode hook; batched prefill excluded (token by token).
-- [ ] **6. Attention without RoPE** for the attention layers (`NoRopeLayerStep` or an explicit flag; check the decode path's use of `NoRopeLayerStep`). Test: the attention layers' RoPE is off.
-- [ ] **7. Engine wiring:** per-layer kind from `head_count_kv` (zero means Mamba-1), zero-KV append on Mamba layers, `HasRecurrentState` includes Mamba-1 (no partial rewind, token-by-token prefill), MoE softmax with `norm_w` false.
-- [ ] **8. Descriptor** `JambaArchitecture` (NotAdmitted, `Id` `jamba`), registered; facts and literal baselines regenerated with the reason recorded.
-- [ ] **9. Goldens (F16, llama-server 36d818e16):** short prompt `The capital of France is` (16 tokens) and the 158-token Harwick passage (32 tokens). `admit-arch --golden` on the merged file.
-- [ ] **10. Mutation checks on the golden:** scalar decay in the scan, no D skip, no SiLU(z) gate, RoPE on attention. Each must change the verdict.
-- [ ] **11. Admission** only if both cases are Exact (else NotAdmitted, recorded under the owner's near-tie decision): STATUS row, descriptor Admitted, snapshot, timed CLI runs (3 runs, median).
+- [x] **5. Mamba-1 mixer** (`ForwardPass.Mamba1.cs`): ssm_in split, conv (bias, SiLU), ssm_x split, dt/B/C RMS norms, ssm_dt with bias, the scan, D skip, SiLU(z) gate, ssm_out. Per-layer conv and ssm state; reset; decode hook; batched prefill excluded (token by token).
+- [x] **6. Attention without RoPE** for the attention layers (`NoRopeLayerStep` or an explicit flag; check the decode path's use of `NoRopeLayerStep`). Test: the attention layers' RoPE is off.
+- [x] **7. Engine wiring:** per-layer kind from `head_count_kv` (zero means Mamba-1), zero-KV append on Mamba layers, `HasRecurrentState` includes Mamba-1 (no partial rewind, token-by-token prefill), MoE softmax with `norm_w` false.
+- [x] **8. Descriptor** `JambaArchitecture` (Admitted 2026-11-28, `Id` `jamba`), registered; facts and literal baselines regenerated with the reason recorded.
+- [x] **9. Goldens (F16, llama-server 36d818e16):** short prompt `The capital of France is` (16 tokens) and the 158-token Harwick passage (32 tokens). `admit-arch --golden` on the merged file.
+- [x] **10. Mutation checks on the golden:** scalar decay in the scan, no D skip, no SiLU(z) gate, RoPE on attention. Each must change the verdict.
+- [x] **11. Admission** only if both cases are Exact (else NotAdmitted, recorded under the owner's near-tie decision): STATUS row, descriptor Admitted, snapshot, timed CLI runs (3 runs, median).
 
-## Open questions (resolve in step 3, do not assume)
+## Open questions (resolved 2026-11-28; answers in the log)
 
 - Whether `ssm_conv1d.bias` and attention biases are present, and the exact `ssm_conv1d` layout (`{d_conv, d_inner}` in llama; confirm the GGUF dims order).
 - The `head_count_kv` array and whether it marks the Mamba layers as 0.
@@ -63,3 +63,10 @@ Status: reading done 2026-11-28; download in progress; implementation not starte
 ## Log
 
 - 2026-11-28: scout `ai21labs/AI21-Jamba-Reasoning-3B-GGUF` (arch `jamba`, Apache-2.0): F16 6.40 GB, Q4_K_M 1.93 GB, no Q8_0. Engine has no Mamba-1 path (`grep` for `build_mamba_layer`, `ssm_x`, `selective_scan` found nothing in `src`); the Mamba-2 scan is a per-head scalar decay.
+- 2026-11-28: F16 download verified (SHA-256 `c01db90a9f68...`, 6.40 GB). `list-metadata`: `block_count` 28, `ssm.inner_size` 5120, `ssm.state_size` 16, `ssm.time_step_rank` 160, `ssm.conv_kernel` 4, `head_count` 20, `vocab_size` 65536, `layer_norm_rms_epsilon` 1e-6; `tokenizer.ggml.model` llama (SentencePiece). The prompt ids equal `llama-tokenize`'s, BOS first.
+- 2026-11-28: open questions answered from the GGUF and the golden. `ssm_conv1d.bias` is present on the 26 Mamba blocks (`[5120]`); the attention blocks have no bias tensors; `head_count_kv` is 0 on the Mamba blocks and non-zero (one KV head, `attn_k` `[2560, 128]`) on blocks 7 and 21; no block has `ffn_gate_inp`, so the FFN is dense and `IsMoE` is false. `ssm_a` is used directly in `exp(dt*A)`: the Exact golden confirms it, the converter was not read.
+- 2026-11-28: the first bypass run (`admit-arch`) threw `DivideByZeroException`: the KV head count came from the Mamba-2 array only, which is 0 here. Fixed by taking the maximum over the layer array for Mamba-1 models. The next run failed on `blk.0.ffn_gate_inp.weight`, fixed by the dense override.
+- 2026-11-28: golden (llama.cpp 36d818e16 CPU, teacher-forced), `admit-arch --golden`: PASS (Exact). `france-capital` 16 of 16, `harwick-history` 32 of 32. Mutants, one at a time, each restored and rebuilt: scalar decay gives NearTie (harwick 29 of 32); no D skip gives Diverged (harwick 23 of 32, france 13 of 16); no SiLU(z) gate gives Diverged (0 of 32, 0 of 16); RoPE on attention gives Diverged on harwick (21 of 32), france still 16 of 16. So only the long prompt catches the RoPE mutant.
+- 2026-11-28: `stingray run` failed where the bypass had passed. The loader set `IsHybridSsm` from the `ssm.*` probe, so the planner chose `CpuHybridGdn` and `CreateDense` threw "Unsupported forward pass kind 'CpuHybridGdn'". Fixed in `Core/ModelGraph.cs` (Mamba-1 is excluded from `IsHybridSsm`, as Mamba-2 and ShortConv are) and in `Engine/Architectures/CommonForwardPassFactory.cs` (Mamba-1 layers go to the dense pass). Lesson: `admit-arch` and the golden test bypass the planner, so `run` needs its own check.
+- 2026-11-28: timed CLI runs after the planner fix (`stingray -m <F16> -p "The capital of France is" -n 64 --temp 0 -g 0`, three runs): decode 6.0, 6.1, 5.8 t/s (median 6.0); prefill 5.5, 5.7, 5.5 t/s for 45 tokens, token by token. Batched Mamba-1 prefill is not written; it is the next perf item if Jamba is worked on.
+- 2026-11-28: admitted. STATUS row added; `docs/WHAT-YOU-CAN-DO.md` and `docs/00-current-work.md` no longer list Jamba as unsupported or not planned. Pushes are held under the owner's push-hold decision; this work is committed locally only.

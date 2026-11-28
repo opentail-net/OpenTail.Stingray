@@ -11,6 +11,9 @@ public enum HybridKind
     Mamba2,
     /// <summary>Gated short-convolution + attention (Liquid LFM2).</summary>
     ShortConv,
+    /// <summary>Mamba-1 selective scan (per-channel decay, dt/B/C RMS norms) + attention and MoE (Jamba); a layer is recurrent iff its
+    /// head_count_kv entry is 0. The Mamba-1 config is read from the GGUF <c>ssm.*</c> keys (ModelGraph.IsMamba1Layer).</summary>
+    Mamba1,
     /// <summary>Attention AND a Mamba-2 mixer in every layer, summed before the residual (Falcon-H1, llama.cpp falcon-h1.cpp).
     /// No layer is recurrent-only, so the layer's attention tensors and KV cache are unchanged.</summary>
     Mamba2Parallel,

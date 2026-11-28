@@ -243,6 +243,14 @@ public sealed unsafe partial class ForwardPass
                 goto AfterAttentionBlock;
             }
 
+            // Mamba-1 layer (Jamba): the Mamba-1 mixer replaces attention (its KV row stays zero).
+            if (IsMamba1Layer(layer))
+            {
+                Mamba1Step(layer, _normBuf, _hidden);
+                AppendZeroKv(layer);
+                goto AfterAttentionBlock;
+            }
+
             // LFM2 gated short-conv layer: replaces attention, then the shared residual + FFN path.
             if (_scIn is not null && IsShortConvLayer(layer))
             {

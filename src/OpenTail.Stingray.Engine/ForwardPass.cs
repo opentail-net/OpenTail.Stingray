@@ -795,6 +795,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
 
         InitMamba2(L);
         InitKda(L);
+        InitMamba1(L);
         InitShortConv(L);
 
         for (int i = 0; i < L; i++)
@@ -804,7 +805,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
             // Mamba-2 mixer layers (granitehybrid) carry ssm_* tensors instead of attn_q/k/v/output.
             bool mamba2Layer = IsMamba2Layer(i);
             // Nemotron-H MLP-only layers have no attention tensors either; its attention/Mamba layers have no FFN.
-            bool noAttnLayer = mamba2Layer || IsShortConvLayer(i) || (hp.HybridFfnOnlyLayer is { } ffo && ffo[i]);
+            bool noAttnLayer = mamba2Layer || IsShortConvLayer(i) || IsMamba1Layer(i) || (hp.HybridFfnOnlyLayer is { } ffo && ffo[i]);
             bool noFfnLayer = hp.HybridNoFfnLayer is { } nf && nf[i];
             // Gemma 4 12B global layers carry no attn_v (attention_k_eq_v): V reuses
             // the K projection, so the tensor is genuinely absent.
@@ -898,7 +899,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                     ? ResolveTensor($"blk.{i}.attn_kv_b.weight")
                     : BuildKvBFromSplit(i);
             }
-            else
+            else if (!IsMamba1Layer(i))
             {
                 _wq[i] = ResolveTensor($"blk.{i}.attn_q.weight");
                 // KV-share layers (Gemma 4 tail) don't carry their own attn_k/attn_v weights —
@@ -1365,7 +1366,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         {
             // Mamba-2 / short-conv state is updated destructively: only a full reset or a no-op keeps it consistent.
             int current = _tqKvCache?.Length ?? _kvCache.Length;
-            if (length == 0) { ResetMamba2State(); ResetShortConvState(); ResetKdaState(); }
+            if (length == 0) { ResetMamba2State(); ResetShortConvState(); ResetKdaState(); ResetMamba1State(); }
             else if (length != current)
                 throw new NotSupportedException(
                     $"ForwardPass.TruncateTo({length}): recurrent (Mamba-2 / short-conv) state cannot be partially rewound; only 0 (reset) " +
@@ -1393,6 +1394,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         ResetMamba2State();
         ResetShortConvState();
         ResetKdaState();
+        ResetMamba1State();
         if (_tqKvCache != null)
             _tqKvCache.Reset();
         else

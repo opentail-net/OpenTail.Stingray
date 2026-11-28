@@ -310,7 +310,7 @@ Each port's open boxes live in its parent. They are not copied here:
 4. **MiniMax-H3** and **Muse-Glimmer**: parents are their port plans, [MiniMax-H3](2-coverage/2026-10-03-minimax-h3-port-plan.md) and [Muse-Glimmer](2-coverage/2026-10-03-muse-glimmer-port-plan.md).
 5. **Candidate reassessment**: parent is the programme plan, Phase 4.
 
-Lower priority, not planned: AI21 Jamba, Kimi Linear, Arcee AFM, ServiceNow Apriel, Ant Ling (`bailingmoe2`), MiniMax-M2 (too large), DeepSeek-OCR v1 (no checkpoint), LTX-2.3 / 2.5 (a later campaign), ONNX shared-pipeline extraction (SenseVoice, Paraformer).
+Lower priority, not planned: Kimi Linear, Arcee AFM, ServiceNow Apriel, Ant Ling (`bailingmoe2`), MiniMax-M2 (too large), DeepSeek-OCR v1 (no checkpoint), LTX-2.3 / 2.5 (a later campaign), ONNX shared-pipeline extraction (SenseVoice, Paraformer).
 
 ### 5. Performance
 

@@ -128,6 +128,7 @@ public sealed class ArchitectureDescriptorContractTests
             "k2-horizon", // admitted 2026-11-28, CPU text generation, 1B Q8_0 (see STATUS.md)
             "arcee", // admitted 2026-11-28, CPU text generation, AFM-4.5B Q8_0 (see STATUS.md)
             "ernie4_5-moe", // admitted 2026-11-28, CPU text generation, 21B-A3B Q5_K_M (see STATUS.md)
+            "jamba", // admitted 2026-11-28, CPU text generation, F16 3B (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)
