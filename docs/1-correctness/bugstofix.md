@@ -12,6 +12,7 @@ State key: 🔴 open defect · 🟡 open investigation · 🔵 blocked on an ass
 | # | Area | State | Next action | Latest evidence |
 | --- | --- | --- | --- | --- |
 | 15 | LLaVA-NeXT AnyRes (residual) | ⚪ | 2026-11-18: still no local defect isolated. The 2026-10-18 geometry suite (16/16) and llama.cpp b10306 `mtmd-image.cpp` review agree on view selection and row-major slicing. The 2026-11-01 real-image run matched at 256×256; the 512×512 AnyRes divergence was a 0.006-nat near-tie. Pixel/per-view parity remains unverified because the available mtmd debug `preproc` reports geometry only, with no per-view pixels or embeddings. No reproducible numerical mismatch is available to fix. | Plan: `../done/15-llava-next-anyres-parity-plan.md` (Resolution) |
+| 27 | Real-model tests that return silently when the checkpoint is absent (CLAUDE.md rule 12) | 🔴 | Sweep the test projects. A broad search finds about 127 `if (...) return;` guards in 65 files; many are ordinary argument checks, so the model-file guards need picking out first. Convert each to `Assert.SkipUnless` and check the class output shows `[SKIP]`. Done so far: all real-model tests in `Tests.Core/EmbeddingTests.cs` (f42afc9a, 435c47a6). | 2026-11-29: on this machine the Core EmbeddingTests class reports 5 visible skips where it used to pass silently in 0.2 s. The sweep has not started for the other projects. |
 
 (Items 19, 20, 21, 22, 23, 24 and 25 are closed; see the resolved files.)
 
