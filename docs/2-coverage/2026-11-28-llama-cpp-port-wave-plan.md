@@ -69,7 +69,7 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
 
 ### Wave 2: larger MoE models (checkpoint sizes first; each needs a fit check)
 
-- [ ] **7. bailingmoe2** (`src/models/bailingmoe2.cpp`, 207 lines), **8. bailingmoe** (166 lines).
+- [ ] **7. bailingmoe2** (`src/models/bailingmoe2.cpp`, 207 lines), **8. bailingmoe** (166 lines). In progress 2026-11-28: scout of `inclusionAI/Ring-mini-2.0-GGUF` @ `e058bacd93ac` (MIT, arch `bailingmoe2`, about 16B total): Q8_0 17.31 GB, Q4_K_M 9.91 GB; the Q8_0 file is downloading to `E:\_models\ring-mini-2-q8`. The graph is a Qwen3-style block (fused QKV, per-head QK RMS norm, NEOX RoPE), a dense leading block, then sigmoid MoE with exp_probs_b selection and a shared expert. Our engine already has each part: the sigmoid-with-bias branch (`ForwardPass.Moe.cs` ~line 1023, which matches llama.cpp), shared experts, and the leading dense block. `BailingMoe2Architecture.cs` is NotAdmitted, the by-name NEOX entry is removed, and the facts baseline row is regenerated.
 - [x] **9. ernie4_5-moe** (ADMITTED 2026-11-28, CPU text, 21B-A3B Q5_K_M: Exact golden 16 of 16 in both cases; heavy test green with requireExact; selection bias off fails the Exact requirement; fast suite unchanged 1248/0; CLI decode 11.6–11.8 tokens/s over three 128-token runs; scout allowed) (128 lines; about 21B-A3B, about 12 GB at Q4).
 - [ ] **10. jamba** (196 lines; hybrid Mamba and MoE).
 - [ ] **11. dots1** (189 lines). Checkpoint about 142B total: likely too large; record the fit result.

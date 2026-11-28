@@ -91,5 +91,6 @@ internal static class BuiltInArchitectures
         yield return ErnieMoeArchitecture.Descriptor;
         yield return SmallThinkerArchitecture.Descriptor;
         yield return MiniCpm3Architecture.Descriptor;
+        yield return BailingMoe2Architecture.Descriptor;
     }
 }
