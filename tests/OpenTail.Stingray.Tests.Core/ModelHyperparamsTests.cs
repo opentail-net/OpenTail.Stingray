@@ -29,6 +29,80 @@ public sealed class ModelHyperparamsTests
         Assert.False(hp.HasAttnOutputBias);
     }
 
+    /// <summary>
+    /// falcon-h1 (synthetic metadata; NOT real-weight evidence, the family is NotAdmitted). Every layer keeps attention, so no layer
+    /// is a Mamba-2 replacement; the Mamba-2 mixer is marked as running beside attention in every layer.
+    /// </summary>
+    [Fact]
+    public void FalconH1_EveryLayerKeepsAttentionAndAddsAParallelMamba2Mixer()
+    {
+        var source = new ProbeTensorSource(
+            new Dictionary<string, object>
+            {
+                ["general.architecture"] = "falcon-h1",
+                ["falcon-h1.block_count"] = 2,
+                ["falcon-h1.embedding_length"] = 64,
+                ["falcon-h1.context_length"] = 512,
+                ["falcon-h1.vocab_size"] = 128,
+                ["falcon-h1.attention.head_count"] = 4,
+                ["falcon-h1.attention.head_count_kv"] = 2,
+                ["falcon-h1.attention.key_length"] = 16,
+                ["falcon-h1.rope.dimension_count"] = 16,
+                ["falcon-h1.feed_forward_length"] = 128,
+                ["falcon-h1.attention.layer_norm_rms_epsilon"] = 1e-5f,
+                ["falcon-h1.ssm.conv_kernel"] = 4,
+                ["falcon-h1.ssm.inner_size"] = 64,
+                ["falcon-h1.ssm.state_size"] = 16,
+                ["falcon-h1.ssm.time_step_rank"] = 4,
+                ["falcon-h1.ssm.group_count"] = 1,
+            },
+            new GgufTensorInfo("blk.0.ssm_in.weight", 2, [64, 152], DType.Float32, 0));
+
+        var hp = ArchitectureModelResolver.ResolveHyperparams(source);
+
+        Assert.True(hp.Mamba2ParallelWithAttention);
+        Assert.Null(hp.IsMamba2Layer);                  // no layer replaces attention
+        Assert.False(hp.IsHybridSsm);                   // not the delta-rule (GDN) family
+        Assert.NotNull(hp.Mamba2);
+        Assert.Equal(64, hp.Mamba2!.InnerSize);
+        Assert.Equal(16, hp.Mamba2.StateSize);
+        Assert.Equal(4, hp.Mamba2.NumHeads);
+    }
+
+    /// <summary>granitehybrid is unchanged: it replaces attention in its recurrent layers and is not the parallel family.</summary>
+    [Fact]
+    public void GraniteHybrid_StaysAReplacementMamba2Family_NotParallel()
+    {
+        var source = new ProbeTensorSource(
+            new Dictionary<string, object>
+            {
+                ["general.architecture"] = "granitehybrid",
+                ["granitehybrid.block_count"] = 2,
+                ["granitehybrid.embedding_length"] = 64,
+                ["granitehybrid.context_length"] = 512,
+                ["granitehybrid.vocab_size"] = 128,
+                ["granitehybrid.attention.head_count"] = 4,
+                ["granitehybrid.attention.head_count_kv"] = new List<int> { 0, 2 },
+                ["granitehybrid.attention.key_length"] = 16,
+                ["granitehybrid.rope.dimension_count"] = 16,
+                ["granitehybrid.feed_forward_length"] = 128,
+                ["granitehybrid.attention.layer_norm_rms_epsilon"] = 1e-5f,
+                ["granitehybrid.ssm.conv_kernel"] = 4,
+                ["granitehybrid.ssm.inner_size"] = 64,
+                ["granitehybrid.ssm.state_size"] = 16,
+                ["granitehybrid.ssm.time_step_rank"] = 4,
+                ["granitehybrid.ssm.group_count"] = 1,
+            },
+            new GgufTensorInfo("blk.0.ssm_in.weight", 2, [64, 152], DType.Float32, 0));
+
+        var hp = ArchitectureModelResolver.ResolveHyperparams(source);
+
+        Assert.False(hp.Mamba2ParallelWithAttention);
+        Assert.NotNull(hp.IsMamba2Layer);               // layer 0 (kv 0) is a Mamba-2 replacement
+        Assert.True(hp.IsMamba2Layer![0]);
+        Assert.False(hp.IsMamba2Layer[1]);
+    }
+
     [Fact]
     public void Qwen35Moe_PopulatesGdnConfigAndLayerTypeMask()
     {

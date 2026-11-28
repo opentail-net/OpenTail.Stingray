@@ -164,6 +164,16 @@ public sealed unsafe partial class ForwardPass
                         pNamedTicks += d;
                     }
 
+                    // Falcon-H1 (parallel): the Mamba-2 mixer reads this layer's normed input (batchNorm) before the
+                    // attention projections run; its output joins the attention output after the o-projection bias.
+                    bool ssmParallel = _m2Parallel && HasMamba2Mixer(layer);
+                    float* batchSsm = null;
+                    if (ssmParallel)
+                    {
+                        batchSsm = Alloc(N * _embDim);
+                        Mamba2Prefill(layer, batchNorm, batchSsm, N);
+                    }
+
                     // Recurrent mixer layers (Mamba-2 / LFM2 short conv) replace the attention block: batched
                     // projections, conv and scan in token order, output into batchNorm like the attention output
                     // projection. MLP-only layers (Nemotron-H) skip the mixer and run the FFN on the attn-norm output.
@@ -436,6 +446,12 @@ public sealed unsafe partial class ForwardPass
                     {
                         for (int n = 0; n < N; n++)
                             SimdKernels.AddInPlace(batchNorm + (long)n * _embDim, _bo[layer], _embDim);
+                    }
+                    if (batchSsm is not null)
+                    {
+                        // Falcon-H1 join (see ssmParallel above): attn_out + ssm_out for all N tokens.
+                        SimdKernels.AddInPlace(batchNorm, batchSsm, N * _embDim);
+                        NativeMemory.Free(batchSsm);
                     }
                     if (profPrefill)
                     {

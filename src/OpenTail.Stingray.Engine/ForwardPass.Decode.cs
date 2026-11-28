@@ -212,6 +212,11 @@ public sealed unsafe partial class ForwardPass
                 stageStart = System.Diagnostics.Stopwatch.GetTimestamp();
             }
 
+            // Falcon-H1 (parallel): the Mamba-2 mixer reads this same normed input as attention. Its output is held
+            // and added to the attention output after the o-projection (see the join before AfterAttentionBlock).
+            bool ssmParallel = _m2Parallel && HasMamba2Mixer(layer);
+            if (ssmParallel) Mamba2Step(layer, _normBuf, _m2ParOut);
+
             // Mamba-2 mixer layer (granitehybrid): replaces the whole attention block, then joins the shared
             // residual scale / residual add / FFN path below.
             if (_m2 is not null && IsMamba2Layer(layer))
@@ -479,6 +484,9 @@ public sealed unsafe partial class ForwardPass
                 DecodeProfileTimers.Add(DecodeProfileTimers.Category.OutProj, d);
                 namedTicks += d;
             }
+
+            // Falcon-H1 join: attn_out + ssm_out, both before the residual (llama.cpp falcon-h1.cpp: layer_out = attn_out + ssm_out).
+            if (ssmParallel) SimdKernels.AddInPlace(_hidden, _m2ParOut, _embDim);
 
             AfterAttentionBlock:
             // Gemma 4: post-attention RmsNorm BEFORE the residual add.

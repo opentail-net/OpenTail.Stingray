@@ -11,6 +11,9 @@ public enum HybridKind
     Mamba2,
     /// <summary>Gated short-convolution + attention (Liquid LFM2).</summary>
     ShortConv,
+    /// <summary>Attention AND a Mamba-2 mixer in every layer, summed before the residual (Falcon-H1, llama.cpp falcon-h1.cpp).
+    /// No layer is recurrent-only, so the layer's attention tensors and KV cache are unchanged.</summary>
+    Mamba2Parallel,
 }
 
 /// <summary>

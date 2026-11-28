@@ -166,7 +166,7 @@ public static class CommonForwardPassFactory
         // Mamba-2 (Granite-H, Nemotron-H) and short-conv (LFM2) hybrids are not Gated-DeltaNet: the planner routes them to
         // the dense passes, which carry their recurrent layers internally (hp.IsMamba2Layer / hp.IsShortConvLayer).
         // Found 2026-10-08: since the plan-driven migration (5c591e6a) granitehybrid crashed here with "Unsupported forward pass kind 'CpuDense'".
-        if ((hp.IsMamba2Layer is not null || hp.IsShortConvLayer is not null) && ctx.Plan.ForwardPassKind is not
+        if ((hp.IsMamba2Layer is not null || hp.IsShortConvLayer is not null || hp.Mamba2ParallelWithAttention) && ctx.Plan.ForwardPassKind is not
             (ForwardPassKind.CpuHybridGdn or ForwardPassKind.CudaHybridGdn or ForwardPassKind.VulkanHybridGdn))
             return CreateDense(ctx);
 

@@ -22,6 +22,14 @@ public sealed unsafe partial class ForwardPass
 
     private bool IsMamba2Layer(int layer) => _hp.IsMamba2Layer is { } rec && rec[layer];
 
+    /// <summary>Falcon-H1 (parallel): every layer keeps attention and also runs a Mamba-2 mixer beside it. Set in
+    /// <see cref="InitMamba2"/>; the mixer output is held in <see cref="_m2ParOut"/> and added to the attention output.</summary>
+    private bool _m2Parallel;
+    private float* _m2ParOut;
+
+    /// <summary>True when the layer carries a Mamba-2 mixer: replacing attention (granitehybrid) or beside it (Falcon-H1).</summary>
+    private bool HasMamba2Mixer(int layer) => IsMamba2Layer(layer) || _m2Parallel;
+
     /// <summary>The paged KV cache allocates each position's block on layer 0's append and tracks positions per
     /// layer, so layers without attention append a zero row. TODO(perf): skip the storage.</summary>
     private void EnsureZeroKv()
@@ -51,8 +59,9 @@ public sealed unsafe partial class ForwardPass
 
     private void InitMamba2(int numLayers)
     {
-        if (_hp.Mamba2 is not { } c || _hp.IsMamba2Layer is null) return;
+        if (_hp.Mamba2 is not { } c || (_hp.IsMamba2Layer is null && !_hp.Mamba2ParallelWithAttention)) return;
         _m2 = c;
+        _m2Parallel = _hp.Mamba2ParallelWithAttention;
         _m2In = new TensorRef[numLayers];
         _m2Out = new TensorRef[numLayers];
         _m2ConvW = new TensorRef[numLayers];
@@ -67,7 +76,7 @@ public sealed unsafe partial class ForwardPass
         int ssmState = c.NumHeads * c.HeadDim * c.StateSize;
         for (int i = 0; i < numLayers; i++)
         {
-            if (!IsMamba2Layer(i)) continue;
+            if (!HasMamba2Mixer(i)) continue;
             _m2In[i] = ResolveTensor($"blk.{i}.ssm_in.weight");
             _m2Out[i] = ResolveTensor($"blk.{i}.ssm_out.weight");
             _m2ConvW[i] = ResolveTensor($"blk.{i}.ssm_conv1d.weight");
@@ -84,6 +93,7 @@ public sealed unsafe partial class ForwardPass
         _m2Proj = Alloc(c.InProjDim);
         _m2Xbc = Alloc(c.ConvDim);
         _m2Y = Alloc(c.InnerSize);
+        if (_m2Parallel) _m2ParOut = Alloc(_embDim);
         EnsureZeroKv();
         ResetMamba2State();
     }

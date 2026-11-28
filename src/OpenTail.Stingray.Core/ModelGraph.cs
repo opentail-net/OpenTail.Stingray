@@ -413,8 +413,12 @@ public sealed record ModelHyperparams
     /// </summary>
     public GdnConfig? Gdn { get; init; }
 
-    /// <summary>Mamba-2 mixer configuration for Mamba-2 hybrids (<c>granitehybrid</c>); null otherwise.</summary>
+    /// <summary>Mamba-2 mixer configuration for Mamba-2 hybrids (<c>granitehybrid</c>) and the parallel Falcon-H1 family; null otherwise.</summary>
     public Mamba2Config? Mamba2 { get; init; }
+
+    /// <summary>True for Falcon-H1-style layers: every layer runs attention and the Mamba-2 mixer on the same normed input
+    /// and adds both outputs before the residual. <see cref="IsMamba2Layer"/> stays null for these models.</summary>
+    public bool Mamba2ParallelWithAttention { get; init; }
 
     /// <summary>Per-layer: true where the layer is a Mamba-2 mixer instead of attention (its
     /// <c>attention.head_count_kv</c> entry is 0). Null for non-Mamba-2 models.</summary>
@@ -795,9 +799,11 @@ public sealed record ModelHyperparams
         // selective scan, not delta rule. A layer is recurrent iff its head_count_kv entry is 0 (llama.cpp
         // granite-hybrid.cpp / nemotron-h.cpp is_recr_impl).
         bool isMamba2Hybrid = traits.Hybrid == HybridKind.Mamba2;
+        // Falcon-H1: attention and a Mamba-2 mixer in every layer, summed (see Mamba2ParallelWithAttention).
+        bool isMamba2Parallel = traits.Hybrid == HybridKind.Mamba2Parallel;
         // Liquid LFM2: gated short-conv layers (head_count_kv 0) + attention layers (llama.cpp lfm2.cpp).
         bool isShortConvHybrid = traits.Hybrid == HybridKind.ShortConv;
-        if (isMamba2Hybrid || isShortConvHybrid) isHybridSsm = false;
+        if (isMamba2Hybrid || isMamba2Parallel || isShortConvHybrid) isHybridSsm = false;
 
         // {arch}.block_count is the total block count in the file, which on MTP-enabled
         // models (qwen35 27B-MTP, qwen35moe-MTP) includes the MTP head blocks appended
@@ -811,6 +817,7 @@ public sealed record ModelHyperparams
         GdnConfig? gdn = null;
         Mamba2Config? mamba2 = null;
         IReadOnlyList<bool>? isMamba2Layer = null;
+        bool mamba2ParallelWithAttention = false;
         IReadOnlyList<bool>? hybridFfnOnlyLayer = null;
         IReadOnlyList<bool>? hybridNoFfnLayer = null;
         int mamba2KvHeads = 0;
@@ -828,7 +835,7 @@ public sealed record ModelHyperparams
             }
             isShortConvLayer = sc;
         }
-        if (isMamba2Hybrid && numLayers > 0)
+        if ((isMamba2Hybrid || isMamba2Parallel) && numLayers > 0)
         {
             var kvArr = GetIntArray(metadata, $"{arch}.attention.head_count_kv");
             var ffArr = GetIntArray(metadata, $"{arch}.feed_forward_length");
@@ -849,7 +856,9 @@ public sealed record ModelHyperparams
                 mamba2KvHeads = Math.Max(mamba2KvHeads, kv);
                 mamba2MaxFf = Math.Max(mamba2MaxFf, ff);
             }
-            isMamba2Layer = recurrent;
+            // Falcon-H1 layers all keep attention, so no layer replaces it; the mixer runs beside it (Mamba2ParallelWithAttention).
+            isMamba2Layer = isMamba2Parallel ? null : recurrent;
+            mamba2ParallelWithAttention = isMamba2Parallel;
             if (singleSublayer)
             {
                 hybridFfnOnlyLayer = ffnOnly;
@@ -1155,6 +1164,7 @@ public sealed record ModelHyperparams
             LayerKvHeads = layerKvHeads,
             AttentionKEqV = attentionKEqV,
             Mamba2 = mamba2,
+            Mamba2ParallelWithAttention = mamba2ParallelWithAttention,
             IsMamba2Layer = isMamba2Layer,
             HybridFfnOnlyLayer = hybridFfnOnlyLayer,
             IsShortConvLayer = isShortConvLayer,

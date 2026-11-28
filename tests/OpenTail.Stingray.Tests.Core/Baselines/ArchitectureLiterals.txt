@@ -4,13 +4,13 @@ src/OpenTail.Stingray.Cli/RunCommand.cs|1
 src/OpenTail.Stingray.Cli/StaticPlanCommand.cs|1
 src/OpenTail.Stingray.Cli/TtsEngines.cs|1
 src/OpenTail.Stingray.Core/GgufModel.cs|2
-src/OpenTail.Stingray.Core/GgufTokenizer.cs|15
+src/OpenTail.Stingray.Core/GgufTokenizer.cs|16
 src/OpenTail.Stingray.Core/HuggingFaceTokenizerSource.cs|1
 src/OpenTail.Stingray.Core/ModelArchitectureTraits.cs|12
-src/OpenTail.Stingray.Core/ModelGraph.cs|1
+src/OpenTail.Stingray.Core/ModelGraph.cs|2
 src/OpenTail.Stingray.Core/ModelPackageCapability.cs|4
 src/OpenTail.Stingray.Core/ModelPackageInspector.cs|2
-src/OpenTail.Stingray.Core/PreTokenizerPatterns.cs|30
+src/OpenTail.Stingray.Core/PreTokenizerPatterns.cs|33
 src/OpenTail.Stingray.Core/SafetensorsConfigReader.cs|5
 src/OpenTail.Stingray.Core/SafetensorsTensorSource.cs|1
 src/OpenTail.Stingray.Core/SafetensorsTextModelPackage.cs|13
