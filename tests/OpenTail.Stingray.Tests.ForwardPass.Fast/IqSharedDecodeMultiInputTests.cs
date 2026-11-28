@@ -8,6 +8,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// so every output is asserted bit-for-bit equal to the single-input production dot. Also checks the MatVec2In/MatVec4In
 /// dispatch (the parallel row sweep) against N independent MatVec calls.
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class IqSharedDecodeMultiInputTests
 {
     private const int Cols = 1024; // 4 super-blocks

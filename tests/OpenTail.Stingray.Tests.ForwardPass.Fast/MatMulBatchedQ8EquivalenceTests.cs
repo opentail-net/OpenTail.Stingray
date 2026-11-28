@@ -18,6 +18,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// per docs §7, not what this suite checks).
 /// </para>
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class MatMulBatchedQ8EquivalenceTests
 {
     // Most tests below call TryMatMulBatchedQ8 directly and never touch the

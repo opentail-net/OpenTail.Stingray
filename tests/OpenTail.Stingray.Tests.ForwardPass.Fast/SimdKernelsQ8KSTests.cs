@@ -31,6 +31,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// magnitude input case (sub-blocks with 10× different magnitudes) is the
 /// regression that pins the per-32 scale benefit.
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class SimdKernelsQ8KSTests
 {
     private static ushort HalfToUshort(Half h) =>

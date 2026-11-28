@@ -1,5 +1,6 @@
 namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 
+[Collection("Q5KFlag")]
 public sealed unsafe class SimdKernelsQ5KQ8KTests
 {
     private static byte[] BuildQ5KRow(int cols, Random random)

@@ -7,6 +7,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// Q8_K activation buffer. Mirrors the Q5_K test: a ggml-formula oracle, not another production kernel.
 /// Tolerance (declared before running): <c>2e-4 + 2e-5 * |reference|</c>, for float summation order only.
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class SimdKernelsQ2KQ3KGgmlFormulaTests
 {
     private const float AbsTol = 2e-4f, RelTol = 2e-5f;

@@ -9,6 +9,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// to catch STRUCTURAL errors (wrong block, dropped tail row, scale applied to the wrong sub-block), which show up as errors
 /// comparable to the result's own magnitude, not rounding noise.
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class MatVecSizeSweepTests
 {
     // fp16 scale fields inside one block, per format: random bytes there can be NaN/Inf, which would poison the reference.

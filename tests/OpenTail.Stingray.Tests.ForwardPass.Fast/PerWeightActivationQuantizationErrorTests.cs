@@ -7,6 +7,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// one-scale-per-256 quantizer. These are measurements, not assertions about which layout
 /// should win; results are recorded in docs/00-current-work.md.
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class PerWeightActivationQuantizationErrorTests
 {
     private const int Cols = 2048;

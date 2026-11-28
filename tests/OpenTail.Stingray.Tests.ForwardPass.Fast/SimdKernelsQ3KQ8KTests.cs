@@ -41,6 +41,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// case pins the −32 constant at zero tolerance, independent of the float
 /// reference path.
 /// </summary>
+[Collection("Q5KFlag")]
 public sealed unsafe class SimdKernelsQ3KQ8KTests
 {
     /// <summary>
