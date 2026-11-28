@@ -87,13 +87,10 @@ public sealed class EmbeddingTests(ITestOutputHelper? output = null)
     public void EmbeddingEngine_RealGgufModel_GeneratesSemanticEmbeddings()
     {
         var ggufPath = FindModelPath("models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf");
-        if (ggufPath is null)
-        {
-            // Skip when fixture is absent
-            return;
-        }
+        // A visible skip, not a silent pass (CLAUDE.md rule 12).
+        Assert.SkipUnless(ggufPath is not null, "models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf not found");
 
-        using var engine = new EmbeddingEngine(modelName: ggufPath);
+        using var engine = new EmbeddingEngine(modelName: ggufPath!);
         Assert.Equal(1024, engine.EmbeddingDimensions);
 
         var req = new EmbeddingRequest
@@ -125,12 +122,9 @@ public sealed class EmbeddingTests(ITestOutputHelper? output = null)
     public void EmbeddingEngine_RealGgufModel_SupportsMatryoshkaTruncation()
     {
         var ggufPath = FindModelPath("models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf");
-        if (ggufPath is null)
-        {
-            return;
-        }
+        Assert.SkipUnless(ggufPath is not null, "models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf not found");
 
-        using var engine = new EmbeddingEngine(modelName: ggufPath);
+        using var engine = new EmbeddingEngine(modelName: ggufPath!);
 
         var req = new EmbeddingRequest
         {
@@ -181,12 +175,9 @@ public sealed class EmbeddingTests(ITestOutputHelper? output = null)
     public void EmbeddingEngine_RealGgufModel_BatchThroughput_ExceedsSequential()
     {
         var ggufPath = FindModelPath("models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf");
-        if (ggufPath is null)
-        {
-            return;
-        }
+        Assert.SkipUnless(ggufPath is not null, "models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf not found");
 
-        using var engine = new EmbeddingEngine(modelName: ggufPath);
+        using var engine = new EmbeddingEngine(modelName: ggufPath!);
 
         string[] docs =
         [
