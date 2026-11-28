@@ -13104,7 +13104,7 @@ public static unsafe class SimdKernels
     /// <summary>
     /// Fast exp approximation for Vector256 using the standard
     /// Cephes-style range reduction + polynomial.
-    /// Max relative error ~1.5e-7 in [-87, 88].
+    /// Relative error about 1.5e-7 near zero, about 3e-6 at x = -50 to -70, under 1e-5 on [-87, 5] (measured by ExpKernelsTests).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Vector256<float> ExpApprox256(Vector256<float> x)

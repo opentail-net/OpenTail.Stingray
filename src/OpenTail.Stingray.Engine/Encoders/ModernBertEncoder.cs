@@ -208,42 +208,12 @@ public sealed unsafe class ModernBertEncoder : IDisposable
             qkv.AsSpan(t * qkvDim + 2 * h, h).CopyTo(v.AsSpan(t * h, h));
         }
 
-        Rope(q, n, nh, hd, L.Swa ? _ropeSwa : _ropeFull);
-        Rope(k, n, nh, hd, L.Swa ? _ropeSwa : _ropeFull);
+        var (cos, sin) = RopeTables(n, hd, L.Swa ? _ropeSwa : _ropeFull);
+        Rope(q, n, nh, hd, cos, sin);
+        Rope(k, n, nh, hd, cos, sin);
 
-        float scale = 1f / MathF.Sqrt(hd);
-        int half = _window / 2;
         var ctx = new float[n * h];
-        var p = new float[n];
-        for (int hh = 0; hh < nh; hh++)
-        {
-            for (int i = 0; i < n; i++)
-            {
-                var qi = q.AsSpan(i * h + hh * hd, hd);
-                float max = float.NegativeInfinity;
-                for (int j = 0; j < n; j++)
-                {
-                    if (L.Swa && Math.Abs(i - j) > half) { p[j] = float.NegativeInfinity; continue; }
-                    float s = TensorPrimitives.Dot(qi, k.AsSpan(j * h + hh * hd, hd)) * scale;
-                    p[j] = s;
-                    if (s > max) max = s;
-                }
-                float sum = 0f;
-                for (int j = 0; j < n; j++)
-                {
-                    float e = float.IsNegativeInfinity(p[j]) ? 0f : MathF.Exp(p[j] - max);
-                    p[j] = e;
-                    sum += e;
-                }
-                var outRow = ctx.AsSpan(i * h + hh * hd, hd);
-                outRow.Clear();
-                for (int j = 0; j < n; j++)
-                {
-                    if (p[j] == 0f) continue;
-                    TensorPrimitives.MultiplyAdd(v.AsSpan(j * h + hh * hd, hd), p[j] / sum, outRow, outRow);
-                }
-            }
-        }
+        Attention(q, k, v, ctx, n, L.Swa);
 
         var attn = new float[n * h];
         L.Wo.Forward(ctx, attn, n);
@@ -254,10 +224,15 @@ public sealed unsafe class ModernBertEncoder : IDisposable
 
         var up = new float[n * 2 * _ffn];
         L.Up.Forward(h2, up, n);
+        // GeGLU: act = erf-GELU(first half) * second half, row by row through the vector GELU.
         var act = new float[n * _ffn];
         for (int t = 0; t < n; t++)
-            for (int i = 0; i < _ffn; i++)
-                act[t * _ffn + i] = ErfGelu.Apply(up[t * 2 * _ffn + i]) * up[t * 2 * _ffn + _ffn + i];
+        {
+            var gate = act.AsSpan(t * _ffn, _ffn);
+            up.AsSpan(t * 2 * _ffn, _ffn).CopyTo(gate);
+            ErfGelu.InPlace(gate);
+            TensorPrimitives.Multiply(gate, up.AsSpan(t * 2 * _ffn + _ffn, _ffn), gate);
+        }
 
         var f = new float[n * h];
         L.Down.Forward(act, f, n);
@@ -265,20 +240,84 @@ public sealed unsafe class ModernBertEncoder : IDisposable
         return x;
     }
 
-    /// <summary>NEOX rotary on each head of width <paramref name="hd"/>: pairs (k, k + hd/2), angle = pos * base^(-2k/hd).</summary>
-    private static void Rope(float[] buf, int n, int heads, int hd, float ropeBase)
+    /// <summary>
+    /// Scaled dot-product attention over all heads. Per head, S = Q·Kᵀ and ctx = softmax(S · scale)·V run through
+    /// <see cref="PackedLinearF32"/> (the packed GEMM). The softmax works on the window only: on a sliding layer a key
+    /// outside <c>window / 2</c> of the query is masked (its probability is zero), as before the GEMM rewrite.
+    /// </summary>
+    private void Attention(float[] q, float[] k, float[] v, float[] ctx, int n, bool swa)
     {
-        int half = hd / 2, stride = heads * hd;
+        int h = _hidden, hd = _headDim, nh = _heads, half = _window / 2;
+        float scale = 1f / MathF.Sqrt(hd);
+        var qh = new float[n * hd];
+        var kh = new float[n * hd];
+        var vt = new float[hd * n];
+        var s = new float[n * n];
+        var oh = new float[n * hd];
+        for (int hh = 0; hh < nh; hh++)
+        {
+            for (int j = 0; j < n; j++)
+            {
+                q.AsSpan(j * h + hh * hd, hd).CopyTo(qh.AsSpan(j * hd, hd));
+                k.AsSpan(j * h + hh * hd, hd).CopyTo(kh.AsSpan(j * hd, hd));
+                for (int d = 0; d < hd; d++) vt[d * n + j] = v[j * h + hh * hd + d];
+            }
+
+            // S[i, j] = q_i · k_j: the weight is K for this head, [n keys, hd], so the output is [n queries, n keys].
+            using (var keys = new PackedLinearF32(kh, null, n, hd))
+                keys.Forward(qh, s, n);
+
+            for (int i = 0; i < n; i++)
+            {
+                int lo = swa ? Math.Max(0, i - half) : 0, hi = swa ? Math.Min(n, i + half + 1) : n;
+                var row = s.AsSpan(i * n, n);
+                var w = row.Slice(lo, hi - lo);
+                TensorPrimitives.Multiply(w, scale, w);
+                TensorPrimitives.Subtract(w, TensorPrimitives.Max(w), w);
+                ExpKernels.ExpInPlace(w);
+                TensorPrimitives.Divide(w, TensorPrimitives.Sum(w), w);
+                row.Slice(0, lo).Clear();
+                row.Slice(hi).Clear();
+            }
+
+            // ctx[i, d] = Σ_j p[i, j] · v[j, d]: the weight is Vᵀ, [hd, n keys], so the output is [n queries, hd].
+            using (var values = new PackedLinearF32(vt, null, hd, n))
+                values.Forward(s, oh, n);
+
+            for (int j = 0; j < n; j++)
+                oh.AsSpan(j * hd, hd).CopyTo(ctx.AsSpan(j * h + hh * hd, hd));
+        }
+    }
+
+    /// <summary>cos and sin of the NEOX angles, per (position, pair): angle = pos * base^(-2k/hd). Computed once per layer and shared by Q and K.</summary>
+    private static (float[] Cos, float[] Sin) RopeTables(int n, int hd, float ropeBase)
+    {
+        int half = hd / 2;
         var invFreq = new float[half];
         for (int k = 0; k < half; k++) invFreq[k] = 1f / MathF.Pow(ropeBase, 2f * k / hd);
+        var cos = new float[n * half];
+        var sin = new float[n * half];
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < half; k++)
+            {
+                float angle = i * invFreq[k];
+                cos[i * half + k] = MathF.Cos(angle);
+                sin[i * half + k] = MathF.Sin(angle);
+            }
+        return (cos, sin);
+    }
+
+    /// <summary>NEOX rotary on each head of width <paramref name="hd"/>, pairs (k, k + hd/2), with the tables from <see cref="RopeTables"/>.</summary>
+    private static void Rope(float[] buf, int n, int heads, int hd, float[] cos, float[] sin)
+    {
+        int half = hd / 2, stride = heads * hd;
         for (int i = 0; i < n; i++)
             for (int hh = 0; hh < heads; hh++)
             {
                 var v = buf.AsSpan(i * stride + hh * hd, hd);
                 for (int k = 0; k < half; k++)
                 {
-                    float angle = i * invFreq[k];
-                    float c = MathF.Cos(angle), s = MathF.Sin(angle);
+                    float c = cos[i * half + k], s = sin[i * half + k];
                     float a = v[k], b = v[k + half];
                     v[k] = a * c - b * s;
                     v[k + half] = b * c + a * s;

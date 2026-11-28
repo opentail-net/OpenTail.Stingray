@@ -13,41 +13,16 @@ namespace OpenTail.Stingray.Engine.Encoders;
 /// </summary>
 public sealed class ModernBertEmbeddingPipeline : IEmbeddingPipeline
 {
-    private readonly GgufModel _model;
-    private readonly GgufTokenizer _tokenizer;
-    private readonly ModernBertEncoder _encoder;
-    private readonly int _bos, _eos;
+    private readonly ModernBertCheckpoint _checkpoint;
 
-    public string ModelName { get; }
-    public int EmbeddingDimensions => _encoder.HiddenSize;
+    public string ModelName => _checkpoint.Name;
+    public int EmbeddingDimensions => _checkpoint.Encoder.HiddenSize;
     public PoolingType DefaultPooling => PoolingType.Mean;
 
-    private ModernBertEmbeddingPipeline(string name, GgufModel model, GgufTokenizer tokenizer, ModernBertEncoder encoder, int bos, int eos)
-    {
-        ModelName = name;
-        _model = model;
-        _tokenizer = tokenizer;
-        _encoder = encoder;
-        _bos = bos;
-        _eos = eos;
-    }
+    private ModernBertEmbeddingPipeline(ModernBertCheckpoint checkpoint) => _checkpoint = checkpoint;
 
     /// <summary>Loads the pipeline from a GGUF file. The caller disposes the result.</summary>
-    public static ModernBertEmbeddingPipeline Load(string path)
-    {
-        var model = GgufModel.Open(path);
-        try
-        {
-            var tokenizer = GgufTokenizer.FromGgufModel(model);
-            var encoder = ModernBertEncoder.Load(model);
-            return new ModernBertEmbeddingPipeline(Path.GetFileName(path), model, tokenizer, encoder, tokenizer.BosTokenId, tokenizer.EosTokenId);
-        }
-        catch
-        {
-            model.Dispose();
-            throw;
-        }
-    }
+    public static ModernBertEmbeddingPipeline Load(string path) => new(ModernBertCheckpoint.Open(path));
 
     /// <summary>Frames one text as <c>[BOS] tokens [EOS]</c>, cutting the text tokens so the result fits the model's context.</summary>
     public static int[] Frame(IReadOnlyList<int> core, int bos, int eos, int maxLength)
@@ -71,18 +46,14 @@ public sealed class ModernBertEmbeddingPipeline : IEmbeddingPipeline
         int tokens = 0;
         for (int i = 0; i < request.Inputs.Count; i++)
         {
-            var ids = Frame(_tokenizer.Encode(request.Inputs[i]), _bos, _eos, _encoder.MaxSequenceLength);
+            var ids = Frame(_checkpoint.Tokenizer.Encode(request.Inputs[i]), _checkpoint.Bos, _checkpoint.Eos, _checkpoint.Encoder.MaxSequenceLength);
             tokens += ids.Length;
-            var v = _encoder.Pool(ids);
+            var v = _checkpoint.Encoder.Pool(ids);
             if (request.Normalize) TensorPrimitives.Divide(v, MathF.Sqrt(TensorPrimitives.SumOfSquares(v)), v);
             data.Add(new EmbeddingData { Index = i, Vector = v });
         }
         return new EmbeddingResult(ModelName, data, tokens, tokens);
     }
 
-    public void Dispose()
-    {
-        _encoder.Dispose();
-        _model.Dispose();
-    }
+    public void Dispose() => _checkpoint.Dispose();
 }

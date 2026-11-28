@@ -15,42 +15,17 @@ public sealed class ModernBertRerankPipeline : IRerankerPipeline
 {
     private const int SpecialTokensPerPair = 3; // [BOS], [EOS] after the query, [EOS] after the document
 
-    private readonly GgufModel _model;
-    private readonly GgufTokenizer _tokenizer;
-    private readonly ModernBertEncoder _encoder;
-    private readonly int _bos, _eos;
+    private readonly ModernBertCheckpoint _checkpoint;
 
-    public string ModelName { get; }
+    public string ModelName => _checkpoint.Name;
 
     /// <summary>The longest framed pair the model takes (<c>context_length</c>).</summary>
-    public int MaxSequenceLength => _encoder.MaxSequenceLength;
+    public int MaxSequenceLength => _checkpoint.Encoder.MaxSequenceLength;
 
-    private ModernBertRerankPipeline(string name, GgufModel model, GgufTokenizer tokenizer, ModernBertEncoder encoder, int bos, int eos)
-    {
-        ModelName = name;
-        _model = model;
-        _tokenizer = tokenizer;
-        _encoder = encoder;
-        _bos = bos;
-        _eos = eos;
-    }
+    private ModernBertRerankPipeline(ModernBertCheckpoint checkpoint) => _checkpoint = checkpoint;
 
     /// <summary>Loads the reranker from a GGUF file. The caller disposes the result.</summary>
-    public static ModernBertRerankPipeline Load(string path)
-    {
-        var model = GgufModel.Open(path);
-        try
-        {
-            var tokenizer = GgufTokenizer.FromGgufModel(model);
-            var encoder = ModernBertEncoder.Load(model);
-            return new ModernBertRerankPipeline(Path.GetFileName(path), model, tokenizer, encoder, tokenizer.BosTokenId, tokenizer.EosTokenId);
-        }
-        catch
-        {
-            model.Dispose();
-            throw;
-        }
-    }
+    public static ModernBertRerankPipeline Load(string path) => new(ModernBertCheckpoint.Open(path));
 
     /// <summary>Frames one pair as <c>[BOS] query [EOS] doc [EOS]</c>, truncating to <paramref name="maxLength"/> (see the class summary).</summary>
     public static int[] Frame(IReadOnlyList<int> query, IReadOnlyList<int> doc, int bos, int eos, int maxLength)
@@ -74,14 +49,15 @@ public sealed class ModernBertRerankPipeline : IRerankerPipeline
 
     private (float[] Scores, int Tokens) ScoreAndCount(string query, IReadOnlyList<string> documents)
     {
-        var q = _tokenizer.Encode(query);
+        var tokenizer = _checkpoint.Tokenizer;
+        var q = tokenizer.Encode(query);
         var scores = new float[documents.Count];
         int tokens = 0;
         for (int i = 0; i < documents.Count; i++)
         {
-            var framed = Frame(q, _tokenizer.Encode(documents[i]), _bos, _eos, MaxSequenceLength);
+            var framed = Frame(q, tokenizer.Encode(documents[i]), _checkpoint.Bos, _checkpoint.Eos, MaxSequenceLength);
             tokens += framed.Length;
-            scores[i] = _encoder.Score(framed);
+            scores[i] = _checkpoint.Encoder.Score(framed);
         }
         return (scores, tokens);
     }
@@ -99,9 +75,5 @@ public sealed class ModernBertRerankPipeline : IRerankerPipeline
         return new RerankResult(ModelName, ranked, tokens);
     }
 
-    public void Dispose()
-    {
-        _encoder.Dispose();
-        _model.Dispose();
-    }
+    public void Dispose() => _checkpoint.Dispose();
 }

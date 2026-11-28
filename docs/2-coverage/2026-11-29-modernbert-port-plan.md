@@ -52,7 +52,23 @@ Tensors (138; weights F16, norms F32): `token_embd` [768, 50368], `token_embd_no
   - M7 BOS missing from the framed input: golden, three tests (both queries and the framing test).
   The golden is therefore the only test that catches RoPE and the GELU variant. That is accepted; the gap is recorded here, not hidden.
 - [x] 9. Timed rerank (3 runs, median). Done 2026-11-29. Ours: `stingray rerank -m <gguf> -f <four documents>`, the CLI stopwatch covers the rerank call only (model load excluded), 453 tokens, three fresh processes: 1590, 1672 and 1712 ms, median 1672 ms. Reference: llama-server 36d818e16 on the same file, CPU, after one unrecorded warm-up request, three `/v1/rerank` requests on the same body: 0.259, 0.256 and 0.282 s, median 0.259 s. By median the port is about 6.5 times slower. Threads were not pinned on either side, so this is a rough figure. The CLI label fix (`Cross-Encoder`) was checked in the same run. The STATUS row was added after these runs (🟢 🔬 CPU, Notes give the speed gap).
-- [ ] 10. Performance pass and DRY pass (CLAUDE.md rule 7). Open: the port is not finished until both are done. The starting measurement is the 6.5x gap above; a change is kept only if a measured run is faster.
+- [ ] 10. Performance pass and DRY pass (CLAUDE.md rule 7). Open: the port is not finished until both are done. The starting measurement is the 6.5x gap above; a change is kept only if a measured run is faster. Status 2026-11-29: DRY pass done (step 10b); performance round 1 done (step 10a); the box stays open for the items under "Still open" below.
+  - 10a. Performance, round 1 (done 2026-11-29). Measured in one session: Release CLI, five fresh processes per row, the CLI stopwatch around the call only (model load excluded), 410 tokens for embed and 453 for rerank, threads not pinned on either side. llama-server 36d818e16 on the same file, CPU, one unrecorded warm-up, five timed requests. Scores and vectors checked after each change (golden tests green after the attention, GELU and exp changes; max component drift from the start 5.2e-8 on the embedding vectors).
+
+    | Step | Embed median (range) | Rerank median (range) |
+    |---|---|---|
+    | Start (f3a10d99, before the pass) | 1550 ms (1522–1658) | 1660 ms (1602–1784) |
+    | 1. Attention per head as the packed GEMM (S = QKᵀ, ctx = PV), softmax over the window only | 948 ms (883–987) | not measured |
+    | 2. Rope cos/sin tables once per layer (output byte-identical) | 891 ms (841–937) | not measured |
+    | 3. GeGLU erf-GELU through `ErfGelu.InPlace` (AVX2) | 752 ms (707–822) | not measured |
+    | 4. Softmax exp through `ExpKernels.ExpInPlace` (`TensorPrimitives.Exp` measured about 7 ns per element) | 580 ms (567–596) | 655 ms (633–691) |
+    | 10b. DRY: `ModernBertCheckpoint` shared by both pipelines (output byte-identical) | 584 ms (562–630) | 654 ms (618–664) |
+    | llama-server 36d818e16 (same session) | 236 ms (227–247) | 266 ms (252–289) |
+
+    Left after round 1: about 2.5 times the reference on both paths. The embed profile before step 4 (instrumented build, not kept) put about 300 ms of the 580 in the packed GEMMs (QKV with its norm about 120, GeGLU up about 80, Wo about 40, down about 45), so the shared `PackedSgemmF32` kernel is the largest remaining cost. Attention copies (per-head K and Vᵀ, about 35 ms) and the double-precision LayerNorm (two per layer) are smaller items.
+  - 10c. Finding: `ExpApprox256`'s comment said relative error about 1.5e-7 on [-87, 88]. `ExpKernelsTests` measured about 2.8e-6 at x ≈ -52 and 3.4e-6 at x ≈ -71, so the comment was corrected (`SimdKernels.cs`, doc only). The softmax error that reaches the output is far below the golden tolerance (max drift 5.2e-8). `Mamba1Kernels.cs` quotes the same 1.5e-7 figure; not changed here.
+  - 10b. DRY (done 2026-11-29): the GGUF load, the tokenizer and encoder load, the failure cleanup and the dispose were duplicated in `ModernBertRerankPipeline` and `ModernBertEmbeddingPipeline`. Moved to `ModernBertCheckpoint` (internal). The public API is unchanged; the embed output is byte-identical to the pre-DRY build.
+  - Still open (blocks ticking this box): (i) the shared `PackedSgemmF32` kernel, which other models also use, so any change there needs their goldens; (ii) LayerNorm in double precision, scalar, two per layer; (iii) the per-head copies in `Attention`. Each is kept only if a measured run is faster.
 
 ## Open items
 
