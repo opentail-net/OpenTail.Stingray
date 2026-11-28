@@ -1,0 +1,65 @@
+# Jamba (Mamba-1 hybrid): port plan
+
+Status: reading done 2026-11-28; download in progress; implementation not started. Wave plan: a new item (after 22, bailingmoe3).
+
+## Goal and checkpoint
+
+- Checkpoint: `ai21labs/AI21-Jamba-Reasoning-3B-GGUF` @ `462e08a43c3c32f6b8b85f79ff0796e484d7b65a` (Apache-2.0, arch `jamba`). Files: `jamba-reasoning-3b-F16.gguf` (6.40 GB), `jamba-reasoning-3b-Q4_K_M.gguf` (1.93 GB). No Q8_0 in the repo; the F16 file is the first golden target (exact evidence without K-quant numerics).
+- Downloading to `E:\_models\jamba3b-f16` (SHA-256 check by `pull`).
+- Oracle: llama.cpp at `36d818e16` (`examples/llama.cpp/llama.cpp/build-cpu-evalcb`).
+- Done when: a short and a long teacher-forced F16 golden are both Exact, mutation checks fail, descriptor Admitted with a STATUS row. Until then NotAdmitted (CLAUDE.md rule 14).
+
+## Contracts this must satisfy (llama.cpp 36d818e16)
+
+- **Layer kinds:** `hparams.is_recr_impl[i] = (n_head_kv(i) == 0)` (`src/models/jamba.cpp`, load). Recurrent layers run Mamba-1; the others run attention.
+- **Per layer** (`jamba.cpp` graph): `cur = attn_norm(inpL)` (RMS); then Mamba-1 (recurrent) or attention; `ffn_inp = inpL + cur`; `cur = ffn_norm(ffn_inp)` (RMS); FFN; `l_out = ffn_inp + cur`.
+- **Attention layers:** `build_qkv` (standard GQA, no bias known), **no RoPE** ("No RoPE :)" in the source), no QK norm, `kq_scale = 1/sqrt(head_dim)`, `wo` (no bias).
+- **FFN:** if `ffn_gate_inp` exists, MoE: `build_moe_ffn` with **softmax** gating (`LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX`), `norm_w = false`, `expert_weights_scale` from the GGUF. Otherwise dense SiLU (`gate`, `up`, `down`).
+- **Mamba-1 layer** (`src/models/mamba-base.cpp` `build_mamba_layer`, lines 9–140), with d_inner = `ssm.inner_size`, d_state = `ssm.state_size`, dt_rank = `ssm.time_step_rank`, d_conv = `ssm.conv_kernel`:
+  1. `xz = ssm_in · x` (`[2*d_inner]`); `x` = first d_inner, `z` = second.
+  2. Causal depthwise conv on `x` over `d_conv` (state `d_conv-1`), **plus a bias** (`ssm_conv1d.bias`), then **SiLU**.
+  3. `x_db = ssm_x · x` (`[dt_rank + 2*d_state]`): `dt` = first dt_rank, `B` = next d_state, `C` = last d_state.
+  4. **RMS norms** (Jamba only, `ssm_dt_norm`, `ssm_b_norm`, `ssm_c_norm`): `dt = RMS(dt)`, `B = RMS(B)`, `C = RMS(C)`.
+  5. `dt = ssm_dt · dt + ssm_dt.bias` (`[d_inner]`).
+  6. **Selective scan** (`ggml_ssm_scan`, CPU branch for per-element decay, `ggml/src/ggml-cpu/ops.cpp` ~line 10303): per channel `i` (head_dim 1, n_head = d_inner) and state element `k`: `dtp = softplus(dt_i)`; `dA = exp(dtp * A[i, k])` (`ssm_a` is `[d_state, d_inner]`); `s[i,k] = dA * s[i,k] + (x_i * dtp) * B[k]`; `y_i = sum_k s[i,k] * C[k]`.
+  7. `y = y + x * ssm_d` (`ssm_d` `[d_inner]`, D skip on the post-conv `x`).
+  8. Gate: `y = silu(z) * y` (`ggml_swiglu_split(z, y)`), then `ssm_out · y` (`[d_inner -> n_embd]`).
+  - State per layer: conv `(d_conv-1) x d_inner`; ssm `d_state x d_inner`, updated in place.
+- **Output:** `output_norm` (RMS), `output` (lm head). No logit scale.
+- **Shapes (from `jamba.cpp` load, to confirm in step 3):** `ssm_in` `{n_embd, 2*d_inner}`; `ssm_conv1d` `{d_conv, d_inner}` (+ bias `{d_inner}`); `ssm_x` `{d_inner, dt_rank + 2*d_state}`; `ssm_dt_norm` `{dt_rank}`; `ssm_b_norm` / `ssm_c_norm` `{d_state}`; `ssm_dt` `{dt_rank, d_inner}` (+ bias `{d_inner}`); `ssm_a` `{d_state, d_inner}`; `ssm_d` `{d_inner}`; `ssm_out` `{d_inner, n_embd}`.
+
+## Reuse map
+
+| Need | Existing | Status |
+|---|---|---|
+| Causal depthwise conv + state | `GdnKernels.CausalDepthwiseConv1dDecode` (tap k=0 oldest; no bias; no activation) | reuse; add the bias and SiLU as separate steps. The Ling conv taps needed a transpose from the GGUF `[kernel, 1, channels]` layout (taps fastest); check the Jamba `ssm_conv1d` layout (`{d_conv, d_inner}`) at load |
+| RMS norm | `FastNorm` / `SimdKernels.RmsNorm` | reuse |
+| Mamba-2 mixer pattern (per-layer state, init, reset, decode hook, prefill exclusion) | `ForwardPass.Mamba2.cs`, `ForwardPass.Kda.cs` | pattern to mirror (a new partial file) |
+| Selective scan | Mamba-2 scan inside `Mamba2Mix` (per-head scalar decay) | **not reusable**: Mamba-1 has a per-(channel, state) decay `A[i,k]` and no per-head scalar. Write `Mamba1Kernels.Scan` |
+| MoE softmax, dense SiLU FFN, attention GQA | `ForwardPass.Moe.cs`, dense FFN, `Decode` attention | reuse; attention needs no RoPE (`NoRopeLayerStep` exists; confirm its semantics) |
+| Hybrid per-layer dispatch and zero-KV append | Mamba-2 and KDA hooks in `ForwardPass.Decode.cs` | reuse |
+
+## Steps
+
+- [x] **1. Read llama.cpp** (`jamba.cpp`, `mamba-base.cpp` `build_mamba_layer`, ggml scan Mamba-1 branch). Done 2026-11-28.
+- [~] **2. Download the F16 checkpoint** to `E:\_models\jamba3b-f16` (in progress 2026-11-28; 5.96 GiB).
+- [ ] **3. Metadata and tensors.** `list-metadata` and `list-tensors`: layer pattern (`head_count_kv` per layer), `ssm.*` keys, expert counts and the expert period, tensor shapes of `ssm_conv1d`, `ssm_a`, `ssm_x`, `ssm_dt`, `ssm_dt.bias`, bias presence on attention, RoPE dims. Confirm each "to verify" item before coding.
+- [x] **4. `Mamba1Kernels` (CPU)** (done 2026-11-28: `Mamba1Kernels.SelectiveScan` and `Softplus`; `Mamba1ScanTests` 4 of 4; scalar-decay mutant fails 3 of 4). Original step text: the conv-with-bias-and-SiLU step is a small helper; the scan (per channel, per state element, the equations above) with a naive double-precision reference test over several shapes (`d_inner`, `d_state`, tokens), varying `A` and `dt`. Mutation: scalar decay (`A[i,0]` for all k) must fail; a missing softplus must fail.
+- [ ] **5. Mamba-1 mixer** (`ForwardPass.Mamba1.cs`): ssm_in split, conv (bias, SiLU), ssm_x split, dt/B/C RMS norms, ssm_dt with bias, the scan, D skip, SiLU(z) gate, ssm_out. Per-layer conv and ssm state; reset; decode hook; batched prefill excluded (token by token).
+- [ ] **6. Attention without RoPE** for the attention layers (`NoRopeLayerStep` or an explicit flag; check the decode path's use of `NoRopeLayerStep`). Test: the attention layers' RoPE is off.
+- [ ] **7. Engine wiring:** per-layer kind from `head_count_kv` (zero means Mamba-1), zero-KV append on Mamba layers, `HasRecurrentState` includes Mamba-1 (no partial rewind, token-by-token prefill), MoE softmax with `norm_w` false.
+- [ ] **8. Descriptor** `JambaArchitecture` (NotAdmitted, `Id` `jamba`), registered; facts and literal baselines regenerated with the reason recorded.
+- [ ] **9. Goldens (F16, llama-server 36d818e16):** short prompt `The capital of France is` (16 tokens) and the 158-token Harwick passage (32 tokens). `admit-arch --golden` on the merged file.
+- [ ] **10. Mutation checks on the golden:** scalar decay in the scan, no D skip, no SiLU(z) gate, RoPE on attention. Each must change the verdict.
+- [ ] **11. Admission** only if both cases are Exact (else NotAdmitted, recorded under the owner's near-tie decision): STATUS row, descriptor Admitted, snapshot, timed CLI runs (3 runs, median).
+
+## Open questions (resolve in step 3, do not assume)
+
+- Whether `ssm_conv1d.bias` and attention biases are present, and the exact `ssm_conv1d` layout (`{d_conv, d_inner}` in llama; confirm the GGUF dims order).
+- The `head_count_kv` array and whether it marks the Mamba layers as 0.
+- The MoE layer rule (`ffn_gate_inp` presence) and the expert count/used.
+- Whether `ssm_a` is stored as `-exp(...)` already (llama uses `A` directly in `exp(dt*A)`; the GGUF converter's sign convention decides the sign of the decay).
+
+## Log
+
+- 2026-11-28: scout `ai21labs/AI21-Jamba-Reasoning-3B-GGUF` (arch `jamba`, Apache-2.0): F16 6.40 GB, Q4_K_M 1.93 GB, no Q8_0. Engine has no Mamba-1 path (`grep` for `build_mamba_layer`, `ssm_x`, `selective_scan` found nothing in `src`); the Mamba-2 scan is a per-head scalar decay.
