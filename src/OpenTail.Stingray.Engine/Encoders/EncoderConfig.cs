@@ -50,6 +50,12 @@ public sealed record EncoderConfig
     /// <summary>JinaBERT v2 ALiBi maximum bias (llama.cpp <c>f_max_alibi_bias</c>, 8 in its loader; the GGUF stores no key for it). 0 when unused.</summary>
     public float AlibiMaxBias { get; init; }
 
+    /// <summary>
+    /// The plain (non-gated) FFN's GELU: <c>true</c> for the tanh form (ggml <c>gelu</c>, llama.cpp's GGUF BERT graph), <c>false</c> for the
+    /// erf form (the HF BERT checkpoints, whose ONNX references the HF path is verified against). Gated FFNs (nomic, jina) carry their own form.
+    /// </summary>
+    public bool GeluTanh { get; init; }
+
     public int HeadDim => HiddenSize / NumHeads;
 
     /// <summary>Longest input the position scheme takes.</summary>
@@ -122,6 +128,8 @@ public sealed record EncoderConfig
             LayerNormEps = eps,
             HiddenAct = "gelu",
             PositionOffset = 0,
+            // llama.cpp's BERT graph applies ggml_gelu (the tanh form); the HF checkpoints (FromFile) use the erf form.
+            GeluTanh = true,
         };
     }
 

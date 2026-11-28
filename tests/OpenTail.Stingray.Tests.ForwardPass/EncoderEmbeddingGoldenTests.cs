@@ -49,6 +49,15 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
     public void JinaBertV2_F16_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("jina-bert-v2.f16.embedding.json", maxAbsDiff: 4e-5, minCosine: 0.9999);
 
     /// <summary>
+    /// Named entry for the GGUF <c>bert</c> family (bge-small-en-v1.5, F16, CompendiumLabs revision d32f8c04, CLS pooling, MIT). llama.cpp's
+    /// BERT graph uses the tanh GELU, so the GGUF loader selects it (<see cref="EncoderConfig.GeluTanh"/>); the HF path keeps erf. With the erf
+    /// form the first text differs by 3.4e-4 (over this bound). The bound is the nomic F16 bound: the remaining 3.6e-5 to 5.7e-5 is the F16
+    /// reference's own noise, the same size as the nomic F16 golden.
+    /// </summary>
+    [Fact]
+    public void BertGguf_BgeSmall_F16_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("bert-bge-small.f16.embedding.json", maxAbsDiff: 1e-4, minCosine: 0.9999);
+
+    /// <summary>
     /// Jina Q8_0 tolerance: the reference's own Q8_0 gap (its Q8_0 output against its F16 output on the same texts) is maxAbs 0.0032 and
     /// cosine 0.99966 (plan step 8). Our Q8 output sits at that same distance from the Q8 reference, so the bound is that gap with a margin.
     /// </summary>

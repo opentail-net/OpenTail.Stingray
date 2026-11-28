@@ -74,6 +74,7 @@ public sealed class EncoderConfigGgufTests
         Assert.Equal(512, c.MaxPositions);
         Assert.Equal("gelu", c.HiddenAct);
         Assert.Equal(0f, c.RopeTheta);
+        Assert.True(c.GeluTanh);            // llama.cpp's BERT graph: ggml_gelu (tanh form)
     }
 
     [Fact]

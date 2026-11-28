@@ -29,6 +29,7 @@ public sealed class TransformerEncoder : IDisposable
     private readonly float[]? _relBias;   // MPNet: [buckets, heads]
     private readonly float[]? _ropeInvFreq; // NomicBERT: [headDim / 2]
     private readonly float[]? _alibiSlopes; // JinaBERT v2: [heads], the ALiBi slope per head (bias = -slope · |i - j|)
+    private readonly bool _geluTanh;        // the plain FFN's GELU form (EncoderConfig.GeluTanh)
     private readonly Layer[] _layers;
 
     public EncoderConfig Config { get; }
@@ -65,6 +66,7 @@ public sealed class TransformerEncoder : IDisposable
         _embLnB = lnB;
         _relBias = relBias;
         _layers = layers;
+        _geluTanh = config.GeluTanh;
         if (config.Family == EncoderFamily.NomicBert)
         {
             int half = config.HeadDim / 2;
@@ -326,6 +328,8 @@ public sealed class TransformerEncoder : IDisposable
                     GeluTanhInPlace(gate);                       // gelu_tanh(gate) * up (ggml geglu_split)
                     TensorPrimitives.Multiply(gate, up, o);
                 });
+            else if (_geluTanh)
+                Parallel.For(0, t, r => GeluTanhInPlace(ffn.AsSpan(r * inter, inter)));
             else
                 Parallel.For(0, t, r => ErfGelu.InPlace(ffn.AsSpan(r * inter, inter)));
             layer.Ffn2.Forward(act, tmp, t);
