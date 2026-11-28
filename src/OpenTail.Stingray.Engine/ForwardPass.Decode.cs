@@ -168,6 +168,8 @@ public sealed unsafe partial class ForwardPass
             int layerKv = _hp.LayerKvHeads is { } lkv ? lkv[layer] : _numKvHeads;
             // Per-layer query head count (Laguna-XS: 48 full / 64 SWA); the model-level count otherwise.
             int layerHeads = _layerNumHeads is { } lnh ? lnh[layer] : _numHeads;
+            // Per-layer feed-forward width (OpenELM); the model-level maximum otherwise. The FFN below reads _intermDim.
+            if (_layerIntermDim is { } lfd) _intermDim = lfd[layer];
             int qDimL = layerHeads * layerHd;
             int kvDimL = layerKv * layerHd;
             int kvSrc = _layerKvSrc is not null ? _layerKvSrc[layer] : -1;
@@ -280,11 +282,11 @@ public sealed unsafe partial class ForwardPass
             }
 
             // Q projection always runs on the active layer's weights.
-            // For per-layer head_dim models the trailing bytes of _q/_k/_v are stale
+            // For per-layer head_dim or per-layer KV-head models the trailing bytes of _q/_k/_v are stale
             // from a wider prior layer; zero them so subsequent Attention reads (which
             // stride by the active layerHd) don't pick up garbage on heads beyond
             // numHeads*layerHd, and KV cache pages don't carry inter-layer pollution.
-            if (_layerHeadDim is not null)
+            if (_layerHeadDim is not null || _hp.LayerKvHeads is not null)
             {
                 int qBytes = _numHeads * _maxHeadDim;
                 int kvBytes = _numKvHeads * _maxHeadDim;
@@ -418,10 +420,10 @@ public sealed unsafe partial class ForwardPass
             // Store K, V in cache. KV-share layers don't append — the source layer's
             // cache slot is shared via effLayer in the Attention call below.
             // PagedKvCache.Append requires exactly cache.KvDim floats; for per-layer
-            // head_dim models the trailing (KvDim - kvDimL) floats were just zeroed.
+            // head_dim or per-layer KV-head models the trailing (KvDim - kvDimL) floats were just zeroed.
             if (!kvShared)
             {
-                int appendLen = _layerHeadDim is not null ? _kvCache.KvDim : kvDimL;
+                int appendLen = _layerHeadDim is not null || _hp.LayerKvHeads is not null ? _kvCache.KvDim : kvDimL;
                 if (_tqKvCache != null)
                 {
                     _tqKvCache.Append(layer,

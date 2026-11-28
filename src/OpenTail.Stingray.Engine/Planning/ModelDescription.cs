@@ -103,6 +103,18 @@ public sealed record ModelDescription(
         return new ModelDescription(identity, semantics, capabilities, resources, facts, primaryPath);
     }
 
+    /// <summary>Why a model must stay on the CPU forward pass, or null when the GPU passes may run it. The Vulkan dense pass
+    /// sizes one feed-forward width for the whole model, so a model with per-layer widths (OpenELM) is CPU-only; the Gemma 4
+    /// parallel MoE is CPU-only for the same reason.</summary>
+    private static string? CpuOnlyReasonFor(ModelHyperparams hp)
+    {
+        if (hp.ParallelDenseMoe)
+            return "the Gemma 4 mixture-of-experts layers (dense FFN plus fused-expert FFN in parallel) are implemented on the CPU forward pass only";
+        if (hp.LayerIntermediateDim is not null)
+            return "per-layer feed-forward widths are implemented on the CPU forward pass only (the GPU dense pass sizes one width per model)";
+        return null;
+    }
+
     private static ModelPlanningFacts BuildPlanningFacts(GgufModel gguf, ModelHyperparams hp, string? rawArch)
     {
         var tokenEmbd = gguf.FindTensor("token_embd.weight");
@@ -172,7 +184,7 @@ public sealed record ModelDescription(
             HasHybridGdnLayers = hp.IsHybridSsm,
             HasCpuHybridGdnPass = hp.IsHybridSsm,
             IsGemma4 = hp.LayerHeadDim is not null,
-            CpuOnlyReason = hp.ParallelDenseMoe ? "the Gemma 4 mixture-of-experts layers (dense FFN plus fused-expert FFN in parallel) are implemented on the CPU forward pass only" : null,
+            CpuOnlyReason = CpuOnlyReasonFor(hp),
             HasLayerHeadDim = hp.LayerHeadDim is not null,
             HasAttnBias = hp.HasAttnBias,
             HasQkNorm = hp.HasQkNorm,
@@ -245,7 +257,7 @@ public sealed record ModelDescription(
             HasHybridGdnLayers = hp.IsHybridSsm,
             HasCpuHybridGdnPass = hp.IsHybridSsm,
             IsGemma4 = hp.LayerHeadDim is not null,
-            CpuOnlyReason = hp.ParallelDenseMoe ? "the Gemma 4 mixture-of-experts layers (dense FFN plus fused-expert FFN in parallel) are implemented on the CPU forward pass only" : null,
+            CpuOnlyReason = CpuOnlyReasonFor(hp),
             HasLayerHeadDim = hp.LayerHeadDim is not null,
             HasAttnBias = hp.HasAttnBias,
             HasQkNorm = hp.HasQkNorm,

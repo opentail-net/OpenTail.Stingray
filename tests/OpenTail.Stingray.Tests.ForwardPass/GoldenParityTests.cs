@@ -122,6 +122,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Mamba_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("mamba.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for OpenELM-270M (mradermacher/OpenELM-270M-GGUF at a7c55ba8, Q8_0; llama.cpp 36d818e16): layerwise scaling (query heads 12/16/20,
+    /// KV heads 3/4/5 and FFN width 768 to 5120, all per layer), NeoX RoPE, QK RMSNorm, tied output. Teacher-forced, a short and a long prompt, both exact.
+    /// </summary>
+    [Fact]
+    public void OpenElm_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("openelm.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>

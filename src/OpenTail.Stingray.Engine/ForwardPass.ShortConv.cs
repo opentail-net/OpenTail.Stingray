@@ -38,10 +38,12 @@ public sealed unsafe partial class ForwardPass
 
     /// <summary>True when the batched trunk can run this model: no recurrent state, or the batched recurrent path is on
     /// (not with the TurboQuant cache, whose sibling trunk has no recurrent layers).</summary>
-    private bool RecurrentBatchedPrefillApplies => !HasRecurrentState ||
+    // Models with per-layer feed-forward widths (OpenELM) run the per-token trunk, which sets _intermDim per layer; the batched trunk
+    // uses one width for every layer, so it is off for them.
+    private bool RecurrentBatchedPrefillApplies => _layerIntermDim is null && (!HasRecurrentState ||
         (!_kda && RecurrentBatchedPrefillEnabled
             && (!(_hp.IsMoE && _hp.IsShortConvLayer is not null) || Lfm2MoeBatchedPrefillEnabled)
-            && _tqKvCache is null);
+            && _tqKvCache is null));
 
     private void InitShortConv(int numLayers)
     {

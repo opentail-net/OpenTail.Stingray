@@ -23,6 +23,11 @@ public sealed record ModelHyperparams
     public int NumKvHeads { get; init; }
     public int IntermediateDim { get; init; }
 
+    /// <summary>Per-layer feed-forward widths (layerwise scaling), or null when every layer shares
+    /// <see cref="IntermediateDim"/>. Set by the architecture descriptor, not by the generic reader: the generic reader keeps
+    /// <see cref="IntermediateDim"/> as before, so other families' arrays are unchanged.</summary>
+    public IReadOnlyList<int>? LayerIntermediateDim { get; init; }
+
     /// <summary>
     /// Attention head dimension. For most models this equals EmbeddingDim / NumHeads,
     /// but some architectures (e.g. Qwen3-MoE) use a larger head dim stored in

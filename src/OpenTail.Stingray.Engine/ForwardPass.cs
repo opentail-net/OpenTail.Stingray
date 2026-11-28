@@ -131,7 +131,10 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     private readonly int _numHeads;
     private readonly int _numKvHeads;
     private readonly int _headsPerKvGroup;
-    private readonly int _intermDim;
+    // The feed-forward width of the layer being run. Set once from IntermediateDim (the maximum) and, for models with per-layer widths
+    // (OpenELM), re-set at the top of each layer in RunTrunk. Only the per-token trunk runs for those models (batched prefill is off).
+    private int _intermDim;
+    private readonly IReadOnlyList<int>? _layerIntermDim;
 
     // Per-layer head-dim variance (Gemma 4: SWA layers use 256, global layers use 512).
     // _layerHeadDim is non-null only when hp.LayerHeadDim is non-null; otherwise the
@@ -786,6 +789,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         _perTokenTrunkOnly = hp.AttentionOutputGate || hp.InputEmbeddingRmsNorm;
         _attnGatePerHead = hp.AttentionOutputGatePerHead;
         _attnGateSoftplus = hp.AttentionOutputGateSoftplus;
+        _layerIntermDim = hp.LayerIntermediateDim;
         if (hp.LayerNumHeads is { } lnh)
         {
             _layerNumHeads = new int[hp.NumLayers];
@@ -862,8 +866,10 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                 byte* qkvBase = _model.GetTensorDataPtr(qkvInfo);
                 int bytesPerRow = (_embDim / DTypeInfo.BlockSize(qkvInfo.DType))
                                 * DTypeInfo.BytesPerBlock(qkvInfo.DType);
-                int qDim = _numHeads * layerHd;
-                int kvDim = _numKvHeads * layerHd;
+                // The fused row count is (nh + 2*nkv) * hd for THIS layer, so the slices use the layer's head counts. Model-level
+                // maxima here read past the tensor for any layer below the maximum (OpenELM: 12/16/20 query, 3/4/5 KV).
+                int qDim = (_layerNumHeads is { } lnhQ ? lnhQ[i] : _numHeads) * layerHd;
+                int kvDim = (_hp.LayerKvHeads is { } lkvQ ? lkvQ[i] : _numKvHeads) * layerHd;
 
                 // Each slice needs its OWN Info with its own row count, not the fused tensor's
                 // Info verbatim — PrefaultWeights sizes its read range from Info.ByteSize,
@@ -1021,8 +1027,8 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
             {
                 if (_model.FindTensor($"blk.{i}.attn_qkv.bias") is not null)
                 {
-                    int qDim = _numHeads * layerHd;
-                    int kvDim = _numKvHeads * layerHd;
+                    int qDim = (_layerNumHeads is { } lnhB ? lnhB[i] : _numHeads) * layerHd;
+                    int kvDim = (_hp.LayerKvHeads is { } lkvB ? lkvB[i] : _numKvHeads) * layerHd;
                     // Load the fused bias into one scratch buffer, then copy each slice into
                     // its OWN allocation. _bq[i]/_bk[i]/_bv[i] must never alias a shared
                     // buffer: Dispose() frees all three independently (every other bias array
