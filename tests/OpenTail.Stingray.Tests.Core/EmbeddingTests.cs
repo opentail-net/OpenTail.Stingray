@@ -151,12 +151,10 @@ public sealed class EmbeddingTests(ITestOutputHelper? output = null)
     public void EmbeddingEngine_RealGgufModel_BatchParityWithSingle_ProducesIdenticalEmbeddings()
     {
         var ggufPath = FindModelPath("models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf");
-        if (ggufPath is null)
-        {
-            return;
-        }
+        // A visible skip. This test used to return silently when the checkpoint was absent, which reads as a pass (CLAUDE.md rule 12).
+        Assert.SkipUnless(ggufPath is not null, "models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf not found");
 
-        using var engine = new EmbeddingEngine(modelName: ggufPath);
+        using var engine = new EmbeddingEngine(modelName: ggufPath!);
 
         string doc0 = "What is retrieval-augmented generation?";
         string doc1 = "Vector database indexing and semantic search";
