@@ -88,5 +88,6 @@ internal static class BuiltInArchitectures
         yield return FalconH1Architecture.Descriptor;
         yield return K2HorizonArchitecture.Descriptor;
         yield return ArceeArchitecture.Descriptor;
+        yield return ErnieMoeArchitecture.Descriptor;
     }
 }

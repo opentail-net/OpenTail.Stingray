@@ -85,6 +85,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Arcee_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("arcee.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for the ERNIE-4.5 21B-A3B MoE receipt (Q5_K_M, llama.cpp 36d818e16): softmax routing whose top-k choice uses the selection bias
+    /// (exp_probs_b), 64 experts, 6 used, shared experts. Teacher-forced, a short and a long prompt, both required exact.
+    /// </summary>
+    [Fact]
+    public void Ernie45Moe_Q5_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("ernie4_5-moe.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>

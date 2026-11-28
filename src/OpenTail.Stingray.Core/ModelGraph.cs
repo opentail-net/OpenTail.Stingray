@@ -325,6 +325,12 @@ public sealed record ModelHyperparams
     public bool UseSigmoidGating { get; init; }
 
     /// <summary>
+    /// Whether a softmax-gated MoE router also adds the per-expert selection bias (<c>exp_probs_b</c>) to the probabilities for the
+    /// top-k argmax, leaving the weights unbiased (llama.cpp build_moe_ffn; ERNIE 4.5 MoE). The sigmoid path always uses the bias.
+    /// </summary>
+    public bool MoeSelectionBiasOnSoftmax { get; init; }
+
+    /// <summary>
     /// Whether QK-norm uses pure RMS norm (L2 normalize) without learned weights.
     /// Llama-4 uses Llama4TextL2Norm (pure RMS norm); Qwen3 uses weighted RMS norm.
     /// </summary>

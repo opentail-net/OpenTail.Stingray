@@ -70,7 +70,7 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
 ### Wave 2: larger MoE models (checkpoint sizes first; each needs a fit check)
 
 - [ ] **7. bailingmoe2** (`src/models/bailingmoe2.cpp`, 207 lines), **8. bailingmoe** (166 lines).
-- [ ] **9. ernie4_5-moe** (128 lines; about 21B-A3B, about 12 GB at Q4).
+- [x] **9. ernie4_5-moe** (ADMITTED 2026-11-28, CPU text, 21B-A3B Q5_K_M: Exact golden 16 of 16 in both cases; heavy test green with requireExact; selection bias off fails the Exact requirement; fast suite unchanged 1248/0; CLI decode 11.6–11.8 tokens/s over three 128-token runs; scout allowed) (128 lines; about 21B-A3B, about 12 GB at Q4).
 - [ ] **10. jamba** (196 lines; hybrid Mamba and MoE).
 - [ ] **11. dots1** (189 lines). Checkpoint about 142B total: likely too large; record the fit result.
 
@@ -109,6 +109,10 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
 - **NearTie verdict is weaker than the per-case counts.** With YaRN disabled, the K2-Horizon golden still reads `PASS (NearTie)` while the matched counts fall from 16 to 13 and 15 of 16. Decide whether admitted families should require Exact (or a per-case matched threshold) in the golden test, rather than the NearTie verdict alone.
 
 ## Log
+
+- 2026-11-28 (scout and reading, no ports): **MiniCPM3-4B** (`openbmb/MiniCPM3-4B-GGUF` @ `816dc79b35f9`, arch `minicpm3`, Q4_K_M 2.30 GiB): llama.cpp `minicpm3.cpp` is MLA attention (q_lora and kv_lora with the rope applied to the trailing `qk_rope` dims, `wkv_b` decompression), residual branches scaled by `scale_depth / sqrt(n_layer)` (1.4 / sqrt(62)), embeddings scaled by 12, LM head scaled by `256 / n_embd`, and LongRoPE short and long factor tensors. The engine has the MLA path (DeepSeek2 family), the MiniCPM residual semantics (`FamilyModelSemantics.Granite(..., miniCpm: true)`) and LongRoPE for Phi, so this is a composition. Not started.
+- 2026-11-28 (scout and reading): **BitNet** (`microsoft/bitnet-b1.58-2B-4T-gguf` @ `a1f2f1c76581`, MIT). The GGUF declares `general.architecture = bitnet-b1.58`; llama.cpp 36d818e16 registers only `bitnet` (`llama-arch.cpp:98`). **Blocked:** the reference cannot load this file as published, so there is no golden. Item 4 is blocked until a loadable file or an oracle that knows `bitnet-b1.58` is found.
+- 2026-11-28: **ERNIE-4.5 MoE (item 9) started** with `unsloth/ERNIE-4.5-21B-A3B-PT-GGUF` @ `de45a831ceac` (Apache-2.0, arch `ernie4_5-moe`), Q5_K_M 14.5 GiB, download to `E:\_models\ernie45-21b-a3b`. Open question for the port: the generic router applies the selection bias (`exp_probs_b`) only in the sigmoid path (`ForwardPass.Moe.cs:RouteExperts`); ERNIE's gating function from the GGUF decides whether that is enough.
 
 - 2026-11-28 (scout, no downloads): **maion-coder (item 14) is not the Maincoder-1B checkpoint.** `Maincode/Maincoder-1B-GGUF` @ `602967f81be4` (Apache-2.0) declares `general.architecture = maincoder`, which the registry already admits (`OtherAdmittedArchitectures.Maincoder`). llama.cpp has both `LLM_ARCH_MAINCODER` ("maincoder") and `LLM_ARCH_MAION_CODER` ("maion-coder"). No checkpoint for `maion-coder` has been found yet; item 14 is parked until one is identified.
 - 2026-11-28 (scout, no downloads): `openbmb/MiniCPM3-4B-GGUF` @ `816dc79b35f9` (arch `minicpm3`, licence not stated); `microsoft/bitnet-b1.58-2B-4T-gguf` @ `a1f2f1c76581` (MIT; the file declares arch `bitnet-b1.58`, which is not the llama.cpp name `bitnet`, so the name mapping needs checking before any port).

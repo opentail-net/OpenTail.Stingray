@@ -1041,10 +1041,46 @@ public sealed unsafe partial class ForwardPass
                 SimdKernels.SigmoidInPlace(logits, numExperts);
             else
                 SimdKernels.SoftmaxInPlace(logits, numExperts);
-            SelectTopK(logits, numExperts, k, selected, weights, normalize: _hp.NormalizeMoeTopKWeights);
+            float* selBias = _hp.MoeSelectionBiasOnSoftmax && !_hp.UseSigmoidGating ? _expProbsB?[layer] : null;
+            if (selBias != null)
+                SelectTopKBiased(logits, selBias, numExperts, k, selected, weights, normalize: _hp.NormalizeMoeTopKWeights);
+            else
+                SelectTopK(logits, numExperts, k, selected, weights, normalize: _hp.NormalizeMoeTopKWeights);
         }
         if (_hp.ExpertWeightsScale != 1f)
             for (int i = 0; i < k; i++) weights[i] *= _hp.ExpertWeightsScale;
+    }
+
+    /// <summary>
+    /// Top-k over <c>probs[i] + bias[i]</c> for the choice only; the weights are the unbiased <c>probs</c> of the chosen experts
+    /// (llama.cpp build_moe_ffn: "leave probs unbiased as it's later used to get expert weights"). Normalised like <see cref="SelectTopK"/>.
+    /// </summary>
+    private static void SelectTopKBiased(float* probs, float* bias, int n, int k,
+        Span<int> indices, Span<float> weights, bool normalize)
+    {
+        for (int ki = 0; ki < k; ki++)
+        {
+            int bestIdx = 0;
+            float bestScore = float.MinValue;
+            for (int i = 0; i < n; i++)
+            {
+                bool alreadySelected = false;
+                for (int j = 0; j < ki; j++)
+                    if (indices[j] == i) { alreadySelected = true; break; }
+                if (alreadySelected) continue;
+                float score = probs[i] + bias[i];
+                if (score > bestScore) { bestScore = score; bestIdx = i; }
+            }
+            indices[ki] = bestIdx;
+            weights[ki] = probs[bestIdx];
+        }
+        if (normalize && k > 1)
+        {
+            float sum = 0;
+            for (int i = 0; i < k; i++) sum += weights[i];
+            if (sum > 0)
+                for (int i = 0; i < k; i++) weights[i] /= sum;
+        }
     }
 
     private static void SelectTopK(float* logits, int n, int k,
