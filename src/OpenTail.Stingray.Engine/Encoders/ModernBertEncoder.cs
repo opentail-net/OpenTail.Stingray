@@ -1,4 +1,7 @@
 using System.Numerics.Tensors;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 
@@ -172,14 +175,48 @@ public sealed unsafe class ModernBertEncoder : IDisposable
     private static void LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> w, Span<float> y)
     {
         int n = x.Length;
-        double mean = 0;
-        for (int i = 0; i < n; i++) mean += x[i];
-        mean /= n;
-        double var = 0;
-        for (int i = 0; i < n; i++) { double d = x[i] - mean; var += d * d; }
-        var /= n;
+        double mean = SumAsDouble(x) / n;
+        double var = SumSquaredDeviationsAsDouble(x, mean) / n;
         float inv = (float)(1.0 / Math.Sqrt(var + LayerNormEps));
         for (int i = 0; i < n; i++) y[i] = (float)(x[i] - mean) * inv * w[i];
+    }
+
+    /// <summary>Σ x in double; four lanes at a time when AVX is present. The lane order differs from a scalar loop, below double rounding.</summary>
+    private static double SumAsDouble(ReadOnlySpan<float> x)
+    {
+        int i = 0;
+        double s = 0;
+        if (Avx.IsSupported && x.Length >= 4)
+        {
+            var acc = Vector256<double>.Zero;
+            ref float start = ref MemoryMarshal.GetReference(x);
+            for (; i + 4 <= x.Length; i += 4)
+                acc = Avx.Add(acc, Avx.ConvertToVector256Double(Vector128.LoadUnsafe(ref start, (nuint)i)));
+            s = (acc.GetElement(0) + acc.GetElement(1)) + (acc.GetElement(2) + acc.GetElement(3));
+        }
+        for (; i < x.Length; i++) s += x[i];
+        return s;
+    }
+
+    /// <summary>Σ (x − mean)² in double, with the same lane layout as <see cref="SumAsDouble"/>.</summary>
+    private static double SumSquaredDeviationsAsDouble(ReadOnlySpan<float> x, double mean)
+    {
+        int i = 0;
+        double s = 0;
+        if (Avx.IsSupported && x.Length >= 4)
+        {
+            var acc = Vector256<double>.Zero;
+            var m = Vector256.Create(mean);
+            ref float start = ref MemoryMarshal.GetReference(x);
+            for (; i + 4 <= x.Length; i += 4)
+            {
+                var d = Avx.Subtract(Avx.ConvertToVector256Double(Vector128.LoadUnsafe(ref start, (nuint)i)), m);
+                acc = Avx.Add(acc, Avx.Multiply(d, d));
+            }
+            s = (acc.GetElement(0) + acc.GetElement(1)) + (acc.GetElement(2) + acc.GetElement(3));
+        }
+        for (; i < x.Length; i++) { double d = x[i] - mean; s += d * d; }
+        return s;
     }
 
     private float[] RunLayer(int il, float[] x, int n)

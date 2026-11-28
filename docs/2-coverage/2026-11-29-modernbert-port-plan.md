@@ -63,12 +63,13 @@ Tensors (138; weights F16, norms F32): `token_embd` [768, 50368], `token_embd_no
     | 3. GeGLU erf-GELU through `ErfGelu.InPlace` (AVX2) | 752 ms (707–822) | not measured |
     | 4. Softmax exp through `ExpKernels.ExpInPlace` (`TensorPrimitives.Exp` measured about 7 ns per element) | 580 ms (567–596) | 655 ms (633–691) |
     | 10b. DRY: `ModernBertCheckpoint` shared by both pipelines (output byte-identical) | 584 ms (562–630) | 654 ms (618–664) |
+    | 5. Round 2: LayerNorm sums in double across four AVX lanes (embed vectors identical). Rotated A/B: embed 575 ms (545–590) against the previous build's 615 ms (598–641), eight rounds, faster in all eight pairs; rerank 605 ms (571–643) against 643 ms (607–661), six rounds, faster in five | 575 ms (A/B) | 605 ms (A/B) |
     | llama-server 36d818e16 (same session) | 236 ms (227–247) | 266 ms (252–289) |
 
     Left after round 1: about 2.5 times the reference on both paths. The embed profile before step 4 (instrumented build, not kept) put about 300 ms of the 580 in the packed GEMMs (QKV with its norm about 120, GeGLU up about 80, Wo about 40, down about 45), so the shared `PackedSgemmF32` kernel is the largest remaining cost. Attention copies (per-head K and Vᵀ, about 35 ms) and the double-precision LayerNorm (two per layer) are smaller items.
   - 10c. Finding: `ExpApprox256`'s comment said relative error about 1.5e-7 on [-87, 88]. `ExpKernelsTests` measured about 2.8e-6 at x ≈ -52 and 3.4e-6 at x ≈ -71, so the comment was corrected (`SimdKernels.cs`, doc only). The softmax error that reaches the output is far below the golden tolerance (max drift 5.2e-8). `Mamba1Kernels.cs` quotes the same 1.5e-7 figure; not changed here.
   - 10b. DRY (done 2026-11-29): the GGUF load, the tokenizer and encoder load, the failure cleanup and the dispose were duplicated in `ModernBertRerankPipeline` and `ModernBertEmbeddingPipeline`. Moved to `ModernBertCheckpoint` (internal). The public API is unchanged; the embed output is byte-identical to the pre-DRY build.
-  - Still open (blocks ticking this box): (i) the shared `PackedSgemmF32` kernel, which other models also use, so any change there needs their goldens; (ii) LayerNorm in double precision, scalar, two per layer; (iii) the per-head copies in `Attention`. Each is kept only if a measured run is faster.
+  - Still open (blocks ticking this box): (i) the shared `PackedSgemmF32` kernel, about half of the embed time now (about 300 ms of about 575). It is used by other models, so a change there needs their goldens and is a separate item (`docs/4-performance`), not a ModernBERT edit. (ii) The per-head copies in `Attention`: V has to be transposed for the GEMM, the transposition is inherent, and a blocked copy might save about 2 to 3%; not tried. The LayerNorm item from round 1 is done (round 2, step 5 above). Each remaining item is kept only if a measured run is faster.
 
 ## Open items
 
