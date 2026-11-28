@@ -70,7 +70,7 @@ public sealed class RerankCommand : Command<RerankCommand.Settings>
             return 1;
         }
         using var engineScope = engine;
-        string mode = engine is HfCrossEncoderPipeline ? "Cross-Encoder" : "Bi-Encoder (cosine)";
+        string mode = engine is HfCrossEncoderPipeline or ModernBertRerankPipeline ? "Cross-Encoder" : "Bi-Encoder (cosine)";
 
         Console.WriteLine($"{mode} Document Reranking ({engine.ModelName})");
         Console.WriteLine($"Query:     \"{s.Query}\"");
