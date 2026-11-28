@@ -159,6 +159,8 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     // token embedding once per token before the trunk starts. Null for every RoPE architecture.
     private readonly TensorRef? _posEmbdTensor;
     private readonly float* _posEmbdScratch;
+    // BLOOM: token_embd_norm (LayerNorm) applied to every embedded token before layer 0; null for every other model.
+    private float* _embNormW, _embNormB;
     private readonly TensorRef[] _attnNorm;
     private readonly TensorRef[] _wq, _wk, _wv, _wo;
     private readonly TensorRef[] _ffnNorm;
@@ -646,6 +648,11 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
 
         // Pre-resolve all tensor references (avoids dictionary lookups in hot loop)
         _embTensor = ResolveTensor("token_embd.weight");
+        if (_hp.EmbeddingLayerNorm)
+        {
+            _embNormW = GetNormWeight(ResolveTensor("token_embd_norm.weight"));
+            _embNormB = GetNormWeight(ResolveTensor("token_embd_norm.bias"));
+        }
 
         if (_model.FindTensor("position_embd.weight") is { } posEmbdInfo)
         {

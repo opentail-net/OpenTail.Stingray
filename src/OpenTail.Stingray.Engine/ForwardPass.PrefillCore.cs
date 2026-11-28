@@ -43,6 +43,9 @@ public sealed unsafe partial class ForwardPass
                 if (_hp.ScaleRawEmbeddings && _hp.EmbeddingScale != 1f)
                     for (int n = 0; n < N; n++)
                         SimdKernels.ScaleInPlace(batchHidden + (long)n * _embDim, _hp.EmbeddingScale, _embDim);
+                if (_embNormW is not null)
+                    for (int n = 0; n < N; n++)
+                        SimdKernels.LayerNorm(batchHidden + (long)n * _embDim, batchHidden + (long)n * _embDim, _embNormW, _embNormB, _embDim, _hp.RmsNormEps);
             }
             else
             {

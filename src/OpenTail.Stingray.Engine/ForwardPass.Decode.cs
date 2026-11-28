@@ -67,6 +67,9 @@ public sealed unsafe partial class ForwardPass
         // Note: no Gemma EmbeddingScale here (see remarks); Granite's embedding_scale does apply to raw embeddings.
         if (_hp.ScaleRawEmbeddings && _hp.EmbeddingScale != 1f)
             SimdKernels.ScaleInPlace(_hidden, _hp.EmbeddingScale, _embDim);
+        // BLOOM: token_embd_norm on the precomputed embedding as well (text-only BLOOM never reaches this path).
+        if (_embNormW is not null)
+            SimdKernels.LayerNorm(_hidden, _hidden, _embNormW, _embNormB, _embDim, _hp.RmsNormEps);
         // PLE uses the padding token row.
         if (_hp.HasPerLayerTokenEmbd)
             BuildPerLayerProjections(0);

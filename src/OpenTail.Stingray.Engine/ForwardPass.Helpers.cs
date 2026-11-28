@@ -107,6 +107,10 @@ public sealed unsafe partial class ForwardPass
                 SimdKernels.AddInPlace(dest, _posEmbdScratch, _embDim);
             }
         }
+
+        // BLOOM: token_embd_norm LayerNorm on the embedding (llama.cpp bloom.cpp, tok_norm). In place: the statistics are taken first.
+        if (_embNormW is not null)
+            SimdKernels.LayerNorm(dest, dest, _embNormW, _embNormB, _embDim, _hp.RmsNormEps);
     }
 
     // ================================================================

@@ -99,6 +99,14 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Jamba_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("jamba.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for the BLOOM-560M F16 receipt (llama.cpp 36d818e16): ALiBi (max bias 8), no RoPE, an embedding LayerNorm
+    /// (token_embd_norm) before layer 0, LayerNorm with bias, a non-gated tanh-GELU FFN with biases and a separate output. Teacher-forced,
+    /// a short and a long prompt, both required exact.
+    /// </summary>
+    [Fact]
+    public void Bloom_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bloom.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>

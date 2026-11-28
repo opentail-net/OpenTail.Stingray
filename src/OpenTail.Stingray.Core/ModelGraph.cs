@@ -96,6 +96,10 @@ public sealed record ModelHyperparams
     /// </summary>
     public float AlibiMaxBias { get; init; }
 
+    /// <summary>BLOOM: a LayerNorm (<c>token_embd_norm</c>) on the token embedding before layer 0 (llama.cpp bloom.cpp, <c>tok_norm</c>).
+    /// Set by the architecture descriptor's semantics; false for every other model.</summary>
+    public bool EmbeddingLayerNorm { get; init; }
+
     /// <summary>ggml_soft_max_ext's per-head ALiBi slope: <c>m0^(h+1)</c> for the first power-of-two block of heads, <c>m1^(2*(h-n)+1)</c> after.</summary>
     public static float AlibiSlope(float maxBias, int numHeads, int head)
     {
