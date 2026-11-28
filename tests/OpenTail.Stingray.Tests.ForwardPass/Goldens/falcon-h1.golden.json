@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "architecture": "falcon-h1",
+  "notes": "llama.cpp b10306 (vendored tools/llama.cpp); Q8_0 checkpoint at Hugging Face revision 9bf0c2d4391c; greedy, 16 tokens",
+  "model": {
+    "fileName": "Falcon-H1-0.5B-Instruct-Q8_0.gguf",
+    "sizeBytes": 556316832,
+    "sha256": "93f36c2423ea5481c00a7aa5711c25558740bb7319be187619b70ed122719290",
+    "source": "tiiuae/Falcon-H1-0.5B-Instruct-GGUF"
+  },
+  "reference": {
+    "engine": "llama-server",
+    "build": "10306 (6b5c2efb4)",
+    "settings": "-ngl 0 -c 1024 -t 4",
+    "sampling": {
+      "temperature": 0,
+      "topK": 1,
+      "seed": 0,
+      "repeatPenalty": 1,
+      "cachePrompt": false
+    },
+    "capturedUtc": "2026-11-28T02:36:35Z"
+  },
+  "cases": [
+    {
+      "name": "france-capital",
+      "promptTokens": [
+        17,
+        1243,
+        7889,
+        813,
+        10513,
+        860
+      ],
+      "tokenizerOracle": "given",
+      "nPredict": 16,
+      "tokens": [
+        16430,
+        537,
+        16430,
+        860,
+        3354,
+        878,
+        1611,
+        29019,
+        3489,
+        17269,
+        1712,
+        948,
+        784,
+        933,
+        3172,
+        842
+      ],
+      "text": " Paris. Paris is known for its iconic landmarks such as the Eiffel",
+      "mode": "teacherForced",
+      "margins": [
+        2.0575,
+        0.7865,
+        0.0414,
+        2.4511,
+        0.9352,
+        2.6678,
+        2.6442,
+        0.4552,
+        2.2017,
+        3.8582,
+        0.6077,
+        8.8786,
+        4.9391,
+        5.95,
+        9.6017,
+        4.8132
+      ],
+      "minConfident": 0
+    },
+    {
+      "name": "once-upon-a-time",
+      "promptTokens": [
+        17,
+        10528,
+        4498,
+        774,
+        1404
+      ],
+      "tokenizerOracle": "given",
+      "nPredict": 16,
+      "tokens": [
+        809,
+        774,
+        859,
+        2109,
+        535,
+        6136,
+        536,
+        591,
+        775,
+        1537,
+        1471,
+        25518,
+        535,
+        1635,
+        9589,
+        774
+      ],
+      "text": " in a lush, sun-drenched valley, there lived a",
+      "mode": "teacherForced",
+      "margins": [
+        0.8994,
+        0.6172,
+        0.3996,
+        4.4786,
+        1.4072,
+        0.6412,
+        0.8318,
+        0.0923,
+        1.1001,
+        1.9468,
+        6.6962,
+        0.139,
+        2.0615,
+        3.6258,
+        2.9305,
+        4.1013
+      ],
+      "minConfident": 0
+    }
+  ]
+}
