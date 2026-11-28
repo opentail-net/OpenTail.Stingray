@@ -77,7 +77,7 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
 ### Wave 3: needs the newer oracle (build `examples/llama.cpp` at `36d818e16` first)
 
 - [ ] **12. Build the newer oracle.** CMake configure and build of the `llama-cli`, `llama-tokenize` and `llama-perplexity` targets from `examples/llama.cpp/llama.cpp`, outputs in the scratchpad. Check free RAM first. Never use OpenBLAS.
-- [ ] **13. k2-horizon** (0.9B, under 1 GB, Apache 2.0). Smallest real test of a new architecture. Read `src/models/k2-horizon.cpp` (356 lines).
+- [x] **13. k2-horizon** (ADMITTED 2026-11-28, CPU text generation, 1B Q8_0; evidence: Exact golden 16 of 16 in both cases (short and ~60-token prompt), heavy test green, NEOX off fails, YaRN off drops to 13 and 15 of 16 (the verdict still reads NearTie); tokenizer prompt IDs identical to llama-tokenize on the 66-token prompt; CLI decode 34.0 to 34.3 tokens/s over three 128-token runs; scout allowed. Repo name says 0.9B, file is the 28-layer 1B.) (0.9B, under 1 GB, Apache 2.0). Smallest real test of a new architecture. Read `src/models/k2-horizon.cpp` (356 lines).
 - [ ] **14. maion-coder** (Maincoder-1B, 145 lines; sliding-window pattern, no RoPE on full-attention layers, post-norms).
 - [ ] **15. zaya1** (ZAYA1-8B, about 5 GB at Q4; two-KV-head attention). `src/models/zaya1.cpp` (337 lines).
 - [ ] **16. flint**, **17. sensenova_u1** (see the hardware-fit study, `docs/2-coverage/research/2026-11-25-new-llama-cpp-archs-hardware-fit.md`).

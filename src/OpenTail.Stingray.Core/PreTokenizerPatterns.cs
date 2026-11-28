@@ -61,6 +61,13 @@ public static partial class PreTokenizerPatterns
     private static partial Regex Llama3();
 
     /// <summary>
+    /// k2-horizon (llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_K2_HORIZON, revision 36d818e16). Llama-3 with two changes: the contractions are
+    /// matched case-sensitively, and a letter run may contain combining marks (\p{M}) and ZWNJ/ZWJ (U+200C/U+200D).
+    /// </summary>
+    [GeneratedRegex("""(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?(?:\p{L}|\p{M}|‌|‍)+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+""")]
+    private static partial Regex K2Horizon();
+
+    /// <summary>
     /// JAIS-2. Identical to Llama-3 except the trailing whitespace-run alternative cascades
     /// through descending fixed lengths (512, 256, ..., 1) before falling to a single space —
     /// an optimization for text with very long whitespace runs (heavy code indentation).
@@ -249,6 +256,11 @@ public static partial class PreTokenizerPatterns
             // for character the Llama-3 one. Missing until 2026-09-27: GLM-4.5 fell back to GPT-2 and turned
             // " 2000" into one token instead of " " + "200" + "0", doubling wikitext perplexity (docs/102 #16).
             // lfm2 (and the other aliases below) are LLAMA_VOCAB_PRE_TYPE_LLAMA3 in llama-vocab.cpp.
+            // k2-horizon: its own regex (see K2Horizon()); clean_spaces is false upstream and ignore_merges is not set.
+            case "k2-horizon":
+                patterns = [K2Horizon()];
+                return true;
+
             case "llama3":
             case "llama-v3":
             case "llama-bpe":
@@ -393,7 +405,7 @@ public static partial class PreTokenizerPatterns
     [
         "gpt-2", "mpt", "olmo", "jais", "trillion", "granite-docling", "exaone4",
         "smollm", "starcoder", "refact", "command-r", "codeshell", "exaone", "minerva-7b", "mellum2",
-        "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "pixtral", "midm-2.0", "lfm2", "jina-v5-nano",
+        "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "pixtral", "midm-2.0", "lfm2", "jina-v5-nano", "k2-horizon",
         "dbrx", "smaug-bpe", "glm4", "chatglm-bpe",
         "jais-2",
         "qwen2", "stablelm2", "hunyuan", "solar-open", "afmoe",

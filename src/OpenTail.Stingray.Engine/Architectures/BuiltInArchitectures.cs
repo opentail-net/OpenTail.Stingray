@@ -86,5 +86,6 @@ internal static class BuiltInArchitectures
         yield return DeepSeek4Architecture.Descriptor;
         yield return DeepSeek32Architecture.Descriptor;
         yield return FalconH1Architecture.Descriptor;
+        yield return K2HorizonArchitecture.Descriptor;
     }
 }

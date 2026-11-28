@@ -69,6 +69,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void FalconH1_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("falcon-h1.golden.json");
 
     /// <summary>
+    /// Named entry for the k2-horizon receipt (1B Q8_0 checkpoint, llama.cpp 36d818e16): a short and a long prompt, teacher-forced, both reproduced exactly.
+    /// The long prompt is the one that exercises the YaRN low-frequency rope dimensions past the short-prompt range.
+    /// </summary>
+    [Fact]
+    public void K2Horizon_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("k2-horizon.golden.json");
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>
