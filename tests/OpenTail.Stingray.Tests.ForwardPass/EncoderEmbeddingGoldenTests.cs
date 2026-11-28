@@ -58,6 +58,22 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
     public void BertGguf_BgeSmall_F16_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("bert-bge-small.f16.embedding.json", maxAbsDiff: 1e-4, minCosine: 0.9999);
 
     /// <summary>
+    /// Named entry for EmbeddingGemma (gemma-embedding, Q8_0, ggml-org revision 0f741b5a): pre-norm RMS blocks, per-head QK norms, NEOX
+    /// rotary with a base per layer type, a symmetric 512 sliding window on five of six layers, GeGLU, mean pooling and the dense head.
+    /// Four texts: three short ones, and one of 461 tokens (past the 256-key window). The bound is the reference's own Q8_0 gap (its Q8_0 output
+    /// against its F16 output on these texts: maxAbs 0.0031 to 0.0033, cosine 0.99965 to 0.99972); ours sits at the same distance.
+    /// </summary>
+    [Fact]
+    public void GemmaEmbedding_Q8_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("gemma-embedding.embedding.json", maxAbsDiff: 3.5e-3, minCosine: 0.9995);
+
+    /// <summary>
+    /// The same weights as F16 (llama-quantize from the Q8_0 file), against the F16 reference: the arithmetic check. Measured maxAbs 3.4e-5 to 5.2e-5
+    /// and cosine 0.9999999 to 1.0 on the four texts (the F16 noise floor, as nomic and jina); the 461-token text exercises the sliding window.
+    /// </summary>
+    [Fact]
+    public void GemmaEmbedding_F16_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("gemma-embedding.f16.embedding.json", maxAbsDiff: 1e-4, minCosine: 0.9999);
+
+    /// <summary>
     /// Jina Q8_0 tolerance: the reference's own Q8_0 gap (its Q8_0 output against its F16 output on the same texts) is maxAbs 0.0032 and
     /// cosine 0.99966 (plan step 8). Our Q8 output sits at that same distance from the Q8 reference, so the bound is that gap with a margin.
     /// </summary>
@@ -76,7 +92,8 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
         var path = ModelLocator.FindDeep(fileName);
         Assert.SkipWhen(path is null, ModelLocator.DescribeMiss([fileName], ModelLocator.Roots()));
 
-        using var pipeline = HfEncoderEmbeddingPipeline.LoadGguf(path!);
+        string arch = root.TryGetProperty("architecture", out var ar) ? ar.GetString() ?? "" : "";
+        using var session = GoldenSession.Open(path!, arch);
         var report = new List<string>();
         foreach (var c in root.GetProperty("cases").EnumerateArray())
         {
@@ -85,11 +102,11 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
             int[] expectedIds = c.GetProperty("tokenIds").EnumerateArray().Select(e => e.GetInt32()).ToArray();
             float[] expected = c.GetProperty("embedding").EnumerateArray().Select(e => e.GetSingle()).ToArray();
 
-            int[] ids = pipeline.Tokenizer.Encode(text, pipeline.MaxSequenceLength).Ids;
+            int[] ids = session.Tokenize(text);
             Assert.True(ids.SequenceEqual(expectedIds),
                 $"{name}: token ids differ from llama-tokenize. ours [{string.Join(", ", ids)}] expected [{string.Join(", ", expectedIds)}]");
 
-            float[] actual = pipeline.Embed(new EmbeddingRequest { Inputs = [text], Normalize = true }).Data[0].Vector;
+            float[] actual = session.Vector(text);
             Assert.Equal(expected.Length, actual.Length);
 
             double maxAbs = 0, dot = 0, normA = 0, normB = 0;
@@ -106,5 +123,36 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
                 $"{name}: embedding differs from llama-server (maxAbsDiff {maxAbs:G3} > {maxAbsDiff:G3} or cosine {cosine:F7} < {minCosine}).");
         }
         foreach (var line in report) Console.WriteLine(line);
+    }
+
+    /// <summary>The loaded pipeline for a golden's architecture: its tokenizer (ids as the reference reports them) and its embedding.</summary>
+    private sealed class GoldenSession : IDisposable
+    {
+        private readonly IEmbeddingPipeline _pipeline;
+        private readonly Func<string, int[]> _tokenize;
+
+        private GoldenSession(IEmbeddingPipeline pipeline, Func<string, int[]> tokenize)
+        {
+            _pipeline = pipeline;
+            _tokenize = tokenize;
+        }
+
+        public static GoldenSession Open(string path, string arch)
+        {
+            if (arch == "gemma-embedding")
+            {
+                var gemma = GemmaEmbeddingPipeline.LoadGguf(path);
+                return new GoldenSession(gemma, gemma.Tokenize);
+            }
+            var hf = HfEncoderEmbeddingPipeline.LoadGguf(path);
+            return new GoldenSession(hf, t => hf.Tokenizer.Encode(t, hf.MaxSequenceLength).Ids);
+        }
+
+        public int[] Tokenize(string text) => _tokenize(text);
+
+        public float[] Vector(string text) =>
+            _pipeline.Embed(new EmbeddingRequest { Inputs = [text], Normalize = true }).Data[0].Vector;
+
+        public void Dispose() => _pipeline.Dispose();
     }
 }

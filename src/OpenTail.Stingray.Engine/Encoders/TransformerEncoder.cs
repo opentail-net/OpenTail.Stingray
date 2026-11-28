@@ -82,7 +82,7 @@ public sealed class TransformerEncoder : IDisposable
     }
 
     /// <summary>In-place GELU, tanh form: <c>0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))</c> (ggml <c>gelu</c>, not the erf form).</summary>
-    private static void GeluTanhInPlace(Span<float> x)
+    internal static void GeluTanhInPlace(Span<float> x)
     {
         const float sqrt2OverPi = 0.7978845608028654f;
         for (int i = 0; i < x.Length; i++)
@@ -216,7 +216,7 @@ public sealed class TransformerEncoder : IDisposable
         return new TransformerEncoder(c, "", word, pos, type, lnW, lnB, null, layers);
     }
 
-    private static unsafe float[] ReadGgufF32(OpenTail.Stingray.Core.GgufModel m, string name)
+    internal static unsafe float[] ReadGgufF32(OpenTail.Stingray.Core.GgufModel m, string name)
     {
         var t = m.FindTensor(name) ?? throw new InvalidDataException($"GGUF is missing tensor '{name}'.");
         long n = t.ElementCount;

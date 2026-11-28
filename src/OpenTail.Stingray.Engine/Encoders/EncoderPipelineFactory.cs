@@ -50,10 +50,19 @@ public static class EncoderPipelineFactory
         return m.Metadata.TryGetValue("general.architecture", out var a) && a as string is "bert" or "nomic-bert" or "jina-bert-v2";
     }
 
+    /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is <c>gemma-embedding</c> (EmbeddingGemma).</summary>
+    public static bool IsGgufGemmaEmbedding(string path)
+    {
+        if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+        using var m = OpenTail.Stingray.Core.GgufModel.Open(path);
+        return m.Metadata.TryGetValue("general.architecture", out var a) && a as string == "gemma-embedding";
+    }
+
     /// <summary>New embedding pipeline for <paramref name="model"/> (caller disposes).</summary>
     public static IEmbeddingPipeline CreateEmbedding(string model)
     {
         if (IsHfEncoderDirectory(model)) return HfEncoderEmbeddingPipeline.Load(model);
+        if (IsGgufGemmaEmbedding(model)) return GemmaEmbeddingPipeline.LoadGguf(model);
         if (IsGgufBertEncoder(model)) return HfEncoderEmbeddingPipeline.LoadGguf(model);
         if (model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && File.Exists(model)) return new EmbeddingEngine(model);
         throw new FileNotFoundException(
