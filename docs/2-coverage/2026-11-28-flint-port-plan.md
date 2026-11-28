@@ -36,13 +36,30 @@ Layer pattern (from the two patterns, identical): layers 0, 1, 5, 9, 13, ..., 45
 - Present: per-layer NoRoPE in several families (`FamilyModelSemantics`, `Llama4Architecture`, `JambaArchitecture`); a sliding-window pattern in `FamilyModelSemantics`; a dense leading block and shared experts (ernie4_5-moe, deepseek-style paths); QK RMS norm (qwen3, gemma); the gpt-oss `SoftmaxWithSink`; a sigmoid MoE branch in `ForwardPass.Moe.cs` (today tied to Llama-4 weighting; the bailingmoe2 path needs the bias-free routing variant check).
 - Missing: **sinks in the generic CPU attention** (`ForwardPass*.cs` has no sink path; sinks exist only in `GptOssForwardPass`). Missing too: the flint pre-tokenizer, the descriptor, and sigmoid routing with normalised top-k and no bias, if the current branch does not already cover it.
 
+## Step 6 design: attention sinks in the generic CPU path (2026-11-29)
+
+Read-only survey of `src/OpenTail.Stingray.Engine/ForwardPass.Attention.cs` before any edit:
+
+- Softmax sites that a flint layer can reach: `ComputeBatchedCausalAttention` (line 13, materialised, full causal, no window argument), `PrefillCoreAttention` materialised branch (lines 300 to 308, windowed through `AttnStart`), its BF16 variant (line 444 to 452), and the single-token `Attention` (line 1091 to 1195).
+- Flash-64 (line 172) and the register-values path (line 229) use online softmax with no sink term. They must refuse when a layer has sinks.
+- Sliding window: `AttnStart(endSeq, 513)` keeps keys with `q - k <= 512`, which equals llama's standard SWA (`p1 - p0 >= n_swa` masked). No change needed.
+
+Contract for the change:
+1. A layer may carry an optional sink array (`attn_sinks.weight`, F32, one value per query head). Absent means today's behaviour exactly.
+2. When present, each query head's softmax is `max' = max(max(scores), sink)`; numerators `exp(s - max')`; denominator adds `exp(sink - max')`; the sink has no V row. This is the ggml contract (`ops.cpp` 5541 to 5551) and the same as `GptOssGraph.SoftmaxWithSink` (`GptOssAlpha.cs` 153).
+3. Null sink keeps the existing `SimdKernels.SoftmaxInPlace` call, so other families' output and speed are unchanged (one null check per head).
+4. Flash-64 and the register-values path are disabled for layers with sinks, so no path silently drops the sink term.
+5. Loader: read `blk.N.attn_sinks.weight` when present; families without it are unaffected.
+
+Tests (step 6 deliverable): a hand-computed softmax-with-sink vector; a generic-attention check that a sink of minus infinity equals no sink, and a very large sink drives key weights to zero; mutants: sink dropped from the denominator, and sink added to the V sum.
+
 ## Steps
 
 - [x] 1. Read the reference: `flint.cpp`, the NEOX group, `has_rope`, `build_rope` (n_rot 0), the standard SWA mask, the sink op, the pre-tokenizer.
 - [x] 2. Scout the Unsloth GGUF repo (remote): all quants `Unsupported`, architecture `flint`, license Apache-2.0.
 - [x] 3. Slice the Q8_0 file by HTTP ranges: layers 0 to 5, experts 0 to 31, full vocab. 1.31 GB on H:.
 - [x] 4. Reference loads the slice and generates 16 greedy tokens (exit 0). Probe ids recorded.
-- [ ] 5. Tokenizer: port the `flint` pre-tokenizer; the probe ids equal the reference's; a mutant (wrong regex) fails.
+- [x] 5. Tokenizer: `Flint()` regex and `case "flint"` in `PreTokenizerPatterns.cs` (stages `DigitRun3`, `Cjk`, `Flint`). Evidence 2026-11-28: `FlintPreTokenizerTests` 8 of 8 (splits derived by hand from `llama-vocab.cpp` 286 to 290); `FlintSliceTokenizerTests` 2 of 2 on the real slice (probe ids `[630, 6963, 297, 9865, 332]` and three parity texts with digits, CJK, punctuation, tab and CRLF, all equal to `llama-tokenize` at 36d818e16; the slice test ran in 1.0 s, not skipped). Mutants, each restored and byte-identical afterwards: no CJK stage (caught by the CJK-then-Latin case), no whitespace branch (caught by synthetic and slice tests), no digit stage (caught).
 - [ ] 6. Engine: sinks in the generic CPU attention, gated by the presence of `attn_sinks.weight`. Other families unchanged. Synthetic test of the sink softmax against a hand-computed value; mutant: sink dropped.
 - [ ] 7. Engine: sigmoid routing with normalised top-6 and no bias, checked against the reference's expert choice on the slice (routing parity, not only logits).
 - [ ] 8. Descriptor `FlintArchitecture` (NotAdmitted, CPU-only where a GPU path lacks sinks), registry line, baseline ratchet.
@@ -60,3 +77,4 @@ Layer pattern (from the two patterns, identical): layers 0, 1, 5, 9, 13, ..., 45
 ## Log
 
 - 2026-11-28: plan opened. Steps 1 to 4 done. Slice and reference evidence above. No code changed.
+- 2026-11-29 (loop pass): step 5 done. The first CJK test missed a mutant: the final alternation already matches CJK letters (category Lo), so a CJK run stays whole on its own. The case that separates a CJK run from a following Latin word (`漢字abc`) is what needs the CJK stage, and that case is now in the tests.

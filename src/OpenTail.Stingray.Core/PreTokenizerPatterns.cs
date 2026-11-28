@@ -117,6 +117,13 @@ public static partial class PreTokenizerPatterns
     [GeneratedRegex("""[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+""")]
     private static partial Regex Tekken();
 
+    /// <summary>
+    /// Flint, the third stage (llama.cpp 36d818e16 <c>llama-vocab.cpp</c> 290). The first two stages are
+    /// <see cref="DigitRun3"/> and <see cref="Cjk"/>. The CJK ranges are the same class as there.
+    /// </summary>
+    [GeneratedRegex("""[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+""")]
+    private static partial Regex Flint();
+
     /// <summary>1-3 digit numbers. First stage of the Hunyuan-Dense/DeepSeek3/JoyAI cascade.</summary>
     [GeneratedRegex("""\p{N}{1,3}""")]
     private static partial Regex DigitRun3();
@@ -356,6 +363,11 @@ public static partial class PreTokenizerPatterns
                 patterns = [Gpt4o()];
                 return true;
 
+            // llama.cpp: LLAMA_VOCAB_PRE_TYPE_FLINT (llama-vocab.cpp 286 to 290).
+            case "flint":
+                patterns = [DigitRun3(), Cjk(), Flint()];
+                return true;
+
             default:
                 patterns = [Gpt2()];
                 return false;
@@ -425,6 +437,6 @@ public static partial class PreTokenizerPatterns
         "qwen35",
         "tekken",
         "spark2_5", "laguna",
-        "hunyuan-dense", "deepseek3-llm", "joyai-llm",
+        "hunyuan-dense", "deepseek3-llm", "joyai-llm", "flint",
     ];
 }
