@@ -309,7 +309,7 @@ Each port's open boxes live in its parent. They are not copied here:
 3. **DiffusionGemma**: parent is its [port plan](2-coverage/2026-10-03-diffusiongemma-port-plan.md), the Level 4 box.
 4. **MiniMax-H3** and **Muse-Glimmer**: parents are their port plans, [MiniMax-H3](2-coverage/2026-10-03-minimax-h3-port-plan.md) and [Muse-Glimmer](2-coverage/2026-10-03-muse-glimmer-port-plan.md).
 5. **Candidate reassessment**: parent is the programme plan, Phase 4.
-6. **ModernBERT reranker** (`modern-bert`, encoder track): parent is its [port plan](2-coverage/2026-11-29-modernbert-port-plan.md). Steps 1 to 9 are done and the STATUS row is in (🟢 🔬). The open box is step 10, the performance pass and DRY pass (CLAUDE.md rule 7): the measured start is 1.67 s against 0.26 s for llama-server. The embedding route is done (owner approved 2026-11-29; golden 4 of 4). Its speed is not timed yet (plan step 14).
+6. **ModernBERT reranker** (`modern-bert`, encoder track): parent is its [port plan](2-coverage/2026-11-29-modernbert-port-plan.md). Steps 1 to 9 are done and the STATUS row is in (🟢 🔬). The open box is step 10, the performance pass and DRY pass (CLAUDE.md rule 7): the measured start is 1.67 s against 0.26 s for llama-server. The embedding route is done (owner approved 2026-11-29; golden 4 of 4). Its speed is timed (plan step 14): 1.54 s median against 0.24 s for llama-server, about 6.5 times slower, the same gap the performance pass has to close.
 
 Lower priority, not planned: Kimi Linear, Arcee AFM, ServiceNow Apriel, Ant Ling (`bailingmoe2`), MiniMax-M2 (too large), DeepSeek-OCR v1 (no checkpoint), LTX-2.3 / 2.5 (a later campaign), ONNX shared-pipeline extraction (SenseVoice, Paraformer).
 
