@@ -13,6 +13,8 @@ internal static class BailingMoe2Architecture
         Id = "bailingmoe2",
         // llama.cpp llama-model.cpp rope table (36d818e16): LLM_ARCH_BAILINGMOE2 is in the NEOX group.
         UsesNeoxRope = true,
+        // llama.cpp applies DeepSeek-V3 style group-limited top-k when expert_group_count > 1 (this checkpoint: 8 groups, 4 kept).
+        ApplyModelSemantics = ctx => ctx.Baseline with { GroupLimitedMoeRouting = true },
         Status = AdmissionStatus.NotAdmitted,
         EvidenceDoc = "docs/2-coverage/2026-11-28-llama-cpp-port-wave-plan.md",
         // Ported, not verified (CLAUDE.md rule 14). Admission needs a llama.cpp 36d818e16 golden on the same checkpoint.

@@ -649,7 +649,7 @@ public sealed unsafe partial class ForwardPass
         MoeBatchedPrefillEnabled
         && _hp.IsMoE
         // Gated-ReLU experts and a pre-norm router are only in the decode path; those models prefill one token at a time (correct, slower).
-        && !_hp.ExpertGatedRelu && !_hp.MoeRouterFromLayerInput
+        && !_hp.ExpertGatedRelu && !_hp.MoeRouterFromLayerInput && !_hp.GroupLimitedMoeRouting
         && _wGateInp is not null
         && (_hp.ParallelDenseMoe ? _wGateUpExps is not null && _wDownExps is not null
             : _wGateExps is not null && _wUpExps is not null && _wDownExps is not null)
@@ -1026,6 +1026,8 @@ public sealed unsafe partial class ForwardPass
             float* bias = _expProbsB?[layer];
             Span<float> score = stackalloc float[numExperts];
             for (int i = 0; i < numExperts; i++) score[i] = logits[i] + (bias != null ? bias[i] : 0f);
+            if (_hp.GroupLimitedMoeRouting && _hp.ExpertGroupCount > 1)
+                MaskUnselectedExpertGroups(score, numExperts, _hp.ExpertGroupCount, _hp.ExpertGroupUsedCount);
             for (int ki = 0; ki < k; ki++)
             {
                 int best = 0; float bestVal = float.NegativeInfinity;
@@ -1059,6 +1061,44 @@ public sealed unsafe partial class ForwardPass
         }
         if (_hp.ExpertWeightsScale != 1f)
             for (int i = 0; i < k; i++) weights[i] *= _hp.ExpertWeightsScale;
+    }
+
+    /// <summary>
+    /// Group-limited routing step (llama.cpp <c>build_moe_ffn</c>, DeepSeek-V3 style): each group of <paramref name="numExperts"/> /
+    /// <paramref name="groupCount"/> experts is scored by the sum of its two best <paramref name="score"/> values, the best
+    /// <paramref name="groupsUsed"/> groups are kept, and every expert in the other groups is set to -infinity so top-k cannot pick it.
+    /// Ties keep the lower group index.
+    /// </summary>
+    internal static void MaskUnselectedExpertGroups(Span<float> score, int numExperts, int groupCount, int groupsUsed)
+    {
+        int perGroup = numExperts / groupCount;
+        Span<float> groupScore = stackalloc float[groupCount];
+        for (int g = 0; g < groupCount; g++)
+        {
+            float best1 = float.NegativeInfinity, best2 = float.NegativeInfinity;
+            for (int e = g * perGroup; e < (g + 1) * perGroup; e++)
+            {
+                float v = score[e];
+                if (v > best1) { best2 = best1; best1 = v; }
+                else if (v > best2) best2 = v;
+            }
+            if (float.IsNegativeInfinity(best2)) best2 = 0f; // a one-expert group contributes only its own score
+            groupScore[g] = best1 + best2;
+        }
+
+        Span<bool> keep = stackalloc bool[groupCount];
+        for (int pick = 0; pick < groupsUsed && pick < groupCount; pick++)
+        {
+            int best = -1;
+            float bestVal = float.NegativeInfinity;
+            for (int g = 0; g < groupCount; g++)
+                if (!keep[g] && (best < 0 || groupScore[g] > bestVal)) { bestVal = groupScore[g]; best = g; }
+            keep[best] = true;
+        }
+        for (int g = 0; g < groupCount; g++)
+            if (!keep[g])
+                for (int e = g * perGroup; e < (g + 1) * perGroup; e++)
+                    score[e] = float.NegativeInfinity;
     }
 
     /// <summary>

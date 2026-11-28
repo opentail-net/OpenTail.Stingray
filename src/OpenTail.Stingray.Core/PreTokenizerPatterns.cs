@@ -68,6 +68,14 @@ public static partial class PreTokenizerPatterns
     private static partial Regex K2Horizon();
 
     /// <summary>
+    /// bailingmoe / bailingmoe2 / llada-moe (llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_BAILINGMOE, revision 36d818e16). A GPT-style pattern whose
+    /// contractions are case-insensitive and whose letter runs and digit runs are split as in the upstream regex. Llama's possessive quantifiers
+    /// are written as greedy here, as llama.cpp does (its FIXME notes the same change).
+    /// </summary>
+    [GeneratedRegex("""'(?:[sSdDmMtT]|[lL][lL]|[vV][eE]|[rR][eE])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+""")]
+    private static partial Regex BailingMoe();
+
+    /// <summary>
     /// JAIS-2. Identical to Llama-3 except the trailing whitespace-run alternative cascades
     /// through descending fixed lengths (512, 256, ..., 1) before falling to a single space —
     /// an optimization for text with very long whitespace runs (heavy code indentation).
@@ -261,6 +269,11 @@ public static partial class PreTokenizerPatterns
                 patterns = [K2Horizon()];
                 return true;
 
+            // bailingmoe / bailingmoe2 / llada-moe share one regex in llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_BAILINGMOE); clean_spaces is false upstream.
+            case "bailingmoe" or "bailingmoe2" or "llada-moe":
+                patterns = [BailingMoe()];
+                return true;
+
             case "llama3":
             case "llama-v3":
             case "llama-bpe":
@@ -405,7 +418,7 @@ public static partial class PreTokenizerPatterns
     [
         "gpt-2", "mpt", "olmo", "jais", "trillion", "granite-docling", "exaone4",
         "smollm", "starcoder", "refact", "command-r", "codeshell", "exaone", "minerva-7b", "mellum2",
-        "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "pixtral", "midm-2.0", "lfm2", "jina-v5-nano", "k2-horizon",
+        "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "pixtral", "midm-2.0", "lfm2", "jina-v5-nano", "k2-horizon", "bailingmoe", "bailingmoe2", "llada-moe",
         "dbrx", "smaug-bpe", "glm4", "chatglm-bpe",
         "jais-2",
         "qwen2", "stablelm2", "hunyuan", "solar-open", "afmoe",

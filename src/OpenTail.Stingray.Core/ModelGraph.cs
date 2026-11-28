@@ -611,6 +611,23 @@ public sealed record ModelHyperparams
     public bool MoeRouterFromLayerInput { get; init; }
 
     /// <summary>
+    /// MoE expert groups from the GGUF (<c>{arch}.expert_group_count</c>) and how many groups each token keeps
+    /// (<c>{arch}.expert_group_used_count</c>). Only used when <see cref="GroupLimitedMoeRouting"/> is set.
+    /// </summary>
+    public int ExpertGroupCount { get; init; }
+
+    /// <inheritdoc cref="ExpertGroupCount"/>
+    public int ExpertGroupUsedCount { get; init; }
+
+    /// <summary>
+    /// Group-limited top-k routing (DeepSeek-V3 style): each group is scored by the sum of its two best selection scores, the best
+    /// <see cref="ExpertGroupUsedCount"/> groups are kept, and the top-k experts are chosen inside them. llama.cpp
+    /// (<c>build_moe_ffn</c>) applies this whenever the GGUF has more than one group. The engine applies it only where a descriptor
+    /// opts in (bailingmoe2); the other families that carry the key have not been checked against it.
+    /// </summary>
+    public bool GroupLimitedMoeRouting { get; init; }
+
+    /// <summary>
     /// Per-layer flag: <c>true</c> when the layer uses sliding-window attention,
     /// <c>false</c> for global (full-context) attention. <c>null</c> when every
     /// layer is global. Gemma 4 follows a 5-SWA : 1-global repeating pattern.
@@ -1138,6 +1155,8 @@ public sealed record ModelHyperparams
             // HF config) -- multiplies every routed expert's weight after top-k selection/
             // renormalization. 1 (no-op) when the GGUF doesn't declare it.
             ExpertWeightsScale = GetFloat(metadata, $"{arch}.expert_weights_scale", 1f),
+            ExpertGroupCount = GetInt(metadata, $"{arch}.expert_group_count", 0),
+            ExpertGroupUsedCount = GetInt(metadata, $"{arch}.expert_group_used_count", 0),
             NoRopeLayerStep = noRopeStep,
             IsNeoxRope = isNeoxRope,
             RopeDim = ropeDim,
