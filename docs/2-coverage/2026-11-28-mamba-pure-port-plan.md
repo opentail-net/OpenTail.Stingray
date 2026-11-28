@@ -43,6 +43,7 @@ Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/mamba
 - Whether the GGUF has the dt, B and C norm tensors (the `-hf` conversion may omit them); this decides whether step 4 changes the forward pass at all.
 - Whether `ssm_dt_b_c_rms` is set in the metadata.
 - The tokenizer's pre-type and BOS (step 8).
+- Follow-up, not started: pure Mamba-2 (`mamba2`, `src/models/mamba2.cpp`, 88 lines). A search (2026-11-28) found no GGUF of a mamba2-130m; the only match was an MLX conversion. Blocked on a checkpoint; converting an HF checkpoint would need the Python converter, which is not run in this loop.
 
 ## Log
 
