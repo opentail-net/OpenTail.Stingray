@@ -124,6 +124,7 @@ public sealed class ArchitectureDescriptorContractTests
             "xverse", "minicpm", "gemma4", "granite", "llama", "llama4", "muse-glimmer", "muse_glimmer",
             "qwen4exp", // admitted 2026-11-09 for text generation and tool calls (see STATUS.md)
             "lfm3", // admitted 2026-11-25, text only, CPU only (see STATUS.md)
+            "falcon-h1", // admitted 2026-11-28, CPU text generation, Q8_0 0.5B (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)
