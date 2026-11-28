@@ -103,6 +103,11 @@ Absent (needs the newer build): k2-horizon, maion-coder, zaya1, flint, sensenova
 6. **Promote** only with the evidence above: descriptor status, golden, tests and STATUS change together.
 7. **Performance pass and DRY pass** once the port is complete (CLAUDE.md rule 7).
 
+## Owner decisions (recorded, not acted on)
+
+- **Push:** local `main` is 9 commits ahead of `origin/main`: `8c458641` (another session's docs commit marked "not pushed") and the falcon-h1 and k2-horizon commits. Pushes are held until the owner decides.
+- **NearTie verdict is weaker than the per-case counts.** With YaRN disabled, the K2-Horizon golden still reads `PASS (NearTie)` while the matched counts fall from 16 to 13 and 15 of 16. Decide whether admitted families should require Exact (or a per-case matched threshold) in the golden test, rather than the NearTie verdict alone.
+
 ## Log
 
 - 2026-11-28: inventory done (108 unmatched names; oracle signal from `llama.dll`); queue written.
