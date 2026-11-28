@@ -1025,29 +1025,9 @@ public sealed unsafe partial class ForwardPass
         if (_hp.ExpertGatingFunc == 2 && !_hp.UseSigmoidGating)
         {
             SimdKernels.SigmoidInPlace(logits, numExperts);
-            float* bias = _expProbsB?[layer];
-            Span<float> score = stackalloc float[numExperts];
-            for (int i = 0; i < numExperts; i++) score[i] = logits[i] + (bias != null ? bias[i] : 0f);
-            if (_hp.GroupLimitedMoeRouting && _hp.ExpertGroupCount > 1)
-                MaskUnselectedExpertGroups(score, numExperts, _hp.ExpertGroupCount, _hp.ExpertGroupUsedCount);
-            for (int ki = 0; ki < k; ki++)
-            {
-                int best = 0; float bestVal = float.NegativeInfinity;
-                for (int i = 0; i < numExperts; i++)
-                {
-                    bool taken = false;
-                    for (int j = 0; j < ki; j++) if (selected[j] == i) { taken = true; break; }
-                    if (!taken && score[i] > bestVal) { bestVal = score[i]; best = i; }
-                }
-                selected[ki] = best;
-                weights[ki] = logits[best];
-            }
-            if (_hp.NormalizeMoeTopKWeights && k > 1)
-            {
-                float sum = 0;
-                for (int i = 0; i < k; i++) sum += weights[i];
-                if (sum > 0) for (int i = 0; i < k; i++) weights[i] /= sum;
-            }
+            bool grouped = _hp.GroupLimitedMoeRouting && _hp.ExpertGroupCount > 1;
+            SigmoidTopKRoute(logits, _expProbsB?[layer], numExperts, grouped ? _hp.ExpertGroupCount : 0, _hp.ExpertGroupUsedCount,
+                selected, weights, normalize: _hp.NormalizeMoeTopKWeights && k > 1);
         }
         else
         {
@@ -1063,6 +1043,40 @@ public sealed unsafe partial class ForwardPass
         }
         if (_hp.ExpertWeightsScale != 1f)
             for (int i = 0; i < k; i++) weights[i] *= _hp.ExpertWeightsScale;
+    }
+
+    /// <summary>
+    /// Sigmoid router choice (llama.cpp <c>build_moe_ffn</c>, <c>LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID</c>). <paramref name="probs"/> are
+    /// already <c>sigmoid(logits)</c>. Experts are chosen by <c>probs + bias</c> (the bias is optional and only chooses), and the weights are
+    /// the unbiased probs of the chosen experts. Group-limited masking runs first when <paramref name="groupCount"/> is above 1. When
+    /// <paramref name="normalize"/>, the weights are divided by their sum, floored at llama's 6.103515625e-5 (<c>ggml_clamp</c> in build_moe_ffn).
+    /// </summary>
+    internal static void SigmoidTopKRoute(float* probs, float* bias, int numExperts, int groupCount, int groupsUsed,
+        Span<int> selected, Span<float> weights, bool normalize)
+    {
+        int k = selected.Length;
+        Span<float> score = stackalloc float[numExperts];
+        for (int i = 0; i < numExperts; i++) score[i] = probs[i] + (bias != null ? bias[i] : 0f);
+        if (groupCount > 1) MaskUnselectedExpertGroups(score, numExperts, groupCount, groupsUsed);
+        for (int ki = 0; ki < k; ki++)
+        {
+            int best = 0; float bestVal = float.NegativeInfinity;
+            for (int i = 0; i < numExperts; i++)
+            {
+                bool taken = false;
+                for (int j = 0; j < ki; j++) if (selected[j] == i) { taken = true; break; }
+                if (!taken && score[i] > bestVal) { bestVal = score[i]; best = i; }
+            }
+            selected[ki] = best;
+            weights[ki] = probs[best];
+        }
+        if (normalize)
+        {
+            float sum = 0;
+            for (int i = 0; i < k; i++) sum += weights[i];
+            float divisor = MathF.Max(sum, 6.103515625e-5f);
+            for (int i = 0; i < k; i++) weights[i] /= divisor;
+        }
     }
 
     /// <summary>
