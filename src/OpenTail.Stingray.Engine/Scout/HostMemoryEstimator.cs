@@ -92,6 +92,10 @@ public static class HostMemoryEstimator
             parts.Add(new("prefill_scratch", null, Certainty.Unknown, why));
             return Unknown(why, parts);
         }
+        // Falcon-H1 (parallel attention + Mamba-2 in every layer) is keyed on the flag, not the family string: its descriptor is HybridGdn for the
+        // hybrid dispatch, and the GDN estimate would otherwise report Unknown for want of a Gated-DeltaNet configuration.
+        if (hp.Mamba2ParallelWithAttention)
+            return EstimateMamba2Parallel(parts, hp, contextTokens, weights, budgetBytes);
         if (family is "HybridGdn")
             return EstimateHybridGdn(parts, hp, contextTokens, weights, budgetBytes);
         bool mla = family is "DeepSeek2Mla" && hp.KvLoraRank > 0 && hp.MlaVHeadDim > 0;
@@ -205,6 +209,53 @@ public static class HostMemoryEstimator
         long total = parts.Sum(p => p.Bytes ?? 0);
         return new HostWorkingSet(Certainty.Estimated, total,
             "upper bound for a CPU run at the stated context; hybrid recurrent family calibrated on four measured models, not a prediction (see 061-coverage-tooling.md)", parts);
+    }
+
+    /// <summary>
+    /// Falcon-H1 (llama.cpp falcon-h1.cpp, ported): every layer keeps its attention, and every layer also holds a Mamba-2 mixer. The mixer's conv
+    /// and SSM state are allocated eagerly per layer (ForwardPass.InitMamba2), so they do not grow with context. The attention KV covers all layers.
+    /// NOT measured for this family: the hybrid base (448 MiB) is used, and the mixer's per-call prefill buffers come from the allocation sites in
+    /// ForwardPass.Mamba2Prefill and the parallel join (ForwardPass.PrefillCore). Calibrate on a real run before trusting the figure.
+    /// </summary>
+    private static HostWorkingSet EstimateMamba2Parallel(List<WorkingSetComponent> parts, ModelHyperparams hp, int contextTokens, long weights, long? budgetBytes)
+    {
+        // The dense branch added its base term before dispatching here; this family uses the hybrid base, so replace it and say so.
+        parts.RemoveAll(p => p.Name is "base");
+        parts.Add(new("base", HybridBaseOverheadBytes, Certainty.Estimated,
+            "runtime, native libraries and fixed buffers; the hybrid figure (448 MiB) is used because the Mamba-2 family is not measured"));
+
+        var m = hp.Mamba2;
+        if (m is null || m.ConvKernel <= 1 || m.InnerSize <= 0 || m.StateSize <= 0 || m.NumHeads <= 0 || m.NumGroups <= 0 || m.InnerSize % m.NumHeads != 0)
+            return UnknownHybrid(parts, "the Mamba-2 configuration could not be resolved or is incomplete in the metadata");
+        if (hp.NumLayers <= 0)
+            return UnknownHybrid(parts, "the layer count is missing");
+
+        int ctx = hp.ContextLength > 0 ? Math.Min(contextTokens, hp.ContextLength) : contextTokens;
+
+        long convFloats = (long)(m.ConvKernel - 1) * m.ConvDim;
+        long ssmFloats = (long)m.NumHeads * m.HeadDim * m.StateSize;
+        long state = (long)hp.NumLayers * (convFloats + ssmFloats) * sizeof(float);
+        parts.Add(new("mamba2_state", state, Certainty.Estimated,
+            $"{hp.NumLayers} layers x ({m.ConvKernel - 1} x {m.ConvDim} conv + {m.NumHeads} x {m.HeadDim} x {m.StateSize} SSM) floats; eager, does not grow with context"));
+
+        long kv = KvBytes(hp, ctx);
+        parts.Add(new("kv_cache", kv, Certainty.Estimated,
+            $"fp32 K+V for {ctx} tokens over all {hp.NumLayers} layers (every layer keeps attention); an upper bound"));
+
+        long ffn = hp.IntermediateDim;
+        long scratch = (long)(HybridScratchMargin * 1.5 * ctx * (3 * ffn + 4L * hp.EmbeddingDim) * sizeof(float));
+        parts.Add(new("prefill_scratch", scratch, Certainty.Estimated,
+            $"1.5 x {ctx} tokens x (3 x ffn {ffn} + 4 x hidden {hp.EmbeddingDim}) x 4 bytes, with the hybrid 1.10 margin"));
+
+        // Per call, Mamba2Prefill holds in_proj (InProjDim), conv (ConvDim) and scan output (InnerSize) rows for all tokens, and the parallel join
+        // holds one hidden-sized row block; one layer's worth is live at a time (the rest are freed), so this is the peak, not a sum over layers.
+        long mixerBuffers = (long)(HybridScratchMargin * ctx * (m.InProjDim + m.ConvDim + m.InnerSize + hp.EmbeddingDim) * sizeof(float));
+        parts.Add(new("mamba2_prefill", mixerBuffers, Certainty.Estimated,
+            $"1.10 x {ctx} tokens x (in_proj {m.InProjDim} + conv {m.ConvDim} + scan {m.InnerSize} + join {hp.EmbeddingDim}) x 4 bytes, one layer live"));
+
+        long total = parts.Sum(p => p.Bytes ?? 0);
+        return new HostWorkingSet(Certainty.Estimated, total,
+            "upper bound for a CPU run at the stated context; the Mamba-2 parallel family is not measured yet (see 061-coverage-tooling.md)", parts);
     }
 
     private static HostWorkingSet UnknownHybrid(List<WorkingSetComponent> parts, string why)

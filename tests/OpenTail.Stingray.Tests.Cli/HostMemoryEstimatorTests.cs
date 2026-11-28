@@ -381,4 +381,45 @@ public sealed class HostMemoryEstimatorTests
         var notMoe = HostMemoryEstimator.Estimate([Q4K("a")], Hp(), "Dense", 100, null);
         Assert.True(Part(e, "prefill_scratch") > Part(notMoe, "prefill_scratch"));
     }
+
+    // ── Falcon-H1: parallel attention + Mamba-2 in every layer (synthetic dimensions; the real checkpoint is not measured yet) ──
+    // Mamba2Config(ConvKernel 4, InnerSize 64, StateSize 16, NumHeads 8, NumGroups 1): ConvDim 96, HeadDim 8, InProjDim 168.
+    private static ModelHyperparams FalconHp(int layers = 2) => Hp(h => h with
+    {
+        NumLayers = layers,
+        Mamba2ParallelWithAttention = true,
+        Mamba2 = new Mamba2Config(ConvKernel: 4, InnerSize: 64, StateSize: 16, NumHeads: 8, NumGroups: 1),
+    });
+
+    [Fact]
+    public void Falcon_h1_mixer_state_is_eager_per_layer_and_kv_covers_every_layer()
+    {
+        var e = HostMemoryEstimator.Estimate([Q4K("a")], FalconHp(), "HybridGdn", 100, null);
+        Assert.Equal(Certainty.Estimated, e.Certainty);
+        // 2 layers x ((4 - 1) x 96 conv + 8 heads x 8 x 16 SSM) fp32 floats; does not depend on the context.
+        Assert.Equal(2L * (3 * 96 + 8 * 8 * 16) * sizeof(float), Part(e, "mamba2_state"));
+        Assert.Equal(HostMemoryEstimator.KvBytes(FalconHp(), 100), Part(e, "kv_cache"));
+        Assert.Equal(HostMemoryEstimator.HybridBaseOverheadBytes, Part(e, "base"));
+        var e2 = HostMemoryEstimator.Estimate([Q4K("a")], FalconHp(), "HybridGdn", 100000, null);
+        Assert.Equal(Part(e, "mamba2_state"), Part(e2, "mamba2_state"));
+    }
+
+    [Fact]
+    public void Falcon_h1_prefill_terms_match_the_allocation_sites_and_the_hybrid_margin()
+    {
+        var e = HostMemoryEstimator.Estimate([Q4K("a")], FalconHp(), "HybridGdn", 100, null);
+        // Dense 1.5 x ctx x (3 x ffn 128 + 4 x hidden 64) x 4, with the hybrid 1.10 margin.
+        Assert.Equal((long)(1.10 * 1.5 * 100 * (3 * 128 + 4L * 64) * sizeof(float)), Part(e, "prefill_scratch"));
+        // Mamba2Prefill buffers: in_proj 168 + conv 96 + scan 64 + join 64 per token, one layer live, x 1.10.
+        Assert.Equal((long)(1.10 * 100 * (168 + 96 + 64 + 64) * sizeof(float)), Part(e, "mamba2_prefill"));
+    }
+
+    [Fact]
+    public void Falcon_h1_without_a_mamba2_configuration_is_Unknown()
+    {
+        var hp = Hp(h => h with { Mamba2ParallelWithAttention = true });
+        var e = HostMemoryEstimator.Estimate([Q4K("a")], hp, "HybridGdn", 100, null);
+        Assert.Equal(Certainty.Unknown, e.Certainty);
+        Assert.Null(e.Bytes);
+    }
 }
