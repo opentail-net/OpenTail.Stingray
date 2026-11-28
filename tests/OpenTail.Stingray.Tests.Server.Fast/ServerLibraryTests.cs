@@ -585,19 +585,20 @@ public sealed class ModelCompatibilityTests
     [InlineData("apertus")]
     [InlineData("smollm3")]
     [InlineData("gpt2")]
+    [InlineData("mamba")]   // admitted 2026-11-28 (Mamba-1, pure, CPU); the case is ignored
+    [InlineData("Mamba")]
+    [InlineData("jamba")]   // admitted 2026-11-28 (Mamba-1 hybrid with a dense FFN, CPU)
     public void TextGenerationProfiles_RecognizeImplementedArchitectures(string architecture) =>
         Assert.True(ModelCompatibility.IsTextGenerationArchitectureSupported(architecture));
 
     /// <summary>
     /// Regression / fail-closed guard for docs/1-correctness/bugstofix.md:
     /// Unadmitted architectures lacking forward-pass graphs or missing GGML ops
-    /// (e.g. GGML_OP_SSM_SCAN for Mamba, RWKV6/7, DeepSeek-V4 ops, Swin window attention)
-    /// must be strictly rejected at model-compatibility check time.
+    /// (e.g. GGML_OP_SSM_SCAN for Mamba-2, RWKV6/7, DeepSeek-V4 ops, Swin window attention)
+    /// must be strictly rejected at model-compatibility check time. Mamba-1 and Jamba are admitted (see the recognise theory above).
     /// </summary>
     [Theory]
-    [InlineData("mamba")]
     [InlineData("mamba2")]
-    [InlineData("jamba")]
     [InlineData("zamba")]
     [InlineData("falcon_mamba")]
     [InlineData("codestral_mamba")]
@@ -612,9 +613,7 @@ public sealed class ModelCompatibilityTests
     [InlineData("t5")]
     [InlineData("")]
     [InlineData("unknown")]
-    [InlineData("Mamba")]
     [InlineData("MAMBA2")]
-    [InlineData("JAMBA")]
     public void TextGenerationProfiles_RejectArchitecturesWithoutAForwardPass(string architecture) =>
         Assert.False(ModelCompatibility.IsTextGenerationArchitectureSupported(architecture));
 
