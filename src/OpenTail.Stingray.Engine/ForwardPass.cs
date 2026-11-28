@@ -224,6 +224,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     private readonly bool _hasQkNorm;
     private readonly bool _perChannelQkNorm;
     private readonly float*[] _qNorm, _kNorm;
+    private readonly float*[] _attnSinks; // per layer, null when absent (flint: learned sink per query head)
 
     // Wide-vector (AVX-512) RmsNorm fast path. Enabled only when the model has
     // per-layer head_dim (Gemma 4) — for other models the byte-parity oracles
@@ -702,7 +703,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
 
         _hasQkNorm = hp.HasQkNorm;
         _perChannelQkNorm = hp.IsPerChannelQkNorm;
-        _qNorm = new float*[L]; _kNorm = new float*[L];
+        _qNorm = new float*[L]; _kNorm = new float*[L]; _attnSinks = new float*[L];
 
         _isMla = hp.KvLoraRank > 0;
         if (_isMla)
@@ -1072,6 +1073,9 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                     _bFfnGate![i] = LoadBias($"blk.{i}.ffn_gate.bias", _intermDim);
                 _bFfnDown![i] = LoadBias($"blk.{i}.ffn_down.bias", _embDim);
             }
+
+            if (!noAttnLayer && _model.FindTensor($"blk.{i}.attn_sinks.weight") is not null)
+                _attnSinks[i] = LoadBias($"blk.{i}.attn_sinks.weight", _numHeads);
 
             if (_hasQkNorm && !hp.UseL2QkNorm && !noAttnLayer)
             {

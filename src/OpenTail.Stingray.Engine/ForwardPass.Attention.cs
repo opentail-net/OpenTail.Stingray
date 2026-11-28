@@ -10,6 +10,16 @@ public sealed unsafe partial class ForwardPass
     //  Batched Prefill Attention
     // ================================================================
 
+    /// <summary>
+    /// Softmax over one score row. With a learned sink (flint) the sink is one extra term in the denominator and has no
+    /// value row (<see cref="GptOssGraph.SoftmaxWithSink"/>). Without one this is exactly <c>SimdKernels.SoftmaxInPlace</c>.
+    /// </summary>
+    private void SoftmaxRowWithSink(float* row, int len, int layer, int h)
+    {
+        if (_attnSinks[layer] == null) SimdKernels.SoftmaxInPlace(row, len);
+        else GptOssGraph.SoftmaxWithSink(new Span<float>(row, len), _attnSinks[layer][h]);
+    }
+
     public static unsafe void ComputeBatchedCausalAttention(
         float* batchQ, float* batchK, float* batchV, float* batchAttnOut,
         int N, int startPos, int numHeads, int numKvHeads, int headDim, float scale)
@@ -169,7 +179,7 @@ public sealed unsafe partial class ForwardPass
         // Full investigation (ruled-out hypotheses, the parity and perplexity measurements, the
         // superseded reasoning that preceded them): docs/reference/forwardpass-investigation-log.md
         // #flash-128256-wide-attention-heads--perplexity-investigation
-        if (enableFlash64 && startPos + N >= 256 && _layerHeadDim is null && windowSize is 0 or -1 && _hp.AlibiMaxBias <= 0f && _hp.AttnLogitSoftcap <= 0f
+        if (enableFlash64 && startPos + N >= 256 && _layerHeadDim is null && windowSize is 0 or -1 && _hp.AlibiMaxBias <= 0f && _hp.AttnLogitSoftcap <= 0f && _attnSinks[layer] == null
             && (headDim == 64 || (Flash64WideHeadDimsEnabled && headDim is 128 or 256)) &&
             Avx2.IsSupported && Fma.IsSupported)
         {
@@ -226,7 +236,7 @@ public sealed unsafe partial class ForwardPass
             // a speed change.
             int stride = maxSeqLen;
             float* scores = (float*)NativeMemory.AllocZeroed((nuint)((long)TokenTile * stride * sizeof(float)));
-            bool registerValues = enableRegisterValues && Fma.IsSupported && headDim >= 8 && headDim % 8 == 0 && windowSize is 0 or -1;
+            bool registerValues = enableRegisterValues && Fma.IsSupported && headDim >= 8 && headDim % 8 == 0 && windowSize is 0 or -1 && _attnSinks[layer] == null;
             float** valueRows = registerValues
                 ? (float**)NativeMemory.Alloc((nuint)(Math.Min(maxSeqLen, cache.Length) * sizeof(nint)))
                 : null;
@@ -305,7 +315,7 @@ public sealed unsafe partial class ForwardPass
                         if (startSeq > 0)
                             new Span<float>(scores + (long)t * stride, startSeq).Clear();
                         if (_hp.AttnLogitSoftcap > 0f) SimdKernels.SoftcapInPlace(scores + (long)t * stride + startSeq, endSeq - startSeq, _hp.AttnLogitSoftcap);
-                        SimdKernels.SoftmaxInPlace(scores + (long)t * stride + startSeq, endSeq - startSeq);
+                        SoftmaxRowWithSink(scores + (long)t * stride + startSeq, endSeq - startSeq, layer, h);
                     }
 
                     if (traceThisLayer && h == 0 && nBase == 0)
@@ -449,7 +459,7 @@ public sealed unsafe partial class ForwardPass
                         if (startSeq > 0)
                             new Span<float>(scores + (long)t * stride, startSeq).Clear();
                         if (_hp.AttnLogitSoftcap > 0f) SimdKernels.SoftcapInPlace(scores + (long)t * stride + startSeq, endSeq - startSeq, _hp.AttnLogitSoftcap);
-                        SimdKernels.SoftmaxInPlace(scores + (long)t * stride + startSeq, endSeq - startSeq);
+                        SoftmaxRowWithSink(scores + (long)t * stride + startSeq, endSeq - startSeq, layer, h);
                     }
 
                     // ── Phase 3: weighted V. Stream V once per tile, same i-ascending order. ──
@@ -1192,7 +1202,7 @@ public sealed unsafe partial class ForwardPass
             }
 
             if (_hp.AttnLogitSoftcap > 0f) SimdKernels.SoftcapInPlace(headScores, scoreLen, _hp.AttnLogitSoftcap);
-            SimdKernels.SoftmaxInPlace(headScores, scoreLen);
+            SoftmaxRowWithSink(headScores, scoreLen, ownLayer, h);
 
             for (int d = 0; d < hdLocal; d++) outHead[d] = 0;
 
