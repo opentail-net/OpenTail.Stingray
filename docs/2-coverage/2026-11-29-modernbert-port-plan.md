@@ -1,0 +1,56 @@
+# ModernBERT (`modern-bert`) encoder and reranker port plan (2026-11-29)
+
+Status: **planned.** Steps 1 (reference read) and 2 (checkpoint pulled and verified) are done. No engine code yet. Target: the GGUF backbone and its reranker head, on the CPU, verified against llama.cpp 36d818e16 (`llama-server --reranking`, `/v1/rerank`). Encoder track, like nomic-bert and jina-bert-v2.
+
+## Checkpoint
+
+- `jolleyboy/gte-reranker-modernbert-base-GGUF` (third-party GGUF, converted with upstream llama.cpp's converter per its model card), revision `574c2d4ed756`, file `gte-reranker-modernbert-base-f16.gguf`, 301,060,992 bytes, SHA-256 `772b80e2bfc477e437b9f6d4ce6855cb7f2dc64042b0803bab524084a4bf48dd` (from the pull sidecar, verified by `stingray pull`). Licence on the Hub: Apache-2.0. Base model `answerdotai/ModernBERT-base`. Local: `H:/_models/gte-reranker-modernbert/`, not in the repository.
+- The official `answerdotai/ModernBERT-base` has no GGUF in the search results (`docs/2-coverage/2026-11-29-encoder-track-survey.md`). This file is the only one found.
+
+## Metadata (list-metadata, 2026-11-29)
+
+`general.architecture` = `modern-bert`; `block_count` 22; `embedding_length` 768; `feed_forward_length` 1152; `attention.head_count` 12 (head dim 64); `attention.sliding_window` 128; `attention.sliding_window_pattern` 3; `rope.freq_base` 160000; `rope.freq_base_swa` 10000; `context_length` 8192; `attention.causal` false; `attention.layer_norm_epsilon` 1e-5; `vocab_size` 50368; `classifier.output_labels` [LABEL_0]. No `pooling_type` key, no `hidden_act` key, no classifier activation key. Tokenizer `gpt2` BPE with `tokenizer.ggml.pre` = `modern-bert`; `add_bos_token` true (CLS id 50281), `add_eos_token` true (SEP id 50282), `add_sep_token` false; pad 50283, unk 50280.
+
+Tensors (138; weights F16, norms F32): `token_embd` [768, 50368], `token_embd_norm` [768], `output_norm` [768], `cls.weight` [768, 768], `cls.norm` [768], `cls.output.weight` [768, 1], `cls.output.bias` [1]. Per block: `attn_norm` (absent in block 0), `attn_qkv` [768, 2304], `attn_output` [768, 768], `ffn_norm` [768], `ffn_up` [768, 2304], `ffn_down` [1152, 768]. No biases on the backbone.
+
+## Contracts this must satisfy (from the reference, 36d818e16)
+
+1. **Embedding.** `x = LN(token_embd[id])`, LayerNorm with weight and no bias (`src/models/modern-bert.cpp` 149 to 153, `tok_norm`).
+2. **Layer layout (pre-norm).** Block 0 has no attention norm (identity). Blocks 1 to 21 do `h = LN(x) * attn_norm`. QKV is one matmul, split into Q, K, V of 768 each, 12 heads of 64 (`build_qkv`, `modern-bert.cpp` 175 to 176). No bias.
+3. **Rotary.** NEOX-style pairs offset by n_rot/2 (`llama-model.cpp` 3960: `LLM_ARCH_MODERN_BERT` is in the offset-pairs group). Applied to Q and K on every layer. Base: `rope.freq_base_swa` (10000) on sliding layers and `rope.freq_base` (160000) on full layers. The rule for the base is the SWA override in `get_rope_params`; read it in `llama-model.cpp` before coding.
+4. **Layer pattern.** `set_swa_pattern(3, dense_first = true)` (`llama-hparams.cpp`): `is_swa(il) = (il % 3 != 0)`. Full attention on layers 0, 3, 6, 9, 12, 15, 18, 21; sliding on the rest. Non-causal everywhere.
+5. **Sliding attention.** Symmetric window (`LLAMA_SWA_TYPE_SYMMETRIC`): a key is masked when `|p1 - p0| > n_swa / 2`, so with window 128 the mask starts beyond 64. Full layers: no mask. Attention scale `1/sqrt(64)`. No KV cache (`build_attn_inp_no_cache`).
+6. **Attention output.** `wo` [768, 768], no bias; then `x = x + attn_out`.
+7. **FFN.** `h2 = LN(x) * ffn_norm` (no bias). `u = ffn_up(h2)` [2304]. GeGLU with the **erf** GELU (`hparams.llm_ffn_op` defaults to `LLM_FFN_GEGLU_ERF` when `hidden_act` is absent): `act = gelu_erf(u[0:1152]) * u[1152:2304]` (ggml's non-swapped split, `ggml-cpu/ops.cpp` 3045 to 3061). `f = ffn_down(act)` [768]; `x = x + f`.
+8. **Final norm.** `y = LN(x) * output_norm` (no bias), over all tokens (`modern-bert.cpp` 221 to 225).
+9. **Pooling.** No `pooling_type` in the GGUF, so `pooling_type_cls` defaults to MEAN (`modern-bert.cpp` 26 to 29): mean over the tokens of `y`. **To verify against the golden.** HF's sequence-classification default is the CLS token; if the golden disagrees, the CLS mutant will show it.
+10. **Classifier head** (`llama-graph.cpp` 4568 to 4596, applied after pooling): `z = GELU_erf(cls.weight · p + cls.bias)`; `z = LN(z) * cls.norm` (no bias); `score = cls.output.weight · z + cls.output.bias` (one value).
+11. **Rerank input** (the GGUF has no rerank chat template, so `format_prompt_rerank` takes its fallback, `tools/server/server-common.cpp` 2172 to 2195): `[BOS] + tokens(query) + [EOS] + tokens(doc) + [EOS]`. `add_sep` is false, so there is no SEP. Query and doc are tokenised without special tokens.
+12. **Tokenizer.** `tokenizer.ggml.pre` = `modern-bert` maps to `LLAMA_VOCAB_PRE_TYPE_GPT2` (`llama-vocab.cpp` 2519). OpenTail does not map this label: a grep found no `modern-bert` case in `PreTokenizerPatterns.cs` or `GgufTokenizer.cs`, so it falls to the unknown default with a warning. The port adds the alias to the GPT-2 group.
+
+## What OpenTail already has, and what is missing
+
+- Present: GGUF loading and the tokenizer path for `bert`, `nomic-bert` and `jina-bert-v2` (`EncoderPipelineFactory`); LayerNorm and RMS helpers used by the encoders; NEOX rotary (`GemmaEmbeddingEncoder`); the erf GELU in the HF BERT path; a pooled-head pattern (`HfCrossEncoderPipeline` for HF rerankers).
+- Missing: a `modern-bert` encoder (LayerNorm without bias, the layer-0 identity attention norm, the symmetric sliding window, fused QKV and fused GeGLU), the classifier head with the erf GELU and the head LN, the `modern-bert` pre-tokenizer alias, the rerank input builder (BOS and EOS framing), and the factory routing.
+
+## Steps
+
+- [x] 1. Read the reference: `src/models/modern-bert.cpp`; `set_swa_pattern`; the classifier head order (`llama-graph.cpp` 4568 to 4596); the rotary group; the GeGLU split; the rerank input builder (`tools/server/server-common.cpp`).
+- [x] 2. Checkpoint pulled (`stingray pull`, SHA-256 verified) and metadata and tensors read (above).
+- [ ] 3. Golden inputs: run `llama-server` (36d818e16, CPU) with `--reranking` on the file. Check that `/v1/rerank` exists and returns a score per document. Record the token ids of the query and doc (`llama-tokenize --ids`) and the scores for 3 to 4 (query, document) pairs: short; a sentence; a passage past 128 tokens so the sliding window is exercised; and a pair with a very short document.
+- [ ] 4. Tokenizer parity: add the `modern-bert` GPT-2 alias. Check our ids against `llama-tokenize --ids` on the golden texts.
+- [ ] 5. `ModernBertEncoder` (contracts 1 to 9) and the classifier head (10), in `src/OpenTail.Stingray.Engine/Encoders/`. A rerank pipeline with the input builder (11). Routing in `EncoderPipelineFactory` or the rerank factory. Builds clean (`TreatWarningsAsErrors`).
+- [ ] 6. Named heavy test on the real file: the golden's scores within a stated bound, decided from the measurement (F16 is expected to sit near 1e-4 relative, like the other F16 encoder goldens); token ids equal.
+- [ ] 7. Synthetic tests (Fast): the layer pattern (full on 0, 3, ..., 21); the symmetric window boundary (distance 64 visible, 65 masked); block 0 has no attention norm; the GeGLU half split.
+- [ ] 8. Mutants on the named test (each must fail): RoPE off; window off; tanh GELU instead of erf; CLS instead of mean pooling; classifier head skipped; query and document order swapped; BOS or EOS missing from the rerank input.
+- [ ] 9. Timed rerank of a passage (3 runs, median). The STATUS row only after the golden and the mutants pass.
+
+## Open items
+
+- Whether the 36d818e16 `llama-server` in `build-cpu-evalcb` has `--reranking` and `/v1/rerank` (checked at step 3).
+- The rank pooling (mean or CLS) is decided by the golden, not by reading.
+- Licence: the Hub pages checked give Apache-2.0 for both the base model and the GGUF. No licence wording is added to the repository.
+
+## Log
+
+- 2026-11-29: plan opened. Steps 1 and 2 done; no engine code yet.
