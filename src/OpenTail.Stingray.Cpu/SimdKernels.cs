@@ -11729,6 +11729,19 @@ public static unsafe class SimdKernels
     /// reasoning) and to a direct divide, matching ggml's exact expression shape instead of the
     /// mathematically-equivalent-but-not-identically-rounding reciprocal-multiply this used before.
     /// </summary>
+    /// <summary>
+    /// Gated ReLU: <c>gate[i] = max(gate[i], 0) * up[i]</c>, llama.cpp's LLM_FFN_RELU with a gate (SmallThinker's routed experts).
+    /// Scalar on purpose: the reference is ggml_relu(gate) * up, with no approximation.
+    /// </summary>
+    public static void ReluMul(float* gate, float* up, int size)
+    {
+        for (int i = 0; i < size; i++)
+        {
+            float g = gate[i];
+            gate[i] = (g > 0f ? g : 0f) * up[i];
+        }
+    }
+
     public static void SiLuMul(float* gate, float* up, int size)
     {
         if (Avx2.IsSupported && Fma.IsSupported && size >= 8)

@@ -9,6 +9,12 @@ public sealed unsafe partial class ForwardPass
     //  Dense FFN (non-MoE)
     // ================================================================
 
+    /// <summary>
+    /// The layer input (before the attention norm), kept for routers that read it (<c>ModelGraph.MoeRouterFromLayerInput</c>, SmallThinker).
+    /// Null unless that flag is set for a MoE model; filled at each layer start in the decode loop.
+    /// </summary>
+    private float* _layerInputMoe;
+
     private void DenseFfn(int layer)
     {
         // Apertus/GPT-NeoX: no ffn_gate tensor — plain up -> activation -> down, no gate
@@ -89,7 +95,7 @@ public sealed unsafe partial class ForwardPass
 
         // Step 1: Router — compute expert logits and select top-k
         long pt0 = MoePhaseTiming.Now();
-        FusedMatVec(_routerLogits, _wGateInp![layer], _normBuf, numExperts, _embDim);
+        FusedMatVec(_routerLogits, _wGateInp![layer], _layerInputMoe != null ? _layerInputMoe : _normBuf, numExperts, _embDim);
         StageCapture.Record("cpu", layer, StageCapture.Stages.Router, new ReadOnlySpan<float>(_routerLogits, numExperts));
 
         Span<int> selectedExperts = stackalloc int[numActive];
@@ -164,7 +170,8 @@ public sealed unsafe partial class ForwardPass
         // has a float-input row dot (DispatchDot); otherwise the per-expert sequential loop.
         // The folded path is gated-SiLU only: non-gated (Nemotron-3.5 ReLU²) and latent experts use the sequential loop below.
         bool gatedExperts = _wGateExps![layer].DataPtr is not null;
-        if (MoeFoldedDecodeEnabled && gatedExperts && _latentDim == 0
+        // The folded path is gated-SiLU only, so gated-ReLU experts (SmallThinker) take the sequential loop below.
+        if (MoeFoldedDecodeEnabled && gatedExperts && _latentDim == 0 && !_hp.ExpertGatedRelu
             && IsFoldedDotDType(_wGateExps[layer].DType) && IsFoldedDotDType(_wUpExps![layer].DType)
             && IsFoldedDotDType(_wDownExps![layer].DType))
         {
@@ -201,7 +208,8 @@ public sealed unsafe partial class ForwardPass
                         SimdKernels.ScaleInPlace(_expertUp, weight, expertDim);
                         weight = 1.0f;
                     }
-                    SimdKernels.SiLuMul(_expertGate, _expertUp, expertDim);
+                    if (_hp.ExpertGatedRelu) SimdKernels.ReluMul(_expertGate, _expertUp, expertDim);
+                    else SimdKernels.SiLuMul(_expertGate, _expertUp, expertDim);
                     act = _expertGate;
                 }
                 else
@@ -640,6 +648,8 @@ public sealed unsafe partial class ForwardPass
     private bool MoeBatchedPrefillSupported =>
         MoeBatchedPrefillEnabled
         && _hp.IsMoE
+        // Gated-ReLU experts and a pre-norm router are only in the decode path; those models prefill one token at a time (correct, slower).
+        && !_hp.ExpertGatedRelu && !_hp.MoeRouterFromLayerInput
         && _wGateInp is not null
         && (_hp.ParallelDenseMoe ? _wGateUpExps is not null && _wDownExps is not null
             : _wGateExps is not null && _wUpExps is not null && _wDownExps is not null)

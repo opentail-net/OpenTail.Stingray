@@ -162,6 +162,25 @@ public sealed unsafe class SimdKernelsSizeSweepTests
         }
     }
 
+    [Fact]
+    public void ReluMul_AllSizes()
+    {
+        // Gated ReLU (SmallThinker experts, LLM_FFN_RELU with a gate): gate = max(gate, 0) * up, scalar and exact.
+        var rnd = new Random(7);
+        foreach (var (n, shift) in Cases())
+        {
+            using var g = new Buf(n, shift, rnd, -8f, 8f); using var u = new Buf(n, (shift + 3) & 3, rnd);
+            var g0 = g.ToArray(); var u0 = u.ToArray();
+            SimdKernels.ReluMul(g.P, u.P, n);
+            for (int i = 0; i < n; i++)
+            {
+                double expected = Math.Max(g0[i], 0.0) * u0[i];
+                Close(expected, g.P[i], 1e-6 * Math.Abs(expected) + 1e-7, $"ReluMul n={n} i={i}");
+            }
+            g.AssertCanaries("ReluMul gate"); u.AssertCanaries("ReluMul up");
+        }
+    }
+
     private static double[] SoftmaxRef(float[] x)
     {
         double max = x.Where(v => float.IsFinite(v)).Select(v => (double)v).DefaultIfEmpty(0).Max();

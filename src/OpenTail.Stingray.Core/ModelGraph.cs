@@ -600,6 +600,17 @@ public sealed record ModelHyperparams
     public bool UsesReluSquared { get; init; }
 
     /// <summary>
+    /// Routed MoE experts use a gated ReLU, <c>gate = relu(gate) * up</c> (llama.cpp LLM_FFN_RELU with a gate; SmallThinker). The default is SiLU.
+    /// </summary>
+    public bool ExpertGatedRelu { get; init; }
+
+    /// <summary>
+    /// The MoE router reads the layer input before the attention norm (llama.cpp smallthinker.cpp: <c>probs = ffn_gate_inp · inpL</c>), not the
+    /// normalised FFN input. The default is the normalised input.
+    /// </summary>
+    public bool MoeRouterFromLayerInput { get; init; }
+
+    /// <summary>
     /// Per-layer flag: <c>true</c> when the layer uses sliding-window attention,
     /// <c>false</c> for global (full-context) attention. <c>null</c> when every
     /// layer is global. Gemma 4 follows a 5-SWA : 1-global repeating pattern.
@@ -762,7 +773,7 @@ public sealed record ModelHyperparams
         // GGUF architectures that have no descriptor (BERT-family embedding models, Dream, ...).
         bool isNeoxRope = arch switch
         {
-            "falcon-h1" or "grok" or "dbrx" or "bert" or "jina-bert-v3" or "modern-bert" or "nomic-bert" or "nomic-bert-moe" or "eurobert" or "bitnet" or "qwen3vlmoe" or "dream" or "qwen3-tts" or "llada-moe" or "rnd1" or "plamo" or "plamo2" or "gemma-embedding" or "openelm" or "nemotron" or "exaone-moe" or "minicpm3" or "bailingmoe2" or "dots1" or "smallthinker" or "seed_oss" or "grovemoe" or "minimax-m2" or "cogvlm" or "pangu-embedded" or "qwen3next" or "step35" => true,
+            "falcon-h1" or "grok" or "dbrx" or "bert" or "jina-bert-v3" or "modern-bert" or "nomic-bert" or "nomic-bert-moe" or "eurobert" or "bitnet" or "qwen3vlmoe" or "dream" or "qwen3-tts" or "llada-moe" or "rnd1" or "plamo" or "plamo2" or "gemma-embedding" or "openelm" or "nemotron" or "exaone-moe" or "bailingmoe2" or "dots1" or "seed_oss" or "grovemoe" or "minimax-m2" or "cogvlm" or "pangu-embedded" or "qwen3next" or "step35" => true,
             _ => false,
         };
         // Real, per-checkpoint override: some checkpoints declaring a standard architecture

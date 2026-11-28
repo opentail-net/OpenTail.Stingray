@@ -183,6 +183,8 @@ public sealed unsafe partial class ForwardPass
 
             // Save residual
             Copy(_residual, _hidden, _embDim);
+            // SmallThinker's MoE router reads the layer input, before the attention norm (smallthinker.cpp): keep a copy for MoeFfn.
+            if (_layerInputMoe is not null) Copy(_layerInputMoe, _hidden, _embDim);
 
             // Pre-attention norm (LayerNorm w/ bias for gptneox, RMSNorm otherwise). OLMo2 has no
             // attn_norm tensor at all — attention reads the raw residual, normed only by a POST-

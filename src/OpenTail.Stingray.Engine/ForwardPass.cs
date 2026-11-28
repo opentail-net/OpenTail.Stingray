@@ -530,6 +530,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         _hidden = Alloc(_embDim);
         _residual = Alloc(_embDim);
         _normBuf = Alloc(_embDim);
+        _layerInputMoe = hp.IsMoE && hp.MoeRouterFromLayerInput ? Alloc(_embDim) : null;
         if (hp.UseParallelResidual) _parAttnOut = Alloc(_embDim);
         _q = Alloc(_numHeads * _maxHeadDim);
         _k = Alloc(_numKvHeads * _maxHeadDim);

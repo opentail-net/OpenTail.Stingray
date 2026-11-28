@@ -89,5 +89,7 @@ internal static class BuiltInArchitectures
         yield return K2HorizonArchitecture.Descriptor;
         yield return ArceeArchitecture.Descriptor;
         yield return ErnieMoeArchitecture.Descriptor;
+        yield return SmallThinkerArchitecture.Descriptor;
+        yield return MiniCpm3Architecture.Descriptor;
     }
 }

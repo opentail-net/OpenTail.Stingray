@@ -69,6 +69,40 @@ public sealed class ModelHyperparamsTests
         Assert.Equal(4, hp.Mamba2.NumHeads);
     }
 
+    /// <summary>
+    /// smallthinker (synthetic metadata; NOT real-weight evidence, the family is NotAdmitted). Routed experts are gated ReLU, the router reads
+    /// the layer input before the attention norm (smallthinker.cpp: probs = ffn_gate_inp · inpL), and RoPE is NEOX (llama.cpp rope table, 36d818e16).
+    /// </summary>
+    [Fact]
+    public void SmallThinker_UsesGatedReluExpertsLayerInputRouterAndNeoxRope()
+    {
+        var source = new ProbeTensorSource(
+            new Dictionary<string, object>
+            {
+                ["general.architecture"] = "smallthinker",
+                ["smallthinker.block_count"] = 2,
+                ["smallthinker.embedding_length"] = 64,
+                ["smallthinker.context_length"] = 512,
+                ["smallthinker.vocab_size"] = 128,
+                ["smallthinker.attention.head_count"] = 4,
+                ["smallthinker.attention.head_count_kv"] = 2,
+                ["smallthinker.attention.key_length"] = 16,
+                ["smallthinker.rope.dimension_count"] = 16,
+                ["smallthinker.feed_forward_length"] = 32,
+                ["smallthinker.expert_feed_forward_length"] = 32,
+                ["smallthinker.expert_count"] = 8,
+                ["smallthinker.expert_used_count"] = 2,
+            },
+            new GgufTensorInfo("blk.0.ffn_gate_inp.weight", 2, [64, 8], DType.Float32, 0));
+
+        var hp = ArchitectureModelResolver.ResolveHyperparams(source);
+
+        Assert.True(hp.IsMoE);
+        Assert.True(hp.ExpertGatedRelu);
+        Assert.True(hp.MoeRouterFromLayerInput);
+        Assert.True(hp.IsNeoxRope);
+    }
+
     /// <summary>granitehybrid is unchanged: it replaces attention in its recurrent layers and is not the parallel family.</summary>
     [Fact]
     public void GraniteHybrid_StaysAReplacementMamba2Family_NotParallel()
