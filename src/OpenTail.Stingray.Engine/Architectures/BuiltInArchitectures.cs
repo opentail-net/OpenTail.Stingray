@@ -96,5 +96,6 @@ internal static class BuiltInArchitectures
         yield return JambaArchitecture.Descriptor;
         yield return BloomArchitecture.Descriptor;
         yield return MptArchitecture.Descriptor;
+        yield return RefactArchitecture.Descriptor;
     }
 }
