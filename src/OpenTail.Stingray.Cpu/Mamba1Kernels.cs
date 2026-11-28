@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.Intrinsics;
 
 namespace OpenTail.Stingray.Cpu;
 
@@ -19,6 +20,26 @@ public static class Mamba1Kernels
 {
     /// <summary>softplus with the same threshold as ggml (<c>x &gt; 20</c> passes through).</summary>
     public static float Softplus(float x) => x > 20f ? x : MathF.Log(1f + MathF.Exp(x));
+
+    /// <summary>
+    /// One (token, channel) row of the scan, eight state elements per vector (the state length is a multiple of 8). Each lane does the
+    /// scalar loop's operations; the decay uses <see cref="SimdKernels.ExpApprox256"/> (relative error about 1.5e-7, not libm
+    /// <c>expf</c>) and the final sum adds lanes in a different order, so results can differ from the scalar path in the last bits.
+    /// </summary>
+    private static float ScanRowVector(float dtp, float xdt, ReadOnlySpan<float> a, Span<float> state, ReadOnlySpan<float> b, ReadOnlySpan<float> c)
+    {
+        var vdtp = Vector256.Create(dtp);
+        var vxdt = Vector256.Create(xdt);
+        var acc = Vector256<float>.Zero;
+        for (int k = 0; k < a.Length; k += 8)
+        {
+            var dA = SimdKernels.ExpApprox256(vdtp * Vector256.Create(a.Slice(k, 8)));
+            var s = dA * Vector256.Create((ReadOnlySpan<float>)state.Slice(k, 8)) + vxdt * Vector256.Create(b.Slice(k, 8));
+            s.CopyTo(state.Slice(k, 8));
+            acc += s * Vector256.Create(c.Slice(k, 8));
+        }
+        return Vector256.Sum(acc);
+    }
 
     /// <summary>Runs the scan over <paramref name="tokens"/> tokens, updating <paramref name="state"/> and writing <paramref name="y"/>.</summary>
     public static void SelectiveScan(
@@ -41,14 +62,21 @@ public static class Mamba1Kernels
         if (a.Length < (long)dInner * dState || state.Length < (long)dInner * dState)
             throw new ArgumentException("A and the state must hold dInner * dState values.");
 
+        bool vector = Vector256.IsHardwareAccelerated && (dState & 7) == 0;
         for (int t = 0; t < tokens; t++)
         {
             for (int i = 0; i < dInner; i++)
             {
                 float dtp = Softplus(dt[t * dInner + i]);
                 float xdt = x[t * dInner + i] * dtp;
-                float acc = 0f;
                 int row = i * dState;
+                if (vector)
+                {
+                    y[t * dInner + i] = ScanRowVector(dtp, xdt, a.Slice(row, dState), state.Slice(row, dState),
+                        b.Slice(t * dState, dState), c.Slice(t * dState, dState));
+                    continue;
+                }
+                float acc = 0f;
                 for (int k = 0; k < dState; k++)
                 {
                     float dA = MathF.Exp(dtp * a[row + k]);
