@@ -430,6 +430,21 @@ public sealed record ModelHyperparams
     /// <c>attention.head_count_kv</c> entry is 0). Null for non-Mamba-2 models.</summary>
     public IReadOnlyList<bool>? IsMamba2Layer { get; init; }
 
+    /// <summary>
+    /// Kimi Delta Attention layers (bailingmoe3): true where the GGUF's <c>attention.head_count_kv</c> is 0 and the model
+    /// declares <c>{arch}.kda.head_dim</c>. Null for every other model. These layers replace attention with the KDA mixer.
+    /// </summary>
+    public IReadOnlyList<bool>? IsKdaLayer { get; init; }
+
+    /// <summary>KDA head dim (<c>{arch}.kda.head_dim</c>, 128 for bailingmoe3); the KDA state is <c>heads x dim x dim</c>.</summary>
+    public int KdaHeadDim { get; init; }
+
+    /// <summary>Causal conv width of the KDA q, k and v projections (<c>{arch}.ssm.conv_kernel</c>).</summary>
+    public int KdaConvKernel { get; init; }
+
+    /// <summary>KDA decay gate lower bound (<c>{arch}.kda.gate_lower_bound</c>, -5); the gate is <c>lower * sigmoid(...)</c>.</summary>
+    public float KdaGateLowerBound { get; init; }
+
     /// <summary>Per-layer: the layer is an MLP-only block with no attention/mixer (Nemotron-H). Null otherwise.</summary>
     public IReadOnlyList<bool>? HybridFfnOnlyLayer { get; init; }
 
@@ -869,6 +884,16 @@ public sealed record ModelHyperparams
             }
             isShortConvLayer = sc;
         }
+        // Kimi Delta Attention layers (bailingmoe3): recurrent where head_count_kv is 0, attention (MLA) elsewhere.
+        IReadOnlyList<bool>? isKdaLayer = null;
+        if (GetInt(metadata, $"{arch}.kda.head_dim", 0) > 0 && numLayers > 0)
+        {
+            var kvArr = GetIntArray(metadata, $"{arch}.attention.head_count_kv");
+            var kda = new bool[numLayers];
+            for (int i = 0; i < numLayers; i++)
+                kda[i] = (kvArr is { Count: > 0 } ? kvArr[i % kvArr.Count] : GetInt(metadata, $"{arch}.attention.head_count_kv")) == 0;
+            isKdaLayer = kda;
+        }
         if ((isMamba2Hybrid || isMamba2Parallel) && numLayers > 0)
         {
             var kvArr = GetIntArray(metadata, $"{arch}.attention.head_count_kv");
@@ -1202,6 +1227,10 @@ public sealed record ModelHyperparams
             Mamba2 = mamba2,
             Mamba2ParallelWithAttention = mamba2ParallelWithAttention,
             IsMamba2Layer = isMamba2Layer,
+            IsKdaLayer = isKdaLayer,
+            KdaHeadDim = GetInt(metadata, $"{arch}.kda.head_dim", 0),
+            KdaConvKernel = GetInt(metadata, $"{arch}.ssm.conv_kernel", 0),
+            KdaGateLowerBound = GetFloat(metadata, $"{arch}.kda.gate_lower_bound", 0f),
             HybridFfnOnlyLayer = hybridFfnOnlyLayer,
             IsShortConvLayer = isShortConvLayer,
             ShortConvKernel = isShortConvHybrid ? GetInt(metadata, $"{arch}.shortconv.l_cache") : 0,

@@ -19,6 +19,24 @@ namespace OpenTail.Stingray.Cpu;
 public static class KdaKernels
 {
     /// <summary>
+    /// The q and k normalisation of the KDA path (llama.cpp <c>build_gdn_l2_norm</c>): per head of <paramref name="headDim"/> values,
+    /// <c>x / sqrt(sum(x^2) + eps)</c>. <see cref="GdnKernels.L2NormPerHead"/> divides by <c>max(sqrt(sum), eps)</c> instead, which
+    /// differs from this form when the sum is near zero, so the KDA path uses this one.
+    /// </summary>
+    public static void L2NormPerHead(Span<float> x, int heads, int headDim, float eps)
+    {
+        if (x.Length < heads * headDim) throw new ArgumentException("x must hold heads * headDim values.", nameof(x));
+        for (int h = 0; h < heads; h++)
+        {
+            int b = h * headDim;
+            double ss = 0;
+            for (int i = 0; i < headDim; i++) ss += (double)x[b + i] * x[b + i];
+            float inv = (float)(1.0 / Math.Sqrt(ss + eps));
+            for (int i = 0; i < headDim; i++) x[b + i] *= inv;
+        }
+    }
+
+    /// <summary>
     /// The per-channel KDA decay gate (bailingmoe3.cpp): <c>g = lowerBound * sigmoid(a[h] * (pre + dtBias))</c>, where
     /// <paramref name="pre"/> is <c>ssm_f_a · x</c> and <c>[tokens, heads * headDim]</c> token-major, <paramref name="dtBias"/> is
     /// <c>ssm_dt_b</c> (<c>heads * headDim</c>), and <paramref name="a"/> is <c>ssm_a</c> (one value per head). With

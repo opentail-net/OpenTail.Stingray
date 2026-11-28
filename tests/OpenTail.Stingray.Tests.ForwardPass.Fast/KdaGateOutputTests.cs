@@ -70,6 +70,37 @@ public sealed class KdaGateOutputTests
             Assert.True(Math.Abs(output[i] - expected[i]) <= 1e-4 * Math.Abs(expected[i]) + 1e-5, $"output[{i}]: {output[i]} vs {expected[i]}");
     }
 
+    [Theory]
+    [InlineData(2, 8, 31)]
+    [InlineData(16, 128, 32)]
+    public void L2NormPerHead_MatchesSqrtSumPlusEps(int heads, int d, int seed)
+    {
+        var rnd = new Random(seed);
+        float eps = 1e-6f;
+        float[] x = Rand(rnd, heads * d, -2f, 2f);
+        double[] expected = new double[x.Length];
+        for (int h = 0; h < heads; h++)
+        {
+            double ss = 0;
+            for (int i = 0; i < d; i++) ss += (double)x[h * d + i] * x[h * d + i];
+            for (int i = 0; i < d; i++) expected[h * d + i] = x[h * d + i] / Math.Sqrt(ss + eps);
+        }
+        KdaKernels.L2NormPerHead(x, heads, d, eps);
+        for (int i = 0; i < x.Length; i++)
+            Assert.True(Math.Abs(x[i] - expected[i]) <= 1e-5 + 1e-5 * Math.Abs(expected[i]), $"l2[{i}]: {x[i]} vs {expected[i]}");
+    }
+
+    [Fact]
+    public void L2NormPerHead_IsNearZeroSafe_WhereMaxFormDiffers()
+    {
+        // A tiny vector: x / sqrt(sum + eps) keeps the sign and shrinks it toward 0; the max(norm, eps) form would
+        // rescale it to unit eps-normalised magnitude. This pins the llama.cpp form.
+        float[] x = { 1e-4f, 0f, 0f, 0f };
+        KdaKernels.L2NormPerHead(x, 1, 4, 1e-6f);
+        double expected = 1e-4 / Math.Sqrt(1e-8 + 1e-6);
+        Assert.True(Math.Abs(x[0] - expected) <= 1e-6 * Math.Abs(expected) + 1e-9, $"got {x[0]}, expected {expected}");
+    }
+
     private static float[] Rand(Random rnd, int n, float lo, float hi)
     {
         var a = new float[n];

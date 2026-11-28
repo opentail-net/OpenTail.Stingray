@@ -235,6 +235,14 @@ public sealed unsafe partial class ForwardPass
                 goto AfterAttentionBlock;
             }
 
+            // Kimi Delta Attention layer (bailingmoe3): the KDA mixer replaces attention (its KV row stays zero).
+            if (IsKdaLayer(layer))
+            {
+                KdaStep(layer, _normBuf, _hidden);
+                AppendZeroKv(layer);
+                goto AfterAttentionBlock;
+            }
+
             // LFM2 gated short-conv layer: replaces attention, then the shared residual + FFN path.
             if (_scIn is not null && IsShortConvLayer(layer))
             {

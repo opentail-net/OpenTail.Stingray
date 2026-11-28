@@ -18,7 +18,7 @@ public sealed unsafe partial class ForwardPass
 
     /// <summary>True when any layer keeps recurrent state (Mamba-2 or short conv): prefill runs token by token and
     /// the cache cannot be partially rewound.</summary>
-    private bool HasRecurrentState => _m2 is not null || _scIn is not null;
+    private bool HasRecurrentState => _m2 is not null || _scIn is not null || _kda;
 
     /// <summary>Batched prefill for models with Mamba-2 / short-conv layers (docs/103 item 12): projections batched over
     /// the chunk, conv and scan in token order. <c>STINGRAY_RECURRENT_BATCHED_PREFILL=0</c> restores the per-token prefill.</summary>
@@ -39,7 +39,7 @@ public sealed unsafe partial class ForwardPass
     /// <summary>True when the batched trunk can run this model: no recurrent state, or the batched recurrent path is on
     /// (not with the TurboQuant cache, whose sibling trunk has no recurrent layers).</summary>
     private bool RecurrentBatchedPrefillApplies => !HasRecurrentState ||
-        (RecurrentBatchedPrefillEnabled
+        (!_kda && RecurrentBatchedPrefillEnabled
             && (!(_hp.IsMoE && _hp.IsShortConvLayer is not null) || Lfm2MoeBatchedPrefillEnabled)
             && _tqKvCache is null);
 

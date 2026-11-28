@@ -709,13 +709,13 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
             _mlaKvCmprPe = Alloc(_mlaKvLoraRank + _ropeDim);
             _mlaDecompressed = Alloc(_numHeads * (_mlaNopeDim + _mlaVDim));
             _mlaQRaw = Alloc(_numHeads * _headDim);
-            if (hp.QLoraRank > 0 && _model.FindTensor("blk.0.attn_q_a.weight") is not null)
+            if (hp.QLoraRank > 0 && _model.FindTensor($"blk.{FirstAttentionLayer(L)}.attn_q_a.weight") is not null)
             {
                 _qLoraRank = hp.QLoraRank;
                 _wQa = new TensorRef[L]; _wQb = new TensorRef[L]; _qANorm = new TensorRef[L];
                 _qLoraBuf = Alloc(_qLoraRank);
             }
-            if (_model.FindTensor("blk.0.attn_kv_b.weight") is null) _synthKvB = new List<nint>();
+            if (_model.FindTensor($"blk.{FirstAttentionLayer(L)}.attn_kv_b.weight") is null) _synthKvB = new List<nint>();
             _mlaAttnOutCompact = Alloc(_numHeads * _mlaVDim);
         }
 
@@ -786,13 +786,15 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         }
         if (hp.AttentionOutputGate)
         {
-            if (_layerHeadDim is not null || _isMla)
-                throw new NotSupportedException("Attention output gate is only wired for uniform-head-dim, non-MLA attention.");
+            // MLA is allowed (bailingmoe3): the gate is applied to the per-head attention output before the compaction to V width.
+            if (_layerHeadDim is not null)
+                throw new NotSupportedException("Attention output gate is only wired for uniform-head-dim attention.");
             _attnGate = new TensorRef[L];
             _attnGateBuf = Alloc(_numHeads * _headDim);
         }
 
         InitMamba2(L);
+        InitKda(L);
         InitShortConv(L);
 
         for (int i = 0; i < L; i++)
@@ -818,7 +820,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                 ? ResolveTensor($"blk.{i}.attn_norm.weight")
                 : default;
             if (!noAttnLayer) _wo[i] = ResolveTensor($"blk.{i}.attn_output.weight");
-            if (_attnGate is not null && !noAttnLayer) _attnGate[i] = ResolveTensor($"blk.{i}.attn_gate.weight");
+            if (_attnGate is not null && !noAttnLayer && !IsKdaLayer(i)) _attnGate[i] = ResolveTensor($"blk.{i}.attn_gate.weight");
             // Falcon-7B has no ffn_norm tensor at all — attention and FFN read the SAME
             // LayerNorm output (src/models/falcon.cpp: "use the attn norm, not the result").
             // Reusing _attnNorm[i]'s TensorRef recomputes an identical LayerNorm a second time
@@ -873,7 +875,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                 _wk[i] = new TensorRef($"blk.{i}.attn_k.weight", SliceRows(kvDim), qkvInfo.DType, qkvBase + (long)qDim * bytesPerRow);
                 _wv[i] = new TensorRef($"blk.{i}.attn_v.weight", SliceRows(kvDim), qkvInfo.DType, qkvBase + (long)(qDim + kvDim) * bytesPerRow);
             }
-            else if (_isMla)
+            else if (_isMla && !IsKdaLayer(i))
             {
                 // "Lite" MLA checkpoints (DeepSeek-V2-Lite) have q_lora_rank==0: Q is a plain
                 // per-head projection, same tensor name and layout as any other architecture's
@@ -1363,7 +1365,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         {
             // Mamba-2 / short-conv state is updated destructively: only a full reset or a no-op keeps it consistent.
             int current = _tqKvCache?.Length ?? _kvCache.Length;
-            if (length == 0) { ResetMamba2State(); ResetShortConvState(); }
+            if (length == 0) { ResetMamba2State(); ResetShortConvState(); ResetKdaState(); }
             else if (length != current)
                 throw new NotSupportedException(
                     $"ForwardPass.TruncateTo({length}): recurrent (Mamba-2 / short-conv) state cannot be partially rewound; only 0 (reset) " +
@@ -1390,6 +1392,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         _mropeImages.Clear();
         ResetMamba2State();
         ResetShortConvState();
+        ResetKdaState();
         if (_tqKvCache != null)
             _tqKvCache.Reset();
         else
