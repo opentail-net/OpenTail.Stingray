@@ -92,6 +92,7 @@ internal static class BuiltInArchitectures
         yield return SmallThinkerArchitecture.Descriptor;
         yield return MiniCpm3Architecture.Descriptor;
         yield return BailingMoe2Architecture.Descriptor;
+        yield return FlintArchitecture.Descriptor;
         yield return BailingMoe3Architecture.Descriptor;
         yield return JambaArchitecture.Descriptor;
         yield return BloomArchitecture.Descriptor;
