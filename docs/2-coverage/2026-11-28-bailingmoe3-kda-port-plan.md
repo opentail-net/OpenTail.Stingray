@@ -1,0 +1,67 @@
+# bailingmoe3 (Ling-3.0-tiny): KDA + MLA hybrid port
+
+Status: planning and reading done 2026-11-28; implementation not started. Wave plan item 22.
+
+## Goal and checkpoint
+
+- Checkpoint: `inclusionAI/Ling-3.0-tiny-GGUF` at revision `01b850e29ed5b44e2b810160ff980a9bb353296f`, file `Ling-3.0-tiny-Q8_0.gguf` (8.41 GB, MIT). Downloaded to `E:\_models\ling3-tiny-q8` (SHA-256 check by `pull`).
+- Oracle: llama.cpp at `36d818e16` (`examples/llama.cpp/llama.cpp/build-cpu-evalcb`).
+- Done when: a short and a long teacher-forced golden are both Exact, the heavy test is green with `requireExact`, the mutation checks fail, and the descriptor is Admitted with a STATUS row. Until then it stays NotAdmitted (CLAUDE.md rule 14).
+
+## Contracts this must satisfy (verified in llama.cpp 36d818e16)
+
+- **Layer kinds:** `hparams.is_recr_impl[il] = (n_head_kv(il) == 0)` (`src/models/bailingmoe3.cpp` line 36). KDA (recurrent) layers have no KV heads; the others are MLA. The per-layer head count comes from the GGUF (to confirm after download: array or per-layer key).
+- **Leading dense block:** layers `< n_layer_dense_lead` use a dense SiLU FFN (`build_ffn`, gate/up/down). Others use MoE plus a shared expert, added together.
+- **RoPE:** `llama-model.cpp` line ~3946: `LLM_ARCH_BAILINGMOE3` returns **NORM** (consecutive pairs `(2i, 2i+1)`), or MROPE when the file has mrope sections. **Not NEOX.** The descriptor must not set `UsesNeoxRope`.
+- **MLA layers:** `q = wq_a -> attn_q_a_norm -> wq_b` (or `wq`), split into `q_nope` (`qk_nope_head_dim`) and `q_pe` (`qk_rope_head_dim = n_rot`). `kv_all = wkv_a_mqa(x)`: `kv` (kv_lora_rank) is normed by `attn_kv_a_norm`, `k_pe` (rope dims, one head, shared). `q_nope` is absorbed by `wk_b` (per head: `[qk_nope, kv_lora, n_head]`). Attention uses `kq_scale = 1/sqrt(qk_head_dim)` with `qk_head_dim = n_embd_head_k_mla`, and `wv_b` for the values (`value_length_mla`). **Then the output is multiplied per head by `sigmoid(wqkv_gate · attn_input)`** before `wo`. The output gate is absent from the standard DeepSeek MLA path.
+- **KDA layers** (`bailingmoe3.cpp` lines 76–88 and 209–276):
+  - q, k, v: `x_proj = W_{q|k|v} · x`, then a depthwise causal conv of width `ssm_d_conv` per channel (`ggml_ssm_conv` over a history of `d_conv - 1` past projections, `build_causal_conv1d`), then **SiLU**. Conv state per layer: `3 * (d_conv - 1) * d_inner` floats.
+  - Gate: `g = kda_gate_lower_bound * sigmoid(ssm_a[h] * (ssm_f_a · x + ssm_dt_b))`, per channel within each head (`g` has `head_dim` entries per head). `kda_gate_lower_bound < 0` (asserted), so `g <= 0` and `exp(g)` is a decay in `(0, 1]`. `kda_safe_gate` must be true (asserted).
+  - `beta = sigmoid(ssm_beta · x)`, one per head.
+  - `q` and `k` are L2-normalised per head (`build_gdn_l2_norm`: RMS norm with `eps/n`, scaled by `1/sqrt(n)`).
+  - Recurrence (the ggml `gated_delta_net` op, `ggml/src/ggml-cpu/ops.cpp` lines 11340–11460; the state `S` is `[S_v, S_v]` per head, stored transposed as `M[j][i] = S[i][j]`): for each token, per head:
+    1. `S[i][:] *= exp(g[i])` for each key-channel `i` (the **per-channel** decay; the scalar-gate GDN path multiplies the whole state by `exp(g[0])`).
+    2. `delta[j] = (v[j] - Σ_i S[i][j] k[i]) * beta`.
+    3. `S[i][j] += k[i] * delta[j]`.
+    4. `out[j] = scale * Σ_i S[i][j] q[i]`, with `scale = 1/sqrt(S_v)`.
+  - Output: `out` (per head) → `ssm_o_norm` (RMS, weight `head_dim`) → `* sigmoid(ssm_g_a · x)` (a per-channel **sigmoid** gate, not SiLU) → `wo` (`d_inner -> n_embd`).
+- **MoE** (`build_moe_ffn`): `LLM_FFN_SILU`, `expert_weights_norm`, `expert_weights_scale`, `expert_gating_func` from the GGUF, `exp_probs_b` selection bias. Group routing (`n_expert_groups > 1`, see `ForwardPass.Moe.cs` `MaskUnselectedExpertGroups`): read the keys from the GGUF before assuming. Shared expert: `build_ffn` SiLU, added to the routed sum.
+- **Residuals:** `ffn_inp = cur + inpSA` (attention residual), `l_out = moe + shared + ffn_inp`.
+- **Output:** `output_norm` (RMS), `output` (lm head), no logit scale.
+
+## Reuse map (what exists in OpenTail.Stingray)
+
+| Need | Existing | Status |
+|---|---|---|
+| Causal depthwise conv + SiLU, conv state | `GdnKernels.CausalDepthwiseConv1dDecode/Prefill`, `Conv1dStepFromWindow` (scalar GDN path) | reuse; check the history layout matches (`d_conv - 1` past steps) |
+| L2 norm per head | `GdnKernels.L2NormPerHead` | reuse (check eps convention: `eps/n` inside an RMS norm) |
+| Delta-rule recurrence | `GdnKernels.GdnRecurrenceDecode/Prefill` | **not reusable**: scalar alpha per head with softplus and a SiLU output gate. Write `KdaRecurrence` (per-channel decay, sigmoid output gate) |
+| MLA with absorbed `attn_k_b` / `attn_v_b` | `ForwardPass.Decode.cs` (`MlaComputeQkv`, absorbed path near line 866) | reuse; the per-head `wqkv_gate` multiply is new |
+| MoE sigmoid + bias + group routing + shared expert | `ForwardPass.Moe.cs` (`RouteExperts`, `MaskUnselectedExpertGroups`) | reuse |
+| Leading dense block | `LeadingDenseBlockCount`, `IsMoeLayer` | reuse |
+| Per-layer state for hybrid models | `HybridGdnForwardPass`, `CommonForwardPassFactory.CreateHybridGdn` | study; KDA needs a per-layer kind (MLA vs KDA) |
+
+## Steps
+
+- [x] **1. Read llama.cpp** (graph, KDA recurrence, conv, MLA gate, rope group, MoE flags). Done 2026-11-28.
+- [x] **2. Download the Q8_0 checkpoint** to `E:\_models\ling3-tiny-q8`. Done 2026-11-28 (8.41 GB, SHA-256 verified by `pull`).
+- [ ] **3. Metadata and scout.** `list-metadata` on the GGUF: per-layer `head_count_kv` (or the layer pattern), `kda_head_dim`, `ssm.d_conv`, `kda_gate_lower_bound`, `kda_safe_gate`, `swiglu_clamp_*`, `expert_group_count`, rope dims and type, tensor names (`attn_gate`, `ssm_*`, `attn_k_b`, `attn_v_b`). Confirm every "to verify" item above before coding.
+- [ ] **4. `KdaRecurrence` kernel (CPU)** in `OpenTail.Stingray.Cpu` (decode and prefill over tokens), following the ggml op above. Reference test in `Tests.ForwardPass.Fast` against a naive double-precision implementation of the four equations, over several head dims and token counts. Mutation: decay by `exp(g[0])` (the scalar form) must fail.
+- [ ] **5. KDA gate and output path** (gate formula, `ssm_o_norm`, sigmoid output gate) as a small tested helper; reference test against the formula.
+- [ ] **6. MLA output gate** (`sigmoid(wqkv_gate · x)` per head before `wo`) on top of the absorbed MLA path. Mutation: remove the gate, the golden or a unit test must fail.
+- [ ] **7. Engine wiring:** per-layer kind (KDA when `head_count_kv == 0`), KDA state (conv history for q, k, v and the `[head_dim, head_dim, n_head]` state) allocated and carried across tokens, a sequential prefill fallback first (correctness before speed; the batched prefill gate excludes KDA layers).
+- [ ] **8. Descriptor** `BailingMoe3Architecture` (NotAdmitted, NORM RoPE, `Traits` for the MoE norm default if the GGUF lacks it). Register; regenerate facts/literals baselines with the reason recorded; remove any by-name table entry for `bailingmoe3` if one appears.
+- [ ] **9. Golden (teacher-forced, llama-server 36d818e16):** short prompt `The capital of France is` (16 tokens) and a long prompt (about 158 tokens, the Harwick passage used for MiniCPM3), both on the Q8_0 file. `admit-arch --golden` with `requireExact`.
+- [ ] **10. Mutation checks on the golden:** KDA decay scalar instead of per-channel, the MLA output gate removed, the KDA gate sign flipped. Each must change the verdict.
+- [ ] **11. Admission (only if Exact on both cases; otherwise stays NotAdmitted and is recorded under the owner's near-tie decision):** STATUS row, descriptor Admitted with StatusAnchor, snapshot, timed CLI runs (3 runs, median).
+
+## Open questions (to resolve in step 3, not assumed)
+
+- Exact `head_count_kv` layer pattern (which layers are KDA).
+- Whether `swiglu_clamp_exp` / `swiglu_clamp_shexp` are present, and whether llama's `build_ffn` applies them for this arch (read `build_moe_ffn` / `build_ffn` for a clamp before coding it).
+- Whether the expert-group keys are present (if `n_expert_groups > 1`, group routing applies as for bailingmoe2).
+- KDA state precision and layout in the ggml op (`[S_v, S_v, H]` per sequence, stored `M[j][i]`).
+
+## Log
+
+- 2026-11-28: planning from the llama.cpp sources. Found that bailingmoe3 uses NORM RoPE (not NEOX), has an MLA output gate, and per-channel KDA decay that the existing GDN kernel does not support.
