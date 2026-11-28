@@ -1,0 +1,62 @@
+# Flint (`flint`) port plan (2026-11-28)
+
+Status: **in progress.** Checkpoint scouted, slice built, pinned reference loads and generates the slice. No engine code yet. Target: CPU text generation (NotAdmitted until the golden and the mutants pass). Wave-plan item 16.
+
+## Checkpoint
+
+- Official weights: `RecursiveSI/flint` (Apache-2.0, 15 safetensors shards, bf16). No official GGUF was found.
+- Quant used for the reference and the slice: `unsloth/flint-GGUF` @ `20468edfc38ab43d6914cc88b08cbecb05d0fc62`, `flint-Q8_0.gguf`, 42.3 GB, SHA-256 from the scout row. Third-party quant; provenance recorded here.
+- Scout (remote, metadata only, 2026-11-28): `architecture` flint, every quant `Unsupported` (not in the registry). Output `scratchpad\scout-flint-unsloth.json`.
+- Slice (synthetic-stage checkpoint): `H:\_models\flint-slice-l6-e32\flint-slice-l6-e32.gguf`, 1,309,162,240 data bytes, 91 tensors. Blocks 0 to 5 (both dense lead blocks, three sliding RoPE blocks, one full no-RoPE MoE block), first 32 of 256 experts (byte prefix), full vocab (150144). Built by `scratchpad\slice_flint.py` (HTTP ranges, not in the repo).
+- Reference: `build-cpu-evalcb\bin\Release\llama-completion.exe` (36d818e16) loads the slice and generates. Probe prompt `The capital of France is`: `llama-tokenize --ids` gives `[630, 6963, 297, 9865, 332]`. Greedy 16 tokens: `/algreement locftware Polyaccioliniplasty diplomplastyoupeplasty/sparkiply-ar/bi`. This is noise, expected for a pruned model. The golden tests parity, not quality.
+- The 36d818e16 `convert_hf_to_gguf.py` has no `FlintForCausalLM` entry, so the HF route has no oracle converter. The GGUF slice is the route.
+
+## Metadata (from the Q8_0 header)
+
+`block_count` 49, `embedding_length` 2048, `attention.head_count` 32, `head_count_kv` 4, `key_length` = `value_length` = 128, `feed_forward_length` 6144 (dense blocks), `expert_count` 256, `expert_used_count` 6, `expert_feed_forward_length` 512, `expert_shared_count` 2 (shared FFN width 1024), `expert_gating_func` 2 (sigmoid), `expert_weights_norm` true, `expert_weights_scale` 1.0, `leading_dense_block_count` 2, `attention.sliding_window` 513, `attention.sliding_window_pattern` and `attention.rope_pattern` (49 bools), `rope.freq_base` 10000, `layer_norm_rms_epsilon` 1e-6, `context_length` 262144. Tokenizer `gpt2` BPE, `tokenizer.ggml.pre` = `flint`, `add_bos_token` false, EOG ids 150001, 150003, 150005, 150018.
+
+Layer pattern (from the two patterns, identical): layers 0, 1, 5, 9, 13, ..., 45, 48 are full attention with **no RoPE**; the rest are sliding with RoPE.
+
+## Contracts this must satisfy (from the reference, 36d818e16)
+
+1. **Blocks.** `il < leading_dense_block_count` (2): dense FFN. Otherwise: MoE plus a shared expert. Source: `src/models/flint.cpp` 45 to 69, 143 to 176.
+2. **Attention.** Q, K, V projections without bias. `q_norm` and `k_norm`: RMS over the 128 head dims, eps from the GGUF, per head. RoPE NEOX (`LLM_ARCH_FLINT` is in the NEOX group, `llama-model.cpp` 3972) applied only when `rope_pattern[il]` is true. The reference sets `n_rot = has_rope(il) ? n_rot : 0` (`llama-model.cpp` 3051), and `build_rope` returns its input when `n_rot == 0` (`llama-graph.cpp` 1813). Scale `1/sqrt(128)`. Output projection without bias.
+3. **Attention sinks.** Per layer, F32 `attn_sinks.weight` of length 32 (one logit per head). The sink enters the softmax denominator only; it contributes no value. Source: `build_attn(..., attn_sinks, ...)` (`flint.cpp` 128 to 130) and `ggml_soft_max_add_sinks` (`llama-graph.cpp` 3252). The gpt-oss path (`GptOssGraph.SoftmaxWithSink`) implements the same contract and is reused.
+4. **Masks.** Sliding layers (`sliding_window_pattern[il]` true): key `k` is visible to query `q` iff `q - k < 513` (`llama-hparams.h` 571 to 575, `LLAMA_SWA_TYPE_STANDARD`: masked when `p1 - p0 >= n_swa`). Full layers: causal, no window. The RoPE base is the same on both layer types (`flint.cpp` 73 to 81).
+5. **Dense FFN.** `down(silu(gate(x)) * up(x))`, width 6144, no bias.
+6. **MoE router.** `logits = ffn_gate_inp (BF16) . x` (256). `scores = sigmoid(logits)`. Top-6 by score. No selection bias (`ffn_exp_probs_b` is `TENSOR_NOT_REQUIRED` and absent here). Weights are the selected scores divided by their sum (`expert_weights_norm`), times 1.0. Expert FFN: `down_e(silu(gate_e(x)) * up_e(x))`, width 512.
+7. **Shared expert.** `down_sh(silu(gate_sh(x)) * up_sh(x))`, width 1024, added to the routed sum (`flint.cpp` 164 to 174).
+8. **Residuals.** `ffn_inp = attn_out + x`; `x_out = ffn_out + ffn_inp`.
+9. **Output.** `RMS(x) * output_norm`, then `output.weight` (not tied to `token_embd`).
+10. **Tokenizer.** `pre` = `flint` maps to `LLAMA_VOCAB_PRE_TYPE_FLINT` (`llama-vocab.cpp` 2453, regexes at 286 to 290). Port the regex list exactly. Probe ids must equal `[630, 6963, 297, 9865, 332]`.
+11. **Not used.** The `*_s` scale tensors (the `TAG_MOE_AMAX_SCALE` path) do not exist in this GGUF. The reference checks them as optional, so they are not handled here.
+
+## What OpenTail already has, and what is missing
+
+- Present: per-layer NoRoPE in several families (`FamilyModelSemantics`, `Llama4Architecture`, `JambaArchitecture`); a sliding-window pattern in `FamilyModelSemantics`; a dense leading block and shared experts (ernie4_5-moe, deepseek-style paths); QK RMS norm (qwen3, gemma); the gpt-oss `SoftmaxWithSink`; a sigmoid MoE branch in `ForwardPass.Moe.cs` (today tied to Llama-4 weighting; the bailingmoe2 path needs the bias-free routing variant check).
+- Missing: **sinks in the generic CPU attention** (`ForwardPass*.cs` has no sink path; sinks exist only in `GptOssForwardPass`). Missing too: the flint pre-tokenizer, the descriptor, and sigmoid routing with normalised top-k and no bias, if the current branch does not already cover it.
+
+## Steps
+
+- [x] 1. Read the reference: `flint.cpp`, the NEOX group, `has_rope`, `build_rope` (n_rot 0), the standard SWA mask, the sink op, the pre-tokenizer.
+- [x] 2. Scout the Unsloth GGUF repo (remote): all quants `Unsupported`, architecture `flint`, license Apache-2.0.
+- [x] 3. Slice the Q8_0 file by HTTP ranges: layers 0 to 5, experts 0 to 31, full vocab. 1.31 GB on H:.
+- [x] 4. Reference loads the slice and generates 16 greedy tokens (exit 0). Probe ids recorded.
+- [ ] 5. Tokenizer: port the `flint` pre-tokenizer; the probe ids equal the reference's; a mutant (wrong regex) fails.
+- [ ] 6. Engine: sinks in the generic CPU attention, gated by the presence of `attn_sinks.weight`. Other families unchanged. Synthetic test of the sink softmax against a hand-computed value; mutant: sink dropped.
+- [ ] 7. Engine: sigmoid routing with normalised top-6 and no bias, checked against the reference's expert choice on the slice (routing parity, not only logits).
+- [ ] 8. Descriptor `FlintArchitecture` (NotAdmitted, CPU-only where a GPU path lacks sinks), registry line, baseline ratchet.
+- [ ] 9. Structural and synthetic tests: leading dense, NoRoPE pattern, SWA window 513 (keys at distance 512 visible, 513 masked), shape checks on the slice header.
+- [ ] 10. Golden: capture the reference on the slice, prompt `The capital of France is`, 16 greedy tokens, teacher-forced. Record Exact, NearTie or Diverged with margins.
+- [ ] 11. Mutants on the golden test (each must fail): sinks off; SWA window off; RoPE on NoPE layers; softmax instead of sigmoid routing; norm_topk off; shared expert off.
+- [ ] 12. Full checkpoint (Q4_K_XL 25.1 GB, or Q8_0 42.3 GB): not started. The disk has room on H:. RAM is 42 GB free, so Q4_K_XL fits. Decide after step 10. Admission needs this.
+
+## Open items
+
+- The slice verifies the code path, not answer quality. Full-model verification is step 12.
+- Quant provenance is third-party (Unsloth). Record the revision; no official GGUF exists.
+- If the golden reads NearTie, the owner's near-tie policy decides admission (see the wave plan's owner decisions).
+
+## Log
+
+- 2026-11-28: plan opened. Steps 1 to 4 done. Slice and reference evidence above. No code changed.
