@@ -62,6 +62,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     }
 
     /// <summary>
+    /// Named entry for the falcon-h1 receipt (Q8_0, llama-server 10306), so it can run alone with <c>-method</c>; the data-driven rows above run every file.
+    /// A missing checkpoint skips loudly. Admission evidence: <c>admit-arch --golden</c> reported PASS (NearTie) on this file (2026-11-28).
+    /// </summary>
+    [Fact]
+    public void FalconH1_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("falcon-h1.golden.json");
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>
