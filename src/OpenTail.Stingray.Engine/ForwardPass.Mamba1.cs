@@ -1,11 +1,12 @@
 using System;
+using System.Runtime.InteropServices;
 using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>
 /// Mamba-1 mixer for the recurrent layers of Jamba (llama.cpp <c>src/models/jamba.cpp</c> and <c>mamba-base.cpp</c> <c>build_mamba_layer</c>,
-/// revision 36d818e16). One token per call (decode); prefill runs token by token because the state is updated destructively.
+/// revision 36d818e16). Decode is the same mixer with one token; prefill runs it over the chunk: projections batched, conv and scan in token order.
 /// <para>
 /// Per layer: <c>xz = ssm_in · x</c> (x, z halves); causal depthwise conv on x (+ bias) and SiLU; <c>x_db = ssm_x · x</c> split into
 /// dt, B, C; RMS norms on dt, B, C (<c>ssm_dt_norm</c>, <c>ssm_b_norm</c>, <c>ssm_c_norm</c>); <c>dt = ssm_dt · dt + ssm_dt.bias</c>;
@@ -20,7 +21,6 @@ public sealed unsafe partial class ForwardPass
     private float*[]? _m1ConvW, _m1ConvB, _m1DtB, _m1A, _m1D, _m1DtNorm, _m1BNorm, _m1CNorm;   // taps transposed to [kernel, inner]
     private float*[]? _m1ConvState;                // per layer: (kernel-1) x inner, oldest first
     private float*[]? _m1SsmState;                 // per layer: inner x state
-    private float* _m1Xz, _m1Conv, _m1Xdb, _m1Dtraw, _m1DtBuf, _m1Bv, _m1Cv, _m1Y, _m1Gated;
 
     /// <summary>True for a Mamba-1 (recurrent) layer. Reads the hyperparameters, valid during the loader.</summary>
     private bool IsMamba1Layer(int layer) => _hp.IsMamba1Layer is { } m && m[layer];
@@ -33,7 +33,7 @@ public sealed unsafe partial class ForwardPass
         _m1State = _hp.Mamba1StateSize;
         _m1DtRank = _hp.Mamba1DtRank;
         _m1Kernel = _hp.Mamba1ConvKernel;
-        int inner = _m1Inner, state = _m1State, dtr = _m1DtRank, k1 = _m1Kernel - 1;
+        int inner = _m1Inner, state = _m1State, k1 = _m1Kernel - 1;
         _m1In = new TensorRef[numLayers]; _m1Out = new TensorRef[numLayers];
         _m1X = new TensorRef[numLayers]; _m1Dt = new TensorRef[numLayers];
         _m1ConvW = new float*[numLayers]; _m1ConvB = new float*[numLayers]; _m1DtB = new float*[numLayers];
@@ -58,9 +58,6 @@ public sealed unsafe partial class ForwardPass
             _m1ConvState[i] = Alloc(k1 * inner);
             _m1SsmState[i] = Alloc(inner * state);
         }
-        _m1Xz = Alloc(2 * inner); _m1Conv = Alloc(inner); _m1Xdb = Alloc(dtr + 2 * state);
-        _m1Dtraw = Alloc(dtr); _m1DtBuf = Alloc(inner); _m1Bv = Alloc(state); _m1Cv = Alloc(state);
-        _m1Y = Alloc(inner); _m1Gated = Alloc(inner);
         ResetMamba1State();
     }
 
@@ -91,47 +88,105 @@ public sealed unsafe partial class ForwardPass
     /// <paramref name="output"/> receives the mixer output [embDim] (before the residual add).</summary>
     private void Mamba1Step(int layer, float* input, float* output)
     {
-        int inner = _m1Inner, state = _m1State, dtr = _m1DtRank;
-        float eps = _hp.RmsNormEps;
-
-        FusedMatVec(_m1Xz, _m1In![layer], input, 2 * inner, _embDim);
-        float* x = _m1Xz;
-        float* z = _m1Xz + inner;
-
-        // Causal depthwise conv on x (+ bias), then SiLU; the history advances by one token.
-        GdnKernels.CausalDepthwiseConv1dDecode(new ReadOnlySpan<float>(x, inner),
-            new Span<float>(_m1ConvState![layer], (_m1Kernel - 1) * inner),
-            new ReadOnlySpan<float>(_m1ConvW![layer], _m1Kernel * inner), new Span<float>(_m1Conv, inner), inner, _m1Kernel);
-        for (int c = 0; c < inner; c++)
-        {
-            float v = _m1Conv[c] + _m1ConvB![layer][c];
-            x[c] = v / (1f + MathF.Exp(-v));
-        }
-
-        // x_db = ssm_x · x, split into dt (dtr), B (state), C (state); RMS-normed.
-        FusedMatVec(_m1Xdb, _m1X![layer], x, dtr + 2 * state, inner);
-        for (int r = 0; r < dtr; r++) _m1Dtraw[r] = _m1Xdb[r];
-        for (int k = 0; k < state; k++) { _m1Bv[k] = _m1Xdb[dtr + k]; _m1Cv[k] = _m1Xdb[dtr + state + k]; }
-        FastNorm(_m1Dtraw, _m1Dtraw, _m1DtNorm![layer], null, dtr, eps);
-        FastNorm(_m1Bv, _m1Bv, _m1BNorm![layer], null, state, eps);
-        FastNorm(_m1Cv, _m1Cv, _m1CNorm![layer], null, state, eps);
-
-        // dt = ssm_dt · dt + ssm_dt.bias (raw; the scan applies softplus).
-        FusedMatVec(_m1DtBuf, _m1Dt![layer], _m1Dtraw, inner, dtr);
-        for (int c = 0; c < inner; c++) _m1DtBuf[c] += _m1DtB![layer][c];
-
-        // Selective scan, D skip, SiLU(z) gate, then ssm_out.
-        Mamba1Kernels.SelectiveScan(new ReadOnlySpan<float>(x, inner), new ReadOnlySpan<float>(_m1DtBuf, inner),
-            new ReadOnlySpan<float>(_m1A![layer], inner * state), new ReadOnlySpan<float>(_m1Bv, state),
-            new ReadOnlySpan<float>(_m1Cv, state), new Span<float>(_m1SsmState![layer], inner * state),
-            new Span<float>(_m1Y, inner), 1, inner, state);
-        for (int c = 0; c < inner; c++)
-        {
-            float y = _m1Y[c] + x[c] * _m1D![layer][c];
-            float zc = z[c];
-            _m1Gated[c] = (zc / (1f + MathF.Exp(-zc))) * y;
-        }
-        FusedMatVec(output, _m1Out![layer], _m1Gated, _embDim, inner);
+        // One token is the batched mixer with n = 1. The golden's stepwise-vs-prefill check is bitwise equal (max |diff| 0),
+        // so the decode step and the prefill trunk share one implementation.
+        Mamba1Prefill(layer, input, output, 1);
         StageCapture.Record("cpu", layer, StageCapture.Stages.OProj, new ReadOnlySpan<float>(output, _embDim));
+    }
+
+    /// <summary>
+    /// Batched Mamba-1 mixer for the prefill trunk: <paramref name="n"/> normed tokens (<paramref name="input"/>, [n, embDim])
+    /// into <paramref name="output"/> ([n, embDim]). The four projections are batched over the chunk; the causal conv, the
+    /// dt/B/C norms and the scan walk the tokens in order, so every token runs the operations of a one-token call
+    /// (n = 1 is <see cref="Mamba1Step"/>, and the conv history and scan state carry across tokens exactly as they do there).
+    /// </summary>
+    private void Mamba1Prefill(int layer, float* input, float* output, int n)
+    {
+        int inner = _m1Inner, state = _m1State, dtr = _m1DtRank, kernel = _m1Kernel;
+        int xdbDim = dtr + 2 * state;
+        float eps = _hp.RmsNormEps;
+        float* xz = Alloc(n * 2 * inner);       // [n, 2*inner]: x half then z half, per token
+        float* x = Alloc(n * inner);            // conv + SiLU output, per token
+        float* conv = Alloc(inner);             // one token's conv output (scratch)
+        float* xdb = Alloc(n * xdbDim);
+        float* dtraw = Alloc(n * dtr);
+        float* bv = Alloc(n * state);
+        float* cv = Alloc(n * state);
+        float* dtBuf = Alloc(n * inner);
+        float* y = Alloc(n * inner);
+        float* gated = Alloc(n * inner);
+        try
+        {
+            MatMulBatchedCached(xz, in _m1In![layer], input, n, 2 * inner, _embDim);
+
+            // Causal depthwise conv + bias + SiLU on the x half, token by token: the history advances by one token per row.
+            for (int t = 0; t < n; t++)
+            {
+                float* xzRow = xz + (long)t * 2 * inner;
+                GdnKernels.CausalDepthwiseConv1dDecode(new ReadOnlySpan<float>(xzRow, inner),
+                    new Span<float>(_m1ConvState![layer], (kernel - 1) * inner),
+                    new ReadOnlySpan<float>(_m1ConvW![layer], kernel * inner), new Span<float>(conv, inner), inner, kernel);
+                float* xRow = x + (long)t * inner;
+                for (int c = 0; c < inner; c++)
+                {
+                    float v = conv[c] + _m1ConvB![layer][c];
+                    xRow[c] = v / (1f + MathF.Exp(-v));
+                }
+            }
+
+            // x_db = ssm_x . x, split per token into dt (dtr), B (state), C (state); each part RMS-normed.
+            MatMulBatchedCached(xdb, in _m1X![layer], x, n, xdbDim, inner);
+            for (int t = 0; t < n; t++)
+            {
+                float* row = xdb + (long)t * xdbDim;
+                float* dt = dtraw + (long)t * dtr;
+                float* b = bv + (long)t * state;
+                float* c = cv + (long)t * state;
+                for (int r = 0; r < dtr; r++) dt[r] = row[r];
+                for (int k = 0; k < state; k++) { b[k] = row[dtr + k]; c[k] = row[dtr + state + k]; }
+                FastNorm(dt, dt, _m1DtNorm![layer], null, dtr, eps);
+                FastNorm(b, b, _m1BNorm![layer], null, state, eps);
+                FastNorm(c, c, _m1CNorm![layer], null, state, eps);
+            }
+
+            // dt = ssm_dt . dt + ssm_dt.bias (raw; the scan applies softplus).
+            MatMulBatchedCached(dtBuf, in _m1Dt![layer], dtraw, n, inner, dtr);
+            for (int t = 0; t < n; t++)
+                for (int c = 0; c < inner; c++) dtBuf[(long)t * inner + c] += _m1DtB![layer][c];
+
+            // Selective scan over the chunk in token order (the kernel walks tokens itself), then D skip and SiLU(z) gate.
+            Mamba1Kernels.SelectiveScan(new ReadOnlySpan<float>(x, n * inner), new ReadOnlySpan<float>(dtBuf, n * inner),
+                new ReadOnlySpan<float>(_m1A![layer], inner * state), new ReadOnlySpan<float>(bv, n * state),
+                new ReadOnlySpan<float>(cv, n * state), new Span<float>(_m1SsmState![layer], inner * state),
+                new Span<float>(y, n * inner), n, inner, state);
+            for (int t = 0; t < n; t++)
+            {
+                float* xRow = x + (long)t * inner;
+                float* zRow = xz + (long)t * 2 * inner + inner;
+                float* yRow = y + (long)t * inner;
+                float* gRow = gated + (long)t * inner;
+                for (int c = 0; c < inner; c++)
+                {
+                    float yc = yRow[c] + xRow[c] * _m1D![layer][c];
+                    float zc = zRow[c];
+                    gRow[c] = (zc / (1f + MathF.Exp(-zc))) * yc;
+                }
+            }
+
+            MatMulBatchedCached(output, in _m1Out![layer], gated, n, _embDim, inner);
+        }
+        finally
+        {
+            NativeMemory.Free(xz);
+            NativeMemory.Free(x);
+            NativeMemory.Free(conv);
+            NativeMemory.Free(xdb);
+            NativeMemory.Free(dtraw);
+            NativeMemory.Free(bv);
+            NativeMemory.Free(cv);
+            NativeMemory.Free(dtBuf);
+            NativeMemory.Free(y);
+            NativeMemory.Free(gated);
+        }
     }
 }

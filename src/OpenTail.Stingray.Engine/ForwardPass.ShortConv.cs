@@ -39,7 +39,7 @@ public sealed unsafe partial class ForwardPass
     /// <summary>True when the batched trunk can run this model: no recurrent state, or the batched recurrent path is on
     /// (not with the TurboQuant cache, whose sibling trunk has no recurrent layers).</summary>
     private bool RecurrentBatchedPrefillApplies => !HasRecurrentState ||
-        (!_kda && !_m1 && RecurrentBatchedPrefillEnabled
+        (!_kda && RecurrentBatchedPrefillEnabled
             && (!(_hp.IsMoE && _hp.IsShortConvLayer is not null) || Lfm2MoeBatchedPrefillEnabled)
             && _tqKvCache is null);
 

@@ -185,6 +185,15 @@ public sealed unsafe partial class ForwardPass
                         if (profPrefill) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pStage; PrefillProfileTimers.Add(PrefillProfileTimers.Category.Attention, d); pNamedTicks += d; }
                         goto AfterMixer;
                     }
+                    // Mamba-1 layers (Jamba): the batched Mamba-1 mixer replaces attention, as the Mamba-2 branch does.
+                    if (_m1 && IsMamba1Layer(layer))
+                    {
+                        pStage = profPrefill ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                        Mamba1Prefill(layer, batchNorm, batchAttnOut, N);
+                        Copy(batchNorm, batchAttnOut, N * _embDim);
+                        if (profPrefill) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pStage; PrefillProfileTimers.Add(PrefillProfileTimers.Category.Attention, d); pNamedTicks += d; }
+                        goto AfterMixer;
+                    }
                     if (_scIn is not null && IsShortConvLayer(layer))
                     {
                         pStage = profPrefill ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
