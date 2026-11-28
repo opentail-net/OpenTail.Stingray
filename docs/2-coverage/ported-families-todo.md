@@ -170,6 +170,38 @@ Gaps found against these rules (re-checked 2026-11-24). These are work, so they 
   - V4.1: TensorSharp `Models/DeepSeek4/` (`DeepSeek41Model.cs`, `DeepSeek4CpuExecutor.V41.cs`, `Dsv41EngramData.cs`) validated under 103-case PyTorch oracle (100/103 passed).
 - **Status and open phases:** see [2026-10-03-deepseek-v4-review-plan.md](2026-10-03-deepseek-v4-review-plan.md). Its inline `[x]` gate claims need the code check noted in the programme plan (no `NOT admitted` block in `ModelCompatibility.cs`).
 
+### 7. SmallThinker (`smallthinker`)
+
+- Status: NotAdmitted (rule 14). Ported from llama.cpp `src/models/smallthinker.cpp` (36d818e16): gated-ReLU experts, a router that reads the layer input, NEOX RoPE.
+- Checkpoint: `Tiiny/SmallThinker-4BA0.6B-Instruct-GGUF` @ `b6ca58deaddf`, Q8_0 (local at `E:\_models\smallthinker-4b`, SHA-256 verified).
+- Evidence (2026-11-28): short golden (5-token prompt, 16 tokens) Exact 16 of 16. Long golden (158-token prompt, 32 tokens) 31 of 32, NearTie: one routing near-tie at generated position 1 (top-k margin 4e-4).
+- Missing for admission: the owner's near-tie decision, or an Exact long case. Then timed runs and a STATUS row.
+- Plan: [2026-11-28-llama-cpp-port-wave-plan](2-coverage/2026-11-28-llama-cpp-port-wave-plan.md), item 18.
+
+### 8. MiniCPM3 (`minicpm3`)
+
+- Status: NotAdmitted (rule 14). Ported from `minicpm3.cpp` (36d818e16): MLA attention on the DeepSeek-2 CPU path, the MiniCPM scales (Granite miniCpm semantics), NEOX RoPE.
+- Checkpoint: `openbmb/MiniCPM3-4B-GGUF` @ `816dc79b35f9`. F16 (local at `E:\_models\minicpm3-4b-f16`, SHA-256 verified) and Q4_K_M (`E:\_models\minicpm3-4b`).
+- Evidence (2026-11-28): F16 short case Exact 16 of 16 (the MLA path, RoPE, scales and value width are right). F16 long case 31 of 32 NearTie, the one mismatch a float-level tie (reference margin 0.001 logits). Q4_K_M short case 15 of 16 NearTie (K-quant numerics, gap 0.06 against a 0.12 margin).
+- Missing for admission: the owner's near-tie decision (the long F16 tie blocks an Exact-only standard).
+- Plan: wave plan item 5.
+
+### 9. bailingmoe2 (`bailingmoe2`, Ling/Ring 2.0 mini)
+
+- Status: NotAdmitted (rule 14). Ported from `bailingmoe2.cpp` (36d818e16): Qwen3-style block, grouped sigmoid MoE (8 groups, 4 kept, `GroupLimitedMoeRouting`), shared expert, a leading dense block, the BAILINGMOE pre-tokenizer.
+- Checkpoint: `inclusionAI/Ring-mini-2.0-GGUF` @ `e058bacd93ac` (MIT), Q8_0 (local at `E:\_models\ring-mini-2-q8`, SHA-256 verified).
+- Evidence (2026-11-28): prompt tokens equal llama-tokenize on a digit, contraction and punctuation probe. Short golden 15 of 16 NearTie; routing matches llama.cpp exactly at layers 1 and 2, and a 4e-4 expert boundary flips at layer 3 after about 1% hidden drift.
+- Missing for admission: the owner's near-tie decision; a long case is not yet run.
+- Plan: wave plan item 7.
+
+### 10. bailingmoe3 (`bailingmoe3`, Ling-3.0-tiny)
+
+- Status: NotAdmitted (rule 14). Ported from `bailingmoe3.cpp` (36d818e16): KDA recurrent layers (per-channel decay gate, `KdaKernels`), MLA attention layers with a per-head output gate, NORM RoPE, grouped sigmoid MoE, a leading dense block.
+- Checkpoint: `inclusionAI/Ling-3.0-tiny-GGUF` @ `01b850e29ed5` (MIT), Q8_0 (local at `E:\_models\ling3-tiny-q8`, SHA-256 verified).
+- Evidence (2026-11-28): long golden (158-token passage, 32 tokens) **Exact 32 of 32**. Short golden 15 of 16 NearTie (a group-boundary near-tie in layer 3, margin 8.2e-4 on the biased group sums). Engine-level mutants (scalar KDA decay, flipped gate sign) diverge the long case.
+- Missing for admission: the owner's near-tie decision for the short case; a Q8-faithful absorbed MLA path is the candidate to test if the owner wants the short case Exact.
+- Plan: [2026-11-28-bailingmoe3-kda-port-plan](2-coverage/2026-11-28-bailingmoe3-kda-port-plan.md).
+
 ## Open items moved from 058-deepseek-full-lineage-implementation-plan.md (2026-10-30)
 
 - [ ] *(blocked 2026-11-03; re-checked 2026-11-10: still no DeepSeek V1 checkpoint on C, E, F or H. Present: DeepSeek-V2-Lite, deepseek-ocr-2 and DeepSeek V4 Flash on E:, which is a different family.)* Port `deepseek` (V1) — plain dense transformer, no MLA/MoE. Expected near-free once `deepseek2`'s
