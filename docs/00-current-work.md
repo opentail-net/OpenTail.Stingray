@@ -311,6 +311,8 @@ Each port's open boxes live in its parent. They are not copied here:
 5. **Candidate reassessment**: parent is the programme plan, Phase 4.
 6. **ModernBERT reranker** (`modern-bert`, encoder track): parent is its [port plan](2-coverage/2026-11-29-modernbert-port-plan.md). Steps 1 to 9 are done and the STATUS row is in (🟢 🔬). The open box is step 10, the performance pass and DRY pass (CLAUDE.md rule 7): the DRY pass is done; the first two performance rounds took the rerank from 1.66 s to 0.60 s against 0.27 s for llama-server (same session), and the performance pass is not finished. The embedding route is done (owner approved 2026-11-29; golden 4 of 4). Its speed is timed (plan step 14): 1.55 s median before the first performance round, 0.57 s after the second, against 0.24 s for llama-server.
 
+Porting inventory (2026-11-29: the ranking, local checkpoints and blockers): [2-coverage/2026-11-29-porting-inventory.md](2-coverage/2026-11-29-porting-inventory.md). Its section A covers the registry's "Ported, not verified" group and laguna, most with a local checkpoint; verify those before porting new families.
+
 Lower priority, not planned: Kimi Linear, Arcee AFM, ServiceNow Apriel, Ant Ling (`bailingmoe2`), MiniMax-M2 (too large), DeepSeek-OCR v1 (no checkpoint), LTX-2.3 / 2.5 (a later campaign), ONNX shared-pipeline extraction (SenseVoice, Paraformer).
 
 ### 5. Performance
