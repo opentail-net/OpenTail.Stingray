@@ -58,6 +58,15 @@ public static class EncoderPipelineFactory
         return m.Metadata.TryGetValue("general.architecture", out var a) && a as string == "gemma-embedding";
     }
 
+    /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is <c>modern-bert</c> (a cross-encoder reranker here; see
+    /// <see cref="ModernBertRerankPipeline"/>). It is not routed for embeddings yet.</summary>
+    public static bool IsGgufModernBert(string path)
+    {
+        if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+        using var m = OpenTail.Stingray.Core.GgufModel.Open(path);
+        return m.Metadata.TryGetValue("general.architecture", out var a) && a as string == "modern-bert";
+    }
+
     /// <summary>New embedding pipeline for <paramref name="model"/> (caller disposes).</summary>
     public static IEmbeddingPipeline CreateEmbedding(string model)
     {
@@ -74,6 +83,7 @@ public static class EncoderPipelineFactory
     public static IRerankerPipeline CreateReranker(string model)
     {
         if (IsHfEncoderDirectory(model)) return HfCrossEncoderPipeline.Load(model);
+        if (IsGgufModernBert(model)) return ModernBertRerankPipeline.Load(model);
         if (model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && File.Exists(model)) return new EmbeddingEngine(model);
         throw new FileNotFoundException(
             $"Reranker model '{model}' not found. Pass an HF cross-encoder checkpoint directory " +
