@@ -310,11 +310,11 @@ public sealed unsafe partial class ForwardPass
                         FusedMatVec(_v, _wv[layer], _normBuf, kvDimL, _embDim);
                     }
                 }
-                // Muse-Glimmer / afmoe: gate = attn_gate · attn_norm_out, applied after attention (below).
-                // Spark-X: one gate row per head (see the apply site).
-                if (_attnGate is not null)
-                    FusedMatVec(_attnGateBuf, _attnGate[layer], _normBuf, _attnGatePerHead ? layerHeads : qDimL, _embDim);
             }
+            // Muse-Glimmer / afmoe: gate = attn_gate · attn_norm_out, applied after attention (below).
+            // Spark-X: one gate row per head (see the apply site). Also for MLA layers (bailingmoe3: one sigmoid per head).
+            if (_attnGate is not null)
+                FusedMatVec(_attnGateBuf, _attnGate[layer], _normBuf, _attnGatePerHead ? layerHeads : qDimL, _embDim);
             if (profDecode)
             {
                 long d = System.Diagnostics.Stopwatch.GetTimestamp() - stageStart;
