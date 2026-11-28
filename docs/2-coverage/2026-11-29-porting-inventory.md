@@ -2,43 +2,48 @@
 
 Owner standing instruction (handover step 4): list the llama.cpp and TensorSharp architectures the OpenTail registry does not admit, rank them by value on CPU, then verify or port one at a time with golden, mutants and a STATUS row. Playbook: [architecture-admission-agent-playbook.md](../reference/architecture-admission-agent-playbook.md). Rule 14: a family ported before a real checkpoint was checked stays not admitted.
 
+This version corrects the first one (59e3c31f). That version took "not admitted" from a family's position in the registry's grouping comment. Admission is the descriptor's `Status` field (`AdmissionStatus.Admitted` or `NotAdmitted`), and the STATUS row agrees with it. Ten families in the bottom group are in fact admitted.
+
 ## Method and sources
 
 - **Reference:** llama.cpp 36d818e16, checked out at `examples/llama.cpp/llama.cpp` (git-ignored; present on this machine only). Architecture names come from the `LLM_ARCH` table in `src/llama-arch.cpp` (306 entries, 181 unique names). Source files are in `src/models/` (188 files); their line counts are an effort proxy only.
-- **Registry:** the `Id = "..."` strings in `src/OpenTail.Stingray.Engine` (`BuiltInArchitectures.cs` lists the descriptors; the bottom group, "Ported, not verified", holds 23). Comparing the two sets gives 94 llama.cpp names with no descriptor.
+- **Registry status:** each descriptor's `Id` and `Status` in `src/OpenTail.Stingray.Engine/Architectures/` (91 entries in all). Comparing the llama.cpp names with the registry ids gives 94 names with no descriptor (section B).
 - **Local checkpoints:** the folders on `E:\_models`, `F:\_models`, `H:\_models` and `models\_models`, listed and sized on 2026-11-29. A checkpoint is "present" only if a GGUF is in the folder.
-- **TensorSharp:** `examples/TensorSharp/TensorSharp` exists, but it is not yet compared with the registry; that comparison is part of step B below.
-- **Not done in this inventory:** scout runs (rule 15), reference runs, downloads, licence checks, and identification of the names marked "unidentified".
+- **Scout:** run on `openelm` only (2026-11-29, `--budget 60G`). Its verdict agrees with the descriptor (`Admitted`).
+- **TensorSharp:** `examples/TensorSharp/TensorSharp` exists but is not yet compared with the registry.
+- **Not done here:** scout runs on the other candidates, reference runs, downloads, licence checks (not raised: owner rule), and identification of the section B5 names.
 
-## A. Ported but not verified (in the registry, not admitted)
+## A. Registry status of the candidates with a local checkpoint
 
-Rule 14 applies: these are refused until a real checkpoint, an independent reference, timed runs and a STATUS row all exist. Local checkpoints are already on disk for most, so verification needs no new port code.
+### A1. Not admitted, checkpoint on disk (the verification queue)
 
-| Family (registry id) | Local checkpoint | Size | Next step |
+Rule 14 applies: a family stays refused until a real checkpoint, an independent reference, timed runs and a STATUS row all exist.
+
+| Family (registry id) | Status | Local checkpoint | Size | Next step |
+|---|---|---|---|---|
+| `refact` | NotAdmitted | `E:\_models\refact-1.6b-q8` (FIM variant, Q8_0) | 1.57 GB | scout, golden, timed run |
+| `spark2_5` (top group) | NotAdmitted | `E:\_models\spark-x2.6-4b` (Q4_K_M) | 3.30 GB | scout, golden, timed run |
+| `nanbeige` | NotAdmitted | `models\_models\nanbeige42-3b-q8` (Nanbeige4.2-3B Q8_0) | 4.13 GB | scout, golden, timed run |
+| `smallthinker` | NotAdmitted | `E:\_models\smallthinker-4b` (Q8_0) | 4.23 GB | scout, golden, timed run |
+| `minicpm3` | NotAdmitted | `E:\_models\minicpm3-4b-f16` (F16) | 7.59 GB | scout, golden, timed run |
+| `bailingmoe3` | NotAdmitted | `E:\_models\ling3-tiny-q8` (Ling-3.0-tiny Q8_0) | 7.83 GB | scout, golden, timed run |
+| `bailingmoe2` | NotAdmitted | `E:\_models\ring-mini-2-q8` (Ring-mini-2.0 Q8_0; MoE) | 16.12 GB | scout (RAM gate), golden, timed run |
+| `laguna` (top group) | NotAdmitted | `E:\_models\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | scout, golden, timed run |
+| `nemotron_h_moe` (top group) | NotAdmitted | `E:\_models\nemotron-3.5-lightning-30b-a3b` (Q4_0) | 17.60 GB | scout first: confirm the GGUF's `general.architecture` before any claim |
+| `diffusion-gemma` | NotAdmitted | `E:\_models\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | diffusion LM with its own port plan (`2026-10-03-diffusiongemma-port-plan.md`) |
+| `flint` | NotAdmitted | `H:\_models\flint-slice-l6-e32` (3.52 GB); `flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | **Owner decision (NearTie) pending. Do not act.** |
+
+### A2. Not admitted, no usable checkpoint here
+
+| Family | Status | Local state | Next step |
 |---|---|---|---|
-| `openelm` | `E:\_models\openelm-270m-q8` (OpenELM-270M Q8_0) | 0.27 GB | scout, golden, timed run |
-| `mamba` | `E:\_models\mamba-130m-f16` (mamba-130m-hf F16) | 0.25 GB | scout, golden, timed run |
-| `falcon-h1` | `E:\_models\falcon-h1-05b` (Q8_0); `falcon-h1-05b-f16` (BF16) | 0.52 / 0.97 GB | scout, golden, timed run |
-| `k2-horizon` | `E:\_models\k2-horizon-1b` (Q8_0) | 1.07 GB | scout, golden, timed run |
-| `bloom` | `E:\_models\bloom-560m-f16` | 1.53 GB | scout, golden, timed run |
-| `refact` | `E:\_models\refact-1.6b-q8` (FIM variant) | 1.57 GB | scout, golden, timed run |
-| `nanbeige` | `models\_models\nanbeige42-3b-q8` (Nanbeige4.2-3B Q8_0) | 4.13 GB | scout, golden, timed run |
-| `smallthinker` | `E:\_models\smallthinker-4b` (Q8_0) | 4.23 GB | scout, golden, timed run |
-| `arcee` (AFM) | `E:\_models\afm-4.5b` (AFM-4.5B Q8_0) | 4.58 GB | scout, golden, timed run |
-| `jamba` | `E:\_models\jamba3b-f16` (jamba-reasoning-3b F16) | 5.96 GB | scout, golden, timed run |
-| `mpt` | `E:\_models\mpt-7b-q8` | 6.58 GB | scout, golden, timed run |
-| `minicpm3` | `E:\_models\minicpm3-4b-f16` | 7.59 GB | scout, golden, timed run |
-| `bailingmoe3` | `E:\_models\ling3-tiny-q8` (Ling-3.0-tiny Q8_0) | 7.83 GB | scout, golden, timed run |
-| `bailingmoe2` | `E:\_models\ring-mini-2-q8` (Ring-mini-2.0 Q8_0) | 16.12 GB | scout, golden; MoE, check the RAM gate |
-| `laguna` (top group of the registry; memory records it as ported, not admitted, commit 3699d751; not re-checked here) | `E:\_models\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | confirm the status in STATUS.md first, then verify |
-| `diffusiongemma` | `E:\_models\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | diffusion LM, separate runtime; the port plan `2026-10-03-diffusiongemma-port-plan.md` owns it |
-| `flint` | `H:\_models\flint-slice-l6-e32` (3.5 GB); `flint-q4kxl` (23.3 GB) | 3.52 / 23.3 GB | **Owner decision (NearTie) pending. Do not act.** |
-| `qwen4exp` | `E:\_models\qwen38-flash-next` (three shards, about 67 GB in total) | 67 GB | exceeds the 63 GB host RAM; scout's budget gate has not run. Also see the conflict below. |
-| `deepseek4` | `E:\_models\deepseek-v4-flash` (three shards, about 77 GB) | 77 GB | exceeds the host RAM; scout gate not run |
-| `glm-dsa` | `E:\_models\glm53-flash` (IQ1_S, about 87 GB) | 87 GB | exceeds the host RAM; scout gate not run |
-| `glm5-next`, `deepseek41`, `deepseek32`, `ernie4_5-moe` | none found (`E:\_models\ernie45-21b-a3b` may be the MoE; check with scout) | - | find or download a checkpoint; not checked further |
+| `deepseek4` | NotAdmitted | `E:\_models\deepseek-v4-flash` (three shards, about 77 GB) | larger than the 63 GB host RAM; run scout with `--budget` to get the gate's verdict |
+| `glm-dsa` | NotAdmitted | `E:\_models\glm53-flash` (IQ1_S, about 87 GB) | same as deepseek4 |
+| `glm5next`, `deepseek41`, `deepseek32` | NotAdmitted | none found | find or download a checkpoint |
 
-**Conflict to record, not resolved here:** `docs/00-current-work.md` section 2 says "Qwen 3.8 Flash Next (`qwen4exp`), admitted 2026-11-09", but the registry lists `qwen4exp` in the "Ported, not verified" group. Someone must reconcile them; I did not change either.
+### A3. Admitted despite the bottom group's comment (no admission work)
+
+The bottom group of `BuiltInArchitectures.cs` is headed "Ported, not verified", but these ten are `Admitted` in their descriptors and have STATUS rows: `openelm` (2026-11-28; scout confirms), `mamba`, `falcon-h1`, `k2-horizon`, `bloom`, `jamba`, `mpt`, `arcee`, `qwen4exp` (this resolves the earlier "conflict" with the backlog, which says admitted 2026-11-09), and `ernie4_5-moe`. The grouping comment is therefore stale; fixing it is a small code-comment change, recorded in D.
 
 ## B. Not ported: 94 llama.cpp names with no descriptor
 
@@ -54,24 +59,23 @@ Grouped by what they are. Effort is the line count of the llama.cpp file (a prox
 
 **B5. Unidentified.** `(unknown)`, `beam` (255), `clover_moe` (428), `clef` (641), `domynedge` (no file), `gptj` (no file), `graniteswitch` (no file), `tiny-voca` (171), `vllm-decision2` (185), `xing4_0` (820), `maion-coder` (145), `maple` (141), `limite` (265), `ricursive` (229), `hrm_text` (217), `talkie` (140), `sensenova_u1` (above). Read each file's header and scout before ranking.
 
-**B6. Variants of admitted families (cheap, check checkpoints).** `granite_swa` (uses `granite-hybrid.cpp`; the granite hybrid is admitted), `rwkv6qwen2` (RWKV6 is admitted), `arwkv7` (RWKV7 is admitted), `cohere2moe` (413; Cohere2 is admitted), `exaone-moe` (238; Exaone is admitted), `qwen3vlmoe` (above), `nemotron` (dense, 142; the hybrid `nemotron_h` is ported and `nemotron_h_moe` is in the top group).
+**B6. Variants of admitted families (cheap, check checkpoints).** `granite_swa` (uses `granite-hybrid.cpp`; the granite hybrid is admitted), `rwkv6qwen2` (RWKV6 is admitted), `arwkv7` (RWKV7 is admitted), `cohere2moe` (413; Cohere2 is admitted), `exaone-moe` (238; Exaone is admitted), `qwen3vlmoe` (above), `nemotron` (dense, 142; the hybrid `nemotron_h` is admitted and `nemotron_h_moe` is in the top group, A1).
 
 **B7. Large or frontier MoE (value limited by the 63 GB host; effort high).** `arctic` (169), `dbrx` (143), `grok` (212), `minimax-01` (473), `minimax-m2` (noted "too large" in the backlog), `minimax-m3` (473), `kimi-linear`, `kimi-k3`, `kimi-k31` (605), `mistral-large4` (467), `hy_v3`, `hy_v4` (363), `step35` (532), `inkling2` (483), `inkling2_loop` (123), `zaya1` (337), `mellum` (373), `metis16` (403), `dots1` (189), `dots3note` (438), `grovemoe` (189), `bailingmoe` (166), `plm` (196).
 
-**B8. Dense or older decoders (lower value on CPU).** `baichuan` (141), `chatglm` (150), `command-r` (140; 35B class), `deci` (184), `deepseek` (186, v1), `plamo` (125), `plamo2` (418), `plamo3` (179), `seed_oss` (140; 36B dense), `mamba2` (88; the `mamba` family is in section A), `bitnet` (159).
+**B8. Dense or older decoders (lower value on CPU).** `baichuan` (141), `chatglm` (150), `command-r` (140; 35B class), `deci` (184), `deepseek` (186, v1), `plamo` (125), `plamo2` (418), `plamo3` (179), `seed_oss` (140; 36B dense), `mamba2` (88; the `mamba` family is admitted, A3), `bitnet` (159).
 
 `bitnet` is worth a closer look. The engine already reads the ternary types `TQ1_0` and `TQ2_0` (`src/OpenTail.Stingray.Core/Tensor.cs`, `src/OpenTail.Stingray.Cpu/Dequantize.cs`), so its new work is the architecture itself: attention and FFN sub-norms (`src/models/bitnet.cpp` lines 24, 36, 93, 127). No BitNet checkpoint is local; one would need a download.
 
 ## C. Ranking for the next work (value on CPU, cost, blocker)
 
-1. **Verify section A's small checkpoints first**, in size order: `openelm`, `mamba`, `falcon-h1`, `k2-horizon`, `bloom`, `refact`, `nanbeige`, `smallthinker`, `arcee`. Cost: scout, a golden against llama-server 36d818e16, a timed run. No new code is expected. Admission follows rule 14 and the playbook; a family that fails is recorded as a blocker, not forced.
-2. **Then the mid-size section A checkpoints:** `jamba`, `mpt`, `minicpm3`, `bailingmoe3`, `bailingmoe2`, `laguna`.
-3. **Ports from B, after a checkpoint is in hand:** `bitnet` (new sub-norms, CPU value, a download needed); `qwen3vlmoe` (a variant of an admitted VL family); `cohere2moe` and `exaone-moe` (variants). Each needs a checkpoint first.
-4. **Not now:** `qwen4exp`, `deepseek4`, `glm-dsa` (checkpoints exceed the host RAM; scout's gate must decide). Section B7 (large MoE). Section B4 (not decoders). `diffusiongemma` (its own port plan). `flint` (owner decision).
+1. **Verify A1, in size order:** `refact` (1.57 GB), `spark2_5` (3.30 GB), `nanbeige` (4.13 GB), `smallthinker` (4.23 GB), `minicpm3` (7.59 GB), `bailingmoe3` (7.83 GB), `bailingmoe2` (16.12 GB), `laguna` (18.88 GB). `nemotron_h_moe` joins once scout confirms its architecture. Each: scout (rule 15, with the real `--budget`), tokenizer and tensor triage with `admit-arch`, a reference token sequence from llama-server 36d818e16 or `llama-tokenize`, a token-for-token comparison, then timed runs. A family that fails is recorded as a blocker, not forced. A family that is admitted gets its descriptor status, its STATUS row and a golden together (rule 14).
+2. **Ports from B, once a checkpoint is in hand:** `bitnet` (new sub-norms, a download needed), `qwen3vlmoe` (a variant of an admitted VL family), `cohere2moe` and `exaone-moe` (variants). Each needs a checkpoint first.
+3. **Not now:** `deepseek4`, `glm-dsa` (checkpoints exceed the host RAM; scout's gate must decide first). Section B7 (large MoE). Section B4 (not decoders). `diffusion-gemma` (its own port plan). `flint` (owner decision).
 
 ## D. Open items and blockers
 
 - Owner decision: flint admission under NearTie. Not acted on.
 - Blocked: `neo-bert`, `eurobert` (no GGUF or converter in the pinned tree).
-- Conflict: `qwen4exp` admitted (backlog) vs not verified (registry). Record and reconcile.
-- Not checked: scout output for every candidate; the TensorSharp comparison (`examples/TensorSharp/TensorSharp` is not yet compared with the registry); licences of the local checkpoints; the identity of the section B5 names.
+- Stale comment: the bottom group of `BuiltInArchitectures.cs` is headed "Ported, not verified" but holds ten admitted families (A3). A comment-only fix, to be made in a code commit.
+- Not checked: scout output for the candidates other than openelm; the TensorSharp comparison; the identity of the section B5 names; the licences of the local checkpoints (not raised, owner rule).
