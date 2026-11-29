@@ -27,7 +27,7 @@ Rule 14 applies: a family stays refused until a real checkpoint, an independent 
 | `smallthinker` | NotAdmitted | `E:\_models\smallthinker-4b` (Q8_0) | 4.23 GB | short 16/16 Exact; long (158-token prompt, 32 tokens) 31/32 NearTie | owner NearTie decision, or an Exact long case |
 | `minicpm3` | NotAdmitted | `E:\_models\minicpm3-4b-f16` (F16) | 7.59 GB | F16 short 16/16 Exact; F16 long 31/32 NearTie; Q4_K_M short 15/16 NearTie | owner NearTie decision |
 | `bailingmoe3` | NotAdmitted | `E:\_models\ling3-tiny-q8` (Q8_0) | 7.83 GB | long (158-token passage, 32 tokens) 32/32 Exact; short 15/16 NearTie | owner NearTie decision for the short case |
-| `bailingmoe2` | NotAdmitted | `E:\_models\ring-mini-2-q8` (Q8_0; MoE) | 16.12 GB | short 15/16 NearTie; prompt tokens equal llama-tokenize; the long case has not been run | owner NearTie decision; run the long case |
+| `bailingmoe2` | NotAdmitted | `E:\_models\ring-mini-2-q8` (Q8_0; MoE) | 16.12 GB | short 15/16 NearTie; prompt tokens equal llama-tokenize; the long case run 2026-11-29: NearTie, 30 of 32 (both cases NearTie) | owner NearTie decision; run the long case |
 | `laguna` (top group) | NotAdmitted | `E:\_models\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | one short prompt. The plan header says NEAR-TIE PASS, but its line 59 says PASS (Exact) 16/16 for the same prompt: reconcile | more prompts, a prompt beyond the 512-token window, YaRN beyond 8192, timed runs, STATUS row (owner decision) |
 | `nemotron_h_moe` (top group) | NotAdmitted | `E:\_models\nemotron-3.5-lightning-30b-a3b` (Q4_0) | 17.60 GB | Exact on the default, second and long cases (2026-11-25; re-run 2026-11-27) | rule-7 performance and DRY passes (open); STATUS row and descriptor flip (owner decision; the plan says "AFK: not done") |
 | `diffusion-gemma` | NotAdmitted | `E:\_models\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | its own port plan | a diffusion LM, a separate runtime |
@@ -73,7 +73,7 @@ Grouped by what they are. Effort is the line count of the llama.cpp file (a prox
 
 1. **Work the loop can do without an owner decision** (engineering evidence or passes, in this order):
    - `nemotron_h_moe`: the rule-7 performance and DRY passes (the plan's lines 71 and 72). Measurable; the golden is already Exact.
-   - `bailingmoe2`: run the long golden case (the short case is NearTie).
+   - `bailingmoe2`: done 2026-11-29: the long case is NearTie, 30 of 32 (both cases NearTie); the owner's NearTie decision is the remaining question.
    - `refact`: step 7 (the tokenizer row) is done as of 2026-11-29; the owner's NearTie decision (step 8) is the only open step.
    - `spark2_5`: the position-logit certificate at k=2 and k=3, with the per-layer diff at those positions (the numerics method); positions 6 and 7 are not yet diffed.
    - `laguna`: a second prompt, a prompt beyond 512 tokens, and timed CPU runs; first reconcile the NEAR-TIE and Exact status lines.
