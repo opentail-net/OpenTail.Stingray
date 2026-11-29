@@ -7469,6 +7469,125 @@ public static unsafe class SimdKernels
     }
 
     /// <summary>
+    /// Q4_0 batch product: <c>output[t * rows + r]</c> is <see cref="DotQ4_0"/> of weight row <c>r</c> and input <c>t</c>,
+    /// bit for bit. A row's blocks are decoded once per group of tokens (eight, then four) instead of once per token. The
+    /// per-token arithmetic is unchanged: for each block, the same four fused multiply-adds, into that token's own
+    /// accumulator, in the same lane order as <see cref="DotQ4_0"/>. Tokens left over after the groups call
+    /// <see cref="DotQ4_0"/> directly. Used by the batched MoE expert runs.
+    /// </summary>
+    public static void MatMulBatchedQ4_0(float* output, byte* weights, float* input, int batchSize, int rows, int cols)
+    {
+        if (batchSize <= 0 || rows <= 0) return;
+        int bytesPerRow = (cols / 32) * 18;
+        if (!Avx2.IsSupported || !Fma.IsSupported)
+        {
+            for (int t = 0; t < batchSize; t++)
+                for (int r = 0; r < rows; r++)
+                    output[(long)t * rows + r] = DotQ4_0(weights + (long)r * bytesPerRow, input + (long)t * cols, cols);
+            return;
+        }
+        if (rows >= MinRowsForParallel)
+        {
+            var w = weights; var inp = input; var outp = output; int bpr = bytesPerRow, nb = batchSize, c = cols, nr = rows;
+            KernelFor(0, rows, r => Q4_0RowTokens(w + (long)r * bpr, inp, c, nb, outp + r, nr));
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+                Q4_0RowTokens(weights + (long)r * bytesPerRow, input, cols, batchSize, output + r, rows);
+        }
+    }
+
+    /// <summary>One weight row against <paramref name="batch"/> inputs of <paramref name="cols"/> values: writes <c>outBase[t * outStride]</c>.</summary>
+    private static void Q4_0RowTokens(byte* row, float* input, int cols, int batch, float* outBase, int outStride)
+    {
+        int blocks = cols / 32;
+        int t0 = 0;
+        for (; t0 + 8 <= batch; t0 += 8)
+        {
+            float* x = input + (long)t0 * cols;
+            var a0 = Vector256<float>.Zero; var a1 = a0; var a2 = a0; var a3 = a0;
+            var a4 = a0; var a5 = a0; var a6 = a0; var a7 = a0;
+            for (int b = 0; b < blocks; b++)
+            {
+                Q4_0DecodeBlock(row + b * 18, out var w0, out var w1, out var w2, out var w3);
+                int o = b * 32;
+                a0 = Q4_0Accum(w0, w1, w2, w3, x + o, a0);
+                a1 = Q4_0Accum(w0, w1, w2, w3, x + cols + o, a1);
+                a2 = Q4_0Accum(w0, w1, w2, w3, x + 2L * cols + o, a2);
+                a3 = Q4_0Accum(w0, w1, w2, w3, x + 3L * cols + o, a3);
+                a4 = Q4_0Accum(w0, w1, w2, w3, x + 4L * cols + o, a4);
+                a5 = Q4_0Accum(w0, w1, w2, w3, x + 5L * cols + o, a5);
+                a6 = Q4_0Accum(w0, w1, w2, w3, x + 6L * cols + o, a6);
+                a7 = Q4_0Accum(w0, w1, w2, w3, x + 7L * cols + o, a7);
+            }
+            outBase[(long)t0 * outStride] = HSum256(a0);
+            outBase[(long)(t0 + 1) * outStride] = HSum256(a1);
+            outBase[(long)(t0 + 2) * outStride] = HSum256(a2);
+            outBase[(long)(t0 + 3) * outStride] = HSum256(a3);
+            outBase[(long)(t0 + 4) * outStride] = HSum256(a4);
+            outBase[(long)(t0 + 5) * outStride] = HSum256(a5);
+            outBase[(long)(t0 + 6) * outStride] = HSum256(a6);
+            outBase[(long)(t0 + 7) * outStride] = HSum256(a7);
+        }
+        for (; t0 + 4 <= batch; t0 += 4)
+        {
+            float* x = input + (long)t0 * cols;
+            var a0 = Vector256<float>.Zero; var a1 = a0; var a2 = a0; var a3 = a0;
+            for (int b = 0; b < blocks; b++)
+            {
+                Q4_0DecodeBlock(row + b * 18, out var w0, out var w1, out var w2, out var w3);
+                int o = b * 32;
+                a0 = Q4_0Accum(w0, w1, w2, w3, x + o, a0);
+                a1 = Q4_0Accum(w0, w1, w2, w3, x + cols + o, a1);
+                a2 = Q4_0Accum(w0, w1, w2, w3, x + 2L * cols + o, a2);
+                a3 = Q4_0Accum(w0, w1, w2, w3, x + 3L * cols + o, a3);
+            }
+            outBase[(long)t0 * outStride] = HSum256(a0);
+            outBase[(long)(t0 + 1) * outStride] = HSum256(a1);
+            outBase[(long)(t0 + 2) * outStride] = HSum256(a2);
+            outBase[(long)(t0 + 3) * outStride] = HSum256(a3);
+        }
+        for (; t0 < batch; t0++)
+            outBase[(long)t0 * outStride] = DotQ4_0(row, input + (long)t0 * cols, cols);
+    }
+
+    /// <summary>The 32 pre-scaled weights of one Q4_0 block as four vectors, in <see cref="DotQ4_0"/>'s element order (0-7, 8-15, 16-23, 24-31).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Q4_0DecodeBlock(byte* block, out Vector256<float> w0, out Vector256<float> w1,
+        out Vector256<float> w2, out Vector256<float> w3)
+    {
+        var dvec = Vector256.Create(HalfConv.ToFloat(block));
+        var nibbleMask = Vector128.Create((byte)0x0F);
+        var eight = Vector128.Create((byte)8);
+        var packed = Sse2.LoadVector128(block + 2);
+        var lowS = Sse2.Subtract(Sse2.And(packed, nibbleMask), eight).AsSByte();
+        var highS = Sse2.Subtract(Sse2.And(Avx2.ShiftRightLogical(packed.AsUInt16(), 4).AsByte(), nibbleMask), eight).AsSByte();
+        Q4_0Convert(lowS, dvec, out w0, out w1);
+        Q4_0Convert(highS, dvec, out w2, out w3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Q4_0Convert(Vector128<sbyte> q, Vector256<float> dvec, out Vector256<float> lo, out Vector256<float> hi)
+    {
+        var lo32 = Avx2.ConvertToVector256Int32(q);
+        var hi32 = Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(q.AsByte(), 8).AsSByte());
+        lo = Avx.Multiply(Avx.ConvertToVector256Single(lo32), dvec);
+        hi = Avx.Multiply(Avx.ConvertToVector256Single(hi32), dvec);
+    }
+
+    /// <summary>The four fused multiply-adds <see cref="DotQ4_0"/> makes for one block, in its order.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> Q4_0Accum(Vector256<float> w0, Vector256<float> w1, Vector256<float> w2,
+        Vector256<float> w3, float* p, Vector256<float> acc)
+    {
+        acc = Fma.MultiplyAdd(w0, Avx.LoadVector256(p), acc);
+        acc = Fma.MultiplyAdd(w1, Avx.LoadVector256(p + 8), acc);
+        acc = Fma.MultiplyAdd(w2, Avx.LoadVector256(p + 16), acc);
+        return Fma.MultiplyAdd(w3, Avx.LoadVector256(p + 24), acc);
+    }
+
+    /// <summary>
     /// Scalar reference for <see cref="DotQ4_0"/>. Mirrors <c>Dequantize.DequantQ4_0</c> element for
     /// element so parity tests have an independent oracle that shares no SIMD code.
     /// </summary>

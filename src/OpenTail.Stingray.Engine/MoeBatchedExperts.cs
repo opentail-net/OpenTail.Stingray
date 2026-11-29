@@ -102,12 +102,12 @@ internal static unsafe class MoeBatchedExperts
                 // specific; see docs/1-correctness/13-granite4-h-small-moe-ppl-parity-plan.md).
                 if (!nonGated)
                 {
-                    SimdKernels.MatMulBatched(gate, gateBase + (long)x * gateUpRows * bprGate, gathered,
-                        cnt, expertDim, embDim, gateDt, allowQ8: Q8PrefillEnabled);
+                    ExpertMatMul(gate, gateBase + (long)x * gateUpRows * bprGate, gathered,
+                        cnt, expertDim, embDim, gateDt, Q8PrefillEnabled);
                     if (s_profile) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - t0; Interlocked.Add(ref s_tGate, d); Interlocked.Add(ref s_tByDtype[(int)gateDt], d); t0 = System.Diagnostics.Stopwatch.GetTimestamp(); }
                 }
-                SimdKernels.MatMulBatched(up, upBase + (long)x * gateUpRows * bprUp, gathered,
-                    cnt, expertDim, embDim, upDt, allowQ8: Q8PrefillEnabled);
+                ExpertMatMul(up, upBase + (long)x * gateUpRows * bprUp, gathered,
+                    cnt, expertDim, embDim, upDt, Q8PrefillEnabled);
                 if (s_profile) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - t0; Interlocked.Add(ref s_tUp, d); Interlocked.Add(ref s_tByDtype[(int)upDt], d); t0 = System.Diagnostics.Stopwatch.GetTimestamp(); }
 
                 if (inputScale is not null)
@@ -133,8 +133,8 @@ internal static unsafe class MoeBatchedExperts
                     act = gate;
                 }
                 if (s_profile) { AddTicks(ref s_tAct, t0); t0 = System.Diagnostics.Stopwatch.GetTimestamp(); }
-                SimdKernels.MatMulBatched(down, downBase + (long)x * embDim * bprDown, act,
-                    cnt, embDim, expertDim, downDt, allowQ8: Q8PrefillEnabled);
+                ExpertMatMul(down, downBase + (long)x * embDim * bprDown, act,
+                    cnt, embDim, expertDim, downDt, Q8PrefillEnabled);
                 if (s_profile) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - t0; Interlocked.Add(ref s_tDown, d); Interlocked.Add(ref s_tByDtype[(int)downDt], d); t0 = System.Diagnostics.Stopwatch.GetTimestamp(); }
 
                 for (int i = 0; i < cnt; i++)
@@ -149,4 +149,18 @@ internal static unsafe class MoeBatchedExperts
 
     // Pinned to the kernels' thread cap (physical cores by default) so back-to-back per-layer sweeps don't grow the thread pool.
     private static readonly ParallelOptions s_opts = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
+
+    /// <summary>
+    /// One expert's batched product. Q4_0 with the Q8 activation path off takes <see cref="SimdKernels.MatMulBatchedQ4_0"/>,
+    /// which decodes each weight block once per group of tokens and gives every token the same bits as the per-token path
+    /// (checked by MatMulBatchedQ4_0BitIdentityTests); every other case takes <see cref="SimdKernels.MatMulBatched"/> as before.
+    /// </summary>
+    private static void ExpertMatMul(float* output, byte* weights, float* input, int batch, int rows, int cols,
+        DType dtype, bool allowQ8)
+    {
+        if (dtype == DType.Q4_0 && !allowQ8)
+            SimdKernels.MatMulBatchedQ4_0(output, weights, input, batch, rows, cols);
+        else
+            SimdKernels.MatMulBatched(output, weights, input, batch, rows, cols, dtype, allowQ8: allowQ8);
+    }
 }
