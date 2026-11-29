@@ -78,6 +78,16 @@ public sealed class UNet2DConditionModel : IDisposable
         return wGpu;
     }
 
+    /// <summary>Uploads a conv weight as fp16. The implicit-GEMM kernel is chosen by the weight's dtype
+    /// (Conv2dImplicitGemmF16 for Float16). Measured on the iGPU 2026-11-29 against the fp32-weight kernel:
+    /// 1.2x at 320@64x64, 2.5x at 640@32x32 and 1280@16x16, max abs output difference about 2e-4.</summary>
+    private static CoreTensor UploadConvWeight(IImageOpsBackend imageOps, float[] wF)
+    {
+        var half = new Half[wF.Length];
+        TensorPrimitives.ConvertToHalf(wF, half);
+        return imageOps.UploadHalf(half, TensorShape.D1(wF.Length));
+    }
+
     /// <summary>Conv2D via the native GPU implicit-GEMM shader -- see the identical method in
     /// SdxlUNet2DConditionModel for the full rationale. Requires stride=1 (guarded by caller).</summary>
     private float[] ConvNative(IImageOpsBackend imageOps, string name, float[] wF, float[]? bF, float[] x, int inCh, int h, int w, int outCh, int k, int padding = -1)
@@ -85,7 +95,7 @@ public sealed class UNet2DConditionModel : IDisposable
         string wKey = $"{name}.weight";
         if (!_gpuWeightsNative!.TryGetValue(wKey, out var wGpu))
         {
-            wGpu = imageOps.Upload(wF.AsSpan(), TensorShape.D1(wF.Length));
+            wGpu = UploadConvWeight(imageOps, wF);
             _gpuWeightsNative[wKey] = wGpu;
         }
 
@@ -136,7 +146,7 @@ public sealed class UNet2DConditionModel : IDisposable
         string wKey = $"{name}.weight";
         if (!_gpuWeightsNative!.ContainsKey(wKey))
         {
-            var wGpu = imageOps.Upload(wF.AsSpan(), TensorShape.D1(wF.Length));
+            var wGpu = UploadConvWeight(imageOps, wF);
             _gpuWeightsNative[wKey] = wGpu;
         }
 
@@ -280,7 +290,7 @@ public sealed class UNet2DConditionModel : IDisposable
         string wKey = $"{name}.weight";
         if (!_gpuWeightsNative!.TryGetValue(wKey, out var wGpu))
         {
-            wGpu = imageOps.Upload(wF.AsSpan(), TensorShape.D1(wF.Length));
+            wGpu = UploadConvWeight(imageOps, wF);
             _gpuWeightsNative[wKey] = wGpu;
         }
         string bKey = $"{name}.bias";
