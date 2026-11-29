@@ -689,6 +689,7 @@ RTF = wall-clock ÷ audio duration (lower is better; <1.0x is faster than real t
 | ACE-Step Turbo (Qwen3 text encoder + DiT + Oobleck VAE) | text → 2.50 s audio, 8-step CFG, unaccelerated (CPU silence) | CPU | 250.0 s | 100.0x | - | - | - | 2026-09-17 |
 | ACE-Step Turbo, silence internalized + GPU DiT | text → 2.50 s audio, 8-step CFG | Vulkan iGPU | **28.92 s** | **11.57x** | - | - | 8.64x vs CPU (iGPU) | 2026-09-18 |
 | ACE-Step 1.5 Turbo | text → 10 s music, 8 steps | CPU (+ DiT on Vulkan iGPU) | **17.3-17.8 s** (3 runs) | - | audio.cpp CPU, q8_0: 37 s | ~2.1x faster (mixed backends) | - | 2026-09-28 |
+| ACE-Step 1.5 Turbo, DiT GPU vs CPU (parity only) | one DiT forward on the real turbo checkpoint (open `ACE-Step/Ace-Step1.5` file, 4.79 GB). The 2026-09-28 run used a DiT file that was not found in any `_models` folder or the repo models folder on 2026-11-29, so this is not shown to be the same file | Vulkan iGPU vs CPU | not timed (test total 10.8 s incl. load) | - | - | - | cosine 1.000000 | 2026-11-29 |
 | MiniMax-Music3 vocoder | 200 latent frames, 204,800 samples | CPU | **4.57-4.64 s** | - | - | - | - | 2026-09-28 |
 | MiniMax-Music3 (full pipeline: condition encoder, RVQ depth decoder, DiT, vocoder) | 200 frames, ~8 s audio | CPU | **489.5-528.6 s** (DiT 31.73 s/step) | - | C++ `minimaxmusic.cpp`: 477.8 s (DiT 34.3 s/step) | - | **~1.02-1.11x** | 2026-09-05 |
 
@@ -760,15 +761,16 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 
 | Model | CPU working | GPU working | CPU speed | GPU speed | C++ CPU ref | C++ GPU ref |
 |---|---|---|---|---|---|---|
-| Wan 2.1 (1.3B) | ✅ | ✅ Vulkan | **74.0-76.9 s**, 256² 1 frame 20-step (2026-09-24) | **107.5 s**, 512² 2 frames 4-step distilled (2026-09-13, Phase 4) | 256.6 s (256² 1 frame 20-step, same files) | - |
+| Wan 2.1 (1.3B) | ✅ | ✅ Vulkan | **74.0-76.9 s**, 256² 1 frame 20-step (2026-09-24) | **107.5 s**, 512² 2 frames 4-step distilled (2026-09-13, Phase 4) | 256.6 s (256² 1 frame 20-step, same files); 235.8 s (sd-cli, 2026-11-29) | 200.4 s (sd-cli Vulkan, 2026-11-29; the frame reads as a tomato, prompt fidelity not checked) |
 | LTX-Video 2B | ✅ | ✅ Vulkan | **133.3 s**, 512² 1 frame 20-step (2026-09-24) | 144.0 s, same config (measured before the 13× VAE fix; stale) | N/M (vendored sd-cli is LTX-2 only) | N/M |
 | FLUX.2-dev | ✅ | ✅ Vulkan | 258.8 s, 512² 2-step | **208.1 s** full GPU, quantized Q4_K, 512² 2-step (2026-09-25); 134.1 s hybrid, 128² 4-step (2026-09-24) | N/M | N/M |
 | Qwen Image (Q3_K_S) | ✅ | ✅ Vulkan, quantized weights | **277.4 s**, 256² 8-step (2026-09-24) | **159.4 / 161.1 s**, same config (2026-09-24) | **231.4 s**, same config | N/M |
-| FLUX.1-schnell | ✅ | ✅ Vulkan | **178.8 s**, 512² 4-step (2026-09-24) | **132.0 s**, same config (2026-09-25, register-tiled flash attention) | 191.7 s | 99.8 s (2026-09-16) |
-| SDXL-Turbo | ✅ | ✅ Vulkan | **42.4 s**, 512² 4-step, CFG 0 (2026-09-24) | **35.8 s**, same config (2026-09-24) | N/M | 21.2 s (older config) |
-| SD 3.5 medium | ✅ matches C++ | ✅ Vulkan, quantized Q4_K/Q5_K | **82.5 s**, 256² 20-step (2026-09-24) | **84.9 / 86.7 s**, same config (2026-09-24) | N/M (clip_g not on disk) | 48.0 s, same config (2026-09-15) |
-| HunyuanVideo (720p cfgdistill fp8) | ✅ colours fixed 2026-09-25 | ⚪ not attempted | **185.7 s** generate, 256² 1 frame 8-step (~19 s per step, 2026-09-25); ~55 s per step at 512² | N/A | N/M (vendored sd-cli is HunyuanVideo 1.5 only) | N/M |
-| Z-Image-Turbo | ✅ | ✅ Vulkan | **87.8-97.8 s**, 256² 4-step (2026-09-24) | **52.8-57.6 s**, same config (2026-09-24) | N/M | N/M |
+| FLUX.1-schnell | ✅ | ✅ Vulkan | **178.8 s**, 512² 4-step (2026-09-24) | **132.0 s**, same config (2026-09-25, register-tiled flash attention); **119.2 s** warm (2026-11-29, one run, seed 43) | 191.7 s (2026-09-24); 221.1 s (sd-cli, 2026-11-29) | 99.8 s (2026-09-16); 108.8 s (sd-cli, 2026-11-29) |
+| SDXL-Turbo | ✅ | ✅ Vulkan | **42.4 s**, 512² 4-step, CFG 0 (2026-09-24) | **35.8 s**, same config (2026-09-24) | N/M | 21.2 s (older config, CFG 1.0); 29.0 s (sd-cli, CFG 1.0, 2026-11-29; the CFG 0 run did not follow the prompt, so not used) |
+| SD 3.5 medium | ✅ matches C++ | ✅ Vulkan, quantized Q4_K/Q5_K | **82.5 s**, 256² 20-step (2026-09-24); **62.9 s** (2026-11-29, seed 42, one run) | **84.9 / 86.7 s**, same config (2026-09-24); cold **155.1 s** / warm **75.0 s** (2026-11-29, seeds 42 / 43) | 94.7 s (sd-cli, 2026-11-29; the 2026-09-20 golden run gave 54.4 s, see the detail table; clip_g is on disk, so the old N/M note was out of date) | 48.0 s, same config (2026-09-15); 94.3 s (sd-cli, 2026-11-29) |
+| SD 1.5 (v1-5-pruned-emaonly) | ✅ | ✅ Vulkan | **2789.9 s**, 512² 20-step, CFG 7.5 (2026-09-15; not re-run) | **171.0 s**, same config (2026-11-29, one run) | **206.4 s**, sd-cli CPU (2026-11-29) | 87.2 s, sd-cli Vulkan (2026-11-29); 80.36 s (2026-09-15) |
+| HunyuanVideo (720p cfgdistill fp8) | ✅ colours fixed 2026-09-25 | ✅ blocks match CPU (2026-11-29, parity only) | **185.7 s** generate, 256² 1 frame 8-step (~19 s per step, 2026-09-25); ~55 s per step at 512² | N/A | N/M (vendored sd-cli is HunyuanVideo 1.5 only) | N/M |
+| Z-Image-Turbo | ✅ | ✅ Vulkan | **87.8-97.8 s**, 256² 4-step (2026-09-24); **131.1 s** (2026-11-29, one run) | **52.8-57.6 s**, same config (2026-09-24); **63.9 s** (2026-11-29, one run) | N/M | N/M |
 
 ### Current timings by configuration (newest measurement per key)
 
@@ -776,12 +778,15 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 |---|---|---|---:|---|---|
 | Z-Image-Turbo (S3-DiT + Qwen3-4B) | 256², 4 steps, seed 42, Q4_0 DiT | CPU | 87.8-97.8 s (2 runs) | 2026-09-24 | Q8 activations on the DiT matmul, im2col+GEMM Conv2D. Latent std 1.45, clean apple |
 | Z-Image-Turbo | 256², 4 steps | Vulkan iGPU, GPU-resident | 52.8-57.6 s (53.5 / 52.8 / 57.6) | 2026-09-24 | GPU-resident block chain. Latent std 1.4475, clean apple |
+| Z-Image-Turbo | 256², 4 steps, seed 42, real Q4_0 DiT | Vulkan iGPU, GPU-resident | **63.9 s** generate (test 67.3 s), one run | 2026-11-29 | End-to-end test `ZImagePipeline_Gpu_256x256_4Steps_RealApple`, 1 of 1 pass. Latent std 1.4475, same as the 2026-09-24 run, so the output matches it. Slower than that run (52.8-57.6 s); cause not checked |
+| Z-Image-Turbo | 256², 4 steps, seed 42, real Q4_0 DiT | CPU | **131.1 s** generate (test 132.6 s), one run | 2026-11-29 | End-to-end test `ZImagePipeline_Cpu_256x256_4Steps_RealApple`, 1 of 1 pass. Image checked by eye: coherent apple. Slower than the 2026-09-24 CPU run (87.8-97.8 s), as the GPU run was today (63.9 s against 52.8-57.6 s). Cause not checked |
 | Z-Image-Turbo | 256², 4 steps, CPU, after the scheduler sign fix | CPU | 193.8-231.6 s (3 runs, pre-perf-pass) | 2026-09-12 | Output verified on the apple reference |
 | Z-Image-Turbo | 256², 4 steps | Vulkan iGPU | 183.6 s | 2026-09-12 | Same code path as CPU, correct image |
 | Z-Image-Turbo | 512², default steps | CPU / Vulkan | 871.8 s (2026-09-10, not visually verified at the time) / 472.7 s (2026-09-11, noise output) | 2026-09-10 / 2026-09-11 | Both timings predate the correctness fixes; not a current result |
 | FLUX.1-schnell (Q4_K_S) | 512², 4 steps, seed 42 | CPU | 178.8 s (CLIP 0.7, T5 14.8, DiT 148.8, VAE 14.6) | 2026-09-24 | GEMM-backed Linear. C++ 191.7 s, ratio ~0.93 |
 | FLUX.1-schnell (Q4_K_S) | 512², 4 steps | Vulkan iGPU, quantized weights, T5 on CPU | 173.6 s (DiT 35.0 s/step) | 2026-09-24 | Superseded the same day by 132.0 s below |
 | FLUX.1-schnell (Q4_K_S) | 512², 4 steps | Vulkan iGPU, register-tiled flash attention (`FlashAttention128`) | **132.0 s** (CLIP 0.6, T5 15.8 on CPU, DiT 23.5 s/step, VAE 7.3) | 2026-09-25 | Attention isolated at FLUX.1 shape: 35-48 ms/call vs 184 ms before. C++ GPU ref 20.45 s/step, so the remaining gap is Q4_K GEMM decode (~905 vs 1,250 GFLOP/s) |
+| FLUX.1-schnell (Q4_K_S) | 512², 4 steps, seed 42 (cold), seed 43 (warm) | Vulkan iGPU, real weights, end-to-end test | **152.0 s** cold, **119.2 s** warm (pipeline load 0.2 s) | 2026-11-29 | Warm pass is faster than the 132.0 s row above, but the seed differs and each figure is one run. Per-stage split not printed by this run. Image checked by eye: coherent apple |
 | FLUX.2-dev (Q4_K_S) | 512², 2 steps, guidance 3.5 | Vulkan iGPU, full GPU | **208.1 s** (step 2 78.2 s) | 2026-09-25 | Legacy attention kernel 223.1 s in the same session. One run each, so indicative. Cold first run 285.6 s. FP16 weights 298.4 s (2026-09-24) |
 | FLUX.2-dev (Q4_K_S) | 512², 2 steps | CPU | 258.8 s | 2026-09-24 | - |
 | FLUX.2-dev | 128², 4 steps, guidance 3.5 | Vulkan iGPU, default hybrid | 134.1 s | 2026-09-24 | Correct image. Checked visually (the GPU test asserts only finite output) |
@@ -804,6 +809,8 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 
 > Diffusion wall times are a different domain from the LLM rows above. C++ comparisons are only where the vendored `sd-cli` / `sd.cpp` supports the checkpoint.
 
+> sd-cli readings, 2026-11-29 (`examples/stable-diffusion.cpp`, commit `de298c2`, backends `Vulkan0` and `CPU`, one run each, Euler, seed 42, prompt "a red apple on a wooden table"): FLUX.1-schnell 512², 4 steps, CFG 1.0: GPU 108.8 s, CPU 221.1 s. SD 1.5 512², 20 steps, CFG 7.5: GPU 87.2 s, CPU 206.4 s. SD3.5-medium 256², 20 steps, CFG 4.5 (GGUF through `--diffusion-model`): GPU 94.3 s, CPU 94.7 s. SDXL-Turbo 512², 4 steps: GPU 29.0 s at CFG 1.0; at CFG 0.0 sd-cli produced an interior, not an apple, so those timings are not used. Wan 2.1 1.3B 256², 1 frame, 20 steps, CFG 6: GPU 200.4 s, CPU 235.8 s (the frame reads as a tomato). Older C++ figures in this file disagree with these in places (Wan CPU 62.3 s against 256.6 s; SD3.5 CPU 54.4 s against 94.7 s; FLUX CPU 251.1 s against 191.7 s). The same-day readings are the ones in the matrix; the older values stay in the detail rows
+
 ### Further configurations (newest measurement per config)
 
 | Model | Config | Backend | Time | Date | Notes |
@@ -814,6 +821,7 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 | SD3.5-medium (Q4_K_M) | 256², 20 steps, CFG 4.5 | Vulkan iGPU | 120.5 s (2026-09-20, before quantized weights); 84.9 / 86.7 s (2026-09-24, current) | 2026-09-24 | C++ Vulkan 48.01 s (2026-09-15) |
 | Stable Diffusion 1.5 | 512², 20 steps, CFG 7.5, seed 42 | CPU | 2789.9 s | 2026-09-15 | No newer CPU run |
 | Stable Diffusion 1.5 | 512², 20 steps, CFG 7.5 | Vulkan iGPU, batched recording + tiled attention | 170.8 s | 2026-09-19 (re-verification; 172.2 s on 2026-09-15) | C++ Vulkan 80.36 s (UNet 71.64 s, VAE 8.35 s, 2026-09-15) |
+| Stable Diffusion 1.5 | 512², 20 steps, CFG 7.5, seed 42 | Vulkan iGPU, end-to-end test | 171.0 s generate (test 172.6 s) | 2026-11-29 | Same as the 2026-09-19 figure within 1 s. Image checked by eye: coherent apple |
 | Stable Diffusion 1.5 + RealESRGAN_x4plus | 512² → 2048², 20 steps | Vulkan iGPU | 781.3 s (base ~657 s, upscaler ~124.5 s) | 2026-09-11 | No newer run |
 | SDXL-Turbo | 512², 4 steps, CFG 0, seed 42 | Vulkan iGPU | 40.7 s (text 3.03 s, denoise 14.46/5.15/5.16/5.15 s, VAE 7.48 s) | 2026-09-19 | Superseded by 35.8 s (2026-09-24, table above). C++ Vulkan 21.18 s at cfg≈1.0 (2026-09-11) |
 | SDXL-Turbo | 512², 4 steps, CFG 0, seed 42 | CPU | 615.7 s (text 2.55 s, denoise 62.73/57.40/55.54/80.03 s, VAE 357.35 s) | 2026-09-19 | Superseded by 42.4 s (2026-09-24). Kept because it is the only CPU row from the same pass as the Vulkan 40.7 s |
@@ -821,9 +829,16 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 | FLUX.2-dev (Q4_K_S) | single DiT forward, 512² (1088 tokens, 56 layers) | CPU | 94.99 s (matmul 72.05 s, ~830 GFLOP/s; dequant 0.00 s) | 2026-09-18 | Microbenchmark |
 | FLUX.2-dev (Q4_K_S) | double-block loop only, 8 blocks, 1024 image tokens | CPU vs Vulkan | CPU 17,092 ms; Vulkan batched 21,480 ms (unbatched 21,604 ms); PyTorch CPU 22,232 ms | 2026-09-19 | Vulkan slower than CPU at this shape on the iGPU (rule 13) |
 | Qwen-Image (Q3_K_S) | single DiT forward, real weights | Vulkan iGPU vs CPU | GPU 217.1 s vs CPU 69.6 s (cosine 0.990, maxDiff 0.218) | 2026-09-19 | Superseded by the 2026-09-24 GPU path (159.4 s total, table above) |
+| Qwen-Image (Q3_K_S) | one DiT forward on the sd.cpp golden inputs, timestep 1000 | Vulkan iGPU vs CPU | GPU 36.97 s, CPU 12.95 s; cosine 0.996550, maxDiff 0.3071 | 2026-11-29 | Parity gate (> 0.99) passes, but the cosine is looser than the other GPU proofs; not explained. The CPU forward here is about 5x faster than in the 2026-09-19 row, so the two are not comparable. GPU slower than CPU at this shape (rule 13) |
 | LTX-Video-2B v0.9.1 | 256², 1 frame, 25 steps, CFG 3.0 | CPU | 100.5 s (3 runs ~100 s each) | 2026-09-11 | Different config from the 512² row above. Before the `TimestepEmbedder` sin/cos fix (2026-09-14); the fix is a correctness change with no timing change |
 | Z-Image-Turbo | 256², 4 steps, seed 42, GPU residency | Vulkan iGPU | 63.6 s (2026-09-20, residency on, before the norm-weight fix) | 2026-09-20 | Superseded by 52.8-57.6 s (2026-09-24) |
 | SDXL SpatialTransformer attention kernel (microbenchmark) | 4096×4096 self-attention, Level 1 | CPU AVX2 / FP32 GPU / FP16 GPU | 512.7 ms / 345.7 ms / 150.7 ms (FP16 2.29x faster than FP32; 3.40x vs CPU) | 2026-09-17 | Other shapes: 1024×1024 self 63.6 / 43.8 / 18.8 ms; 4096×77 cross 8.8 / 15.6 / 6.7 ms; 256×256 self 4.4 / 2.8 / 1.5 ms |
+| HunyuanVideo (720p cfgdistill fp8) | one DiT forward, 1 frame, 16×16 latent, 24 text tokens, random inputs (seed 7) | Vulkan iGPU blocks vs CPU | GPU 13.3 s first (includes upload) / 4.3 s second; CPU 24.9 s; cosine 1.000000, rel L2 1.6e-6 | 2026-11-29 | Parity on the real fp8 checkpoint. Not a generation time. An earlier run of this test peaked near 45 GB of RAM; lazy block loading is still open |
+| SD3.5-medium (Q4_K_M) | one forward, 16×32×32 latent (256²), random input | Vulkan iGPU vs CPU | GPU 7.86 s, CPU 6.55 s; cosine 1.000000, maxDiff 0.000626 | 2026-11-29 | Parity. GPU forward slower than CPU at this shape on the shared-memory iGPU (rule 13) |
+| SD3.5-medium (Q4_K_M) | 256², 20 steps, seed 42, full pipeline (own noise, not the C++-injected noise of the 2026-09-24 rows) | Vulkan iGPU, end-to-end test | cold 155.1 s, warm 75.0 s (seed 43; pipeline load 0.5 s) | 2026-11-29 | Image checked by eye: coherent apple, decoded by the community VAE copy. The first pass in the process is the cold one. Not like-for-like with the 2026-09-24 rows (84.9 / 86.7 s) |
+| SD3.5-medium (Q4_K_M) | 256², 20 steps, seed 42, full pipeline (own noise) | CPU | **62.9 s** generate (test 63.5 s), one run | 2026-11-29 | End-to-end test `GenerateApple_20Steps_Sd35_Cpu`, 1 of 1 pass. Image checked by eye: coherent apple. Its composition differs from the GPU image at the same prompt, size, steps, guidance and seed; not explained |
+| Wan2.1-T2V-1.3B | one 30-block DiT forward, real weights, 1 frame, 16×16 latent (64 image tokens), 226 text tokens, random input | Vulkan iGPU vs CPU | cosine 0.999999905, maxDiff 0.000960; per-block cosine 0.99999993 to 0.99999999 | 2026-11-29 | Parity. The test prints no per-forward time; its 90.4 s covers loading and all stages |
+| FLUX.2-dev (Q4_K_S) | one single block, real weights, 8 text tokens + image tokens, random input | Vulkan iGPU vs CPU reference | gate cosine > 0.999 passes; the value is not printed by the test | 2026-11-29 | Parity. Whole test 24.3 s. Full FLUX.2 generation on GPU is still blocked by the stopped Mistral download |
 
 > Dropped to the LOG, because each was superseded by a newer run of the same config, or was a pre-fix run with noise output: the Z-Image 512² CPU and Vulkan timings from 2026-09-10 and 2026-09-11, the HunyuanVideo 4-step zero-conditioning and real-conditioning runs (434.0 s and 599.5 s, 2026-09-19, noise output, before the 2026-09-25 fixes), and the older Wan2.1 512² GPU runs.
 
