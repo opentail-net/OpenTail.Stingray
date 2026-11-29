@@ -115,7 +115,12 @@ public sealed class HotSessionTests
 
         var turn = session.RunTurnAsync("one", new SamplingParams { Temperature = 0f, MaxNewTokens = 1 },
             SessionRevision.Initial, SessionOperationId.New(), Digest("prefill-cancel"), cts.Token);
-        await fwd.PrefillStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // Wait on this thread, not through a continuation: the fake prefill holds a thread-pool thread while it waits
+        // for ReleasePrefill, so an async continuation could queue behind the other parallel Sessions tests on a
+        // two-processor run. CI run 46228116313 failed here after exactly 10 s. Same idiom as the decode test in
+        // HotSessionMetricsMetadataTests; 60 s because the wait is about start-up, not the cancelled finish reason.
+        if (!fwd.PrefillStarted.Wait(TimeSpan.FromSeconds(60)))
+            throw new TimeoutException("The prefill step never started.");
         cts.Cancel();
         fwd.ReleasePrefill.Set();
 
@@ -558,7 +563,7 @@ public sealed class HotSessionTests
         public TimeSpan DecodeDelay { get; set; }
         public bool BlockPrefill { get; set; }
         public bool BlockDecode { get; set; }
-        public TaskCompletionSource PrefillStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim PrefillStarted { get; } = new(false);
         public ManualResetEventSlim ReleasePrefill { get; } = new(false);
         public TaskCompletionSource DecodeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim ReleaseDecode { get; } = new(false);
@@ -583,7 +588,7 @@ public sealed class HotSessionTests
             Prefills.Add((startPos, tokens.Count));
             if (BlockPrefill)
             {
-                PrefillStarted.TrySetResult();
+                PrefillStarted.Set();
                 if (!ReleasePrefill.Wait(TimeSpan.FromSeconds(10)))
                     throw new TimeoutException("The test did not release prefill.");
             }
