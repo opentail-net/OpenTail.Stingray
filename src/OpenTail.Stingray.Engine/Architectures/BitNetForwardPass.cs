@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 
@@ -62,7 +64,9 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
     private readonly Layer[] _layers;
     private readonly Mat _tokEmbd;               // F16 token table: the input lookup and the tied output head
     private readonly float* _outputNorm;
-    private readonly float* _kCache, _vCache;    // [layer][position][kvDim]
+    private readonly float* _kT, _vCache;        // K: [layer][kv head][dimension][position], padded to _maxSeqPad; V: [layer][position][kvDim]
+    private readonly int _maxSeqPad;
+    private readonly float* _ropeCos, _ropeSin;  // [position][pair]: the cos and sin the per-call evaluation gave, computed once
     // Batch scratch, sized for the longest sequence (maxSeq rows); only the first n rows are used per call.
     private readonly float* _x, _h, _q, _k, _v, _ctx, _ctxN, _attn, _h2, _gate, _up, _act, _actN, _down, _y, _scores;
     private readonly float* _logits;
@@ -127,7 +131,8 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
                 ffnSubNorm: LoadVec(gguf, p + "ffn_sub_norm.weight", _nFf));
         }
 
-        _kCache = Alloc((long)_nLayer * _maxSeq * _kvDim, zero: true);
+        _maxSeqPad = (_maxSeq + 7) & ~7;
+        _kT = Alloc((long)_nLayer * _nHeadKv * _headDim * _maxSeqPad, zero: true);
         _vCache = Alloc((long)_nLayer * _maxSeq * _kvDim, zero: true);
         long rows = _maxSeq;
         _x = Alloc(rows * _nEmbd, zero: false); _h = Alloc(rows * _nEmbd, zero: false);
@@ -137,7 +142,16 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         _gate = Alloc(rows * _nFf, zero: false); _up = Alloc(rows * _nFf, zero: false);
         _act = Alloc(rows * _nFf, zero: false); _actN = Alloc(rows * _nFf, zero: false);
         _down = Alloc(rows * _nEmbd, zero: false); _y = Alloc(_nEmbd, zero: false);
-        _scores = Alloc(_maxSeq, zero: false); _logits = Alloc(_vocab, zero: false);
+        _scores = Alloc(_maxSeqPad, zero: false); _logits = Alloc(_vocab, zero: false);
+        int halfDim = _headDim / 2;
+        _ropeCos = Alloc((long)_maxSeq * halfDim, zero: false); _ropeSin = Alloc((long)_maxSeq * halfDim, zero: false);
+        for (int pos = 0; pos < _maxSeq; pos++)
+            for (int i = 0; i < halfDim; i++)
+            {
+                float theta = pos * _invFreq[i];
+                _ropeCos[(long)pos * halfDim + i] = MathF.Cos(theta);
+                _ropeSin[(long)pos * halfDim + i] = MathF.Sin(theta);
+            }
     }
 
     public int VocabSize => _vocab;
@@ -213,7 +227,10 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
             ApplyRopeNeox(_q + (long)t * e, _nHead, pos);
             ApplyRopeNeox(_k + (long)t * _kvDim, _nHeadKv, pos);
             long row = ((long)il * _maxSeq + pos) * _kvDim;
-            new ReadOnlySpan<float>(_k + (long)t * _kvDim, _kvDim).CopyTo(new Span<float>(_kCache + row, _kvDim));
+            float* kRow = _k + (long)t * _kvDim;
+            for (int kvh = 0; kvh < _nHeadKv; kvh++)
+                for (int d = 0; d < _headDim; d++)
+                    _kT[((long)(il * _nHeadKv + kvh) * _headDim + d) * _maxSeqPad + pos] = kRow[kvh * _headDim + d];
             new ReadOnlySpan<float>(_v + (long)t * _kvDim, _kvDim).CopyTo(new Span<float>(_vCache + row, _kvDim));
         }
 
@@ -241,44 +258,81 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         for (int i = 0; i < n * e; i++) _x[i] += _down[i];
     }
 
-    /// <summary>Causal attention for one query row: keys and values at positions 0..<paramref name="pos"/> of this layer.</summary>
+    /// <summary>
+    /// Causal attention for one query row: keys and values at positions 0..<paramref name="pos"/> of this layer. The vector
+    /// code runs its lanes over positions (scores) and over dimensions (values), so every element is still accumulated in
+    /// the scalar loop's order: the result is bit-identical to the scalar form (the scalar form is the fallback without AVX).
+    /// </summary>
     private void Attention(int il, int pos, float* q, float* outCtx)
     {
-        int hd = _headDim, group = _nHead / _nHeadKv;
-        float* kLayer = _kCache + (long)il * _maxSeq * _kvDim;
+        int hd = _headDim, group = _nHead / _nHeadKv, len = pos + 1;
+        int lenPad = (len + 7) & ~7;
+        float* kLayer = _kT + (long)il * _nHeadKv * hd * _maxSeqPad;
         float* vLayer = _vCache + (long)il * _maxSeq * _kvDim;
+        float* scores = _scores;
+        bool vec = Avx.IsSupported && hd % 8 == 0;
         for (int hh = 0; hh < _nHead; hh++)
         {
             int kvh = hh / group;
             float* qh = q + hh * hd;
             float* outh = outCtx + hh * hd;
+            float* kh = kLayer + (long)kvh * hd * _maxSeqPad;   // kh[d * _maxSeqPad + j] is dimension d of key j
 
-            float maxScore = float.NegativeInfinity;
-            for (int j = 0; j <= pos; j++)
+            // scores[j] = (sum over d of q[d] * key_j[d]) * scale, the sum over d in order.
+            if (vec)
             {
-                float* kj = kLayer + (long)j * _kvDim + kvh * hd;
-                float dot = 0f;
-                for (int d = 0; d < hd; d++) dot += qh[d] * kj[d];
-                dot *= _attnScale;
-                _scores[j] = dot;
-                if (dot > maxScore) maxScore = dot;
+                var scale = Vector256.Create(_attnScale);
+                for (int j0 = 0; j0 < lenPad; j0 += 8)
+                {
+                    var acc = Vector256<float>.Zero;
+                    for (int d = 0; d < hd; d++)
+                        acc = Avx.Add(acc, Avx.Multiply(Vector256.Create(qh[d]), Avx.LoadVector256(kh + (long)d * _maxSeqPad + j0)));
+                    Avx.Store(scores + j0, Avx.Multiply(acc, scale));
+                }
+            }
+            else
+            {
+                for (int j = 0; j < len; j++)
+                {
+                    float dot = 0f;
+                    for (int d = 0; d < hd; d++) dot += qh[d] * kh[(long)d * _maxSeqPad + j];
+                    scores[j] = dot * _attnScale;
+                }
             }
 
+            float maxScore = float.NegativeInfinity;
+            for (int j = 0; j < len; j++)
+                if (scores[j] > maxScore) maxScore = scores[j];
+
             float sum = 0f;
-            for (int j = 0; j <= pos; j++)
+            for (int j = 0; j < len; j++)
             {
-                float w = MathF.Exp(_scores[j] - maxScore);
-                _scores[j] = w;
+                float w = MathF.Exp(scores[j] - maxScore);
+                scores[j] = w;
                 sum += w;
             }
             float inv = 1f / sum;
+            for (int j = 0; j < len; j++) scores[j] *= inv;
 
-            new Span<float>(outh, hd).Clear();
-            for (int j = 0; j <= pos; j++)
+            // outh[d] = sum over positions j, in order, of scores[j] * value_j[d].
+            if (vec)
             {
-                float w = _scores[j] * inv;
-                float* vj = vLayer + (long)j * _kvDim + kvh * hd;
-                for (int d = 0; d < hd; d++) outh[d] += w * vj[d];
+                for (int d0 = 0; d0 < hd; d0 += 8)
+                {
+                    var acc = Vector256<float>.Zero;
+                    for (int j = 0; j < len; j++)
+                        acc = Avx.Add(acc, Avx.Multiply(Vector256.Create(scores[j]), Avx.LoadVector256(vLayer + (long)j * _kvDim + kvh * hd + d0)));
+                    Avx.Store(outh + d0, acc);
+                }
+            }
+            else
+            {
+                new Span<float>(outh, hd).Clear();
+                for (int j = 0; j < len; j++)
+                {
+                    float* vj = vLayer + (long)j * _kvDim + kvh * hd;
+                    for (int d = 0; d < hd; d++) outh[d] += scores[j] * vj[d];
+                }
             }
         }
     }
@@ -292,8 +346,7 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
             float* xh = x + hh * _headDim;
             for (int i = 0; i < half; i++)
             {
-                float theta = pos * _invFreq[i];
-                float c = MathF.Cos(theta), s = MathF.Sin(theta);
+                float c = _ropeCos[(long)pos * half + i], s = _ropeSin[(long)pos * half + i];
                 float x0 = xh[i], x1 = xh[i + half];
                 xh[i] = x0 * c - x1 * s;
                 xh[i + half] = x0 * s + x1 * c;
