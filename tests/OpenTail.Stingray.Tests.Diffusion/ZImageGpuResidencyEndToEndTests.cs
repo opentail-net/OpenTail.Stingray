@@ -23,6 +23,17 @@ public sealed class ZImageGpuResidencyEndToEndTests : HeavyTestBase
         _output = output;
     }
 
+    /// <summary>A relative path (e.g. z-image-turbo/vae/...) under any _models folder (ModelLocator.Roots).</summary>
+    private static string? FindUnderRoots(string relativePath)
+    {
+        foreach (var root in OpenTail.Stingray.Engine.Verification.ModelLocator.Roots())
+        {
+            var p = Path.Combine(root, relativePath);
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
     private static string? FindModelPath(string fileName) => OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindModelFile(fileName);
 
     [Fact]
@@ -30,8 +41,8 @@ public sealed class ZImageGpuResidencyEndToEndTests : HeavyTestBase
     {
         string? ditPath = FindModelPath("z_image_turbo-Q4_0.gguf") ?? FindModelPath("z_image_turbo-Q5_0.gguf");
         string? encoderPath = FindModelPath("Z-Image-AbliteratedV1.Q5_K_M.gguf");
-        string vaePath = @"C:\Git-Public\OpenTail.Stingray\models\z-image-turbo\vae\diffusion_pytorch_model.safetensors";
-        string tokenizerPath = @"C:\Git-Public\OpenTail.Stingray\models\z-image-turbo\tokenizer\tokenizer.json";
+        string vaePath = FindUnderRoots(Path.Combine("z-image-turbo", "vae", "diffusion_pytorch_model.safetensors")) ?? "";
+        string tokenizerPath = FindUnderRoots(Path.Combine("z-image-turbo", "tokenizer", "tokenizer.json")) ?? "";
 
         if (ditPath is null || encoderPath is null || !File.Exists(vaePath) || !File.Exists(tokenizerPath))
         {
@@ -44,7 +55,7 @@ public sealed class ZImageGpuResidencyEndToEndTests : HeavyTestBase
         using var pipeline = ZImagePipeline.Load(ditPath, vaePath, encoderPath, tokenizerPath, vulkan);
 
         Environment.SetEnvironmentVariable("STINGRAY_ZIMAGE_DUMP_LATENT", "1");
-        string outputPath = Path.Combine(@"C:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "zimage_vulkan_restored.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "zimage_vulkan_verify_20261129.png");
 
         var sw = Stopwatch.StartNew();
         pipeline.Generate(
@@ -67,8 +78,8 @@ public sealed class ZImageGpuResidencyEndToEndTests : HeavyTestBase
     {
         string? ditPath = FindModelPath("z_image_turbo-Q4_0.gguf") ?? FindModelPath("z_image_turbo-Q5_0.gguf");
         string? encoderPath = FindModelPath("Z-Image-AbliteratedV1.Q5_K_M.gguf");
-        string vaePath = @"C:\Git-Public\OpenTail.Stingray\models\z-image-turbo\vae\diffusion_pytorch_model.safetensors";
-        string tokenizerPath = @"C:\Git-Public\OpenTail.Stingray\models\z-image-turbo\tokenizer\tokenizer.json";
+        string vaePath = FindUnderRoots(Path.Combine("z-image-turbo", "vae", "diffusion_pytorch_model.safetensors")) ?? "";
+        string tokenizerPath = FindUnderRoots(Path.Combine("z-image-turbo", "tokenizer", "tokenizer.json")) ?? "";
 
         if (ditPath is null || encoderPath is null || !File.Exists(vaePath) || !File.Exists(tokenizerPath))
         {
@@ -102,8 +113,8 @@ public sealed class ZImageGpuResidencyEndToEndTests : HeavyTestBase
         Environment.SetEnvironmentVariable("STINGRAY_ZIMAGE_DUMP_LATENT", "1");
         string? ditPath = FindModelPath("z_image_turbo-Q4_0.gguf") ?? FindModelPath("z_image_turbo-Q5_0.gguf");
         string? encoderPath = FindModelPath("Z-Image-AbliteratedV1.Q5_K_M.gguf");
-        string vaePath = @"C:\Git-Public\OpenTail.Stingray\models\z-image-turbo\vae\diffusion_pytorch_model.safetensors";
-        string tokenizerPath = @"C:\Git-Public\OpenTail.Stingray\models\z-image-turbo\tokenizer\tokenizer.json";
+        string vaePath = FindUnderRoots(Path.Combine("z-image-turbo", "vae", "diffusion_pytorch_model.safetensors")) ?? "";
+        string tokenizerPath = FindUnderRoots(Path.Combine("z-image-turbo", "tokenizer", "tokenizer.json")) ?? "";
 
         if (ditPath is null || encoderPath is null || !File.Exists(vaePath) || !File.Exists(tokenizerPath))
         {
