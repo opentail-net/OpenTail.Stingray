@@ -4,7 +4,7 @@ Status: **encoder track done (2026-11-28); open items below.** The completed sec
 
 ## Steps
 
-- [ ] 10b. CI check after push (read every run; not waited on).
+- [x] 10b. CI check after push: the commit that added the STATUS row and the wave-plan entry (`56f68c90`) has CI run `46160206004`, success (2026-11-29 check).
 
 ## Open items
 
