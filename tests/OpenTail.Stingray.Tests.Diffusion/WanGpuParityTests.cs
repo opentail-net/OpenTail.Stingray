@@ -26,6 +26,17 @@ public sealed class WanGpuParityTests : HeavyTestBase
         public void Dispose() { }
     }
 
+    /// <summary>A file under wan2.1/ in any _models folder (ModelLocator.Roots), so the test does not depend on the repo folder.</summary>
+    private static string? FindWanRoot(string fileName)
+    {
+        foreach (var root in OpenTail.Stingray.Engine.Verification.ModelLocator.Roots())
+        {
+            var p = Path.Combine(root, "wan2.1", fileName);
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
     private static VulkanBackend? TryCreateVulkan()
     {
         try { return new VulkanBackend(); }
@@ -125,7 +136,7 @@ public sealed class WanGpuParityTests : HeavyTestBase
     [Fact]
     public void Wan_RealWeights_InspectTensorNamesAndShapes()
     {
-        string ditPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
+        string ditPath = FindWanRoot("wan2.1-t2v-1.3b-dit.safetensors") ?? "";
         Assert.SkipUnless(File.Exists(ditPath), "Wan DiT checkpoint not found");
 
         using var st = SafetensorsLoader.Open(ditPath);
@@ -151,7 +162,7 @@ public sealed class WanGpuParityTests : HeavyTestBase
     [Fact]
     public void WanModel_ForwardGpu_MatchesForwardCpu_RealWeights()
     {
-        string ditPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
+        string ditPath = FindWanRoot("wan2.1-t2v-1.3b-dit.safetensors") ?? "";
         Assert.SkipUnless(File.Exists(ditPath), "Wan DiT checkpoint not found");
 
         using var vulkan = TryCreateVulkan();
