@@ -1,6 +1,6 @@
 # nomic-bert (GGUF embeddings) port plan (2026-11-28)
 
-Status: **planned, not started in code.** Target: the GGUF `nomic-bert` architecture (NomicBERT, nomic-embed-text v1.5) on the existing encoder path, CPU. It is an embedding model, so it is verified against llama.cpp embedding vectors, not logits.
+Status: **done (2026-11-28): ported and verified on the encoder path (embeddings), CPU, F16 golden against llama.cpp 36d818e16.** Code on origin in `d8163649`; the STATUS row is the existing text-embeddings row with the nomic evidence appended. The header was stale ("planned, not started in code") until 2026-11-29; the boxes are the evidence. Target: the GGUF `nomic-bert` architecture (NomicBERT, nomic-embed-text v1.5) on the existing encoder path, CPU. It is an embedding model, so it is verified against llama.cpp embedding vectors, not logits.
 
 Reference: llama.cpp `36d818e16`. Graph: `src/models/bert.cpp` (`llama_model_bert::graph`, the NOMIC branch, lines ~68 to 140: no position table, RoPE on Q and K, bias-free QKV and output, SwiGLU FFN). Loader: `src/models/nomic-bert.cpp` (51 lines). Converter tensor mapping: `gguf-py/gguf/tensor_mapping.py` (`encoder.layers.{bid}.mlp.fc11` to `ffn_up`, line 749; `mlp.fc12` to `ffn_gate`, line 813).
 
@@ -49,7 +49,7 @@ Test runs on the final code: `Tests.ForwardPass.Fast` 1271 total, 0 failed, 16 s
 - Q8_0 (146 MB) and the other quants: not verified (the F16 golden first).
 - `nomic-bert-moe` (the MoE variant): not started.
 - Long inputs near the 2048 context: not verified.
-- Push: held (owner decision recorded in the wave plan).
+- Push: done. The commits are on origin (`d8163649` and the wave-plan commit). The hold recorded on 2026-11-28 was for a CI failure on a stale `Server.Fast` assertion, fixed later; the wave plan's CI log has the detail.
 
 ## Log
 
