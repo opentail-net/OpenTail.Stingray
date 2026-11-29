@@ -77,60 +77,7 @@ public sealed unsafe partial class ForwardPass
                 $"MaxSeqLen; continuing would write past the attention-score and RoPE scratch buffers.");
         }
 
-        EmbedToken(token, pos);
-        for (int layer = 0; layer < _hp.NumLayers; layer++)
-        {
-            Copy(_residual, _hidden, _embDim);
-            var normW = GetNormWeight(_attnNorm[layer]);
-            SimdKernels.RmsNorm(_normBuf, _hidden, normW, _embDim, _hp.RmsNormEps);
-            FusedMatVec(_q, _wq[layer], _normBuf, _numHeads * _headDim, _embDim);
-            FusedMatVec(_k, _wk[layer], _normBuf, _numKvHeads * _headDim, _embDim);
-            FusedMatVec(_v, _wv[layer], _normBuf, _numKvHeads * _headDim, _embDim);
-            if (_hasAttnBias)
-            {
-                SimdKernels.AddInPlace(_q, _bq[layer], _numHeads * _headDim);
-                SimdKernels.AddInPlace(_k, _bk[layer], _numKvHeads * _headDim);
-                SimdKernels.AddInPlace(_v, _bv[layer], _numKvHeads * _headDim);
-            }
-            {
-                bool useRoPE = _hp.NoRopeLayerStep == 0
-                    || (layer + 1) % _hp.NoRopeLayerStep != 0;
-                if (_hasQkNorm && !_hp.UseL2QkNorm)
-                {
-                    ApplyQkNorm(_q, _k, layer);
-                }
-                if (useRoPE)
-                {
-                    // Partial-rotary aware, as the decode path (ApplyRopeLayer): rope.dimension_count can be below the head size.
-                    ApplyRopeLayer(_q, pos, _numHeads, layer, _headDim);
-                    ApplyRopeLayer(_k, pos, _numKvHeads, layer, _headDim);
-                }
-                if (_hasQkNorm && _hp.UseL2QkNorm && useRoPE)
-                {
-                    PerHeadPureRmsNorm(_q, _numHeads, _headDim, _hp.RmsNormEps);
-                    PerHeadPureRmsNorm(_k, _numKvHeads, _headDim, _hp.RmsNormEps);
-                }
-            }
-            cache.Append(layer,
-                new ReadOnlySpan<float>(_k, _numKvHeads * _headDim),
-                new ReadOnlySpan<float>(_v, _numKvHeads * _headDim));
-            Attention(cache, layer, pos);
-            FusedMatVec(_hidden, _wo[layer], _attnOut, _embDim, _numHeads * _headDim);
-            if (_hasAttnOutputBias)
-                SimdKernels.AddInPlace(_hidden, _bo[layer], _embDim);
-            SimdKernels.AddInPlace(_hidden, _residual, _embDim);
-            Copy(_residual, _hidden, _embDim);
-            var ffnNormW = GetNormWeight(_ffnNorm[layer]);
-            SimdKernels.RmsNorm(_normBuf, _hidden, ffnNormW, _embDim, _hp.RmsNormEps);
-            // Per-layer, as in PrefillCore and the decode paths: a leading dense block of a MoE model is dense.
-            FfnBlock(layer);
-            SimdKernels.AddInPlace(_hidden, _residual, _embDim);
-        }
-        cache.IncrementPosition();
-        var outNormW = GetNormWeight(_outputNorm);
-        SimdKernels.RmsNorm(_hidden, _hidden, outNormW, _embDim, _hp.RmsNormEps);
-        ProjectLogits(_hidden);
-        return new ReadOnlySpan<float>(_logits, _hp.VocabSize);
+        return ForwardWithCache(token, pos, cache);
     }
 
     /// <summary>

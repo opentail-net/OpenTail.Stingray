@@ -9,7 +9,14 @@ public sealed unsafe partial class ForwardPass
     /// <summary>
     /// Run one token through the full transformer. Returns logits span.
     /// </summary>
-    public ReadOnlySpan<float> Forward(int token, int position)
+    public ReadOnlySpan<float> Forward(int token, int position) => ForwardWithCache(token, position, _kvCache);
+
+    /// <summary>
+    /// One decode step against an explicit KV cache: the primary cache for <see cref="Forward"/>, an external one for
+    /// the sequential external-cache prefill. One computation for both (the external-cache path used to run its own
+    /// simpler layer loop, which diverged from this one on MoE leading dense blocks and partial rotary).
+    /// </summary>
+    internal ReadOnlySpan<float> ForwardWithCache(int token, int position, PagedKvCache cache)
     {
         _currentPos = position;
 
@@ -27,7 +34,7 @@ public sealed unsafe partial class ForwardPass
         if (_hp.InputEmbeddingRmsNorm)
             SimdKernels.PureRmsNorm(_hidden, _hidden, _embDim, _hp.RmsNormEps);
 
-        return RunTrunk(position, token);
+        return RunTrunk(position, token, 0, cache);
     }
 
     /// <summary>
@@ -141,8 +148,9 @@ public sealed unsafe partial class ForwardPass
         return RunTrunk(position, token, startLayer);
     }
 
-    private ReadOnlySpan<float> RunTrunk(int position, int traceToken, int startLayer = 0)
+    private ReadOnlySpan<float> RunTrunk(int position, int traceToken, int startLayer = 0, PagedKvCache? cache = null)
     {
+        PagedKvCache kvc = cache ?? _kvCache;
         float embNorm = _traceNorms ? L2Norm(_hidden, _embDim) : 0f;
 
         StageCapture.Record("cpu", -1, StageCapture.Stages.Embed,
@@ -153,7 +161,7 @@ public sealed unsafe partial class ForwardPass
 
         // Models with non-attention layers (Mamba-2, short conv, MLP-only) may have no attention at layer 0, whose
         // append normally allocates the block: reserve it up front (idempotent within a block, no pages allocated).
-        if (HasNonAttentionLayers && _tqKvCache is null) _kvCache.ReserveBlock();
+        if (HasNonAttentionLayers && _tqKvCache is null) kvc.ReserveBlock();
 
         // 2. Transformer layers
         for (int layer = startLayer; layer < _hp.NumLayers; layer++)
@@ -423,7 +431,7 @@ public sealed unsafe partial class ForwardPass
             // head_dim or per-layer KV-head models the trailing (KvDim - kvDimL) floats were just zeroed.
             if (!kvShared)
             {
-                int appendLen = _layerHeadDim is not null || _hp.LayerKvHeads is not null ? _kvCache.KvDim : kvDimL;
+                int appendLen = _layerHeadDim is not null || _hp.LayerKvHeads is not null ? kvc.KvDim : kvDimL;
                 if (_tqKvCache != null)
                 {
                     _tqKvCache.Append(layer,
@@ -432,7 +440,7 @@ public sealed unsafe partial class ForwardPass
                 }
                 else
                 {
-                    _kvCache.Append(layer,
+                    kvc.Append(layer,
                         new ReadOnlySpan<float>(_k, appendLen),
                         new ReadOnlySpan<float>(_v, appendLen));
                 }
@@ -443,7 +451,7 @@ public sealed unsafe partial class ForwardPass
             if (_tqKvCache != null)
                 TqAttention(layer, position);
             else
-                Attention(_kvCache, effLayer, layer, position, layerHd, windowSize, layerKv, layerHeads);
+                Attention(kvc, effLayer, layer, position, layerHd, windowSize, layerKv, layerHeads);
             if (profDecode)
             {
                 long d = System.Diagnostics.Stopwatch.GetTimestamp() - stageStart;
@@ -659,7 +667,7 @@ public sealed unsafe partial class ForwardPass
         if (_tqKvCache != null)
             _tqKvCache.IncrementPosition();
         else
-            _kvCache.IncrementPosition();
+            kvc.IncrementPosition();
 
         float preFinalNorm = _traceNorms ? L2Norm(_hidden, _embDim) : 0f;
 
