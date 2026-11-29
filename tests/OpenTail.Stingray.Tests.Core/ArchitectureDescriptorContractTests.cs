@@ -133,6 +133,7 @@ public sealed class ArchitectureDescriptorContractTests
             "mpt", // admitted 2026-11-28, CPU text generation, mpt-7b Q8_0 (see STATUS.md)
             "mamba", // admitted 2026-11-28, CPU text generation, mamba-130m F16 (see STATUS.md)
             "openelm", // admitted 2026-11-28, CPU text generation, OpenELM-270M Q8_0 (see STATUS.md)
+            "bitnet", // admitted 2026-11-29, CPU text generation, BitNet b1.58 large F16 (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)
