@@ -64,12 +64,8 @@ public sealed class Sd15GpuParityTests : HeavyTestBase
     [Fact]
     public void UNet_SingleForwardPass_MatchesCpuReference()
     {
-        string modelPath = FindModelPath(Path.Combine("models", "sd15", "v1-5-pruned-emaonly.safetensors"));
-        if (!File.Exists(modelPath))
-        {
-            _output.WriteLine("[Sd15GpuParityTests] Model checkpoint not found, skipping.");
-            return;
-        }
+        string modelPath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("v1-5-pruned-emaonly.safetensors") ?? "";
+        Assert.SkipUnless(File.Exists(modelPath), "v1-5-pruned-emaonly.safetensors not found in any _models folder");
 
         int latH = 64;
         int latW = 64;

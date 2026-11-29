@@ -42,7 +42,7 @@ public sealed class QwenImageSdCppParityTests : HeavyTestBase
     [Fact]
     public void OneStepVelocity_MatchesSdCppCpu()
     {
-        string? model = FindRepoPath("models", "_models", "qwen-image-Q3_K_S.gguf");
+        string? model = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("qwen-image-Q3_K_S.gguf");
         string? golden = FindRepoPath("tests", "OpenTail.Stingray.Tests.Diffusion", "TestData", "QwenImageSdCppGolden");
         Assert.SkipUnless(model is not null && golden is not null, "qwen-image-Q3_K_S.gguf or the sd.cpp fixture not found");
 
