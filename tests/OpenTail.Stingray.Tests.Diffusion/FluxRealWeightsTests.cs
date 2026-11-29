@@ -9,17 +9,27 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class FluxRealWeightsTests : HeavyTestBase
 {
     private static string? FindRepoFile(string relativePath) =>
-        OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindRepoPathOrModel(relativePath);
+        FindInModelRoots(relativePath);
+
+    private static string? FindInModelRoots(string relativePath)
+    {
+        foreach (var root in OpenTail.Stingray.Engine.Verification.ModelLocator.Roots())
+        {
+            var p = Path.Combine(root, relativePath);
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
 
     [Fact]
     public void GenerateApple_4Steps_Flux_Vulkan()
     {
-        string? ditPath = FindRepoFile("models/flux1-schnell/flux1-schnell-Q4_K_S.gguf");
-        string? vaePath = FindRepoFile("models/flux1-schnell/ae.safetensors");
-        string? clipPath = FindRepoFile("models/flux1-schnell/clip_l.safetensors");
-        string? clipTok = FindRepoFile("models/flux1-schnell/tokenizer_clip/tokenizer.json");
-        string? t5Path = FindRepoFile("models/flux1-schnell/t5xxl_fp8_e4m3fn.safetensors");
-        string? t5Tok = FindRepoFile("models/flux1-schnell/tokenizer_t5/tokenizer.json");
+        string? ditPath = FindRepoFile("flux1-schnell-Q4_K_S.gguf");
+        string? vaePath = FindRepoFile("ae.safetensors");
+        string? clipPath = FindRepoFile("clip_l.safetensors");
+        string? clipTok = FindRepoFile("clip_tokenizer.json");
+        string? t5Path = FindRepoFile("t5xxl_fp8_e4m3fn.safetensors");
+        string? t5Tok = FindRepoFile(Path.Combine("tokenizer_2", "tokenizer.json"));
 
         if (ditPath is null || vaePath is null || clipPath is null || clipTok is null || t5Path is null || t5Tok is null)
         {
@@ -33,7 +43,7 @@ public sealed class FluxRealWeightsTests : HeavyTestBase
         swLoad.Stop();
         Console.WriteLine($"[FluxProfile Vulkan] Pipeline load took {swLoad.ElapsedMilliseconds} ms");
 
-        string outputPath = Path.Combine(@"C:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "flux_schnell_apple_t5_batched_proof_20260916.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "flux_schnell_apple_verify_20261129.png");
 
         // Pass 1 (Cold)
         var swCold = Stopwatch.StartNew();
