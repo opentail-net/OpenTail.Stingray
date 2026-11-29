@@ -342,88 +342,9 @@ public sealed unsafe partial class ForwardPass
                 {
                     MoeFfnBatched(layer, batchNorm, batchMoeOut, Ntotal);
                 }
-                else if (_wGate[layer].DataPtr is null)
-                {
-                    MatMulBatchedCached(batchFfnUp, in _wUp[layer], batchNorm, Ntotal, _intermDim, _embDim);
-                    if (_xieluAlphaN is not null)
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                            SimdKernels.XieluInPlace(batchFfnUp + (long)n * _intermDim, _intermDim,
-                                _xieluAlphaN![layer], _xieluAlphaP![layer], _xieluBeta![layer], _xieluEps![layer]);
-                        MatMulBatchedCached(batchNorm, in _wDown[layer], batchFfnUp, Ntotal, _embDim, _intermDim);
-                    }
-                    else if (_usesReluSquared)
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                        {
-                            float* up = batchFfnUp + (long)n * _intermDim;
-                            if (_hasFfnBias && _bFfnUp is not null)
-                                SimdKernels.AddInPlace(up, _bFfnUp[layer], _intermDim);
-                            SimdKernels.ReluSqrInPlace(up, _intermDim);
-                        }
-                        MatMulBatchedCached(batchNorm, in _wDown[layer], batchFfnUp, Ntotal, _embDim, _intermDim);
-                        if (_hasFfnBias && _bFfnDown is not null)
-                        {
-                            for (int n = 0; n < Ntotal; n++)
-                                SimdKernels.AddInPlace(batchNorm + (long)n * _embDim, _bFfnDown[layer], _embDim);
-                        }
-                    }
-                    else
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                        {
-                            float* up = batchFfnUp + (long)n * _intermDim;
-                            if (_hasFfnBias && _bFfnUp is not null)
-                                SimdKernels.AddInPlace(up, _bFfnUp[layer], _intermDim);
-                            SimdKernels.GeluInPlace(up, _intermDim);
-                        }
-                        MatMulBatchedCached(batchNorm, in _wDown[layer], batchFfnUp, Ntotal, _embDim, _intermDim);
-                        if (_hasFfnBias && _bFfnDown is not null)
-                        {
-                            for (int n = 0; n < Ntotal; n++)
-                                SimdKernels.AddInPlace(batchNorm + (long)n * _embDim, _bFfnDown[layer], _embDim);
-                        }
-                    }
-                }
                 else
                 {
-                    MatMulBatchedDualCached(batchFfnGate, in _wGate[layer], batchFfnUp, in _wUp[layer], batchNorm, Ntotal, _intermDim, _embDim);
-
-                    // Gated FFN with biases (jais): gate and up biases go before the activation, the down bias after the down matmul.
-                    // Same placement as PrefillCore and llama.cpp build_ffn; without it the batched embedding silently drops them.
-                    if (_hasFfnBias)
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                        {
-                            if (_bFfnGate is not null && _bFfnGate[layer] != null)
-                                SimdKernels.AddInPlace(batchFfnGate + (long)n * _intermDim, _bFfnGate[layer], _intermDim);
-                            if (_bFfnUp is not null && _bFfnUp[layer] != null)
-                                SimdKernels.AddInPlace(batchFfnUp + (long)n * _intermDim, _bFfnUp[layer], _intermDim);
-                        }
-                    }
-
-                    if (_hp.FfnActivation == FfnActivation.GeluApprox)
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                        {
-                            float* g = batchFfnGate + (long)n * _intermDim;
-                            float* u = batchFfnUp + (long)n * _intermDim;
-                            SimdKernels.GeluTanhMul(g, u, g, _intermDim);
-                        }
-                    }
-                    else
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                            SimdKernels.SiLuMul(batchFfnGate + (long)n * _intermDim,
-                                batchFfnUp + (long)n * _intermDim, _intermDim);
-                    }
-
-                    MatMulBatchedCached(batchNorm, in _wDown[layer], batchFfnGate, Ntotal, _embDim, _intermDim);
-                    if (_hasFfnBias && _bFfnDown is not null && _bFfnDown[layer] != null)
-                    {
-                        for (int n = 0; n < Ntotal; n++)
-                            SimdKernels.AddInPlace(batchNorm + (long)n * _embDim, _bFfnDown[layer], _embDim);
-                    }
+                    DenseFfnBatched(layer, batchNorm, batchFfnUp, batchFfnGate, Ntotal);
                 }
 
                 if (_postFfwNorm is not null)
