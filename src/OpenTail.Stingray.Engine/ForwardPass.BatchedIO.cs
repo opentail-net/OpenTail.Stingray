@@ -101,8 +101,9 @@ public sealed unsafe partial class ForwardPass
                 }
                 if (useRoPE)
                 {
-                    ApplyRope(_q, pos, _numHeads);
-                    ApplyRope(_k, pos, _numKvHeads);
+                    // Partial-rotary aware, as the decode path (ApplyRopeLayer): rope.dimension_count can be below the head size.
+                    ApplyRopeLayer(_q, pos, _numHeads, layer, _headDim);
+                    ApplyRopeLayer(_k, pos, _numKvHeads, layer, _headDim);
                 }
                 if (_hasQkNorm && _hp.UseL2QkNorm && useRoPE)
                 {
@@ -121,13 +122,8 @@ public sealed unsafe partial class ForwardPass
             Copy(_residual, _hidden, _embDim);
             var ffnNormW = GetNormWeight(_ffnNorm[layer]);
             SimdKernels.RmsNorm(_normBuf, _hidden, ffnNormW, _embDim, _hp.RmsNormEps);
-            // NOTE (2026-11-29): this site tests the model-level IsMoE, so a leading dense block of a MoE model goes to
-            // MoeFfn here, while FfnBlock (the decode paths) and PrefillCore use IsMoeLayer. Reached only by the sequential
-            // external-cache path for MoE models without batched prefill. Not changed until a test reproduces it.
-            if (_hp.IsMoE)
-                MoeFfn(layer);
-            else
-                DenseFfn(layer);
+            // Per-layer, as in PrefillCore and the decode paths: a leading dense block of a MoE model is dense.
+            FfnBlock(layer);
             SimdKernels.AddInPlace(_hidden, _residual, _embDim);
         }
         cache.IncrementPosition();
