@@ -83,6 +83,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     /// </summary>
     [Fact]
     public void Arcee_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("arcee.golden.json", requireExact: true);
+    /// <summary>
+    /// Named entry for the BitNet b1.58 large receipt (F16, llama.cpp 36d818e16, build 12727): a 186-token passage and a short prompt,
+    /// teacher-forced, both reproduced exactly by the standalone <c>BitNetForwardPass</c> (the dense pass is not used for this family).
+    /// Heavy: it loads the 1.36 GiB checkpoint. Run this method alone (<c>-method</c>), not the whole class.
+    /// </summary>
+    [Fact]
+    public void BitNet_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bitnet.golden.json", requireExact: true);
 
     /// <summary>
     /// Named entry for the ERNIE-4.5 21B-A3B MoE receipt (Q5_K_M, llama.cpp 36d818e16): softmax routing whose top-k choice uses the selection bias

@@ -20,5 +20,7 @@ internal static class BitNetArchitecture
         SupportedBackends = SupportedBackends.Cpu,
         BackendLimitation = "CPU only: the attention and FFN sub-norms exist only in the standalone CPU pass.",
         CreateForwardPass = BitNetForwardPass.Create,
+        // The golden verifier runs this same class (not the dense pass), so admit-arch --golden tests the code the CLI runs.
+        CreateGoldenPass = (model, maxContext) => new BitNetForwardPass(model, maxContext),
     };
 }

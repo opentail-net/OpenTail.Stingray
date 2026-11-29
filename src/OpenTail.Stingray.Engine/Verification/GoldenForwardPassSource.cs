@@ -5,7 +5,7 @@ namespace OpenTail.Stingray.Engine.Verification;
 
 /// <summary>
 /// Builds the CPU forward pass a golden is checked against, the same way the parity receipts did: the dense <see cref="ForwardPass"/>
-/// for ordinary architectures, the RWKV pass for the RWKV family. Owns the compute backend; dispose it after the run. Each call to
+/// for ordinary architectures, the RWKV pass for the RWKV family, and a family's <c>CreateGoldenPass</c> when it sets one. Owns the compute backend; dispose it after the run. Each call to
 /// <see cref="Create"/> returns a fresh pass (the runner needs clean state per check) over the already-open model.
 /// </summary>
 public sealed class GoldenForwardPassSource : IDisposable
@@ -16,7 +16,12 @@ public sealed class GoldenForwardPassSource : IDisposable
     {
         string arch = model.Metadata.TryGetValue("general.architecture", out var a) ? Convert.ToString(a) ?? "" : "";
         var family = ArchitectureRegistry.Find(arch)?.Capabilities.Family ?? ForwardPassFamily.Dense;
-        if (family == ForwardPassFamily.Rwkv)
+        var golden = ArchitectureRegistry.Find(arch)?.CreateGoldenPass;
+        if (golden is not null)
+        {
+            Create = () => golden(model, maxContextLength);
+        }
+        else if (family == ForwardPassFamily.Rwkv)
         {
             Create = () => RwkvForwardPassBase.Create(model);
         }

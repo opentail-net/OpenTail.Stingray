@@ -180,6 +180,12 @@ public sealed class ArchitectureDescriptor
     /// Constructs the forward pass for this architecture according to the load context.
     /// </summary>
     public Func<ArchitectureLoadContext, OpenTail.Stingray.Core.IForwardPass>? CreateForwardPass { get; init; }
+    /// <summary>
+    /// The forward pass the golden verifier (<c>GoldenForwardPassSource</c>) checks this family against, when the family's own pass
+    /// is a class of its own rather than the dense <c>ForwardPass</c>. Null: the dense pass, or the RWKV pass for the RWKV family.
+    /// Takes the open model and the context length the golden run asks for. The serving path still uses <see cref="CreateForwardPass"/>.
+    /// </summary>
+    public Func<OpenTail.Stingray.Core.GgufModel, int, OpenTail.Stingray.Core.IForwardPass>? CreateGoldenPass { get; init; }
 
     /// <summary>Optional process-wide native tunables or pre-load hooks.</summary>
     public Action<ArchitectureLoadContext>? ApplyLoadSetup { get; init; }
