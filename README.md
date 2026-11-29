@@ -4,7 +4,7 @@
 all running inside your own .NET process.
 
 **No Python. No llama.cpp. No sidecar server.** The engine is managed C# that runs on your CPU, or
-your GPU through Vulkan or CUDA. (The native pieces that can still be involved are your GPU driver,
+your GPU through Vulkan or CUDA. (The native pieces that can still be involved are your GPU driver, the CUDA runtime, cuBLAS and NVRTC for the CUDA backend,
 and ONNX Runtime for the ONNX-based speech engines such as Piper.)
 
 [![NuGet](https://img.shields.io/nuget/v/OpenTail.Stingray.svg)](https://www.nuget.org/packages/OpenTail.Stingray)
@@ -98,8 +98,8 @@ public package API and how far each was verified. If something goes wrong, see
 
 - **It runs inside your process.** `dotnet add package OpenTail.Stingray` and the model loads into
   your app: no Python, no llama.cpp, no server to start and keep alive, and no HTTP hop between
-  your code and the model. Prompts and documents stay in your process. (The only native pieces are
-  the GPU driver, and ONNX Runtime if you use ONNX voices.) For CPU use there is nothing else to
+  your code and the model. Prompts and documents stay in your process. (The native pieces are
+  the GPU driver, the CUDA runtime, cuBLAS and NVRTC if you use the CUDA backend, and ONNX Runtime if you use ONNX voices.) For CPU use there is nothing else to
   install or keep in sync on the user's machine, and the app publishes with NativeAOT into a single
   executable; the command-line tool starts in about 60 ms ([measured](docs/guides/native-aot-deployment.md#measured-numbers), start-up only, not model loading).
 - **One library, every modality.** Language models, vision, speech, music, sound effects and
