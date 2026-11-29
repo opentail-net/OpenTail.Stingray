@@ -35,7 +35,7 @@ public class PixtralVisionEmbedderParityTests
         var inPath = Path.Combine(fx, "input_chw.f32");
         var outPath = Path.Combine(fx, "output.f32");
         var metaPath = Path.Combine(fx, "meta.json");
-        if (!File.Exists(inPath) || !File.Exists(outPath) || !File.Exists(metaPath)) return;
+        Assert.SkipUnless(File.Exists(inPath) && File.Exists(outPath) && File.Exists(metaPath), "vision parity fixture not found (input, output and meta)");
 
         using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
         int H = doc.RootElement.GetProperty("H").GetInt32();
