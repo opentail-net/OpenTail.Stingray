@@ -144,8 +144,9 @@ public sealed unsafe class ModernBertEncoder : IDisposable
             LayerNorm(row, _tokNorm, row);
         }
 
+        var scratch = new LayerScratch(n, h, _ffn, _headDim);
         for (int il = 0; il < _layers.Length; il++)
-            x = RunLayer(il, x, n);
+            x = RunLayer(il, x, n, scratch);
 
         var y = new float[n * h];
         for (int i = 0; i < n; i++) LayerNorm(x.AsSpan(i * h, h), _outNorm, y.AsSpan(i * h, h));
@@ -219,25 +220,56 @@ public sealed unsafe class ModernBertEncoder : IDisposable
         return s;
     }
 
-    private float[] RunLayer(int il, float[] x, int n)
+    /// <summary>
+    /// Buffers for one forward pass, shared by every layer. A fresh set per layer and per attention call was a large-object
+    /// allocation and zeroing on every layer. Each buffer is fully written before it is read (each layer and each head
+    /// overwrites its whole output), so reusing them does not change any value.
+    /// </summary>
+    private sealed class LayerScratch
+    {
+        public readonly float[] Hn, Qkv, Q, K, V, Ctx, Attn, H2, Up, Act, F;
+        public readonly float[] Qh, Kh, Vt, S, Oh;
+
+        public LayerScratch(int n, int h, int ffn, int hd)
+        {
+            Hn = new float[n * h];
+            Qkv = new float[n * 3 * h];
+            Q = new float[n * h];
+            K = new float[n * h];
+            V = new float[n * h];
+            Ctx = new float[n * h];
+            Attn = new float[n * h];
+            H2 = new float[n * h];
+            Up = new float[n * 2 * ffn];
+            Act = new float[n * ffn];
+            F = new float[n * h];
+            Qh = new float[n * hd];
+            Kh = new float[n * hd];
+            Vt = new float[hd * n];
+            S = new float[n * n];
+            Oh = new float[n * hd];
+        }
+    }
+
+    private float[] RunLayer(int il, float[] x, int n, LayerScratch ws)
     {
         var L = _layers[il];
         int h = _hidden, hd = _headDim, nh = _heads;
         int qkvDim = 3 * h;
 
-        var hn = new float[n * h];
+        var hn = ws.Hn;
         for (int t = 0; t < n; t++)
         {
             if (L.AttnNorm is null) x.AsSpan(t * h, h).CopyTo(hn.AsSpan(t * h, h));
             else LayerNorm(x.AsSpan(t * h, h), L.AttnNorm, hn.AsSpan(t * h, h));
         }
 
-        var qkv = new float[n * qkvDim];
+        var qkv = ws.Qkv;
         L.Qkv.Forward(hn, qkv, n);
 
-        var q = new float[n * h];
-        var k = new float[n * h];
-        var v = new float[n * h];
+        var q = ws.Q;
+        var k = ws.K;
+        var v = ws.V;
         for (int t = 0; t < n; t++)
         {
             qkv.AsSpan(t * qkvDim, h).CopyTo(q.AsSpan(t * h, h));
@@ -249,20 +281,20 @@ public sealed unsafe class ModernBertEncoder : IDisposable
         Rope(q, n, nh, hd, cos, sin);
         Rope(k, n, nh, hd, cos, sin);
 
-        var ctx = new float[n * h];
-        Attention(q, k, v, ctx, n, L.Swa);
+        var ctx = ws.Ctx;
+        Attention(q, k, v, ctx, n, L.Swa, ws);
 
-        var attn = new float[n * h];
+        var attn = ws.Attn;
         L.Wo.Forward(ctx, attn, n);
         for (int i = 0; i < x.Length; i++) x[i] += attn[i];
 
-        var h2 = new float[n * h];
+        var h2 = ws.H2;
         for (int t = 0; t < n; t++) LayerNorm(x.AsSpan(t * h, h), L.FfnNorm, h2.AsSpan(t * h, h));
 
-        var up = new float[n * 2 * _ffn];
+        var up = ws.Up;
         L.Up.Forward(h2, up, n);
         // GeGLU: act = erf-GELU(first half) * second half, row by row through the vector GELU.
-        var act = new float[n * _ffn];
+        var act = ws.Act;
         for (int t = 0; t < n; t++)
         {
             var gate = act.AsSpan(t * _ffn, _ffn);
@@ -271,7 +303,7 @@ public sealed unsafe class ModernBertEncoder : IDisposable
             TensorPrimitives.Multiply(gate, up.AsSpan(t * 2 * _ffn + _ffn, _ffn), gate);
         }
 
-        var f = new float[n * h];
+        var f = ws.F;
         L.Down.Forward(act, f, n);
         for (int i = 0; i < x.Length; i++) x[i] += f[i];
         return x;
@@ -282,15 +314,15 @@ public sealed unsafe class ModernBertEncoder : IDisposable
     /// <see cref="PackedLinearF32"/> (the packed GEMM). The softmax works on the window only: on a sliding layer a key
     /// outside <c>window / 2</c> of the query is masked (its probability is zero), as before the GEMM rewrite.
     /// </summary>
-    private void Attention(float[] q, float[] k, float[] v, float[] ctx, int n, bool swa)
+    private void Attention(float[] q, float[] k, float[] v, float[] ctx, int n, bool swa, LayerScratch ws)
     {
         int h = _hidden, hd = _headDim, nh = _heads, half = _window / 2;
         float scale = 1f / MathF.Sqrt(hd);
-        var qh = new float[n * hd];
-        var kh = new float[n * hd];
-        var vt = new float[hd * n];
-        var s = new float[n * n];
-        var oh = new float[n * hd];
+        var qh = ws.Qh;
+        var kh = ws.Kh;
+        var vt = ws.Vt;
+        var s = ws.S;
+        var oh = ws.Oh;
         for (int hh = 0; hh < nh; hh++)
         {
             for (int j = 0; j < n; j++)
