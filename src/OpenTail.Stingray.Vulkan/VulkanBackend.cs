@@ -1879,6 +1879,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _multiHeadAttentionTiled64FP16Pipeline;
     private ComputePipeline? _castF32ToF16Pipeline;
     private ComputePipeline? _multiHeadAttentionTiled40Pipeline;
+    private ComputePipeline? _multiHeadAttentionTiled40Br32Pipeline;
+    private ComputePipeline? _multiHeadAttentionTiled40Br32SmPipeline;
+    // head-dim-40 attention (SD 1.5 64x64 self-attention). Default 2 = 32 rows + parallel softmax: 89 ms vs 131 ms per call at 64x64 on the iGPU,
+    // max abs diff vs the original kernel 1.1e-8 (2026-11-29). STINGRAY_MHA40_VARIANT=0 selects the original 16-row kernel; 1 = 32 rows only.
+    private static readonly string s_mhaHead40Variant = Environment.GetEnvironmentVariable("STINGRAY_MHA40_VARIANT") ?? "2";
     private ComputePipeline? _multiHeadAttentionTiled80Pipeline;
     private ComputePipeline? _multiHeadAttentionTiled128Pipeline;
     private ComputePipeline? _flashAttention128Pipeline;
@@ -4543,10 +4548,22 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         if (headDim == 40)
         {
-            _multiHeadAttentionTiled40Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled40, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams));
             var p = new MultiHeadAttentionTiledParams { qSeq = (uint)qSeq, kvSeq = (uint)kvSeq, numHeads = (uint)numHeads, scale = 1f / MathF.Sqrt(headDim) };
-            uint groupsX = (uint)((qSeq + 15) / 16);
-            DispatchOrRecord(_multiHeadAttentionTiled40Pipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)], groupsX, &p, 1u, (uint)numHeads);
+            if (s_mhaHead40Variant != "0")
+            {
+                bool sm = s_mhaHead40Variant == "2";
+                var br32Pipe = sm
+                    ? (_multiHeadAttentionTiled40Br32SmPipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled40Br32Sm, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams)))
+                    : (_multiHeadAttentionTiled40Br32Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled40Br32, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams)));
+                uint groupsX32 = (uint)((qSeq + 31) / 32);
+                DispatchOrRecord(br32Pipe, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)], groupsX32, &p, 1u, (uint)numHeads);
+            }
+            else
+            {
+                _multiHeadAttentionTiled40Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled40, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams));
+                uint groupsX = (uint)((qSeq + 15) / 16);
+                DispatchOrRecord(_multiHeadAttentionTiled40Pipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)], groupsX, &p, 1u, (uint)numHeads);
+            }
         }
         else if (headDim == 64)
         {
@@ -5518,6 +5535,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _multiHeadAttentionTiled64FP16Pipeline?.Dispose();
         _castF32ToF16Pipeline?.Dispose();
         _multiHeadAttentionTiled40Pipeline?.Dispose();
+        _multiHeadAttentionTiled40Br32Pipeline?.Dispose();
+        _multiHeadAttentionTiled40Br32SmPipeline?.Dispose();
         _multiHeadAttentionTiled80Pipeline?.Dispose();
         _multiHeadAttentionTiled128Pipeline?.Dispose();
         _flashAttention128Pipeline?.Dispose();

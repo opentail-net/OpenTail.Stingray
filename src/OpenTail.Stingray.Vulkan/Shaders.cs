@@ -11367,6 +11367,386 @@ internal static class Shaders
         """;
 
     /// <summary>
+    /// HEAD_DIM=40 tiled attention with 32 query rows per workgroup (256 threads), otherwise identical
+    /// to MultiHeadAttentionTiled40 (16 rows, 128 threads). Halves the K/V re-reads per query row.
+    /// </summary>
+    internal const string MultiHeadAttentionTiled40Br32 = """
+        #version 450
+        #extension GL_KHR_shader_subgroup_basic   : require
+        #extension GL_KHR_shader_subgroup_shuffle : require
+
+        #define HEAD_DIM   40
+        #define BR         32
+        #define BC         32
+        #define WG_SIZE    256
+        #define D_SPLIT    8
+        #define D_PER_LANE 5
+
+        const float NEG_INF = -3.402823466e+38;
+
+        layout(std430, binding = 0) readonly  buffer QBuffer { float q_data[]; };
+        layout(std430, binding = 1) readonly  buffer KBuffer { float k_data[]; };
+        layout(std430, binding = 2) readonly  buffer VBuffer { float v_data[]; };
+        layout(std430, binding = 3) writeonly buffer OBuffer { float o_data[]; };
+
+        layout(push_constant) uniform Params {
+            uint qSeq;
+            uint kvSeq;
+            uint numHeads;
+            float scale;
+        } p;
+
+        shared float q_tile[BR * HEAD_DIM];
+        shared float k_tile[BC * HEAD_DIM];
+        shared float v_tile[BC * HEAD_DIM];
+        shared float score_tile[BR * BC];
+        shared float row_m[BR];
+        shared float row_l[BR];
+        shared float row_alpha[BR];
+
+        layout(local_size_x = WG_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+        void main() {
+            const uint tid = gl_LocalInvocationIndex;
+            const uint row_in_tile = tid / D_SPLIT;
+            const uint lane_in_row = tid % D_SPLIT;
+            const uint q_row = gl_WorkGroupID.x * BR + row_in_tile;
+
+            const uint h = gl_WorkGroupID.z;
+            const uint dim = p.numHeads * HEAD_DIM;
+            const uint headOff = h * HEAD_DIM;
+
+            // Stage Q tile into LDS: BR*HEAD_DIM = 1280 floats, 256 threads -> 5 each.
+            for (uint i = tid; i < BR * HEAD_DIM; i += WG_SIZE) {
+                uint r = i / HEAD_DIM;
+                uint d = i % HEAD_DIM;
+                uint globalQRow = gl_WorkGroupID.x * BR + r;
+                q_tile[i] = (globalQRow < p.qSeq) ? q_data[globalQRow * dim + headOff + d] : 0.0;
+            }
+
+            if (lane_in_row == 0u) {
+                row_m[row_in_tile] = NEG_INF;
+                row_l[row_in_tile] = 0.0;
+                row_alpha[row_in_tile] = 0.0;
+            }
+            barrier();
+
+            float accum0 = 0.0, accum1 = 0.0, accum2 = 0.0, accum3 = 0.0, accum4 = 0.0;
+            bool q_valid = (q_row < p.qSeq);
+
+            for (uint tile_base = 0u; tile_base < p.kvSeq; tile_base += BC) {
+                // Stage K/V tile: BC*HEAD_DIM = 1280 floats each, 256 threads -> 5 each.
+                for (uint i = tid; i < BC * HEAD_DIM; i += WG_SIZE) {
+                    uint krow = i / HEAD_DIM;
+                    uint d = i % HEAD_DIM;
+                    uint globalK = tile_base + krow;
+                    if (globalK < p.kvSeq) {
+                        k_tile[i] = k_data[globalK * dim + headOff + d];
+                        v_tile[i] = v_data[globalK * dim + headOff + d];
+                    } else {
+                        k_tile[i] = 0.0;
+                        v_tile[i] = 0.0;
+                    }
+                }
+                barrier();
+
+                if (q_valid) {
+                    uint qBaseLocal = row_in_tile * HEAD_DIM;
+                    uint d0 = lane_in_row * D_PER_LANE;
+                    uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+
+                    for (uint k = 0u; k < BC; ++k) {
+                        uint globalK = tile_base + k;
+                        float partial = q_tile[qBaseLocal + d0] * k_tile[k * HEAD_DIM + d0]
+                                       + q_tile[qBaseLocal + d1] * k_tile[k * HEAD_DIM + d1]
+                                       + q_tile[qBaseLocal + d2] * k_tile[k * HEAD_DIM + d2]
+                                       + q_tile[qBaseLocal + d3] * k_tile[k * HEAD_DIM + d3]
+                                       + q_tile[qBaseLocal + d4] * k_tile[k * HEAD_DIM + d4];
+
+                        partial += subgroupShuffleXor(partial, 4u);
+                        partial += subgroupShuffleXor(partial, 2u);
+                        partial += subgroupShuffleXor(partial, 1u);
+
+                        float score = partial * p.scale;
+                        if (globalK >= p.kvSeq) score = NEG_INF;
+                        if (lane_in_row == 0u) score_tile[row_in_tile * BC + k] = score;
+                    }
+                }
+                barrier();
+
+                if (lane_in_row == 0u && q_valid) {
+                    float m_old = row_m[row_in_tile];
+                    float l_old = row_l[row_in_tile];
+
+                    float tile_max = NEG_INF;
+                    for (uint k = 0u; k < BC; ++k) {
+                        uint globalK = tile_base + k;
+                        if (globalK < p.kvSeq)
+                            tile_max = max(tile_max, score_tile[row_in_tile * BC + k]);
+                    }
+
+                    float m_new = max(m_old, tile_max);
+                    float alpha = exp(m_old - m_new);
+                    row_alpha[row_in_tile] = alpha;
+
+                    float tile_sum = 0.0;
+                    for (uint k = 0u; k < BC; ++k) {
+                        uint globalK = tile_base + k;
+                        float prob = 0.0;
+                        if (globalK < p.kvSeq) {
+                            float score = score_tile[row_in_tile * BC + k];
+                            prob = exp(score - m_new);
+                            tile_sum += prob;
+                        }
+                        score_tile[row_in_tile * BC + k] = prob;
+                    }
+
+                    row_l[row_in_tile] = l_old * alpha + tile_sum;
+                    row_m[row_in_tile] = m_new;
+                }
+                barrier();
+
+                if (q_valid) {
+                    uint d0 = lane_in_row * D_PER_LANE;
+                    uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+                    float alpha = row_alpha[row_in_tile];
+
+                    accum0 *= alpha; accum1 *= alpha; accum2 *= alpha; accum3 *= alpha; accum4 *= alpha;
+
+                    for (uint k = 0u; k < BC; ++k) {
+                        uint globalK = tile_base + k;
+                        if (globalK < p.kvSeq) {
+                            float prob = score_tile[row_in_tile * BC + k];
+                            uint vbase = k * HEAD_DIM;
+                            accum0 += prob * v_tile[vbase + d0];
+                            accum1 += prob * v_tile[vbase + d1];
+                            accum2 += prob * v_tile[vbase + d2];
+                            accum3 += prob * v_tile[vbase + d3];
+                            accum4 += prob * v_tile[vbase + d4];
+                        }
+                    }
+                }
+                barrier();
+            }
+
+            if (q_valid) {
+                float l = row_l[row_in_tile];
+                uint outBase = q_row * dim + headOff;
+                uint d0 = lane_in_row * D_PER_LANE;
+                uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+
+                if (p.kvSeq > 0u && l > 0.0) {
+                    float invL = 1.0 / l;
+                    o_data[outBase + d0] = accum0 * invL;
+                    o_data[outBase + d1] = accum1 * invL;
+                    o_data[outBase + d2] = accum2 * invL;
+                    o_data[outBase + d3] = accum3 * invL;
+                    o_data[outBase + d4] = accum4 * invL;
+                } else {
+                    o_data[outBase + d0] = 0.0;
+                    o_data[outBase + d1] = 0.0;
+                    o_data[outBase + d2] = 0.0;
+                    o_data[outBase + d3] = 0.0;
+                    o_data[outBase + d4] = 0.0;
+                }
+            }
+        }
+        """;
+
+    /// <summary>
+    /// HEAD_DIM=40, 32 query rows per workgroup, softmax parallelised over the 8 lanes of each row
+    /// (4 keys per lane, shuffle-reduced max and sum). Same math as MultiHeadAttentionTiled40Br32.
+    /// </summary>
+    internal const string MultiHeadAttentionTiled40Br32Sm = """
+        #version 450
+        #extension GL_KHR_shader_subgroup_basic   : require
+        #extension GL_KHR_shader_subgroup_shuffle : require
+        #extension GL_EXT_control_flow_attributes : enable
+
+        #define HEAD_DIM   40
+        #define BR         32
+        #define BC         32
+        #define WG_SIZE    256
+        #define D_SPLIT    8
+        #define D_PER_LANE 5
+
+        const float NEG_INF = -3.402823466e+38;
+
+        layout(std430, binding = 0) readonly  buffer QBuffer { float q_data[]; };
+        layout(std430, binding = 1) readonly  buffer KBuffer { float k_data[]; };
+        layout(std430, binding = 2) readonly  buffer VBuffer { float v_data[]; };
+        layout(std430, binding = 3) writeonly buffer OBuffer { float o_data[]; };
+
+        layout(push_constant) uniform Params {
+            uint qSeq;
+            uint kvSeq;
+            uint numHeads;
+            float scale;
+        } p;
+
+        shared float q_tile[BR * HEAD_DIM];
+        shared float k_tile[BC * HEAD_DIM];
+        shared float v_tile[BC * HEAD_DIM];
+        shared float score_tile[BR * BC];
+        shared float row_m[BR];
+        shared float row_l[BR];
+        shared float row_alpha[BR];
+
+        layout(local_size_x = WG_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+        void main() {
+            const uint tid = gl_LocalInvocationIndex;
+            const uint row_in_tile = tid / D_SPLIT;
+            const uint lane_in_row = tid % D_SPLIT;
+            const uint q_row = gl_WorkGroupID.x * BR + row_in_tile;
+
+            const uint h = gl_WorkGroupID.z;
+            const uint dim = p.numHeads * HEAD_DIM;
+            const uint headOff = h * HEAD_DIM;
+
+            // Stage Q tile into LDS: BR*HEAD_DIM = 1280 floats, 256 threads -> 5 each.
+            for (uint i = tid; i < BR * HEAD_DIM; i += WG_SIZE) {
+                uint r = i / HEAD_DIM;
+                uint d = i % HEAD_DIM;
+                uint globalQRow = gl_WorkGroupID.x * BR + r;
+                q_tile[i] = (globalQRow < p.qSeq) ? q_data[globalQRow * dim + headOff + d] : 0.0;
+            }
+
+            if (lane_in_row == 0u) {
+                row_m[row_in_tile] = NEG_INF;
+                row_l[row_in_tile] = 0.0;
+                row_alpha[row_in_tile] = 0.0;
+            }
+            barrier();
+
+            float accum0 = 0.0, accum1 = 0.0, accum2 = 0.0, accum3 = 0.0, accum4 = 0.0;
+            bool q_valid = (q_row < p.qSeq);
+
+            for (uint tile_base = 0u; tile_base < p.kvSeq; tile_base += BC) {
+                // Stage K/V tile: BC*HEAD_DIM = 1280 floats each, 256 threads -> 5 each. Softmax runs on all 8 lanes per row.
+                for (uint i = tid; i < BC * HEAD_DIM; i += WG_SIZE) {
+                    uint krow = i / HEAD_DIM;
+                    uint d = i % HEAD_DIM;
+                    uint globalK = tile_base + krow;
+                    if (globalK < p.kvSeq) {
+                        k_tile[i] = k_data[globalK * dim + headOff + d];
+                        v_tile[i] = v_data[globalK * dim + headOff + d];
+                    } else {
+                        k_tile[i] = 0.0;
+                        v_tile[i] = 0.0;
+                    }
+                }
+                barrier();
+
+                if (q_valid) {
+                    uint qBaseLocal = row_in_tile * HEAD_DIM;
+                    uint d0 = lane_in_row * D_PER_LANE;
+                    uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+
+                    for (uint k = 0u; k < BC; ++k) {
+                        uint globalK = tile_base + k;
+                        float partial = q_tile[qBaseLocal + d0] * k_tile[k * HEAD_DIM + d0]
+                                       + q_tile[qBaseLocal + d1] * k_tile[k * HEAD_DIM + d1]
+                                       + q_tile[qBaseLocal + d2] * k_tile[k * HEAD_DIM + d2]
+                                       + q_tile[qBaseLocal + d3] * k_tile[k * HEAD_DIM + d3]
+                                       + q_tile[qBaseLocal + d4] * k_tile[k * HEAD_DIM + d4];
+
+                        partial += subgroupShuffleXor(partial, 4u);
+                        partial += subgroupShuffleXor(partial, 2u);
+                        partial += subgroupShuffleXor(partial, 1u);
+
+                        float score = partial * p.scale;
+                        if (globalK >= p.kvSeq) score = NEG_INF;
+                        if (lane_in_row == 0u) score_tile[row_in_tile * BC + k] = score;
+                    }
+                }
+                barrier();
+
+                if (q_valid) {
+                    float m_old = row_m[row_in_tile];
+                    float l_old = row_l[row_in_tile];
+                    // Parallel softmax: the 8 lanes of this row each own 4 keys of the 32-key tile.
+                    // m_old is read before the first shuffle, so lane 0's later write cannot race it.
+                    uint kb = lane_in_row * 4u;
+                    float sc[4];
+                    float lmax = NEG_INF;
+                    [[unroll]] for (uint j = 0u; j < 4u; ++j) {
+                        uint kk = kb + j;
+                        float sv = score_tile[row_in_tile * BC + kk];
+                        if (tile_base + kk >= p.kvSeq) sv = NEG_INF;
+                        sc[j] = sv;
+                        lmax = max(lmax, sv);
+                    }
+                    lmax = max(lmax, subgroupShuffleXor(lmax, 4u));
+                    lmax = max(lmax, subgroupShuffleXor(lmax, 2u));
+                    lmax = max(lmax, subgroupShuffleXor(lmax, 1u));
+                    float m_new = max(m_old, lmax);
+                    float alpha = exp(m_old - m_new);
+                    float lsum = 0.0;
+                    [[unroll]] for (uint j = 0u; j < 4u; ++j) {
+                        uint kk = kb + j;
+                        float pr = 0.0;
+                        if (tile_base + kk < p.kvSeq) pr = exp(sc[j] - m_new);
+                        score_tile[row_in_tile * BC + kk] = pr;
+                        lsum += pr;
+                    }
+                    lsum += subgroupShuffleXor(lsum, 4u);
+                    lsum += subgroupShuffleXor(lsum, 2u);
+                    lsum += subgroupShuffleXor(lsum, 1u);
+                    if (lane_in_row == 0u) {
+                        row_alpha[row_in_tile] = alpha;
+                        row_l[row_in_tile] = l_old * alpha + lsum;
+                        row_m[row_in_tile] = m_new;
+                    }
+                }
+                if (q_valid) {
+                    uint d0 = lane_in_row * D_PER_LANE;
+                    uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+                    float alpha = row_alpha[row_in_tile];
+
+                    accum0 *= alpha; accum1 *= alpha; accum2 *= alpha; accum3 *= alpha; accum4 *= alpha;
+
+                    for (uint k = 0u; k < BC; ++k) {
+                        uint globalK = tile_base + k;
+                        if (globalK < p.kvSeq) {
+                            float prob = score_tile[row_in_tile * BC + k];
+                            uint vbase = k * HEAD_DIM;
+                            accum0 += prob * v_tile[vbase + d0];
+                            accum1 += prob * v_tile[vbase + d1];
+                            accum2 += prob * v_tile[vbase + d2];
+                            accum3 += prob * v_tile[vbase + d3];
+                            accum4 += prob * v_tile[vbase + d4];
+                        }
+                    }
+                }
+                barrier();
+            }
+
+            if (q_valid) {
+                float l = row_l[row_in_tile];
+                uint outBase = q_row * dim + headOff;
+                uint d0 = lane_in_row * D_PER_LANE;
+                uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+
+                if (p.kvSeq > 0u && l > 0.0) {
+                    float invL = 1.0 / l;
+                    o_data[outBase + d0] = accum0 * invL;
+                    o_data[outBase + d1] = accum1 * invL;
+                    o_data[outBase + d2] = accum2 * invL;
+                    o_data[outBase + d3] = accum3 * invL;
+                    o_data[outBase + d4] = accum4 * invL;
+                } else {
+                    o_data[outBase + d0] = 0.0;
+                    o_data[outBase + d1] = 0.0;
+                    o_data[outBase + d2] = 0.0;
+                    o_data[outBase + d3] = 0.0;
+                    o_data[outBase + d4] = 0.0;
+                }
+            }
+        }
+        """;
+
+    /// <summary>
     /// Tiled ("flash-attention"-style) variant of MultiHeadAttention for HEAD_DIM=80 (SD 1.5 Level 1).
     /// </summary>
     internal const string MultiHeadAttentionTiled80 = """
