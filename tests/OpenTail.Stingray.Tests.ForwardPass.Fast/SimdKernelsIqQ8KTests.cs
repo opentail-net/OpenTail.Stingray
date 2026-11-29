@@ -39,6 +39,13 @@ public sealed unsafe class SimdKernelsIqQ8KTests
         return bytes;
     }
 
+    // string.GetHashCode() is randomised per process in .NET, which made the seed (and so the inputs) change on every run.
+    private static int StableHash(string s)
+    {
+        int h = 17;
+        foreach (char c in s) h = unchecked(h * 31 + c);
+        return h;
+    }
     private static void AssertAvx2MatchesScalar(
         string label, int bytesPerBlock,
         Func<nint, nint, int, float> avxDot, Func<nint, nint, int, float> scalarDot)
@@ -47,7 +54,7 @@ public sealed unsafe class SimdKernelsIqQ8KTests
 
         foreach ((int rows, int cols) in new[] { (4, 256), (5, 512), (8, 2048), (3, 4096) })
         {
-            var rng = new Random(unchecked((int)0x108B5EED) ^ (rows * 131 + cols) ^ label.GetHashCode());
+            var rng = new Random(unchecked((int)0x108B5EED) ^ (rows * 131 + cols) ^ StableHash(label));
             byte[] weightBytes = BuildIqMatrix(rows, cols, bytesPerBlock, rng);
 
             var input = new float[cols];
