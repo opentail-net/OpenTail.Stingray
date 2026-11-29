@@ -126,7 +126,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         _output.WriteLine(msgLoad);
         Console.WriteLine(msgLoad);
 
-        string outputPath = Path.Combine(@"c:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "sd35_medium_apple_cpu_256_20steps.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "sd35_medium_apple_cpu_verify_20261129.png");
 
         var swGen = Stopwatch.StartNew();
         pipeline.Generate(
@@ -159,13 +159,13 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         string clipGPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors"));
         string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
-        string t5Path = FindModelPath(Path.Combine("models", "flux1-schnell", "t5xxl_fp8_e4m3fn.safetensors"));
-        string t5TokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_t5", "tokenizer.json"));
+        string t5Path = FindModelPath(Path.Combine("models", "t5xxl_fp8_e4m3fn.safetensors"));
+        string t5TokPath = FindModelPath(Path.Combine("models", "tokenizer_2", "tokenizer.json"));
 
         if (!File.Exists(ditPath) || !File.Exists(clipLPath) || !File.Exists(clipGPath) || !File.Exists(vaePath) || !File.Exists(tokPath))
         {
             _output.WriteLine("[Sd3BaselineTests] Checkpoints missing, skipping.");
-            return;
+            Assert.Skip("Checkpoints missing.");
         }
 
         using var vulkan = new VulkanBackend();
@@ -178,7 +178,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         _output.WriteLine(msgLoad);
         Console.WriteLine(msgLoad);
 
-        string outputPath = Path.Combine(@"c:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "sd35_medium_apple_proof_20260916.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "sd35_medium_apple_verify_20261129.png");
 
         var swGen = Stopwatch.StartNew();
         pipeline.Generate(

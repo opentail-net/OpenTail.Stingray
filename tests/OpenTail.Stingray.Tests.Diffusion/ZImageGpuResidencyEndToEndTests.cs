@@ -89,7 +89,7 @@ public sealed class ZImageGpuResidencyEndToEndTests : HeavyTestBase
 
         using var pipeline = ZImagePipeline.Load(ditPath, vaePath, encoderPath, tokenizerPath, backend: null);
 
-        string outputPath = Path.Combine(@"C:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "zimage_cpu_verified.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "zimage_cpu_verify_20261129.png");
 
         var sw = Stopwatch.StartNew();
         pipeline.Generate(
