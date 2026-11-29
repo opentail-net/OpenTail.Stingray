@@ -1,6 +1,6 @@
 # Jamba (Mamba-1 hybrid): port plan
 
-Status: reading done 2026-11-28; download in progress; implementation not started. Wave plan: a new item (after 22, bailingmoe3).
+Status: **Admitted 2026-11-28** for CPU text generation on the F16 3B checkpoint (descriptor and STATUS row agree). The header was stale ("implementation not started") until 2026-11-29; the boxes are the evidence. Wave plan: a new item (after 22, bailingmoe3).
 
 ## Goal and checkpoint
 

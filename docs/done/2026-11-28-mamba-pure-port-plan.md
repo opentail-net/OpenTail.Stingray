@@ -1,6 +1,6 @@
 # Pure Mamba-1 (`mamba`) port plan (2026-11-28)
 
-Status: **NotAdmitted** (CLAUDE.md rule 14) until a llama.cpp 36d818e16 golden passes on the checkpoint below.
+Status: **Admitted 2026-11-28** for CPU text generation on the F16 130M checkpoint below (descriptor and STATUS row agree). The header was stale (NotAdmitted) until 2026-11-29; the golden, mutant and timed-run boxes are the evidence.
 Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/mamba.cpp` (135 lines) and the shared layer builder `src/models/mamba-base.cpp` `build_mamba_layer` (lines 9 to 145).
 
 ## Checkpoint

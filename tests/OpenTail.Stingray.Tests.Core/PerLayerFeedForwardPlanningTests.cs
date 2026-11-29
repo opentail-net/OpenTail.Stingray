@@ -14,7 +14,7 @@ public sealed class PerLayerFeedForwardPlanningTests
     public void OpenElm_PlansCpuOnly_BecauseItsFeedForwardWidthVariesByLayer()
     {
         string? path = ModelLocator.FindDeep("OpenELM-270M.Q8_0.gguf");
-        Assert.SkipWhen(path is null, "OpenELM-270M.Q8_0.gguf not found in the model folders (see docs/2-coverage/2026-11-28-openelm-port-plan.md)");
+        Assert.SkipWhen(path is null, "OpenELM-270M.Q8_0.gguf not found in the model folders (see docs/done/2026-11-28-openelm-port-plan.md)");
 
         var desc = ModelDescription.FromPackage(LooseGgufModelPackage.Open(path!));
 

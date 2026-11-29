@@ -1,6 +1,6 @@
 # BLOOM (`bloom`) port plan (2026-11-28)
 
-Status: **NotAdmitted** (CLAUDE.md rule 14) until a llama.cpp 36d818e16 golden passes on the checkpoint below.
+Status: **Admitted 2026-11-28** for CPU text generation on the fp16 560M checkpoint below (descriptor and STATUS row agree). The header was stale (NotAdmitted) until 2026-11-29; the golden, mutant and timed-run boxes are the evidence.
 Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/bloom.cpp` (149 lines).
 
 ## Checkpoint
