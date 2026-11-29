@@ -358,8 +358,10 @@ public sealed unsafe class ModernBertEncoder : IDisposable
                 int lo = swa ? Math.Max(0, i - half) : 0, hi = swa ? Math.Min(n, i + half + 1) : n;
                 var row = s.AsSpan(i * n, n);
                 var w = row.Slice(lo, hi - lo);
-                TensorPrimitives.Multiply(w, scale, w);
-                TensorPrimitives.Subtract(w, TensorPrimitives.Max(w), w);
+                // Scaling by a positive constant is monotone under rounding, so max(x * scale) == max(x) * scale exactly:
+                // the max is taken on the raw scores and one pass does x * scale - max (the same two roundings as a
+                // Multiply pass then a Subtract pass).
+                ScaleShiftInPlace(w, scale, TensorPrimitives.Max(w) * scale);
                 ExpKernels.ExpInPlace(w);
                 TensorPrimitives.Divide(w, TensorPrimitives.Sum(w), w);
                 row.Slice(0, lo).Clear();
@@ -383,6 +385,21 @@ public sealed unsafe class ModernBertEncoder : IDisposable
                 oh.AsSpan(j * hd, hd).CopyTo(ctx.AsSpan(j * h + hh * hd, hd));
         }
     }
+    /// <summary><c>x[i] = x[i] * scale - shift</c> in place: two roundings per element, as a Multiply pass then a Subtract pass.</summary>
+    private static void ScaleShiftInPlace(Span<float> x, float scale, float shift)
+    {
+        int i = 0;
+        if (Avx.IsSupported)
+        {
+            ref float r = ref MemoryMarshal.GetReference(x);
+            var sv = Vector256.Create(scale);
+            var hv = Vector256.Create(shift);
+            for (; i + 8 <= x.Length; i += 8)
+                Avx.Subtract(Avx.Multiply(sv, Vector256.LoadUnsafe(ref r, (nuint)i)), hv).StoreUnsafe(ref r, (nuint)i);
+        }
+        for (; i < x.Length; i++) x[i] = x[i] * scale - shift;
+    }
+
     /// <summary>cos and sin of the NEOX angles, per (position, pair): angle = pos * base^(-2k/hd). Computed once per layer and shared by Q and K.</summary>
     private static (float[] Cos, float[] Sin) RopeTables(int n, int hd, float ropeBase)
     {
