@@ -38,7 +38,7 @@ public sealed class WanCrossAttnReplayTest
         string kPath = Path.Combine(dumpDir, "wan_cs_dump_wandbg_block0_crossk.bin");
         string vPath = Path.Combine(dumpDir, "wan_cs_dump_wandbg_block0_crossv.bin");
         string outPath = Path.Combine(dumpDir, "wan_cs_dump_wandbg_block0_crossattn_raw.bin");
-        if (!File.Exists(qPath) || !File.Exists(kPath) || !File.Exists(vPath) || !File.Exists(outPath)) return;
+        Assert.SkipUnless(File.Exists(qPath) && File.Exists(kPath) && File.Exists(vPath) && File.Exists(outPath), "Wan cross-attention fixture not found");
 
         var q = ReadBin(qPath);
         var k = ReadBin(kPath);

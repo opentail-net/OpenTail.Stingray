@@ -18,7 +18,7 @@ public sealed class WanGpuPatchEmbedWeightCheckTest
     public void PatchEmbeddingGpuWeight_DownloadedValues_MatchRealCheckpoint()
     {
         string modelPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
-        if (!File.Exists(modelPath)) return;
+        Assert.SkipUnless(File.Exists(modelPath), "Wan checkpoint not found");
 
         using var loader = SafetensorsLoader.Open(modelPath);
         var realWeight = loader.ReadF32("patch_embedding.weight"); // real shape [1536, 16, 1, 2, 2] flattened -> [1536, 64]
@@ -94,7 +94,7 @@ public sealed class WanGpuPatchEmbedWeightCheckTest
     public unsafe void PatchEmbeddingGpuGemm_MatchesCpuGemm()
     {
         string modelPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
-        if (!File.Exists(modelPath)) return;
+        Assert.SkipUnless(File.Exists(modelPath), "Wan checkpoint not found");
 
         using var loader = SafetensorsLoader.Open(modelPath);
         var realWeight = loader.ReadF32("patch_embedding.weight");

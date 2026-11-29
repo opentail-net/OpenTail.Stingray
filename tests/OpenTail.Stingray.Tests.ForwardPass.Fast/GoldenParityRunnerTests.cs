@@ -248,7 +248,7 @@ public sealed class GoldenParityRunnerTests
         while (root is not null && !File.Exists(Path.Combine(root, "CLAUDE.md"))) root = Path.GetDirectoryName(root);
         Assert.SkipWhen(root is null, "repo layout not found");
         string dir = Path.Combine(root!, "tests", "OpenTail.Stingray.Tests.ForwardPass", "Goldens");
-        if (!Directory.Exists(dir)) return;                       // no goldens yet is fine; the guard activates with the first one
+        Assert.SkipUnless(Directory.Exists(dir), "no golden directory yet");                       // no goldens yet is fine; the guard activates with the first one
         foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
         {
             string text = File.ReadAllText(file);

@@ -84,7 +84,7 @@ public sealed class ControlNetTests : HeavyTestBase
     public void ControlNet_RealWeights_LoadAndForward()
     {
         string path = Path.Combine(AppContext.BaseDirectory, "../../../../../models/controlnet-sd15-canny/diffusion_pytorch_model.safetensors");
-        if (!File.Exists(path)) return;
+        Assert.SkipUnless(File.Exists(path), "ControlNet checkpoint not found");
 
         using var cnCpu = ControlNetModel.Load(path, backend: null);
         int latH = 8, latW = 8;

@@ -40,10 +40,7 @@ public sealed class WanApple20StepsTest
         string ditPath = FindModelPath(Path.Combine("models", "wan2.1", "wan2.1-t2v-1.3b-dit.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "wan2.1", "Wan2.1_VAE.safetensors"));
 
-        if (!File.Exists(tokPath) || !File.Exists(encPath) || !File.Exists(ditPath) || !File.Exists(vaePath))
-        {
-            return;
-        }
+        Assert.SkipUnless(File.Exists(tokPath) && File.Exists(encPath) && File.Exists(ditPath) && File.Exists(vaePath), "Wan 20-step checkpoint files not found");
 
         using var vulkan = new VulkanBackend();
         var swTotal = System.Diagnostics.Stopwatch.StartNew();
@@ -117,10 +114,7 @@ public sealed class WanApple20StepsTest
         string ditPath = FindModelPath(Path.Combine("models", "wan2.1", "wan2.1-t2v-1.3b-dit.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "wan2.1", "Wan2.1_VAE.safetensors"));
 
-        if (!File.Exists(tokPath) || !File.Exists(encPath) || !File.Exists(ditPath) || !File.Exists(vaePath))
-        {
-            return;
-        }
+        Assert.SkipUnless(File.Exists(tokPath) && File.Exists(encPath) && File.Exists(ditPath) && File.Exists(vaePath), "Wan 20-step checkpoint files not found");
 
         using var vulkan = new VulkanBackend();
         var swTotal = System.Diagnostics.Stopwatch.StartNew();

@@ -9,7 +9,7 @@ public sealed class KokoroStyleVectorDumpTests
     {
         string modelPath = @"C:\Git-Public\OpenTail.Stingray\models\kokoro-82m-q8_0.gguf";
         string voicePath = @"C:\Git-Public\OpenTail.Stingray\models\kokoro-voice-af_heart.gguf";
-        if (!File.Exists(modelPath) || !File.Exists(voicePath)) return;
+        Assert.SkipUnless(File.Exists(modelPath) && File.Exists(voicePath), "Kokoro model or voice file not found");
 
         using var weights = new KokoroWeights(modelPath, voicePath);
         Assert.NotNull(weights.VoiceTable);

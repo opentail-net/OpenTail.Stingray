@@ -69,7 +69,7 @@ public sealed class DiffusionBackendResolverTests : HeavyTestBase
         string? turboPath = "models/acestep-v15/turbo.safetensors";
         for (int i = 0; i < 6 && !File.Exists(turboPath); i++)
             turboPath = Path.Combine("..", turboPath);
-        if (!File.Exists(turboPath)) return;
+        Assert.SkipUnless(File.Exists(turboPath), "turbo checkpoint not found");
 
         using var vk = new VulkanBackend();
         using var loader = SafetensorsLoader.Open(turboPath);
@@ -122,7 +122,7 @@ public sealed class DiffusionBackendResolverTests : HeavyTestBase
         string? vaePath = "models/acestep-v15/vae.safetensors";
         for (int i = 0; i < 6 && !File.Exists(vaePath); i++)
             vaePath = Path.Combine("..", vaePath);
-        if (!File.Exists(vaePath)) return;
+        Assert.SkipUnless(File.Exists(vaePath), "VAE checkpoint not found");
 
         using var vaeLoader = SafetensorsLoader.Open(vaePath);
         var vaeWeights = OpenTail.Stingray.Diffusion.AceStep.Vae.AceStepOobleckEncoderWeights.Load(vaeLoader);
@@ -141,7 +141,7 @@ public sealed class DiffusionBackendResolverTests : HeavyTestBase
         string? ggufPath = "models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf";
         for (int i = 0; i < 6 && !File.Exists(ggufPath); i++)
             ggufPath = Path.Combine("..", ggufPath);
-        if (!File.Exists(ggufPath)) return;
+        Assert.SkipUnless(File.Exists(ggufPath), "GGUF checkpoint not found");
 
         using var textEncoder = new OpenTail.Stingray.Diffusion.AceStep.Text.AceStepQwen3TextEncoder(ggufPath);
         string prompt =

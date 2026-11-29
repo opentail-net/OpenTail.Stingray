@@ -126,7 +126,7 @@ public sealed class WanGpuParityTests : HeavyTestBase
     public void Wan_RealWeights_InspectTensorNamesAndShapes()
     {
         string ditPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
-        if (!File.Exists(ditPath)) return;
+        Assert.SkipUnless(File.Exists(ditPath), "Wan DiT checkpoint not found");
 
         using var st = SafetensorsLoader.Open(ditPath);
         _output.WriteLine($"Total tensors: {st.TensorCount}");
@@ -152,7 +152,7 @@ public sealed class WanGpuParityTests : HeavyTestBase
     public void WanModel_ForwardGpu_MatchesForwardCpu_RealWeights()
     {
         string ditPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
-        if (!File.Exists(ditPath)) return;
+        Assert.SkipUnless(File.Exists(ditPath), "Wan DiT checkpoint not found");
 
         using var vulkan = TryCreateVulkan();
         if (vulkan is null) Assert.Skip("vulkan not found (checkpoint or fixture missing).");

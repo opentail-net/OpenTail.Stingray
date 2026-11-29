@@ -24,12 +24,9 @@ public sealed class RealEsrganRealWeightsTests : HeavyTestBase
     public void RealEsrgan_RealWeights_LoadAndUpscale_4xScalingValid()
     {
         string? modelPath = FindModelPath(ModelFileName);
-        if (modelPath is null)
-        {
-            return;
-        }
+        Assert.SkipUnless(modelPath is not null, "Real-ESRGAN checkpoint not found");
 
-        using var upscaler = RRDBNet.Load(modelPath);
+        using var upscaler = RRDBNet.Load(modelPath!);
 
         Assert.Equal(4, upscaler.Scale);
 

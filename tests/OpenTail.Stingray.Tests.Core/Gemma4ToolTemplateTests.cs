@@ -45,7 +45,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Template_RendersToolDefinition()
     {
-        if (!File.Exists(ModelPath)) { output.WriteLine($"missing {ModelPath} — skip"); return; }
+        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
         var tmpl = LoadTemplate();
         Assert.NotNull(tmpl);
 
@@ -72,7 +72,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Template_RendersToolCallAndResultRoundTrip()
     {
-        if (!File.Exists(ModelPath)) { output.WriteLine($"missing {ModelPath} — skip"); return; }
+        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
         var tmpl = LoadTemplate();
         Assert.NotNull(tmpl);
 
@@ -121,7 +121,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Tokenizer_ExposesAlternateEogToken()
     {
-        if (!File.Exists(ModelPath)) { output.WriteLine($"missing {ModelPath} — skip"); return; }
+        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
         using var m = GgufModel.Open(ModelPath);
         var tok = GgufTokenizer.FromGgufModel(m);
 
@@ -136,7 +136,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Tokenizer_DefinesReasoningChannelTokens()
     {
-        if (!File.Exists(ModelPath)) { output.WriteLine($"missing {ModelPath} — skip"); return; }
+        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
         using var m = GgufModel.Open(ModelPath);
         var tok = GgufTokenizer.FromGgufModel(m);
 

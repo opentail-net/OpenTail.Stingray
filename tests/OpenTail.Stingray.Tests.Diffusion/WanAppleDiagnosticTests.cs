@@ -221,7 +221,7 @@ public sealed class WanAppleDiagnosticTests : HeavyTestBase
     public void Stage_InspectRealWeightShapes_CheckLinearOrientation()
     {
         string ditPath = FindModelPath(Path.Combine("models", "wan2.1", "wan2.1-t2v-1.3b-dit.safetensors"));
-        if (!File.Exists(ditPath)) { Log("Wan DiT checkpoint missing, skipping."); return; }
+        Assert.SkipUnless(File.Exists(ditPath), "Wan DiT checkpoint missing");
 
         using var st = SafetensorsLoader.Open(ditPath);
         string[] namesToCheck =

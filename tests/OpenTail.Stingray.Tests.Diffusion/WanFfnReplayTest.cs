@@ -35,7 +35,7 @@ public sealed class WanFfnReplayTest
         string ffninPath = Path.Combine(dumpDir, "wan_cs_dump_wandbg_block0_ffnin.bin");
         string ffn0Path = Path.Combine(dumpDir, "wan_cs_dump_wandbg_block0_ffn0.bin");
         string modelPath = @"C:\Git-Public\OpenTail.Stingray\models\wan2.1\wan2.1-t2v-1.3b-dit.safetensors";
-        if (!File.Exists(ffninPath) || !File.Exists(ffn0Path) || !File.Exists(modelPath)) return;
+        Assert.SkipUnless(File.Exists(ffninPath) && File.Exists(ffn0Path) && File.Exists(modelPath), "Wan FFN fixture not found");
 
         var ffnin = ReadBin(ffninPath);
         var capturedFfn0 = ReadBin(ffn0Path);

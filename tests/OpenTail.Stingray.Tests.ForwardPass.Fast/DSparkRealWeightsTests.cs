@@ -39,7 +39,7 @@ public sealed class DSparkRealWeightsTests
         string configPath = Path.Combine(modelDir, "config.json");
         string weightsPath = Path.Combine(modelDir, "model.safetensors");
 
-        if (!File.Exists(configPath) || !File.Exists(weightsPath)) return;
+        Assert.SkipUnless(File.Exists(configPath) && File.Exists(weightsPath), "DSpark config or weights not found");
 
         var cfg = DSparkConfig.FromJsonFile(configPath);
         Assert.NotNull(cfg);

@@ -18,3 +18,17 @@ Evidence is recorded in [A9c](../00-current-work.md) and `Q8PrefillGreedyParityT
 Fix: `ForwardPass.EmbedBatch.cs`, gated branch, the same bias placement as `PrefillCore`. After the fix the jais batch is bit-identical to the single path (cosine 1.0, max |diff| 0); Qwen3 is unchanged.
 
 Regression test: `tests/OpenTail.Stingray.Tests.Embeddings/BatchedEmbeddingBiasTests.cs` (jais, and Qwen3 as the control; real weights, 3.1 s, none skipped). Against the pre-fix code the jais test fails (cosine 0.189837, max |diff| 0.537), so it catches the bug. Other families are not touched: the branch runs only when the FFN has biases.
+
+## 27. Real-model tests that pass silently when the checkpoint is absent (CLAUDE.md rule 12) — fixed 2026-11-29
+
+Model-file guards in the test projects returned early when a checkpoint or fixture was missing. The test then reported "passed" in a fraction of a second without checking anything. Each now uses `Assert.SkipUnless`, so the class shows `[SKIP]` on a machine without the file. The guards that print a "skip" message and then return were converted too.
+
+Converted, with the commits that carry them:
+
+- `Tests.Core/EmbeddingTests.cs`: all five real-model tests (f42afc9a, 435c47a6).
+- `Tests.Vision`: five parity guards (1b1bdbe1). Pixtral, Hunyuan and GLM-4 run real checks in 3 to 6 s; Llava and the base test skip visibly.
+- The rest, in the commit that closes this item: Audio 1, Diffusion 14 (nine files, including `RealEsrganRealWeightsTests` and the multi-line Wan guards), ForwardPass.Fast 2, Core `Gemma4ToolTemplateTests` 4, Diffusion `WanAppleDiagnosticTests` 1.
+
+Verified on the Release builds: each converted class ran and either passed a real check or showed visible skips. Example runs: `GoldenParityRunnerTests` 20 of 20 real passes, `WanCrossAttnReplayTest` and `Sd3TimestepEmbedParityTests` real passes, the rest `[SKIP]`. Builds for Core, Audio, ForwardPass.Fast, Diffusion and Vision all had 0 errors and 0 warnings.
+
+Not in scope and kept as item 28: the CUDA tests, which return early for hardware or configuration reasons and need a CUDA machine to check.

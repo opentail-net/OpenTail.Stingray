@@ -50,7 +50,7 @@ public class Sd3TimestepEmbedParityTests
 
         var outPath = Path.Combine(fx, "conditioning.f32");
         var metaPath = Path.Combine(fx, "meta.json");
-        if (!File.Exists(outPath) || !File.Exists(metaPath)) return;
+        Assert.SkipUnless(File.Exists(outPath) && File.Exists(metaPath), "SD3 fixture not found");
 
         using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
         float timestep = (float)doc.RootElement.GetProperty("timestep").GetDouble();
