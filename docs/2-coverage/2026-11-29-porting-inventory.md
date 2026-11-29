@@ -41,7 +41,7 @@ Descriptor status is the source for "NotAdmitted". The family plans are the sour
 |---|---|---|---|
 | `deepseek4` | NotAdmitted | `E:\_models\deepseek-v4-flash` (three shards, about 77 GB) | larger than the 63 GB host RAM; run scout with `--budget` to get the gate's verdict |
 | `glm-dsa` | NotAdmitted | `E:\_models\glm53-flash` (IQ1_S, about 87 GB) | same as deepseek4 |
-| `glm5next`, `deepseek41`, `deepseek32` | NotAdmitted | none found | find or download a checkpoint |
+| `glm5next`, `deepseek41`, `deepseek32` | NotAdmitted | none found for `deepseek41` or `deepseek32`. For `glm5next`: the first shard of `E:\_models\glm53-flash` (the IQ1_S checkpoint above, about 87 GB) reads `general.architecture` = `glm5-next` (checked 2026-11-29, iteration 32). The registry id `glm5next` does not match that reference name `glm5-next`, so this checkpoint is not routed to any descriptor | fix the id to the reference name `glm5-next` first; the checkpoint is above the 63 GB host RAM this inventory records, so scout's gate must decide before any run |
 
 ### A3. Admitted despite the bottom group's comment (no admission work)
 
@@ -67,7 +67,7 @@ Grouped by what they are. Effort is the line count of the llama.cpp file (a prox
 
 **B8. Dense or older decoders (lower value on CPU).** `baichuan` (141), `chatglm` (150), `command-r` (140; 35B class), `deci` (184), `deepseek` (186, v1), `plamo` (125), `plamo2` (418), `plamo3` (179), `seed_oss` (140; 36B dense), `mamba2` (88; the `mamba` family is admitted, A3), `bitnet` (159).
 
-`bitnet` is worth a closer look. The engine already reads the ternary types `TQ1_0` and `TQ2_0` (`src/OpenTail.Stingray.Core/Tensor.cs`, `src/OpenTail.Stingray.Cpu/Dequantize.cs`), so its new work is the architecture itself: attention and FFN sub-norms (`src/models/bitnet.cpp` lines 24, 36, 93, 127). No BitNet checkpoint is local; one would need a download.
+`bitnet` is worth a closer look. The engine already reads the ternary types `TQ1_0` and `TQ2_0` (`src/OpenTail.Stingray.Core/Tensor.cs`, `src/OpenTail.Stingray.Cpu/Dequantize.cs`), so its new work is the architecture itself: attention and FFN sub-norms (`src/models/bitnet.cpp` lines 24, 36, 93, 127). BitNet is admitted (2026-11-29, STATUS row). Its checkpoint is `H:\_models\bitnet_b1_58-large\bitnet_b1_58-large.f16.gguf` (F16, 1.36 GB, present). Its open step is the performance and DRY passes (plan step 13).
 
 ## C. Ranking for the next work (value on CPU, cost, blocker)
 
@@ -81,7 +81,7 @@ Grouped by what they are. Effort is the line count of the llama.cpp file (a prox
    - The stale comment in `BuiltInArchitectures.cs` (section A3).
    Each family that becomes Exact on every case still needs the descriptor flip and the STATUS row, which are owner decisions (item 2).
 2. **Owner decisions to record, not act on:** the NearTie rule (`refact`, `smallthinker`, `minicpm3`, `bailingmoe2`, `bailingmoe3`'s short case, `laguna`'s header, `flint`); admission requests (`spark2_5` is "not requested" in its plan; `nemotron_h_moe` and `laguna` need the owner's STATUS row and descriptor flip).
-3. **Ports from B, once a checkpoint is in hand:** `bitnet` (new sub-norms; checkpoint in hand 2026-11-29, plan `docs/2-coverage/2026-11-29-bitnet-port-plan.md`), `qwen3vlmoe` (a variant of an admitted VL family), `cohere2moe` and `exaone-moe` (variants). Each needs a checkpoint first.
+3. **Ports from B, once a checkpoint is in hand:** `bitnet` (admitted 2026-11-29; step 13, the performance and DRY passes, is open; plan `docs/2-coverage/2026-11-29-bitnet-port-plan.md`), `qwen3vlmoe` (a variant of an admitted VL family), `cohere2moe` and `exaone-moe` (variants). Each needs a checkpoint first.
 4. **Not now:** `deepseek4`, `glm-dsa` (checkpoints exceed the host RAM; scout's gate must decide first). Section B7 (large MoE). Section B4 (not decoders). `diffusion-gemma` (its own port plan). `flint` (owner decision).
 
 ## D. Open items and blockers
