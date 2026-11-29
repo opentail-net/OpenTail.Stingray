@@ -90,3 +90,26 @@ Grouped by what they are. Effort is the line count of the llama.cpp file (a prox
 - Blocked: `neo-bert`, `eurobert` (no GGUF or converter in the pinned tree).
 - Stale comment: the bottom group of `BuiltInArchitectures.cs` is headed "Ported, not verified" but holds ten admitted families (A3). A comment-only fix, to be made in a code commit.
 - Not checked: scout output for the candidates other than openelm; the TensorSharp comparison; the identity of the section B5 names; the licences of the local checkpoints (not raised, owner rule).
+
+## E. Scouting for the next port (2026-11-30, iteration 38)
+
+Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Every remote scout below read only the GGUF index (`stingray scout -r`, no weights), with `--budget 40G -c 4096` (host RAM 48 GB). Scout build 1.0.10+f70c6720.
+
+**Backlog (`stingray scout --backlog --limit 100 --triage 10`).** The twelve unregistered families with the most 30-day downloads among 100 repositories: "no architecture declared" (DeepSeek-V4.1 Flash repos), spark2_5, dflash (a draft head, not a decoder), strata-ple, qwen3next, glm5-next, deepseek4, bailingmoe3, glm-dsa, projector, deepseek41, nemotron_h_moe. Triage gave no nearest relative for any of the ten, and no feasibility, because no budget was passed for the backlog query. The backlog is ranked by downloads, so the families in section B8 and B6 are not in it.
+
+**Candidates from sections B6 and B8, scouted remotely.**
+
+| Family | Repository and file | Declared arch and status | Nearest admitted (scout) | What the reference adds (llama.cpp 36d818e16) | Decision |
+|---|---|---|---|---|---|
+| seed_oss | `unsloth/Seed-OSS-36B-Instruct-GGUF`, `Seed-OSS-36B-Instruct-IQ4_XS.gguf` (19.5 GB; 64 layers; 80 query and 8 KV heads; head dim 128; attention bias; post-attention norm; Apache-2.0) | seed_oss, not registered | llama, 5 structural differences | `src/models/seed-oss.cpp` is a llama-style block. Differences: the post-attention norm (`attn_post_norm`) is applied to the residual sum where llama applies its FFN norm (same arithmetic, other tensor name); the attention scale comes from the header; attention biases. Standard RoPE. | **Chosen.** Low to medium port cost; dense 36B with real CPU value (8,283 downloads in 30 days). |
+| mellum | `JetBrains/Mellum2-12B-A2.5B-Instruct-GGUF`, `Mellum2-12B-A2.5B-Instruct-Q4_K_M.gguf` (8.07 GB; 28 layers; 64 experts, 8 used; 32 query and 4 KV heads; per-head RMS norm on Q and K) | mellum, not registered | qwen3moe, "structurally identical" (structure only) | `src/models/mellum.cpp` adds **iSWA**: window 1024, a 28-entry `sliding_window_pattern`, plain RoPE with no scaling on the sliding layers, and YaRN (factor 16, original context 8192) on the full layers; softmax expert gating with normalised weights. The structural match hides the per-layer RoPE and window. | Next candidate. Medium cost: the qwen3moe path needs a per-layer window and per-layer RoPE. |
+| chatglm | `mradermacher/chatglm3-6b-GGUF`, `chatglm3-6b.Q4_K_M.gguf` (4.1 GB; 28 layers; 16 query heads per KV head) | chatglm, not registered | jais, 8 structural differences; fused QKV | Reference not read yet. | Ranked below Mellum2. Reference first if chosen. |
+| baichuan2 | `shaowenchen/baichuan2-7b-chat-gguf`, `baichuan2-7b-chat.Q4_K.gguf` (4.6 GB) | **declared `llama`, admitted** | llama, structurally identical | None needed: the GGUF is declared `llama` and runs on the admitted llama path. | Not a port. |
+| mamba2 | `rpatel622/mamba2-130m-hf-Q8_0-GGUF`, `mamba2-130m-hf-q8_0.gguf` (0.18 GB; 24 layers; SSM tensors) | mamba2, not registered | llama, 18 differences | A pure Mamba-2 model. The dense forward pass already has the Mamba-2 mixer for hybrids (Granite-H, Nemotron-H), so this family reuses it. | Low CPU value (130M parameters), high reuse, cheap checkpoint. A later candidate. |
+| deci, gptj, pangu-embedded | No usable GGUF repository found. The Hugging Face search for "deci" returns unrelated names; GPT-J GGUF repositories have 0 to 100 downloads; no pangu GGUF. | — | — | — | Not ranked. |
+
+**Decision.** Seed-OSS-36B is the port for this step: a dense 36B with real CPU value and a block close to llama, so the port is a tensor mapping and a check of the bias and post-attention norm, not a new kernel. Mellum2 is the next candidate, for its iSWA and YaRN work. Mamba-2 (130M) is a cheap later candidate.
+
+**Download.** The pinned revision `6403aa019fffb2d698433e3aed271d8962e28a58` (the commit scout inspected; sha256 `6fa506f8…`) into `H:\_models\seed-oss-36b`, with `stingray pull -q IQ4_XS`. Only this checkpoint is downloaded (C: is not used). Status at this entry: download in progress; the port has not started.
+
+**Cost to expect (to measure, not assumed).** Decode reads the 19.5 GB of weights per token, so on this machine expect a few tokens per second at most; the golden must be captured with llama.cpp 36d818e16 on the same file and run in short teacher-forced cases.
