@@ -12,6 +12,9 @@ public sealed unsafe partial class ForwardPass
         !_perTokenTrunkOnly &&
         _tqKvCache is null &&
         _layerKvSrc is null &&
+        // Gemma 4 parallel dense+MoE layers need the raw residual rows (Gemma4MoeBatched), which this batch path does not pass.
+        // Those models take the sequential extraction, one input at a time (2026-11-29; was an InvalidOperationException).
+        !_hp.ParallelDenseMoe &&
         (!_hp.IsMoE || MoeBatchedPrefillSupported);
 
     /// <inheritdoc />

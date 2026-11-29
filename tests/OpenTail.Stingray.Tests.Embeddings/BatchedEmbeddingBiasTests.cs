@@ -57,6 +57,27 @@ public sealed class BatchedEmbeddingBiasTests
         }
     }
 
+    /// <summary>
+    /// Gemma 4 26B-A4B (parallel dense plus MoE layers). The batched extraction used to throw (MoeFfnBatched needs the raw residual rows);
+    /// it now takes the sequential path, so a batch must equal the one-at-a-time vectors. Heavy: a 17 GB checkpoint. Skipped visibly
+    /// when the file is absent. This test checks batch against single input only; it does not compare with llama.cpp.
+    /// </summary>
+    [Fact]
+    public void Gemma4_BatchedEmbeddingsMatchOneAtATime()
+    {
+        string? gguf = FindGguf("STINGRAY_GEMMA4_26B_GGUF", @"E:\_models\gemma4-26b-a4b\google_gemma-4-26B-A4B-it-Q4_K_M.gguf");
+        Assert.SkipUnless(gguf != null, "Gemma 4 26B-A4B Q4_K_M GGUF not found (set STINGRAY_GEMMA4_26B_GGUF)");
+
+        using var pipeline = EncoderPipelineFactory.CreateEmbedding(gguf!);
+        var batch = pipeline.Embed(new EmbeddingRequest { Inputs = Texts }).Data;
+        Assert.Equal(Texts.Length, batch.Count);
+        for (int i = 0; i < Texts.Length; i++)
+        {
+            var single = pipeline.Embed(new EmbeddingRequest { Inputs = [Texts[i]] }).Data[0].Vector;
+            AssertSameVector(single, batch[i].Vector, i, "gemma4-26b");
+        }
+    }
+
     private static void AssertSameVector(float[] expected, float[] actual, int index, string family)
     {
         Assert.Equal(expected.Length, actual.Length);

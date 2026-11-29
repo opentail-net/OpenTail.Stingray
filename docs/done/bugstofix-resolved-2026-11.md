@@ -32,3 +32,11 @@ Converted, with the commits that carry them:
 Verified on the Release builds: each converted class ran and either passed a real check or showed visible skips. Example runs: `GoldenParityRunnerTests` 20 of 20 real passes, `WanCrossAttnReplayTest` and `Sd3TimestepEmbedParityTests` real passes, the rest `[SKIP]`. Builds for Core, Audio, ForwardPass.Fast, Diffusion and Vision all had 0 errors and 0 warnings.
 
 Not in scope and kept as item 28: the CUDA tests, which return early for hardware or configuration reasons and need a CUDA machine to check.
+
+## 29. Batched embedding threw for Gemma 4 26B-A4B (parallel dense plus MoE) — fixed 2026-11-29
+
+`ExtractHiddenStatesBatch` ran `EmbedBatch` for any MoE model whose guard passed, and `MoeFfnBatched` throws for `ParallelDenseMoe` layers, because they need the raw residual rows (`Gemma4MoeBatched`). Reproduced on the real 17 GB Q4_K_M checkpoint: an unhandled `InvalidOperationException` and exit code 127 for a two-input `stingray embed`.
+
+Fix: `SupportsBatchedHiddenStateExtraction` excludes `ParallelDenseMoe`, so those models take the sequential extraction. On the checkpoint the two-input batch now equals the one-at-a-time vectors (cosine 1.0, max |diff| 0, 2816 dimensions, 0.97 s for the batch).
+
+Regression test: `BatchedEmbeddingBiasTests.Gemma4_BatchedEmbeddingsMatchOneAtATime` (real weights, skipped visibly when absent). The class runs 3 of 3 with no skips, 11.9 s. It checks batch against single input; it does not compare with llama.cpp, and no Gemma 4 embedding golden exists.
