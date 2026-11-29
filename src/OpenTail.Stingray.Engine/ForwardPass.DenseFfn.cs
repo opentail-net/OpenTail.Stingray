@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 
@@ -14,6 +15,17 @@ public sealed unsafe partial class ForwardPass
     /// the down bias after the down matmul. Gated FFN: gate and up biases before the activation, the down bias after.
     /// The body is the former <c>PrefillCore</c> copy moved verbatim (identifiers renamed); the output is byte-identical.
     /// </summary>
+    /// <summary>
+    /// The per-layer FFN of the generic decoder: MoE on the layers <see cref="IsMoeLayer"/> selects (leading dense
+    /// blocks of a MoE model are dense), dense otherwise. The decode paths call this; the batched-IO sequential
+    /// path still uses the model-level flag (see <c>ForwardPass.BatchedIO.cs</c>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void FfnBlock(int layer)
+    {
+        if (IsMoeLayer(layer)) MoeFfn(layer);
+        else DenseFfn(layer);
+    }
     private void DenseFfnBatched(int layer, float* ffnIn, float* ffnUp, float* ffnGate, int tokens)
     {
         if (_wGate[layer].DataPtr is null)

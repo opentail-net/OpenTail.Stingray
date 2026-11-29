@@ -270,7 +270,7 @@ public sealed unsafe partial class ForwardPass
                 AppendZeroKv(layer);
                 long ffnOnlyStart = profDecode ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 // Nemotron-3.5: the FFN-only blocks are MoE layers (ffn_gate_inp present); Nemotron-H dense blocks stay dense.
-                if (IsMoeLayer(layer)) MoeFfn(layer); else DenseFfn(layer);
+                FfnBlock(layer);
                 if (profDecode)
                 {
                     long d = System.Diagnostics.Stopwatch.GetTimestamp() - ffnOnlyStart;
@@ -546,10 +546,7 @@ public sealed unsafe partial class ForwardPass
                     stageStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
 
-                if (IsMoeLayer(layer))
-                    MoeFfn(layer);
-                else
-                    DenseFfn(layer);
+                FfnBlock(layer);
                 if (profDecode)
                 {
                     long d = System.Diagnostics.Stopwatch.GetTimestamp() - stageStart;
@@ -603,10 +600,7 @@ public sealed unsafe partial class ForwardPass
                 stageStart = System.Diagnostics.Stopwatch.GetTimestamp();
             }
 
-            if (IsMoeLayer(layer))
-                MoeFfn(layer);
-            else
-                DenseFfn(layer);
+            FfnBlock(layer);
             if (profDecode)
             {
                 long d = System.Diagnostics.Stopwatch.GetTimestamp() - stageStart;

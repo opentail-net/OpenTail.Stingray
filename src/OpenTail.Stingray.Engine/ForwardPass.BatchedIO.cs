@@ -121,6 +121,9 @@ public sealed unsafe partial class ForwardPass
             Copy(_residual, _hidden, _embDim);
             var ffnNormW = GetNormWeight(_ffnNorm[layer]);
             SimdKernels.RmsNorm(_normBuf, _hidden, ffnNormW, _embDim, _hp.RmsNormEps);
+            // NOTE (2026-11-29): this site tests the model-level IsMoE, so a leading dense block of a MoE model goes to
+            // MoeFfn here, while FfnBlock (the decode paths) and PrefillCore use IsMoeLayer. Reached only by the sequential
+            // external-cache path for MoE models without batched prefill. Not changed until a test reproduces it.
             if (_hp.IsMoE)
                 MoeFfn(layer);
             else
