@@ -47,7 +47,7 @@ public sealed class Sd15BaselineTests : HeavyTestBase
         var swTotal = Stopwatch.StartNew();
         using var pipeline = StableDiffusionPipeline.Load(modelPath, tokPath, backend: null);
 
-        string outputPath = Path.Combine(@"c:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "sd15_apple_cpu_512_20steps.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "sd15_apple_cpu_verify_20261129.png");
 
         var swGen = Stopwatch.StartNew();
         pipeline.Generate(
