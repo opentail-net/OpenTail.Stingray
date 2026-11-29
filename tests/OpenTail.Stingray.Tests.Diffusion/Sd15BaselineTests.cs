@@ -29,14 +29,14 @@ public sealed class Sd15BaselineTests : HeavyTestBase
         {
             if (File.Exists(c)) return Path.GetFullPath(c);
         }
-        return relativePath;
+        return OpenTail.Stingray.Engine.Verification.ModelLocator.Find(Path.GetFileName(relativePath)) ?? relativePath;
     }
 
     [Fact]
     public void GenerateApple_20Steps_Sd15_Cpu()
     {
         string modelPath = FindModelPath(Path.Combine("models", "sd15", "v1-5-pruned-emaonly.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(modelPath) || !File.Exists(tokPath))
         {
@@ -76,7 +76,7 @@ public sealed class Sd15BaselineTests : HeavyTestBase
     public void GenerateApple_20Steps_Sd15_Vulkan()
     {
         string modelPath = FindModelPath(Path.Combine("models", "sd15", "v1-5-pruned-emaonly.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(modelPath) || !File.Exists(tokPath))
         {
@@ -88,7 +88,7 @@ public sealed class Sd15BaselineTests : HeavyTestBase
         var swTotal = Stopwatch.StartNew();
         using var pipeline = StableDiffusionPipeline.Load(modelPath, tokPath, backend: vulkan);
 
-        string outputPath = Path.Combine(@"c:\Git-Public\OpenTail.Stingray", "docs", "diffusion-samples", "sd15_apple_vulkan_context_cached_proof_20260916.png");
+        string outputPath = Path.Combine(Path.GetTempPath(), "sd15_apple_vulkan_verify_20261129.png");
 
         var swGen = Stopwatch.StartNew();
         pipeline.Generate(
@@ -118,7 +118,7 @@ public sealed class Sd15BaselineTests : HeavyTestBase
     {
         string modelPath = FindModelPath(Path.Combine("models", "sd15", "v1-5-pruned-emaonly.safetensors"));
         string cnPath = FindModelPath(Path.Combine("models", "controlnet-sd15-canny", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(modelPath) || !File.Exists(cnPath) || !File.Exists(tokPath))
         {
@@ -176,7 +176,7 @@ public sealed class Sd15BaselineTests : HeavyTestBase
     {
         string modelPath = FindModelPath(Path.Combine("models", "sd15", "v1-5-pruned-emaonly.safetensors"));
         string cnPath = FindModelPath(Path.Combine("models", "controlnet-sd15-canny", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(modelPath) || !File.Exists(cnPath) || !File.Exists(tokPath))
         {
