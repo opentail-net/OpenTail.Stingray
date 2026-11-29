@@ -77,7 +77,9 @@ internal static class BuiltInArchitectures
         yield return OtherAdmittedArchitectures.Xverse;
         yield return OtherAdmittedArchitectures.Minicpm;
 
-        // Ported, not verified (CLAUDE.md rule 14): refused until a real checkpoint is verified.
+        // The descriptor's Status decides admission, not a family's position in this list: several families below are admitted
+        // (see tests/OpenTail.Stingray.Tests.Core/Baselines/ArchitectureFacts.txt, Status column) and others are NotAdmitted and refused
+        // until a real checkpoint is verified (CLAUDE.md rule 14).
         yield return GlmDsaArchitecture.Descriptor;
         yield return Glm5NextArchitecture.Descriptor;
         yield return BitNetArchitecture.Descriptor;
