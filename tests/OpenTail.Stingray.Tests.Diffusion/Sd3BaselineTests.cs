@@ -28,6 +28,12 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         {
             if (File.Exists(c)) return Path.GetFullPath(c);
         }
+        var tail = relativePath.StartsWith("models" + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? relativePath.Substring(7) : relativePath;
+        foreach (var root in OpenTail.Stingray.Engine.Verification.ModelLocator.Roots())
+        {
+            var p = Path.Combine(root, tail);
+            if (File.Exists(p)) return p;
+        }
         return relativePath;
     }
 
@@ -38,7 +44,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         string clipLPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder", "model.fp16.safetensors"));
         string clipGPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(ditPath) || !File.Exists(clipLPath) || !File.Exists(clipGPath) || !File.Exists(vaePath) || !File.Exists(tokPath))
         {
@@ -101,7 +107,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         string clipLPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder", "model.fp16.safetensors"));
         string clipGPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
         string t5Path = FindModelPath(Path.Combine("models", "flux1-schnell", "t5xxl_fp8_e4m3fn.safetensors"));
         string t5TokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_t5", "tokenizer.json"));
 
@@ -152,7 +158,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         string clipLPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder", "model.fp16.safetensors"));
         string clipGPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
         string t5Path = FindModelPath(Path.Combine("models", "flux1-schnell", "t5xxl_fp8_e4m3fn.safetensors"));
         string t5TokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_t5", "tokenizer.json"));
 
@@ -227,7 +233,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         string clipLPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder", "model.fp16.safetensors"));
         string clipGPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(ditPath) || !File.Exists(clipLPath) || !File.Exists(clipGPath) || !File.Exists(vaePath) || !File.Exists(tokPath))
         {
@@ -304,7 +310,7 @@ public sealed class Sd3BaselineTests : HeavyTestBase
         string clipLPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder", "model.fp16.safetensors"));
         string clipGPath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors"));
         string vaePath = FindModelPath(Path.Combine("models", "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors"));
-        string tokPath = FindModelPath(Path.Combine("models", "flux1-schnell", "tokenizer_clip", "tokenizer.json"));
+        string tokPath = FindModelPath(Path.Combine("models", "clip_tokenizer.json"));
 
         if (!File.Exists(ditPath) || !File.Exists(clipLPath) || !File.Exists(clipGPath) || !File.Exists(vaePath) || !File.Exists(tokPath))
         {
