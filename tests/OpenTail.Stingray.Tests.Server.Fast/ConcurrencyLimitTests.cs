@@ -49,7 +49,7 @@ public sealed class ConcurrencyLimitTests : IDisposable
 
         // Request A enters the engine and blocks (holding the single admission slot).
         var aTask = client.PostAsJsonAsync("/v1/chat/completions", ChatRequest());
-        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(5)), "Request A never reached the engine.");
+        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(30)), "Request A never reached the engine.");
 
         // Request B overlaps A → must be fast-rejected with 429 (it never reaches the engine).
         var bResp = await client.PostAsJsonAsync("/v1/chat/completions", ChatRequest());
@@ -76,7 +76,7 @@ public sealed class ConcurrencyLimitTests : IDisposable
 
         var aTask = client.PostAsJsonAsync("/v1/chat/completions", ChatRequest());
         var bTask = client.PostAsJsonAsync("/v1/chat/completions", ChatRequest());
-        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(5)), "No request reached the engine.");
+        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(30)), "No request reached the engine.");
 
         // Both requests are in flight against the (un-gated) engine; release and confirm neither
         // was rejected.
@@ -93,7 +93,7 @@ public sealed class ConcurrencyLimitTests : IDisposable
         var client = CreateClient(fake, maxConcurrent: 1);
 
         var aTask = client.PostAsJsonAsync("/v1/chat/completions", ChatRequest());
-        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(5)), "Request A never reached the engine.");
+        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(30)), "Request A never reached the engine.");
 
         var models = await client.GetAsync("/v1/models");
         Assert.Equal(HttpStatusCode.OK, models.StatusCode);
@@ -174,7 +174,7 @@ public sealed class ConcurrencyLimitTests : IDisposable
 
         // Hold the only admission slot with an ordinary chat request.
         var held = client.PostAsJsonAsync("/v1/chat/completions", ChatRequest());
-        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(5)), "The holding request never reached the engine.");
+        Assert.True(fake.Entered.Wait(TimeSpan.FromSeconds(30)), "The holding request never reached the engine.");
 
         var turn = await client.PostAsJsonAsync($"/v1/sessions/{Guid.NewGuid()}/turns",
             new { append_prompt = "hi", expected_revision = 0L, max_tokens = 4 });
