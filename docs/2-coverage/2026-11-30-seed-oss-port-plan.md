@@ -47,3 +47,4 @@ Decode reads the 19.5 GB of weights per token, so a few tokens per second at mos
 
 - Chat protocol and tool calls: not in the golden; decide later.
 - Admission: done 2026-11-29 (step 10). The perf pass (step 11) is still open.
+- NearTie rule (changed 2026-11-29): a mismatch is a near-tie only within the logit gap. Where llama.cpp was confident (reference margin at or above 1.5 nats) the gap must be within `NearTieTolerance` (0.02). Where it was undecided the gap may be up to `UndecidedNearTieTolerance` (0.1, provisional, calibrated on this golden alone). The old rule also accepted any gap at an undecided position. Re-check on this golden: PASS (NearTie), named test 1 of 1 (117 s). Mutants (kept from the one-threshold run, which the two-threshold rule can only tighten): all four FAIL (Diverged).

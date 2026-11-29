@@ -49,6 +49,32 @@ public sealed class GoldenParityRunnerTests
         Cases = [new GoldenCase { Name = "c", PromptTokens = prompt ?? [3, 4], Tokens = tokens, NPredict = tokens.Length, Mode = mode }],
     };
 
+    /// <summary>
+    /// Two tolerances by the reference's own confidence: an undecided reference (margin under ConfidentMargin) may be off by up to
+    /// UndecidedNearTieTolerance (0.1); a confident one only by NearTieTolerance (0.02). Position 1 is the mismatch; our top is 6, the reference says 20.
+    /// </summary>
+    [Theory]
+    [InlineData(0.5, 0.05, CaseVerdict.NearTie)]     // undecided reference, gap within 0.1
+    [InlineData(0.5, 0.5, CaseVerdict.Diverged)]     // undecided reference, gap above 0.1
+    [InlineData(3.0, 0.01, CaseVerdict.NearTie)]     // confident reference, gap within 0.02
+    [InlineData(3.0, 0.05, CaseVerdict.Diverged)]    // confident reference, gap above 0.02
+    public void NearTie_UsesTheTighterToleranceWhereTheReferenceWasConfident(double refMargin, double gap, CaseVerdict expected)
+    {
+        float[] Script(IReadOnlyList<int> h)
+        {
+            var l = Counting(h);
+            if (h[^1] == 5) l[20] = 10f - (float)gap;
+            return l;
+        }
+        var golden = new GoldenFile
+        {
+            Architecture = "test",
+            Cases = [new GoldenCase { Name = "c", PromptTokens = [3, 4], Tokens = [5, 20, 21], NPredict = 3, Mode = "free", Margins = [10.0, refMargin, 10.0] }],
+        };
+        var r = GoldenParityRunner.Run(golden, () => new ScriptedPass(Script));
+        Assert.Equal(expected, r.Cases[0].Verdict);
+    }
+
     [Fact]
     public void Exact_WhenEveryTokenMatches()
     {

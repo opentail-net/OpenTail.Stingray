@@ -253,7 +253,7 @@ public sealed class AdmitArchCommand : Command<AdmitArchCommand.Settings>
                 AnsiConsole.MarkupLine("[green bold]GOLDEN MATCH[/] — every recorded token reproduced exactly, and decode vs prefill within the bound.");
                 break;
             case CaseVerdict.NearTie when result.Passed:
-                AnsiConsole.MarkupLine("[yellow bold]GOLDEN MATCH (near-tie)[/] — differs only where the reference itself was undecided (margin below the confident threshold) or the logits were within the near-tie tolerance.");
+                AnsiConsole.MarkupLine("[yellow bold]GOLDEN MATCH (near-tie)[/] — differs only where our logit gap is within the near-tie tolerance; the reference margin at each flip is printed as evidence.");
                 break;
             default:
                 AnsiConsole.MarkupLine("[red bold]NOT YET ADMISSIBLE[/] — see the divergence above (check CLAUDE.md rule 8 and docs/reference/numerics-investigation-method.md before concluding).");

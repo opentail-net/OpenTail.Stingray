@@ -337,6 +337,8 @@ The rest of the performance boxes are in [perf-sweep-plan](4-performance/2026-11
 
 ## Owner decisions and actions outside the plans
 
+- [ ] **NearTie re-verification (2026-11-29).** The near-tie rule was tightened (see the Seed-OSS plan, "NearTie rule"). Re-run `admit-arch --golden` on each family below, check each flip against the new rule, and record the result in its STATUS row. Families with a recorded NearTie verdict or a NearTie mutant: ERNIE 4.5 MoE (`ernie4_5-moe`, the YaRN-off mutant), K2-Horizon (`k2-horizon`), Falcon-H1 (`falcon-h1`, positions 2 and 7), Jamba (`jamba`, the scalar-decay mutant), BLOOM (`bloom`, the ALiBi mutant), MPT (`mpt`, the ALiBi mutant). Seed-OSS is re-verified. A family whose genuine flip exceeds 0.1 at an undecided position needs the tolerance revisited, not the family dropped. Heavy: one checkpoint at a time.
+
 - [ ] **Release 1.0.10.** Not ready: no tag, no version bump, no pack. Everything since 1.0.9 stays unpublished until the owner says so.
 - [ ] **Stable Audio 3 Small quality.** Waiting on the owner's listening verdict on `docs/audio-samples/sa3_small_*_POSTTRAINED_*`. If the post-trained clips are better, add GGUF loading.
 

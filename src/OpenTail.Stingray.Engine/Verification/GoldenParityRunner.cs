@@ -16,10 +16,12 @@ public enum CaseVerdict
 
 public sealed record ParityOptions
 {
-    /// <summary>Logit gap (our top-1 minus the reference token's logit) at or below which a mismatch counts as a near-tie.</summary>
+    /// <summary>Logit gap (our top-1 minus the reference token's logit) at or below which a mismatch counts as a near-tie where llama.cpp was confident (reference margin at or above ConfidentMargin). Undecided positions use UndecidedNearTieTolerance.</summary>
     public double NearTieTolerance { get; init; } = 0.02;
+    /// <summary>Logit gap allowed for a mismatch where llama.cpp was undecided (reference margin below ConfidentMargin). Calibrated 2026-11-29 on the Seed-OSS golden: the one genuine tie flip had a gap of 0.037 at a reference margin of 0.005; the smallest mutant flip at an undecided position had a gap of 0.37. Provisional until the families with recorded NearTie verdicts are re-verified.</summary>
+    public double UndecidedNearTieTolerance { get; init; } = 0.1;
     /// <summary>
-    /// Reference margin (top-1 minus top-2 log-probability, nats) below which the reference itself was undecided, so a mismatch there is a near-tie. The default matches
+    /// Reference margin (top-1 minus top-2 log-probability, nats) at or above which llama.cpp was confident. It sets which positions are confident: they use NearTieTolerance and count toward the confident-match minimum, while undecided positions use UndecidedNearTieTolerance. The default matches
     /// the <c>ConfidentMargin</c> the teacher-forced parity classes have always used: a match is demanded only where llama.cpp was confident.
     /// </summary>
     public double ConfidentMargin { get; init; } = 1.5;
@@ -195,7 +197,8 @@ public static class GoldenParityRunner
             {
                 double gap = c.Tokens[i] >= 0 && c.Tokens[i] < vocab ? logits[top] - logits[c.Tokens[i]] : double.PositiveInfinity;
                 double? refMargin = c.Margins is { } ms && i < ms.Length ? ms[i] : null;
-                bool nearTie = gap <= options.NearTieTolerance || (refMargin is { } rm && rm < options.ConfidentMargin);
+                bool undecided = refMargin is { } rm && rm < options.ConfidentMargin;
+                bool nearTie = gap <= (undecided ? options.UndecidedNearTieTolerance : options.NearTieTolerance);
                 mismatches.Add(new PositionMismatch(i, c.Tokens[i], top, gap, nearTie, refMargin));
                 if (!forceReference)
                 {
