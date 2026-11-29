@@ -136,6 +136,17 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void OpenElm_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("openelm.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for the Seed-OSS-36B-Instruct receipt (IQ4_XS, unsloth/Seed-OSS-36B-Instruct-GGUF, llama.cpp 36d818e16): biased QKV, NEOX RoPE,
+    /// 80 query heads of 128 (query width 10240 against embedding 5120), the post-attention norm used as the FFN pre-norm, and an untied output head.
+    /// Teacher-forced over a short and a longer prompt. NearTie is accepted, as for falcon-h1: 39 of 40 positions match exactly, and the one
+    /// flip (long prompt, position 1) is where the reference's own top-two margin is 0.005 (docs/reference/numerics-investigation-method.md,
+    /// "one receipt is not a policy"). The checkpoint is 19.5 GB: run this one method alone with
+    /// <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>. The verdict (admit-arch) is recorded in docs/2-coverage/2026-11-30-seed-oss-port-plan.md.
+    /// </summary>
+    [Fact]
+    public void SeedOss_IQ4XS_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("seed_oss.golden.json", requireExact: false);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>
