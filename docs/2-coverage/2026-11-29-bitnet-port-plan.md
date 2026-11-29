@@ -1,0 +1,77 @@
+# BitNet (`bitnet`) port plan (2026-11-29)
+
+Status: **NotAdmitted** (CLAUDE.md rule 14). The checkpoint is downloaded and inspected, and the reference graph is read. The engine port is not written yet, and there is no golden.
+
+Reference: llama.cpp 36d818e16 (`examples/llama.cpp/llama.cpp`, git-ignored, present on this machine only). Source files: `src/models/bitnet.cpp` (159 lines), `src/llama-model.cpp` (the RoPE-type switch, `llama_model_rope_type`), `src/llama-graph.cpp` (`build_norm`, `build_lora_mm`), `src/llama-graph.h` (`build_inp_embd`).
+
+## Checkpoint
+
+- Repo `mradermacher/bitnet_b1_58-large-GGUF`, revision `24e25d406a8c`, file `bitnet_b1_58-large.f16.gguf`. 1,458,846,848 bytes (1.36 GiB).
+- SHA-256 `859ad94e52428061fae604202c7c1c429e1df8ba59d388ab80005fe94f4896e5` (verified by `stingray pull`, 2026-11-29).
+- Local: `H:\_models\bitnet_b1_58-large\bitnet_b1_58-large.f16.gguf`. Chosen over `models\` on C: because C: had 9.2 GiB free; H: had 40 GiB and holds the other `_models` folders that the tests read. Assumption: the blanket download authorisation for `models/_models/` covers this location, since it is the same convention. Recorded here, not raised.
+- Licence (scout): MIT. Not raised further (owner rule).
+- Scout, remote, 2026-11-29, budget 40 GiB: architecture `bitnet`. The sibling quants (Q8_0 to Q2_K) are refused only because `bitnet` is not in the registry. The f16 file is the checkpoint of record.
+- Metadata (`list-metadata`): `general.architecture` bitnet; `block_count` 24; `embedding_length` 1536; `feed_forward_length` 4096; `attention.head_count` 16 and `head_count_kv` 16 (multi-head, no GQA); `attention.layer_norm_rms_epsilon` 1e-5; `rope.freq_base` 10000; `rope.scaling.type` linear with factor 1; `context_length` 2048; `vocab_size` 32002; `tokenizer.ggml.model` llama (SentencePiece), `pre` default; `bos` 1, `eos` 2, `add_bos` true, `add_eos` false. No `rope.dimension_count` key.
+- Tensors (`list-tensors`, 266): weights F16; norms F32. `token_embd.weight` [1536, 32002]; `output_norm.weight` [1536]; no `output.weight` (the head is tied to `token_embd`). Per block: `attn_norm`, `attn_q`, `attn_k`, `attn_v`, `attn_output` (all [1536, 1536]), `attn_sub_norm` [1536], `ffn_norm`, `ffn_gate` and `ffn_up` ([1536, 4096]), `ffn_down` ([4096, 1536]), `ffn_sub_norm` [4096]. No bias tensors. No `.scale` tensors: the reference's `scale` slots are `TENSOR_NOT_REQUIRED`, and none exist in this file.
+- The reference graph does no ternary or weight quantisation, so this float file is run as float arithmetic. The port is float arithmetic on F16 weights.
+
+## Contracts this must satisfy (reference 36d818e16)
+
+Each row is one step of `llama_model_bitnet::graph` in `src/models/bitnet.cpp`, or a fact the graph depends on.
+
+| # | Step | Reference | What the port must do |
+|---|---|---|---|
+| 1 | Embedding | `build_inp_embd(model.tok_embd)`, `tok_scale` defaults to 1.0 (`llama-graph.h` 1313) | rows of `token_embd`, no scaling |
+| 2 | Attention input norm | `build_norm(..., attn_norm, LLM_NORM_RMS)`, eps from `layer_norm_rms_epsilon` | RMSNorm: x / sqrt(mean(x²) + eps) times the weight; no bias, no offset |
+| 3 | QKV | `build_qkv` with separate `attn_q`, `attn_k`, `attn_v`; `n_head_kv` 16 so `n_embd_gqa` = 1536 | three [1536, 1536] projections, no bias |
+| 4 | RoPE | `llama_model_rope_type`: BITNET is in the case group that returns `LLAMA_ROPE_TYPE_NEOX` (`llama-model.cpp` line 4039) | NEOX (rotate-half) on Q and K: pairs (i, i+48) with n_rot 96; freq_base 10000; freq scale 1 (factor 1). `n_rot` defaults to `n_embd_head_k` = 96 (line 1724) |
+| 5 | Attention | `build_attn(..., 1.0f/sqrtf(n_embd_head), il)`; no softcap, no ALiBi | causal softmax(QKᵀ / sqrt(96)) V; no sliding window (`n_swa` stays 0 for this arch); no logit cap |
+| 6 | **Attention sub-norm** | `build_norm(cur, attn_sub_norm, LLM_NORM_RMS)` on the attention output, **before** `wo` | RMSNorm of width 1536 on the context, then `attn_output` |
+| 7 | Output projection and residual | `build_lora_mm(wo, cur, wo_s)` (no `wo_s`, no bias); `ffn_inp = cur + inpSA` | `attn_output` with no bias; residual add |
+| 8 | FFN input norm | `build_norm(ffn_inp, ffn_norm, LLM_NORM_RMS)` | RMSNorm, width 1536 |
+| 9 | Gated FFN | `build_ffn(..., ffn_up, ffn_gate, LLM_FFN_SILU, LLM_FFN_PAR)`, no biases, no `down` in this call | `act = silu(gate(x)) * up(x)`, width 4096 |
+| 10 | **FFN sub-norm** | `build_norm(cur, ffn_sub_norm, LLM_NORM_RMS)` on `act`, **before** `down` | RMSNorm of width 4096 on the gated product, then `ffn_down` |
+| 11 | Down and residual | `build_lora_mm(ffn_down, ...)`; `l_out = cur + ffn_inp` | `ffn_down` with no bias; residual add |
+| 12 | Final norm and head | `build_norm(cur, output_norm, LLM_NORM_RMS, -1)`; `build_lora_mm(model.tok_embd, cur)` | RMSNorm, then logits = `token_embd` · x (tied; no bias) |
+| 13 | KV cache | standard multi-head cache; keys stored after RoPE | per-layer K (post-RoPE) and V cache |
+
+Items 6 and 10 are the only non-standard operations. The engine's existing `_postAttnNorm` and `_postFfwNorm` (`src/OpenTail.Stingray.Engine/ForwardPass.cs`, about line 400) apply after `wo` and `down` on the sub-layer output, so they cannot express the sub-norms, which sit inside the sub-layer. For this reason the port is a standalone forward pass, not a flag on the shared dense path.
+
+## Engine design
+
+- **Descriptor** `BitNetArchitecture` (`Id` `bitnet`, `Status` NotAdmitted, `RefusalReason` set, `EvidenceDoc` this plan). `CreateForwardPass` points at the new pass. Registered in `BuiltInArchitectures.cs`. The facts baseline (`ArchitectureFacts.txt`) is regenerated.
+- **Forward pass** `BitNetForwardPass : IForwardPass` (`src/OpenTail.Stingray.Engine/BitNetForwardPass.cs`). Token-at-a-time. `Prefill` loops `Forward`. Required members: `Forward`, `Prefill`, `TruncateTo`, `VocabSize`, `MaxSeqLen`, `ResetCache`. The KV cache is a float array per layer, grown with the sequence.
+- **Kernels**: first version uses the existing CPU matrix-vector path for F16 weights and the existing RMSNorm and RoPE primitives where they fit. No new kernels until the golden passes.
+- **Backends**: CPU only. `SupportedBackends` is set to the CPU backend, and `BackendLimitation` says the sub-norms exist only in this CPU pass.
+
+## Mutants (each must change the verdict)
+
+- M1: skip item 6 (no attention sub-norm).
+- M2: skip item 10 (no FFN sub-norm).
+- M3: NORM (interleaved) RoPE instead of NEOX (item 4).
+- M4: attention scale 1 instead of 1/sqrt(96) (item 5).
+
+## Steps
+
+- [x] 1. Read `bitnet.cpp`, the RoPE-type switch, `build_norm`, `build_lora_mm` and `build_inp_embd` (2026-11-29). Contracts above.
+- [x] 2. Scout, remote (2026-11-29): architecture `bitnet`, MIT, quant set listed, no weights downloaded for the scout.
+- [x] 3. Download of the f16 file to `H:\_models\bitnet_b1_58-large` (1.36 GiB), SHA-256 verified.
+- [x] 4. Metadata and tensors read (above). No `.scale` tensors; tied head.
+- [ ] 5. Descriptor (NotAdmitted, CPU only) registered; facts baseline regenerated; the architecture-literal ratchet test passes.
+- [ ] 6. `BitNetForwardPass` implementing contracts 1 to 13.
+- [ ] 7. Fast synthetic test: NEOX pairing, sub-norm placement, scale. A synthetic GGUF may lack a tokenizer (see the ModernBERT lesson); say so if it does.
+- [ ] 8. Golden: llama-server 36d818e16, CPU, on the f16 file, the same two cases as the other families (the Harwick passage and "The capital of France is"), teacher-forced. `Goldens/bitnet.golden.json`; `admit-arch --golden` verdict.
+- [ ] 9. Mutants M1 to M4 on the golden, each must change the verdict.
+- [ ] 10. Tokenizer: `Golden_TokenizerAgreesWithTheOracle` row for `bitnet` passes.
+- [ ] 11. Timed CPU runs (three runs, median) against llama-server, same threads, for the STATUS row.
+- [ ] 12. Admission only if both cases are Exact: descriptor flips to Admitted, STATUS row, `ArchitectureFacts` regenerated. Otherwise record the NearTie or Diverged result here and leave the descriptor NotAdmitted.
+- [ ] 13. Performance and DRY passes (CLAUDE.md rule 7) before the port counts as finished.
+
+## Open questions
+
+- The checkpoint of record is the f16 file. The quantised siblings are not planned.
+- The reference's behaviour on this file is float arithmetic; the golden will show whether our float path agrees. If it does not, check the reference before changing code (rule 8).
+
+## Log
+
+- 2026-11-29: plan opened. Steps 1 to 4 done. Checkpoint in `H:\_models\bitnet_b1_58-large`.
