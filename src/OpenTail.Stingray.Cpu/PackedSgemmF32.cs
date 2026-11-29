@@ -65,6 +65,31 @@ public static unsafe class PackedSgemmF32
         return dst;
     }
 
+    /// <summary>
+    /// <see cref="PackWeights"/> for a weight read through strides: output row <c>r</c> and input column <c>c</c> are
+    /// <c>src[r * rowStride + c * colStride]</c>. Lets a caller pack one head's K or V straight out of a fused QKV row
+    /// buffer, without first copying or transposing it. Same panel layout as <see cref="PackWeights"/>, so
+    /// <see cref="Gemm"/> sees the same values in the same order. Free with <see cref="NativeMemory.AlignedFree"/>.
+    /// </summary>
+    public static float* PackWeightsStrided(float* src, int n, int k, long rowStride, long colStride)
+    {
+        long count = PackedFloats(n, k);
+        var dst = (float*)NativeMemory.AlignedAlloc((nuint)(count * sizeof(float)), 64);
+        int panels = (n + Nr - 1) / Nr;
+        Parallel.For(0, panels, p =>
+        {
+            float* pd = dst + (long)p * k * Nr;
+            int c0 = p * Nr;
+            int valid = Math.Min(Nr, n - c0);
+            for (int kk = 0; kk < k; kk++)
+            {
+                float* row = pd + (long)kk * Nr;
+                for (int j = 0; j < Nr; j++)
+                    row[j] = j < valid ? src[(long)(c0 + j) * rowStride + (long)kk * colStride] : 0f;
+            }
+        });
+        return dst;
+    }
     public static void Gemm(float* output, float* input, float* packedW, float* bias, int m, int n, int k)
     {
         if (!IsSupported) throw new PlatformNotSupportedException("PackedSgemmF32 requires AVX2 and FMA.");

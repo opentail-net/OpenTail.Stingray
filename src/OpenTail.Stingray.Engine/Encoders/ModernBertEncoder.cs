@@ -323,18 +323,35 @@ public sealed unsafe class ModernBertEncoder : IDisposable
         var vt = ws.Vt;
         var s = ws.S;
         var oh = ws.Oh;
+        // With the packed GEMM, K and V are packed straight out of the QKV-layout buffers (PackWeightsStrided): no per-head
+        // copy and no transpose. Machines without AVX2+FMA keep the copy path (PackedLinearF32's plain fallback).
+        bool strided = PackedSgemmF32.IsSupported;
+        fixed (float* kp = k, vp = v, qhp = qh, sp = s, ohp = oh)
         for (int hh = 0; hh < nh; hh++)
         {
             for (int j = 0; j < n; j++)
-            {
                 q.AsSpan(j * h + hh * hd, hd).CopyTo(qh.AsSpan(j * hd, hd));
-                k.AsSpan(j * h + hh * hd, hd).CopyTo(kh.AsSpan(j * hd, hd));
-                for (int d = 0; d < hd; d++) vt[d * n + j] = v[j * h + hh * hd + d];
+            if (!strided)
+            {
+                for (int j = 0; j < n; j++)
+                {
+                    k.AsSpan(j * h + hh * hd, hd).CopyTo(kh.AsSpan(j * hd, hd));
+                    for (int d = 0; d < hd; d++) vt[d * n + j] = v[j * h + hh * hd + d];
+                }
             }
 
             // S[i, j] = q_i · k_j: the weight is K for this head, [n keys, hd], so the output is [n queries, n keys].
-            using (var keys = new PackedLinearF32(kh, null, n, hd))
-                keys.Forward(qh, s, n);
+            if (strided)
+            {
+                float* pk = PackedSgemmF32.PackWeightsStrided(kp + hh * hd, n, hd, h, 1);
+                try { PackedSgemmF32.Gemm(sp, qhp, pk, null, n, n, hd); }
+                finally { NativeMemory.AlignedFree(pk); }
+            }
+            else
+            {
+                using (var keys = new PackedLinearF32(kh, null, n, hd))
+                    keys.Forward(qh, s, n);
+            }
 
             for (int i = 0; i < n; i++)
             {
@@ -349,15 +366,23 @@ public sealed unsafe class ModernBertEncoder : IDisposable
                 row.Slice(hi).Clear();
             }
 
-            // ctx[i, d] = Σ_j p[i, j] · v[j, d]: the weight is Vᵀ, [hd, n keys], so the output is [n queries, hd].
-            using (var values = new PackedLinearF32(vt, null, hd, n))
-                values.Forward(s, oh, n);
+            // ctx[i, d] = Σ_j p[i, j] · v[j, d]: the weight is Vᵀ, [hd, n keys], element (d, j) = v[j * h + hh * hd + d].
+            if (strided)
+            {
+                float* pv = PackedSgemmF32.PackWeightsStrided(vp + hh * hd, hd, n, 1, h);
+                try { PackedSgemmF32.Gemm(ohp, sp, pv, null, n, hd, n); }
+                finally { NativeMemory.AlignedFree(pv); }
+            }
+            else
+            {
+                using (var values = new PackedLinearF32(vt, null, hd, n))
+                    values.Forward(s, oh, n);
+            }
 
             for (int j = 0; j < n; j++)
                 oh.AsSpan(j * hd, hd).CopyTo(ctx.AsSpan(j * h + hh * hd, hd));
         }
     }
-
     /// <summary>cos and sin of the NEOX angles, per (position, pair): angle = pos * base^(-2k/hd). Computed once per layer and shared by Q and K.</summary>
     private static (float[] Cos, float[] Sin) RopeTables(int n, int hd, float ropeBase)
     {
