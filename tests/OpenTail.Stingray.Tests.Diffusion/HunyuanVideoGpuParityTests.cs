@@ -16,17 +16,8 @@ public sealed class HunyuanVideoGpuParityTests : HeavyTestBase
     private readonly ITestOutputHelper _out;
     public HunyuanVideoGpuParityTests(ITestOutputHelper output) => _out = output;
 
-    private static string? FindCheckpoint()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            string p = Path.Combine(dir.FullName, "models", "hunyuanvideo", "hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors");
-            if (File.Exists(p)) return p;
-            dir = dir.Parent;
-        }
-        return null;
-    }
+    private static string? FindCheckpoint() =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.Find("hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors");
 
     [Fact]
     public void GpuBlocks_MatchCpu_OnRealFp8Checkpoint()
