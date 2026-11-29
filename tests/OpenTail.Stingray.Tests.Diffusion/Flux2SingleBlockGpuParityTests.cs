@@ -16,19 +16,8 @@ public sealed class Flux2SingleBlockGpuParityTests : HeavyTestBase
 {
     private const string ModelFileName = "flux2-dev-Q4_K_S.gguf";
 
-    private static string? FindModelPath()
-    {
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var p = Path.Combine(dir, "models", "_models", ModelFileName);
-            if (File.Exists(p)) return p;
-            var parent = Directory.GetParent(dir);
-            if (parent is null) break;
-            dir = parent.FullName;
-        }
-        return null;
-    }
+    private static string? FindModelPath() =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.Find(ModelFileName);
 
     private static VulkanBackend? TryCreateVulkan()
     {
