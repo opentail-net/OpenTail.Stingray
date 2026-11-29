@@ -57,8 +57,8 @@ Items 6 and 10 are the only non-standard operations. The engine's existing `_pos
 - [x] 2. Scout, remote (2026-11-29): architecture `bitnet`, MIT, quant set listed, no weights downloaded for the scout.
 - [x] 3. Download of the f16 file to `H:\_models\bitnet_b1_58-large` (1.36 GiB), SHA-256 verified.
 - [x] 4. Metadata and tensors read (above). No `.scale` tensors; tied head.
-- [ ] 5. Descriptor (NotAdmitted, CPU only) registered; facts baseline regenerated; the architecture-literal ratchet test passes.
-- [ ] 6. `BitNetForwardPass` implementing contracts 1 to 13.
+- [x] 5. Descriptor (NotAdmitted, CPU only) registered (`Architectures/BitNetArchitecture.cs`, `BuiltInArchitectures.cs`). Done 2026-11-29: `UsesNeoxRope = true` (the resolver sets NEOX from it, and the GGUF has no `rope.is_neox` override). `ArchitectureFacts.txt` regenerated with `STINGRAY_UPDATE_BASELINE=1` for the ratchet class: one new row, `bitnet|NotAdmitted|Dense|Cpu|...|neox=True`. `"bitnet"` removed from the by-name NEOX table in `ModelGraph.cs` (now descriptor-owned), so `ArchitectureLiterals.txt` is unchanged from HEAD.
+- [x] 6. `BitNetForwardPass` implementing contracts 1 to 13 (`Architectures/BitNetForwardPass.cs`, standalone CPU pass, float KV cache, token at a time). Done 2026-11-29: Release build of the CLI with 0 warnings and 0 errors. Not yet verified: the golden (step 8) and the synthetic test (step 7).
 - [ ] 7. Fast synthetic test: NEOX pairing, sub-norm placement, scale. A synthetic GGUF may lack a tokenizer (see the ModernBERT lesson); say so if it does.
 - [ ] 8. Golden: llama-server 36d818e16, CPU, on the f16 file, the same two cases as the other families (the Harwick passage and "The capital of France is"), teacher-forced. `Goldens/bitnet.golden.json`; `admit-arch --golden` verdict.
 - [ ] 9. Mutants M1 to M4 on the golden, each must change the verdict.
@@ -75,3 +75,4 @@ Items 6 and 10 are the only non-standard operations. The engine's existing `_pos
 ## Log
 
 - 2026-11-29: plan opened. Steps 1 to 4 done. Checkpoint in `H:\_models\bitnet_b1_58-large`.
+- 2026-11-29 (iteration 3): steps 5 and 6 written and built. Two compile fixes on the way: pointer fields are not allowed in records (CS8908), so `Mat` and `Layer` are plain structs; the loader helpers were renamed so they do not share a name with `Mat`. The full Core suite is running in the background; the golden follows.

@@ -80,6 +80,7 @@ internal static class BuiltInArchitectures
         // Ported, not verified (CLAUDE.md rule 14): refused until a real checkpoint is verified.
         yield return GlmDsaArchitecture.Descriptor;
         yield return Glm5NextArchitecture.Descriptor;
+        yield return BitNetArchitecture.Descriptor;
         yield return DiffusionGemmaArchitecture.Descriptor;
         yield return Qwen4ExpArchitecture.Descriptor;
         yield return DeepSeek41Architecture.Descriptor;
