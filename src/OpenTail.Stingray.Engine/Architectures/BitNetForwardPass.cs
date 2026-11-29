@@ -10,8 +10,11 @@ namespace OpenTail.Stingray.Engine;
 /// docs/2-coverage/2026-11-29-bitnet-port-plan.md. Per layer: RMS norm, separate Q/K/V (no bias), NEOX RoPE on Q and K, causal
 /// attention scaled by 1/sqrt(head_dim), an RMS norm of the attention context (<c>attn_sub_norm</c>) before the output projection,
 /// a residual, RMS norm, a SiLU-gated FFN, an RMS norm of the gated product (<c>ffn_sub_norm</c>) before <c>ffn_down</c>, a residual.
-/// The output head is the token embedding matrix (tied). Token at a time; <see cref="Prefill"/> loops <see cref="Forward"/>.
-/// Weights are read through the existing CPU kernels as they are stored (F16 here); no quantisation is added.
+/// The output head is the token embedding matrix (tied).
+/// Two projection paths, chosen by the number of rows (plan step 13): a single token (decode) reads the F16 weights as stored, which is
+/// bandwidth-efficient (F32 would read twice the bytes per token); a batch of tokens (prefill) uses a packed F32 copy of each weight
+/// (exact from F16), through the packed GEMM, which reuses every weight across the batch. The token lookup and the output head use the
+/// F16 table in both cases.
 /// </summary>
 internal sealed unsafe class BitNetForwardPass : IForwardPass
 {
@@ -28,17 +31,28 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         }
     }
 
+    /// <summary>A projection: the F16 weights as stored (single-token path) and their packed F32 copy (batched path).</summary>
+    private readonly struct Proj
+    {
+        public readonly Mat W;
+        public readonly PackedLinearF32 P;
+
+        public Proj(Mat w, PackedLinearF32 p)
+        {
+            W = w; P = p;
+        }
+    }
+
     private readonly struct Layer
     {
         public readonly float* AttnNorm, AttnSubNorm, FfnNorm, FfnSubNorm;
-        public readonly Mat Q, K, V, O, Gate, Up, Down;
+        public readonly Proj Q, K, V, O, Gate, Up, Down;
 
-        public Layer(float* AttnNorm, Mat Q, Mat K, Mat V, Mat O, float* AttnSubNorm,
-            float* FfnNorm, Mat Gate, Mat Up, Mat Down, float* FfnSubNorm)
+        public Layer(float* attnNorm, Proj q, Proj k, Proj v, Proj o, float* attnSubNorm,
+            float* ffnNorm, Proj gate, Proj up, Proj down, float* ffnSubNorm)
         {
-            this.AttnNorm = AttnNorm; this.AttnSubNorm = AttnSubNorm; this.FfnNorm = FfnNorm; this.FfnSubNorm = FfnSubNorm;
-            this.Q = Q; this.K = K; this.V = V; this.O = O;
-            this.Gate = Gate; this.Up = Up; this.Down = Down;
+            AttnNorm = attnNorm; AttnSubNorm = attnSubNorm; FfnNorm = ffnNorm; FfnSubNorm = ffnSubNorm;
+            Q = q; K = k; V = v; O = o; Gate = gate; Up = up; Down = down;
         }
     }
 
@@ -46,10 +60,12 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
     private readonly float _eps, _attnScale;
     private readonly float[] _invFreq;
     private readonly Layer[] _layers;
-    private readonly Mat _tokEmbd;
+    private readonly Mat _tokEmbd;               // F16 token table: the input lookup and the tied output head
     private readonly float* _outputNorm;
-    private readonly float* _kCache, _vCache;   // [layer][position][kvDim]
-    private readonly float* _x, _h, _q, _k, _v, _ctx, _ctxN, _attn, _h2, _gate, _up, _act, _actN, _down, _y, _scores, _logits;
+    private readonly float* _kCache, _vCache;    // [layer][position][kvDim]
+    // Batch scratch, sized for the longest sequence (maxSeq rows); only the first n rows are used per call.
+    private readonly float* _x, _h, _q, _k, _v, _ctx, _ctxN, _attn, _h2, _gate, _up, _act, _actN, _down, _y, _scores;
+    private readonly float* _logits;
     private readonly List<nint> _allocations = [];
     private int _len;
     private bool _disposed;
@@ -82,8 +98,7 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         _kvDim = _nHeadKv * _headDim;
         _attnScale = 1f / MathF.Sqrt(_headDim);
 
-        var tokEmbd = Need(gguf, "token_embd.weight");
-        _vocab = (int)tokEmbd.Dimensions[1];
+        _vocab = (int)Need(gguf, "token_embd.weight").Dimensions[1];
         _tokEmbd = LoadMat(gguf, "token_embd.weight", _vocab, _nEmbd);
 
         _maxSeq = Math.Min(requestedContext > 0 ? requestedContext : contextLength, contextLength);
@@ -99,25 +114,30 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         {
             string p = $"blk.{il}.";
             _layers[il] = new Layer(
-                AttnNorm: LoadVec(gguf, p + "attn_norm.weight", _nEmbd),
-                Q: LoadMat(gguf, p + "attn_q.weight", _nEmbd, _nEmbd),
-                K: LoadMat(gguf, p + "attn_k.weight", _kvDim, _nEmbd),
-                V: LoadMat(gguf, p + "attn_v.weight", _kvDim, _nEmbd),
-                O: LoadMat(gguf, p + "attn_output.weight", _nEmbd, _nEmbd),
-                AttnSubNorm: LoadVec(gguf, p + "attn_sub_norm.weight", _nEmbd),
-                FfnNorm: LoadVec(gguf, p + "ffn_norm.weight", _nEmbd),
-                Gate: LoadMat(gguf, p + "ffn_gate.weight", _nFf, _nEmbd),
-                Up: LoadMat(gguf, p + "ffn_up.weight", _nFf, _nEmbd),
-                Down: LoadMat(gguf, p + "ffn_down.weight", _nEmbd, _nFf),
-                FfnSubNorm: LoadVec(gguf, p + "ffn_sub_norm.weight", _nFf));
+                attnNorm: LoadVec(gguf, p + "attn_norm.weight", _nEmbd),
+                q: LoadProj(gguf, p + "attn_q.weight", _nEmbd, _nEmbd),
+                k: LoadProj(gguf, p + "attn_k.weight", _kvDim, _nEmbd),
+                v: LoadProj(gguf, p + "attn_v.weight", _kvDim, _nEmbd),
+                o: LoadProj(gguf, p + "attn_output.weight", _nEmbd, _nEmbd),
+                attnSubNorm: LoadVec(gguf, p + "attn_sub_norm.weight", _nEmbd),
+                ffnNorm: LoadVec(gguf, p + "ffn_norm.weight", _nEmbd),
+                gate: LoadProj(gguf, p + "ffn_gate.weight", _nFf, _nEmbd),
+                up: LoadProj(gguf, p + "ffn_up.weight", _nFf, _nEmbd),
+                down: LoadProj(gguf, p + "ffn_down.weight", _nEmbd, _nFf),
+                ffnSubNorm: LoadVec(gguf, p + "ffn_sub_norm.weight", _nFf));
         }
 
-        _kCache = Alloc((long)_nLayer * _maxSeq * _kvDim);
-        _vCache = Alloc((long)_nLayer * _maxSeq * _kvDim);
-        _x = Alloc(_nEmbd); _h = Alloc(_nEmbd); _q = Alloc(_nEmbd); _k = Alloc(_kvDim); _v = Alloc(_kvDim);
-        _ctx = Alloc(_nEmbd); _ctxN = Alloc(_nEmbd); _attn = Alloc(_nEmbd); _h2 = Alloc(_nEmbd);
-        _gate = Alloc(_nFf); _up = Alloc(_nFf); _act = Alloc(_nFf); _actN = Alloc(_nFf);
-        _down = Alloc(_nEmbd); _y = Alloc(_nEmbd); _scores = Alloc(_maxSeq); _logits = Alloc(_vocab);
+        _kCache = Alloc((long)_nLayer * _maxSeq * _kvDim, zero: true);
+        _vCache = Alloc((long)_nLayer * _maxSeq * _kvDim, zero: true);
+        long rows = _maxSeq;
+        _x = Alloc(rows * _nEmbd, zero: false); _h = Alloc(rows * _nEmbd, zero: false);
+        _q = Alloc(rows * _nEmbd, zero: false); _k = Alloc(rows * _kvDim, zero: false); _v = Alloc(rows * _kvDim, zero: false);
+        _ctx = Alloc(rows * _nEmbd, zero: false); _ctxN = Alloc(rows * _nEmbd, zero: false);
+        _attn = Alloc(rows * _nEmbd, zero: false); _h2 = Alloc(rows * _nEmbd, zero: false);
+        _gate = Alloc(rows * _nFf, zero: false); _up = Alloc(rows * _nFf, zero: false);
+        _act = Alloc(rows * _nFf, zero: false); _actN = Alloc(rows * _nFf, zero: false);
+        _down = Alloc(rows * _nEmbd, zero: false); _y = Alloc(_nEmbd, zero: false);
+        _scores = Alloc(_maxSeq, zero: false); _logits = Alloc(_vocab, zero: false);
     }
 
     public int VocabSize => _vocab;
@@ -131,70 +151,98 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
     {
         ArgumentNullException.ThrowIfNull(tokens);
         if (tokens.Count == 0) throw new ArgumentException("Prefill needs at least one token.", nameof(tokens));
-        ReadOnlySpan<float> last = default;
-        for (int i = 0; i < tokens.Count; i++)
-            last = Forward(tokens[i], startPos + i);
-        return last;
+        var batch = new int[tokens.Count];
+        for (int i = 0; i < batch.Length; i++) batch[i] = tokens[i];
+        return RunBatch(batch, startPos);
     }
 
-    public ReadOnlySpan<float> Forward(int token, int position)
+    public ReadOnlySpan<float> Forward(int token, int position) => RunBatch(new[] { token }, position);
+
+    /// <summary>One pass over <paramref name="tokens"/> at positions <paramref name="startPos"/>.. ; returns the logits of the last token.</summary>
+    private ReadOnlySpan<float> RunBatch(ReadOnlySpan<int> tokens, int startPos)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if ((uint)token >= (uint)_vocab) throw new ArgumentOutOfRangeException(nameof(token), $"Token {token} is outside the vocabulary ({_vocab}).");
-        if ((uint)position >= (uint)_maxSeq) throw new ArgumentOutOfRangeException(nameof(position), $"Position {position} is outside the context ({_maxSeq}).");
-        if (position > _len) throw new InvalidOperationException($"Position {position} skips ahead of the cache length {_len}.");
+        int n = tokens.Length, e = _nEmbd;
+        foreach (int tok in tokens)
+            if ((uint)tok >= (uint)_vocab) throw new ArgumentOutOfRangeException(nameof(tokens), $"Token {tok} is outside the vocabulary ({_vocab}).");
+        if (startPos < 0 || startPos + n > _maxSeq)
+            throw new ArgumentOutOfRangeException(nameof(startPos), $"Positions {startPos}..{startPos + n - 1} are outside the context ({_maxSeq}).");
+        if (startPos > _len) throw new InvalidOperationException($"Position {startPos} skips ahead of the cache length {_len}.");
 
-        long rowBytes = DTypeInfo.ByteSize(_nEmbd, _tokEmbd.Type);
-        Dequantize.ToFloat32(new ReadOnlySpan<byte>(_tokEmbd.Data + token * rowBytes, checked((int)rowBytes)),
-            new Span<float>(_x, _nEmbd), _tokEmbd.Type, _nEmbd);
+        long rowBytes = DTypeInfo.ByteSize(e, _tokEmbd.Type);
+        for (int t = 0; t < n; t++)
+            Dequantize.ToFloat32(new ReadOnlySpan<byte>(_tokEmbd.Data + tokens[t] * rowBytes, checked((int)rowBytes)),
+                new Span<float>(_x + (long)t * e, e), _tokEmbd.Type, e);
 
         for (int il = 0; il < _nLayer; il++)
-            LayerForward(il, position);
+            LayerBatch(il, startPos, n);
 
-        SimdKernels.RmsNorm(_y, _x, _outputNorm, _nEmbd, _eps);
-        SimdKernels.MatVec(_logits, _tokEmbd.Data, _y, _vocab, _nEmbd, _tokEmbd.Type);
-        _len = Math.Max(_len, position + 1);
+        SimdKernels.RmsNorm(_y, _x + (long)(n - 1) * e, _outputNorm, e, _eps);
+        SimdKernels.MatVec(_logits, _tokEmbd.Data, _y, _vocab, e, _tokEmbd.Type);
+        _len = Math.Max(_len, startPos + n);
         return new ReadOnlySpan<float>(_logits, _vocab);
     }
 
-    private void LayerForward(int il, int pos)
+    /// <summary>
+    /// <c>output[n, outDim] = input[n, inDim] · Wᵀ</c>. One row: the F16 weights as stored (decode). Several rows: the packed F32 GEMM
+    /// (prefill). Both are the same mathematical product; they differ only in float summation order.
+    /// </summary>
+    private static void Project(in Proj p, float* input, float* output, int outDim, int inDim, int n)
+    {
+        if (n == 1)
+            SimdKernels.MatVec(output, p.W.Data, input, outDim, inDim, p.W.Type);
+        else
+            p.P.Forward(new ReadOnlySpan<float>(input, n * inDim), new Span<float>(output, n * outDim), n);
+    }
+
+    private void LayerBatch(int il, int startPos, int n)
     {
         var L = _layers[il];
-        int e = _nEmbd;
+        int e = _nEmbd, ff = _nFf;
 
-        // Attention.
-        SimdKernels.RmsNorm(_h, _x, L.AttnNorm, e, _eps);
-        SimdKernels.MatVec(_q, L.Q.Data, _h, e, e, L.Q.Type);
-        SimdKernels.MatVec(_k, L.K.Data, _h, _kvDim, e, L.K.Type);
-        SimdKernels.MatVec(_v, L.V.Data, _h, _kvDim, e, L.V.Type);
-        ApplyRopeNeox(_q, _nHead, pos);
-        ApplyRopeNeox(_k, _nHeadKv, pos);
+        // Attention block.
+        for (int t = 0; t < n; t++)
+            SimdKernels.RmsNorm(_h + (long)t * e, _x + (long)t * e, L.AttnNorm, e, _eps);
+        Project(L.Q, _h, _q, e, e, n);
+        Project(L.K, _h, _k, _kvDim, e, n);
+        Project(L.V, _h, _v, _kvDim, e, n);
 
-        long rowOffset = ((long)il * _maxSeq + pos) * _kvDim;
-        new ReadOnlySpan<float>(_k, _kvDim).CopyTo(new Span<float>(_kCache + rowOffset, _kvDim));
-        new ReadOnlySpan<float>(_v, _kvDim).CopyTo(new Span<float>(_vCache + rowOffset, _kvDim));
+        for (int t = 0; t < n; t++)
+        {
+            int pos = startPos + t;
+            ApplyRopeNeox(_q + (long)t * e, _nHead, pos);
+            ApplyRopeNeox(_k + (long)t * _kvDim, _nHeadKv, pos);
+            long row = ((long)il * _maxSeq + pos) * _kvDim;
+            new ReadOnlySpan<float>(_k + (long)t * _kvDim, _kvDim).CopyTo(new Span<float>(_kCache + row, _kvDim));
+            new ReadOnlySpan<float>(_v + (long)t * _kvDim, _kvDim).CopyTo(new Span<float>(_vCache + row, _kvDim));
+        }
 
-        Attention(il, pos);
+        for (int t = 0; t < n; t++)
+            Attention(il, startPos + t, _q + (long)t * e, _ctx + (long)t * e);
 
         // attn_sub_norm sits between the attention context and the output projection (bitnet.cpp, attention block).
-        SimdKernels.RmsNorm(_ctxN, _ctx, L.AttnSubNorm, e, _eps);
-        SimdKernels.MatVec(_attn, L.O.Data, _ctxN, e, e, L.O.Type);
-        for (int i = 0; i < e; i++) _x[i] += _attn[i];   // ffn_inp = attention output + residual
+        for (int t = 0; t < n; t++)
+            SimdKernels.RmsNorm(_ctxN + (long)t * e, _ctx + (long)t * e, L.AttnSubNorm, e, _eps);
+        Project(L.O, _ctxN, _attn, e, e, n);
+        for (int i = 0; i < n * e; i++) _x[i] += _attn[i];   // ffn_inp = attention output + residual
 
         // Gated FFN.
-        SimdKernels.RmsNorm(_h2, _x, L.FfnNorm, e, _eps);
-        SimdKernels.MatVec(_gate, L.Gate.Data, _h2, _nFf, e, L.Gate.Type);
-        SimdKernels.MatVec(_up, L.Up.Data, _h2, _nFf, e, L.Up.Type);
-        for (int i = 0; i < _nFf; i++)
+        for (int t = 0; t < n; t++)
+            SimdKernels.RmsNorm(_h2 + (long)t * e, _x + (long)t * e, L.FfnNorm, e, _eps);
+        Project(L.Gate, _h2, _gate, ff, e, n);
+        Project(L.Up, _h2, _up, ff, e, n);
+        for (int i = 0; i < n * ff; i++)
             _act[i] = Silu(_gate[i]) * _up[i];
 
         // ffn_sub_norm sits between the gated product and ffn_down (bitnet.cpp, FFN block).
-        SimdKernels.RmsNorm(_actN, _act, L.FfnSubNorm, _nFf, _eps);
-        SimdKernels.MatVec(_down, L.Down.Data, _actN, e, _nFf, L.Down.Type);
-        for (int i = 0; i < e; i++) _x[i] += _down[i];
+        for (int t = 0; t < n; t++)
+            SimdKernels.RmsNorm(_actN + (long)t * ff, _act + (long)t * ff, L.FfnSubNorm, ff, _eps);
+        Project(L.Down, _actN, _down, e, ff, n);
+        for (int i = 0; i < n * e; i++) _x[i] += _down[i];
     }
 
-    private void Attention(int il, int pos)
+    /// <summary>Causal attention for one query row: keys and values at positions 0..<paramref name="pos"/> of this layer.</summary>
+    private void Attention(int il, int pos, float* q, float* outCtx)
     {
         int hd = _headDim, group = _nHead / _nHeadKv;
         float* kLayer = _kCache + (long)il * _maxSeq * _kvDim;
@@ -202,8 +250,8 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         for (int hh = 0; hh < _nHead; hh++)
         {
             int kvh = hh / group;
-            float* qh = _q + hh * hd;
-            float* outh = _ctx + hh * hd;
+            float* qh = q + hh * hd;
+            float* outh = outCtx + hh * hd;
 
             float maxScore = float.NegativeInfinity;
             for (int j = 0; j <= pos; j++)
@@ -259,16 +307,21 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
     {
         if (_disposed) return;
         _disposed = true;
+        foreach (var L in _layers)
+        {
+            foreach (var p in new[] { L.Q, L.K, L.V, L.O, L.Gate, L.Up, L.Down })
+                p.P.Dispose();
+        }
         foreach (nint p in _allocations)
             NativeMemory.AlignedFree((void*)p);
         _allocations.Clear();
         GC.SuppressFinalize(this);
     }
 
-    private float* Alloc(long count)
+    private float* Alloc(long count, bool zero)
     {
         var p = (float*)NativeMemory.AlignedAlloc((nuint)(count * sizeof(float)), 64);
-        new Span<float>(p, checked((int)count)).Clear();
+        if (zero) new Span<float>(p, checked((int)count)).Clear();
         _allocations.Add((nint)p);
         return p;
     }
@@ -282,6 +335,21 @@ internal sealed unsafe class BitNetForwardPass : IForwardPass
         if (t.Dimensions.Length < 2 || t.Dimensions[0] != cols || t.Dimensions[1] != rows)
             throw new InvalidDataException($"bitnet: tensor '{name}' has shape [{string.Join(", ", t.Dimensions)}], expected [{cols}, {rows}].");
         return new Mat(gguf.GetTensorDataPtr(t), t.DType, rows, cols);
+    }
+
+    /// <summary>A projection: its F16 weights as stored, and a packed F32 copy (exact dequantisation) for the batched path.</summary>
+    private static Proj LoadProj(GgufModel gguf, string name, int rows, int cols)
+    {
+        var m = LoadMat(gguf, name, rows, cols);
+        return new Proj(m, new PackedLinearF32(Dequant(m), null, rows, cols));
+    }
+
+    private static float[] Dequant(Mat m)
+    {
+        long count = (long)m.Rows * m.Cols;
+        var w = new float[count];
+        Dequantize.ToFloat32(new ReadOnlySpan<byte>(m.Data, checked((int)DTypeInfo.ByteSize(count, m.Type))), w, m.Type, count);
+        return w;
     }
 
     private static float* LoadVec(GgufModel gguf, string name, int length)
