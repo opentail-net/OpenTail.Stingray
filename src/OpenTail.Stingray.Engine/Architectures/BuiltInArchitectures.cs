@@ -16,6 +16,7 @@ internal static class BuiltInArchitectures
         yield return Lfm3Architecture.Descriptor;
         yield return LagunaArchitecture.Descriptor;
         yield return NemotronHMoeArchitecture.Descriptor;
+        yield return SeedOssArchitecture.Descriptor;
 
         yield return QwenArchitectures.Qwen;
         yield return QwenArchitectures.Qwen2;

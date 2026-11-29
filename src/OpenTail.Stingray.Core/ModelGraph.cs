@@ -836,7 +836,7 @@ public sealed record ModelHyperparams
         // GGUF architectures that have no descriptor (BERT-family embedding models, Dream, ...).
         bool isNeoxRope = arch switch
         {
-            "falcon-h1" or "grok" or "dbrx" or "bert" or "jina-bert-v3" or "modern-bert" or "nomic-bert" or "nomic-bert-moe" or "eurobert" or "qwen3vlmoe" or "dream" or "qwen3-tts" or "llada-moe" or "rnd1" or "plamo" or "plamo2" or "gemma-embedding" or "openelm" or "nemotron" or "exaone-moe" or "dots1" or "seed_oss" or "grovemoe" or "minimax-m2" or "cogvlm" or "pangu-embedded" or "qwen3next" or "step35" => true,
+            "falcon-h1" or "grok" or "dbrx" or "bert" or "jina-bert-v3" or "modern-bert" or "nomic-bert" or "nomic-bert-moe" or "eurobert" or "qwen3vlmoe" or "dream" or "qwen3-tts" or "llada-moe" or "rnd1" or "plamo" or "plamo2" or "gemma-embedding" or "openelm" or "nemotron" or "exaone-moe" or "dots1" or "grovemoe" or "minimax-m2" or "cogvlm" or "pangu-embedded" or "qwen3next" or "step35" => true,
             _ => false,
         };
         // Real, per-checkpoint override: some checkpoints declaring a standard architecture
