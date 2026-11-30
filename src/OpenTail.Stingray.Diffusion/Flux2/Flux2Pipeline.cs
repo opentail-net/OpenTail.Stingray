@@ -40,6 +40,8 @@ public sealed class Flux2Pipeline : IDisposable
     private readonly Flux2KleinTextEncoder? _kleinEncoder;
     private bool _disposed;
 
+    private static float[]? s_diagPrevVelocity;
+
     public bool IsDisposed => _disposed;
     public Flux2Params Params => _params;
 
@@ -262,7 +264,9 @@ public sealed class Flux2Pipeline : IDisposable
                 // truncate the trunk: layers 30-39 are never loaded or run.
                 hp = hp with { NumLayers = Math.Min(hp.NumLayers, Flux2TextConditioning.TapLayers.Max() + 1) };
                 var tokenizer = GgufTokenizer.FromGgufModel(mistralModel);
-                if (_ditBackend is VulkanBackend vb)
+                // Diagnostic switch (opt-in): keep the Mistral text encoder on the CPU even when the DiT runs on Vulkan.
+                bool textOnGpu = _ditBackend is VulkanBackend && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_TEXT_ON_CPU") != "1";
+                if (textOnGpu && _ditBackend is VulkanBackend vb)
                 {
                     using var mistralForward = new Engine.GpuForwardPass(mistralModel, vb, hp, maxContextLength: 512);
                     (txtEmbeds, nTxt) = Flux2TextConditioning.Encode(mistralForward, tokenizer, request.Prompt);
@@ -348,6 +352,24 @@ public sealed class Flux2Pipeline : IDisposable
                             t * 1000.0f, request.Guidance,
                             _ditBackend);
 
+                        if (Environment.GetEnvironmentVariable("STINGRAY_FLUX2_STEP_LOG") == "1")
+                        {
+                            // Diagnostic (opt-in): per-step scalars for locating where a multi-step run leaves the expected range.
+                            double lr = 0, vr = 0, vm = 0;
+                            foreach (float x in targetLatent) lr += (double)x * x;
+                            foreach (float x in v) { vr += (double)x * x; vm += x; }
+                            vm /= v.Length;
+                            double vs = 0;
+                            foreach (float x in v) vs += (x - vm) * (x - vm);
+                            double dotPrev = 0, nPrev = 0, nCur = 0;
+                            if (s_diagPrevVelocity is not null && s_diagPrevVelocity.Length == v.Length)
+                            {
+                                for (int q = 0; q < v.Length; q++) { dotPrev += (double)v[q] * s_diagPrevVelocity[q]; nPrev += (double)s_diagPrevVelocity[q] * s_diagPrevVelocity[q]; nCur += (double)v[q] * v[q]; }
+                            }
+                            double cosPrev = nPrev > 0 ? dotPrev / (Math.Sqrt(nPrev) * Math.Sqrt(nCur)) : double.NaN;
+                            s_diagPrevVelocity = (float[])v.Clone();
+                            Console.WriteLine($"[Flux2Step] step {step} t={t:F4} next={nextT:F4} dt={dt:F4} latentRms={Math.Sqrt(lr / targetLatent.Length):F4} velRms={Math.Sqrt(vr / v.Length):F4} velMean={vm:F5} velStd={Math.Sqrt(vs / v.Length):F4} cosToPrevVel={cosPrev:F4}");
+                        }
                         for (int i = 0; i < targetLatent.Length; i++)
                         {
                             targetLatent[i] += dt * v[i];
@@ -401,6 +423,17 @@ public sealed class Flux2Pipeline : IDisposable
                         t * 1000.0f, request.Guidance,
                         _ditBackend);
 
+                    if (Environment.GetEnvironmentVariable("STINGRAY_FLUX2_STEP_LOG") == "1")
+                    {
+                        // Diagnostic (opt-in): per-step scalars for locating where a multi-step run leaves the expected range.
+                        double lr = 0, vr = 0, vm = 0;
+                        foreach (float x in targetLatent) lr += (double)x * x;
+                        foreach (float x in v) { vr += (double)x * x; vm += x; }
+                        vm /= v.Length;
+                        double vs = 0;
+                        foreach (float x in v) vs += (x - vm) * (x - vm);
+                        Console.WriteLine($"[Flux2Step] step {step} t={t:F4} next={nextT:F4} dt={dt:F4} latentRms={Math.Sqrt(lr / targetLatent.Length):F4} velRms={Math.Sqrt(vr / v.Length):F4} velMean={vm:F5} velStd={Math.Sqrt(vs / v.Length):F4}");
+                    }
                     for (int i = 0; i < targetLatent.Length; i++)
                     {
                         targetLatent[i] += dt * v[i];

@@ -83,6 +83,10 @@ public sealed class Flux2KleinEndToEndTests : HeavyTestBase
         => Run(size: 64, steps: 2, vulkan: false, outFile: "klein_smoke_64_cpu.png");
 
     [Fact]
+    public void Klein_RealWeights_512_4Steps_Cpu()
+        => Run(size: 512, steps: 4, vulkan: false, outFile: "klein_512_4steps_cpu.png");
+
+    [Fact]
     public void Klein_RealWeights_512_4Steps_Vulkan()
         => Run(size: 512, steps: 4, vulkan: true, outFile: "klein_512_4steps_vulkan.png");
 }

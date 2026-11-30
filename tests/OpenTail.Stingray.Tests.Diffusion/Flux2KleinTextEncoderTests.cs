@@ -92,4 +92,16 @@ public sealed class Flux2KleinTextEncoderTests : HeavyTestBase
         Log($"[KleinTextEncoder] real rows padded vs unpadded: max abs diff {maxDiff:G6}, max abs value {maxAbs:G6}, relative {relative:G4}");
         Assert.True(relative < 1e-3f, $"real-token rows depend on padding: relative diff {relative}");
     }
+    // The encoder is a causal LM. After a question and the assistant turn, its next-token distribution should be
+    // plausible English, so this checks the forward pass without any reference implementation.
+    [Fact]
+    public void Klein_TextEncoder_PredictsPlausibleNextTokens()
+    {
+        var dirs = FindKleinDirs();
+        Assert.SkipUnless(dirs is not null, "FLUX.2 Klein text_encoder/tokenizer not found in any _models folder");
+        using var enc = new Flux2KleinTextEncoder(dirs!.Value.TextEncoderDir, dirs.Value.TokenizerDir);
+        var top = enc.PredictNextTokens("What is the capital of France?", 10);
+        foreach (var (id, text, logit) in top) Log($"[KleinTextEncoder] next token {id} '{text}' logit {logit:F2}");
+        Assert.Contains(top, c => c.Text.Trim() == "The" || c.Text.Trim() == "Paris");
+    }
 }

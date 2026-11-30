@@ -28,6 +28,7 @@ public sealed class Flux2KleinTextEncoder : IDisposable
     public const int MaxSequenceLength = 512;
     public const int Hidden = 2560;
     public const int Layers = 36;
+    public const int Vocab = 151936;
     public const int QueryHeads = 32;
     public const int KvHeads = 8;
     public const int HeadDim = 128;
@@ -87,8 +88,44 @@ public sealed class Flux2KleinTextEncoder : IDisposable
     public float[] Encode(string prompt, int maxLength = MaxSequenceLength)
     {
         int[] ids = Tokenize(prompt, maxLength);
+        float[][] taps = RunLayers(ids, maxLength, out _);
+        var result = new float[maxLength * OutDim];
+        for (int t = 0; t < maxLength; t++)
+            for (int ti = 0; ti < TapHiddenStates.Length; ti++)
+                Array.Copy(taps[ti], t * Hidden, result, t * OutDim + ti * Hidden, Hidden);
+        return result;
+    }
+
+    /// <summary>
+    /// Diagnostic: the <paramref name="k"/> most likely next tokens after the rendered prompt, from the final RMSNorm and
+    /// the tied embedding at the last real position. A correct causal LM continues the prompt plausibly, so this checks
+    /// the forward pass without any reference implementation.
+    /// </summary>
+    public (int Id, string Text, float Logit)[] PredictNextTokens(string prompt, int k)
+    {
+        int[] ids = Tokenize(prompt);
+        RunLayers(ids, MaxSequenceLength, out float[] normed);
+        float[] embed = _embedTable.Value;
+        var logits = new float[Vocab];
+        for (int v = 0; v < Vocab; v++)
+        {
+            float s = 0f;
+            int b = v * Hidden;
+            for (int d = 0; d < Hidden; d++) s += normed[d] * embed[b + d];
+            logits[v] = s;
+        }
+        return Enumerable.Range(0, Vocab)
+            .OrderByDescending(v => logits[v])
+            .Take(k)
+            .Select(v => (v, _tokenizer.Decode(new[] { v }), logits[v]))
+            .ToArray();
+    }
+
+    /// <summary>Runs the 36 layers. Returns the three tapped layer outputs (before the final norm) and the final-normed
+    /// row at the last real position.</summary>
+    private float[][] RunLayers(int[] ids, int len, out float[] lastNormed)
+    {
         int realCount = ids.Length;
-        int len = maxLength;
 
         var tokens = new int[len];
         for (int t = 0; t < len; t++) tokens[t] = t < realCount ? ids[t] : PadTokenId;
@@ -106,13 +143,11 @@ public sealed class Flux2KleinTextEncoder : IDisposable
                 if (TapHiddenStates[ti] == layer + 1) taps[ti] = x;
         }
 
-        var result = new float[len * OutDim];
-        for (int t = 0; t < len; t++)
-            for (int ti = 0; ti < TapHiddenStates.Length; ti++)
-                Array.Copy(taps[ti], t * Hidden, result, t * OutDim + ti * Hidden, Hidden);
-        return result;
+        var lastRow = new float[Hidden];
+        Array.Copy(x, (realCount - 1) * Hidden, lastRow, 0, Hidden);
+        lastNormed = RmsNormRows(lastRow, 1, Hidden, _weights.ReadF32("model.norm.weight"));
+        return taps;
     }
-
     private float[] DecoderLayer(float[] x, int layer, int len, int realCount)
     {
         string p = $"model.layers.{layer}.";
