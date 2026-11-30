@@ -29,7 +29,7 @@ public sealed class SdxlBaseGenerateTests : HeavyTestBase
         Console.WriteLine(s);
     }
 
-    private void Run(string label, string fileName, string outFile, bool vulkan, int size = 512, int seed = 42)
+    private void Run(string label, string fileName, string outFile, bool vulkan, int size = 512, int seed = 42, int steps = 20, float guidance = 7.5f)
     {
         string? modelPath = ModelLocator.FindDeep(fileName);
         Assert.SkipUnless(modelPath is not null, $"{fileName} not found in any _models folder");
@@ -46,10 +46,10 @@ public sealed class SdxlBaseGenerateTests : HeavyTestBase
 
             string outputPath = Path.Combine(Path.GetTempPath(), outFile);
             var swGen = Stopwatch.StartNew();
-            pipeline.Generate(prompt: Prompt, negativePrompt: "", width: size, height: size, steps: 20,
-                guidance: 7.5f, seed: seed, outputPath: outputPath);
+            pipeline.Generate(prompt: Prompt, negativePrompt: "", width: size, height: size, steps: steps,
+                guidance: guidance, seed: seed, outputPath: outputPath);
             swGen.Stop();
-            Log($"[SdxlGen {label}] pipeline.Generate ({size}x{size}, 20 steps, CFG 7.5, seed {seed}) took {swGen.Elapsed.TotalSeconds:F1} s");
+            Log($"[SdxlGen {label}] pipeline.Generate ({size}x{size}, {steps} steps, CFG {guidance}, seed {seed}) took {swGen.Elapsed.TotalSeconds:F1} s");
             Assert.True(File.Exists(outputPath), $"expected output at {outputPath}");
         }
         finally
@@ -60,7 +60,7 @@ public sealed class SdxlBaseGenerateTests : HeavyTestBase
 
     [Fact]
     public void SdxlBase_Vulkan_512_20Steps()
-        => Run("base vulkan", BaseFile, "sdxl_base_vulkan_verify.png", vulkan: true);
+        => Run("base vulkan", BaseFile, "sdxl_base_vulkan_512_seed42.png", vulkan: true);
 
     [Fact]
     public void SdxlBase_Vulkan_1024_20Steps()
@@ -75,8 +75,36 @@ public sealed class SdxlBaseGenerateTests : HeavyTestBase
         => Run("base vulkan 512 seed2", BaseFile, "sdxl_base_vulkan_512_seed2.png", vulkan: true, size: 512, seed: 2);
 
     [Fact]
+    public void SdxlBase_Vulkan_512_Steps2()
+        => Run("base vulkan 512 2 steps", BaseFile, "sdxl_base_vulkan_512_steps2.png", vulkan: true, size: 512, steps: 2);
+
+    [Fact]
+    public void SdxlBase_Cpu_512_Steps2()
+        => Run("base cpu 512 2 steps", BaseFile, "sdxl_base_cpu_512_steps2.png", vulkan: false, size: 512, steps: 2);
+
+    [Fact]
+    public void SdxlBase_Vulkan_512_Steps4()
+        => Run("base vulkan 512 4 steps", BaseFile, "sdxl_base_vulkan_512_steps4.png", vulkan: true, size: 512, steps: 4);
+
+    [Fact]
+    public void SdxlBase_Cpu_512_Steps4()
+        => Run("base cpu 512 4 steps", BaseFile, "sdxl_base_cpu_512_steps4.png", vulkan: false, size: 512, steps: 4);
+
+    [Fact]
+    public void SdxlBase_Cpu_512_Steps4_GuidancePlus2e4()
+        => Run("base cpu 512 4 steps guidance+2e-4", BaseFile, "sdxl_base_cpu_512_steps4_g2e4.png", vulkan: false, size: 512, steps: 4, guidance: 7.5002f);
+
+    [Fact]
     public void SdxlBase_Cpu_512_20Steps()
         => Run("base cpu", BaseFile, "sdxl_base_cpu_verify.png", vulkan: false);
+
+    [Fact]
+    public void SdxlBase_Cpu_1024_20Steps()
+        => Run("base cpu 1024", BaseFile, "sdxl_base_cpu_1024_verify.png", vulkan: false, size: 1024);
+
+    [Fact]
+    public void RealVisXL5_Vulkan_1024_20Steps()
+        => Run("realvis vulkan 1024", RealVisFile, "realvisxl5_vulkan_1024_verify.png", vulkan: true, size: 1024);
 
     [Fact]
     public void RealVisXL5_Vulkan_512_20Steps()
