@@ -10510,6 +10510,166 @@ internal static class Shaders
         """;
 
     /// <summary>
+    /// Head-dim-64 tiled attention, FP16 Q/K/V storage, with 32-key tiles (BC=32). Each thread scores 8 keys of its row, and the
+    /// softmax runs over the 4 threads of each row through shared partial maxima and sums. Four barriers per 32 keys (the
+    /// 16-key kernel above needs three per 16). Same bindings, push constants and dispatch as MultiHeadAttentionTiled64_FP16.
+    /// Selected with STINGRAY_MHA64_VARIANT=bc32 for A/B measurement.
+    /// </summary>
+    internal const string MultiHeadAttentionTiled64_FP16_BC32 = """
+        #version 450
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : require
+        #extension GL_EXT_control_flow_attributes : enable
+
+        #define HEAD_DIM   64
+        #define BR         32
+        #define BC         32
+
+        const float NEG_INF = -3.402823466e+38;
+
+        layout(std430, binding = 0) readonly  buffer QVec { f16vec4 q_vec[]; };
+        layout(std430, binding = 1) readonly  buffer KVec { f16vec4 k_vec[]; };
+        layout(std430, binding = 2) readonly  buffer VVec { f16vec4 v_vec[]; };
+        layout(std430, binding = 3) writeonly buffer OVec { vec4    o_vec[]; };
+
+        layout(push_constant) uniform Params {
+            uint qSeq;
+            uint kvSeq;
+            uint numHeads;
+            float scale;
+        } p;
+
+        shared f16vec4 q_tile[BR * 16];
+        shared f16vec4 k_tile[BC * 16];
+        shared f16vec4 v_tile[BC * 16];
+        shared float score_tile[BR * BC];
+        shared float part_max[BR * 4];
+        shared float part_sum[BR * 4];
+        shared float row_m[BR];
+        shared float row_l[BR];
+
+        layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+        void main() {
+            const uint tid = gl_LocalInvocationIndex;
+            const uint qr = tid >> 2;
+            const uint sub = tid & 3u;
+            const uint kc = sub * 8u;
+            const uint q_row = gl_WorkGroupID.x * BR + qr;
+
+            const uint h = gl_WorkGroupID.z;
+            const uint headVecOff = (h * HEAD_DIM) >> 2;
+            const uint dimVec = (p.numHeads * HEAD_DIM) >> 2;
+
+            [[unroll]] for (uint p_load = 0u; p_load < 4u; ++p_load) {
+                uint idx = tid + p_load * 128u;
+                uint r = idx >> 4;
+                uint d = idx & 15u;
+                uint globalQ = gl_WorkGroupID.x * BR + r;
+                if (globalQ < p.qSeq) {
+                    q_tile[idx] = q_vec[globalQ * dimVec + headVecOff + d];
+                } else {
+                    q_tile[idx] = f16vec4(0.0);
+                }
+            }
+
+            if (tid < BR) {
+                row_m[tid] = NEG_INF;
+                row_l[tid] = 0.0;
+            }
+            barrier();
+
+            vec4 acc0 = vec4(0.0), acc1 = vec4(0.0), acc2 = vec4(0.0), acc3 = vec4(0.0);
+            bool q_valid = (q_row < p.qSeq);
+
+            for (uint tile_base = 0u; tile_base < p.kvSeq; tile_base += BC) {
+                // 1. K and V tile: BC * 16 vec4 each, 4 loads per thread.
+                [[unroll]] for (uint p_load = 0u; p_load < 4u; ++p_load) {
+                    uint idx = tid + p_load * 128u;
+                    uint r = idx >> 4;
+                    uint d = idx & 15u;
+                    uint globalK = tile_base + r;
+                    if (globalK < p.kvSeq) {
+                        k_tile[idx] = k_vec[globalK * dimVec + headVecOff + d];
+                        v_tile[idx] = v_vec[globalK * dimVec + headVecOff + d];
+                    } else {
+                        k_tile[idx] = f16vec4(0.0);
+                        v_tile[idx] = f16vec4(0.0);
+                    }
+                }
+                barrier(); // [1]
+
+                // 2. Scores for this thread's 8 keys of row qr; local maximum for the row.
+                float s[8];
+                [[unroll]] for (uint i = 0u; i < 8u; ++i) s[i] = 0.0;
+                if (q_valid) {
+                    [[unroll]] for (uint d = 0u; d < 16u; ++d) {
+                        vec4 q_val = vec4(q_tile[qr * 16u + d]);
+                        [[unroll]] for (uint i = 0u; i < 8u; ++i) {
+                            s[i] += dot(q_val, vec4(k_tile[(kc + i) * 16u + d]));
+                        }
+                    }
+                }
+                float lmax = NEG_INF;
+                [[unroll]] for (uint i = 0u; i < 8u; ++i) {
+                    float sc = (tile_base + kc + i < p.kvSeq) ? s[i] * p.scale : NEG_INF;
+                    score_tile[qr * BC + kc + i] = sc;
+                    lmax = max(lmax, sc);
+                }
+                part_max[qr * 4u + sub] = lmax;
+                barrier(); // [2]
+
+                // 3. Row maximum over the 4 partials; probabilities for own 8 keys; partial sums.
+                float m_old = row_m[qr];
+                float tile_max = max(max(part_max[qr * 4u + 0u], part_max[qr * 4u + 1u]),
+                                     max(part_max[qr * 4u + 2u], part_max[qr * 4u + 3u]));
+                float m_new = max(m_old, tile_max);
+                float alpha = exp(m_old - m_new);
+                float ls = 0.0;
+                [[unroll]] for (uint i = 0u; i < 8u; ++i) {
+                    float sc = score_tile[qr * BC + kc + i];
+                    float prob = (sc > NEG_INF * 0.5) ? exp(sc - m_new) : 0.0;
+                    score_tile[qr * BC + kc + i] = prob;
+                    ls += prob;
+                }
+                part_sum[qr * 4u + sub] = ls;
+                barrier(); // [3]
+
+                // 4. One thread per row updates the running max and sum; every thread accumulates P * V for its 4 vec4 outputs.
+                if (sub == 0u && q_valid) {
+                    float l_sum = part_sum[qr * 4u + 0u] + part_sum[qr * 4u + 1u]
+                                + part_sum[qr * 4u + 2u] + part_sum[qr * 4u + 3u];
+                    row_l[qr] = row_l[qr] * alpha + l_sum;
+                    row_m[qr] = m_new;
+                }
+                if (q_valid) {
+                    acc0 *= alpha; acc1 *= alpha; acc2 *= alpha; acc3 *= alpha;
+                    uint d_chunk = sub * 4u;
+                    [[unroll]] for (uint k = 0u; k < BC; ++k) {
+                        float prob = score_tile[qr * BC + k];
+                        uint v_base = k * 16u + d_chunk;
+                        acc0 += prob * vec4(v_tile[v_base + 0u]);
+                        acc1 += prob * vec4(v_tile[v_base + 1u]);
+                        acc2 += prob * vec4(v_tile[v_base + 2u]);
+                        acc3 += prob * vec4(v_tile[v_base + 3u]);
+                    }
+                }
+                barrier(); // [4]
+            }
+
+            if (q_valid) {
+                float l = row_l[qr];
+                float invL = (l > 0.0) ? (1.0 / l) : 0.0;
+                uint outBase = q_row * dimVec + headVecOff + sub * 4u;
+                o_vec[outBase + 0u] = acc0 * invL;
+                o_vec[outBase + 1u] = acc1 * invL;
+                o_vec[outBase + 2u] = acc2 * invL;
+                o_vec[outBase + 3u] = acc3 * invL;
+            }
+        }
+        """;
+
+    /// <summary>
     /// Vectorized cast from Float32 to Float16 (vec4 -> f16vec4).
     /// One workgroup of 256 threads converts 1024 floats (256 vec4s) in one pass.
     /// </summary>

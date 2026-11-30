@@ -1937,6 +1937,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _multiHeadAttentionPipeline;
     private ComputePipeline? _multiHeadAttentionTiledPipeline;
     private ComputePipeline? _multiHeadAttentionTiled64FP16Pipeline;
+    // A/B experiment (STINGRAY_MHA64_VARIANT=bc32): the 32-key-tile head-64 FP16 kernel. Off by default.
+    private static readonly bool s_mha64Bc32 = Environment.GetEnvironmentVariable("STINGRAY_MHA64_VARIANT") == "bc32";
+    private ComputePipeline? _multiHeadAttentionTiled64Bc32Pipeline;
     private ComputePipeline? _castF32ToF16Pipeline;
     private ComputePipeline? _multiHeadAttentionTiled40Pipeline;
     private ComputePipeline? _multiHeadAttentionTiled40Br32Pipeline;
@@ -4642,7 +4645,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
             if (HasShaderFloat16Int8 && Has16BitStorage && Environment.GetEnvironmentVariable("STINGRAY_FORCE_MHA64_F32") != "1")
             {
-                _multiHeadAttentionTiled64FP16Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams));
+                var fp16Pipe = s_mha64Bc32
+                    ? (_multiHeadAttentionTiled64Bc32Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16_BC32, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams)))
+                    : (_multiHeadAttentionTiled64FP16Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams)));
 
                 Tensor qF16 = (q.DType == DType.Float16) ? q : EnsureMhaScratch(ref _mhaScratchQ, ref _mhaScratchQBytes, q.ElementCount);
                 if (q.DType != DType.Float16) CastF32ToF16(q, qF16);
@@ -4653,7 +4658,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 Tensor vF16 = (v.DType == DType.Float16) ? v : EnsureMhaScratch(ref _mhaScratchV, ref _mhaScratchVBytes, v.ElementCount);
                 if (v.DType != DType.Float16) CastF32ToF16(v, vF16);
 
-                DispatchOrRecord(_multiHeadAttentionTiled64FP16Pipeline, [GetBuffer(qF16), GetBuffer(kF16), GetBuffer(vF16), GetBuffer(output)], groupsX, &p, 1u, (uint)numHeads);
+                DispatchOrRecord(fp16Pipe, [GetBuffer(qF16), GetBuffer(kF16), GetBuffer(vF16), GetBuffer(output)], groupsX, &p, 1u, (uint)numHeads);
             }
             else
             {
@@ -5611,6 +5616,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _multiHeadAttentionPipeline?.Dispose();
         _multiHeadAttentionTiledPipeline?.Dispose();
         _multiHeadAttentionTiled64FP16Pipeline?.Dispose();
+        _multiHeadAttentionTiled64Bc32Pipeline?.Dispose();
         _castF32ToF16Pipeline?.Dispose();
         _multiHeadAttentionTiled40Pipeline?.Dispose();
         _multiHeadAttentionTiled40Br32Pipeline?.Dispose();
