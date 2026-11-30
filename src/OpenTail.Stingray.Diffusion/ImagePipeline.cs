@@ -176,6 +176,8 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
 
         // ── 3. Sample initial noise ───────────────────────────────────────
         var noise = EulerFlowScheduler.SampleNoise(latC * latH * latW, seed);
+        // Parity hook: STINGRAY_FLUX_INJECT_NOISE_PATH replaces our RNG noise with a reference's (no-op unless set).
+        DiffusionParityHooks.TryLoadNoise("STINGRAY_FLUX_INJECT_NOISE_PATH", noise);
 
         // Pack noise into patch sequence
         var noisePacked = EulerFlowScheduler.PackLatent(noise, latC, latH, latW, _params.PatchSize);
