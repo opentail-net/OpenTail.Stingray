@@ -121,6 +121,9 @@ public sealed class Flux2KleinTextEncoder : IDisposable
             .ToArray();
     }
 
+    /// <summary>Decodes one token id to its text (diagnostics).</summary>
+    public string Decode(int tokenId) => _tokenizer.Decode(new[] { tokenId });
+
     /// <summary>Runs the 36 layers. Returns the three tapped layer outputs (before the final norm) and the final-normed
     /// row at the last real position.</summary>
     private float[][] RunLayers(int[] ids, int len, out float[] lastNormed)
@@ -139,8 +142,10 @@ public sealed class Flux2KleinTextEncoder : IDisposable
         for (int layer = 0; layer < Layers; layer++)
         {
             x = DecoderLayer(x, layer, len, realCount);
+            // DecoderLayer updates x in place and returns it, so a tap must be a copy: storing the reference would leave every
+            // tap holding the final layer's values.
             for (int ti = 0; ti < TapHiddenStates.Length; ti++)
-                if (TapHiddenStates[ti] == layer + 1) taps[ti] = x;
+                if (TapHiddenStates[ti] == layer + 1) taps[ti] = (float[])x.Clone();
         }
 
         var lastRow = new float[Hidden];

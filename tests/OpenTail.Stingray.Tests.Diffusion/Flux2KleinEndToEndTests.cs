@@ -25,6 +25,20 @@ public sealed class Flux2KleinEndToEndTests : HeavyTestBase
         Console.WriteLine(s);
     }
 
+    private static string? FindRepoPath(params string[] parts)
+    {
+        var dir = Directory.GetCurrentDirectory();
+        for (int i = 0; i < 8; i++)
+        {
+            var p = Path.Combine([dir, .. parts]);
+            if (File.Exists(p) || Directory.Exists(p)) return p;
+            var parent = Directory.GetParent(dir);
+            if (parent is null) break;
+            dir = parent.FullName;
+        }
+        return null;
+    }
+
     private static (string Dit, string TextEncoder, string Tokenizer, string Vae)? FindKlein()
     {
         string? dit = ModelLocator.FindDeep("flux-2-klein-4b.safetensors");
@@ -89,4 +103,76 @@ public sealed class Flux2KleinEndToEndTests : HeavyTestBase
     [Fact]
     public void Klein_RealWeights_512_4Steps_Vulkan()
         => Run(size: 512, steps: 4, vulkan: true, outFile: "klein_512_4steps_vulkan.png");
+    // Golden-noise control: the sd.cpp fixture's noise (seed 42, 256 squared), so the result can be compared with sd-cli's
+    // four-step Klein image from the same seed. Per-step log enabled.
+    [Fact]
+    public void Klein_RealWeights_256_4Steps_Cpu_GoldenNoise()
+    {
+        var files = FindKlein();
+        Assert.SkipUnless(files is not null, "FLUX.2 Klein checkpoint folder not found in any _models folder");
+        string? golden = FindRepoPath("tests", "OpenTail.Stingray.Tests.Diffusion", "TestData", "Flux2SdCppGolden");
+        Assert.SkipUnless(golden is not null, "sd.cpp golden fixture not found");
+
+        string outputPath = Path.Combine(Path.GetTempPath(), "klein_256_4steps_golden_cpu.png");
+        Environment.SetEnvironmentVariable("STINGRAY_FLUX2_INJECT_NOISE_PATH", Path.Combine(golden!, "noise.f32"));
+        Environment.SetEnvironmentVariable("STINGRAY_FLUX2_STEP_LOG", "1");
+        try
+        {
+            using var pipeline = Flux2Pipeline.LoadKlein(files!.Value.Dit, files.Value.TextEncoder, files.Value.Tokenizer, files.Value.Vae);
+            pipeline.Generate(new Flux2GenerationRequest
+            {
+                Prompt = Prompt,
+                Width = 256,
+                Height = 256,
+                Steps = 4,
+                Guidance = 1f,
+                Seed = 42,
+                OutputPath = outputPath,
+            });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STINGRAY_FLUX2_INJECT_NOISE_PATH", null);
+            Environment.SetEnvironmentVariable("STINGRAY_FLUX2_STEP_LOG", null);
+        }
+        Assert.True(File.Exists(outputPath), $"expected output at {outputPath}");
+    }
+    // Time-sensitivity control for the Klein DiT: the same latent and text at timesteps 1000 and 700. A DiT that uses its
+    // timestep changes its velocity clearly; a small change would mean the Klein timestep pathway is not reaching the blocks.
+    [Fact]
+    public void Klein_Dit_OutputDependsOnTimestep()
+    {
+        var files = FindKlein();
+        Assert.SkipUnless(files is not null, "FLUX.2 Klein checkpoint folder not found in any _models folder");
+
+        const int side = 16;
+        int nImg = side * side;
+        const int nTxt = 32;
+        var rng = new Random(7);
+        var img = new float[nImg * 128];
+        for (int i = 0; i < img.Length; i++) img[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+        var txt = new float[nTxt * 7680];
+        for (int i = 0; i < txt.Length; i++) txt[i] = (float)(rng.NextDouble() * 2.0 - 1.0) * 0.1f;
+        var imgPos = new int[nImg * 4];
+        for (int y = 0; y < side; y++)
+            for (int x = 0; x < side; x++)
+            {
+                int k = y * side + x;
+                imgPos[k * 4 + 1] = y;
+                imgPos[k * 4 + 2] = x;
+            }
+        var txtPos = new int[nTxt * 4];
+        for (int i = 0; i < nTxt; i++) txtPos[i * 4 + 3] = i;
+
+        using var weights = OpenTail.Stingray.Core.SafetensorsLoader.Open(files!.Value.Dit);
+        using var transformer = new OpenTail.Stingray.Diffusion.Flux2.Flux2DiT(weights, OpenTail.Stingray.Diffusion.Flux2.Flux2Params.Klein4B);
+        var v1 = transformer.Forward(img, imgPos, null, null, txt, txtPos, Array.Empty<float>(), 1000f, 1f, null);
+        var v2 = transformer.Forward(img, imgPos, null, null, txt, txtPos, Array.Empty<float>(), 700f, 1f, null);
+
+        double dd = 0, n1 = 0;
+        for (int i = 0; i < v1.Length; i++) { double d = v1[i] - v2[i]; dd += d * d; n1 += (double)v1[i] * v1[i]; }
+        double rel = Math.Sqrt(dd / n1);
+        Console.WriteLine($"[Klein timestep control] relative change of the velocity from t=1000 to t=700: {rel:F4}");
+        Assert.True(rel > 0.01, $"Klein velocity barely changes with the timestep: relative change {rel}");
+    }
 }
