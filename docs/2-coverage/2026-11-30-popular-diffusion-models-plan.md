@@ -108,6 +108,8 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 
 ### Phase 2: FLUX.1-dev (quick check, same code as verified schnell)
 
+**Status 2026-11-30 (owner correction: licence acceptance is not a blocker, because the project does not distribute weights; only access matters).** The gated `black-forest-labs/FLUX.1-dev` returns 401 without a token. An ungated GGUF repackage exists: `city96/FLUX.1-dev-gguf` (Q4_K_S 6.34 GB, Q5_K_S 7.72 GB, Q8_0 11.84 GB, and smaller). The VAE, both text encoders and the schnell weights are already on F: (`ae.safetensors`, `clip_l.safetensors`, `t5xxl_fp8_e4m3fn.safetensors`, `flux1-schnell-Q4_K_S.gguf`), so only the dev DiT is needed. Blocked on disk only: no drive has the 16.3 GB a Q4_K_S download needs under the 10 GB margin rule. Decision for the owner: which re-downloadable checkpoints to delete to make room.
+
 - [ ] 2.1 If the checkpoint is accessible (0.3), run the existing FLUX.1 path with the dev checkpoint. Dev uses a guidance embedding that schnell does not, so first check whether our FLUX.1 path reads it. Record the reference and settings.
 - [ ] 2.2 Real-weight run on Vulkan and CPU, check the image, compare against `sd-cli` if supported.
 - [ ] 2.3 Update the FLUX.1 STATUS row only if it passes, with dated evidence.
