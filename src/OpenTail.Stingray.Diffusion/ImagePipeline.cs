@@ -160,6 +160,9 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         var txtEmbeds = t5OnGpu
             ? _t5.EncodeGpu(t5Tokens, (IVisionOpsBackend)_backend)
             : _t5.Encode(t5Tokens);             // [seq, 4096]
+        // Parity hook (AFK loop 2026-11-30): STINGRAY_FLUX_DUMP_TXT_PATH writes these T5 embeddings for comparison with sd.cpp's
+        // SD_DUMP_COND_PATH (c_crossattn, same layout). No-op unless set.
+        DiffusionParityHooks.DumpToFile("STINGRAY_FLUX_DUMP_TXT_PATH", txtEmbeds);
         // Free T5's ~19GB FP32 host cache (and GPU weights, if any) before the DiT runs: on GPU it
         // collides with the ~24GB FP16 DiT upload; on CPU it pushes a 32GB machine into paging
         // alongside the mmap'd DiT + its repacked Q4_K cache. T5 is re-read on the next Generate.

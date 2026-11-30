@@ -130,16 +130,21 @@ public sealed class FluxSdCppNoiseParityTests : HeavyTestBase
 
     [Fact]
     public void GenerateApple_4Steps_FluxDev_Cpu_SdCppMt19937Noise() =>
-        GenerateApple(4, "flux_dev_apple_sdcppnoise_cpu_20261130.png");
+        GenerateApple("flux1-dev-Q4_K_S.gguf", 3.5f, 4, "flux_dev_apple_sdcppnoise_cpu_20261130.png");
+
+    /// <summary>Schnell (4-step distilled, no guidance input, no shift in BFL's sampler): the control for the 4-step blur question.</summary>
+    [Fact]
+    public void GenerateApple_4Steps_FluxSchnell_Cpu_SdCppMt19937Noise() =>
+        GenerateApple("flux1-schnell-Q4_K_S.gguf", 1.0f, 4, "flux_schnell_apple_sdcppnoise_4step_cpu_20261130.png");
 
     /// <summary>The regime FLUX.1-dev is meant for (the Generate doc: "20-28 = dev quality").</summary>
     [Fact]
     public void GenerateApple_20Steps_FluxDev_Cpu_SdCppMt19937Noise() =>
-        GenerateApple(20, "flux_dev_apple_sdcppnoise_20step_cpu_20261130.png");
+        GenerateApple("flux1-dev-Q4_K_S.gguf", 3.5f, 20, "flux_dev_apple_sdcppnoise_20step_cpu_20261130.png");
 
-    private void GenerateApple(int steps, string outputFileName)
+    private void GenerateApple(string ditFileName, float guidance, int steps, string outputFileName)
     {
-        string? ditPath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("flux1-dev-Q4_K_S.gguf");
+        string? ditPath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find(ditFileName);
         string? vaePath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("ae.safetensors");
         string? clipPath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("clip_l.safetensors");
         string? clipTok = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("clip_tokenizer.json");
@@ -175,7 +180,7 @@ public sealed class FluxSdCppNoiseParityTests : HeavyTestBase
                 width: 512,
                 height: 512,
                 steps: steps,
-                guidance: 3.5f,
+                guidance: guidance,
                 seed: 42,
                 outputPath: outputPath);
             swGen.Stop();
