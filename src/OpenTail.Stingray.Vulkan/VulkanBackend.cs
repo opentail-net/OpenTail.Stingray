@@ -1900,6 +1900,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _conv2dPipeline;
     private ComputePipeline? _conv2dImplicitGemmPipeline;
     private ComputePipeline? _conv2dImplicitGemmF16Pipeline;
+    private ComputePipeline? _conv2dImplicitGemmF16B64Pipeline;
+    // 64x64-tile F16 implicit-GEMM convolution, used for outputs of at least 1024 pixels (bit-identical to the 32-tile kernel;
+    // 1.1x at 320@64x64 and 640@32x32, but slower at 1280@16x16 where it under-fills the GPU). STINGRAY_CONV_TILE64=0 disables it.
+    private static readonly bool s_convTile64 = Environment.GetEnvironmentVariable("STINGRAY_CONV_TILE64") != "0";
     private ComputePipeline? _groupNormSiluPipeline;
     private ComputePipeline? _groupNormGpuPipeline;
     private ComputePipeline? _addChannelBroadcastPipeline;
@@ -4444,10 +4448,20 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         int outW = (w + 2 * padding - ksize) / stride + 1;
         var output = Allocate(TensorShape.D1(outCh * outH * outW));
         ComputePipeline pipeline;
+        int tile = 32;
         if (weight.DType == DType.Float16)
         {
-            _conv2dImplicitGemmF16Pipeline ??= new ComputePipeline(this, Shaders.Conv2dImplicitGemmF16, 4, pushConstantSize: sizeof(Conv2dImplicitGemmParams));
-            pipeline = _conv2dImplicitGemmF16Pipeline;
+            if (s_convTile64 && outH * outW >= 1024 && (inCh * ksize * ksize) % 4 == 0)
+            {
+                _conv2dImplicitGemmF16B64Pipeline ??= new ComputePipeline(this, Shaders.Conv2dImplicitGemmF16B64, 4, pushConstantSize: sizeof(Conv2dImplicitGemmParams));
+                pipeline = _conv2dImplicitGemmF16B64Pipeline;
+                tile = 64;
+            }
+            else
+            {
+                _conv2dImplicitGemmF16Pipeline ??= new ComputePipeline(this, Shaders.Conv2dImplicitGemmF16, 4, pushConstantSize: sizeof(Conv2dImplicitGemmParams));
+                pipeline = _conv2dImplicitGemmF16Pipeline;
+            }
         }
         else
         {
@@ -4467,8 +4481,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             outWidth = (uint)outW
         };
         // 32x32-tiled GEMM dispatch: X=ceil(outPixels/32), Y=ceil(outCh/32)
-        uint groupX = ((uint)(outH * outW) + 31u) / 32u;
-        uint groupY = ((uint)outCh + 31u) / 32u;
+        uint groupX = ((uint)(outH * outW) + (uint)tile - 1u) / (uint)tile;
+        uint groupY = ((uint)outCh + (uint)tile - 1u) / (uint)tile;
         DispatchOrRecord(pipeline, [GetBuffer(input), GetBuffer(weight), GetBuffer(bias), GetBuffer(output)], groupX, &p, groupY);
         return output;
     }
@@ -5563,6 +5577,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _conv2dPipeline?.Dispose();
         _conv2dImplicitGemmPipeline?.Dispose();
         _conv2dImplicitGemmF16Pipeline?.Dispose();
+        _conv2dImplicitGemmF16B64Pipeline?.Dispose();
         _groupNormSiluPipeline?.Dispose();
         _groupNormGpuPipeline?.Dispose();
         _addChannelBroadcastPipeline?.Dispose();

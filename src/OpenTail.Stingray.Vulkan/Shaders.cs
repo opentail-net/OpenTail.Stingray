@@ -9543,6 +9543,154 @@ internal static class Shaders
         """;
 
     /// <summary>
+    /// 2D convolution via implicit-GEMM with a 64x64 output tile and 8x8 accumulators per thread (weights Float16,
+    /// f16vec4 loads, input Float32). Same math and output layout as Conv2dImplicitGemmF16. Experiment 2026-11-30.
+    /// </summary>
+    internal const string Conv2dImplicitGemmF16B64 = """
+        #version 450
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : require
+        #extension GL_EXT_control_flow_attributes : enable
+
+        // 64x64 output tile, 8x8 accumulators per thread (64 threads). Weights are read as f16vec4, so the
+        // dispatcher only selects this kernel when inCh*ksize*ksize is a multiple of 4.
+        layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+        layout(push_constant) uniform Params {
+            uint inCh;
+            uint outCh;
+            uint inHeight;
+            uint inWidth;
+            uint ksize;
+            uint padding;
+            uint stride;
+            uint outHeight;
+            uint outWidth;
+        };
+
+        layout(binding = 0) readonly  buffer Input    { float     input_data[];  };
+        layout(binding = 1) readonly  buffer WeightV4 { f16vec4   weight_vec4[]; };
+        layout(binding = 2) readonly  buffer Bias     { float     bias_data[];   };
+        layout(binding = 3) writeonly buffer Output   { float     output_data[]; };
+
+        shared float tileA[64][17];
+        shared float tileB[64][17];
+
+        float weightAt(uint idx) {
+            f16vec4 v = weight_vec4[idx >> 2];
+            uint c = idx & 3u;
+            return float(c == 0u ? v.x : (c == 1u ? v.y : (c == 2u ? v.z : v.w)));
+        }
+
+        void main() {
+            uint in_hw  = inHeight * inWidth;
+            uint out_hw = outHeight * outWidth;
+            uint M  = out_hw;
+            uint N  = outCh;
+            uint kk = ksize * ksize;
+            uint K  = inCh * kk;
+
+            uint tx  = gl_LocalInvocationID.x;
+            uint ty  = gl_LocalInvocationID.y;
+            uint tid = ty * 8u + tx;
+
+            uint row_base = gl_WorkGroupID.x * 64u;
+            uint col_base = gl_WorkGroupID.y * 64u;
+
+            uint gm = row_base + tid;   // this thread loads output pixel row tid
+            uint gn = col_base + tid;   // and output channel (weight row) tid
+            bool valid_row = gm < M;
+            bool valid_col = gn < N;
+            uint oh = valid_row ? gm / outWidth : 0u;
+            uint ow = valid_row ? gm % outWidth : 0u;
+
+            float acc[8][8];
+            [[unroll]] for (uint i = 0u; i < 8u; i++)
+                [[unroll]] for (uint j = 0u; j < 8u; j++)
+                    acc[i][j] = 0.0;
+
+            uint numTiles = (K + 15u) / 16u;
+            for (uint t = 0u; t < numTiles; t++) {
+                uint k_base = t * 16u;
+
+                // A: this thread's pixel row, 16 consecutive K values (im2col on the fly).
+                [[unroll]] for (uint p = 0u; p < 16u; p++) {
+                    uint gk = k_base + p;
+                    float aVal = 0.0;
+                    if (valid_row && gk < K) {
+                        if (ksize == 1u && stride == 1u && padding == 0u) {
+                            aVal = input_data[gk * in_hw + gm];
+                        } else if (ksize == 3u && stride == 1u && padding == 1u) {
+                            uint ic = gk / 9u;
+                            uint kOff = gk - ic * 9u;
+                            uint kh = kOff / 3u;
+                            uint kw = kOff - kh * 3u;
+                            int ih = int(oh + kh) - 1;
+                            int iw = int(ow + kw) - 1;
+                            if (uint(ih) < inHeight && uint(iw) < inWidth)
+                                aVal = input_data[ic * in_hw + uint(ih) * inWidth + uint(iw)];
+                        } else {
+                            uint ic   = gk / kk;
+                            uint kOff = gk % kk;
+                            uint kh   = kOff / ksize;
+                            uint kw   = kOff % ksize;
+                            int ih = int(oh * stride + kh) - int(padding);
+                            int iw = int(ow * stride + kw) - int(padding);
+                            if (uint(ih) < inHeight && uint(iw) < inWidth)
+                                aVal = input_data[ic * in_hw + uint(ih) * inWidth + uint(iw)];
+                        }
+                    }
+                    tileA[tid][p] = aVal;
+                }
+
+                // B: this thread's output channel, 16 consecutive K weights.
+                if (valid_col && (k_base + 16u <= K)) {
+                    uint base_vec = (gn * K + k_base) >> 2;
+                    [[unroll]] for (uint q = 0u; q < 4u; q++) {
+                        f16vec4 v = weight_vec4[base_vec + q];
+                        tileB[tid][q * 4u + 0u] = float(v.x);
+                        tileB[tid][q * 4u + 1u] = float(v.y);
+                        tileB[tid][q * 4u + 2u] = float(v.z);
+                        tileB[tid][q * 4u + 3u] = float(v.w);
+                    }
+                } else {
+                    [[unroll]] for (uint p = 0u; p < 16u; p++) {
+                        uint gk = k_base + p;
+                        tileB[tid][p] = (valid_col && gk < K) ? weightAt(gn * K + gk) : 0.0;
+                    }
+                }
+
+                barrier();
+
+                [[unroll]] for (uint k = 0u; k < 16u; k++) {
+                    float a[8];
+                    float b[8];
+                    [[unroll]] for (uint i = 0u; i < 8u; i++) a[i] = tileA[tx * 8u + i][k];
+                    [[unroll]] for (uint j = 0u; j < 8u; j++) b[j] = tileB[ty * 8u + j][k];
+                    [[unroll]] for (uint i = 0u; i < 8u; i++)
+                        [[unroll]] for (uint j = 0u; j < 8u; j++)
+                            acc[i][j] += a[i] * b[j];
+                }
+
+                barrier();
+            }
+
+            [[unroll]] for (uint j = 0u; j < 8u; j++) {
+                uint out_c = col_base + ty * 8u + j;
+                if (out_c < N) {
+                    float bVal = bias_data[out_c];
+                    [[unroll]] for (uint i = 0u; i < 8u; i++) {
+                        uint out_r = row_base + tx * 8u + i;
+                        if (out_r < M) {
+                            output_data[out_c * out_hw + out_r] = acc[i][j] + bVal;
+                        }
+                    }
+                }
+            }
+        }
+        """;
+
+    /// <summary>
     /// Fused GroupNorm + SiLU for [C,H,W] tensors (32 groups by convention -- matches this
     /// codebase's VAE/UNet usage everywhere). One workgroup per group; two passes over that
     /// group's `chansPerGroup*H*W` elements (grid-stride reduction for mean/variance, then a
