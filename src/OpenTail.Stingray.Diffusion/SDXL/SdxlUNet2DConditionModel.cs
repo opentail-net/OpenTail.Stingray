@@ -164,8 +164,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     /// <summary>Tensor-in/Tensor-out counterpart of <see cref="ConvNative"/> -- stride=1 only.</summary>
     private CoreTensor ConvGpuTensor(IImageOpsBackend imageOps, string name, CoreTensor xGpu, int inCh, int h, int w, int outCh, int k, int padding = -1, int stride = 1)
     {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
+        var (wF, bF) = LayerWeights(name);
         var (wGpu, bGpu) = ConvGpuWeights(imageOps, name, wF, bF, outCh);
 
         return imageOps.Conv2dImplicitGemm(xGpu, wGpu, bGpu, inCh, outCh, h, w, k, padding, stride);
@@ -174,8 +173,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     /// <summary>Tensor-in/Tensor-out counterpart of <see cref="Lin"/> -- Sgemm + row-broadcast bias.</summary>
     private CoreTensor LinGpuTensor(string name, CoreTensor xGpu, int n, int inDim, int outDim)
     {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
+        var (wF, bF) = LayerWeights(name);
         var wGpu = GetGpuWeight($"{name}.weight", wF);
         var cGpu = _backend!.Allocate(TensorShape.D1(n * outDim));
         _backend.Sgemm(cGpu, xGpu, wGpu, n, inDim, outDim);
@@ -382,10 +380,12 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         return output;
     }
 
+    /// <summary>A layer's CPU weight and, when it has one, bias, by the layer's name.</summary>
+    private (float[] W, float[]? B) LayerWeights(string name) => (GetWeight($"{name}.weight"), TryGetWeight($"{name}.bias"));
+
     public float[] Lin(string name, float[] x, int n, int inDim, int outDim)
     {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
+        var (wF, bF) = LayerWeights(name);
 
         if (_backend is null)
         {
