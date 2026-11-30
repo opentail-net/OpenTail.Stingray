@@ -47,7 +47,7 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 
 **MiniMax-H3-Image** (`MiniMaxAI/MiniMax-H3-Image`):
 - `transformer/config.json`: `MiniMaxH3DiTModel`, 50 layers, 56 heads, hidden 5376, patch [1, 2, 2].
-- **Inconsistency to resolve before any port:** 5376 / 56 = 96, but `attention_head_dim` is 128. The head dimension must be read from the model code, not assumed.
+- **Resolved from the safetensors headers (2026-11-30):** `q_norm`/`k_norm` are 128 long, `qkv_proj` is 21504×5376 (three projections of 7168 = 56 heads × 128), and `out_proj` is 5376×7168. So the model has 56 heads of head dimension 128 and hidden size 5376. The attention inner width is 7168, and the config's `attention_head_dim` 128 is correct.
 - Files: 190 GB in total. Two full copies of the 12-shard transformer exist (`transformer/` and `transformer_diffusers/`, about 5.5 GB per shard, about 66 GB per copy). The official card gives the DiT as 68.65 GB in BF16.
 - The repo's `MiniMaxH3/` folder holds a foundation only (AdaLN, dual schedulers, VAE decoders, synthetic tests). `docs/2-coverage/2026-10-03-minimax-h3-port-plan.md` says it is not a complete pipeline, and `docs/1-correctness/2026-10-03-unverified-port-claims.md` lists it as unverified.
 - **Secondary:** the image variant is the H3 DiT without the audio branch, and uses the H3 text encoder.
@@ -55,6 +55,16 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 **P-Image-OSS** (`PrunaAI/P-Image-OSS`):
 - Files: transformer 7 shards (about 65 GB), text encoder 2 shards (about 9.5 GB), a separate prompt upsampler 4 shards (about 19 GB), VAE 5.3 GB. Repo total 93 GB.
 - **Secondary:** base model is MiniMax-H3, so it depends on the same DiT as item 5.2. Its config was not fetched in this pass.
+
+**Quantised variants (header reads, 2026-11-30; HTTP range requests only, nothing downloaded)**
+- MiniMax-H3 `Comfy-Org` pruned bf16 (38.4 GB): 578 tensors, BF16 471, F16 51, F32 6, U8 50. Embedded config. 50 blocks, the same as the original model. Pruning is not yet shown to be lossless.
+- MiniMax-H3 pruned `int8_convrot` (20.0 GB): 978 tensors, I8 200, U8 250, BF16 271, F32 206, F16 51. Scheme not in our loaders today.
+- MiniMax-H3 pruned `w4a8` (12.0 GB): 1378 tensors, F8_E4M3 200, I8 200, U8 250, BF16 271, F32 406, F16 51. Scheme not in our loaders today.
+- P-Image-OSS `PrunaAI/P-Image-OSS-Comfy` bf16 (38.6 GB): 532 tensors, BF16 420, F32 112. Plain.
+- P-Image-OSS `w4a8` (12.7 GB): 1284 tensors, F8_E4M3 168, I8 208, U8 208, BF16 212, F32 488. Scheme not in our loaders today.
+- Qwen-Image-2.1 `Comfy-Org` bf16 (13.6 GB): 265 tensors, all BF16. Plain.
+- Krea-2 `Comfy-Org` raw `fp8_scaled` (12.5 GB): 686 tensors, F8_E4M3 256, BF16 174, F32 256 (scales). Metadata `_quantization_metadata`. Our `Fp8Converter.cs` may cover it; to check in code.
+- What this shows: plain bf16 files can be read with a standard reader. The `int8_convrot` and `w4a8` schemes need format support, or a GGUF variant. A header shows dtypes and names, not numerical correctness, so each variant still needs a parity check before use.
 
 **Other facts**
 - The Hugging Face metadata calls for the `blobs=true` option returned HTTP 401 for these public repositories, so sizes come from the tree endpoint instead.
@@ -81,11 +91,11 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 
 ### Phase 0: inventory (no downloads)
 
-- [ ] 0.1 Check free space on every drive (C, E, F, H, J) and write the budget into this document. The models folder is already about 57 GB.
-- [ ] 0.2 Check the Comfy-Org repackages (`Comfy-Org/MiniMax-H3-Image`, `Comfy-Org/Krea-2`, `Comfy-Org/Qwen-Image-2.1`, `PrunaAI/P-Image-OSS-Comfy`) for FP8 or GGUF variants and their file sizes. Metadata only. This settles A5.
-- [ ] 0.3 Find the canonical SDXL base repository and the FLUX.1-dev repository, and whether FLUX.1-dev is gated. Metadata only.
-- [ ] 0.4 Read the full MiniMax-H3 transformer code and config, and resolve the head-dimension inconsistency. Record the answer here before any port.
-- [ ] 0.5 Owner decisions needed (listed in section 6). Record the answers here.
+- [x] 0.1 Free space, 2026-11-30: C 6.6 GB, E 3.5 GB, F 3.1 GB, G 27.1 GB, H 20.7 GB, I 86.9 GB, J 76.5 GB, K 3.9 GB, L 11.5 GB, M 17.8 GB. Downloads go to I: or J:. The models folder is already about 57 GB.
+- [x] 0.2 Comfy-Org and PrunaAI variants found and their formats read from headers (section 2). Smaller MiniMax-H3 and P-Image variants exist, but their schemes are not yet supported by our loaders. A5 is partly settled: plain bf16 is loadable, the rest needs format work or GGUF. GGUF search (0.3) found `unsloth/Qwen-Image-2.1-GGUF` and `unsloth/Qwen-Image-2.1-Turbo-GGUF`. Quality of these quantisations is not yet checked.
+- [x] 0.3 Canonical SDXL base: `stabilityai/stable-diffusion-xl-base-1.0` (4.73 M downloads). FLUX.1-dev: the file tree is readable; its file contents were not tested. GGUF repositories for Qwen-Image-2.1 found (see 0.2).
+- [x] 0.4 Head dimension resolved from the headers: 56 heads × 128, hidden 5376 (section 2). The full model code still has to be read before a port.
+- [x] 0.5 Owner answers recorded in section 6.
 
 ### Phase 1: SDXL family (SDXL base and RealVisXL 5.0)
 
@@ -139,8 +149,11 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 ## 6. Owner decisions needed
 
 - **D1 (MiniMax-H3-Image and P-Image-OSS):** the full DiT (about 66 GB) does not fit this machine. Options: (a) use a smaller Comfy-Org variant if 0.2 finds one; (b) skip these two for now; (c) add hardware. Recommendation: (a) first, then (b).
+  - **Answer 2026-11-30: (a).** Use a smaller variant. The variants exist (section 2), but their schemes are not yet supported, so the next step is a format decision, not a download.
 - **D2 (Krea-2):** accept the Krea 2 licence on Hugging Face and provide access (token). Without this, Phase 5 cannot start.
+  - **Answer 2026-11-30:** licence accepted. Anonymous requests still return 401, so a Hugging Face token is needed. No token is configured on this PC yet. Pending.
 - **D3 (Qwen-Image-2.1 size):** 31 GB as bf16, or a GGUF variant. Recommendation: GGUF if 0.2 finds one at acceptable quality, otherwise bf16 one component at a time.
+  - **Answer 2026-11-30: GGUF if good enough.** Candidates: `unsloth/Qwen-Image-2.1-GGUF` and `unsloth/Qwen-Image-2.1-Turbo-GGUF`. Quality check pending (quant levels and a parity comparison).
 
 ## 7. Recommended order
 
