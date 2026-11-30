@@ -189,10 +189,11 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         var noisePacked = EulerFlowScheduler.PackLatent(noise, latC, latH, latW, _params.PatchSize);
 
         // ── 4. Denoising loop ─────────────────────────────────────────────
-        // Parity experiment (2.4): STINGRAY_FLUX_SCHEDULE_SEQ_LEN overrides the token count the shift is computed from.
-        // Unset = the packed token count (BFL and diffusers convention). No-op unless set.
+        // Sigma-shift token count (2.4, decided 2026-11-30 on measurement): the latent pixel count (latH * latW), as sd.cpp's
+        // get_image_seq_len does. sd-cli matches it for FLUX dev (pixel mean diff 0.53 at 4 steps, 1.18 at 20); BFL's packed
+        // count (nImg, 1024 at 512) does not (4.62 at 4 steps). STINGRAY_FLUX_SCHEDULE_SEQ_LEN overrides it; 1024 gives BFL's convention.
         int shiftSeqLen = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_FLUX_SCHEDULE_SEQ_LEN"), out int seqOverride)
-            ? seqOverride : nImg;
+            ? seqOverride : latH * latW;
         float timeShift = FluxTimeShift(_params.HasGuidanceIn, shiftSeqLen);
         if (Environment.GetEnvironmentVariable("STINGRAY_FLUX_SCHEDULE_SEQ_LEN") is not null)
             Console.WriteLine($"[FluxSchedule] shift seq len {shiftSeqLen} (packed {nImg}), shift {timeShift:F4}");
