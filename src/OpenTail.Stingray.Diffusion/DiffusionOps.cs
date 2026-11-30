@@ -25,6 +25,13 @@ namespace OpenTail.Stingray.Diffusion;
 /// </summary>
 internal static unsafe class DiffusionOps
 {
+    /// <summary>Diagnostic GPU timestamp mark. Recorded only on the Vulkan backend when STINGRAY_VULKAN_GPU_TIMESTAMPS=1;
+    /// a no-op otherwise. Shared by the SD 1.5 and SDXL UNets.</summary>
+    internal static void TsMark(IImageOpsBackend ops, string label)
+    {
+        if (ops is OpenTail.Stingray.Vulkan.VulkanBackend vb) vb.TimestampMark(label);
+    }
+
     // ── Activation functions ──────────────────────────────────────────────
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

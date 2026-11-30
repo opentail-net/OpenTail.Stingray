@@ -229,11 +229,6 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         return imageOps.Upload(tEmbAct.AsSpan(), TensorShape.D1(tEmbAct.Length));
     }
 
-    // Diagnostic: a GPU timestamp mark. Recorded only on the Vulkan backend when STINGRAY_VULKAN_GPU_TIMESTAMPS=1.
-    private static void TsMark(IImageOpsBackend ops, string label)
-    {
-        if (ops is OpenTail.Stingray.Vulkan.VulkanBackend vb) vb.TimestampMark(label);
-    }
 
     private CoreTensor ResBlockGpu(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, CoreTensor tEmbGpu, int inCh, int h, int w, int outCh)
     {
@@ -268,7 +263,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
         imageOps.AddInPlace(t4, skip);
         if (freeSkip) imageOps.Free(skip);
-        TsMark(imageOps, prefix);
+        DiffusionOps.TsMark(imageOps,prefix);
         return t4;
     }
 
@@ -716,7 +711,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             imageOps.Free(saAttnOut);
             imageOps.AddInPlace(xSeq, saProjOut);
             imageOps.Free(saProjOut);
-            TsMark(imageOps, $"{tb}.sa");
+            DiffusionOps.TsMark(imageOps,$"{tb}.sa");
 
             // 2. Cross-attention to text context
             var caNormW = GetGpuBias(imageOps, $"{tb}.norm2.weight", GetWeight($"{tb}.norm2.weight"));
@@ -735,7 +730,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             imageOps.Free(caAttnOut);
             imageOps.AddInPlace(xSeq, caProjOut);
             imageOps.Free(caProjOut);
-            TsMark(imageOps, $"{tb}.ca");
+            DiffusionOps.TsMark(imageOps,$"{tb}.ca");
 
             // 3. GEGLU FeedForward
             var ffNormW = GetGpuBias(imageOps, $"{tb}.norm3.weight", GetWeight($"{tb}.norm3.weight"));
@@ -752,7 +747,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             imageOps.Free(ffGated);
             imageOps.AddInPlace(xSeq, ffOut);
             imageOps.Free(ffOut);
-            TsMark(imageOps, $"{tb}.ff");
+            DiffusionOps.TsMark(imageOps,$"{tb}.ff");
         }
 
         var projOut = LinGpuTensor($"{prefix}.proj_out", xSeq, hw, c, c);
@@ -761,7 +756,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         var xSpatial = imageOps.PermuteHwcToChw(projOut, c, hw);
         imageOps.Free(projOut);
         imageOps.AddInPlace(xSpatial, xGpu);
-        TsMark(imageOps, prefix);
+        DiffusionOps.TsMark(imageOps,prefix);
         return xSpatial;
     }
 
