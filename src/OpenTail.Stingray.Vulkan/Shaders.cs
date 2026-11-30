@@ -11790,14 +11790,15 @@ internal static class Shaders
                     uint qBaseLocal = row_in_tile * HEAD_DIM;
                     uint d0 = lane_in_row * D_PER_LANE;
                     uint d1 = d0 + 1u, d2 = d0 + 2u, d3 = d0 + 3u, d4 = d0 + 4u;
+                    // This thread's five query values are constant over the key loop: keep them in registers.
+                    float qr0 = q_tile[qBaseLocal + d0], qr1 = q_tile[qBaseLocal + d1], qr2 = q_tile[qBaseLocal + d2];
+                    float qr3 = q_tile[qBaseLocal + d3], qr4 = q_tile[qBaseLocal + d4];
 
                     for (uint k = 0u; k < BC; ++k) {
                         uint globalK = tile_base + k;
-                        float partial = q_tile[qBaseLocal + d0] * k_tile[k * HEAD_DIM + d0]
-                                       + q_tile[qBaseLocal + d1] * k_tile[k * HEAD_DIM + d1]
-                                       + q_tile[qBaseLocal + d2] * k_tile[k * HEAD_DIM + d2]
-                                       + q_tile[qBaseLocal + d3] * k_tile[k * HEAD_DIM + d3]
-                                       + q_tile[qBaseLocal + d4] * k_tile[k * HEAD_DIM + d4];
+                        uint kb = k * HEAD_DIM;
+                        float partial = qr0 * k_tile[kb + d0] + qr1 * k_tile[kb + d1] + qr2 * k_tile[kb + d2]
+                                       + qr3 * k_tile[kb + d3] + qr4 * k_tile[kb + d4];
 
                         partial += subgroupShuffleXor(partial, 4u);
                         partial += subgroupShuffleXor(partial, 2u);
