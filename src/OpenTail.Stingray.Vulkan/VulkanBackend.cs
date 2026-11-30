@@ -90,6 +90,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // Frees issued while _deferringFrees=true are held until EndBatch() completes the submit.
     private bool _deferringFrees;
     private readonly List<Tensor> _deferredFrees = [];
+    // Device-local buffer pool for image-op tensors, keyed by exact byte size. Buffers return here only from
+    // EndBatch's deferred frees, after the batch fence has been waited on, so they are idle when reused.
+    private readonly Dictionary<ulong, Stack<GpuBuffer>> _devicePool = new();
+    private ulong _devicePoolBytes;
+    private const ulong DevicePoolCapBytes = 512UL << 20;
 
     private long _recordingEpoch;
 
@@ -282,7 +287,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         EndRecordAndSubmit();
         _deferringFrees = false;
-        foreach (var t in _deferredFrees) Free(t);
+        foreach (var t in _deferredFrees) ReleaseDeferred(t);
         _deferredFrees.Clear();
     }
 
@@ -1162,13 +1167,42 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         // Vulkan path doesn't pool/round; the exact hint is a no-op here.
         _ = exact;
         ulong byteSize = (ulong)(shape.ElementCount * DTypeInfo.BytesPerElement(dtype));
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
+        GpuBuffer gpuBuf = TakeFromDevicePool(byteSize) ?? GpuBuffer.CreateDeviceLocal(this, byteSize,
             VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferSrc | VkBufferUsageFlags.TransferDst);
 
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
         TrackAlloc(byteSize);
         return new Tensor(shape, dtype, handle);
+    }
+
+    private GpuBuffer? TakeFromDevicePool(ulong byteSize)
+    {
+        lock (_devicePool)
+        {
+            if (!_devicePool.TryGetValue(byteSize, out var st) || st.Count == 0) return null;
+            var buf = st.Pop();
+            _devicePoolBytes -= byteSize;
+            return buf;
+        }
+    }
+
+    /// <summary>Batch-deferred free: the batch fence has been waited on, so the buffer is idle and may be pooled.</summary>
+    private void ReleaseDeferred(Tensor tensor)
+    {
+        if (!_buffers.TryRemove(tensor.Handle, out var buf)) return;
+        TrackFree(buf.Size);
+        lock (_devicePool)
+        {
+            if (_devicePoolBytes + buf.Size <= DevicePoolCapBytes)
+            {
+                if (!_devicePool.TryGetValue(buf.Size, out var st)) { st = new Stack<GpuBuffer>(); _devicePool[buf.Size] = st; }
+                st.Push(buf);
+                _devicePoolBytes += buf.Size;
+                return;
+            }
+        }
+        buf.Dispose();
     }
 
     public void Free(Tensor tensor)
@@ -5412,6 +5446,13 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         // so the per-field disposals below won't cover them). GPU is now idle.
         foreach (var p in _pendingPipelineFrees) p.Dispose();
         _pendingPipelineFrees.Clear();
+
+        lock (_devicePool)
+        {
+            foreach (var st in _devicePool.Values) while (st.Count > 0) st.Pop().Dispose();
+            _devicePool.Clear();
+            _devicePoolBytes = 0;
+        }
 
         // Dispose compute pipelines
         _rmsNormPipeline?.Dispose();
