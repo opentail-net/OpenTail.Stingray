@@ -76,10 +76,12 @@ public sealed class Sd15UnetTimestampBreakdownTests : HeavyTestBase
         using var backend = new VulkanBackend();
         using var vae = new OpenTail.Stingray.Diffusion.VaeDecoder(new PrefixWeightLoader(weights, "first_stage_model."), backend: backend);
         vae.EnsureGpuResident();
-        _ = vae.Decode(latent, latH, latW); // warm
+        var cold = System.Diagnostics.Stopwatch.StartNew();
+        _ = vae.Decode(latent, latH, latW); // first call: cold weights, pipelines and page-in
+        cold.Stop();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         _ = vae.Decode(latent, latH, latW);
         sw.Stop();
-        Log($"[Sd15VaeDecode] 512 x 512 Vulkan decode, warm: {sw.Elapsed.TotalMilliseconds:F0} ms");
+        Log($"[Sd15VaeDecode] 512 x 512 Vulkan decode, first call: {cold.Elapsed.TotalMilliseconds:F0} ms, warm: {sw.Elapsed.TotalMilliseconds:F0} ms");
     }
 }
