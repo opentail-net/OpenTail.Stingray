@@ -86,7 +86,10 @@ public sealed class Sd15BaselineTests : HeavyTestBase
 
         using var vulkan = new VulkanBackend();
         var swTotal = Stopwatch.StartNew();
+        var swLoad = Stopwatch.StartNew();
         using var pipeline = StableDiffusionPipeline.Load(modelPath, tokPath, backend: vulkan);
+        swLoad.Stop();
+        Console.WriteLine($"[Sd15Profile Vulkan] pipeline.Load (incl. GPU residency) took {swLoad.Elapsed.TotalSeconds:F1}s");
 
         string outputPath = Path.Combine(Path.GetTempPath(), "sd15_apple_vulkan_verify_20261129.png");
 

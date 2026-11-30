@@ -59,6 +59,14 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         var vaeLoader = new PrefixWeightLoader(weights, "first_stage_model.");
         var vae = new VaeDecoder(vaeLoader, backend: backend);
 
+        // With a GPU backend, build the resident weights now, as sd.cpp does at model load, so the first
+        // Generate times only the denoising and decode (its first pass would otherwise pay the upload).
+        if (backend is not null)
+        {
+            unet.EnsureGpuResident();
+            vae.EnsureGpuResident();
+        }
+
         return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae);
     }
 
