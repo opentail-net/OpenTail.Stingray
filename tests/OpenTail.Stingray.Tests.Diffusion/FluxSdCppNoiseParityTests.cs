@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Linq;
+using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Diffusion;
+using OpenTail.Stingray.Vulkan;
 using Xunit;
 
 namespace OpenTail.Stingray.Tests.Diffusion;
@@ -143,12 +145,18 @@ public sealed class FluxSdCppNoiseParityTests : HeavyTestBase
     public void GenerateApple_1Step_FluxSchnell_Cpu_SdCppMt19937Noise() =>
         GenerateApple("flux1-schnell-Q4_K_S.gguf", 1.0f, 1, "flux_schnell_apple_sdcppnoise_1step_cpu_20261130.png");
 
+    /// <summary>The same one step on Vulkan (FP16 weights dequantised, FP32 activations, no Q8_K activation quantisation): tests
+    /// whether the CPU quantised-activation path is the source of the one-step gap.</summary>
+    [Fact]
+    public void GenerateApple_1Step_FluxSchnell_Vulkan_SdCppMt19937Noise() =>
+        GenerateApple("flux1-schnell-Q4_K_S.gguf", 1.0f, 1, "flux_schnell_apple_sdcppnoise_1step_vulkan_20261130.png", useVulkan: true);
+
     /// <summary>The regime FLUX.1-dev is meant for (the Generate doc: "20-28 = dev quality").</summary>
     [Fact]
     public void GenerateApple_20Steps_FluxDev_Cpu_SdCppMt19937Noise() =>
         GenerateApple("flux1-dev-Q4_K_S.gguf", 3.5f, 20, "flux_dev_apple_sdcppnoise_20step_cpu_20261130.png");
 
-    private void GenerateApple(string ditFileName, float guidance, int steps, string outputFileName)
+    private void GenerateApple(string ditFileName, float guidance, int steps, string outputFileName, bool useVulkan = false)
     {
         string? ditPath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find(ditFileName);
         string? vaePath = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("ae.safetensors");
@@ -176,7 +184,9 @@ public sealed class FluxSdCppNoiseParityTests : HeavyTestBase
         try
         {
             var swLoad = Stopwatch.StartNew();
-            using var pipeline = ImagePipeline.Load(ditPath!, vaePath!, clipPath!, clipTok!, t5Path!, t5Tok!, new CpuBackend());
+            IComputeBackend backend = useVulkan ? new VulkanBackend() : new CpuBackend();
+            using IDisposable? ownedBackend = backend as IDisposable;
+            using var pipeline = ImagePipeline.Load(ditPath!, vaePath!, clipPath!, clipTok!, t5Path!, t5Tok!, backend);
             swLoad.Stop();
             Console.WriteLine($"[FluxDevParity CPU] Pipeline load took {swLoad.ElapsedMilliseconds} ms");
 

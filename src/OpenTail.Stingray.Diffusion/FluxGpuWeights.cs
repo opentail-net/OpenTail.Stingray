@@ -37,6 +37,8 @@ public sealed class FluxGpuWeights : IDisposable
 
         public CoreTensor TxtAttnQkv { get; }
         public CoreTensor ImgAttnQkv { get; }
+        public CoreTensor TxtAttnQkvBias { get; }
+        public CoreTensor ImgAttnQkvBias { get; }
 
         public CoreTensor TxtQkNormQScale { get; }
         public CoreTensor TxtQkNormKScale { get; }
@@ -70,6 +72,8 @@ public sealed class FluxGpuWeights : IDisposable
 
             TxtAttnQkv = UploadWeight(backend, rawSource, $"{p}.txt_attn.qkv.weight", getWeight, TensorShape.D2(d * 3, d));
             ImgAttnQkv = UploadWeight(backend, rawSource, $"{p}.img_attn.qkv.weight", getWeight, TensorShape.D2(d * 3, d));
+            TxtAttnQkvBias = backend.Upload(getWeight($"{p}.txt_attn.qkv.bias"), TensorShape.D1(d * 3), exact: true);
+            ImgAttnQkvBias = backend.Upload(getWeight($"{p}.img_attn.qkv.bias"), TensorShape.D1(d * 3), exact: true);
 
             TxtQkNormQScale = backend.Upload(getWeight($"{p}.txt_attn.norm.query_norm.scale"), TensorShape.D1(128), exact: true);
             TxtQkNormKScale = backend.Upload(getWeight($"{p}.txt_attn.norm.key_norm.scale"), TensorShape.D1(128), exact: true);
@@ -103,6 +107,8 @@ public sealed class FluxGpuWeights : IDisposable
             _backend.Free(TxtModBias);
             _backend.Free(TxtAttnQkv);
             _backend.Free(ImgAttnQkv);
+            _backend.Free(TxtAttnQkvBias);
+            _backend.Free(ImgAttnQkvBias);
             _backend.Free(TxtQkNormQScale);
             _backend.Free(TxtQkNormKScale);
             _backend.Free(ImgQkNormQScale);
@@ -132,6 +138,8 @@ public sealed class FluxGpuWeights : IDisposable
         public CoreTensor QkNormQScale { get; }
         public CoreTensor QkNormKScale { get; }
         public CoreTensor Linear2Weight { get; }
+        public CoreTensor Linear1Bias { get; }
+        public CoreTensor Linear2Bias { get; }
 
         public SingleBlockGpuWeights(IComputeBackend backend, Func<string, float[]> getWeight, int idx, int d, RawWeightSource? rawSource = null)
         {
@@ -142,9 +150,11 @@ public sealed class FluxGpuWeights : IDisposable
             ModBias = backend.Upload(getWeight($"{p}.modulation.lin.bias"), TensorShape.D1(d * 3), exact: true);
 
             Linear1Weight = UploadWeight(backend, rawSource, $"{p}.linear1.weight", getWeight, TensorShape.D2(d * 7, d));
+            Linear1Bias = backend.Upload(getWeight($"{p}.linear1.bias"), TensorShape.D1(d * 7), exact: true);
             QkNormQScale = backend.Upload(getWeight($"{p}.norm.query_norm.scale"), TensorShape.D1(128), exact: true);
             QkNormKScale = backend.Upload(getWeight($"{p}.norm.key_norm.scale"), TensorShape.D1(128), exact: true);
             Linear2Weight = UploadWeight(backend, rawSource, $"{p}.linear2.weight", getWeight, TensorShape.D2(d, d * 5));
+            Linear2Bias = backend.Upload(getWeight($"{p}.linear2.bias"), TensorShape.D1(d), exact: true);
         }
 
         public void Dispose()
@@ -152,9 +162,11 @@ public sealed class FluxGpuWeights : IDisposable
             _backend.Free(ModWeight);
             _backend.Free(ModBias);
             _backend.Free(Linear1Weight);
+            _backend.Free(Linear1Bias);
             _backend.Free(QkNormQScale);
             _backend.Free(QkNormKScale);
             _backend.Free(Linear2Weight);
+            _backend.Free(Linear2Bias);
         }
     }
 

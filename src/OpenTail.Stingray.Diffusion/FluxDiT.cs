@@ -265,7 +265,7 @@ public sealed class FluxDiT : IDisposable
                 visionOps.Sgemm(ws.FinalMod, vecGpu, weights.FinalModWeight, 1, d, d * 2);
                 imageOps.AddRowBroadcastInPlace(ws.FinalMod, weights.FinalModBias, 1, d * 2);
 
-                visionOps.AdaLNModulate(ws.NormedImg, ws.ImgHidden, ws.FinalMod, nImg, d, shiftOffset: 0, scaleOffset: d, isRmsNorm: !s_fluxLayerNorm, eps: 1e-6f);
+                visionOps.AdaLNModulate(ws.NormedImg, ws.ImgHidden, ws.FinalMod, nImg, d, shiftOffset: 0, scaleOffset: d, isRmsNorm: !s_fluxLayerNormFinal, eps: 1e-6f);
 
                 visionOps.Sgemm(ws.FinalOut, ws.NormedImg, weights.FinalLinearWeight, nImg, d, _p.OutChannels);
                 imageOps.AddRowBroadcastInPlace(ws.FinalOut, weights.FinalLinearBias, nImg, _p.OutChannels);
@@ -318,6 +318,7 @@ public sealed class FluxDiT : IDisposable
 
         // QKV projections
         visionOps.Sgemm(ws.QkvTxt, ws.NormedTxt, bw.TxtAttnQkv, nTxt, d, d * 3);
+        imageOps.AddRowBroadcastInPlace(ws.QkvTxt, bw.TxtAttnQkvBias, nTxt, d * 3);
         if (dbg) DebugHook!.Invoke("d0_QkvTxt", ws.QkvTxt, nTxt * d * 3);
         visionOps.FluxUnpackQkv(ws.QkvTxt, ws.Q, ws.K, ws.V, nTxt, d, dstTokenOffset: 0);
         if (dbg) DebugHook!.Invoke("d0_Q_afterTxtUnpack", ws.Q, nSeq * d);
@@ -325,6 +326,7 @@ public sealed class FluxDiT : IDisposable
         if (dbg) DebugHook!.Invoke("d0_Q_afterTxtQKNorm", ws.Q, nSeq * d);
 
         visionOps.Sgemm(ws.QkvImg, ws.NormedImg, bw.ImgAttnQkv, nImg, d, d * 3);
+        imageOps.AddRowBroadcastInPlace(ws.QkvImg, bw.ImgAttnQkvBias, nImg, d * 3);
         visionOps.FluxUnpackQkv(ws.QkvImg, ws.Q, ws.K, ws.V, nImg, d, dstTokenOffset: nTxt);
         visionOps.QKNorm(ws.Q, ws.K, bw.ImgQkNormQScale, bw.ImgQkNormKScale, nImg, nh, hd, eps: _p.QkNormEps, startToken: nTxt);
 
@@ -398,6 +400,7 @@ public sealed class FluxDiT : IDisposable
 
         // Fused linear1 into ws.Lin1 [nSeq, 7d]
         visionOps.Sgemm(ws.Lin1, ws.NormedSeq, bw.Linear1Weight, nSeq, d, d * 7);
+        imageOps.AddRowBroadcastInPlace(ws.Lin1, bw.Linear1Bias, nSeq, d * 7);
 
         // Unpack lin1 into Q, K, V and MLP
         visionOps.FluxUnpackSingleLin1(ws.Lin1, ws.Q, ws.K, ws.V, ws.MlpBuf, nSeq, d);
@@ -419,6 +422,7 @@ public sealed class FluxDiT : IDisposable
 
         // linear2: ws.Combined [nSeq, 5d] -> ws.AttnOut [nSeq, d]
         visionOps.Sgemm(ws.AttnOut, ws.Combined, bw.Linear2Weight, nSeq, d * 5, d);
+        imageOps.AddRowBroadcastInPlace(ws.AttnOut, bw.Linear2Bias, nSeq, d);
 
         // Gate and residual
         visionOps.ScaleGateAdd(ws.X, ws.AttnOut, ws.SingleMod, nSeq, d, gateOffset: 2 * d);
@@ -602,12 +606,12 @@ public sealed class FluxDiT : IDisposable
         DiffusionOps.AdaLNModulate(ws.NormedImg.AsSpan(0, nImg * d), img, imgMod.AsSpan(0, d), imgMod.AsSpan(d, d), nImg, d, isRmsNorm: !s_fluxLayerNorm, eps: 1e-6f);
 
         // Txt QKV: compute fused [nTxt, 3d] and unpack directly into rows [0..nTxt) of Q, K, V
-        MatQ(ws.NormedTxt.AsSpan(0, nTxt * d), nTxt, d, $"{pi}.txt_attn.qkv.weight", d * 3, null, ws.QkvTxt.AsSpan(0, nTxt * d * 3));
+        MatQ(ws.NormedTxt.AsSpan(0, nTxt * d), nTxt, d, $"{pi}.txt_attn.qkv.weight", d * 3, OptW($"{pi}.txt_attn.qkv.bias"), ws.QkvTxt.AsSpan(0, nTxt * d * 3));
         UnpackQkv(ws.QkvTxt, ws.Q, ws.K, ws.V, 0, nTxt, d);
         QKNorm($"{pi}.txt_attn.norm", ws.Q, ws.K, 0, nTxt, nh, hd);
 
         // Img QKV: compute fused [nImg, 3d] and unpack directly into rows [nTxt..nSeq) of Q, K, V
-        MatQ(ws.NormedImg.AsSpan(0, nImg * d), nImg, d, $"{pi}.img_attn.qkv.weight", d * 3, null, ws.QkvImg.AsSpan(0, nImg * d * 3));
+        MatQ(ws.NormedImg.AsSpan(0, nImg * d), nImg, d, $"{pi}.img_attn.qkv.weight", d * 3, OptW($"{pi}.img_attn.qkv.bias"), ws.QkvImg.AsSpan(0, nImg * d * 3));
         UnpackQkv(ws.QkvImg, ws.Q, ws.K, ws.V, nTxt, nImg, d);
         QKNorm($"{pi}.img_attn.norm", ws.Q, ws.K, nTxt, nImg, nh, hd);
 
@@ -655,7 +659,7 @@ public sealed class FluxDiT : IDisposable
         DiffusionOps.AdaLNModulate(ws.AttnOut.AsSpan(0, nSeq * d), x, mod.AsSpan(0, d), mod.AsSpan(d, d), nSeq, d, isRmsNorm: !s_fluxLayerNorm, eps: 1e-6f);
 
         // Fused linear1 into ws.Lin1 [nSeq, 7d]
-        MatQ(ws.AttnOut.AsSpan(0, nSeq * d), nSeq, d, $"{p}.linear1.weight", d * 7, null, ws.Lin1.AsSpan(0, nSeq * d * 7));
+        MatQ(ws.AttnOut.AsSpan(0, nSeq * d), nSeq, d, $"{p}.linear1.weight", d * 7, OptW($"{p}.linear1.bias"), ws.Lin1.AsSpan(0, nSeq * d * 7));
 
         // Unpack lin1 into Q, K, V and the MLP portion of Combined
         UnpackSingleLin1(ws.Lin1, ws.Q, ws.K, ws.V, ws.Combined, nSeq, d);
@@ -692,16 +696,18 @@ public sealed class FluxDiT : IDisposable
         });
 
         // linear2 from the correctly per-token-interleaved [nSeq, 5d] buffer into ws.AttnOut [nSeq, d]
-        MatQ(ws.Lin1.AsSpan(0, nSeq * d * 5), nSeq, d * 5, $"{p}.linear2.weight", d, null, ws.AttnOut.AsSpan(0, nSeq * d));
+        MatQ(ws.Lin1.AsSpan(0, nSeq * d * 5), nSeq, d * 5, $"{p}.linear2.weight", d, OptW($"{p}.linear2.bias"), ws.AttnOut.AsSpan(0, nSeq * d));
 
         // Gate and residual
         ScaleGateAdd(x, ws.AttnOut, mod, nSeq, d, gateIdx: 2);
     }
 
-    // A/B experiment (STINGRAY_FLUX_LAYERNORM=1, read once): BFL's affine-free LayerNorm for the AdaLN pre-norms instead of RMSNorm.
-    // Off by default: the one-step latent against sd.cpp moves from cosine 0.861 (RMSNorm) to 0.846 (LayerNorm), although the
-    // reference (BFL and sd.cpp ggml_norm) is LayerNorm. Another difference is probably offset by RMSNorm; not yet found.
-    private static readonly bool s_fluxLayerNorm = Environment.GetEnvironmentVariable("STINGRAY_FLUX_LAYERNORM") == "1";
+    // Affine-free LayerNorm (BFL's norm_final and the AdaLN pre-norms; sd.cpp ggml_norm) is the default. STINGRAY_FLUX_RMSNORM=1
+    // restores the old RMSNorm for comparison. Measured 2026-11-30 (schnell, one step, same noise, against sd.cpp's latent):
+    // cosine 0.967 with RMSNorm and the qkv/linear biases restored, 0.992 with LayerNorm. Before the bias fix, RMSNorm looked closer
+    // only because the missing biases were being offset by it.
+    private static readonly bool s_fluxLayerNorm = Environment.GetEnvironmentVariable("STINGRAY_FLUX_RMSNORM") != "1";
+    private static readonly bool s_fluxLayerNormFinal = Environment.GetEnvironmentVariable("STINGRAY_FLUX_RMSNORM") != "1";
 
     // ── Final layer ───────────────────────────────────────────────────────
 
@@ -712,7 +718,7 @@ public sealed class FluxDiT : IDisposable
 
         // adaLN modulation: shift + scale. The reference's norm_final is an affine-free LayerNorm; see s_fluxLayerNorm.
         var mod = AdaLNMod($"{p}.adaLN_modulation.1", vec, d, 2);
-        DiffusionOps.AdaLNModulate(ws.NormedImg.AsSpan(0, nImg * d), img, mod.AsSpan(0, d), mod.AsSpan(d, d), nImg, d, isRmsNorm: !s_fluxLayerNorm, eps: 1e-6f);
+        DiffusionOps.AdaLNModulate(ws.NormedImg.AsSpan(0, nImg * d), img, mod.AsSpan(0, d), mod.AsSpan(d, d), nImg, d, isRmsNorm: !s_fluxLayerNormFinal, eps: 1e-6f);
 
         // Linear(d, outChannels)
         return MatQ(ws.NormedImg, nImg, d, $"{p}.linear.weight", _p.OutChannels, W($"{p}.linear.bias"));
