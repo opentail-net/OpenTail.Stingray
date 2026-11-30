@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using OpenTail.Stingray.Diffusion;
 using Xunit;
 
@@ -20,6 +21,22 @@ public sealed class FluxTimeShiftTests
     {
         float shift = ImagePipeline.FluxTimeShift(guidanceDistilled: true, imageSeqLen);
         Assert.InRange((double)shift, expected - Tolerance, expected + Tolerance);
+    }
+
+    // Regression (2026-11-30): city96's dev GGUF has guidance_in tensors and no flux.guidance_embed key. Detection must read the tensors.
+    [Fact]
+    public void DevCheckpoint_IsDetectedFromGuidanceTensors_WithoutMetadataKey()
+    {
+        var meta = new Dictionary<string, object>();
+        Assert.True(FluxParams.FromMetadata(meta, hasGuidanceTensors: true).HasGuidanceIn);
+        Assert.False(FluxParams.FromMetadata(meta, hasGuidanceTensors: false).HasGuidanceIn);
+    }
+
+    [Fact]
+    public void GuidanceMetadataKey_StillMarksDev()
+    {
+        var meta = new Dictionary<string, object> { ["flux.guidance_embed"] = true };
+        Assert.True(FluxParams.FromMetadata(meta).HasGuidanceIn);
     }
 
     [Fact]

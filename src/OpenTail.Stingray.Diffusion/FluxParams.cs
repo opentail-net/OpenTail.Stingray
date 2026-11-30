@@ -38,14 +38,16 @@ public sealed class FluxParams
     // VAE spatial compression factor
     public int VaeScaleFactor { get; init; } = 8;
 
-    /// <summary>Derive params from GGUF metadata keys (falls back to FLUX.1 defaults).</summary>
-    public static FluxParams FromMetadata(IReadOnlyDictionary<string, object> meta)
+    /// <summary>Derive params from GGUF metadata keys (falls back to FLUX.1 defaults). <paramref name="hasGuidanceTensors"/>
+    /// is true when the file has the guidance_in tensors, which marks a guidance-distilled (dev) checkpoint.</summary>
+    public static FluxParams FromMetadata(IReadOnlyDictionary<string, object> meta, bool hasGuidanceTensors = false)
     {
         int Get(string key, int def) =>
             meta.TryGetValue(key, out var v) && v is int i ? i : def;
 
         // FLUX GGUF stores these under the "flux" architecture prefix
-        bool hasGuidance = meta.ContainsKey("flux.guidance_embed");
+        // city96's dev GGUF has guidance_in tensors but no flux.guidance_embed key, so the key alone marks dev as schnell.
+        bool hasGuidance = meta.ContainsKey("flux.guidance_embed") || hasGuidanceTensors;
 
         return new FluxParams
         {

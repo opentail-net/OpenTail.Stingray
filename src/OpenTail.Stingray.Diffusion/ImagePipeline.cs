@@ -59,7 +59,8 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
     {
         var model       = GgufModel.Open(ditPath);
         var meta        = model.Metadata;
-        var p           = FluxParams.FromMetadata(meta);
+        // Dev checkpoints carry guidance_in tensors; the metadata key alone misses them (2026-11-30 finding).
+        var p           = FluxParams.FromMetadata(meta, hasGuidanceTensors: model.FindTensor("guidance_in.in_layer.weight") is not null);
         bool ownsBackend = backend is null;
         var compBackend = backend ?? new CpuBackend();
         var dit         = new FluxDiT(model, p, compBackend);
@@ -183,7 +184,13 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         var noisePacked = EulerFlowScheduler.PackLatent(noise, latC, latH, latW, _params.PatchSize);
 
         // ── 4. Denoising loop ─────────────────────────────────────────────
-        float timeShift = FluxTimeShift(_params.HasGuidanceIn, nImg);
+        // Parity experiment (2.4): STINGRAY_FLUX_SCHEDULE_SEQ_LEN overrides the token count the shift is computed from.
+        // Unset = the packed token count (BFL and diffusers convention). No-op unless set.
+        int shiftSeqLen = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_FLUX_SCHEDULE_SEQ_LEN"), out int seqOverride)
+            ? seqOverride : nImg;
+        float timeShift = FluxTimeShift(_params.HasGuidanceIn, shiftSeqLen);
+        if (Environment.GetEnvironmentVariable("STINGRAY_FLUX_SCHEDULE_SEQ_LEN") is not null)
+            Console.WriteLine($"[FluxSchedule] shift seq len {shiftSeqLen} (packed {nImg}), shift {timeShift:F4}");
         var scheduler = EulerFlowScheduler.Linear(steps, timeShift);
 
         double msSetup = sw?.Elapsed.TotalMilliseconds ?? 0; sw?.Restart();
