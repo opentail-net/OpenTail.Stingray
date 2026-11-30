@@ -72,6 +72,20 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
     }
 
     /// <summary>
+    /// Sigma shift of the FLUX.1 flow-matching schedule, as BFL's <c>get_schedule(shift=...)</c> computes it
+    /// (examples/flux/src/flux/sampling.py, <c>get_schedule</c> and <c>time_shift</c>, sigma 1). Guidance-distilled
+    /// checkpoints (dev) use exp(mu), with mu linear in the packed image token count (0.5 at 256 tokens, 1.15 at
+    /// 4096). Schnell does not shift. A fixed 3.0 for dev, which this replaces, matches the reference only near
+    /// 1024x1024 (reference 3.158); at 512x512 (1024 tokens) the reference gives 1.878.
+    /// </summary>
+    internal static float FluxTimeShift(bool guidanceDistilled, int imageSeqLen)
+    {
+        if (!guidanceDistilled) return 1f;
+        float mu = 0.5f + (imageSeqLen - 256) * ((1.15f - 0.5f) / (4096f - 256f));
+        return MathF.Exp(mu);
+    }
+
+    /// <summary>
     /// Generate an image from a text prompt and save as PNG.
     /// </summary>
     /// <param name="prompt">Text description of the desired image.</param>
@@ -167,7 +181,7 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         var noisePacked = EulerFlowScheduler.PackLatent(noise, latC, latH, latW, _params.PatchSize);
 
         // ── 4. Denoising loop ─────────────────────────────────────────────
-        float timeShift = _params.HasGuidanceIn ? 3.0f : 1.0f; // dev vs schnell
+        float timeShift = FluxTimeShift(_params.HasGuidanceIn, nImg);
         var scheduler = EulerFlowScheduler.Linear(steps, timeShift);
 
         double msSetup = sw?.Elapsed.TotalMilliseconds ?? 0; sw?.Restart();

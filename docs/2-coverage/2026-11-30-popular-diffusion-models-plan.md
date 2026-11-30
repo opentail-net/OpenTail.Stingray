@@ -14,7 +14,7 @@ The popularity list (downloads last month, as given by the owner) maps to these 
 | Stable Diffusion XL | 4.72 M | not checked | not checked | Partly (SDXL code exists; STATUS lists only SDXL-Turbo) |
 | Qwen-Image-2.1-Turbo-GGUF / Qwen-Image-2.1-GGUF | 2.18 M / 1.41 M | not checked | not checked | No (same family as Qwen-Image-2.1) |
 | FLUX.2 Klein 4B | 1.63 M | `Comfy-Org/Flux-2-Klein-4B` | `black-forest-labs/FLUX.2-klein-4B` | Partly (FLUX.2 code claims Klein; no Klein row) |
-| FLUX.1 Dev | 1.55 M | not checked | not checked | Partly (FLUX.1-schnell verified; dev not) |
+| FLUX.1 Dev | 1.55 M | not checked | not checked | Partly (schnell verified; dev runs on Vulkan and CPU 2026-11-30, coherent but not pixel-matched to sd-cli) |
 | P-Image-OSS | 1.48 M | `PrunaAI/P-Image-OSS-Comfy` | `PrunaAI/P-Image-OSS` | No |
 | RealVisXL 5.0 | 1.45 M | `SG161222/RealVisXL_V5.0` | `SG161222/RealVisXL_V5.0` | Probably (SDXL UNet layout; not verified) |
 
@@ -108,11 +108,23 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 
 ### Phase 2: FLUX.1-dev (quick check, same code as verified schnell)
 
-**Status 2026-11-30 (owner correction: licence acceptance is not a blocker, because the project does not distribute weights; only access matters).** The gated `black-forest-labs/FLUX.1-dev` returns 401 without a token. An ungated GGUF repackage exists: `city96/FLUX.1-dev-gguf` (Q4_K_S 6.34 GB, Q5_K_S 7.72 GB, Q8_0 11.84 GB, and smaller). The VAE, both text encoders and the schnell weights are already on F: (`ae.safetensors`, `clip_l.safetensors`, `t5xxl_fp8_e4m3fn.safetensors`, `flux1-schnell-Q4_K_S.gguf`), so only the dev DiT is needed. Blocked on disk only: no drive has the 16.3 GB a Q4_K_S download needs under the 10 GB margin rule. Decision for the owner: which re-downloadable checkpoints to delete to make room.
+**Status 2026-11-30: the dev checkpoint runs on Vulkan and CPU and gives a coherent apple; not yet pixel-matched to sd-cli.** Licence is not a blocker (owner: the project does not distribute weights). The gated `black-forest-labs/FLUX.1-dev` returns 401 without a token, so the DiT is the ungated `city96/FLUX.1-dev-gguf` `flux1-dev-Q4_K_S.gguf` (Hub commit 3c60ac659f4b1f2ab3ca8bd4488272069b36a148; 6,805,988,640 bytes; GGUF magic checked), stored in `M:\_models`. The VAE, text encoders and tokenizers are the schnell set already on F:. **The disk blocker recorded earlier is withdrawn:** M: has 17.84 GiB free, so the download leaves 11.5 GiB, above the 10 GiB margin. No checkpoint was deleted.
 
-- [ ] 2.1 If the checkpoint is accessible (0.3), run the existing FLUX.1 path with the dev checkpoint. Dev uses a guidance embedding that schnell does not, so first check whether our FLUX.1 path reads it. Record the reference and settings.
-- [ ] 2.2 Real-weight run on Vulkan and CPU, check the image, compare against `sd-cli` if supported.
-- [ ] 2.3 Update the FLUX.1 STATUS row only if it passes, with dated evidence.
+Findings (2026-11-30):
+- **Guidance path:** `FluxDiT` reads `guidance_in` (GGUF metadata `flux.guidance_embed`) and scales guidance by 1000 in its sinusoidal embedding. BFL's `timestep_embedding` defaults to `time_factor=1000.0` (`examples/flux/src/flux/modules/layers.py:28`), so this matches.
+- **Schedule bug, fixed:** dev used a fixed sigma shift of 3.0 at every resolution. BFL's `get_schedule(shift=True)` (`examples/flux/src/flux/sampling.py:289-305`) uses `exp(mu)`, with `mu` linear in the packed token count (0.5 at 256 tokens, 1.15 at 4096). At 512x512 (1024 tokens) that is 1.878; 3.0 matches only near 1024x1024 (3.158). `ImagePipeline.FluxTimeShift` now computes it this way. Schnell is unchanged (no shift). sd.cpp's FLUX scheduler (`examples/stable-diffusion.cpp/src/runtime/denoiser.hpp:721-775`) uses the same formula. Golden values: `FluxTimeShiftTests`, computed with CPython from BFL's formulas.
+
+Real-weight runs (512x512, 4 steps, guidance 3.5, seed 42, prompt "a red apple on a wooden table"):
+- Vulkan: 160.1 s (first run) and 183.2 s (second run). The second PNG is byte-identical to the first (sha256 6f8e4d27...), so the run is deterministic.
+- CPU: 162.3 s. Both backends give a coherent red apple; the pixel values differ, as expected.
+- Reference, `sd-cli` CPU (`--diffusion-model`, `--vae`, `--clip_l`, `--t5xxl`, `--sampling-method euler --scheduler flux --cfg-scale 1.0 --guidance 3.5 -s 42`): sampling 203 s. Its apple is sharper and more detailed. Ours is softer, with a faint red halo around the apple. **Not pixel-matched:** sd-cli uses its own noise RNG, so the initial noise differs. The softness is **not attributed**; the RNG difference is the likely cause but unverified.
+- Schnell regression on the shared path (`FluxRealWeightsTests.GenerateApple_4Steps_Flux_Vulkan`): passes, 141.0 s cold, 116.4 s warm, clean apple.
+
+Checklist:
+- [x] 2.1 Guidance path checked against BFL (above). The schedule shift was wrong for dev and is fixed (`FluxTimeShiftTests` 5 of 5 pass without weights). Reference: BFL `examples/flux` and sd.cpp `denoiser.hpp`, both local checkouts under `examples/` (git-ignored; their revisions are not recorded here).
+- [x] 2.2 Real-weight run on Vulkan and CPU, with a visual check (above). `sd-cli` was run with the same prompt, size, steps and seed; the result is the same subject, but the images are not pixel-matched.
+- [ ] 2.2b Match the initial noise to `sd-cli`, or to its RNG, then compare the images again. This is the open part of the same-prompt comparison, and it decides whether the softness is a real defect.
+- [x] 2.3 FLUX.1 STATUS row updated 2026-11-30 with the dev line and its open caveat. The row colour is unchanged, because the schnell evidence it rests on is unchanged.
 
 ### Phase 3: FLUX.2 Klein 4B
 
