@@ -190,10 +190,17 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     /// never had at all (pure float[] math, no GPU involvement), so uncached uploads here were
     /// silently offsetting part of ResBlockGpu's own win. Measured: caching these turned a ~8%
     /// whole-run improvement into the real win recorded in PerformanceLeague.md's Stage 2 row.</summary>
+    /// <summary>A norm layer's weight and bias, cached on the GPU (uploaded once per name).</summary>
+    private (CoreTensor W, CoreTensor B) NormGpuWeights(IComputeBackend backend, string normPrefix)
+    {
+        var w = GetWeight($"{normPrefix}.weight");
+        var b = GetWeight($"{normPrefix}.bias");
+        return (GetGpuBias(backend, $"{normPrefix}.weight", w), GetGpuBias(backend, $"{normPrefix}.bias", b));
+    }
+
     private CoreTensor GroupNormSiluGpuTensor(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, int c, int hw)
     {
-        var gnW = GetGpuBias(imageOps, $"{prefix}.weight", GetWeight($"{prefix}.weight"));
-        var gnB = GetGpuBias(imageOps, $"{prefix}.bias", GetWeight($"{prefix}.bias"));
+        var (gnW, gnB) = NormGpuWeights(imageOps, prefix);
         return imageOps.GroupNormSilu(xGpu, gnW, gnB, c, hw, groups: 32);
     }
 
@@ -670,8 +677,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         int hw = h * w;
         int nHeads = c / HeadDim;
 
-        var normW = GetGpuBias(imageOps, $"{prefix}.norm.weight", GetWeight($"{prefix}.norm.weight"));
-        var normB = GetGpuBias(imageOps, $"{prefix}.norm.bias", GetWeight($"{prefix}.norm.bias"));
+        var (normW, normB) = NormGpuWeights(imageOps, $"{prefix}.norm");
         // Plain GroupNorm, NO SiLU -- matches the CPU path's DiffusionOps.GroupNorm exactly.
         // GroupNormSilu (used by ResBlock) is NOT usable here: it fuses an activation this block's
         // pre-proj_in norm doesn't have in the real model.
@@ -689,8 +695,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             string tb = $"{prefix}.transformer_blocks.{d}";
 
             // 1. Self-attention
-            var saNormW = GetGpuBias(imageOps, $"{tb}.norm1.weight", GetWeight($"{tb}.norm1.weight"));
-            var saNormB = GetGpuBias(imageOps, $"{tb}.norm1.bias", GetWeight($"{tb}.norm1.bias"));
+            var (saNormW, saNormB) = NormGpuWeights(imageOps, $"{tb}.norm1");
             var saNorm = imageOps.LayerNormGpu(xSeq, saNormW, saNormB, hw, c);
 
             var saQ = LinGpuTensor($"{tb}.attn1.to_q", saNorm, hw, c, c);
@@ -708,8 +713,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             DiffusionOps.TsMark(imageOps,$"{tb}.sa");
 
             // 2. Cross-attention to text context
-            var caNormW = GetGpuBias(imageOps, $"{tb}.norm2.weight", GetWeight($"{tb}.norm2.weight"));
-            var caNormB = GetGpuBias(imageOps, $"{tb}.norm2.bias", GetWeight($"{tb}.norm2.bias"));
+            var (caNormW, caNormB) = NormGpuWeights(imageOps, $"{tb}.norm2");
             var caNorm = imageOps.LayerNormGpu(xSeq, caNormW, caNormB, hw, c);
 
             var caQ = LinGpuTensor($"{tb}.attn2.to_q", caNorm, hw, c, c);
@@ -727,8 +731,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             DiffusionOps.TsMark(imageOps,$"{tb}.ca");
 
             // 3. GEGLU FeedForward
-            var ffNormW = GetGpuBias(imageOps, $"{tb}.norm3.weight", GetWeight($"{tb}.norm3.weight"));
-            var ffNormB = GetGpuBias(imageOps, $"{tb}.norm3.bias", GetWeight($"{tb}.norm3.bias"));
+            var (ffNormW, ffNormB) = NormGpuWeights(imageOps, $"{tb}.norm3");
             var ffNorm = imageOps.LayerNormGpu(xSeq, ffNormW, ffNormB, hw, c);
 
             int mlpDim = c * 4;
