@@ -103,7 +103,9 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         return imageOps.Upload(wF.AsSpan(), TensorShape.D1(wF.Length));
     }
 
-    private float[] ConvNative(IImageOpsBackend imageOps, string name, float[] wF, float[]? bF, float[] x, int inCh, int h, int w, int outCh, int k, int padding = -1)
+    /// <summary>Cached GPU weight and bias of a conv, uploaded on first use. The shader always reads a bias buffer, so a conv
+    /// without one gets zeros.</summary>
+    private (CoreTensor W, CoreTensor B) ConvGpuWeights(IImageOpsBackend imageOps, string name, float[] wF, float[]? bF, int outCh)
     {
         string wKey = $"{name}.weight";
         if (!_gpuWeightsNative!.TryGetValue(wKey, out var wGpu))
@@ -115,11 +117,16 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         string bKey = $"{name}.bias";
         if (!_gpuWeightsNative.TryGetValue(bKey, out var bGpu))
         {
-            // The shader always reads a bias buffer -- upload zeros when this conv has none.
             var bf = bF ?? new float[outCh];
             bGpu = imageOps.Upload(bf.AsSpan(), TensorShape.D1(bf.Length));
             _gpuWeightsNative[bKey] = bGpu;
         }
+        return (wGpu, bGpu);
+    }
+
+    private float[] ConvNative(IImageOpsBackend imageOps, string name, float[] wF, float[]? bF, float[] x, int inCh, int h, int w, int outCh, int k, int padding = -1)
+    {
+        var (wGpu, bGpu) = ConvGpuWeights(imageOps, name, wF, bF, outCh);
 
         var xGpu = imageOps.Upload(x.AsSpan(0, inCh * h * w), TensorShape.D1(inCh * h * w));
         var yGpu = imageOps.Conv2dImplicitGemm(xGpu, wGpu, bGpu, inCh, outCh, h, w, k, padding);
@@ -159,20 +166,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     {
         var wF = GetWeight($"{name}.weight");
         var bF = TryGetWeight($"{name}.bias");
-
-        string wKey = $"{name}.weight";
-        if (!_gpuWeightsNative!.TryGetValue(wKey, out var wGpu))
-        {
-            wGpu = UploadConvWeight(imageOps, wF);
-            _gpuWeightsNative[wKey] = wGpu;
-        }
-        string bKey = $"{name}.bias";
-        if (!_gpuWeightsNative.TryGetValue(bKey, out var bGpu))
-        {
-            var bf = bF ?? new float[outCh];
-            bGpu = imageOps.Upload(bf.AsSpan(), TensorShape.D1(bf.Length));
-            _gpuWeightsNative[bKey] = bGpu;
-        }
+        var (wGpu, bGpu) = ConvGpuWeights(imageOps, name, wF, bF, outCh);
 
         return imageOps.Conv2dImplicitGemm(xGpu, wGpu, bGpu, inCh, outCh, h, w, k, padding, stride);
     }
