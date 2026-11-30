@@ -94,7 +94,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // EndBatch's deferred frees, after the batch fence has been waited on, so they are idle when reused.
     private readonly Dictionary<ulong, Stack<GpuBuffer>> _devicePool = new();
     private ulong _devicePoolBytes;
-    private const ulong DevicePoolCapBytes = 512UL << 20;
+    private const ulong DevicePoolCapBytes = 2UL << 30;
 
     private long _recordingEpoch;
 
