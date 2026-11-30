@@ -37,6 +37,7 @@ public sealed class Flux2Pipeline : IDisposable
     private readonly string? _vaePath;
     private readonly Flux2Params _params;
     private readonly bool _sequential;
+    private readonly Flux2KleinTextEncoder? _kleinEncoder;
     private bool _disposed;
 
     public bool IsDisposed => _disposed;
@@ -66,6 +67,19 @@ public sealed class Flux2Pipeline : IDisposable
         _mistralBackend = mistralBackend;
         _vaeWeights = vaeWeights;
         _ditBackend = ditBackend;
+        _sequential = false;
+    }
+
+    private Flux2Pipeline(
+        Flux2DiT transformer, IWeightLoader ditWeights, IWeightLoader vaeWeights,
+        IComputeBackend? ditBackend, Flux2KleinTextEncoder kleinEncoder)
+    {
+        _transformer = transformer;
+        _params = transformer.Params;
+        _ditWeights = ditWeights;
+        _vaeWeights = vaeWeights;
+        _ditBackend = ditBackend;
+        _kleinEncoder = kleinEncoder;
         _sequential = false;
     }
 
@@ -131,6 +145,23 @@ public sealed class Flux2Pipeline : IDisposable
         var vaeWeights = SafetensorsLoader.Open(vaePath);
 
         return new Flux2Pipeline(transformer, ditWeights, mistralModel, mistralForward, tokenizer, mistralBackend, vaeWeights, ditBackend);
+    }
+
+    /// <summary>
+    /// Loads a real FLUX.2 Klein 4B pipeline: the DiT from the root single-file checkpoint (BFL tensor names, BF16,
+    /// read by <see cref="Flux2DiT"/> with <see cref="Flux2Params.Klein4B"/>), the Qwen3-4B text encoder from the
+    /// repository's <c>text_encoder/</c> and <c>tokenizer/</c> folders, and the VAE (same tensor names and shapes as
+    /// the FLUX.2 VAE, stored as BF16). Klein is step-distilled, so Generate runs one transformer pass per step.
+    /// </summary>
+    public static Flux2Pipeline LoadKlein(
+        string ditSafetensorsPath, string textEncoderDir, string tokenizerDir, string vaePath,
+        IComputeBackend? ditBackend = null)
+    {
+        var ditWeights = SafetensorsLoader.Open(ditSafetensorsPath);
+        var transformer = new Flux2DiT(ditWeights, Flux2Params.Klein4B);
+        var vaeWeights = SafetensorsLoader.Open(vaePath);
+        var encoder = new Flux2KleinTextEncoder(textEncoderDir, tokenizerDir);
+        return new Flux2Pipeline(transformer, ditWeights, vaeWeights, ditBackend, encoder);
     }
 
     /// <summary>
@@ -215,7 +246,14 @@ public sealed class Flux2Pipeline : IDisposable
         //    l=sequential index -- the only axis that varies for text.
         int nTxt;
         float[] txtEmbeds;
-        if (_sequential && _mistralPath != null)
+        if (_kleinEncoder is not null)
+        {
+            // FLUX.2 Klein: Qwen3-4B hidden states at layers 9, 18 and 27, all 512 positions (padding included),
+            // as the DiT consumes them (see Flux2KleinTextEncoder).
+            txtEmbeds = _kleinEncoder.Encode(request.Prompt);
+            nTxt = Flux2KleinTextEncoder.MaxSequenceLength;
+        }
+        else if (_sequential && _mistralPath != null)
         {
             using (var mistralModel = GgufModel.Open(_mistralPath))
             {
@@ -460,6 +498,7 @@ public sealed class Flux2Pipeline : IDisposable
         _mistralForward?.Dispose();
         _mistralBackend?.Dispose();
         _mistralModel?.Dispose();
+        _kleinEncoder?.Dispose();
         (_ditWeights as IDisposable)?.Dispose();
         (_vaeWeights as IDisposable)?.Dispose();
     }
