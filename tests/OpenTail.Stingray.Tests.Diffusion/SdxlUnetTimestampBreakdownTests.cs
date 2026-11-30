@@ -47,12 +47,15 @@ public sealed class SdxlUnetTimestampBreakdownTests : HeavyTestBase
         using var backend = new VulkanBackend();
         using var unet = new SdxlUNet2DConditionModel(unetLoader, prefix: "", backend: backend);
         _ = unet.Forward(x, 500f, context, addEmbeds, latH, latW); // warm: residency and pipelines
+        backend.BeginTimestampAccumulation();
+        SdxlUNet2DConditionModel.ProfEndBatchMs = 0;
         var wall = System.Diagnostics.Stopwatch.StartNew();
         _ = unet.Forward(x, 500f, context, addEmbeds, latH, latW);
         wall.Stop();
         Log($"[SdxlBreakdown] wall-clock warm forward {wall.Elapsed.TotalMilliseconds:F0} ms (the GPU segments below cover only the GPU timeline)");
+        Log($"[SdxlBreakdown] time inside EndBatch (submit + GPU wait per chunk): {SdxlUNet2DConditionModel.ProfEndBatchMs:F0} ms (set STINGRAY_SDXL_PROFILE_BATCH=1 to count it)");
 
-        var segs = backend.LastTimestampSegments.ToList();
+        var segs = backend.TimestampSegmentsSinceBegin.ToList();
         double Sum(Func<string, bool> pick) => segs.Where(s => pick(s.Label)).Sum(s => s.Ns) / 1e6;
         double total = Sum(_ => true);
         double selfAttn = Sum(l => l.EndsWith(".sa", StringComparison.Ordinal));

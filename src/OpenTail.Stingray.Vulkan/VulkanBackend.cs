@@ -36,6 +36,22 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <see cref="GpuTimestampsEnabled"/>.</summary>
     public IReadOnlyList<(string Label, double Ns)> LastTimestampSegments => _tsSegments;
 
+    private readonly List<(string Label, double Ns)> _tsAccum = new();
+    private bool _accumulateTs;
+    private long _tsAccumulatedEpoch = -1;
+
+    /// <summary>Segments of every submit since <see cref="BeginTimestampAccumulation"/>. A forward with several batch chunks
+    /// submits several times, and <see cref="LastTimestampSegments"/> only holds the last of them.</summary>
+    public IReadOnlyList<(string Label, double Ns)> TimestampSegmentsSinceBegin => _tsAccum;
+
+    /// <summary>Starts collecting the segments of every submit (diagnostic; off by default).</summary>
+    public void BeginTimestampAccumulation()
+    {
+        _tsAccum.Clear();
+        _tsAccumulatedEpoch = -1;
+        _accumulateTs = true;
+    }
+
     // Separate command pool/buffer/fence for background (prefetcher) uploads.
     // Vulkan requires all cmd buffer operations from a single thread per pool;
     // giving the prefetcher its own pool makes concurrent uploads safe.
@@ -145,6 +161,12 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         double periodNs = _deviceProperties.limits.timestampPeriod;
         for (int i = 1; i < count; i++)
             _tsSegments.Add((_tsLabels[i], (ticks[i] - ticks[i - 1]) * periodNs));
+        // Every transfer re-reads the marks of the current recording, so accumulate each recording once (per epoch).
+        if (_accumulateTs && _tsAccumulatedEpoch != _recordingEpoch)
+        {
+            _tsAccum.AddRange(_tsSegments);
+            _tsAccumulatedEpoch = _recordingEpoch;
+        }
     }
 
     /// <summary>Insert a compute→compute memory barrier (all writes visible to reads).</summary>

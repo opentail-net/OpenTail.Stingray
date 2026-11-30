@@ -1105,6 +1105,19 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         EnsureConvGpuResident(imageOps, "out.2", 4);
     }
 
+    // Diagnostic (STINGRAY_SDXL_PROFILE_BATCH=1, read once): total time inside EndBatch, which submits a chunk and waits for
+    // the GPU. Everything else in a forward is CPU recording of the chunk (the GPU is idle while a chunk records).
+    private static readonly bool s_profBatch = Environment.GetEnvironmentVariable("STINGRAY_SDXL_PROFILE_BATCH") == "1";
+    internal static double ProfEndBatchMs;
+
+    private static void EndBatchTimed(IImageOpsBackend ops)
+    {
+        if (!s_profBatch) { ops.EndBatch(); return; }
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        ops.EndBatch();
+        ProfEndBatchMs += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+    }
+
     private CoreTensor ForwardGpu(IImageOpsBackend imageOps, float[] x, float[] tEmb, float[] context, int latH, int latW)
     {
         EnsureGpuResident();
@@ -1165,7 +1178,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, 1280, depth: 10, h, w);
             savedInputs.Add(cur);
 
-            imageOps.EndBatch();
+            EndBatchTimed(imageOps);
             batchActive = false;
 
             // ── CHUNK 2: Middle Block ──────────────────────────────────
@@ -1176,7 +1189,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, 1280, depth: 10, h, w);
             cur = ResBlockGpu(imageOps, "middle_block.2", cur, tEmbGpu, 1280, h, w, 1280);
 
-            imageOps.EndBatch();
+            EndBatchTimed(imageOps);
             batchActive = false;
 
             // ── CHUNK 3: Output Blocks ─────────────────────────────────
@@ -1240,7 +1253,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             var finalOut = ConvGpuTensor(imageOps, "out.2", finalNorm, 320, h, w, 4, 3);
             imageOps.Free(finalNorm);
 
-            imageOps.EndBatch();
+            EndBatchTimed(imageOps);
             batchActive = false;
 
             return finalOut;
@@ -1249,7 +1262,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         {
             if (batchActive)
             {
-                try { imageOps.EndBatch(); } catch { }
+                try { EndBatchTimed(imageOps); } catch { }
             }
             throw;
         }
