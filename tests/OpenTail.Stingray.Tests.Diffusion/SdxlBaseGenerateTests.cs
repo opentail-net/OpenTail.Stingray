@@ -107,6 +107,10 @@ public sealed class SdxlBaseGenerateTests : HeavyTestBase
         => Run("realvis vulkan 1024", RealVisFile, "realvisxl5_vulkan_1024_verify.png", vulkan: true, size: 1024);
 
     [Fact]
+    public void RealVisXL5_Cpu_1024_20Steps()
+        => Run("realvis cpu 1024", RealVisFile, "realvisxl5_cpu_1024_verify.png", vulkan: false, size: 1024);
+
+    [Fact]
     public void RealVisXL5_Vulkan_512_20Steps()
         => Run("realvis vulkan", RealVisFile, "realvisxl5_vulkan_verify.png", vulkan: true);
 }
