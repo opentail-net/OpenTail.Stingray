@@ -1409,7 +1409,9 @@ public sealed unsafe partial class GpuForwardPass : IForwardPass
         LastPrefillUsedCpuHandoff = false;
         LastCpuPrefillRefusal = CpuPrefillRefusal(N, startPos);
         if (s_prefillTiming && LastCpuPrefillRefusal is not null) Console.Error.WriteLine($"[gpu-prefill] cpu handoff refused: {LastCpuPrefillRefusal}");
-        if (LastCpuPrefillRefusal is null && TryPrefillViaCpuHandoff(tokens, startPos))
+        // Hidden taps are captured only by the per-token loop (CaptureHiddenTap); the CPU handoff and the batched trunk do not record them,
+        // so with taps enabled both are skipped and the prompt takes the per-token loop. Batching is a speed path only.
+        if (_taps is null && LastCpuPrefillRefusal is null && TryPrefillViaCpuHandoff(tokens, startPos))
             return _logitsBuf;
         if (s_prefillTiming && LastCpuPrefillRefusal is null && _cpuPrefillBroken) Console.Error.WriteLine($"[gpu-prefill] cpu handoff unavailable: {_cpuPrefillBrokenReason}");
 
@@ -1448,7 +1450,7 @@ public sealed unsafe partial class GpuForwardPass : IForwardPass
         // _qK itself (see RecordBatchedTrunk). It used to be excluded, which meant every prompt
         // above the SnapKV budget silently took the per-token path — measured at 6.4 vs 51.7 t/s
         // on a 3218-token prompt, an 8x cliff on default CLI settings.
-        if (BatchedTrunkNow && !_tqEnabled && !_kvEvicted && N > 1
+        if (BatchedTrunkNow && !_tqEnabled && !_kvEvicted && N > 1 && _taps is null
             && !DisableBatchedPrefill)
         {
             int cap = MaxPrefillChunk;
