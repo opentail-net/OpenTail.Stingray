@@ -1,0 +1,158 @@
+# Popular diffusion models: coverage plan (2026-11-30)
+
+**Status: plan, nothing started.** Owner request: cover the popular diffusion models that we do not cover yet, and decide which of them we should cover. Rule 14 applies throughout: a family stays out of STATUS.md, the README and the catalogs until a real checkpoint is verified (CLAUDE.md rules 8, 10, 12, 13 and 14).
+
+## 1. Scope
+
+The popularity list (downloads last month, as given by the owner) maps to these repositories. The list counts ComfyUI repackages, so the canonical repository is the one the plan works against.
+
+| Owner list entry | Downloads | Repackage (list count) | Canonical repo (checked 2026-11-30) | Covered now |
+|---|---|---|---|---|
+| Qwen-Image-2.1 | 8.8 M | `Comfy-Org/Qwen-Image-2.1` | `Qwen/Qwen-Image-2.1` | No (we have original Qwen-Image, Q3_K_S) |
+| MiniMax-H3-Image | 5.24 M | `Comfy-Org/MiniMax-H3-Image` | `MiniMaxAI/MiniMax-H3-Image` | No (foundation code only, unverified) |
+| Krea-2 | 4.76 M | `Comfy-Org/Krea-2` | `krea/Krea-2-Raw`, `krea/Krea-2-Turbo` | No (no code) |
+| Stable Diffusion XL | 4.72 M | not checked | not checked | Partly (SDXL code exists; STATUS lists only SDXL-Turbo) |
+| Qwen-Image-2.1-Turbo-GGUF / Qwen-Image-2.1-GGUF | 2.18 M / 1.41 M | not checked | not checked | No (same family as Qwen-Image-2.1) |
+| FLUX.2 Klein 4B | 1.63 M | `Comfy-Org/Flux-2-Klein-4B` | `black-forest-labs/FLUX.2-klein-4B` | Partly (FLUX.2 code claims Klein; no Klein row) |
+| FLUX.1 Dev | 1.55 M | not checked | not checked | Partly (FLUX.1-schnell verified; dev not) |
+| P-Image-OSS | 1.48 M | `PrunaAI/P-Image-OSS-Comfy` | `PrunaAI/P-Image-OSS` | No |
+| RealVisXL 5.0 | 1.45 M | `SG161222/RealVisXL_V5.0` | `SG161222/RealVisXL_V5.0` | Probably (SDXL UNet layout; not verified) |
+
+## 2. Facts checked (primary sources)
+
+Architecture numbers come from each repository's `config.json` (vendor source). Sizes come from the Hugging Face tree listing. Items marked **secondary** came from search summaries and are not yet confirmed.
+
+**Qwen-Image-2.1** (`Qwen/Qwen-Image-2.1`, not gated):
+- `transformer/config.json`: `QwenImage21Transformer2DModel`, 32 layers, 32 heads, head dim 128, in_channels 64, patch 1.
+- `text_encoder/config.json`: `Qwen3VLForConditionalGeneration` (`qwen3_vl`).
+- Files: transformer 13.6 GB (2 shards), text encoder 16.7 GB (4 shards), VAE 1.29 GB. Repo total 30.9 GB.
+- Our `QwenImageModel` is fixed at 24 heads and head dim 128 (`src/OpenTail.Stingray.Diffusion/QwenImage/QwenImageModel.cs`), so the block structure and head count are new work.
+- **Secondary:** single-stream DiT (block-causal attention); VAE 64-channel. To confirm from the transformer's key names.
+
+**FLUX.2 Klein 4B** (`black-forest-labs/FLUX.2-klein-4B`, not gated):
+- Transformer: `Flux2Transformer2DModel`, 5 double-stream and 20 single-stream layers, 24 heads, head dim 128 (hidden 3072), in_channels 128, joint_attention_dim 7680.
+- Text encoder: `Qwen3ForCausalLM`, 36 layers, hidden 2560.
+- Files: transformer 7.4 GB (a second copy `flux-2-klein-4b.safetensors` is also 7.4 GB), text encoder 7.7 GB, VAE 0.16 GB. Needed set about 15.3 GB.
+- Our `Flux2Params` (`src/OpenTail.Stingray.Diffusion/Flux2/Flux2Params.cs`) defaults to the dev model: hidden 6144, 48 heads, 8 double, 48 single, context 15360. These are init properties, so Klein is mainly a parameter set plus a different text encoder.
+- joint_attention_dim 7680 = 3 × 2560, which matches the "3-layer tap of a Qwen3 hidden state" that **secondary** sources describe. Our dev path uses a Mistral encoder (`Flux2MistralHiddenTapsTests`), so the Qwen3 tap path is new.
+
+**RealVisXL 5.0** (`SG161222/RealVisXL_V5.0`, not gated):
+- `unet/config.json`: `UNet2DConditionModel`, block_out_channels [320, 640, 1280], cross_attention_dim 2048, attention_head_dim [5, 10, 20]. This is the SDXL UNet layout.
+- Files: single fp16 checkpoint 6.6 GB; diffusers folder fp16 parts about 6.9 GB in total.
+
+**Krea-2** (`krea/Krea-2-Raw`):
+- **Gated:** the config and weight files return HTTP 401, so the licence has to be accepted on Hugging Face and a token supplied. This is an owner action.
+- Search summaries give: 12 B DiT, diffusion transformer, Krea 2 Community License, Raw is the base model (not for inference), Turbo is distilled to 8 steps at CFG 0. Text encoder per a third-party ComfyUI note: Qwen3-VL 4B. **Secondary, unconfirmed.**
+- Files (the tree listing is readable; the file contents return 401): transformer 25 GB (3 shards), text encoder 8.5 GB, VAE 0.48 GB. A 25 GB single-file copy `raw.safetensors` is also listed. Repo total 57.8 GB.
+
+**MiniMax-H3-Image** (`MiniMaxAI/MiniMax-H3-Image`):
+- `transformer/config.json`: `MiniMaxH3DiTModel`, 50 layers, 56 heads, hidden 5376, patch [1, 2, 2].
+- **Inconsistency to resolve before any port:** 5376 / 56 = 96, but `attention_head_dim` is 128. The head dimension must be read from the model code, not assumed.
+- Files: 190 GB in total. Two full copies of the 12-shard transformer exist (`transformer/` and `transformer_diffusers/`, about 5.5 GB per shard, about 66 GB per copy). The official card gives the DiT as 68.65 GB in BF16.
+- The repo's `MiniMaxH3/` folder holds a foundation only (AdaLN, dual schedulers, VAE decoders, synthetic tests). `docs/2-coverage/2026-10-03-minimax-h3-port-plan.md` says it is not a complete pipeline, and `docs/1-correctness/2026-10-03-unverified-port-claims.md` lists it as unverified.
+- **Secondary:** the image variant is the H3 DiT without the audio branch, and uses the H3 text encoder.
+
+**P-Image-OSS** (`PrunaAI/P-Image-OSS`):
+- Files: transformer 7 shards (about 65 GB), text encoder 2 shards (about 9.5 GB), a separate prompt upsampler 4 shards (about 19 GB), VAE 5.3 GB. Repo total 93 GB.
+- **Secondary:** base model is MiniMax-H3, so it depends on the same DiT as item 5.2. Its config was not fetched in this pass.
+
+**Other facts**
+- The Hugging Face metadata calls for the `blobs=true` option returned HTTP 401 for these public repositories, so sizes come from the tree endpoint instead.
+- Downloads: one candidate's weights at a time (memory: disk constraint). The models folder is already about 57 GB.
+
+## 3. Contracts this plan must satisfy
+
+- **C1 (rule 14):** a new family is an unadvertised, internal port until a real checkpoint is verified. Its code sits in a `NOT admitted` block, and it has no STATUS row, README entry or catalog entry until promotion.
+- **C2 (rule 8):** before fixing code that looks wrong, read the reference implementation at a recorded revision. Where `examples/stable-diffusion.cpp` is present, it is the first oracle. It is a reference, not a source of truth: it may not support every family listed here.
+- **C3 (rules 12 and 13):** a real-weight test must show a real run time and a logged weight load. A silent skip is not evidence. iGPU timings are not discrete-GPU evidence.
+- **C4 (rule 7):** after a family's port is complete, a measured performance pass and a DRY pass come before it is called finished.
+- **C5:** each family gets its own plan section and its own dated evidence. Commits are per family. Scratch files stay out of the repository.
+- **C6 (CLAUDE.md, standing):** check the model folders on every drive before saying a checkpoint is missing. Models from other drives are in `_models` folders, not only in `models/`.
+
+## 4. Assumptions (labelled, to verify)
+
+- **A1:** Qwen-Image-2.1 is single-stream. Verify from the transformer key names before design.
+- **A2:** Klein's text path is a Qwen3-4B with a 3-layer tap. Verify against the reference's text-conditioning code.
+- **A3:** Krea-2's text encoder and block structure are as the secondary sources describe. Unconfirmed until the gated config is readable.
+- **A4:** the SDXL and RealVisXL VAE and text encoders are the standard SDXL ones. Check the config files before loading.
+- **A5:** no quantised or FP8 variant of the big repos exists at a size we can run here. The Comfy-Org repackages may have one. **Not checked yet**, and it decides whether items 5.2 and 5.3 are possible at all.
+
+## 5. Phases (in order, cheapest and most certain first)
+
+### Phase 0: inventory (no downloads)
+
+- [ ] 0.1 Check free space on every drive (C, E, F, H, J) and write the budget into this document. The models folder is already about 57 GB.
+- [ ] 0.2 Check the Comfy-Org repackages (`Comfy-Org/MiniMax-H3-Image`, `Comfy-Org/Krea-2`, `Comfy-Org/Qwen-Image-2.1`, `PrunaAI/P-Image-OSS-Comfy`) for FP8 or GGUF variants and their file sizes. Metadata only. This settles A5.
+- [ ] 0.3 Find the canonical SDXL base repository and the FLUX.1-dev repository, and whether FLUX.1-dev is gated. Metadata only.
+- [ ] 0.4 Read the full MiniMax-H3 transformer code and config, and resolve the head-dimension inconsistency. Record the answer here before any port.
+- [ ] 0.5 Owner decisions needed (listed in section 6). Record the answers here.
+
+### Phase 1: SDXL family (SDXL base and RealVisXL 5.0)
+
+- [ ] 1.1 Verify the SDXL base UNet, text encoders and VAE against the SDXL config files (A4).
+- [ ] 1.2 Real-weight run on CPU and Vulkan, same prompt, 1024² or 512² as the reference allows, seed 42. Record time and a logged weight load. Check the image by eye.
+- [ ] 1.3 Compare against `sd-cli` on the same prompt, if the reference supports the checkpoint (`examples/stable-diffusion.cpp`, commit `de298c2`).
+- [ ] 1.4 RealVisXL 5.0 fp16 checkpoint: same run, same comparison. It uses the SDXL path, so most of the work is shared.
+- [ ] 1.5 Add STATUS rows only after 1.2 to 1.4 pass, with dated evidence (rule 10).
+- [ ] 1.6 Performance pass and DRY pass (C4).
+
+### Phase 2: FLUX.1-dev (quick check, same code as verified schnell)
+
+- [ ] 2.1 If the checkpoint is accessible (0.3), run the existing FLUX.1 path with the dev checkpoint. Dev uses a guidance embedding that schnell does not, so first check whether our FLUX.1 path reads it. Record the reference and settings.
+- [ ] 2.2 Real-weight run on Vulkan and CPU, check the image, compare against `sd-cli` if supported.
+- [ ] 2.3 Update the FLUX.1 STATUS row only if it passes, with dated evidence.
+
+### Phase 3: FLUX.2 Klein 4B
+
+- [ ] 3.1 Set `Flux2Params` for Klein (hidden 3072, 24 heads, 5 double, 20 single, context 7680) and check the 4-dimensional context RoPE axes against the reference.
+- [ ] 3.2 Implement the Qwen3-4B text path with the 3-layer tap (A2). Golden-check the text embeddings against the reference.
+- [ ] 3.3 Parity: one double block and one single block against the reference, then a full forward. Then a real-weight run.
+- [ ] 3.4 Download the Klein set (about 15.3 GB) one component at a time, checking free space first (0.1).
+- [ ] 3.5 STATUS row only after 3.3 and a visual check. Performance pass and DRY pass (C4).
+
+### Phase 4: Qwen-Image-2.1 (and its GGUF variants)
+
+- [ ] 4.1 Confirm A1 from the transformer's key names (single-stream or dual-stream, 32 layers, 32 heads).
+- [ ] 4.2 Design note: which parts of `QwenImageModel` are reusable (patch embedding, RoPE, VAE, sampling) and which are new (the block structure, head count 32). Write the design here.
+- [ ] 4.3 Text encoder: Qwen3-VL 8B. Check how much of the existing Qwen3-VL vision and Qwen3 text code can be reused (STATUS has Qwen3-VL rows). Golden-check the embeddings.
+- [ ] 4.4 Parity per block against the reference, then a full forward, then a real-weight run. Download about 31 GB as bf16, or the GGUF variant if 0.2 shows one that fits, one component at a time.
+- [ ] 4.5 STATUS row only after 4.4. Performance pass and DRY pass (C4).
+
+### Phase 5: Krea-2 (blocked on access)
+
+- [ ] 5.1 **Blocked:** the repository is gated (HTTP 401). Owner: accept the licence on Hugging Face and provide access (decision D2).
+- [ ] 5.2 Once readable: confirm the transformer and text encoder configs (A3), then the same parity-and-run ladder as Phase 4.
+- [ ] 5.3 Krea-2 Turbo (8 steps, CFG 0) is a separate configuration of the same model. Verify it after Raw.
+
+### Phase 6: MiniMax-H3-Image and P-Image-OSS (blocked on size)
+
+- [ ] 6.1 **Blocked:** a full BF16 DiT is about 66 GB, larger than this machine's RAM (48 GB) and the free disk. Owner decision needed (D1). Without a smaller variant (0.2), this phase cannot run here.
+- [ ] 6.2 If a variant is accepted: finish the foundation against the full code (0.4), then the golden ladder from `docs/2-coverage/2026-10-03-minimax-h3-port-plan.md`.
+- [ ] 6.3 P-Image-OSS depends on the H3 DiT (see its entry in section 2). It also needs a 19 GB prompt upsampler of unknown family. It starts only after 6.2.
+
+### Phase 7: wrap-up
+
+- [ ] 7.1 STATUS, README and catalog rows updated only for verified families (C1, rule 10).
+- [ ] 7.2 League rows for each family with dated timings and same-prompt reference timings (rules 11 and 12).
+- [ ] 7.3 Any blocked family recorded with the blocker and the next step, not silently dropped.
+
+## 6. Owner decisions needed
+
+- **D1 (MiniMax-H3-Image and P-Image-OSS):** the full DiT (about 66 GB) does not fit this machine. Options: (a) use a smaller Comfy-Org variant if 0.2 finds one; (b) skip these two for now; (c) add hardware. Recommendation: (a) first, then (b).
+- **D2 (Krea-2):** accept the Krea 2 licence on Hugging Face and provide access (token). Without this, Phase 5 cannot start.
+- **D3 (Qwen-Image-2.1 size):** 31 GB as bf16, or a GGUF variant. Recommendation: GGUF if 0.2 finds one at acceptable quality, otherwise bf16 one component at a time.
+
+## 7. Recommended order
+
+1. Phase 0 (inventory, no downloads).
+2. Phase 1 (SDXL family: cheapest, shared code, covers two list entries).
+3. Phase 2 (FLUX.1-dev: quick check).
+4. Phase 3 (FLUX.2 Klein 4B: close to existing code).
+5. Phase 4 (Qwen-Image-2.1: largest download count, new block structure).
+6. Phase 5 and Phase 6 when the owner decisions are made.
+
+Priority reason: Qwen-Image-2.1 has the largest count on the list, but Phases 1 to 3 cover four list entries with code we already have, so they go first.
+
+## 8. Done when
+
+Each family has a STATUS row only after a real-weight run with a logged weight load, a visual check, and a same-prompt reference comparison where the reference supports the checkpoint. A blocked family has its blocker written here with the owner decision it needs.
