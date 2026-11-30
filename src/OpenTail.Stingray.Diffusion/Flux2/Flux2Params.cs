@@ -53,5 +53,20 @@ public sealed record Flux2Params
     /// <summary>Whether guidance embedding MLP is active (confirmed: guidance_in.in_layer.weight/out_layer.weight both present).</summary>
     public bool GuidanceEmbed { get; init; } = true;
 
+    /// <summary>FLUX.2 Klein 4B (distilled, Apache-2.0). Values from black-forest-labs/FLUX.2-klein-4B transformer/config.json:
+    /// attention_head_dim 128, num_attention_heads 24 (hidden 3072), num_layers 5 double, num_single_layers 20,
+    /// joint_attention_dim 7680 (three Qwen3-4B hidden layers of 2560), mlp_ratio 3.0, guidance_embeds false.
+    /// The other fields keep their defaults, which match this config (in/out 128, axes [32,32,32,32], theta 2000, no bias).
+    /// The root single-file checkpoint flux-2-klein-4b.safetensors uses the same BFL tensor names as the dev layout.</summary>
+    public static Flux2Params Klein4B { get; } = new()
+    {
+        HiddenSize = 3072,
+        NumHeads = 24,
+        DepthDoubleBlocks = 5,
+        DepthSingleBlocks = 20,
+        ContextInDim = 7680,
+        MlpRatio = 3.0f,
+        GuidanceEmbed = false,
+    };
     public int HeadDim => HiddenSize / Math.Max(1, NumHeads);
 }
