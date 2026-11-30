@@ -134,6 +134,8 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         // ── 1. Encode text ────────────────────────────────────────────────
         var clipTokens = _clipTok.Tokenize(prompt);
         var (_, _, pooledEmbed) = _clip.Encode(clipTokens);   // [768]
+        // Parity hook (AFK loop 2026-11-30): STINGRAY_FLUX_DUMP_VEC_PATH writes the pooled CLIP-L vector, for sd.cpp's SD_INJECT_VEC_PATH.
+        DiffusionParityHooks.DumpToFile("STINGRAY_FLUX_DUMP_VEC_PATH", pooledEmbed);
         double msClip = sw?.Elapsed.TotalMilliseconds ?? 0; sw?.Restart();
 
         // Real FLUX (both the vendored diffusers `_get_t5_prompt_embeds` — `padding="max_length"`,
@@ -274,6 +276,9 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
 
         // ── 5. Unpack and decode ──────────────────────────────────────────
         var latent  = EulerFlowScheduler.UnpackLatent(denoised, latC, latH, latW, _params.PatchSize);
+        // Parity hook (AFK loop 2026-11-30): STINGRAY_FLUX_DUMP_LATENT_PATH writes the denoised latent, [16, H/8, W/8] in C, H, W order,
+        // the same layout as sd.cpp's SD_DUMP_LATENT_PATH (x_0). No-op unless set.
+        DiffusionParityHooks.DumpToFile("STINGRAY_FLUX_DUMP_LATENT_PATH", latent);
         var pixels  = _vae.Decode(latent, latH, latW);    // [3, H, W] in [0,1]
         double msVae = sw?.Elapsed.TotalMilliseconds ?? 0;
 

@@ -137,6 +137,12 @@ public sealed class FluxSdCppNoiseParityTests : HeavyTestBase
     public void GenerateApple_4Steps_FluxSchnell_Cpu_SdCppMt19937Noise() =>
         GenerateApple("flux1-schnell-Q4_K_S.gguf", 1.0f, 4, "flux_schnell_apple_sdcppnoise_4step_cpu_20261130.png");
 
+    /// <summary>One denoising step (sigmas 1.0 to 0.0): one DiT forward and one Euler update, no accumulated drift. Compared with sd-cli
+    /// --steps 1 --sigmas 1.0,0.0 through the latent dumps (STINGRAY_FLUX_DUMP_LATENT_PATH here, SD_DUMP_LATENT_PATH in sd.cpp).</summary>
+    [Fact]
+    public void GenerateApple_1Step_FluxSchnell_Cpu_SdCppMt19937Noise() =>
+        GenerateApple("flux1-schnell-Q4_K_S.gguf", 1.0f, 1, "flux_schnell_apple_sdcppnoise_1step_cpu_20261130.png");
+
     /// <summary>The regime FLUX.1-dev is meant for (the Generate doc: "20-28 = dev quality").</summary>
     [Fact]
     public void GenerateApple_20Steps_FluxDev_Cpu_SdCppMt19937Noise() =>
