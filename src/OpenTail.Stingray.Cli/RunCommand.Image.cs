@@ -271,8 +271,18 @@ public sealed partial class RunCommand
                         }
                         else
                         {
-                            for (int t = seg.Start; t < seg.Start + seg.Count; t++)
-                                logits = fwd.ForwardEmbedding(soft.AsSpan(t * embd, embd), pos++);
+                            if (fwd is ForwardPass cpuSegBatch)
+                            {
+                                // CPU: the segment's soft-token rows (seg.Start .. seg.Start + seg.Count) go through one batched pass, as the
+                                // plain image block does below. Other backends keep the per-token loop.
+                                logits = cpuSegBatch.PrefillEmbeddings(soft.AsSpan(seg.Start * embd, seg.Count * embd), seg.Count, pos);
+                                pos += seg.Count;
+                            }
+                            else
+                            {
+                                for (int t = seg.Start; t < seg.Start + seg.Count; t++)
+                                    logits = fwd.ForwardEmbedding(soft.AsSpan(t * embd, embd), pos++);
+                            }
                         }
                     }
                     continue;
