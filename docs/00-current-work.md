@@ -94,6 +94,9 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
       - `Gemma4E4BActualMetadataTests`: was **3 passes in 0.14 s with the checkpoint absent** (silent early return, rule 12). Now `Assert.SkipUnless`: 3 total, 0 failed, 3 skipped, same file named. This is a change of result, not just of message.
       - `RealHeaderSemanticsTests` and `RealPackageTouchpointTests` were already on `ModelLocator`; no change.
       - Build of `tests/OpenTail.Stingray.Tests.Core`: clean, 0 warnings.
+      - **Full `Tests.Core` (default, 1083.7 s):** 1736 total, 0 failed, 55 skipped (earlier run 73 skipped). 21 tests that skipped before now run and pass (BertWordPiece 1, CoderToolGrammar 5, EncoderTokenizer 11, XlmRobertaUnigram 4); 3 Gemma metadata tests that were silent passes are now visible skips. Committed locally as `e5489a47`.
+      - **Push blocker (needs the owner's decision):** the local stack is 13 commits ahead of `origin/main`, including docs-only commits that must stay local. A push of `main` publishes every commit below the tip, so the code commits cannot be pushed without publishing those docs commits. Options for the owner: accept publishing them with the next push, or name the commits to keep local and move the code to a branch. Until then the code stays local.
+      - **Next A3 step:** the same sweep for the other heavy projects (Server, Vulkan, Cli, Embeddings), one project at a time, starting with the ones that are not diffusion.
 
 ##### A4. Non-finite logits in hybrid MoE decode
 
