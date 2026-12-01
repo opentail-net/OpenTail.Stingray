@@ -9,7 +9,9 @@ namespace OpenTail.Stingray.Tests.Core;
 /// </summary>
 public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
 {
-    private const string ModelPath = @"E:\models\gemma-4-E4B-it-Q8_0.gguf";
+    // Found by file name under the shared model folders (ModelLocator); the E:\ path is kept only so the skip message names a file.
+    private static readonly string ModelPath =
+        OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("gemma-4-E4B-it-Q8_0.gguf") ?? @"E:\models\gemma-4-E4B-it-Q8_0.gguf";
 
     private static JinjaChatTemplate? LoadTemplate()
     {

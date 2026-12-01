@@ -559,20 +559,9 @@ public sealed class GgufModelIntegrationTests
 {
     private const string ModelPath = "models/SmolLM2-1.7B-Instruct-Q4_K_M.gguf";
 
-    private static string? FindModelPath()
-    {
-        // Walk up from test execution directory to find the repo root
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var candidate = Path.Combine(dir, ModelPath);
-            if (File.Exists(candidate)) return candidate;
-            var parent = Directory.GetParent(dir);
-            if (parent == null) break;
-            dir = parent.FullName;
-        }
-        return null;
-    }
+    // Looks the file up by name under the shared model folders (ModelLocator), so a checkout kept on another drive is found too.
+    private static string? FindModelPath() =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(Path.GetFileName(ModelPath));
 
     [Fact]
     public void Open_SmolLM2_ParsesCorrectly()

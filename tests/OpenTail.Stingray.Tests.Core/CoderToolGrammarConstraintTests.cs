@@ -13,15 +13,19 @@ namespace OpenTail.Stingray.Tests.Core;
 // before an early return, and the skip reason on Assert.SkipUnless now carries that.
 public sealed class CoderToolGrammarConstraintTests
 {
-    private static readonly string[] s_modelPaths =
+    // Checkpoint file names, looked up by ModelLocator on every shared model folder and drive (no fixed E:\ path).
+    private static readonly string[] s_modelFiles =
     [
-        @"E:\models\Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+        "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
     ];
+
+    private static readonly string MissingFixture =
+        "model fixture not present in this environment (looked for " + string.Join(", ", s_modelFiles) + ")";
 
     private static GgufTokenizer? Tok()
     {
-        foreach (var p in s_modelPaths)
-            if (File.Exists(p))
+        foreach (var name in s_modelFiles)
+            if (OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(name) is { } p)
             {
                 var m = GgufModel.Open(p);
                 return GgufTokenizer.FromGgufModel(m);
@@ -64,7 +68,7 @@ public sealed class CoderToolGrammarConstraintTests
     public void EngagesAtFunctionTag_BlocksImmediateClose()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var c = Constraint(tok, out var vocab);
         Assert.NotNull(c);   // <tool_call> resolved as a special token → constrainable
 
@@ -85,7 +89,7 @@ public sealed class CoderToolGrammarConstraintTests
     public void RequiredKey_CannotBeOmitted_ForeignKeyRejected()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var c = Constraint(tok, out var vocab)!;
 
         Feed(c, tok, "<tool_call>\n<function=get_weather>\n<parameter=");
@@ -99,7 +103,7 @@ public sealed class CoderToolGrammarConstraintTests
     public void EnumValue_RestrictedToDeclaredSet_BareNotQuoted()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var c = Constraint(tok, out var vocab)!;
 
         Feed(c, tok, "<tool_call>\n<function=get_weather>\n<parameter=unit>\n");
@@ -116,7 +120,7 @@ public sealed class CoderToolGrammarConstraintTests
     public void NumberValue_RejectsNonDigit()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var c = Constraint(tok, out var vocab)!;
 
         Feed(c, tok, "<tool_call>\n<function=get_weather>\n<parameter=days>\n");
@@ -128,7 +132,7 @@ public sealed class CoderToolGrammarConstraintTests
     public void JsonOutput_DoesNotEngage()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var c = Constraint(tok, out _)!;
 
         // If the model emitted a JSON envelope instead of the XML <function=…> shape, the Coder

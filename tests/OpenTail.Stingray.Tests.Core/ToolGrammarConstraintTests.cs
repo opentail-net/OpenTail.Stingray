@@ -11,27 +11,15 @@ public sealed class ToolGrammarConstraintTests
 {
     private const string ModelRelativePath = "models/gemma-4-12b-it-qat-q4_0.gguf";
 
+    private static readonly string MissingFixture =
+        Path.GetFileName(ModelRelativePath) + " not found under any shared model folder (ModelLocator).";
+
     /// <summary>
-    /// Resolves the fixture by walking up to the repo root, the same convention
-    /// <c>GgufModelTests.FindModelPath</c> uses. Upstream hard-codes an absolute path, so every
-    /// test in this class skipped on any machine without that drive — including one with the model
-    /// sitting in the repo's own <c>models/</c> directory. A skip caused by a PATH rather than an
-    /// absent fixture is invisible coverage loss, and it hid a stale assertion here for as long as
-    /// the class had existed.
+    /// Resolves the fixture by file name under the shared model folders (ModelLocator), on any drive. A skip caused by a PATH rather than
+    /// an absent fixture is invisible coverage loss, and it hid a stale assertion here for as long as the class had existed.
     /// </summary>
-    private static string? FindModelPath()
-    {
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var candidate = Path.Combine(dir, ModelRelativePath);
-            if (File.Exists(candidate)) return candidate;
-            var parent = Directory.GetParent(dir);
-            if (parent == null) break;
-            dir = parent.FullName;
-        }
-        return null;
-    }
+    private static string? FindModelPath() =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(Path.GetFileName(ModelRelativePath));
 
     private static GgufTokenizer? Tok()
     {
@@ -71,7 +59,7 @@ public sealed class ToolGrammarConstraintTests
     public void RequiredKey_CannotBeOmitted()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
 
         var schema = Schema("get_weather",
@@ -94,7 +82,7 @@ public sealed class ToolGrammarConstraintTests
     public void WebSearch_ForcesQueryKey_RejectsForeignKeys()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
 
         var schema = Schema("web_search",
@@ -115,7 +103,7 @@ public sealed class ToolGrammarConstraintTests
     public void StringValue_FreeContentThenCloseQuote()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
         int quote = vocab.TryGetSpecialToken("<|\"|>", out int q) ? q : -1;
         Assert.True(quote > 0);
@@ -152,7 +140,7 @@ public sealed class ToolGrammarConstraintTests
     public void CommaAllowedOnlyWhileAnotherKeyRemains()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
         int quote = vocab.TryGetSpecialToken("<|\"|>", out int q) ? q : -1;
         Assert.True(quote > 0);
@@ -184,7 +172,7 @@ public sealed class ToolGrammarConstraintTests
     public void EnumValue_RestrictedToDeclaredSet()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
         int quote = vocab.TryGetSpecialToken("<|\"|>", out int q) ? q : -1;
 
@@ -208,7 +196,7 @@ public sealed class ToolGrammarConstraintTests
     public void PartiallyTyped_RequiredTypedKey_Enforced_LooseValueFree()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
 
         // 'location' is a required string; 'context' is an open object (free value). Issue #378: the
@@ -230,7 +218,7 @@ public sealed class ToolGrammarConstraintTests
     public void NonGemmaAdapter_BuildsNoConstraint()
     {
         var tok = Tok();
-        Assert.SkipUnless(tok is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(tok is not null, MissingFixture);
         var vocab = new GrammarVocabulary(tok);
         var schema = Schema("get_weather", """{"type":"object","properties":{"location":{"type":"string"}}}""");
         Assert.Null(ToolCallAdapterRegistry.Get("qwen3").BuildArgumentConstraint([schema], vocab));

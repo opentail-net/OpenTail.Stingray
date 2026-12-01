@@ -29,7 +29,7 @@ public sealed class BertWordPieceTokenizerGoldenTests
     {
         string? inp = FindRepoFile("examples/llama.cpp/llama.cpp/models/ggml-vocab-bert-bge.gguf.inp");
         string? outp = FindRepoFile("examples/llama.cpp/llama.cpp/models/ggml-vocab-bert-bge.gguf.out");
-        string? vocab = FindRepoFile("models/_models/hf/BAAI__bge-small-en-v1.5/vocab.txt");
+        string? vocab = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("hf/BAAI__bge-small-en-v1.5/vocab.txt");
         Assert.SkipUnless(inp != null && outp != null && vocab != null, "llama.cpp BGE vocab golden or bge-small vocab.txt not found");
 
         // The upstream file is LF-only; a Windows checkout may have turned it into CRLF.

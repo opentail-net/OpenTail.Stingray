@@ -87,8 +87,8 @@ public sealed class HuggingFaceTokenizerSourceTests
     [Fact]
     public void Encode_RealT5GemmaTokenizer_MatchesRealTransformersIds()
     {
-        string? dir = FindRepoDir("models/stable-audio-3-t5gemma");
-        if (dir is null) Assert.Skip("dir not found (checkpoint or fixture missing).");
+        string? dir = FindModelDir("stable-audio-3-t5gemma");
+        if (dir is null) Assert.Skip("stable-audio-3-t5gemma not found under any shared model folder (ModelLocator.Roots).");
 
         var result = HuggingFaceTokenizerSource.Load(dir);
         Assert.True(result.IsUsable, string.Join("; ", result.Rejections));
@@ -102,19 +102,11 @@ public sealed class HuggingFaceTokenizerSourceTests
         Assert.Equal([235280, 4964, 16748, 813, 554, 16194, 26075, 1280, 476, 4497, 106852, 82923], ids);
     }
 
-    private static string? FindRepoDir(string relativePath)
-    {
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var p = Path.Combine(dir, relativePath.Replace('/', Path.DirectorySeparatorChar));
-            if (Directory.Exists(p)) return p;
-            var parent = Directory.GetParent(dir);
-            if (parent is null) break;
-            dir = parent.FullName;
-        }
-        return null;
-    }
+    // A folder with this name under any shared model folder (ModelLocator.Roots), or null.
+    private static string? FindModelDir(string name) =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.Roots()
+            .Select(root => Path.Combine(root, name))
+            .FirstOrDefault(Directory.Exists);
 
     /// <summary>
     /// A non-BPE model would encode without error through a BPE constructor and disagree with the

@@ -80,6 +80,20 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
     - **Hard-coded absolute `E:\models\...` path, the worst case (does not exist on another machine):** `CoderToolGrammarConstraintTests`, `Gemma4E4BActualMetadataTests`, `Gemma4ToolTemplateTests`, `JsonToolGrammarConstraintTests`.
     - **Next step:** convert each finder to `Engine.Verification.ModelLocator.Find`/`FindDeep` and each absolute path to a locator lookup, then check each class's skip reason with `STINGRAY_RUN_HEAVY_TESTS=1` one class at a time. Core's default run must still pass before the change is committed.
     - **Converted 2026-12-01: `EmbeddingTests`** (the local `FindModelPath` now calls `ModelLocator.FindDeep` on the file name; call sites unchanged). Build clean. The class runs: 10 total, 0 failed, 5 skipped with the same reason as before ("models/qwen3-embedding-0.6b/... not found"). The checkpoint is not on this machine, so the found-file branch is not exercised here.
+    - **Converted 2026-12-01, the rest of the Core finders (each class run by name, default run, `Tests.Core.exe -class`):**
+      - `BertWordPieceTokenizerGoldenTests` (vocab via `ModelLocator.Find("hf/...")`): 1 total, 0 failed, 0 skipped.
+      - `EncoderTokenizerTests`: 11 total, 0 failed, 0 skipped.
+      - `XlmRobertaUnigramGoldenTests`: 4 total, 0 failed, 0 skipped.
+      - `HuggingFaceTokenizerSourceTests` (`FindModelDir` over `ModelLocator.Roots()`): 17 total, 0 failed, 1 skipped, reason "stable-audio-3-t5gemma not found under any shared model folder (ModelLocator.Roots)." (the message said only "dir not found").
+      - `Qwen2BiasModelTests`: 2 total, 0 failed, 1 skipped, reason names `VibeThinker-1.5B.Q8_0.gguf` (was "model fixture not present in this environment").
+      - `GgufModelTests`: 29 total, 0 failed, 0 skipped (SmolLM2 present).
+      - `ToolGrammarConstraintTests`: 7 total, 0 failed, 7 skipped, reason names `gemma-4-12b-it-qat-q4_0.gguf` (was generic).
+      - `CoderToolGrammarConstraintTests` (`s_modelFiles`, `E:\` path removed): 5 total, 0 failed, 0 skipped (its checkpoint is present).
+      - `JsonToolGrammarConstraintTests`: 5 total, 0 failed, 5 skipped, reason names both files.
+      - `Gemma4ToolTemplateTests` (static readonly, `E:\` fallback): 4 total, 0 failed, 4 skipped, reason "missing E:\models\gemma-4-E4B-it-Q8_0.gguf".
+      - `Gemma4E4BActualMetadataTests`: was **3 passes in 0.14 s with the checkpoint absent** (silent early return, rule 12). Now `Assert.SkipUnless`: 3 total, 0 failed, 3 skipped, same file named. This is a change of result, not just of message.
+      - `RealHeaderSemanticsTests` and `RealPackageTouchpointTests` were already on `ModelLocator`; no change.
+      - Build of `tests/OpenTail.Stingray.Tests.Core`: clean, 0 warnings.
 
 ##### A4. Non-finite logits in hybrid MoE decode
 

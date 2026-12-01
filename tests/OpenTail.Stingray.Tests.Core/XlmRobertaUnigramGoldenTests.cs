@@ -37,7 +37,7 @@ public sealed class XlmRobertaUnigramGoldenTests
     {
         string? inp = FindRepoFile("tests/OpenTail.Stingray.Tests.Core/Fixtures/xlm-roberta-ugm.inp");
         string? outp = FindRepoFile("tests/OpenTail.Stingray.Tests.Core/Fixtures/xlm-roberta-ugm.out");
-        string? tokJson = FindRepoFile($"models/_models/hf/{repoDir}/tokenizer.json");
+        string? tokJson = OpenTail.Stingray.Engine.Verification.ModelLocator.Find($"hf/{repoDir}/tokenizer.json");
         Assert.SkipUnless(inp != null && outp != null && tokJson != null, $"golden fixture or {repoDir}/tokenizer.json not found");
 
         var inputs = File.ReadAllText(inp!).Replace("\r\n", "\n").Split("\n__ggml_vocab_test__\n");

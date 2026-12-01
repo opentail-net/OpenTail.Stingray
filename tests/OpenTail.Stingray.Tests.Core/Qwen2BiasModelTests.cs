@@ -73,7 +73,7 @@ public sealed class Qwen2BiasModelTests
     public void VibeThinkerGguf_ParsesAsQwen2WithBiasNoQkNorm()
     {
         var path = FindModelPath("models/VibeThinker-1.5B.Q8_0.gguf");
-        Assert.SkipUnless(path is not null, "model fixture not present in this environment");
+        Assert.SkipUnless(path is not null, "VibeThinker-1.5B.Q8_0.gguf not found under any shared model folder (ModelLocator).");
 
         using var model = GgufModel.Open(path);
 
@@ -106,17 +106,7 @@ public sealed class Qwen2BiasModelTests
     }
 
     /// <summary>Walks up from the test execution directory to find a repo-relative model file.</summary>
-    private static string? FindModelPath(string relativePath)
-    {
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate)) return candidate;
-            var parent = Directory.GetParent(dir);
-            if (parent == null) break;
-            dir = parent.FullName;
-        }
-        return null;
-    }
+    // Looks the file up by name under the shared model folders (ModelLocator), so a checkout kept on another drive is found too.
+    private static string? FindModelPath(string relativePath) =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(Path.GetFileName(relativePath));
 }

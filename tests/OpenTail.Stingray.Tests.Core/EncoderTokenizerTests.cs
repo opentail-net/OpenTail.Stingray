@@ -26,7 +26,7 @@ public sealed class EncoderTokenizerTests
 
     private static EncoderTokenizer Load(string repoDir)
     {
-        string? path = FindRepoFile($"models/_models/hf/{repoDir}/tokenizer.json");
+        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.Find($"hf/{repoDir}/tokenizer.json");
         Assert.SkipUnless(path != null, $"{repoDir}/tokenizer.json not found");
         return EncoderTokenizer.FromTokenizerJson(path!);
     }
