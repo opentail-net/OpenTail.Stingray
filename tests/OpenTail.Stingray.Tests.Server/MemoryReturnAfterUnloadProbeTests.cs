@@ -47,6 +47,15 @@ public sealed class MemoryReturnAfterUnloadProbeTests
             {
                 pendingEvent = null;
                 rows.Add(Sample(manager!, rows.Count, pendingCycle, evt));
+                // STINGRAY_MEMORY_PROBE_SETTLE=1 adds samples 2 s and 5 s after the unload (opt-in; separates a late release from a
+                // permanent one). The extra rows are named with a suffix and are not counted by the row assertion.
+                if (Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_SETTLE") == "1")
+                {
+                    Thread.Sleep(2000);
+                    rows.Add(Sample(manager!, rows.Count, pendingCycle, evt + "_settle2s"));
+                    Thread.Sleep(3000);
+                    rows.Add(Sample(manager!, rows.Count, pendingCycle, evt + "_settle5s"));
+                }
             }
             return InferenceEngineLoader.Load(OptionsFor(id.Value));
         }
@@ -83,18 +92,26 @@ public sealed class MemoryReturnAfterUnloadProbeTests
             manager?.Dispose();
         }
 
-        Assert.All(generated, tokens => Assert.True(tokens > 0, "a generation produced no tokens"));
+        if (Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_NO_GENERATE") != "1")
+            Assert.All(generated, tokens => Assert.True(tokens > 0, "a generation produced no tokens"));
         foreach (var row in rows.Where(r => r.Event.StartsWith("unload_", StringComparison.Ordinal)))
         {
             Assert.True(row.ResidentAfter == 0, $"{row.Event} cycle {row.Cycle}: {row.ResidentAfter} runtime(s) still resident after the eviction");
         }
-        Assert.Equal(Cycles * 2 + 1, rows.Count);
+        if (Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_SETTLE") != "1")
+            Assert.Equal(Cycles * 2 + 1, rows.Count);
     }
 
     /// <summary>Acquires <paramref name="id"/>, generates <see cref="MaxNewTokens"/> tokens greedily, then releases the handle.</summary>
     private static async Task UseAsync(ModelRuntimeManager manager, ModelId id, List<int> generated)
     {
         using var handle = await manager.AcquireAsync(id);
+        // STINGRAY_MEMORY_PROBE_NO_GENERATE=1 keeps the acquisitions and evictions and skips the generation (opt-in attribution switch).
+        if (Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_NO_GENERATE") == "1")
+        {
+            generated.Add(0);
+            return;
+        }
         var engine = handle.Runtime.Engine;
         var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = MaxNewTokens };
         int tokens = 0;
