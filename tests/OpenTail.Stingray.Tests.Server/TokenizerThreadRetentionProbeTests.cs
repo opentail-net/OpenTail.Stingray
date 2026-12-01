@@ -116,6 +116,37 @@ public sealed class TokenizerThreadRetentionProbeTests
         }
     }
 
+    /// <summary>
+    /// Each cycle runs the encode and decode work on a new thread that is kept alive afterwards (not joined and finished), so any
+    /// per-thread cache the work leaves behind stays reachable. Growth of about 7.5 MB per thread would be the ArrayPool byte cache
+    /// that the query named SharedArrayPoolThreadLocalArray.
+    /// </summary>
+    [Fact]
+    public void Tokenizer_OnPersistentThreads_GrowthPerThread()
+    {
+        if (Environment.GetEnvironmentVariable("STINGRAY_RUN_MEMORY_PROBE") != "1")
+        {
+            Assert.Skip("opt-in probe: set STINGRAY_RUN_MEMORY_PROBE=1");
+        }
+        var tokenizer = GgufTokenizer.FromSource(Source());
+        long baseline = Collected();
+        Console.WriteLine($"[TokPersistent] baseline managed {baseline / 1048576.0:F1} MiB");
+        var keep = new List<(Thread Thread, ManualResetEventSlim Stop)>();
+        for (int cycle = 1; cycle <= 6; cycle++)
+        {
+            var done = new ManualResetEventSlim(false);
+            var stop = new ManualResetEventSlim(false);
+            var thread = new Thread(() => { Work(tokenizer); done.Set(); stop.Wait(); });
+            thread.Start();
+            done.Wait();
+            keep.Add((thread, stop));
+            long managed = Collected();
+            Console.WriteLine($"[TokPersistent] thread {cycle} alive: managed {managed / 1048576.0:F1} MiB (+{(managed - baseline) / 1048576.0:F1})");
+        }
+        foreach (var (thread, stop) in keep) { stop.Set(); thread.Join(); }
+        GC.KeepAlive(tokenizer);
+    }
+
     [Fact]
     public void Tokenizer_OnFreshThreads_RetainsNothingPerThread()
     {
@@ -126,5 +157,90 @@ public sealed class TokenizerThreadRetentionProbeTests
     public void Tokenizer_OnOneThread_RetainsNothingPerCycle()
     {
         Run(freshThreads: false, label: "same-thread");
+    }
+}
+
+/// <summary>
+/// Opt-in probe (STINGRAY_RUN_MEMORY_PROBE=1): builds a tokenizer on a new thread each cycle, and keeps that thread alive. Growth per
+/// thread would mean the build leaves a per-thread pooled buffer behind (the ArrayPool byte cache the dump showed on live threads).
+/// </summary>
+public sealed class TokenizerBuildOnPersistentThreadsProbeTests
+{
+    private const int Vocab = 151_936;
+
+    private static TokenizerSource Source(string family)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var tokens = new string[Vocab];
+        for (int i = 0; i < Vocab; i++) tokens[i] = ("t" + i.ToString(inv) + "_").PadRight(40, 'x');
+        return new TokenizerSource { Tokens = tokens, ModelFamily = family };
+    }
+
+    private static long Collected()
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return GC.GetTotalMemory(forceFullCollection: true);
+    }
+
+    [Fact]
+    public void BuildTokenizer_OnPersistentThreads_GrowthPerThread()
+    {
+        RunPersistent(family: "", label: "stream branch");
+    }
+
+    /// <summary>Gemma-family vocabularies take the in-memory BpeOptions branch, which never opens a JSON stream.</summary>
+    [Fact]
+    public void BuildTokenizer_InMemoryBranch_OnPersistentThreads_GrowthPerThread()
+    {
+        RunPersistent(family: "gemma", label: "in-memory branch");
+    }
+
+    /// <summary>Builds the tokenizer on a fresh thread that is joined before the next build (the candidate fix): retention should be flat.</summary>
+    [Fact]
+    public void BuildTokenizer_OnFreshJoinedThreads_GrowthPerBuild()
+    {
+        if (Environment.GetEnvironmentVariable("STINGRAY_RUN_MEMORY_PROBE") != "1")
+        {
+            Assert.Skip("opt-in probe: set STINGRAY_RUN_MEMORY_PROBE=1");
+        }
+        var source = Source("");
+        long baseline = Collected();
+        Console.WriteLine($"[BuildFresh] baseline managed {baseline / 1048576.0:F1} MiB");
+        for (int cycle = 1; cycle <= 6; cycle++)
+        {
+            GgufTokenizer? built = null;
+            var thread = new Thread(() => built = GgufTokenizer.FromSource(source));
+            thread.Start();
+            thread.Join();
+            GC.KeepAlive(built);
+            long managed = Collected();
+            Console.WriteLine($"[BuildFresh] build {cycle} on a joined thread: managed {managed / 1048576.0:F1} MiB (+{(managed - baseline) / 1048576.0:F1})");
+        }
+    }
+
+    private static void RunPersistent(string family, string label)
+    {
+        if (Environment.GetEnvironmentVariable("STINGRAY_RUN_MEMORY_PROBE") != "1")
+        {
+            Assert.Skip("opt-in probe: set STINGRAY_RUN_MEMORY_PROBE=1");
+        }
+        var source = Source(family);
+        long baseline = Collected();
+        Console.WriteLine($"[BuildPersistent {label}] baseline managed {baseline / 1048576.0:F1} MiB");
+        var keep = new List<(Thread Thread, ManualResetEventSlim Stop)>();
+        for (int cycle = 1; cycle <= 6; cycle++)
+        {
+            var done = new ManualResetEventSlim(false);
+            var stop = new ManualResetEventSlim(false);
+            var thread = new Thread(() => { _ = GgufTokenizer.FromSource(source); done.Set(); stop.Wait(); });
+            thread.Start();
+            done.Wait();
+            keep.Add((thread, stop));
+            long managed = Collected();
+            Console.WriteLine($"[BuildPersistent {label}] thread {cycle} alive: managed {managed / 1048576.0:F1} MiB (+{(managed - baseline) / 1048576.0:F1})");
+        }
+        foreach (var (thread, stop) in keep) { stop.Set(); thread.Join(); }
     }
 }

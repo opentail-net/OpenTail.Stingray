@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.ML.Tokenizers;
 
 namespace OpenTail.Stingray.Core;
@@ -316,6 +317,44 @@ public sealed partial class GgufTokenizer : ITokenizer
     public static GgufTokenizer FromSource(TokenizerSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
+        return BuildOnShortLivedThread(source);
+    }
+
+    /// <summary>
+    /// Runs <see cref="BuildFromSource"/> on a thread that ends before this method returns.
+    /// </summary>
+    /// <remarks>
+    /// Microsoft.ML.Tokenizers reads the vocabulary JSON from a stream, and that read rents its
+    /// large buffers from <c>ArrayPool&lt;byte&gt;.Shared</c>. The pool keeps the buffers it gets
+    /// back in the calling thread's own slot, so a long-lived thread that builds a tokenizer keeps
+    /// them for the life of the process: on a 151,936-token vocabulary, 16.1 MiB per thread
+    /// (measured with <c>BuildTokenizer_OnPersistentThreads_GrowthPerThread</c>; the same build on a
+    /// thread that is joined before the next build adds nothing per build). Model loads run on
+    /// thread-pool workers that are reused, so the retention grew with every new worker.
+    /// </remarks>
+    private static GgufTokenizer BuildOnShortLivedThread(TokenizerSource source)
+    {
+        GgufTokenizer? built = null;
+        ExceptionDispatchInfo? failure = null;
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                built = BuildFromSource(source);
+            }
+            catch (Exception ex)
+            {
+                failure = ExceptionDispatchInfo.Capture(ex);
+            }
+        });
+        worker.Start();
+        worker.Join();
+        failure?.Throw();
+        return built!;
+    }
+
+    private static GgufTokenizer BuildFromSource(TokenizerSource source)
+    {
         if (source.Tokens.Length == 0)
             throw new InvalidDataException("Tokenizer source has an empty vocabulary.");
 
