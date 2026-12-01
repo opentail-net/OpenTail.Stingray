@@ -27,20 +27,62 @@ public sealed class MemoryStageProbeTests
         Assert.SkipUnless(path is not null, "the probe model was not found under a models folder");
 
         int cycles = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_CYCLES"), out int c) ? c : 6;
+        // Optional pause for a heap dump: after the release sample of cycle STINGRAY_STAGE_PROBE_PAUSE_AFTER_CYCLE, the probe writes its
+        // process id to <STINGRAY_STAGE_PROBE_PAUSE_FILE>.pid and waits (up to 15 minutes) for <...>.go to exist. That sample follows a
+        // compacting collection, so the dump sees the managed heap as the probe measured it.
+        string? pauseFile = Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_PAUSE_FILE");
+        int pauseAfter = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_PAUSE_AFTER_CYCLE"), out int pa) ? pa : 0;
+
         var rows = new List<Row>();
         rows.Add(Sample(0, "start"));
         for (int cycle = 1; cycle <= cycles; cycle++)
         {
             rows.Add(Sample(cycle, "before_load"));
             await LoadGenerateReleaseAsync(path!, cycle, rows);
+            if (pauseFile is not null && cycle == pauseAfter) Pause(pauseFile);
         }
         WriteTsv(rows);
+    }
+
+    private static void Pause(string file)
+    {
+        File.WriteAllText(file + ".pid", Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        var deadline = DateTime.UtcNow.AddMinutes(15);
+        while (!File.Exists(file + ".go") && DateTime.UtcNow < deadline) Thread.Sleep(500);
+    }
+
+    // Weak references to each cycle's components, so a survivor can be named without a heap dump. Reported after every release.
+    private static readonly List<(int Cycle, string Name, WeakReference Ref)> s_weak = [];
+
+    private static void TrackComponents(OpenTail.Stingray.Server.LoadedEngine loaded, int cycle)
+    {
+        void Add(string name, object? o)
+        {
+            if (o is not null) s_weak.Add((cycle, name, new WeakReference(o)));
+        }
+        Add("engine", loaded.Engine);
+        Add("tokenizer", loaded.Tokenizer);
+        Add("instance", loaded.Instance);
+        Add("model", loaded.Instance?.Model);
+        Add("chat_template", loaded.ChatTemplate);
+        Add("grammar", loaded.Grammar);
+    }
+
+    private static void ReportSurvivors(int cycle)
+    {
+        for (int i = 0; i < s_weak.Count; i++)
+        {
+            var (c, name, weak) = s_weak[i];
+            if (c > cycle) continue;
+            Console.WriteLine($"[MemoryStageProbe] survivor check after cycle {cycle}: cycle {c} {name} alive={weak.IsAlive}");
+        }
     }
 
     // Kept in its own method so the loaded engine is not a live local of the probe when the release stage is sampled.
     private static async Task LoadGenerateReleaseAsync(string modelPath, int cycle, List<Row> rows)
     {
         var loaded = OpenTail.Stingray.Server.InferenceEngineLoader.Load(OptionsFor(modelPath));
+        TrackComponents(loaded, cycle);
         rows.Add(Sample(cycle, "after_load"));
 
         // STINGRAY_STAGE_PROBE_NO_GENERATE=1 skips the generation stage, to separate the load's retention from generation's.
@@ -55,11 +97,15 @@ public sealed class MemoryStageProbeTests
             }
             if (tokens == 0) throw new InvalidOperationException("the probe generation produced no tokens");
         }
+        // The consumer's last continuation can run inline inside the engine's teardown (its finally releases a gate). Wait on the
+        // thread pool so the engine's frames have unwound before anything is sampled; otherwise the probe holds the engine alive.
+        await Task.Delay(200);
         rows.Add(Sample(cycle, "after_generate"));
 
         Release(loaded);
         loaded = null!;
         rows.Add(Sample(cycle, "after_release"));
+        ReportSurvivors(cycle);
     }
 
     // Mirrors OpenTail.Stingray.Server.ModelRuntime.Dispose: the engine first, then the model when the engine drained.

@@ -26,12 +26,26 @@ public sealed class TokenizerRetentionProbeTests
         Console.WriteLine(s);
     }
 
+    // Base tokens b0..b999; then one merged token per merge, so every merge result is in the vocabulary. The BPE merge map and its
+    // caches are built only when merges exist, so a merge-less vocabulary would not exercise them (an earlier version of this probe
+    // had no merges and missed that path).
+    private const int BaseTokens = 1000;
+
     private static TokenizerSource Source()
     {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        int mergeCount = Vocab - BaseTokens;
         var tokens = new string[Vocab];
-        for (int i = 0; i < Vocab; i++) tokens[i] = "t" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        // No merges: the merge results must exist in the vocabulary, and the vocabulary size is what sizes the load-time buffers.
-        return new TokenizerSource { Tokens = tokens };
+        for (int i = 0; i < BaseTokens; i++) tokens[i] = "b" + i.ToString(inv);
+        var merges = new string[mergeCount];
+        for (int m = 0; m < mergeCount; m++)
+        {
+            int left = m % BaseTokens;
+            int right = (left + m / BaseTokens + 1) % BaseTokens;
+            merges[m] = tokens[left] + " " + tokens[right];
+            tokens[BaseTokens + m] = tokens[left] + tokens[right];
+        }
+        return new TokenizerSource { Tokens = tokens, Merges = merges };
     }
 
     private static long Collected()
