@@ -27,10 +27,10 @@ public sealed class CosyVoice3GpuResidencyParityTests
     public void RunBackboneGpu_MatchesRunBackboneCpu_Numerically()
     {
         string? path = FindRepoFile("models/cosyvoice3/CosyVoice3-2512_F16.gguf");
-        if (path is null) Assert.Skip("path not found (checkpoint or fixture missing).");
+        if (path is null) Assert.Skip("CosyVoice3-2512_F16.gguf not found under any shared model folder (AudioTestPaths).");
 
         using var vulkan = TryCreateVulkan();
-        if (vulkan is null) Assert.Skip("vulkan not found (checkpoint or fixture missing).");
+        if (vulkan is null) Assert.Skip("no Vulkan backend could be created on this machine (TryCreateVulkan returned null).");
 
         using var model = GgufModel.Open(path);
         var w = new CosyVoice3DiTWeights(model);
@@ -73,9 +73,9 @@ public sealed class CosyVoice3GpuResidencyParityTests
     public void Benchmark_RunBackboneGpu_Vs_Cpu_RealTiming()
     {
         string? path = FindRepoFile("models/cosyvoice3/CosyVoice3-2512_F16.gguf");
-        if (path is null) Assert.Skip("path not found (checkpoint or fixture missing).");
+        if (path is null) Assert.Skip("CosyVoice3-2512_F16.gguf not found under any shared model folder (AudioTestPaths).");
         using var vulkan = TryCreateVulkan();
-        if (vulkan is null) Assert.Skip("vulkan not found (checkpoint or fixture missing).");
+        if (vulkan is null) Assert.Skip("no Vulkan backend could be created on this machine (TryCreateVulkan returned null).");
 
         using var model = GgufModel.Open(path);
         var w = new CosyVoice3DiTWeights(model);
