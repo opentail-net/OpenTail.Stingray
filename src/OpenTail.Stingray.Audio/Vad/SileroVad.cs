@@ -51,7 +51,9 @@ public sealed class SileroVad : IVoiceActivityDetector
                 if (File.Exists(candidate)) return Load(candidate);
             }
         }
-        return null;
+        // The repo's models folders found nothing: the shared model drives (for example F:\_models) hold the same file.
+        string? onDrive = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("silero_vad.onnx");
+        return onDrive is null ? null : Load(onDrive);
     }
 
     /// <summary>Evaluates one 512-sample frame and returns real speech probability in [0.0, 1.0]. Requires real weights (no procedural fallback -- see docs/audio-review-progress.md).</summary>
