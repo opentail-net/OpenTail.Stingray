@@ -17,6 +17,10 @@ namespace OpenTail.Stingray.Tests.Server;
 public sealed class MemoryReturnAfterUnloadProbeTests
 {
     private const int Cycles = 4;
+
+    // Windows psapi: trims the process working set (used only by the opt-in STINGRAY_MEMORY_PROBE_EMPTY_WS diagnostic).
+    [System.Runtime.InteropServices.DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool EmptyWorkingSet(IntPtr hProcess);
     private const int MaxNewTokens = 8;
     private const int ContextSize = 2048;
     private const string Prompt = "The capital of France is";
@@ -55,6 +59,17 @@ public sealed class MemoryReturnAfterUnloadProbeTests
                     rows.Add(Sample(manager!, rows.Count, pendingCycle, evt + "_settle2s"));
                     Thread.Sleep(3000);
                     rows.Add(Sample(manager!, rows.Count, pendingCycle, evt + "_settle5s"));
+                    // STINGRAY_MEMORY_PROBE_EMPTY_WS=1 (opt-in) asks Windows to trim the process working set now, after the 5 s sample, and
+                    // reports how much of the working-set tail goes. Pages that go back are idle resident pages; the rest is still in use.
+                    if (Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_EMPTY_WS") == "1")
+                    {
+                        using var self = Process.GetCurrentProcess();
+                        self.Refresh();
+                        long wsBefore = self.WorkingSet64;
+                        bool trimmed = EmptyWorkingSet(self.Handle);
+                        self.Refresh();
+                        Console.WriteLine($"[UnloadProbe] {evt} after 5 s: EmptyWorkingSet ok={trimmed}, working set {wsBefore / 1048576.0:F1} -> {self.WorkingSet64 / 1048576.0:F1} MiB, private {self.PrivateMemorySize64 / 1048576.0:F1} MiB");
+                    }
                 }
             }
             return InferenceEngineLoader.Load(OptionsFor(id.Value));
@@ -64,6 +79,15 @@ public sealed class MemoryReturnAfterUnloadProbeTests
         {
             manager = new ModelRuntimeManager(Load, ModelResidencyMode.SingleSlot);
             rows.Add(Sample(manager, rows.Count, 0, "baseline"));
+
+            // STINGRAY_MEMORY_PROBE_WARMUP=1 runs one A and one B acquisition before the measured cycles, with no samples, so the first measured
+            // unload is not the first use of either model (opt-in attribution switch).
+            if (Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_WARMUP") == "1")
+            {
+                await UseAsync(manager, idA, generated);
+                await UseAsync(manager, idB, generated);
+                generated.Clear();
+            }
 
             for (int cycle = 1; cycle <= Cycles; cycle++)
             {
@@ -132,6 +156,9 @@ public sealed class MemoryReturnAfterUnloadProbeTests
         long managed = GC.GetTotalMemory(true);
         using var process = Process.GetCurrentProcess();
         process.Refresh();
+        // Thread count is printed beside each row: a settle sample that sleeps on a pool worker can make the pool add workers, and each
+        // committed stack counts as private memory.
+        Console.WriteLine($"[UnloadProbe] cycle {cycle} {evt}: threads {process.Threads.Count}, private {process.PrivateMemorySize64 / 1048576.0:F1} MiB");
         return new Row(index, cycle, evt, process.PrivateMemorySize64, process.WorkingSet64, managed, manager.GetStats().ResidentModels);
     }
 
