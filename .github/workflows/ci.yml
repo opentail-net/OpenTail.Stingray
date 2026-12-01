@@ -45,7 +45,7 @@ jobs:
       # having run nothing — a green gate that tested zero code. Do not pass `--nologo`: MTP
       # rejects it and fails the run with "Zero tests ran", which reads like a discovery error.
       #
-      # `--minimum-expected-tests` makes thin discovery a failure. The floors are per-suite and
+      # `--minimum-expected-tests` makes a run that passes too few tests a failure (exit 9; skipped tests do not count). The floors are per-suite and
       # sit ~15-25% below the counts measured on 2026-08-14, so ordinary churn does not trip them
       # while a collapse does. A flat `1` would only have caught total collapse, not the case
       # where a suite silently discovers a handful of its tests. Raise a floor when a suite grows
@@ -65,14 +65,15 @@ jobs:
       # own real-model fixture checks self-skip independently of the heavy-suite gate). That
       # isn't just wasted CI time -- it actively fails the build. Microsoft.Testing.Platform
       # treats an all-skipped run (0 passed, 0 failed, N skipped) as exit code 8 ("Zero tests
-      # ran"), a DIFFERENT check than --minimum-expected-tests (which only looks at discovery
-      # count and is satisfied here). Confirmed by running each heavy project standalone after
+      # ran"), a DIFFERENT check from --minimum-expected-tests, which counts passed tests (so an
+      # all-skipped run fails it too; measured 2026-12-01: Audio.Fast with 93 passed and 5 skipped
+      # fails a floor of 94, exit 9). Confirmed by running each heavy project standalone after
       # the split: all three exit 8 on this runner. Verify the heavy suites for real on a machine
       # with models/ (`STINGRAY_RUN_HEAVY_TESTS=1 dotnet test tests/OpenTail.Stingray.Tests.Sessions/...`).
       #
-      # Discovery does not depend on fixtures or hardware being present -- those only change
-      # pass/skip. All floors below are measured discovery counts (not [Fact]/[Theory] method
-      # counts, which undercounts Theory expansion), each `dotnet test` run standalone.
+      # Discovery does not depend on fixtures or hardware being present, but pass and skip do, and
+      # --minimum-expected-tests counts passed tests only. The floors below are minimum passed
+      # counts for each suite, each `dotnet test` run standalone.
       #
       # Sessions.Fast: floor lowered 300 -> 100 on 2026-09-27. Commit 284a1926 (2026-08-27, "Delete
       # InferenceSession/InferenceRuntime, superseded by HotSession") deleted 22 test files (283 test
@@ -162,7 +163,8 @@ jobs:
         run: dotnet build OpenTail.Stingray.slnx -c Release --no-restore
       # OPENTAIL_SKIP_BENCHMARK_TESTS=1 skips the timing-comparison tests (kernel against fallback, scalar against SIMD, a bandwidth gauge):
       # five of them were 57% of ForwardPass.Fast's summed test time on this 4-vCPU runner. The Linux job and local runs still execute them,
-      # and a skipped test is still discovered, so the floors below hold.
+      # and a skipped test does not count toward a floor, so each suite's passed count falls by its
+      # skipped benchmark tests. The floors below are checked against that passed count on this runner.
       - name: CPU-safe test suites
         shell: pwsh
         env:
