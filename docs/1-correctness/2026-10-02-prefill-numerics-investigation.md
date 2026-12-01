@@ -195,3 +195,5 @@ These pin the shared CPU kernels to the definitions in the local ggml checkout (
 - **Not covered, and why:** `DeepSeek32ForwardPass.ApplyYarnRope` is a private instance method that reads five fields the constructor sets; the constructor takes a `GgufModel`, and no test builds the class. Reaching it needs a product refactor to a static helper. Deferred: DeepSeek-V3.2 is in `00-current-work.md`'s list of checkpoints that do not fit or do not exist. Trigger: the family returns to scope.
 
 What this does not settle: the DeepSeek-2 Vulkan prefill cosine of 0.979 (`DeepSeek2GpuParityTests`). The CPU Q2_K decode matches its definition, so the gap is elsewhere in the Vulkan path or in the checkpoint's numerics.
+
+**Next candidates (2026-12-01, not started):** the dequantiser `Dequantize.ToFloat32` (src/OpenTail.Stingray.Cpu/Dequantize.cs) names every dtype in a default-run test, but several are named by one file only: `Q8_1`, `IQ1_M`, `IQ1_S`, `TQ1_0`, `TQ2_0` and `Float16`. Naming is not a definition check. Each needs its own look at ggml-quants.c before a test is written; the post-2025 types already have hand-built ggml checks in `DequantizeCurrentTypesTests`.
