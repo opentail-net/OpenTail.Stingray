@@ -82,8 +82,8 @@ public sealed class BgeM3Tests
                 Assert.True(Math.Abs(s - card[i, j]) < 3e-3f, $"dense q{i}·p{j}: {s} vs card {card[i, j]}");
             }
 
-        string? models = BertEncoderOnnxParityTests.FindRepoDir("models/_models");
-        string? gguf = models is null ? null : Path.Combine(models, "bge-m3-Q8_0.gguf");
+        // The repo's models folder first, then the model drives in heavy mode (the GGUF is kept on F:\_models).
+        string? gguf = BertEncoderOnnxParityTests.FindModelFileHeavy("bge-m3-Q8_0.gguf");
         string? exe = LlamaServerOracle.FindServerExe();
         Assert.SkipUnless(gguf != null && File.Exists(gguf) && exe != null, "bge-m3-Q8_0.gguf or llama-server not found (card check passed)");
         using var server = LlamaServerOracle.Start(exe!, gguf!, "--embedding");

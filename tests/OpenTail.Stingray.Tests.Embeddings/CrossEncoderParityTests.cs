@@ -61,9 +61,7 @@ public sealed class CrossEncoderParityTests
     public void BgeRerankerV2M3_Scores_MatchLlamaServerAndModelCard()
     {
         string? dir = BertEncoderOnnxParityTests.FindRepoDir("models/_models/hf/BAAI__bge-reranker-v2-m3");
-        string? models = BertEncoderOnnxParityTests.FindRepoDir("models/_models");
-        string? gguf = models is null ? null
-            : new[] { "bge-reranker-v2-m3-FP16.gguf", "bge-reranker-v2-m3-Q8_0.gguf" }.Select(f => Path.Combine(models, f)).FirstOrDefault(File.Exists);
+        string? gguf = BertEncoderOnnxParityTests.FindModelFileHeavy("bge-reranker-v2-m3-FP16.gguf", "bge-reranker-v2-m3-Q8_0.gguf");
         string? exe = LlamaServerOracle.FindServerExe();
         Assert.SkipUnless(dir != null && gguf != null && exe != null, "bge-reranker-v2-m3 checkpoint, its GGUF, or llama-server not found");
 

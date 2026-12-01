@@ -17,8 +17,7 @@ public sealed class SentenceEmbeddingLlamaCppTests
     public void BgeSmall_ClsNormalizedEmbeddings_MatchLlamaServer()
     {
         string? dir = BertEncoderOnnxParityTests.FindRepoDir("models/_models/hf/BAAI__bge-small-en-v1.5");
-        string? models = BertEncoderOnnxParityTests.FindRepoDir("models/_models");
-        string? gguf = models is null ? null : Path.Combine(models, "bge-small-en-v1.5-q8_0.gguf");
+        string? gguf = BertEncoderOnnxParityTests.FindModelFileHeavy("bge-small-en-v1.5-q8_0.gguf");
         string? exe = LlamaServerOracle.FindServerExe();
         Assert.SkipUnless(dir != null && gguf != null && File.Exists(gguf) && exe != null, "bge-small checkpoint, its GGUF, or llama-server not found");
 
