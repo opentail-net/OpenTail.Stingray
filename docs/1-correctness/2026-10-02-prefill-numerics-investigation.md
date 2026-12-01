@@ -178,3 +178,13 @@ values. Harness: `harness/ggmlx` in the reproduction kit.
     - **Conclusion:** the folded per-token route is not faster at any N tested, and is slower at N = 8 and 32, so the item closes with no code change. The current default (batched) stays.
     - **Decode after the batched prefill, rechecked at 64 generated tokens (N = 32, same protocol, three interleaved runs per arm):** the gap seen at 16 tokens (35.9 to 38.7 tok/s against 39.5 to 41.2 tok/s) shrinks to about 2%: batched 41.2, 41.9 and 42.1 tok/s (median 41.9) against per-token 42.2, 42.8 and 42.9 (median 42.8). The ranges just fail to overlap. The 6% gap at 16 tokens did not hold up, so this is recorded as a small, unexplained difference and is not pursued. The 64-token answers are identical in all six runs.
     - **Not checked:** whether the machine was quiet during the runs; the free RAM was 39 GiB before the run.
+
+## Shared quantised kernels and the YaRN rope row against their definitions (2026-12-01, no checkpoint)
+
+These pin the shared CPU kernels to the definitions in the local ggml checkout (`examples/audio.cpp/external/ggml`), in double precision, on random inputs. They are formula checks: they say nothing about real-checkpoint numerics.
+
+- **`SimdKernels.DotQ2K`** (float-input Q2_K dot, AVX2 on this host): `DotQ2KReferenceTests`, 3 of 3 pass against `dequantize_row_q2_K`. Mutation checks (swapped scale nibble, flipped minimum sign): 3 failures each. Not covered: the scalar fallback (private; runs only without FMA). The Q8_K variant was already pinned by `SimdKernelsQ2KQ3KGgmlFormulaTests`.
+- **`SimdKernels.DotQ6K`** (float-input Q6_K dot): `DotQ6KReferenceTests`, 3 of 3 pass against `dequantize_row_q6_K`, with the activation rounding bounded by one Q8_K step (amax/127 per block). Mutation check (the offset-correction shift changed from 5 to 4): 3 failures. Not covered: the Q8_K-activation variant.
+- **`SimdKernels.BuildYarnRopeRow`** (the YaRN table used by the DeepSeek-2 GPU MLA path): `SimdYarnRopeTests`, 5 of 5 pass against `rope_yarn`, `rope_yarn_ramp` and `ggml_rope_yarn_corr_dims`. Mutation checks (magnitude correction dropped; ramp indexed by dimension): 4 and 3 failures. Not covered: DeepSeek-V3.2's own copy of the formula (`DeepSeek32ForwardPass.ApplyYarnRope`).
+
+What this does not settle: the DeepSeek-2 Vulkan prefill cosine of 0.979 (`DeepSeek2GpuParityTests`). The CPU Q2_K decode matches its definition, so the gap is elsewhere in the Vulkan path or in the checkpoint's numerics.
