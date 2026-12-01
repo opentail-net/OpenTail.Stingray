@@ -7,7 +7,8 @@ namespace OpenTail.Stingray.Tests.Core;
 /// The reference dequantises each block exactly as ggml's <c>dequantize_row_q2_K</c> does (ggml-quants.c, examples/audio.cpp/external/ggml):
 /// 84-byte blocks, scales in bytes 0..15 (low nibble scale, high nibble min), quants in bytes 16..79, d and dmin as fp16 at 80 and 82,
 /// and the same loop order over the two 128-value halves, four shifts and two 16-value sub-blocks. The dot is then taken in double precision.
-/// Before this test, the float-input kernel was checked only against the Q8_K path and the AVX2 port, both of which are Stingray's own code.
+/// The Q8_K variants (<c>DotQ2K_Q8K</c>) are pinned to ggml's generic formula by <c>SimdKernelsQ2KQ3KGgmlFormulaTests</c> (ForwardPass.Fast);
+/// the float-input <c>DotQ2K</c> had no check against the weights' definition, and this test is that check.
 /// On this FMA-capable host <c>DotQ2K</c> runs the AVX2 kernel; the scalar fallback is private and runs only without FMA.
 /// </summary>
 public sealed unsafe class DotQ2KReferenceTests
