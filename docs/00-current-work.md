@@ -155,10 +155,11 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
 
   - **Status 2026-12-01 (SafeTensors tied-output count, read-only check, no code change):** `TotalCpuWeightBytes` (`ModelDescription.cs`, property at line 702) is written at lines 201 and 274 and read nowhere in `src` or `tests` (grep), so the tied double count reaches no CPU memory figure. The CPU question needs no measurement. `OutputGpuBytes` in the SafeTensors facts (line 269) is still `embBytes` for a tied output. TierPlanner zeroes it when the weights are CPU-fixed (line 40), which is the case for SafeTensors, but the estimators at `ModelDescription.cs` lines 329 and 344 read it directly. Still open: whether one of those estimators runs for a SafeTensors model. Not changed.
 
-##### A15. Single-slot admits a second model while the first is still loading (verified 2026-11-24)
+##### A15. Single-slot admits a second model while the first is still loading (verified 2026-11-24; fixed in f1ef5b6a, status recorded 2026-12-01)
 
 - **Why:** `ModelRuntimeManager.AcquireAsync` checks single-slot residency with `HasBlockingOtherResident` (`src/OpenTail.Stingray.Server/ModelRuntimeManager.cs` around lines 300-306), which looks only at `_resident`. A load in flight sits in `_pendingLoads`, which is not checked for a different model. So with `ModelResidencyMode.SingleSlot`, a cold `AcquireAsync(B)` started while `AcquireAsync(A)` is loading passes the check and starts a second load. Both can end up resident, which breaks invariant 10 ("never evict active work to satisfy single-slot residency").
 - **Next step:** in the single-slot branch, also treat any pending load of a different model as blocking, so the second caller waits on `_residencyChanged` like it does for a busy resident model. `RunLoad` already removes the pending entry and notifies on success and on failure, so a waiter wakes.
+- **Status 2026-12-01: fixed in `f1ef5b6a` (A15 and A16 together).** The single-slot condition now also waits while another model is loading (`HasPendingOtherLoad`, `src/OpenTail.Stingray.Server/ModelRuntimeManager.cs` line 335). Regression test `ModelRuntimeManagerTests.SingleSlot_ColdLoadOfAnotherModel_WaitsWhileFirstLoadIsInFlight_NeverRunsTwoLoadersAtOnce` (Tests.Server.Fast), passing in the full 717-test run of `d2b4a601` (0 failed, 2 skipped). The backlog entry had not been updated when the fix landed.
 
 ##### A21. Low-priority checks from the same review (checked 2026-11-24, neither changed)
 
