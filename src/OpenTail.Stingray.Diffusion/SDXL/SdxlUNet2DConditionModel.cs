@@ -532,45 +532,56 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         return tEmb;
     }
 
+    /// <summary>Shared scaffolding for a GPU-resident step that returns host memory: runs <paramref name="computeGpu"/> on
+    /// <paramref name="ops"/>, downloads its result, and frees it. Returns null when there is no GPU backend or the path is
+    /// already known to be unsupported. A <see cref="NotSupportedException"/> sets <paramref name="supported"/> to false
+    /// so this and all later calls go straight to the CPU-orchestrated code. Probed once and cached per path.</summary>
+    private static float[]? TryResidentStep(IImageOpsBackend? ops, ref bool? supported, int resultLength, Func<IImageOpsBackend, CoreTensor> computeGpu)
+    {
+        if (ops is null || supported == false) return null;
+        try
+        {
+            var resultGpu = computeGpu(ops);
+            var result = new float[resultLength];
+            try
+            {
+                ops.Download(resultGpu, result);
+            }
+            finally
+            {
+                ops.Free(resultGpu);
+            }
+            supported = true;
+            return result;
+        }
+        catch (NotSupportedException)
+        {
+            supported = false;
+            return null;
+        }
+    }
+
     public float[] ResBlock(string prefix, float[] x, float[] tEmb, int inC, int outC, int h, int w)
     {
         // docs/067 Stage 2: try the fully GPU-resident path first (upload x once, every
         // intermediate stays a GPU Tensor, download once) -- probed once and cached, same
         // fallback discipline as VaeDecoder.ResBlockGpu.
-        if (_imageOps is not null && _unetResidencySupported != false)
+        var resident = TryResidentStep(_imageOps, ref _unetResidencySupported, outC * h * w, ops =>
         {
+            var xGpu = ops.Upload(x.AsSpan(0, inC * h * w), TensorShape.D1(inC * h * w));
+            var tEmbGpu = UploadSiluTEmb(ops, tEmb);
             try
             {
-                var xGpu = _imageOps.Upload(x.AsSpan(0, inC * h * w), TensorShape.D1(inC * h * w));
-                var tEmbGpu = UploadSiluTEmb(_imageOps, tEmb);
-                CoreTensor resultGpu;
-                try
-                {
-                    resultGpu = ResBlockGpu(_imageOps, prefix, xGpu, tEmbGpu, inC, h, w, outC);
-                }
-                finally
-                {
-                    _imageOps.Free(xGpu);
-                    _imageOps.Free(tEmbGpu);
-                }
-                var result = new float[outC * h * w];
-                try
-                {
-                    _imageOps.Download(resultGpu, result);
-                }
-                finally
-                {
-                    _imageOps.Free(resultGpu);
-                }
-                _unetResidencySupported = true;
-                return result;
+                return ResBlockGpu(ops, prefix, xGpu, tEmbGpu, inC, h, w, outC);
             }
-            catch (NotSupportedException)
+            finally
             {
-                _unetResidencySupported = false;
-                // fall through to the CPU-orchestrated path below for this and all future calls.
+                ops.Free(xGpu);
+                ops.Free(tEmbGpu);
             }
-        }
+        });
+        if (resident is not null) return resident;
+        // Otherwise fall through to the CPU-orchestrated path below for this and all future calls.
 
         var gn1W = GetWeight($"{prefix}.in_layers.0.weight");
         var gn1B = GetWeight($"{prefix}.in_layers.0.bias");
@@ -759,40 +770,23 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
     public float[] SpatialTransformer(string prefix, float[] x, float[] context, int c, int depth, int h, int w)
     {
-        if (_imageOps is not null && _spatialTransformerResidencySupported != false)
+        int hw0 = h * w;
+        var resident = TryResidentStep(_imageOps, ref _spatialTransformerResidencySupported, c * hw0, ops =>
         {
+            var xGpu = ops.Upload(x.AsSpan(0, c * hw0), TensorShape.D1(c * hw0));
+            var contextGpu = ops.Upload(context.AsSpan(0, 77 * ContextDim), TensorShape.D1(77 * ContextDim));
             try
             {
-                int hw0 = h * w;
-                var xGpu = _imageOps.Upload(x.AsSpan(0, c * hw0), TensorShape.D1(c * hw0));
-                var contextGpu = _imageOps.Upload(context.AsSpan(0, 77 * ContextDim), TensorShape.D1(77 * ContextDim));
-                CoreTensor resultGpu;
-                try
-                {
-                    resultGpu = SpatialTransformerGpu(_imageOps, prefix, xGpu, contextGpu, c, depth, h, w);
-                }
-                finally
-                {
-                    _imageOps.Free(xGpu);
-                    _imageOps.Free(contextGpu);
-                }
-                var result = new float[c * hw0];
-                try
-                {
-                    _imageOps.Download(resultGpu, result);
-                }
-                finally
-                {
-                    _imageOps.Free(resultGpu);
-                }
-                _spatialTransformerResidencySupported = true;
-                return result;
+                return SpatialTransformerGpu(ops, prefix, xGpu, contextGpu, c, depth, h, w);
             }
-            catch (NotSupportedException)
+            finally
             {
-                _spatialTransformerResidencySupported = false;
+                ops.Free(xGpu);
+                ops.Free(contextGpu);
             }
-        }
+        });
+        if (resident is not null) return resident;
+
         int hw = h * w;
         int nHeads = c / HeadDim;
 
@@ -1268,28 +1262,9 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     {
         var tEmb = ComputeTimeAndAddEmbedding(timestep, addEmbeds);
 
-        if (_imageOps is not null && _unetForwardResidencySupported != false)
-        {
-            try
-            {
-                var resultGpu = ForwardGpu(_imageOps, x, tEmb, context, latH, latW);
-                var result = new float[4 * latH * latW];
-                try
-                {
-                    _imageOps.Download(resultGpu, result);
-                }
-                finally
-                {
-                    _imageOps.Free(resultGpu);
-                }
-                _unetForwardResidencySupported = true;
-                return result;
-            }
-            catch (NotSupportedException)
-            {
-                _unetForwardResidencySupported = false;
-            }
-        }
+        var resident = TryResidentStep(_imageOps, ref _unetForwardResidencySupported, 4 * latH * latW,
+            ops => ForwardGpu(ops, x, tEmb, context, latH, latW));
+        if (resident is not null) return resident;
 
         var savedInputs = new List<float[]>(9);
 

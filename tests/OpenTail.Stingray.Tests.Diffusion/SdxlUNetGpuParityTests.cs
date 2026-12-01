@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Diffusion.SDXL;
 using OpenTail.Stingray.Engine.Verification;
@@ -144,6 +145,80 @@ public sealed class SdxlUNetGpuParityTests : HeavyTestBase
 
     // The SDXL VAE decode runs on the GPU in the Vulkan path and on the CPU otherwise. Decode the same latent both ways
     // at 512 and 1024 and compare the pixels, to see whether the decoder adds to the end-to-end difference.
+    private static bool? ResidencyFlag(SdxlUNet2DConditionModel model, string field) =>
+        (bool?)typeof(SdxlUNet2DConditionModel).GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(model);
+
+    // Scale-relative comparison for block outputs: the GPU path rounds weights to fp16, so the error is a fraction of the
+    // output's peak magnitude, not a fixed absolute amount. Logs the peak so the bound can be checked against it.
+    private void CompareRelative(float[] reference, float[] actual, string label)
+    {
+        Assert.Equal(reference.Length, actual.Length);
+        double dot = 0, refSq = 0, actSq = 0;
+        float maxAbs = 0, refPeak = 0;
+        for (int i = 0; i < reference.Length; i++)
+        {
+            double r = reference[i], a = actual[i];
+            dot += r * a;
+            refSq += r * r;
+            actSq += a * a;
+            maxAbs = MathF.Max(maxAbs, MathF.Abs(actual[i] - reference[i]));
+            refPeak = MathF.Max(refPeak, MathF.Abs(reference[i]));
+        }
+        double cosine = dot / (Math.Sqrt(refSq) * Math.Sqrt(actSq));
+        double relative = maxAbs / refPeak;
+        // Exact fingerprint of the actual output: a refactor that only moves code must reproduce it bit for bit.
+        double sum = 0, sumAbs = 0;
+        foreach (float v in actual) { sum += v; sumAbs += MathF.Abs(v); }
+        Log($"[SdxlUNetGpuParity] {label}: cosine {cosine:F6}, max abs diff {maxAbs:E3}, peak |ref| {refPeak:F3}, relative {relative:E2}");
+        Log($"[SdxlUNetGpuParity] fingerprint {label}: sum {sum:R} sumAbs {sumAbs:R}");
+        Assert.True(cosine >= 0.9999, $"{label}: cosine {cosine:F6} below 0.9999");
+        Assert.True(relative <= 1e-3, $"{label}: max abs diff {relative:E2} of the peak exceeds 1e-3");
+    }
+
+    // Block-level check of the CPU-orchestrated wrappers ResBlock and SpatialTransformer on a GPU backend. The full GPU
+    // Forward never reaches them (it succeeds first), so this is the only test that runs their resident branch. The
+    // residency flags are read back so a silent fallback to the CPU body cannot pass as a GPU result.
+    [Fact]
+    public void Sdxl_BlockWrappers_Gpu_MatchesCpu()
+    {
+        string? modelPath = ModelLocator.FindDeep(BaseFile);
+        Assert.SkipUnless(modelPath is not null, $"{BaseFile} not found in any _models folder");
+
+        var rng = new Random(7);
+        float[] Rand(int n)
+        {
+            var a = new float[n];
+            for (int i = 0; i < n; i++) a[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            return a;
+        }
+
+        using var weights = SafetensorsLoader.Open(modelPath!);
+        var unetLoader = new PrefixWeightLoader(weights, "model.diffusion_model.");
+        using var backend = new VulkanBackend();
+        using var unetGpu = new SdxlUNet2DConditionModel(unetLoader, prefix: "", backend: backend);
+        using var unetCpu = new SdxlUNet2DConditionModel(unetLoader, prefix: "", backend: null);
+
+        // ResBlock input_blocks.1.0: 320 -> 320 at a 64x64 latent (512x512 image).
+        const int resC = 320, resH = 64, resW = 64;
+        var resX = Rand(resC * resH * resW);
+        var tEmb = Rand(1280);
+        var resGpu = unetGpu.ResBlock("input_blocks.1.0", resX, tEmb, resC, resC, resH, resW);
+        var resCpu = unetCpu.ResBlock("input_blocks.1.0", resX, tEmb, resC, resC, resH, resW);
+        CompareRelative(resCpu, resGpu, "ResBlock input_blocks.1.0 CPU vs GPU wrapper");
+        Assert.True(ResidencyFlag(unetGpu, "_unetResidencySupported") == true,
+            "ResBlock wrapper did not run its resident branch (flag not true after the GPU call).");
+
+        // SpatialTransformer input_blocks.7.1: 1280 channels, depth 10, at a 16x16 latent.
+        const int stC = 1280, stH = 16, stW = 16;
+        var stX = Rand(stC * stH * stW);
+        var stContext = Rand(77 * 2048);
+        var stGpu = unetGpu.SpatialTransformer("input_blocks.7.1", stX, stContext, stC, depth: 10, stH, stW);
+        var stCpu = unetCpu.SpatialTransformer("input_blocks.7.1", stX, stContext, stC, depth: 10, stH, stW);
+        CompareRelative(stCpu, stGpu, "SpatialTransformer input_blocks.7.1 CPU vs GPU wrapper");
+        Assert.True(ResidencyFlag(unetGpu, "_spatialTransformerResidencySupported") == true,
+            "SpatialTransformer wrapper did not run its resident branch (flag not true after the GPU call).");
+    }
+
     [Fact]
     public void Sdxl_VaeDecode_Gpu_MatchesCpu()
     {
