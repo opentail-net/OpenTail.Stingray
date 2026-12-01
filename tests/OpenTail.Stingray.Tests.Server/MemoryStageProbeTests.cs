@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Tests.Server;
@@ -13,11 +14,74 @@ namespace OpenTail.Stingray.Tests.Server;
 /// </summary>
 public sealed class MemoryStageProbeTests
 {
-    private const int MaxNewTokens = 8;
-    private const int ContextSize = 2048;
+    private static readonly int MaxNewTokens =
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_MAX_NEW"), out int n) ? n : 8;
+    private static readonly int ContextSize =
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_CTX"), out int ctx) ? ctx : 2048;
     private const string Prompt = "The capital of France is";
 
     private sealed record Row(int Cycle, string Stage, long PrivateBytes, long WorkingSetBytes, long ManagedBytes);
+
+    // Records the runtime's GC allocation ticks (GCAllocationTick_V4), so each stage's allocations of 1 MB or more can be named by
+    // type and size. The ticks for large objects carry the object's type name and its size.
+    private sealed class AllocationTickListener : System.Diagnostics.Tracing.EventListener
+    {
+        public static readonly AllocationTickListener Instance = new();
+        public readonly System.Collections.Concurrent.ConcurrentQueue<(string Type, long Bytes)> Large = new();
+
+        protected override void OnEventSourceCreated(System.Diagnostics.Tracing.EventSource source)
+        {
+            if (source.Name == "Microsoft-Windows-DotNETRuntime")
+                EnableEvents(source, System.Diagnostics.Tracing.EventLevel.Verbose, (System.Diagnostics.Tracing.EventKeywords)0x1);
+        }
+
+        protected override void OnEventWritten(System.Diagnostics.Tracing.EventWrittenEventArgs e)
+        {
+            if (e.EventName is null || !e.EventName.StartsWith("GCAllocationTick", StringComparison.Ordinal)) return;
+            if (e.PayloadNames is null || e.Payload is null) return;
+            string type = "?";
+            long bytes = 0;
+            for (int i = 0; i < e.PayloadNames.Count; i++)
+            {
+                string name = e.PayloadNames[i];
+                object? value = e.Payload[i];
+                if (name == "TypeName") type = value?.ToString() ?? "?";
+                else if (name == "AllocationAmount64" && value is not null) bytes = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+                else if (name == "AllocationAmount" && bytes == 0 && value is not null) bytes = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            }
+            if (bytes >= 1_000_000) Large.Enqueue((type, bytes));
+            if (bytes > 0) Totals.AddOrUpdate(type, bytes, (_, sum) => sum + bytes);
+        }
+
+        // Bytes by type since the last drain: each tick stands for the allocation that crossed the runtime's sampling threshold.
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> Totals = new();
+    }
+
+    // Prints the types that allocated the most since the last drain (approximate: ticks sample the allocation stream).
+    private static void DrainTotals(int cycle, string stage)
+    {
+        Thread.Sleep(100);
+        var top = AllocationTickListener.Instance.Totals.ToArray();
+        AllocationTickListener.Instance.Totals.Clear();
+        long total = top.Sum(kv => kv.Value);
+        Console.WriteLine($"[TypeTotals] cycle {cycle} {stage}: {total / 1048576.0:F1} MiB sampled");
+        foreach (var kv in top.OrderByDescending(kv => kv.Value).Take(8))
+            Console.WriteLine($"[TypeTotals] cycle {cycle} {stage}:   {kv.Value / 1048576.0:F2} MiB {kv.Key}");
+    }
+
+    // Prints the large (1 MB or more) allocations recorded since the last drain, grouped by type and size.
+    private static void DrainLarge(int cycle, string stage)
+    {
+        Thread.Sleep(100); // let the listener's dispatch catch up with the runtime's ticks
+        var counts = new Dictionary<(string, long), int>();
+        while (AllocationTickListener.Instance.Large.TryDequeue(out var item))
+        {
+            counts.TryGetValue(item, out int n);
+            counts[item] = n + 1;
+        }
+        foreach (var ((type, bytes), n) in counts.OrderByDescending(kv => kv.Key.Item2 * kv.Value))
+            Console.WriteLine($"[AllocProbe] cycle {cycle} {stage}: {n} x {type} of {bytes:N0} bytes");
+    }
 
     [Fact]
     public async Task LoadGenerateRelease_ManagedAndPrivateBytesPerStage_Probe()
@@ -33,6 +97,7 @@ public sealed class MemoryStageProbeTests
         string? pauseFile = Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_PAUSE_FILE");
         int pauseAfter = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_PAUSE_AFTER_CYCLE"), out int pa) ? pa : 0;
 
+        _ = AllocationTickListener.Instance;
         var rows = new List<Row>();
         rows.Add(Sample(0, "start"));
         for (int cycle = 1; cycle <= cycles; cycle++)
@@ -68,6 +133,73 @@ public sealed class MemoryStageProbeTests
         Add("grammar", loaded.Grammar);
     }
 
+    // Weak references to the large arrays and dictionaries reachable from a loaded component, with the field path to each. After a
+    // release, the ones still alive name what is holding memory.
+    private static readonly List<(int Cycle, string Path, WeakReference Ref)> s_graph = [];
+
+    private static void TrackGraph(object root, int cycle, string rootName)
+    {
+        const int MinElements = 50_000;
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var queue = new Queue<(object Obj, string Path, int Depth)>();
+        queue.Enqueue((root, rootName, 0));
+        int nodes = 0;
+        while (queue.Count > 0 && nodes < 200_000)
+        {
+            var (obj, path, depth) = queue.Dequeue();
+            if (!visited.Add(obj)) continue;
+            nodes++;
+            if (obj is Array arr)
+            {
+                if (arr.Length >= MinElements && obj is not string)
+                    s_graph.Add((cycle, $"{path} [{obj.GetType().Name}, {arr.Length} elements]", new WeakReference(obj)));
+                var elementType = arr.GetType().GetElementType()!;
+                if (depth < 6 && !elementType.IsValueType && !elementType.IsPointer && arr.Length < 1_000_000 && obj is object[])
+                    foreach (var item in (object[])obj)
+                        if (item is not null && item is not string) queue.Enqueue((item, path + "[]", depth + 1));
+                continue;
+            }
+            if (depth >= 6) continue;
+            var type = obj.GetType();
+            string name = type.FullName ?? type.Name;
+            bool interesting = name.StartsWith("Microsoft.ML.Tokenizers", StringComparison.Ordinal)
+                || name.StartsWith("OpenTail.", StringComparison.Ordinal)
+                || name.StartsWith("System.Collections.Generic.", StringComparison.Ordinal);
+            if (!interesting) continue;
+            for (Type? t = type; t is not null && t != typeof(object); t = t.BaseType)
+            {
+                foreach (var field in t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                    | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+                {
+                    if (field.FieldType.IsPrimitive || field.FieldType == typeof(string)) continue;
+                    object? value;
+                    try { value = field.GetValue(obj); } catch { continue; }
+                    if (value is not null) queue.Enqueue((value, $"{path}.{field.Name}", depth + 1));
+                }
+            }
+        }
+    }
+
+    private static readonly List<(int Cycle, string Path, WeakReference Ref)> s_strings = [];
+
+    private static void ReportGraphSurvivors(int cycle)
+    {
+        foreach (var (c, path, weak) in s_graph)
+        {
+            if (c > cycle || !weak.IsAlive) continue;
+            Console.WriteLine($"[GraphProbe] after cycle {cycle}: cycle {c} alive {path}");
+        }
+        // Strings: per cycle and per array path, how many of the tracked elements are still alive, and a few of them.
+        foreach (var group in s_strings.Where(x => x.Cycle <= cycle).GroupBy(x => (x.Cycle, x.Path)))
+        {
+            int total = group.Count();
+            var alive = group.Where(x => x.Ref.IsAlive).Select(x => (string?)x.Ref.Target).Where(s => s is not null).ToList();
+            if (alive.Count == 0) continue;
+            string sample = string.Join(" | ", alive.Take(6).Select(s => "\"" + s + "\""));
+            Console.WriteLine($"[GraphProbe] after cycle {cycle}: cycle {group.Key.Cycle} {group.Key.Path} strings alive {alive.Count} of {total}: {sample}");
+        }
+    }
+
     private static void ReportSurvivors(int cycle)
     {
         for (int i = 0; i < s_weak.Count; i++)
@@ -78,34 +210,70 @@ public sealed class MemoryStageProbeTests
         }
     }
 
+    // Weak references to each request's enumerable and enumerator, to see whether a request's objects outlive it.
+    private static readonly List<(int Cycle, string Name, WeakReference Ref)> s_generation = [];
+
+    private static async Task<int> GenerateCountingAsync(IInferenceEngine engine, SamplingParams sp, int cycle)
+    {
+        var enumerable = engine.GenerateChunksAsync(Prompt, sp);
+        s_generation.Add((cycle, "enumerable", new WeakReference(enumerable)));
+        var enumerator = enumerable.GetAsyncEnumerator();
+        s_generation.Add((cycle, "enumerator", new WeakReference(enumerator)));
+        int tokens = 0;
+        try
+        {
+            while (await enumerator.MoveNextAsync())
+            {
+                var chunk = enumerator.Current;
+                if (chunk.Kind is GenerateChunkKind.Usage or GenerateChunkKind.Stop) continue;
+                tokens++;
+            }
+        }
+        finally
+        {
+            await enumerator.DisposeAsync();
+        }
+        return tokens;
+    }
+
+    private static void ReportGenerationSurvivors(int cycle)
+    {
+        foreach (var (c, name, weak) in s_generation)
+            if (c <= cycle && weak.IsAlive) Console.WriteLine($"[GenerationProbe] after cycle {cycle}: cycle {c} {name} still alive");
+    }
+
     // Kept in its own method so the loaded engine is not a live local of the probe when the release stage is sampled.
     private static async Task LoadGenerateReleaseAsync(string modelPath, int cycle, List<Row> rows)
     {
         var loaded = OpenTail.Stingray.Server.InferenceEngineLoader.Load(OptionsFor(modelPath));
         TrackComponents(loaded, cycle);
+        if (loaded.Tokenizer is { } tokenizer) TrackGraph(tokenizer, cycle, "tokenizer");
+        TrackGraph(loaded.Engine, cycle, "engine");
+        DrainLarge(cycle, "load");
+        DrainTotals(cycle, "load");
         rows.Add(Sample(cycle, "after_load"));
 
         // STINGRAY_STAGE_PROBE_NO_GENERATE=1 skips the generation stage, to separate the load's retention from generation's.
         if (Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_NO_GENERATE") != "1")
         {
             var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = MaxNewTokens };
-            int tokens = 0;
-            await foreach (var chunk in loaded.Engine.GenerateChunksAsync(Prompt, sp))
-            {
-                if (chunk.Kind is GenerateChunkKind.Usage or GenerateChunkKind.Stop) continue;
-                tokens++;
-            }
+            int tokens = await GenerateCountingAsync(loaded.Engine, sp, cycle);
             if (tokens == 0) throw new InvalidOperationException("the probe generation produced no tokens");
         }
         // The consumer's last continuation can run inline inside the engine's teardown (its finally releases a gate). Wait on the
         // thread pool so the engine's frames have unwound before anything is sampled; otherwise the probe holds the engine alive.
         await Task.Delay(200);
+        DrainLarge(cycle, "generate");
+        DrainTotals(cycle, "generate");
         rows.Add(Sample(cycle, "after_generate"));
 
         Release(loaded);
         loaded = null!;
         rows.Add(Sample(cycle, "after_release"));
+        DrainLarge(cycle, "release");
         ReportSurvivors(cycle);
+        ReportGraphSurvivors(cycle);
+        ReportGenerationSurvivors(cycle);
     }
 
     // Mirrors OpenTail.Stingray.Server.ModelRuntime.Dispose: the engine first, then the model when the engine drained.
