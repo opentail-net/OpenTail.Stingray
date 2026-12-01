@@ -1,6 +1,6 @@
 # Vulkan image-token prefill: design note (Queue 5 item 7)
 
-Status: design only, 2026-12-01. No code in this note is written. Parent: `docs/00-current-work.md`, Queue 5 item 7 (measurement at its "Qwen3-VL-2B" entry, 2026-12-01).
+Status: 2026-12-01. The CPU half is written and tested: `ForwardPass.PrefillEmbeddingsWithCache` and the shared `CanPrefillEmbeddingsWithCache` guard (`src/OpenTail.Stingray.Engine/ForwardPass.Decode.cs`), with `PrefillEmbeddingsWithCacheTests` (Tests.ForwardPass, heavy, Qwen2.5-0.5B Q4_K_M). The GPU handoff (step 2 below) is not written. Parent: `docs/00-current-work.md`, Queue 5 item 7 (measurement at its "Qwen3-VL-2B" entry, 2026-12-01).
 
 ## Problem (measured)
 
@@ -39,7 +39,7 @@ About 8.2 times. Each backend gives the same text in its three runs. The two bac
 
 ## Risks and blockers
 
-- **The batched-eligibility guard (design gap, must be closed).** `PrefillEmbeddings` runs `PrefillCore` only when its eligibility check passes; otherwise it falls back to a per-token loop. The new wrapper calls `PrefillCore` directly, so it would skip that check. It must either repeat the check and refuse (the handoff then returns to the per-token GPU path), or share one helper with `PrefillEmbeddings`. A refusal test is needed for each condition.
+- **The batched-eligibility guard (closed on the CPU side, 2026-12-01).** `PrefillEmbeddings` and `PrefillEmbeddingsWithCache` now share `CanPrefillEmbeddingsWithCache`, the same expression as before. The wrapper throws when it is false, so the handoff must check it first and refuse to the per-token GPU path. Tested: the refusal test (one row), and mutant B (guard removed) fails it. Each other condition (TurboQuant, per-layer head dims, unweighted norm, per-token trunk, per-layer token embedding, MoE without batched support) still needs its own refusal case when the GPU handoff is written; only the one-row case is covered now.
 - **Family receipt (blocker for default use).** `PrefillHandoffFamilies.Classify` (`PrefillHandoffFamilies.cs` line 159) matches the receipt by the exact `general.architecture` key and path. The checkpoint's key is `qwen3vl` (checked with `stingray list-metadata`). The full-GPU receipts (`VulkanFullGpu`, lines 99 to 108) cover olmoe, qwen2moe, gemma4 and phimoe only. The `qwen3` receipt (lines 62 to 64) is `VulkanHybrid` only. So `qwen3vl` is Unverified on the full-GPU path used by `-g -1`, and `Refusal` (line 186) refuses it unless `STINGRAY_HYBRID_CPU_PREFILL=all`. **So Qwen3-VL text prefill on the full-GPU path is also per token today.** A receipt needs the parity test below.
 - **Deepstack.** Rows of width `embDim * (1 + nDeepstack)` must reach the CPU pass for the Qwen3-VL soft tokens, as the CPU batched path already does. The GPU per-token path handles the same width (`GpuForwardPass.ForwardEmbedding`).
 - **Embedding scale.** Soft-token rows arrive final (no sqrt(d) scale), on both paths. Text pieces use the token lookup, with the scale, as in `PrefillWithCache`. The two must not be mixed by hand.

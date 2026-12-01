@@ -104,8 +104,7 @@ public sealed unsafe partial class ForwardPass
             throw new ArgumentException($"embedding width {width} != model embedding dim {_embDim}" +
                 (nDs > 0 ? $" (or {_embDim * (1 + nDs)} with {nDs} deepstack slices)." : "."));
 
-        bool batched = count > 1 && RecurrentBatchedPrefillApplies && _layerHeadDim is null && !_usesUnweightedNorm && !_perTokenTrunkOnly
-            && _tqKvCache == null && !_hp.HasPerLayerTokenEmbd && (!_hp.IsMoE || MoeBatchedPrefillSupported);
+        bool batched = CanPrefillEmbeddingsWithCache(count);
         if (!batched)
         {
             ReadOnlySpan<float> logits = default;
@@ -116,6 +115,38 @@ public sealed unsafe partial class ForwardPass
         fixed (float* p = rows)
             return PrefillCore(new int[count], _kvCache, startPos,
                 embeddingRows: p, embeddingWidth: width);
+    }
+
+    /// <summary>
+    /// True when the batched embedding prefill applies to <paramref name="count"/> rows. <see cref="PrefillEmbeddings"/>
+    /// runs one <c>PrefillCore</c> pass only then (otherwise it steps row by row), and
+    /// <see cref="PrefillEmbeddingsWithCache"/> refuses when it is false.
+    /// </summary>
+    internal bool CanPrefillEmbeddingsWithCache(int count) =>
+        count > 1 && RecurrentBatchedPrefillApplies && _layerHeadDim is null && !_usesUnweightedNorm && !_perTokenTrunkOnly
+        && _tqKvCache == null && !_hp.HasPerLayerTokenEmbd && (!_hp.IsMoE || MoeBatchedPrefillSupported);
+
+    /// <summary>
+    /// Batched embedding prefill of <paramref name="count"/> precomputed rows into the caller's <paramref name="cache"/>,
+    /// from <paramref name="startPos"/>: the same <c>PrefillCore</c> pass as <see cref="PrefillEmbeddings"/>, with the K/V
+    /// rows written to <paramref name="cache"/>. This pass's own cache and length are not changed, so the caller takes
+    /// over the external cache. There is no row-by-row fallback into an external cache: an ineligible configuration throws
+    /// before anything is written (the CPU half of the GPU image handoff, see
+    /// <c>docs/4-performance/2026-12-01-vulkan-image-prefill-design.md</c>).
+    /// </summary>
+    internal ReadOnlySpan<float> PrefillEmbeddingsWithCache(ReadOnlySpan<float> rows, int count, PagedKvCache cache, int startPos)
+    {
+        if (!CanPrefillEmbeddingsWithCache(count))
+            throw new InvalidOperationException(
+                $"the batched embedding prefill does not apply to {count} rows on this model; nothing was written.");
+        if (rows.Length % count != 0) throw new ArgumentException("rows must hold count equal-width rows.");
+        int width = rows.Length / count;
+        int nDs = _hp.NumDeepstack;
+        if (width != _embDim && width != _embDim * (1 + nDs))
+            throw new ArgumentException($"embedding width {width} != model embedding dim {_embDim}" +
+                (nDs > 0 ? $" (or {_embDim * (1 + nDs)} with {nDs} deepstack slices)." : "."));
+        fixed (float* p = rows)
+            return PrefillCore(new int[count], cache, startPos, embeddingRows: p, embeddingWidth: width);
     }
 
     /// <summary>Deepstack slices 1..N of the current multimodal token (null otherwise); see
