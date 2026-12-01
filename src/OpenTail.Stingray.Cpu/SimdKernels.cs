@@ -5147,13 +5147,15 @@ public static unsafe class SimdKernels
                 sbyte* q8 = qsArr + ibl * 256;
                 int qOff = 0;
 
+                // The superblock's integer sum is exact (as in DotIq4Xs_Q8K_Avx2, which also rounds once per superblock). Rounding
+                // a float product per 32-value group, as this loop used to, gave about four times the error of the AVX2 path
+                // against an exact reference (seed scan, 2026-12-01; see IqAvx2SeedScanProbeTests).
+                long superSum = 0;
                 for (int ib = 0; ib < 8; ib += 2)
                 {
                     int ls1 = (scalesL[ib / 2] & 0xF) | ((h << 4) & 0x30);
                     int ls2 = (scalesL[ib / 2] >> 4) | ((h << 2) & 0x30);
                     h >>= 4;
-                    float d1 = d4d8 * (ls1 - 32);
-                    float d2 = d4d8 * (ls2 - 32);
 
                     int sumi1 = 0, sumi2 = 0;
                     for (int j = 0; j < 16; j++)
@@ -5161,7 +5163,7 @@ public static unsafe class SimdKernels
                         sumi1 += q8[qOff + j] * cb[qs[j] & 0xF];
                         sumi2 += q8[qOff + 16 + j] * cb[qs[j] >> 4];
                     }
-                    sumf += d1 * (sumi1 + sumi2);
+                    superSum += (long)(ls1 - 32) * (sumi1 + sumi2);
                     qs += 16; qOff += 32;
 
                     sumi1 = 0; sumi2 = 0;
@@ -5170,9 +5172,10 @@ public static unsafe class SimdKernels
                         sumi1 += q8[qOff + j] * cb[qs[j] & 0xF];
                         sumi2 += q8[qOff + 16 + j] * cb[qs[j] >> 4];
                     }
-                    sumf += d2 * (sumi1 + sumi2);
+                    superSum += (long)(ls2 - 32) * (sumi1 + sumi2);
                     qs += 16; qOff += 32;
                 }
+                sumf += d4d8 * superSum;
             }
         }
         return sumf;
