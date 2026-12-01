@@ -326,7 +326,13 @@ These items have no open owner document, so this file is their parent. Decide wh
     - **Off** (no collection after eviction): cycle 1 130.6 MiB (unload_A up to 155 MiB), then 117.4, 120.5 and 118.5 MiB for cycles 2 to 4.
     - **On** (`d2b4a601`): 107.9, 106.4, 109.9 and 110.1 MiB for cycles 1 to 4. Slope +1.0 MiB per cycle over cycles 1 to 4, inside the run-to-run spread of about ±5 MiB, so not distinguishable from zero with three runs.
     - So the collection removes the first-unload spike and lowers the plateau by about 10 MiB. The 2026-11-05 figure of about 130 MB per cycle is not reproduced in either arm. The 2026-11-24 residue of about 5 MiB working set per cycle is not seen with the collection on across four cycles.
-    - **Limits:** CPU only; singleslot mode only (one model resident at a time); three runs per arm. The item stays open for two real models resident in multi-model mode, and for a GPU run.
+    - **Limits:** CPU only; singleslot mode only (one model resident at a time); three runs per arm. The Vulkan arm is in the next bullet.
+  - **Result 2026-12-01 (Vulkan arm, `STINGRAY_MEMORY_PROBE_VULKAN=1`, same models, every layer on Vulkan, four cycles, three alternating pairs, collection on against off):** all six runs passed (1 of 1 each, 0 skipped, 22 to 25 s). Working set at unload rows, mean per cycle, unload_A and unload_B together:
+    - **Off:** 773, 811, 805 and 807 MiB for cycles 1 to 4, flat from cycle 2.
+    - **On:** 263, 315, 327 and 330 MiB. From cycle 2 the trend is +7.5 MiB per cycle, within noise.
+    - Over all unload rows, private bytes are 775 MiB off and 284 MiB on, while managed bytes are about 1 MiB in both arms. So the roughly 475 MiB difference is GC committed free space, and the collection returns it. The managed heap holds nothing after unload in either arm.
+    - **What remains with nothing resident:** native private memory, about 265 MiB above the 18.6 MiB baseline on Vulkan and about 47 MiB above it on CPU (65.8 against 18.5 MiB). It does not grow per cycle, but it is not returned to the OS, and it is not attributed yet. The next step is to find which native allocator keeps it (the Vulkan backend's buffers and pools are the first candidate; the CPU residue is smaller and is a separate question).
+    - The 2026-11-05 figure of about 130 MB per cycle is not reproduced on either arm. Growth per cycle is not distinguishable from zero with three runs.
 - [ ] **Admit one real model with the playbook.** Candidate `ornith-ai/Ornith-1.5-35B-A3B-GGUF`. Start with `stingray scout -r <repo> -f <file> --budget <host RAM> -c <ctx>` before any download. Source: [scout plan](3-product-and-runtime/2026-10-09-checkpoint-scout-and-ai-admission-plan.md), [playbook](reference/architecture-admission-agent-playbook.md).
 
 Moved to their parents, no longer tracked here:

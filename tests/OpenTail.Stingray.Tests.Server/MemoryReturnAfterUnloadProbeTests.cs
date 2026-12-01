@@ -118,14 +118,12 @@ public sealed class MemoryReturnAfterUnloadProbeTests
         return new Row(index, cycle, evt, process.PrivateMemorySize64, process.WorkingSet64, managed, manager.GetStats().ResidentModels);
     }
 
-    private static OpenTailStingrayServerOptions OptionsFor(string modelPath) => new()
-    {
-        Backend = ServerBackend.Cpu,
-        NGpuLayers = 0,
-        ContextSize = ContextSize,
-        MaxBatchSize = 1,
-        ModelPath = modelPath,
-    };
+    // STINGRAY_MEMORY_PROBE_VULKAN=1 runs the same sequence with every layer on the Vulkan device (the setting the existing
+    // accelerator residency test uses). The default stays CPU, so the recorded CPU measurements are unchanged.
+    private static OpenTailStingrayServerOptions OptionsFor(string modelPath) =>
+        Environment.GetEnvironmentVariable("STINGRAY_MEMORY_PROBE_VULKAN") == "1"
+            ? new() { Backend = ServerBackend.Vulkan, NGpuLayers = -1, ContextSize = ContextSize, MaxBatchSize = 1, ModelPath = modelPath }
+            : new() { Backend = ServerBackend.Cpu, NGpuLayers = 0, ContextSize = ContextSize, MaxBatchSize = 1, ModelPath = modelPath };
 
     private static void WriteTsv(List<Row> rows)
     {
