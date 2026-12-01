@@ -7,8 +7,9 @@ public sealed class KokoroStyleVectorDumpTests
     [Fact]
     public void DumpAfHeartStyleVector()
     {
-        string modelPath = @"C:\Git-Public\OpenTail.Stingray\models\kokoro-82m-q8_0.gguf";
-        string voicePath = @"C:\Git-Public\OpenTail.Stingray\models\kokoro-voice-af_heart.gguf";
+        // Found through the shared ModelLocator (the model drives too); the absolute repo path was a bypass, and the Kokoro files live on F:\_models.
+        string modelPath = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("kokoro-82m-q8_0.gguf") ?? string.Empty;
+        string voicePath = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("kokoro-voice-af_heart.gguf") ?? string.Empty;
         Assert.SkipUnless(File.Exists(modelPath) && File.Exists(voicePath), "Kokoro model or voice file not found");
 
         using var weights = new KokoroWeights(modelPath, voicePath);
