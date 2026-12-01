@@ -9,7 +9,7 @@ namespace OpenTail.Stingray.Tests.Core;
 /// </summary>
 public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
 {
-    // Found by file name under the shared model folders (ModelLocator); the E:\ path is kept only so the skip message names a file.
+    // Found by file name under the shared model folders (ModelLocator); the E:\ path is a last-resort fallback only.
     private static readonly string ModelPath =
         OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("gemma-4-E4B-it-Q8_0.gguf") ?? @"E:\models\gemma-4-E4B-it-Q8_0.gguf";
 
@@ -47,7 +47,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Template_RendersToolDefinition()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
         var tmpl = LoadTemplate();
         Assert.NotNull(tmpl);
 
@@ -74,7 +74,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Template_RendersToolCallAndResultRoundTrip()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
         var tmpl = LoadTemplate();
         Assert.NotNull(tmpl);
 
@@ -123,7 +123,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Tokenizer_ExposesAlternateEogToken()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
         using var m = GgufModel.Open(ModelPath);
         var tok = GgufTokenizer.FromGgufModel(m);
 
@@ -138,7 +138,7 @@ public sealed class Gemma4ToolTemplateTests(ITestOutputHelper output)
     [Fact]
     public void Tokenizer_DefinesReasoningChannelTokens()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
         using var m = GgufModel.Open(ModelPath);
         var tok = GgufTokenizer.FromGgufModel(m);
 

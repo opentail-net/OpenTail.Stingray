@@ -3,14 +3,14 @@ namespace OpenTail.Stingray.Tests.Core;
 
 public sealed class Gemma4E4BActualMetadataTests(ITestOutputHelper output)
 {
-    // Found by file name under the shared model folders (ModelLocator); the E:\ path is kept only so the skip message names a file.
+    // Found by file name under the shared model folders (ModelLocator); the E:\ path is a last-resort fallback only.
     private static readonly string ModelPath =
         OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("gemma-4-E4B-it-Q8_0.gguf") ?? @"E:\models\gemma-4-E4B-it-Q8_0.gguf";
 
     [Fact]
     public void Dump_RopeFreqs_And_NormWeightSample()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
         using var m = GgufModel.Open(ModelPath);
 
         var rf = m.Tensors.FirstOrDefault(t => t.Name == "rope_freqs.weight");
@@ -68,7 +68,7 @@ public sealed class Gemma4E4BActualMetadataTests(ITestOutputHelper output)
     [Fact]
     public void Dump_TokenizerEncoding()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
         using var m = GgufModel.Open(ModelPath);
         var tok = GgufTokenizer.FromGgufModel(m);
 
@@ -85,7 +85,7 @@ public sealed class Gemma4E4BActualMetadataTests(ITestOutputHelper output)
     [Fact]
     public void Dump_SwaPattern_And_TensorList()
     {
-        Assert.SkipUnless(File.Exists(ModelPath), $"missing {ModelPath}");
+        Assert.SkipUnless(File.Exists(ModelPath), "gemma-4-E4B-it-Q8_0.gguf not found under any shared model folder (ModelLocator)");
 
         using var m = GgufModel.Open(ModelPath);
 
