@@ -8,7 +8,8 @@ namespace OpenTail.Stingray.Tests.Core;
 /// ql in bytes 0..127, qh in 128..191, int8 scales in 192..207, d as fp16 at 208, and the same loop order over the two halves.
 /// The float kernel first rounds the activations to Q8_K, so the expected value is the dot with the unrounded activations plus a
 /// bound from that rounding: each element moves by at most one Q8_K step, which is amax/127 of its 256-value block.
-/// The Q8_K-activation variant is not covered here; this test pins the weight decode and the offset correction.
+/// The float kernel runs <c>DotQ6K_Q8K</c> internally, so this test covers that path too, but only to the rounding bound: an error
+/// smaller than one Q8_K step per element would pass. The weight decode and the offset correction are the parts pinned tightly.
 /// </summary>
 public sealed unsafe class DotQ6KReferenceTests
 {
