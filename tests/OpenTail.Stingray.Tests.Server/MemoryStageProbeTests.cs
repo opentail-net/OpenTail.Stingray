@@ -289,14 +289,19 @@ public sealed class MemoryStageProbeTests
 
     private static Row Sample(int cycle, string stage)
     {
+        // STINGRAY_STAGE_PROBE_LOH_COMPACT=1 compacts the large-object heap in the collections below (off by default, so the
+        // default probe is unchanged). The runtime's own heap-size and fragmentation figures are printed beside GetTotalMemory.
+        if (Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_LOH_COMPACT") == "1")
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
         long managed = GC.GetTotalMemory(forceFullCollection: true);
+        var info = GC.GetGCMemoryInfo(GCKind.FullBlocking);
         using var process = Process.GetCurrentProcess();
         process.Refresh();
         var row = new Row(cycle, stage, process.PrivateMemorySize64, process.WorkingSet64, managed);
-        Console.WriteLine($"[MemoryStageProbe] cycle {cycle} {stage}: managed {managed / 1048576.0:F1} MiB, private {process.PrivateMemorySize64 / 1048576.0:F1} MiB, threads {process.Threads.Count}");
+        Console.WriteLine($"[MemoryStageProbe] cycle {cycle} {stage}: managed {managed / 1048576.0:F1} MiB, gc heap {info.HeapSizeBytes / 1048576.0:F1} MiB, fragmented {info.FragmentedBytes / 1048576.0:F1} MiB, private {process.PrivateMemorySize64 / 1048576.0:F1} MiB, threads {process.Threads.Count}");
         return row;
     }
 
