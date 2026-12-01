@@ -79,6 +79,7 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
     - **Skip message names a `models/` path, finder not yet read:** `RealHeaderSemanticsTests`, `RealPackageTouchpointTests`.
     - **Hard-coded absolute `E:\models\...` path, the worst case (does not exist on another machine):** `CoderToolGrammarConstraintTests`, `Gemma4E4BActualMetadataTests`, `Gemma4ToolTemplateTests`, `JsonToolGrammarConstraintTests`.
     - **Next step:** convert each finder to `Engine.Verification.ModelLocator.Find`/`FindDeep` and each absolute path to a locator lookup, then check each class's skip reason with `STINGRAY_RUN_HEAVY_TESTS=1` one class at a time. Core's default run must still pass before the change is committed.
+    - **Converted 2026-12-01: `EmbeddingTests`** (the local `FindModelPath` now calls `ModelLocator.FindDeep` on the file name; call sites unchanged). Build clean. The class runs: 10 total, 0 failed, 5 skipped with the same reason as before ("models/qwen3-embedding-0.6b/... not found"). The checkpoint is not on this machine, so the found-file branch is not exercised here.
 
 ##### A4. Non-finite logits in hybrid MoE decode
 

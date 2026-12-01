@@ -292,18 +292,8 @@ public sealed class EmbeddingTests(ITestOutputHelper? output = null)
         double tpsBatch8_64 = BenchBatch(batch8, "batch8 (8x64)");
     }
 
-    private static string? FindModelPath(string relativePath)
-    {
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate)) return candidate;
-            var parent = Directory.GetParent(dir);
-            if (parent == null) break;
-            dir = parent.FullName;
-        }
-        return null;
-    }
+    // Looks the file up by name under the shared model folders (ModelLocator), so a checkout kept on another drive is found too.
+    private static string? FindModelPath(string relativePath) =>
+        OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(Path.GetFileName(relativePath));
 }
 
