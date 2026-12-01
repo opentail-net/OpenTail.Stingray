@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 <#
 .SYNOPSIS
     Reads the operating system's per-process GPU memory counters for a stingray run, to compare with the planner's GPU weight figure.
