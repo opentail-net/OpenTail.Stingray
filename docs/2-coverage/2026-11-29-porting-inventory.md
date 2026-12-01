@@ -149,3 +149,14 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 **Not in the top five, but the one already chosen:** `seed_oss` (`unsloth/Seed-OSS-36B-Instruct-GGUF`, 40,915 downloads, IQ4_XS 19.5 GB) ranks sixth by downloads. It stays the active port in section E, chosen on 2026-11-30, and is not replaced by this list.
 
 **Next:** the ranking in section C still applies to the five picks. Scout the next one with `stingray scout -r`, which reads the GGUF index only and needs no weights. A port starts only after the checkpoint is confirmed present locally (rule 14).
+
+### F.1 Progress, first loop tick (2026-12-01, AFK)
+
+**1. `mellum` (JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF, revision `42f68c5f5397`)**
+- **Scout (`stingray scout -r ... -f Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf --budget 40G -c 4096`, GGUF index only):** the header reads as `general.architecture = mellum`, 47 metadata keys, 339 tensors, licence Apache-2.0. Hypothesis, not proof: structurally identical to the admitted `qwen3moe` (15 of 15 tensor patterns shared, 0 differences), with per-head RMS norm on Q and K. Not registered, so `ModelCompatibility` refuses it. The working set is unknown because the architecture has no state layout yet, so execution is blocked. Static inspection passed.
+- **Checkpoint:** not on any local drive before this tick. Downloaded to `H:\_models\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf` (7.52 GiB) at the scouted revision. The download was in progress at the time of writing. H: had 15 GB free before it, so about 7 GB remain.
+- **Next:** finish the download, then `stingray hash` to pin the SHA-256 (the scout reports `ecc4d5b8…` for the Hugging Face copy). A golden needs the newer llama.cpp oracle at `36d818e16`. The b10306 oracle does not list `mellum`, so the build (wave-plan item 12) is needed first. Only then `capture-golden` and `admit-arch`, and the admission rule applies. A port is not started until the golden shows whether `mellum` can share the `qwen3moe` code path.
+
+**2–5. `qwen3vlmoe`, `clover_moe`, `kimi-linear`, `clef`.** No checkpoint on any local drive. The files named `Qwen3VL-2B` and `kimi-vl-a3b` on F: are different models from these picks, so they do not count. Not scouted yet; they follow `mellum` in order.
+
+**Disk:** H: is the only drive with room (C: 0.7 GB, D: 52 MB, E: 3.6 GB, F: 3.1 GB). Nothing was deleted. The existing checkpoints on H: (for example GLM-4.5-Air 45 GB, Nous-Hermes-2-Mixtral 26 GB) are not mine to remove without the owner's say-so.
