@@ -1,6 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
+**Reconciled again 2026-12-01 — `KnownEnvironmentVariables.All` now contains **310** names**
+(added the twelve names the inventory test reported as read in `src/` but unlisted: `STINGRAY_CONV_TILE64`, `STINGRAY_FLUX2_STEP_LOG`, `STINGRAY_FLUX2_TEXT_ON_CPU`, `STINGRAY_FLUX_DUMP_LATENT_PATH`, `STINGRAY_FLUX_DUMP_TXT_PATH`, `STINGRAY_FLUX_DUMP_VEC_PATH`, `STINGRAY_FLUX_INJECT_NOISE_PATH`, `STINGRAY_FLUX_RMSNORM`, `STINGRAY_FLUX_SCHEDULE_SEQ_LEN`, `STINGRAY_MHA40_VARIANT`, `STINGRAY_MHA64_VARIANT`, `STINGRAY_SDXL_PROFILE_BATCH`; classes as in their rows below).
+
 **Reconciled again 2026-11-26 — `KnownEnvironmentVariables.All` now contains **298** names**
 (added `STINGRAY_CPU_PREFILL_FAST_GEMM`: the opt-in repacked Q4_K and Q6_K prefill GEMM, classified experimental. Commit `3cfcc60b` read it in `src/` without listing it, which failed `ListMatchesSource` in CI and made the server print a false "will have no effect" warning.)
 
@@ -553,6 +556,18 @@ dynamically composed names.
 | `STINGRAY_FLUX2_PERF_TRACE` | diagnostic | `=1` accumulates and prints FLUX.2 DiT timing counters (dequantization and matmul time, among others). |
 | `STINGRAY_FLUX_GPU_FP16` | expert | `=1` stops FLUX weights from being kept as raw Q3_K, Q4_K or Q5_K blocks on the GPU: they are uploaded in the normal FP16, BF16 or FP32 form instead (A/B comparison and fallback). Unset keeps them quantized when the backend can multiply them directly. |
 | `STINGRAY_FLUX_T5_DEVICE` | expert | `cpu` or `gpu`. Forces where the FLUX T5 text encoder runs. By default it runs on the GPU only on a discrete GPU; on an integrated GPU it runs on the CPU, which shares the same RAM. |
+| `STINGRAY_CONV_TILE64` | expert | `=0` disables the 64-tile implicit-GEMM convolution kernel on Vulkan (on by default: 1.1x faster at 320 channels at 64x64 and 640 at 32x32, slower at 1280 at 16x16). A/B switch. |
+| `STINGRAY_FLUX2_STEP_LOG` | diagnostic | `=1` logs each FLUX.2 denoising step. |
+| `STINGRAY_FLUX2_TEXT_ON_CPU` | expert | `=1` runs the FLUX.2 text encoder on the CPU even when the DiT runs on Vulkan. |
+| `STINGRAY_FLUX_DUMP_LATENT_PATH` | diagnostic | Path. FLUX writes the unpacked latent before the VAE there as raw float32 (parity against sd.cpp). |
+| `STINGRAY_FLUX_DUMP_TXT_PATH` | diagnostic | Path. FLUX writes the T5 text embeddings there after encoding, as raw float32. |
+| `STINGRAY_FLUX_DUMP_VEC_PATH` | diagnostic | Path. FLUX writes the pooled CLIP conditioning vector there, as raw float32. |
+| `STINGRAY_FLUX_INJECT_NOISE_PATH` | diagnostic | Path to raw float32 noise. FLUX uses it in place of its sampled noise (parity runs with sd.cpp's noise). |
+| `STINGRAY_FLUX_RMSNORM` | expert | `=1` restores RMSNorm in the AdaLN pre-norms and final layer (the old behaviour). The default is the affine-free LayerNorm the reference uses; for comparison only. |
+| `STINGRAY_FLUX_SCHEDULE_SEQ_LEN` | expert | Integer. The token count the FLUX sigma shift is computed from. Unset uses the latent pixel count (sd.cpp's convention); 1024 gives BFL's packed count. |
+| `STINGRAY_MHA40_VARIANT` | expert | `0` selects the original 16-row head-dimension-40 attention kernel, `1` the 32-row kernel; the default is `2`. |
+| `STINGRAY_MHA64_VARIANT` | experimental | `bc32` selects the 32-key-tile head-dimension-64 FP16 attention kernel (A/B measurement; off by default). |
+| `STINGRAY_SDXL_PROFILE_BATCH` | diagnostic | `=1` times the batch-submission waits inside the SDXL UNet and prints them. |
 | `STINGRAY_HUNYUAN_DUMP_COND_PATH` | diagnostic | Path. HunyuanVideo writes its text-conditioning context there as raw float32 (parity debugging). |
 | `STINGRAY_HUNYUAN_DUMP_LATENT` | diagnostic | `=1` prints HunyuanVideo diagnostics to stderr, such as the count of non-finite values in the initial noise, plus further diagnostics from the HunyuanVideo model. |
 | `STINGRAY_HUNYUAN_DUMP_LATENT_PATH` | diagnostic | Path. HunyuanVideo writes the final latent there as raw float32 before the VAE decode (parity debugging). |
