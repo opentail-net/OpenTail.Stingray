@@ -663,6 +663,12 @@ public sealed class ModelRuntimeManager : IModelRuntimeManager, IDisposable
         // this codebase (synchronous disposal under the same lock) rather than introducing a new
         // async-disposal pattern for Phase 1.
         foreach (var rt in toDispose) rt.Dispose();
+        // Released arrays leave committed free space on the managed heap, and ordinary collections keep it (measured 2026-12-01 with
+        // the stage probe on qwen2.5-0.5b: 44 to 66 MiB committed after each release). Only an aggressive compacting collection hands
+        // it back: 1.0 MiB committed afterwards. Its cost follows the live managed objects of the process, not its bytes (scratch
+        // benchmark, 2026-12-01: 0.2 ms with no live entries, 5.1 ms with 150,000 string and dictionary entries, the scale of one
+        // tokenizer vocabulary, and 49 ms with 1,500,000). The stage probe measured about 12 ms per release on the real model.
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }
 
     /// <summary>Resource-pressure admission gate for a fresh cold load. Caller must hold

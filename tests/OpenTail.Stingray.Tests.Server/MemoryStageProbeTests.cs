@@ -269,7 +269,30 @@ public sealed class MemoryStageProbeTests
 
         Release(loaded);
         loaded = null!;
+        // STINGRAY_STAGE_PROBE_AGGRESSIVE_GC=1 (off by default) runs one aggressive compacting collection right after release, the
+        // candidate unload step. Its duration is printed, and the after_release sample that follows reflects it.
+        if (Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_AGGRESSIVE_GC") == "1")
+        {
+            var gcWatch = Stopwatch.StartNew();
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            Console.WriteLine($"[MemoryStageProbe] cycle {cycle} aggressive compacting collection after release took {gcWatch.Elapsed.TotalMilliseconds:F2} ms");
+        }
         rows.Add(Sample(cycle, "after_release"));
+        if (Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_SETTLE") == "1")
+        {
+            // Diagnostic only (off by default). Reads private bytes with no collection in between, so any decrease is the runtime handing
+            // memory back on its own, not a side effect of the probe's own collections. Then one explicit aggressive compacting collection.
+            using var self = Process.GetCurrentProcess();
+            for (int s = 0; s <= 6; s++)
+            {
+                if (s > 0) Thread.Sleep(2000);
+                self.Refresh();
+                Console.WriteLine($"[MemoryStageProbe] cycle {cycle} settle t={2 * s}s: private {self.PrivateMemorySize64 / 1048576.0:F1} MiB (no collection in between)");
+            }
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            self.Refresh();
+            Console.WriteLine($"[MemoryStageProbe] cycle {cycle} after explicit aggressive compacting collection: private {self.PrivateMemorySize64 / 1048576.0:F1} MiB, gc committed {GC.GetGCMemoryInfo(GCKind.FullBlocking).TotalCommittedBytes / 1048576.0:F1} MiB");
+        }
         DrainLarge(cycle, "release");
         ReportSurvivors(cycle);
         ReportGraphSurvivors(cycle);
@@ -301,7 +324,7 @@ public sealed class MemoryStageProbeTests
         using var process = Process.GetCurrentProcess();
         process.Refresh();
         var row = new Row(cycle, stage, process.PrivateMemorySize64, process.WorkingSet64, managed);
-        Console.WriteLine($"[MemoryStageProbe] cycle {cycle} {stage}: managed {managed / 1048576.0:F1} MiB, gc heap {info.HeapSizeBytes / 1048576.0:F1} MiB, fragmented {info.FragmentedBytes / 1048576.0:F1} MiB, private {process.PrivateMemorySize64 / 1048576.0:F1} MiB, threads {process.Threads.Count}");
+        Console.WriteLine($"[MemoryStageProbe] cycle {cycle} {stage}: managed {managed / 1048576.0:F1} MiB, gc heap {info.HeapSizeBytes / 1048576.0:F1} MiB, fragmented {info.FragmentedBytes / 1048576.0:F1} MiB, gc committed {info.TotalCommittedBytes / 1048576.0:F1} MiB, private {process.PrivateMemorySize64 / 1048576.0:F1} MiB, threads {process.Threads.Count}");
         return row;
     }
 
