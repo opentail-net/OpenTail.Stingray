@@ -58,6 +58,38 @@ public sealed class TokenizerRetentionProbeTests
         inner = innerObject is null ? null : new WeakReference(innerObject);
     }
 
+    // Opens and disposes a GGUF model in its own method, so no caller local keeps it reachable.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void OpenOnce(string path, out WeakReference wrapper)
+    {
+        using var model = GgufModel.Open(path);
+        wrapper = new WeakReference(model);
+    }
+
+    /// <summary>
+    /// Opt-in (STINGRAY_RUN_MEMORY_PROBE=1 and STINGRAY_PROBE_GGUF=&lt;a GGUF file&gt;): does opening and disposing a GGUF model retain
+    /// managed memory? Isolates the model-file stage of a load from the rest of the load path.
+    /// </summary>
+    [Fact]
+    public void OpenAndDisposeGgufModel_DoesNotRetainManagedMemory()
+    {
+        if (Environment.GetEnvironmentVariable("STINGRAY_RUN_MEMORY_PROBE") != "1")
+        {
+            Assert.Skip("opt-in probe: set STINGRAY_RUN_MEMORY_PROBE=1");
+        }
+        string? path = Environment.GetEnvironmentVariable("STINGRAY_PROBE_GGUF");
+        Assert.SkipUnless(!string.IsNullOrEmpty(path) && File.Exists(path), "set STINGRAY_PROBE_GGUF to an existing GGUF file");
+
+        long baseline = Collected();
+        Log($"[GgufModelRetention] baseline managed {baseline / 1048576.0:F1} MiB");
+        for (int i = 1; i <= 6; i++)
+        {
+            OpenOnce(path!, out var weak);
+            long managed = Collected();
+            Log($"[GgufModelRetention] open {i}: managed {managed / 1048576.0:F1} MiB (+{(managed - baseline) / 1048576.0:F1} since baseline), wrapper alive {weak.IsAlive}");
+        }
+    }
+
     [Fact]
     public void BuildingAGgufTokenizer_DoesNotRetainMemoryAfterDrop()
     {
