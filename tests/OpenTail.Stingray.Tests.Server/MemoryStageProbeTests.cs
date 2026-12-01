@@ -87,7 +87,9 @@ public sealed class MemoryStageProbeTests
     public async Task LoadGenerateRelease_ManagedAndPrivateBytesPerStage_Probe()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_MEMORY_PROBE") == "1", "set STINGRAY_RUN_MEMORY_PROBE=1 to run this probe");
-        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("qwen2.5-0.5b-instruct-q4_k_m.gguf");
+        // STINGRAY_STAGE_PROBE_MODEL names another GGUF file to run the same stages on (default: the 0.5B checkpoint).
+        string modelFile = Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_MODEL") ?? "qwen2.5-0.5b-instruct-q4_k_m.gguf";
+        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(modelFile);
         Assert.SkipUnless(path is not null, "the probe model was not found under a models folder");
 
         int cycles = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_CYCLES"), out int c) ? c : 6;
@@ -243,6 +245,66 @@ public sealed class MemoryStageProbeTests
     }
 
     // Kept in its own method so the loaded engine is not a live local of the probe when the release stage is sampled.
+    /// <summary>
+    /// Opt-in (STINGRAY_RUN_MEMORY_PROBE=1): loads and releases the model on a thread that stays alive after each load
+    /// (STINGRAY_STAGE_PROBE_PLACEMENT unset), against the same sequence on the test thread (PLACEMENT=test). The server runs its loads
+    /// on reused thread-pool workers. If the persistent arm grows per thread and the test-thread arm does not, a thread that loads
+    /// keeps a per-thread cache, which is the mechanism the tokenizer build showed.
+    /// </summary>
+    [Fact]
+    public void LoadAndRelease_OnPersistentThreads_Probe()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_MEMORY_PROBE") == "1", "set STINGRAY_RUN_MEMORY_PROBE=1 to run this probe");
+        string modelFile = Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_MODEL") ?? "qwen2.5-0.5b-instruct-q4_k_m.gguf";
+        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(modelFile);
+        Assert.SkipUnless(path is not null, "the probe model was not found under a models folder");
+
+        bool onTestThread = Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_PLACEMENT") == "test";
+        int cycles = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_STAGE_PROBE_CYCLES"), out int c) ? c : 6;
+        string label = onTestThread ? "test_thread" : "persistent_thread";
+        Sample(0, $"{label}_start");
+        var keep = new List<(Thread Thread, ManualResetEventSlim Stop)>();
+        try
+        {
+            for (int cycle = 1; cycle <= cycles; cycle++)
+            {
+                if (onTestThread)
+                {
+                    LoadAndReleaseOnce(path!);
+                }
+                else
+                {
+                    var done = new ManualResetEventSlim(false);
+                    var stop = new ManualResetEventSlim(false);
+                    var thread = new Thread(() =>
+                    {
+                        try { LoadAndReleaseOnce(path!); }
+                        finally { done.Set(); }
+                        stop.Wait();
+                    });
+                    thread.Start();
+                    done.Wait();
+                    keep.Add((thread, stop));
+                }
+                // The aggressive collection returns committed free heap (the earlier finding), so the thread effect, if any, is not hidden under it.
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                Sample(cycle, $"{label}_after_release");
+            }
+        }
+        finally
+        {
+            foreach (var (thread, stop) in keep) { stop.Set(); thread.Join(); }
+        }
+    }
+
+    // Loads and releases in its own frame, so no local of the caller keeps the engine reachable when the caller samples.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void LoadAndReleaseOnce(string modelPath)
+    {
+        var loaded = OpenTail.Stingray.Server.InferenceEngineLoader.Load(OptionsFor(modelPath));
+        Release(loaded);
+    }
+
     private static async Task LoadGenerateReleaseAsync(string modelPath, int cycle, List<Row> rows)
     {
         var loaded = OpenTail.Stingray.Server.InferenceEngineLoader.Load(OptionsFor(modelPath));
