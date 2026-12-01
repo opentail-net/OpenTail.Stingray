@@ -73,9 +73,11 @@ public sealed class GoldenCaptureParsingTests
     }
 
     [Fact]
-    public void Margins_MakeAMismatchANearTieOnlyWhereTheReferenceWasUndecided()
+    public void Margins_AreRecordedOnTheFirstMismatch_AndALargeGapDivergesWhateverTheMargin()
     {
-        // The reference says 20 at position 1 with margin 0.3 (undecided) -> near-tie; with margin 4.0 (confident) -> diverged.
+        // The reference says 20 at position 1, and our logit gap there is 10. Since the 2026-11-29 two-tolerance rule, a gap that
+        // large diverges whether the reference was undecided (margin 0.3) or confident (margin 4.0). The tolerances themselves are
+        // covered by GoldenParityRunnerTests.NearTie_UsesTheTighterToleranceWhereTheReferenceWasConfident.
         float[] Counting(IReadOnlyList<int> h) { var l = new float[32]; l[(h[^1] + 1) % 32] = 10f; return l; }
         GoldenFile G(double margin) => new()
         {
@@ -83,7 +85,7 @@ public sealed class GoldenCaptureParsingTests
             Cases = [new GoldenCase { Name = "c", PromptTokens = [3, 4], Tokens = [5, 20], NPredict = 2, Mode = "free", Margins = [3.0, margin] }],
         };
         var undecided = GoldenParityRunner.Run(G(0.3), () => new ScriptedStub(Counting));
-        Assert.Equal(CaseVerdict.NearTie, undecided.Cases[0].Verdict);
+        Assert.Equal(CaseVerdict.Diverged, undecided.Cases[0].Verdict);
         Assert.Equal(0.3, undecided.Cases[0].FirstMismatch!.ReferenceMargin);
         var confident = GoldenParityRunner.Run(G(4.0), () => new ScriptedStub(Counting));
         Assert.Equal(CaseVerdict.Diverged, confident.Cases[0].Verdict);

@@ -1,33 +1,18 @@
 
+using OpenTail.Stingray.Engine.Verification;
+
 namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 
 public sealed class DSparkRealWeightsTests
 {
     private const string DSparkDirName = "dspark_qwen3_4b_block7";
 
+    // The checkpoint is a folder, so its config.json (which the test needs anyway) is the file the shared finder looks for.
+    // ModelLocator covers the repo's models folders, every drive's _models and models folders, and STINGRAY_MODEL_DIRS.
     private static string? FindModelDir(string dirName)
     {
-        string[] absoluteCandidates =
-        {
-            $@"C:\Git-Public\OpenTail.Stingray\models\{dirName}",
-            $@"C:\p\opentail-llm\models\{dirName}",
-            $@"E:\models\{dirName}",
-        };
-        foreach (var p in absoluteCandidates)
-        {
-            if (Directory.Exists(p)) return p;
-        }
-
-        var dir = Directory.GetCurrentDirectory();
-        for (int i = 0; i < 8; i++)
-        {
-            var p = Path.Combine(dir, "models", dirName);
-            if (Directory.Exists(p)) return p;
-            var parent = Directory.GetParent(dir);
-            if (parent is null) break;
-            dir = parent.FullName;
-        }
-        return null;
+        string? config = ModelLocator.Find(Path.Combine(dirName, "config.json"));
+        return config is null ? null : Path.GetDirectoryName(config);
     }
 
     [Fact]
