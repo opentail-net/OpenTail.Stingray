@@ -168,6 +168,8 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
 - **Why:** two golden and parity classes have not been run in full: the `glm4moe` golden (GLM-4.5-Air Q2_K, 43 GB) and `LlamaFourGreedyParityTests` with `LlamaFourLongContextParityTests` (Llama-4-Scout, 44 GB). The Scout run mapped 43.9 GiB of experts and drove free RAM to 304 MiB before. Run each one alone.
 - **Next step:** check free RAM and close other work. Run one class. Stop if free RAM goes under 2 GiB.
 - [ ] **Done when:** each class has a result recorded, pass or fail with the output.
+  - **Result 2026-12-01, glm4moe (`Glm4Moe_Q2K_GoldenMatchesTheRecordedReference`, new named entry in `GoldenParityTests.cs`; the data-driven rows of `Golden_MatchesTheRecordedReference` cannot be run one at a time, since the runner shows every row under one name):** `GLM-4.5-Air-Q2_K.gguf` (45.3 GB, F:/E:, sha256 pinned and matching), CPU, `STINGRAY_RUN_HEAVY_TESTS=1`. **PASS (Exact).** `short`: 22 of 22 teacher-forced positions matched, `long`: 32 of 32, so all 54 match llama-server 10306 (6b5c2efb4). Stepwise against prefill: argmax agrees, max |diff| 0.4275. Decode 0.7 t/s (short) and 4.3 t/s (long), paged. Time 122.5 s; free RAM stayed above 3.9 GB, so the 2 GiB watchdog never acted. **Mutation check:** golden architecture set to `llama` makes the test fail at the architecture assertion (`Expected "llama", Actual "glm4moe"`), in 0.27 s, before any forward pass; the golden was restored from a saved copy and git shows it unchanged.
+  - **Still open for A13:** the Llama-4-Scout pair (`LlamaFourGreedyParityTests`, `LlamaFourLongContextParityTests`, 44 GB). Run next, one at a time, with the same watchdog.
 
 ##### A14. Partial-offload estimate test fails at HEAD
 

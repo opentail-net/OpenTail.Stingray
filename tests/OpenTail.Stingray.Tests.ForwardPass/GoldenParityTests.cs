@@ -147,6 +147,15 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void SeedOss_IQ4XS_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("seed_oss.golden.json", requireExact: false);
 
     /// <summary>
+    /// Named entry for the GLM-4.5-Air receipt (glm4moe, Q2_K, 45.3 GB, llama-server 10306 (6b5c2efb4)): the recorded golden has
+    /// 54 teacher-forced positions, all matching llama-server. The checkpoint does not fit in RAM, so it is mapped and paged;
+    /// run this one method alone with <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>, with free RAM checked first.
+    /// This is the A13 run in docs/00-current-work.md (the data-driven rows above run every file, so a full class run is never this one).
+    /// </summary>
+    [Fact]
+    public void Glm4Moe_Q2K_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("glm4moe.golden.json", requireExact: true);
+
+    /// <summary>
     /// Our tokenizer against the oracle the golden's prompt ids came from (<c>llama-tokenize</c>), kept separate from the forward-pass receipt so a
     /// tokenizer bug and a forward-pass bug cannot hide behind each other. The legacy parity classes asserted this inline; this keeps that coverage.
     /// </summary>
