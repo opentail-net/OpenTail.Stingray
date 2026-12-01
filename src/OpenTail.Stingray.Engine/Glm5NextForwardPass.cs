@@ -549,7 +549,7 @@ public sealed unsafe class Glm5NextForwardPass : IForwardPass
         if (_kpoolStaging[il].Count == kpool)
         {
             // Completed a pool of 4 tokens -> pool them
-            var pooledK = PoolTokens(_kpoolStaging[il], layer.IndexerKPoolApe!.Value, indexerHeadDim);
+            var pooledK = PoolTokens(_kpoolStaging[il], (float*)layer.IndexerKPoolApe!.Value.DataPtr, indexerHeadDim);
             _kpoolCache[il].Add(pooledK);
             _kpoolStaging[il].Clear();
         }
@@ -611,10 +611,16 @@ public sealed unsafe class Glm5NextForwardPass : IForwardPass
         return result;
     }
 
-    private static float[] PoolTokens(List<(float[] Key, float[] Gate)> staging, DeepSeek4TensorRef apeTensor, int headDim)
+    /// <summary>
+    /// Pools the staged members of one K-pool (<c>staging.Count</c> consecutive tokens) into one key. Per channel
+    /// <c>d</c>, the members' gate scores plus the learned APE row <c>r</c> (<c>apePtr[r * headDim + d]</c>, the GGUF
+    /// shape <c>[headDim, kpool]</c>) are softmaxed across the members, and the key is the probability-weighted sum of
+    /// the member keys. The reference is ExLlamaV3 (<c>examples/ExLlamaV3</c>): softmax over the pool axis
+    /// of <c>gates + ape</c>, then <c>(probs * keys).sum(pool)</c> (<c>_update_pool_plane</c>, <c>mla_attn.py</c>).
+    /// </summary>
+    internal static float[] PoolTokens(List<(float[] Key, float[] Gate)> staging, float* apePtr, int headDim)
     {
         int kpool = staging.Count; // 4
-        float* apePtr = (float*)apeTensor.DataPtr;
         var pooled = new float[headDim];
 
         for (int d = 0; d < headDim; d++)
