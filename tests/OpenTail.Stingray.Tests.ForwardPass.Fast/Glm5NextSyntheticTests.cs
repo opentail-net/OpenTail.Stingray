@@ -259,6 +259,32 @@ public sealed class Glm5NextSyntheticTests : IDisposable
     }
 
     [Fact]
+    public void Glm5Next_BeyondIndexerTopK_AttendsWholePoolsPlusTail()
+    {
+        // indexer.top_k is 16 and kpool 4, so the indexer keeps 4 pools. At 22 tokens (position 21) there are 5 complete
+        // pools and 2 tokens of an incomplete pool: the query attends to 4 whole pools (16 tokens) plus those 2 raw tail
+        // tokens, 18 in all. Checks the structure of the selection, not its values (no reference run is possible here).
+        var (model, hp) = BuildSynthetic(zeroFill: null);
+        using var _ = model;
+        var forwardPass = new Glm5NextForwardPass(model, hp);
+        for (int pos = 0; pos < 22; pos++)
+            forwardPass.Forward((pos * 5 + 1) % 10, pos);
+
+        int[] attended = forwardPass.LastAttendedTokens.ToArray();
+        Assert.Equal(18, attended.Length);
+        Assert.Contains(20, attended);
+        Assert.Contains(21, attended);
+
+        int[] pooled = attended.Where(t => t < 20).ToArray();
+        Assert.Equal(16, pooled.Length);
+        int[] poolIds = pooled.Select(t => t / 4).Distinct().ToArray();
+        Assert.Equal(4, poolIds.Length);
+        Assert.All(poolIds, p => Assert.InRange(p, 0, 4));
+        foreach (int p in poolIds)
+            Assert.Equal(4, pooled.Count(t => t / 4 == p));
+    }
+
+    [Fact]
     public void Glm5Next_HcStreams_AreRebuiltFromTheCurrentTokenOnly()
     {
         // Regression: the mHC streams used to accumulate (streams += embedding) for position > 0, contaminating a token

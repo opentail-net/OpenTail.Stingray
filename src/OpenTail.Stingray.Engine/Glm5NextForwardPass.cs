@@ -487,6 +487,48 @@ public sealed unsafe class Glm5NextForwardPass : IForwardPass
         return result;
     }
 
+    /// <summary>The token indices the last MLA attention call attended to (a diagnostic and test seam).</summary>
+    internal IReadOnlyList<int> LastAttendedTokens { get; private set; } = [];
+
+    /// <summary>
+    /// The tokens a query at <paramref name="qPos"/> attends to once the context exceeds IndexerTopK: the complete pools
+    /// the indexer keeps (top IndexerTopK / kpool, each expanded to its kpool raw tokens), then the raw tail of the
+    /// incomplete pool. Reference: ExLlamaV3 <c>_indexer_topk_kpool</c>, scored by <see cref="Glm5KPoolSelection"/>.
+    /// </summary>
+    private int[] SelectAttendedTokens(int il, Glm5NextLayerTensors layer, float[] qrNormed, float[] normedInput, int qPos)
+    {
+        int kpool = _hp.IndexerKPool;
+        int numIndexerHeads = _hp.IndexerNumHeads;
+        int indexerHeadDim = _hp.IndexerHeadSize;
+
+        int complete = Glm5KPoolSelection.CompletePools(qPos, kpool);
+        if (complete != _kpoolCache[il].Count)
+            throw new InvalidOperationException(
+                $"glm5next: {complete} complete pools expected at position {qPos}, {_kpoolCache[il].Count} cached.");
+
+        // The indexer query is the query latent (q_a_layernorm output, no RoPE for this family); the head weights read the
+        // same input as the attention projections. Both match the reference (_indexer_topk_kpool, project_q, idx_weights).
+        var indexerQ = new float[numIndexerHeads * indexerHeadDim];
+        fixed (float* inPtr = qrNormed, outPtr = indexerQ)
+        {
+            SimdKernels.MatVec(outPtr, layer.IndexerAttnQB!.Value.DataPtr, inPtr, numIndexerHeads * indexerHeadDim, qrNormed.Length, layer.IndexerAttnQB.Value.DType);
+        }
+        var indexerWeights = new float[numIndexerHeads];
+        fixed (float* inPtr = normedInput, outPtr = indexerWeights)
+        {
+            SimdKernels.MatVec(outPtr, layer.IndexerProj!.Value.DataPtr, inPtr, numIndexerHeads, _embedDim, layer.IndexerProj.Value.DType);
+        }
+
+        int[] pools = Glm5KPoolSelection.SelectPools(indexerQ, _kpoolCache[il], indexerWeights,
+            numIndexerHeads, indexerHeadDim, _hp.IndexerTopK / kpool);
+        var tokens = new List<int>(pools.Length * kpool + kpool);
+        foreach (int p in pools)
+            for (int i = 0; i < kpool; i++)
+                tokens.Add(p * kpool + i);
+        tokens.AddRange(Glm5KPoolSelection.TailTokens(qPos, kpool, _hp.IndexerKPoolSelectTail));
+        return [.. tokens];
+    }
+
     private float[] MlaLayer(int il, Glm5NextLayerTensors layer, float[] normedInput, int position)
     {
         int qLoraRank = _hp.QLoraRank;
@@ -564,39 +606,38 @@ public sealed unsafe class Glm5NextForwardPass : IForwardPass
             absorbed.CopyTo(qEff.AsSpan(h * kvLoraRank, kvLoraRank));
         }
 
-        // Full attention over the cached KV tokens. The K-pool DSA indexer selects at most IndexerTopK keys, so for
-        // numKeys <= IndexerTopK selection keeps every key and full attention is exact. Beyond that the pooled-key
-        // top-k selection (kpool blocks + tail) is not implemented: fail loudly rather than attend to everything.
+        // Attention over the selected keys. For numKeys <= IndexerTopK every cached key is selected, so this is full
+        // attention. Beyond that the K-pool indexer keeps the top IndexerTopK / kpool complete pools, scored against this
+        // query, and the raw tail of the query's incomplete pool; attention runs over those tokens only.
         int numKeys = _mlaKvCache[il].Count;
-        if (_hp.IndexerTopK > 0 && numKeys > _hp.IndexerTopK)
-        {
-            throw new NotSupportedException(
-                $"glm5next: context of {numKeys} keys exceeds indexer.top_k={_hp.IndexerTopK}; K-pool sparse key " +
-                "selection is not implemented, so results past this length would be wrong.");
-        }
+        int[] attended = _hp.IndexerTopK > 0 && numKeys > _hp.IndexerTopK
+            ? SelectAttendedTokens(il, layer, qrNormed, normedInput, numKeys - 1)
+            : Enumerable.Range(0, numKeys).ToArray();
+        LastAttendedTokens = attended;
+        int numAttended = attended.Length;
         float kqScale = 1.0f / MathF.Sqrt(headDimK);
         var attnOut = new float[numHeads * headDimV];
-        var scores = new float[numKeys];
+        var scores = new float[numAttended];
 
         for (int h = 0; h < numHeads; h++)
         {
             var qHead = qEff.AsSpan(h * kvLoraRank, kvLoraRank);
-            for (int t = 0; t < numKeys; t++)
+            for (int j = 0; j < numAttended; j++)
             {
-                var kt = _mlaKvCache[il][t];
+                var kt = _mlaKvCache[il][attended[j]];
                 float dot = 0f;
                 for (int d = 0; d < kvLoraRank; d++) dot += qHead[d] * kt[d];
-                scores[t] = dot * kqScale;
+                scores[j] = dot * kqScale;
             }
             fixed (float* scoresPtr = scores)
             {
-                SimdKernels.SoftmaxInPlace(scoresPtr, numKeys);
+                SimdKernels.SoftmaxInPlace(scoresPtr, numAttended);
             }
             var weighted = new float[kvLoraRank];
-            for (int t = 0; t < numKeys; t++)
+            for (int j = 0; j < numAttended; j++)
             {
-                var vt = _mlaKvCache[il][t];
-                float w = scores[t];
+                var vt = _mlaKvCache[il][attended[j]];
+                float w = scores[j];
                 for (int d = 0; d < kvLoraRank; d++) weighted[d] += vt[d] * w;
             }
             var outHead = attnOut.AsSpan(h * headDimV, headDimV);
