@@ -113,3 +113,39 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 **Download.** The pinned revision `6403aa019fffb2d698433e3aed271d8962e28a58` (the commit scout inspected; sha256 `6fa506f8…`) into `H:\_models\seed-oss-36b`, with `stingray pull -q IQ4_XS`. Only this checkpoint is downloaded (C: is not used). Status at this entry: download in progress; the port has not started.
 
 **Cost to expect (to measure, not assumed).** Decode reads the 19.5 GB of weights per token, so on this machine expect a few tokens per second at most; the golden must be captured with llama.cpp 36d818e16 on the same file and run in short teacher-forced cases.
+
+## F. Pruned candidate list and top five unported picks (2026-12-01, AFK)
+
+**Owner instruction (2026-12-01):** remove old and unpopular families, and those this PC cannot run; then pick the five most downloaded of the ones we do not have yet. Sections A to E are kept as the history of how the list was built. This section is the current list.
+
+**Criteria (my choices, stated so they can be changed):**
+- **Cannot run here:** the smallest real GGUF quant is above 40 GB (the budget the repo's scout runs already use). Measured where a number is given; otherwise removed on the family size class from section B7, and marked as not measured.
+- **Unpopular:** the best-matching GGUF repo has under 5,000 downloads in the last 30 days (Hugging Face `downloads` field). This is one repo per family, found by name search, not a family total.
+- **Old:** released before 2024, from my own knowledge of the release dates. These are not measured.
+- **Not a verified match:** the GGUF's own `general.architecture` does not match the family, or no GGUF was found.
+
+**Removed.**
+
+| Reason | Families |
+|---|---|
+| Cannot run here, measured | `step35` (Step-3.5-Flash, 197B parameters, from the repo's own count) |
+| Cannot run here, size class (not measured) | `grok` (314B), `arctic` (480B), `minimax-01` (456B), `mistral-large4` (675B), `minimax-m2`, `minimax-m3`, `dbrx` (132B), `dots1` (142B), `grovemoe`, `bailingmoe` |
+| Old | `t5` (2019; an encoder), `gptj` (2021), `baichuan` (2023), `chatglm` (2023), `deci` (2023; no GGUF found), `plamo` (2023), `deepseek` v1 (2023; its GGUF declares `llama`, already served) |
+| Unpopular (under 5,000 downloads in 30 days) | `chatglm` 1,860; `plm` 612; `limite` 1,111; `metis16` 1,790; `arwkv7` 2,326; `talkie` 2,075; `mamba2` 3,619; `jina-bert-v3` 2,600; `baichuan` 2,515; `hrm_text` 4,225; `grovemoe` 4,020; `dots1` 3,990; `bailingmoe` 4,313; `plamo2` 1,114; `neo-bert` 278; `eurobert` 40; `pangu-embedded` 18 |
+| Not a verified match | `sensenova_u1` (its GGUF declares `sensenova_loop`, not `sensenova_u1`, so the family is unconfirmed; 164,965 downloads, held back for a check); `beam` (its GGUF declares `bailingmoe3`, already wave item 22); `tiny-voca` (no `general.architecture`); `maion-coder`, `cohere2moe`, `exaone-moe`, `hy_v3` (no GGUF found) |
+
+**Kept but not in the top five (runnable, not measured beyond the numbers below):** `xing4_0` (16,489 downloads, 31B), `maple` (10,820, 20B, Q4 5.0 GB), `zaya1` (5,982, 8.8B, smallest 3.7 GB), `command-r` (18,720, 35B; released 2024, so kept).
+
+**Top five unported picks (verified from the GGUF metadata and file listing, 2026-12-01):**
+
+| Rank | Family | Repo | 30-day downloads | Parameters | Smallest real quant | Notes |
+|---|---|---|---|---|---|---|
+| 1 | `mellum` | `JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF` | 151,872 | 12.1B total | Q4_K_M 8.1 GB | iSWA window 1024, YaRN on full layers (the wave-plan item in section E). Section B7 called it large; the file is 8 GB, so it is removed from that list. |
+| 2 | `qwen3vlmoe` | `Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF` | 75,004 | 30.5B total | Q4_K_M 18.6 GB | MoE variant of the admitted `qwen3vl`; vision needs the mmproj file. |
+| 3 | `clover_moe` | `Diffuspace/Clover-35B-A3B-Preview-GGUF` | 60,058 | 34.7B total | Q4_0 19.6 GB | Preview model; the GGUF declares `clover_moe`, matching the llama.cpp name. |
+| 4 | `kimi-linear` | `bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF` | 50,272 | 49.1B total | IQ1_S 10.5 GB | Measured smallest is IQ1_S, a low-quality quant. The Q4 size is not measured. Section B7 called it large; the smallest file says otherwise. |
+| 5 | `clef` | `ggml-org/Clef-Flash-GGUF` | 47,523 | 9.1B total | Q4_K_M 6.7 GB | Declares `clef`, matching the llama.cpp name. |
+
+**Not in the top five, but the one already chosen:** `seed_oss` (`unsloth/Seed-OSS-36B-Instruct-GGUF`, 40,915 downloads, IQ4_XS 19.5 GB) ranks sixth by downloads. It stays the active port in section E, chosen on 2026-11-30, and is not replaced by this list.
+
+**Next:** the ranking in section C still applies to the five picks. Scout the next one with `stingray scout -r`, which reads the GGUF index only and needs no weights. A port starts only after the checkpoint is confirmed present locally (rule 14).
