@@ -186,6 +186,63 @@ public sealed unsafe class HybridCpuPrefillHandoffTests : HeavyTestBase
     }
 
     /// <summary>
+    /// Numeric floors for the hybrid CPU prefill handoff against the sequential per-token path, on prompt lengths below and above the default minimum
+    /// (32). The handoff's batched prefill uses int8 activations, so its logits are close to, not equal to, the sequential path, and greedy text can flip
+    /// where the top two logits are near-tied. This test asserts the floors (prefill cosine above 0.95; decode cosine above 0.985 at every step) and that
+    /// the handoff is taken when the minimum is lowered to 1. It does not assert greedy equality: the argmax agreement per length is printed, and the lengths
+    /// where it differs are recorded in docs/00-current-work.md (Queue 5 item 3).
+    /// </summary>
+    [Fact]
+    public void Handoff_ShortAndLongPrompts_StayWithinNumericFloors_AgainstSequentialPrefill()
+    {
+        using var s = Open("SmolLM2-1.7B-Instruct-Q4_K_M.gguf")!;
+        // Every length is measured before anything is asserted, so one run shows the whole picture.
+        var report = new List<string>();
+        int failures = 0;
+        // Lengths that flipped the greedy text in the sweep (2, 4, 5, 12, 18, 19, 23, 30, 32, 35 to 38, 50 to 54, 58, 59), the cases that pass, and the
+        // boundaries 31, 32, 34, 63.
+        foreach (int len in new[] { 2, 3, 4, 5, 8, 12, 16, 30, 31, 32, 34, 35, 38, 50, 52, 58, 63 })
+        {
+            var tokens = s.Prompt.Take(len).ToArray();
+            Assert.Equal(len, tokens.Length);
+
+            using var at = NewHybrid(s, 12, -1);
+            at.CpuPrefillMinTokens = 1;
+            var atLogits = at.Prefill(tokens, 0).ToArray();
+            if (!at.LastPrefillUsedCpuHandoff)
+            {
+                report.Add($"len {len}: FAIL; the handoff was not taken: {at.LastCpuPrefillRefusal}");
+                failures++;
+                continue;
+            }
+
+            using var seq = NewHybrid(s, 12, -1);
+            seq.CpuPrefillEnabled = false;
+            var seqLogits = seq.Prefill(tokens, 0).ToArray();
+            bool prefillArgmax = Argmax(seqLogits) == Argmax(atLogits);
+            double prefillCos = Cosine(atLogits, seqLogits);
+
+            var logits = atLogits;
+            int decodeArgmaxAgree = 0;
+            double decodeMinCos = 1.0;
+            for (int i = 0; i < 8; i++)
+            {
+                int next = Argmax(logits);
+                logits = at.Forward(next, len + i).ToArray();
+                var expected = seq.Forward(next, len + i).ToArray();
+                if (Argmax(expected) == Argmax(logits)) decodeArgmaxAgree++;
+                decodeMinCos = Math.Min(decodeMinCos, Cosine(expected, logits));
+            }
+            bool pass = prefillCos > 0.95 && decodeMinCos > 0.985;
+            failures += pass ? 0 : 1;
+            report.Add($"len {len}: {(pass ? "PASS" : "FAIL")}; prefill argmax {(prefillArgmax ? "agrees" : "DIFFERS")}, prefill cosine {prefillCos:F6}; "
+                + $"decode argmax agrees {decodeArgmaxAgree}/8, decode min cosine {decodeMinCos:F6}");
+        }
+        foreach (var line in report) Console.WriteLine("[ShortHandoff] " + line);
+        Assert.True(failures == 0, "short-prompt handoff against the sequential path:\n" + string.Join("\n", report));
+    }
+
+    /// <summary>
     /// The Vulkan hybrid has no logit soft-capping, so it must refuse Gemma 2 instead of running it with wrong numbers (the planner keeps Gemma 2 on the
     /// CPU, but code that builds the pass directly would otherwise get a silently wrong model). The scale fields (Granite, Gemma 3) are applied now;
     /// see <c>HybridScaleParityTests</c>.
