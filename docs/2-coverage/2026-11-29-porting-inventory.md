@@ -160,3 +160,5 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 **2–5. `qwen3vlmoe`, `clover_moe`, `kimi-linear`, `clef`.** No checkpoint on any local drive. The files named `Qwen3VL-2B` and `kimi-vl-a3b` on F: are different models from these picks, so they do not count. Not scouted yet; they follow `mellum` in order.
 
 **Disk:** H: is the only drive with room (C: 0.7 GB, D: 52 MB, E: 3.6 GB, F: 3.1 GB). Nothing was deleted. The existing checkpoints on H: (for example GLM-4.5-Air 45 GB, Nous-Hermes-2-Mixtral 26 GB) are not mine to remove without the owner's say-so.
+
+**Owner rule on checkpoints (2026-12-01):** a port's checkpoint is deleted to free disk only once that port is fully finished: golden verified, admitted, and the DRY and performance passes done (CLAUDE.md rule 7). Until then it is kept. Checkpoints that belong to other work are not touched without the owner's say-so.
