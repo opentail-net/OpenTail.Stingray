@@ -218,3 +218,20 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
   - Tokenizer: the prompt ids match exactly.
 - **Open:** whether this is a near-tie in the logits (float rounding flips it) or a real difference. A logit-bias probe on the oracle (penalising ` known` at −0.5, −1, −2) was started to measure the margin. If the switch happens at a small bias, it is a near-tie, and the admission rule decides what to do (owner decision on NearTie, as for other families). If it does not, a real divergence exists and the port needs a fix before admission.
 - **Not admitted.** This is not a golden match.
+
+### F.7 `mellum`: logit-bias probe result (loop tick 7, 2026-12-02)
+
+Oracle (llama-completion at 36d818e16, greedy, `-no-cnv`) with a logit bias on the token ` known` (id 2242), prompt `The capital of France is`:
+
+| Bias on ` known` | Continuation |
+|---|---|
+| none | ` Paris.\nParis is known for landmarks like the Eiffel Tower …` |
+| −0.5 | ` Paris.\nParis is known for landmarks` |
+| −1.0 | ` Paris.\nParis is located in the …` |
+| −2.0 | ` Paris.\nParis is located in the …` |
+
+So ` known` is ahead of its next-best alternative by between 0.5 and 1.0 logits in the oracle. That margin is far larger than float rounding, so the divergence is not a near-tie. OpenTail's engine chose ` the` at the same step, which means its logits differ from the oracle's by at least about half a logit on some token. This is a real numerical difference in the forward pass, and the port is not yet correct.
+
+An earlier probe attempt was invalid. It omitted `-no-cnv`, so the run went through the chat template; it was stopped and rerun, and the table above is from the rerun.
+
+**Open:** localise the difference. The established method for this project is a per-token NLL comparison against llama.cpp on the same text (see the numerics investigation method in `docs/reference/numerics-investigation-method.md`). It would show whether the error is already present at the first positions or only grows with depth. Candidates to check, in order: YaRN correction dims and mscale on the full layers (layers 3, 7, …), the plain RoPE table on sliding-window layers, and QK-norm on the MoE path.
