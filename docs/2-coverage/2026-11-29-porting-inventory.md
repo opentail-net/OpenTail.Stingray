@@ -203,3 +203,18 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 3. A real-weight comparison against the golden tokens. No admission until that passes, and then the admission playbook applies (a second prompt, timed runs, the STATUS row).
 
 **Still open:** the forward-pass numerics on real weights, and the tokenizer check. Both are unverified until step 3.
+
+### F.6 `mellum`: first engine run against the golden (loop tick 6, 2026-12-02)
+
+- **Descriptor committed, NotAdmitted** (`src/OpenTail.Stingray.Engine/Architectures/MellumArchitecture.cs`): `ArchitectureDescriptorContractTests` 11 of 11 pass; `ArchitectureCapabilitiesBaselineTests` 14 of 14 pass after the one intended baseline line.
+- **Engine run, same settings as the golden:** the checkpoint loads (28 layers, 2304 wide, head dim 128, 98304 vocab). The run needs `STINGRAY_DIAGNOSTIC_ALLOW_UNSUPPORTED_ARCH=1`, the local-only switch for a NotAdmitted descriptor (admission status unchanged). Prompt tokens match the oracle exactly: `629, 5782, 332, 8438, 359`.
+- **Output, greedy, repeat penalty off, CPU:**
+  - OpenTail: ` Paris.\nParis is the political, cultural, and economic center of France.\nParis is known for landmarks like the`
+  - Oracle (llama-completion, 36d818e16): ` Paris.\nParis is known for landmarks like the Eiffel Tower and the Louvre Museum.\nParis is a global center`
+  - The first six tokens agree. The first divergence is the token after `Paris is`: OpenTail picks ` the`, the oracle picks ` known`.
+- **Checked and ruled out as the cause:**
+  - YaRN magnitude: `yarn_attn_factor` (1.27726) is a key llama.cpp's loader does not read, so the reference uses 1.0 and OpenTail's `RopeAttnFactor` is also 1.0. The magnitude that does apply, `1 + 0.1·ln(16) = 1.277`, is computed on both sides.
+  - Sliding-window pattern: `[true, true, true, false, …]`, where `true` is a sliding-window layer in both implementations.
+  - Tokenizer: the prompt ids match exactly.
+- **Open:** whether this is a near-tie in the logits (float rounding flips it) or a real difference. A logit-bias probe on the oracle (penalising ` known` at −0.5, −1, −2) was started to measure the margin. If the switch happens at a small bias, it is a near-tie, and the admission rule decides what to do (owner decision on NearTie, as for other families). If it does not, a real divergence exists and the port needs a fix before admission.
+- **Not admitted.** This is not a golden match.
