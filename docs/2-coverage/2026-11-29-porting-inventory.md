@@ -186,3 +186,20 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
   Saved as `mellum_golden_completion.txt` in the scratchpad. The first run through `llama-cli` applied the model's chat template and went into thinking mode, so it is not the golden.
 - **What this shows.** The oracle loads `mellum` and produces coherent output at 36d818e16, so the checkpoint is good and the reference is usable. It does not yet show OpenTail matches it.
 - **Still open for `mellum`:** the port. OpenTail refuses `mellum` until it has a descriptor with its sliding-window layers and per-layer RoPE (see F.2). Admission follows the playbook: a golden match on this prompt, a second prompt, timed real-weight runs, the STATUS row. No admission is claimed here.
+
+### F.5 `mellum`: what the port needs (loop tick 5, 2026-12-02)
+
+**Metadata from the checkpoint (scout report, GGUF only):** 28 layers; 32 query heads and 4 KV heads; head dimension 128; embedding 2304; `attention.sliding_window` 1024 with a 28-entry `sliding_window_pattern`; RoPE base 500000 for both full and SWA layers (`rope.freq_base_swa` is set to the same value); YaRN on the full layers only (factor 16, original context 8192, `yarn_attn_factor` 1.2772589, beta_fast 32, beta_slow 1); 64 experts, 8 used, expert FFN length 896; softmax gating with normalised top-k weights; QK RMS-norm.
+
+**Tokenizer:** `tokenizer.ggml.pre = mellum2`. llama.cpp's `mellum2` is two regexes: `\p{N}`, then the GPT-2 pattern. OpenTail's `PreTokenizerPatterns.cs` already maps `mellum2` to `SingleDigit()` then `Gpt2()`. This looks correct and must be confirmed against the golden's token ids `[629, 5782, 332, 8438, 359]`.
+
+**Closest existing code:**
+- Base: `qwen3moe` (`QwenArchitectures.cs`), which has the QK-norm and MoE pieces.
+- Per-layer sliding window and RoPE: `LagunaArchitecture.cs` already sets `IsSwaLayer`, `SlidingWindowSize`, `RopeThetaSwa`, and per-layer `LayerRopeDim`. Laguna is ported but not admitted, so its path has no real-weight receipt yet. Reusing its mechanism is a structural match, not a verified one.
+
+**Port steps (none started in code):**
+1. A `MellumArchitecture.cs` descriptor with `Status = NotAdmitted` and a `RefusalReason` (rule 14), registered in `BuiltInArchitectures.cs`. Its semantics: `IsSwaLayer` from `sliding_window_pattern`; `SlidingWindowSize` 1024; `RopeThetaSwa` 500000; plain RoPE on SWA layers and YaRN (factor 16, attn factor 1.2772589) on full layers, as the reference's `get_rope_params` does.
+2. Structural tests (synthetic, like the other families) and a check that the tokenizer ids match the golden.
+3. A real-weight comparison against the golden tokens. No admission until that passes, and then the admission playbook applies (a second prompt, timed runs, the STATUS row).
+
+**Still open:** the forward-pass numerics on real weights, and the tokenizer check. Both are unverified until step 3.
