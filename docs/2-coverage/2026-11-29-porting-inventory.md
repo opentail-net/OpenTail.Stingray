@@ -170,3 +170,9 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 - **Size class:** `n_layer` 28 maps to 12B-A2.5B.
 - **Oracle:** `tools/llama.cpp` is b10306, which does not list `mellum`. The `examples/llama.cpp/llama.cpp/build` directory had only the ggml DLLs, so the oracle had to be built. Started 2026-12-01 at 23:57 in the background: `cmake --build build --config Release -j 8 --target llama-cli llama-tokenize llama-perplexity`, log in the scratchpad (`build_llama_oracle.log`). Free RAM before the build: 43.4 of 63.3 GiB.
 - **Checkpoint:** the download was at 6.86 GB of 8.07 GB at 23:56. It still needs its SHA-256 pinned (`stingray hash`) before any golden.
+
+### F.3 `mellum`: checkpoint pinned, oracle rebuilt (loop tick 3, 2026-12-02)
+
+- **Checkpoint pinned.** `H:\_models\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf`, 8,071,295,264 bytes. SHA-256 `ecc4d5b8107fc219e23c494b2d107552137637b6c6002ee713e0ba8af7fa2755`, the same value scout read from the Hugging Face index at revision `42f68c5f`.
+- **Why the first oracle build failed.** C: was at 0 bytes free while the build ran, so the MSVC compiler could not write its temporary files (`MSB6003`, a "could not find a part of path" error during the compiler test). Once the owner freed space, C: had about 16 GB free. The build directory was reconfigured with the same generator and no platform flag, and the build of `llama-cli`, `llama-tokenize` and `llama-perplexity` at `36d818e16` was restarted in the background (log in the scratchpad as `build_llama_oracle2.log`).
+- **Disk.** The mellum checkpoint is on H: (about 6.8 GB free after it). The oracle build is in the repo's build directory on C:. Nothing was deleted.
