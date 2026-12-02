@@ -176,3 +176,13 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 - **Checkpoint pinned.** `H:\_models\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf`, 8,071,295,264 bytes. SHA-256 `ecc4d5b8107fc219e23c494b2d107552137637b6c6002ee713e0ba8af7fa2755`, the same value scout read from the Hugging Face index at revision `42f68c5f`.
 - **Why the first oracle build failed.** C: was at 0 bytes free while the build ran, so the MSVC compiler could not write its temporary files (`MSB6003`, a "could not find a part of path" error during the compiler test). Once the owner freed space, C: had about 16 GB free. The build directory was reconfigured with the same generator and no platform flag, and the build of `llama-cli`, `llama-tokenize` and `llama-perplexity` at `36d818e16` was restarted in the background (log in the scratchpad as `build_llama_oracle2.log`).
 - **Disk.** The mellum checkpoint is on H: (about 6.8 GB free after it). The oracle build is in the repo's build directory on C:. Nothing was deleted.
+
+### F.4 `mellum`: independent golden captured (loop tick 4, 2026-12-02)
+
+- **Oracle.** `llama-cli`, `llama-tokenize`, `llama-perplexity` and `llama-completion` built from `examples/llama.cpp/llama.cpp` at `36d818e16` (`llama-cli --version`: build 12727, commit 36d818e16). The build is CPU only, with `GGML_VULKAN=OFF`. The first attempts failed inside the Vulkan shader generator's compiler test, and the disk-full cause was separate.
+- **Prompt tokens.** `"The capital of France is"` tokenises to `[629, 5782, 332, 8438, 359]` (llama-tokenize, same checkpoint).
+- **Golden (raw completion, greedy: `--temp 0 --top-k 1`, 24 tokens, `llama-completion`, no chat template):**
+  ` Paris.\nParis is known for landmarks like the Eiffel Tower and the Louvre Museum.\nParis is a global center`
+  Saved as `mellum_golden_completion.txt` in the scratchpad. The first run through `llama-cli` applied the model's chat template and went into thinking mode, so it is not the golden.
+- **What this shows.** The oracle loads `mellum` and produces coherent output at 36d818e16, so the checkpoint is good and the reference is usable. It does not yet show OpenTail matches it.
+- **Still open for `mellum`:** the port. OpenTail refuses `mellum` until it has a descriptor with its sliding-window layers and per-layer RoPE (see F.2). Admission follows the playbook: a golden match on this prompt, a second prompt, timed real-weight runs, the STATUS row. No admission is claimed here.
