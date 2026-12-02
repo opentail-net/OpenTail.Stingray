@@ -235,3 +235,14 @@ So ` known` is ahead of its next-best alternative by between 0.5 and 1.0 logits 
 An earlier probe attempt was invalid. It omitted `-no-cnv`, so the run went through the chat template; it was stopped and rerun, and the table above is from the rerun.
 
 **Open:** localise the difference. The established method for this project is a per-token NLL comparison against llama.cpp on the same text (see the numerics investigation method in `docs/reference/numerics-investigation-method.md`). It would show whether the error is already present at the first positions or only grows with depth. Candidates to check, in order: YaRN correction dims and mscale on the full layers (layers 3, 7, …), the plain RoPE table on sliding-window layers, and QK-norm on the MoE path.
+
+### F.8 `mellum`: teacher-forced golden and admission check (loop tick 8, 2026-12-02)
+
+- **Golden captured** with `stingray capture-golden` (`--mode teacherForced`, 24 tokens, case `france_short`) through `llama-server` and `llama-tokenize` built at 36d818e16 (CPU, Q4_K_M). Tokenizer agreement with llama-tokenize on the prompt: yes. The file is in the scratchpad (`mellum.golden.json`); it has no machine paths.
+- **Admission check** (`stingray admit-arch --golden`, with the local diagnostic switch set): **FAIL (Diverged)**. 19 of 24 positions match, 14 of them confident (the rule needs 10, so the confident count is not the blocker). The first divergence is at position 5 (the sixth generated token): expected `2242` (` known`), got `302` (` the`). The reference's margin there is 0.883 logits, and OpenTail's gap is 0.607 the other way, a swing of about 1.5 logits. A float-rounding difference cannot explain that.
+- **Ruled out (checked against the reference source, not assumed):**
+  - YaRN parameters: `rope.scaling.factor` 16, `original_context_length` 8192, `yarn_beta_fast` 32, `yarn_beta_slow` 1 are all read, and `yarn_log_multiplier` is absent (0), so the reference takes its `else` branch.
+  - YaRN magnitude: the reference sets its context attention factor to `1.277 × 1/1.277 = 1.0`, and ggml's rope then multiplies by `1 + 0.1·ln 16 = 1.277` on the full layers. `BuildYarnRopeTable` applies the same 1.277 to cos and sin, so q·k matches. The ramp, the correction dimensions and the frequency mixing also match ggml line by line.
+  - Frequency-factor tensor: the checkpoint has no `rope_freqs` tensor.
+  - Sliding-window pattern direction and tokenizer, as in F.6.
+- **Next candidates** (not yet tested): the MoE path (gating normalisation and any expert weight scale), QK-norm order against RoPE on the MoE blocks, and attention numerics. If those agree, compare per-layer hidden states with the reference's eval callback, which the numerics method describes.
