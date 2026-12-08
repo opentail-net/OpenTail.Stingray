@@ -16,6 +16,7 @@ public static class EnvironmentVariableClasses
     private static readonly FrozenDictionary<string, string> Map = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["STINGRAY_ASR_PROFILE"] = "diagnostic",
+        ["STINGRAY_LAYER_DUMP_DIR"] = "diagnostic",
         ["STINGRAY_Q4E_DEBUG"] = "diagnostic",
         ["STINGRAY_Q4E_DUMP_DIR"] = "diagnostic",
         ["STINGRAY_Q4E_DUMP_POS"] = "diagnostic",

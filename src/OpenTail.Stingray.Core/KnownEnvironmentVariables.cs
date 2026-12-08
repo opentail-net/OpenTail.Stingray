@@ -254,6 +254,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_Q4KX8_CACHE_MB",
         "STINGRAY_Q4K_Q8K",
         "STINGRAY_Q4K_SOA",
+        "STINGRAY_LAYER_DUMP_DIR",
         "STINGRAY_Q4E_DEBUG",
         "STINGRAY_Q4E_DUMP_DIR",
         "STINGRAY_Q4E_DUMP_POS",

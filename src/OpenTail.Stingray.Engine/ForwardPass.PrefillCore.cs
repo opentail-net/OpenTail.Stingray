@@ -60,6 +60,9 @@ public sealed unsafe partial class ForwardPass
                         SimdKernels.ScaleInPlace(batchHidden + (long)n * _embDim, _hp.EmbeddingScale, _embDim);
             }
 
+            // Diagnostic (STINGRAY_LAYER_DUMP_DIR): embedding after the sqrt(EmbeddingDim) scale = llama.cpp inp_scaled.
+            if (LayerDump.Enabled) LayerDump.Write("inp_scaled", batchHidden, N, _embDim, append: startPos > 0);
+
             // Temp buffers for batched operations
             // Temp buffers for batched operations
             int maxKvHeads = _hp.LayerKvHeads is { } lkvs ? lkvs.Max() : _numKvHeads;
@@ -251,7 +254,18 @@ public sealed unsafe partial class ForwardPass
                         }
                     }
 
-                    // Apply QKV biases per token (Qwen/GPT-NeoX models)
+                    // Diagnostic (STINGRAY_LAYER_DUMP_DIR, layer 0 only): input norm and raw Q/K/V projections, to localise a cross-engine gap.
+if (LayerDump.Enabled && layer == 0)
+{
+    LayerDump.Write("attn_norm-0", batchNorm, N, _embDim, append: startPos > 0);
+    LayerDump.Write("Qcur-0", batchQ, N, qDim, append: startPos > 0);
+    if (!kvShared)
+    {
+        LayerDump.Write("Kcur-0", batchK, N, kvDim, append: startPos > 0);
+        LayerDump.Write("Vcur-0", batchV, N, kvDim, append: startPos > 0);
+    }
+}
+// Apply QKV biases per token (Qwen/GPT-NeoX models)
                     if (_hasAttnBias)
                     {
                         for (int n = 0; n < N; n++)
@@ -450,7 +464,14 @@ public sealed unsafe partial class ForwardPass
                     }
                     else
                     {
-                        MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
+                        // Diagnostic (STINGRAY_LAYER_DUMP_DIR, layer 0 only): Q and K after QK-norm and RoPE, and the attention output before the output projection.
+if (LayerDump.Enabled && layer == 0)
+{
+    LayerDump.Write("Qcur_pos-0", batchQ, N, qDim, append: startPos > 0);
+    if (!kvShared) LayerDump.Write("Kcur_pos-0", batchK, N, kvDim, append: startPos > 0);
+    LayerDump.Write("kqv_out-0", batchNorm, N, qDim, append: startPos > 0); LayerDump.Write("kqv_attnout-0", batchAttnOut, N, qDim, append: startPos > 0);
+}
+MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
                     }
 
                     // Apply output projection bias (Qwen models)
@@ -481,6 +502,9 @@ public sealed unsafe partial class ForwardPass
                             FastRmsNorm(batchNorm + (long)n * _embDim, batchNorm + (long)n * _embDim, paNormW, _embDim, _hp.RmsNormEps);
                     }
 
+                    // Diagnostic (STINGRAY_LAYER_DUMP_DIR, layer 0 only): attention output projection after the post-attention norm = llama.cpp attn_post_norm-0.
+                    if (LayerDump.Enabled && layer == 0) LayerDump.Write("attn_post_norm-0", batchNorm, N, _embDim, append: startPos > 0);
+
                     if (!_hp.UseParallelResidual)
                     {
                         // Add output projection + residual → batchHidden
@@ -495,6 +519,9 @@ public sealed unsafe partial class ForwardPass
                                 SimdKernels.ScaleInPlace(h, _hp.ResidualScale, _embDim);
                             SimdKernels.AddInPlace(h, r, _embDim);
                         }
+
+                        // Diagnostic (STINGRAY_LAYER_DUMP_DIR): post-attention residual = llama.cpp attn_out-N.
+                        if (LayerDump.Enabled) LayerDump.Write($"attn_out-{layer}", batchHidden, N, _embDim, append: startPos > 0);
 
                         // Save residual for FFN (post-attn residual, sequential graph only).
                         for (int n = 0; n < N; n++)
@@ -626,6 +653,9 @@ public sealed unsafe partial class ForwardPass
                             SimdKernels.ScaleInPlace(batchHidden + (long)n * _embDim, scale, _embDim);
                     }
 
+                    // Diagnostic (STINGRAY_LAYER_DUMP_DIR): block output after PLE and the layer scale = llama.cpp l_out-N.
+                    if (LayerDump.Enabled) LayerDump.Write($"l_out-{layer}", batchHidden, N, _embDim, append: startPos > 0);
+
                     if (s_mlaTrace)
                     {
                         double s = 0, sAbs = 0;
@@ -702,6 +732,20 @@ public sealed unsafe partial class ForwardPass
                     FastNorm(dest, src, outNormW, outNormB, _embDim, _hp.RmsNormEps);
             }
 
+            // Diagnostic (STINGRAY_LAYER_DUMP_DIR): result_norm for every position. Normalised into a scratch buffer,
+            // so batchHidden and every returned value are untouched.
+            if (LayerDump.Enabled)
+            {
+                float* normAll = (float*)NativeMemory.Alloc((nuint)((long)N * _embDim * sizeof(float)));
+                try
+                {
+                    for (int n = 0; n < N; n++)
+                        ApplyFinalNorm(normAll + (long)n * _embDim, batchHidden + (long)n * _embDim);
+                    LayerDump.Write("result_norm", normAll, N, _embDim, append: startPos > 0);
+                }
+                finally { NativeMemory.Free(normAll); }
+            }
+
             if (!outAllHiddenStates.IsEmpty)
             {
                 for (int n = 0; n < N; n++)
@@ -719,6 +763,8 @@ public sealed unsafe partial class ForwardPass
 
             if (onAllPositionLogits != null)
             {
+                // Diagnostic: truncate the result_output dump (zero rows); each projected position appends below.
+                if (LayerDump.Enabled) LayerDump.Write("result_output", _logits, 0, _hp.VocabSize, append: startPos > 0);
                 for (int n = 0; n < N; n++)
                 {
                     if (positionFilter != null && !positionFilter(n)) continue;
@@ -729,6 +775,7 @@ public sealed unsafe partial class ForwardPass
                         SimdKernels.ScaleInPlace(_logits, _hp.LogitScale, _hp.VocabSize);
                     if (_hp.FinalLogitSoftcap > 0f)
                         SimdKernels.SoftcapInPlace(_logits, _hp.VocabSize, _hp.FinalLogitSoftcap);
+                    if (LayerDump.Enabled) LayerDump.Write("result_output", _logits, 1, _hp.VocabSize, append: true);
                     onAllPositionLogits(n, new ReadOnlySpan<float>(_logits, _hp.VocabSize));
                 }
                 return new ReadOnlySpan<float>(_logits, _hp.VocabSize);
@@ -742,6 +789,8 @@ public sealed unsafe partial class ForwardPass
                 SimdKernels.ScaleInPlace(_logits, _hp.LogitScale, _hp.VocabSize);
             if (_hp.FinalLogitSoftcap > 0f)
                 SimdKernels.SoftcapInPlace(_logits, _hp.VocabSize, _hp.FinalLogitSoftcap);
+            // Diagnostic: only the last position's logits exist on this path (one row).
+            if (LayerDump.Enabled) LayerDump.Write("result_output", _logits, 1, _hp.VocabSize, append: startPos > 0);
 
             return new ReadOnlySpan<float>(_logits, _hp.VocabSize);
         }
