@@ -130,7 +130,7 @@ public sealed record Qwen4ExpHyperparams
         int pleConvKernel = GetInt(metadata, $"{arch}.ple.conv_kernel");
         int pleEosTokenId = GetInt(metadata, $"{arch}.ple.eos_token_id");
         int pleImageTokenId = GetInt(metadata, $"{arch}.ple.image_token_id", pleEosTokenId);
-        int pleEmbPerLayer = GetInt(metadata, $"{arch}.embedding_length_per_layer");
+        int pleEmbPerLayer = GetIntEither(metadata, $"{arch}.embedding_length_per_layer_input", $"{arch}.embedding_length_per_layer");
 
         var pleMultipliers = GetUlongArray(metadata, $"{arch}.ple.layer_multipliers");
         var pleOffsets = GetUintArray(metadata, $"{arch}.ple.head_offsets");
@@ -168,9 +168,9 @@ public sealed record Qwen4ExpHyperparams
             SsmGroupCount = GetInt(metadata, $"{arch}.ssm.group_count"),
             HyperConnectionCount = GetInt(metadata, $"{arch}.hyper_connection.count", 4),
             HyperConnectionLowRank = GetInt(metadata, $"{arch}.hyper_connection.low_rank", 320),
-            IndexerHeadCount = GetInt(metadata, $"{arch}.attention.indexer_head_count"),
-            IndexerKeyLength = GetInt(metadata, $"{arch}.attention.indexer_key_length"),
-            IndexerTopK = GetInt(metadata, $"{arch}.attention.indexer_top_k"),
+            IndexerHeadCount = GetIntEither(metadata, $"{arch}.attention.indexer.head_count", $"{arch}.attention.indexer_head_count"),
+            IndexerKeyLength = GetIntEither(metadata, $"{arch}.attention.indexer.key_length", $"{arch}.attention.indexer_key_length"),
+            IndexerTopK = GetIntEither(metadata, $"{arch}.attention.indexer.top_k", $"{arch}.attention.indexer_top_k"),
             IndexerKPool = kpool,
             CompressRatios = compressRatios,
             PleLayers = pleLayers,
@@ -194,6 +194,10 @@ public sealed record Qwen4ExpHyperparams
         if (v is System.Collections.IList list) return list.Count > 0 ? Convert.ToInt32(list[0], System.Globalization.CultureInfo.InvariantCulture) : fallback;
         return Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture);
     }
+
+    // Newer llama.cpp key names (dotted, e.g. attention.indexer.top_k) win; the older underscore names are the fallback.
+    private static int GetIntEither(IReadOnlyDictionary<string, object> m, string newerKey, string olderKey) =>
+        m.ContainsKey(newerKey) ? GetInt(m, newerKey) : GetInt(m, olderKey);
 
     private static float GetFloat(IReadOnlyDictionary<string, object> m, string key, float fallback = 0f) =>
         m.TryGetValue(key, out var v) ? Convert.ToSingle(v, System.Globalization.CultureInfo.InvariantCulture) : fallback;

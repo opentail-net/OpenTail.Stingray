@@ -8,6 +8,13 @@ namespace OpenTail.Stingray.Engine;
 // Status as of 2026-10-03: maps exact GGUF tensor names from llama.cpp
 // src/models/qwen4exp.cpp (lines 171-304) for all 48 layers (36 GDN + 12 QSA), 4-stream
 // GatedResidual hyper-connections, PLE dilated conv & embeddings, and 512-expert MoE.
+//
+// Two GGUF layouts are accepted (2026-12-08, llama.cpp de96f03 qwen4exp.cpp load_arch_tensors):
+// - older: attn_qkv + attn_gate, ssm_beta + ssm_alpha, hc_*_down + hc_*_inject, index_{q,k}_{proj,norm}
+// - newer: attn_qkv_gate = [qkv ; gate] rows, ssm_beta_alpha = [beta ; alpha] rows,
+//          hc_*_down_inject = [down ; inject] rows, indexer.{q,k}_{proj,norm}
+// The newer name wins when present. A merged tensor is split into zero-copy row views.
+// See docs/plans/qwen4exp-layout-diff.md for the name-by-name comparison.
 // ============================================================================================
 
 /// <summary>
@@ -146,15 +153,18 @@ public sealed unsafe class Qwen4ExpTensorSet
             bool isRecr = hp.IsRecurrentLayer(il);
             bool isPle = hp.IsPleLayer(il);
 
-            layers.Add(LoadLayer(model, il, isRecr, isPle));
+            layers.Add(LoadLayer(model, il, isRecr, isPle, hp));
         }
 
         return new Qwen4ExpTensorSet(
             tokEmbd, output, hcHeadNorm, hcHeadDown, hcHeadUp, perLayerTokEmbd, layers);
     }
 
-    /// <summary>Loads the tensors of one transformer block (index <paramref name="il"/>) from <paramref name="model"/>.</summary>
-    internal static Qwen4ExpLayerTensors LoadLayer(GgufModel model, int il, bool isRecr, bool isPle)
+    /// <summary>
+    /// Loads the tensors of one transformer block (index <paramref name="il"/>) from <paramref name="model"/>.
+    /// <paramref name="hp"/> is needed only for the newer merged layout (row splits); the MTP head passes none.
+    /// </summary>
+    internal static Qwen4ExpLayerTensors LoadLayer(GgufModel model, int il, bool isRecr, bool isPle, Qwen4ExpHyperparams? hp = null)
     {
         var layer = new Qwen4ExpLayerTensors
         {
@@ -162,15 +172,11 @@ public sealed unsafe class Qwen4ExpTensorSet
             IsRecurrent = isRecr,
             IsPle = isPle,
 
-            // Hyper-connections
+            // Hyper-connections (down and inject are resolved below)
             HcAttnNorm = Find(model, $"blk.{il}.hc_attn_norm.weight"),
-            HcAttnDown = Find(model, $"blk.{il}.hc_attn_down.weight"),
             HcAttnUp = Find(model, $"blk.{il}.hc_attn_up.weight"),
-            HcAttnInject = Find(model, $"blk.{il}.hc_attn_inject.weight"),
             HcFfnNorm = Find(model, $"blk.{il}.hc_ffn_norm.weight"),
-            HcFfnDown = Find(model, $"blk.{il}.hc_ffn_down.weight"),
             HcFfnUp = Find(model, $"blk.{il}.hc_ffn_up.weight"),
-            HcFfnInject = Find(model, $"blk.{il}.hc_ffn_inject.weight"),
 
             // MoE
             FfnGateInp = Find(model, $"blk.{il}.ffn_gate_inp.weight"),
@@ -184,32 +190,47 @@ public sealed unsafe class Qwen4ExpTensorSet
             FfnDownShexp = Find(model, $"blk.{il}.ffn_down_shexp.weight"),
         };
 
+        // Hyper-connection down and inject: newer layout rows [down ; inject], rows = low_rank and hc count
+        var hcAttn = FindPair(model, $"blk.{il}.hc_attn_down_inject.weight", $"blk.{il}.hc_attn_down.weight", $"blk.{il}.hc_attn_inject.weight",
+            hp, h => (h.HyperConnectionLowRank, h.HyperConnectionCount));
+        layer.HcAttnDown = hcAttn.First;
+        layer.HcAttnInject = hcAttn.Second;
+        var hcFfn = FindPair(model, $"blk.{il}.hc_ffn_down_inject.weight", $"blk.{il}.hc_ffn_down.weight", $"blk.{il}.hc_ffn_inject.weight",
+            hp, h => (h.HyperConnectionLowRank, h.HyperConnectionCount));
+        layer.HcFfnDown = hcFfn.First;
+        layer.HcFfnInject = hcFfn.Second;
+
         if (isRecr)
         {
-            // GDN (Linear Attention)
-            layer.AttnQkv = Find(model, $"blk.{il}.attn_qkv.weight");
-            layer.AttnGate = Find(model, $"blk.{il}.attn_gate.weight");
+            // GDN (Linear Attention). Newer layout: attn_qkv_gate rows [qkv ; gate] (conv_dim, value_dim) as in qwen4exp.cpp
+            // build_qkvz; ssm_beta_alpha rows [beta ; alpha] (dt_rank each) as in build_layer_attn_linear.
+            var qkvGate = FindPair(model, $"blk.{il}.attn_qkv_gate.weight", $"blk.{il}.attn_qkv.weight", $"blk.{il}.attn_gate.weight",
+                hp, h => (ConvDim(h), ValueDim(h)));
+            layer.AttnQkv = qkvGate.First;
+            layer.AttnGate = qkvGate.Second;
             layer.SsmConv1d = Find(model, $"blk.{il}.ssm_conv1d.weight");
             layer.SsmDt = Find(model, $"blk.{il}.ssm_dt.bias");
             layer.SsmA = Find(model, $"blk.{il}.ssm_a");
-            layer.SsmBeta = Find(model, $"blk.{il}.ssm_beta.weight");
-            layer.SsmAlpha = Find(model, $"blk.{il}.ssm_alpha.weight");
+            var betaAlpha = FindPair(model, $"blk.{il}.ssm_beta_alpha.weight", $"blk.{il}.ssm_beta.weight", $"blk.{il}.ssm_alpha.weight",
+                hp, h => (h.SsmDtRank, h.SsmDtRank));
+            layer.SsmBeta = betaAlpha.First;
+            layer.SsmAlpha = betaAlpha.Second;
             layer.SsmNorm = Find(model, $"blk.{il}.ssm_norm.weight");
             layer.SsmOut = Find(model, $"blk.{il}.ssm_out.weight");
         }
         else
         {
-            // QSA (Full Attention)
+            // QSA (Full Attention). Newer layout names the indexer tensors indexer.{q,k}_{proj,norm}.
             layer.AttnQ = Find(model, $"blk.{il}.attn_q.weight");
             layer.AttnK = Find(model, $"blk.{il}.attn_k.weight");
             layer.AttnV = Find(model, $"blk.{il}.attn_v.weight");
             layer.AttnOut = Find(model, $"blk.{il}.attn_output.weight");
             layer.AttnQNorm = Find(model, $"blk.{il}.attn_q_norm.weight");
             layer.AttnKNorm = Find(model, $"blk.{il}.attn_k_norm.weight");
-            layer.IndexQProj = Find(model, $"blk.{il}.index_q_proj.weight");
-            layer.IndexKProj = Find(model, $"blk.{il}.index_k_proj.weight");
-            layer.IndexQNorm = Find(model, $"blk.{il}.index_q_norm.weight");
-            layer.IndexKNorm = Find(model, $"blk.{il}.index_k_norm.weight");
+            layer.IndexQProj = FindEither(model, $"blk.{il}.indexer.q_proj.weight", $"blk.{il}.index_q_proj.weight");
+            layer.IndexKProj = FindEither(model, $"blk.{il}.indexer.k_proj.weight", $"blk.{il}.index_k_proj.weight");
+            layer.IndexQNorm = FindEither(model, $"blk.{il}.indexer.q_norm.weight", $"blk.{il}.index_q_norm.weight");
+            layer.IndexKNorm = FindEither(model, $"blk.{il}.indexer.k_norm.weight", $"blk.{il}.index_k_norm.weight");
         }
 
         if (isPle)
@@ -242,5 +263,57 @@ public sealed unsafe class Qwen4ExpTensorSet
         if (!info.HasValue) return null;
         byte* ptr = model.GetTensorDataPtr(info.Value);
         return new Qwen4ExpTensorRef(name, info.Value, ptr);
+    }
+
+    private static Qwen4ExpTensorRef? FindEither(GgufModel model, string newerName, string olderName) =>
+        Find(model, newerName) ?? Find(model, olderName);
+
+    // GDN widths as in qwen4exp.cpp load_arch_tensors: key_dim = head_k_dim * n_k_heads, value_dim = head_v_dim * n_v_heads.
+    private static long ValueDim(Qwen4ExpHyperparams h) => (long)h.SsmStateSize * h.SsmDtRank;
+    private static long ConvDim(Qwen4ExpHyperparams h) => 2L * h.SsmStateSize * h.SsmGroupCount + ValueDim(h);
+
+    /// <summary>
+    /// Resolves a pair of matrices that share one input. The newer layout stores them as one tensor whose rows are
+    /// [first ; second]; the older layout stores two tensors. Newer names win when the merged tensor exists.
+    /// </summary>
+    private static (Qwen4ExpTensorRef? First, Qwen4ExpTensorRef? Second) FindPair(
+        GgufModel model, string mergedName, string firstName, string secondName,
+        Qwen4ExpHyperparams? hp, Func<Qwen4ExpHyperparams, (long First, long Second)> rowsOf)
+    {
+        var merged = model.FindTensor(mergedName);
+        if (!merged.HasValue)
+            return (Find(model, firstName), Find(model, secondName));
+
+        if (hp is null)
+            throw new InvalidOperationException($"Tensor '{mergedName}' uses the newer merged layout and needs the Qwen4Exp hyperparameters to split it.");
+
+        var (firstRows, secondRows) = rowsOf(hp);
+        var info = merged.Value;
+        if (info.Dimensions.Length < 2 || info.Dimensions[1] != firstRows + secondRows)
+        {
+            long rows = info.Dimensions.Length > 1 ? info.Dimensions[1] : 0;
+            throw new InvalidOperationException(
+                $"Tensor '{mergedName}' has {rows} rows, expected {firstRows} + {secondRows} from the Qwen4Exp hyperparameters.");
+        }
+
+        return (RowView(model, info, 0, firstRows), RowView(model, info, firstRows, secondRows));
+    }
+
+    /// <summary>
+    /// A zero-copy view of rows [<paramref name="firstRow"/>, firstRow + rowCount) of a 2-D tensor [cols, rows].
+    /// Rows of a GGUF matrix are contiguous, so the view is a byte offset into the merged tensor.
+    /// </summary>
+    private static Qwen4ExpTensorRef RowView(GgufModel model, GgufTensorInfo tensor, long firstRow, long rowCount)
+    {
+        long cols = tensor.Dimensions[0];
+        long rowBytes = DTypeInfo.ByteSize(cols, tensor.DType);
+        byte* ptr = model.GetTensorDataPtr(tensor) + firstRow * rowBytes;
+        var view = tensor with
+        {
+            Name = $"{tensor.Name}[{firstRow}:{firstRow + rowCount}]",
+            NDimensions = 2,
+            Dimensions = [cols, rowCount],
+        };
+        return new Qwen4ExpTensorRef(view.Name, view, ptr);
     }
 }
