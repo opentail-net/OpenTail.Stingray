@@ -428,6 +428,20 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
             fwd = new GptOssForwardPass(model, GptOssHyperparams.FromModel(model));
             backendLabel = "[blue]CPU[/] (gpt-oss)";
         }
+        else if (ArchitectureRegistry.Find(Convert.ToString(model.Metadata["general.architecture"]))?.Id == Qwen4ExpArchitecture.Descriptor.Id)
+        {
+            // qwen4exp (hyper-connections, QSA, PLE) has its own pass, as on the run path; the generic
+            // hybrid GDN pass below died on "Missing tensor blk.0.attn_norm".
+            if (settings.Batched || settings.TurboQuant)
+            {
+                AnsiConsole.ErrorLine("[red]Error:[/] qwen4exp perplexity supports neither --batched nor --tq.");
+                return 1;
+            }
+            int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
+            var q4hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
+            fwd = new Qwen4ExpForwardPass(model, q4hp, Qwen4ExpTensorSet.Load(model, q4hp, totalLayers));
+            backendLabel = "[blue]CPU[/] (qwen4exp)";
+        }
         else if (hp.IsHybridSsm)
         {
             // Hybrid Gated-DeltaNet (qwen35 / Ornith): its own CPU pass, token by token. It used to
