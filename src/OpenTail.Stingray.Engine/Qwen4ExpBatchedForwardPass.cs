@@ -30,8 +30,10 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         var c = ToCache(cache);
         MarkTurnStart(c, startPos);
         ReadOnlySpan<float> last = default;
-        for (int i = 0; i < tokens.Count; i++)
-            last = _pass.Forward(tokens[i], startPos + i, c.State);
+        for (int i = 0; i < tokens.Count - 1; i++)
+            _pass.Advance(tokens[i], startPos + i, c.State);
+        if (tokens.Count > 0)
+            last = _pass.Forward(tokens[^1], startPos + tokens.Count - 1, c.State);
         c.LastPrefillEnd = startPos + tokens.Count;
         return last;
     }
@@ -45,11 +47,15 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
             var c = ToCache(caches[s]);
             var span = chunks[s].Span;
             MarkTurnStart(c, startPos[s]);
-            ReadOnlySpan<float> last = default;
-            for (int i = 0; i < span.Length; i++)
-                last = _pass.Forward(span[i], startPos[s] + i, c.State);
+            for (int i = 0; i < span.Length - 1; i++)
+                _pass.Advance(span[i], startPos[s] + i, c.State);
+            if (span.Length > 0)
+            {
+                int lastPos = startPos[s] + span.Length - 1;
+                if (wantLogits[s]) result[s] = _pass.Forward(span[^1], lastPos, c.State).ToArray();
+                else _pass.Advance(span[^1], lastPos, c.State);
+            }
             c.LastPrefillEnd = startPos[s] + span.Length;
-            if (wantLogits[s]) result[s] = last.ToArray();
         }
         return result;
     }

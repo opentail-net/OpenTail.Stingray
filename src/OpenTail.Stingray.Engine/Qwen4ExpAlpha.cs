@@ -350,6 +350,7 @@ public static class Qwen4ExpGatedResidual
             // 2. Low-rank bottleneck down-projection: lo = SiLU(wDown * xn * (1.0f / hc))
             Span<float> lo = stackalloc float[hcLowRank <= 512 ? hcLowRank : 0];
             float[]? rentedLo = null;
+            float[]? rentedRounded = null;
             if (lo.IsEmpty)
             {
                 rentedLo = System.Buffers.ArrayPool<float>.Shared.Rent(hcLowRank);
@@ -363,45 +364,21 @@ public static class Qwen4ExpGatedResidual
                 ReadOnlySpan<float> matIn = xn;
                 if (RoundActivations)
                 {
-                    var rounded = new float[hcDim];
+                    rentedRounded = System.Buffers.ArrayPool<float>.Shared.Rent(hcDim);
+                    var rounded = rentedRounded.AsSpan(0, hcDim);
                     xn.CopyTo(rounded);
                     RoundToQ8Blocks(rounded);
                     matIn = rounded;
                 }
-                for (int r = 0; r < hcLowRank; r++)
-                {
-                    var row = wDown.Slice(r * hcDim, hcDim);
-                    float dot = TensorPrimitives.Dot(row, matIn) * invHc;
-                    // SiLU(dot) = dot * sigmoid(dot)
-                    float sig = 1.0f / (1.0f + MathF.Exp(-dot));
-                    lo[r] = dot * sig;
-                }
+                DownProject(wDown, matIn, lo, hcLowRank, hcDim, invHc);
 
                 if (RoundActivations) RoundToQ8Blocks(lo);
 
                 // 3. Up-projection: gate = wUp * lo (shape [hcDim])
                 // Gating: gated = xn * sigmoid(gate)
                 // Collapse: mixed[i] = (1 / hc) * sum_c gated[c, i]
-                mixed.Clear();
-
-                Span<float> gateChunk = stackalloc float[Math.Min(embedDim, 1024)];
-                for (int c = 0; c < hc; c++)
-                {
-                    int streamOffset = c * embedDim;
-                    for (int chunkStart = 0; chunkStart < embedDim; chunkStart += gateChunk.Length)
-                    {
-                        int curChunk = Math.Min(gateChunk.Length, embedDim - chunkStart);
-                        for (int i = 0; i < curChunk; i++)
-                        {
-                            int k = streamOffset + chunkStart + i;
-                            var upRow = wUp.Slice(k * hcLowRank, hcLowRank);
-                            float gVal = TensorPrimitives.Dot(upRow, lo);
-                            float sig = 1.0f / (1.0f + MathF.Exp(-gVal));
-                            float gated = xn[k] * sig;
-                            mixed[chunkStart + i] += gated * invHc;
-                        }
-                    }
-                }
+                if (mixed.Length > embedDim) mixed.Slice(embedDim).Clear();
+                UpProjectAndCollapse(wUp, lo, xn, mixed, hc, embedDim, hcLowRank, invHc);
 
                 // 4. Injection weights projection: inject = wInject * xn (shape [hc])
                 if (!wInject.IsEmpty && !inject.IsEmpty)
@@ -416,12 +393,79 @@ public static class Qwen4ExpGatedResidual
             finally
             {
                 if (rentedLo != null) System.Buffers.ArrayPool<float>.Shared.Return(rentedLo);
+                if (rentedRounded != null) System.Buffers.ArrayPool<float>.Shared.Return(rentedRounded);
             }
         }
         finally
         {
             if (rentedXn != null) System.Buffers.ArrayPool<float>.Shared.Return(rentedXn);
         }
+    }
+
+    private static readonly ParallelOptions s_parallel = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
+    private const int MinRowsPerBlock = 32;
+
+    /// <summary>
+    /// lo[r] = SiLU(dot(wDown[r], x) * invHc). Rows are split across threads; each row is the same single
+    /// <see cref="TensorPrimitives.Dot(ReadOnlySpan{float}, ReadOnlySpan{float})"/> as a serial loop, so results are
+    /// bit-identical to it. Decode spent ~60 ms per token in the serial HC mixes (2026-12-10 profile).
+    /// </summary>
+    private static unsafe void DownProject(ReadOnlySpan<float> wDown, ReadOnlySpan<float> x, Span<float> lo, int rows, int cols, float invHc)
+    {
+        fixed (float* pw = wDown, px = x, plo = lo)
+        {
+            float* w = pw, xi = px, o = plo;
+            ParallelRows(rows, (r0, r1) =>
+            {
+                var xs = new ReadOnlySpan<float>(xi, cols);
+                for (int r = r0; r < r1; r++)
+                {
+                    float dot = TensorPrimitives.Dot(new ReadOnlySpan<float>(w + (long)r * cols, cols), xs) * invHc;
+                    // SiLU(dot) = dot * sigmoid(dot)
+                    float sig = 1.0f / (1.0f + MathF.Exp(-dot));
+                    o[r] = dot * sig;
+                }
+            });
+        }
+    }
+
+    /// <summary>
+    /// mixed[i] = sum over streams c (in order 0..hc-1) of xn[c, i] * sigmoid(dot(wUp[c, i], lo)) * invHc. Split over i,
+    /// with the stream loop inside, so each output adds its terms in the same order as the serial loop did.
+    /// </summary>
+    private static unsafe void UpProjectAndCollapse(
+        ReadOnlySpan<float> wUp, ReadOnlySpan<float> lo, ReadOnlySpan<float> xn, Span<float> mixed,
+        int hc, int embedDim, int hcLowRank, float invHc)
+    {
+        fixed (float* pw = wUp, plo = lo, pxn = xn, pm = mixed)
+        {
+            float* w = pw, l = plo, xv = pxn, m = pm;
+            ParallelRows(embedDim, (i0, i1) =>
+            {
+                var los = new ReadOnlySpan<float>(l, hcLowRank);
+                for (int i = i0; i < i1; i++)
+                {
+                    float acc = 0f;
+                    for (int c = 0; c < hc; c++)
+                    {
+                        int k = c * embedDim + i;
+                        float gVal = TensorPrimitives.Dot(new ReadOnlySpan<float>(w + (long)k * hcLowRank, hcLowRank), los);
+                        float sig = 1.0f / (1.0f + MathF.Exp(-gVal));
+                        float gated = xv[k] * sig;
+                        acc += gated * invHc;
+                    }
+                    m[i] = acc;
+                }
+            });
+        }
+    }
+
+    private static void ParallelRows(int rows, Action<int, int> body)
+    {
+        int blocks = Math.Min(Math.Max(1, rows / MinRowsPerBlock), Math.Max(1, SimdKernels.CpuThreads * 4));
+        if (blocks <= 1) { body(0, rows); return; }
+        int chunk = (rows + blocks - 1) / blocks;
+        Parallel.For(0, (rows + chunk - 1) / chunk, s_parallel, b => body(b * chunk, Math.Min(rows, (b + 1) * chunk)));
     }
 
     /// <summary>

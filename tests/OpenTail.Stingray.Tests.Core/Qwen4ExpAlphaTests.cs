@@ -128,6 +128,62 @@ public class Qwen4ExpAlphaTests
         }
     }
 
+    /// <summary>
+    /// The HC mix runs its low-rank projections across threads. Pins it bit for bit to the serial algorithm it
+    /// replaced (2026-12-10), at the real Qwen4-35B-A3B shape: 4 streams of 2048, low rank 256.
+    /// </summary>
+    [Fact]
+    public void GatedResidual_Mix_Parallel_IsBitIdenticalToSerialReference()
+    {
+        const int hc = 4, embedDim = 2048, hcLowRank = 256;
+        int hcDim = hc * embedDim;
+        var rng = new Random(1234);
+        float[] Rand(int n, float s) { var a = new float[n]; for (int i = 0; i < n; i++) a[i] = (float)(rng.NextDouble() * 2 - 1) * s; return a; }
+        float[] x = Rand(hcDim, 3f), wNorm = Rand(hcDim, 1f), wDown = Rand(hcLowRank * hcDim, 0.05f),
+                wUp = Rand(hcDim * hcLowRank, 0.05f), wInject = Rand(hc * hcDim, 0.01f);
+        const float eps = 1e-6f;
+
+        float[] mixed = new float[embedDim], inject = new float[hc];
+        Qwen4ExpGatedResidual.Mix(x, wNorm, wDown, wUp, wInject, mixed, inject, hc, embedDim, hcLowRank, eps);
+
+        // Serial reference: the loops Mix used before 2026-12-10, verbatim in order of operations.
+        var xn = new float[hcDim];
+        for (int c = 0; c < hc; c++)
+        {
+            var xc = x.AsSpan(c * embedDim, embedDim);
+            float invRms = 1.0f / MathF.Sqrt(System.Numerics.Tensors.TensorPrimitives.SumOfSquares(xc) / embedDim + eps);
+            System.Numerics.Tensors.TensorPrimitives.Multiply(xc, invRms, xn.AsSpan(c * embedDim, embedDim));
+            System.Numerics.Tensors.TensorPrimitives.Multiply(xn.AsSpan(c * embedDim, embedDim), wNorm.AsSpan(c * embedDim, embedDim), xn.AsSpan(c * embedDim, embedDim));
+        }
+        float invHc = 1.0f / hc;
+        var rounded = (float[])xn.Clone();
+        Qwen4ExpGatedResidual.RoundToQ8Blocks(rounded);
+        var lo = new float[hcLowRank];
+        for (int r = 0; r < hcLowRank; r++)
+        {
+            float dot = System.Numerics.Tensors.TensorPrimitives.Dot(wDown.AsSpan(r * hcDim, hcDim), rounded) * invHc;
+            lo[r] = dot * (1.0f / (1.0f + MathF.Exp(-dot)));
+        }
+        Qwen4ExpGatedResidual.RoundToQ8Blocks(lo);
+        var expMixed = new float[embedDim];
+        for (int c = 0; c < hc; c++)
+            for (int i = 0; i < embedDim; i++)
+            {
+                int k = c * embedDim + i;
+                float g = System.Numerics.Tensors.TensorPrimitives.Dot(wUp.AsSpan(k * hcLowRank, hcLowRank), lo);
+                expMixed[i] += xn[k] * (1.0f / (1.0f + MathF.Exp(-g))) * invHc;
+            }
+        var expInject = new float[hc];
+        for (int c = 0; c < hc; c++)
+            expInject[c] = System.Numerics.Tensors.TensorPrimitives.Dot(wInject.AsSpan(c * hcDim, hcDim), rounded);
+
+        for (int i = 0; i < embedDim; i++)
+            Assert.True(BitConverter.SingleToInt32Bits(expMixed[i]) == BitConverter.SingleToInt32Bits(mixed[i]),
+                $"mixed[{i}]: serial {expMixed[i]:R} vs parallel {mixed[i]:R}");
+        for (int c = 0; c < hc; c++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(expInject[c]), BitConverter.SingleToInt32Bits(inject[c]));
+    }
+
     [Fact]
     public void Ple_ComputeGate_PositiveAndNegativeDotProducts()
     {

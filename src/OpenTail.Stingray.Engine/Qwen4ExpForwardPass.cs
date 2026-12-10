@@ -217,7 +217,60 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         _shOutScratch = new float[_embedDim];
     }
 
-    public ReadOnlySpan<float> Forward(int token, int position)
+    public ReadOnlySpan<float> Forward(int token, int position) => ForwardCore(token, position, computeLogits: true);
+
+    /// <summary>Opt-in stage timers (STINGRAY_Q4E_PROFILE=1), printed to stderr at process exit.</summary>
+    private static class Prof
+    {
+        public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
+        public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits"];
+        public static readonly long[] Ticks = new long[Names.Length];
+        public static long Tokens, LogitTokens;
+        public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
+
+        static Prof()
+        {
+            if (On) AppDomain.CurrentDomain.ProcessExit += (_, _) => Report(Console.Error);
+        }
+
+        public static long Now() => On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
+        public static void Add(int stage, ref long t0)
+        {
+            if (!On) return;
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            Ticks[stage] += t - t0;
+            t0 = t;
+        }
+
+        private static void Report(TextWriter w)
+        {
+            if (Tokens == 0) return;
+            double total = 0;
+            foreach (long t in Ticks) total += System.Diagnostics.Stopwatch.GetElapsedTime(0, t).TotalMilliseconds;
+            w.WriteLine($"[q4e-profile] {Tokens} tokens ({LogitTokens} with logits), {total:F0} ms in timed stages, {total / Tokens:F1} ms/token");
+            for (int i = 0; i < Names.Length; i++)
+            {
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(0, Ticks[i]).TotalMilliseconds;
+                w.WriteLine($"  {Names[i],-12} {ms,9:F0} ms  {100 * ms / Math.Max(total, 1e-9),5:F1}%  {ms / Tokens,7:F2} ms/token");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Advances the sequence by one token without the output projection. Prefill needs logits only for its last token,
+    /// and the 248k-row output matvec is a large share of a token's cost.
+    /// </summary>
+    public void Advance(int token, int position, Qwen4ExpSequenceState sequence)
+    {
+        sequence.ThrowIfDisposed();
+        var previous = _seq;
+        _seq = sequence;
+        try { ForwardCore(token, position, computeLogits: false); }
+        finally { _seq = previous; }
+    }
+
+    private ReadOnlySpan<float> ForwardCore(int token, int position, bool computeLogits)
     {
         _dumpActive = _dumpDir != null && position == _dumpPos;
         _seq.TokensProcessed++;
@@ -242,6 +295,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             _tokEmbdScratch.AsSpan().CopyTo(_resHc.AsSpan(c * _embedDim, _embedDim));
         }
 
+        if (Prof.On) { Prof.Tokens++; if (computeLogits) Prof.LogitTokens++; }
+        long pt = Prof.Now();
+
         // 2. Execute layers
         for (int il = 0; il < _numLayers; il++)
         {
@@ -252,6 +308,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             {
                 ExecutePle(il, position, layer, _tokEmbdScratch, token);
             }
+            Prof.Add(Prof.Ple, ref pt);
 
             // 2b. HC Mix before Token Mixer
             var hcAttnNorm = AsFloatSpan(layer.HcAttnNorm);
@@ -262,6 +319,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             Qwen4ExpGatedResidual.Mix(
                 _resHc, hcAttnNorm, hcAttnDown, hcAttnUp, hcAttnInject,
                 _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+            Prof.Add(Prof.Mix, ref pt);
 
             if (il == 0 && Environment.GetEnvironmentVariable("STINGRAY_Q4E_DEBUG") == "1")
             {
@@ -273,10 +331,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             if (layer.IsRecurrent)
             {
                 ExecuteGdnMixer(il, layer, _mixed, _blockOut, position);
+                Prof.Add(Prof.Gdn, ref pt);
             }
             else
             {
                 ExecuteQsaMixer(il, layer, _mixed, position, _blockOut);
+                Prof.Add(Prof.Qsa, ref pt);
             }
 
             if (_q4eDebug && il == 0 && position <= 4)
@@ -291,7 +351,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 DumpFloats(Path.Combine(_dumpDir, $"linear_attn_out_{il}.bin"), _blockOut);
 
             // 2d. HC Combine after Token Mixer
+            pt = Prof.Now();
             Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
+            Prof.Add(Prof.Combine, ref pt);
 
             if (_dumpDir != null && position == _dumpPos)
                 DumpFloats(Path.Combine(_dumpDir, $"hc_combine_{il}.bin"), _resHc);
@@ -310,9 +372,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             var hcFfnUp = AsFloatSpan(layer.HcFfnUp);
             var hcFfnInject = AsFloatSpan(layer.HcFfnInject);
 
+            pt = Prof.Now();
             Qwen4ExpGatedResidual.Mix(
                 _resHc, hcFfnNorm, hcFfnDown, hcFfnUp, hcFfnInject,
                 _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+            Prof.Add(Prof.Mix, ref pt);
 
             if (_q4eDebug && il == 0 && position <= 4)
             {
@@ -339,7 +403,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
 
             // 2g. HC Combine after MoE
+            pt = Prof.Now();
             Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
+            Prof.Add(Prof.Combine, ref pt);
 
             if (_q4eDebug && position <= 4)
             {
@@ -359,13 +425,19 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         var hcHeadDown = AsFloatSpan(_tensors.HcHeadDown);
         var hcHeadUp = AsFloatSpan(_tensors.HcHeadUp);
 
+        pt = Prof.Now();
         Qwen4ExpGatedResidual.Mix(
             _resHc, hcHeadNorm, hcHeadDown, hcHeadUp, ReadOnlySpan<float>.Empty,
             _mixed, Span<float>.Empty, _hc, _embedDim, _hcLowRank, _eps);
+        Prof.Add(Prof.Head, ref pt);
+
+        if (_mtpHead != null) RecordMtpHistory(position);
+        if (!computeLogits && !_dumpActive) return default; // a dump position still writes result_output
 
         // 4. Output projection to logits
+        pt = Prof.Now();
         ComputeLogits(_mixed, _logits);
-        if (_mtpHead != null) RecordMtpHistory(position);
+        Prof.Add(Prof.Logits, ref pt);
 
         if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_DEBUG") == "1")
         {
@@ -989,6 +1061,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     internal void ExecuteMoe(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output)
     {
         output.Clear();
+        long pt = Prof.Now();
 
         // 0. Routed experts: softmax router, top-k, renormalised (+ optional scale), SiLU(gate)*up -> down
         //    (llama.cpp qwen4exp.cpp build_moe_ffn call).
@@ -997,6 +1070,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             ExecuteRoutedExperts(layer, input, output);
         }
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"ffn_moe_out_{layer.LayerIndex}.bin"), output);
+        Prof.Add(Prof.Routed, ref pt);
 
         // 1. Shared expert
         if (layer.FfnGateShexp != null && layer.FfnUpShexp != null && layer.FfnDownShexp != null)
@@ -1036,6 +1110,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"ffn_shexp_gated_{layer.LayerIndex}.bin"), shOut);
             TensorPrimitives.Add(output, shOut, output);
         }
+        Prof.Add(Prof.Shared, ref pt);
     }
 
     private void ExecuteRoutedExperts(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output)
@@ -1267,12 +1342,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
     public ReadOnlySpan<float> Prefill(IReadOnlyList<int> tokens, int startPos = 0)
     {
-        ReadOnlySpan<float> last = default;
-        for (int i = 0; i < tokens.Count; i++)
-        {
-            last = Forward(tokens[i], startPos + i).ToArray();
-        }
-        return last;
+        if (tokens.Count == 0) return default;
+        for (int i = 0; i < tokens.Count - 1; i++)
+            ForwardCore(tokens[i], startPos + i, computeLogits: false);
+        return ForwardCore(tokens[^1], startPos + tokens.Count - 1, computeLogits: true).ToArray();
     }
 
     public void TruncateTo(int length)
