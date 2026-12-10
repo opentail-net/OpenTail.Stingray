@@ -309,7 +309,9 @@ public static partial class PreTokenizerPatterns
                 patterns = [Qwen2()];
                 return true;
 
+            // llama.cpp maps "qwen4" (Qwen4-35B-A3B) to LLAMA_VOCAB_PRE_TYPE_QWEN35 with ignore_merges set.
             case "qwen35":
+            case "qwen4":
                 patterns = [Qwen35()];
                 return true;
 
@@ -382,7 +384,7 @@ public static partial class PreTokenizerPatterns
     /// </summary>
     public static bool IgnoresMerges(string? pre) => pre is
         "llama3" or "llama-v3" or "llama-bpe" or "falcon3" or "falcon-h1" or "pixtral" or "midm-2.0" or "lfm2"
-        or "jina-v5-nano" or "tekken" or "minicpm5" or "youtu" or "granite-embed-multi-97m";
+        or "jina-v5-nano" or "tekken" or "minicpm5" or "youtu" or "granite-embed-multi-97m" or "qwen4";
 
     /// <summary>
     /// Applies a cascade to <paramref name="text"/>, returning the pieces in order. Mirrors
@@ -435,7 +437,7 @@ public static partial class PreTokenizerPatterns
         "dbrx", "smaug-bpe", "glm4", "chatglm-bpe",
         "jais-2",
         "qwen2", "stablelm2", "hunyuan", "solar-open", "afmoe",
-        "qwen35",
+        "qwen35", "qwen4",
         "tekken",
         "spark2_5", "laguna",
         "hunyuan-dense", "deepseek3-llm", "joyai-llm", "flint", "modern-bert",

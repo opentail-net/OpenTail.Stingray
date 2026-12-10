@@ -117,6 +117,10 @@ public sealed class PreTokenizerParityTests
         { "qwen35", 248320, "12",      new[] { 16, 17 } },
         { "qwen35", 248320, "a  b",    new[] { 64, 220, 292 } },
         { "qwen35", 248320, "café(x)", new[] { 895, 1795, 52033, 2007, 8 } },
+        // Qwen4-35B-A3B (Q4_K_M). llama.cpp de96f03 maps "qwen4" to LLAMA_VOCAB_PRE_TYPE_QWEN35 with ignore_merges.
+        // Ids from llama-perplexity's token stream for acc-text-lf.txt (positions 11 to 15). Unmapped until
+        // 2026-12-10: the GPT-2 fallback split "-" and "." off as their own tokens.
+        { "qwen4", 248320, " cpu-performance-baseline.md", new[] { 16809, 55549, 1402, 47656, 20668 } },
         // Youtu-VL (youtu-vl-4b-Q8_0). llama.cpp: LLAMA_VOCAB_PRE_TYPE_YOUTU, a CJK/Hangul/CJK-punctuation stage
         // then GPT-4o word shapes with single digits, plus ignore_merges. Unmapped until 2026-09-27: the GPT-2
         // fallback glued the space before "杜甫" to the first byte of 杜, which was the +5% PPL window (docs/103 11b).
