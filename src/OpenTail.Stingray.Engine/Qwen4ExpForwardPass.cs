@@ -219,6 +219,37 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
     public ReadOnlySpan<float> Forward(int token, int position) => ForwardCore(token, position, computeLogits: true);
 
+    // STINGRAY_Q4E_HC_F32=1 keeps the HC mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs.
+    private static readonly bool HcF32 = Environment.GetEnvironmentVariable("STINGRAY_Q4E_HC_F32") == "1";
+    private float[]? _hcXn, _hcLo, _hcGate, _hcRound;
+
+    /// <summary>
+    /// One HC mix. Q8_0/BF16 weights run on the stored data with ggml's activation rounding
+    /// (<see cref="Qwen4ExpGatedResidual.MixStored"/>); any other type uses the F32 path.
+    /// </summary>
+    private void HcMix(ReadOnlySpan<float> res, Qwen4ExpTensorRef? norm, Qwen4ExpTensorRef? down, Qwen4ExpTensorRef? up,
+        Qwen4ExpTensorRef? inj, Span<float> mixed, Span<float> inject)
+    {
+        bool stored = !HcF32 && down is { } d && up is { } u
+            && Qwen4ExpGatedResidual.IsStoredMixType(d.DType) && Qwen4ExpGatedResidual.IsStoredMixType(u.DType)
+            && (inj is not { } i || Qwen4ExpGatedResidual.IsStoredMixType(i.DType));
+        if (!stored)
+        {
+            Qwen4ExpGatedResidual.Mix(res, AsFloatSpan(norm), AsFloatSpan(down), AsFloatSpan(up),
+                inj is null ? ReadOnlySpan<float>.Empty : AsFloatSpan(inj), mixed, inject, _hc, _embedDim, _hcLowRank, _eps);
+            return;
+        }
+        _hcXn ??= new float[_hcDim];
+        _hcGate ??= new float[_hcDim];
+        _hcRound ??= new float[_hcDim];
+        _hcLo ??= new float[_hcLowRank];
+        var injRef = inj.GetValueOrDefault();
+        Qwen4ExpGatedResidual.MixStored(res, AsFloatSpan(norm),
+            down!.Value.DataPtr, down.Value.DType, up!.Value.DataPtr, up.Value.DType,
+            inj is null ? null : injRef.DataPtr, inj is null ? DType.Float32 : injRef.DType,
+            mixed, inject, _hc, _embedDim, _hcLowRank, _eps, _hcXn, _hcLo, _hcGate, _hcRound);
+    }
+
     /// <summary>Opt-in stage timers (STINGRAY_Q4E_PROFILE=1), printed to stderr at process exit.</summary>
     private static class Prof
     {
@@ -311,14 +342,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             Prof.Add(Prof.Ple, ref pt);
 
             // 2b. HC Mix before Token Mixer
-            var hcAttnNorm = AsFloatSpan(layer.HcAttnNorm);
-            var hcAttnDown = AsFloatSpan(layer.HcAttnDown);
-            var hcAttnUp = AsFloatSpan(layer.HcAttnUp);
-            var hcAttnInject = AsFloatSpan(layer.HcAttnInject);
-
-            Qwen4ExpGatedResidual.Mix(
-                _resHc, hcAttnNorm, hcAttnDown, hcAttnUp, hcAttnInject,
-                _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+            HcMix(_resHc, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
             Prof.Add(Prof.Mix, ref pt);
 
             if (il == 0 && Environment.GetEnvironmentVariable("STINGRAY_Q4E_DEBUG") == "1")
@@ -367,15 +391,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
 
             // 2e. HC Mix before MoE
-            var hcFfnNorm = AsFloatSpan(layer.HcFfnNorm);
-            var hcFfnDown = AsFloatSpan(layer.HcFfnDown);
-            var hcFfnUp = AsFloatSpan(layer.HcFfnUp);
-            var hcFfnInject = AsFloatSpan(layer.HcFfnInject);
-
             pt = Prof.Now();
-            Qwen4ExpGatedResidual.Mix(
-                _resHc, hcFfnNorm, hcFfnDown, hcFfnUp, hcFfnInject,
-                _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+            HcMix(_resHc, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
             Prof.Add(Prof.Mix, ref pt);
 
             if (_q4eDebug && il == 0 && position <= 4)
@@ -421,14 +438,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         }
 
         // 3. Final head mix (acts as output norm, qwen4exp.cpp:515-517)
-        var hcHeadNorm = AsFloatSpan(_tensors.HcHeadNorm);
-        var hcHeadDown = AsFloatSpan(_tensors.HcHeadDown);
-        var hcHeadUp = AsFloatSpan(_tensors.HcHeadUp);
-
         pt = Prof.Now();
-        Qwen4ExpGatedResidual.Mix(
-            _resHc, hcHeadNorm, hcHeadDown, hcHeadUp, ReadOnlySpan<float>.Empty,
-            _mixed, Span<float>.Empty, _hc, _embedDim, _hcLowRank, _eps);
+        HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
         Prof.Add(Prof.Head, ref pt);
 
         if (_mtpHead != null) RecordMtpHistory(position);
@@ -1479,23 +1490,19 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
 
             // 4. attention block with the head's own cache.
-            var hcAttnNorm = AsFloatSpan(layer.HcAttnNorm);
-            Qwen4ExpGatedResidual.Mix(res, hcAttnNorm, AsFloatSpan(layer.HcAttnDown), AsFloatSpan(layer.HcAttnUp),
-                AsFloatSpan(layer.HcAttnInject), _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+            HcMix(res, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
             ExecuteQsaMixer(head0, layer, _mixed, position, _blockOut);
             Qwen4ExpGatedResidual.Combine(res, _blockOut, _inject, _hc, _embedDim);
 
             // 5. FFN block (routed MoE + shared expert).
-            Qwen4ExpGatedResidual.Mix(res, AsFloatSpan(layer.HcFfnNorm), AsFloatSpan(layer.HcFfnDown), AsFloatSpan(layer.HcFfnUp),
-                AsFloatSpan(layer.HcFfnInject), _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+            HcMix(res, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
             ExecuteMoe(layer, _mixed, _blockOut);
             Qwen4ExpGatedResidual.Combine(res, _blockOut, _inject, _hc, _embedDim);
 
             res.AsSpan().CopyTo(hOut);
 
             // 6. head output mixer (no injection), then the shared output projection.
-            Qwen4ExpGatedResidual.Mix(res, AsFloatSpan(head.HcHeadNorm), AsFloatSpan(head.HcHeadDown), AsFloatSpan(head.HcHeadUp),
-                ReadOnlySpan<float>.Empty, _mixed, Span<float>.Empty, _hc, _embedDim, _hcLowRank, _eps);
+            HcMix(res, head.HcHeadNorm, head.HcHeadDown, head.HcHeadUp, null, _mixed, Span<float>.Empty);
             ComputeLogits(_mixed, _logits);
             return _logits;
         }
@@ -1697,8 +1704,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                     if (layer.IsPle && layer.PleKey != null && layer.PleValue != null)
                         ExecutePle(il, posT[t], layer, embeddings.Slice(t * embd, embd), placeholderTokens[t]);
 
-                    Qwen4ExpGatedResidual.Mix(_resHc, AsFloatSpan(layer.HcAttnNorm), AsFloatSpan(layer.HcAttnDown),
-                        AsFloatSpan(layer.HcAttnUp), AsFloatSpan(layer.HcAttnInject), _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+                    HcMix(_resHc, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
                     _mixed.AsSpan(0, embd).CopyTo(mixed.AsSpan(t * embd, embd));
                     _inject.AsSpan(0, _hc).CopyTo(inj.AsSpan(t * _hc, _hc));
 
@@ -1730,8 +1736,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                     inj.AsSpan(t * _hc, _hc).CopyTo(_inject);
                     Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
 
-                    Qwen4ExpGatedResidual.Mix(_resHc, AsFloatSpan(layer.HcFfnNorm), AsFloatSpan(layer.HcFfnDown),
-                        AsFloatSpan(layer.HcFfnUp), AsFloatSpan(layer.HcFfnInject), _mixed, _inject, _hc, _embedDim, _hcLowRank, _eps);
+                    HcMix(_resHc, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
                     ExecuteMoe(layer, _mixed, _blockOut);
                     Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
 

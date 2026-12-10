@@ -334,18 +334,7 @@ public static class Qwen4ExpGatedResidual
         {
             // 1. Grouped RMSNorm: each stream c in [0, hc-1] is independently normalized over embedDim,
             // then elementwise multiplied by wNorm[c * embedDim .. (c+1)*embedDim - 1].
-            for (int c = 0; c < hc; c++)
-            {
-                var xc = x.Slice(c * embedDim, embedDim);
-                var wc = wNorm.Slice(c * embedDim, embedDim);
-                var xnc = xn.Slice(c * embedDim, embedDim);
-
-                float sumSq = TensorPrimitives.SumOfSquares(xc);
-                float invRms = 1.0f / MathF.Sqrt(sumSq / embedDim + eps);
-
-                TensorPrimitives.Multiply(xc, invRms, xnc);
-                TensorPrimitives.Multiply(xnc, wc, xnc);
-            }
+            GroupedNorm(x, wNorm, xn, hc, embedDim, eps);
 
             // 2. Low-rank bottleneck down-projection: lo = SiLU(wDown * xn * (1.0f / hc))
             Span<float> lo = stackalloc float[hcLowRank <= 512 ? hcLowRank : 0];
@@ -400,6 +389,94 @@ public static class Qwen4ExpGatedResidual
         {
             if (rentedXn != null) System.Buffers.ArrayPool<float>.Shared.Return(rentedXn);
         }
+    }
+
+    /// <summary>Grouped RMSNorm of the HC mix: each stream normalised over embedDim, then scaled by its gamma slice.</summary>
+    public static void GroupedNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> wNorm, Span<float> xn, int hc, int embedDim, float eps)
+    {
+        for (int c = 0; c < hc; c++)
+        {
+            var xc = x.Slice(c * embedDim, embedDim);
+            var wc = wNorm.Slice(c * embedDim, embedDim);
+            var xnc = xn.Slice(c * embedDim, embedDim);
+
+            float sumSq = TensorPrimitives.SumOfSquares(xc);
+            float invRms = 1.0f / MathF.Sqrt(sumSq / embedDim + eps);
+
+            TensorPrimitives.Multiply(xc, invRms, xnc);
+            TensorPrimitives.Multiply(xnc, wc, xnc);
+        }
+    }
+
+    /// <summary>
+    /// The HC mix on the stored weights (Q8_0 or BF16), with the activation rounded as ggml does for that weight type:
+    /// Q8_0 blocks for Q8_0 (inside <see cref="SimdKernels.MatVecQ8_0"/>), BF16 for BF16. Reads 2-4x fewer bytes than
+    /// <see cref="Mix"/>, which works on F32 copies of the weights. <paramref name="inject"/> is the raw dot, as in Mix.
+    /// Scratch: <paramref name="xn"/> and <paramref name="gate"/> hc*embedDim, <paramref name="lo"/> hcLowRank,
+    /// <paramref name="rounded"/> hc*embedDim.
+    /// </summary>
+    public static unsafe void MixStored(
+        ReadOnlySpan<float> x, ReadOnlySpan<float> wNorm,
+        byte* down, DType downType, byte* up, DType upType, byte* inj, DType injType,
+        Span<float> mixed, Span<float> inject, int hc, int embedDim, int hcLowRank, float eps,
+        Span<float> xn, Span<float> lo, Span<float> gate, Span<float> rounded)
+    {
+        int hcDim = hc * embedDim;
+        GroupedNorm(x, wNorm, xn, hc, embedDim, eps);
+
+        StoredMatVec(down, downType, xn, lo.Slice(0, hcLowRank), hcLowRank, hcDim, rounded);
+        float invHc = 1.0f / hc;
+        for (int r = 0; r < hcLowRank; r++)
+        {
+            float dot = lo[r] * invHc;
+            lo[r] = dot * (1.0f / (1.0f + MathF.Exp(-dot)));
+        }
+
+        StoredMatVec(up, upType, lo.Slice(0, hcLowRank), gate.Slice(0, hcDim), hcDim, hcLowRank, rounded);
+        if (mixed.Length > embedDim) mixed.Slice(embedDim).Clear();
+        for (int i = 0; i < embedDim; i++)
+        {
+            float acc = 0f;
+            for (int c = 0; c < hc; c++)
+            {
+                int k = c * embedDim + i;
+                acc += xn[k] * (1.0f / (1.0f + MathF.Exp(-gate[k]))) * invHc;
+            }
+            mixed[i] = acc;
+        }
+
+        if (inj != null && !inject.IsEmpty)
+            StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
+    }
+
+    /// <summary>True when <see cref="MixStored"/> handles this weight type.</summary>
+    public static bool IsStoredMixType(DType t) => t is DType.Q8_0 or DType.BFloat16;
+
+    private static unsafe void StoredMatVec(byte* w, DType type, ReadOnlySpan<float> input, Span<float> output, int rows, int cols, Span<float> scratch)
+    {
+        fixed (float* pOut = output)
+        {
+            if (type == DType.BFloat16)
+            {
+                // ggml converts the activation to BF16 for a BF16 matmul (vec_dot_type), round to nearest even.
+                var r = scratch.Slice(0, cols);
+                for (int i = 0; i < cols; i++) r[i] = RoundToBf16(input[i]);
+                fixed (float* pIn = r) SimdKernels.MatVecBF16(pOut, w, pIn, rows, cols);
+            }
+            else
+            {
+                fixed (float* pIn = input) SimdKernels.MatVecQ8_0(pOut, w, pIn, rows, cols);
+            }
+        }
+    }
+
+    /// <summary>fp32 -> bf16 -> fp32 with ggml_compute_fp32_to_bf16's rounding (nearest even, NaN kept quiet).</summary>
+    public static float RoundToBf16(float f)
+    {
+        uint u = BitConverter.SingleToUInt32Bits(f);
+        if ((u & 0x7fffffff) > 0x7f800000) return BitConverter.UInt32BitsToSingle(((u >> 16) | 64) << 16);
+        uint h = (u + (0x7fff + ((u >> 16) & 1))) >> 16;
+        return BitConverter.UInt32BitsToSingle(h << 16);
     }
 
     private static readonly ParallelOptions s_parallel = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };

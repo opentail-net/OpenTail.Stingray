@@ -51,11 +51,16 @@ The cold run showed PLE at 164 ms per token. That cost is page faults on the n-g
   summation order, so the result stays bit-identical (unit test `GatedResidual_Mix_Parallel_IsBitIdenticalToSerialReference`).
   Measured, two warm runs each: prefill 6.2 -> 7.1/7.2 tok/s, decode 6.2 -> 7.3/7.3 tok/s, HC mix 60.7 -> 38.3 ms per
   token, output md5 unchanged. Decode is now ahead of llama.cpp's 6.67.
-- [ ] HC mix numerics (found while reading it): `RoundActivations` rounds the activation to the Q8 grid for every
-  HC tensor, but `hc_ffn_*` and `output_hc_*` are BF16, where ggml converts the activation to BF16 instead. Check
-  against llama.cpp's BF16 path before changing it.
-- [ ] HC mix, next step: read the Q8_0/BF16 weights directly instead of their F32 copies (4x and 2x less traffic).
-  This changes numerics slightly; gate it on the perplexity check.
+- [x] HC mix numerics: `RoundActivations` rounded to the Q8 grid for every HC tensor, including the BF16 ones.
+  The stored-weight path fixed this.
+- [x] HC mix on the stored Q8_0/BF16 weights (`Qwen4ExpGatedResidual.MixStored`), with the activation rounded as
+  ggml does per weight type: Q8_0 blocks for Q8_0, BF16 for BF16. `STINGRAY_Q4E_HC_F32=1` restores the F32 path
+  for A/B runs. Warm run: prefill 7.8 tok/s, decode 8.1 tok/s, HC mix 38.3 -> 22.7 ms per token.
+  This also closed the accuracy gap. On the same 255 targets, with 0 token mismatches, llama.cpp scores 4.7630,
+  Stingray before this change 4.8705 and Stingray now **4.7517** (mean per-token NLL difference -0.0024, median 0).
+  The old path rounded the activations of the BF16 `hc_ffn_*` / `output_hc_*` matmuls to the Q8 grid. Greedy text
+  changes slightly: one word in the thinking, and the plan list diverges at line 8.
+  New baseline md5 `876fcc5353b78e4df50adcbb206c8a42`.
 - [ ] Batched prefill: run the layers layer-major over the whole prompt, as `ForwardImageChunk` does. Batch the
   HC mixes, the GDN/QSA projections and the shared expert as matmuls, and the routed experts through
   `MoeBatchedExperts`. The GDN recurrence and QSA attention stay per token. This is the main prefill gap (8x).

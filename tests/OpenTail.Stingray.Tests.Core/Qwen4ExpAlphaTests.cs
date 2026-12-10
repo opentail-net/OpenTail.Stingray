@@ -129,6 +129,90 @@ public class Qwen4ExpAlphaTests
     }
 
     /// <summary>
+    /// <see cref="Qwen4ExpGatedResidual.MixStored"/> runs the HC mix on the stored Q8_0/BF16 weights. Against
+    /// <see cref="Qwen4ExpGatedResidual.Mix"/> on the same weights dequantised, the only differences are the activation
+    /// rounding (Q8 vs BF16 grid) and summation order, so outputs agree to about 1e-2 relative.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public unsafe void GatedResidual_MixStored_MatchesF32Mix(bool q8)
+    {
+        const int hc = 4, embedDim = 256, hcLowRank = 64;
+        int hcDim = hc * embedDim;
+        var rng = new Random(7);
+        float[] Rand(int n, float s) { var a = new float[n]; for (int i = 0; i < n; i++) a[i] = (float)(rng.NextDouble() * 2 - 1) * s; return a; }
+        float[] x = Rand(hcDim, 3f), wNorm = Rand(hcDim, 1f);
+        float[] down = Rand((hcLowRank + hc) * hcDim, 0.05f), up = Rand(hcDim * hcLowRank, 0.2f);
+
+        byte[] Encode(float[] w, out float[] deq)
+        {
+            deq = new float[w.Length];
+            if (!q8)
+            {
+                var b = new byte[w.Length * 2];
+                for (int i = 0; i < w.Length; i++)
+                {
+                    float r = Qwen4ExpGatedResidual.RoundToBf16(w[i]);
+                    deq[i] = r;
+                    BitConverter.TryWriteBytes(b.AsSpan(i * 2), (ushort)(BitConverter.SingleToUInt32Bits(r) >> 16));
+                }
+                return b;
+            }
+            var q = new byte[w.Length / 32 * 34];
+            for (int blk = 0; blk < w.Length / 32; blk++)
+            {
+                float amax = 0f;
+                for (int i = 0; i < 32; i++) amax = MathF.Max(amax, MathF.Abs(w[blk * 32 + i]));
+                Half dh = (Half)(amax / 127f);
+                float d = (float)dh;
+                BitConverter.TryWriteBytes(q.AsSpan(blk * 34), dh);
+                for (int i = 0; i < 32; i++)
+                {
+                    sbyte v = d == 0 ? (sbyte)0 : (sbyte)Math.Clamp(MathF.Round(w[blk * 32 + i] / d), -127, 127);
+                    q[blk * 34 + 2 + i] = (byte)v;
+                    deq[blk * 32 + i] = v * d;
+                }
+            }
+            return q;
+        }
+
+        byte[] downQ = Encode(down, out var downF), upQ = Encode(up, out var upF);
+        var dt = q8 ? OpenTail.Stingray.Core.DType.Q8_0 : OpenTail.Stingray.Core.DType.BFloat16;
+        int downRowBytes = downQ.Length / (hcLowRank + hc);
+
+        float[] mixedRef = new float[embedDim], injectRef = new float[hc];
+        Qwen4ExpGatedResidual.Mix(x, wNorm, downF.AsSpan(0, hcLowRank * hcDim), upF, downF.AsSpan(hcLowRank * hcDim),
+            mixedRef, injectRef, hc, embedDim, hcLowRank, 1e-6f);
+
+        float[] mixed = new float[embedDim], inject = new float[hc];
+        fixed (byte* pd = downQ, pu = upQ)
+        {
+            Qwen4ExpGatedResidual.MixStored(x, wNorm, pd, dt, pu, dt, pd + (long)hcLowRank * downRowBytes, dt,
+                mixed, inject, hc, embedDim, hcLowRank, 1e-6f,
+                new float[hcDim], new float[hcLowRank], new float[hcDim], new float[hcDim]);
+        }
+
+        double num = 0, den = 0;
+        for (int i = 0; i < embedDim; i++) { num += Math.Pow(mixed[i] - mixedRef[i], 2); den += Math.Pow(mixedRef[i], 2); }
+        Assert.True(Math.Sqrt(num / den) < 1e-2, $"mixed relRMS {Math.Sqrt(num / den):E3}");
+        // inject is a short dot product, so check it exactly: the dequantised row times the activation rounded the way
+        // ggml rounds it for this weight type (Q8 blocks or BF16). Mix rounds to Q8 for every type, so it is no reference here.
+        var xn = new float[hcDim];
+        Qwen4ExpGatedResidual.GroupedNorm(x, wNorm, xn, hc, embedDim, 1e-6f);
+        var act = (float[])xn.Clone();
+        if (q8) Qwen4ExpGatedResidual.RoundToQ8Blocks(act);
+        else for (int i = 0; i < act.Length; i++) act[i] = Qwen4ExpGatedResidual.RoundToBf16(act[i]);
+        for (int c = 0; c < hc; c++)
+        {
+            var row = downF.AsSpan((hcLowRank + c) * hcDim, hcDim);
+            double exp = 0, mag = 0;
+            for (int i = 0; i < hcDim; i++) { exp += (double)row[i] * act[i]; mag += Math.Abs((double)row[i] * act[i]); }
+            Assert.True(Math.Abs(inject[c] - exp) <= 1e-4 * mag, $"inject[{c}] {inject[c]} vs exact {exp} (sum |terms| {mag})");
+        }
+    }
+
+    /// <summary>
     /// The HC mix runs its low-rank projections across threads. Pins it bit for bit to the serial algorithm it
     /// replaced (2026-12-10), at the real Qwen4-35B-A3B shape: 4 streams of 2048, low rank 256.
     /// </summary>
