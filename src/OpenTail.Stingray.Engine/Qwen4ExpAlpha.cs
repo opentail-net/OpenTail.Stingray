@@ -464,8 +464,11 @@ public static class Qwen4ExpGatedResidual
         float[] xn, float[] lo, float[] gate, float[] rounded)
     {
         int hcDim = hc * embedDim;
-        for (int t = 0; t < tokens; t++)
-            GroupedNorm(x.AsSpan(t * hcDim, hcDim), wNorm, xn.AsSpan(t * hcDim, hcDim), hc, embedDim, eps);
+        // Per-token stages run as one parallel pass over the tokens (not one dispatch per token); each token's arithmetic
+        // is the serial code's, so results are unchanged.
+        float[] wn = wNorm.ToArray();
+        Parallel.For(0, tokens, s_parallel, t =>
+            GroupedNorm(x.AsSpan(t * hcDim, hcDim), wn, xn.AsSpan(t * hcDim, hcDim), hc, embedDim, eps));
 
         StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded);
         float invHc = 1.0f / hc;
@@ -473,8 +476,8 @@ public static class Qwen4ExpGatedResidual
             ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc);
 
         StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
-        for (int t = 0; t < tokens; t++)
-            GatedCollapse(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc);
+        Parallel.For(0, tokens, s_parallel, t =>
+            GatedCollapseSerial(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc));
 
         if (inj != null && inject != null)
             StoredMatVecMulti(inj, injType, xn, inject, tokens, hc, hcDim, rounded);
@@ -494,6 +497,21 @@ public static class Qwen4ExpGatedResidual
     /// mixed[i] = sum over streams c (in order) of xn[c, i] * sigmoid(gate[c, i]) * invHc. Split over i across threads
     /// (hc * embedDim exps per call, 80 calls per decode token); each output is computed exactly as serially.
     /// </summary>
+    /// <summary><see cref="GatedCollapse"/> on the calling thread, for callers that parallelise over tokens.</summary>
+    private static void GatedCollapseSerial(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
+    {
+        for (int i = 0; i < embedDim; i++)
+        {
+            float acc = 0f;
+            for (int c = 0; c < hc; c++)
+            {
+                int k = c * embedDim + i;
+                acc += xn[k] * (1.0f / (1.0f + MathF.Exp(-gate[k]))) * invHc;
+            }
+            mixed[i] = acc;
+        }
+    }
+
     private static unsafe void GatedCollapse(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
     {
         fixed (float* pxn = xn, pg = gate, pm = mixed)
