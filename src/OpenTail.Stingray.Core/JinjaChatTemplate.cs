@@ -209,6 +209,9 @@ public sealed class JinjaChatTemplate
         //   trim_blocks=True   — strip a single \n immediately after {% ... %} or {# ... #}
         //   lstrip_blocks=True — strip leading horizontal whitespace before {% %} on a line
         // Plus the explicit Jinja whitespace controls: {%- / -%}, {{- / -}}, {#- / -#}.
+        // lstrip_blocks decides "start of line" on the source text: a trim_blocks strip of the previous tag's newline must
+        // not make a same-line `}} {% x %}` look like a line start (it dropped that space until 2026-12-11).
+        var original = tokens.Select(t => t.Content).ToArray();
         for (int i = 0; i < tokens.Count; i++)
         {
             var tok = tokens[i];
@@ -226,11 +229,17 @@ public sealed class JinjaChatTemplate
                      && i > 0 && tokens[i - 1].Kind == TokenKind.Text)
             {
                 var prev = tokens[i - 1];
-                string c = prev.Content;
-                int n = c.Length;
-                while (n > 0 && (c[n - 1] == ' ' || c[n - 1] == '\t')) n--;
-                if (n < c.Length && (n == 0 || c[n - 1] == '\n'))
+                string src0 = original[i - 1];
+                int m = src0.Length;
+                while (m > 0 && (src0[m - 1] == ' ' || src0[m - 1] == '\t')) m--;
+                bool lineStart = m < src0.Length && (m == 0 ? i - 1 == 0 : src0[m - 1] == '\n');
+                if (lineStart)
+                {
+                    string c = prev.Content;
+                    int n = c.Length;
+                    while (n > 0 && (c[n - 1] == ' ' || c[n - 1] == '\t')) n--;
                     tokens[i - 1] = prev with { Content = c[..n] };
+                }
             }
 
             // Right strip — explicit `-%}` strips ALL leading whitespace (incl. newlines).

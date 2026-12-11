@@ -208,8 +208,10 @@ Owner asked whether Stingray covers everything Qwen4 can do; speed work paused f
   preset) now apply to every sampler the user did not set, as llama.cpp does (`ModelSamplingDefaults`). CLI: flags
   not on the command line; server: `Sampling` values still at built-in defaults (`Sampling.UseModelDefaults`, default
   true). The card's non-thinking preset (temp 0.7, top_p 0.8, presence penalty 1.5) is not in the file; clients set it.
-- [ ] Jinja whitespace: `{{ x }} {% endfor %}` drops the space before the block tag (seen in a unit test). Not
-  hit by the Qwen4 template (renders matched llama.cpp). Check against llama.cpp's engine before changing.
+- [x] Jinja whitespace: `{{ x }} {% endfor %}` dropped the space before the block tag, because a whitespace-only
+  text between two tags was taken for a line start. lstrip_blocks now decides on the source text (start of line or
+  of the template), as Python Jinja does (`JinjaLstripBlocksTests`). The 8 Qwen4 renders still match llama.cpp
+  byte for byte; template tests 101, Cli 785, Server.Fast 724, all 0 failed.
 - [x] Long context, needle test (a fact planted mid-document, asked at the end; --no-thinking, temperature 0):
   - 8,201 tokens: both engines answer "The vault access code is **48213**, and the vault is behind the **blue door**."
     (identical text). Stingray prefill 29.7, decode 7.7 tok/s, peak working set about 21 GB; llama.cpp 52.4 / 9.8.
