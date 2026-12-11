@@ -133,6 +133,60 @@ public static unsafe class MultiTokenMatVec
         }
     }
 
+    /// <summary>
+    /// <c>outputs[i] = weights[i] * inputs[i]</c> for <paramref name="count"/> matrices of one shape and type, with the row
+    /// blocks of all of them in one parallel pass. Each output is bit-identical to <see cref="SimdKernels.MatVec"/> on that
+    /// matrix. A decode step's MoE experts are many 0.6 MB matvecs: in isolation (tools/kernel-bench-cs moe-decode) one pass
+    /// over all of them read 33.5 GB/s against 22 GB/s for one matvec at a time; 32-row blocks beat 16 and 64.
+    /// </summary>
+    public static void MatVecMany(float** outputs, byte** weights, float** inputs, int count, int rows, int cols, DType dtype, int rowBlock = 32)
+    {
+        if (count <= 0) return;
+        if (!Blockable(dtype, cols) || (rowBlock & 1) != 0)
+        {
+            for (int i = 0; i < count; i++)
+                SimdKernels.MatVec(outputs[i], weights[i], inputs[i], rows, cols, dtype);
+            return;
+        }
+
+        int scratchPerItem = dtype switch
+        {
+            DType.Q8_0 => SimdKernels.Q8_0ScratchBytes(cols),
+            DType.Q4_K => SimdKernels.Q8KSScratchBytes(cols),
+            DType.Q6_K => SimdKernels.Q8KScratchBytes(cols),
+            _ => 0,
+        };
+        byte* scratch = null;
+        if (scratchPerItem > 0)
+        {
+            scratch = (byte*)NativeMemory.AlignedAlloc((nuint)((long)count * scratchPerItem), 64);
+            if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
+        }
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                byte* s = scratch + (long)i * scratchPerItem;
+                if (dtype == DType.Q8_0) SimdKernels.QuantizeRowToQ8_0(inputs[i], cols, s);
+                else if (dtype == DType.Q4_K) SimdKernels.QuantizeRowToQ8KS(inputs[i], cols, s);
+                else if (dtype == DType.Q6_K) SimdKernels.QuantizeRowToQ8K(inputs[i], cols, s);
+            }
+            bool q4ParallelBranch = rows >= MinRowsForParallel
+                && Math.Min(SimdKernels.ParallelOpts.MaxDegreeOfParallelism, (rows + 63) / 64) > 1;
+            int blocks = (rows + rowBlock - 1) / rowBlock;
+            SimdKernels.KernelFor(0, count * blocks, j =>
+            {
+                int i = j / blocks;
+                RunBlock(dtype, outputs[i], weights[i], scratch + (long)i * scratchPerItem, inputs[i], 1, rows, cols,
+                    j - i * blocks, q4ParallelBranch, rowBlock);
+            });
+        }
+        finally
+        {
+            if (scratch != null) NativeMemory.AlignedFree(scratch);
+        }
+    }
+
     private static bool Blockable(DType dtype, int cols) => dtype switch
     {
         DType.Q8_0 => true,
@@ -143,10 +197,10 @@ public static unsafe class MultiTokenMatVec
     };
 
     private static void RunBlock(DType dtype, float* output, byte* weights, byte* scratch, float* input,
-        int tokens, int rows, int cols, int block, bool q4ParallelBranch)
+        int tokens, int rows, int cols, int block, bool q4ParallelBranch, int rowBlock = RowBlock)
     {
-        int r0 = block * RowBlock;
-        int r1 = Math.Min(rows, r0 + RowBlock);
+        int r0 = block * rowBlock;
+        int r1 = Math.Min(rows, r0 + rowBlock);
         switch (dtype)
         {
             case DType.Q8_0:

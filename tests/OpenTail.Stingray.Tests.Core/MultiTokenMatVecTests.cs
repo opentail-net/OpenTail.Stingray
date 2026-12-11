@@ -90,6 +90,61 @@ public unsafe class MultiTokenMatVecTests
         }
     }
 
+    /// <summary><see cref="MultiTokenMatVec.MatVecMany"/>: several matrices, one input each, bit-identical to per-matrix MatVec.</summary>
+    [Theory]
+    [InlineData(DType.Q8_0, 512, 2048, 32)]
+    [InlineData(DType.Q4_K, 512, 2048, 32)]
+    [InlineData(DType.Q4_K, 2048, 512, 32)]
+    [InlineData(DType.Q4_K, 7, 256, 32)]
+    [InlineData(DType.Q4_K, 513, 2048, 16)]
+    [InlineData(DType.Q6_K, 512, 2048, 32)]
+    [InlineData(DType.BFloat16, 64, 2048, 32)]
+    public void MatVecMany_MatchesPerMatrixMatVecBitForBit(DType dtype, int rows, int cols, int rowBlock)
+    {
+        const int count = 5;
+        var rng = new Random(77 + (int)dtype + rows);
+        var weights = new byte[count][];
+        var inputs = new float[count][];
+        for (int i = 0; i < count; i++)
+        {
+            weights[i] = BuildWeights(dtype, rows, cols, rng);
+            inputs[i] = new float[cols];
+            for (int j = 0; j < cols; j++) inputs[i][j] = Uniform(rng, -2f, 2f);
+        }
+
+        var expected = new float[count * rows];
+        var actual = new float[count * rows];
+        var handles = new System.Runtime.InteropServices.GCHandle[2 * count];
+        try
+        {
+            float** outs = stackalloc float*[count];
+            byte** ws = stackalloc byte*[count];
+            float** ins = stackalloc float*[count];
+            fixed (float* e = expected, a = actual)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    handles[2 * i] = System.Runtime.InteropServices.GCHandle.Alloc(weights[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                    handles[2 * i + 1] = System.Runtime.InteropServices.GCHandle.Alloc(inputs[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                    ws[i] = (byte*)handles[2 * i].AddrOfPinnedObject();
+                    ins[i] = (float*)handles[2 * i + 1].AddrOfPinnedObject();
+                    outs[i] = a + (long)i * rows;
+                    SimdKernels.MatVec(e + (long)i * rows, ws[i], ins[i], rows, cols, dtype);
+                }
+                MultiTokenMatVec.MatVecMany(outs, ws, ins, count, rows, cols, dtype, rowBlock);
+            }
+        }
+        finally
+        {
+            foreach (var h in handles) if (h.IsAllocated) h.Free();
+        }
+
+        Assert.True(Array.Exists(expected, v => v != 0f), "expected output is all zeros");
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(actual[i]),
+                $"{dtype} rows={rows} cols={cols}: item {i / rows} row {i % rows}: MatVec {expected[i]} vs MatVecMany {actual[i]}");
+    }
+
     private static float Uniform(Random rng, float lo, float hi) => lo + rng.NextSingle() * (hi - lo);
 
     private static void WriteHalf(byte[] buf, int offset, Half value) =>

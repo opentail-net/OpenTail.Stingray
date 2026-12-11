@@ -96,7 +96,24 @@ ahead of llama.cpp are withdrawn.
   routed MoE 21.3, GDN mixer 14.6, HC mix 11.8, QSA 7.0, shared 2.2. Next: 8-token Q4_K kernel
   (`DotQ4K_Q8KS_8In`, check its bit-identity test first), Q6_K experts (bartowski has some) in MultiTokenMatVec,
   and tiling the token loop inside row blocks for the routed experts.
-- [ ] Decode, remaining gap (10.4 tok/s for llama.cpp at -t 12, about 7.9 for Stingray). Measure on a quiet machine first.
+- [x] MultiTokenMatVec: Q6_K and the 8-token Q4_K dot (d4c07bf3). Prefill 21.0 / 20.5 tok/s, text unchanged.
+- [x] QSA attention heads in parallel; score rows moved off the stack, which also fixes a stack overflow at long
+  context (4c13d607). QSA attention 5.5 -> 2.4 ms per token; decode 8.0 -> 8.6-8.8 tok/s; text unchanged.
+- [ ] Decode, remaining gap (llama.cpp 10.4 tok/s at -t 12). Decode-heavy profile (39-token prompt, 200 generated,
+  about 105 ms per token): routed experts 29.5 (about 1 G Q4_K weights per token, compute-bound in the Q4_K x Q8KS
+  dot: 8 float FMAs per 256-value block against ggml's one), GDN 31 (about 1 GB of Q8_0 per token, near
+  bandwidth), HC mix 17.5, logits 10.7, QSA 10, shared 4.
+  - [x] Owner decision made into a setting (rule 2026-12-10): `STINGRAY_Q4E_Q4K_Q8K=1` gives Q4_K matvecs with
+    ggml's Q8_K activation (`Q4KQ8KKernels`, an instruction-for-instruction port of ggml_vec_dot_q4_K_q8_K).
+    Speed shows no difference from the default Q8_KS (decode 8.0-8.1 against 8.2), so the default stays Q8_KS.
+    So the routed experts are not limited by the per-32 float FMAs, and the cause of their ~29 ms is still open.
+    - [ ] Its perplexity on the fixed model (after b81ce026) is not measured yet.
+  - [x] HC mix: GatedCollapse split across threads, bit-identical (default text unchanged).
+- [x] **Accuracy bug on the bartowski file, fixed (b81ce026).** Stingray ran the in-file MTP block (blk.40,
+  block_count 41, nextn_predict_layers 1) as a 41st trunk layer. Perplexity was 13.69 against llama.cpp's 4.7031.
+  After the fix (trunk = block_count - nextn_predict_layers, as llama.cpp's n_layer()) it is 4.7136, with 0 token
+  mismatches and a median per-token difference of 0. Earlier bartowski Stingray timings therefore ran one layer
+  too many. After the fix, -t 12: prefill 23.3 / 22.1, decode 8.7 / 8.5 tok/s.
 - [ ] GDN mixer and routed MoE decode: profile the parts (projection matvecs against the recurrence and scalar
   loops) before changing anything.
 - [ ] Jinja: the chat template uses the `sort` filter, which Stingray passes through unchanged (warning at load).

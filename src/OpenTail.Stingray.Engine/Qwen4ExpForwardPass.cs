@@ -1213,6 +1213,13 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             DumpInts(Path.Combine(_dumpDir!, $"ffn_moe_topk_{il}.bin"), topIdx);
         }
 
+        if (MoeGrouped && !ExpertF32Experiment && !Q4KQ8K)
+        {
+            RoutedExpertsGrouped(layer, input, output, topIdx, topW, interDim, hasSeparate, downExps);
+            Prof.Add(Prof.Experts, ref rt);
+            return;
+        }
+
         Span<float> gate = _moeGateScratch.AsSpan(0, interDim);
         Span<float> up = _moeUpScratch.AsSpan(0, interDim);
         Span<float> down = _moeDownScratch;
@@ -1239,6 +1246,71 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             TensorPrimitives.MultiplyAdd(down, topW[k], output, output);
         }
         Prof.Add(Prof.Experts, ref rt);
+    }
+
+    // STINGRAY_Q4E_MOE_GROUPED=0 runs a decode token's experts one matvec at a time (A/B runs).
+    private static readonly bool MoeGrouped = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MOE_GROUPED") != "0";
+    private float[]? _moeGateAll, _moeUpAll, _moeDownAll;
+
+    /// <summary>
+    /// A decode token's top-k experts in two or three parallel passes (all gates and ups, then all downs) through
+    /// <see cref="MultiTokenMatVec.MatVecMany"/>, instead of three passes per expert. Each matvec uses the same per-row dots
+    /// as <see cref="ExpertMatVec"/> and the outputs are added in top-k order, so the result is bit-identical.
+    /// </summary>
+    private void RoutedExpertsGrouped(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output,
+        ReadOnlySpan<int> topIdx, ReadOnlySpan<float> topW, int interDim, bool hasSeparate, Qwen4ExpTensorRef downExps)
+    {
+        int topK = topIdx.Length;
+        int E = _embedDim;
+        EnsureLm(ref _moeGateAll, topK * interDim);
+        EnsureLm(ref _moeUpAll, topK * interDim);
+        EnsureLm(ref _moeDownAll, topK * E);
+        var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
+        var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
+        int upOffset = hasSeparate ? 0 : interDim;
+
+        float** outs = stackalloc float*[2 * topK];
+        byte** ws = stackalloc byte*[2 * topK];
+        float** ins = stackalloc float*[2 * topK];
+        fixed (float* pIn = input, pGate = _moeGateAll, pUp = _moeUpAll, pDown = _moeDownAll)
+        {
+            for (int k = 0; k < topK; k++)
+            {
+                outs[k] = pGate + (long)k * interDim; ws[k] = ExpertRowPtr(gateW, topIdx[k], 0); ins[k] = pIn;
+                outs[topK + k] = pUp + (long)k * interDim; ws[topK + k] = ExpertRowPtr(upW, topIdx[k], upOffset); ins[topK + k] = pIn;
+            }
+            if (gateW.DType == upW.DType)
+                MultiTokenMatVec.MatVecMany(outs, ws, ins, 2 * topK, interDim, E, gateW.DType);
+            else
+            {
+                MultiTokenMatVec.MatVecMany(outs, ws, ins, topK, interDim, E, gateW.DType);
+                MultiTokenMatVec.MatVecMany(outs + topK, ws + topK, ins + topK, topK, interDim, E, upW.DType);
+            }
+
+            for (int i = 0; i < topK * interDim; i++)
+            {
+                float g = pGate[i];
+                pGate[i] = (g / (1.0f + MathF.Exp(-g))) * pUp[i];
+            }
+
+            for (int k = 0; k < topK; k++)
+            {
+                outs[k] = pDown + (long)k * E; ws[k] = ExpertRowPtr(downExps, topIdx[k], 0); ins[k] = pGate + (long)k * interDim;
+            }
+            MultiTokenMatVec.MatVecMany(outs, ws, ins, topK, E, interDim, downExps.DType);
+        }
+
+        for (int k = 0; k < topK; k++)
+            TensorPrimitives.MultiplyAdd(_moeDownAll.AsSpan(k * E, E), topW[k], output, output);
+    }
+
+    /// <summary>Pointer to row <paramref name="rowOffset"/> of expert <paramref name="expert"/> in a stacked [in, out, experts] tensor.</summary>
+    private static byte* ExpertRowPtr(Qwen4ExpTensorRef tensor, int expert, int rowOffset)
+    {
+        int inDim = (int)tensor.Info.Dimensions[0];
+        int totalRows = (int)tensor.Info.Dimensions[1];
+        long bytesPerRow = (long)(inDim / DTypeInfo.BlockSize(tensor.DType)) * DTypeInfo.BytesPerBlock(tensor.DType);
+        return tensor.DataPtr + ((long)expert * totalRows + rowOffset) * bytesPerRow;
     }
 
     /// <summary>Row-sliced matvec into expert <paramref name="expert"/> of a stacked [in, out, experts] tensor.</summary>
