@@ -231,6 +231,15 @@ llama.cpp's real Q4_K is somewhat faster than shown. ms per prompt token at 512 
   Profile (ms per token): experts 8.4, mixer projections 5.0, mixer core 3.9, HC 3.3, shared 1.0, PLE 0.6.
 - [ ] Next leads: Q4_K expert kernel (1.4x llama.cpp unrepacked; gates are a third of expert work), HC (3.3 vs
   ~2), the remaining expert skew cost, decode.
+  - HC prefill split (temporary timers, 80 mixes, ms per token): down+inject matmul 1.19 (llama.cpp 0.86), up 0.95
+    (0.93), gated collapse 0.43, grouped norm 0.25. Tried, no gain, reverted: splitting small matrices into twice as
+    many token groups (down unchanged at 733-769 ms).
+- [ ] **Decode (owner, 2026-12-11: "the one thing that really matters").** Start here next time. 9.5-9.9 tok/s at
+  15ab41e7 (39-token prompt, 200 generated, -t 12, quiet machine; text md5 301da1b5) against llama.cpp 10.4 (measured
+  earlier, slower machine state; re-measure both interleaved). Profile, ms per token: GDN mixer 29.3, routed
+  experts 24.7 (router 2.2), HC mix 12.3, logits 10.8, QSA 8.7 (proj 4.5, out 2.0, attend 1.7), shared 4.0, PLE 2.7.
+  Decode reads about 1 GB per token at about 40 GB/s; the experts (about 25 GB/s) and the HC mix are the stages
+  clearly below memory speed. GDN and logits are near it.
 
 ## Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
 
