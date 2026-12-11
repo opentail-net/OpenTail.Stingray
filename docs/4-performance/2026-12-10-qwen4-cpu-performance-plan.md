@@ -129,6 +129,12 @@ ahead of llama.cpp are withdrawn.
   sharing `GdnHeadStep` with the per-token kernel), one dispatch per layer per chunk instead of one per token.
   Bit-identical (unit test on outputs and final state; real text unchanged, and token prefill = layer-major prefill).
   GDN prefill stage 13.8 -> 11.6 ms per token.
+- [x] Tried, no gain, not kept: shared-expert gate and up in one `MatVecMany` pass (shared stage 4.4-4.55 ms per token
+  both ways, decode unchanged).
+- [ ] Remaining gap after this round (bartowski, -t 12): prefill 22-28 against 60 tok/s, decode 9.2-9.6 against 10.4.
+  Prefill is compute-bound in the per-row dot kernels: a register-tiled multi-row x multi-token kernel, with the same
+  per-output operation order (bit-identical), is the next big item. Decode: the experts (~23 ms, ~25 GB/s) and the HC
+  mix (~14 ms, ~24 GB/s) are the only stages clearly below memory speed.
 - [x] Prefill chunk default 128 -> 512. On a 620-token prompt: 128 gives 24.2 / 26.2 tok/s, 512 gives 27.8-28.2, 1024
   gives 29.1 / 29.3, with identical text. Larger chunks give each routed expert more tokens per pass.
 - [x] **Accuracy bug on the bartowski file, fixed (b81ce026).** Stingray ran the in-file MTP block (blk.40,
