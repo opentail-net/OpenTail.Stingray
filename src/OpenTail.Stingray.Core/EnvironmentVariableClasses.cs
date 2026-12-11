@@ -26,6 +26,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_Q4E_HC_F32"] = "experimental",
         ["STINGRAY_Q4E_Q4K_Q8K"] = "experimental",
         ["STINGRAY_Q4E_MTP_AUTO"] = "experimental",
+        ["STINGRAY_Q4E_QSA_COMPACT"] = "experimental",
         ["STINGRAY_Q4E_MOE_GROUPED"] = "expert",
         ["STINGRAY_Q4E_MOE_GROUPS"] = "expert",
         ["STINGRAY_Q4E_QSA_CHUNK"] = "expert",

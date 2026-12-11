@@ -92,7 +92,16 @@ chunk gives most experts 1-16 tokens, and our Q4_K x Q8KS kernel drops to 56 G m
 - [ ] A4 Expert scheduling: order the expert calls largest-first and split a large expert's tokens across threads, so
   the 1-136-token skew does not leave threads idle at the end of a layer. Bit-identical (per-token results do not
   depend on grouping). Why: A1's histogram shows the skew; measure idle time with the sub-timers.
-- [ ] A5 Repacked Q4_K (owner said "do that", 2026-12-11; built as a setting, default off): interleave 8 rows of Q4_K
+- [x] Q8_K activation on the prefill experts (owner: build opt-in options with a perplexity check, 2026-12-11).
+  `STINGRAY_Q4E_Q4K_Q8K=1` now also reaches `MultiTokenMatVec.MatVecGroups` (`q4kQ8k`), so prefill and decode use the
+  same Q4_K numerics under the switch. Kernel bench, real weights, 256 experts: gate 254-269 against 199-202 GMAC/s at
+  8-32 tokens per expert (16.9 ms at 16 tokens, llama.cpp 16.0). In the model, 620-token prompt, 7 interleaved rounds:
+  no measurable gain (on 47.9-52.1, off 49.5-53.0 tok/s): the gate is about a third of expert time. Perplexity
+  (`perplexity --batched`, acc-text-lf.txt -c 512): overall 5.7801 against 5.8263, second half 4.7417 against 4.7387.
+  Stays off.
+- [x] `perplexity --batched` for qwen4exp (`Qwen4ExpForwardPass.PrefillWithPerPositionLogits`, the chunk path's
+  per-token logits): with the defaults it gives exactly the token-by-token numbers (5.8263 / 4.7387), 4x faster.
+- [ ] A5 Repacked Q4_K -- **parked by the owner (2026-12-11: "keep this in the back pocket")**. (owner said "do that", 2026-12-11; built as a setting, default off): interleave 8 rows of Q4_K
   at load into ggml's q4_K 8x8 layout and port its AVX2 gemm/gemv (llama.cpp `ggml-cpu/repack.cpp`, MIT; record the
   revision). Setting `STINGRAY_Q4E_Q4K_REPACK=1` (registered as experimental). Memory: the weights are a read-only
   mapping of the file, so repacking needs either a second copy of the routed gate tensors (about 1/3 of the 21 GB
@@ -147,7 +156,11 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).
   33k: 7.3 -> 8.1 tok/s, md5 unchanged. 8k: no change (8.5).
-- [ ] C2 Attention over the selected tokens only (about 2,050 of 33k) instead of a softmax over every cached token with
+- [x] C2 built (owner: opt-in with a perplexity check): `STINGRAY_Q4E_QSA_COMPACT=1` (experimental), decode and the
+  chunk path (keys and values read once per KV group). 33k prompt, one run each: prefill 43.5 -> 49.6 tok/s, decode
+  8.2 -> 8.5; text differs. Perplexity at 8k (hay-8k.txt -c 8192 --batched): 4.5428 against 4.5386 (+0.09%). Stays
+  off; before any default change, check two or three more long texts.
+- [ ] C2 (original item) Attention over the selected tokens only (about 2,050 of 33k) instead of a softmax over every cached token with
   the unselected ones at minus infinity. Changes the last bits (the vectorised sum sees fewer zeros), so a setting,
   default off: `STINGRAY_Q4E_QSA_COMPACT=1`. Measure decode at 33k and max logit difference against the default; then
   perplexity. Why: removes about 31k wasted exponentials per head, layer and token at 33k.

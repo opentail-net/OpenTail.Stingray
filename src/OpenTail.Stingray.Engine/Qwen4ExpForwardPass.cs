@@ -960,6 +960,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static void QsaAttendHead(ReadOnlySpan<float> qh, List<float[]> keys, List<float[]> vals, int kvOffset, int headDim,
         int numTokens, bool[]? selected, float invSqrtD, Span<float> scores, Span<float> outHead)
     {
+        if (QsaCompact && selected != null)
+        {
+            QsaAttendHeadCompact(qh, keys, vals, kvOffset, headDim, numTokens, selected, invSqrtD, scores, outHead);
+            return;
+        }
         for (int t = 0; t < numTokens; t++)
         {
             if (selected != null && !selected[t]) scores[t] = float.NegativeInfinity;
@@ -973,6 +978,39 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             float weight = scores[t];
             if (weight <= 0f || float.IsNaN(weight)) continue;
             AddScaled(outHead, vals[t].AsSpan(kvOffset, headDim), weight);
+        }
+    }
+
+    /// <summary>
+    /// Opt-in (<c>STINGRAY_Q4E_QSA_COMPACT=1</c>): the attention over the selected tokens only, in ascending order, instead
+    /// of a softmax over every cached token with the unselected ones at minus infinity. Same scores and the same value
+    /// order, but the vectorised softmax sums a shorter row, so the last bits can differ from the default. At 33k context
+    /// it skips about 31k exponentials per head, layer and token.
+    /// </summary>
+    private static readonly bool QsaCompact = Environment.GetEnvironmentVariable("STINGRAY_Q4E_QSA_COMPACT") == "1";
+
+    private static void QsaAttendHeadCompact(ReadOnlySpan<float> qh, List<float[]> keys, List<float[]> vals, int kvOffset, int headDim,
+        int numTokens, bool[] selected, float invSqrtD, Span<float> scores, Span<float> outHead)
+    {
+        int[] idx = System.Buffers.ArrayPool<int>.Shared.Rent(numTokens);
+        try
+        {
+            int m = 0;
+            for (int t = 0; t < numTokens; t++)
+                if (selected[t]) idx[m++] = t;
+            var sc = scores.Slice(0, m);
+            for (int i = 0; i < m; i++) sc[i] = TensorPrimitives.Dot(qh, keys[idx[i]].AsSpan(kvOffset, headDim)) * invSqrtD;
+            RowKernels.SoftmaxInPlace(sc);
+            for (int i = 0; i < m; i++)
+            {
+                float weight = sc[i];
+                if (weight <= 0f || float.IsNaN(weight)) continue;
+                AddScaled(outHead, vals[idx[i]].AsSpan(kvOffset, headDim), weight);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(idx);
         }
     }
 
@@ -1002,6 +1040,40 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static void QsaAttendKvGroup(float[] q, int qOffset, int groupHeads, List<float[]> keys, List<float[]> vals, int kvOffset,
         int headDim, int numTokens, bool[]? selected, float invSqrtD, float[] scores, float[] output, int outOffset)
     {
+        if (QsaCompact && selected != null)
+        {
+            // As QsaAttendHeadCompact for each head, with each selected key and value read once for the whole group.
+            int[] idx = System.Buffers.ArrayPool<int>.Shared.Rent(numTokens);
+            try
+            {
+                int m = 0;
+                for (int t = 0; t < numTokens; t++)
+                    if (selected[t]) idx[m++] = t;
+                for (int i = 0; i < m; i++)
+                {
+                    var kt = keys[idx[i]].AsSpan(kvOffset, headDim);
+                    for (int g = 0; g < groupHeads; g++)
+                        scores[g * numTokens + i] = TensorPrimitives.Dot(q.AsSpan(qOffset + g * headDim, headDim), kt) * invSqrtD;
+                }
+                for (int g = 0; g < groupHeads; g++)
+                    RowKernels.SoftmaxInPlace(scores.AsSpan(g * numTokens, m));
+                for (int i = 0; i < m; i++)
+                {
+                    var vt = vals[idx[i]].AsSpan(kvOffset, headDim);
+                    for (int g = 0; g < groupHeads; g++)
+                    {
+                        float weight = scores[g * numTokens + i];
+                        if (weight <= 0f || float.IsNaN(weight)) continue;
+                        AddScaled(output.AsSpan(outOffset + g * headDim, headDim), vt, weight);
+                    }
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<int>.Shared.Return(idx);
+            }
+            return;
+        }
         for (int t = 0; t < numTokens; t++)
         {
             if (selected != null && !selected[t])
@@ -1691,6 +1763,30 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private bool[]? _deferUsed;                     // which tokens of the chunk deferred an output projection
     private int _preT;                              // token of the chunk the mixer is running
 
+    /// <summary>
+    /// Prefill that reports every position's next-token logits (<c>perplexity --batched</c>): the layer-major chunk path,
+    /// <paramref name="onLogits"/>(i, logits) after token i of <paramref name="tokens"/>. Falls back to Forward per token
+    /// where the chunk path cannot run. With the default settings the logits equal Forward's (the chunk path is
+    /// bit-identical), so this scores the prefill-only options (e.g. <c>STINGRAY_Q4E_Q4K_Q8K</c> on the experts).
+    /// </summary>
+    public void PrefillWithPerPositionLogits(IReadOnlyList<int> tokens, int startPos, Action<int, ReadOnlySpan<float>> onLogits)
+    {
+        ArgumentNullException.ThrowIfNull(onLogits);
+        if (tokens.Count < 2 || !CanPrefillLayerMajor(tokens.Count))
+        {
+            for (int i = 0; i < tokens.Count; i++) onLogits(i, Forward(tokens[i], startPos + i));
+            return;
+        }
+        for (int c0 = 0; c0 < tokens.Count; c0 += PrefillChunk)
+        {
+            int n = Math.Min(PrefillChunk, tokens.Count - c0);
+            var logits = new float[n][];
+            if (n < 2) logits[0] = Forward(tokens[c0], startPos + c0).ToArray();
+            else PrefillChunkLayerMajor(tokens, c0, n, startPos + c0, wantLogits: false, logitsPerToken: logits);
+            for (int t = 0; t < n; t++) onLogits(c0 + t, logits[t]);
+        }
+    }
+
     private bool CanPrefillLayerMajor(int count)
     {
         if (PrefillTokenByToken || count < 2 || _dumpDir != null || _q4eDebug || PerturbEps != 0f
@@ -2315,11 +2411,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             fixed (int* pt = toks)
             {
                 if (gateW.DType == upW.DType)
-                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, 2 * u, interDim, E, gateW.DType);
+                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, 2 * u, interDim, E, gateW.DType, q4kQ8k: Q4KQ8K);
                 else
                 {
-                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, interDim, E, gateW.DType);
-                    MultiTokenMatVec.MatVecGroups((float**)po + u, (byte**)pw + u, (float**)pi + u, pt + u, u, interDim, E, upW.DType);
+                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, interDim, E, gateW.DType, q4kQ8k: Q4KQ8K);
+                    MultiTokenMatVec.MatVecGroups((float**)po + u, (byte**)pw + u, (float**)pi + u, pt + u, u, interDim, E, upW.DType, q4kQ8k: Q4KQ8K);
                 }
             }
             Prof.Add(Prof.ExGateUp, ref xt);
@@ -2345,7 +2441,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
             fixed (nint* po = outs, pw = ws, pi = ins)
             fixed (int* pt = toks)
-                MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, E, interDim, downW.DType);
+                MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, E, interDim, downW.DType, q4kQ8k: Q4KQ8K);
         }
         Prof.Add(Prof.ExDown, ref xt);
         Parallel.For(0, pairs, s_moeParallel, q =>

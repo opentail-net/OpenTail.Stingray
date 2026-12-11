@@ -252,9 +252,11 @@ public static unsafe class MultiTokenMatVec
     /// chunk's MoE experts get uneven token counts; one expert per worker left threads idle behind the busiest expert.
     /// </summary>
     public static void MatVecGroups(float** outputs, byte** weights, float** inputs, int* tokens, int count, int rows, int cols,
-        DType dtype, int rowBlock = RowBlock)
+        DType dtype, int rowBlock = RowBlock, bool q4kQ8k = false)
     {
         if (count <= 0) return;
+        // Q4_K with ggml's Q8_K activation (opt-in; see MatVecQ4KQ8K): each output equals that kernel's per token.
+        bool q8k = q4kQ8k && dtype == DType.Q4_K;
         if (!Blockable(dtype, cols) || (rowBlock & 1) != 0)
         {
             for (int i = 0; i < count; i++)
@@ -265,7 +267,7 @@ public static unsafe class MultiTokenMatVec
         int scratchPerToken = dtype switch
         {
             DType.Q8_0 => SimdKernels.Q8_0ScratchBytes(cols),
-            DType.Q4_K => SimdKernels.Q8KSScratchBytes(cols),
+            DType.Q4_K => q8k ? SimdKernels.Q8KScratchBytes(cols) : SimdKernels.Q8KSScratchBytes(cols),
             DType.Q6_K => SimdKernels.Q8KScratchBytes(cols),
             _ => 0,
         };
@@ -288,7 +290,7 @@ public static unsafe class MultiTokenMatVec
                         float* x = inputs[i] + (long)t * cols;
                         byte* s = scratch + offsets[i] + (long)t * scratchPerToken;
                         if (dtype == DType.Q8_0) SimdKernels.QuantizeRowToQ8_0(x, cols, s);
-                        else if (dtype == DType.Q4_K) SimdKernels.QuantizeRowToQ8KS(x, cols, s);
+                        else if (dtype == DType.Q4_K && !q8k) SimdKernels.QuantizeRowToQ8KS(x, cols, s);
                         else SimdKernels.QuantizeRowToQ8K(x, cols, s);
                     }
                 });
@@ -299,8 +301,11 @@ public static unsafe class MultiTokenMatVec
             SimdKernels.KernelFor(0, count * blocks, j =>
             {
                 int i = j / blocks;
-                RunBlock(dtype, outputs[i], weights[i], scratch == null ? null : scratch + offsets[i], inputs[i], tokens[i], rows, cols,
-                    j - i * blocks, q4ParallelBranch, rowBlock);
+                if (q8k)
+                    RunBlockQ4KQ8K(outputs[i], weights[i], scratch + offsets[i], tokens[i], rows, cols, j - i * blocks, rowBlock);
+                else
+                    RunBlock(dtype, outputs[i], weights[i], scratch == null ? null : scratch + offsets[i], inputs[i], tokens[i], rows, cols,
+                        j - i * blocks, q4ParallelBranch, rowBlock);
             });
         }
         finally
@@ -317,6 +322,30 @@ public static unsafe class MultiTokenMatVec
         DType.Q4_K => Avx2.IsSupported && Fma.IsSupported && cols >= 256 && !SimdKernels.LegacyDotQ4K,
         _ => false,
     };
+
+    /// <summary>One row block of Q4_K x Q8_K for <paramref name="tokens"/> tokens, as in <see cref="MatVecQ4KQ8K"/>.</summary>
+    private static void RunBlockQ4KQ8K(float* output, byte* weights, byte* scratch, int tokens, int rows, int cols, int block, int rowBlock)
+    {
+        int stride = SimdKernels.Q8KScratchBytes(cols);
+        int bpr = (cols / 256) * 144;
+        int r0 = block * rowBlock, r1 = Math.Min(rows, r0 + rowBlock);
+        int t = 0;
+        for (; t + 4 <= tokens; t += 4)
+        {
+            byte* s = scratch + (long)t * stride;
+            float* o = output + (long)t * rows;
+            for (int r = r0; r < r1; r++)
+                Q4KQ8KKernels.DotQ4K_Q8K_4In(weights + (long)r * bpr, s, s + stride, s + 2L * stride, s + 3L * stride, cols,
+                    out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r]);
+        }
+        for (; t < tokens; t++)
+        {
+            byte* s = scratch + (long)t * stride;
+            float* o = output + (long)t * rows;
+            for (int r = r0; r < r1; r++)
+                o[r] = Q4KQ8KKernels.DotQ4K_Q8K(weights + (long)r * bpr, s, cols);
+        }
+    }
 
     private static void RunBlock(DType dtype, float* output, byte* weights, byte* scratch, float* input,
         int tokens, int rows, int cols, int block, bool q4ParallelBranch, int rowBlock = RowBlock)

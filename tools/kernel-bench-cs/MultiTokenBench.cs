@@ -70,6 +70,7 @@ internal static unsafe class MultiTokenBench
             {
                 int[] cnt = Enumerable.Repeat(t, 256).ToArray();
                 BenchAllExperts(DType.Q4_K, 512, 2048, $"Q4_K gate, 256 experts x {t} tok", cnt, G("blk.0.ffn_gate_exps.weight"));
+                BenchAllExperts(DType.Q4_K, 512, 2048, $"Q4_K gate Q8_K act, 256 x {t} tok", cnt, G("blk.0.ffn_gate_exps.weight"), q8k: true);
                 BenchAllExperts(DType.Q6_K, 512, 2048, $"Q6_K up,   256 experts x {t} tok", cnt, G("blk.0.ffn_up_exps.weight"));
                 BenchAllExperts(DType.Q6_K, 2048, 512, $"Q6_K down, 256 experts x {t} tok", cnt, G("blk.0.ffn_down_exps.weight"));
             }
@@ -79,7 +80,7 @@ internal static unsafe class MultiTokenBench
     }
 
     /// <summary>A prefill chunk's MoE projection: 256 experts, 16 tokens each, one MatVecGroups call (as the forward pass).</summary>
-    private static void BenchAllExperts(DType dt, int rows, int cols, string name, int[]? counts = null, byte* external = null)
+    private static void BenchAllExperts(DType dt, int rows, int cols, string name, int[]? counts = null, byte* external = null, bool q8k = false)
     {
         const int experts = 256, tok = 16;
         int[] cnt = counts ?? Enumerable.Repeat(tok, experts).ToArray();
@@ -115,12 +116,12 @@ internal static unsafe class MultiTokenBench
             {
                 outs[e] = o + off * rows; ws[e] = w + e * expBytes; ins[e] = x + off * cols; toks[e] = cnt[e]; off += cnt[e];
             }
-            MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, groups, rows, cols, dt);
+            MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, groups, rows, cols, dt, q4kQ8k: q8k);
             double best = double.MaxValue;
             for (int r = 0; r < 5; r++)
             {
                 var sw = Stopwatch.StartNew();
-                for (int i = 0; i < 5; i++) MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, groups, rows, cols, dt);
+                for (int i = 0; i < 5; i++) MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, groups, rows, cols, dt, q4kQ8k: q8k);
                 best = Math.Min(best, sw.Elapsed.TotalSeconds / 5);
             }
             double macs = (double)cnt.Sum() * rows * cols;

@@ -432,9 +432,10 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
         {
             // qwen4exp (hyper-connections, QSA, PLE) has its own pass, as on the run path; the generic
             // hybrid GDN pass below died on "Missing tensor blk.0.attn_norm".
-            if (settings.Batched || settings.TurboQuant)
+            // --batched scores through the layer-major chunk path (Qwen4ExpForwardPass.PrefillWithPerPositionLogits).
+            if (settings.TurboQuant)
             {
-                AnsiConsole.ErrorLine("[red]Error:[/] qwen4exp perplexity supports neither --batched nor --tq.");
+                AnsiConsole.ErrorLine("[red]Error:[/] qwen4exp perplexity does not support --tq.");
                 return 1;
             }
             int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -530,7 +531,8 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
             // for positions [start, start+len) come from feeding tokens[start..start+len)
             // starting at cache position `start` -- the callback fires per fed position with
             // that position's next-token logits, i.e. exactly the target we need for position+1.
-            var cpuFwd = (ForwardPass)fwd;
+            var cpuFwd = fwd as ForwardPass;
+            var q4Fwd = fwd as Qwen4ExpForwardPass;
             int fed = n - 1;
             for (int start = 0; start < fed; start += settings.BatchChunkSize)
             {
@@ -539,11 +541,9 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
                 var chunk = new int[len];
                 for (int i = 0; i < len; i++) chunk[i] = tokens[start + i];
                 int chunkStart = start;
-                cpuFwd.PrefillWithPerPositionLogits(chunk, chunkStart, (localPos, logits) =>
-                {
-                    int targetPos = chunkStart + localPos + 1;
-                    ScorePosition(targetPos, logits);
-                });
+                void OnLogits(int localPos, ReadOnlySpan<float> logits) => ScorePosition(chunkStart + localPos + 1, logits);
+                if (q4Fwd != null) q4Fwd.PrefillWithPerPositionLogits(chunk, chunkStart, OnLogits);
+                else cpuFwd!.PrefillWithPerPositionLogits(chunk, chunkStart, OnLogits);
             }
         }
         else
