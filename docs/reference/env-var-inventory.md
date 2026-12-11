@@ -1,7 +1,10 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-01 — `KnownEnvironmentVariables.All` now contains **310** names**
+**Reconciled again 2026-12-11 — `KnownEnvironmentVariables.All` now contains **321** names**
+(added the ten Qwen4Exp switches read in `src/` but unlisted: `STINGRAY_Q4E_HC_F32`, `STINGRAY_Q4E_Q4K_Q8K`, `STINGRAY_Q4E_MTP_AUTO` as experimental; `STINGRAY_Q4E_MOE_GROUPED`, `STINGRAY_Q4E_MOE_GROUPS`, `STINGRAY_Q4E_QSA_CHUNK`, `STINGRAY_Q4E_PREFILL_CHUNK`, `STINGRAY_Q4E_MTP` as expert; `STINGRAY_Q4E_PREFILL_TOKEN`, `STINGRAY_Q4E_PROFILE` as diagnostic. Also the missing row for `STINGRAY_LAYER_DUMP_DIR`, registered by `4afcd684`, which made the registry 311 against this header's 310.)
+
+**Reconciled again 2026-12-01 — `KnownEnvironmentVariables` contained **310** names**
 (added the twelve names the inventory test reported as read in `src/` but unlisted: `STINGRAY_CONV_TILE64`, `STINGRAY_FLUX2_STEP_LOG`, `STINGRAY_FLUX2_TEXT_ON_CPU`, `STINGRAY_FLUX_DUMP_LATENT_PATH`, `STINGRAY_FLUX_DUMP_TXT_PATH`, `STINGRAY_FLUX_DUMP_VEC_PATH`, `STINGRAY_FLUX_INJECT_NOISE_PATH`, `STINGRAY_FLUX_RMSNORM`, `STINGRAY_FLUX_SCHEDULE_SEQ_LEN`, `STINGRAY_MHA40_VARIANT`, `STINGRAY_MHA64_VARIANT`, `STINGRAY_SDXL_PROFILE_BATCH`; classes as in their rows below).
 
 **Reconciled again 2026-11-26 — `KnownEnvironmentVariables.All` now contains **298** names**
@@ -188,12 +191,23 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_ASR_PROFILE` | diagnostic | `=1` prints the prefill and decode wall time (and the raw decoded text) of the VibeVoice ASR generator to stdout. |
+| `STINGRAY_LAYER_DUMP_DIR` | diagnostic | Directory to which the Gemma prefill path writes raw float32 tensors named after llama.cpp graph tensors (`inp_scaled`, `attn_out-N`, `l_out-N`, `result_norm`, `result_output`, layer-0 detail), for cross-engine comparison. Off by default; reads computed values only. |
 | `STINGRAY_Q4E_DEBUG` | diagnostic | `=1` prints per-layer and final-logits sums from the Qwen4Exp (qwen4exp, "ported, not verified") forward pass to stderr, for diffing against a reference (llama.cpp eval-callback / TensorSharp) layer by layer while hunting a numerical bug. |
 | `STINGRAY_Q4E_DUMP_DIR` | diagnostic | Directory to which the Qwen4Exp forward pass writes raw per-op tensor dumps for one position (with `STINGRAY_Q4E_DUMP_POS`), for offline comparison with the pinned llama.cpp reference. |
 | `STINGRAY_Q4E_DUMP_POS` | diagnostic | Token position whose tensors `STINGRAY_Q4E_DUMP_DIR` dumps. Unset means no dump. |
 | `STINGRAY_Q4E_PERTURB_EPS` | diagnostic | Relative embedding perturbation for the Qwen4Exp noise probe (logit noise floor measurement). `0` or unset means no perturbation. |
 | `STINGRAY_Q4E_SSMOUT_F32` | experimental | `=1` computes the Qwen4Exp GDN `ssm_out` projection as an f32 dot product instead of the quantised matvec. Off by default; numerics experiment only. |
 | `STINGRAY_Q4E_EXPERT_F32` | experimental | `=1` computes the Qwen4Exp routed experts as dequantised f32 dot products. Off by default; numerics experiment only. |
+| `STINGRAY_Q4E_HC_F32` | experimental | `=1` keeps the Qwen4Exp hyper-connection mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs. |
+| `STINGRAY_Q4E_Q4K_Q8K` | experimental | `=1` quantises Qwen4Exp Q4_K matvec activations to ggml's Q8_K (llama.cpp's arithmetic) instead of Stingray's Q8_KS. Changes the numbers; an owner decision made into a setting, off by default. |
+| `STINGRAY_Q4E_MTP_AUTO` | experimental | `=1` lets the Auto speculative mode use Qwen4Exp's in-file MTP head. Off by default because it measured slower than plain decode (2026-12-11), though the text is identical. |
+| `STINGRAY_Q4E_MOE_GROUPED` | expert | `=0` runs a Qwen4Exp decode token's routed experts one matvec at a time instead of grouped (A/B runs). On by default; bit-identical either way. |
+| `STINGRAY_Q4E_MOE_GROUPS` | expert | `=0` turns off the grouped routed-expert matvecs in Qwen4Exp layer-major prefill (A/B runs). On by default; bit-identical either way. |
+| `STINGRAY_Q4E_QSA_CHUNK` | expert | `=0` restores per-token sparse attention in Qwen4Exp layer-major prefill instead of one parallel pass per chunk. On by default; bit-identical either way. |
+| `STINGRAY_Q4E_PREFILL_CHUNK` | expert | Tokens per chunk in Qwen4Exp layer-major prefill. Default 512; larger chunks use more buffer memory. |
+| `STINGRAY_Q4E_MTP` | expert | `=0` skips attaching Qwen4Exp's in-file MTP head at load (it is otherwise attached when the GGUF has one). |
+| `STINGRAY_Q4E_PREFILL_TOKEN` | diagnostic | `=1` runs Qwen4Exp prefill token by token instead of layer-major, as the reference path for A/B runs. |
+| `STINGRAY_Q4E_PROFILE` | diagnostic | `=1` prints per-stage timings of the Qwen4Exp forward pass (prefill and decode) to stderr. |
 | `STINGRAY_AUDIO_DIAGNOSTIC_DUMP` | expert | Enables `Generate()` timing-breakdown diagnostic logging in `ChatterboxPipeline`/`ChatterboxDecoder` (`=1`). |
 | `STINGRAY_CFG_TRACE` | diagnostic | `=1` prints classifier-free-guidance trace output to stderr from the CosyVoice 3 flow encoder, DiT model and pipeline (the pipeline reports the frame with the largest deviation). |
 | `STINGRAY_COSYVOICE3_TANH_GELU` | experimental | `=1` uses the tanh GELU approximation instead of the exact erf GELU in the CosyVoice 3 DiT feed-forward. Added for A/B listening because two reference implementations disagree; off by default and not to become a default without a listening decision. |

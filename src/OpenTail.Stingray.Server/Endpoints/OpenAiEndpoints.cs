@@ -256,16 +256,14 @@ public static class OpenAiEndpoints
         // keep the arguments schema-conformant in the model's native call syntax.
         //
         // Every tool_choice form is honoured, and any form that CANNOT be honoured fails loud:
-        //   "none"                          -> no constraint; tools are not forced
+        //   "none"                          -> bans the open marker, so no call can start (the
+        //                                      tools stay in the prompt, as OpenAI keeps them visible)
         //   "auto" / absent                 -> the default path
-        //   {"type":"function", name: "X"}  -> narrows the constrainable tool set to X, so the
-        //                                      grammar forbids every other tool name. Note this
-        //                                      narrows rather than compels: with ToolGrammar off
-        //                                      there is no grammar to narrow, and even with it on
-        //                                      the model is not forced to start a call at all.
-        //                                      Compelling it too would be a behaviour change beyond
-        //                                      "required" and is left as a separate decision; the
-        //                                      forcing mechanism below is what it would reuse.
+        //   {"type":"function", name: "X"}  -> forces a call to X, as OpenAI and llama.cpp do: the
+        //                                      open marker is forced (as for "required") and the
+        //                                      argument grammar is built for X alone, so no other
+        //                                      name can follow. Only X counts as declared when the
+        //                                      call is checked, so any other name is an error.
         //   "required"                      -> forces the open marker as the first token (below),
         //                                      composed with the argument grammar
         //
@@ -276,8 +274,18 @@ public static class OpenAiEndpoints
         // no safe fallback, because generating unforced would hand prose back to a client that asked
         // for a guaranteed call with no way to tell the difference. So each precondition below
         // returns 400 rather than degrading quietly.
+        string? forcedToolName = GetToolChoiceFunctionName(req.ToolChoice);
+        if (forcedToolName is not null &&
+            (req.Tools is null || !req.Tools.Any(t =>
+                string.Equals(t.Function?.Name, forcedToolName, StringComparison.Ordinal))))
+        {
+            await WriteBadRequestAsync(ctx,
+                $"tool_choice names function '{forcedToolName}', which is not present in tools.");
+            return;
+        }
+
         ITokenConstraint? forcedCallConstraint = null;
-        if (IsToolChoiceRequired(req.ToolChoice))
+        if (IsToolChoiceRequired(req.ToolChoice) || forcedToolName is not null)
         {
             if (req.Tools is not { Length: > 0 })
             {
@@ -292,8 +300,10 @@ public static class OpenAiEndpoints
             // a per-request, explicit client demand to be constrained. Gating it would make a
             // default-configured server 400 a standard OpenAI request, which is a worse failure than
             // the one this whole block exists to remove.
-            forcedCallConstraint = chatTemplate.BuildForcedToolCallConstraint();
-            if (forcedCallConstraint is null)
+            forcedCallConstraint = chatTemplate.BuildForcedToolCallConstraint(prompt, forcedToolName);
+            // A named choice on a family that cannot be forced keeps its earlier meaning (the grammar
+            // narrows the names, and only the named tool passes the check) rather than failing.
+            if (forcedCallConstraint is null && forcedToolName is null)
             {
                 await WriteBadRequestAsync(ctx,
                     "tool_choice \"required\" cannot be honoured for the loaded model: its tool-call " +
@@ -304,28 +314,27 @@ public static class OpenAiEndpoints
             }
         }
 
-        string? forcedToolName = GetToolChoiceFunctionName(req.ToolChoice);
-        if (forcedToolName is not null &&
-            (req.Tools is null || !req.Tools.Any(t =>
-                string.Equals(t.Function?.Name, forcedToolName, StringComparison.Ordinal))))
-        {
-            await WriteBadRequestAsync(ctx,
-                $"tool_choice names function '{forcedToolName}', which is not present in tools.");
-            return;
-        }
+        // The tools a call may name: only the forced one when tool_choice names a function. Calls
+        // are checked against this set, so a call to any other tool is an invalid_tool_call error.
+        OaiTool[]? callableTools = forcedToolName is null || req.Tools is null
+            ? req.Tools
+            : req.Tools.Where(t => string.Equals(t.Function?.Name, forcedToolName, StringComparison.Ordinal)).ToArray();
 
         ITokenConstraint? toolConstraint = null;
-        if (toolsActive && req.Tools is { Length: > 0 } && ToolGrammarHelper.Enabled(opts)
-            && !IsToolChoiceNone(req.ToolChoice))
+        if (toolsActive && req.Tools is { Length: > 0 } && IsToolChoiceNone(req.ToolChoice))
+        {
+            // Null when the family has no single-token open marker; the turn is then unconstrained.
+            toolConstraint = chatTemplate.BuildNoToolCallConstraint();
+        }
+        else if (toolsActive && callableTools is { Length: > 0 }
+                 && (ToolGrammarHelper.Enabled(opts) || forcedToolName is not null))
         {
             // A named tool_choice narrows the set handed to the grammar. The constraint already
             // permits only the names it is given, so filtering here IS the enforcement — no
             // separate mechanism, and no way for the model to call a tool that was excluded.
-            var selected = forcedToolName is null
-                ? req.Tools
-                : req.Tools.Where(t => string.Equals(t.Function?.Name, forcedToolName, StringComparison.Ordinal)).ToArray();
+            // Built for a named choice even with ToolGrammar off, for the reason "required" is.
             var schemas = ToolGrammarHelper.ToSchemas(
-                selected.Select(t => (t.Function?.Name, t.Function?.Parameters)));
+                callableTools.Select(t => (t.Function?.Name, t.Function?.Parameters)));
             toolConstraint = chatTemplate.BuildToolArgumentConstraint(schemas);
         }
 
@@ -437,11 +446,11 @@ public static class OpenAiEndpoints
                 await WriteContextLimitAsync(ctx, ex);
                 return;
             }
-            await HandleStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, stops, req.StreamOptions?.IncludeUsage == true, req.Tools);
+            await HandleStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, stops, req.StreamOptions?.IncludeUsage == true, callableTools);
         }
         else
         {
-            await HandleNonStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, req.OpentailTiming == true, stops, req.Tools);
+            await HandleNonStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, req.OpentailTiming == true, stops, callableTools);
         }
     }
 
@@ -519,7 +528,7 @@ public static class OpenAiEndpoints
         {
             var pr = adapter.Parse(rawText);
             plainText = pr.PlainText;
-            parsedCalls = pr.Calls;
+            parsedCalls = ToolCallValidation.Coerce(pr.Calls, declaredTools);
             truncatedCall = pr.Truncated;
         }
         else
@@ -627,7 +636,7 @@ public static class OpenAiEndpoints
         async Task EmitToolCallsFromBlock(string blockContent)
         {
             if (invalidToolCall) return;
-            var calls = adapter.ParseBlock(blockContent);
+            var calls = ToolCallValidation.Coerce(adapter.ParseBlock(blockContent), declaredTools);
             if (calls.Count > 0 && ToolCallValidation.Errors(calls, declaredTools) is { Count: > 0 } errors)
             {
                 // Owner decision D3: the status is already 200 here, so an invalid call becomes an error event.

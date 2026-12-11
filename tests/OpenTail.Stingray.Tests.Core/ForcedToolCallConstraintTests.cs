@@ -160,4 +160,109 @@ public sealed class ForcedToolCallConstraintTests
         var vocab = new GrammarVocabulary(new MarkerTokenizer("<unrelated>"));
         Assert.Null(ToolCallAdapterRegistry.Get(architecture).BuildForcedCallConstraint(vocab));
     }
+
+    /// <summary>A vocabulary whose tokens carry real bytes, for the gate and continuation options.</summary>
+    private sealed class ByteTokenizer : ITokenizer
+    {
+        public static readonly string[] Tokens =
+            ["", "<tool_call>", "</think>", "\n", "<function=", "get_time", "get_weather", ">", ">\n", "hello", "\n<function=get", "_time>"];
+
+        public IReadOnlyDictionary<string, int> SpecialTokens { get; } =
+            new Dictionary<string, int>(StringComparer.Ordinal) { ["<tool_call>"] = 1, ["</think>"] = 2 };
+
+        public int VocabSize => Tokens.Length;
+        public int BosTokenId => 0;
+        public int EosTokenId => 0;
+        public int UnknownTokenId => 0;
+        public int PadTokenId => 0;
+        public bool AddBosToken => false;
+        public ImmutableArray<int> EogTokenIds => [0];
+        public byte[] DecodeBytes(int token) => System.Text.Encoding.UTF8.GetBytes(Tokens[token]);
+        public IReadOnlyList<int> Encode(string text) => [];
+        public string Decode(IEnumerable<int> tokens) => string.Concat(tokens.Select(t => Tokens[t]));
+    }
+
+    private static int[] Allowed(ITokenConstraint c, int vocabSize) =>
+        AllowedMask(c, vocabSize).Select((a, i) => (a, i)).Where(p => p.a).Select(p => p.i).ToArray();
+
+    /// <summary>
+    /// With a gate (the reasoning close), the model reasons freely and the marker is forced right after the gate, so
+    /// a forced call on a thinking turn lands in the answer, not inside the reasoning where it is never parsed (found
+    /// on Qwen4-35B-A3B, 2026-12-11: tool_choice "required" with thinking on returned the call as reasoning_content).
+    /// </summary>
+    [Fact]
+    public void WithAGate_ReasoningIsFree_ThenTheMarkerIsForced()
+    {
+        var vocab = new GrammarVocabulary(new ByteTokenizer());
+        var c = new ForcedToolCallConstraint(vocab, 1, gateTokenId: 2);
+
+        Assert.False(c.IsConstraining);
+        c.Accept(9);
+        Assert.False(c.IsConstraining);
+        c.Accept(2);
+        Assert.True(c.IsConstraining);
+        Assert.Equal([1], Allowed(c, vocab.VocabSize));
+        c.Accept(1);
+        Assert.False(c.IsConstraining);
+
+        c.Reset();
+        Assert.False(c.IsConstraining);   // gated again for the next turn
+
+        // Qwen4 can open its call straight from the reasoning, without the close: that call counts,
+        // so a later close does not force a second one.
+        c.Accept(9);
+        c.Accept(1);
+        c.Accept(2);
+        Assert.False(c.IsConstraining);
+    }
+
+    /// <summary>
+    /// Continuations pin the function name after the marker. Tokens may be split or merged differently from the
+    /// continuation text, and the last one may run past its end.
+    /// </summary>
+    [Fact]
+    public void WithContinuations_OnlyTheNamedFunctionCanFollowTheMarker()
+    {
+        var vocab = new GrammarVocabulary(new ByteTokenizer());
+        var c = new ForcedToolCallConstraint(vocab, 1,
+            continuations: ToolCallAdapterRegistry.Get("qwen3").NamedCallContinuations("get_time"));
+
+        c.Accept(1);
+        Assert.True(c.IsConstraining);
+        Assert.Equal([3, 4, 10], Allowed(c, vocab.VocabSize));   // "\n", "<function=", "\n<function=get"
+        c.Accept(3);
+        c.Accept(4);
+        Assert.Equal([5], Allowed(c, vocab.VocabSize));           // get_time, never get_weather
+        c.Accept(5);
+        Assert.Equal([7, 8], Allowed(c, vocab.VocabSize));        // ">" or ">\n", which runs past the end
+        c.Accept(8);
+        Assert.False(c.IsConstraining);
+
+        c.Reset();
+        c.Accept(1);
+        c.Accept(10);
+        Assert.Equal([11], Allowed(c, vocab.VocabSize));          // the merged spelling also reaches the name
+        c.Accept(11);
+        Assert.False(c.IsConstraining);
+    }
+
+    /// <summary>tool_choice "none": the marker can never be sampled, and nothing else changes.</summary>
+    [Fact]
+    public void BannedToken_MasksOnlyThatToken_ForTheWholeTurn()
+    {
+        var vocab = new GrammarVocabulary(new ByteTokenizer());
+        var c = new BannedTokenConstraint(vocab, 1);
+
+        for (int step = 0; step < 3; step++)
+        {
+            Span<float> logits = new float[vocab.VocabSize];
+            logits[9] = 5f;
+            var masked = c.Filter(logits);
+            Assert.True(float.IsNegativeInfinity(masked[1]));
+            Assert.Equal(5f, masked[9]);
+            Assert.Equal(vocab.VocabSize - 1, masked.ToArray().Count(float.IsFinite));
+            c.Accept(9);
+            Assert.True(c.IsConstraining);
+        }
+    }
 }

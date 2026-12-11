@@ -280,4 +280,86 @@ public sealed class ToolChoiceRequiredEndpointTests : IDisposable
         Assert.NotNull(fake.LastSamplingParams);
         Assert.IsNotType<ForcedToolCallConstraint>(fake.LastSamplingParams!.Constraint);
     }
+
+    /// <summary>
+    /// tool_choice "none" keeps the tools in the prompt but bans the open marker, so the turn cannot
+    /// start a call (found on Qwen4-35B-A3B, 2026-12-11: the model called the listed tool anyway).
+    /// </summary>
+    [Fact]
+    public async Task None_BansTheOpenMarker()
+    {
+        var fake = new FakeInferenceEngine("test-model", [(GenerateChunkKind.Text, "hello")]);
+        var client = CreateClient(fake, new MarkerTokenizer());
+
+        var response = await client.PostAsJsonAsync("/v1/chat/completions", BuildRequest("none"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var constraint = fake.LastSamplingParams!.Constraint;
+        Assert.NotNull(constraint);
+        Span<float> logits = stackalloc float[8];
+        logits.Fill(1f);
+        var filtered = constraint!.Filter(logits);
+        for (int i = 0; i < filtered.Length; i++)
+            Assert.Equal(i == ToolCallMarkerToken, float.IsNegativeInfinity(filtered[i]));
+    }
+
+    /// <summary>
+    /// A named tool_choice forces a call, as OpenAI and llama.cpp do (it used to only narrow the
+    /// grammar, so the model called whichever tool it liked: Qwen4-35B-A3B, 2026-12-11).
+    /// </summary>
+    [Fact]
+    public async Task NamedFunction_ForcesTheOpenMarker()
+    {
+        var fake = new FakeInferenceEngine("test-model", [(GenerateChunkKind.Text, "hello")]);
+        var client = CreateClient(fake, new MarkerTokenizer());
+
+        var response = await client.PostAsJsonAsync("/v1/chat/completions",
+            BuildRequest(new { type = "function", function = new { name = "get_weather" } }));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var constraint = fake.LastSamplingParams!.Constraint;
+        Assert.NotNull(constraint);
+        Span<float> logits = stackalloc float[8];
+        logits.Fill(1f);
+        var filtered = constraint!.Filter(logits);
+        for (int i = 0; i < filtered.Length; i++)
+            Assert.Equal(i == ToolCallMarkerToken, float.IsFinite(filtered[i]));
+
+        // Unlike "required", the constraint stays armed after the marker: it now pins the function
+        // name (ForcedToolCallConstraintTests covers that phase with a byte-level vocabulary).
+        constraint.Accept(ToolCallMarkerToken);
+        Assert.True(constraint.IsConstraining);
+    }
+
+    /// <summary>A named choice on a model that cannot be forced keeps working (narrowing only), unlike "required".</summary>
+    [Fact]
+    public async Task NamedFunction_OnAModelThatCannotBeForced_IsStillAccepted()
+    {
+        var fake = new FakeInferenceEngine("test-model", [(GenerateChunkKind.Text, "hello")]);
+        var client = CreateClient(fake, new NoMarkerTokenizer());
+
+        var response = await client.PostAsJsonAsync("/v1/chat/completions",
+            BuildRequest(new { type = "function", function = new { name = "get_weather" } }));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    /// <summary>Anthropic tool_choice {type:"any"} forces a call the way OpenAI "required" does.</summary>
+    [Fact]
+    public async Task Anthropic_Any_ForcesTheOpenMarker()
+    {
+        var fake = new FakeInferenceEngine("test-model", [(GenerateChunkKind.Text, "hello")]);
+        var client = CreateClient(fake, new MarkerTokenizer());
+
+        var response = await client.PostAsJsonAsync("/v1/messages", new
+        {
+            model = "test-model",
+            max_tokens = 16,
+            messages = new[] { new { role = "user", content = "Weather?" } },
+            tool_choice = new { type = "any" },
+            tools = new[] { new { name = "get_weather", description = "Get weather", input_schema = new { type = "object" } } },
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        AssertForcesOnlyTheMarker(fake.LastSamplingParams!.Constraint);
+    }
 }

@@ -98,6 +98,7 @@ public sealed class UsageAndErrorEnvelopeTests
     [InlineData("{\"type\":\"auto\"}")]
     [InlineData("{\"type\":\"none\"}")]
     [InlineData("null")]
+    [InlineData("{\"type\":\"tool\",\"name\":\"get_weather_unique_name\"}")]
     public async Task Anthropic_ToolChoice_AutoNoneAndNull_AreAccepted(string toolChoice)
     {
         var (client, _, factory) = Host();
@@ -122,8 +123,8 @@ public sealed class UsageAndErrorEnvelopeTests
     }
 
     [Theory]
-    [InlineData("{\"type\":\"any\"}", "not supported")]
-    [InlineData("{\"type\":\"tool\",\"name\":\"get_weather_unique_name\"}", "not supported")]
+    [InlineData("{\"type\":\"tool\"}", "needs a string name")]
+    [InlineData("{\"type\":\"tool\",\"name\":\"not_declared\"}", "not present in tools")]
     [InlineData("{\"type\":\"bogus\"}", "not one of")]
     [InlineData("\"auto\"", "must be an object")]
     [InlineData("{}", "must be an object")]

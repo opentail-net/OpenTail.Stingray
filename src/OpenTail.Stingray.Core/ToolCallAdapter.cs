@@ -133,6 +133,14 @@ public interface IToolCallAdapter
     ITokenConstraint? BuildForcedCallConstraint(GrammarVocabulary vocab) => null;
 
     /// <summary>
+    /// The text that may follow the open marker when a call to <paramref name="toolName"/> is forced
+    /// (OpenAI <c>tool_choice</c> naming a function), one entry per spelling the family uses. The forced
+    /// constraint limits the tokens after the marker to these, which pins the name in formats whose
+    /// argument grammar does not constrain it. Empty means only the marker is forced.
+    /// </summary>
+    IReadOnlyList<string> NamedCallContinuations(string toolName) => [];
+
+    /// <summary>
     /// Helper for <see cref="BuildForcedCallConstraint"/>: resolves <paramref name="marker"/> to a
     /// single vocabulary token and wraps it, or returns null when the marker is not a special token
     /// (multi-token markers such as Qwen-Coder's <c>&lt;function=</c> cannot be forced this way,
@@ -464,6 +472,16 @@ public sealed class QwenToolCallAdapter(string architecture) : IToolCallAdapter
     /// <inheritdoc/>
     public ITokenConstraint? BuildForcedCallConstraint(GrammarVocabulary vocab) =>
         IToolCallAdapter.ForceMarker(vocab, OpenMarker);
+
+    /// <inheritdoc/>
+    /// <remarks>Both payload shapes this adapter parses (Qwen3.6+ XML and JSON), with and without the
+    /// newline the templates put after the marker.</remarks>
+    public IReadOnlyList<string> NamedCallContinuations(string toolName) =>
+    [
+        $"\n<function={toolName}>", $"<function={toolName}>",
+        $"\n{{\"name\": \"{toolName}\"", $"{{\"name\": \"{toolName}\"",
+        $"\n{{\"name\":\"{toolName}\"", $"{{\"name\":\"{toolName}\"",
+    ];
 
     public ITokenConstraint? BuildArgumentConstraint(IReadOnlyList<ToolSchema> tools, GrammarVocabulary vocab)
     {

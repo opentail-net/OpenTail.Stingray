@@ -626,4 +626,85 @@ public sealed class ToolCallEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("get_weather", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
+
+    // ── typed arguments from Qwen's XML call form ──────────────────────────────
+
+    // Qwen3.6+/Qwen4 write every parameter as text. Found on Qwen4-35B-A3B, 2026-12-11: an array and an
+    // object parameter came back as JSON strings ("attendees":"[...]"); llama.cpp returns them typed. The
+    // model also writes Python-style booleans (True), which were refused as "expected true or false".
+    private static readonly (GenerateChunkKind, string)[] XmlEventCall =
+    [
+        (GenerateChunkKind.Text, "<tool_call>\n<function=create_event>\n<parameter=title>\nSync\n</parameter>\n"),
+        (GenerateChunkKind.Text, "<parameter=attendees>\n[{\"name\": \"Ann\"}, {\"name\": \"Bob\"}]\n</parameter>\n"),
+        (GenerateChunkKind.Text, "<parameter=days>\n3\n</parameter>\n<parameter=private>\nTrue\n</parameter>\n</function>\n</tool_call>"),
+    ];
+
+    private static readonly object EventParameters = new
+    {
+        type = "object",
+        properties = new
+        {
+            title = new { type = "string" },
+            attendees = new { type = "array", items = new { type = "object", properties = new { name = new { type = "string" } } } },
+            days = new { type = "integer" },
+            @private = new { type = "boolean" },
+        },
+    };
+
+    private const string TypedArguments = """{"title":"Sync","attendees":[{"name":"Ann"},{"name":"Bob"}],"days":3,"private":true}""";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenAi_XmlCallArguments_TakeTheirSchemaTypes(bool stream)
+    {
+        var client = CreateClient(new FakeInferenceEngine("test-model", XmlEventCall));
+        var response = await client.PostAsJsonAsync("/v1/chat/completions", new
+        {
+            model = "test-model",
+            messages = new[] { new { role = "user", content = "Plan it" } },
+            max_tokens = 100,
+            stream,
+            tools = new[] { new { type = "function", function = new { name = "create_event", description = "e", parameters = EventParameters } } },
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+
+        string json = stream
+            ? body.Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal) && l.Contains("\"arguments\"", StringComparison.Ordinal))
+                .Select(l => l["data: ".Length..]).Single()
+            : body;
+        using var doc = JsonDocument.Parse(json);
+        var choice = doc.RootElement.GetProperty("choices")[0];
+        var call = (stream ? choice.GetProperty("delta") : choice.GetProperty("message")).GetProperty("tool_calls")[0];
+        Assert.Equal(TypedArguments, call.GetProperty("function").GetProperty("arguments").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Anthropic_XmlCallArguments_TakeTheirSchemaTypes(bool stream)
+    {
+        var client = CreateClient(new FakeInferenceEngine("test-model", XmlEventCall));
+        var response = await client.PostAsJsonAsync("/v1/messages", new
+        {
+            model = "test-model",
+            messages = new[] { new { role = "user", content = "Plan it" } },
+            max_tokens = 100,
+            stream,
+            tools = new[] { new { name = "create_event", description = "e", input_schema = EventParameters } },
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+
+        if (stream)
+        {
+            Assert.Contains(JsonSerializer.Serialize(TypedArguments), body, StringComparison.Ordinal);   // the input_json_delta
+            return;
+        }
+        using var doc = JsonDocument.Parse(body);
+        var input = doc.RootElement.GetProperty("content").EnumerateArray().Single(b => b.GetProperty("type").GetString() == "tool_use")
+            .GetProperty("input");
+        Assert.Equal(TypedArguments, input.GetRawText());
+    }
 }

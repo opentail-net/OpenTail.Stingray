@@ -51,7 +51,7 @@ internal static class RequestParameterValidation
         ?? StopSequenceList("stop_sequences", r.StopSequences, MaxAnthropicStopSequences)
         ?? AnthropicToolChoice(r.ToolChoice);
 
-    /// <summary>Anthropic <c>tool_choice</c>: auto and none are honoured; any and tool would force tool use, which is not supported here.</summary>
+    /// <summary>Anthropic <c>tool_choice</c>: auto, none, any and tool (with a name) are honoured.</summary>
     private static string? AnthropicToolChoice(System.Text.Json.JsonElement? toolChoice)
     {
         if (toolChoice is not { } tc || tc.ValueKind is System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined) return null;
@@ -60,8 +60,10 @@ internal static class RequestParameterValidation
             return "tool_choice must be an object with a string type (auto, none, any or tool)";
         return type.GetString() switch
         {
-            "auto" or "none" => null,
-            "any" or "tool" => $"tool_choice type '{type.GetString()}' is not supported on /v1/messages: forced tool use is not implemented here (auto and none are)",
+            "auto" or "none" or "any" => null,
+            "tool" => tc.TryGetProperty("name", out var name) && name.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrEmpty(name.GetString())
+                ? null
+                : "tool_choice type 'tool' needs a string name",
             var other => $"tool_choice type '{other}' is not one of auto, none, any or tool",
         };
     }
@@ -72,6 +74,21 @@ internal static class RequestParameterValidation
         && tc.TryGetProperty("type", out var type) && type.ValueKind == System.Text.Json.JsonValueKind.String && type.GetString() == "none"
             ? r with { Tools = null }
             : r;
+
+    /// <summary>`tool_choice: {type: any}` forces some call; `{type: tool, name}` forces that tool. Anything else forces nothing.</summary>
+    public static (bool Any, string? ToolName) AnthropicForcedToolChoice(System.Text.Json.JsonElement? toolChoice)
+    {
+        if (toolChoice is not { ValueKind: System.Text.Json.JsonValueKind.Object } tc
+            || !tc.TryGetProperty("type", out var type) || type.ValueKind != System.Text.Json.JsonValueKind.String)
+            return (false, null);
+        return type.GetString() switch
+        {
+            "any" => (true, null),
+            "tool" when tc.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String
+                && !string.IsNullOrEmpty(n.GetString()) => (false, n.GetString()),
+            _ => (false, null),
+        };
+    }
 
     private const int MaxOpenAiStops = 4;
     private const int MaxAnthropicStopSequences = 16;

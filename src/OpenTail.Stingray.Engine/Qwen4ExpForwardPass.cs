@@ -2269,18 +2269,47 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     public void TruncateTo(int length)
     {
         if (length == 0) { ResetCache(); return; }
-        if (length != _seq.PleTokensSeen)
+        if (length == _seq.TokensProcessed) return;
+        if (_snapshot is { } snap && length == snap.TokensProcessed)
         {
-            // GDN conv/recurrent state and the QSA raw-key/pool caches are destructively updated
-            // per token (SupportsPartialRewind defaults to false and is not overridden here), so
-            // only a full reset or a no-op at the current length is representable -- any other
-            // value previously fell through silently instead of rejecting the call, which left
-            // whatever state existed unchanged while callers believed the rewind had happened.
-            throw new NotSupportedException(
-                $"Qwen4ExpForwardPass (alpha): TruncateTo({length}) is not supported -- only " +
-                $"full reset (TruncateTo(0)) or a no-op (current length {_seq.PleTokensSeen}) is " +
-                "representable, because GDN/QSA state is destructively updated per token.");
+            // Back to the captured state (chat-turn prefix reuse). The snapshot stays held, so a
+            // later turn can return to it again.
+            _seq.Restore(snap);
+            if (length < _mtpHistory.Count) _mtpHistory.RemoveRange(length, _mtpHistory.Count - length);
+            return;
         }
+        // GDN conv/recurrent state and the QSA raw-key/pool caches are destructively updated
+        // per token (SupportsPartialRewind defaults to false and is not overridden here), so
+        // only a full reset, a no-op at the current length, or a return to the held snapshot is
+        // representable -- any other value previously fell through silently instead of rejecting
+        // the call, which left whatever state existed unchanged while callers believed the
+        // rewind had happened.
+        throw new NotSupportedException(
+            $"Qwen4ExpForwardPass (alpha): TruncateTo({length}) is not supported -- only " +
+            $"full reset (TruncateTo(0)), a no-op (current length {_seq.TokensProcessed}) or the " +
+            $"snapshot length ({SnapshotLength}) is representable, because GDN/QSA state is " +
+            "destructively updated per token.");
+    }
+
+    // ── Snapshot (engine prefix reuse across chat turns, issues #21/#102) ──
+    // The engine captures one snapshot at the end of the canonical history mid-prefill (or at the
+    // end of decode) and, when the next turn's prompt starts with the same tokens, restores it with
+    // TruncateTo(SnapshotLength) and prefills only the rest. Without this every agent turn
+    // re-prefilled the whole conversation. A snapshot costs a copy of the GDN states and the PLE
+    // history; the QSA attention rows are shared, not copied (see Qwen4ExpSequenceState.CopyLists).
+    private Qwen4ExpSequenceState? _snapshot;
+
+    /// <inheritdoc />
+    public bool SupportsSnapshot => true;
+
+    /// <inheritdoc />
+    public int SnapshotLength => _snapshot?.TokensProcessed ?? -1;
+
+    /// <inheritdoc />
+    public void CaptureSnapshot()
+    {
+        _snapshot?.Dispose();
+        _snapshot = _seq.Snapshot();
     }
 
     /// <summary>The state that <see cref="Forward(int, int)"/> writes to. <c>ResetCache</c> clears it in place, so it stays valid.</summary>
@@ -2291,6 +2320,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         _seq.Reset();
         Array.Clear(_resHc);
         _mtpHistory.Clear();
+        _snapshot?.Dispose();
+        _snapshot = null;
     }
 
     /// <summary>A new, empty sequence state for this model (its own PLE token history and caches).</summary>

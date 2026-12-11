@@ -610,6 +610,32 @@ public class Qwen4ExpAlphaTests
             {
                 Assert.Equal(logits0[i], logitsReset[i], 1e-4f);
             }
+
+            // Snapshot (engine prefix reuse across chat turns, 2026-12-11): restoring the snapshot and
+            // replaying the same tokens gives bit-identical logits, a different continuation does not
+            // disturb the snapshot, and lengths other than 0 / current / snapshot are still refused.
+            var fp = (OpenTail.Stingray.Core.IForwardPass)forwardPass;
+            Assert.True(fp.SupportsSnapshot);
+            forwardPass.ResetCache();
+            Assert.Equal(-1, fp.SnapshotLength);
+            forwardPass.Forward(token: 5, position: 0);
+            forwardPass.Forward(token: 12, position: 1);
+            fp.CaptureSnapshot();
+            Assert.Equal(2, fp.SnapshotLength);
+            var first2 = forwardPass.Forward(token: 7, position: 2).ToArray();
+            var first3 = forwardPass.Forward(token: 9, position: 3).ToArray();
+
+            forwardPass.TruncateTo(2);
+            forwardPass.Forward(token: 20, position: 2);
+            forwardPass.Forward(token: 21, position: 3);
+            Assert.IsType<NotSupportedException>(Record.Exception(() => forwardPass.TruncateTo(3)));
+
+            forwardPass.TruncateTo(2);
+            Assert.Equal(first2, forwardPass.Forward(token: 7, position: 2).ToArray());
+            Assert.Equal(first3, forwardPass.Forward(token: 9, position: 3).ToArray());
+
+            forwardPass.ResetCache();
+            Assert.Equal(-1, fp.SnapshotLength);
         }
         finally
         {

@@ -308,3 +308,38 @@ Owner asked whether Stingray covers everything Qwen4 can do; speed work paused f
   hyperparameters for the merged down/inject layout). 200 tokens, greedy: text identical to plain decoding, 68% of
   drafts accepted, but 7.9-8.0 against 9.3-9.4 tok/s plain. So SpecType.Auto leaves it off for qwen4exp
   (`IForwardPass.MtpAutoEligible`; `STINGRAY_Q4E_MTP_AUTO=1` turns Auto on), and it runs with `--spec-type mtp`.
+
+## Tool use against llama-server (owner request 2026-12-11: "plenty more to check, carry on")
+
+Same bartowski file, temperature 0, both servers side by side; requests in the scratchpad (`gaps/tools/*.json`).
+
+| Case | llama-server | Stingray before | Stingray now |
+|---|---|---|---|
+| Two calls in one turn (Paris and Tokyo), plain and streamed | both calls | both calls | both calls |
+| Code argument with quotes, backslashes and newlines | correct | identical | identical |
+| Nested array/object arguments | typed JSON | JSON strings (`"attendees":"[...]"`) | typed, identical to llama-server |
+| Integer and boolean arguments | typed | strings; `True` refused as invalid | typed (`"days":3`, `"private":true`) |
+| `tool_choice: "required"` on "Hello" | ignored (300 tokens of chat) | forced call | forced call |
+| `"required"` with thinking on | not run | call inside the reasoning, no tool_calls | thinks, then calls |
+| `tool_choice` naming `get_time` for a weather question | `get_time` | `get_weather` (ignored) | `get_time`, thinking on or off |
+| `tool_choice: "none"` | raw `<tool_call>` markup as content | still called the tool | plain answer, no call |
+| Anthropic `tool_choice` `any` / `tool` | not run | refused with 400 | forced call / named tool |
+| 6-turn coding agent loop (fix a failing test) | fixed, 36.5 s | re-prefilled every turn | fixed, 38.9 s, 2,803 prompt tokens reused |
+
+- [x] Argument types: `ToolCallArgumentCoercion` (Core/Grammar) converts XML parameter text to the schema's type
+  (integer, number, boolean in any letter case, null, array, object, recursively); text that does not read as the
+  type is left for the validator to report. Applied before validation in both endpoints, streaming and not.
+- [x] `tool_choice`: named choice forces the marker and pins the name (`ForcedToolCallConstraint` continuations,
+  `IToolCallAdapter.NamedCallContinuations`), only the named tool counts as declared. `"none"` bans the open marker
+  (`BannedTokenConstraint`). On a prompt that opens a reasoning block, forcing waits for `</think>` (and a call the
+  model opens from inside the reasoning counts). Anthropic `any`/`tool` map onto the same mechanism.
+- [x] Prompt reuse across turns: `Qwen4ExpForwardPass` now implements the engine's snapshot hook (`SupportsSnapshot`,
+  `CaptureSnapshot`, `SnapshotLength`, `TruncateTo(SnapshotLength)` restores). The engine already snapshots at the
+  canonical-history boundary; Qwen4 just never answered. Synthetic test: restore and replay gives bit-identical
+  logits. CLI text md5 unchanged (a69d6308, 2ac83115).
+- [ ] Streaming sends each call whole when it is complete; llama-server streams the argument text as it is written.
+  Valid OpenAI; only matters for progress display on long arguments (a big `write_file`).
+- [ ] Reasoning text sometimes differs from llama-server's after the first sentence (numeric drift, same prompt
+  token counts); the calls agree.
+- [ ] `usage` has no `prompt_tokens_details.cached_tokens` yet (llama-server reports it); the reuse shows in
+  `/metrics` as `opentail_llm_prefill_tokens_reused_total`.

@@ -160,6 +160,51 @@ public sealed class ChatTemplateRenderer
     }
 
     /// <summary>
+    /// The forced-call constraint for one request. When <paramref name="prompt"/> leaves the model
+    /// inside a reasoning block, the marker is forced only after the reasoning closes, so the call is
+    /// part of the answer. When <paramref name="toolName"/> is given, the text after the marker must
+    /// name that tool (see <see cref="IToolCallAdapter.NamedCallContinuations"/>). Null under the same
+    /// conditions as <see cref="BuildForcedToolCallConstraint()"/>.
+    /// </summary>
+    public ITokenConstraint? BuildForcedToolCallConstraint(string prompt, string? toolName)
+    {
+        if (BuildForcedToolCallConstraint() is not ForcedToolCallConstraint forced || _grammarVocabulary is not { } vocab)
+            return null;
+        int gate = ReasoningCloseTokenIfOpen(prompt, vocab);
+        var continuations = toolName is null ? null : _toolCallAdapter.NamedCallContinuations(toolName);
+        if (gate < 0 && continuations is not { Count: > 0 }) return forced;
+        return new ForcedToolCallConstraint(vocab, forced.OpenMarkerId, gate, continuations);
+    }
+
+    // Reasoning delimiters whose open half a generation prompt may leave unclosed.
+    private static readonly (string Open, string Close)[] s_reasoningPairs = [("<think>", "</think>"), ("<|channel>", "<channel|>")];
+
+    /// <summary>
+    /// The close token's id when the prompt ends by opening a reasoning block (only whitespace after the open
+    /// tag, as a thinking generation prompt does); otherwise -1. A tag elsewhere, such as in user text, does not count.
+    /// </summary>
+    private static int ReasoningCloseTokenIfOpen(string prompt, GrammarVocabulary vocab)
+    {
+        var tail = prompt.AsSpan().TrimEnd();
+        foreach (var (open, close) in s_reasoningPairs)
+        {
+            if (tail.EndsWith(open, StringComparison.Ordinal) && vocab.TryGetSpecialToken(close, out int id))
+                return id;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Builds the constraint that stops generation from starting a tool call, for OpenAI
+    /// <c>tool_choice:"none"</c>: it bans the same single-token open marker that
+    /// <see cref="BuildForcedToolCallConstraint"/> forces. Null when the family has no such token.
+    /// </summary>
+    public ITokenConstraint? BuildNoToolCallConstraint() =>
+        BuildForcedToolCallConstraint() is ForcedToolCallConstraint forced && _grammarVocabulary is { } vocab
+            ? new BannedTokenConstraint(vocab, forced.OpenMarkerId)
+            : null;
+
+    /// <summary>
     /// Reconfigures the renderer with model-specific metadata. Called by the built-in
     /// engine loader once the GGUF file has been opened. Safe to call once; subsequent
     /// calls overwrite previous values (used by hot-reload scenarios).

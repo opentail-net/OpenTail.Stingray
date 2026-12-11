@@ -11,10 +11,31 @@ namespace OpenTail.Stingray.Server;
 /// </summary>
 internal static class ToolCallValidation
 {
-    public static List<string> Errors(IReadOnlyList<ParsedToolCall> calls, OaiTool[]? declared) =>
-        Errors(calls, declared?
+    /// <summary>The calls with their arguments converted to the types the declared schemas give them (see
+    /// <see cref="ToolCallArgumentCoercion"/>). Calls to undeclared tools are returned unchanged.</summary>
+    public static IReadOnlyList<ParsedToolCall> Coerce(IReadOnlyList<ParsedToolCall> calls, OaiTool[]? declared) =>
+        Coerce(calls, Declared(declared));
+
+    public static IReadOnlyList<ParsedToolCall> Coerce(IReadOnlyList<ParsedToolCall> calls, IEnumerable<(string Name, JsonElement? Parameters)> declared)
+    {
+        if (calls.Count == 0) return calls;
+        var tools = declared.ToList();
+        var result = new List<ParsedToolCall>(calls.Count);
+        foreach (var call in calls)
+        {
+            var tool = tools.FirstOrDefault(t => string.Equals(t.Name, call.Name, StringComparison.Ordinal));
+            result.Add(tool.Name is null ? call : ToolCallArgumentCoercion.Coerce(call, ToolSchema.FromOpenAiFunction(tool.Name, tool.Parameters)));
+        }
+        return result;
+    }
+
+    private static IEnumerable<(string Name, JsonElement? Parameters)> Declared(OaiTool[]? declared) =>
+        declared?
             .Where(t => t.Function is not null)
-            .Select(t => (t.Function!.Name, t.Function.Parameters)) ?? []);
+            .Select(t => (t.Function!.Name, t.Function.Parameters)) ?? [];
+
+    public static List<string> Errors(IReadOnlyList<ParsedToolCall> calls, OaiTool[]? declared) =>
+        Errors(calls, Declared(declared));
 
     public static List<string> Errors(IReadOnlyList<ParsedToolCall> calls, IEnumerable<(string Name, JsonElement? Parameters)> declared)
     {

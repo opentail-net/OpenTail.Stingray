@@ -238,12 +238,47 @@ public static class AnthropicEndpoints
 
         // Schema/grammar-constrained tool-argument decoding (issue #374): opt-in. Restricts the
         // sampler to tokens that keep the arguments schema-conformant in the model's native syntax.
-        ITokenConstraint? toolConstraint = null;
-        if (req.Tools is { Length: > 0 } && ToolGrammarHelper.Enabled(opts))
+        //
+        // tool_choice {type:"any"} and {type:"tool", name} force a call the way OpenAI's "required" and
+        // named choice do (see OpenAiEndpoints): the open marker is forced (after the reasoning block
+        // when the prompt opens one), and for a named tool the name is pinned and only that tool counts
+        // as declared, so any other name is an invalid_tool_call error. {type:"none"} was applied above.
+        var (forceAny, forcedToolName) = RequestParameterValidation.AnthropicForcedToolChoice(req.ToolChoice);
+        if ((forceAny || forcedToolName is not null) && req.Tools is not { Length: > 0 })
         {
-            var schemas = ToolGrammarHelper.ToSchemas(req.Tools.Select(t => (t.Name, t.InputSchema)));
+            await WriteAnthropicBadRequestAsync(ctx, "tool_choice requires at least one tool in \"tools\".");
+            return;
+        }
+        if (forcedToolName is not null && !req.Tools!.Any(t => string.Equals(t.Name, forcedToolName, StringComparison.Ordinal)))
+        {
+            await WriteAnthropicBadRequestAsync(ctx, $"tool_choice names tool '{forcedToolName}', which is not present in tools.");
+            return;
+        }
+        ITokenConstraint? forcedCallConstraint = null;
+        if (forceAny || forcedToolName is not null)
+        {
+            forcedCallConstraint = chatTemplate.BuildForcedToolCallConstraint(prompt, forcedToolName);
+            // A named tool on a family that cannot be forced still narrows the grammar and the check.
+            if (forcedCallConstraint is null && forcedToolName is null)
+            {
+                await WriteAnthropicBadRequestAsync(ctx,
+                    "tool_choice \"any\" cannot be honoured for the loaded model: its tool-call open marker is not a " +
+                    "single vocabulary token, so a call cannot be forced.");
+                return;
+            }
+        }
+        AnthropicTool[]? callableTools = forcedToolName is null || req.Tools is null
+            ? req.Tools
+            : req.Tools.Where(t => string.Equals(t.Name, forcedToolName, StringComparison.Ordinal)).ToArray();
+
+        ITokenConstraint? toolConstraint = null;
+        if (callableTools is { Length: > 0 } && (ToolGrammarHelper.Enabled(opts) || forcedToolName is not null))
+        {
+            var schemas = ToolGrammarHelper.ToSchemas(callableTools.Select(t => (t.Name, t.InputSchema)));
             toolConstraint = chatTemplate.BuildToolArgumentConstraint(schemas);
         }
+        if (forcedCallConstraint is not null)
+            toolConstraint = TokenConstraints.Combine(forcedCallConstraint, toolConstraint);
 
         // Caller-supplied whole-turn output constraint (issue #423): independent of tool schemas,
         // AND-composed with the tool-argument constraint above rather than one overriding the other.
@@ -264,12 +299,22 @@ public static class AnthropicEndpoints
                 await WriteContextLimitAsync(ctx, ex);
                 return;
             }
-            await HandleStreaming(ctx, engine, metrics, adapter, prompt, canonicalHistoryPrefix, images, sp, msgId, modelId, stops, req.Tools);
+            await HandleStreaming(ctx, engine, metrics, adapter, prompt, canonicalHistoryPrefix, images, sp, msgId, modelId, stops, callableTools);
         }
         else
         {
-            await HandleNonStreaming(ctx, engine, metrics, adapter, prompt, canonicalHistoryPrefix, images, sp, msgId, modelId, req.OpentailTiming == true, stops, req.Tools);
+            await HandleNonStreaming(ctx, engine, metrics, adapter, prompt, canonicalHistoryPrefix, images, sp, msgId, modelId, req.OpentailTiming == true, stops, callableTools);
         }
+    }
+
+    /// <summary>A 400 with an Anthropic invalid_request_error body.</summary>
+    private static async Task WriteAnthropicBadRequestAsync(HttpContext ctx, string message)
+    {
+        ctx.Response.StatusCode = 400;
+        ctx.Response.ContentType = "application/json";
+        await ctx.Response.WriteAsync(
+            JsonSerializer.Serialize(new AErrorResponse("invalid_request_error", message),
+                OpenTailStingrayJsonContext.Default.AErrorResponse), ctx.RequestAborted);
     }
 
     /// <summary>A28: a prompt past the context window, as a 400 with an Anthropic error body that names the context length.</summary>
@@ -352,7 +397,7 @@ public static class AnthropicEndpoints
         var rawText = textSb.ToString();
         // Owner decision D3: a call that does not match the declared tools is an error, not a tool_use block.
         var declared = declaredTools?.Where(t => t.Name is not null).Select(t => (t.Name!, t.InputSchema)) ?? [];
-        var toolProblems = ToolCallValidation.Errors(adapter.Parse(rawText).Calls, declared);
+        var toolProblems = ToolCallValidation.Errors(ToolCallValidation.Coerce(adapter.Parse(rawText).Calls, declared), declared);
         if (toolProblems.Count > 0)
         {
             ctx.Response.StatusCode = 422;
@@ -362,7 +407,7 @@ public static class AnthropicEndpoints
                     OpenTailStingrayJsonContext.Default.AErrorResponse), ctx.RequestAborted);
             return;
         }
-        var (plainText, toolCalls, truncatedCall) = ParseToolCalls(adapter, rawText);
+        var (plainText, toolCalls, truncatedCall) = ParseToolCalls(adapter, rawText, declared);
 
         if (plainText.Length > 0)
             contentList.Add(new AContent("text", Text: plainText));
@@ -481,8 +526,8 @@ public static class AnthropicEndpoints
         async Task EmitToolCallsFromBlock(string blockContent)
         {
             if (invalidToolCall) return;
-            var calls = adapter.ParseBlock(blockContent);
             var declared = declaredTools?.Where(t => t.Name is not null).Select(t => (t.Name!, t.InputSchema)) ?? [];
+            var calls = ToolCallValidation.Coerce(adapter.ParseBlock(blockContent), declared);
             if (calls.Count > 0 && ToolCallValidation.Errors(calls, declared) is { Count: > 0 } problems)
             {
                 // Owner decision D3: the status is already 200 here, so an invalid call becomes an error event.
@@ -775,10 +820,10 @@ public static class AnthropicEndpoints
     /// calls tagged with Anthropic-style <c>toolu_</c> identifiers.
     /// </summary>
     private static (string text, List<(string id, string name, string argsJson)> toolCalls, bool truncated)
-        ParseToolCalls(IToolCallAdapter adapter, string output)
+        ParseToolCalls(IToolCallAdapter adapter, string output, IEnumerable<(string Name, JsonElement? Parameters)> declared)
     {
         var pr = adapter.Parse(output);
-        var toolCalls = pr.Calls
+        var toolCalls = ToolCallValidation.Coerce(pr.Calls, declared)
             .Select(c => ($"toolu_{Guid.NewGuid():N}", c.Name, JinjaChatTemplate.SerializeToJson(c.Arguments)))
             .ToList();
         return (pr.PlainText, toolCalls, pr.Truncated);
