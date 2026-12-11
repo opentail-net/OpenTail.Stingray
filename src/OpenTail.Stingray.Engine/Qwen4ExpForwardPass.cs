@@ -637,7 +637,25 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         int qkvDim = keyDim * 2 + valDim;
 
         Span<float> qkv = stackalloc float[qkvDim];
-        Proj(layer.AttnQkv.Value, input, qkv);
+        Span<float> z = stackalloc float[valDim];
+        bool zDone = false;
+        var qkvW = layer.AttnQkv.Value;
+        // attn_qkv_gate stores [qkv ; gate] rows: when the gate view directly follows, one matvec over both replaces two
+        // (each row's dot is unchanged). Inside a layer-major chunk the rows are precomputed, so Proj is used as before.
+        if (_preProj == null && layer.AttnGate is { } gateW && gateW.DType == qkvW.DType
+            && gateW.DataPtr == qkvW.DataPtr + (long)qkvDim * (Cols(qkvW) / DTypeInfo.BlockSize(qkvW.DType)) * DTypeInfo.BytesPerBlock(qkvW.DType))
+        {
+            EnsureLm(ref _gdnQkvz, qkvDim + valDim);
+            fixed (float* pOut = _gdnQkvz!, pIn = input)
+                MatVecLlamaNumerics(pOut, qkvW.DataPtr, pIn, qkvDim + valDim, Cols(qkvW), qkvW.DType);
+            _gdnQkvz!.AsSpan(0, qkvDim).CopyTo(qkv);
+            _gdnQkvz.AsSpan(qkvDim, valDim).CopyTo(z);
+            zDone = true;
+        }
+        else
+        {
+            Proj(qkvW, input, qkv);
+        }
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"linear_attn_qkv_mixed_{layerIdx}.bin"), qkv);
 
         if (_q4eDebug && layerIdx == 0 && position <= 4)
@@ -705,8 +723,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"conv_output_silu_{layerIdx}.bin"), qkvPostConv);
 
         // Gate projection z
-        Span<float> z = stackalloc float[valDim];
-        if (layer.AttnGate != null)
+        if (!zDone && layer.AttnGate != null)
         {
             Proj(layer.AttnGate.Value, input, z);
         }
@@ -1565,7 +1582,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static int Rows(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[1];
     private static int Cols(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[0];
 
-    private float[]? _qsaScores;
+    private float[]? _qsaScores, _gdnQkvz;
     private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
 
     private ReadOnlySpan<float> PrefillLayerMajor(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
