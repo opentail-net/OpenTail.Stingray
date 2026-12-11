@@ -2270,11 +2270,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     {
         if (length == 0) { ResetCache(); return; }
         if (length == _seq.TokensProcessed) return;
-        if (_snapshot is { } snap && length == snap.TokensProcessed)
+        var held = _snapshot is { } s1 && length == s1.TokensProcessed ? s1
+            : _continuationSnapshot is { } s2 && length == s2.TokensProcessed ? s2
+            : null;
+        if (held is not null)
         {
-            // Back to the captured state (chat-turn prefix reuse). The snapshot stays held, so a
+            // Back to a captured state (chat-turn prefix reuse). The snapshot stays held, so a
             // later turn can return to it again.
-            _seq.Restore(snap);
+            _seq.Restore(held);
             if (length < _mtpHistory.Count) _mtpHistory.RemoveRange(length, _mtpHistory.Count - length);
             return;
         }
@@ -2287,7 +2290,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         throw new NotSupportedException(
             $"Qwen4ExpForwardPass (alpha): TruncateTo({length}) is not supported -- only " +
             $"full reset (TruncateTo(0)), a no-op (current length {_seq.TokensProcessed}) or the " +
-            $"snapshot length ({SnapshotLength}) is representable, because GDN/QSA state is " +
+            $"snapshot lengths ({SnapshotLength}, {ContinuationSnapshotLength}) are representable, because GDN/QSA state is " +
             "destructively updated per token.");
     }
 
@@ -2312,6 +2315,20 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         _snapshot = _seq.Snapshot();
     }
 
+    // The end of the previous reply (see IForwardPass.ContinuationSnapshotLength). Safe to hold
+    // beside _snapshot: both share QSA rows, which are only ever appended as fresh arrays.
+    private Qwen4ExpSequenceState? _continuationSnapshot;
+
+    /// <inheritdoc />
+    public int ContinuationSnapshotLength => _continuationSnapshot?.TokensProcessed ?? -1;
+
+    /// <inheritdoc />
+    public void CaptureContinuationSnapshot()
+    {
+        _continuationSnapshot?.Dispose();
+        _continuationSnapshot = _seq.Snapshot();
+    }
+
     /// <summary>The state that <see cref="Forward(int, int)"/> writes to. <c>ResetCache</c> clears it in place, so it stays valid.</summary>
     public Qwen4ExpSequenceState DefaultSequence => _seq;
 
@@ -2322,6 +2339,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         _mtpHistory.Clear();
         _snapshot?.Dispose();
         _snapshot = null;
+        _continuationSnapshot?.Dispose();
+        _continuationSnapshot = null;
     }
 
     /// <summary>A new, empty sequence state for this model (its own PLE token history and caches).</summary>

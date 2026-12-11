@@ -634,8 +634,25 @@ public class Qwen4ExpAlphaTests
             Assert.Equal(first2, forwardPass.Forward(token: 7, position: 2).ToArray());
             Assert.Equal(first3, forwardPass.Forward(token: 9, position: 3).ToArray());
 
+            // Continuation snapshot (end of the reply), held beside the main one: either can be
+            // restored, in any order, and replays bit-identically.
+            Assert.Equal(-1, fp.ContinuationSnapshotLength);
+            fp.CaptureContinuationSnapshot();
+            Assert.Equal(4, fp.ContinuationSnapshotLength);
+            Assert.Equal(2, fp.SnapshotLength);
+            var cont4 = forwardPass.Forward(token: 11, position: 4).ToArray();
+            forwardPass.TruncateTo(2);
+            forwardPass.Forward(token: 30, position: 2);
+            forwardPass.Forward(token: 31, position: 3);
+            forwardPass.Forward(token: 32, position: 4);
+            forwardPass.TruncateTo(4);
+            Assert.Equal(cont4, forwardPass.Forward(token: 11, position: 4).ToArray());
+            forwardPass.TruncateTo(2);
+            Assert.Equal(first2, forwardPass.Forward(token: 7, position: 2).ToArray());
+
             forwardPass.ResetCache();
             Assert.Equal(-1, fp.SnapshotLength);
+            Assert.Equal(-1, fp.ContinuationSnapshotLength);
         }
         finally
         {

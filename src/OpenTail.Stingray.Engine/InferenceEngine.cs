@@ -48,6 +48,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
 
     // Prefix caching state (guarded by _gate — only accessed during generation).
     private int[]? _prevTokens;
+    // Tokens of the forward pass's continuation snapshot (IForwardPass.ContinuationSnapshotLength),
+    // exactly as long as that snapshot: the end of the previous reply on the canonical path. Only
+    // trusted while the pass still reports the same length.
+    private int[]? _contTokens;
 
     // Multi-slot prefix cache (issue #212), opt-in via STINGRAY_PREFIX_SLOTS=2. Non-null only
     // when the dense rewindable pass supports it AND the env requested 2 slots; otherwise the
@@ -755,6 +759,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     {
         _fwd.ResetCache();
         _prevTokens = null;
+        _contTokens = null;
         if (_slotTokens is not null)
         {
             for (int i = 0; i < _slotTokens.Length; i++)
@@ -1176,21 +1181,33 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 prefixLen = candidate;
                             }
                         }
-                        else if (_fwd.SupportsSnapshot && _fwd.SnapshotLength > 0 && _prevTokens != null)
+                        else if (_fwd.SupportsSnapshot && (_fwd.SnapshotLength > 0 && _prevTokens != null || _contTokens != null))
                         {
-                            int snapLen = _fwd.SnapshotLength;
+                            int snapLen = _prevTokens != null ? _fwd.SnapshotLength : -1;
                             // The pair (snapshot @ snapLen, _prevTokens) is maintained as an
                             // invariant: on the canonical path both are written together immediately
                             // after CaptureSnapshot, on the legacy path both are written together at
                             // end-of-decode. snapLen must be a strict prefix of the new prompt (need
                             // at least one suffix token to drive the decoder) AND a token-level
                             // prefix of _prevTokens — the latter is the actual reuse precondition.
-                            if (snapLen <= tokens.Length - 1 && snapLen <= _prevTokens.Length
+                            if (snapLen > 0 && snapLen <= tokens.Length - 1 && snapLen <= _prevTokens!.Length
                                 && tokens.AsSpan(0, snapLen).SequenceEqual(_prevTokens.AsSpan(0, snapLen)))
                             {
-                                _fwd.TruncateTo(snapLen);
                                 prefixLen = snapLen;
                             }
+                            // The continuation snapshot (end of the previous reply) wins when this
+                            // prompt repeats that whole reply: an agent loop sending back the tool
+                            // call it was given. Its tokens extend the canonical history the main
+                            // snapshot holds, so the (snapshot, _prevTokens) pairing below still
+                            // holds for the main one.
+                            int contLen = _fwd.ContinuationSnapshotLength;
+                            if (_contTokens is { } cont && contLen == cont.Length && contLen > prefixLen
+                                && contLen <= tokens.Length - 1
+                                && tokens.AsSpan(0, contLen).SequenceEqual(cont))
+                            {
+                                prefixLen = contLen;
+                            }
+                            if (prefixLen > 0) _fwd.TruncateTo(prefixLen);
                         }
                         if (prefixLen == 0)
                         {
@@ -1630,6 +1647,16 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // mutatedSlotIdx stays -1, but that case is already excluded above.
                         if (_slotTokens is not null && mutatedSlotIdx >= 0)
                             _slotTokens[mutatedSlotIdx] = snap;
+                    }
+                    else if (useCanonicalSnapshot && !ct.IsCancellationRequested && _fwd.SupportsSnapshot)
+                    {
+                        // The main snapshot stays at the canonical boundary; also keep the end of
+                        // this reply, so a next turn that sends the reply back verbatim skips it.
+                        // fullSeq ends with the stop token, which was never run through the model:
+                        // pair the snapshot with exactly the tokens it holds.
+                        _fwd.CaptureContinuationSnapshot();
+                        int contLen = _fwd.ContinuationSnapshotLength;
+                        _contTokens = contLen > 0 && contLen <= fullSeq.Count ? fullSeq.GetRange(0, contLen).ToArray() : null;
                     }
 
                     channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: hitMaxTokens, Stats: Snapshot()));

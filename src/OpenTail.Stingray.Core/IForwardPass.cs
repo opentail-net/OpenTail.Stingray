@@ -179,6 +179,22 @@ public interface IForwardPass : IDisposable, IThreadAffineBackend
     /// </summary>
     bool SupportsSnapshot => false;
 
+    /// <summary>
+    /// Length of the continuation snapshot, or <c>-1</c> when none is held. A second snapshot, kept
+    /// beside the one at <see cref="SnapshotLength"/>: the engine takes it at the end of a reply whose
+    /// main snapshot sits at the canonical-history boundary, so the next turn can skip the reply too
+    /// when its prompt repeats the reply's exact tokens (an agent loop sending back a tool call), and
+    /// still fall back to the boundary snapshot when it doesn't. <see cref="TruncateTo"/> at this
+    /// length restores it. Default: not supported.
+    /// </summary>
+    int ContinuationSnapshotLength => -1;
+
+    /// <summary>
+    /// Captures the continuation snapshot (see <see cref="ContinuationSnapshotLength"/>) at the current
+    /// length, replacing the previous one and leaving the main snapshot untouched. No-op by default.
+    /// </summary>
+    void CaptureContinuationSnapshot() { }
+
     // ── Multi-Token Prediction (MTP / NEXTN) self-speculative decoding ──
     //
     // Forward passes that load an MTP head report HasMtpHead = true; callers can

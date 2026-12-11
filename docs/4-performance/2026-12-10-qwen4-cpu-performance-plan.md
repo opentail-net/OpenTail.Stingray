@@ -351,7 +351,11 @@ Same bartowski file, temperature 0, both servers side by side; requests in the s
   `include_usage`), Anthropic `cache_read_input_tokens` with `input_tokens` now counting only the processed
   tokens, as Anthropic's API does. Live: the second turn of the `write_file` exchange reported 217 cached of 607,
   matching `/metrics`.
-- [ ] Only the conversation up to the previous user turn is reused (217 of 607 above): the previous assistant
-  turn and the tool result are processed again each turn (about 390 tokens here, roughly 8 s at 47 tok/s).
-  llama-server keeps its KV for the whole common prefix. Reusing more needs a snapshot after the assistant turn
-  whose re-rendered text matches what was generated; not started.
+- [x] The previous reply is reused too. Before, only the conversation up to the previous user turn was (217 of
+  607 above), so each turn processed the model's last reply again. Now a second snapshot
+  (`IForwardPass.ContinuationSnapshotLength` / `CaptureContinuationSnapshot`, implemented by `Qwen4ExpForwardPass`)
+  is taken at the end of each reply on the canonical path. The engine restores it when the next prompt repeats the
+  reply's exact tokens, otherwise it uses the boundary snapshot as before. Live, 2026-12-11: the `write_file`
+  second turn reused 585 of 601 (was 217). The 6-turn agent loop, same trajectory, took 37.7 s (was 38.9 s;
+  llama-server 36.5 s over 5 turns); each turn now processes 14 to 86 new tokens, in line with llama-server. Not
+  done for the MTP and DSpark decode paths, which keep their own end-of-decode snapshot.

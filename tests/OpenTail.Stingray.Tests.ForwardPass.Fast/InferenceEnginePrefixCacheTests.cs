@@ -238,6 +238,57 @@ public sealed class InferenceEnginePrefixCacheTests
     }
 
     /// <summary>
+    /// Agent loop: turn 2's prompt repeats turn 1's whole reply (the tool call it was given) before
+    /// the tool result. With a continuation snapshot at the end of turn 1's reply the engine restores
+    /// there (34 tokens: prompt + the two generated tokens, both run through the model) instead of at the canonical
+    /// boundary (24), and prefills only the tool result and the assistant prep.
+    /// </summary>
+    [Fact]
+    public async Task GenerateAsync_CanonicalPrefix_TurnTwoRepeatingTheReply_RestoresFromContinuationSnapshot()
+    {
+        var tokenizer = new CanonicalChatTokenizer();
+        var fwd = new SnapshotCapableForwardPass { KeepsContinuation = true };
+        using var engine = new InferenceEngine(fwd, tokenizer, "mock", thinkTokenId: -1, endThinkTokenId: -1);
+        // Two new tokens; the mock runs both through the model before the budget ends the reply.
+        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 2 };
+
+        await Drain(GenerateAsync(engine, "turn1_full", canonical: "turn1_canon", sp));
+        Assert.Equal([24], fwd.CaptureSnapshotCalls);
+        Assert.Equal([34], fwd.CaptureContinuationCalls);
+        fwd.PrefillCalls.Clear();
+        fwd.CaptureSnapshotCalls.Clear();
+        long reusedAfterTurn1 = engine.PrefillTokensReused;
+
+        await Drain(GenerateAsync(engine, "turn2r_full", canonical: "turn2r_canon", sp));
+
+        Assert.Equal(34, fwd.LastTruncateLength);
+        Assert.False(fwd.ResetCalledAfter);
+        Assert.Equal([(10, 34), (8, 44)], fwd.PrefillCalls);
+        Assert.Equal([44], fwd.CaptureSnapshotCalls);
+        Assert.Equal(reusedAfterTurn1 + 34, engine.PrefillTokensReused);
+    }
+
+    /// <summary>
+    /// The continuation snapshot is only a candidate: a turn whose prompt does not repeat the reply
+    /// still restores from the canonical-boundary snapshot, exactly as without it.
+    /// </summary>
+    [Fact]
+    public async Task GenerateAsync_CanonicalPrefix_TurnTwoNotRepeatingTheReply_StillUsesCanonicalSnapshot()
+    {
+        var tokenizer = new CanonicalChatTokenizer();
+        var fwd = new SnapshotCapableForwardPass { KeepsContinuation = true };
+        using var engine = new InferenceEngine(fwd, tokenizer, "mock", thinkTokenId: -1, endThinkTokenId: -1);
+        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 2 };
+
+        await Drain(GenerateAsync(engine, "turn1_full", canonical: "turn1_canon", sp));
+        fwd.PrefillCalls.Clear();
+        await Drain(GenerateAsync(engine, "turn2_full", canonical: "turn2_canon", sp));
+
+        Assert.Equal(24, fwd.LastTruncateLength);
+        Assert.Equal([(16, 24), (8, 40)], fwd.PrefillCalls);
+    }
+
+    /// <summary>
     /// Rewindable backend with a canonical hint: the canonical-snapshot split is
     /// gated on <see cref="IForwardPass.SupportsSnapshot"/>, so a rewindable backend
     /// behaves exactly as it would without the hint — single-shot prefill and
@@ -728,6 +779,12 @@ public sealed class InferenceEnginePrefixCacheTests
             "turn2_canon" => Enumerable.Range(0, 24).Concat(Enumerable.Range(100, 16)).ToArray(),
             "turn2_full"  => Enumerable.Range(0, 24).Concat(Enumerable.Range(100, 16))
                                                     .Concat(Enumerable.Range(200, 8)).ToArray(),
+            // Turn 2 of an agent loop that sends turn 1's reply back verbatim: turn1_full, the
+            // two generated tokens (50, 50) the model ran, then the tool result (10 tokens).
+            "turn2r_canon" => Enumerable.Range(0, 24).Concat(Enumerable.Range(200, 8)).Append(50).Append(50)
+                                                     .Concat(Enumerable.Range(120, 10)).ToArray(),
+            "turn2r_full"  => Enumerable.Range(0, 24).Concat(Enumerable.Range(200, 8)).Append(50).Append(50)
+                                                     .Concat(Enumerable.Range(120, 10)).Concat(Enumerable.Range(200, 8)).ToArray(),
             "mismatch"    => [9, 9, 9, 9],
             _             => throw new ArgumentException($"unknown prompt: {text}", nameof(text)),
         };
@@ -892,6 +949,19 @@ public sealed class InferenceEnginePrefixCacheTests
 
         public int SnapshotLength { get; private set; } = -1;
 
+        /// <summary>When set, the pass also keeps a continuation snapshot (end of the reply).</summary>
+        public bool KeepsContinuation { get; init; }
+        private int _continuationLength = -1;
+        public int ContinuationSnapshotLength => KeepsContinuation ? _continuationLength : -1;
+        public List<int> CaptureContinuationCalls { get; } = [];
+
+        public void CaptureContinuationSnapshot()
+        {
+            if (!KeepsContinuation) return;
+            CaptureContinuationCalls.Add(_length);
+            _continuationLength = _length;
+        }
+
         public ReadOnlySpan<float> Forward(int token, int position)
         {
             _length = position + 1;
@@ -916,7 +986,8 @@ public sealed class InferenceEnginePrefixCacheTests
             LastTruncateLength = length;
             if (length == 0) { _length = 0; SnapshotLength = -1; return; }
             if (length == _length) return;
-            if (length == SnapshotLength && SnapshotLength >= 0)
+            if (length == SnapshotLength && SnapshotLength >= 0
+                || length == ContinuationSnapshotLength && ContinuationSnapshotLength >= 0)
             {
                 _length = length;
                 return;
@@ -934,6 +1005,7 @@ public sealed class InferenceEnginePrefixCacheTests
                 ResetCalledAfter = true;
             _length = 0;
             SnapshotLength = -1;
+            _continuationLength = -1;
         }
 
         public void CaptureSnapshot()
