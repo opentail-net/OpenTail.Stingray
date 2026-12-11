@@ -22,8 +22,9 @@ public sealed class Qwen4TemplateRequestTests
         + "A[{%- if m.reasoning_content -%}R:{{ m.reasoning_content }};{%- endif -%}{{ m.content }}"
         + "{%- for c in m.tool_calls or [] -%}"
         + "{%- set order.ids = order.ids + [c.id] -%}"
-        + "{%- if c.function.arguments is not mapping -%}{{ raise_exception('arguments must be a dict') }}{%- endif -%}"
-        + "CALL:{{ c.function.name }}{%- for k, v in c.function.arguments | items -%}({{ k }}={{ v }}){%- endfor -%}"
+        + "{%- set f = c.function if c.function is mapping else c -%}"
+        + "{%- if f.arguments is not mapping -%}{{ raise_exception('arguments must be a dict') }}{%- endif -%}"
+        + "CALL:{{ f.name }}{%- for k, v in f.arguments | items -%}({{ k }}={{ v }}){%- endfor -%}"
         + "{%- endfor -%}]"
         + "{%- elif m.role == 'tool' -%}"
         + "{%- set pos = namespace(p=99) -%}"
@@ -96,6 +97,52 @@ public sealed class Qwen4TemplateRequestTests
         Assert.Contains("T[18C]T[09:15]", prompt, StringComparison.Ordinal);
         Assert.Contains("A[R:Two tools.;", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("<think>", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Anthropic_ToolHistory_InputObjects_ResultsInCallOrder_ThinkingAsReasoning()
+    {
+        var (client, fake, factory) = Host();
+        using var _f = factory; using var _c = client;
+        var messages = new object[]
+        {
+            new { role = "user", content = "Weather and time?" },
+            new
+            {
+                role = "assistant",
+                content = new object[]
+                {
+                    new { type = "thinking", thinking = "Two tools.", signature = "" },
+                    new { type = "tool_use", id = "toolu_a", name = "get_weather", input = new { city = "Paris" } },
+                    new { type = "tool_use", id = "toolu_b", name = "get_time", input = new { tz = "Asia/Tokyo" } },
+                },
+            },
+            new
+            {
+                role = "user",
+                content = new object[]
+                {
+                    new { type = "tool_result", tool_use_id = "toolu_b", content = "09:15" },
+                    new { type = "tool_result", tool_use_id = "toolu_a", content = "18C" },
+                },
+            },
+        };
+        var tools = new[]
+        {
+            new { name = "get_weather", description = "Weather", input_schema = new { type = "object" } },
+            new { name = "get_time", description = "Time", input_schema = new { type = "object" } },
+        };
+
+        var response = await client.PostAsJsonAsync("/v1/messages", new Dictionary<string, object?>
+        {
+            ["model"] = "test-model", ["messages"] = messages, ["tools"] = tools, ["max_tokens"] = 5, ["stream"] = false,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        string prompt = fake.LastPrompt!;
+        Assert.Contains("CALL:get_weather(city=Paris)CALL:get_time(tz=Asia/Tokyo)", prompt, StringComparison.Ordinal);
+        Assert.Contains("T[18C]T[09:15]", prompt, StringComparison.Ordinal);
+        Assert.Contains("A[R:Two tools.;", prompt, StringComparison.Ordinal);
     }
 
     [Theory]

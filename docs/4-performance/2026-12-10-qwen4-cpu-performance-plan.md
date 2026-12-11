@@ -195,7 +195,9 @@ Owner asked whether Stingray covers everything Qwen4 can do; speed work paused f
     (`ChatTemplateRenderer.RequiresObjectArguments`), as llama.cpp detects template capabilities.
   - A template that renders `reasoning_content` itself (probe: `ReadsReasoningContent`) gets the client's reasoning
     as that field, not pasted into the content as a `<think>` block it would wrap again.
-  - Tests: `Qwen4TemplateRequestTests` (6), fast server suite 723 total, 0 failed, 2 skipped.
+  - `/v1/messages` (Anthropic) got the same three fixes: tool_use input as an object when the template needs one, the
+    tool_use id on the call and on the result (tool_call_id), thinking blocks as reasoning_content.
+  - Tests: `Qwen4TemplateRequestTests` (7), fast server suite 724 total, 0 failed, 2 skipped.
 - [x] End to end on the bartowski file, temperature 0, Stingray server against llama-server: tool call
   (get_weather {"city":"Paris"}), reasoning_effort low ("391", reasoning "17*23 = 391."), no-thinking ("Paris")
   give identical messages and identical prompt token counts. The tool-result follow-up has the same prompt token

@@ -163,9 +163,12 @@ public static class AnthropicEndpoints
         string? canonicalHistoryPrefix;
         try
         {
-            if (req.Tools is { Length: > 0 })
+            bool nativeReasoning = chatTemplate.ReadsReasoningContent && !options.Value.DisableThinking;
+            // A template that renders reasoning_content itself needs the rich messages to receive thinking blocks.
+            if (req.Tools is { Length: > 0 } || (nativeReasoning && HasThinkingBlocks(req)))
             {
-                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, preserveThinking);
+                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, preserveThinking,
+                    nativeReasoning, chatTemplate.RequiresObjectArguments);
                 prompt = chatTemplate.Format(richMessages, enableThinking, tools);
                 canonicalHistoryPrefix = chatTemplate.Format(richMessages, enableThinking, tools, addGenerationPrompt: false);
             }
@@ -935,8 +938,15 @@ public static class AnthropicEndpoints
     /// entries on assistant messages; tool_result blocks become the role/content shape
     /// the adapter specifies (defaults to role="tool").
     /// </summary>
+    /// <summary>True when an assistant message carries a <c>thinking</c> content block.</summary>
+    private static bool HasThinkingBlocks(AnthropicMessageRequest req) =>
+        req.Messages is { } ms && ms.Any(m => m.Role == "assistant" && m.Content is { ValueKind: JsonValueKind.Array } c
+            && c.EnumerateArray().Any(b => b.ValueKind == JsonValueKind.Object && b.TryGetProperty("type", out var t)
+                && t.ValueKind == JsonValueKind.String && t.GetString() == "thinking"));
+
     private static (List<Dictionary<string, object?>> messages, List<object?>? tools)
-        BuildRichMessageList(AnthropicMessageRequest req, IToolCallAdapter adapter, List<byte[]> images, bool preserveThinking)
+        BuildRichMessageList(AnthropicMessageRequest req, IToolCallAdapter adapter, List<byte[]> images, bool preserveThinking,
+            bool nativeReasoning = false, bool objectArguments = false)
     {
         var messages = new List<Dictionary<string, object?>>();
 
@@ -988,22 +998,29 @@ public static class AnthropicEndpoints
                         else if (type == "tool_use")
                         {
                             var name = block.TryGetProperty("name", out var n) ? n.GetString() : null;
-                            var argsJson = block.TryGetProperty("input", out var inp)
-                                ? inp.GetRawText()
-                                : "{}";
-                            // Template checks tool_call.arguments is string → output directly.
-                            toolCalls.Add(new Dictionary<string, object?>
+                            bool hasInput = block.TryGetProperty("input", out var inp);
+                            var argsJson = hasInput ? inp.GetRawText() : "{}";
+                            // Most templates print a string tool_call.arguments directly; one that needs an object
+                            // (RequiresObjectArguments, e.g. Qwen4, which raises on a string) gets the input object.
+                            var call = new Dictionary<string, object?>
                             {
                                 ["name"]      = name,
-                                ["arguments"] = argsJson,
-                            });
+                                ["arguments"] = objectArguments && hasInput && inp.ValueKind == JsonValueKind.Object
+                                    ? JinjaChatTemplate.JsonElementToObject(inp)
+                                    : argsJson,
+                            };
+                            if (block.TryGetProperty("id", out var callId) && callId.ValueKind == JsonValueKind.String)
+                                call["id"] = callId.GetString();
+                            toolCalls.Add(call);
                         }
                     }
 
-                    string textStr = preserveThinking
+                    string textStr = preserveThinking && !nativeReasoning
                         ? ChatTemplate.InjectThinking(textSb.ToString(), thinkingSb.Length > 0 ? thinkingSb.ToString() : null)
                         : ChatTemplate.ScrubAssistantThinking(textSb.ToString());
                     var msg = new Dictionary<string, object?> { ["role"] = "assistant", ["content"] = textStr };
+                    // A template that renders reasoning_content itself gets the thinking blocks as that field.
+                    if (nativeReasoning && thinkingSb.Length > 0) msg["reasoning_content"] = thinkingSb.ToString();
                     if (toolCalls.Count > 0) msg["tool_calls"] = (object?)toolCalls;
                     messages.Add(msg);
                 }
@@ -1040,7 +1057,11 @@ public static class AnthropicEndpoints
                             string toolUseId = block.TryGetProperty("tool_use_id", out var tid)
                                 ? tid.GetString() ?? ""
                                 : "";
-                            messages.Add(adapter.RenderToolResult(toolUseId, resultContent));
+                            var toolResult = adapter.RenderToolResult(toolUseId, resultContent);
+                            // Templates may match results to calls by id (Qwen4 restores call order); llama.cpp passes it.
+                            if (toolUseId.Length > 0 && !toolResult.ContainsKey("tool_call_id"))
+                                toolResult["tool_call_id"] = toolUseId;
+                            messages.Add(toolResult);
                         }
                     }
 
