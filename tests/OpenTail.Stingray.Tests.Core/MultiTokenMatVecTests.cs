@@ -13,8 +13,8 @@ public unsafe class MultiTokenMatVecTests
     public static TheoryData<DType, int, int, int> Cases()
     {
         var data = new TheoryData<DType, int, int, int>();
-        foreach (DType dtype in new[] { DType.Q8_0, DType.Q4_K, DType.BFloat16 })
-            foreach (int tokens in new[] { 1, 3, 17 })
+        foreach (DType dtype in new[] { DType.Q8_0, DType.Q4_K, DType.Q6_K, DType.BFloat16 })
+            foreach (int tokens in new[] { 1, 3, 12, 17 })
                 foreach ((int rows, int cols) in new[] { (1, 256), (7, 256), (64, 2048), (513, 2048) })
                     data.Add(dtype, tokens, rows, cols);
         return data;
@@ -95,6 +95,20 @@ public unsafe class MultiTokenMatVecTests
                         WriteHalf(w, off, (Half)Uniform(rng, 0.001f, 0.01f));
                         WriteHalf(w, off + 2, (Half)Uniform(rng, 0.001f, 0.01f));
                         rng.NextBytes(w.AsSpan(off + 4, 140));
+                    }
+                return w;
+            }
+            case DType.Q6_K:
+            {
+                // Block: [ql: 128][qh: 64][scales: 16 x int8][d: Half], 210 bytes per 256 values.
+                int bpr = (cols / 256) * 210;
+                var w = new byte[rows * bpr];
+                for (int r = 0; r < rows; r++)
+                    for (int b = 0; b < cols / 256; b++)
+                    {
+                        int off = r * bpr + b * 210;
+                        rng.NextBytes(w.AsSpan(off, 208));
+                        WriteHalf(w, off + 208, (Half)Uniform(rng, 0.001f, 0.01f));
                     }
                 return w;
             }

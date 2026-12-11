@@ -37,6 +37,7 @@ public static unsafe class MultiTokenMatVec
         {
             DType.Q8_0 => SimdKernels.Q8_0ScratchBytes(cols),
             DType.Q4_K => SimdKernels.Q8KSScratchBytes(cols),
+            DType.Q6_K => SimdKernels.Q8KScratchBytes(cols),
             _ => 0,
         };
         byte* scratch = null;
@@ -55,6 +56,9 @@ public static unsafe class MultiTokenMatVec
             else if (dtype == DType.Q4_K)
                 for (int t = 0; t < tokens; t++)
                     SimdKernels.QuantizeRowToQ8KS(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
+            else if (dtype == DType.Q6_K)
+                for (int t = 0; t < tokens; t++)
+                    SimdKernels.QuantizeRowToQ8K(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
 
             // MatVecQ4K's parallel branch adds bias 0f to an unpaired last row, which maps -0 to +0; the
             // serial branch does not. Mirror whichever branch the per-token call would take.
@@ -79,6 +83,7 @@ public static unsafe class MultiTokenMatVec
     {
         DType.Q8_0 => true,
         DType.BFloat16 => true,
+        DType.Q6_K => cols % 256 == 0,
         DType.Q4_K => Avx2.IsSupported && Fma.IsSupported && cols >= 256 && !SimdKernels.LegacyDotQ4K,
         _ => false,
     };
@@ -121,8 +126,26 @@ public static unsafe class MultiTokenMatVec
                 int bpr = (cols / 256) * 144;
                 int stride = SimdKernels.Q8KSScratchBytes(cols);
                 int t = 0;
-                // Four tokens per pass over a row: DotQ4K_Q8KS_4In is bit-identical to DotQ4K_Q8KS for every token, and so
-                // is DotQ4K_Q8KS_2Row, which MatVecQ4K uses on row pairs.
+                bool oddLastZeroFix = q4ParallelBranch && (rows & 1) == 1;
+                // Eight, then four tokens per pass over a row: DotQ4K_Q8KS_8In/_4In are bit-identical to DotQ4K_Q8KS for
+                // every token (the unit tests pin it), and so is DotQ4K_Q8KS_2Row, which MatVecQ4K uses on row pairs.
+                for (; t + 8 <= tokens; t += 8)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                    {
+                        SimdKernels.DotQ4K_Q8KS_8In(weights + (long)r * bpr,
+                            s, s + stride, s + 2L * stride, s + 3L * stride, s + 4L * stride, s + 5L * stride, s + 6L * stride, s + 7L * stride, cols,
+                            out float v0, out float v1, out float v2, out float v3, out float v4, out float v5, out float v6, out float v7);
+                        if (oddLastZeroFix && r == rows - 1)
+                        {
+                            v0 += 0f; v1 += 0f; v2 += 0f; v3 += 0f; v4 += 0f; v5 += 0f; v6 += 0f; v7 += 0f;
+                        }
+                        o[r] = v0; o[rows + r] = v1; o[2L * rows + r] = v2; o[3L * rows + r] = v3;
+                        o[4L * rows + r] = v4; o[5L * rows + r] = v5; o[6L * rows + r] = v6; o[7L * rows + r] = v7;
+                    }
+                }
                 for (; t + 4 <= tokens; t += 4)
                 {
                     byte* s = scratch + (long)t * stride;
@@ -158,6 +181,43 @@ public static unsafe class MultiTokenMatVec
                             o[r] = q4ParallelBranch ? v + 0f : v;
                         }
                     }
+                }
+                break;
+            }
+            case DType.Q6_K:
+            {
+                // MatVecQ6K: QuantizeRowToQ8K once, then DotQ6K_Q8K per row (no row pairing, no bias).
+                int bpr = (cols / 256) * 210;
+                int stride = SimdKernels.Q8KScratchBytes(cols);
+                int t = 0;
+                for (; t + 8 <= tokens; t += 8)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                    {
+                        SimdKernels.DotQ6K_Q8K_8In(weights + (long)r * bpr,
+                            s, s + stride, s + 2L * stride, s + 3L * stride, s + 4L * stride, s + 5L * stride, s + 6L * stride, s + 7L * stride, cols,
+                            out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r],
+                            out o[4L * rows + r], out o[5L * rows + r], out o[6L * rows + r], out o[7L * rows + r]);
+                    }
+                }
+                for (; t + 4 <= tokens; t += 4)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                    {
+                        SimdKernels.DotQ6K_Q8K_4In(weights + (long)r * bpr, s, s + stride, s + 2L * stride, s + 3L * stride, cols,
+                            out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r]);
+                    }
+                }
+                for (; t < tokens; t++)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                        o[r] = SimdKernels.DotQ6K_Q8K(weights + (long)r * bpr, s, cols);
                 }
                 break;
             }
