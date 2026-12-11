@@ -31,6 +31,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_Q4E_QSA_CHUNK"] = "expert",
         ["STINGRAY_Q4E_PREFILL_CHUNK"] = "expert",
         ["STINGRAY_Q4E_MTP"] = "expert",
+        ["STINGRAY_Q4E_CHUNK_VERIFY"] = "expert",
         ["STINGRAY_Q4E_PREFILL_TOKEN"] = "diagnostic",
         ["STINGRAY_Q4E_PROFILE"] = "diagnostic",
         ["STINGRAY_AUDIO_DIAGNOSTIC_DUMP"] = "expert",

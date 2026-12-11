@@ -65,7 +65,17 @@ Why: the largest prompt-reading gap (7.5 against ~3.7 ms per token). With 8 of 2
 chunk gives most experts 1-16 tokens, and our Q4_K x Q8KS kernel drops to 56 G multiply-adds/s at 4 tokens
 (against 79-105 at 128). The same weakness makes MTP's 2-4-token verify cost nearly as much as 2-4 single steps.
 
-- [ ] A1 Bench by tokens per expert: `kernel-bench-cs mt-matvec` with `MT_GGUF` (real mmapped expert weights) at 1, 2,
+- [x] A1 result (`kernel-bench-cs mt-matvec sweep`, real mmapped blk.0 weights, 12 threads, G multiply-adds/s):
+  1-4 tokens per expert are weight-read bound (4-6 ms for all 256 experts whatever the count); from 8 tokens on, Q4_K
+  gate 205, Q6_K up 241-272, Q6_K down 235-266. The Q4_K x Q8KS kernel is the slow one: its activation keeps a float
+  scale per 32 values (a convert and an FMA per 32 per token) where ggml's Q8_K stays integer to the 256 block; that is
+  the Q8KS numerics, so bit-identical tweaks are worth a few percent of the gate only. With the real routing counts
+  (layer 0, 222 experts) the three projections take 67 ms per layer per 512 tokens against 53 at an even 16.
+  The prefill expert path (`MatVecGroups`) never reads `STINGRAY_Q4E_Q4K_Q8K`, so the earlier "no prefill
+  difference" for Q8_K did not cover the experts; an opt-in Q8_K gate path is possible (numerics change).
+- [x] A4 tried and dropped: (group, row block, 16/32/64-token slice) items run heaviest first. No change at any slice
+  size (gate 24.9-25.4 ms against 25.0-25.6), so scheduling is not where the skew cost goes. Reverted.
+- [ ] A1 Bench by tokens per expert (done above): `kernel-bench-cs mt-matvec` with `MT_GGUF` (real mmapped expert weights) at 1, 2,
   4, 8, 16, 32 tokens, Q4_K gate and Q6_K up/down, plus the real routing histogram of one layer. Output: a table of
   G/s per token count. Why: says whether the loss is in the kernel at small batches or around the call.
 - [ ] A2 In-model split: the existing sub-timers (`.. ex gate/up`, `.. ex down`, gather, scatter, combine) at 620 and
@@ -97,7 +107,21 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 - [ ] B1 Profile one MTP step: draft head time, BatchVerify time for 2 and 3 tokens against one plain step, restore
   time, MTP-cache replay. Output: ms per part. Why: decides whether B waits for A (expert cost of the verify block)
   or has its own problem (snapshot ring, head cost).
-- [ ] B2 BatchVerify on the layer-major chunk path: run the verify block through the same batched projections and
+- [x] B1/B2 (2026-12-11, late): the decoder was not batching at all: `Qwen4ExpForwardPass.SupportsBatchVerify` was
+  only the opt-in replay form, so MTP verified each token with a full Forward (8.2 against 9.7 tok/s plain).
+  `BatchVerifyChunk` now runs the verify block through the layer-major chunk path, with every token's logits (one
+  multi-token pass over the output weights) and copies of the state after each token for rollback (GDN recurrent
+  states from `GdnRecurrenceChunk(statesAfter)`, conv states, PLE history and hasher, residual; QSA rows truncated).
+  On by default; `STINGRAY_Q4E_CHUNK_VERIFY=0` restores the replay form. Bit-identical: `Qwen4ExpBatchVerifyTests`
+  (logits equal sequential Forward, rollback exact) and `Qwen4ExpSpeculativeLosslessTests` pass; text md5 unchanged.
+  Measured, short prompt, 200 tokens, --no-thinking, greedy: MTP 1 draft 9.3 tok/s against 9.4 plain (was 8.2), 70%
+  accepted, identical text. 2 drafts: 47% accepted, slower (7.0). Per step: draft 29 ms (the head's own logits are
+  13 of it), verify of 2 tokens 146 ms against 106 ms for one plain token.
+  Profile of the 2-token chunk, ms per token: GDN mixer 21.7 (projections 14.5), routed experts 20.5, HC mix 11.0,
+  QSA 6.1, shared expert 3.6. HC mix and the shared expert barely amortise over 2 tokens (decode: 14 and 4 per token).
+- [ ] B2b Small-chunk efficiency: HC mix and shared expert at n = 2 (both bit-identical work). Target: verify of 2
+  tokens about 120 ms, which would put MTP near 11 tok/s.
+- [ ] B2 BatchVerify on the layer-major chunk path (done above): run the verify block through the same batched projections and
   expert grouping as prefill (today's verify may run tokens one by one inside the block; check the code). Bit-identity:
   the chunk path is already bit-identical to token-by-token, so logits stay equal; `Qwen4ExpSpeculativeLosslessTests`
   must pass.
@@ -138,9 +162,12 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 
 ## F. Settings sweep (minutes)
 
-- [ ] F1 Threads 12, 14, 16 for prompt and decode (llama.cpp reference stays at 12). Record; change the default only
-  with a clear win in interleaved runs.
-- [ ] F2 Prefill chunk `STINGRAY_Q4E_PREFILL_CHUNK` 256 / 512 / 1024 at 620 and 8k tokens.
+- [x] F1 Threads, interleaved, 141-token prompt + 64 generated: 12 -> 38.9/43.2 prompt, 9.6/9.8 decode; 14 -> 45.4/44.9,
+  9.7/9.8; 16 -> 45.8/44.3, 9.7/9.7. A few percent on prompt reading at 14-16, none on decode, within this machine's
+  drift: default unchanged.
+- [x] F2 Prefill chunk on the 620-token prompt, 3 interleaved rounds: 512 -> 52.3/52.9/52.4, 1024 -> 53.2/52.8/53.0
+  tok/s. Equal: default 512 unchanged. (The 620-token prompt is now about 52.5 tok/s, up from 47.5, from the QSA
+  selection fix.)
 
 ## Not doing
 

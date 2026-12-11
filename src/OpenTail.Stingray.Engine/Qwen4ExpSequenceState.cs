@@ -161,6 +161,37 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         QsaPooledKeys = copy.QsaPooledKeys;
     }
 
+    /// <summary>
+    /// Rolls the trunk back to a position inside a speculative-verify block from per-position copies taken while the
+    /// block ran: the GDN recurrent and conv states of each recurrent layer among the first <paramref name="trunkLayers"/>,
+    /// the PLE conv history, token count and hasher, and the QSA rows truncated to the position (attention and indexer
+    /// rows are append-only, so the rows up to the position are exactly the ones it had). Layers from
+    /// <paramref name="trunkLayers"/> on (the MTP head's slot) are left alone: the block never writes them.
+    /// </summary>
+    internal void RestoreVerifyPosition(int tokensProcessed, int trunkLayers, float[]?[] gdnState, float[]?[] gdnConv,
+        float[] pleConvHistory, int pleTokensSeen, Qwen4ExpPleHasher? pleHasher, int indexerKPool)
+    {
+        ThrowIfDisposed();
+        for (int l = 0; l < trunkLayers; l++)
+        {
+            if (gdnState[l] is { } s) s.AsSpan().CopyTo(GdnState[l]);
+            if (gdnConv[l] is { } c) c.AsSpan().CopyTo(GdnConvState[l]);
+            Truncate(QsaKeyCache[l], tokensProcessed);
+            Truncate(QsaValCache[l], tokensProcessed);
+            Truncate(QsaRawIndexKCache[l], tokensProcessed);
+            if (indexerKPool > 0) Truncate(QsaPooledKeys[l], tokensProcessed / indexerKPool);
+        }
+        pleConvHistory.AsSpan().CopyTo(PleConvHistory);
+        PleTokensSeen = pleTokensSeen;
+        if (pleHasher != null) PleHasher = pleHasher.Clone();
+        TokensProcessed = tokensProcessed;
+
+        static void Truncate(List<float[]> list, int count)
+        {
+            if (count < list.Count) list.RemoveRange(count, list.Count - count);
+        }
+    }
+
     /// <summary>Returns the sequence to the state of a fresh sequence (no tokens seen).</summary>
     public void Reset()
     {

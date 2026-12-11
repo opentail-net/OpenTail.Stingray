@@ -836,19 +836,27 @@ public static class GdnKernels
     public static unsafe void GdnRecurrenceChunk(int tokens,
         float* q, float* k, float* v, float* alphaIn, float* beta,
         ReadOnlySpan<float> ssmA, ReadOnlySpan<float> dtBias, ReadOnlySpan<float> normWeight,
-        float* z, Span<float> state, float* output, int hv, int d, float normEps, bool useSigmoidGate)
+        float* z, Span<float> state, float* output, int hv, int d, float normEps, bool useSigmoidGate,
+        float*[]? statesAfter = null)
     {
         if (state.Length != hv * d * d) throw new ArgumentException("state length mismatch");
         if (ssmA.Length != hv || dtBias.Length != hv || normWeight.Length != d) throw new ArgumentException("ssmA, dtBias or normWeight length mismatch");
+        if (statesAfter != null && statesAfter.Length < tokens) throw new ArgumentException("statesAfter needs one entry per token");
         fixed (float* sa = ssmA, dtb = dtBias, nw = normWeight, st = state)
         {
             float* saP = sa, dtP = dtb, nwP = nw, stP = st;
             long tok = (long)hv * d;
+            int dd = d * d;
             Parallel.For(0, hv, h =>
             {
                 for (int t = 0; t < tokens; t++)
+                {
                     GdnHeadStep(h, d, q + t * tok, k + t * tok, v + t * tok, alphaIn + (long)t * hv, beta + (long)t * hv,
                         saP, dtP, nwP, z + t * tok, stP, output + t * tok, normEps, useSigmoidGate);
+                    // Optional copy of this head's state after token t (speculative-verify rollback); reads only.
+                    if (statesAfter != null && statesAfter[t] != null)
+                        Buffer.MemoryCopy(stP + (long)h * dd, statesAfter[t] + (long)h * dd, (long)dd * sizeof(float), (long)dd * sizeof(float));
+                }
             });
         }
     }

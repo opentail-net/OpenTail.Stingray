@@ -1832,6 +1832,24 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 new ReadOnlySpan<float>(o + keyDim * 2, valDim).CopyTo(new Span<float>(vTP + (long)t * valDim, valDim));
             });
         }
+        // Speculative verify: the conv state after token t (t < n-1) is the kernel-1 raw inputs ending at t, i.e. rows
+        // [t+1, t+1+retained) of [old conv state | qkvAll]. Taken before the state is overwritten below.
+        if (_verifyCap is { } capC && hasConv && retained > 0)
+        {
+            for (int t = 0; t < n - 1; t++)
+            {
+                var dst = capC.ConvBuf(t, layerIdx, convState.Length);
+                convState.AsSpan().CopyTo(dst);
+                for (int r = 0; r < retained; r++)
+                {
+                    int src = t + 1 + r; // row index in [old conv | qkvAll]
+                    ReadOnlySpan<float> row = src < retained
+                        ? convState.AsSpan(src * qkvDim, qkvDim)
+                        : qkvAll.AsSpan((src - retained) * qkvDim, qkvDim);
+                    row.CopyTo(dst.AsSpan(r * qkvDim, qkvDim));
+                }
+            }
+        }
         // The conv state ends as the last kernel-1 raw inputs, as after kernel-1 decode shifts.
         if (hasConv && retained > 0)
         {
@@ -1842,9 +1860,16 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         var ssmA = AsFloatSpan(layer.SsmA);
         var ssmDt = AsFloatSpan(layer.SsmDt);
         var normWeight = layer.SsmNorm != null ? AsFloatSpan(layer.SsmNorm) : ReadOnlySpan<float>.Empty;
+        float*[]? statesAfter = null;
+        if (_verifyCap is { } capG)
+        {
+            statesAfter = new float*[n];
+            for (int t = 0; t < n - 1; t++)
+                statesAfter[t] = VerifyCapture.Ptr(capG.GdnBuf(t, layerIdx, _seq.GdnState[layerIdx].Length));
+        }
         fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
             GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa, pb, ssmA, ssmDt, normWeight, pz, _seq.GdnState[layerIdx], po,
-                hv, _ssmDState, _eps, useSigmoidGate: true);
+                hv, _ssmDState, _eps, useSigmoidGate: true, statesAfter);
         Prof.Add(Prof.GdnRecur, ref gt);
 
         if (layer.SsmOut is { } ow)
@@ -1871,7 +1896,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         return last;
     }
 
-    private ReadOnlySpan<float> PrefillChunkLayerMajor(IReadOnlyList<int> tokens, int offset, int n, int pos0, bool wantLogits)
+    private ReadOnlySpan<float> PrefillChunkLayerMajor(IReadOnlyList<int> tokens, int offset, int n, int pos0, bool wantLogits,
+        float[][]? logitsPerToken = null)
     {
         int E = _embedDim, H = _hcDim;
         EnsureLm(ref _lmRes, n * H); EnsureLm(ref _lmEmb, n * E); EnsureLm(ref _lmMixed, n * E); EnsureLm(ref _lmInj, n * _hc);
@@ -1901,7 +1927,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 // chunk instead of once per token. Gate, conv and residual stay per token, in order.
                 float[] pleEmbAll = ChunkBuf(SlotPleEmb, n * E), keyAll = ChunkBuf(SlotPleKey, n * H), valAll = ChunkBuf(SlotPleVal, n * E);
                 for (int t = 0; t < n; t++)
+                {
                     GatherPleEmbedding(emb.AsSpan(t * E, E), tokens[offset + t], pleEmbAll.AsSpan(t * E, E));
+                    if (_verifyCap is { } capH && t < n - 1) capH.Hasher[t] = _seq.PleHasher?.Clone();
+                }
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
                 DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw));
                 DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw));
@@ -1910,6 +1939,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                     res.AsSpan(t * H, H).CopyTo(_resHc);
                     ApplyPle(il, pos0 + t, layer, pleEmbAll.AsSpan(t * E, E), keyAll.AsSpan(t * H, H), valAll.AsSpan(t * E, E));
                     _resHc.AsSpan(0, H).CopyTo(res.AsSpan(t * H, H));
+                    if (_verifyCap is { } capP && t < n - 1)
+                    {
+                        capP.PleConv[t] = (float[])_seq.PleConvHistory.Clone();
+                        capP.PleSeen[t] = _seq.PleTokensSeen;
+                    }
                 }
             }
             Prof.Add(Prof.Ple, ref pt);
@@ -2010,6 +2044,28 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 res.AsSpan(t * H, H).CopyTo(_resHc);
                 RecordMtpHistory(pos0 + t);
             }
+        }
+
+        if (_verifyCap is { } capR)
+            for (int t = 0; t < n - 1; t++) capR.Res[t] = res.AsSpan(t * H, H).ToArray();
+
+        // Speculative verify: the logits after every token, each as Forward computes them from that token's residual.
+        if (logitsPerToken != null)
+        {
+            // Head mix per token as Forward does it, then one multi-token pass over the output weights (DenseMulti has
+            // ComputeLogits' numerics per token), so the 0.5 GB projection is read once for the block.
+            int V = _logits.Length;
+            var headIn = new float[n * E];
+            for (int t = 0; t < n; t++)
+            {
+                res.AsSpan(t * H, H).CopyTo(_resHc);
+                HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
+                _mixed.AsSpan(0, E).CopyTo(headIn.AsSpan(t * E, E));
+            }
+            var outAll = new float[(long)n * V];
+            var ow = _tensors.Output;
+            DenseMulti(ow.DataPtr, ow.DType, headIn, outAll, n, V, E);
+            for (int t = 0; t < n; t++) logitsPerToken[t] = outAll.AsSpan(t * V, V).ToArray();
         }
 
         // The sequence continues from the last token's residual, as after Forward.
@@ -2616,15 +2672,17 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     public int MaxBatchVerifyTokens => 8;
 
     /// <summary>
-    /// Off by default: the replay form is slower than the sequential MTP path on this CPU (the decoder's batched run measured
-    /// about 2.0 tok/s against 2.5 plain), so the decoder stays sequential unless a caller opts in.
+    /// Opts into the replay form when the chunk path cannot run (it was slower than the sequential MTP path on this CPU:
+    /// about 2.0 tok/s against 2.5 plain). The chunk-path verify (<see cref="BatchVerifyChunk"/>) is on by default.
     /// </summary>
     public bool BatchVerifyEnabled { get; set; }
 
-    public bool SupportsBatchVerify => BatchVerifyEnabled;
+    public bool SupportsBatchVerify => BatchVerifyEnabled || (ChunkVerify && CanPrefillLayerMajor(2));
 
     public float[][] BatchVerify(int[] tokens, int startPos)
     {
+        if (ChunkVerify && CanPrefillLayerMajor(tokens.Length))
+            return BatchVerifyChunk(tokens, startPos);
         BeginBatch(tokens, startPos);
         var result = new float[tokens.Length][];
         for (int i = 0; i < tokens.Length; i++)
@@ -2634,6 +2692,13 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
     public void BatchForward2(int t1, int t2, int startPos, out ReadOnlySpan<float> logits1, out ReadOnlySpan<float> logits2)
     {
+        if (ChunkVerify && CanPrefillLayerMajor(2))
+        {
+            var both = BatchVerifyChunk(new[] { t1, t2 }, startPos);
+            logits1 = both[0];
+            logits2 = both[1];
+            return;
+        }
         BeginBatch(new[] { t1, t2 }, startPos);
         logits1 = Forward(t1, startPos).ToArray();
         logits2 = Forward(t2, startPos + 1).ToArray();
@@ -2642,6 +2707,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// <summary>Rolls the state back to <paramref name="lengthAfter"/> (inside the last block) by restoring the snapshot and replaying the accepted prefix.</summary>
     public void RestoreBatchSnapshot(int lengthAfter)
     {
+        if (_batchFromChunk)
+        {
+            RestoreChunkPosition(lengthAfter);
+            return;
+        }
         if (_batchSnapshot is null)
             throw new InvalidOperationException("No verify block to roll back: call BatchVerify or BatchForward2 first.");
         int keep = lengthAfter - _batchStart;
@@ -2659,9 +2729,98 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             throw new ArgumentOutOfRangeException(nameof(tokens), $"a verify block takes 1 to {MaxBatchVerifyTokens} tokens.");
         if (_seq.TokensProcessed != startPos)
             throw new InvalidOperationException($"BatchVerify at {startPos}, but the sequence holds {_seq.TokensProcessed} tokens.");
+        _batchSnapshot?.Dispose();
         _batchSnapshot = _seq.Snapshot();
         _batchStart = startPos;
         _batchTokens = (int[])tokens.Clone();
+        _batchFromChunk = false;
+    }
+
+    // ── Batched verify through the layer-major chunk path ──
+    // The verify block runs as one prefill chunk: every weight is read once for the block (the expert union aside), and the
+    // chunk path is bit-identical to token-by-token Forward. Rollback needs the state at each position inside the block, so
+    // the chunk keeps copies as it goes (VerifyCapture): the GDN recurrent and conv states, the PLE history and hasher, and
+    // the residual after every token but the last. QSA rows are append-only and are truncated instead. A rollback costs a
+    // copy, not a replay. STINGRAY_Q4E_CHUNK_VERIFY=0 restores the replay form.
+    private static readonly bool ChunkVerify = Environment.GetEnvironmentVariable("STINGRAY_Q4E_CHUNK_VERIFY") != "0";
+    private VerifyCapture? _verifyCap;      // set only while a verify block runs through the chunk path
+    private VerifyCapture? _verifyCapPool;  // the buffers, kept for the next block (grow-only)
+    private bool _batchFromChunk;
+
+    private float[][] BatchVerifyChunk(int[] tokens, int startPos)
+    {
+        int n = tokens.Length;
+        if (n == 0 || n > MaxBatchVerifyTokens)
+            throw new ArgumentOutOfRangeException(nameof(tokens), $"a verify block takes 1 to {MaxBatchVerifyTokens} tokens.");
+        if (_seq.TokensProcessed != startPos)
+            throw new InvalidOperationException($"BatchVerify at {startPos}, but the sequence holds {_seq.TokensProcessed} tokens.");
+        _batchSnapshot?.Dispose();
+        _batchSnapshot = null;
+        _batchStart = startPos;
+        _batchTokens = (int[])tokens.Clone();
+        _batchFromChunk = true;
+
+        var cap = _verifyCapPool ??= new VerifyCapture(_numLayers);
+        cap.Begin(n - 1);
+        var logits = new float[n][];
+        _verifyCap = cap;
+        try
+        {
+            PrefillChunkLayerMajor(tokens, 0, n, startPos, wantLogits: false, logitsPerToken: logits);
+        }
+        finally
+        {
+            _verifyCap = null;
+        }
+        return logits;
+    }
+
+    /// <summary>Back to <paramref name="lengthAfter"/> inside the last chunk-verified block, from the copies it kept.</summary>
+    private void RestoreChunkPosition(int lengthAfter)
+    {
+        int keep = lengthAfter - _batchStart;
+        if (keep < 1 || keep > _batchTokens.Length)
+            throw new ArgumentOutOfRangeException(nameof(lengthAfter),
+                $"lengthAfter must lie inside the last block [{_batchStart + 1}, {_batchStart + _batchTokens.Length}].");
+        if (keep == _batchTokens.Length) return; // every token kept: the state already is that
+        var cap = _verifyCapPool!;
+        int t = keep - 1; // the copies after token t
+        _seq.RestoreVerifyPosition(lengthAfter, _numLayers, cap.Gdn[t], cap.Conv[t],
+            cap.PleConv[t] ?? _seq.PleConvHistory, cap.PleConv[t] != null ? cap.PleSeen[t] : _seq.PleTokensSeen,
+            cap.Hasher[t], _indexerKPool);
+        cap.Res[t].AsSpan().CopyTo(_resHc);
+        if (lengthAfter < _mtpHistory.Count) _mtpHistory.RemoveRange(lengthAfter, _mtpHistory.Count - lengthAfter);
+    }
+
+    /// <summary>Per-position copies taken while a verify block runs (index t: the state after the block's token t).</summary>
+    private sealed class VerifyCapture(int layers)
+    {
+        public float[]?[][] Gdn = [], Conv = [];
+        public float[]?[] PleConv = [];
+        public int[] PleSeen = [];
+        public Qwen4ExpPleHasher?[] Hasher = [];
+        public float[][] Res = [];
+
+        public void Begin(int positions)
+        {
+            if (Gdn.Length < positions)
+            {
+                Array.Resize(ref Gdn, positions); Array.Resize(ref Conv, positions);
+                for (int t = 0; t < positions; t++) { Gdn[t] ??= new float[layers][]; Conv[t] ??= new float[layers][]; }
+                Array.Resize(ref PleConv, positions); Array.Resize(ref PleSeen, positions);
+                Array.Resize(ref Hasher, positions); Array.Resize(ref Res, positions);
+            }
+            for (int t = 0; t < PleConv.Length; t++) { PleConv[t] = null; Hasher[t] = null; }
+        }
+
+        // Pinned, so the GDN kernel can write through a pointer while other threads run.
+        public float[] GdnBuf(int t, int layer, int length) =>
+            Gdn[t][layer] is { } b && b.Length == length ? b : (Gdn[t][layer] = GC.AllocateUninitializedArray<float>(length, pinned: true));
+
+        public float[] ConvBuf(int t, int layer, int length) =>
+            Conv[t][layer] is { } b && b.Length == length ? b : (Conv[t][layer] = new float[length]);
+
+        public static float* Ptr(float[] pinned) => (float*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(pinned));
     }
 
     private void RecordMtpHistory(int position)

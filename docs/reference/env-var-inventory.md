@@ -1,8 +1,8 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-11 — `KnownEnvironmentVariables.All` now contains **322** names**
-(added `STINGRAY_STREAM_TOOL_ARGUMENTS` (expert) for the server's streamed tool-call arguments; before that 321: added the ten Qwen4Exp switches read in `src/` but unlisted: `STINGRAY_Q4E_HC_F32`, `STINGRAY_Q4E_Q4K_Q8K`, `STINGRAY_Q4E_MTP_AUTO` as experimental; `STINGRAY_Q4E_MOE_GROUPED`, `STINGRAY_Q4E_MOE_GROUPS`, `STINGRAY_Q4E_QSA_CHUNK`, `STINGRAY_Q4E_PREFILL_CHUNK`, `STINGRAY_Q4E_MTP` as expert; `STINGRAY_Q4E_PREFILL_TOKEN`, `STINGRAY_Q4E_PROFILE` as diagnostic. Also the missing row for `STINGRAY_LAYER_DUMP_DIR`, registered by `4afcd684`, which made the registry 311 against this header's 310.)
+**Reconciled again 2026-12-11 — `KnownEnvironmentVariables.All` now contains **323** names**
+(added `STINGRAY_Q4E_CHUNK_VERIFY` (expert); before that 322: `STINGRAY_STREAM_TOOL_ARGUMENTS` (expert) for the server's streamed tool-call arguments; before that 321: added the ten Qwen4Exp switches read in `src/` but unlisted: `STINGRAY_Q4E_HC_F32`, `STINGRAY_Q4E_Q4K_Q8K`, `STINGRAY_Q4E_MTP_AUTO` as experimental; `STINGRAY_Q4E_MOE_GROUPED`, `STINGRAY_Q4E_MOE_GROUPS`, `STINGRAY_Q4E_QSA_CHUNK`, `STINGRAY_Q4E_PREFILL_CHUNK`, `STINGRAY_Q4E_MTP` as expert; `STINGRAY_Q4E_PREFILL_TOKEN`, `STINGRAY_Q4E_PROFILE` as diagnostic. Also the missing row for `STINGRAY_LAYER_DUMP_DIR`, registered by `4afcd684`, which made the registry 311 against this header's 310.)
 
 **Reconciled again 2026-12-01 — `KnownEnvironmentVariables` contained **310** names**
 (added the twelve names the inventory test reported as read in `src/` but unlisted: `STINGRAY_CONV_TILE64`, `STINGRAY_FLUX2_STEP_LOG`, `STINGRAY_FLUX2_TEXT_ON_CPU`, `STINGRAY_FLUX_DUMP_LATENT_PATH`, `STINGRAY_FLUX_DUMP_TXT_PATH`, `STINGRAY_FLUX_DUMP_VEC_PATH`, `STINGRAY_FLUX_INJECT_NOISE_PATH`, `STINGRAY_FLUX_RMSNORM`, `STINGRAY_FLUX_SCHEDULE_SEQ_LEN`, `STINGRAY_MHA40_VARIANT`, `STINGRAY_MHA64_VARIANT`, `STINGRAY_SDXL_PROFILE_BATCH`; classes as in their rows below).
@@ -205,6 +205,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_MOE_GROUPS` | expert | `=0` turns off the grouped routed-expert matvecs in Qwen4Exp layer-major prefill (A/B runs). On by default; bit-identical either way. |
 | `STINGRAY_Q4E_QSA_CHUNK` | expert | `=0` restores per-token sparse attention in Qwen4Exp layer-major prefill instead of one parallel pass per chunk. On by default; bit-identical either way. |
 | `STINGRAY_Q4E_PREFILL_CHUNK` | expert | Tokens per chunk in Qwen4Exp layer-major prefill. Default 512; larger chunks use more buffer memory. |
+| `STINGRAY_Q4E_CHUNK_VERIFY` | expert | Qwen4: `=0` turns off the speculative-verify block through the layer-major chunk path (back to the replay form). |
 | `STINGRAY_Q4E_MTP` | expert | `=0` skips attaching Qwen4Exp's in-file MTP head at load (it is otherwise attached when the GGUF has one). |
 | `STINGRAY_Q4E_PREFILL_TOKEN` | diagnostic | `=1` runs Qwen4Exp prefill token by token instead of layer-major, as the reference path for A/B runs. |
 | `STINGRAY_Q4E_PROFILE` | diagnostic | `=1` prints per-stage timings of the Qwen4Exp forward pass (prefill and decode) to stderr. |

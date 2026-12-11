@@ -262,6 +262,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_Q4E_HC_F32",
         "STINGRAY_Q4E_MOE_GROUPED",
         "STINGRAY_Q4E_MOE_GROUPS",
+        "STINGRAY_Q4E_CHUNK_VERIFY",
         "STINGRAY_Q4E_MTP",
         "STINGRAY_Q4E_MTP_AUTO",
         "STINGRAY_Q4E_PERTURB_EPS",

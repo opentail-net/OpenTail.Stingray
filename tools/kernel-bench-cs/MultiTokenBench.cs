@@ -11,6 +11,7 @@ internal static unsafe class MultiTokenBench
 {
     public static int Run(string[] args)
     {
+        if (args.Length > 0 && args[0] == "sweep") return Sweep();
         int tokens = args.Length > 0 ? int.Parse(args[0], System.Globalization.CultureInfo.InvariantCulture) : 128;
         Console.WriteLine($"tokens={tokens} threads={SimdKernels.CpuThreads}");
         Bench(DType.Q8_0, 12288, 2048, tokens, "Q8_0 attn_qkv_gate 12288x2048");
@@ -54,6 +55,29 @@ internal static unsafe class MultiTokenBench
         return 0;
     }
 
+    /// <summary>
+    /// mt-matvec sweep: the three expert projections with every expert given the same token count (1 to 32), on the model
+    /// file's mmapped blk.0 weights when MT_GGUF is set, else synthetic. Shows how throughput falls with tokens per expert.
+    /// </summary>
+    private static int Sweep()
+    {
+        Console.WriteLine($"threads={SimdKernels.CpuThreads}");
+        GgufModel? gguf = Environment.GetEnvironmentVariable("MT_GGUF") is { } path ? GgufModel.Open(path) : null;
+        try
+        {
+            byte* G(string n) => gguf is null ? null : gguf.GetTensorDataPtr(gguf.FindTensor(n)!.Value);
+            foreach (int t in new[] { 1, 2, 4, 8, 16, 32 })
+            {
+                int[] cnt = Enumerable.Repeat(t, 256).ToArray();
+                BenchAllExperts(DType.Q4_K, 512, 2048, $"Q4_K gate, 256 experts x {t} tok", cnt, G("blk.0.ffn_gate_exps.weight"));
+                BenchAllExperts(DType.Q6_K, 512, 2048, $"Q6_K up,   256 experts x {t} tok", cnt, G("blk.0.ffn_up_exps.weight"));
+                BenchAllExperts(DType.Q6_K, 2048, 512, $"Q6_K down, 256 experts x {t} tok", cnt, G("blk.0.ffn_down_exps.weight"));
+            }
+        }
+        finally { gguf?.Dispose(); }
+        return 0;
+    }
+
     /// <summary>A prefill chunk's MoE projection: 256 experts, 16 tokens each, one MatVecGroups call (as the forward pass).</summary>
     private static void BenchAllExperts(DType dt, int rows, int cols, string name, int[]? counts = null, byte* external = null)
     {
@@ -63,8 +87,9 @@ internal static unsafe class MultiTokenBench
         long rowBytes = dt == DType.Q6_K ? cols / 256 * 210 : cols / 256 * 144;
         long expBytes = rows * rowBytes;
         byte* w = (byte*)NativeMemory.AlignedAlloc((nuint)(experts * expBytes), 64);
-        float* x = (float*)NativeMemory.AlignedAlloc((nuint)((long)experts * tok * cols * 4), 64);
-        float* o = (float*)NativeMemory.AlignedAlloc((nuint)((long)experts * tok * rows * 4), 64);
+        long totalTok = Math.Max((long)experts * tok, cnt.Sum());
+        float* x = (float*)NativeMemory.AlignedAlloc((nuint)(totalTok * cols * 4), 64);
+        float* o = (float*)NativeMemory.AlignedAlloc((nuint)(totalTok * rows * 4), 64);
         try
         {
             var rng = new Random(5);
@@ -82,7 +107,7 @@ internal static unsafe class MultiTokenBench
                 }
                 buf.AsSpan().CopyTo(new Span<byte>(w + e * expBytes, (int)expBytes));
             }
-            for (long i = 0; i < (long)experts * tok * cols; i++) x[i] = (float)(rng.NextDouble() * 2 - 1);
+            for (long i = 0; i < totalTok * cols; i++) x[i] = (float)(rng.NextDouble() * 2 - 1);
             if (external != null) { NativeMemory.AlignedFree(w); w = external; }
             float** outs = stackalloc float*[groups]; byte** ws = stackalloc byte*[groups]; float** ins = stackalloc float*[groups]; int* toks = stackalloc int[groups];
             long off = 0;
