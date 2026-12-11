@@ -56,8 +56,12 @@ D, E (small, independent) as filler between long runs.
 
 - [x] 0.1 Commit lever C1 (parallel decode scoring; measured 7.3 -> 8.1 tok/s at 33k, md5 unchanged), after the
   Qwen4 test classes pass.
-- [ ] 0.2 Re-profile decode on the current build (39-token prompt, 200 generated, `STINGRAY_Q4E_PROFILE=1`), so A, B
-  and E start from current numbers, not the older 105 ms breakdown.
+- [x] 0.2 Decode re-profile (short.txt, 200 generated, 2026-12-11 late, md5 301da1b5, 9.6 tok/s), ms per token:
+  GDN 28.6, routed experts 26.1 (router 2.2), HC mix 12.3, logits 10.7, QSA 8.6, shared 3.9, PLE 2.6. Bytes read
+  per token: GDN Q8_0 about 1.07 GB (28 ms at 38 GB/s: at the floor), experts 8 x 18.5 MB x 40 layers = 0.74 GB
+  (floor about 19.5 ms), HC 0.34 GB (about 9 ms), output 0.52 GB (10.7 ms, at the floor), QSA about 0.3 GB. About
+  3.15 GB per token in all: decode is bandwidth-bound, at about 30 GB/s effective against llama.cpp's about 33. What is
+  left is the experts (about 4-6 ms over their floor) and HC mix (about 3 ms): E1 below.
 
 ## A. Routed experts at small batches (prompt reading; gates MTP)
 
@@ -162,8 +166,9 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 
 ## E. Decode internals (each bit-identical)
 
-- [ ] E1 From 0.2's profile: the largest non-expert decode stage first (HC mix was 14.4 ms, logits 10.7). Logits:
-  check the output projection dtype and that it runs as one parallel matvec over the full vocabulary.
+- [ ] E1 Decode experts (26.1 ms against a bandwidth floor near 19.5) and HC mix (12.3 against about 9): both are
+  read-bound kernels running below the machine's bandwidth; `kernel-bench-cs moe-decode` measured 33.5 GB/s for the
+  expert pass in isolation. Logits are already at the floor (Q8_0, 515 MB, 10.7 ms).
 - [ ] E2 GDN decode (31 ms, near memory bandwidth at about 1 GB of Q8_0 per token): compare with llama.cpp's bytes per
   token for the same tensors; if equal, there is no lever.
 
