@@ -143,7 +143,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         _hc = hp.HyperConnectionCount > 0 ? hp.HyperConnectionCount : 4;
         _hcDim = _hc * _embedDim;
         _hcLowRank = hp.HyperConnectionLowRank > 0 ? hp.HyperConnectionLowRank : 320;
-        _numLayers = hp.NumLayer > 0 ? hp.NumLayer : 48;
+        // The trunk excludes in-file MTP (nextn) blocks: llama.cpp's n_layer() = block_count - nextn_predict_layers. The
+        // bartowski Qwen4-35B-A3B GGUF stores the nextn block as blk.40 with block_count 41; running it as a 41st trunk
+        // layer gave perplexity 13.7 where llama.cpp gives 4.70 (2026-12-11).
+        _numLayers = (hp.NumLayer > 0 ? hp.NumLayer : 48) - Math.Max(0, hp.NumLayerNextn);
         _vocabSize = hp.VocabSize > 0 ? hp.VocabSize : 152064;
         _eps = hp.RmsNormEps;
 
@@ -218,6 +221,13 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     }
 
     public ReadOnlySpan<float> Forward(int token, int position) => ForwardCore(token, position, computeLogits: true);
+
+    /// <summary>
+    /// Activation format for Q4_K matvecs (STINGRAY_Q4E_Q4K_Q8K=1): ggml's Q8_K, one scale per 256 values, with
+    /// <see cref="Q4KQ8KKernels"/> (llama.cpp's arithmetic). Default: Stingray's Q8_KS, one float scale per 32 values.
+    /// An owner decision made into a setting (2026-12-10); the default follows the measured speed and perplexity.
+    /// </summary>
+    internal static readonly bool Q4KQ8K = Environment.GetEnvironmentVariable("STINGRAY_Q4E_Q4K_Q8K") == "1";
 
     // STINGRAY_Q4E_HC_F32=1 keeps the HC mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs.
     private static readonly bool HcF32 = Environment.GetEnvironmentVariable("STINGRAY_Q4E_HC_F32") == "1";
@@ -1251,7 +1261,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         }
         fixed (float* outPtr = outVec, inPtr = inVec)
         {
-            SimdKernels.MatVec(outPtr, expertPtr, inPtr, outDim, inDim, tensor.DType);
+            if (tensor.DType == DType.Q4_K && Q4KQ8K)
+                Q4KQ8KKernels.MatVecQ4K_Q8K(outPtr, expertPtr, inPtr, outDim, inDim);
+            else
+                SimdKernels.MatVec(outPtr, expertPtr, inPtr, outDim, inDim, tensor.DType);
         }
     }
 
@@ -1290,6 +1303,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     {
         if (dtype == DType.Q5_K)
             SimdKernels.MatVecQ5K_Q8K(output, weights, input, rows, cols);
+        else if (dtype == DType.Q4_K && Q4KQ8K)
+            Q4KQ8KKernels.MatVecQ4K_Q8K(output, weights, input, rows, cols);
         else
             SimdKernels.MatVec(output, weights, input, rows, cols, dtype);
     }
@@ -1468,6 +1483,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         {
             if (dtype == DType.Q5_K)
                 for (int t = 0; t < tokens; t++) MatVecLlamaNumerics(pOut + (long)t * rows, w, pIn + (long)t * cols, rows, cols, dtype);
+            else if (dtype == DType.Q4_K && Q4KQ8K)
+                MultiTokenMatVec.MatVecQ4KQ8K(pOut, w, pIn, tokens, rows, cols);
             else
                 MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, dtype);
         }
@@ -1770,7 +1787,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         long bytesPerRow = (long)(inDim / DTypeInfo.BlockSize(tensor.DType)) * DTypeInfo.BytesPerBlock(tensor.DType);
         byte* expertPtr = tensor.DataPtr + ((long)expert * totalRows + rowOffset) * bytesPerRow;
         fixed (float* pIn = input, pOut = output)
-            MultiTokenMatVec.MatVec(pOut, expertPtr, pIn, tokens, outDim, inDim, tensor.DType, parallel);
+        {
+            if (tensor.DType == DType.Q4_K && Q4KQ8K)
+                MultiTokenMatVec.MatVecQ4KQ8K(pOut, expertPtr, pIn, tokens, outDim, inDim, parallel);
+            else
+                MultiTokenMatVec.MatVec(pOut, expertPtr, pIn, tokens, outDim, inDim, tensor.DType, parallel);
+        }
     }
 
     public void TruncateTo(int length)

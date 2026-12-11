@@ -79,6 +79,60 @@ public static unsafe class MultiTokenMatVec
         }
     }
 
+    /// <summary>
+    /// Q4_K weights times activations quantized to ggml's Q8_K (<see cref="Q4KQ8KKernels"/>), for T tokens, each output
+    /// bit-identical to <see cref="Q4KQ8KKernels.MatVecQ4K_Q8K"/> per token. Same blocking and threading as <see cref="MatVec"/>.
+    /// </summary>
+    public static void MatVecQ4KQ8K(float* output, byte* weights, float* input, int tokens, int rows, int cols, bool parallel = true)
+    {
+        if (tokens <= 1 && parallel)
+        {
+            for (int t = 0; t < tokens; t++)
+                Q4KQ8KKernels.MatVecQ4K_Q8K(output + (long)t * rows, weights, input + (long)t * cols, rows, cols);
+            return;
+        }
+
+        int stride = SimdKernels.Q8KScratchBytes(cols);
+        byte* scratch = (byte*)NativeMemory.AlignedAlloc((nuint)((long)tokens * stride), 64);
+        if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
+        try
+        {
+            for (int t = 0; t < tokens; t++)
+                SimdKernels.QuantizeRowToQ8K(input + (long)t * cols, cols, scratch + (long)t * stride);
+
+            int bpr = (cols / 256) * 144;
+            int blocks = (rows + RowBlock - 1) / RowBlock;
+            void Block(int b)
+            {
+                int r0 = b * RowBlock, r1 = Math.Min(rows, r0 + RowBlock);
+                int t = 0;
+                for (; t + 4 <= tokens; t += 4)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                        Q4KQ8KKernels.DotQ4K_Q8K_4In(weights + (long)r * bpr, s, s + stride, s + 2L * stride, s + 3L * stride, cols,
+                            out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r]);
+                }
+                for (; t < tokens; t++)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                        o[r] = Q4KQ8KKernels.DotQ4K_Q8K(weights + (long)r * bpr, s, cols);
+                }
+            }
+            if (parallel && rows >= MinRowsForParallel)
+                SimdKernels.KernelFor(0, blocks, Block);
+            else
+                for (int b = 0; b < blocks; b++) Block(b);
+        }
+        finally
+        {
+            NativeMemory.AlignedFree(scratch);
+        }
+    }
+
     private static bool Blockable(DType dtype, int cols) => dtype switch
     {
         DType.Q8_0 => true,

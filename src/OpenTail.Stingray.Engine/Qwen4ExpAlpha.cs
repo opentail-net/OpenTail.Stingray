@@ -475,18 +475,28 @@ public static class Qwen4ExpGatedResidual
         }
     }
 
-    /// <summary>mixed[i] = sum over streams c (in order) of xn[c, i] * sigmoid(gate[c, i]) * invHc.</summary>
-    private static void GatedCollapse(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
+    /// <summary>
+    /// mixed[i] = sum over streams c (in order) of xn[c, i] * sigmoid(gate[c, i]) * invHc. Split over i across threads
+    /// (hc * embedDim exps per call, 80 calls per decode token); each output is computed exactly as serially.
+    /// </summary>
+    private static unsafe void GatedCollapse(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
     {
-        for (int i = 0; i < embedDim; i++)
+        fixed (float* pxn = xn, pg = gate, pm = mixed)
         {
-            float acc = 0f;
-            for (int c = 0; c < hc; c++)
+            float* x = pxn, g = pg, m = pm;
+            ParallelRows(embedDim, (i0, i1) =>
             {
-                int k = c * embedDim + i;
-                acc += xn[k] * (1.0f / (1.0f + MathF.Exp(-gate[k]))) * invHc;
-            }
-            mixed[i] = acc;
+                for (int i = i0; i < i1; i++)
+                {
+                    float acc = 0f;
+                    for (int c = 0; c < hc; c++)
+                    {
+                        int k = c * embedDim + i;
+                        acc += x[k] * (1.0f / (1.0f + MathF.Exp(-g[k]))) * invHc;
+                    }
+                    m[i] = acc;
+                }
+            });
         }
     }
 

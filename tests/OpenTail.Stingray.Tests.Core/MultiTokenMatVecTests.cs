@@ -60,6 +60,36 @@ public unsafe class MultiTokenMatVecTests
             }
     }
 
+    /// <summary><see cref="MultiTokenMatVec.MatVecQ4KQ8K"/> against <see cref="Q4KQ8KKernels.MatVecQ4K_Q8K"/> per token, bit for bit.</summary>
+    [Theory]
+    [InlineData(1, 64, 2048)]
+    [InlineData(3, 7, 256)]
+    [InlineData(9, 513, 2048)]
+    [InlineData(17, 64, 2048)]
+    public void MatVecQ4KQ8K_MatchesPerTokenBitForBit(int tokens, int rows, int cols)
+    {
+        var rng = new Random(4242 + tokens + rows);
+        byte[] weights = BuildWeights(DType.Q4_K, rows, cols, rng);
+        float[] input = new float[tokens * cols];
+        for (int i = 0; i < input.Length; i++) input[i] = Uniform(rng, -2f, 2f);
+        float[] expected = new float[tokens * rows], actual = new float[tokens * rows], serial = new float[tokens * rows];
+        fixed (byte* w = weights)
+        fixed (float* x = input, e = expected, a = actual, s = serial)
+        {
+            for (int t = 0; t < tokens; t++)
+                Q4KQ8KKernels.MatVecQ4K_Q8K(e + (long)t * rows, w, x + (long)t * cols, rows, cols);
+            MultiTokenMatVec.MatVecQ4KQ8K(a, w, x, tokens, rows, cols);
+            MultiTokenMatVec.MatVecQ4KQ8K(s, w, x, tokens, rows, cols, parallel: false);
+        }
+        Assert.True(Array.Exists(expected, v => v != 0f), "expected output is all zeros");
+        for (int i = 0; i < expected.Length; i++)
+        {
+            int eb = BitConverter.SingleToInt32Bits(expected[i]);
+            Assert.True(eb == BitConverter.SingleToInt32Bits(actual[i]), $"t={i / rows} r={i % rows}: {expected[i]} vs {actual[i]}");
+            Assert.True(eb == BitConverter.SingleToInt32Bits(serial[i]), $"serial t={i / rows} r={i % rows}: {expected[i]} vs {serial[i]}");
+        }
+    }
+
     private static float Uniform(Random rng, float lo, float hi) => lo + rng.NextSingle() * (hi - lo);
 
     private static void WriteHalf(byte[] buf, int offset, Half value) =>
