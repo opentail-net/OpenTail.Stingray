@@ -822,7 +822,41 @@ public static class GdnKernels
         fixed (float* qp = q, kp = k, vp = v, ap = alphaIn, bp = beta, sa = ssmA, dtb = dtBias, nw = normWeight, zp = z, st = state, op = output)
         {
             float* qP = qp, kP = kp, vP = vp, aP = ap, bP = bp, saP = sa, dtP = dtb, nwP = nw, zP = zp, stP = st, oP = op;
+            Parallel.For(0, hv, h => GdnHeadStep(h, d, qP, kP, vP, aP, bP, saP, dtP, nwP, zP, stP, oP, normEps, useSigmoidGate));
+        }
+    }
+
+    /// <summary>
+    /// <see cref="GdnStepFast"/> for <paramref name="tokens"/> consecutive tokens: one parallel loop over the heads, each
+    /// head stepping through the tokens in order. Heads never share state, and each (head, token) step is the same
+    /// <see cref="GdnHeadStep"/> as the per-token call, so the results are bit-identical to calling GdnStepFast per token,
+    /// with one dispatch per chunk instead of one per token. Token-major buffers: q, k, v, z and output hold
+    /// tokens * hv * d floats, alphaIn and beta tokens * hv.
+    /// </summary>
+    public static unsafe void GdnRecurrenceChunk(int tokens,
+        float* q, float* k, float* v, float* alphaIn, float* beta,
+        ReadOnlySpan<float> ssmA, ReadOnlySpan<float> dtBias, ReadOnlySpan<float> normWeight,
+        float* z, Span<float> state, float* output, int hv, int d, float normEps, bool useSigmoidGate)
+    {
+        if (state.Length != hv * d * d) throw new ArgumentException("state length mismatch");
+        if (ssmA.Length != hv || dtBias.Length != hv || normWeight.Length != d) throw new ArgumentException("ssmA, dtBias or normWeight length mismatch");
+        fixed (float* sa = ssmA, dtb = dtBias, nw = normWeight, st = state)
+        {
+            float* saP = sa, dtP = dtb, nwP = nw, stP = st;
+            long tok = (long)hv * d;
             Parallel.For(0, hv, h =>
+            {
+                for (int t = 0; t < tokens; t++)
+                    GdnHeadStep(h, d, q + t * tok, k + t * tok, v + t * tok, alphaIn + (long)t * hv, beta + (long)t * hv,
+                        saP, dtP, nwP, z + t * tok, stP, output + t * tok, normEps, useSigmoidGate);
+            });
+        }
+    }
+
+    /// <summary>One head of one Gated DeltaNet step: decay, delta-rule update, readout, RMS norm and gate.</summary>
+    private static unsafe void GdnHeadStep(int h, int d, float* qP, float* kP, float* vP, float* aP, float* bP,
+        float* saP, float* dtP, float* nwP, float* zP, float* stP, float* oP, float normEps, bool useSigmoidGate)
+    {
             {
                 int dd = d * d;
                 float alphaX = aP[h] + dtP[h];
@@ -879,8 +913,7 @@ public static class GdnKernels
                         oh[j] = oh[j] * scale * nwP[j] * (zv / (1.0f + MathF.Exp(-zv)));
                     }
                 }
-            });
-        }
+            }
     }
 
     internal static void GdnStepInternal(

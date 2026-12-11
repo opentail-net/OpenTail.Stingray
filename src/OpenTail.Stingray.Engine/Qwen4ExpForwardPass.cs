@@ -266,11 +266,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
         // Stages from FirstSub on are parts of the stages above them ("of which"), not counted in the total.
         public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits",
-            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts"];
+            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out"];
         public static readonly long[] Ticks = new long[Names.Length];
         public static long Tokens, LogitTokens;
         public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
-        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13;
+        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16;
 
         static Prof()
         {
@@ -1579,6 +1579,84 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         }
     }
 
+    /// <summary>
+    /// <see cref="ExecuteGdnMixer"/> for a layer-major chunk: the per-token conv, SiLU, L2 norms and head tiling run in
+    /// token order exactly as there, then the recurrence runs once for the chunk (<see cref="GdnKernels.GdnRecurrenceChunk"/>:
+    /// heads in parallel, tokens in order per head) instead of one parallel dispatch per token, and the output projection
+    /// is one multi-token matvec. Bit-identical to the per-token mixer.
+    /// </summary>
+    private void ExecuteGdnMixerChunk(int layerIdx, Qwen4ExpLayerTensors layer, Dictionary<nint, float[]> pre, float[] block, int n)
+    {
+        int E = _embedDim;
+        Array.Clear(block, 0, n * E);
+        if (layer.AttnQkv == null) return;
+
+        int keyDim = _ssmDState * _ssmNGroup;
+        int valDim = _ssmDState * _ssmDtRank;
+        int qkvDim = keyDim * 2 + valDim;
+        int hv = _ssmDtRank;
+        float[] qkvAll = pre[(nint)layer.AttnQkv.Value.DataPtr];
+        float[] zAll = layer.AttnGate is { } g ? pre[(nint)g.DataPtr] : new float[n * valDim];
+        float[] alphaAll = layer.SsmAlpha is { } a ? pre[(nint)a.DataPtr] : new float[n * hv];
+        float[] betaAll = layer.SsmBeta is { } b ? pre[(nint)b.DataPtr] : new float[n * hv];
+
+        var qT = new float[n * valDim];
+        var kT = new float[n * valDim];
+        var vT = new float[n * valDim];
+        var outAll = new float[n * valDim];
+        var convState = _seq.GdnConvState[layerIdx];
+        bool hasConv = layer.SsmConv1d != null;
+        ReadOnlySpan<float> wConvT = hasConv ? GetTransposedConvWeight(layer, qkvDim) : default;
+        Span<float> post = stackalloc float[qkvDim];
+        int repeat = _ssmDtRank / Math.Max(1, _ssmNGroup);
+
+        for (int t = 0; t < n; t++)
+        {
+            var qkv = qkvAll.AsSpan(t * qkvDim, qkvDim);
+            if (hasConv) GdnKernels.CausalDepthwiseConv1dDecode(qkv, convState, wConvT, post, qkvDim, _ssmDConv);
+            else qkv.CopyTo(post);
+            for (int i = 0; i < qkvDim; i++)
+            {
+                float x = post[i];
+                post[i] = x / (1.0f + MathF.Exp(-x));
+            }
+            var q = post.Slice(0, keyDim);
+            var k = post.Slice(keyDim, keyDim);
+            for (int h = 0; h < _ssmNGroup; h++)
+            {
+                var qh = q.Slice(h * _ssmDState, _ssmDState);
+                float qSumSq = TensorPrimitives.SumOfSquares(qh);
+                TensorPrimitives.Multiply(qh, 1.0f / MathF.Sqrt(qSumSq + _eps), qh);
+                var kh = k.Slice(h * _ssmDState, _ssmDState);
+                float kSumSq = TensorPrimitives.SumOfSquares(kh);
+                TensorPrimitives.Multiply(kh, 1.0f / MathF.Sqrt(kSumSq + _eps), kh);
+            }
+            var qt = qT.AsSpan(t * valDim, valDim);
+            var kt = kT.AsSpan(t * valDim, valDim);
+            if (repeat > 1)
+            {
+                GdnKernels.TileHeads(q, qt, _ssmNGroup, repeat, _ssmDState);
+                GdnKernels.TileHeads(k, kt, _ssmNGroup, repeat, _ssmDState);
+            }
+            else
+            {
+                q.CopyTo(qt);
+                k.CopyTo(kt);
+            }
+            post.Slice(keyDim * 2, valDim).CopyTo(vT.AsSpan(t * valDim, valDim));
+        }
+
+        var ssmA = AsFloatSpan(layer.SsmA);
+        var ssmDt = AsFloatSpan(layer.SsmDt);
+        var normWeight = layer.SsmNorm != null ? AsFloatSpan(layer.SsmNorm) : ReadOnlySpan<float>.Empty;
+        fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
+            GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa, pb, ssmA, ssmDt, normWeight, pz, _seq.GdnState[layerIdx], po,
+                hv, _ssmDState, _eps, useSigmoidGate: true);
+
+        if (layer.SsmOut is { } ow)
+            DenseMulti(ow.DataPtr, ow.DType, outAll, block, n, Rows(ow), Cols(ow));
+    }
+
     private static int Rows(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[1];
     private static int Cols(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[0];
 
@@ -1636,6 +1714,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
             // Mixer: input projections for the whole chunk, the recurrence or attention per token, then the output projection.
             var pre = new Dictionary<nint, float[]>();
+            long st = Prof.Now();
             void Pre(Qwen4ExpTensorRef? w)
             {
                 if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
@@ -1652,6 +1731,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 Pre(layer.AttnQ); Pre(layer.AttnK); Pre(layer.AttnV); Pre(layer.IndexKProj); Pre(layer.IndexQProj);
             }
 
+            Prof.Add(Prof.LmProj, ref st);
+            if (layer.IsRecurrent)
+            {
+                ExecuteGdnMixerChunk(il, layer, pre, block, n);
+                Prof.Add(Prof.LmCore, ref st);
+            }
+            else
+            {
             _preProj = pre;
             _deferIn = new Dictionary<nint, float[]>();
             _deferUsed = new bool[n];
@@ -1670,6 +1757,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             {
                 _preProj = null;
             }
+            Prof.Add(Prof.LmCore, ref st);
             var deferIn = _deferIn; var used = _deferUsed;
             _deferIn = null; _deferUsed = null;
             Qwen4ExpTensorRef? outW = layer.IsRecurrent ? layer.SsmOut : layer.AttnOut;
@@ -1679,6 +1767,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow));
                 for (int t = 0; t < n; t++)
                     if (used[t]) outBuf.AsSpan(t * E, E).CopyTo(block.AsSpan(t * E, E));
+            }
+            Prof.Add(Prof.LmOut, ref st);
             }
             Prof.Add(layer.IsRecurrent ? Prof.Gdn : Prof.Qsa, ref pt);
 
@@ -1777,6 +1867,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 MatVec(router, input.AsSpan(t * E, E), logits);
                 Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK));
             }
+            long rs = pt;
+            Prof.Add(Prof.Router, ref rs);
 
             // Bucket (token, slot) pairs by expert, in token order.
             var count = new int[numExperts + 1];
@@ -1830,6 +1922,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 for (int k = 0; k < topK; k++)
                     TensorPrimitives.MultiplyAdd(downOut.AsSpan((t * topK + k) * E, E), topW[t * topK + k], o, o);
             }
+            Prof.Add(Prof.Experts, ref rs);
         }
         Prof.Add(Prof.Routed, ref pt);
 

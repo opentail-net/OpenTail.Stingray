@@ -109,6 +109,26 @@ ahead of llama.cpp are withdrawn.
     So the routed experts are not limited by the per-32 float FMAs, and the cause of their ~29 ms is still open.
     - [ ] Its perplexity on the fixed model (after b81ce026) is not measured yet.
   - [x] HC mix: GatedCollapse split across threads, bit-identical (default text unchanged).
+- [x] Decode experts in one parallel pass (`MultiTokenMatVec.MatVecMany`, 32-row blocks; 18cc6f1a). Isolated
+  (`tools/kernel-bench-cs moe-decode`): 22 -> 33.5 GB/s. In the model: expert stage 27.5-29.7 -> 23.0-25.8 ms per
+  token, decode +3%. Spin pool tried again: slower prefill, no decode gain.
+- [x] Decode HC mix: down and inject rows fused into one matvec (77bfd25e): HC 15.8 -> 14.4 ms per token.
+- [x] Decode GDN: qkv and gate fused into one matvec (b7eb17af): GDN 33.5 -> 31.4 ms; decode 9.2-9.5 tok/s.
+- [x] Prefill HC mix: per-token stages run as one parallel pass over the chunk (4052c40d): HC 11.8 -> 6.9 ms per
+  token; prefill-only total 58.5 -> 43 ms per token (prefill 23.6 / 22.8 tok/s).
+- [ ] Prefill kernels are now compute-bound. `tools/kernel-bench-cs mt-matvec` at 12 threads, in G multiply-adds per
+  second: Q8_0 at 128 tokens 151-195; Q4_K x Q8KS at 128 tokens 79-105, and only 56 at 4 tokens (the routed-expert
+  case: about 4 tokens per expert per chunk); Q4_K x Q8_K at 4 tokens 69, at 128 tokens 102-130. llama.cpp uses
+  repacked GEMM kernels.
+- [x] Q4_K activation default decided from data: keep Q8_KS. With `STINGRAY_Q4E_Q4K_Q8K=1` on the fixed model,
+  perplexity is 4.7245 against 4.7136 for Q8_KS (llama.cpp 4.7031); prefill shows no clear difference over 3
+  interleaved rounds; decode is slightly slower (8.8-9.1 against 9.1-9.4).
+- [x] Prefill sub-stage profile (". lm mixer proj/core/out", ". moe router/experts"): routed experts 15.0, mixer
+  per-token core 8.6, HC mix 6.9, batched projections 6.3, output projections 2.7, shared 2.3, router 1.25 ms/token.
+- [x] GDN recurrence per chunk: heads in parallel, tokens in order per head (`GdnKernels.GdnRecurrenceChunk`,
+  sharing `GdnHeadStep` with the per-token kernel), one dispatch per layer per chunk instead of one per token.
+  Bit-identical (unit test on outputs and final state; real text unchanged, and token prefill = layer-major prefill).
+  GDN prefill stage 13.8 -> 11.6 ms per token.
 - [x] **Accuracy bug on the bartowski file, fixed (b81ce026).** Stingray ran the in-file MTP block (blk.40,
   block_count 41, nextn_predict_layers 1) as a 41st trunk layer. Perplexity was 13.69 against llama.cpp's 4.7031.
   After the fix (trunk = block_count - nextn_predict_layers, as llama.cpp's n_layer()) it is 4.7136, with 0 token
