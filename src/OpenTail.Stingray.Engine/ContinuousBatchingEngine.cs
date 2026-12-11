@@ -155,6 +155,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         public int Consumed;                  // prompt tokens prefilled so far
         public int InitialConsumed;           // reused immutable prefix; mixed snapshots are not promoted
         public int CacheablePrefixLength;     // aligned canonical/request prefix to retain after prefill
+        public PrefixCacheEntry? RetainedEntry; // the prefix entry this request retained, if any
         public Func<int, bool>? ReservationRenewer;
     }
 
@@ -176,6 +177,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         // Final-state retention (TryRetainFinalState): the prompt and every sampled token, in order. Null when off.
         public int[]? RetainPrompt;
         public List<int>? RetainSampled;
+        public PrefixCacheEntry? BoundaryEntry;   // the prompt-boundary entry this request retained, if any
         public Func<int, bool>? ReservationRenewer;
         /// <summary>
         /// Set when the rolling reservation cannot fund the token this step would produce. The
@@ -1284,7 +1286,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 return;
 
         ISequenceKvCache snapshot = _prefixFwd.CapturePrefix(p.Cache, p.CacheablePrefixLength);
-        InsertPrefixEntry(new PrefixCacheEntry(p.Tokens[..p.CacheablePrefixLength], snapshot, bytes));
+        p.RetainedEntry = new PrefixCacheEntry(p.Tokens[..p.CacheablePrefixLength], snapshot, bytes);
+        InsertPrefixEntry(p.RetainedEntry);
     }
 
     /// <summary>Adds an entry as most recently used and evicts least recently used entries past the budget.</summary>
@@ -1486,6 +1489,17 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         for (int i = 0; i < _prefixCache.Count; i++)
             if (_prefixCache[i].Tokens.AsSpan().SequenceEqual(tokens)) return false;
         InsertPrefixEntry(new PrefixCacheEntry(tokens, seq.Cache, bytes));
+        // This request's prompt-boundary entry is now covered by the finished state for any turn that continues the
+        // conversation; it stays only for a retry of the same prompt, so it goes first when memory runs short.
+        if (seq.BoundaryEntry is { } boundary)
+        {
+            int at = _prefixCache.IndexOf(boundary);
+            if (at >= 0 && at != _prefixCache.Count - 1)
+            {
+                _prefixCache.RemoveAt(at);
+                _prefixCache.Add(boundary);
+            }
+        }
         return true;
     }
 
@@ -1616,6 +1630,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             GeneratedTokenIds = p.RetainedState is null ? null : [firstToken],
             RetainPrompt = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? p.Tokens : null,
             RetainSampled = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? [firstToken] : null,
+            BoundaryEntry = p.RetainedEntry,
             Constraint = constraint,
             ChoiceState = choiceState,
             TokenCount = 1,

@@ -133,13 +133,13 @@ Ratio = C# ÷ llama.cpp. Each row is the newest C# measurement for its key. **Sa
 | DeepSeek-V2-Lite-Chat Q8_0 | prefill, 502 tok | 28.0 | 2026-09-11 | 56.90 | 2026-09-11 | 0.49x |
 | DeepSeek-V2-Lite-Chat Q8_0 | decode, 502 tok prompt, 24 tok gen | 13.6 | 2026-09-11 | 14.83 | 2026-09-11 | **0.92x** |
 | DeepSeek-V2-Lite-Chat Q8_0 | decode, 502 tok prompt (2026-10-11 recheck) | 11.7 | 2026-10-11 | 14.83 | 2026-09-11 | 0.79x (cross-date) |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 620 tok (layer-major, 512-token chunks; interleaved A/B vs 15ab41e7 at 44.3-44.8) | 47.4-47.7 | 2026-12-11 | 59.94 ± 0.25 (pp620, `-t 12`) | 2026-12-11 | 0.79-0.80x (same day, not same pass) |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 141 tok (interleaved A/B vs 15ab41e7 at 36.7-37.3) | 40.3-40.9 | 2026-12-11 | 59.71 ± 0.24 (pp142) | 2026-12-10 | 0.67-0.68x (cross-date) |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode, 39 tok prompt, 200 tok gen (15ab41e7, quiet machine) | 9.5-9.9 | 2026-12-11 | 10.40 ± 0.32 (tg128) | 2026-12-10 | **0.91-0.95x** (cross-date) |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 8,200 tok needle prompt (CLI; before: 43.6 on the same quiet machine, same day) | 50.8 (2 runs) | 2026-12-11 | 52.4 (llama-server) | 2026-12-11 | 0.97x |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode @8.2k ctx, 32 tok | 8.4-8.5 | 2026-12-11 | 9.8 (llama-server) | 2026-12-11 | 0.86x |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 33,100 tok needle prompt (CLI; before: 25.8, and 19.7 earlier the same day) | 45.0 | 2026-12-11 | 38.9 (llama-server) | 2026-12-11 | **1.16x** |
-| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode @33k ctx, 32 tok (before: 6.3) | 7.3 | 2026-12-11 | 9.0 (llama-server) | 2026-12-11 | 0.81x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 620 tok (final run, quiet machine; was 47.4-47.7 before the QSA selection fix) | 52.4-53.3 | 2026-12-11 | 59.45 ± 0.21 (pp620, same session) | 2026-12-11 | 0.88-0.90x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 141 tok (final run) | 42.1-42.6 | 2026-12-11 | 58.88 ± 0.67 (pp141, same session) | 2026-12-11 | 0.72x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode, short prompt, 128-200 tok (final run); MTP 1 draft (`--spec-type mtp`, chunk-path verify): 10.3, identical text | 9.7-10.0 | 2026-12-11 | 10.82 ± 0.03 (tg128, same session) | 2026-12-11 | 0.90-0.92x (MTP 0.95x) |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 8,200 tok needle prompt (final run) | 51.0 | 2026-12-11 | 52.6 (llama-server, same session) | 2026-12-11 | 0.97x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode @8.2k ctx, 32 tok (final run) | 8.8 | 2026-12-11 | 9.5 (llama-server, 23 tok, same session) | 2026-12-11 | 0.93x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 33,100 tok needle prompt (final run; 45.0 in the earlier A/B) | 43.4 | 2026-12-11 | 38.9 (llama-server, earlier the same day; the final-run measurement was stopped) | 2026-12-11 | **1.12x** |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode @33k ctx, 32 tok (final run) | 8.0 | 2026-12-11 | 9.0 (llama-server, earlier the same day) | 2026-12-11 | 0.89x |
 
 > **Qwen4-35B-A3B long context (2026-12-11, evening):** the sparse attention's top-k block selection was a selection sort, 512 passes over every 4-token block per token and layer, run serially per token. Replaced by an exact threshold selection and run for all tokens of a chunk in parallel; output byte-identical (md5 unchanged at 8k and 33k). 33k prompt 25.8 -> 45.0 tok/s, now ahead of llama-server's 38.9 (measured earlier the same day, not interleaved).
 

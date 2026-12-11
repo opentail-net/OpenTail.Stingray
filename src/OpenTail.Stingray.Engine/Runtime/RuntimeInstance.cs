@@ -259,7 +259,12 @@ public sealed class RuntimeInstance : IDisposable
                 // The plan's chunk size (STINGRAY_PREFILL_CHUNK or the server option) was never handed to this engine, so the setting was dead;
                 // 0 means "not specified" in the plan and must stay the engine's automatic size (-1), not "chunking off".
                 int prefillChunk = settings.Prefill.ChunkTokens > 0 ? settings.Prefill.ChunkTokens : -1;
-                long prefixCacheMb = plan.Batching.PrefixCacheMb;
+                // Automatic when unset: qwen4exp keeps whole sequence states (about 100 MB each, mostly recurrent state),
+                // so it gets min(4 GiB, 8% of RAM) to hold a few agent conversations; other models keep the 256 MiB default.
+                long prefixCacheMb = plan.Batching.PrefixCacheMb
+                    ?? (forwardPass is Qwen4ExpForwardPass
+                        ? Math.Min(4096, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024) * 8 / 100)
+                        : 256);
                 long prefixCacheBytes = prefixCacheMb < 0 ? -1 : prefixCacheMb * 1024L * 1024L;
                 engine = new ContinuousBatchingEngine(batchedPass, tokenizer, model.Architecture, batchSize, thinkTokenId, endThinkTokenId,
                     prefillChunkTokens: prefillChunk, prefixCacheBytes: prefixCacheBytes, turnGate: turnGate);

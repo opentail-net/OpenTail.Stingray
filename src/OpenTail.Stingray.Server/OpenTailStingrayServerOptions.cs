@@ -100,6 +100,12 @@ public sealed class OpenTailStingrayServerOptions
     public string? MmprojPath { get; set; }
 
     /// <summary>
+    /// Diffusion checkpoint for <c>POST /v1/images/generations</c> (SDXL family so far), loaded on the first image
+    /// request and served next to the chat model. Unset: the route answers 501. Also <c>STINGRAY_IMAGE_MODEL</c>.
+    /// </summary>
+    public string? ImageModelPath { get; set; }
+
+    /// <summary>
     /// Optional path to a DSpark draft head — model.safetensors, or its directory with
     /// config.json alongside (docs/dspark-plan.md, PR #413 Phase 6). Set via this
     /// property or the <c>STINGRAY_DSPARK_MODEL</c> environment variable. When set, greedy
@@ -348,7 +354,9 @@ public sealed class OpenTailStingrayServerOptions
     /// negative is unlimited. CUDA batching currently leaves this disabled because its device KV
     /// pages do not yet support safe sharing. Mirrors <c>STINGRAY_PREFIX_CACHE_MB</c>.
     /// </summary>
-    public long PrefixCacheMb { get; set; } = 256;
+    /// Unset (null, the default): automatic, 256 MiB for most models and min(4 GiB, 8% of RAM) for qwen4exp, whose
+    /// retained states are about 100 MB each (recurrent state), so 256 MiB held only two conversations.
+    public long? PrefixCacheMb { get; set; }
 
     // ── MoE expert-cache tuning ──────────────────────────────────────────────
     //

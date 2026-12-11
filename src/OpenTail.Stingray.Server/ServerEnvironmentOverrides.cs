@@ -16,6 +16,7 @@ public static class ServerEnvironmentOverrides
 
         ApplyString("STINGRAY_MODEL", value => options.ModelPath = value);
         ApplyString("STINGRAY_MMPROJ", value => options.MmprojPath = value);
+        ApplyString("STINGRAY_IMAGE_MODEL", value => options.ImageModelPath = value);
         ApplyInt("STINGRAY_MAX_BATCH", value => value > 0, value => options.MaxBatchSize = value);
         ApplyInt("STINGRAY_MAX_QUEUE", value => value >= 0, value => options.MaxQueuedRequests = value);
         ApplyInt("STINGRAY_MAX_CONCURRENT", value => value > 0, value => options.MaxConcurrentRequests = value);

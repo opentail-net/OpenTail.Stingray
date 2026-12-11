@@ -233,10 +233,12 @@ Times approximate (the owner used the PC during some runs); reuse counts are exa
 - [x] Save and load a qwen4exp sequence state (`Qwen4ExpSequenceState.Export/Import`, `IPersistableSequenceKvCache` on
   the batched cache): every float exact, sizes checked, bad bytes leave the state reset. Test:
   `Qwen4ExpStatePersistenceTests` (continuation bit-identical after restore, re-export byte-identical).
-- [ ] Each qwen4exp entry costs about 100 MB (mostly recurrent state), so the 256 MiB default holds two. Decide a
-  default for qwen4exp agent use (owner), or size it from free RAM.
-- [ ] Entries per turn: a prompt-boundary entry and a final-state entry; the first is redundant once the second
-  exists for the same conversation. Drop it to halve memory.
+- [x] Prefix cache size: `PrefixCacheMb` is now unset by default and resolved automatically: min(4 GiB, 8% of RAM)
+  for qwen4exp (about 40 conversations' states at 100 MB each on this 64 GB machine), 256 MiB for other models. An
+  explicit `STINGRAY_PREFIX_CACHE_MB` still wins. (Decision made under the owner rule "owner decisions become settings
+  with my default", 2026-12-11; the owner can change the default.)
+- [x] Entries per turn: once a turn's finished state is kept, its prompt-boundary entry moves to the eviction end (kept
+  for a retry of the same prompt, dropped first under memory pressure) instead of being deleted.
 - [ ] Cross-conversation sharing of a common system prompt and tools on first turns (llama.cpp reuses 347 tokens there).
 - [x] Cold sessions end to end for qwen4exp, by hand (2026-12-11): server with `EnableSessions` and a
   `SessionStorageDirectory`; turn 1 appends an 8,189-token document (168 s) and the turn is saved automatically (436 MB
@@ -247,4 +249,33 @@ Times approximate (the owner used the PC during some runs); reuse counts are exa
 - [ ] An automated cross-process test for qwen4exp, like the dense lane's
   `HotSessionGreedyReplayTests.ColdSession_RealModel_CrossProcessRestore_MatchesFullGreedyReplay`.
 - [ ] Save and load times at 33k (expected about 1.6 GB on disk).
+
+## H. Final comparison (2026-12-11, quiet machine, one session)
+
+`scratchpad/perf/final.sh`. Text md5 unchanged in every Stingray run.
+
+| Case | Stingray | llama.cpp |
+|---|---|---|
+| Prompt reading, 141 tok | 42.1-42.6 | 58.88 (llama-bench pp141) |
+| Prompt reading, 620 tok | 52.4-53.3 | 59.45 (pp620) |
+| Decode, short prompt | 9.7-10.0; **MTP 10.3** (plain 9.9 in the same pairs) | 10.82 (tg128) |
+| Prompt reading, 8,200 tok | 51.0 | 52.6 (llama-server) |
+| Decode at 8.2k | 8.8 | 9.5 |
+| Prompt reading, 33,100 tok | 43.4 | not re-measured (the owner needed the PC; 38.9 earlier the same day) |
+| Decode at 33k | 8.0 | 9.0 earlier the same day |
+
+- [ ] B3/B4: MTP beat plain on the short prose prompt in both pairs (10.3 vs 9.9); check a code and a tool-call prompt
+  before turning Auto on for qwen4exp.
+- [ ] llama-server at 33k and the 3-round Q8_K retest: stopped when the owner needed the PC; rerun on a quiet machine.
+
+## I. Image generation next to the chat model (owner, 2026-12-11: "make sure diffusion works with it")
+
+`POST /v1/images/generations` answered 501. `ServerImageGenerator` now runs the checkpoint at `STINGRAY_IMAGE_MODEL`
+(`OpenTailStingrayServerOptions.ImageModelPath`) with the CLI's SDXL pipeline and defaults (distilled checkpoints 4 steps,
+guidance off; others 20 steps, guidance 7.5), loaded on the first request, one image at a time, PNGs as `b64_json`.
+Extensions: `negative_prompt`, `seed`, `steps`, `guidance_scale`. Unset: 501 as before; a missing or non-SDXL checkpoint:
+501 with the reason; bad `size`/`n`/`response_format`: 400 before any load. The diffusion assembly loads only when an
+image is made. Tests: `OtherEndpointParameterTests` (missing/unsupported model, bad size and count).
+- [ ] Live check with `F:\_models\sd_xl_turbo_1.0_fp16.safetensors` next to Qwen4 (needs the PC).
+- [ ] Other families (Z-Image, FLUX) through the same route.
 

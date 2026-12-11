@@ -287,7 +287,7 @@ public sealed record ServerStatusBoundConfiguration(
     int PrefillChunkTokens,
     long? PrefillDequantCacheMb,
     long KvBudgetMb,
-    long PrefixCacheMb,
+    long? PrefixCacheMb,
     bool TurboQuant,
     string? KvType,
     bool ToolGrammarRequested,

@@ -245,6 +245,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_DSPARK_MODEL"] = "experimental",
         ["STINGRAY_MAX_BATCH"] = "stable",
         ["STINGRAY_MMPROJ"] = "expert",
+        ["STINGRAY_IMAGE_MODEL"] = "stable",
         ["STINGRAY_SPLIT_DECODE"] = "experimental",
         ["STINGRAY_VULKAN_SPLIT_DECODE"] = "experimental",
         ["STINGRAY_KV_BUDGET_MB"] = "stable",

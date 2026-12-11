@@ -180,6 +180,60 @@ public sealed class OtherEndpointParameterTests
         Assert.DoesNotContain("b64_json", text, StringComparison.Ordinal);
     }
 
+    // ── /v1/images/generations with an image model configured (STINGRAY_IMAGE_MODEL, 2026-12-11) ──
+
+    private static (HttpClient Client, WebApplicationFactory<Program> Factory) ImageHost(string imageModelPath)
+    {
+        var fake = new FakeInferenceEngine("test-model");
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureServices(s =>
+        {
+            s.AddSingleton<IInferenceEngine>(fake);
+            s.Configure<OpenTailStingrayServerOptions>(o => o.ImageModelPath = imageModelPath);
+        }));
+        return (factory.CreateClient(), factory);
+    }
+
+    [Fact]
+    public async Task ImageGenerations_MissingOrUnsupportedImageModel_Is501_WithTheReason()
+    {
+        var (client, factory) = ImageHost(Path.Combine(Path.GetTempPath(), "no-such-sdxl-turbo.safetensors"));
+        using var _f = factory; using var _c = client;
+        var missing = await client.PostAsJsonAsync("/v1/images/generations", new { prompt = "a red bicycle", size = "512x512" });
+        Assert.Equal(HttpStatusCode.NotImplemented, missing.StatusCode);
+        Assert.Contains("does not exist", await missing.Content.ReadAsStringAsync());
+
+        string flux = Path.Combine(Path.GetTempPath(), $"flux1-schnell-{Guid.NewGuid():N}.gguf");
+        await File.WriteAllBytesAsync(flux, [0]);
+        try
+        {
+            var (client2, factory2) = ImageHost(flux);
+            using var _f2 = factory2; using var _c2 = client2;
+            var other = await client2.PostAsJsonAsync("/v1/images/generations", new { prompt = "a red bicycle", size = "512x512" });
+            Assert.Equal(HttpStatusCode.NotImplemented, other.StatusCode);
+            Assert.Contains("SDXL-family", await other.Content.ReadAsStringAsync());
+        }
+        finally { File.Delete(flux); }
+    }
+
+    [Theory]
+    [InlineData("512x512", 0)]          // n out of range
+    [InlineData("500x512", 1)]          // not a multiple of 64
+    [InlineData("4096x4096", 1)]        // too large
+    [InlineData("square", 1)]           // not WxH
+    public async Task ImageGenerations_BadSizeOrCount_Is400_BeforeAnyModelLoads(string size, int n)
+    {
+        string sdxl = Path.Combine(Path.GetTempPath(), $"sd_xl_turbo_{Guid.NewGuid():N}.safetensors");
+        await File.WriteAllBytesAsync(sdxl, [0]); // never loaded: the checks come first
+        try
+        {
+            var (client, factory) = ImageHost(sdxl);
+            using var _f = factory; using var _c = client;
+            var response = await client.PostAsJsonAsync("/v1/images/generations", new { prompt = "a red bicycle", size, n });
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        finally { File.Delete(sdxl); }
+    }
+
     [Fact]
     public async Task ImageGenerations_MissingPrompt_AndBadJson_AreStill400()
     {

@@ -43,6 +43,19 @@ public static class OpenAiImageEndpoints
 
         [JsonPropertyName("user")]
         public string? User { get; set; }
+
+        // Extensions (not in OpenAI's API), as llama.cpp-style servers accept them.
+        [JsonPropertyName("negative_prompt")]
+        public string? NegativePrompt { get; set; }
+
+        [JsonPropertyName("seed")]
+        public int? Seed { get; set; }
+
+        [JsonPropertyName("steps")]
+        public int? Steps { get; set; }
+
+        [JsonPropertyName("guidance_scale")]
+        public float? GuidanceScale { get; set; }
     }
 
     public sealed class ImageResponseItem
@@ -91,7 +104,47 @@ public static class OpenAiImageEndpoints
                 return;
             }
 
-            await WriteErrorAsync(ctx, 501, NotImplementedMessage);
+            var generator = ctx.RequestServices.GetService<ServerImageGenerator>();
+            if (generator is null || !generator.Configured)
+            {
+                await WriteErrorAsync(ctx, 501, NotImplementedMessage);
+                return;
+            }
+            if (generator.Unsupported() is { } why)
+            {
+                await WriteErrorAsync(ctx, 501, why);
+                return;
+            }
+            if (!TryParseSize(req.Size, out int width, out int height))
+            {
+                await WriteErrorAsync(ctx, 400, "'size' must be WIDTHxHEIGHT, each a multiple of 64 from 256 to 1536 (e.g. 512x512).");
+                return;
+            }
+            if (req.N is < 1 or > 4)
+            {
+                await WriteErrorAsync(ctx, 400, "'n' must be between 1 and 4.");
+                return;
+            }
+            if (req.ResponseFormat is { } fmt && fmt != "b64_json")
+            {
+                await WriteErrorAsync(ctx, 400, "Only response_format 'b64_json' is supported (the server does not host image URLs).");
+                return;
+            }
+
+            List<byte[]> images;
+            try
+            {
+                images = await generator.GenerateAsync(req.Prompt!, req.NegativePrompt, width, height, req.N,
+                    req.Seed ?? -1, req.Steps ?? -1, req.GuidanceScale ?? -1f, ctx.RequestAborted);
+            }
+            catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+            {
+                return;
+            }
+            var response = new ImageApiResponse { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+            foreach (var png in images) response.Data.Add(new ImageResponseItem { B64Json = Convert.ToBase64String(png) });
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(JsonSerializer.Serialize(response), ctx.RequestAborted);
         }).WithOperationMetrics("image_generation", "openai.images_generations");
 
         // POST /v1/images/edits
@@ -114,6 +167,14 @@ public static class OpenAiImageEndpoints
         }).WithOperationMetrics("image_edit", "openai.images_edits");
 
         return app;
+    }
+
+    internal static bool TryParseSize(string? size, out int width, out int height)
+    {
+        width = height = 0;
+        var parts = (size ?? "1024x1024").ToLowerInvariant().Split('x');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out width) || !int.TryParse(parts[1], out height)) return false;
+        return width is >= 256 and <= 1536 && height is >= 256 and <= 1536 && width % 64 == 0 && height % 64 == 0;
     }
 
     private static async Task WriteErrorAsync(HttpContext ctx, int status, string message)
