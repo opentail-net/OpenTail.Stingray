@@ -36,7 +36,7 @@ internal static class Qwen4ExpArchitecture
     private static void AttachInFileMtpHead(Qwen4ExpForwardPass pass, OpenTail.Stingray.Core.GgufModel model,
         Qwen4ExpHyperparams hp, Qwen4ExpTensorSet tensors)
     {
-        if (hp.NumLayerNextn <= 0) return;
+        if (hp.NumLayerNextn <= 0 || Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP") == "0") return;
         int block = hp.NumLayer - hp.NumLayerNextn;
         if (model.FindTensor($"blk.{block}.nextn.eh_proj.weight") is null) return;
         pass.AttachMtpHead(Qwen4ExpMtpHead.Load(model, tensors, blockIndex: block, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount, hp));

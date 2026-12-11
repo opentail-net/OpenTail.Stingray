@@ -272,11 +272,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
         // Stages from FirstSub on are parts of the stages above them ("of which"), not counted in the total.
         public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits",
-            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence"];
+            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence", ".. ex alloc+gather", ".. ex gate/up", ".. ex silu", ".. ex down", ".. ex scatter", ".. ex combine"];
         public static readonly long[] Ticks = new long[Names.Length];
         public static long Tokens, LogitTokens;
         public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
-        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18;
+        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18, ExGather = 19, ExGateUp = 20, ExSilu = 21, ExDown = 22, ExScatter = 23, ExCombine = 24;
 
         static Prof()
         {
@@ -2030,12 +2030,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 },
                 _ => { });
 
+            long ct = Prof.Now();
             Parallel.For(0, n, s_moeParallel, t =>
             {
                 var o = output.AsSpan(t * E, E);
                 for (int k = 0; k < topK; k++)
                     TensorPrimitives.MultiplyAdd(downOut.AsSpan((t * topK + k) * E, E), topW[t * topK + k], o, o);
             });
+            Prof.Add(Prof.ExCombine, ref ct);
             Prof.Add(Prof.Experts, ref rs);
         }
         Prof.Add(Prof.Routed, ref pt);
@@ -2088,12 +2090,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         int E = _embedDim, pairs = n * topK, u = usedExperts.Count;
         // Busiest experts first, so the parallel loop does not end on one long expert. The order changes no result.
         usedExperts.Sort((a, b) => (count[b + 1] - count[b]).CompareTo(count[a + 1] - count[a]));
+        long xt = Prof.Now();
         var gathered = new float[pairs * E];
         var gate = new float[pairs * interDim];
         var up = new float[pairs * interDim];
         var down = new float[pairs * E];
         Parallel.For(0, pairs, s_moeParallel, q =>
             input.AsSpan(pairOf[q] / topK * E, E).CopyTo(gathered.AsSpan(q * E, E)));
+        Prof.Add(Prof.ExGather, ref xt);
 
         long gateRowBytes = RowBytes(gateW), upRowBytes = RowBytes(upW), downRowBytes = RowBytes(downW);
         int gateRows = (int)gateW.Info.Dimensions[1], upRows = (int)upW.Info.Dimensions[1], downRows = (int)downW.Info.Dimensions[1];
@@ -2121,6 +2125,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                     MultiTokenMatVec.MatVecGroups((float**)po + u, (byte**)pw + u, (float**)pi + u, pt + u, u, interDim, E, upW.DType);
                 }
             }
+            Prof.Add(Prof.ExGateUp, ref xt);
 
             int chunkLen = 4096;
             Parallel.For(0, (pairs * interDim + chunkLen - 1) / chunkLen, s_moeParallel, c =>
@@ -2132,6 +2137,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                     gate[i] = (g / (1.0f + MathF.Exp(-g))) * up[i];
                 }
             });
+            Prof.Add(Prof.ExSilu, ref xt);
 
             for (int i = 0; i < u; i++)
             {
@@ -2144,8 +2150,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             fixed (int* pt = toks)
                 MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, E, interDim, downW.DType);
         }
+        Prof.Add(Prof.ExDown, ref xt);
         Parallel.For(0, pairs, s_moeParallel, q =>
             down.AsSpan(q * E, E).CopyTo(downOut.AsSpan(pairOf[q] * E, E)));
+        Prof.Add(Prof.ExScatter, ref xt);
     }
 
     private static long RowBytes(Qwen4ExpTensorRef t)

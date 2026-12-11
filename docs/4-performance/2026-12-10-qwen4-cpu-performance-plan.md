@@ -177,6 +177,37 @@ ahead of llama.cpp are withdrawn.
   (`sort(attribute='position')`, which the Qwen4 template uses to put tool results back in call order) was a no-op.
   Now a stable Jinja sort with reverse, case_sensitive and attribute (`JinjaSortFilterTests`).
 
+## Section-by-section comparison with llama.cpp (2026-12-11)
+
+Method: llama.cpp's own per-op timings for Qwen4's real graph. `build-ops` (a separate build dir in the local
+llama.cpp checkout, same MSVC toolchain, tests on) built `test-export-graph-ops` (exports the unique ops of a
+512-token prefill graph and a decode graph from the bartowski file) and `test-backend-ops perf --test-file`
+(times each op; `TEST_ARG_HARDWARE_CONCURRENCY=24` gives 12 threads). Not repacked (test buffers are plain), so
+llama.cpp's real Q4_K is somewhat faster than shown. ms per prompt token at 512 tokens, ours from
+`STINGRAY_Q4E_PROFILE=1` on the 620-token prompt:
+
+| Section | llama.cpp | Stingray | Note |
+|---|---|---|---|
+| Routed experts | ~3.7 | 8.9 | the lead, see below |
+| GDN qkvz + QSA q/k/v projections (Q8_0) | ~4.5 | 4.5 | dense Q8_0 is equal (214 vs 232 G multiply-adds/s) |
+| HC mix | ~2 | 3.0 | |
+| GDN recurrence | 0.55 | 1.5 | same algorithm (4 passes over each head's 128x128 state per token, heads in parallel) |
+| QSA attention + indexer | ~0.3 | 1.1 | llama.cpp: f16 KV flash attention |
+| Shared expert | 0.62 | 1.03 | |
+| Router (F32 256x2048) | 0.09 | 0.49 | ours is one parallel matvec per token |
+
+- Experts, isolated (`kernel-bench-cs mt-matvec`, one `MatVecGroups` call over 256 experts x 16 tokens, the shape
+  llama.cpp timed): Q6_K up 14.5 vs 14.8 ms, Q6_K down 15.1 vs 15.5 ms (equal), Q4_K gate 22-25 vs 16.0 ms (1.4x).
+  With a real routing distribution (layer 0: 222 experts, 1 to 136 tokens): gate 29.2, up 20.8, down 18.7 ms. In the
+  model the same work takes about 64 (gate+up) + 31 (down) ms per layer per 512 tokens, so about 25 ms per layer is
+  lost around the call, not in the kernels. New sub-timers ".. ex alloc+gather/gate/up/silu/down/scatter/combine".
+  Not the tail chunk: one 620-token chunk instead of 512+108 gains about 5%.
+- Tried in the bench, slower: ggml's loop order (single-token dot in 16x16 row/token tiles), 95 against 160 G/s.
+- Absolute speeds drift with machine state: on the afternoon of 2026-12-11 both 4877a0c7 and the current build gave
+  36.8-37.7 tok/s on the 620-token prompt (41.5-41.7 that morning). Compare builds only interleaved.
+- `STINGRAY_Q4E_MTP=0` skips attaching the in-file MTP head (no speed effect measured: 141-token prompt 29.3-31.5
+  without, 30.1 with).
+
 ## Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
 
 Owner asked whether Stingray covers everything Qwen4 can do; speed work paused for this.
