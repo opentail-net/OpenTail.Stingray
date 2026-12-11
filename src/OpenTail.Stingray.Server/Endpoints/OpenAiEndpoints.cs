@@ -143,6 +143,8 @@ public static class OpenAiEndpoints
                                 && !options.Value.DisableThinking;
         var adapter = chatTemplate.ToolCallAdapter;
         var templateVars = TemplateVars(req, options.Value.DisableThinking, ref enableThinking);
+        if (templateVars != null && templateVars.TryGetValue("reasoning_effort", out var effortVar) && effortVar is string effortText)
+            templateVars["reasoning_effort"] = chatTemplate.NormalizeReasoningEffort(effortText);
 
         // Tool-aware rendering: if either tool definitions or a history-side
         // tool_call / tool message is present, route through the rich-message path

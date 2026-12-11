@@ -132,6 +132,7 @@ public sealed class ChatTemplateRenderer
         _toolCallAdapter = ToolCallAdapterRegistry.Get(architecture);
         ReadsReasoningContent = template != null && ProbeReadsReasoningContent(template);
         RequiresObjectArguments = template != null && ProbeRequiresObjectArguments(template);
+        _supportedEfforts = template != null ? ProbeReasoningEfforts(template) : null;
     }
 
     /// <summary>
@@ -222,6 +223,7 @@ public sealed class ChatTemplateRenderer
         _grammarVocabulary = grammarVocabulary;
         ReadsReasoningContent = template != null && ProbeReadsReasoningContent(template);
         RequiresObjectArguments = template != null && ProbeRequiresObjectArguments(template);
+        _supportedEfforts = template != null ? ProbeReasoningEfforts(template) : null;
     }
 
     /// <summary>
@@ -240,6 +242,57 @@ public sealed class ChatTemplateRenderer
     public bool RequiresObjectArguments { get; private set; }
 
     private const string ProbeMarker = "zq_probe_marker_7";
+
+    // ── reasoning_effort values the template accepts ──
+    // Qwen4's template accepts only xhigh, high, low and off and raises on anything else, so OpenAI-style clients that send
+    // "medium" (OpenAI's default), "minimal" or "none" failed every request with a template error. The accepted set is
+    // probed once by rendering a one-message conversation with each value; unsupported values map to the nearest one.
+    private static readonly string[] EffortProbes = ["xhigh", "high", "medium", "low", "minimal", "none", "off"];
+    private HashSet<string>? _supportedEfforts;
+
+    private static HashSet<string>? ProbeReasoningEfforts(JinjaChatTemplate template)
+    {
+        var accepted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string effort in EffortProbes)
+        {
+            try
+            {
+                template.Render(new Dictionary<string, object?>
+                {
+                    ["messages"] = new List<object?> { new Dictionary<string, object?> { ["role"] = "user", ["content"] = "hi" } },
+                    ["add_generation_prompt"] = true,
+                    ["tools"] = null,
+                    ["reasoning_effort"] = effort,
+                    ["enable_thinking"] = effort is not ("off" or "none"),
+                });
+                accepted.Add(effort);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+        // A template that accepts every value (or none: it fails for another reason) has no restricted set to map onto.
+        return accepted.Count is 0 || accepted.Count == EffortProbes.Length ? null : accepted;
+    }
+
+    /// <summary>
+    /// <paramref name="effort"/> if the template accepts it, otherwise the nearest value it does accept (none and minimal
+    /// to off, medium to high, and so on); unchanged when the template does not restrict the value.
+    /// </summary>
+    public string NormalizeReasoningEffort(string effort)
+    {
+        if (_supportedEfforts is not { } ok || ok.Contains(effort)) return effort;
+        string[] order = effort switch
+        {
+            "none" or "minimal" or "off" => ["off", "none", "minimal", "low"],
+            "low" => ["low", "minimal", "medium", "high"],
+            "medium" => ["high", "medium", "low"],
+            "high" => ["high", "xhigh", "medium"],
+            "xhigh" => ["xhigh", "high"],
+            _ => [],
+        };
+        foreach (string candidate in order)
+            if (ok.Contains(candidate)) return candidate;
+        return effort;
+    }
 
     private static bool ProbeReadsReasoningContent(JinjaChatTemplate template)
     {
