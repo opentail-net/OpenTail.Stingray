@@ -449,6 +449,9 @@ public static class Qwen4ExpGatedResidual
             StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
     }
 
+    /// <summary>Below this many tokens a chunk's per-token stages split each token across threads instead of one thread per token.</summary>
+    private const int SmallChunkTokens = 4;
+
     private static int StoredRowBytes(DType type, int cols) => type == DType.BFloat16 ? cols * 2 : cols / 32 * 34;
 
     /// <summary>
@@ -490,8 +493,18 @@ public static class Qwen4ExpGatedResidual
         Parallel.For(0, tokens, s_parallel, t => ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc));
 
         StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
-        Parallel.For(0, tokens, s_parallel, t =>
-            GatedCollapseSerial(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc));
+        if (tokens < SmallChunkTokens)
+        {
+            // A few tokens (a speculative-verify block): split each token's collapse over the rows, as decode does, instead
+            // of one thread per token. Every output is the same expression in the same order either way.
+            for (int t = 0; t < tokens; t++)
+                GatedCollapse(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc);
+        }
+        else
+        {
+            Parallel.For(0, tokens, s_parallel, t =>
+                GatedCollapseSerial(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc));
+        }
 
         if (!fused && inj != null && inject != null)
             StoredMatVecMulti(inj, injType, xn, inject, tokens, hc, hcDim, rounded);

@@ -119,8 +119,15 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   13 of it), verify of 2 tokens 146 ms against 106 ms for one plain token.
   Profile of the 2-token chunk, ms per token: GDN mixer 21.7 (projections 14.5), routed experts 20.5, HC mix 11.0,
   QSA 6.1, shared expert 3.6. HC mix and the shared expert barely amortise over 2 tokens (decode: 14 and 4 per token).
-- [ ] B2b Small-chunk efficiency: HC mix and shared expert at n = 2 (both bit-identical work). Target: verify of 2
-  tokens about 120 ms, which would put MTP near 11 tok/s.
+- [ ] B2b Small-chunk efficiency (target: verify of 2 tokens about 120 ms, MTP near 11 tok/s).
+  - [x] HC mix: below 4 tokens the gated collapse splits each token over the rows (as decode) instead of one thread per
+    token. Interleaved A/B, MTP runs: HC mix 11.9-12.2 against 12.7-13.4 ms per token, decode 8.4-8.5 against
+    8.2-8.4 (machine in use: plain decode was 8.1-8.6 in that window). Text md5 unchanged.
+  - [ ] Shared expert at n = 2 (3.6-4.0 ms per token): three parallel dispatches per layer for 512-row matrices; fuse
+    gate and up into one `MatVecGroups` call.
+  - [ ] HC down (260 rows, 9 row blocks of 32) at n = 2: too few work items for 12 threads.
+  - Interleaved plain vs MTP (3 rounds, machine in use): plain 8.6 / 8.6 / 8.1, MTP 8.5 / 8.5 / 8.6. Level; Auto stays
+    off until MTP wins on a quiet machine across three prompts (B4).
 - [ ] B2 BatchVerify on the layer-major chunk path (done above): run the verify block through the same batched projections and
   expert grouping as prefill (today's verify may run tokens one by one inside the block; check the code). Bit-identity:
   the chunk path is already bit-identical to token-by-token, so logits stay equal; `Qwen4ExpSpeculativeLosslessTests`
