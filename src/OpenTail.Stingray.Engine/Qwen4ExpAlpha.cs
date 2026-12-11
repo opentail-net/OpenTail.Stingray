@@ -921,8 +921,15 @@ public static class Qwen4ExpQsa
     }
 
     /// <summary>
-    /// Selects top-k pool blocks according to multi-head ReLU scores, always retaining the active incomplete tail.
-    /// Returns the total number of selected pool indices written to <paramref name="selectedPoolIndices"/>.
+    /// Selects the <paramref name="topKPoolCount"/> highest-scoring pool blocks and writes their indices, in ascending
+    /// order, to <paramref name="selectedPoolIndices"/>; returns how many were written. The caller only uses the set.
+    /// <para>
+    /// The set is exactly the one <see cref="SelectTopKPoolsBySelectionSort"/> picks. That selection sort made
+    /// topKPoolCount passes over every pool, per token and per QSA layer: 512 passes over 8,192 pools at 33k context,
+    /// most of the long-context prompt time (2026-12-11). Here the cut score comes from one sort of a copy; every pool
+    /// above it is in, and when the pools equal to it all fit, they are in too. Only when ties straddle the cut, or a
+    /// score is NaN, does the old selection run, because which tied pools it keeps depends on its swap order.
+    /// </para>
     /// </summary>
     public static int SelectTopKPools(
         ReadOnlySpan<float> poolScores,
@@ -937,8 +944,57 @@ public static class Qwen4ExpQsa
             return totalPools;
         }
 
+        float[] sorted = System.Buffers.ArrayPool<float>.Shared.Rent(totalPools);
+        try
+        {
+            var copy = sorted.AsSpan(0, totalPools);
+            poolScores.CopyTo(copy);
+            for (int i = 0; i < totalPools; i++)
+                if (float.IsNaN(copy[i])) return SelectTopKPoolsBySelectionSort(poolScores, topKPoolCount, selectedPoolIndices);
+            copy.Sort();
+            float cut = copy[totalPools - topKPoolCount];
+
+            int above = 0, at = 0;
+            for (int i = 0; i < totalPools; i++)
+            {
+                float s = poolScores[i];
+                if (s > cut) above++;
+                else if (s == cut) at++;
+            }
+            if (above + at != topKPoolCount)
+                return SelectTopKPoolsBySelectionSort(poolScores, topKPoolCount, selectedPoolIndices);
+
+            int n = 0;
+            for (int i = 0; i < totalPools; i++)
+                if (poolScores[i] >= cut) selectedPoolIndices[n++] = i;
+            return n;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<float>.Shared.Return(sorted);
+        }
+    }
+
+    /// <summary>
+    /// The original top-k selection: a partial selection sort (strict greater-than, first maximum wins, swap into
+    /// place). Kept as the reference for <see cref="SelectTopKPools"/> and as its path when ties straddle the cut.
+    /// </summary>
+    public static int SelectTopKPoolsBySelectionSort(
+        ReadOnlySpan<float> poolScores,
+        int topKPoolCount,
+        Span<int> selectedPoolIndices)
+    {
+        int totalPools = poolScores.Length;
+        if (totalPools == 0) return 0;
+        if (totalPools <= topKPoolCount)
+        {
+            for (int i = 0; i < totalPools; i++) selectedPoolIndices[i] = i;
+            return totalPools;
+        }
+
         // Partial selection: pick topKPoolCount highest scores
-        Span<int> indices = stackalloc int[totalPools];
+        int[] indexArray = System.Buffers.ArrayPool<int>.Shared.Rent(totalPools);
+        Span<int> indices = indexArray.AsSpan(0, totalPools);
         for (int i = 0; i < totalPools; i++) indices[i] = i;
 
         // Simple selection sort for topK
@@ -962,6 +1018,7 @@ public static class Qwen4ExpQsa
             selectedPoolIndices[i] = indices[i];
         }
 
+        System.Buffers.ArrayPool<int>.Shared.Return(indexArray);
         return topKPoolCount;
     }
 }

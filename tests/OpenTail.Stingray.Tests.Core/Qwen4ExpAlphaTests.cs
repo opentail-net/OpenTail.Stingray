@@ -928,6 +928,35 @@ public class Qwen4ExpAlphaTests
         }
     }
 
+    [Theory]
+    [InlineData(600, 512, 0)]      // just over the cut, continuous scores
+    [InlineData(8192, 512, 0)]     // 33k context
+    [InlineData(8192, 512, 1)]     // coarse scores: many exact ties, some at the cut
+    [InlineData(2000, 512, 2)]     // most scores zero (ReLU), the cut falls among the zeros
+    [InlineData(700, 512, 3)]      // a NaN score
+    public void Qsa_SelectTopKPools_PicksTheSameSetAsTheSelectionSort(int pools, int k, int kind)
+    {
+        var rng = new Random(pools * 31 + kind);
+        for (int trial = 0; trial < 20; trial++)
+        {
+            float[] scores = new float[pools];
+            for (int i = 0; i < pools; i++)
+                scores[i] = kind switch
+                {
+                    1 => rng.Next(0, 40) * 0.25f,
+                    2 => rng.NextDouble() < 0.85 ? 0f : (float)rng.NextDouble(),
+                    _ => (float)rng.NextDouble() * 10f,
+                };
+            if (kind == 3) scores[rng.Next(pools)] = float.NaN;
+
+            int[] fast = new int[pools], slow = new int[pools];
+            int nFast = Qwen4ExpQsa.SelectTopKPools(scores, k, fast);
+            int nSlow = Qwen4ExpQsa.SelectTopKPoolsBySelectionSort(scores, k, slow);
+            Assert.Equal(nSlow, nFast);
+            Assert.Equal(slow.Take(nSlow).Order(), fast.Take(nFast).Order());
+        }
+    }
+
     [Fact]
     public void Qsa_SelectTopKPools_ExcludesLowScoringPoolsAndRetainsTail()
     {

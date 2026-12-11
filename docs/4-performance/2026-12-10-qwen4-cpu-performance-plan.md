@@ -359,3 +359,22 @@ Same bartowski file, temperature 0, both servers side by side; requests in the s
   second turn reused 585 of 601 (was 217). The 6-turn agent loop, same trajectory, took 37.7 s (was 38.9 s;
   llama-server 36.5 s over 5 turns); each turn now processes 14 to 86 new tokens, in line with llama-server. Not
   done for the MTP and DSpark decode paths, which keep their own end-of-decode snapshot.
+
+## Long context: the sparse-attention selection (2026-12-11, evening)
+
+Profile at 33k on the current build (`STINGRAY_Q4E_PROFILE=1`): the QSA mixer took 22 of 39 ms per prompt token,
+about 11 of them in the indexer scoring and top-k selection, which ran serially per token inside the layer-major
+chunk. `Qwen4ExpQsa.SelectTopKPools` was a partial selection sort: 512 passes over every pool (8,192 at 33k).
+
+- [x] Exact threshold selection: the cut score from one sort of a copy; the old selection sort
+  (`SelectTopKPoolsBySelectionSort`) still runs when ties straddle the cut or a score is NaN, since its tie choice
+  depends on its swap order. Theory test against the old one: continuous, tied, mostly-zero and NaN scores.
+- [x] Scoring and selection deferred to `QsaAttendChunk` and run for every token of the chunk in parallel
+  (`BuildQsaSelection`); each reads only the pools that existed at its token. Pool buffers moved off the stack
+  (2 MB at the model's 1M context).
+- Result, CLI, quiet machine, md5 unchanged: 8,200-token prompt 43.6 -> 50.8 tok/s (llama-server 52.4), decode at
+  8.2k 8.2 -> 8.4; 33,100-token prompt 25.8 -> 45.0 tok/s (llama-server 38.9), decode at 33k 6.3 -> 7.3 (llama
+  9.0). QSA mixer at 33k 22.1 -> 7.1 ms per token.
+- [ ] Decode at long context: the per-token scoring still runs on one thread in decode (one token, 8,192 pools at
+  33k). Splitting the pool range across threads is bit-identical.
+- [ ] Expert layers (routed MoE 6.5-7.5 ms per prompt token against llama.cpp's ~3.7): next.

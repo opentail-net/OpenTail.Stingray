@@ -1027,12 +1027,54 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         }
     }
 
-    /// <summary>Per-token query, gate and selection kept by <see cref="ExecuteQsaMixer"/> during a layer-major chunk.</summary>
+    /// <summary>
+    /// Per-token query, gate and selection inputs kept by <see cref="ExecuteQsaMixer"/> during a layer-major chunk. A
+    /// token with an indexer query (<see cref="IdxQ"/> set) gets its <see cref="Mask"/> in <see cref="QsaAttendChunk"/>.
+    /// </summary>
     private sealed class QsaDeferred(int n)
     {
         public readonly float[][] Q = new float[n][], Gate = new float[n][];
         public readonly int[] Count = new int[n];
         public readonly bool[]?[] Mask = new bool[n][];
+        public readonly float[]?[] IdxQ = new float[n][];
+        public readonly int[] Pools = new int[n];
+    }
+
+    /// <summary>
+    /// The QSA sparse selection for one query: indexer scores against the first <paramref name="totalPools"/> pooled
+    /// keys, the top <paramref name="topKPoolCount"/> pools, and the mask over <paramref name="numTokens"/> cached tokens
+    /// (the picked pools' tokens and the incomplete tail). Thread-safe: reads the pooled keys, writes only its own buffers.
+    /// </summary>
+    private bool[] BuildQsaSelection(List<float[]> pooledKeys, ReadOnlySpan<float> idxQFull, int totalPools, int topKPoolCount, int numTokens)
+    {
+        // Pooled buffers, not stackalloc: they grow with the context (a quarter of a token per entry), about 2 MB at the
+        // model's 1M context, past a thread's stack.
+        float[] poolScoreArray = System.Buffers.ArrayPool<float>.Shared.Rent(totalPools);
+        int[] selectedArray = System.Buffers.ArrayPool<int>.Shared.Rent(totalPools);
+        try
+        {
+            Span<float> poolScores = poolScoreArray.AsSpan(0, totalPools);
+            for (int p = 0; p < totalPools; p++)
+                poolScores[p] = Qwen4ExpQsa.ComputeBlockScore(idxQFull, pooledKeys[p], _indexerHeadCount, _indexerKeyLength);
+
+            Span<int> selectedPools = selectedArray.AsSpan(0, totalPools);
+            int nSelected = Qwen4ExpQsa.SelectTopKPools(poolScores, topKPoolCount, selectedPools);
+
+            var mask = new bool[numTokens];
+            for (int i = 0; i < nSelected; i++)
+            {
+                int startToken = selectedPools[i] * _indexerKPool;
+                for (int t = 0; t < _indexerKPool; t++) mask[startToken + t] = true;
+            }
+            // Incomplete tail tokens are always retained
+            for (int t = totalPools * _indexerKPool; t < numTokens; t++) mask[t] = true;
+            return mask;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<float>.Shared.Return(poolScoreArray);
+            System.Buffers.ArrayPool<int>.Shared.Return(selectedArray);
+        }
     }
 
     private QsaDeferred? _qsaDefer;
@@ -1050,6 +1092,15 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         var vals = _seq.QsaValCache[layerIdx];
         int maxTokens = 0;
         for (int t = 0; t < n; t++) maxTokens = Math.Max(maxTokens, qd.Count[t]);
+
+        // Deferred sparse selections, all tokens in parallel (each exactly as ExecuteQsaMixer would have made it).
+        var pooled = _seq.QsaPooledKeys[layerIdx];
+        int topKPools = Math.Max(1, _indexerTopK / Math.Max(1, _indexerKPool));
+        Parallel.For(0, n, s_moeParallel, t =>
+        {
+            if (qd.IdxQ[t] is { } idxQ)
+                qd.Mask[t] = BuildQsaSelection(pooled, idxQ, qd.Pools[t], topKPools, qd.Count[t]);
+        });
         Array.Clear(attnIn, 0, n * qDim);
         int kvHeads = _numHeadsKv;
         Parallel.For(0, n * kvHeads, s_moeParallel, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
@@ -1174,32 +1225,16 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             int indexerRopeDim = Math.Min(_ropeDim, _indexerKeyLength);
             Qwen4ExpRope.ApplyImRope(idxQFull, position, _indexerHeadCount, _indexerKeyLength, _hp.RopeDimensionSections, indexerRopeDim, _ropeTheta);
 
-            // Score candidate pools
-            Span<float> poolScores = stackalloc float[totalPools];
-            for (int p = 0; p < totalPools; p++)
+            // Layer-major prefill defers the scoring and selection to QsaAttendChunk, which runs them for every token of
+            // the chunk in parallel (they read only pools that existed at this token, and pools are never changed later).
+            if (_qsaDefer is { } qdSel)
             {
-                poolScores[p] = Qwen4ExpQsa.ComputeBlockScore(idxQFull, _seq.QsaPooledKeys[layerIdx][p], _indexerHeadCount, _indexerKeyLength);
+                qdSel.IdxQ[_preT] = idxQFull.ToArray();
+                qdSel.Pools[_preT] = totalPools;
             }
-
-            Span<int> selectedPools = stackalloc int[totalPools];
-            int nSelected = Qwen4ExpQsa.SelectTopKPools(poolScores, topKPoolCount, selectedPools);
-
-            selectedMask = new bool[numTokens];
-            for (int i = 0; i < nSelected; i++)
+            else
             {
-                int p = selectedPools[i];
-                int startToken = p * _indexerKPool;
-                for (int t = 0; t < _indexerKPool; t++)
-                {
-                    selectedMask[startToken + t] = true;
-                }
-            }
-
-            // Incomplete tail tokens are always retained
-            int completedPoolTokens = totalPools * _indexerKPool;
-            for (int t = completedPoolTokens; t < numTokens; t++)
-            {
-                selectedMask[t] = true;
+                selectedMask = BuildQsaSelection(_seq.QsaPooledKeys[layerIdx], idxQFull, totalPools, topKPoolCount, numTokens);
             }
         }
 
