@@ -272,11 +272,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
         // Stages from FirstSub on are parts of the stages above them ("of which"), not counted in the total.
         public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits",
-            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence", ".. ex alloc+gather", ".. ex gate/up", ".. ex silu", ".. ex down", ".. ex scatter", ".. ex combine"];
+            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence", ".. ex alloc+gather", ".. ex gate/up", ".. ex silu", ".. ex down", ".. ex scatter", ".. ex combine", ". qsa chunk attention"];
         public static readonly long[] Ticks = new long[Names.Length];
         public static long Tokens, LogitTokens;
         public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
-        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18, ExGather = 19, ExGateUp = 20, ExSilu = 21, ExDown = 22, ExScatter = 23, ExCombine = 24;
+        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18, ExGather = 19, ExGateUp = 20, ExSilu = 21, ExDown = 22, ExScatter = 23, ExCombine = 24, QsaChunkAttn = 25;
 
         static Prof()
         {
@@ -961,20 +961,58 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         {
             float weight = scores[t];
             if (weight <= 0f || float.IsNaN(weight)) continue;
-            var vt = vals[t].AsSpan(kvOffset, headDim);
-            int d = 0;
-            if (Vector256.IsHardwareAccelerated)
+            AddScaled(outHead, vals[t].AsSpan(kvOffset, headDim), weight);
+        }
+    }
+
+    /// <summary>out += v * weight per element, multiply then add (no FMA).</summary>
+    private static void AddScaled(Span<float> outHead, ReadOnlySpan<float> vt, float weight)
+    {
+        int headDim = outHead.Length, d = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            var w = Vector256.Create(weight);
+            ref float o0 = ref MemoryMarshal.GetReference(outHead);
+            ref float v0 = ref MemoryMarshal.GetReference(vt);
+            for (; d + 8 <= headDim; d += 8)
             {
-                var w = Vector256.Create(weight);
-                ref float o0 = ref MemoryMarshal.GetReference(outHead);
-                ref float v0 = ref MemoryMarshal.GetReference(vt);
-                for (; d + 8 <= headDim; d += 8)
-                {
-                    var prod = Vector256.LoadUnsafe(ref v0, (nuint)d) * w;
-                    (Vector256.LoadUnsafe(ref o0, (nuint)d) + prod).StoreUnsafe(ref o0, (nuint)d);
-                }
+                var prod = Vector256.LoadUnsafe(ref v0, (nuint)d) * w;
+                (Vector256.LoadUnsafe(ref o0, (nuint)d) + prod).StoreUnsafe(ref o0, (nuint)d);
             }
-            for (; d < headDim; d++) outHead[d] += vt[d] * weight;
+        }
+        for (; d < headDim; d++) outHead[d] += vt[d] * weight;
+    }
+
+    /// <summary>
+    /// <see cref="QsaAttendHead"/> for the query heads that share one KV head (GQA), each key and value read once for all
+    /// of them. Every head makes the same Dot calls, softmax and accumulation in the same order as QsaAttendHead, so the
+    /// results are identical; only the loops are interchanged. Scores: <paramref name="groupHeads"/> rows of numTokens.
+    /// </summary>
+    private static void QsaAttendKvGroup(float[] q, int qOffset, int groupHeads, List<float[]> keys, List<float[]> vals, int kvOffset,
+        int headDim, int numTokens, bool[]? selected, float invSqrtD, float[] scores, float[] output, int outOffset)
+    {
+        for (int t = 0; t < numTokens; t++)
+        {
+            if (selected != null && !selected[t])
+            {
+                for (int g = 0; g < groupHeads; g++) scores[g * numTokens + t] = float.NegativeInfinity;
+                continue;
+            }
+            var kt = keys[t].AsSpan(kvOffset, headDim);
+            for (int g = 0; g < groupHeads; g++)
+                scores[g * numTokens + t] = TensorPrimitives.Dot(q.AsSpan(qOffset + g * headDim, headDim), kt) * invSqrtD;
+        }
+        for (int g = 0; g < groupHeads; g++)
+            RowKernels.SoftmaxInPlace(scores.AsSpan(g * numTokens, numTokens));
+        for (int t = 0; t < numTokens; t++)
+        {
+            var vt = vals[t].AsSpan(kvOffset, headDim);
+            for (int g = 0; g < groupHeads; g++)
+            {
+                float weight = scores[g * numTokens + t];
+                if (weight <= 0f || float.IsNaN(weight)) continue;
+                AddScaled(output.AsSpan(outOffset + g * headDim, headDim), vt, weight);
+            }
         }
     }
 
@@ -1002,11 +1040,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         int maxTokens = 0;
         for (int t = 0; t < n; t++) maxTokens = Math.Max(maxTokens, qd.Count[t]);
         Array.Clear(attnIn, 0, n * qDim);
-        Parallel.For(0, n * heads, s_moeParallel, () => new float[maxTokens], (j, _, scores) =>
+        int kvHeads = _numHeadsKv;
+        Parallel.For(0, n * kvHeads, s_moeParallel, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
         {
-            int t = j / heads, h = j - t * heads;
-            QsaAttendHead(qd.Q[t].AsSpan(h * headDim, headDim), keys, vals, (h / headsPerKv) * headDim, headDim, qd.Count[t], qd.Mask[t],
-                invSqrtD, scores.AsSpan(0, qd.Count[t]), attnIn.AsSpan(t * qDim + h * headDim, headDim));
+            int t = j / kvHeads, kv = j - t * kvHeads;
+            QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim, headDim, qd.Count[t], qd.Mask[t],
+                invSqrtD, scores, attnIn, t * qDim + kv * headsPerKv * headDim);
             return scores;
         }, _ => { });
         for (int t = 0; t < n; t++)
@@ -1750,6 +1789,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static int Cols(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[0];
 
     private float[]? _qsaScores, _gdnQkvz;
+    private float[]? _routerLogits;
     private float[]? _exDownOut, _exGathered, _exGate, _exUp, _exDown, _shGate, _shUp, _shOut;
     private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
 
@@ -1856,7 +1896,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 int qDim = _numHeads * _headDim;
                 var attnIn = new float[n * qDim];
                 QsaAttendChunk(il, qsaDefer, n, attnIn);
-                Prof.Add(Prof.QsaAttend, ref at);
+                Prof.Add(Prof.QsaChunkAttn, ref at);
                 _deferIn[(nint)aOut.DataPtr] = attnIn;
                 Array.Fill(_deferUsed, true);
             }
@@ -1973,6 +2013,18 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             // Tokens route concurrently, each through the same matvec call as decode (its row split, and so its sums, do
             // not depend on the caller), so the routing is unchanged.
             float wScale = _hp.ExpertWeightsScale;
+            if (router.DType == DType.Float32)
+            {
+                // F32 router (bartowski): all tokens in one pass, each logit as the per-token matvec computes it.
+                EnsureLm(ref _routerLogits, n * numExperts);
+                float[] allLogits = _routerLogits!;
+                fixed (float* pl = allLogits, pin = input)
+                    SimdKernels.MatVecF32Multi(pl, (float*)router.DataPtr, pin, n, numExperts, E);
+                Parallel.For(0, n, s_moeParallel, t =>
+                    Qwen4ExpMoeRouting.Route(allLogits.AsSpan(t * numExperts, numExperts), topK, wScale,
+                        topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK)));
+            }
+            else
             Parallel.For(0, n, s_moeParallel, () => new float[numExperts], (t, _, logits) =>
             {
                 MatVec(router, input.AsSpan(t * E, E), logits);

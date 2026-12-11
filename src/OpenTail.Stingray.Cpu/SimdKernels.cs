@@ -2241,6 +2241,85 @@ public static unsafe class SimdKernels
     public static void MatVecF32(float* output, float* matrix, float* input, int rows, int cols) =>
         MatVecF32(output, matrix, null, input, rows, cols);
 
+    /// <summary>Rows [start, end) of <see cref="MatVecF32(float*, float*, float*, float*, int, int)"/>'s parallel branch.</summary>
+    private static void MatVecF32Chunk(float* output, float* matrix, float* bias, float* input, int cols, int start, int end)
+    {
+        int r = start;
+        if (bias != null)
+        {
+            for (; r + 4 <= end; r += 4)
+            {
+                float* m0 = matrix + (long)r * cols;
+                float* m1 = matrix + (long)(r + 1) * cols;
+                float* m2 = matrix + (long)(r + 2) * cols;
+                float* m3 = matrix + (long)(r + 3) * cols;
+                MatVecF32_4Row(m0, m1, m2, m3, input, cols, out float r0, out float r1, out float r2, out float r3);
+                output[r] = r0 + bias[r];
+                output[r + 1] = r1 + bias[r + 1];
+                output[r + 2] = r2 + bias[r + 2];
+                output[r + 3] = r3 + bias[r + 3];
+            }
+            for (; r < end; r++)
+                output[r] = DotF32(matrix + (long)r * cols, input, cols) + bias[r];
+        }
+        else
+        {
+            for (; r + 4 <= end; r += 4)
+            {
+                float* m0 = matrix + (long)r * cols;
+                float* m1 = matrix + (long)(r + 1) * cols;
+                float* m2 = matrix + (long)(r + 2) * cols;
+                float* m3 = matrix + (long)(r + 3) * cols;
+                MatVecF32_4Row(m0, m1, m2, m3, input, cols, out output[r], out output[r + 1], out output[r + 2], out output[r + 3]);
+            }
+            for (; r < end; r++)
+                output[r] = DotF32(matrix + (long)r * cols, input, cols);
+        }
+    }
+
+
+    /// <summary>
+    /// <see cref="MatVecF32(float*, float*, float*, int, int)"/> for <paramref name="tokens"/> inputs ([tokens][cols] in,
+    /// [tokens][rows] out), each output bit-identical to the single call: the same row partition and per-row kernels
+    /// (<see cref="MatVecF32Chunk"/>), with a block of tokens run against each chunk so its rows are read once per block
+    /// instead of once per token. A 256x2048 F32 router read per token was 1.2 GB of cache traffic per prefill layer.
+    /// </summary>
+    public static void MatVecF32Multi(float* output, float* matrix, float* input, int tokens, int rows, int cols)
+    {
+        int numThreads = Math.Min(s_parallelOpts.MaxDegreeOfParallelism, (rows + 63) / 64);
+        if (!(Fma.IsSupported && cols >= 32) || numThreads <= 1)
+        {
+            for (int t = 0; t < tokens; t++) MatVecF32(output + (long)t * rows, matrix, null, input + (long)t * cols, rows, cols);
+            return;
+        }
+        int chunkSize = (rows + numThreads - 1) / numThreads;
+        const int TokenBlock = 16;
+        int tokenBlocks = (tokens + TokenBlock - 1) / TokenBlock;
+        KernelFor(0, numThreads * tokenBlocks, j =>
+        {
+            int c = j % numThreads, tb = j / numThreads;
+            int start = c * chunkSize, end = Math.Min(rows, start + chunkSize);
+            int t1 = Math.Min(tokens, (tb + 1) * TokenBlock);
+            // Within the chunk, each 4-row group (and the tail rows) runs for every token of the block before moving on.
+            int r = start;
+            for (; r + 4 <= end; r += 4)
+            {
+                float* m0 = matrix + (long)r * cols;
+                float* m1 = matrix + (long)(r + 1) * cols;
+                float* m2 = matrix + (long)(r + 2) * cols;
+                float* m3 = matrix + (long)(r + 3) * cols;
+                for (int t = tb * TokenBlock; t < t1; t++)
+                {
+                    float* o = output + (long)t * rows;
+                    MatVecF32_4Row(m0, m1, m2, m3, input + (long)t * cols, cols, out o[r], out o[r + 1], out o[r + 2], out o[r + 3]);
+                }
+            }
+            for (; r < end; r++)
+                for (int t = tb * TokenBlock; t < t1; t++)
+                    output[(long)t * rows + r] = DotF32(matrix + (long)r * cols, input + (long)t * cols, cols);
+        });
+    }
+
     public static void MatVecF32(float* output, float* matrix, float* bias, float* input, int rows, int cols)
     {
         if (Fma.IsSupported && cols >= 32)
@@ -2250,45 +2329,7 @@ public static unsafe class SimdKernels
             {
                 int chunkSize = (rows + numThreads - 1) / numThreads;
                 KernelFor(0, numThreads, t =>
-                {
-                    int start = t * chunkSize;
-                    int end = Math.Min(rows, start + chunkSize);
-                    int r = start;
-                    if (bias != null)
-                    {
-                        for (; r + 4 <= end; r += 4)
-                        {
-                            float* m0 = matrix + (long)r * cols;
-                            float* m1 = matrix + (long)(r + 1) * cols;
-                            float* m2 = matrix + (long)(r + 2) * cols;
-                            float* m3 = matrix + (long)(r + 3) * cols;
-                            MatVecF32_4Row(m0, m1, m2, m3, input, cols, out float r0, out float r1, out float r2, out float r3);
-                            output[r] = r0 + bias[r];
-                            output[r + 1] = r1 + bias[r + 1];
-                            output[r + 2] = r2 + bias[r + 2];
-                            output[r + 3] = r3 + bias[r + 3];
-                        }
-                        for (; r < end; r++)
-                        {
-                            output[r] = DotF32(matrix + (long)r * cols, input, cols) + bias[r];
-                        }
-                    }
-                    else
-                    {
-                        for (; r + 4 <= end; r += 4)
-                        {
-                            float* m0 = matrix + (long)r * cols;
-                            float* m1 = matrix + (long)(r + 1) * cols;
-                            float* m2 = matrix + (long)(r + 2) * cols;
-                            float* m3 = matrix + (long)(r + 3) * cols;
-                            MatVecF32_4Row(m0, m1, m2, m3, input, cols, out output[r], out output[r + 1], out output[r + 2], out output[r + 3]);
-                        }
-                        for (; r < end; r++)
-                        {
-                            output[r] = DotF32(matrix + (long)r * cols, input, cols);
-                        }
-                    }
-                });
+                    MatVecF32Chunk(output, matrix, bias, input, cols, t * chunkSize, Math.Min(rows, t * chunkSize + chunkSize)));
             }
             else
             {
