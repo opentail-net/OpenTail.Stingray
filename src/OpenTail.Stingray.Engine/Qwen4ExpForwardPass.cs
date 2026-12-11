@@ -517,12 +517,26 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
     private void ExecutePle(int il, int position, Qwen4ExpLayerTensors layer, ReadOnlySpan<float> tokEmb, int token)
     {
-        bool dump = _dumpDir != null && position == _dumpPos;
-        // 1. Determine PLE embedding input:
-        // If the PLE n-gram table (PerLayerTokEmbd) is present and hasher is initialized,
-        // gather the embedding row for each head and concatenate them into pleEmb.
-        // Otherwise fall back to tokEmb.
         Span<float> pleEmb = _pleEmbScratch;
+        GatherPleEmbedding(tokEmb, token, pleEmb);
+
+        // key = ple_key * emb [hcDim]
+        Span<float> key = stackalloc float[_hcDim];
+        MatVec(layer.PleKey!.Value, pleEmb, key);
+
+        // value = ple_value * emb [embedDim]
+        Span<float> val = stackalloc float[_embedDim];
+        MatVec(layer.PleValue!.Value, pleEmb, val);
+
+        ApplyPle(il, position, layer, pleEmb, key, val);
+    }
+
+    /// <summary>
+    /// The PLE embedding input: the n-gram table rows for this token (the hasher advances by one token), concatenated per
+    /// head; or the token embedding when there is no table.
+    /// </summary>
+    private void GatherPleEmbedding(ReadOnlySpan<float> tokEmb, int token, Span<float> pleEmb)
+    {
         bool gatheredFromTable = false;
 
         if (_pleHasher != null && _tensors.PerLayerTokEmbd != null && _pleHeadRows != null)
@@ -560,15 +574,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         {
             tokEmb.CopyTo(pleEmb);
         }
+    }
 
-        // key = ple_key * emb [hcDim]
-        Span<float> key = stackalloc float[_hcDim];
-        MatVec(layer.PleKey!.Value, pleEmb, key);
-
-        // value = ple_value * emb [embedDim]
-        Span<float> val = stackalloc float[_embedDim];
-        MatVec(layer.PleValue!.Value, pleEmb, val);
-
+    /// <summary>The rest of a PLE step for one token, given its key and value projections: gate, conv, residual (_resHc).</summary>
+    private void ApplyPle(int il, int position, Qwen4ExpLayerTensors layer, ReadOnlySpan<float> pleEmb, ReadOnlySpan<float> key, ReadOnlySpan<float> val)
+    {
+        bool dump = _dumpDir != null && position == _dumpPos;
         // Grouped RMSNorm on key and hidden (resHc)
         Span<float> normKey = stackalloc float[_hcDim];
         Span<float> normQuery = stackalloc float[_hcDim];
@@ -1638,7 +1649,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     {
         if (_preProj != null && _preProj.TryGetValue((nint)w.DataPtr, out var buf))
         {
-            if (buf.Length != _deferUsed!.Length * output.Length)
+            if (Rows(w) != output.Length || buf.Length < _deferUsed!.Length * output.Length)
                 throw new InvalidOperationException($"qwen4exp prefill: {w.Name} has {Rows(w)} rows but the mixer reads {output.Length}.");
             buf.AsSpan(_preT * output.Length, output.Length).CopyTo(output);
             return;
@@ -1652,7 +1663,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         if (_deferIn != null)
         {
             if (!_deferIn.TryGetValue((nint)w.DataPtr, out var buf))
-                _deferIn[(nint)w.DataPtr] = buf = new float[_deferUsed!.Length * input.Length];
+                _deferIn[(nint)w.DataPtr] = buf = ChunkBuf(SlotDeferOut, _deferUsed!.Length * input.Length);
             input.CopyTo(buf.AsSpan(_preT * input.Length, input.Length));
             _deferUsed![_preT] = true;
             output.Clear();
@@ -1699,10 +1710,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         float[] alphaAll = layer.SsmAlpha is { } a ? pre[(nint)a.DataPtr] : new float[n * hv];
         float[] betaAll = layer.SsmBeta is { } b ? pre[(nint)b.DataPtr] : new float[n * hv];
 
-        var qT = new float[n * valDim];
-        var kT = new float[n * valDim];
-        var vT = new float[n * valDim];
-        var outAll = new float[n * valDim];
+        float[] qT = ChunkBuf(SlotGdnQ, n * valDim), kT = ChunkBuf(SlotGdnK, n * valDim), vT = ChunkBuf(SlotGdnV, n * valDim);
+        float[] outAll = ChunkBuf(SlotGdnOut, n * valDim);
         var convState = _seq.GdnConvState[layerIdx];
         bool hasConv = layer.SsmConv1d != null;
         ReadOnlySpan<float> wConvT = hasConv ? GetTransposedConvWeight(layer, qkvDim) : default;
@@ -1720,7 +1729,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             convState.AsSpan(0, retained * qkvDim).CopyTo(head);
             qkvAll.AsSpan(0, Math.Min(n, retained) * qkvDim).CopyTo(head.AsSpan(retained * qkvDim));
         }
-        var postAll = new float[n * qkvDim];
+        var postAll = ChunkBuf(SlotGdnPost, n * qkvDim);
         int nGroup = _ssmNGroup, dState = _ssmDState, kernel = _ssmDConv;
         float eps = _eps;
         fixed (float* pQkv = qkvAll, pHead = head, pPost = postAll, pW = wConvT, pqT = qT, pkT = kT, pvT = vT)
@@ -1830,10 +1839,19 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
             if (layer.IsPle && layer.PleKey != null && layer.PleValue != null)
             {
+                // The n-gram gathers advance the hasher token by token; the key and value projections then run for the
+                // whole chunk (MultiTokenMatVec, as MatVec per token), so the 21 MB of PLE weights are read once per
+                // chunk instead of once per token. Gate, conv and residual stay per token, in order.
+                float[] pleEmbAll = ChunkBuf(SlotPleEmb, n * E), keyAll = ChunkBuf(SlotPleKey, n * H), valAll = ChunkBuf(SlotPleVal, n * E);
+                for (int t = 0; t < n; t++)
+                    GatherPleEmbedding(emb.AsSpan(t * E, E), tokens[offset + t], pleEmbAll.AsSpan(t * E, E));
+                var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
+                DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw));
+                DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw));
                 for (int t = 0; t < n; t++)
                 {
                     res.AsSpan(t * H, H).CopyTo(_resHc);
-                    ExecutePle(il, pos0 + t, layer, emb.AsSpan(t * E, E), tokens[offset + t]);
+                    ApplyPle(il, pos0 + t, layer, pleEmbAll.AsSpan(t * E, E), keyAll.AsSpan(t * H, H), valAll.AsSpan(t * E, E));
                     _resHc.AsSpan(0, H).CopyTo(res.AsSpan(t * H, H));
                 }
             }
@@ -1848,7 +1866,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             void Pre(Qwen4ExpTensorRef? w)
             {
                 if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
-                var buf = new float[n * Rows(r)];
+                var buf = ChunkBuf(SlotPre0 + pre.Count, n * Rows(r));
                 DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r));
                 pre[(nint)r.DataPtr] = buf;
             }
@@ -1894,7 +1912,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             {
                 long at = Prof.Now();
                 int qDim = _numHeads * _headDim;
-                var attnIn = new float[n * qDim];
+                var attnIn = ChunkBuf(SlotQsaAttn, n * qDim);
                 QsaAttendChunk(il, qsaDefer, n, attnIn);
                 Prof.Add(Prof.QsaChunkAttn, ref at);
                 _deferIn[(nint)aOut.DataPtr] = attnIn;
@@ -1906,7 +1924,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             Qwen4ExpTensorRef? outW = layer.IsRecurrent ? layer.SsmOut : layer.AttnOut;
             if (outW is { } ow && deferIn.TryGetValue((nint)ow.DataPtr, out var outIn))
             {
-                var outBuf = new float[n * E];
+                var outBuf = ChunkBuf(SlotMixerOut, n * E);
                 DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow));
                 for (int t = 0; t < n; t++)
                     if (used[t]) outBuf.AsSpan(t * E, E).CopyTo(block.AsSpan(t * E, E));
@@ -1955,6 +1973,20 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         int E = _embedDim, H = _hcDim, hc = _hc;
         Parallel.For(0, n, s_moeParallel, t =>
             Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * hc, hc), hc, E));
+    }
+
+    // Reused per-chunk buffers, one slot per buffer that can be live at the same time. Fresh 5-25 MB arrays per layer
+    // cost zeroing and page faults (2026-12-11). Each slot's contents are fully written, or cleared, before they are read,
+    // except the deferred output projection's input, whose stale rows (tokens the mixer skipped) are never used.
+    private const int SlotPre0 = 0, SlotGdnQ = 8, SlotGdnK = 9, SlotGdnV = 10, SlotGdnOut = 11, SlotGdnPost = 12,
+        SlotQsaAttn = 13, SlotMixerOut = 14, SlotDeferOut = 15, SlotPleEmb = 16, SlotPleKey = 17, SlotPleVal = 18, SlotCount = 19;
+    private readonly float[]?[] _chunkBufs = new float[SlotCount][];
+
+    private float[] ChunkBuf(int slot, int size)
+    {
+        ref float[]? b = ref _chunkBufs[slot];
+        if (b == null || b.Length < size) b = new float[size];
+        return b;
     }
 
     private static void EnsureLm(ref float[]? buf, int size)

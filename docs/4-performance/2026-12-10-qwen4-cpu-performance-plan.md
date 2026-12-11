@@ -234,6 +234,14 @@ llama.cpp's real Q4_K is somewhat faster than shown. ms per prompt token at 512 
   - HC prefill split (temporary timers, 80 mixes, ms per token): down+inject matmul 1.19 (llama.cpp 0.86), up 0.95
     (0.93), gated collapse 0.43, grouped norm 0.25. Tried, no gain, reverted: splitting small matrices into twice as
     many token groups (down unchanged at 733-769 ms).
+- [x] Mixer-side chunk buffers pooled (`ChunkBuf` slots: input projections, GDN q/k/v/out/conv, QSA attention,
+  deferred output, mixer output), as done for the MoE: 620-token prompt 43.6-44.5 -> 46.2-46.8 tok/s interleaved
+  against 15ab41e7. Mixer core 3.9 -> 3.3, projections 5.0 -> 4.5 ms per token.
+- [x] PLE in layer-major prefill: n-gram gathers per token in order, then `ple_key` (17 MB) and `ple_value` (4 MB)
+  for the whole chunk (MultiTokenMatVec, as MatVec per token), then gate/conv/residual per token. Before, the 21 MB
+  were read once per token. PLE 0.55 -> 0.25 ms per token. Both changes together, interleaved A/B against 15ab41e7:
+  620-token prompt 44.3-44.8 -> 47.4-47.7 tok/s, 141-token 36.7-37.3 -> 40.3-40.9; text md5 unchanged. Qwen4Exp*
+  tests 111 total, 0 failed, 6 skipped.
 - [ ] **Decode (owner, 2026-12-11: "the one thing that really matters").** Start here next time. 9.5-9.9 tok/s at
   15ab41e7 (39-token prompt, 200 generated, -t 12, quiet machine; text md5 301da1b5) against llama.cpp 10.4 (measured
   earlier, slower machine state; re-measure both interleaved). Profile, ms per token: GDN mixer 29.3, routed
