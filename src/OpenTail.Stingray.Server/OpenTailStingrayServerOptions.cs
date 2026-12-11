@@ -50,6 +50,21 @@ public sealed class OpenTailStingrayServerOptions
     public bool ToolGrammar { get; set; }
 
     /// <summary>
+    /// Stream tool-call arguments while the model writes them (OpenAI <c>tool_calls[].function.arguments</c>
+    /// fragments, Anthropic <c>input_json_delta</c>), as llama-server does, instead of sending each call
+    /// whole once it is complete. Applies to the XML call form (<c>&lt;function=NAME&gt;…</c>, Qwen3-Coder,
+    /// Qwen3.6, Qwen4); other forms are still sent whole.
+    /// <para>
+    /// Default off, because it weakens owner decision D3: the call is still parsed and validated when it
+    /// closes, but by then the client has already received part of it, so an invalid call shows up as a
+    /// started call followed by the <c>invalid_tool_call</c> error event rather than as the error alone.
+    /// The tool name is checked before anything is sent. Also turned on by
+    /// <c>STINGRAY_STREAM_TOOL_ARGUMENTS=1</c>.
+    /// </para>
+    /// </summary>
+    public bool StreamToolArguments { get; set; }
+
+    /// <summary>
     /// Optional factory for a caller-supplied, whole-turn output constraint (issue #423) -- the
     /// output-stream sibling of <see cref="ToolGrammar"/>'s argument-scoped constraint. Invoked once
     /// per request (via <c>HttpContext.RequestServices</c>) by the chat endpoints; must return a

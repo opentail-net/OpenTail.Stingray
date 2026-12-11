@@ -115,6 +115,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_PREFILL_DEQUANT_MB"] = "expert",
         ["STINGRAY_KV_DTYPE"] = "expert",
         ["STINGRAY_TOOL_GRAMMAR"] = "expert",
+        ["STINGRAY_STREAM_TOOL_ARGUMENTS"] = "expert",
         ["STINGRAY_BATCHED_MATVEC_TIER"] = "experimental",
         ["STINGRAY_CPU_DECODE_VIA_GEMM"] = "experimental",
         ["STINGRAY_GEMM_PATH"] = "experimental",

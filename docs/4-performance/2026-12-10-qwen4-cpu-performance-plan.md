@@ -337,9 +337,21 @@ Same bartowski file, temperature 0, both servers side by side; requests in the s
   `CaptureSnapshot`, `SnapshotLength`, `TruncateTo(SnapshotLength)` restores). The engine already snapshots at the
   canonical-history boundary; Qwen4 just never answered. Synthetic test: restore and replay gives bit-identical
   logits. CLI text md5 unchanged (a69d6308, 2ac83115).
-- [ ] Streaming sends each call whole when it is complete; llama-server streams the argument text as it is written.
-  Valid OpenAI; only matters for progress display on long arguments (a big `write_file`).
+- [x] Streamed arguments: `StreamToolArguments` server option (`STINGRAY_STREAM_TOOL_ARGUMENTS=1`), default off.
+  `XmlToolCallArgumentStreamer` (Core/Grammar) sends the call's name and id once `<function=NAME>` is read, then
+  argument JSON as it becomes certain (string values as written; typed values when their `</parameter>` settles);
+  the whole call is still parsed, coerced and validated at the close and the rest is sent then. OpenAI fragments
+  and Anthropic `input_json_delta`. Off by default because an invalid call then shows as a started call followed
+  by the `invalid_tool_call` event (owner decision D3 sent the error alone); the name is checked before anything
+  goes out. Live, Qwen4, 2026-12-11: a 1,036-character `write_file` arrived in 302 OpenAI deltas over 54 s and
+  parsed; Anthropic 257 `input_json_delta` events, block closed, `stop_reason` `tool_use`.
 - [ ] Reasoning text sometimes differs from llama-server's after the first sentence (numeric drift, same prompt
   token counts); the calls agree.
-- [ ] `usage` has no `prompt_tokens_details.cached_tokens` yet (llama-server reports it); the reuse shows in
-  `/metrics` as `opentail_llm_prefill_tokens_reused_total`.
+- [x] Reused prompt tokens in usage: OpenAI `prompt_tokens_details.cached_tokens` (plain and streamed with
+  `include_usage`), Anthropic `cache_read_input_tokens` with `input_tokens` now counting only the processed
+  tokens, as Anthropic's API does. Live: the second turn of the `write_file` exchange reported 217 cached of 607,
+  matching `/metrics`.
+- [ ] Only the conversation up to the previous user turn is reused (217 of 607 above): the previous assistant
+  turn and the tool result are processed again each turn (about 390 tokens here, roughly 8 s at 47 tok/s).
+  llama-server keeps its KV for the whole common prefix. Reusing more needs a snapshot after the assistant turn
+  whose re-rendered text matches what was generated; not started.

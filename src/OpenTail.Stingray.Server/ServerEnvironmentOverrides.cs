@@ -43,6 +43,7 @@ public static class ServerEnvironmentOverrides
         ApplyEnabled("STINGRAY_NO_THINKING", () => options.DisableThinking = true);
         ApplyEnabled("STINGRAY_PRESERVE_THINKING", () => options.PreserveThinking = true);
         ApplyEnabled("STINGRAY_TOOL_GRAMMAR", () => options.ToolGrammar = true);
+        ApplyEnabled("STINGRAY_STREAM_TOOL_ARGUMENTS", () => options.StreamToolArguments = true);
         return applied;
 
         void ApplyString(string name, Action<string> set)

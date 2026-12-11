@@ -1597,6 +1597,9 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
     /// </summary>
     public bool TruncatedByMaxTokens { get; init; }
 
+    /// <summary>When set, the final Stop chunk carries these per-request stats (as the real engines' does).</summary>
+    public GenerationStats? Stats { get; init; }
+
     /// <summary>Signaled when a generation call has started (and, if <see cref="Hold"/> is set,
     /// is about to block) — so a test knows the first request is genuinely in flight.</summary>
     public readonly ManualResetEventSlim Entered = new();
@@ -1671,8 +1674,8 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
             await Task.Yield();
             yield return new GenerateChunk(kind, text);
         }
-        if (TruncatedByMaxTokens)
-            yield return new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: true);
+        if (TruncatedByMaxTokens || Stats is not null)
+            yield return new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: TruncatedByMaxTokens, Stats: Stats);
     }
 
     public async IAsyncEnumerable<GenerateChunk> GenerateImageChunksAsync(
@@ -1693,7 +1696,7 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
             await Task.Yield();
             yield return new GenerateChunk(kind, text);
         }
-        if (TruncatedByMaxTokens)
-            yield return new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: true);
+        if (TruncatedByMaxTokens || Stats is not null)
+            yield return new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: TruncatedByMaxTokens, Stats: Stats);
     }
 }

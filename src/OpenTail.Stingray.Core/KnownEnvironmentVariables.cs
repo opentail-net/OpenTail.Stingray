@@ -307,6 +307,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_SPEC_SAMPLE",
         "STINGRAY_SPLIT_DECODE",
         "STINGRAY_SPLIT_DECODE_GROUPED",
+        "STINGRAY_STREAM_TOOL_ARGUMENTS",
         "STINGRAY_T5_DUMP_PREFIX",
         "STINGRAY_TOOL_GRAMMAR",
         "STINGRAY_TP_DEGREE",

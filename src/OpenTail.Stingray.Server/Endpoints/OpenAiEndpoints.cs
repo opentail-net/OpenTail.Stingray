@@ -446,7 +446,7 @@ public static class OpenAiEndpoints
                 await WriteContextLimitAsync(ctx, ex);
                 return;
             }
-            await HandleStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, stops, req.StreamOptions?.IncludeUsage == true, callableTools);
+            await HandleStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, stops, req.StreamOptions?.IncludeUsage == true, callableTools, opts.StreamToolArguments);
         }
         else
         {
@@ -577,7 +577,8 @@ public static class OpenAiEndpoints
             toolCalls);
         var usage = new ChatUsage(
             promptTokens, completionTokens, promptTokens + completionTokens,
-            reasoningTokens > 0 ? new CompletionTokensDetails(reasoningTokens) : null);
+            reasoningTokens > 0 ? new CompletionTokensDetails(reasoningTokens) : null,
+            PromptTokensDetails.From(timing.EngineStats));
 
         var response = new ChatCompletionResponse(
             requestId, "chat.completion", created, engine.ModelId,
@@ -593,7 +594,8 @@ public static class OpenAiEndpoints
 
     private static async Task HandleStreaming(
         HttpContext ctx, IInferenceEngine engine, ServerMetrics metrics, IToolCallAdapter adapter,
-        bool toolsActive, string prompt, string? canonicalHistoryPrefix, IReadOnlyList<byte[]> images, IReadOnlyList<OpenTail.Stingray.Engine.QwenVideoInput> videos, SamplingParams sp, string requestId, long created, string[]? stops = null, bool includeUsage = false, OaiTool[]? declaredTools = null)
+        bool toolsActive, string prompt, string? canonicalHistoryPrefix, IReadOnlyList<byte[]> images, IReadOnlyList<OpenTail.Stingray.Engine.QwenVideoInput> videos, SamplingParams sp, string requestId, long created, string[]? stops = null, bool includeUsage = false, OaiTool[]? declaredTools = null,
+        bool streamToolArguments = false)
     {
         using var timing = metrics.BeginServingRequest("openai.chat_completions", engine.ModelId, ctx.RequestAborted);
         var stopMatch = new StopSequenceMatch();
@@ -618,6 +620,65 @@ public static class OpenAiEndpoints
         long tokenCount = 0;
         int streamPromptTokens = 0;
 
+        // Streamed tool-call arguments (the StreamToolArguments option): the call's name and id go
+        // out as soon as <function=NAME> is read, then argument text as it becomes certain. The
+        // whole call is still parsed and validated when it closes; see FinishStreamedToolCall.
+        var argSchemas = streamToolArguments && declaredTools is { Length: > 0 }
+            ? ToolGrammarHelper.ToSchemas(declaredTools.Select(t => (t.Function?.Name, t.Function?.Parameters)))
+            : null;
+        XmlToolCallArgumentStreamer? argStreamer = null;
+        bool argCallOpen = false;
+
+        async Task WriteToolCallDelta(OaiToolCallDelta delta)
+        {
+            var chunk = new ChatCompletionChunk(
+                requestId, "chat.completion.chunk", created, engine.ModelId,
+                [new ChunkChoice(0, new ChunkDelta(null, null, null, [delta]), null)]);
+            await WriteEvent(ctx.Response, JsonSerializer.Serialize(chunk, OpenTailStingrayJsonContext.Default.ChatCompletionChunk));
+        }
+
+        async Task WriteToolCallError(string message)
+        {
+            // Owner decision D3: the status is already 200 here, so an invalid call becomes an error event.
+            invalidToolCall = true;
+            await WriteEvent(ctx.Response, JsonSerializer.Serialize(
+                new ErrorResponse("invalid_tool_call", message),
+                OpenTailStingrayJsonContext.Default.ErrorResponse));
+        }
+
+        async Task StreamToolArgumentsSoFar(string blockSoFar)
+        {
+            if (argStreamer is null || invalidToolCall) return;
+            string piece = argStreamer.Update(blockSoFar);
+            if (!argCallOpen)
+            {
+                if (argStreamer.Name is not { } name) { if (argStreamer.Stopped) argStreamer = null; return; }
+                // Only a declared tool streams; anything else is left to the whole-call path, which
+                // reports it as invalid without having sent part of it.
+                if (argSchemas is null || !argSchemas.Exists(t => t.Name == name)) { argStreamer = null; return; }
+                argCallOpen = true;
+                hasToolCalls = true;
+                await WriteToolCallDelta(new OaiToolCallDelta(toolCallIndex, $"call_{Guid.NewGuid():N}", "function",
+                    new OaiToolCallFunction(name, "")));
+            }
+            if (piece.Length > 0)
+                await WriteToolCallDelta(new OaiToolCallDelta(toolCallIndex, null, null, new OaiToolCallFunction(null, piece)));
+        }
+
+        async Task FinishStreamedToolCall(string blockContent)
+        {
+            var streamer = argStreamer!;
+            argStreamer = null;
+            argCallOpen = false;
+            var calls = ToolCallValidation.Coerce(adapter.ParseBlock(blockContent), declaredTools);
+            if (calls.Count != 1) { await WriteToolCallError("the streamed tool call could not be parsed"); return; }
+            if (ToolCallValidation.Errors(calls, declaredTools) is { Count: > 0 } errors) { await WriteToolCallError(string.Join("; ", errors)); return; }
+            if (streamer.Finish(calls[0]) is not { } rest) { await WriteToolCallError("the streamed tool-call arguments did not match the parsed call"); return; }
+            if (rest.Length > 0)
+                await WriteToolCallDelta(new OaiToolCallDelta(toolCallIndex, null, null, new OaiToolCallFunction(null, rest)));
+            toolCallIndex++;
+        }
+
         async Task WriteContentDelta(string text)
         {
             if (text.Length == 0) return;
@@ -639,25 +700,17 @@ public static class OpenAiEndpoints
             var calls = ToolCallValidation.Coerce(adapter.ParseBlock(blockContent), declaredTools);
             if (calls.Count > 0 && ToolCallValidation.Errors(calls, declaredTools) is { Count: > 0 } errors)
             {
-                // Owner decision D3: the status is already 200 here, so an invalid call becomes an error event.
-                invalidToolCall = true;
-                await WriteEvent(ctx.Response, JsonSerializer.Serialize(
-                    new ErrorResponse("invalid_tool_call", string.Join("; ", errors)),
-                    OpenTailStingrayJsonContext.Default.ErrorResponse));
+                await WriteToolCallError(string.Join("; ", errors));
                 return;
             }
             foreach (var tc in calls)
             {
                 hasToolCalls = true;
-                var delta = new OaiToolCallDelta(
+                await WriteToolCallDelta(new OaiToolCallDelta(
                     Index: toolCallIndex,
                     Id: $"call_{Guid.NewGuid():N}",
                     Type: "function",
-                    Function: new OaiToolCallFunction(tc.Name, JinjaChatTemplate.SerializeToJson(tc.Arguments)));
-                var chunk = new ChatCompletionChunk(
-                    requestId, "chat.completion.chunk", created, engine.ModelId,
-                    [new ChunkChoice(0, new ChunkDelta(null, null, null, [delta]), null)]);
-                await WriteEvent(ctx.Response, JsonSerializer.Serialize(chunk, OpenTailStingrayJsonContext.Default.ChatCompletionChunk));
+                    Function: new OaiToolCallFunction(tc.Name, JinjaChatTemplate.SerializeToJson(tc.Arguments))));
                 toolCallIndex++;
             }
         }
@@ -676,9 +729,15 @@ public static class OpenAiEndpoints
                     toolCallBuf.Clear();
                     toolCallContentStart = -1;
                     inToolCall = false;
-                    await EmitToolCallsFromBlock(block);
+                    if (argCallOpen) await FinishStreamedToolCall(block);
+                    else await EmitToolCallsFromBlock(block);
+                    argStreamer = null;
                     if (remaining.Length > 0 && !invalidToolCall)
                         await ProcessTextChunk(remaining);
+                }
+                else
+                {
+                    await StreamToolArgumentsSoFar(buf[toolCallContentStart..]);
                 }
                 return;
             }
@@ -695,6 +754,9 @@ public static class OpenAiEndpoints
                 toolCallBuf.Append(pendingText, contentStart, pendingText.Length - contentStart);
                 toolCallContentStart = 0;
                 pendingText = "";
+                argStreamer = argSchemas is not null && !invalidToolCall
+                    ? new XmlToolCallArgumentStreamer(n => argSchemas.Find(t => t.Name == n))
+                    : null;
 
                 if (toolCallBuf.Length > 0)
                     await ProcessTextChunk("");
@@ -721,6 +783,7 @@ public static class OpenAiEndpoints
                 if (c.Kind == GenerateChunkKind.Usage) { timing.MarkAdmitted(); streamPromptTokens = c.PromptTokens; continue; }
                 if (c.Kind == GenerateChunkKind.Stop)
                 {
+                    timing.EngineStats = c.Stats;
                     truncatedByMaxTokens = c.TruncatedByMaxTokens;
                     continue;
                 }
@@ -787,7 +850,8 @@ public static class OpenAiEndpoints
         timing.MarkGenerationComplete();
 
         // Final chunk with finish_reason
-        var finishReason = DetermineFinishReason(hasToolCalls, truncatedToolCall, truncatedByMaxTokens);
+        // A streamed call the stream cut off (argCallOpen still set) is not a usable call: report length.
+        var finishReason = DetermineFinishReason(hasToolCalls && !argCallOpen, truncatedToolCall, truncatedByMaxTokens);
         var finalChunk = new ChatCompletionChunk(
             requestId, "chat.completion.chunk", created, engine.ModelId,
             [new ChunkChoice(0, new ChunkDelta(null, null), finishReason)]);
@@ -797,7 +861,8 @@ public static class OpenAiEndpoints
             int completion = (int)Math.Min(tokenCount, int.MaxValue);
             var usageChunk = new ChatCompletionChunk(
                 requestId, "chat.completion.chunk", created, engine.ModelId, [],
-                new ChatUsage(streamPromptTokens, completion, streamPromptTokens + completion));
+                new ChatUsage(streamPromptTokens, completion, streamPromptTokens + completion,
+                    PromptTokensDetails: PromptTokensDetails.From(timing.EngineStats)));
             await WriteEvent(ctx.Response, JsonSerializer.Serialize(usageChunk, OpenTailStingrayJsonContext.Default.ChatCompletionChunk));
         }
         await ctx.Response.WriteAsync("data: [DONE]\n\n", ctx.RequestAborted);
@@ -1235,7 +1300,8 @@ public sealed record OaiToolCall(
     string Type,
     OaiToolCallFunction? Function);
 
-public sealed record OaiToolCallFunction(string Name, string Arguments);
+// Name is null only on a streamed arguments fragment after the call's first delta.
+public sealed record OaiToolCallFunction(string? Name, string Arguments);
 
 public sealed record ChatCompletionResponse(
     string Id,
@@ -1256,7 +1322,17 @@ public sealed record ChatUsage(
     int PromptTokens,
     int CompletionTokens,
     int TotalTokens,
-    [property: JsonPropertyName("completion_tokens_details")] CompletionTokensDetails? CompletionTokensDetails = null);
+    [property: JsonPropertyName("completion_tokens_details")] CompletionTokensDetails? CompletionTokensDetails = null,
+    [property: JsonPropertyName("prompt_tokens_details")] PromptTokensDetails? PromptTokensDetails = null);
+/// <summary>OpenAI's <c>usage.prompt_tokens_details</c>: <c>cached_tokens</c> is how many prompt
+/// tokens came from the engine's prefix reuse instead of being processed again. Omitted when the
+/// engine supplied no per-request stats.</summary>
+public sealed record PromptTokensDetails(
+    [property: JsonPropertyName("cached_tokens")] int CachedTokens)
+{
+    public static PromptTokensDetails? From(OpenTail.Stingray.Engine.GenerationStats? stats) =>
+        stats is null ? null : new PromptTokensDetails(stats.ReusedTokens);
+}
 public sealed record CompletionTokensDetails(
     [property: JsonPropertyName("reasoning_tokens")] int ReasoningTokens);
 

@@ -299,7 +299,7 @@ public static class AnthropicEndpoints
                 await WriteContextLimitAsync(ctx, ex);
                 return;
             }
-            await HandleStreaming(ctx, engine, metrics, adapter, prompt, canonicalHistoryPrefix, images, sp, msgId, modelId, stops, callableTools);
+            await HandleStreaming(ctx, engine, metrics, adapter, prompt, canonicalHistoryPrefix, images, sp, msgId, modelId, stops, callableTools, opts.StreamToolArguments);
         }
         else
         {
@@ -434,7 +434,7 @@ public static class AnthropicEndpoints
             msgId, "message", "assistant",
             contentList.ToArray(),
             modelId, stopReason,
-            new AUsage(promptTokens, totalOutputTokens),
+            AUsage.From(promptTokens, totalOutputTokens, timing.EngineStats),
             includeTiming ? OpenTailResponseTiming.From(timing) : null,
             matchedStop);
 
@@ -446,7 +446,8 @@ public static class AnthropicEndpoints
 
     private static async Task HandleStreaming(
         HttpContext ctx, IInferenceEngine engine, ServerMetrics metrics, IToolCallAdapter adapter,
-        string prompt, string? canonicalHistoryPrefix, IReadOnlyList<byte[]> images, SamplingParams sp, string msgId, string modelId, string[]? stops = null, AnthropicTool[]? declaredTools = null)
+        string prompt, string? canonicalHistoryPrefix, IReadOnlyList<byte[]> images, SamplingParams sp, string msgId, string modelId, string[]? stops = null, AnthropicTool[]? declaredTools = null,
+        bool streamToolArguments = false)
     {
         using var timing = metrics.BeginServingRequest("anthropic.messages", engine.ModelId, ctx.RequestAborted);
         var stopMatch = new StopSequenceMatch();
@@ -483,6 +484,86 @@ public static class AnthropicEndpoints
         int toolCallContentStart = -1; // index into toolCallBuf where call content begins
         var toolCallBuf = new StringBuilder();
         string pendingText = "";
+
+        // Streamed tool-call arguments (the StreamToolArguments option): the tool_use block opens as
+        // soon as <function=NAME> is read, then input_json_delta carries argument text as it becomes
+        // certain. The whole call is still parsed and validated when it closes.
+        var argSchemas = streamToolArguments && declaredTools is { Length: > 0 }
+            ? ToolGrammarHelper.ToSchemas(declaredTools.Select(t => (t.Name, t.InputSchema)))
+            : null;
+        XmlToolCallArgumentStreamer? argStreamer = null;
+        int argBlockIndex = -1;   // index of the open streamed tool_use block, -1 when none
+        bool streamedCallCut = false;   // the stream ended inside a streamed call
+
+        async Task WriteToolCallError(string message)
+        {
+            // Owner decision D3: the status is already 200 here, so an invalid call becomes an error event.
+            invalidToolCall = true;
+            await WriteAnthropicEvent(ctx.Response, "error", JsonSerializer.Serialize(
+                new AErrorResponse("invalid_tool_call", message),
+                OpenTailStingrayJsonContext.Default.AErrorResponse));
+        }
+
+        async Task CloseTextBlockForToolUse()
+        {
+            if (!textOpen) return;
+            await WriteAnthropicEvent(ctx.Response, "content_block_stop",
+                JsonSerializer.Serialize(new AContentBlockStopEvent("content_block_stop", textIndex),
+                    OpenTailStingrayJsonContext.Default.AContentBlockStopEvent));
+            textOpen = false;
+            nextBlockIndex = textIndex + 1;
+        }
+
+        async Task WriteInputJsonDelta(int index, string partialJson)
+        {
+            var inputDelta = new AContentBlockDeltaEvent("content_block_delta", index,
+                new AContentDelta("input_json_delta", PartialJson: partialJson));
+            await WriteAnthropicEvent(ctx.Response, "content_block_delta",
+                JsonSerializer.Serialize(inputDelta, OpenTailStingrayJsonContext.Default.AContentBlockDeltaEvent));
+        }
+
+        async Task WriteBlockStop(int index) =>
+            await WriteAnthropicEvent(ctx.Response, "content_block_stop",
+                JsonSerializer.Serialize(new AContentBlockStopEvent("content_block_stop", index),
+                    OpenTailStingrayJsonContext.Default.AContentBlockStopEvent));
+
+        async Task StreamToolArgumentsSoFar(string blockSoFar)
+        {
+            if (argStreamer is null || invalidToolCall) return;
+            string piece = argStreamer.Update(blockSoFar);
+            if (argBlockIndex < 0)
+            {
+                if (argStreamer.Name is not { } name) { if (argStreamer.Stopped) argStreamer = null; return; }
+                // Only a declared tool streams; anything else is left to the whole-call path.
+                if (argSchemas is null || !argSchemas.Exists(t => t.Name == name)) { argStreamer = null; return; }
+                await CloseTextBlockForToolUse();
+                argBlockIndex = nextBlockIndex++;
+                hasToolCalls = true;
+                var toolStart = new AContentBlockStartEvent("content_block_start", argBlockIndex,
+                    new AContentBlock("tool_use", Id: $"toolu_{Guid.NewGuid():N}", Name: name, Input: EmptyJsonObject));
+                await WriteAnthropicEvent(ctx.Response, "content_block_start",
+                    JsonSerializer.Serialize(toolStart, OpenTailStingrayJsonContext.Default.AContentBlockStartEvent));
+            }
+            if (piece.Length > 0) await WriteInputJsonDelta(argBlockIndex, piece);
+        }
+
+        async Task FinishStreamedToolCall(string blockContent)
+        {
+            var streamer = argStreamer!;
+            int index = argBlockIndex;
+            argStreamer = null;
+            argBlockIndex = -1;
+            var declared = declaredTools?.Where(t => t.Name is not null).Select(t => (t.Name!, t.InputSchema)) ?? [];
+            var calls = ToolCallValidation.Coerce(adapter.ParseBlock(blockContent), declared);
+            string? problem = calls.Count != 1 ? "the streamed tool call could not be parsed"
+                : ToolCallValidation.Errors(calls, declared) is { Count: > 0 } errors ? string.Join("; ", errors)
+                : null;
+            string? rest = problem is null ? streamer.Finish(calls[0]) : null;
+            if (problem is null && rest is null) problem = "the streamed tool-call arguments did not match the parsed call";
+            if (rest is { Length: > 0 }) await WriteInputJsonDelta(index, rest);
+            await WriteBlockStop(index);
+            if (problem is not null) await WriteToolCallError(problem);
+        }
 
         async Task FlushTextDelta(string text)
         {
@@ -530,11 +611,7 @@ public static class AnthropicEndpoints
             var calls = ToolCallValidation.Coerce(adapter.ParseBlock(blockContent), declared);
             if (calls.Count > 0 && ToolCallValidation.Errors(calls, declared) is { Count: > 0 } problems)
             {
-                // Owner decision D3: the status is already 200 here, so an invalid call becomes an error event.
-                invalidToolCall = true;
-                await WriteAnthropicEvent(ctx.Response, "error", JsonSerializer.Serialize(
-                    new AErrorResponse("invalid_tool_call", string.Join("; ", problems)),
-                    OpenTailStingrayJsonContext.Default.AErrorResponse));
+                await WriteToolCallError(string.Join("; ", problems));
                 return;
             }
             foreach (var tc in calls)
@@ -543,14 +620,7 @@ public static class AnthropicEndpoints
                 string argsJson = JinjaChatTemplate.SerializeToJson(tc.Arguments);
 
                 // Close any open text block at the first tool call.
-                if (textOpen)
-                {
-                    await WriteAnthropicEvent(ctx.Response, "content_block_stop",
-                        JsonSerializer.Serialize(new AContentBlockStopEvent("content_block_stop", textIndex),
-                            OpenTailStingrayJsonContext.Default.AContentBlockStopEvent));
-                    textOpen = false;
-                    nextBlockIndex = textIndex + 1;
-                }
+                await CloseTextBlockForToolUse();
 
                 var id = $"toolu_{Guid.NewGuid():N}";
                 int toolIdx = nextBlockIndex++;
@@ -561,14 +631,8 @@ public static class AnthropicEndpoints
                 await WriteAnthropicEvent(ctx.Response, "content_block_start",
                     JsonSerializer.Serialize(toolStart, OpenTailStingrayJsonContext.Default.AContentBlockStartEvent));
 
-                var inputDelta = new AContentBlockDeltaEvent("content_block_delta", toolIdx,
-                    new AContentDelta("input_json_delta", PartialJson: argsJson));
-                await WriteAnthropicEvent(ctx.Response, "content_block_delta",
-                    JsonSerializer.Serialize(inputDelta, OpenTailStingrayJsonContext.Default.AContentBlockDeltaEvent));
-
-                await WriteAnthropicEvent(ctx.Response, "content_block_stop",
-                    JsonSerializer.Serialize(new AContentBlockStopEvent("content_block_stop", toolIdx),
-                        OpenTailStingrayJsonContext.Default.AContentBlockStopEvent));
+                await WriteInputJsonDelta(toolIdx, argsJson);
+                await WriteBlockStop(toolIdx);
             }
         }
 
@@ -591,9 +655,15 @@ public static class AnthropicEndpoints
                     toolCallBuf.Clear();
                     toolCallContentStart = -1;
                     inToolCall = false;
-                    await EmitToolCallsFromBlock(block);
+                    if (argBlockIndex >= 0) await FinishStreamedToolCall(block);
+                    else await EmitToolCallsFromBlock(block);
+                    argStreamer = null;
                     if (remaining.Length > 0 && !invalidToolCall)
                         await ProcessTextChunk(remaining);
+                }
+                else
+                {
+                    await StreamToolArgumentsSoFar(buf[toolCallContentStart..]);
                 }
                 return;
             }
@@ -614,6 +684,9 @@ public static class AnthropicEndpoints
                 toolCallBuf.Append(pendingText, contentStart, pendingText.Length - contentStart);
                 toolCallContentStart = 0;
                 pendingText = "";
+                argStreamer = argSchemas is not null && !invalidToolCall
+                    ? new XmlToolCallArgumentStreamer(n => argSchemas.Find(t => t.Name == n))
+                    : null;
 
                 // The newly buffered region may itself already contain a complete close marker
                 // (e.g. when a single chunk delivered the whole call). Re-enter to check.
@@ -716,6 +789,17 @@ public static class AnthropicEndpoints
                 toolCallBuf.Clear();
             }
 
+            // A streamed tool_use block still open when the stream ended (max_tokens inside the call):
+            // close it so the event sequence stays well formed; stop_reason reports the truncation.
+            if (argBlockIndex >= 0)
+            {
+                streamedCallCut = true;
+                try { await WriteBlockStop(argBlockIndex); }
+                catch (OperationCanceledException) { /* client disconnected */ }
+                catch (IOException) { /* response stream closed */ }
+                argBlockIndex = -1;
+            }
+
             // Close thinking block if it was opened but never got a following text block.
             if (thinkingOpen && !thinkingClosed)
             {
@@ -770,11 +854,12 @@ public static class AnthropicEndpoints
         }
 
         // message_delta
-        var stopReason = DetermineStopReason(hasToolCalls, truncatedToolCall, truncatedByMaxTokens);
+        // A streamed call the stream cut off is not a usable call: report max_tokens, not tool_use.
+        var stopReason = DetermineStopReason(hasToolCalls && !streamedCallCut, truncatedToolCall, truncatedByMaxTokens);
         string? matchedStop = null;
         if (stopReason == "end_turn" && stopMatch.Matched is not null) { stopReason = "stop_sequence"; matchedStop = stopMatch.Matched; }
         var msgDelta = new AMessageDeltaEvent("message_delta",
-            new AMessageDelta(stopReason, matchedStop), new AUsage(promptTokens, outputTokens));
+            new AMessageDelta(stopReason, matchedStop), AUsage.From(promptTokens, outputTokens, timing.EngineStats));
         await WriteAnthropicEvent(ctx.Response, "message_delta",
             JsonSerializer.Serialize(msgDelta, OpenTailStingrayJsonContext.Default.AMessageDeltaEvent));
 
@@ -1255,7 +1340,21 @@ public sealed record AContent(
     string? Name = null,
     JsonElement? Input = null);
 
-public sealed record AUsage(int InputTokens, int OutputTokens);
+/// <summary>Anthropic usage. As in Anthropic's API, <c>input_tokens</c> counts only the prompt tokens
+/// processed for this request; tokens reused from the engine's prefix cache are reported apart in
+/// <c>cache_read_input_tokens</c>, so the two add up to the whole prompt.</summary>
+public sealed record AUsage(
+    int InputTokens,
+    int OutputTokens,
+    [property: JsonPropertyName("cache_read_input_tokens")] int? CacheReadInputTokens = null)
+{
+    public static AUsage From(int promptTokens, int outputTokens, OpenTail.Stingray.Engine.GenerationStats? stats)
+    {
+        if (stats is null) return new AUsage(promptTokens, outputTokens);
+        int reused = Math.Clamp(stats.ReusedTokens, 0, promptTokens);
+        return new AUsage(promptTokens - reused, outputTokens, reused);
+    }
+}
 
 // Streaming event types
 public sealed record AMessageStartEvent(string Type, AMessageStartInner Message);
