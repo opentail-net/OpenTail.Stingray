@@ -1516,8 +1516,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
     // STINGRAY_Q4E_PREFILL_TOKEN=1 keeps prefill token by token (A/B runs).
     private static readonly bool PrefillTokenByToken = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PREFILL_TOKEN") == "1";
+    // Larger chunks give each routed expert more tokens per pass. 620-token prompt, bartowski Qwen4, -t 12 (2026-12-11):
+    // 128 -> 24.2 / 26.2 tok/s, 512 -> 27.8-28.2, 1024 -> 29.1 / 29.3, text identical. 512 keeps most of the gain at half
+    // the buffer memory of 1024.
     private static readonly int PrefillChunk =
-        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_PREFILL_CHUNK"), out int pc) && pc > 0 ? pc : 128;
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_PREFILL_CHUNK"), out int pc) && pc > 0 ? pc : 512;
 
     private Dictionary<nint, float[]>? _preProj;   // precomputed input projections, token-major, keyed by weight pointer
     private Dictionary<nint, float[]>? _deferIn;   // deferred output-projection inputs, token-major
