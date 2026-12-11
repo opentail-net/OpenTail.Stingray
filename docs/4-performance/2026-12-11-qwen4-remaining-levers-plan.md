@@ -238,6 +238,13 @@ Times approximate (the owner used the PC during some runs); reuse counts are exa
 - [ ] Entries per turn: a prompt-boundary entry and a final-state entry; the first is redundant once the second
   exists for the same conversation. Drop it to halve memory.
 - [ ] Cross-conversation sharing of a common system prompt and tools on first turns (llama.cpp reuses 347 tokens there).
-- [ ] Cold sessions end to end for qwen4exp: suspend through the server's session API, restart, restore, compare with
-  a full replay (the dense lane's cross-process test is the model); then save and load times at 33k.
+- [x] Cold sessions end to end for qwen4exp, by hand (2026-12-11): server with `EnableSessions` and a
+  `SessionStorageDirectory`; turn 1 appends an 8,189-token document (168 s) and the turn is saved automatically (436 MB
+  on disk); the server process is stopped and a new one started; turn 2 on the same session restores from disk and runs
+  in 9.5 s, processing only its 13 new tokens. Its text equals, word for word, turn 2 of a reference session that ran
+  both turns without a restart (7.7 s in process, so about 2 s for the restore, against about 170 s to re-read).
+  Driver: `gaps/tools/sess.js`.
+- [ ] An automated cross-process test for qwen4exp, like the dense lane's
+  `HotSessionGreedyReplayTests.ColdSession_RealModel_CrossProcessRestore_MatchesFullGreedyReplay`.
+- [ ] Save and load times at 33k (expected about 1.6 GB on disk).
 
