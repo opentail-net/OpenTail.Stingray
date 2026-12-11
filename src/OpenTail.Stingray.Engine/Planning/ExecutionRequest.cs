@@ -29,6 +29,9 @@ public sealed record ExecutionRequest
     public string? DSparkModelPath { get; init; }
     public string? MmprojPath { get; init; }
     public bool EnableSessions { get; init; }
+
+    /// <summary>Retained prefix cache budget in MiB under continuous batching (0 off, negative unlimited).</summary>
+    public long PrefixCacheMb { get; init; } = 256;
     public bool SnapKvEnabled { get; init; }
     public int SnapKvBudget { get; init; }
     public bool AllowUnverifiedArchitecture { get; init; }

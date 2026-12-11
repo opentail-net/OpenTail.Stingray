@@ -206,3 +206,38 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 - Repacked Q4_K (A5): approved to build ("do that", 2026-12-11); default stays off until the A5 gate is met and the
   owner agrees. Open: second copy or copy-on-write repack (see A5).
 - Compact attention (C2): built as a setting, default off, for the same reason.
+
+## G. Several conversations, and saving one to disk (owner request 2026-12-11)
+
+Measured first: two agent conversations taking turns (A1, B1, A2, B2, ..., `gaps/tools/agent2.js`, 11 turns).
+
+| Server | Time | Prompt tokens reused |
+|---|---|---|
+| Stingray default (single-conversation engine) | 156 s | 0 of 6,106 |
+| llama-server defaults (slots, RAM prompt cache, checkpoints) | 86 s | 3,874 of 5,737 |
+| Stingray `STINGRAY_MAX_BATCH=2`, before the fixes below | 100 s | 3,356 of 6,106 |
+| Stingray `STINGRAY_MAX_BATCH=2 STINGRAY_PREFIX_CACHE_MB=4096`, after | **73 s** | **5,030 of 6,106** |
+
+Times approximate (the owner used the PC during some runs); reuse counts are exact.
+
+- [x] qwen4exp could not run under continuous batching from the server: `RuntimeInstance` never wrapped it in
+  `Qwen4ExpBatchedForwardPass` (load failed: "does not implement IBatchedForwardPass"). Wrapped now.
+- [x] `STINGRAY_PREFIX_CACHE_MB` was dead: it reached only the status page, the engine always used 256 MiB (two
+  qwen4exp entries of about 100 MB each). Plumbed through `ExecutionRequest.PrefixCacheMb` and `BatchingPlan`.
+- [x] A request that started from a retained prefix never retained its own longer one, so a conversation stayed at its
+  first prompt. Allowed for exact deep-copy adapters (qwen4exp); paged adapters unchanged.
+- [x] Finished sequences are kept in the prefix cache keyed by exactly the tokens they ran (prompt and reply), so the
+  next agent turn resumes after the reply. The lookup takes the longest match. A request whose history hint does not
+  match its prompt falls back to the whole prompt for exact adapters (it used to skip the cache).
+  Test: `Qwen4ExpPrefixReuseTests.NextTurn_RepeatingTheReply_ResumesAfterIt_AndMatchesColdRun`.
+- [x] Save and load a qwen4exp sequence state (`Qwen4ExpSequenceState.Export/Import`, `IPersistableSequenceKvCache` on
+  the batched cache): every float exact, sizes checked, bad bytes leave the state reset. Test:
+  `Qwen4ExpStatePersistenceTests` (continuation bit-identical after restore, re-export byte-identical).
+- [ ] Each qwen4exp entry costs about 100 MB (mostly recurrent state), so the 256 MiB default holds two. Decide a
+  default for qwen4exp agent use (owner), or size it from free RAM.
+- [ ] Entries per turn: a prompt-boundary entry and a final-state entry; the first is redundant once the second
+  exists for the same conversation. Drop it to halve memory.
+- [ ] Cross-conversation sharing of a common system prompt and tools on first turns (llama.cpp reuses 347 tokens there).
+- [ ] Cold sessions end to end for qwen4exp: suspend through the server's session API, restart, restore, compare with
+  a full replay (the dense lane's cross-process test is the model); then save and load times at 33k.
+

@@ -257,6 +257,7 @@ public static class InferenceEngineLoader
             BatchingMode = (opts.MaxBatchSize > 1 || opts.EnableSessions) ? BatchingMode.Continuous : BatchingMode.Sequential,
             MaxBatchSize = opts.MaxBatchSize > 0 ? opts.MaxBatchSize : 1,
             EnableSessions = opts.EnableSessions,
+            PrefixCacheMb = opts.PrefixCacheMb,
             DSparkModelPath = !string.IsNullOrWhiteSpace(opts.DSparkModelPath)
                 ? opts.DSparkModelPath
                 : Environment.GetEnvironmentVariable("STINGRAY_DSPARK_MODEL"),

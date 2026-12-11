@@ -70,6 +70,42 @@ public sealed class Qwen4ExpPrefixReuseTests
         Assert.Equal(coldA, a2);
     }
 
+    /// <summary>
+    /// Agent-style next turn: its prompt repeats the first turn's prompt and reply, then adds more. The finished first
+    /// turn is kept in the prefix cache (2026-12-11), so the second resumes after the reply, not at the first prompt,
+    /// and still produces exactly what a cold run of the second prompt produces.
+    /// </summary>
+    [Fact]
+    public async Task NextTurn_RepeatingTheReply_ResumesAfterIt_AndMatchesColdRun()
+    {
+        string? path = FindModel();
+        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+
+        using var model = GgufModel.Open(path!);
+        int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
+        using var pass = new Qwen4ExpForwardPass(model, hp, tensors);
+        var tokenizer = GgufTokenizer.FromGgufModel(model);
+        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 6 };
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+
+        using var engine = new ContinuousBatchingEngine(new Qwen4ExpBatchedForwardPass(pass, hp, totalLayers), tokenizer, "qwen4exp-test", maxBatchSize: 4);
+        string reply = await CollectAsync(engine, BranchA, sp, cts.Token);
+        string second = BranchA + reply + " And then";
+        int firstTurnTokens = tokenizer.Encode(BranchA).Count;
+        // Only meaningful when the reply re-tokenizes to the tokens the model produced; otherwise the turn starts over.
+        int[] secondTokens = tokenizer.Encode(second).ToArray();
+        Assert.SkipUnless(secondTokens.Length > firstTurnTokens + 1, "The reply did not extend the prompt's tokens.");
+
+        long reusedBefore = engine.PrefillTokensReused;
+        string next = await CollectAsync(engine, second, sp, cts.Token);
+        long reused = engine.PrefillTokensReused - reusedBefore;
+
+        Assert.Equal(await ColdAsync(pass, tokenizer, second, sp, cts.Token), next);
+        Assert.True(reused > firstTurnTokens, $"the next turn reused {reused} tokens, not past the first prompt's {firstTurnTokens}");
+    }
+
     private static async Task<string> ColdAsync(
         Qwen4ExpForwardPass pass, ITokenizer tokenizer, string prompt, SamplingParams sp, CancellationToken ct)
     {

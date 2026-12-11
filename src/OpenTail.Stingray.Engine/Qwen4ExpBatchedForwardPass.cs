@@ -116,9 +116,22 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     }
 
     /// <summary>A sequence cache. Rewinds only to the turn-start snapshot (or to an empty sequence).</summary>
-    private sealed class Cache(Qwen4ExpSequenceState state) : ISequenceKvCache, IRewindableSequenceKvCache, ISnapshotAccountedSequenceKvCache
+    private sealed class Cache(Qwen4ExpSequenceState state) : ISequenceKvCache, IRewindableSequenceKvCache, ISnapshotAccountedSequenceKvCache,
+        IPersistableSequenceKvCache
     {
         public Qwen4ExpSequenceState State { get; } = state;
+
+        /// <summary>The whole sequence state (cold sessions: suspend to disk). See <see cref="Qwen4ExpSequenceState.Export"/>.</summary>
+        public byte[] ExportKvState() => State.Export();
+
+        /// <summary>Restores a state written by <see cref="ExportKvState"/>; the cache then stands at that state's position.</summary>
+        public void ImportKvState(ReadOnlySpan<byte> kvStateBytes)
+        {
+            State.Import(kvStateBytes);
+            TurnSnapshot?.Dispose();
+            TurnSnapshot = null;
+            LastPrefillEnd = -1;
+        }
 
         /// <summary>The turn-start snapshot's own bytes: its buffers, its list references and its PLE history copy.</summary>
         public long HeldSnapshotBytes => TurnSnapshot?.HeldBytes ?? 0;

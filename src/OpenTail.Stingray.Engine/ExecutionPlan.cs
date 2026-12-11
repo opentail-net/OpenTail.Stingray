@@ -93,7 +93,10 @@ public sealed record BatchingPlan(
     int MaxBatchSize,
     int MaxConcurrentSessions,
     bool PreferBatchingOverAutoSnapKv = false,
-    bool EnableSessions = false);
+    bool EnableSessions = false,
+    // Retained prefix cache budget in MiB for the continuous-batching engine (0 off, negative unlimited). The server's
+    // STINGRAY_PREFIX_CACHE_MB only reached its status page until 2026-12-11; the engine always used 256 MiB.
+    long PrefixCacheMb = 256);
 
 /// <summary>
 /// Expert-execution choices that change which compute path MoE models take. Null = "not specified":

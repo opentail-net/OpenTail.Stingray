@@ -1182,6 +1182,9 @@ public sealed class Qwen4ExpPleHasher
     /// <summary>Tokens in the history. Each one costs an int in every copy of this hasher.</summary>
     public int HistoryLength => _tokenHistory.Count;
 
+    /// <summary>The token history, oldest first (saved with a sequence's state).</summary>
+    internal IReadOnlyList<int> History => _tokenHistory;
+
     private Qwen4ExpPleHasher(Qwen4ExpPleHasher source)
     {
         _ngramSize = source._ngramSize;

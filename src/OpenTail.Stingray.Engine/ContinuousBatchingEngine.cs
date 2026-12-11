@@ -173,6 +173,9 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         public RetainedSequenceState? RetainedState;
         public int TurnStartPosition;
         public List<int>? GeneratedTokenIds;
+        // Final-state retention (TryRetainFinalState): the prompt and every sampled token, in order. Null when off.
+        public int[]? RetainPrompt;
+        public List<int>? RetainSampled;
         public Func<int, bool>? ReservationRenewer;
         /// <summary>
         /// Set when the rolling reservation cannot fund the token this step would produce. The
@@ -868,6 +871,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 else
                 {
                     seq.GeneratedTokenIds?.Add(next);
+                    seq.RetainSampled?.Add(next);
                     if (isChoiceDone)
                     {
                         // `next` completes the allowed choice and is emitted normally below; there
@@ -1173,10 +1177,14 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         if (!string.IsNullOrEmpty(req.CanonicalHistoryPrefix))
         {
             var canonical = _tokenizer.Encode(req.CanonicalHistoryPrefix).ToArray();
-            if (canonical.Length == 0 || canonical.Length > tokens.Length
-                || !tokens.AsSpan(0, canonical.Length).SequenceEqual(canonical))
-                return 0; // never cache a caller hint that does not exactly match the request.
-            candidate = canonical.Length;
+            bool hintMatches = canonical.Length > 0 && canonical.Length <= tokens.Length
+                && tokens.AsSpan(0, canonical.Length).SequenceEqual(canonical);
+            if (hintMatches) candidate = canonical.Length;
+            // Never cache a caller hint that does not exactly match the request. Exact-state adapters (qwen4exp) then fall
+            // back to the whole prompt, as InferenceEngine does: a lookup only ever reuses an entry whose tokens begin
+            // this request, so it stays correct, and an agent turn whose rendered history tokenizes differently at the
+            // boundary no longer loses all reuse. Paged adapters keep the old rule.
+            else if (_prefixFwd is not { RequiresExactPrefixBoundary: true, PrefixCacheBlockSize: 1 }) return 0;
         }
         // Keep at least one uncached prompt token: prefill's final-token logits seed the first
         // sampled output, and a snapshot intentionally stores KV pages rather than a vocab row.
@@ -1200,22 +1208,30 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         }
     }
 
+    /// <summary>Finished sequences go into the prefix cache (see <see cref="TryRetainFinalState"/>).</summary>
+    private bool RetainsFinalState => _prefixCacheBytes > 0 && _prefixFwd is { RequiresExactPrefixBoundary: true, PrefixCacheBlockSize: 1 };
+
     private bool TryTakePrefix(int[] tokens, int maxLength, out PrefixCacheEntry entry)
     {
+        // The longest eligible match: an agent conversation can hold both an earlier prompt and its finished reply.
+        int bestIndex = -1;
         for (int i = 0; i < _prefixCache.Count; i++)
         {
-            var candidate = _prefixCache[i];
-            if (candidate.Tokens.Length <= maxLength
-                && tokens.AsSpan(0, candidate.Tokens.Length).SequenceEqual(candidate.Tokens))
-            {
-                _prefixCache.RemoveAt(i);
-                _prefixCache.Insert(0, candidate);
-                Interlocked.Increment(ref _prefixCacheHits);
-                Interlocked.Add(ref _prefixCacheHitTokens, candidate.Tokens.Length);
-                Volatile.Write(ref _prefixCacheLastHitLength, candidate.Tokens.Length);
-                entry = candidate;
-                return true;
-            }
+            var c = _prefixCache[i];
+            if (c.Tokens.Length <= maxLength && (bestIndex < 0 || c.Tokens.Length > _prefixCache[bestIndex].Tokens.Length)
+                && tokens.AsSpan(0, c.Tokens.Length).SequenceEqual(c.Tokens))
+                bestIndex = i;
+        }
+        if (bestIndex >= 0)
+        {
+            var candidate = _prefixCache[bestIndex];
+            _prefixCache.RemoveAt(bestIndex);
+            _prefixCache.Insert(0, candidate);
+            Interlocked.Increment(ref _prefixCacheHits);
+            Interlocked.Add(ref _prefixCacheHitTokens, candidate.Tokens.Length);
+            Volatile.Write(ref _prefixCacheLastHitLength, candidate.Tokens.Length);
+            entry = candidate;
+            return true;
         }
         Interlocked.Increment(ref _prefixCacheMisses);
         // Divergence diagnostic. A miss counter alone cannot distinguish "an unrelated prompt" from
@@ -1243,7 +1259,14 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
 
     private void RetainPrefix(PrefillingSeq p)
     {
-        if (p.RetainedState is not null || p.CacheablePrefixLength <= 0 || p.InitialConsumed != 0
+        // A request that started from a retained prefix may still retain its own, longer boundary when the adapter
+        // snapshots by deep copy at an exact position (qwen4exp): the new entry shares nothing with the one it came
+        // from. Paged adapters keep the old rule (mixed snapshots are not promoted). Without this an agent conversation
+        // kept only its first turn's prefix, every later turn re-reading its whole history (measured 2026-12-11:
+        // 372 of 700+ tokens reused per turn).
+        bool deepCopyPrefix = _prefixFwd is { RequiresExactPrefixBoundary: true, PrefixCacheBlockSize: 1 };
+        if (p.RetainedState is not null || p.CacheablePrefixLength <= 0 || (p.InitialConsumed != 0 && !deepCopyPrefix)
+            || p.InitialConsumed >= p.CacheablePrefixLength
             || _prefixFwd is null || _prefixCacheBytes <= 0) return;
         // An exact-boundary adapter can only snapshot while it stands at the boundary. Later calls (the
         // prompt finishing) must not capture: if the entry was evicted in the meantime, a missed entry is
@@ -1261,7 +1284,13 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 return;
 
         ISequenceKvCache snapshot = _prefixFwd.CapturePrefix(p.Cache, p.CacheablePrefixLength);
-        var entry = new PrefixCacheEntry(p.Tokens[..p.CacheablePrefixLength], snapshot, bytes);
+        InsertPrefixEntry(new PrefixCacheEntry(p.Tokens[..p.CacheablePrefixLength], snapshot, bytes));
+    }
+
+    /// <summary>Adds an entry as most recently used and evicts least recently used entries past the budget.</summary>
+    private void InsertPrefixEntry(PrefixCacheEntry entry)
+    {
+        long bytes = entry.Bytes;
         _prefixCache.Insert(0, entry);
         _prefixCacheUsedBytes += bytes;
         Volatile.Write(ref _prefixCacheEntryCount, _prefixCache.Count);
@@ -1427,10 +1456,37 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             if (rollback) state.RollbackAndComplete(seq.Cache, seq.TurnStartPosition);
             else state.Complete(seq.Cache, seq.TurnStartPosition, seq.GeneratedTokenIds);
         }
-        else
+        else if (rollback || !TryRetainFinalState(seq))
             seq.Cache.Dispose();
         _committedTokens -= seq.ProjectedTokens;
         Interlocked.Decrement(ref _activeCount);
+    }
+
+    /// <summary>
+    /// Keeps a finished sequence's cache in the prefix cache, keyed by exactly the tokens it holds (the prompt and every
+    /// generated token it has run, not the last sampled one). The next turn of an agent conversation repeats that reply,
+    /// so it resumes after the reply instead of at the previous turn's prompt. Only for adapters whose prefixes are exact
+    /// deep-copied states (qwen4exp); the cache is moved, not copied. False when it is not kept (the caller disposes it).
+    /// </summary>
+    private bool TryRetainFinalState(ActiveSeq seq)
+    {
+        if (seq.RetainPrompt is not { } prompt || seq.RetainSampled is not { } sampled || _prefixCacheBytes <= 0) return false;
+        // The tokens the cache has run, by its own count: a sequence that ends on a stop token has already run the token
+        // before it (one past Position), one that ends on a budget has not. The sampled list holds exactly the tokens fed
+        // back, in order (the stop token itself is never added), so the held tokens are the prompt plus its first ones.
+        if (seq.Cache is not IRewindableSequenceKvCache r) return false;
+        int held = r.LogicalPosition;
+        int generatedRun = held - prompt.Length;
+        if (generatedRun < 0 || generatedRun > sampled.Count) return false;
+        var tokens = new int[held];
+        prompt.CopyTo(tokens, 0);
+        sampled.CopyTo(0, tokens, prompt.Length, generatedRun);
+        long bytes = checked((long)held * _fwd.KvBytesPerToken + _fwd.FixedBytesPerSequence);
+        if (bytes > _prefixCacheBytes) return false;
+        for (int i = 0; i < _prefixCache.Count; i++)
+            if (_prefixCache[i].Tokens.AsSpan().SequenceEqual(tokens)) return false;
+        InsertPrefixEntry(new PrefixCacheEntry(tokens, seq.Cache, bytes));
+        return true;
     }
 
     private static void FlushAndComplete(ActiveSeq seq, bool truncatedByMaxTokens = false,
@@ -1558,6 +1614,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             RetainedState = p.RetainedState,
             TurnStartPosition = p.TurnStartPosition,
             GeneratedTokenIds = p.RetainedState is null ? null : [firstToken],
+            RetainPrompt = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? p.Tokens : null,
+            RetainSampled = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? [firstToken] : null,
             Constraint = constraint,
             ChoiceState = choiceState,
             TokenCount = 1,

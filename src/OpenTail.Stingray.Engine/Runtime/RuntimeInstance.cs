@@ -245,7 +245,12 @@ public sealed class RuntimeInstance : IDisposable
             IInferenceEngine engine;
             if (plan.Batching?.Mode == BatchingMode.Continuous)
             {
-                if (forwardPass is not IBatchedForwardPass batchedPass)
+                // qwen4exp runs under continuous batching through its adapter (one Qwen4ExpSequenceState per request, the
+                // weights shared). The server never wrapped it, so STINGRAY_MAX_BATCH > 1 failed to load qwen4exp at all.
+                IBatchedForwardPass? qwen4Batched = forwardPass is Qwen4ExpForwardPass q4
+                    ? new Qwen4ExpBatchedForwardPass(q4, q4.Hyperparameters, q4.NumLayers)
+                    : null;
+                if ((qwen4Batched ?? forwardPass as IBatchedForwardPass) is not IBatchedForwardPass batchedPass)
                 {
                     throw new PlanNotExecutableException(
                         $"Continuous batching planned but forward pass '{forwardPass.GetType().Name}' does not implement IBatchedForwardPass.", plan);
@@ -254,7 +259,10 @@ public sealed class RuntimeInstance : IDisposable
                 // The plan's chunk size (STINGRAY_PREFILL_CHUNK or the server option) was never handed to this engine, so the setting was dead;
                 // 0 means "not specified" in the plan and must stay the engine's automatic size (-1), not "chunking off".
                 int prefillChunk = settings.Prefill.ChunkTokens > 0 ? settings.Prefill.ChunkTokens : -1;
-                engine = new ContinuousBatchingEngine(batchedPass, tokenizer, model.Architecture, batchSize, thinkTokenId, endThinkTokenId, prefillChunkTokens: prefillChunk, turnGate: turnGate);
+                long prefixCacheMb = plan.Batching.PrefixCacheMb;
+                long prefixCacheBytes = prefixCacheMb < 0 ? -1 : prefixCacheMb * 1024L * 1024L;
+                engine = new ContinuousBatchingEngine(batchedPass, tokenizer, model.Architecture, batchSize, thinkTokenId, endThinkTokenId,
+                    prefillChunkTokens: prefillChunk, prefixCacheBytes: prefixCacheBytes, turnGate: turnGate);
             }
             else
             {

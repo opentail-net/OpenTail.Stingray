@@ -255,7 +255,8 @@ public static class ExecutionPlanner
             Mode: request.BatchingMode,
             MaxBatchSize: request.MaxBatchSize,
             MaxConcurrentSessions: request.MaxBatchSize,
-            EnableSessions: request.EnableSessions);
+            EnableSessions: request.EnableSessions,
+            PrefixCacheMb: request.PrefixCacheMb);
 
         var speculationPlan = ResolveSpeculation(
             model, request, placementResult, hardwareProfile, forwardPassKind, decisions, warnings);
