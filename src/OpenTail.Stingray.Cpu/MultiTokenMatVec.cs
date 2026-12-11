@@ -19,6 +19,29 @@ public static unsafe class MultiTokenMatVec
     private const int MinRowsForParallel = 64;
     private const long ParallelQuantMinValues = 32 * 1024;
 
+    [ThreadStatic] private static nint t_scratch;
+    [ThreadStatic] private static long t_scratchBytes;
+
+    /// <summary>
+    /// The calling thread's activation scratch, grown when too small and otherwise reused. A prefill call needs several MB,
+    /// and a fresh native allocation per call (about ten per layer) paid page faults on every one. A call uses its scratch
+    /// only until it returns and never rents again inside, so one buffer per thread is enough; concurrent callers on
+    /// other threads have their own.
+    /// </summary>
+    private static byte* RentScratch(long bytes)
+    {
+        if (bytes > t_scratchBytes)
+        {
+            if (t_scratch != 0) NativeMemory.AlignedFree((void*)t_scratch);
+            t_scratch = 0; t_scratchBytes = 0;
+            long size = Math.Max(bytes, 1L << 20);
+            byte* p = (byte*)NativeMemory.AlignedAlloc((nuint)size, 64);
+            if (p == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
+            t_scratch = (nint)p; t_scratchBytes = size;
+        }
+        return (byte*)t_scratch;
+    }
+
     /// <summary>
     /// Computes <c>output[t * rows + r] = dot(weights row r, input row t)</c> for every token <paramref name="tokens"/>.
     /// <paramref name="output"/> is [tokens][rows] row-major; <paramref name="input"/> is [tokens][cols].
@@ -49,7 +72,7 @@ public static unsafe class MultiTokenMatVec
         byte* scratch = null;
         if (scratchPerToken > 0)
         {
-            scratch = (byte*)NativeMemory.AlignedAlloc((nuint)((long)tokens * scratchPerToken), 64);
+            scratch = RentScratch((long)tokens * scratchPerToken);
             if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
         }
 
@@ -86,7 +109,7 @@ public static unsafe class MultiTokenMatVec
         }
         finally
         {
-            if (scratch != null) NativeMemory.AlignedFree(scratch);
+            // scratch is the calling thread's reused buffer (RentScratch); nothing to free.
         }
     }
 
@@ -104,7 +127,7 @@ public static unsafe class MultiTokenMatVec
         }
 
         int stride = SimdKernels.Q8KScratchBytes(cols);
-        byte* scratch = (byte*)NativeMemory.AlignedAlloc((nuint)((long)tokens * stride), 64);
+        byte* scratch = RentScratch((long)tokens * stride);
         if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
         try
         {
@@ -143,7 +166,7 @@ public static unsafe class MultiTokenMatVec
         }
         finally
         {
-            NativeMemory.AlignedFree(scratch);
+            // scratch is the calling thread's reused buffer (RentScratch); nothing to free.
         }
     }
 
@@ -173,7 +196,7 @@ public static unsafe class MultiTokenMatVec
         byte* scratch = null;
         if (scratchPerItem > 0)
         {
-            scratch = (byte*)NativeMemory.AlignedAlloc((nuint)((long)count * scratchPerItem), 64);
+            scratch = RentScratch((long)count * scratchPerItem);
             if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
         }
         try
@@ -197,7 +220,7 @@ public static unsafe class MultiTokenMatVec
         }
         finally
         {
-            if (scratch != null) NativeMemory.AlignedFree(scratch);
+            // scratch is the calling thread's reused buffer (RentScratch); nothing to free.
         }
     }
 
@@ -231,7 +254,7 @@ public static unsafe class MultiTokenMatVec
         byte* scratch = null;
         if (scratchPerToken > 0 && offsets[count] > 0)
         {
-            scratch = (byte*)NativeMemory.AlignedAlloc((nuint)offsets[count], 64);
+            scratch = RentScratch(offsets[count]);
             if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
         }
         try
@@ -262,7 +285,7 @@ public static unsafe class MultiTokenMatVec
         }
         finally
         {
-            if (scratch != null) NativeMemory.AlignedFree(scratch);
+            // scratch is the calling thread's reused buffer (RentScratch); nothing to free.
         }
     }
 

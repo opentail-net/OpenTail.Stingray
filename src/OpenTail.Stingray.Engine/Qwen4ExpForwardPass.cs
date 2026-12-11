@@ -1750,6 +1750,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static int Cols(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[0];
 
     private float[]? _qsaScores, _gdnQkvz;
+    private float[]? _exDownOut, _exGathered, _exGate, _exUp, _exDown, _shGate, _shUp, _shOut;
     private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
 
     private ReadOnlySpan<float> PrefillLayerMajor(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
@@ -1992,7 +1993,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             // Experts run in parallel, each one's matvecs on its own worker. With a few tokens per expert, one fork/join per
             // small matvec cost more than the work (the same finding as MoeBatchedExperts). Each expert computes exactly what
             // it would serially and writes disjoint rows of downOut, so results are unchanged.
-            var downOut = new float[n * topK * E];
+            EnsureLm(ref _exDownOut, n * topK * E); var downOut = _exDownOut!;
             var usedExperts = new List<int>();
             int maxCnt = 0;
             for (int x = 0; x < numExperts; x++)
@@ -2046,9 +2047,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         {
             var gW = layer.FfnGateShexp.Value; var uW = layer.FfnUpShexp.Value; var dW = layer.FfnDownShexp.Value;
             int shExpDim = (int)dW.Info.Dimensions[0];
-            var shGate = new float[n * shExpDim];
-            var shUp = new float[n * shExpDim];
-            var shOut = new float[n * E];
+            EnsureLm(ref _shGate, n * shExpDim); EnsureLm(ref _shUp, n * shExpDim); EnsureLm(ref _shOut, n * E);
+            float[] shGate = _shGate!, shUp = _shUp!, shOut = _shOut!;
             DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E);
             DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E);
             Parallel.For(0, n, s_moeParallel, t =>
@@ -2091,10 +2091,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         // Busiest experts first, so the parallel loop does not end on one long expert. The order changes no result.
         usedExperts.Sort((a, b) => (count[b + 1] - count[b]).CompareTo(count[a + 1] - count[a]));
         long xt = Prof.Now();
-        var gathered = new float[pairs * E];
-        var gate = new float[pairs * interDim];
-        var up = new float[pairs * interDim];
-        var down = new float[pairs * E];
+        // Reused across layers and chunks: fresh 10-30 MB arrays per layer cost zeroing and page faults (2026-12-11:
+        // in the model the grouped kernels ran 1.25-1.7x slower than the same calls on reused buffers in the bench).
+        EnsureLm(ref _exGathered, pairs * E); EnsureLm(ref _exGate, pairs * interDim); EnsureLm(ref _exUp, pairs * interDim); EnsureLm(ref _exDown, pairs * E);
+        float[] gathered = _exGathered!, gate = _exGate!, up = _exUp!, down = _exDown!;
         Parallel.For(0, pairs, s_moeParallel, q =>
             input.AsSpan(pairOf[q] / topK * E, E).CopyTo(gathered.AsSpan(q * E, E)));
         Prof.Add(Prof.ExGather, ref xt);

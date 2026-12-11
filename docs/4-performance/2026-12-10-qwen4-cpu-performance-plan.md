@@ -208,6 +208,22 @@ llama.cpp's real Q4_K is somewhat faster than shown. ms per prompt token at 512 
 - `STINGRAY_Q4E_MTP=0` skips attaching the in-file MTP head (no speed effect measured: 141-token prompt 29.3-31.5
   without, 30.1 with).
 
+### Leads worked, 2026-12-11 (all bit-identical, text md5 unchanged)
+
+- [x] Expert overhead: prefill MoE buffers (gathered, gate, up, down, scatter target, shared expert) reused across
+  layers instead of fresh 10-30 MB arrays, and `MultiTokenMatVec` keeps one grow-only activation scratch per calling
+  thread instead of a native allocation per call. Gather 0.85 -> 0.14 ms per token. With the real mmapped expert
+  weights and real routing counts the kernel calls alone account for most of the rest (bench: Q6_K up 23.5, down
+  20.6, Q4_K gate 29.3 ms per layer per 512 tokens; `MT_GGUF` in `mt-matvec`).
+- [x] GDN recurrence: the head step's per-row `TensorPrimitives` calls (512 calls of 128 elements per head and token)
+  replaced by two fused passes tiled over 32 columns, each element multiply then add as before
+  (`GdnRecurrenceChunkTests.Chunk_MatchesThePreviousTensorPrimitivesStep_BitForBit` keeps the old step as reference).
+  1.50 -> 0.78 ms per prefill token (llama.cpp 0.55). Shared with the decode step of every GDN model.
+- Result, quiet machine, interleaved: 620-token prompt 40.7-41.4 -> 41.9-42.4 tok/s; 141-token prompt 33.7 -> 35.4.
+  Tests: Qwen4Exp* + MultiTokenMatVec + Q4KQ8K 202 total, 0 failed, 6 skipped; GDN kernel tests 41, 0 failed.
+- [ ] Next leads: QSA attention (1.1 vs ~0.3 ms), router (0.49 vs 0.09), shared expert (1.0 vs 0.6), HC (3.0 vs ~2),
+  Q4_K expert kernel (1.4x llama.cpp's unrepacked).
+
 ## Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
 
 Owner asked whether Stingray covers everything Qwen4 can do; speed work paused for this.

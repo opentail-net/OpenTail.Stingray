@@ -865,24 +865,17 @@ public static class GdnKernels
                 float bScalar = 1.0f / (1.0f + MathF.Exp(-bP[h]));
                 float* S = stP + (long)h * dd;
                 float* kh = kP + h * d, vh = vP + h * d, qh = qP + h * d, oh = oP + h * d;
-                Span<float> p = stackalloc float[d];
-                Span<float> dvec = stackalloc float[d];
-                var ohs = new Span<float>(oh, d);
-                p.Clear();
-                for (int i = 0; i < d; i++)
-                {
-                    var row = new Span<float>(S + i * d, d);
-                    TensorPrimitives.Multiply(row, decay, row);
-                    TensorPrimitives.MultiplyAdd(row, kh[i], p, p);
-                }
+                float* p = stackalloc float[d];
+                float* dvec = stackalloc float[d];
+                // Two passes over the state, each element as multiply then add (no FMA), as the TensorPrimitives calls
+                // they replace (Multiply, MultiplyAdd per row) computed it, with the same row order for every sum. Fused
+                // and tiled over 32 columns, the accumulators stay in registers: the per-row calls cost about six times
+                // the arithmetic (2026-12-11: GDN recurrence 1.5 ms per prefill token against llama.cpp's 0.55).
+                // Pass 1: S *= decay; p = S^T k.
+                DecayAndPredict(S, kh, p, d, decay);
                 for (int j = 0; j < d; j++) dvec[j] = bScalar * (vh[j] - p[j]);
-                ohs.Clear();
-                for (int i = 0; i < d; i++)
-                {
-                    var row = new Span<float>(S + i * d, d);
-                    TensorPrimitives.MultiplyAdd(dvec, kh[i], row, row);
-                    TensorPrimitives.MultiplyAdd(row, qh[i], ohs, ohs);
-                }
+                // Pass 2: S += k dvec^T (row i gets dvec * k[i]); o = S^T q.
+                UpdateAndReadout(S, kh, qh, dvec, oh, d);
                 float readoutScale = 1.0f / MathF.Sqrt((float)d);
                 double sumSq = 0.0;
                 for (int j = 0; j < d; j++)
@@ -914,6 +907,88 @@ public static class GdnKernels
                     }
                 }
             }
+    }
+
+    /// <summary>row_i = row_i * decay, then p += row_i * k[i], over rows i in order; p starts at zero.</summary>
+    private static unsafe void DecayAndPredict(float* S, float* k, float* p, int d, float decay)
+    {
+        int j0 = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            var dec = Vector256.Create(decay);
+            for (; j0 + 32 <= d; j0 += 32)
+            {
+                Vector256<float> p0 = Vector256<float>.Zero, p1 = p0, p2 = p0, p3 = p0;
+                for (int i = 0; i < d; i++)
+                {
+                    float* r = S + (long)i * d + j0;
+                    var kv = Vector256.Create(k[i]);
+                    var r0 = Vector256.Load(r) * dec; r0.Store(r);
+                    var r1 = Vector256.Load(r + 8) * dec; r1.Store(r + 8);
+                    var r2 = Vector256.Load(r + 16) * dec; r2.Store(r + 16);
+                    var r3 = Vector256.Load(r + 24) * dec; r3.Store(r + 24);
+                    p0 = (r0 * kv) + p0; p1 = (r1 * kv) + p1; p2 = (r2 * kv) + p2; p3 = (r3 * kv) + p3;
+                }
+                p0.Store(p + j0); p1.Store(p + j0 + 8); p2.Store(p + j0 + 16); p3.Store(p + j0 + 24);
+            }
+        }
+        if (j0 < d)
+        {
+            for (int j = j0; j < d; j++) p[j] = 0f;
+            for (int i = 0; i < d; i++)
+            {
+                float* r = S + (long)i * d;
+                float ki = k[i];
+                for (int j = j0; j < d; j++)
+                {
+                    float x = r[j] * decay;
+                    r[j] = x;
+                    p[j] = (x * ki) + p[j];
+                }
+            }
+        }
+    }
+
+    /// <summary>row_i = dvec * k[i] + row_i, then o += row_i * q[i], over rows i in order; o starts at zero.</summary>
+    private static unsafe void UpdateAndReadout(float* S, float* k, float* q, float* dvec, float* o, int d)
+    {
+        int j0 = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            for (; j0 + 32 <= d; j0 += 32)
+            {
+                var d0 = Vector256.Load(dvec + j0); var d1 = Vector256.Load(dvec + j0 + 8);
+                var d2 = Vector256.Load(dvec + j0 + 16); var d3 = Vector256.Load(dvec + j0 + 24);
+                Vector256<float> o0 = Vector256<float>.Zero, o1 = o0, o2 = o0, o3 = o0;
+                for (int i = 0; i < d; i++)
+                {
+                    float* r = S + (long)i * d + j0;
+                    var kv = Vector256.Create(k[i]);
+                    var qv = Vector256.Create(q[i]);
+                    var r0 = (d0 * kv) + Vector256.Load(r); r0.Store(r);
+                    var r1 = (d1 * kv) + Vector256.Load(r + 8); r1.Store(r + 8);
+                    var r2 = (d2 * kv) + Vector256.Load(r + 16); r2.Store(r + 16);
+                    var r3 = (d3 * kv) + Vector256.Load(r + 24); r3.Store(r + 24);
+                    o0 = (r0 * qv) + o0; o1 = (r1 * qv) + o1; o2 = (r2 * qv) + o2; o3 = (r3 * qv) + o3;
+                }
+                o0.Store(o + j0); o1.Store(o + j0 + 8); o2.Store(o + j0 + 16); o3.Store(o + j0 + 24);
+            }
+        }
+        if (j0 < d)
+        {
+            for (int j = j0; j < d; j++) o[j] = 0f;
+            for (int i = 0; i < d; i++)
+            {
+                float* r = S + (long)i * d;
+                float ki = k[i], qi = q[i];
+                for (int j = j0; j < d; j++)
+                {
+                    float x = (dvec[j] * ki) + r[j];
+                    r[j] = x;
+                    o[j] = (x * qi) + o[j];
+                }
+            }
+        }
     }
 
     internal static void GdnStepInternal(

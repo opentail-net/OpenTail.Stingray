@@ -33,6 +33,15 @@ internal static unsafe class MultiTokenBench
             BenchAllExperts(DType.Q4_K, 512, 2048, $"Q4_K gate, real counts ({real.Length} experts)", real);
             BenchAllExperts(DType.Q6_K, 512, 2048, $"Q6_K up, real counts ({real.Length} experts)", real);
             BenchAllExperts(DType.Q6_K, 2048, 512, $"Q6_K down, real counts ({real.Length} experts)", real);
+            if (Environment.GetEnvironmentVariable("MT_GGUF") is { } path)
+            {
+                // The same calls on the model file's memory-mapped expert weights (blk.0), as the forward pass reads them.
+                using var gguf = GgufModel.Open(path);
+                byte* G(string n) => gguf.GetTensorDataPtr(gguf.FindTensor(n)!.Value);
+                BenchAllExperts(DType.Q4_K, 512, 2048, "Q4_K gate, real counts, mmapped weights", real, G("blk.0.ffn_gate_exps.weight"));
+                BenchAllExperts(DType.Q6_K, 512, 2048, "Q6_K up, real counts, mmapped weights", real, G("blk.0.ffn_up_exps.weight"));
+                BenchAllExperts(DType.Q6_K, 2048, 512, "Q6_K down, real counts, mmapped weights", real, G("blk.0.ffn_down_exps.weight"));
+            }
         }
         Bench(DType.Q6_K, 512, 2048, 16, "Q6_K up, 16 tok, single-dot tiles", single: true);
         Bench(DType.Q6_K, 512, 2048, tokens, "Q6_K up, single-dot tiles", single: true);
@@ -46,7 +55,7 @@ internal static unsafe class MultiTokenBench
     }
 
     /// <summary>A prefill chunk's MoE projection: 256 experts, 16 tokens each, one MatVecGroups call (as the forward pass).</summary>
-    private static void BenchAllExperts(DType dt, int rows, int cols, string name, int[]? counts = null)
+    private static void BenchAllExperts(DType dt, int rows, int cols, string name, int[]? counts = null, byte* external = null)
     {
         const int experts = 256, tok = 16;
         int[] cnt = counts ?? Enumerable.Repeat(tok, experts).ToArray();
@@ -74,6 +83,7 @@ internal static unsafe class MultiTokenBench
                 buf.AsSpan().CopyTo(new Span<byte>(w + e * expBytes, (int)expBytes));
             }
             for (long i = 0; i < (long)experts * tok * cols; i++) x[i] = (float)(rng.NextDouble() * 2 - 1);
+            if (external != null) { NativeMemory.AlignedFree(w); w = external; }
             float** outs = stackalloc float*[groups]; byte** ws = stackalloc byte*[groups]; float** ins = stackalloc float*[groups]; int* toks = stackalloc int[groups];
             long off = 0;
             for (int e = 0; e < groups; e++)
@@ -91,7 +101,7 @@ internal static unsafe class MultiTokenBench
             double macs = (double)cnt.Sum() * rows * cols;
             Console.WriteLine($"{name,-50} {best * 1000,8:F2} ms  {macs / best / 1e9,7:F1} GMAC/s");
         }
-        finally { NativeMemory.AlignedFree(w); NativeMemory.AlignedFree(x); NativeMemory.AlignedFree(o); }
+        finally { if (external == null) NativeMemory.AlignedFree(w); NativeMemory.AlignedFree(x); NativeMemory.AlignedFree(o); }
     }
 
     /// <summary>ggml's order: activations quantized once, then 16x16 (row, token) tiles in parallel, one single-token dot each.</summary>
