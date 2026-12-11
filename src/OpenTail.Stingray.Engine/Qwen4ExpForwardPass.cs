@@ -254,10 +254,13 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static class Prof
     {
         public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
-        public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits"];
+        // Stages from FirstSub on are parts of the stages above them ("of which"), not counted in the total.
+        public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits",
+            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts"];
         public static readonly long[] Ticks = new long[Names.Length];
         public static long Tokens, LogitTokens;
         public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
+        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13;
 
         static Prof()
         {
@@ -278,7 +281,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         {
             if (Tokens == 0) return;
             double total = 0;
-            foreach (long t in Ticks) total += System.Diagnostics.Stopwatch.GetElapsedTime(0, t).TotalMilliseconds;
+            for (int i = 0; i < FirstSub; i++) total += System.Diagnostics.Stopwatch.GetElapsedTime(0, Ticks[i]).TotalMilliseconds;
             w.WriteLine($"[q4e-profile] {Tokens} tokens ({LogitTokens} with logits), {total:F0} ms in timed stages, {total / Tokens:F1} ms/token");
             for (int i = 0; i < Names.Length; i++)
             {
@@ -908,6 +911,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     {
         output.Clear();
         if (layer.AttnQ == null || layer.AttnK == null || layer.AttnV == null) return;
+        long qt = Prof.Now();
 
         int totalQDim = _numHeads * _headDim * 2;
         int totalKDim = _numHeadsKv * _headDim;
@@ -980,6 +984,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
         }
 
+        Prof.Add(Prof.QsaProj, ref qt);
         int numTokens = _seq.QsaKeyCache[layerIdx].Count;
         float invSqrtD = 1.0f / MathF.Sqrt(_headDim);
 
@@ -1042,23 +1047,33 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
         }
 
-        Span<float> scores = stackalloc float[numTokens];
+        // Heads run in parallel, each with its own score row and its own output slice; every head computes exactly what
+        // the serial loop did. Score rows live on the heap: a stackalloc of numTokens floats overflows at long context.
         int headsPerKv = _numHeads / _numHeadsKv;
-
-        for (int h = 0; h < _numHeads; h++)
+        EnsureLm(ref _qsaScores, _numHeads * numTokens);
+        var qArr = _qScratch;
+        var outArr = _attnOutScratch;
+        var keys = _seq.QsaKeyCache[layerIdx];
+        var vals = _seq.QsaValCache[layerIdx];
+        var selected = selectedTokenIndices;
+        var scoresAll = _qsaScores!;
+        int headDim = _headDim;
+        Parallel.For(0, _numHeads, s_moeParallel, h =>
         {
+            var scores = scoresAll.AsSpan(h * numTokens, numTokens);
+            var attnOutH = outArr.AsSpan();
             int kvHead = h / headsPerKv;
-            var qh = q.Slice(h * _headDim, _headDim);
+            var qh = qArr.AsSpan(h * headDim, headDim);
 
             for (int t = 0; t < numTokens; t++)
             {
-                if (selectedTokenIndices != null && !selectedTokenIndices.Contains(t))
+                if (selected != null && !selected.Contains(t))
                 {
                     scores[t] = float.NegativeInfinity;
                 }
                 else
                 {
-                    var kt = _seq.QsaKeyCache[layerIdx][t].AsSpan(kvHead * _headDim, _headDim);
+                    var kt = keys[t].AsSpan(kvHead * headDim, headDim);
                     scores[t] = TensorPrimitives.Dot(qh, kt) * invSqrtD;
                 }
             }
@@ -1067,28 +1082,30 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             RowKernels.SoftmaxInPlace(scores);
 
             // Value aggregation
-            var outHead = attnOut.Slice(h * _headDim, _headDim);
+            var outHead = attnOutH.Slice(h * headDim, headDim);
             for (int t = 0; t < numTokens; t++)
             {
                 float weight = scores[t];
                 if (weight <= 0f || float.IsNaN(weight)) continue;
 
-                var vt = _seq.QsaValCache[layerIdx][t].AsSpan(kvHead * _headDim, _headDim);
-                for (int d = 0; d < _headDim; d++)
+                var vt = vals[t].AsSpan(kvHead * headDim, headDim);
+                for (int d = 0; d < headDim; d++)
                 {
                     outHead[d] += vt[d] * weight;
                 }
             }
-        }
+        });
 
         // Apply sigmoid gate to attention output (qwen4exp.cpp:1028)
         Qwen4ExpQsa.ApplyAttentionGate(attnOut, gate);
+        Prof.Add(Prof.QsaAttend, ref qt);
 
         // Output projection
         if (layer.AttnOut != null)
         {
             ProjOut(layer.AttnOut.Value, attnOut, output);
         }
+        Prof.Add(Prof.QsaOut, ref qt);
     }
 
     internal void ExecuteMoe(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output)
@@ -1169,12 +1186,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             ? (int)layer.FfnGateExps!.Value.Info.Dimensions[1]
             : (int)layer.FfnGateUpExps!.Value.Info.Dimensions[1] / 2;
 
+        long rt = Prof.Now();
         Span<float> logits = _routerLogitsScratch.AsSpan(0, numExperts);
         MatVec(router, input, logits);
 
         Span<int> topIdx = _moeTopIdxScratch.AsSpan(0, topK);
         Span<float> topW = _moeTopWScratch.AsSpan(0, topK);
         Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx, topW);
+        Prof.Add(Prof.Router, ref rt);
 
         if (_dumpActive)
         {
@@ -1209,6 +1228,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             ExpertMatVec(downExps, expert, gate, down);
             TensorPrimitives.MultiplyAdd(down, topW[k], output, output);
         }
+        Prof.Add(Prof.Experts, ref rt);
     }
 
     /// <summary>Row-sliced matvec into expert <paramref name="expert"/> of a stacked [in, out, experts] tensor.</summary>
@@ -1456,6 +1476,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private static int Rows(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[1];
     private static int Cols(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[0];
 
+    private float[]? _qsaScores;
     private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
 
     private ReadOnlySpan<float> PrefillLayerMajor(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
