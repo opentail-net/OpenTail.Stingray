@@ -57,12 +57,13 @@ public sealed class OtherEndpointParameterTests
     }
 
     [Fact]
-    public async Task Responses_NonEmptyTools_AndPreviousResponseId_AreRefused_ButAnEmptyToolsArrayIsAccepted()
+    public async Task Responses_NonFunctionTools_AndPreviousResponseId_AreRefused_ButAnEmptyToolsArrayIsAccepted()
     {
         var (client, fake, factory) = Host();
         using var _f = factory; using var _c = client;
 
-        var tools = new[] { new { type = "function", name = "get_weather" } };
+        // Function tools are served since 2026-12-11 (ResponsesToolsTests); other tool types are still refused.
+        var tools = new[] { new { type = "web_search", name = "search" } };
         await AssertRefusedNamingAsync(await client.PostAsJsonAsync("/v1/responses", ResponsesBody(("tools", tools))), "tools");
         await AssertRefusedNamingAsync(await client.PostAsJsonAsync("/v1/responses", ResponsesBody(("previous_response_id", "resp_123"))), "previous_response_id");
         Assert.Equal(0, fake.EnteredCount);

@@ -32,8 +32,7 @@ internal static class RequestParameterValidation
         ?? MaxNewTokens("max_output_tokens", r.MaxOutputTokens)
         ?? Range("temperature", r.Temperature, 0f, 2f)
         ?? Range("top_p", r.TopP, 0f, 1f)
-        ?? (r.Tools is { ValueKind: System.Text.Json.JsonValueKind.Array } tools && tools.GetArrayLength() > 0
-            ? "tools are not supported on /v1/responses: this endpoint answers with text only (use /v1/chat/completions for tool calls)" : null)
+        ?? ResponsesTools.Validate(r)
         ?? (!string.IsNullOrEmpty(r.PreviousResponseId)
             ? "previous_response_id is not supported: /v1/responses is stateless here, send the whole conversation in 'input'" : null);
 

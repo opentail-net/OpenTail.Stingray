@@ -102,6 +102,13 @@ public static class ResponsesEndpoints
 
         metrics.RecordRequest();
 
+        // Tools, or a conversation that already holds function calls: the chat-completions rendering and tool-call parsing.
+        if (HasTools(req) || HasFunctionItems(req.Input))
+        {
+            await ResponsesTools.HandleAsync(ctx, req, engine, chatTemplate, opts, metrics);
+            return;
+        }
+
         var messages = BuildMessageList(req);
         // Apply the same model-family thinking default as the chat endpoints: Gemma 4 defaults
         // reasoning off (ChatTemplateRenderer.ModelDefaultsThinkingOff), and STINGRAY_NO_THINKING
@@ -255,6 +262,19 @@ public static class ResponsesEndpoints
         }
     }
 
+    private static bool HasTools(ResponsesRequest req) =>
+        req.Tools is { ValueKind: JsonValueKind.Array } t && t.GetArrayLength() > 0;
+
+    private static bool HasFunctionItems(JsonElement? input)
+    {
+        if (input is not { ValueKind: JsonValueKind.Array } items) return false;
+        foreach (var item in items.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out var t)
+                && t.GetString() is "function_call" or "function_call_output")
+                return true;
+        return false;
+    }
+
     private static List<(string role, string content)> BuildMessageList(ResponsesRequest req)
     {
         var list = new List<(string, string)>();
@@ -306,7 +326,7 @@ public static class ResponsesEndpoints
     }
 
     /// <summary>A 400 with the same error body the chat endpoints send (the flat type and message fields plus the nested error object), so a client can read why.</summary>
-    private static Task WriteBadRequestAsync(HttpContext ctx, string message)
+    internal static Task WriteBadRequestAsync(HttpContext ctx, string message)
         => WriteErrorResponseAsync(ctx, 400, "invalid_request_error", message);
 
     private static async Task WriteErrorResponseAsync(HttpContext ctx, int status, string type, string message, string? code = null)
@@ -319,7 +339,7 @@ public static class ResponsesEndpoints
     }
 
     /// <summary>A28: a prompt past the context window, as a 400 with OpenAI's <c>context_length_exceeded</c> code.</summary>
-    private static Task WriteContextLimitAsync(HttpContext ctx, ContextLimitExceededException ex)
+    internal static Task WriteContextLimitAsync(HttpContext ctx, ContextLimitExceededException ex)
         => WriteErrorResponseAsync(ctx, ContextLimitRefusal.StatusCode, ContextLimitRefusal.ErrorType, ContextLimitRefusal.Message(ex), ContextLimitRefusal.ErrorCode);
 
     /// <summary>
@@ -368,7 +388,7 @@ public static class ResponsesEndpoints
         }
     }
 
-    private static async Task WriteEvent(HttpResponse response, string eventType, string data)
+    internal static async Task WriteEvent(HttpResponse response, string eventType, string data)
     {
         await response.WriteAsync($"event: {eventType}\ndata: {data}\n\n",
             response.HttpContext.RequestAborted);
@@ -388,7 +408,9 @@ public sealed record ResponsesRequest(
     bool? Stream,
     [property: System.Text.Json.Serialization.JsonPropertyName("opentail_timing")] bool? OpentailTiming = null,
     [property: System.Text.Json.Serialization.JsonPropertyName("tools")] JsonElement? Tools = null,
-    [property: System.Text.Json.Serialization.JsonPropertyName("previous_response_id")] string? PreviousResponseId = null);
+    [property: System.Text.Json.Serialization.JsonPropertyName("previous_response_id")] string? PreviousResponseId = null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("tool_choice")] JsonElement? ToolChoice = null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("reasoning")] JsonElement? Reasoning = null);
 
 public sealed record RespObject(
     string Id,
@@ -403,8 +425,17 @@ public sealed record RespObject(
 public sealed record RespOutputItem(
     string Id,
     string Type,
-    string Role,
-    RespContentPart[] Content);
+    string? Role,
+    RespContentPart[]? Content,
+    // function_call items (tool calls): call_id, name, JSON arguments, status
+    [property: System.Text.Json.Serialization.JsonPropertyName("call_id")] string? CallId = null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("name")] string? Name = null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("arguments")] string? Arguments = null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("status")] string? Status = null);
+
+public sealed record RespFunctionCallArgumentsDeltaEvent(string Type, string ItemId, int OutputIndex, string Delta);
+
+public sealed record RespFunctionCallArgumentsDoneEvent(string Type, string ItemId, int OutputIndex, string Arguments);
 
 public sealed record RespContentPart(string Type, string Text);
 

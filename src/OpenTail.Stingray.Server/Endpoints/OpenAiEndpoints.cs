@@ -1106,7 +1106,7 @@ public static class OpenAiEndpoints
     /// arrive as a <c>tool_calls</c> array, and tool results arrive as a separate
     /// <c>role:"tool"</c> message with <c>tool_call_id</c>.
     /// </summary>
-    private static (List<Dictionary<string, object?>> messages, List<object?>? tools)
+    internal static (List<Dictionary<string, object?>> messages, List<object?>? tools)
         BuildRichMessageList(ChatCompletionRequest req, IToolCallAdapter adapter, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking,
             bool nativeReasoning = false, bool objectArguments = false)
     {

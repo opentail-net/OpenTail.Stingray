@@ -279,3 +279,16 @@ image is made. Tests: `OtherEndpointParameterTests` (missing/unsupported model, 
 - [ ] Live check with `F:\_models\sd_xl_turbo_1.0_fp16.safetensors` next to Qwen4 (needs the PC).
 - [ ] Other families (Z-Image, FLUX) through the same route.
 
+## J. Client compatibility (2026-12-11, AFK)
+
+- [x] `reasoning_effort` values the template does not accept: Qwen4's template raises on anything but xhigh, high,
+  low and off, so clients sending "medium" (OpenAI's default), "minimal" or "none" failed every request. The renderer
+  probes the accepted set per template and maps other values to the nearest (none/minimal to off, medium to high).
+  `ReasoningEffortNormalizationTests`.
+- [x] Function tools on `/v1/responses` (OpenAI's Responses API, used by the Agents SDK and newer clients): it refused
+  tools. `ResponsesTools` turns input items (messages, function_call, function_call_output) into the chat messages the
+  server renders and returns calls as `function_call` items (typed arguments, validated, 422 on an invalid call);
+  `tool_choice` auto/none; `reasoning.effort` mapped as above. Streaming sends each finished item's events at the end.
+  `ResponsesToolsTests`; the protocol corpus row now refuses a non-function tool.
+- [ ] Live check of both against Qwen4 (needs the PC).
+
