@@ -252,7 +252,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         _hcXn ??= new float[_hcDim];
         _hcGate ??= new float[_hcDim];
         _hcRound ??= new float[_hcDim];
-        _hcLo ??= new float[_hcLowRank];
+        _hcLo ??= new float[_hcLowRank + _hc]; // + hc: room for the fused inject rows (MixStored)
         var injRef = inj.GetValueOrDefault();
         Qwen4ExpGatedResidual.MixStored(res, AsFloatSpan(norm),
             down!.Value.DataPtr, down.Value.DType, up!.Value.DataPtr, up.Value.DType,

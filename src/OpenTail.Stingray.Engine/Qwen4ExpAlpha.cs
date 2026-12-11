@@ -424,7 +424,20 @@ public static class Qwen4ExpGatedResidual
         int hcDim = hc * embedDim;
         GroupedNorm(x, wNorm, xn, hc, embedDim, eps);
 
-        StoredMatVec(down, downType, xn, lo.Slice(0, hcLowRank), hcLowRank, hcDim, rounded);
+        // The newer layout stores [down ; inject] rows in one tensor. When inject directly follows down, one matvec over
+        // hcLowRank + hc rows replaces a parallel 256-row one plus a serial 4-row one that quantised xn a second time.
+        // Each row's dot is unchanged. lo must then hold hcLowRank + hc floats.
+        bool fused = inj != null && !inject.IsEmpty && injType == downType && lo.Length >= hcLowRank + hc
+            && inj == down + (long)hcLowRank * StoredRowBytes(downType, hcDim);
+        if (fused)
+        {
+            StoredMatVec(down, downType, xn, lo.Slice(0, hcLowRank + hc), hcLowRank + hc, hcDim, rounded);
+            lo.Slice(hcLowRank, hc).CopyTo(inject);
+        }
+        else
+        {
+            StoredMatVec(down, downType, xn, lo.Slice(0, hcLowRank), hcLowRank, hcDim, rounded);
+        }
         float invHc = 1.0f / hc;
         ScaledSiluInPlace(lo.Slice(0, hcLowRank), invHc);
 
@@ -432,9 +445,11 @@ public static class Qwen4ExpGatedResidual
         if (mixed.Length > embedDim) mixed.Slice(embedDim).Clear();
         GatedCollapse(xn, gate, mixed, hc, embedDim, invHc);
 
-        if (inj != null && !inject.IsEmpty)
+        if (!fused && inj != null && !inject.IsEmpty)
             StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
     }
+
+    private static int StoredRowBytes(DType type, int cols) => type == DType.BFloat16 ? cols * 2 : cols / 32 * 34;
 
     /// <summary>
     /// <see cref="MixStored"/> for <paramref name="tokens"/> tokens at once, bit-identical to calling it per token: the

@@ -193,6 +193,19 @@ public class Qwen4ExpAlphaTests
                 new float[hcDim], new float[hcLowRank], new float[hcDim], new float[hcDim]);
         }
 
+        // With room for the inject rows in lo, MixStored fuses down and inject into one matvec: must be bit-identical.
+        float[] mixedF = new float[embedDim], injectF = new float[hc];
+        fixed (byte* pd = downQ, pu = upQ)
+        {
+            Qwen4ExpGatedResidual.MixStored(x, wNorm, pd, dt, pu, dt, pd + (long)hcLowRank * downRowBytes, dt,
+                mixedF, injectF, hc, embedDim, hcLowRank, 1e-6f,
+                new float[hcDim], new float[hcLowRank + hc], new float[hcDim], new float[hcDim]);
+        }
+        for (int i = 0; i < embedDim; i++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(mixed[i]), BitConverter.SingleToInt32Bits(mixedF[i]));
+        for (int c = 0; c < hc; c++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(inject[c]), BitConverter.SingleToInt32Bits(injectF[c]));
+
         double num = 0, den = 0;
         for (int i = 0; i < embedDim; i++) { num += Math.Pow(mixed[i] - mixedRef[i], 2); den += Math.Pow(mixedRef[i], 2); }
         Assert.True(Math.Sqrt(num / den) < 1e-2, $"mixed relRMS {Math.Sqrt(num / den):E3}");
