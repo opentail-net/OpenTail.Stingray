@@ -1,0 +1,156 @@
+# Qwen4-35B-A3B: remaining speed levers against llama.cpp (plan, 2026-12-11)
+
+Owner request (2026-12-11): "make a plan for the remaining levers, so we know how to address those properly".
+Model: bartowski Qwen4-35B-A3B Q4_K_M (`qwen4exp`), CPU, `-t 12`, Ryzen 7 5700G, AVX2. Reference: llama.cpp at
+`-t 12` (llama-server / llama-bench). History and finished work: [2026-12-10-qwen4-cpu-performance-plan.md](2026-12-10-qwen4-cpu-performance-plan.md).
+
+## Where we stand (measured 2026-12-11, CLI, quiet machine unless noted)
+
+| Case | Stingray | llama.cpp | Ratio |
+|---|---|---|---|
+| Prompt reading, 620 tokens | 47.4-47.7 tok/s | 59.9 | 0.80x |
+| Prompt reading, 8,200 tokens | 50.8 | 52.4 | 0.97x |
+| Prompt reading, 33,100 tokens | 45.0 | 38.9 | 1.16x |
+| Decode, short context | 9.5-9.9 | 10.4 | 0.91-0.95x |
+| Decode at 8.2k | 8.4-8.5 | 9.8 | 0.86x |
+| Decode at 33k | 8.1 (with lever C1) | 9.0 | 0.90x |
+
+llama.cpp figures were taken earlier the same day, not interleaved; this machine drifts about 10% over a day.
+
+Prompt profile at 8,200 tokens (`STINGRAY_Q4E_PROFILE=1`, ms per prompt token, total about 20 after the QSA fix):
+routed experts 7.5 (gate+up 4.4, down 2.2), GDN mixer 5.9, QSA mixer about 3 at 8k, HC mix 2.9, PLE 1.7,
+shared expert 0.9, router 0.24. llama.cpp per-op at 512 tokens (section-by-section table in the history plan):
+routed experts ~3.7, HC mix ~2, GDN recurrence 0.55, shared 0.62, router 0.09.
+
+Decode profile (older, about 105 ms per token at the time; re-profile is step 0.2): routed experts 23-26, GDN 31,
+HC mix 14.4, logits 10.7, QSA 10, shared 4.
+
+## Contracts this must satisfy
+
+- **Bit-identical by default.** Every default-on change keeps the CLI text md5 unchanged on the baselines below and
+  passes all `Qwen4Exp*` Core test classes. A change that alters numerics ships as a setting, default off, with a
+  perplexity number against llama.cpp (4.70) recorded before any default change (owner rule 2026-12-10: owner
+  decisions become settings with my default).
+- **`MultiTokenMatVec`** (`MatVec`, `MatVecGroups`, `MatVecMany`, `MatVecQ4KQ8K`): each token's output is bit-identical
+  to the single-token kernel (`SimdKernels.DotQ4K_Q8KS` and friends). The unit tests pin this; a new tile must be
+  added to them.
+- **`IForwardPass` MTP members** (`MtpForward`, `PrefillMtp`, `BatchVerify`, `RestoreBatchSnapshot`,
+  `MaxBatchVerifyTokens` = 8 on Qwen4, `MtpAutoEligible`): `MtpDecoder` relies on BatchVerify returning the logits
+  after each token and on RestoreBatchSnapshot rewinding GDN and QSA state to any length inside the block.
+  `Qwen4ExpSpeculativeLosslessTests` pins greedy MTP output = plain output.
+- **`Qwen4ExpQsa.SelectTopKPools`**: picks exactly the set `SelectTopKPoolsBySelectionSort` picks (theory test).
+- **Environment switches**: every new `STINGRAY_*` name goes into `KnownEnvironmentVariables`,
+  `EnvironmentVariableClasses` and `docs/reference/env-var-inventory.md` in the same commit (the inventory test fails
+  otherwise).
+- **Measurement method**: interleaved A/B on a quiet machine (owner not on the PC), at least 2 runs per side,
+  `scratchpad/perf/pf.sh <tag> <runs> <prompt> <ngen>`; keep a change only if measurably better (CLAUDE.md rule 7).
+  md5 baselines: `prompt.txt -n 128` a69d6308, `long.txt -n 8` 2ac83115, `hay-8k.txt -n 32` fdc74b40,
+  `hay-32k.txt -n 32` 539fa2aa.
+
+## Order and why
+
+C (finish) -> F (minutes) -> A (largest prompt gap, and gates B) -> B (the only lever that could put decode ahead) ->
+D, E (small, independent) as filler between long runs.
+
+## 0. Before starting
+
+- [x] 0.1 Commit lever C1 (parallel decode scoring; measured 7.3 -> 8.1 tok/s at 33k, md5 unchanged), after the
+  Qwen4 test classes pass.
+- [ ] 0.2 Re-profile decode on the current build (39-token prompt, 200 generated, `STINGRAY_Q4E_PROFILE=1`), so A, B
+  and E start from current numbers, not the older 105 ms breakdown.
+
+## A. Routed experts at small batches (prompt reading; gates MTP)
+
+Why: the largest prompt-reading gap (7.5 against ~3.7 ms per token). With 8 of 256 experts per token, a 512-token
+chunk gives most experts 1-16 tokens, and our Q4_K x Q8KS kernel drops to 56 G multiply-adds/s at 4 tokens
+(against 79-105 at 128). The same weakness makes MTP's 2-4-token verify cost nearly as much as 2-4 single steps.
+
+- [ ] A1 Bench by tokens per expert: `kernel-bench-cs mt-matvec` with `MT_GGUF` (real mmapped expert weights) at 1, 2,
+  4, 8, 16, 32 tokens, Q4_K gate and Q6_K up/down, plus the real routing histogram of one layer. Output: a table of
+  G/s per token count. Why: says whether the loss is in the kernel at small batches or around the call.
+- [ ] A2 In-model split: the existing sub-timers (`.. ex gate/up`, `.. ex down`, gather, scatter, combine) at 620 and
+  8k tokens against the A1 kernel time for the same counts. Why: the 2026-12-11 notes found about 25 ms per layer
+  per 512 tokens outside the kernels before the buffer reuse; check what is left.
+- [ ] A3 Bit-identical small-batch tile: two weight rows times 4 tokens per pass (`DotQ4K_Q8KS_2Row` exists for one
+  token, `_4In` for one row). Each output must equal `DotQ4K_Q8KS` for its row and token, so the unit-test pattern of
+  the existing tiles applies. Why: halves the activation loads and reuses the unpacked scales across rows. Keep only
+  if A1's bench and an interleaved 620-token A/B both improve.
+- [ ] A4 Expert scheduling: order the expert calls largest-first and split a large expert's tokens across threads, so
+  the 1-136-token skew does not leave threads idle at the end of a layer. Bit-identical (per-token results do not
+  depend on grouping). Why: A1's histogram shows the skew; measure idle time with the sub-timers.
+- [ ] A5 Repacked Q4_K (owner said "do that", 2026-12-11; built as a setting, default off): interleave 8 rows of Q4_K
+  at load into ggml's q4_K 8x8 layout and port its AVX2 gemm/gemv (llama.cpp `ggml-cpu/repack.cpp`, MIT; record the
+  revision). Setting `STINGRAY_Q4E_Q4K_REPACK=1` (registered as experimental). Memory: the weights are a read-only
+  mapping of the file, so repacking needs either a second copy of the routed gate tensors (about 1/3 of the 21 GB
+  file) or a copy-on-write mapping whose repacked pages replace the file pages (no net growth, but they become private
+  memory the OS can no longer drop and re-read). The owner discarded copy-based expert residency on 2026-11-09 for
+  its duplicate memory, so which of the two is acceptable is an owner question before A5 starts. Gate for a default change: prompt speed better
+  in interleaved A/B, perplexity within 0.01 of the Q8KS default, owner agrees.
+- Done when: routed experts below 5 ms per prompt token at 620 tokens, or A1-A5 measured and recorded.
+
+## B. MTP self-speculative decoding (decode)
+
+Why: the file ships an MTP draft head. Measured 2026-12-11: greedy output identical, 68% of drafts accepted, but
+7.9-8.0 against 9.3-9.4 tok/s plain, so Auto leaves it off. At 68% acceptance with one draft per step, a verify step
+that cost about one plain step would give roughly 1.3-1.5x; ours costs much more.
+
+- [ ] B1 Profile one MTP step: draft head time, BatchVerify time for 2 and 3 tokens against one plain step, restore
+  time, MTP-cache replay. Output: ms per part. Why: decides whether B waits for A (expert cost of the verify block)
+  or has its own problem (snapshot ring, head cost).
+- [ ] B2 BatchVerify on the layer-major chunk path: run the verify block through the same batched projections and
+  expert grouping as prefill (today's verify may run tokens one by one inside the block; check the code). Bit-identity:
+  the chunk path is already bit-identical to token-by-token, so logits stay equal; `Qwen4ExpSpeculativeLosslessTests`
+  must pass.
+- [ ] B3 Draft depth: 1, 2 and 3 drafts per step, measured on three prompts (code, prose, a tool call), since
+  acceptance differs by content.
+- [ ] B4 If MTP beats plain on all three prompts in interleaved A/B: turn `MtpAutoEligible` on for qwen4exp by default
+  and keep `STINGRAY_Q4E_MTP_AUTO=0` as the off switch (update its registry class and docs row). If not: record the
+  numbers and leave it off.
+- Done when: B4 decided from data.
+
+## C. Long-context decode
+
+- [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).
+  33k: 7.3 -> 8.1 tok/s, md5 unchanged. 8k: no change (8.5).
+- [ ] C2 Attention over the selected tokens only (about 2,050 of 33k) instead of a softmax over every cached token with
+  the unselected ones at minus infinity. Changes the last bits (the vectorised sum sees fewer zeros), so a setting,
+  default off: `STINGRAY_Q4E_QSA_COMPACT=1`. Measure decode at 33k and max logit difference against the default; then
+  perplexity. Why: removes about 31k wasted exponentials per head, layer and token at 33k.
+- [ ] C3 Reuse the per-token selection mask buffer (a `bool[numTokens]` per token and layer today: 33 KB each at 33k).
+  Bit-identical.
+- Done when: decode at 33k within 10% of llama.cpp (9.0), or C2/C3 measured and recorded.
+
+## D. Small prompt-reading pieces (each bit-identical, each its own A/B)
+
+- [ ] D1 Router (0.24-0.49 against 0.09 ms per token): one batched F32 multiply per chunk instead of one matvec per
+  token, keeping each row's dot in the same order (check that the batched F32 path computes each output exactly as
+  the per-token matvec; if it cannot, drop it).
+- [ ] D2 Shared expert (0.9-1.0 against 0.62): check it uses the multi-token path with the chunk's full token count.
+- [ ] D3 HC mix (2.9 against ~2): profile which of down, inject, collapse dominates at 620 tokens.
+- [ ] D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token.
+
+## E. Decode internals (each bit-identical)
+
+- [ ] E1 From 0.2's profile: the largest non-expert decode stage first (HC mix was 14.4 ms, logits 10.7). Logits:
+  check the output projection dtype and that it runs as one parallel matvec over the full vocabulary.
+- [ ] E2 GDN decode (31 ms, near memory bandwidth at about 1 GB of Q8_0 per token): compare with llama.cpp's bytes per
+  token for the same tensors; if equal, there is no lever.
+
+## F. Settings sweep (minutes)
+
+- [ ] F1 Threads 12, 14, 16 for prompt and decode (llama.cpp reference stays at 12). Record; change the default only
+  with a clear win in interleaved runs.
+- [ ] F2 Prefill chunk `STINGRAY_Q4E_PREFILL_CHUNK` 256 / 512 / 1024 at 620 and 8k tokens.
+
+## Not doing
+
+- Vulkan on the iGPU: shares RAM with the CPU on this machine (CLAUDE.md rule 13).
+- OpenBLAS: never (owner directive).
+- More bit-identical expert-kernel micro-tweaks beyond A3/A4: the 2026-12-11 bench showed ggml's own loop order
+  slower in our code (95 against 160 G/s).
+
+## Owner decisions
+
+- Repacked Q4_K (A5): approved to build ("do that", 2026-12-11); default stays off until the A5 gate is met and the
+  owner agrees. Open: second copy or copy-on-write repack (see A5).
+- Compact attention (C2): built as a setting, default off, for the same reason.

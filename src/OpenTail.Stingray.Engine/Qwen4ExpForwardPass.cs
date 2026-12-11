@@ -1045,7 +1045,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// keys, the top <paramref name="topKPoolCount"/> pools, and the mask over <paramref name="numTokens"/> cached tokens
     /// (the picked pools' tokens and the incomplete tail). Thread-safe: reads the pooled keys, writes only its own buffers.
     /// </summary>
-    private bool[] BuildQsaSelection(List<float[]> pooledKeys, ReadOnlySpan<float> idxQFull, int totalPools, int topKPoolCount, int numTokens)
+    private bool[] BuildQsaSelection(List<float[]> pooledKeys, ReadOnlySpan<float> idxQFull, int totalPools, int topKPoolCount, int numTokens,
+        bool parallelScores = false)
     {
         // Pooled buffers, not stackalloc: they grow with the context (a quarter of a token per entry), about 2 MB at the
         // model's 1M context, past a thread's stack.
@@ -1054,8 +1055,24 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         try
         {
             Span<float> poolScores = poolScoreArray.AsSpan(0, totalPools);
-            for (int p = 0; p < totalPools; p++)
-                poolScores[p] = Qwen4ExpQsa.ComputeBlockScore(idxQFull, pooledKeys[p], _indexerHeadCount, _indexerKeyLength);
+            if (parallelScores && totalPools >= QsaParallelScorePools)
+            {
+                // Decode: one query, many pools. Each score is independent, so splitting the range changes nothing.
+                float[] q = idxQFull.ToArray();
+                int heads = _indexerHeadCount, keyLen = _indexerKeyLength;
+                int parts = Math.Min(Environment.ProcessorCount, (totalPools + QsaParallelScorePools / 2 - 1) / (QsaParallelScorePools / 2));
+                Parallel.For(0, parts, s_moeParallel, part =>
+                {
+                    int from = (int)((long)totalPools * part / parts), to = (int)((long)totalPools * (part + 1) / parts);
+                    for (int p = from; p < to; p++)
+                        poolScoreArray[p] = Qwen4ExpQsa.ComputeBlockScore(q, pooledKeys[p], heads, keyLen);
+                });
+            }
+            else
+            {
+                for (int p = 0; p < totalPools; p++)
+                    poolScores[p] = Qwen4ExpQsa.ComputeBlockScore(idxQFull, pooledKeys[p], _indexerHeadCount, _indexerKeyLength);
+            }
 
             Span<int> selectedPools = selectedArray.AsSpan(0, totalPools);
             int nSelected = Qwen4ExpQsa.SelectTopKPools(poolScores, topKPoolCount, selectedPools);
@@ -1078,6 +1095,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     }
 
     private QsaDeferred? _qsaDefer;
+
+    // Pools from which a single query's indexer scores are split across threads (decode at long context; 2,048 pools
+    // is about 8k tokens). Below it the work is too small to pay for the hand-off.
+    private const int QsaParallelScorePools = 2048;
 
     /// <summary>
     /// The attention of a layer-major chunk: every (token, head) pair in one parallel pass, each exactly as decode computes
@@ -1234,7 +1255,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
             else
             {
-                selectedMask = BuildQsaSelection(_seq.QsaPooledKeys[layerIdx], idxQFull, totalPools, topKPoolCount, numTokens);
+                selectedMask = BuildQsaSelection(_seq.QsaPooledKeys[layerIdx], idxQFull, totalPools, topKPoolCount, numTokens,
+                    parallelScores: true);
             }
         }
 
