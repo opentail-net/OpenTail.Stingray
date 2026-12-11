@@ -1,0 +1,179 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+
+namespace OpenTail.Stingray.Cpu;
+
+/// <summary>
+/// Batched matrix-vector product for T tokens, <c>output[t] = W * input[t]</c>. Every output is
+/// bit-identical to <see cref="SimdKernels.MatVec"/> called once per token, so batched prefill gives
+/// the same result as the token-by-token path. Weight rows are processed in blocks, and each block is
+/// dotted against all tokens while it is still in cache, so the weights are read once per call
+/// instead of once per token.
+/// </summary>
+/// <remarks>Only Q8_0, Q4_K (AVX2 path) and BFloat16 are blocked. Every other dtype, and any call with
+/// at most one token, falls back to the per-token <see cref="SimdKernels.MatVec"/> loop unchanged.</remarks>
+public static unsafe class MultiTokenMatVec
+{
+    /// <summary>Weight rows per block. Even, so Q4_K row pairs start on even rows as in <c>SimdKernels.MatVecQ4K</c>.</summary>
+    private const int RowBlock = 16;
+    private const int MinRowsForParallel = 64;
+
+    /// <summary>
+    /// Computes <c>output[t * rows + r] = dot(weights row r, input row t)</c> for every token <paramref name="tokens"/>.
+    /// <paramref name="output"/> is [tokens][rows] row-major; <paramref name="input"/> is [tokens][cols].
+    /// </summary>
+    /// <param name="parallel">False runs every row block on the calling thread, for callers that parallelise across
+    /// calls (one MoE expert per worker). The results do not depend on it.</param>
+    public static void MatVec(float* output, byte* weights, float* input, int tokens, int rows, int cols, DType dtype, bool parallel = true)
+    {
+        if ((tokens <= 1 && parallel) || !Blockable(dtype, cols))
+        {
+            for (int t = 0; t < tokens; t++)
+                SimdKernels.MatVec(output + (long)t * rows, weights, input + (long)t * cols, rows, cols, dtype);
+            return;
+        }
+
+        int scratchPerToken = dtype switch
+        {
+            DType.Q8_0 => SimdKernels.Q8_0ScratchBytes(cols),
+            DType.Q4_K => SimdKernels.Q8KSScratchBytes(cols),
+            _ => 0,
+        };
+        byte* scratch = null;
+        if (scratchPerToken > 0)
+        {
+            scratch = (byte*)NativeMemory.AlignedAlloc((nuint)((long)tokens * scratchPerToken), 64);
+            if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
+        }
+
+        try
+        {
+            // Quantize each token's activations once, exactly as the per-token kernel does.
+            if (dtype == DType.Q8_0)
+                for (int t = 0; t < tokens; t++)
+                    SimdKernels.QuantizeRowToQ8_0(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
+            else if (dtype == DType.Q4_K)
+                for (int t = 0; t < tokens; t++)
+                    SimdKernels.QuantizeRowToQ8KS(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
+
+            // MatVecQ4K's parallel branch adds bias 0f to an unpaired last row, which maps -0 to +0; the
+            // serial branch does not. Mirror whichever branch the per-token call would take.
+            bool q4ParallelBranch = rows >= MinRowsForParallel
+                && Math.Min(SimdKernels.ParallelOpts.MaxDegreeOfParallelism, (rows + 63) / 64) > 1;
+            int blocks = (rows + RowBlock - 1) / RowBlock;
+
+            if (parallel && rows >= MinRowsForParallel)
+                SimdKernels.KernelFor(0, blocks, b =>
+                    RunBlock(dtype, output, weights, scratch, input, tokens, rows, cols, b, q4ParallelBranch));
+            else
+                for (int b = 0; b < blocks; b++)
+                    RunBlock(dtype, output, weights, scratch, input, tokens, rows, cols, b, q4ParallelBranch);
+        }
+        finally
+        {
+            if (scratch != null) NativeMemory.AlignedFree(scratch);
+        }
+    }
+
+    private static bool Blockable(DType dtype, int cols) => dtype switch
+    {
+        DType.Q8_0 => true,
+        DType.BFloat16 => true,
+        DType.Q4_K => Avx2.IsSupported && Fma.IsSupported && cols >= 256 && !SimdKernels.LegacyDotQ4K,
+        _ => false,
+    };
+
+    private static void RunBlock(DType dtype, float* output, byte* weights, byte* scratch, float* input,
+        int tokens, int rows, int cols, int block, bool q4ParallelBranch)
+    {
+        int r0 = block * RowBlock;
+        int r1 = Math.Min(rows, r0 + RowBlock);
+        switch (dtype)
+        {
+            case DType.Q8_0:
+            {
+                int bpr = (cols / 32) * 34;
+                int stride = SimdKernels.Q8_0ScratchBytes(cols);
+                int t = 0;
+                // Four tokens per pass over a row: DotQ8_0_Q8_0_4In decodes each weight block once and is bit-identical
+                // to DotQ8_0_Q8_0 for every token.
+                for (; t + 4 <= tokens; t += 4)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                    {
+                        SimdKernels.DotQ8_0_Q8_0_4In(weights + (long)r * bpr, s, s + stride, s + 2L * stride, s + 3L * stride, cols,
+                            out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r]);
+                    }
+                }
+                for (; t < tokens; t++)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                        o[r] = SimdKernels.DotQ8_0_Q8_0(weights + (long)r * bpr, s, cols);
+                }
+                break;
+            }
+            case DType.Q4_K:
+            {
+                int bpr = (cols / 256) * 144;
+                int stride = SimdKernels.Q8KSScratchBytes(cols);
+                int t = 0;
+                // Four tokens per pass over a row: DotQ4K_Q8KS_4In is bit-identical to DotQ4K_Q8KS for every token, and so
+                // is DotQ4K_Q8KS_2Row, which MatVecQ4K uses on row pairs.
+                for (; t + 4 <= tokens; t += 4)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                    {
+                        SimdKernels.DotQ4K_Q8KS_4In(weights + (long)r * bpr, s, s + stride, s + 2L * stride, s + 3L * stride, cols,
+                            out float v0, out float v1, out float v2, out float v3);
+                        if (q4ParallelBranch && (rows & 1) == 1 && r == rows - 1)
+                        {
+                            v0 += 0f; v1 += 0f; v2 += 0f; v3 += 0f;
+                        }
+                        o[r] = v0; o[rows + r] = v1; o[2L * rows + r] = v2; o[3L * rows + r] = v3;
+                    }
+                }
+                for (; t < tokens; t++)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    // r0 is a multiple of RowBlock, so pairs start on even rows as in MatVecQ4K.
+                    for (int r = r0; r < r1; r += 2)
+                    {
+                        if (r + 1 < rows)
+                        {
+                            SimdKernels.DotQ4K_Q8KS_2Row(weights + (long)r * bpr, weights + (long)(r + 1) * bpr,
+                                s, cols, out float o0, out float o1);
+                            o[r] = o0;
+                            o[r + 1] = o1;
+                        }
+                        else
+                        {
+                            float v = SimdKernels.DotQ4K_Q8KS(weights + (long)r * bpr, s, cols);
+                            o[r] = q4ParallelBranch ? v + 0f : v;
+                        }
+                    }
+                }
+                break;
+            }
+            case DType.BFloat16:
+            {
+                for (int t = 0; t < tokens; t++)
+                {
+                    float* x = input + (long)t * cols;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                        o[r] = SimdKernels.DotBF16((ushort*)(weights + (long)r * cols * 2), x, cols);
+                }
+                break;
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(dtype), dtype, "Not a blocked dtype.");
+        }
+    }
+}

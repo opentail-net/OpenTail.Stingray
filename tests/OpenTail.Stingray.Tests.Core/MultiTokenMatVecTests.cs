@@ -1,0 +1,115 @@
+using System.Buffers.Binary;
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Cpu;
+
+namespace OpenTail.Stingray.Tests.Core;
+
+/// <summary>
+/// <see cref="MultiTokenMatVec.MatVec"/> must match <see cref="SimdKernels.MatVec"/> called once per
+/// token, bit for bit, for every blocked dtype. Covers the serial and parallel row paths and odd row counts.
+/// </summary>
+public unsafe class MultiTokenMatVecTests
+{
+    public static TheoryData<DType, int, int, int> Cases()
+    {
+        var data = new TheoryData<DType, int, int, int>();
+        foreach (DType dtype in new[] { DType.Q8_0, DType.Q4_K, DType.BFloat16 })
+            foreach (int tokens in new[] { 1, 3, 17 })
+                foreach ((int rows, int cols) in new[] { (1, 256), (7, 256), (64, 2048), (513, 2048) })
+                    data.Add(dtype, tokens, rows, cols);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void MatchesPerTokenMatVecBitForBit(DType dtype, int tokens, int rows, int cols)
+    {
+        var rng = new Random(1000 * (int)dtype + 100 * tokens + 31 * rows + cols);
+        byte[] weights = BuildWeights(dtype, rows, cols, rng);
+        float[] input = new float[tokens * cols];
+        for (int i = 0; i < input.Length; i++) input[i] = Uniform(rng, -2f, 2f);
+
+        float[] expected = new float[tokens * rows];
+        float[] actual = new float[tokens * rows];
+        float[] serial = new float[tokens * rows];
+        fixed (byte* w = weights)
+        fixed (float* x = input)
+        {
+            fixed (float* e = expected)
+                for (int t = 0; t < tokens; t++)
+                    SimdKernels.MatVec(e + (long)t * rows, w, x + (long)t * cols, rows, cols, dtype);
+            fixed (float* a = actual)
+                MultiTokenMatVec.MatVec(a, w, x, tokens, rows, cols, dtype);
+            fixed (float* s = serial)
+                MultiTokenMatVec.MatVec(s, w, x, tokens, rows, cols, dtype, parallel: false);
+        }
+
+        Assert.True(Array.Exists(expected, v => v != 0f),
+            $"{dtype} tokens={tokens} rows={rows} cols={cols}: expected output is all zeros, the comparison would prove nothing");
+        for (int t = 0; t < tokens; t++)
+            for (int r = 0; r < rows; r++)
+            {
+                float e = expected[t * rows + r];
+                float a = actual[t * rows + r];
+                int eb = BitConverter.SingleToInt32Bits(e);
+                int ab = BitConverter.SingleToInt32Bits(a);
+                Assert.True(eb == ab,
+                    $"{dtype} tokens={tokens} rows={rows} cols={cols}: t={t} r={r} per-token MatVec gave {e} (0x{eb:X8}), MultiTokenMatVec gave {a} (0x{ab:X8})");
+                Assert.True(eb == BitConverter.SingleToInt32Bits(serial[t * rows + r]),
+                    $"{dtype} tokens={tokens} rows={rows} cols={cols}: t={t} r={r} parallel: false gave {serial[t * rows + r]}, expected {e}");
+            }
+    }
+
+    private static float Uniform(Random rng, float lo, float hi) => lo + rng.NextSingle() * (hi - lo);
+
+    private static void WriteHalf(byte[] buf, int offset, Half value) =>
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(offset), BitConverter.HalfToUInt16Bits(value));
+
+    private static byte[] BuildWeights(DType dtype, int rows, int cols, Random rng)
+    {
+        switch (dtype)
+        {
+            case DType.Q8_0:
+            {
+                // Block: [d: Half][qs: 32 x int8], 34 bytes per 32 values.
+                int bpr = (cols / 32) * 34;
+                var w = new byte[rows * bpr];
+                for (int r = 0; r < rows; r++)
+                    for (int b = 0; b < cols / 32; b++)
+                    {
+                        int off = r * bpr + b * 34;
+                        WriteHalf(w, off, (Half)Uniform(rng, 0.001f, 0.011f));
+                        rng.NextBytes(w.AsSpan(off + 2, 32));
+                    }
+                return w;
+            }
+            case DType.Q4_K:
+            {
+                // Block: [d: Half][dmin: Half][scales: 12 bytes][qs: 128 bytes], 144 bytes per 256 values.
+                int bpr = (cols / 256) * 144;
+                var w = new byte[rows * bpr];
+                for (int r = 0; r < rows; r++)
+                    for (int b = 0; b < cols / 256; b++)
+                    {
+                        int off = r * bpr + b * 144;
+                        WriteHalf(w, off, (Half)Uniform(rng, 0.001f, 0.01f));
+                        WriteHalf(w, off + 2, (Half)Uniform(rng, 0.001f, 0.01f));
+                        rng.NextBytes(w.AsSpan(off + 4, 140));
+                    }
+                return w;
+            }
+            case DType.BFloat16:
+            {
+                var w = new byte[rows * cols * 2];
+                for (int i = 0; i < rows * cols; i++)
+                {
+                    uint bits = BitConverter.SingleToUInt32Bits(Uniform(rng, -1f, 1f));
+                    BinaryPrimitives.WriteUInt16LittleEndian(w.AsSpan(2 * i), (ushort)(bits >> 16));
+                }
+                return w;
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(dtype), dtype, "Not a blocked dtype.");
+        }
+    }
+}

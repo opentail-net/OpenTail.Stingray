@@ -301,6 +301,28 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         finally { _seq = previous; }
     }
 
+    /// <summary>
+    /// Prefills <paramref name="tokens"/> into <paramref name="sequence"/> (layer-major when possible). Returns the last
+    /// token's logits when <paramref name="wantLogits"/>, otherwise an empty span.
+    /// </summary>
+    public ReadOnlySpan<float> PrefillSequence(IReadOnlyList<int> tokens, int startPos, Qwen4ExpSequenceState sequence, bool wantLogits)
+    {
+        sequence.ThrowIfDisposed();
+        if (tokens.Count == 0) return default;
+        var previous = _seq;
+        _seq = sequence;
+        try
+        {
+            if (CanPrefillLayerMajor(tokens.Count))
+                return PrefillLayerMajor(tokens, startPos, wantLogits);
+            for (int i = 0; i < tokens.Count - 1; i++)
+                ForwardCore(tokens[i], startPos + i, computeLogits: false);
+            var last = ForwardCore(tokens[^1], startPos + tokens.Count - 1, computeLogits: wantLogits);
+            return wantLogits ? last.ToArray() : default;
+        }
+        finally { _seq = previous; }
+    }
+
     private ReadOnlySpan<float> ForwardCore(int token, int position, bool computeLogits)
     {
         _dumpActive = _dumpDir != null && position == _dumpPos;
@@ -602,7 +624,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         int qkvDim = keyDim * 2 + valDim;
 
         Span<float> qkv = stackalloc float[qkvDim];
-        MatVec(layer.AttnQkv.Value, input, qkv);
+        Proj(layer.AttnQkv.Value, input, qkv);
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"linear_attn_qkv_mixed_{layerIdx}.bin"), qkv);
 
         if (_q4eDebug && layerIdx == 0 && position <= 4)
@@ -673,7 +695,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         Span<float> z = stackalloc float[valDim];
         if (layer.AttnGate != null)
         {
-            MatVec(layer.AttnGate.Value, input, z);
+            Proj(layer.AttnGate.Value, input, z);
         }
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"z_{layerIdx}.bin"), z);
 
@@ -702,8 +724,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         // Alpha and Beta projections
         Span<float> alpha = stackalloc float[_ssmDtRank];
         Span<float> beta = stackalloc float[_ssmDtRank];
-        if (layer.SsmAlpha != null) MatVec(layer.SsmAlpha.Value, input, alpha);
-        if (layer.SsmBeta != null) MatVec(layer.SsmBeta.Value, input, beta);
+        if (layer.SsmAlpha != null) Proj(layer.SsmAlpha.Value, input, alpha);
+        if (layer.SsmBeta != null) Proj(layer.SsmBeta.Value, input, beta);
 
         if (_dumpActive)
         {
@@ -774,7 +796,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
             else
             {
-                MatVec(layer.SsmOut.Value, gdnOut, output);
+                ProjOut(layer.SsmOut.Value, gdnOut, output);
             }
         }
     }
@@ -893,7 +915,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
         // Q (interleaved Q + gate), K, V
         Span<float> qFull = _qFullScratch.AsSpan(0, totalQDim);
-        MatVec(layer.AttnQ.Value, input, qFull);
+        Proj(layer.AttnQ.Value, input, qFull);
 
         Span<float> q = _qScratch;
         Span<float> gate = _qGateScratch;
@@ -901,7 +923,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         Qwen4ExpQsa.SplitAndNormQGated(qFull, qNorm, q, gate, _numHeads, _headDim, _eps);
 
         Span<float> k = _kScratch.AsSpan(0, totalKDim);
-        MatVec(layer.AttnK.Value, input, k);
+        Proj(layer.AttnK.Value, input, k);
         var kNorm = AsFloatSpan(layer.AttnKNorm);
         if (!kNorm.IsEmpty)
         {
@@ -920,7 +942,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         Qwen4ExpRope.ApplyImRope(k, position, _numHeadsKv, _headDim, _hp.RopeDimensionSections, _ropeDim, _ropeTheta);
 
         Span<float> v = _vScratch.AsSpan(0, totalVDim);
-        MatVec(layer.AttnV.Value, input, v);
+        Proj(layer.AttnV.Value, input, v);
 
         // Store K and V in cache
         var kCached = k.ToArray();
@@ -932,7 +954,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         if (layer.IndexKProj != null)
         {
             Span<float> rawIdxK = stackalloc float[_indexerKeyLength];
-            MatVec(layer.IndexKProj.Value, input, rawIdxK);
+            Proj(layer.IndexKProj.Value, input, rawIdxK);
             _seq.QsaRawIndexKCache[layerIdx].Add(rawIdxK.ToArray());
 
             // Check if a full pool of kpool tokens has just been completed
@@ -973,7 +995,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
             // Project Indexer Q
             Span<float> idxQFull = stackalloc float[_indexerHeadCount * _indexerKeyLength];
-            MatVec(layer.IndexQProj.Value, input, idxQFull);
+            Proj(layer.IndexQProj.Value, input, idxQFull);
 
             // Norm and RoPE Indexer Q
             var idxQNorm = AsFloatSpan(layer.IndexQNorm);
@@ -1065,7 +1087,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         // Output projection
         if (layer.AttnOut != null)
         {
-            MatVec(layer.AttnOut.Value, attnOut, output);
+            ProjOut(layer.AttnOut.Value, attnOut, output);
         }
     }
 
@@ -1354,9 +1376,380 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     public ReadOnlySpan<float> Prefill(IReadOnlyList<int> tokens, int startPos = 0)
     {
         if (tokens.Count == 0) return default;
+        if (CanPrefillLayerMajor(tokens.Count))
+            return PrefillLayerMajor(tokens, startPos, wantLogits: true);
         for (int i = 0; i < tokens.Count - 1; i++)
             ForwardCore(tokens[i], startPos + i, computeLogits: false);
         return ForwardCore(tokens[^1], startPos + tokens.Count - 1, computeLogits: true).ToArray();
+    }
+
+    // ── Layer-major prefill ────────────────────────────────────────────────────────────────────────────────
+    // A prompt chunk runs one layer at a time. Matmuls whose inputs do not depend on the per-token recurrence (HC mixes,
+    // mixer input projections, mixer output projections, routed and shared experts) run for all tokens of the chunk with
+    // MultiTokenMatVec, which uses the same per-row dot kernels as MatVec, so each weight block is read once per chunk.
+    // The GDN recurrence, QSA cache appends and attention, and PLE stay per token in token order. Each layer only depends
+    // on earlier tokens of the same layer, so the result is bit-identical to Forward token by token.
+
+    // STINGRAY_Q4E_PREFILL_TOKEN=1 keeps prefill token by token (A/B runs).
+    private static readonly bool PrefillTokenByToken = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PREFILL_TOKEN") == "1";
+    private static readonly int PrefillChunk =
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_PREFILL_CHUNK"), out int pc) && pc > 0 ? pc : 128;
+
+    private Dictionary<nint, float[]>? _preProj;   // precomputed input projections, token-major, keyed by weight pointer
+    private Dictionary<nint, float[]>? _deferIn;   // deferred output-projection inputs, token-major
+    private bool[]? _deferUsed;                     // which tokens of the chunk deferred an output projection
+    private int _preT;                              // token of the chunk the mixer is running
+
+    private bool CanPrefillLayerMajor(int count)
+    {
+        if (PrefillTokenByToken || count < 2 || _dumpDir != null || _q4eDebug || PerturbEps != 0f
+            || SsmOutF32Experiment || ExpertF32Experiment)
+            return false;
+        int pleLayers = 0;
+        for (int il = 0; il < _numLayers; il++) if (_tensors.Layers[il].IsPle) pleLayers++;
+        return pleLayers <= 1; // PLE pushes one token per call; more than one PLE layer would reorder the pushes
+    }
+
+    /// <summary>Input projection of a mixer: a precomputed row inside a layer-major chunk, otherwise a matvec.</summary>
+    private void Proj(Qwen4ExpTensorRef w, ReadOnlySpan<float> input, Span<float> output)
+    {
+        if (_preProj != null && _preProj.TryGetValue((nint)w.DataPtr, out var buf))
+        {
+            if (buf.Length != _deferUsed!.Length * output.Length)
+                throw new InvalidOperationException($"qwen4exp prefill: {w.Name} has {Rows(w)} rows but the mixer reads {output.Length}.");
+            buf.AsSpan(_preT * output.Length, output.Length).CopyTo(output);
+            return;
+        }
+        MatVec(w, input, output);
+    }
+
+    /// <summary>Output projection of a mixer: deferred to one multi-token matvec inside a layer-major chunk.</summary>
+    private void ProjOut(Qwen4ExpTensorRef w, ReadOnlySpan<float> input, Span<float> output)
+    {
+        if (_deferIn != null)
+        {
+            if (!_deferIn.TryGetValue((nint)w.DataPtr, out var buf))
+                _deferIn[(nint)w.DataPtr] = buf = new float[_deferUsed!.Length * input.Length];
+            input.CopyTo(buf.AsSpan(_preT * input.Length, input.Length));
+            _deferUsed![_preT] = true;
+            output.Clear();
+            return;
+        }
+        MatVec(w, input, output);
+    }
+
+    /// <summary>
+    /// Multi-token version of <see cref="MatVec(Qwen4ExpTensorRef, ReadOnlySpan{float}, Span{float})"/>, same numerics:
+    /// Q5_K keeps MatVecLlamaNumerics per token, every other type goes through MultiTokenMatVec.
+    /// </summary>
+    private static void DenseMulti(byte* w, DType dtype, float[] input, float[] output, int tokens, int rows, int cols)
+    {
+        fixed (float* pIn = input, pOut = output)
+        {
+            if (dtype == DType.Q5_K)
+                for (int t = 0; t < tokens; t++) MatVecLlamaNumerics(pOut + (long)t * rows, w, pIn + (long)t * cols, rows, cols, dtype);
+            else
+                MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, dtype);
+        }
+    }
+
+    private static int Rows(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[1];
+    private static int Cols(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[0];
+
+    private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
+
+    private ReadOnlySpan<float> PrefillLayerMajor(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
+    {
+        ReadOnlySpan<float> last = default;
+        for (int c0 = 0; c0 < tokens.Count; c0 += PrefillChunk)
+        {
+            int n = Math.Min(PrefillChunk, tokens.Count - c0);
+            bool isLast = c0 + n == tokens.Count;
+            last = PrefillChunkLayerMajor(tokens, c0, n, startPos + c0, wantLogits && isLast);
+        }
+        return last;
+    }
+
+    private ReadOnlySpan<float> PrefillChunkLayerMajor(IReadOnlyList<int> tokens, int offset, int n, int pos0, bool wantLogits)
+    {
+        int E = _embedDim, H = _hcDim;
+        EnsureLm(ref _lmRes, n * H); EnsureLm(ref _lmEmb, n * E); EnsureLm(ref _lmMixed, n * E); EnsureLm(ref _lmInj, n * _hc);
+        EnsureLm(ref _lmBlock, n * E); EnsureLm(ref _lmXn, n * H); EnsureLm(ref _lmLo, n * _hcLowRank);
+        EnsureLm(ref _lmGate, n * H); EnsureLm(ref _lmRound, n * H);
+        float[] res = _lmRes!, emb = _lmEmb!, mixed = _lmMixed!, inj = _lmInj!, block = _lmBlock!;
+
+        if (Prof.On) { Prof.Tokens += n; if (wantLogits) Prof.LogitTokens++; }
+        long pt = Prof.Now();
+
+        _seq.TokensProcessed += n;
+        for (int t = 0; t < n; t++)
+        {
+            var e = emb.AsSpan(t * E, E);
+            EmbedToken(tokens[offset + t], e);
+            for (int c = 0; c < _hc; c++) e.CopyTo(res.AsSpan(t * H + c * E, E));
+        }
+
+        for (int il = 0; il < _numLayers; il++)
+        {
+            var layer = _tensors.Layers[il];
+
+            if (layer.IsPle && layer.PleKey != null && layer.PleValue != null)
+            {
+                for (int t = 0; t < n; t++)
+                {
+                    res.AsSpan(t * H, H).CopyTo(_resHc);
+                    ExecutePle(il, pos0 + t, layer, emb.AsSpan(t * E, E), tokens[offset + t]);
+                    _resHc.AsSpan(0, H).CopyTo(res.AsSpan(t * H, H));
+                }
+            }
+            Prof.Add(Prof.Ple, ref pt);
+
+            HcMixMulti(res, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, mixed, inj, n);
+            Prof.Add(Prof.Mix, ref pt);
+
+            // Mixer: input projections for the whole chunk, the recurrence or attention per token, then the output projection.
+            var pre = new Dictionary<nint, float[]>();
+            void Pre(Qwen4ExpTensorRef? w)
+            {
+                if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
+                var buf = new float[n * Rows(r)];
+                DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r));
+                pre[(nint)r.DataPtr] = buf;
+            }
+            if (layer.IsRecurrent)
+            {
+                if (layer.AttnQkv != null) { Pre(layer.AttnQkv); Pre(layer.AttnGate); Pre(layer.SsmAlpha); Pre(layer.SsmBeta); }
+            }
+            else if (layer.AttnQ != null && layer.AttnK != null && layer.AttnV != null)
+            {
+                Pre(layer.AttnQ); Pre(layer.AttnK); Pre(layer.AttnV); Pre(layer.IndexKProj); Pre(layer.IndexQProj);
+            }
+
+            _preProj = pre;
+            _deferIn = new Dictionary<nint, float[]>();
+            _deferUsed = new bool[n];
+            try
+            {
+                for (int t = 0; t < n; t++)
+                {
+                    _preT = t;
+                    var mt = mixed.AsSpan(t * E, E);
+                    var bt = block.AsSpan(t * E, E);
+                    if (layer.IsRecurrent) ExecuteGdnMixer(il, layer, mt, bt, pos0 + t);
+                    else ExecuteQsaMixer(il, layer, mt, pos0 + t, bt);
+                }
+            }
+            finally
+            {
+                _preProj = null;
+            }
+            var deferIn = _deferIn; var used = _deferUsed;
+            _deferIn = null; _deferUsed = null;
+            Qwen4ExpTensorRef? outW = layer.IsRecurrent ? layer.SsmOut : layer.AttnOut;
+            if (outW is { } ow && deferIn.TryGetValue((nint)ow.DataPtr, out var outIn))
+            {
+                var outBuf = new float[n * E];
+                DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow));
+                for (int t = 0; t < n; t++)
+                    if (used[t]) outBuf.AsSpan(t * E, E).CopyTo(block.AsSpan(t * E, E));
+            }
+            Prof.Add(layer.IsRecurrent ? Prof.Gdn : Prof.Qsa, ref pt);
+
+            for (int t = 0; t < n; t++)
+                Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * _hc, _hc), _hc, E);
+            Prof.Add(Prof.Combine, ref pt);
+
+            HcMixMulti(res, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, mixed, inj, n);
+            Prof.Add(Prof.Mix, ref pt);
+
+            ExecuteMoeMulti(layer, mixed, block, n);
+            pt = Prof.Now();
+
+            for (int t = 0; t < n; t++)
+                Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * _hc, _hc), _hc, E);
+            Prof.Add(Prof.Combine, ref pt);
+        }
+
+        if (_mtpHead != null)
+        {
+            for (int t = 0; t < n; t++)
+            {
+                res.AsSpan(t * H, H).CopyTo(_resHc);
+                RecordMtpHistory(pos0 + t);
+            }
+        }
+
+        // The sequence continues from the last token's residual, as after Forward.
+        res.AsSpan((n - 1) * H, H).CopyTo(_resHc);
+        if (!wantLogits) return default;
+
+        pt = Prof.Now();
+        HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
+        Prof.Add(Prof.Head, ref pt);
+        ComputeLogits(_mixed, _logits);
+        Prof.Add(Prof.Logits, ref pt);
+        return _logits.ToArray();
+    }
+
+    private static void EnsureLm(ref float[]? buf, int size)
+    {
+        if (buf == null || buf.Length < size) buf = new float[size];
+    }
+
+    /// <summary>HC mix for every token of a chunk: <see cref="Qwen4ExpGatedResidual.MixStoredMulti"/> where HcMix would use MixStored.</summary>
+    private void HcMixMulti(float[] res, Qwen4ExpTensorRef? norm, Qwen4ExpTensorRef? down, Qwen4ExpTensorRef? up,
+        Qwen4ExpTensorRef? injW, float[] mixed, float[] inject, int n)
+    {
+        int E = _embedDim, H = _hcDim;
+        bool stored = !HcF32 && down is { } d && up is { } u
+            && Qwen4ExpGatedResidual.IsStoredMixType(d.DType) && Qwen4ExpGatedResidual.IsStoredMixType(u.DType)
+            && (injW is not { } i || Qwen4ExpGatedResidual.IsStoredMixType(i.DType));
+        if (!stored)
+        {
+            for (int t = 0; t < n; t++)
+                HcMix(res.AsSpan(t * H, H), norm, down, up, injW, mixed.AsSpan(t * E, E),
+                    injW is null ? Span<float>.Empty : inject.AsSpan(t * _hc, _hc));
+            return;
+        }
+        var injRef = injW.GetValueOrDefault();
+        Qwen4ExpGatedResidual.MixStoredMulti(res, AsFloatSpan(norm),
+            down!.Value.DataPtr, down.Value.DType, up!.Value.DataPtr, up.Value.DType,
+            injW is null ? null : injRef.DataPtr, injW is null ? DType.Float32 : injRef.DType,
+            mixed, injW is null ? null : inject, n, _hc, E, _hcLowRank, _eps, _lmXn!, _lmLo!, _lmGate!, _lmRound!);
+    }
+
+    /// <summary>
+    /// <see cref="ExecuteMoe"/> for every token of a chunk, bit-identical to it per token: routing per token, each used
+    /// expert's gate/up/down run once for the tokens routed to it, and each token's expert outputs added in top-k order.
+    /// </summary>
+    private void ExecuteMoeMulti(Qwen4ExpLayerTensors layer, float[] input, float[] output, int n)
+    {
+        int E = _embedDim;
+        long pt = Prof.Now();
+        Array.Clear(output, 0, n * E);
+
+        if (_hp.ExpertCount > 0)
+        {
+            if (layer.FfnGateInp is not { } router || layer.FfnDownExps is not { } downExps)
+                throw new InvalidOperationException($"qwen4exp layer {layer.LayerIndex}: routed expert tensors are missing.");
+            bool hasSeparate = layer.FfnGateExps is not null && layer.FfnUpExps is not null;
+            if (!hasSeparate && layer.FfnGateUpExps is null)
+                throw new InvalidOperationException($"qwen4exp layer {layer.LayerIndex}: no gate/up expert tensors.");
+
+            int numExperts = _hp.ExpertCount;
+            int topK = Math.Min(_hp.ExpertUsedCount, numExperts);
+            int interDim = hasSeparate
+                ? (int)layer.FfnGateExps!.Value.Info.Dimensions[1]
+                : (int)layer.FfnGateUpExps!.Value.Info.Dimensions[1] / 2;
+
+            var topIdx = new int[n * topK];
+            var topW = new float[n * topK];
+            Span<float> logits = _routerLogitsScratch.AsSpan(0, numExperts);
+            for (int t = 0; t < n; t++)
+            {
+                MatVec(router, input.AsSpan(t * E, E), logits);
+                Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK));
+            }
+
+            // Bucket (token, slot) pairs by expert, in token order.
+            var count = new int[numExperts + 1];
+            for (int p = 0; p < n * topK; p++) count[topIdx[p] + 1]++;
+            for (int x = 0; x < numExperts; x++) count[x + 1] += count[x];
+            var pairOf = new int[n * topK];
+            var fill = (int[])count.Clone();
+            for (int p = 0; p < n * topK; p++) pairOf[fill[topIdx[p]]++] = p;
+
+            // Experts run in parallel, each one's matvecs on its own worker. With a few tokens per expert, one fork/join per
+            // small matvec cost more than the work (the same finding as MoeBatchedExperts). Each expert computes exactly what
+            // it would serially and writes disjoint rows of downOut, so results are unchanged.
+            var downOut = new float[n * topK * E];
+            var usedExperts = new List<int>();
+            int maxCnt = 0;
+            for (int x = 0; x < numExperts; x++)
+            {
+                int cnt = count[x + 1] - count[x];
+                if (cnt == 0) continue;
+                usedExperts.Add(x);
+                maxCnt = Math.Max(maxCnt, cnt);
+            }
+            var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
+            var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
+            int upOffset = hasSeparate ? 0 : interDim;
+            Parallel.For(0, usedExperts.Count, s_moeParallel,
+                () => (gathered: new float[maxCnt * E], gate: new float[maxCnt * interDim], up: new float[maxCnt * interDim], down: new float[maxCnt * E]),
+                (ui, _, buf) =>
+                {
+                    int x = usedExperts[ui];
+                    int p0 = count[x], cnt = count[x + 1] - p0;
+                    for (int i = 0; i < cnt; i++)
+                        input.AsSpan(pairOf[p0 + i] / topK * E, E).CopyTo(buf.gathered.AsSpan(i * E, E));
+                    ExpertMulti(gateW, x, 0, buf.gathered, buf.gate, cnt, interDim, parallel: false);
+                    ExpertMulti(upW, x, upOffset, buf.gathered, buf.up, cnt, interDim, parallel: false);
+                    for (int i = 0; i < cnt * interDim; i++)
+                    {
+                        float g = buf.gate[i];
+                        buf.gate[i] = (g / (1.0f + MathF.Exp(-g))) * buf.up[i];
+                    }
+                    ExpertMulti(downExps, x, 0, buf.gate, buf.down, cnt, E, parallel: false);
+                    for (int i = 0; i < cnt; i++)
+                        buf.down.AsSpan(i * E, E).CopyTo(downOut.AsSpan(pairOf[p0 + i] * E, E));
+                    return buf;
+                },
+                _ => { });
+
+            for (int t = 0; t < n; t++)
+            {
+                var o = output.AsSpan(t * E, E);
+                for (int k = 0; k < topK; k++)
+                    TensorPrimitives.MultiplyAdd(downOut.AsSpan((t * topK + k) * E, E), topW[t * topK + k], o, o);
+            }
+        }
+        Prof.Add(Prof.Routed, ref pt);
+
+        if (layer.FfnGateShexp != null && layer.FfnUpShexp != null && layer.FfnDownShexp != null)
+        {
+            var gW = layer.FfnGateShexp.Value; var uW = layer.FfnUpShexp.Value; var dW = layer.FfnDownShexp.Value;
+            int shExpDim = (int)dW.Info.Dimensions[0];
+            var shGate = new float[n * shExpDim];
+            var shUp = new float[n * shExpDim];
+            var shOut = new float[n * E];
+            DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E);
+            DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E);
+            for (int i = 0; i < n * shExpDim; i++)
+            {
+                float g = shGate[i];
+                float sig = 1.0f / (1.0f + MathF.Exp(-g));
+                shGate[i] = (g * sig) * shUp[i];
+            }
+            DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim);
+            var wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp) : ReadOnlySpan<float>.Empty;
+            for (int t = 0; t < n; t++)
+            {
+                var so = shOut.AsSpan(t * E, E);
+                if (layer.FfnGateInpShexp != null)
+                {
+                    float dot = TensorPrimitives.Dot(wShexp, input.AsSpan(t * E, E));
+                    float scale = 1.0f / (1.0f + MathF.Exp(-dot));
+                    TensorPrimitives.Multiply(so, scale, so);
+                }
+                var o = output.AsSpan(t * E, E);
+                TensorPrimitives.Add(o, so, o);
+            }
+        }
+        Prof.Add(Prof.Shared, ref pt);
+    }
+
+    /// <summary>Multi-token <see cref="ExpertMatVec"/>: rows [rowOffset, rowOffset + outDim) of expert <paramref name="expert"/>.</summary>
+    private static readonly ParallelOptions s_moeParallel = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
+
+    private static void ExpertMulti(Qwen4ExpTensorRef tensor, int expert, int rowOffset, float[] input, float[] output, int tokens, int outDim, bool parallel = true)
+    {
+        int inDim = (int)tensor.Info.Dimensions[0];
+        int totalRows = (int)tensor.Info.Dimensions[1];
+        long bytesPerRow = (long)(inDim / DTypeInfo.BlockSize(tensor.DType)) * DTypeInfo.BytesPerBlock(tensor.DType);
+        byte* expertPtr = tensor.DataPtr + ((long)expert * totalRows + rowOffset) * bytesPerRow;
+        fixed (float* pIn = input, pOut = output)
+            MultiTokenMatVec.MatVec(pOut, expertPtr, pIn, tokens, outDim, inDim, tensor.DType, parallel);
     }
 
     public void TruncateTo(int length)

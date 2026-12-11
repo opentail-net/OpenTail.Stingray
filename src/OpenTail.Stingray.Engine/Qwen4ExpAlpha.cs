@@ -426,14 +426,58 @@ public static class Qwen4ExpGatedResidual
 
         StoredMatVec(down, downType, xn, lo.Slice(0, hcLowRank), hcLowRank, hcDim, rounded);
         float invHc = 1.0f / hc;
-        for (int r = 0; r < hcLowRank; r++)
+        ScaledSiluInPlace(lo.Slice(0, hcLowRank), invHc);
+
+        StoredMatVec(up, upType, lo.Slice(0, hcLowRank), gate.Slice(0, hcDim), hcDim, hcLowRank, rounded);
+        if (mixed.Length > embedDim) mixed.Slice(embedDim).Clear();
+        GatedCollapse(xn, gate, mixed, hc, embedDim, invHc);
+
+        if (inj != null && !inject.IsEmpty)
+            StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
+    }
+
+    /// <summary>
+    /// <see cref="MixStored"/> for <paramref name="tokens"/> tokens at once, bit-identical to calling it per token: the
+    /// same activation rounding and the same per-row dot kernels (<see cref="MultiTokenMatVec"/>), each weight block read
+    /// once for all tokens. Buffers are token-major: x, xn, gate and rounded hold tokens*hc*embedDim, lo tokens*hcLowRank,
+    /// mixed tokens*embedDim, inject tokens*hc.
+    /// </summary>
+    public static unsafe void MixStoredMulti(
+        float[] x, ReadOnlySpan<float> wNorm,
+        byte* down, DType downType, byte* up, DType upType, byte* inj, DType injType,
+        float[] mixed, float[]? inject, int tokens, int hc, int embedDim, int hcLowRank, float eps,
+        float[] xn, float[] lo, float[] gate, float[] rounded)
+    {
+        int hcDim = hc * embedDim;
+        for (int t = 0; t < tokens; t++)
+            GroupedNorm(x.AsSpan(t * hcDim, hcDim), wNorm, xn.AsSpan(t * hcDim, hcDim), hc, embedDim, eps);
+
+        StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded);
+        float invHc = 1.0f / hc;
+        for (int t = 0; t < tokens; t++)
+            ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc);
+
+        StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
+        for (int t = 0; t < tokens; t++)
+            GatedCollapse(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc);
+
+        if (inj != null && inject != null)
+            StoredMatVecMulti(inj, injType, xn, inject, tokens, hc, hcDim, rounded);
+    }
+
+    /// <summary>lo[r] = SiLU(lo[r] * invHc), the low-rank activation of the HC mix.</summary>
+    private static void ScaledSiluInPlace(Span<float> lo, float invHc)
+    {
+        for (int r = 0; r < lo.Length; r++)
         {
             float dot = lo[r] * invHc;
             lo[r] = dot * (1.0f / (1.0f + MathF.Exp(-dot)));
         }
+    }
 
-        StoredMatVec(up, upType, lo.Slice(0, hcLowRank), gate.Slice(0, hcDim), hcDim, hcLowRank, rounded);
-        if (mixed.Length > embedDim) mixed.Slice(embedDim).Clear();
+    /// <summary>mixed[i] = sum over streams c (in order) of xn[c, i] * sigmoid(gate[c, i]) * invHc.</summary>
+    private static void GatedCollapse(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
+    {
         for (int i = 0; i < embedDim; i++)
         {
             float acc = 0f;
@@ -444,9 +488,22 @@ public static class Qwen4ExpGatedResidual
             }
             mixed[i] = acc;
         }
+    }
 
-        if (inj != null && !inject.IsEmpty)
-            StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
+    private static unsafe void StoredMatVecMulti(byte* w, DType type, float[] input, float[] output, int tokens, int rows, int cols, float[] scratch)
+    {
+        fixed (float* pOut = output)
+        {
+            if (type == DType.BFloat16)
+            {
+                for (int i = 0; i < tokens * cols; i++) scratch[i] = RoundToBf16(input[i]);
+                fixed (float* pIn = scratch) MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, type);
+            }
+            else
+            {
+                fixed (float* pIn = input) MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, type);
+            }
+        }
     }
 
     /// <summary>True when <see cref="MixStored"/> handles this weight type.</summary>

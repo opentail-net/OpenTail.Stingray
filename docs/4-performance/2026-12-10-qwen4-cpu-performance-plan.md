@@ -42,6 +42,21 @@ Stage profile, warm, two runs (269 tokens each, 160 ms per token):
 
 The cold run showed PLE at 164 ms per token. That cost is page faults on the n-gram table, not compute.
 
+### Correction (same day): llama.cpp decode was under-measured
+
+The 6.67 +/- 2.41 tok/s decode figure above came from the K: copy while its pages were not all resident (note the
+spread). On the bartowski Q4_K_M (`C:\_models\qwen4-bartowski\Qwen4-35B-A3B-Q4_K_M.gguf`, 34.7 GiB, 41 blocks
+including the nextn layer), warm, the owner's standard is llama.cpp at `-t 12`:
+
+| Engine | Threads | Prefill (tok/s) | Decode (tok/s) |
+|---|---|---|---|
+| llama.cpp de96f03 | 12 | 59.71 +/- 0.24 | 10.40 +/- 0.32 |
+| Stingray (layer-major prefill build) | 12 | 15.1 / 15.2 | 7.9 / 7.5 |
+| Stingray (layer-major prefill build) | 8 | 14.2 / 14.3 | 7.9 / 8.0 |
+
+So llama.cpp decodes about 30% faster and prefills about 4x faster. The statements below that Stingray decode is
+ahead of llama.cpp are withdrawn.
+
 ## Items
 
 - [x] Prefill skips the output projection for every token except the last. 5.8 -> 6.2 tok/s prefill; output identical.
@@ -50,7 +65,7 @@ The cold run showed PLE at 164 ms per token. That cost is page faults on the n-g
   (about 16 MB read per mix). The rows are now split across threads, keeping each row's dot and each output's
   summation order, so the result stays bit-identical (unit test `GatedResidual_Mix_Parallel_IsBitIdenticalToSerialReference`).
   Measured, two warm runs each: prefill 6.2 -> 7.1/7.2 tok/s, decode 6.2 -> 7.3/7.3 tok/s, HC mix 60.7 -> 38.3 ms per
-  token, output md5 unchanged. Decode is now ahead of llama.cpp's 6.67.
+  token, output md5 unchanged.
 - [x] HC mix numerics: `RoundActivations` rounded to the Q8 grid for every HC tensor, including the BF16 ones.
   The stored-weight path fixed this.
 - [x] HC mix on the stored Q8_0/BF16 weights (`Qwen4ExpGatedResidual.MixStored`), with the activation rounded as
@@ -61,11 +76,27 @@ The cold run showed PLE at 164 ms per token. That cost is page faults on the n-g
   The old path rounded the activations of the BF16 `hc_ffn_*` / `output_hc_*` matmuls to the Q8 grid. Greedy text
   changes slightly: one word in the thinking, and the plan list diverges at line 8.
   New baseline md5 `876fcc5353b78e4df50adcbb206c8a42`.
-- [ ] Batched prefill: run the layers layer-major over the whole prompt, as `ForwardImageChunk` does. Batch the
-  HC mixes, the GDN/QSA projections and the shared expert as matmuls, and the routed experts through
-  `MoeBatchedExperts`. The GDN recurrence and QSA attention stay per token. This is the main prefill gap (8x).
-  Gate: per-token NLL within noise of the token-by-token path on `acc-text-lf.txt`, and greedy text identical or
-  the first divergence explained.
+- [x] Layer-major prefill (`Qwen4ExpForwardPass.PrefillLayerMajor`, chunks of 128, `STINGRAY_Q4E_PREFILL_CHUNK`).
+  The HC mixes, the mixer input and output projections, and the routed and shared experts run for the whole chunk
+  through `MultiTokenMatVec`. That kernel uses the same per-row dot kernels as `SimdKernels.MatVec`, so the result
+  is bit-identical to token-by-token prefill (36+ bit-identity unit tests). The GDN recurrence, QSA attention and PLE
+  stay per token. Routed experts run in parallel across experts; an A/B over three runs gave routed-MoE time
+  3.3-5.8 s parallel against 6.0-7.5 s serial. `STINGRAY_Q4E_PREFILL_TOKEN=1` restores token-by-token prefill.
+  The batching adapter (server path) uses it through `PrefillSequence`.
+  - K: copy, -t 8: prefill 7.8 -> 15.9 tok/s, text md5 unchanged.
+  - With the 4-token dot kernels (`DotQ8_0_Q8_0_4In`, `DotQ4K_Q8KS_4In`, both pinned bit-identical to the single dot),
+    bartowski at -t 12: prefill 15.2 -> 17.7 / 20.7 / 19.3 tok/s, text unchanged. Another session's `dotnet test`
+    (4 testhost processes) was running during these runs, so the figures are noisy.
+  - Kernel coding (MultiTokenMatVec and its tests) was delegated to a Haiku coder, and its diff was reviewed.
+    The forward-pass restructure was written in the main session, because it needed the bit-exactness context.
+- [x] Tried, no gain, removed: decode MoE with all experts' gate/up in one dispatch and the downs in another (24 -> 2
+  or 3 dispatches per layer). Bit-identical, but decode stayed at 7.5-8.0 tok/s on bartowski. `STINGRAY_CPU_POOL=spin`:
+  8.2 against about 7.9, within noise. Decode is not limited by dispatch overhead.
+- [ ] Prefill, remaining gap to llama.cpp (59.7 tok/s at -t 12). Prefill-only profile on bartowski (58.5 ms/token):
+  routed MoE 21.3, GDN mixer 14.6, HC mix 11.8, QSA 7.0, shared 2.2. Next: 8-token Q4_K kernel
+  (`DotQ4K_Q8KS_8In`, check its bit-identity test first), Q6_K experts (bartowski has some) in MultiTokenMatVec,
+  and tiling the token loop inside row blocks for the routed experts.
+- [ ] Decode, remaining gap (10.4 tok/s for llama.cpp at -t 12, about 7.9 for Stingray). Measure on a quiet machine first.
 - [ ] GDN mixer and routed MoE decode: profile the parts (projection matvecs against the recurrence and scalar
   loops) before changing anything.
 - [ ] Jinja: the chat template uses the `sort` filter, which Stingray passes through unchanged (warning at load).
