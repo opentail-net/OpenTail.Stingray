@@ -34,6 +34,11 @@ public sealed class ShowTemplateCommand : Command<ShowTemplateCommand.Settings>
         [Description("Render with enable_thinking = false")]
         public bool NoThinking { get; init; }
 
+        [CommandOption("--request <FILE>")]
+        [Description("Render a full request from a JSON file, the body llama-server's /apply-template takes: messages, " +
+                     "optional tools and chat_template_kwargs (e.g. reasoning_effort). Prints only the rendered prompt")]
+        public string? RequestPath { get; init; }
+
         [CommandOption("--raw")]
         [Description("Print the raw Jinja template source instead of a rendered sample")]
         public bool Raw { get; init; }
@@ -69,6 +74,12 @@ public sealed class ShowTemplateCommand : Command<ShowTemplateCommand.Settings>
                 return 0;
             }
 
+            if (settings.RequestPath is { } requestPath)
+            {
+                Console.Write(template.Render(RequestContext(File.ReadAllText(requestPath))));
+                return 0;
+            }
+
             var messages = JinjaChatTemplate.BuildMessages(
                 settings.Prompt ?? "Hello!", systemContent: settings.System);
 
@@ -95,5 +106,25 @@ public sealed class ShowTemplateCommand : Command<ShowTemplateCommand.Settings>
             Console.Error.WriteLine($"show-template: {ex.GetType().Name}: {ex.Message}");
             return ExitCodes.Unsupported;
         }
+    }
+
+    /// <summary>
+    /// The template context for a request body in llama-server's /apply-template shape: messages and tools as given,
+    /// add_generation_prompt true unless the body sets it, and each chat_template_kwargs entry as a top-level variable.
+    /// </summary>
+    internal static Dictionary<string, object?> RequestContext(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var context = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["messages"] = root.TryGetProperty("messages", out var m) ? JinjaChatTemplate.JsonElementToObject(m) : new List<object?>(),
+            ["tools"] = root.TryGetProperty("tools", out var t) ? JinjaChatTemplate.JsonElementToObject(t) : null,
+            ["add_generation_prompt"] = !root.TryGetProperty("add_generation_prompt", out var g) || g.ValueKind != JsonValueKind.False,
+        };
+        if (root.TryGetProperty("chat_template_kwargs", out var kw) && kw.ValueKind == JsonValueKind.Object)
+            foreach (var p in kw.EnumerateObject())
+                context[p.Name] = JinjaChatTemplate.JsonElementToObject(p.Value);
+        return context;
     }
 }

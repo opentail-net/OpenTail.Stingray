@@ -138,6 +138,11 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<ChatTemplateRenderer>().Configure(
                 loaded.Architecture, loaded.ChatTemplate, loaded.ToolBoundaryStopTokenIds, loaded.Grammar);
 
+            // The model file's sampling defaults (general.sampling.*) for whatever the operator left at built-in values.
+            if (opts.Sampling.ApplyModelDefaults(loaded.ModelSampling) is { } appliedSampling)
+                sp.GetService<ILoggerFactory>()?.CreateLogger("OpenTail.Stingray.Server")
+                    .LogInformation("Sampling defaults from the model file: {Applied}", appliedSampling);
+
             // Stash the tokenizer so /tokenize and /detokenize endpoints can reach it
             // without re-opening the model. Uses a relay so the singleton registration
             // below can be resolved before IInferenceEngine is fully constructed.

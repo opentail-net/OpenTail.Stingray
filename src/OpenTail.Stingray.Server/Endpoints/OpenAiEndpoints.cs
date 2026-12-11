@@ -142,11 +142,14 @@ public static class OpenAiEndpoints
         bool preserveThinking = (req.PreserveThinking ?? options.Value.PreserveThinking)
                                 && !options.Value.DisableThinking;
         var adapter = chatTemplate.ToolCallAdapter;
+        var templateVars = TemplateVars(req, options.Value.DisableThinking, ref enableThinking);
 
         // Tool-aware rendering: if either tool definitions or a history-side
         // tool_call / tool message is present, route through the rich-message path
         // so the chat template can inject the tool schema and replay prior calls.
-        bool toolsActive = req.Tools is { Length: > 0 } || HasToolMessages(req.Messages);
+        bool toolsActive = req.Tools is { Length: > 0 } || HasToolMessages(req.Messages)
+            // A template that renders reasoning_content itself needs the rich messages to receive it.
+            || (chatTemplate.ReadsReasoningContent && req.Messages is { } rm && rm.Any(m => m.ReasoningContent is { Length: > 0 }));
         string prompt;
         // Issue #102: render a history-only canonical view of the same messages so the
         // engine can snapshot at the chat-history boundary instead of after the inline
@@ -163,15 +166,17 @@ public static class OpenAiEndpoints
         {
             if (toolsActive)
             {
-                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking);
-                prompt = chatTemplate.Format(richMessages, enableThinking, tools);
-                canonicalHistoryPrefix = chatTemplate.Format(richMessages, enableThinking, tools, addGenerationPrompt: false);
+                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking,
+                    nativeReasoning: chatTemplate.ReadsReasoningContent && !options.Value.DisableThinking,
+                    objectArguments: chatTemplate.RequiresObjectArguments);
+                prompt = chatTemplate.Format(richMessages, enableThinking, tools, templateVars: templateVars);
+                canonicalHistoryPrefix = chatTemplate.Format(richMessages, enableThinking, tools, addGenerationPrompt: false, templateVars: templateVars);
             }
             else
             {
                 var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking);
-                prompt = chatTemplate.Format(messages, enableThinking);
-                canonicalHistoryPrefix = chatTemplate.Format(messages, enableThinking, addGenerationPrompt: false);
+                prompt = chatTemplate.Format(messages, enableThinking, templateVars: templateVars);
+                canonicalHistoryPrefix = chatTemplate.Format(messages, enableThinking, addGenerationPrompt: false, templateVars: templateVars);
             }
         }
         catch (ChatTemplateException ex)
@@ -964,6 +969,50 @@ public static class OpenAiEndpoints
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
+    /// <summary>A JSON-string tool-call argument as an object when it parses to one; otherwise the value unchanged.</summary>
+    private static object? ArgumentsObject(object? arguments)
+    {
+        if (arguments is not string s || string.IsNullOrWhiteSpace(s)) return arguments;
+        try
+        {
+            using var doc = JsonDocument.Parse(s);
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? JinjaChatTemplate.JsonElementToObject(doc.RootElement) : arguments;
+        }
+        catch (JsonException)
+        {
+            return arguments;
+        }
+    }
+
+    /// <summary>
+    /// Extra template variables from the request: chat_template_kwargs entries and the top-level reasoning_effort. An
+    /// explicit enable_thinking in the kwargs replaces the computed flag; a reasoning_effort without one sets the flag
+    /// from the effort ("off" or "none" is off), so a template that checks both (Qwen4) never sees them conflict.
+    /// Server-level DisableThinking still forces thinking off.
+    /// </summary>
+    private static Dictionary<string, object?>? TemplateVars(ChatCompletionRequest req, bool disableThinking, ref bool enableThinking)
+    {
+        if (req.ChatTemplateKwargs is not { Count: > 0 } && req.ReasoningEffort is null) return null;
+        var vars = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (req.ChatTemplateKwargs != null)
+            foreach (var (k, v) in req.ChatTemplateKwargs)
+                vars[k] = JinjaChatTemplate.JsonElementToObject(v);
+        if (req.ReasoningEffort is { } effort && !vars.ContainsKey("reasoning_effort"))
+            vars["reasoning_effort"] = effort;
+        if (vars.TryGetValue("enable_thinking", out var et) && et is bool explicitThinking)
+            enableThinking = explicitThinking;
+        else if (req.EnableThinking is null && vars.TryGetValue("reasoning_effort", out var ef) && ef is string e)
+            enableThinking = e is not ("off" or "none");
+        if (disableThinking)
+        {
+            enableThinking = false;
+            vars.Remove("enable_thinking");
+            if (vars.ContainsKey("reasoning_effort")) vars["reasoning_effort"] = "off";
+        }
+        vars.Remove("enable_thinking"); // carried by the enableThinking argument
+        return vars;
+    }
+
     private static bool HasToolMessages(OaiMessage[]? messages)
     {
         if (messages is null) return false;
@@ -982,7 +1031,8 @@ public static class OpenAiEndpoints
     /// <c>role:"tool"</c> message with <c>tool_call_id</c>.
     /// </summary>
     private static (List<Dictionary<string, object?>> messages, List<object?>? tools)
-        BuildRichMessageList(ChatCompletionRequest req, IToolCallAdapter adapter, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking)
+        BuildRichMessageList(ChatCompletionRequest req, IToolCallAdapter adapter, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking,
+            bool nativeReasoning = false, bool objectArguments = false)
     {
         var messages = new List<Dictionary<string, object?>>();
 
@@ -993,20 +1043,28 @@ public static class OpenAiEndpoints
 
             if (role == "tool")
             {
-                messages.Add(adapter.RenderToolResult(m.ToolCallId ?? "", content));
+                var result = adapter.RenderToolResult(m.ToolCallId ?? "", content);
+                // Templates may match results to calls by id (Qwen4 puts results back in call order); llama.cpp passes it.
+                if (m.ToolCallId is { Length: > 0 } && !result.ContainsKey("tool_call_id"))
+                    result["tool_call_id"] = m.ToolCallId;
+                messages.Add(result);
                 continue;
             }
 
             if (role == "assistant")
             {
-                string textStr = preserveThinking
-                    ? ChatTemplate.InjectThinking(content, m.ReasoningContent)
-                    : ChatTemplate.ScrubAssistantThinking(content);
+                // A template that renders reasoning_content itself gets it as that field (and decides with its own
+                // preserve_thinking whether to keep it); others get it pasted in as a <think> block, or scrubbed.
+                string textStr = nativeReasoning || !preserveThinking
+                    ? ChatTemplate.ScrubAssistantThinking(content)
+                    : ChatTemplate.InjectThinking(content, m.ReasoningContent);
                 var msg = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["role"]    = "assistant",
                     ["content"] = textStr,
                 };
+                if (nativeReasoning && m.ReasoningContent is { Length: > 0 })
+                    msg["reasoning_content"] = m.ReasoningContent;
                 if (m.ToolCalls is { Length: > 0 })
                 {
                     var toolCalls = new List<object?>();
@@ -1021,8 +1079,9 @@ public static class OpenAiEndpoints
                             ["function"] = new Dictionary<string, object?>(StringComparer.Ordinal)
                             {
                                 ["name"]      = tc.Function?.Name,
-                                // OpenAI stringifies arguments; pass through as-is.
-                                ["arguments"] = tc.Function?.Arguments,
+                                // OpenAI stringifies arguments; pass through as-is, unless the template needs an
+                                // object (RequiresObjectArguments), as llama.cpp converts them.
+                                ["arguments"] = objectArguments ? ArgumentsObject(tc.Function?.Arguments) : tc.Function?.Arguments,
                             },
                         });
                     }
@@ -1090,6 +1149,12 @@ public sealed record ChatCompletionRequest(
     // server-wide default when this is absent). Off by default, matching the pre-existing
     // ChatTemplate.ScrubAssistantThinking behavior.
     [property: JsonPropertyName("preserve_thinking")] bool? PreserveThinking = null,
+    // Extra chat-template variables, as llama-server's chat_template_kwargs (e.g. {"reasoning_effort": "low"} for
+    // Qwen4, whose template knows xhigh, high, low and off). Each entry becomes a top-level template variable.
+    [property: JsonPropertyName("chat_template_kwargs")] Dictionary<string, JsonElement>? ChatTemplateKwargs = null,
+    // OpenAI's top-level reasoning_effort, passed to the template as the variable of that name. The template decides
+    // which values it accepts (Qwen4: xhigh, high, low, off; others ignore it); a value it rejects is a 400.
+    [property: JsonPropertyName("reasoning_effort")] string? ReasoningEffort = null,
     // Opt-in per-response timing detail (§8 Phase 2 item 3 of the QoL plan). See
     // ResponseTimingExtension.cs for why this is opt-in rather than always-on. Non-streaming only
     // for now; a streaming request setting this flag gets no extension chunk.

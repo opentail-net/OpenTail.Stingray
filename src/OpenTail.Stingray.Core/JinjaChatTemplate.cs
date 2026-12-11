@@ -1380,7 +1380,7 @@ public sealed class JinjaChatTemplate
         "first"     => val is List<object?> lf && lf.Count > 0 ? lf[0] : null,
         "last"      => val is List<object?> ll && ll.Count > 0 ? ll[ll.Count - 1] : null,
         "reverse"   => val is List<object?> lr ? (object)Enumerable.Reverse(lr).ToList() : val,
-        "sort"      => val is List<object?> ls ? (object)ls.OrderBy(Stringify).ToList() : val,
+        "sort"      => SortFilter(val, reverse: false, caseSensitive: false, attribute: null),
         "unique"    => val is List<object?> lu ? (object)lu.Distinct().ToList() : val,
         "list"      => val is List<object?> ? val : (val is string sv2 ? sv2.Select(c => (object?)(string.Concat(c))).ToList() : null),
         "string"    => (object?)Stringify(val),
@@ -1420,10 +1420,66 @@ public sealed class JinjaChatTemplate
         // positional order would: int = indent, bool = ensure_ascii (non-ASCII is kept either way here),
         // list = separators.
         "tojson" => TojsonWithArgs(val, args),
+        // sort(reverse=False, case_sensitive=False, attribute=None). Keyword names are dropped by the arg parser, so
+        // classify by type as for tojson: a string can only be the attribute, bools are reverse then case_sensitive.
+        "sort" => SortWithArgs(val, args),
         "selectattr" => AttrFilter(val, args, keep: true),
         "rejectattr" => AttrFilter(val, args, keep: false),
         _ => UnknownArgFilter(val, filter),
     };
+
+    private static object? SortWithArgs(object? val, List<object?> args)
+    {
+        string? attribute = null;
+        var flags = new List<bool>();
+        foreach (var a in args)
+        {
+            if (a is string sa) attribute = sa;
+            else if (a is bool b) flags.Add(b);
+        }
+        return SortFilter(val, reverse: flags.Count > 0 && flags[0], caseSensitive: flags.Count > 1 && flags[1], attribute);
+    }
+
+    /// <summary>
+    /// Jinja's <c>sort</c>: a stable sort of a sequence, numbers by value, strings case-insensitively unless
+    /// <paramref name="caseSensitive"/>, optionally by a (dotted) attribute of each item. Before 2026-12-11 the filter
+    /// compared every value as a string (so 10 sorted before 9) and the argument form was not implemented, which left the
+    /// Qwen4 template's tool-result reordering (<c>sort(attribute='position')</c>) as a pass-through. Values Python
+    /// cannot order against each other (none against a number) put none first instead of raising.
+    /// </summary>
+    private static object? SortFilter(object? val, bool reverse, bool caseSensitive, string? attribute)
+    {
+        if (val is not System.Collections.IEnumerable seq || val is string) return val;
+        var items = seq.Cast<object?>().ToList();
+        object? Key(object? item)
+        {
+            object? k = item;
+            if (attribute != null)
+                foreach (var part in attribute.Split('.'))
+                    k = long.TryParse(part, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long ix)
+                        && k is System.Collections.IList ? GetIndex(k, ix) : GetAttr(k, part);
+            return !caseSensitive && k is string ks ? ks.ToLowerInvariant() : k;
+        }
+        var keyed = items.Select((item, i) => (Key: Key(item), Item: item, Index: i)).ToList();
+        int Compare((object? Key, object? Item, int Index) a, (object? Key, object? Item, int Index) b)
+        {
+            int c = CompareSortKeys(a.Key, b.Key);
+            if (reverse) c = -c;
+            return c != 0 ? c : a.Index.CompareTo(b.Index); // stable, also when reversed (as Python's sorted)
+        }
+        keyed.Sort(Compare);
+        return keyed.Select(k => k.Item).ToList();
+    }
+
+    private static int CompareSortKeys(object? a, object? b)
+    {
+        if (a is null || b is null) return a is null ? (b is null ? 0 : -1) : 1;
+        bool an = a is long or int or double or float or bool, bn = b is long or int or double or float or bool;
+        if (an && bn) return Convert.ToDouble(a, System.Globalization.CultureInfo.InvariantCulture)
+            .CompareTo(Convert.ToDouble(b, System.Globalization.CultureInfo.InvariantCulture));
+        if (an != bn) return an ? -1 : 1;
+        return string.CompareOrdinal(Stringify(a), Stringify(b));
+    }
 
     /// <summary>
     /// Backs <c>selectattr</c>/<c>rejectattr</c>. One argument tests the attribute for truthiness;
@@ -2075,7 +2131,8 @@ public sealed class JinjaChatTemplate
         }
     }
 
-    private static object? JsonElementToObject(JsonElement el) => el.ValueKind switch
+    /// <summary>A JSON value as template data: objects as string dictionaries, arrays as lists, numbers as long or double.</summary>
+    public static object? JsonElementToObject(JsonElement el) => el.ValueKind switch
     {
         JsonValueKind.Object  => el.EnumerateObject()
                                    .ToDictionary(p => p.Name,

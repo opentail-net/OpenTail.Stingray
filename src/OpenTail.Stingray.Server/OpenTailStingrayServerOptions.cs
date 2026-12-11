@@ -492,6 +492,29 @@ public sealed class SamplingDefaults
     public int MaxThinkingTokens { get; set; } = 0;
 
     /// <summary>
+    /// Use the model file's own sampling defaults (<c>general.sampling.*</c>, as llama.cpp does) for every value above
+    /// that is still at its built-in default. Default true; false keeps the built-in values. Request fields still win.
+    /// </summary>
+    public bool UseModelDefaults { get; set; } = true;
+
+    /// <summary>
+    /// Replaces each value still at its built-in default with the model's, when <see cref="UseModelDefaults"/>. A value
+    /// the operator configured is kept; one configured to exactly the built-in default cannot be told apart and takes the
+    /// model's. Returns a description of what changed, or null when nothing did.
+    /// </summary>
+    public string? ApplyModelDefaults(OpenTail.Stingray.Core.ModelSamplingDefaults? model)
+    {
+        if (!UseModelDefaults || model is null || model.IsEmpty) return null;
+        var applied = new List<string>();
+        if (model.Temperature is { } t && Temperature == 1f) { Temperature = t; applied.Add(FormattableString.Invariant($"temperature {t}")); }
+        if (model.TopK is { } k && TopK == 0) { TopK = k; applied.Add(FormattableString.Invariant($"top_k {k}")); }
+        if (model.TopP is { } p && TopP == 1f) { TopP = p; applied.Add(FormattableString.Invariant($"top_p {p}")); }
+        if (model.MinP is { } m && MinP == 0f) { MinP = m; applied.Add(FormattableString.Invariant($"min_p {m}")); }
+        if (model.RepeatPenalty is { } r && RepetitionPenalty == 1f) { RepetitionPenalty = r; applied.Add(FormattableString.Invariant($"repetition penalty {r}")); }
+        return applied.Count > 0 ? string.Join(", ", applied) : null;
+    }
+
+    /// <summary>
     /// Apply these defaults to a freshly-built <see cref="SamplingParams"/>. Used by the
     /// HTTP endpoints when the request omits a field. Callers pass per-request overrides
     /// after this returns.
@@ -614,4 +637,5 @@ public sealed record LoadedEngine(
     ServerRuntimeResolution? RuntimeResolution = null,
     long? GpuWeightBytesExact = null,
     OpenTail.Stingray.Engine.Runtime.RuntimeInstance? Instance = null,
-    long? LiveAcceleratorBytes = null);
+    long? LiveAcceleratorBytes = null,
+    OpenTail.Stingray.Core.ModelSamplingDefaults? ModelSampling = null);

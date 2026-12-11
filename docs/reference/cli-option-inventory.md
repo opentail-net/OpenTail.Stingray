@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**303 option declarations** across 31 command files — the same count the
+**304 option declarations** across 31 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -397,8 +397,8 @@ hoc at each read site rather than in one place.
 | `--file <NAME>` | diagnostic | With --repo: which GGUF in the repo (file name, path, or the base name of a split model). Needed when the repo has several. |
 | `--format <FORMAT>` | diagnostic | Output format: text (default) or json |
 | `--limit <N>` | diagnostic | With --backlog: number of repositories to inspect (default 50, maximum 200). |
-| `--max-index-mb <N>` | diagnostic | With --repo: most MB of a file's header and tensor index to read (default 128 MB, ceiling 512 MB; above the ceiling the command is refused). Past the cap the report says the inspection is incomplete; nothing more is fetched. |
-| `--max-quants <N>` | diagnostic | With --quants: most files to inspect (default 40, ceiling 160, largest first); above the ceiling the command is refused. |
+| `--max-index-mb <N>` | diagnostic | With --repo: most MB of a file's header and tensor index to read (default 128 MB, ceiling 512 MB). Past it the report says the inspection is incomplete; nothing more is fetched. |
+| `--max-quants <N>` | diagnostic | With --quants: most files to inspect (default 40, ceiling 160, largest first). |
 | `--model <PATH>` | diagnostic | Path to a GGUF model file |
 | `--no-builtin-signatures` | diagnostic | Rank only against --signatures <dir>, ignoring the signatures shipped in the binary (for leave-one-out checks and contributor sets) |
 | `--origin-repo <REPO>` | diagnostic | With --emit-signature: Hugging Face repo id the file came from, recorded as provenance (never guessed) |
@@ -427,6 +427,7 @@ hoc at each read site rather than in one place.
 | `--no-thinking` | stable | Render with enable_thinking = false |
 | `--prompt <TEXT>` | stable | Sample user message (default: a short placeholder) |
 | `--raw` | stable | Print the raw Jinja template source instead of a rendered sample |
+| `--request <FILE>` | diagnostic | Render a full request from a JSON file, the body llama-server's /apply-template takes: messages, optional tools and chat_template_kwargs (e.g. reasoning_effort). Prints only the rendered prompt |
 | `--system <TEXT>` | stable | Optional system message to include |
 
 ## SpeakCommand
@@ -435,11 +436,11 @@ hoc at each read site rather than in one place.
 |---|---|---|
 | `--backend <BACKEND>` |  | Compute backend: auto (default), cpu, or vulkan. |
 | `--model <ID>` |  | Model catalog id (default: kokoro-82m; piper-lessac is the smaller research-use-only alternative). |
-| `--model-file <PATH>` |  | Direct path to an ONNX voice model file (.onnx) or companion config (.json). |
+| `--model-file <PATH>` |  | Direct path to a voice model file: a Kokoro .gguf, or a Piper .onnx (or its companion .json). |
 | `--output <PATH>` |  | Output destination path (.wav). Default: speech.wav. |
 | `--prompt <TEXT>` |  | Input text to synthesize into speech audio. |
 | `--speed <SPEED>` |  | Speech generation speed multiplier. Default: 1.0. |
-| `--voice <VOICE>` |  | Voice preset or style name. |
+| `--voice <VOICE>` |  | Voice preset or style name (default: af_heart for Kokoro, lessac for Piper). |
 
 ## StaticPlanCommand
 

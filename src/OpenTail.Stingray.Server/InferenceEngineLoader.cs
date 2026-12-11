@@ -183,7 +183,8 @@ public static class InferenceEngineLoader
             runtimeRes,
             gpuWeightBytes,
             instance,
-            liveAcceleratorBytes);
+            liveAcceleratorBytes,
+            model.IsGguf ? ModelSamplingDefaults.FromMetadata(model.Gguf.Metadata) : null);
     }
 
     private static ModelFormat DetectModelFormat(string modelPath) =>

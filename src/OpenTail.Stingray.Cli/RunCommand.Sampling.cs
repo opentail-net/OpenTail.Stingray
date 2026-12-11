@@ -93,6 +93,25 @@ public sealed partial class RunCommand
     /// <c>--logit-bias</c>, then the sampling parameters and the RNG. Sets the tool / template statics the decode loop reads.
     /// Extracted verbatim from <see cref="Execute"/>; false means a clean failure already reported on stderr.
     /// </summary>
+    /// <summary>
+    /// The GGUF's own sampling defaults (<c>general.sampling.*</c>) for every sampler flag not given on the command line,
+    /// as llama.cpp does; an explicit flag always wins. Prints what it applied.
+    /// </summary>
+    internal static SamplingParams ApplyModelSamplingDefaults(SamplingParams sp, ModelSamplingDefaults md, IReadOnlyList<string> args)
+    {
+        if (md.IsEmpty) return sp;
+        bool Given(params string[] flags) => args.Any(a => flags.Any(f => a == f || a.StartsWith(f + "=", StringComparison.Ordinal)));
+        var applied = new List<string>();
+        if (md.Temperature is { } t && !Given("--temp")) { sp = sp with { Temperature = t }; applied.Add(FormattableString.Invariant($"temp {t}")); }
+        if (md.TopK is { } k && !Given("--top-k")) { sp = sp with { TopK = k }; applied.Add(FormattableString.Invariant($"top-k {k}")); }
+        if (md.TopP is { } p && !Given("--top-p")) { sp = sp with { TopP = p }; applied.Add(FormattableString.Invariant($"top-p {p}")); }
+        if (md.MinP is { } m && !Given("--min-p")) { sp = sp with { MinP = m }; applied.Add(FormattableString.Invariant($"min-p {m}")); }
+        if (md.RepeatPenalty is { } r && !Given("--repeat-penalty", "--rep-penalty", "--repeat_penalty")) { sp = sp with { RepetitionPenalty = r }; applied.Add(FormattableString.Invariant($"repeat-penalty {r}")); }
+        if (applied.Count > 0)
+            AnsiConsole.MarkupLine($"[dim]Sampling from the model file: {string.Join(", ", applied)} (a flag overrides it).[/]");
+        return sp;
+    }
+
     private static bool TryBuildSampling(Settings settings, GgufTokenizer tokenizer,
                                          out SamplingParams samplingParams, out Random random, out int exitCode)
     {

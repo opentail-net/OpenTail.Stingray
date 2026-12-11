@@ -411,6 +411,8 @@ public sealed partial class RunCommand : Command<RunCommand.Settings>
         // Tools, JSON schema, prompt/template overrides, logit bias and the sampling parameters: see TryBuildSampling.
         if (!TryBuildSampling(settings, tokenizer, out var sp, out var rng, out int samplingExit))
             return samplingExit;
+        if (model is not null)
+            sp = ApplyModelSamplingDefaults(sp, ModelSamplingDefaults.FromMetadata(model.Metadata), Environment.GetCommandLineArgs());
 
         // Speculative decoding (--draft-model / --draft-lookup): see TryRunSpeculative.
         var engine = new RunEngine(model, hp, tokenizer, ctxSize, nGpuLayers, gpuDeviceIndex, fwd, hybridFwd, standaloneFwd, mtpFwd,

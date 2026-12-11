@@ -130,6 +130,8 @@ public sealed class ChatTemplateRenderer
         _architecture = architecture;
         _template = template;
         _toolCallAdapter = ToolCallAdapterRegistry.Get(architecture);
+        ReadsReasoningContent = template != null && ProbeReadsReasoningContent(template);
+        RequiresObjectArguments = template != null && ProbeRequiresObjectArguments(template);
     }
 
     /// <summary>
@@ -173,6 +175,88 @@ public sealed class ChatTemplateRenderer
         _toolCallAdapter = ToolCallAdapterRegistry.Get(architecture);
         ToolBoundaryStopTokenIds = toolBoundaryStopTokenIds ?? [];
         _grammarVocabulary = grammarVocabulary;
+        ReadsReasoningContent = template != null && ProbeReadsReasoningContent(template);
+        RequiresObjectArguments = template != null && ProbeRequiresObjectArguments(template);
+    }
+
+    /// <summary>
+    /// True when the loaded template renders a prior assistant turn's <c>reasoning_content</c> field itself (Qwen4).
+    /// The endpoints then pass the client's reasoning as that field instead of pasting a <c>&lt;think&gt;</c> block into
+    /// the content, which such a template would wrap in a second think block. Found by a probe render at
+    /// <see cref="Configure"/>, as llama.cpp's template capabilities are.
+    /// </summary>
+    public bool ReadsReasoningContent { get; private set; }
+
+    /// <summary>
+    /// True when the loaded template needs tool-call <c>arguments</c> as an object: it renders an object's values but
+    /// not a JSON string's (the Qwen4 template raises on a string). OpenAI clients send arguments as a JSON string, so
+    /// the endpoints parse it first, as llama.cpp does for templates with this capability.
+    /// </summary>
+    public bool RequiresObjectArguments { get; private set; }
+
+    private const string ProbeMarker = "zq_probe_marker_7";
+
+    private static bool ProbeReadsReasoningContent(JinjaChatTemplate template)
+    {
+        var messages = new List<object?>
+        {
+            new Dictionary<string, object?> { ["role"] = "user", ["content"] = "hi" },
+            new Dictionary<string, object?> { ["role"] = "assistant", ["content"] = "hello", ["reasoning_content"] = ProbeMarker },
+            new Dictionary<string, object?> { ["role"] = "user", ["content"] = "bye" },
+        };
+        return TryProbe(template, messages) is { } text && text.Contains(ProbeMarker, StringComparison.Ordinal);
+    }
+
+    private static bool ProbeRequiresObjectArguments(JinjaChatTemplate template)
+    {
+        List<object?> Conversation(object? arguments) =>
+        [
+            new Dictionary<string, object?> { ["role"] = "user", ["content"] = "hi" },
+            new Dictionary<string, object?>
+            {
+                ["role"] = "assistant", ["content"] = "",
+                ["tool_calls"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["id"] = "call_1", ["type"] = "function",
+                        ["function"] = new Dictionary<string, object?> { ["name"] = "probe_fn", ["arguments"] = arguments },
+                    },
+                },
+            },
+            new Dictionary<string, object?> { ["role"] = "tool", ["tool_call_id"] = "call_1", ["content"] = "ok" },
+        ];
+        bool objectWorks = TryProbe(template, Conversation(new Dictionary<string, object?> { ["probe_arg"] = ProbeMarker })) is { } a
+            && a.Contains(ProbeMarker, StringComparison.Ordinal);
+        bool stringWorks = TryProbe(template, Conversation($"{{\"probe_arg\": \"{ProbeMarker}\"}}")) is { } b
+            && b.Contains(ProbeMarker, StringComparison.Ordinal);
+        return objectWorks && !stringWorks;
+    }
+
+    private static string? TryProbe(JinjaChatTemplate template, List<object?> messages)
+    {
+        try
+        {
+            return template.Render(new Dictionary<string, object?>
+            {
+                ["messages"] = messages,
+                ["add_generation_prompt"] = false,
+                ["tools"] = null,
+            });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null; // the template rejected this shape (raise_exception); that is the probe's answer
+        }
+    }
+
+    /// <summary>Copies the request's extra template variables (chat_template_kwargs, reasoning_effort) into a context.</summary>
+    private static void AddTemplateVars(Dictionary<string, object?> context, IReadOnlyDictionary<string, object?>? templateVars)
+    {
+        if (templateVars is null) return;
+        foreach (var (k, v) in templateVars)
+            if (k is not ("messages" or "tools" or "add_generation_prompt"))
+                context[k] = v;
     }
 
     /// <param name="messages">Messages in order (system, user, assistant, ...).</param>
@@ -191,7 +275,8 @@ public sealed class ChatTemplateRenderer
     public string Format(
         IReadOnlyList<(string role, string content)> messages,
         bool enableThinking = true,
-        bool addGenerationPrompt = true)
+        bool addGenerationPrompt = true,
+        IReadOnlyDictionary<string, object?>? templateVars = null)
     {
         // Granite models: IBM's embedded GGUF Jinja template unconditionally injects a default
         // system prompt even when none was requested, and indents user content by 8 spaces in
@@ -211,13 +296,15 @@ public sealed class ChatTemplateRenderer
                 .Cast<object?>()
                 .ToList();
 
-            return _template.Render(new Dictionary<string, object?>
+            var context = new Dictionary<string, object?>
             {
                 ["messages"]              = msgList,
                 ["add_generation_prompt"] = (object?)addGenerationPrompt,
                 ["tools"]                 = null,
                 ["enable_thinking"]       = (object?)enableThinking,
-            });
+            };
+            AddTemplateVars(context, templateVars);
+            return _template.Render(context);
         }
 
         return RenderFallback(messages, _architecture, addGenerationPrompt);
@@ -234,7 +321,8 @@ public sealed class ChatTemplateRenderer
         IReadOnlyList<Dictionary<string, object?>> messages,
         bool enableThinking = true,
         object? tools = null,
-        bool addGenerationPrompt = true)
+        bool addGenerationPrompt = true,
+        IReadOnlyDictionary<string, object?>? templateVars = null)
     {
         // Tool schemas, tool_calls and role="tool" messages need the model's own template, so
         // only plain chat bypasses it.
@@ -255,13 +343,15 @@ public sealed class ChatTemplateRenderer
         if (_template != null)
         {
             var msgList = messages.Cast<object?>().ToList();
-            return _template.Render(new Dictionary<string, object?>
+            var context = new Dictionary<string, object?>
             {
                 ["messages"]              = msgList,
                 ["add_generation_prompt"] = (object?)addGenerationPrompt,
                 ["tools"]                 = tools,
                 ["enable_thinking"]       = (object?)enableThinking,
-            });
+            };
+            AddTemplateVars(context, templateVars);
+            return _template.Render(context);
         }
 
         var simple = messages

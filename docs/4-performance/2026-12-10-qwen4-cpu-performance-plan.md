@@ -173,5 +173,45 @@ ahead of llama.cpp are withdrawn.
     the expert gates, about a third of the expert multiply-adds.
 - [ ] GDN mixer and routed MoE decode: profile the parts (projection matvecs against the recurrence and scalar
   loops) before changing anything.
-- [ ] Jinja: the chat template uses the `sort` filter, which Stingray passes through unchanged (warning at load).
-  Check whether the rendered prompt differs from llama.cpp's for tool calls. Correctness, not speed.
+- [x] Jinja `sort` (2026-12-11): it compared every value as text (10 before 9) and its argument form
+  (`sort(attribute='position')`, which the Qwen4 template uses to put tool results back in call order) was a no-op.
+  Now a stable Jinja sort with reverse, case_sensitive and attribute (`JinjaSortFilterTests`).
+
+## Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
+
+Owner asked whether Stingray covers everything Qwen4 can do; speed work paused for this.
+
+- [x] Chat template against llama.cpp: `stingray show-template --request <file>` renders a llama-server
+  /apply-template body (messages, tools, chat_template_kwargs). On the bartowski file, 8 requests render
+  byte-identical to llama.cpp's /apply-template: plain, system + enable_thinking false, reasoning_effort low and
+  xhigh, tools, a tool-call history with out-of-order results, preserve_thinking false, developer role with text
+  parts, multi-turn with reasoning.
+- [x] Server (`/v1/chat/completions`), found and fixed:
+  - `chat_template_kwargs` and top-level `reasoning_effort` reach the template (Qwen4: xhigh, high, low, off). Without
+    an explicit enable_thinking, the effort sets it ("off" or "none" is off), so the template's conflict check passes.
+  - Tool results keep `tool_call_id` (the template matched none, so results stayed in arrival order).
+  - Tool-call `arguments` strings are parsed to objects when the template needs objects (the Qwen4 template raises on
+    a string, so any request with tool-call history failed). Detected by a probe render at load
+    (`ChatTemplateRenderer.RequiresObjectArguments`), as llama.cpp detects template capabilities.
+  - A template that renders `reasoning_content` itself (probe: `ReadsReasoningContent`) gets the client's reasoning
+    as that field, not pasted into the content as a `<think>` block it would wrap again.
+  - Tests: `Qwen4TemplateRequestTests` (6), fast server suite 723 total, 0 failed, 2 skipped.
+- [x] End to end on the bartowski file, temperature 0, Stingray server against llama-server: tool call
+  (get_weather {"city":"Paris"}), reasoning_effort low ("391", reasoning "17*23 = 391."), no-thinking ("Paris")
+  give identical messages and identical prompt token counts. The tool-result follow-up has the same prompt token
+  count (356) but a different greedy answer. Stingray gives byte-identical output for that request with the results
+  in or out of order, so its prompt is the sorted one; the difference from llama.cpp is taken to be numeric drift over a longer
+  answer. Not yet checked: llama.cpp's answer with the results pre-sorted (would confirm the same prompt).
+- [x] Sampling: the GGUF's `general.sampling.*` (bartowski: temp 1, top_k 20, top_p 0.95, the card's thinking
+  preset) now apply to every sampler the user did not set, as llama.cpp does (`ModelSamplingDefaults`). CLI: flags
+  not on the command line; server: `Sampling` values still at built-in defaults (`Sampling.UseModelDefaults`, default
+  true). The card's non-thinking preset (temp 0.7, top_p 0.8, presence penalty 1.5) is not in the file; clients set it.
+- [ ] Jinja whitespace: `{{ x }} {% endfor %}` drops the space before the block tag (seen in a unit test). Not
+  hit by the Qwen4 template (renders matched llama.cpp). Check against llama.cpp's engine before changing.
+- [ ] Long context: no Qwen4 run past a few hundred tokens yet (sparse-attention selection was checked on Qwen 3.8 at
+  2,376 tokens). Measure memory and speed on a long prompt and compare a long-context answer with llama.cpp.
+- [ ] Images: no Qwen4 vision projector file on any drive (only Qwen 3.8's); the server refuses images for this
+  architecture. Needs the projector (if published) and a llama.cpp comparison.
+- [ ] Video: code exists (needs ffmpeg), not admitted or tested on Qwen4.
+- [ ] MTP speculation: built (`--spec-type mtp`, needs --no-thinking); gave no speed gain on CPU with Qwen 3.8; not
+  measured on Qwen4.
