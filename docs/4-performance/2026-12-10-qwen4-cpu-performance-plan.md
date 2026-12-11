@@ -221,8 +221,16 @@ llama.cpp's real Q4_K is somewhat faster than shown. ms per prompt token at 512 
   1.50 -> 0.78 ms per prefill token (llama.cpp 0.55). Shared with the decode step of every GDN model.
 - Result, quiet machine, interleaved: 620-token prompt 40.7-41.4 -> 41.9-42.4 tok/s; 141-token prompt 33.7 -> 35.4.
   Tests: Qwen4Exp* + MultiTokenMatVec + Q4KQ8K 202 total, 0 failed, 6 skipped; GDN kernel tests 41, 0 failed.
-- [ ] Next leads: QSA attention (1.1 vs ~0.3 ms), router (0.49 vs 0.09), shared expert (1.0 vs 0.6), HC (3.0 vs ~2),
-  Q4_K expert kernel (1.4x llama.cpp's unrepacked).
+- [x] QSA chunk attention per (token, KV head): the 8 query heads sharing a KV head read each key and value once
+  (`QsaAttendKvGroup`; same Dot calls, softmax and accumulation per head). 1.15 -> 0.71 ms per token (93029d03).
+- [x] F32 router: `SimdKernels.MatVecF32Multi` runs 16-token blocks against each row chunk of MatVecF32's own
+  partition (bit-identical, `MatVecF32MultiTests`). 0.57 -> 0.33 ms per token (93029d03).
+- [x] `MultiTokenMatVec.MatVec` also splits tokens when a matrix has few row blocks (HC down_inject 260 rows = 17
+  blocks; shared expert, QSA k/v, indexer). HC 3.6 -> 3.3, shared 1.06 -> 0.98 ms per token.
+- Result: 620-token prompt 44.4-44.8 tok/s (from 41.9-42.4), 141-token 36.5 (from 35.4); text md5 unchanged.
+  Profile (ms per token): experts 8.4, mixer projections 5.0, mixer core 3.9, HC 3.3, shared 1.0, PLE 0.6.
+- [ ] Next leads: Q4_K expert kernel (1.4x llama.cpp unrepacked; gates are a third of expert work), HC (3.3 vs
+  ~2), the remaining expert skew cost, decode.
 
 ## Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
 

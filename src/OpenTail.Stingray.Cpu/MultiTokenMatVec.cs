@@ -100,7 +100,27 @@ public static unsafe class MultiTokenMatVec
                 && Math.Min(SimdKernels.ParallelOpts.MaxDegreeOfParallelism, (rows + 63) / 64) > 1;
             int blocks = (rows + RowBlock - 1) / RowBlock;
 
-            if (parallel && rows >= MinRowsForParallel)
+            // Few row blocks (a 260-row HC projection is 17) leave threads idle behind large items, so tokens are split
+            // too. Each (row, token) output is the same per-token dot whichever token group it falls in.
+            int threads = SimdKernels.ParallelOpts.MaxDegreeOfParallelism;
+            int tokenBlock = tokens;
+            if (parallel && blocks < 4 * threads && tokens >= 32)
+            {
+                int splits = Math.Min((4 * threads + blocks - 1) / blocks, tokens / 16);
+                tokenBlock = ((tokens + splits - 1) / splits + 7) & ~7;
+            }
+            int tokenBlocks = (tokens + tokenBlock - 1) / tokenBlock;
+            int scratchStride = scratchPerToken;
+
+            if (parallel && rows >= MinRowsForParallel && tokenBlocks > 1)
+                SimdKernels.KernelFor(0, blocks * tokenBlocks, j =>
+                {
+                    int b = j % blocks, t0 = (j / blocks) * tokenBlock;
+                    int tc = Math.Min(tokenBlock, tokens - t0);
+                    RunBlock(dtype, output + (long)t0 * rows, weights, scratch == null ? null : scratch + (long)t0 * scratchStride,
+                        input + (long)t0 * cols, tc, rows, cols, b, q4ParallelBranch);
+                });
+            else if (parallel && rows >= MinRowsForParallel)
                 SimdKernels.KernelFor(0, blocks, b =>
                     RunBlock(dtype, output, weights, scratch, input, tokens, rows, cols, b, q4ParallelBranch));
             else
