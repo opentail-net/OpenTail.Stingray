@@ -147,6 +147,30 @@ ahead of llama.cpp are withdrawn.
   After the fix (trunk = block_count - nextn_predict_layers, as llama.cpp's n_layer()) it is 4.7136, with 0 token
   mismatches and a median per-token difference of 0. Earlier bartowski Stingray timings therefore ran one layer
   too many. After the fix, -t 12: prefill 23.3 / 22.1, decode 8.7 / 8.5 tok/s.
+- [x] Prefill round 3, 2026-12-11: serial per-token work moved into parallel passes, all bit-identical. 620-token
+  prompt, -t 12, quiet machine: 31.0 / 30.7 -> 41.7 / 41.5 tok/s; 141-token prompt 25.5 -> 31.7-32.8 tok/s. Text md5
+  unchanged on all three prompts (2ac83115, a69d6308, 301da1b5). Prefill-only profile 32.8 -> 24.9 ms per token.
+  - GDN chunk prep (conv, SiLU, L2 norms, tiling) over tokens in parallel, each token's conv read from its own input
+    window (`GdnKernels.Conv1dStepFromWindow`): 1.52 -> 0.23 ms per token. New sub-stages ". gdn prep" and
+    ". gdn recurrence" in the profiler.
+  - QSA attention for the whole chunk in one pass over (token, head) pairs (`QsaAttendChunk`, shared per-head code
+    `QsaAttendHead` with decode; selection as a bool mask instead of a HashSet; value sum vectorised as multiply then
+    add, no FMA): attend 2.95 -> 1.1 ms per token. `STINGRAY_Q4E_QSA_CHUNK=0` restores per-token attention.
+  - `MultiTokenMatVec.MatVec` quantizes the tokens' activations in parallel (was serial on the calling thread, millions
+    of values per call at 512 tokens), and runs non-blocked types (F32 `ssm_beta_alpha`) per token concurrently.
+  - Batched HC mix: down and inject fused into one 260-row matvec, as decode; SiLU over tokens in parallel. HC mix
+    5.8 -> 3.0 ms per token.
+  - Router, MoE output accumulation, shared-expert SiLU and gating, and HC combine over tokens in parallel; combine's
+    stream update vectorised (multiply then add). Router 0.76 -> 0.49, shared 1.44 -> 1.03, combine 0.37 -> 0.13 ms.
+  - Prefill experts scheduled as row blocks of all experts in one pass (`MultiTokenMatVec.MatVecGroups`, busiest
+    experts first) instead of one expert per worker. Gain within noise (40.5 against 40.2 tok/s with
+    `STINGRAY_Q4E_MOE_GROUPS=0`); kept because it removes the tail where one busy expert holds the pass.
+  - Kernel speeds at 12 threads (`mt-matvec 64`, now with Q6_K cases): Q8_0 200-232, Q4_K 130-144 (16 tokens 121),
+    Q6_K 198-206 (16 tokens 147-172) G multiply-adds per second. Earlier lower figures were taken with another
+    session's tests running.
+  - llama.cpp on AVX2 repacks only Q4_K (also Q4_0, IQ4_NL, MXFP4); its Q6_K and Q8_0 use the plain row dot and
+    tinyBLAS (checked in ggml-cpu/repack.cpp `ggml_repack_get_optimal_repack_type`). A Q4_K repack would only touch
+    the expert gates, about a third of the expert multiply-adds.
 - [ ] GDN mixer and routed MoE decode: profile the parts (projection matvecs against the recurrence and scalar
   loops) before changing anything.
 - [ ] Jinja: the chat template uses the `sort` filter, which Stingray passes through unchanged (warning at load).

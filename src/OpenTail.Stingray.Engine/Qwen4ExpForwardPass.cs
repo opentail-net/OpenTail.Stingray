@@ -229,6 +229,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// </summary>
     internal static readonly bool Q4KQ8K = Environment.GetEnvironmentVariable("STINGRAY_Q4E_Q4K_Q8K") == "1";
 
+    /// <summary>
+    /// Layer-major prefill runs a QSA layer's attention for the whole chunk in one parallel pass over (token, head) pairs,
+    /// bit-identical to per-token attention. STINGRAY_Q4E_QSA_CHUNK=0 restores the per-token attention.
+    /// </summary>
+    private static readonly bool QsaChunk = Environment.GetEnvironmentVariable("STINGRAY_Q4E_QSA_CHUNK") != "0";
+
     // STINGRAY_Q4E_HC_F32=1 keeps the HC mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs.
     private static readonly bool HcF32 = Environment.GetEnvironmentVariable("STINGRAY_Q4E_HC_F32") == "1";
     private float[]? _hcXn, _hcLo, _hcGate, _hcRound;
@@ -266,11 +272,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
         // Stages from FirstSub on are parts of the stages above them ("of which"), not counted in the total.
         public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits",
-            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out"];
+            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence"];
         public static readonly long[] Ticks = new long[Names.Length];
         public static long Tokens, LogitTokens;
         public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
-        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16;
+        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18;
 
         static Prof()
         {
@@ -934,6 +940,79 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             MatVec(layer.AttnOut.Value, attnOut, output);
     }
 
+    /// <summary>
+    /// One query head against the first <paramref name="numTokens"/> cached keys: scaled dot scores (unselected tokens get
+    /// -inf), softmax, then the weighted sum of values added into <paramref name="outHead"/>. Decode and the layer-major
+    /// chunk both call this, so they compute the same thing. The value sum multiplies then adds per element (no FMA), as
+    /// the scalar loop it replaced did.
+    /// </summary>
+    private static void QsaAttendHead(ReadOnlySpan<float> qh, List<float[]> keys, List<float[]> vals, int kvOffset, int headDim,
+        int numTokens, bool[]? selected, float invSqrtD, Span<float> scores, Span<float> outHead)
+    {
+        for (int t = 0; t < numTokens; t++)
+        {
+            if (selected != null && !selected[t]) scores[t] = float.NegativeInfinity;
+            else scores[t] = TensorPrimitives.Dot(qh, keys[t].AsSpan(kvOffset, headDim)) * invSqrtD;
+        }
+
+        RowKernels.SoftmaxInPlace(scores);
+
+        for (int t = 0; t < numTokens; t++)
+        {
+            float weight = scores[t];
+            if (weight <= 0f || float.IsNaN(weight)) continue;
+            var vt = vals[t].AsSpan(kvOffset, headDim);
+            int d = 0;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                var w = Vector256.Create(weight);
+                ref float o0 = ref MemoryMarshal.GetReference(outHead);
+                ref float v0 = ref MemoryMarshal.GetReference(vt);
+                for (; d + 8 <= headDim; d += 8)
+                {
+                    var prod = Vector256.LoadUnsafe(ref v0, (nuint)d) * w;
+                    (Vector256.LoadUnsafe(ref o0, (nuint)d) + prod).StoreUnsafe(ref o0, (nuint)d);
+                }
+            }
+            for (; d < headDim; d++) outHead[d] += vt[d] * weight;
+        }
+    }
+
+    /// <summary>Per-token query, gate and selection kept by <see cref="ExecuteQsaMixer"/> during a layer-major chunk.</summary>
+    private sealed class QsaDeferred(int n)
+    {
+        public readonly float[][] Q = new float[n][], Gate = new float[n][];
+        public readonly int[] Count = new int[n];
+        public readonly bool[]?[] Mask = new bool[n][];
+    }
+
+    private QsaDeferred? _qsaDefer;
+
+    /// <summary>
+    /// The attention of a layer-major chunk: every (token, head) pair in one parallel pass, each exactly as decode computes
+    /// it (<see cref="QsaAttendHead"/> over the keys cached up to that token), then the gate per token. Writes the gated
+    /// attention output, [n][heads * headDim], into <paramref name="attnIn"/>.
+    /// </summary>
+    private void QsaAttendChunk(int layerIdx, QsaDeferred qd, int n, float[] attnIn)
+    {
+        int headDim = _headDim, heads = _numHeads, headsPerKv = _numHeads / _numHeadsKv, qDim = heads * headDim;
+        float invSqrtD = 1.0f / MathF.Sqrt(_headDim);
+        var keys = _seq.QsaKeyCache[layerIdx];
+        var vals = _seq.QsaValCache[layerIdx];
+        int maxTokens = 0;
+        for (int t = 0; t < n; t++) maxTokens = Math.Max(maxTokens, qd.Count[t]);
+        Array.Clear(attnIn, 0, n * qDim);
+        Parallel.For(0, n * heads, s_moeParallel, () => new float[maxTokens], (j, _, scores) =>
+        {
+            int t = j / heads, h = j - t * heads;
+            QsaAttendHead(qd.Q[t].AsSpan(h * headDim, headDim), keys, vals, (h / headsPerKv) * headDim, headDim, qd.Count[t], qd.Mask[t],
+                invSqrtD, scores.AsSpan(0, qd.Count[t]), attnIn.AsSpan(t * qDim + h * headDim, headDim));
+            return scores;
+        }, _ => { });
+        for (int t = 0; t < n; t++)
+            Qwen4ExpQsa.ApplyAttentionGate(attnIn.AsSpan(t * qDim, qDim), qd.Gate[t]);
+    }
+
     private void ExecuteQsaMixer(int layerIdx, Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, int position, Span<float> output)
     {
         output.Clear();
@@ -1019,7 +1098,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         attnOut.Clear();
 
         // Perform sparse block selection if indexer is active and topK is specified
-        HashSet<int>? selectedTokenIndices = null;
+        bool[]? selectedMask = null;
         if (_indexerTopK > 0 && layer.IndexQProj != null && _seq.QsaPooledKeys[layerIdx].Count > 0)
         {
             int totalPools = _seq.QsaPooledKeys[layerIdx].Count;
@@ -1055,14 +1134,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             Span<int> selectedPools = stackalloc int[totalPools];
             int nSelected = Qwen4ExpQsa.SelectTopKPools(poolScores, topKPoolCount, selectedPools);
 
-            selectedTokenIndices = new HashSet<int>();
+            selectedMask = new bool[numTokens];
             for (int i = 0; i < nSelected; i++)
             {
                 int p = selectedPools[i];
                 int startToken = p * _indexerKPool;
                 for (int t = 0; t < _indexerKPool; t++)
                 {
-                    selectedTokenIndices.Add(startToken + t);
+                    selectedMask[startToken + t] = true;
                 }
             }
 
@@ -1070,8 +1149,20 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             int completedPoolTokens = totalPools * _indexerKPool;
             for (int t = completedPoolTokens; t < numTokens; t++)
             {
-                selectedTokenIndices.Add(t);
+                selectedMask[t] = true;
             }
+        }
+
+        // Layer-major prefill: keep this token's query, gate and selection; the attention runs for the whole chunk at once
+        // (QsaAttendChunk) once every token's key and value is cached.
+        if (_qsaDefer is { } qd)
+        {
+            qd.Q[_preT] = q.ToArray();
+            qd.Gate[_preT] = gate.ToArray();
+            qd.Count[_preT] = numTokens;
+            qd.Mask[_preT] = selectedMask;
+            Prof.Add(Prof.QsaAttend, ref qt);
+            return;
         }
 
         // Heads run in parallel, each with its own score row and its own output slice; every head computes exactly what
@@ -1082,46 +1173,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         var outArr = _attnOutScratch;
         var keys = _seq.QsaKeyCache[layerIdx];
         var vals = _seq.QsaValCache[layerIdx];
-        var selected = selectedTokenIndices;
+        var selected = selectedMask;
         var scoresAll = _qsaScores!;
         int headDim = _headDim;
         Parallel.For(0, _numHeads, s_moeParallel, h =>
-        {
-            var scores = scoresAll.AsSpan(h * numTokens, numTokens);
-            var attnOutH = outArr.AsSpan();
-            int kvHead = h / headsPerKv;
-            var qh = qArr.AsSpan(h * headDim, headDim);
-
-            for (int t = 0; t < numTokens; t++)
-            {
-                if (selected != null && !selected.Contains(t))
-                {
-                    scores[t] = float.NegativeInfinity;
-                }
-                else
-                {
-                    var kt = keys[t].AsSpan(kvHead * headDim, headDim);
-                    scores[t] = TensorPrimitives.Dot(qh, kt) * invSqrtD;
-                }
-            }
-
-            // Softmax
-            RowKernels.SoftmaxInPlace(scores);
-
-            // Value aggregation
-            var outHead = attnOutH.Slice(h * headDim, headDim);
-            for (int t = 0; t < numTokens; t++)
-            {
-                float weight = scores[t];
-                if (weight <= 0f || float.IsNaN(weight)) continue;
-
-                var vt = vals[t].AsSpan(kvHead * headDim, headDim);
-                for (int d = 0; d < headDim; d++)
-                {
-                    outHead[d] += vt[d] * weight;
-                }
-            }
-        });
+            QsaAttendHead(qArr.AsSpan(h * headDim, headDim), keys, vals, (h / headsPerKv) * headDim, headDim, numTokens, selected,
+                invSqrtD, scoresAll.AsSpan(h * numTokens, numTokens), outArr.AsSpan(h * headDim, headDim)));
 
         // Apply sigmoid gate to attention output (qwen4exp.cpp:1028)
         Qwen4ExpQsa.ApplyAttentionGate(attnOut, gate);
@@ -1610,51 +1667,80 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         var convState = _seq.GdnConvState[layerIdx];
         bool hasConv = layer.SsmConv1d != null;
         ReadOnlySpan<float> wConvT = hasConv ? GetTransposedConvWeight(layer, qkvDim) : default;
-        Span<float> post = stackalloc float[qkvDim];
         int repeat = _ssmDtRank / Math.Max(1, _ssmNGroup);
+        long gt = Prof.Now();
 
-        for (int t = 0; t < n; t++)
+        // Per-token conv, SiLU, L2 norms and head tiling, as ExecuteGdnMixer does them, with the tokens in parallel. The conv
+        // reads each token's window of raw inputs (Conv1dStepFromWindow, bit-identical to the decode conv), so tokens do not
+        // depend on each other: the first kernel-1 windows start in the conv state, the rest lie inside qkvAll.
+        int retained = Math.Max(0, _ssmDConv - 1);
+        int headRows = retained + Math.Min(n, retained);
+        var head = new float[Math.Max(1, headRows * qkvDim)];
+        if (hasConv && retained > 0)
         {
-            var qkv = qkvAll.AsSpan(t * qkvDim, qkvDim);
-            if (hasConv) GdnKernels.CausalDepthwiseConv1dDecode(qkv, convState, wConvT, post, qkvDim, _ssmDConv);
-            else qkv.CopyTo(post);
-            for (int i = 0; i < qkvDim; i++)
-            {
-                float x = post[i];
-                post[i] = x / (1.0f + MathF.Exp(-x));
-            }
-            var q = post.Slice(0, keyDim);
-            var k = post.Slice(keyDim, keyDim);
-            for (int h = 0; h < _ssmNGroup; h++)
-            {
-                var qh = q.Slice(h * _ssmDState, _ssmDState);
-                float qSumSq = TensorPrimitives.SumOfSquares(qh);
-                TensorPrimitives.Multiply(qh, 1.0f / MathF.Sqrt(qSumSq + _eps), qh);
-                var kh = k.Slice(h * _ssmDState, _ssmDState);
-                float kSumSq = TensorPrimitives.SumOfSquares(kh);
-                TensorPrimitives.Multiply(kh, 1.0f / MathF.Sqrt(kSumSq + _eps), kh);
-            }
-            var qt = qT.AsSpan(t * valDim, valDim);
-            var kt = kT.AsSpan(t * valDim, valDim);
-            if (repeat > 1)
-            {
-                GdnKernels.TileHeads(q, qt, _ssmNGroup, repeat, _ssmDState);
-                GdnKernels.TileHeads(k, kt, _ssmNGroup, repeat, _ssmDState);
-            }
-            else
-            {
-                q.CopyTo(qt);
-                k.CopyTo(kt);
-            }
-            post.Slice(keyDim * 2, valDim).CopyTo(vT.AsSpan(t * valDim, valDim));
+            convState.AsSpan(0, retained * qkvDim).CopyTo(head);
+            qkvAll.AsSpan(0, Math.Min(n, retained) * qkvDim).CopyTo(head.AsSpan(retained * qkvDim));
         }
-
+        var postAll = new float[n * qkvDim];
+        int nGroup = _ssmNGroup, dState = _ssmDState, kernel = _ssmDConv;
+        float eps = _eps;
+        fixed (float* pQkv = qkvAll, pHead = head, pPost = postAll, pW = wConvT, pqT = qT, pkT = kT, pvT = vT)
+        {
+            float* qkvP = pQkv, headP = pHead, postP = pPost, wP = pW, qTP = pqT, kTP = pkT, vTP = pvT;
+            Parallel.For(0, n, s_moeParallel, t =>
+            {
+                float* o = postP + (long)t * qkvDim;
+                if (hasConv)
+                {
+                    float* win = t < retained ? headP + (long)t * qkvDim : qkvP + (long)(t - retained) * qkvDim;
+                    GdnKernels.Conv1dStepFromWindow(win, wP, o, qkvDim, kernel);
+                }
+                else new ReadOnlySpan<float>(qkvP + (long)t * qkvDim, qkvDim).CopyTo(new Span<float>(o, qkvDim));
+                for (int i = 0; i < qkvDim; i++)
+                {
+                    float x = o[i];
+                    o[i] = x / (1.0f + MathF.Exp(-x));
+                }
+                var q = new Span<float>(o, keyDim);
+                var k = new Span<float>(o + keyDim, keyDim);
+                for (int h = 0; h < nGroup; h++)
+                {
+                    var qh = q.Slice(h * dState, dState);
+                    float qSumSq = TensorPrimitives.SumOfSquares(qh);
+                    TensorPrimitives.Multiply(qh, 1.0f / MathF.Sqrt(qSumSq + eps), qh);
+                    var kh = k.Slice(h * dState, dState);
+                    float kSumSq = TensorPrimitives.SumOfSquares(kh);
+                    TensorPrimitives.Multiply(kh, 1.0f / MathF.Sqrt(kSumSq + eps), kh);
+                }
+                var qt = new Span<float>(qTP + (long)t * valDim, valDim);
+                var kt = new Span<float>(kTP + (long)t * valDim, valDim);
+                if (repeat > 1)
+                {
+                    GdnKernels.TileHeads(q, qt, nGroup, repeat, dState);
+                    GdnKernels.TileHeads(k, kt, nGroup, repeat, dState);
+                }
+                else
+                {
+                    q.CopyTo(qt);
+                    k.CopyTo(kt);
+                }
+                new ReadOnlySpan<float>(o + keyDim * 2, valDim).CopyTo(new Span<float>(vTP + (long)t * valDim, valDim));
+            });
+        }
+        // The conv state ends as the last kernel-1 raw inputs, as after kernel-1 decode shifts.
+        if (hasConv && retained > 0)
+        {
+            if (n >= retained) qkvAll.AsSpan((n - retained) * qkvDim, retained * qkvDim).CopyTo(convState);
+            else head.AsSpan(n * qkvDim, retained * qkvDim).CopyTo(convState);
+        }
+        Prof.Add(Prof.GdnPrep, ref gt);
         var ssmA = AsFloatSpan(layer.SsmA);
         var ssmDt = AsFloatSpan(layer.SsmDt);
         var normWeight = layer.SsmNorm != null ? AsFloatSpan(layer.SsmNorm) : ReadOnlySpan<float>.Empty;
         fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
             GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa, pb, ssmA, ssmDt, normWeight, pz, _seq.GdnState[layerIdx], po,
                 hv, _ssmDState, _eps, useSigmoidGate: true);
+        Prof.Add(Prof.GdnRecur, ref gt);
 
         if (layer.SsmOut is { } ow)
             DenseMulti(ow.DataPtr, ow.DType, outAll, block, n, Rows(ow), Cols(ow));
@@ -1745,6 +1831,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             _preProj = pre;
             _deferIn = new Dictionary<nint, float[]>();
             _deferUsed = new bool[n];
+            var qsaDefer = !layer.IsRecurrent && QsaChunk ? new QsaDeferred(n) : null;
+            _qsaDefer = qsaDefer;
             try
             {
                 for (int t = 0; t < n; t++)
@@ -1759,6 +1847,17 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             finally
             {
                 _preProj = null;
+                _qsaDefer = null;
+            }
+            if (qsaDefer != null && layer.AttnOut is { } aOut && qsaDefer.Q[0] != null)
+            {
+                long at = Prof.Now();
+                int qDim = _numHeads * _headDim;
+                var attnIn = new float[n * qDim];
+                QsaAttendChunk(il, qsaDefer, n, attnIn);
+                Prof.Add(Prof.QsaAttend, ref at);
+                _deferIn[(nint)aOut.DataPtr] = attnIn;
+                Array.Fill(_deferUsed, true);
             }
             Prof.Add(Prof.LmCore, ref st);
             var deferIn = _deferIn; var used = _deferUsed;
@@ -1775,8 +1874,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             }
             Prof.Add(layer.IsRecurrent ? Prof.Gdn : Prof.Qsa, ref pt);
 
-            for (int t = 0; t < n; t++)
-                Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * _hc, _hc), _hc, E);
+            CombineMulti(res, block, inj, n);
             Prof.Add(Prof.Combine, ref pt);
 
             HcMixMulti(res, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, mixed, inj, n);
@@ -1785,8 +1883,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             ExecuteMoeMulti(layer, mixed, block, n);
             pt = Prof.Now();
 
-            for (int t = 0; t < n; t++)
-                Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * _hc, _hc), _hc, E);
+            CombineMulti(res, block, inj, n);
             Prof.Add(Prof.Combine, ref pt);
         }
 
@@ -1809,6 +1906,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         ComputeLogits(_mixed, _logits);
         Prof.Add(Prof.Logits, ref pt);
         return _logits.ToArray();
+    }
+
+    /// <summary>Combine for every token of a chunk, the tokens in parallel (each token's arithmetic as in Forward).</summary>
+    private void CombineMulti(float[] res, float[] block, float[] inj, int n)
+    {
+        int E = _embedDim, H = _hcDim, hc = _hc;
+        Parallel.For(0, n, s_moeParallel, t =>
+            Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * hc, hc), hc, E));
     }
 
     private static void EnsureLm(ref float[]? buf, int size)
@@ -1864,12 +1969,15 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
             var topIdx = new int[n * topK];
             var topW = new float[n * topK];
-            Span<float> logits = _routerLogitsScratch.AsSpan(0, numExperts);
-            for (int t = 0; t < n; t++)
+            // Tokens route concurrently, each through the same matvec call as decode (its row split, and so its sums, do
+            // not depend on the caller), so the routing is unchanged.
+            float wScale = _hp.ExpertWeightsScale;
+            Parallel.For(0, n, s_moeParallel, () => new float[numExperts], (t, _, logits) =>
             {
                 MatVec(router, input.AsSpan(t * E, E), logits);
-                Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK));
-            }
+                Qwen4ExpMoeRouting.Route(logits, topK, wScale, topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK));
+                return logits;
+            }, _ => { });
             long rs = pt;
             Prof.Add(Prof.Router, ref rs);
 
@@ -1897,6 +2005,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
+            if (MoeGroupsPrefill && !Q4KQ8K)
+                RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, downOut, interDim, n);
+            else
             Parallel.For(0, usedExperts.Count, s_moeParallel,
                 () => (gathered: new float[maxCnt * E], gate: new float[maxCnt * interDim], up: new float[maxCnt * interDim], down: new float[maxCnt * E]),
                 (ui, _, buf) =>
@@ -1919,12 +2030,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 },
                 _ => { });
 
-            for (int t = 0; t < n; t++)
+            Parallel.For(0, n, s_moeParallel, t =>
             {
                 var o = output.AsSpan(t * E, E);
                 for (int k = 0; k < topK; k++)
                     TensorPrimitives.MultiplyAdd(downOut.AsSpan((t * topK + k) * E, E), topW[t * topK + k], o, o);
-            }
+            });
             Prof.Add(Prof.Experts, ref rs);
         }
         Prof.Add(Prof.Routed, ref pt);
@@ -1938,18 +2049,21 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             var shOut = new float[n * E];
             DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E);
             DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E);
-            for (int i = 0; i < n * shExpDim; i++)
+            Parallel.For(0, n, s_moeParallel, t =>
             {
-                float g = shGate[i];
-                float sig = 1.0f / (1.0f + MathF.Exp(-g));
-                shGate[i] = (g * sig) * shUp[i];
-            }
+                for (int i = t * shExpDim, e = i + shExpDim; i < e; i++)
+                {
+                    float g = shGate[i];
+                    float sig = 1.0f / (1.0f + MathF.Exp(-g));
+                    shGate[i] = (g * sig) * shUp[i];
+                }
+            });
             DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim);
-            var wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp) : ReadOnlySpan<float>.Empty;
-            for (int t = 0; t < n; t++)
+            float[]? wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp).ToArray() : null;
+            Parallel.For(0, n, s_moeParallel, t =>
             {
                 var so = shOut.AsSpan(t * E, E);
-                if (layer.FfnGateInpShexp != null)
+                if (wShexp != null)
                 {
                     float dot = TensorPrimitives.Dot(wShexp, input.AsSpan(t * E, E));
                     float scale = 1.0f / (1.0f + MathF.Exp(-dot));
@@ -1957,10 +2071,90 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                 }
                 var o = output.AsSpan(t * E, E);
                 TensorPrimitives.Add(o, so, o);
-            }
+            });
         }
         Prof.Add(Prof.Shared, ref pt);
     }
+
+    /// <summary>
+    /// Prefill MoE experts with every expert's row blocks scheduled together (<see cref="MultiTokenMatVec.MatVecGroups"/>):
+    /// gate and up of all used experts in one pass, then the downs in another. Bit-identical to one expert per worker with
+    /// serial kernels: each expert sees the same gathered tokens, in the same order, through the same row-block code.
+    /// STINGRAY_Q4E_MOE_GROUPS=0 restores one expert per worker.
+    /// </summary>
+    private void RoutedExpertsGroups(Qwen4ExpTensorRef gateW, Qwen4ExpTensorRef upW, int upOffset, Qwen4ExpTensorRef downW,
+        List<int> usedExperts, int[] count, int[] pairOf, int topK, float[] input, float[] downOut, int interDim, int n)
+    {
+        int E = _embedDim, pairs = n * topK, u = usedExperts.Count;
+        // Busiest experts first, so the parallel loop does not end on one long expert. The order changes no result.
+        usedExperts.Sort((a, b) => (count[b + 1] - count[b]).CompareTo(count[a + 1] - count[a]));
+        var gathered = new float[pairs * E];
+        var gate = new float[pairs * interDim];
+        var up = new float[pairs * interDim];
+        var down = new float[pairs * E];
+        Parallel.For(0, pairs, s_moeParallel, q =>
+            input.AsSpan(pairOf[q] / topK * E, E).CopyTo(gathered.AsSpan(q * E, E)));
+
+        long gateRowBytes = RowBytes(gateW), upRowBytes = RowBytes(upW), downRowBytes = RowBytes(downW);
+        int gateRows = (int)gateW.Info.Dimensions[1], upRows = (int)upW.Info.Dimensions[1], downRows = (int)downW.Info.Dimensions[1];
+        var outs = new nint[2 * u]; var ws = new nint[2 * u]; var ins = new nint[2 * u]; var toks = new int[2 * u];
+        fixed (float* pG = gathered, pGate = gate, pUp = up, pDown = down)
+        {
+            for (int i = 0; i < u; i++)
+            {
+                int x = usedExperts[i], p0 = count[x], cnt = count[x + 1] - p0;
+                toks[i] = toks[u + i] = cnt;
+                ins[i] = ins[u + i] = (nint)(pG + (long)p0 * E);
+                outs[i] = (nint)(pGate + (long)p0 * interDim);
+                outs[u + i] = (nint)(pUp + (long)p0 * interDim);
+                ws[i] = (nint)(gateW.DataPtr + (long)x * gateRows * gateRowBytes);
+                ws[u + i] = (nint)(upW.DataPtr + ((long)x * upRows + upOffset) * upRowBytes);
+            }
+            fixed (nint* po = outs, pw = ws, pi = ins)
+            fixed (int* pt = toks)
+            {
+                if (gateW.DType == upW.DType)
+                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, 2 * u, interDim, E, gateW.DType);
+                else
+                {
+                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, interDim, E, gateW.DType);
+                    MultiTokenMatVec.MatVecGroups((float**)po + u, (byte**)pw + u, (float**)pi + u, pt + u, u, interDim, E, upW.DType);
+                }
+            }
+
+            int chunkLen = 4096;
+            Parallel.For(0, (pairs * interDim + chunkLen - 1) / chunkLen, s_moeParallel, c =>
+            {
+                int i0 = c * chunkLen, i1 = Math.Min(pairs * interDim, i0 + chunkLen);
+                for (int i = i0; i < i1; i++)
+                {
+                    float g = gate[i];
+                    gate[i] = (g / (1.0f + MathF.Exp(-g))) * up[i];
+                }
+            });
+
+            for (int i = 0; i < u; i++)
+            {
+                int x = usedExperts[i], p0 = count[x];
+                ins[i] = (nint)(pGate + (long)p0 * interDim);
+                outs[i] = (nint)(pDown + (long)p0 * E);
+                ws[i] = (nint)(downW.DataPtr + (long)x * downRows * downRowBytes);
+            }
+            fixed (nint* po = outs, pw = ws, pi = ins)
+            fixed (int* pt = toks)
+                MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, E, interDim, downW.DType);
+        }
+        Parallel.For(0, pairs, s_moeParallel, q =>
+            down.AsSpan(q * E, E).CopyTo(downOut.AsSpan(pairOf[q] * E, E)));
+    }
+
+    private static long RowBytes(Qwen4ExpTensorRef t)
+    {
+        int inDim = (int)t.Info.Dimensions[0];
+        return (long)(inDim / DTypeInfo.BlockSize(t.DType)) * DTypeInfo.BytesPerBlock(t.DType);
+    }
+
+    private static readonly bool MoeGroupsPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MOE_GROUPS") != "0";
 
     /// <summary>Multi-token <see cref="ExpertMatVec"/>: rows [rowOffset, rowOffset + outDim) of expert <paramref name="expert"/>.</summary>
     private static readonly ParallelOptions s_moeParallel = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };

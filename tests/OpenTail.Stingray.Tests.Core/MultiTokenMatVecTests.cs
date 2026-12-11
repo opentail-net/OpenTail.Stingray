@@ -145,6 +145,71 @@ public unsafe class MultiTokenMatVecTests
                 $"{dtype} rows={rows} cols={cols}: item {i / rows} row {i % rows}: MatVec {expected[i]} vs MatVecMany {actual[i]}");
     }
 
+    /// <summary>
+    /// <see cref="MultiTokenMatVec.MatVecGroups"/>: groups with uneven token counts (including one token), bit-identical to
+    /// <see cref="MultiTokenMatVec.MatVec"/> per group with <c>parallel: false</c>, which the prefill MoE used before.
+    /// </summary>
+    [Theory]
+    [InlineData(DType.Q8_0, 512, 2048)]
+    [InlineData(DType.Q4_K, 512, 2048)]
+    [InlineData(DType.Q4_K, 513, 2048)]
+    [InlineData(DType.Q4_K, 2048, 512)]
+    [InlineData(DType.Q6_K, 2048, 512)]
+    [InlineData(DType.Q6_K, 512, 2048)]
+    [InlineData(DType.BFloat16, 64, 2048)]
+    public void MatVecGroups_MatchesPerGroupSerialMatVecBitForBit(DType dtype, int rows, int cols)
+    {
+        int[] tokenCounts = [1, 9, 3, 17, 8, 2];
+        int count = tokenCounts.Length;
+        var rng = new Random(91 + (int)dtype + rows);
+        var weights = new byte[count][];
+        var inputs = new float[count][];
+        var expected = new float[count][];
+        var actual = new float[count][];
+        for (int i = 0; i < count; i++)
+        {
+            weights[i] = BuildWeights(dtype, rows, cols, rng);
+            inputs[i] = new float[tokenCounts[i] * cols];
+            for (int j = 0; j < inputs[i].Length; j++) inputs[i][j] = Uniform(rng, -2f, 2f);
+            expected[i] = new float[tokenCounts[i] * rows];
+            actual[i] = new float[tokenCounts[i] * rows];
+        }
+
+        var handles = new System.Runtime.InteropServices.GCHandle[4 * count];
+        try
+        {
+            float** outs = stackalloc float*[count];
+            byte** ws = stackalloc byte*[count];
+            float** ins = stackalloc float*[count];
+            int* toks = stackalloc int[count];
+            for (int i = 0; i < count; i++)
+            {
+                handles[4 * i] = System.Runtime.InteropServices.GCHandle.Alloc(weights[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                handles[4 * i + 1] = System.Runtime.InteropServices.GCHandle.Alloc(inputs[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                handles[4 * i + 2] = System.Runtime.InteropServices.GCHandle.Alloc(expected[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                handles[4 * i + 3] = System.Runtime.InteropServices.GCHandle.Alloc(actual[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                ws[i] = (byte*)handles[4 * i].AddrOfPinnedObject();
+                ins[i] = (float*)handles[4 * i + 1].AddrOfPinnedObject();
+                outs[i] = (float*)handles[4 * i + 3].AddrOfPinnedObject();
+                toks[i] = tokenCounts[i];
+                MultiTokenMatVec.MatVec((float*)handles[4 * i + 2].AddrOfPinnedObject(), ws[i], ins[i], tokenCounts[i], rows, cols, dtype, parallel: false);
+            }
+            MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, count, rows, cols, dtype);
+        }
+        finally
+        {
+            foreach (var h in handles) if (h.IsAllocated) h.Free();
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            Assert.True(Array.Exists(expected[i], v => v != 0f), $"group {i}: expected output is all zeros");
+            for (int j = 0; j < expected[i].Length; j++)
+                Assert.True(BitConverter.SingleToInt32Bits(expected[i][j]) == BitConverter.SingleToInt32Bits(actual[i][j]),
+                    $"{dtype} rows={rows} cols={cols}: group {i} token {j / rows} row {j % rows}: MatVec {expected[i][j]} vs MatVecGroups {actual[i][j]}");
+        }
+    }
+
     private static float Uniform(Random rng, float lo, float hi) => lo + rng.NextSingle() * (hi - lo);
 
     private static void WriteHalf(byte[] buf, int offset, Half value) =>

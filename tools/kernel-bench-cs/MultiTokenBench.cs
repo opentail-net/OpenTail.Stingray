@@ -22,13 +22,18 @@ internal static unsafe class MultiTokenBench
         Bench(DType.Q4_K, 2048, 512, tokens, "Q4_K x Q8_K down 2048x512", q8k: true);
         Bench(DType.Q4_K, 512, 2048, 4, "Q4_K x Q8_K gate, 4 tokens", q8k: true);
         Bench(DType.Q4_K, 512, 2048, 1, "Q4_K x Q8KS gate, 1 token");
+        Bench(DType.Q4_K, 512, 2048, 16, "Q4_K expert gate, 16 tokens");
+        Bench(DType.Q6_K, 512, 2048, tokens, "Q6_K expert up 512x2048");
+        Bench(DType.Q6_K, 2048, 512, tokens, "Q6_K expert down 2048x512");
+        Bench(DType.Q6_K, 512, 2048, 16, "Q6_K expert up, 16 tokens");
+        Bench(DType.Q6_K, 2048, 512, 16, "Q6_K expert down, 16 tokens");
         Bench(DType.Q4_K, 512, 2048, 1, "Q4_K x Q8_K gate, 1 token", q8k: true);
         return 0;
     }
 
     private static void Bench(DType dt, int rows, int cols, int tokens, string name, bool q8k = false)
     {
-        long rowBytes = dt == DType.Q8_0 ? cols / 32 * 34 : cols / 256 * 144;
+        long rowBytes = dt == DType.Q8_0 ? cols / 32 * 34 : dt == DType.Q6_K ? cols / 256 * 210 : cols / 256 * 144;
         byte* w = (byte*)NativeMemory.AlignedAlloc((nuint)(rows * rowBytes), 64);
         float* x = (float*)NativeMemory.AlignedAlloc((nuint)((long)tokens * cols * 4), 64);
         float* o = (float*)NativeMemory.AlignedAlloc((nuint)((long)tokens * rows * 4), 64);
@@ -37,9 +42,15 @@ internal static unsafe class MultiTokenBench
             var rng = new Random(3);
             var span = new Span<byte>(w, (int)(rows * rowBytes));
             rng.NextBytes(span);
-            int blk = dt == DType.Q8_0 ? 34 : 144;
+            int blk = dt == DType.Q8_0 ? 34 : dt == DType.Q6_K ? 210 : 144;
             for (long b = 0; b + blk <= rows * rowBytes; b += blk)
             {
+                if (dt == DType.Q6_K)
+                {
+                    ushort d6 = BitConverter.HalfToUInt16Bits((Half)0.004f);
+                    w[b + 208] = (byte)d6; w[b + 209] = (byte)(d6 >> 8);
+                    continue;
+                }
                 ushort d = BitConverter.HalfToUInt16Bits((Half)0.004f);
                 w[b] = (byte)d; w[b + 1] = (byte)(d >> 8);
                 if (dt == DType.Q4_K) { w[b + 2] = (byte)d; w[b + 3] = (byte)(d >> 8); }

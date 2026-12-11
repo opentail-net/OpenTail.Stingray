@@ -17,6 +17,7 @@ public static unsafe class MultiTokenMatVec
     /// <summary>Weight rows per block. Even, so Q4_K row pairs start on even rows as in <c>SimdKernels.MatVecQ4K</c>.</summary>
     private const int RowBlock = 16;
     private const int MinRowsForParallel = 64;
+    private const long ParallelQuantMinValues = 32 * 1024;
 
     /// <summary>
     /// Computes <c>output[t * rows + r] = dot(weights row r, input row t)</c> for every token <paramref name="tokens"/>.
@@ -28,8 +29,13 @@ public static unsafe class MultiTokenMatVec
     {
         if ((tokens <= 1 && parallel) || !Blockable(dtype, cols))
         {
-            for (int t = 0; t < tokens; t++)
-                SimdKernels.MatVec(output + (long)t * rows, weights, input + (long)t * cols, rows, cols, dtype);
+            // The same per-token call either way; with several tokens they run concurrently (results do not depend on it).
+            if (parallel && tokens > 1)
+                Parallel.For(0, tokens, SimdKernels.ParallelOpts, t =>
+                    SimdKernels.MatVec(output + (long)t * rows, weights, input + (long)t * cols, rows, cols, dtype));
+            else
+                for (int t = 0; t < tokens; t++)
+                    SimdKernels.MatVec(output + (long)t * rows, weights, input + (long)t * cols, rows, cols, dtype);
             return;
         }
 
@@ -49,16 +55,21 @@ public static unsafe class MultiTokenMatVec
 
         try
         {
-            // Quantize each token's activations once, exactly as the per-token kernel does.
-            if (dtype == DType.Q8_0)
-                for (int t = 0; t < tokens; t++)
-                    SimdKernels.QuantizeRowToQ8_0(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
-            else if (dtype == DType.Q4_K)
-                for (int t = 0; t < tokens; t++)
-                    SimdKernels.QuantizeRowToQ8KS(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
-            else if (dtype == DType.Q6_K)
-                for (int t = 0; t < tokens; t++)
-                    SimdKernels.QuantizeRowToQ8K(input + (long)t * cols, cols, scratch + (long)t * scratchPerToken);
+            // Quantize each token's activations once, exactly as the per-token kernel does. Tokens are independent, so a
+            // large batch quantizes in parallel (a 512-token chunk is millions of values per call).
+            if (scratch != null)
+            {
+                void Quant(int t)
+                {
+                    float* x = input + (long)t * cols;
+                    byte* s = scratch + (long)t * scratchPerToken;
+                    if (dtype == DType.Q8_0) SimdKernels.QuantizeRowToQ8_0(x, cols, s);
+                    else if (dtype == DType.Q4_K) SimdKernels.QuantizeRowToQ8KS(x, cols, s);
+                    else SimdKernels.QuantizeRowToQ8K(x, cols, s);
+                }
+                if (parallel && (long)tokens * cols >= ParallelQuantMinValues) SimdKernels.KernelFor(0, tokens, Quant);
+                else for (int t = 0; t < tokens; t++) Quant(t);
+            }
 
             // MatVecQ4K's parallel branch adds bias 0f to an unpaired last row, which maps -0 to +0; the
             // serial branch does not. Mirror whichever branch the per-token call would take.
@@ -97,8 +108,11 @@ public static unsafe class MultiTokenMatVec
         if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
         try
         {
-            for (int t = 0; t < tokens; t++)
-                SimdKernels.QuantizeRowToQ8K(input + (long)t * cols, cols, scratch + (long)t * stride);
+            if (parallel && (long)tokens * cols >= ParallelQuantMinValues)
+                SimdKernels.KernelFor(0, tokens, t => SimdKernels.QuantizeRowToQ8K(input + (long)t * cols, cols, scratch + (long)t * stride));
+            else
+                for (int t = 0; t < tokens; t++)
+                    SimdKernels.QuantizeRowToQ8K(input + (long)t * cols, cols, scratch + (long)t * stride);
 
             int bpr = (cols / 256) * 144;
             int blocks = (rows + RowBlock - 1) / RowBlock;
@@ -178,6 +192,71 @@ public static unsafe class MultiTokenMatVec
             {
                 int i = j / blocks;
                 RunBlock(dtype, outputs[i], weights[i], scratch + (long)i * scratchPerItem, inputs[i], 1, rows, cols,
+                    j - i * blocks, q4ParallelBranch, rowBlock);
+            });
+        }
+        finally
+        {
+            if (scratch != null) NativeMemory.AlignedFree(scratch);
+        }
+    }
+
+    /// <summary>
+    /// <c>outputs[i] = weights[i] * inputs[i]</c> for <paramref name="count"/> groups of one shape and type, group i with
+    /// <c>tokens[i]</c> tokens ([tokens][rows] out, [tokens][cols] in), with the row blocks of every group in one parallel
+    /// pass. Each output is bit-identical to <see cref="MatVec"/> on that group with <c>parallel: false</c>: the same
+    /// activation quantization and the same <see cref="RunBlock"/> per row block, only scheduled together. A prefill
+    /// chunk's MoE experts get uneven token counts; one expert per worker left threads idle behind the busiest expert.
+    /// </summary>
+    public static void MatVecGroups(float** outputs, byte** weights, float** inputs, int* tokens, int count, int rows, int cols,
+        DType dtype, int rowBlock = RowBlock)
+    {
+        if (count <= 0) return;
+        if (!Blockable(dtype, cols) || (rowBlock & 1) != 0)
+        {
+            for (int i = 0; i < count; i++)
+                MatVec(outputs[i], weights[i], inputs[i], tokens[i], rows, cols, dtype, parallel: false);
+            return;
+        }
+
+        int scratchPerToken = dtype switch
+        {
+            DType.Q8_0 => SimdKernels.Q8_0ScratchBytes(cols),
+            DType.Q4_K => SimdKernels.Q8KSScratchBytes(cols),
+            DType.Q6_K => SimdKernels.Q8KScratchBytes(cols),
+            _ => 0,
+        };
+        var offsets = new long[count + 1];
+        for (int i = 0; i < count; i++) offsets[i + 1] = offsets[i] + (long)tokens[i] * scratchPerToken;
+        byte* scratch = null;
+        if (scratchPerToken > 0 && offsets[count] > 0)
+        {
+            scratch = (byte*)NativeMemory.AlignedAlloc((nuint)offsets[count], 64);
+            if (scratch == null) throw new OutOfMemoryException("MultiTokenMatVec activation scratch");
+        }
+        try
+        {
+            if (scratch != null)
+            {
+                SimdKernels.KernelFor(0, count, i =>
+                {
+                    for (int t = 0; t < tokens[i]; t++)
+                    {
+                        float* x = inputs[i] + (long)t * cols;
+                        byte* s = scratch + offsets[i] + (long)t * scratchPerToken;
+                        if (dtype == DType.Q8_0) SimdKernels.QuantizeRowToQ8_0(x, cols, s);
+                        else if (dtype == DType.Q4_K) SimdKernels.QuantizeRowToQ8KS(x, cols, s);
+                        else SimdKernels.QuantizeRowToQ8K(x, cols, s);
+                    }
+                });
+            }
+            bool q4ParallelBranch = rows >= MinRowsForParallel
+                && Math.Min(SimdKernels.ParallelOpts.MaxDegreeOfParallelism, (rows + 63) / 64) > 1;
+            int blocks = (rows + rowBlock - 1) / rowBlock;
+            SimdKernels.KernelFor(0, count * blocks, j =>
+            {
+                int i = j / blocks;
+                RunBlock(dtype, outputs[i], weights[i], scratch == null ? null : scratch + offsets[i], inputs[i], tokens[i], rows, cols,
                     j - i * blocks, q4ParallelBranch, rowBlock);
             });
         }

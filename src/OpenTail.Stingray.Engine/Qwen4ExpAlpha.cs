@@ -470,16 +470,30 @@ public static class Qwen4ExpGatedResidual
         Parallel.For(0, tokens, s_parallel, t =>
             GroupedNorm(x.AsSpan(t * hcDim, hcDim), wn, xn.AsSpan(t * hcDim, hcDim), hc, embedDim, eps));
 
-        StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded);
+        // [down ; inject] stored as one tensor: one matvec over hcLowRank + hc rows, as MixStored does per token.
+        bool fused = inj != null && inject != null && injType == downType
+            && inj == down + (long)hcLowRank * StoredRowBytes(downType, hcDim);
+        if (fused)
+        {
+            int r2 = hcLowRank + hc;
+            var both = new float[tokens * r2];
+            StoredMatVecMulti(down, downType, xn, both, tokens, r2, hcDim, rounded);
+            Parallel.For(0, tokens, s_parallel, t =>
+            {
+                both.AsSpan(t * r2, hcLowRank).CopyTo(lo.AsSpan(t * hcLowRank, hcLowRank));
+                both.AsSpan(t * r2 + hcLowRank, hc).CopyTo(inject!.AsSpan(t * hc, hc));
+            });
+        }
+        else
+            StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded);
         float invHc = 1.0f / hc;
-        for (int t = 0; t < tokens; t++)
-            ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc);
+        Parallel.For(0, tokens, s_parallel, t => ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc));
 
         StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
         Parallel.For(0, tokens, s_parallel, t =>
             GatedCollapseSerial(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc));
 
-        if (inj != null && inject != null)
+        if (!fused && inj != null && inject != null)
             StoredMatVecMulti(inj, injType, xn, inject, tokens, hc, hcDim, rounded);
     }
 
@@ -539,7 +553,10 @@ public static class Qwen4ExpGatedResidual
         {
             if (type == DType.BFloat16)
             {
-                for (int i = 0; i < tokens * cols; i++) scratch[i] = RoundToBf16(input[i]);
+                Parallel.For(0, tokens, s_parallel, t =>
+                {
+                    for (int i = t * cols, e = i + cols; i < e; i++) scratch[i] = RoundToBf16(input[i]);
+                });
                 fixed (float* pIn = scratch) MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, type);
             }
             else
@@ -667,7 +684,20 @@ public static class Qwen4ExpGatedResidual
             // 2*sigmoid centres the scatter weights on 1, so a zero injection is a plain residual add
             float w = 2.0f / (1.0f + MathF.Exp(-inject[c] * invHc));
             var streamResidual = residual.Slice(c * embedDim, embedDim);
-            for (int i = 0; i < embedDim; i++)
+            int i = 0;
+            if (System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated)
+            {
+                // Multiply, then add, per element (no FMA): the same two roundings as the scalar loop.
+                var wv = System.Runtime.Intrinsics.Vector256.Create(w);
+                ref float r0 = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(streamResidual);
+                ref float b0 = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(blockOut);
+                for (; i + 8 <= embedDim; i += 8)
+                {
+                    var prod = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref b0, (nuint)i) * wv;
+                    (System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref r0, (nuint)i) + prod).StoreUnsafe(ref r0, (nuint)i);
+                }
+            }
+            for (; i < embedDim; i++)
             {
                 streamResidual[i] += blockOut[i] * w;
             }
