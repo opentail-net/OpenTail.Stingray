@@ -194,6 +194,13 @@ public interface IForwardPass : IDisposable, IThreadAffineBackend
     bool HasMtpHead => false;
 
     /// <summary>
+    /// True when SpecType.Auto should use the MTP head. Defaults to <see cref="HasMtpHead"/>; a pass whose MTP decoding
+    /// was measured slower than plain decoding on its target (qwen4exp on CPU) returns false, so MTP runs only when asked
+    /// for (SpecType.Mtp / <c>--spec-type mtp</c>).
+    /// </summary>
+    bool MtpAutoEligible => HasMtpHead;
+
+    /// <summary>
     /// Last token's post-trunk pre-final-norm hidden state (length =
     /// EmbeddingDim). Refreshed at the end of every <see cref="Forward"/> /
     /// <see cref="Prefill"/> call. Consumed by <see cref="MtpForward"/> as the

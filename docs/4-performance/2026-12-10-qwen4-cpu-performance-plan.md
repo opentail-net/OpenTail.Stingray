@@ -210,10 +210,27 @@ Owner asked whether Stingray covers everything Qwen4 can do; speed work paused f
   true). The card's non-thinking preset (temp 0.7, top_p 0.8, presence penalty 1.5) is not in the file; clients set it.
 - [ ] Jinja whitespace: `{{ x }} {% endfor %}` drops the space before the block tag (seen in a unit test). Not
   hit by the Qwen4 template (renders matched llama.cpp). Check against llama.cpp's engine before changing.
-- [ ] Long context: no Qwen4 run past a few hundred tokens yet (sparse-attention selection was checked on Qwen 3.8 at
-  2,376 tokens). Measure memory and speed on a long prompt and compare a long-context answer with llama.cpp.
-- [ ] Images: no Qwen4 vision projector file on any drive (only Qwen 3.8's); the server refuses images for this
-  architecture. Needs the projector (if published) and a llama.cpp comparison.
-- [ ] Video: code exists (needs ffmpeg), not admitted or tested on Qwen4.
-- [ ] MTP speculation: built (`--spec-type mtp`, needs --no-thinking); gave no speed gain on CPU with Qwen 3.8; not
-  measured on Qwen4.
+- [x] Long context, needle test (a fact planted mid-document, asked at the end; --no-thinking, temperature 0):
+  - 8,201 tokens: both engines answer "The vault access code is **48213**, and the vault is behind the **blue door**."
+    (identical text). Stingray prefill 29.7, decode 7.7 tok/s, peak working set about 21 GB; llama.cpp 52.4 / 9.8.
+  - 33,101 tokens (same token count in both): both find it; wording differs ("According to the document" against
+    "According to the text"). Stingray prefill 19.7, decode 6.2 tok/s, peak private memory 3.3 GB; llama.cpp 38.9 / 9.0.
+  - llama.cpp also sorts tool results by call id (its answer for in-order and out-of-order results is identical), so
+    the earlier tool-follow-up difference was numeric drift, not a prompt difference.
+- [ ] Perf, later: the gap widens with context (prefill 0.57x llama.cpp at 8K, 0.51x at 33K; decode 0.79x, 0.69x).
+  QSA attention and the indexer are the context-dependent parts; profile at 33K before changing anything.
+- [x] Images: Qwen4 is multimodal (Qwen/Qwen4-35B-A3B is tagged image-text-to-text). Projector downloaded:
+  `C:\_models\qwen4-bartowski\mmproj-Qwen4-35B-A3B-f16.gguf` (bartowski/Qwen4-35B-A3B-GGUF at beca70cf, 899 MB,
+  `qwen3vl_merger`). Server with `STINGRAY_MMPROJ`, synthetic 320x224 image (red square left, blue right):
+  "The red square is on the left and the blue square is on the right." (llama-server: "The square on the left is red,
+  and the one on the right is blue."); a description prompt gives text identical to llama-server's.
+  - [ ] `usage.prompt_tokens` counts an image as one token (48 against llama.cpp's 117, which counts its 70 image
+    tokens). Accounting only.
+- [x] Video: server, ffmpeg on PATH, a 3-second clip of a red square moving right: "A red square moves from the left
+  to the right of the screen." (llama-server: "A red square moves from the left side of the screen to the right
+  side."). llama.cpp's prompt is 268 tokens; its frame sampling may differ from Stingray's (4 fps, 224 px).
+- [x] MTP: the in-file head (blk.40 nextn) was never attached outside tests, so `--spec-type mtp` failed on the
+  bartowski file. Now attached at load (`Qwen4ExpArchitecture.AttachInFileMtpHead`; `Qwen4ExpMtpHead.Load` takes the
+  hyperparameters for the merged down/inject layout). 200 tokens, greedy: text identical to plain decoding, 68% of
+  drafts accepted, but 7.9-8.0 against 9.3-9.4 tok/s plain. So SpecType.Auto leaves it off for qwen4exp
+  (`IForwardPass.MtpAutoEligible`; `STINGRAY_Q4E_MTP_AUTO=1` turns Auto on), and it runs with `--spec-type mtp`.

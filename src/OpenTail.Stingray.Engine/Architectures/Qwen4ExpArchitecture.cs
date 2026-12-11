@@ -24,6 +24,21 @@ internal static class Qwen4ExpArchitecture
         var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
         var pass = new Qwen4ExpForwardPass(model, hp, tensors);
         ctx.TrackDisposable(pass);
+        AttachInFileMtpHead(pass, model, hp, tensors);
         return pass;
+    }
+
+    /// <summary>
+    /// Files that keep the MTP block after the trunk (bartowski's Qwen4: block_count 41, nextn_predict_layers 1, the head
+    /// in blk.40) get the head attached, so <c>--spec-type mtp</c> and SpecType.Mtp can use it. Before 2026-12-11 only
+    /// tests attached a head, so MTP was not reachable from the CLI or the server. A separate MTP GGUF is not loaded here.
+    /// </summary>
+    private static void AttachInFileMtpHead(Qwen4ExpForwardPass pass, OpenTail.Stingray.Core.GgufModel model,
+        Qwen4ExpHyperparams hp, Qwen4ExpTensorSet tensors)
+    {
+        if (hp.NumLayerNextn <= 0) return;
+        int block = hp.NumLayer - hp.NumLayerNextn;
+        if (model.FindTensor($"blk.{block}.nextn.eh_proj.weight") is null) return;
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(model, tensors, blockIndex: block, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount, hp));
     }
 }

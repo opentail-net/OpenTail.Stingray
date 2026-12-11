@@ -48,12 +48,15 @@ public sealed class Qwen4ExpMtpHead
     /// Loads the head from an MTP GGUF. <paramref name="trunk"/> supplies the shared token embedding and output.
     /// Throws when a required tensor is missing or has an unexpected shape.
     /// </summary>
-    public static Qwen4ExpMtpHead Load(GgufModel mtpModel, Qwen4ExpTensorSet trunk, int blockIndex, int embedDim, int hc)
+    /// <param name="hp">The model's hyperparameters, needed to split tensors stored in the newer merged layout (down and
+    /// inject rows in one tensor, as in bartowski's Qwen4); null for the older separate-tensor files.</param>
+    public static Qwen4ExpMtpHead Load(GgufModel mtpModel, Qwen4ExpTensorSet trunk, int blockIndex, int embedDim, int hc,
+        Qwen4ExpHyperparams? hp = null)
     {
         ArgumentNullException.ThrowIfNull(mtpModel);
         ArgumentNullException.ThrowIfNull(trunk);
 
-        var layer = Qwen4ExpTensorSet.LoadLayer(mtpModel, blockIndex, isRecr: false, isPle: false);
+        var layer = Qwen4ExpTensorSet.LoadLayer(mtpModel, blockIndex, isRecr: false, isPle: false, hp);
         var ehProj = Qwen4ExpTensorSet.Require(mtpModel, $"blk.{blockIndex}.nextn.eh_proj.weight");
         var enNorm = Qwen4ExpTensorSet.Require(mtpModel, $"blk.{blockIndex}.nextn.enorm.weight");
         var hNorm = Qwen4ExpTensorSet.Require(mtpModel, $"blk.{blockIndex}.nextn.hnorm.weight");

@@ -594,7 +594,7 @@ public sealed partial class RunCommand
         rejectReason = null;
         bool envDisabled = !s_speculation.MtpEnabled;
         bool eligible = mtpFwd is not null
-                        && mtpFwd.HasMtpHead
+                        && mtpFwd.MtpAutoEligible
                         && sp.Temperature <= 0f
                         && !sp.HasHistoryPenalty
                         && noThinking

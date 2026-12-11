@@ -2336,6 +2336,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// <summary>True once an MTP head is attached.</summary>
     public bool HasMtpHead => _mtpHead != null;
 
+    /// <summary>
+    /// SpecType.Auto leaves MTP off: on CPU (bartowski Qwen4, -t 12, 2026-12-11) MTP decoding gave identical text at 68%
+    /// acceptance but 7.9-8.0 against 9.3-9.4 tok/s plain. STINGRAY_Q4E_MTP_AUTO=1 lets Auto use it.
+    /// </summary>
+    public bool MtpAutoEligible => HasMtpHead && Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_AUTO") == "1";
+
     /// <summary>The trunk's HC residual after the last forward: the hidden the head drafts from.</summary>
     public ReadOnlySpan<float> LastHidden => _resHc;
 

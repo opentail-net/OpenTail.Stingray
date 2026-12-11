@@ -1066,7 +1066,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 && !sp.HasHistoryPenalty
                                 && requestReasoningOff;
                             useMtp = !useDSpark
-                                && _fwd.HasMtpHead
+                                && _fwd.MtpAutoEligible
                                 && !mtpEnvDisabled
                                 && sp.Temperature <= 0f
                                 && !sp.HasHistoryPenalty
