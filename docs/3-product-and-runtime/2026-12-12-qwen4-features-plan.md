@@ -63,12 +63,20 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
 Goal: read a long document once, save the state under a name, ask about it later (also after a restart) without
 re-reading.
 
-- [ ] 2.1 Named caches on top of the sessions store: `POST /v1/caches {name, content}` prefills the content as the start
-  of a conversation (system prompt plus document), saves the state, returns size and time; `GET /v1/caches`,
-  `DELETE /v1/caches/{name}`. Why on the sessions store: it already writes verified manifests and packs and restores
-  across restarts.
-- [ ] 2.2 Use from chat: `"stingray_cache": "name"` on a chat request starts generation from the saved state (the
-  request's messages are appended after the cached document). Why: any client can use it with one extra field.
+Design (2026-12-12, after reading `ContinuousBatchingEngine`): batching mode already keeps retained states and
+every request takes the longest one its prompt starts with (`TryTakePrefix`). A saved cache is therefore an exported
+retained state on disk; loading it puts it back into that list, and any request whose prompt starts with the document
+resumes from it with no special request path. The list is the batcher's own working set (`_prefixCache`, touched only on
+the scheduler thread) and the Qwen4 pass is not thread-safe, so export and import run as work items on the batcher loop.
+
+- [ ] 2.1 Engine: a control queue on `ContinuousBatchingEngine` drained at the top of each loop iteration (and waking
+  the idle wait): `SaveCacheAsync(tokens, path)` (prefill if not retained, then `IPersistableSequenceKvCache` export)
+  and `LoadCacheAsync(path)` (import, `InsertPrefixEntry`, pinned so LRU eviction skips it). Why: keeps the
+  single-thread contract the list relies on.
+- [ ] 2.2 Server: `POST /v1/caches {name, messages}` renders the messages with the chat template (the same rendering a
+  chat request uses, so the token prefix matches), saves under `name`; `GET /v1/caches`; `DELETE /v1/caches/{name}`;
+  `POST /v1/caches/{name}/load`. Saved caches are reloaded at server start. Use from chat: send the same messages
+  followed by the question; no new request field is needed (`"stingray_cache"` dropped).
 - [ ] 2.3 Byte budget and eviction for caches on disk (`STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB`).
 - [ ] 2.4 Tests: fake-engine contract tests; live: a 30k-token document, cache, restart the server, three questions;
   record save size, save time, load time and the first answer's latency against a cold re-read.
