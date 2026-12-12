@@ -13,7 +13,7 @@ for it (an image model adds 7-12 GB, speech and embedding models less than 2 GB 
 |---|---|---|
 | Tool calling (chat, Anthropic, Responses) with typed, validated arguments | works, live-checked on chat and Anthropic | `OpenAiEndpoints`, `AnthropicEndpoints`, `ResponsesTools` |
 | Image route `POST /v1/images/generations` | works with SDXL family live next to Qwen4; Z-Image and FLUX.1 wired 2026-12-12 | `ServerImageGenerator` |
-| Image speed at 512x512, steady state | SDXL-Turbo 29 s, FLUX.1-schnell 155 s, Z-Image over 5 min (first image) | levers plan, section I |
+| Image speed at 512x512 (same prompt) | SDXL-Turbo 53 s first / 29 s next (painterly); FLUX.1-schnell 184 s / 155 s (sharp, photographic); Z-Image Turbo Q4_0 302 s first image, load included (most natural); pictures compared by eye, 2026-12-12 | levers plan, section I |
 | Exact save and restore of a Qwen4 conversation | works across a server restart (8.2k tokens: 436 MB, 9.5 s against about 170 s) | `Qwen4ExpSequenceState.Export/Import`, sessions API |
 | Sessions API: create, turns, suspend/resume, checkpoints, rollback, tree, skills | exists; Qwen4 accepted by the gate | `SessionEndpoints`, `OpenTail.Stingray.Sessions` |
 | Text to speech `POST /v1/audio/speech` | returns WAV from the speech engines | `OpenAiAudioEndpoints` |
@@ -132,4 +132,4 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 
 - Image or video generation by Qwen4 itself (it is a text-output model).
 - GPU work (none on this machine).
-- Z-Image speed (over 5 minutes per image at 512x512 on this CPU): recorded, not tackled here.
+- Z-Image speed (302 s for the first 512x512 image on this CPU, load included): recorded, not tackled here.
