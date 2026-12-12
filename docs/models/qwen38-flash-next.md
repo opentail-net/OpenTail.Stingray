@@ -2,6 +2,8 @@
 
 [← Back to Architecture Cards](README.md)
 
+> For **Qwen4-35B-A3B** (same `qwen4exp` architecture, the checkpoint this project now focuses on) see [qwen4.md](qwen4.md).
+
 | Property | Value |
 |---|---|
 | **Provider** | Alibaba Cloud (Qwen Team) |

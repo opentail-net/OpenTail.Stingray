@@ -1,0 +1,107 @@
+# Qwen4-35B-A3B (`qwen4exp`)
+
+[← Back to Architecture Cards](README.md)
+
+| Property | Value |
+|---|---|
+| **Provider** | Alibaba Cloud (Qwen Team) |
+| **GGUF architecture key** | `qwen4exp` (shared with [Qwen 3.8 Flash Next](qwen38-flash-next.md)) |
+| **Checkpoint used** | bartowski `Qwen4-35B-A3B-Q4_K_M.gguf` (30.6 GiB) and `mmproj-Qwen4-35B-A3B-f16.gguf` (vision) |
+| **Engine** | `Qwen4ExpForwardPass` (CPU), `Qwen4ExpBatchedForwardPass` (continuous batching) |
+| **Reference engine** | llama.cpp `de96f03`, `-t 12` |
+| **Machine** | Ryzen 7 5700G (8 cores, AVX2), 64 GB RAM, no discrete GPU |
+| **Status** | Working on CPU: text, thinking, tools, images, video, MTP, sessions. See [STATUS](../STATUS.md). |
+
+Everything below was measured on the machine above in December 2026. The engineering history is in
+[the CPU performance plan](../4-performance/2026-12-10-qwen4-cpu-performance-plan.md) and
+[the remaining-levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md).
+
+## The model
+
+From the official model card: 35B parameters with 3B active per token, plus a 20B n-gram embedding table and a 2B
+multi-token-prediction (MTP) head. 40 layers: 30 Gated DeltaNet (recurrent) and 10 Qwen Sparse Attention layers, each
+followed by a mixture of experts (256 experts, 8 routed + 1 shared). Native context 1,048,576 tokens; each sparse
+attention token reads its best 2,048 cached tokens. Inputs: text, images and video (through the mmproj). Output: text.
+No audio.
+
+## What works
+
+| Feature | State | Notes |
+|---|---|---|
+| Text, thinking on/off | ✓ | `reasoning_effort` xhigh/high/low/off; OpenAI values medium/minimal/none are mapped to the nearest one the template accepts |
+| Tool calling (OpenAI chat, Anthropic, Responses API) | ✓ | `tool_choice` required/named/none honoured; arguments typed by the schema; invalid calls refused with `invalid_tool_call` |
+| Streamed tool arguments | opt-in | `STINGRAY_STREAM_TOOL_ARGUMENTS=1` (an invalid call then shows as a started call plus the error) |
+| Image input | ✓ | `STINGRAY_MMPROJ` = the mmproj file |
+| Video input | ✓ | needs ffmpeg on PATH |
+| MTP draft head (faster decode, identical output) | opt-in | `--spec-type mtp --no-thinking --temp 0` (CLI); 10.3 against 9.9 tok/s plain |
+| Prefix reuse across turns | ✓ | the next agent turn resumes after the previous reply |
+| Several conversations at once | ✓ | `STINGRAY_MAX_BATCH=2` or more; each conversation's state is kept (about 100 MB each) |
+| Save a conversation to disk, restore after a restart | ✓ | sessions API with `EnableSessions` and a `SessionStorageDirectory` |
+| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = an SDXL-family checkpoint (e.g. SDXL-Turbo) |
+| Long context | ✓ | measured to 33k tokens |
+
+## Running it
+
+CLI:
+
+```bash
+stingray -m C:/_models/qwen4-bartowski/Qwen4-35B-A3B-Q4_K_M.gguf -p "prompt" -t 12
+```
+
+Server (OpenAI, Anthropic and Responses APIs on one port):
+
+```bash
+STINGRAY_MODEL=C:/_models/qwen4-bartowski/Qwen4-35B-A3B-Q4_K_M.gguf \
+STINGRAY_CPU_THREADS=12 \
+ASPNETCORE_URLS=http://127.0.0.1:8080 \
+OpenTail.Stingray.Server.Host.exe
+```
+
+Useful settings:
+
+| Setting | Effect |
+|---|---|
+| `STINGRAY_MMPROJ=<mmproj file>` | image and video input |
+| `STINGRAY_MAX_BATCH=2` (or more) | several conversations, each keeping its state (recommended for agents) |
+| `STINGRAY_PREFIX_CACHE_MB` | retained-state budget; unset = automatic, min(4 GiB, 8% of RAM) for qwen4exp |
+| `STINGRAY_IMAGE_MODEL=<SDXL checkpoint>` | `POST /v1/images/generations` draws images |
+| `STINGRAY_STREAM_TOOL_ARGUMENTS=1` | stream tool-call arguments as they are written |
+| `OpenTail.Stingray__EnableSessions=true`, `OpenTail.Stingray__SessionStorageDirectory=<dir>` | sessions API, saved to disk after each turn |
+| `STINGRAY_Q4E_QSA_COMPACT=1` | experimental: faster long-context attention (+14% prompt reading at 33k), perplexity +0.09% |
+| `STINGRAY_Q4E_Q4K_Q8K=1` | experimental: ggml's Q8_K activations for Q4_K weights; no measured prompt-speed gain |
+
+Sampling presets from the model card: thinking temperature 1.0, top_p 0.95, top_k 20; non-thinking temperature 0.7,
+top_p 0.80, top_k 20, presence_penalty 1.5.
+
+## Speed against llama.cpp
+
+Final comparison, quiet machine, one session (2026-12-11), tokens per second:
+
+| Case | Stingray | llama.cpp |
+|---|---|---|
+| Prompt reading, 141 tokens | 42.1-42.6 | 58.9 |
+| Prompt reading, 620 tokens | 52.4-53.3 | 59.5 |
+| Prompt reading, 8,200 tokens | 51.0 | 52.6 |
+| Prompt reading, 33,100 tokens | 43.4 | 38.9 (earlier the same day) |
+| Decode, short prompt | 9.7-10.0; 10.3 with MTP | 10.8 |
+| Decode at 8.2k context | 8.8 | 9.5 |
+| Decode at 33k context | 8.0 | 9.0 (earlier the same day) |
+
+Agent loops (same model, same machine):
+
+| Test | Stingray | llama.cpp |
+|---|---|---|
+| File-write follow-up turn (reply reused) | 12.1 s | 18.1 s |
+| Two agent conversations taking turns, 11 turns | 73 s, 82% of prompt tokens reused (batching mode) | 86 s, 68% |
+
+Accuracy: perplexity on `acc-text-lf.txt` (512 tokens, second half) 4.7387 against llama.cpp's 4.7031; token ids match
+llama.cpp.
+
+## Limits
+
+- Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
+- MTP is not turned on automatically yet; it has beaten plain decoding on one prompt type so far.
+- Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
+- The server's image route runs SDXL-family checkpoints only (Z-Image and FLUX run through `stingray image`).
+- Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
+  took 436 MB on disk (measured; it grows with the context).
