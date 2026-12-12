@@ -1,6 +1,6 @@
 # Contributing to OpenTail.Stingray
 
-OpenTail.Stingray is MIT-licensed and built in the open. If you want to help, there is room for
+OpenTail.Stingray is source-available under the PolyForm Noncommercial License 1.0.0 and built in the open. If you want to help, there is room for
 you, and you do not have to write C# to do it. If you do not want to help, that is fine too; the
 project works for you either way.
 
@@ -115,7 +115,7 @@ be asked for evidence.
   agree, your handle. Contributions are also credited in [CHANGELOG.md](CHANGELOG.md).
 - A report that does not reproduce, or a result we cannot use, will be answered with the reason.
 - You keep authorship of what you wrote. By contributing you agree it is licensed under the
-  project's [MIT license](LICENSE).
+  project's licence, the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
 ## Ground rules
 

@@ -9,7 +9,7 @@ and ONNX Runtime for the ONNX-based speech engines such as Piper.)
 
 [![NuGet](https://img.shields.io/nuget/v/OpenTail.Stingray.svg)](https://www.nuget.org/packages/OpenTail.Stingray)
 [![.NET 10 and 11](https://img.shields.io/badge/.NET-10%20%7C%2011-blue)](https://dotnet.microsoft.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 
 ```text
 > stingray setup chat
@@ -328,7 +328,7 @@ A GPU is optional: any Vulkan-capable card, or NVIDIA with CUDA 12.
 
 ## Get involved
 
-Stingray is MIT-licensed and there are several ways to help that need no C#: run a model and tell us
+Stingray is source-available under the PolyForm Noncommercial License 1.0.0, and there are several ways to help that need no C#: run a model and tell us
 what happened, measure on hardware we do not have (NVIDIA, a discrete GPU, ARM64), fix a number in the
 docs, or triage a GGUF we do not yet support. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the paths
 and **[docs/WANTED.md](docs/WANTED.md)** for what is open right now.

@@ -40,7 +40,7 @@
     <Authors>OpenTail Team</Authors>
     <Company>OpenTail</Company>
     <Copyright>Copyright (c) 2026 OpenTail.</Copyright>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>PolyForm-Noncommercial-1.0.0</PackageLicenseExpression>
     <!-- The "Project website" link on nuget.org points at the product site; the source repository link
          (RepositoryUrl, below) keeps pointing at GitHub. -->
     <PackageProjectUrl>https://opentail.net/</PackageProjectUrl>

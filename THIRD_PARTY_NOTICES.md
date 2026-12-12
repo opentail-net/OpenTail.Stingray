@@ -1,7 +1,7 @@
 # Third-party notices for OpenTail.Stingray
 
-OpenTail-authored source code is licensed under the MIT License in
-[`LICENSE`](LICENSE).
+OpenTail-authored source code is licensed under the PolyForm Noncommercial
+License 1.0.0 in [`LICENSE`](LICENSE).
 
 OpenTail.Stingray also contains, derives from, references, or depends upon
 third-party software and upstream projects whose copyright and license notices
