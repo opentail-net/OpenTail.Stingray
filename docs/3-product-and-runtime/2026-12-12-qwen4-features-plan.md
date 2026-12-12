@@ -97,7 +97,11 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
   prompt tokens reused) against 193.3 s cold. After a server restart with auto-load, question 2: 10.3 s against 161.7 s
   cold, and the answer text is identical to the cold run's. The first live run found the cache routes answering 501
   because the server's engine wrapper hid the new interface (fixed in d515ea60).
-- [ ] 1.0 live: not yet against a real MCP server (Orca) or Qwen4; fake-source tests only (c6f5734c).
+- [x] 1.0 live (2026-12-12): Qwen4 Q4_K_M (default engine) with OpenTail Orca over stdio, files module rooted at
+  docs/models, policy allowing only list and read (write denied and not offered). Asked to list the files, read qwen4.md
+  and give the 8.2k decode speeds: Qwen4 called orca__docs_list (0.26 s) then orca__docs_read on qwen4.md (0.04 s,
+  10,633 chars) and answered correctly (8.8 vs 9.5 tok/s). 135.7 s end to end, 9,056 prompt tokens of which 3,088 were
+  reused across the tool steps.
 - [ ] 2.4 Tests: fake-engine contract tests; live: a 30k-token document, cache, restart the server, three questions;
   record save size, save time, load time and the first answer's latency against a cold re-read.
 - [ ] 2.5 Large-state check: `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
