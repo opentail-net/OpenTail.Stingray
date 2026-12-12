@@ -37,8 +37,15 @@ for it (an image model adds 7-12 GB, speech and embedding models less than 2 GB 
 
 ## Order and why
 
-2 (document caches) and 1 (drawing in chat) first: both reuse pieces proven yesterday and give the clearest daily value.
-Then 6 (see and edit, needs 1), 3 (voice), 4 (branching), 5 (RAG). Each feature is usable on its own.
+Owner, 2026-12-12: "info processing will be the key thing"; images are kept in mind but only lightly tested. Order:
+
+1. 2 Saved document caches (read once, ask many times).
+2. 1.0 Tool runtime with an MCP client (Orca's tools: files, SQL, web, email, calendar), first built-in tools for documents.
+3. 5 RAG through Dolphin (Stingray serves embeddings and rerank), the small built-in index as fallback.
+4. 7.1 Structured output and 7.2 reasoning effort matrices; 7.4 long context.
+5. 4 Branching.
+6. 3 Voice.
+7. Image items last and light: 1.1-1.5 drawing in chat, 6 editing, 7.6 vision in batching mode.
 
 ## 1. Qwen4 draws in chat
 
