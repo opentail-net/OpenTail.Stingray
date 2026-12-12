@@ -276,7 +276,11 @@ guidance off; others 20 steps, guidance 7.5), loaded on the first request, one i
 Extensions: `negative_prompt`, `seed`, `steps`, `guidance_scale`. Unset: 501 as before; a missing or non-SDXL checkpoint:
 501 with the reason; bad `size`/`n`/`response_format`: 400 before any load. The diffusion assembly loads only when an
 image is made. Tests: `OtherEndpointParameterTests` (missing/unsupported model, bad size and count).
-- [ ] Live check with `F:\_models\sd_xl_turbo_1.0_fp16.safetensors` next to Qwen4 (needs the PC).
+- [x] Live, 2026-12-12: one server with Qwen4 as the chat model and `STINGRAY_IMAGE_MODEL` = SDXL-Turbo. Qwen4 wrote an
+  image prompt (6.5 s, thinking off), the same server drew it at 256x256 in 32.1 s (first request, model load
+  included); the picture matches the prompt (cabin, snowy pines, violet dusk). The first try failed: the host's
+  dependency manifest did not list the diffusion assembly (the server references it privately); the host now
+  references it directly.
 - [ ] Other families (Z-Image, FLUX) through the same route.
 
 ## J. Client compatibility (2026-12-11, AFK)

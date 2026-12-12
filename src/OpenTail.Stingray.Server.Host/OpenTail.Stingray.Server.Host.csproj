@@ -25,6 +25,10 @@
          Server marks its own engine references PrivateAssets="all", so Core does not flow
          transitively to hosts. -->
     <ProjectReference Include="..\OpenTail.Stingray.Core\OpenTail.Stingray.Core.csproj" />
+    <!-- Direct reference so the host's dependency manifest lists the diffusion assembly: the server's image route
+         (STINGRAY_IMAGE_MODEL) loads it on the first image request, and a private transitive reference left it
+         unresolvable at run time (FileNotFoundException, 2026-12-12). -->
+    <ProjectReference Include="..\OpenTail.Stingray.Diffusion\OpenTail.Stingray.Diffusion.csproj" />
   </ItemGroup>
 
   <!--
