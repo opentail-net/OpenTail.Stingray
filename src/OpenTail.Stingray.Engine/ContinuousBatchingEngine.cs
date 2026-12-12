@@ -28,7 +28,7 @@ namespace OpenTail.Stingray.Engine;
 /// reasoning mode and uses independent UTF-8 decoders so multi-byte chars in either stream
 /// reassemble cleanly.
 /// </summary>
-public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatchingObservability, IDisposable
+public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatchingObservability, ISavedPrefixStateHost, IDisposable
 {
     // A request may emit at most one chunk per generated token plus usage, stop and two UTF-8
     // decoder flush chunks. The transport remains non-blocking for the batcher, while this bound
@@ -140,7 +140,19 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         public readonly int[] Tokens = tokens;
         public readonly ISequenceKvCache Cache = cache;
         public readonly long Bytes = bytes;
+        /// <summary>A saved document cache loaded by the caller: never evicted, only released.</summary>
+        public bool Pinned;
     }
+
+    /// <summary>Work that must run on the batcher thread (the prefix list and the forward pass are its own).</summary>
+    private sealed class ControlAction(Action run, Action<Exception> fail)
+    {
+        public readonly Action Run = run;
+        public readonly Action<Exception> Fail = fail;
+    }
+
+    private readonly Channel<ControlAction> _control =
+        Channel.CreateUnbounded<ControlAction>(new UnboundedChannelOptions { SingleWriter = false, SingleReader = true });
 
     /// <summary>A sequence whose prompt is being prefilled chunk-by-chunk.</summary>
     private sealed class PrefillingSeq
@@ -632,6 +644,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             while (_queue.Reader.TryRead(out var queued))
                 pending.Enqueue(queued);
 
+            RunControlActions();
+
             PurgeCancelledPending(pending);
             AdmitPending(pending, prefilling, active);
 
@@ -641,8 +655,12 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 // head request when nothing is running, so pending is empty here.)
                 try
                 {
-                    bool hasMore = await _queue.Reader.WaitToReadAsync().ConfigureAwait(false);
-                    if (!hasMore) break;
+                    // A control action (saved caches) also wakes the idle loop. WaitToReadAsync consumes nothing, so the
+                    // wait left behind by the channel that did not fire is harmless.
+                    var request = _queue.Reader.WaitToReadAsync().AsTask();
+                    if (!request.IsCompleted)
+                        await Task.WhenAny(request, _control.Reader.WaitToReadAsync().AsTask()).ConfigureAwait(false);
+                    if (request.IsCompleted && !await request.ConfigureAwait(false)) break;
                 }
                 catch (OperationCanceledException)
                 {
@@ -946,6 +964,11 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         {
             turn?.Dispose();
 
+            _control.Writer.TryComplete();
+            var stopped = fatal ?? new ObjectDisposedException(nameof(ContinuousBatchingEngine));
+            while (_control.Reader.TryRead(out var action))
+                action.Fail(stopped);
+
             // Drain: complete everything still in flight — with the fatal exception when
             // the loop died, so callers observe the failure instead of hanging. Pull any
             // requests still sitting in the channel first (written between our last
@@ -1172,6 +1195,104 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         }
     }
 
+    private void RunControlActions()
+    {
+        while (_control.Reader.TryRead(out var action))
+        {
+            try { action.Run(); }
+            catch (Exception ex) { action.Fail(ex); }
+        }
+    }
+
+    private Task<T> RunOnBatcherAsync<T>(Func<T> work, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var action = new ControlAction(
+            () => { if (ct.IsCancellationRequested) done.TrySetCanceled(ct); else done.TrySetResult(work()); },
+            ex => done.TrySetException(ex));
+        if (!_control.Writer.TryWrite(action))
+            throw new ObjectDisposedException(nameof(ContinuousBatchingEngine));
+        return done.Task;
+    }
+
+    /// <summary>True when this engine can save and load retained states (exact-state models in batching mode).</summary>
+    public bool SupportsSavedPrefixStates =>
+        _prefixCacheBytes > 0 && _prefixFwd is { RequiresExactPrefixBoundary: true, PrefixCacheBlockSize: 1 };
+
+    /// <summary>
+    /// The exported state of the retained entry whose tokens are exactly <paramref name="prefixText"/>'s, or null when
+    /// none is held. A request whose prompt starts with the text and whose canonical history prefix is the text leaves
+    /// such an entry behind.
+    /// </summary>
+    public Task<SavedPrefixState?> ExportPrefixStateAsync(string prefixText, CancellationToken ct = default)
+    {
+        int[] tokens = _tokenizer.Encode(prefixText).ToArray();
+        return RunOnBatcherAsync<SavedPrefixState?>(() =>
+        {
+            foreach (var e in _prefixCache)
+                if (e.Tokens.AsSpan().SequenceEqual(tokens) && e.Cache is IPersistableSequenceKvCache persistable)
+                    return new SavedPrefixState(e.Tokens.ToArray(), persistable.ExportKvState());
+            return null;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Loads a state saved by <see cref="ExportPrefixStateAsync"/> as a pinned retained entry: every request whose
+    /// prompt starts with its tokens resumes from it. Fails when the saved caches would not fit the prefix-cache budget.
+    /// </summary>
+    public Task<bool> ImportPrefixStateAsync(SavedPrefixState state, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (!SupportsSavedPrefixStates)
+            throw new NotSupportedException("Saved prefix states need an exact-state model with a prefix cache in batching mode.");
+        return RunOnBatcherAsync(() =>
+        {
+            foreach (var e in _prefixCache)
+                if (e.Tokens.AsSpan().SequenceEqual(state.Tokens)) { e.Pinned = true; return false; }
+            long bytes = checked((long)state.Tokens.Length * _fwd.KvBytesPerToken + _fwd.FixedBytesPerSequence);
+            long pinned = 0;
+            foreach (var e in _prefixCache) if (e.Pinned) pinned += e.Bytes;
+            if (pinned + bytes > _prefixCacheBytes)
+                throw new InvalidOperationException(
+                    $"The saved caches would need {(pinned + bytes) >> 20} MB, more than the prefix cache's {_prefixCacheBytes >> 20} MB.");
+            var cache = _fwd.CreateCache();
+            try
+            {
+                if (cache is not IPersistableSequenceKvCache persistable)
+                    throw new NotSupportedException("This model's sequence caches cannot be restored.");
+                persistable.ImportKvState(state.State);
+                if (cache is IRewindableSequenceKvCache r && r.LogicalPosition != state.Tokens.Length)
+                    throw new InvalidOperationException(
+                        $"The saved state stands at {r.LogicalPosition} tokens, its token list has {state.Tokens.Length}.");
+            }
+            catch
+            {
+                cache.Dispose();
+                throw;
+            }
+            InsertPrefixEntry(new PrefixCacheEntry(state.Tokens.ToArray(), cache, bytes) { Pinned = true });
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Drops the retained entry with exactly these tokens (pinned or not); false when none is held.</summary>
+    public Task<bool> ReleasePrefixStateAsync(IReadOnlyList<int> tokens, CancellationToken ct = default)
+    {
+        int[] t = [.. tokens];
+        return RunOnBatcherAsync(() =>
+        {
+            int at = _prefixCache.FindIndex(e => e.Tokens.AsSpan().SequenceEqual(t));
+            if (at < 0) return false;
+            var e = _prefixCache[at];
+            _prefixCache.RemoveAt(at);
+            _prefixCacheUsedBytes -= e.Bytes;
+            e.Cache.Dispose();
+            Volatile.Write(ref _prefixCacheEntryCount, _prefixCache.Count);
+            return true;
+        }, ct);
+    }
+
     private int GetCacheablePrefixLength(PendingRequest req, int[] tokens)
     {
         if (_prefixCacheBytes <= 0 || _prefixFwd is null) return 0;
@@ -1297,9 +1418,10 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         _prefixCache.Insert(0, entry);
         _prefixCacheUsedBytes += bytes;
         Volatile.Write(ref _prefixCacheEntryCount, _prefixCache.Count);
-        while (_prefixCache.Count > 0 && _prefixCacheUsedBytes > _prefixCacheBytes)
+        while (_prefixCacheUsedBytes > _prefixCacheBytes)
         {
-            int last = _prefixCache.Count - 1;
+            int last = _prefixCache.FindLastIndex(e => !e.Pinned);
+            if (last < 0) break;   // only saved caches left: they are released by the caller, never evicted
             var evicted = _prefixCache[last];
             _prefixCache.RemoveAt(last);
             _prefixCacheUsedBytes -= evicted.Bytes;
