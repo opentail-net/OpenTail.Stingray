@@ -311,6 +311,39 @@ public sealed class OpenTailStingrayServerOptions
     public bool CacheAutoLoad { get; set; } = true;
 
     /// <summary>
+    /// Path to a JSON file in the common MCP client shape, <c>{"mcpServers": {"name": {"command": "...", "args": [...],
+    /// "env": {...}}}}</c> or <c>{"name": {"url": "http://..."}}</c>. Each entry becomes a server-side tool source whose
+    /// tools a chat request can opt into (see <see cref="ServerToolsDefault"/> and the <c>stingray_tools</c> request field).
+    /// Mirrors <c>STINGRAY_MCP_CONFIG</c>. Null (the default) configures no servers.
+    /// </summary>
+    public string? McpConfigPath { get; set; }
+
+    /// <summary>
+    /// Server-side tools offered to requests that do not say (the request field <c>stingray_tools</c> wins when present).
+    /// Empty or null (the default) is off; <c>*</c> means every configured server; otherwise a comma list of server names.
+    /// Mirrors <c>STINGRAY_SERVER_TOOLS</c>.
+    /// </summary>
+    public string? ServerToolsDefault { get; set; }
+
+    /// <summary>
+    /// Most model turns one request may take while server tools are in use. The turn that reaches this limit is returned
+    /// as the model produced it, even if it still asks for a server tool. Mirrors <c>STINGRAY_TOOL_MAX_STEPS</c>.
+    /// </summary>
+    public int ToolMaxSteps { get; set; } = 8;
+
+    /// <summary>
+    /// Time limit for each server-tool call, in seconds (a tool such as an approval step may wait for a person). A call that
+    /// exceeds it becomes an <c>Error:</c> result the model can react to. Mirrors <c>STINGRAY_TOOL_TIMEOUT_SECONDS</c>.
+    /// </summary>
+    public int ToolTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// Longest server-tool result, in characters, that goes into the model's context; a longer result is cut and marked
+    /// <c>[truncated]</c>. Mirrors <c>STINGRAY_TOOL_RESULT_MAX_CHARS</c>.
+    /// </summary>
+    public int ToolResultMaxChars { get; set; } = 16000;
+
+    /// <summary>
     /// Maximum number of requests allowed to wait behind the active inference batch.
     /// Together with <see cref="MaxBatchSize"/>, this bounds the server's generation
     /// work-in-flight at <c>MaxBatchSize + MaxQueuedRequests</c>; further requests receive

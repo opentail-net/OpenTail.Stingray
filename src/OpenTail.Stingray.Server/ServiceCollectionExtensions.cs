@@ -55,6 +55,18 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<SavedCacheStore>();
         services.AddHostedService<SavedCacheAutoLoader>();
 
+        // Server-side tools (STINGRAY_MCP_CONFIG). Resolved only when a request opts in, so the config file is read
+        // on first use and a server that never opts in never reads it. Sources registered by a host or test
+        // (IServerToolSource) are included alongside the configured MCP servers.
+        services.TryAddSingleton<ServerToolRegistry>(sp =>
+        {
+            var toolOpts = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
+            var sources = new List<IServerToolSource>(sp.GetServices<IServerToolSource>());
+            if (!string.IsNullOrWhiteSpace(toolOpts.McpConfigPath))
+                sources.AddRange(McpConfigFile.Load(toolOpts.McpConfigPath));
+            return new ServerToolRegistry(sources);
+        });
+
         // Request admission gate. Resolved lazily so the options object is fully bound
         // (config + the host's inline Configure) by first construction. A positive
         // MaxQueuedRequests creates a bounded active+waiting policy around the engine's FIFO

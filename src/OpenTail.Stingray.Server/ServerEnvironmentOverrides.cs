@@ -50,6 +50,11 @@ public static class ServerEnvironmentOverrides
         ApplyString("STINGRAY_CACHE_DIR", value => options.CacheDirectory = value);
         ApplyDouble("STINGRAY_CACHE_MAX_GB", value => double.IsFinite(value) && value > 0, value => options.CacheMaxGb = value);
         ApplyFlag("STINGRAY_CACHE_AUTOLOAD", value => options.CacheAutoLoad = value);
+        ApplyString("STINGRAY_MCP_CONFIG", value => options.McpConfigPath = value);
+        ApplyString("STINGRAY_SERVER_TOOLS", value => options.ServerToolsDefault = value);
+        ApplyInt("STINGRAY_TOOL_MAX_STEPS", value => value > 0, value => options.ToolMaxSteps = value);
+        ApplyInt("STINGRAY_TOOL_TIMEOUT_SECONDS", value => value > 0, value => options.ToolTimeoutSeconds = value);
+        ApplyInt("STINGRAY_TOOL_RESULT_MAX_CHARS", value => value > 0, value => options.ToolResultMaxChars = value);
         return applied;
 
         void ApplyString(string name, Action<string> set)

@@ -1,0 +1,333 @@
+using System.Diagnostics;
+
+namespace OpenTail.Stingray.Server.Endpoints;
+
+/// <summary>
+/// Server-side tool loop. A chat request that opts in (<c>stingray_tools</c>, or <c>STINGRAY_SERVER_TOOLS</c> when the
+/// request does not say) gets the tools of the chosen MCP servers added after its own. Each model turn runs through
+/// <see cref="OpenAiEndpoints.ExecuteChatAsync"/>. When every tool call in a turn is a server tool, the server runs them,
+/// appends the results and asks the model again. The first turn that asks for anything else (text, a client tool call,
+/// or the step limit) is the answer, and it goes back to the client as JSON or as SSE.
+/// </summary>
+internal static class ServerToolLoop
+{
+    /// <summary>
+    /// Runs the loop when the request opts in and returns true once it has written the response. Returns false, having
+    /// written nothing, when the request does not opt in (or opts in to no servers that exist and have tools).
+    /// </summary>
+    public static async Task<bool> TryRunAsync(
+        HttpContext ctx,
+        ChatCompletionRequest req,
+        IInferenceService inferenceService,
+        ServerMetrics metrics,
+        IOptions<OpenTailStingrayServerOptions> options)
+    {
+        var opts = options.Value;
+
+        // An explicit list (even an empty one) overrides the server default; a missing list takes the default.
+        string[]? selection = req.StingrayTools ?? ParseList(opts.ServerToolsDefault);
+        if (selection is not { Length: > 0 })
+            return false;
+
+        var registry = ctx.RequestServices.GetRequiredService<ServerToolRegistry>();
+        IReadOnlyList<IServerToolSource> sources;
+        try
+        {
+            sources = Select(selection, registry);
+        }
+        catch (ServerToolSelectionException ex)
+        {
+            await OpenAiEndpoints.WriteBadRequestAsync(ctx, ex.Message);
+            return true;
+        }
+        if (sources.Count == 0)
+            return false;
+
+        // Tool names the model will see: the client's own tools, then each server's tools as <server>__<tool>.
+        var clientToolNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (OaiTool tool in req.Tools ?? [])
+            if (tool.Function?.Name is { } name)
+                clientToolNames.Add(name);
+
+        var routes = new Dictionary<string, (IServerToolSource Source, string Tool)>(StringComparer.Ordinal);
+        var serverTools = new List<OaiTool>();
+        string listing = "";
+        try
+        {
+            foreach (IServerToolSource source in sources)
+            {
+                listing = source.Name;
+                foreach (ServerToolDefinition def in await source.ListAsync(ctx.RequestAborted))
+                {
+                    string exposed = ServerToolRegistry.ExposedName(source.Name, def.Name);
+                    if (clientToolNames.Contains(exposed) || routes.ContainsKey(exposed))
+                    {
+                        await OpenAiEndpoints.WriteBadRequestAsync(ctx,
+                            $"The server tool '{def.Name}' from MCP server '{source.Name}' would be named '{exposed}', " +
+                            "which another tool in this request already has. Rename one of them.");
+                        return true;
+                    }
+                    routes[exposed] = (source, def.Name);
+                    serverTools.Add(new OaiTool("function", new OaiToolFunction(exposed, def.Description, def.InputSchema)));
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(
+                JsonSerializer.Serialize(
+                    new ErrorResponse("server_error", $"Could not list the tools of MCP server '{listing}': {ex.Message}"),
+                    OpenTailStingrayJsonContext.Default.ErrorResponse),
+                ctx.RequestAborted);
+            return true;
+        }
+
+        OaiTool[] runTools = [.. req.Tools ?? [], .. serverTools];
+        bool stream = req.Stream == true;
+        bool includeUsage = req.StreamOptions?.IncludeUsage == true;
+        int maxSteps = Math.Max(1, opts.ToolMaxSteps);
+        var messages = new List<OaiMessage>(req.Messages!);
+        var trace = new List<ServerToolTraceEntry>();
+        var usage = new UsageTotals();
+
+        for (int step = 1; ; step++)
+        {
+            var turn = req with { Stream = false, StreamOptions = null, Messages = [.. messages], Tools = runTools };
+            (int status, byte[] body) = await RunTurnAsync(ctx, turn, inferenceService, metrics, options);
+            if (status != StatusCodes.Status200OK)
+            {
+                // The turn refused or failed (400, 404, 422, 503, ...): the client gets that answer unchanged.
+                await ctx.Response.Body.WriteAsync(body, ctx.RequestAborted);
+                return true;
+            }
+
+            ChatCompletionResponse response = JsonSerializer.Deserialize(body, OpenTailStingrayJsonContext.Default.ChatCompletionResponse)
+                ?? throw new InvalidOperationException("A model turn produced no response body.");
+            usage.Add(response.Usage);
+
+            ChatCompletionMessageView message = new(response.Choices[0].Message);
+            OaiToolCall[] calls = message.ToolCalls;
+            bool runServerCalls = calls.Length > 0
+                && step < maxSteps
+                && calls.All(c => c.Function?.Name is { } n && routes.ContainsKey(n));
+            if (!runServerCalls)
+            {
+                await WriteAnswerAsync(ctx, response, trace, usage.ToUsage(), stream, includeUsage);
+                return true;
+            }
+
+            messages.Add(new OaiMessage("assistant", ContentOf(message.Content),
+                ToolCalls: calls, ReasoningContent: message.ReasoningContent));
+            foreach (OaiToolCall call in calls)
+            {
+                string result = await RunServerCallAsync(ctx, call, routes, opts, trace);
+                messages.Add(new OaiMessage("tool", JsonSerializer.SerializeToElement(result), ToolCallId: call.Id));
+            }
+        }
+    }
+
+    /// <summary>Server names a request selects (<c>*</c> = every configured server). Throws for a name that is not configured.</summary>
+    internal static IReadOnlyList<IServerToolSource> Select(string[] names, ServerToolRegistry registry)
+    {
+        string[] wanted = [.. names.Select(n => n.Trim())];
+        if (wanted.Contains("*")) return registry.Sources;
+
+        var chosen = new List<IServerToolSource>(wanted.Length);
+        foreach (string name in wanted.Distinct(StringComparer.Ordinal))
+        {
+            IServerToolSource source = registry.Find(name) ?? throw new ServerToolSelectionException(
+                $"stingray_tools names MCP server '{name}', which is not configured. Configured servers: " +
+                (registry.Names.Count == 0 ? "none" : string.Join(", ", registry.Names)) + ".");
+            chosen.Add(source);
+        }
+        return chosen;
+    }
+
+    /// <summary>A comma-separated server list, or null when empty or blank.</summary>
+    internal static string[]? ParseList(string? spec) =>
+        string.IsNullOrWhiteSpace(spec)
+            ? null
+            : spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>Cuts a result to <paramref name="maxChars"/> and marks the cut.</summary>
+    internal static string Truncate(string text, int maxChars) =>
+        text.Length <= maxChars ? text : text[..maxChars] + "\n[truncated]";
+
+    /// <summary>
+    /// Runs one model turn through the ordinary chat path with the response body captured, so the status and body can be
+    /// inspected before anything reaches the client. Restores the real body whatever happens.
+    /// </summary>
+    private static async Task<(int Status, byte[] Body)> RunTurnAsync(
+        HttpContext ctx,
+        ChatCompletionRequest turn,
+        IInferenceService inferenceService,
+        ServerMetrics metrics,
+        IOptions<OpenTailStingrayServerOptions> options)
+    {
+        Stream real = ctx.Response.Body;
+        using var captured = new MemoryStream();
+        ctx.Response.Body = captured;
+        try
+        {
+            await OpenAiEndpoints.ExecuteChatAsync(ctx, turn, inferenceService, metrics, options);
+            return (ctx.Response.StatusCode, captured.ToArray());
+        }
+        finally
+        {
+            ctx.Response.Body = real;
+        }
+    }
+
+    /// <summary>
+    /// Runs one server tool call. Every outcome becomes result text for the model: a failure, a timeout or a bad argument
+    /// is an <c>Error:</c> result, not an HTTP error. A client disconnect is the one exception, and it propagates.
+    /// </summary>
+    private static async Task<string> RunServerCallAsync(
+        HttpContext ctx,
+        OaiToolCall call,
+        IReadOnlyDictionary<string, (IServerToolSource Source, string Tool)> routes,
+        OpenTailStingrayServerOptions opts,
+        List<ServerToolTraceEntry> trace)
+    {
+        string exposed = call.Function?.Name ?? "";
+        string arguments = call.Function?.Arguments ?? "{}";
+        (IServerToolSource source, string tool) = routes[exposed];
+        long started = Stopwatch.GetTimestamp();
+        string? error = null;
+        string text;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+            cts.CancelAfter(TimeSpan.FromSeconds(opts.ToolTimeoutSeconds));
+            using var parsed = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
+            text = await source.CallAsync(tool, parsed.RootElement, cts.Token);
+        }
+        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"the tool call did not finish within {opts.ToolTimeoutSeconds} seconds";
+            text = "Error: " + error;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            text = "Error: " + error;
+        }
+
+        string shown = Truncate(text, opts.ToolResultMaxChars);
+        trace.Add(new ServerToolTraceEntry(exposed, arguments, shown.Length,
+            Math.Round(Stopwatch.GetElapsedTime(started).TotalSeconds, 3), error));
+        return shown;
+    }
+
+    /// <summary>Writes the final answer as one JSON object, or as the SSE frames the ordinary streaming path writes.</summary>
+    private static async Task WriteAnswerAsync(
+        HttpContext ctx,
+        ChatCompletionResponse last,
+        List<ServerToolTraceEntry> trace,
+        ChatUsage usage,
+        bool stream,
+        bool includeUsage)
+    {
+        ChatCompletionResponse answer = last with
+        {
+            Usage = usage,
+            StingrayToolTrace = trace.Count > 0 ? trace.ToArray() : null,
+        };
+
+        if (!stream)
+        {
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(
+                JsonSerializer.Serialize(answer, OpenTailStingrayJsonContext.Default.ChatCompletionResponse),
+                ctx.RequestAborted);
+            return;
+        }
+
+        // Same frame order as HandleStreaming: role, reasoning, content, tool calls, finish, usage (if asked), [DONE].
+        ctx.Response.ContentType = "text/event-stream";
+        ctx.Response.Headers.CacheControl = "no-cache";
+        ctx.Response.Headers.Connection = "keep-alive";
+
+        ChatCompletionMessageView message = new(answer.Choices[0].Message);
+        await EmitAsync(ctx, Chunk(answer, new ChunkDelta("assistant", null), null));
+        if (!string.IsNullOrEmpty(message.ReasoningContent))
+            await EmitAsync(ctx, Chunk(answer, new ChunkDelta(null, null, message.ReasoningContent), null));
+        if (!string.IsNullOrEmpty(message.Content))
+            await EmitAsync(ctx, Chunk(answer, new ChunkDelta(null, message.Content), null));
+        if (message.ToolCalls.Length > 0)
+        {
+            OaiToolCallDelta[] deltas = [.. message.ToolCalls.Select((c, i) => new OaiToolCallDelta(i, c.Id, c.Type, c.Function))];
+            await EmitAsync(ctx, Chunk(answer, new ChunkDelta(null, null, null, deltas), null));
+        }
+        await EmitAsync(ctx, Chunk(answer, new ChunkDelta(null, null), answer.Choices[0].FinishReason));
+        if (includeUsage)
+        {
+            await EmitAsync(ctx, new ChatCompletionChunk(answer.Id, "chat.completion.chunk", answer.Created, answer.Model, [], usage));
+        }
+        await ctx.Response.WriteAsync("data: [DONE]\n\n", ctx.RequestAborted);
+        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+    }
+
+    private static ChatCompletionChunk Chunk(ChatCompletionResponse answer, ChunkDelta delta, string? finishReason) =>
+        new(answer.Id, "chat.completion.chunk", answer.Created, answer.Model, [new ChunkChoice(0, delta, finishReason)]);
+
+    private static Task EmitAsync(HttpContext ctx, ChatCompletionChunk chunk) =>
+        OpenAiEndpoints.WriteEvent(ctx.Response, JsonSerializer.Serialize(chunk, OpenTailStingrayJsonContext.Default.ChatCompletionChunk));
+
+    private static JsonElement? ContentOf(string? text) =>
+        text is null ? null : JsonSerializer.SerializeToElement(text);
+
+    /// <summary>Token counts summed over the model turns of one request.</summary>
+    private sealed class UsageTotals
+    {
+        private int _prompt;
+        private int _completion;
+        private int _reasoning;
+        private int _cached;
+        private bool _anyReasoning;
+        private bool _anyCached;
+
+        public void Add(ChatUsage usage)
+        {
+            _prompt += usage.PromptTokens;
+            _completion += usage.CompletionTokens;
+            if (usage.CompletionTokensDetails is { } reasoning)
+            {
+                _reasoning += reasoning.ReasoningTokens;
+                _anyReasoning = true;
+            }
+            if (usage.PromptTokensDetails is { } cached)
+            {
+                _cached += cached.CachedTokens;
+                _anyCached = true;
+            }
+        }
+
+        public ChatUsage ToUsage() => new(
+            _prompt,
+            _completion,
+            _prompt + _completion,
+            _anyReasoning ? new CompletionTokensDetails(_reasoning) : null,
+            _anyCached ? new PromptTokensDetails(_cached) : null);
+    }
+
+    /// <summary>The assistant message's fields the loop reads, with the tool-call array never null.</summary>
+    private readonly record struct ChatCompletionMessageView(OaiAssistantMessage Message)
+    {
+        public string? Content => Message.Content;
+        public string? ReasoningContent => Message.ReasoningContent;
+        public OaiToolCall[] ToolCalls => Message.ToolCalls ?? [];
+    }
+
+    private sealed class ServerToolSelectionException(string message) : Exception(message);
+}

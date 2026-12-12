@@ -69,4 +69,13 @@
     <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.401" />
   </ItemGroup>
 
+  <!--
+    MCP client for server-side tools (STINGRAY_MCP_CONFIG). Official Apache-2.0 SDK; the
+    project does not manage package versions centrally (Directory.Packages.props is a stub),
+    so the version is pinned here.
+  -->
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.Core" Version="2.4.1" />
+  </ItemGroup>
+
 </Project>

@@ -17,7 +17,6 @@ public static class OpenAiEndpoints
         ServerMetrics metrics,
         IOptions<OpenTailStingrayServerOptions> options)
     {
-        var opts = options.Value;
         ChatCompletionRequest? req;
         try
         {
@@ -57,6 +56,28 @@ public static class OpenAiEndpoints
             return;
         }
         req = ApplySkills(req);
+
+        // Server-side tools (MCP): a request that opts in runs the tool loop, which calls
+        // ExecuteChatAsync once per model turn and answers with the final turn only. Every other
+        // request goes straight through ExecuteChatAsync, exactly as before.
+        if (await ServerToolLoop.TryRunAsync(ctx, req, inferenceService, metrics, options))
+            return;
+        await ExecuteChatAsync(ctx, req, inferenceService, metrics, options);
+    }
+
+    /// <summary>
+    /// One chat turn: model resolution, template rendering, sampling, then the streaming or non-streaming
+    /// response. Split out of <see cref="HandleChatCompletion"/> so the server-tool loop can run it again with
+    /// a modified request, without reading the body a second time.
+    /// </summary>
+    internal static async Task ExecuteChatAsync(
+        HttpContext ctx,
+        ChatCompletionRequest req,
+        IInferenceService inferenceService,
+        ServerMetrics metrics,
+        IOptions<OpenTailStingrayServerOptions> options)
+    {
+        var opts = options.Value;
 
         // docs/032 Phase 7: resolve + acquire the requested model — but ONLY in multi-model mode.
         // Single-model mode keeps resolving IInferenceEngine/ChatTemplateRenderer directly from DI,
@@ -1003,7 +1024,7 @@ public static class OpenAiEndpoints
     /// server cannot honour — see the rejection at the call site for why it 400s instead of being
     /// ignored.</summary>
     /// <summary>Writes the standard OpenAI-shaped 400 body used by this handler.</summary>
-    private static async Task WriteBadRequestAsync(HttpContext ctx, string message)
+    internal static async Task WriteBadRequestAsync(HttpContext ctx, string message)
     {
         ctx.Response.StatusCode = 400;
         ctx.Response.ContentType = "application/json";
@@ -1204,7 +1225,7 @@ public static class OpenAiEndpoints
         return (messages, toolsList);
     }
 
-    private static async Task WriteEvent(HttpResponse response, string data)
+    internal static async Task WriteEvent(HttpResponse response, string data)
     {
         await response.WriteAsync($"data: {data}\n\n", response.HttpContext.RequestAborted);
         await response.Body.FlushAsync(response.HttpContext.RequestAborted);
@@ -1267,7 +1288,10 @@ public sealed record ChatCompletionRequest(
     // and cancelled; finish_reason stays "stop".
     [property: JsonPropertyName("stop")] JsonElement? Stop = null,
     // {"include_usage": true} adds a final usage chunk (empty choices) to a streaming response, as OpenAI SDKs expect.
-    [property: JsonPropertyName("stream_options")] StreamOptions? StreamOptions = null);
+    [property: JsonPropertyName("stream_options")] StreamOptions? StreamOptions = null,
+    // Server-side tools (MCP, ServerToolLoop) offered to this request: server names, or "*" for every configured
+    // server. An empty array turns the server default off for this request; an unknown name is a 400.
+    [property: JsonPropertyName("stingray_tools")] string[]? StingrayTools = null);
 
 public sealed record StreamOptions([property: JsonPropertyName("include_usage")] bool? IncludeUsage = null);
 
@@ -1325,7 +1349,9 @@ public sealed record ChatCompletionResponse(
     string Model,
     CompletionChoice[] Choices,
     ChatUsage Usage,
-    [property: JsonPropertyName("opentail_timing")] OpenTailResponseTiming? OpenTailTiming = null);
+    [property: JsonPropertyName("opentail_timing")] OpenTailResponseTiming? OpenTailTiming = null,
+    // Server-side tool calls the server ran to produce this answer (ServerToolLoop). Omitted unless a tool ran.
+    [property: JsonPropertyName("stingray_tool_trace")] ServerToolTraceEntry[]? StingrayToolTrace = null);
 
 public sealed record CompletionChoice(int Index, OaiAssistantMessage Message, string? FinishReason);
 public sealed record OaiAssistantMessage(

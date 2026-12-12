@@ -181,6 +181,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_MAX_BATCH",
         "STINGRAY_MAX_CONCURRENT",
         "STINGRAY_MAX_QUEUE",
+        "STINGRAY_MCP_CONFIG",
         // STINGRAY_MAX_QUEUED_REQUESTS was here but nothing ever read it — it is the name of the
         // OPTION (options.MaxQueuedRequests), which STINGRAY_MAX_QUEUE above sets. Registering it
         // made things worse rather than harmless: `doctor` treats registry names as valid, so an
@@ -312,10 +313,14 @@ public static class KnownEnvironmentVariables
         "STINGRAY_SPEC_BATCH_VERIFY",
         "STINGRAY_SPEC_SAMPLE",
         "STINGRAY_SPLIT_DECODE",
+        "STINGRAY_SERVER_TOOLS",
         "STINGRAY_SPLIT_DECODE_GROUPED",
         "STINGRAY_STREAM_TOOL_ARGUMENTS",
         "STINGRAY_T5_DUMP_PREFIX",
         "STINGRAY_TOOL_GRAMMAR",
+        "STINGRAY_TOOL_MAX_STEPS",
+        "STINGRAY_TOOL_RESULT_MAX_CHARS",
+        "STINGRAY_TOOL_TIMEOUT_SECONDS",
         "STINGRAY_TP_DEGREE",
         "STINGRAY_TQ",
         "STINGRAY_TQ_MODE",

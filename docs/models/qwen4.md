@@ -97,6 +97,42 @@ Agent loops (same model, same machine):
 Accuracy: perplexity on `acc-text-lf.txt` (512 tokens, second half) 4.7387 against llama.cpp's 4.7031; token ids match
 llama.cpp.
 
+## Server tools (MCP)
+
+The server can run tools itself. Point `STINGRAY_MCP_CONFIG` at a JSON file in the common MCP client shape (the
+same file another MCP client uses):
+
+```json
+{
+  "mcpServers": {
+    "orca": { "command": "path/to/server.exe", "args": ["--stdio"], "env": { "KEY": "value" } },
+    "remote": { "url": "http://localhost:8080/mcp" }
+  }
+}
+```
+
+Each entry is a stdio command or a streamable HTTP/SSE URL. Nothing connects until a request uses the server.
+
+A chat request opts in with `stingray_tools`, naming servers or `"*"` for all of them:
+
+```json
+{ "model": "qwen4", "messages": [ ... ], "stingray_tools": ["orca"] }
+```
+
+`"stingray_tools": []` turns the feature off for one request. `STINGRAY_SERVER_TOOLS` sets the default for requests
+that do not say: `*`, or a comma list of server names. It is off by default.
+
+How a request runs: each server's tools reach the model as `<server>__<tool>`. When a model turn calls only server
+tools, the server runs them, gives the results back to the model and asks again, for at most
+`STINGRAY_TOOL_MAX_STEPS` turns (default 8). The client receives the final answer, as JSON or as SSE with
+`stream: true`. A failed tool call, a call past `STINGRAY_TOOL_TIMEOUT_SECONDS` (default 120), or a result longer than
+`STINGRAY_TOOL_RESULT_MAX_CHARS` (default 16000, cut and marked `[truncated]`) reaches the model as an `Error:` or a
+truncated result, not as an HTTP error. The response carries `stingray_tool_trace`, one entry per server call (name,
+arguments, result size, seconds, and an error when there was one). A turn that mixes a server call with a client tool
+call is returned as the model produced it, for the client to handle.
+
+Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run against a live OpenTail Orca server.
+
 ## Limits
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.

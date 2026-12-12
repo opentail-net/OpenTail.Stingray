@@ -1622,6 +1622,15 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
     /// </summary>
     public SamplingParams? LastSamplingParams { get; private set; }
 
+    /// <summary>
+    /// When set, generation call N (0-based) plays <c>Steps[min(N, Steps.Length - 1)]</c> instead of the single script,
+    /// so a test can script a multi-turn exchange (a tool call, then the answer).
+    /// </summary>
+    public (GenerateChunkKind Kind, string Text)[][]? Steps { get; init; }
+
+    /// <summary>Every rendered prompt handed to a generation call, in order.</summary>
+    public List<string> Prompts { get; } = new();
+
     public FakeInferenceEngine(string modelId)
         : this(modelId, [(GenerateChunkKind.Text, "Hello"), (GenerateChunkKind.Text, " world"), (GenerateChunkKind.Text, "!")])
     {
@@ -1662,13 +1671,15 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
         LastCanonicalHistoryPrefix = canonicalHistoryPrefix;
         LastPrompt = prompt;
         LastActivityAtGenerate = System.Diagnostics.Activity.Current;
-        Interlocked.Increment(ref _enteredCount);
+        int call = Interlocked.Increment(ref _enteredCount) - 1;
+        Prompts.Add(prompt);
         Entered.Set();
         if (Hold is not null)
             await Hold.Task.WaitAsync(ct);
         if (PromptTokens > 0)
             yield return new GenerateChunk(GenerateChunkKind.Usage, "", PromptTokens);
-        foreach (var (kind, text) in _script)
+        var script = Steps is { Length: > 0 } steps ? steps[Math.Min(call, steps.Length - 1)] : _script;
+        foreach (var (kind, text) in script)
         {
             ct.ThrowIfCancellationRequested();
             await Task.Yield();
