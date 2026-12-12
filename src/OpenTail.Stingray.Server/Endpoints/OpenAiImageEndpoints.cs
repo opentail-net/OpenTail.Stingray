@@ -110,11 +110,6 @@ public static class OpenAiImageEndpoints
                 await WriteErrorAsync(ctx, 501, NotImplementedMessage);
                 return;
             }
-            if (generator.Unsupported() is { } why)
-            {
-                await WriteErrorAsync(ctx, 501, why);
-                return;
-            }
             if (!TryParseSize(req.Size, out int width, out int height))
             {
                 await WriteErrorAsync(ctx, 400, "'size' must be WIDTHxHEIGHT, each a multiple of 64 from 256 to 1536 (e.g. 512x512).");
@@ -128,6 +123,11 @@ public static class OpenAiImageEndpoints
             if (req.ResponseFormat is { } fmt && fmt != "b64_json")
             {
                 await WriteErrorAsync(ctx, 400, "Only response_format 'b64_json' is supported (the server does not host image URLs).");
+                return;
+            }
+            if (generator.Unsupported() is { } why)
+            {
+                await WriteErrorAsync(ctx, 501, why);
                 return;
             }
 

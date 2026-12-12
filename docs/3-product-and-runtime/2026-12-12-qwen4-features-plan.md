@@ -1,0 +1,135 @@
+# Qwen4 features beyond llama.cpp (plan, 2026-12-12)
+
+Owner request (2026-12-12): "Can we plan all of these to work for us please?" for six features built around
+Qwen4-35B-A3B in one Stingray server. Model page: [qwen4.md](../models/qwen4.md). Earlier work and measurements:
+[remaining-levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md).
+
+Machine: Ryzen 7 5700G, 64 GB RAM, no discrete GPU. Qwen4 Q4_K_M takes about 31 GB; every feature below must leave room
+for it (an image model adds 7-12 GB, speech and embedding models less than 2 GB each).
+
+## Facts this plan rests on (checked 2026-12-12)
+
+| Piece | State | Where |
+|---|---|---|
+| Tool calling (chat, Anthropic, Responses) with typed, validated arguments | works, live-checked on chat and Anthropic | `OpenAiEndpoints`, `AnthropicEndpoints`, `ResponsesTools` |
+| Image route `POST /v1/images/generations` | works with SDXL family live next to Qwen4; Z-Image and FLUX.1 wired 2026-12-12 | `ServerImageGenerator` |
+| Image speed at 512x512, steady state | SDXL-Turbo 29 s, FLUX.1-schnell 155 s, Z-Image over 5 min (first image) | levers plan, section I |
+| Exact save and restore of a Qwen4 conversation | works across a server restart (8.2k tokens: 436 MB, 9.5 s against about 170 s) | `Qwen4ExpSequenceState.Export/Import`, sessions API |
+| Sessions API: create, turns, suspend/resume, checkpoints, rollback, tree, skills | exists; Qwen4 accepted by the gate | `SessionEndpoints`, `OpenTail.Stingray.Sessions` |
+| Text to speech `POST /v1/audio/speech` | returns WAV from the speech engines | `OpenAiAudioEndpoints` |
+| Speech to text `POST /v1/audio/transcriptions` | runs the ASR pipelines (Whisper and others, by catalog id) | `OpenAiAudioEndpoints` |
+| Embeddings `/v1/embeddings`, rerank `/v1/rerank` | real, resident encoder models resolved by id | `OpenAiEmbeddingEndpoints`, `RerankEndpoints` |
+| Qwen4 image input | works (mmproj) | `STINGRAY_MMPROJ` |
+| img2img | in `SdxlPipeline.Generate(initImageRgb, strength)`; not exposed on the server | SDXL only |
+
+## Contracts this must satisfy
+
+- **OpenAI/Anthropic wire shapes stay valid.** New behaviour is opt-in per request or per server setting; a client that
+  does not ask for a feature sees exactly today's responses.
+- **One heavy job at a time per model.** The image generator already serialises images; speech and embeddings run on
+  their own models. CPU contention between Qwen4 and an image job is accepted (documented), not hidden.
+- **Exactness.** Saved caches and branches restore bit-identical state (the standard `Qwen4ExpStatePersistenceTests`
+  and the cross-restart check set). Anything that cannot be exact says so.
+- **Every new setting is a `STINGRAY_*` variable registered in `KnownEnvironmentVariables`, `EnvironmentVariableClasses`
+  and `env-var-inventory.md`** (the inventory test enforces it).
+- **Evidence per feature:** fast tests with the fake engine for the wire contract, plus one live run against Qwen4,
+  recorded in this plan with timings.
+
+## Order and why
+
+2 (document caches) and 1 (drawing in chat) first: both reuse pieces proven yesterday and give the clearest daily value.
+Then 6 (see and edit, needs 1), 3 (voice), 4 (branching), 5 (RAG). Each feature is usable on its own.
+
+## 1. Qwen4 draws in chat
+
+Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's reply with the picture.
+
+- [ ] 1.1 Server-side tool `generate_image(prompt, size?, seed?)`, offered to the model when the request opts in
+  (`"stingray_tools": ["generate_image"]`, or server default `STINGRAY_BUILTIN_TOOLS=generate_image`). Why opt-in: a
+  client with its own tools must not get calls it cannot handle.
+- [ ] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
+  result back ("image 1 generated, 512x512"), and continues the turn; client-declared tools still go to the client.
+  Why: one request, one answer; the model can still comment on the image.
+- [ ] 1.3 The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
+  on the assistant message, Anthropic as an `image` content block. Streaming: the image arrives as its own event after
+  the text that announced it.
+- [ ] 1.4 Default image model choice: a setting, not hard-coded. Recommendation from the comparison: FLUX.1-schnell for
+  quality (155 s), SDXL-Turbo for speed (29 s). Owner decision (below).
+- [ ] 1.5 Tests: fake engine scripting a `generate_image` call and a fake generator (no model); live: Qwen4 + SDXL-Turbo,
+  "draw me ..." returns text and a PNG.
+
+## 2. Saved document caches
+
+Goal: read a long document once, save the state under a name, ask about it later (also after a restart) without
+re-reading.
+
+- [ ] 2.1 Named caches on top of the sessions store: `POST /v1/caches {name, content}` prefills the content as the start
+  of a conversation (system prompt plus document), saves the state, returns size and time; `GET /v1/caches`,
+  `DELETE /v1/caches/{name}`. Why on the sessions store: it already writes verified manifests and packs and restores
+  across restarts.
+- [ ] 2.2 Use from chat: `"stingray_cache": "name"` on a chat request starts generation from the saved state (the
+  request's messages are appended after the cached document). Why: any client can use it with one extra field.
+- [ ] 2.3 Byte budget and eviction for caches on disk (`STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB`).
+- [ ] 2.4 Tests: fake-engine contract tests; live: a 30k-token document, cache, restart the server, three questions;
+  record save size, save time, load time and the first answer's latency against a cold re-read.
+- [ ] 2.5 Large-state check: `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
+  (around 37k tokens at the measured 53 KB per token). Stream the save in chunks if 2.4 shows the limit is near.
+
+## 3. Voice conversation
+
+Goal: speak a question, hear Qwen4's answer.
+
+- [ ] 3.1 Measure the pieces first: transcription of a 10 s clip (Whisper and Parakeet) and speech for a 30-word answer
+  (Kokoro), with Qwen4 loaded. Why: CPU time decides which engines give an acceptable turn.
+- [ ] 3.2 `POST /v1/audio/chat` (multipart: audio, optional conversation id): transcribe, chat with Qwen4 (thinking off
+  by default, short answers), synthesise, return the WAV plus the texts as JSON metadata. Why one route: one round trip
+  for a voice client; the separate routes stay for clients that chain them themselves.
+- [ ] 3.3 Sentence-level streaming: synthesise each finished sentence while Qwen4 writes the next, so speech starts
+  after the first sentence instead of the whole answer.
+- [ ] 3.4 Tests: fake ASR, LLM and TTS; live: a recorded question, timings per stage.
+
+## 4. Branching conversations
+
+Goal: from one point in a conversation, try several continuations without re-reading the shared part.
+
+- [ ] 4.1 Check what the sessions API's checkpoint, rollback and tree already do with a Qwen4 session (they were written
+  for the dense lane). Why: build on it rather than beside it.
+- [ ] 4.2 `POST /v1/sessions/{id}/fork` (from the current turn or a checkpoint): a new session sharing the saved state
+  (deep copy of the Qwen4 state, about 100 MB). Then the existing turn route runs each branch.
+- [ ] 4.3 Tests: fork, two different turns, each equal to a cold run of the same history; live timing of a fork at 8k.
+
+## 5. All-in-one local RAG
+
+Goal: index documents and answer questions about them with Qwen4, in one server.
+
+- [ ] 5.1 Pick and measure an embedding model and a reranker already supported (by catalog id) next to Qwen4: speed per
+  1,000 chunks, RAM.
+- [ ] 5.2 A small in-server index: `POST /v1/collections/{name}/documents` (chunk, embed, store on disk),
+  `POST /v1/collections/{name}/query` (embed, nearest chunks, rerank).
+- [ ] 5.3 Use from chat: `"stingray_collection": "name"` retrieves and inserts the top chunks with their sources before
+  the answer. Why: the same opt-in pattern as 1 and 2.
+- [ ] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
+  cite the right files.
+
+## 6. See and edit images
+
+Goal: give Qwen4 a picture and an instruction; get an edited picture.
+
+- [ ] 6.1 Expose img2img on the server image route (`/v1/images/edits`, which answers 501 today): input image,
+  prompt, strength; SDXL first (it has img2img), FLUX/Z-Image after checking their pipelines.
+- [ ] 6.2 In chat (with 1): when the user attaches an image and asks for a change, Qwen4 (vision) writes the edit prompt
+  and calls `edit_image`, which the server runs like `generate_image`.
+- [ ] 6.3 Tests: route contract tests; live: a photo plus "make it night", record time and result.
+
+## Owner decisions
+
+- Default image model for chat drawing (1.4): FLUX.1-schnell (quality, about 2.5 min at 512x512) or SDXL-Turbo
+  (speed, about 30 s). Until decided: a setting, default SDXL-Turbo (fast feedback), FLUX documented as the quality
+  choice.
+- Where saved caches live and how much disk they may use (2.3): default `models/_caches`, 50 GB, until decided.
+
+## Not in this plan
+
+- Image or video generation by Qwen4 itself (it is a text-output model).
+- GPU work (none on this machine).
+- Z-Image speed (over 5 minutes per image at 512x512 on this CPU): recorded, not tackled here.

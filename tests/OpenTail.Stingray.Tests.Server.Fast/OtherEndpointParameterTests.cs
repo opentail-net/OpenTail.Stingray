@@ -203,17 +203,35 @@ public sealed class OtherEndpointParameterTests
         Assert.Equal(HttpStatusCode.NotImplemented, missing.StatusCode);
         Assert.Contains("does not exist", await missing.Content.ReadAsStringAsync());
 
-        string flux = Path.Combine(Path.GetTempPath(), $"flux1-schnell-{Guid.NewGuid():N}.gguf");
-        await File.WriteAllBytesAsync(flux, [0]);
+        // A family the route does not run names the ones it does.
+        string sd3 = Path.Combine(Path.GetTempPath(), $"sd3_medium-{Guid.NewGuid():N}.gguf");
+        await File.WriteAllBytesAsync(sd3, [0]);
         try
         {
-            var (client2, factory2) = ImageHost(flux);
+            var (client2, factory2) = ImageHost(sd3);
             using var _f2 = factory2; using var _c2 = client2;
             var other = await client2.PostAsJsonAsync("/v1/images/generations", new { prompt = "a red bicycle", size = "512x512" });
             Assert.Equal(HttpStatusCode.NotImplemented, other.StatusCode);
-            Assert.Contains("SDXL-family", await other.Content.ReadAsStringAsync());
+            Assert.Contains("FLUX.1", await other.Content.ReadAsStringAsync());
         }
-        finally { File.Delete(flux); }
+        finally { File.Delete(sd3); }
+
+        // A FLUX.1 checkpoint without its companion files says which are missing.
+        string dir = Path.Combine(Path.GetTempPath(), $"flux-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string flux = Path.Combine(dir, "flux1-schnell-Q4_K_S.gguf");
+        await File.WriteAllBytesAsync(flux, [0]);
+        try
+        {
+            var (client3, factory3) = ImageHost(flux);
+            using var _f3 = factory3; using var _c3 = client3;
+            var noParts = await client3.PostAsJsonAsync("/v1/images/generations", new { prompt = "a red bicycle", size = "512x512" });
+            Assert.Equal(HttpStatusCode.NotImplemented, noParts.StatusCode);
+            string text = await noParts.Content.ReadAsStringAsync();
+            Assert.Contains("ae.safetensors", text);
+            Assert.Contains("t5xxl", text);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     [Theory]
