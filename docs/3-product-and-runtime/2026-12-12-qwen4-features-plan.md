@@ -115,6 +115,15 @@ Goal: from one point in a conversation, try several continuations without re-rea
 
 ## 5. All-in-one local RAG
 
+Related OpenTail repositories (read 2026-12-12): **OpenTail.Dolphin** already reads files, web pages, CSV, email, SQL,
+drives and inboxes into normalised documents, and its Memory packages do governed retrieval (SQLite FTS5 keyword search,
+a `Microsoft.Extensions.VectorData` backend that takes the caller's embedding model, `HybridRetriever` with rank fusion
+and optional re-ranking). **OpenTail.Orca** is an MCP server that exposes modules (files, SQL, web, email, calendar ...)
+with a per-call run / wait-for-a-person / deny policy. Both are under a proprietary commercial licence, so Stingray
+must not take a package dependency on them; the integration is over protocols: Stingray's `/v1/embeddings` and
+`/v1/rerank` serve as Dolphin's embedding and re-ranking model, and Stingray's tool runtime (1.0) can call Orca's tools
+as an MCP client. Item 5.2 (an in-server index) stays the small built-in option for users without Dolphin.
+
 Goal: index documents and answer questions about them with Qwen4, in one server.
 
 - [ ] 5.1 Pick and measure an embedding model and a reranker already supported (by catalog id) next to Qwen4: speed per
