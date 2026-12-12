@@ -44,7 +44,11 @@ Then 6 (see and edit, needs 1), 3 (voice), 4 (branching), 5 (RAG). Each feature 
 
 Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's reply with the picture.
 
-- [ ] 1.1 Server-side tool `generate_image(prompt, size?, seed?)`, offered to the model when the request opts in
+- [ ] 1.0 A general server-side tool registry and dispatcher (review 2026-12-12): each built-in tool declares its
+  schema, runs with a timeout, honours cancellation and reports progress; multi-step calls loop until the model answers;
+  generated media go back to the client as attachments (and to the model as a short reference, never base64). Why:
+  image, edit, speech, transcription, music and document tools then cost one registration each.
+- [ ] 1.1 First built-in tool `generate_image(prompt, size?, seed?)`, offered to the model when the request opts in
   (`"stingray_tools": ["generate_image"]`, or server default `STINGRAY_BUILTIN_TOOLS=generate_image`). Why opt-in: a
   client with its own tools must not get calls it cannot handle.
 - [ ] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
@@ -77,11 +81,14 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
   chat request uses, so the token prefix matches), saves under `name`; `GET /v1/caches`; `DELETE /v1/caches/{name}`;
   `POST /v1/caches/{name}/load`. Saved caches are reloaded at server start. Use from chat: send the same messages
   followed by the question; no new request field is needed (`"stingray_cache"` dropped).
+- [ ] 2.2a Saved-state file: format version, model file identity (name, size, a hash of the header), tokenizer and
+  chat-template hashes, token count, the tokens, then the state, with a checksum. A mismatch refuses to load with the
+  reason. Why: a state restored into the wrong model or template gives silent garbage.
 - [ ] 2.3 Byte budget and eviction for caches on disk (`STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB`).
 - [ ] 2.4 Tests: fake-engine contract tests; live: a 30k-token document, cache, restart the server, three questions;
   record save size, save time, load time and the first answer's latency against a cold re-read.
 - [ ] 2.5 Large-state check: `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
-  (around 37k tokens at the measured 53 KB per token). Stream the save in chunks if 2.4 shows the limit is near.
+  (around 37k tokens at the measured 53 KB per token). Chunked save and load are required (review 2026-12-12), not optional.
 
 ## 3. Voice conversation
 
@@ -128,6 +135,27 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 - [ ] 6.2 In chat (with 1): when the user attaches an image and asks for a change, Qwen4 (vision) writes the edit prompt
   and calls `edit_image`, which the server runs like `generate_image`.
 - [ ] 6.3 Tests: route contract tests; live: a photo plus "make it night", record time and result.
+
+## 7. Qwen4 test matrices and long context (review 2026-12-12)
+
+- [ ] 7.1 Structured output: strict JSON schema (nested objects, enums, arrays), typed tool arguments, streamed tool
+  calls, multi-step tool use; on chat, Anthropic and Responses, live on Qwen4.
+- [ ] 7.2 Reasoning effort xhigh/high/low/off switched between requests in one conversation (state stays exact), with
+  streaming and tool calls.
+- [ ] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
+- [ ] 7.4 Long context: 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
+  this machine: at about 53 KB of state per token, 1M tokens needs about 53 GB beside the 31 GB model, more than 64 GB
+  of RAM; the usable maximum here is estimated at 300-450k tokens (unmeasured). Not advertised beyond what 7.4 measures.
+- [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
+  component.
+
+## Later (from the review, not scheduled)
+
+- Music, sound-effect and video generation as tools (MusicGen, Wan, LTX-Video, HunyuanVideo exist; minutes per clip
+  on this CPU).
+- Voice beyond 3.x: streaming recognition, voice-activity turn detection, barge-in, voice choice, diarisation.
+- Documents beyond text: PDF, Word, spreadsheets, OCR and tables, with page-level citations; reuse an existing OpenTail
+  indexer if one is named (none found under C:\Git-Public on 2026-12-12).
 
 ## Owner decisions
 
