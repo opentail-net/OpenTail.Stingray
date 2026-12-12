@@ -49,8 +49,12 @@ public sealed class ListEnvRedactionTests
     /// nobody needs to read it off a screenshot), so over-redaction here costs nothing, and
     /// renaming would break continuity with the historical investigation docs that reference this
     /// exact name. Do not add further names here without the same explicit review.
+    ///
+    /// <c>STINGRAY_Q4E_PREFILL_TOKEN</c> is a diagnostic switch: <c>=1</c> runs Qwen4Exp prefill token by token
+    /// (see <c>docs/reference/env-var-inventory.md</c>). It holds no credential; its name matches the filter's
+    /// "TOKEN" substring. Reviewed 2026-12-12; the owner approved this exception.
     /// </summary>
-    private static readonly string[] KnownFalsePositives = ["STINGRAY_DBG_TOKEN_RANK"];
+    private static readonly string[] KnownFalsePositives = ["STINGRAY_DBG_TOKEN_RANK", "STINGRAY_Q4E_PREFILL_TOKEN"];
 
     /// <summary>
     /// Nothing in the engine's real known-variable surface should currently trip the credential
