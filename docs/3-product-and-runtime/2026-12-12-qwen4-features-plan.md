@@ -143,8 +143,13 @@ as an MCP client. Item 5.2 (an in-server index) stays the small built-in option 
 
 Goal: index documents and answer questions about them with Qwen4, in one server.
 
-- [ ] 5.1 Pick and measure an embedding model and a reranker already supported (by catalog id) next to Qwen4: speed per
-  1,000 chunks, RAM.
+- [x] 5.1 Measured 2026-12-12 in one server with Qwen4 Q4_K_M (12 threads): embeddings with bge-m3 Q8_0
+  (F:/_models, 1,024 dims): 164 chunks of 1,200 characters (73,793 tokens) in 108.3 s, about 680 tokens/s. Rerank with
+  gte-reranker-modernbert-base f16 (H:/_models): 50 chunks in 21.1 s, then 18.3 s (about 2.7 chunks/s); server working set
+  1.1 GB with Qwen4 memory-mapped. bge-reranker-v2-m3 GGUF (an XLM-RoBERTa cross-encoder) is not supported: it fell
+  through to the bi-encoder path and ended the request with an empty 500; it now answers with a JSON error naming the
+  cause and the supported kinds. Supporting XLM-RoBERTa cross-encoders is open (a bigger reranker family).
+  Consequence for RAG: rerank about 20-30 candidates per question (about 10 s), not hundreds.
 - [ ] 5.2 A small in-server index: `POST /v1/collections/{name}/documents` (chunk, embed, store on disk),
   `POST /v1/collections/{name}/query` (embed, nearest chunks, rerank).
 - [ ] 5.3 Use from chat: `"stingray_collection": "name"` retrieves and inserts the top chunks with their sources before
