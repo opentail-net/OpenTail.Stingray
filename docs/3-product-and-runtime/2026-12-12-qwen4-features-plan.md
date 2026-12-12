@@ -120,7 +120,7 @@ drives and inboxes into normalised documents, and its Memory packages do governe
 a `Microsoft.Extensions.VectorData` backend that takes the caller's embedding model, `HybridRetriever` with rank fusion
 and optional re-ranking). **OpenTail.Orca** is an MCP server that exposes modules (files, SQL, web, email, calendar ...)
 with a per-call run / wait-for-a-person / deny policy. Both are under a proprietary commercial licence, so Stingray
-must not take a package dependency on them; the integration is over protocols: Stingray's `/v1/embeddings` and
+must not take a package dependency on them ([licensing notes](2026-12-12-licensing-notes.md)); the integration is over protocols: Stingray's `/v1/embeddings` and
 `/v1/rerank` serve as Dolphin's embedding and re-ranking model, and Stingray's tool runtime (1.0) can call Orca's tools
 as an MCP client. Item 5.2 (an in-server index) stays the small built-in option for users without Dolphin.
 
