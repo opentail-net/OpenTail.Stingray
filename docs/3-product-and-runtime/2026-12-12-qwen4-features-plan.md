@@ -158,6 +158,13 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 - [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
   component.
 
+- [ ] 7.6 One mode for everything (found 2026-12-12): saved caches and the agent prefix reuse need batching mode
+  (`STINGRAY_MAX_BATCH` >= 2), but image and video input refuse batching mode (`InferenceEngineLoader`: "Image input
+  is not supported with continuous batching"). Today a user cannot have both. Either admit Qwen4 vision in batching
+  mode or give the default engine saved caches; decide after reading both paths.
+- [ ] 7.7 CPU scheduling between Qwen4 and companion jobs: an image or speech job on the same cores slows chat; give
+  interactive chat priority (or cap the companion's threads) and measure decode speed with an image job running.
+
 ## Later (from the review, not scheduled)
 
 - Music, sound-effect and video generation as tools (MusicGen, Wan, LTX-Video, HunyuanVideo exist; minutes per clip
