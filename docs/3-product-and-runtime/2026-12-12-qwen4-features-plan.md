@@ -51,7 +51,7 @@ Owner, 2026-12-12: "info processing will be the key thing"; images are kept in m
 
 Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's reply with the picture.
 
-- [ ] 1.0 A general server-side tool registry and dispatcher (review 2026-12-12): each built-in tool declares its
+- [x] 1.0 A general server-side tool registry and dispatcher (review 2026-12-12): each built-in tool declares its
   schema, runs with a timeout, honours cancellation and reports progress; multi-step calls loop until the model answers;
   generated media go back to the client as attachments (and to the model as a short reference, never base64). Why:
   image, edit, speech, transcription, music and document tools then cost one registration each.
@@ -80,18 +80,24 @@ retained state on disk; loading it puts it back into that list, and any request 
 resumes from it with no special request path. The list is the batcher's own working set (`_prefixCache`, touched only on
 the scheduler thread) and the Qwen4 pass is not thread-safe, so export and import run as work items on the batcher loop.
 
-- [ ] 2.1 Engine: a control queue on `ContinuousBatchingEngine` drained at the top of each loop iteration (and waking
+- [x] 2.1 Engine: a control queue on `ContinuousBatchingEngine` drained at the top of each loop iteration (and waking
   the idle wait): `SaveCacheAsync(tokens, path)` (prefill if not retained, then `IPersistableSequenceKvCache` export)
   and `LoadCacheAsync(path)` (import, `InsertPrefixEntry`, pinned so LRU eviction skips it). Why: keeps the
   single-thread contract the list relies on.
-- [ ] 2.2 Server: `POST /v1/caches {name, messages}` renders the messages with the chat template (the same rendering a
+- [x] 2.2 Server: `POST /v1/caches {name, messages}` renders the messages with the chat template (the same rendering a
   chat request uses, so the token prefix matches), saves under `name`; `GET /v1/caches`; `DELETE /v1/caches/{name}`;
   `POST /v1/caches/{name}/load`. Saved caches are reloaded at server start. Use from chat: send the same messages
   followed by the question; no new request field is needed (`"stingray_cache"` dropped).
-- [ ] 2.2a Saved-state file: format version, model file identity (name, size, a hash of the header), tokenizer and
+- [x] 2.2a Saved-state file: format version, model file identity (name, size, a hash of the header), tokenizer and
   chat-template hashes, token count, the tokens, then the state, with a checksum. A mismatch refuses to load with the
   reason. Why: a state restored into the wrong model or template gives silent garbage.
-- [ ] 2.3 Byte budget and eviction for caches on disk (`STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB`).
+- [x] 2.3 Byte budget and eviction for caches on disk (`STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB`).
+- Live result 2026-12-12 (Qwen4 Q4_K_M, 12 threads, batching mode, 8,204-token document, commits c574c830, 9e2b6b11,
+  d515ea60): save 168.4 s reading + 0.57 s writing, 455 MB file. Question 1 right after saving: 4.97 s (8,204 of 8,234
+  prompt tokens reused) against 193.3 s cold. After a server restart with auto-load, question 2: 10.3 s against 161.7 s
+  cold, and the answer text is identical to the cold run's. The first live run found the cache routes answering 501
+  because the server's engine wrapper hid the new interface (fixed in d515ea60).
+- [ ] 1.0 live: not yet against a real MCP server (Orca) or Qwen4; fake-source tests only (c6f5734c).
 - [ ] 2.4 Tests: fake-engine contract tests; live: a 30k-token document, cache, restart the server, three questions;
   record save size, save time, load time and the first answer's latency against a cold re-read.
 - [ ] 2.5 Large-state check: `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB

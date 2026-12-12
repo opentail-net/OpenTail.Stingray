@@ -97,6 +97,23 @@ Agent loops (same model, same machine):
 Accuracy: perplexity on `acc-text-lf.txt` (512 tokens, second half) 4.7387 against llama.cpp's 4.7031; token ids match
 llama.cpp.
 
+## Saved document caches
+
+Read a long document once, save the model's state after it, and ask about it later, also after a restart, without
+re-reading it. Needs batching mode: `STINGRAY_MAX_BATCH=2` and a prefix cache large enough for the document
+(`STINGRAY_PREFIX_CACHE_MB`, about 55 MB per 1,000 tokens).
+
+- `POST /v1/caches` with `{"name": "...", "messages": [...]}` saves the messages (for example a system message holding
+  the document). `GET /v1/caches` lists, `POST /v1/caches/{name}/load` loads, `DELETE /v1/caches/{name}` deletes.
+- Saved caches load at startup (`STINGRAY_CACHE_AUTOLOAD`, on by default) from `STINGRAY_CACHE_DIR` (default: a
+  `_caches` folder beside the model), at most `STINGRAY_CACHE_MAX_GB` (50).
+- Any chat whose messages start with the same messages resumes from the saved state; nothing else changes in the
+  request. Send the same `enable_thinking` / `reasoning_effort` as when saving.
+- A cache file records the model, chat template and tokenizer it was made with and a checksum; a mismatch refuses to load.
+
+Measured 2026-12-12, 8,204-token document: saving took 168 s (the one-off read) and wrote 455 MB. A question then took
+5.0 s instead of 193 s; after a server restart, 10.3 s instead of 162 s, with the same answer text as a cold run.
+
 ## Server tools (MCP)
 
 The server can run tools itself. Point `STINGRAY_MCP_CONFIG` at a JSON file in the common MCP client shape (the
