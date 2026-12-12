@@ -1,5 +1,7 @@
 # Licensing notes (2026-12-12)
 
+Decision, 2026-12-12 (owner, later): Stingray's licence matches Dolphin and Orca, the proprietary and commercial notice in LICENSE. No licence is granted without a signed commercial licence agreement with OpenTail. The PolyForm Noncommercial text is no longer the licence.
+
 Not legal advice. The ideas discussed when the licence changed, kept so the decision can be revisited.
 
 ## Decision
