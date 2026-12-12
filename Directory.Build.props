@@ -40,7 +40,9 @@
     <Authors>OpenTail Team</Authors>
     <Company>OpenTail</Company>
     <Copyright>Copyright (c) 2026 OpenTail.</Copyright>
-    <PackageLicenseExpression>PolyForm-Noncommercial-1.0.0</PackageLicenseExpression>
+    <!-- Proprietary and commercial, as Dolphin and Orca: LICENSE is packed and the licence needs acceptance on install. -->
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
     <!-- The "Project website" link on nuget.org points at the product site; the source repository link
          (RepositoryUrl, below) keeps pointing at GitHub. -->
     <PackageProjectUrl>https://opentail.net/</PackageProjectUrl>
@@ -52,6 +54,10 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="" Visible="false" />
+  </ItemGroup>
 
   <!--
     Plain versions only. This is the single source of truth: bump the number here, then tag the
