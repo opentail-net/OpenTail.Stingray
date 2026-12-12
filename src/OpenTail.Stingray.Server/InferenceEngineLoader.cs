@@ -433,9 +433,20 @@ public static class InferenceEngineLoader
 }
 
 internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInstance owner)
-    : IInferenceEngine, IContinuousBatchingObservability, IDisposable
+    : IInferenceEngine, IContinuousBatchingObservability, ISavedPrefixStateHost, IDisposable
 {
     private IContinuousBatchingObservability? Batching => inner as IContinuousBatchingObservability;
+
+    // Saved document caches (/v1/caches) reach the batching engine through this wrapper; without the forwarding every cache
+    // route answered 501 on a real server (found by the live Qwen4 run, 2026-12-12).
+    private ISavedPrefixStateHost? Saved => inner as ISavedPrefixStateHost;
+    public bool SupportsSavedPrefixStates => Saved?.SupportsSavedPrefixStates ?? false;
+    public Task<SavedPrefixState?> ExportPrefixStateAsync(string prefixText, CancellationToken ct = default) =>
+        Saved?.ExportPrefixStateAsync(prefixText, ct) ?? Task.FromResult<SavedPrefixState?>(null);
+    public Task<bool> ImportPrefixStateAsync(SavedPrefixState state, CancellationToken ct = default) =>
+        Saved?.ImportPrefixStateAsync(state, ct) ?? throw new NotSupportedException("This engine cannot load saved states.");
+    public Task<bool> ReleasePrefixStateAsync(IReadOnlyList<int> tokens, CancellationToken ct = default) =>
+        Saved?.ReleasePrefixStateAsync(tokens, ct) ?? Task.FromResult(false);
     public string ModelId             => inner.ModelId;
     public int QueueDepth             => inner.QueueDepth;
     public int ActiveRequests         => inner.ActiveRequests;
