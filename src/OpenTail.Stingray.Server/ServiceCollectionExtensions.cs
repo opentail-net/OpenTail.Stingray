@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using OpenTail.Stingray.Server.SavedCaches;
 
 namespace OpenTail.Stingray.Server;
 
@@ -49,6 +50,10 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<CpuPrefillRuntimeReceiptRelay>();
         services.TryAddSingleton<ServerRuntimeResolutionRelay>();
         services.TryAddSingleton<ServerLoadedArchitectureRelay>();
+
+        // Saved document caches (POST /v1/caches). The store is cheap; the autoloader returns before loading a model when no cache file exists.
+        services.TryAddSingleton<SavedCacheStore>();
+        services.AddHostedService<SavedCacheAutoLoader>();
 
         // Request admission gate. Resolved lazily so the options object is fully bound
         // (config + the host's inline Configure) by first construction. A positive

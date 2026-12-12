@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace OpenTail.Stingray.Server;
 
 /// <summary>
@@ -45,6 +47,9 @@ public static class ServerEnvironmentOverrides
         ApplyEnabled("STINGRAY_PRESERVE_THINKING", () => options.PreserveThinking = true);
         ApplyEnabled("STINGRAY_TOOL_GRAMMAR", () => options.ToolGrammar = true);
         ApplyEnabled("STINGRAY_STREAM_TOOL_ARGUMENTS", () => options.StreamToolArguments = true);
+        ApplyString("STINGRAY_CACHE_DIR", value => options.CacheDirectory = value);
+        ApplyDouble("STINGRAY_CACHE_MAX_GB", value => double.IsFinite(value) && value > 0, value => options.CacheMaxGb = value);
+        ApplyFlag("STINGRAY_CACHE_AUTOLOAD", value => options.CacheAutoLoad = value);
         return applied;
 
         void ApplyString(string name, Action<string> set)
@@ -59,6 +64,17 @@ public static class ServerEnvironmentOverrides
         void ApplyLong(string name, Func<long, bool> valid, Action<long> set)
         {
             if (long.TryParse(environment(name), out long value) && valid(value)) { set(value); applied.Add(name); }
+        }
+        void ApplyDouble(string name, Func<double, bool> valid, Action<double> set)
+        {
+            if (double.TryParse(environment(name), NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && valid(value))
+            { set(value); applied.Add(name); }
+        }
+        void ApplyFlag(string name, Action<bool> set)
+        {
+            string? value = environment(name);
+            if (value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)) { set(true); applied.Add(name); }
+            else if (value == "0" || string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)) { set(false); applied.Add(name); }
         }
         void ApplyEnabled(string name, Action set)
         {

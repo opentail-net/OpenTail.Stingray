@@ -292,6 +292,25 @@ public sealed class OpenTailStingrayServerOptions
     public string? SessionStorageDirectory { get; set; }
 
     /// <summary>
+    /// Folder of saved document caches (<c>POST /v1/caches</c>): one file per saved document, holding the model state after
+    /// that document, so a later chat whose prompt starts with it resumes without re-reading it. Null (the default) puts
+    /// <c>_caches</c> beside <see cref="ModelPath"/>. Mirrors <c>STINGRAY_CACHE_DIR</c>.
+    /// </summary>
+    public string? CacheDirectory { get; set; }
+
+    /// <summary>
+    /// Disk budget in GiB for all saved document caches together. A save that would exceed it is refused with 507, and no
+    /// other cache is deleted to make room. Mirrors <c>STINGRAY_CACHE_MAX_GB</c>.
+    /// </summary>
+    public double CacheMaxGb { get; set; } = 50;
+
+    /// <summary>
+    /// Load every compatible saved document cache at startup, oldest first, so a restarted server has them ready. Set to
+    /// false to load them only through <c>POST /v1/caches/{name}/load</c>. Mirrors <c>STINGRAY_CACHE_AUTOLOAD</c> (<c>0</c> disables).
+    /// </summary>
+    public bool CacheAutoLoad { get; set; } = true;
+
+    /// <summary>
     /// Maximum number of requests allowed to wait behind the active inference batch.
     /// Together with <see cref="MaxBatchSize"/>, this bounds the server's generation
     /// work-in-flight at <c>MaxBatchSize + MaxQueuedRequests</c>; further requests receive

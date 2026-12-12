@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Server.Endpoints;
+using OpenTail.Stingray.Server.SavedCaches;
 
 namespace OpenTail.Stingray.Server;
 
@@ -112,4 +113,14 @@ namespace OpenTail.Stingray.Server;
 [JsonSerializable(typeof(SessionCheckpointResponse))]
 [JsonSerializable(typeof(SessionRollbackRequest))]
 [JsonSerializable(typeof(SessionTreeResponse))]
+[JsonSerializable(typeof(SavedCacheHeader))]
+[JsonSerializable(typeof(CacheMessage))]
+[JsonSerializable(typeof(CacheMessage[]))]
+[JsonSerializable(typeof(CacheCreateRequest))]
+[JsonSerializable(typeof(CacheCreateResponse))]
+[JsonSerializable(typeof(CacheEntryResponse))]
+[JsonSerializable(typeof(CacheEntryResponse[]))]
+[JsonSerializable(typeof(CacheListResponse))]
+[JsonSerializable(typeof(CacheLoadResponse))]
+[JsonSerializable(typeof(CacheDeleteResponse))]
 public partial class OpenTailStingrayJsonContext : JsonSerializerContext { }

@@ -28,6 +28,7 @@ public static class EndpointRouteBuilderExtensions
         endpoints.MapCompatibilityEndpoints();
         endpoints.MapLlamaCompatEndpoints();
         endpoints.MapSessionEndpoints();
+        endpoints.MapCacheEndpoints();
         return endpoints;
     }
 }

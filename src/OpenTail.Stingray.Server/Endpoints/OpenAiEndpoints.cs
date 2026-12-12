@@ -131,8 +131,7 @@ public static class OpenAiEndpoints
         // models default on; an explicit flag always wins. Server-level DisableThinking
         // (STINGRAY_NO_THINKING) forces reasoning off regardless — for agentic clients that never
         // send the per-request flag.
-        bool enableThinking = (req.EnableThinking ?? !chatTemplate.ModelDefaultsThinkingOff)
-                              && !options.Value.DisableThinking;
+        bool enableThinking = ResolveThinking(req, chatTemplate, opts, out var templateVars);
 
         // preserve_thinking (per-request) or STINGRAY_PRESERVE_THINKING (server-wide) keeps prior
         // assistant turns' reasoning in the rendered history instead of the default
@@ -142,9 +141,6 @@ public static class OpenAiEndpoints
         bool preserveThinking = (req.PreserveThinking ?? options.Value.PreserveThinking)
                                 && !options.Value.DisableThinking;
         var adapter = chatTemplate.ToolCallAdapter;
-        var templateVars = TemplateVars(req, options.Value.DisableThinking, ref enableThinking);
-        if (templateVars != null && templateVars.TryGetValue("reasoning_effort", out var effortVar) && effortVar is string effortText)
-            templateVars["reasoning_effort"] = chatTemplate.NormalizeReasoningEffort(effortText);
 
         // Tool-aware rendering: if either tool definitions or a history-side
         // tool_call / tool message is present, route through the rich-message path
@@ -921,7 +917,7 @@ public static class OpenAiEndpoints
         return req with { Messages = messages, Tools = tools };
     }
 
-    private static List<(string role, string content)> BuildMessageList(
+    internal static List<(string role, string content)> BuildMessageList(
         OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking)
     {
         var list = new List<(string, string)>(messages.Length + 1);
@@ -1058,6 +1054,23 @@ public static class OpenAiEndpoints
         {
             return arguments;
         }
+    }
+
+    /// <summary>
+    /// The thinking flag and the template variables of one request, resolved the way chat completions resolves them. The
+    /// saved-cache endpoints call it too, so a cached document renders exactly as the same messages do in a chat.
+    /// </summary>
+    internal static bool ResolveThinking(
+        ChatCompletionRequest req, ChatTemplateRenderer chatTemplate, OpenTailStingrayServerOptions options,
+        out Dictionary<string, object?>? templateVars)
+    {
+        // When enable_thinking is absent the default depends on the model family (see ChatTemplateRenderer.ModelDefaultsThinkingOff);
+        // an explicit flag always wins. Server-level DisableThinking forces reasoning off regardless.
+        bool enableThinking = (req.EnableThinking ?? !chatTemplate.ModelDefaultsThinkingOff) && !options.DisableThinking;
+        templateVars = TemplateVars(req, options.DisableThinking, ref enableThinking);
+        if (templateVars != null && templateVars.TryGetValue("reasoning_effort", out var effortVar) && effortVar is string effortText)
+            templateVars["reasoning_effort"] = chatTemplate.NormalizeReasoningEffort(effortText);
+        return enableThinking;
     }
 
     /// <summary>

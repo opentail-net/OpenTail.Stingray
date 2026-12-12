@@ -1,6 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
+**Reconciled again 2026-12-12 — `KnownEnvironmentVariables.All` now contains **328** names**
+(added `STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB` and `STINGRAY_CACHE_AUTOLOAD` (stable): the saved document cache folder, its disk budget in GiB, and whether the caches load at startup; features plan 2026-12-12 item 2. Before that 325: the 2026-12-11 count below.)
+
 **Reconciled again 2026-12-11 — `KnownEnvironmentVariables.All` now contains **325** names**
 (added `STINGRAY_IMAGE_MODEL` (stable); before that 324: `STINGRAY_Q4E_QSA_COMPACT` (experimental); before that 323: `STINGRAY_Q4E_CHUNK_VERIFY` (expert); before that 322: `STINGRAY_STREAM_TOOL_ARGUMENTS` (expert) for the server's streamed tool-call arguments; before that 321: added the ten Qwen4Exp switches read in `src/` but unlisted: `STINGRAY_Q4E_HC_F32`, `STINGRAY_Q4E_Q4K_Q8K`, `STINGRAY_Q4E_MTP_AUTO` as experimental; `STINGRAY_Q4E_MOE_GROUPED`, `STINGRAY_Q4E_MOE_GROUPS`, `STINGRAY_Q4E_QSA_CHUNK`, `STINGRAY_Q4E_PREFILL_CHUNK`, `STINGRAY_Q4E_MTP` as expert; `STINGRAY_Q4E_PREFILL_TOKEN`, `STINGRAY_Q4E_PROFILE` as diagnostic. Also the missing row for `STINGRAY_LAYER_DUMP_DIR`, registered by `4afcd684`, which made the registry 311 against this header's 310.)
 
@@ -523,6 +526,9 @@ dynamically composed names.
 
 | Variable | Class | Notes |
 |---|---|---|
+| `STINGRAY_CACHE_AUTOLOAD` | stable | Mirrors `OpenTailStingrayServerOptions.CacheAutoLoad`: `1`/`true` loads every compatible saved document cache at startup (the default), `0`/`false` leaves them to `POST /v1/caches/{name}/load`. |
+| `STINGRAY_CACHE_DIR` | stable | Mirrors `OpenTailStingrayServerOptions.CacheDirectory`: the folder of saved document caches. Unset: `_caches` beside `STINGRAY_MODEL`. |
+| `STINGRAY_CACHE_MAX_GB` | stable | Mirrors `OpenTailStingrayServerOptions.CacheMaxGb`: the disk budget in GiB for all saved document caches together (default 50). A save over it is refused with 507. |
 | `STINGRAY_KV_BUDGET_MB` | stable | Mirrors `OpenTailStingrayServerOptions.KvBudgetMb`. |
 | `STINGRAY_MAX_CONCURRENT` | stable | Mirrors `OpenTailStingrayServerOptions.MaxConcurrentRequests`. |
 | `STINGRAY_MAX_QUEUE` | stable | Mirrors `OpenTailStingrayServerOptions.MaxQueuedRequests`. See the `STINGRAY_MAX_QUEUED_REQUESTS` dead-name note above. |
