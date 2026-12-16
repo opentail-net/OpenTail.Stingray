@@ -663,6 +663,12 @@ public sealed record SamplingParams
     /// When non-null and non-empty, generation is restricted to one of the specified choices.
     /// </summary>
     public System.Collections.Generic.IReadOnlyList<string>? AllowedChoices { get; init; }
+
+    /// <summary>Stop sequences (text) that halt generation when encountered in answer text.
+    /// Honoured by the library executors (Stateless/Interactive/Batched) as a chunk-stream
+    /// filter that cancels generation on match; the server applies its own equivalent for
+    /// OpenAI/Anthropic stop fields. Previously dropped by InferenceParams.ToSamplingParams.</summary>
+    public System.Collections.Generic.IReadOnlyList<string>? StopSequences { get; init; }
     /// <summary>
     /// How many trailing entries of <see cref="PreviousTokens"/> the REPETITION penalty considers
     /// (llama.cpp's <c>--repeat-last-n</c>). 0 means the whole history.

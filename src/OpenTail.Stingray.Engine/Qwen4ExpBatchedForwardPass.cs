@@ -16,7 +16,7 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     {
         _pass = pass ?? throw new ArgumentNullException(nameof(pass));
         ArgumentNullException.ThrowIfNull(hp);
-        _maxSeqLen = hp.ContextLength;
+        _maxSeqLen = pass.MaxSeqLen; // honour the pass's configured context cap, not native length
 
         // Growing per-token state, counted exactly by the pass: K and V rows, the raw and pooled indexer keys of each
         // attention layer that has an indexer, and the PLE token history.

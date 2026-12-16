@@ -131,6 +131,31 @@ public sealed class ModelContextPlanTests : IDisposable
     }
 
     [Fact]
+    public void ModelContext_ContinuousBatching_DefaultConcurrencyIsNotPromptBatchSize()
+    {
+        // BatchSize defaults to 512 prompt tokens; it must not become 512 concurrent sequences.
+        string modelPath = CreateTestGguf();
+        using var model = Model.Load(new ModelParams(modelPath) { Backend = "cpu", GpuLayerCount = 0 });
+        using var ctx = (ModelContext)model.CreateContext(new ContextParams { ContextSize = 512 });
+        Assert.Equal(512u, ctx.Parameters.BatchSize);
+        _ = ctx.CreateContinuousBatchingEngine();
+        Assert.Equal(8, ctx.ExecutionPlan.Batching?.MaxBatchSize);
+    }
+
+    [Fact]
+    public void ModelContext_ContinuousBatching_ExplicitMaxConcurrentSequencesWins()
+    {
+        string modelPath = CreateTestGguf();
+        using var model = Model.Load(new ModelParams(modelPath) { Backend = "cpu", GpuLayerCount = 0 });
+        using var ctx = (ModelContext)model.CreateContext(new ContextParams
+        {
+            ContextSize = 512, BatchSize = 512, MaxConcurrentSequences = 3,
+        });
+        _ = ctx.CreateContinuousBatchingEngine();
+        Assert.Equal(3, ctx.ExecutionPlan.Batching?.MaxBatchSize);
+    }
+
+    [Fact]
     public void ModelContext_SetEngine_ReplacesEngineAndSetsFlag()
     {
         string modelPath = CreateTestGguf();

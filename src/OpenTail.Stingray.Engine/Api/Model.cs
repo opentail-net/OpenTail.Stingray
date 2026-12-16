@@ -142,6 +142,7 @@ public sealed class Model : IModel
         {
             ContextSize = contextParams.ContextSize,
             BatchSize = contextParams.BatchSize,
+            MaxConcurrentSequences = contextParams.MaxConcurrentSequences,
             ThreadCount = contextParams.ThreadCount,
             FlashAttention = contextParams.FlashAttention,
             TurboQuantMode = contextParams.TurboQuantMode,

@@ -164,7 +164,7 @@ public sealed class ModelContext : IModelContext
         lock (_lock)
         {
             ThrowIfDisposed();
-            int batchSize = maxBatchSize ?? (_params.BatchSize > 0 ? (int)_params.BatchSize : 8);
+            int batchSize = maxBatchSize ?? DefaultMaxConcurrentSequences;
             var plan = Plan(isContinuousBatching: true, maxBatchSize: batchSize);
             var instance = RuntimeInstance.Create(plan, _model);
 
@@ -206,9 +206,14 @@ public sealed class ModelContext : IModelContext
         }
     }
 
+    /// <summary>Concurrency when the caller did not ask: explicit MaxConcurrentSequences, else 8.
+    /// Never derived from BatchSize (prompt tokens).</summary>
+    private int DefaultMaxConcurrentSequences =>
+        _params.MaxConcurrentSequences > 0 ? (int)Math.Min(_params.MaxConcurrentSequences, int.MaxValue) : 8;
+
     private ExecutionPlan Plan(bool isContinuousBatching, int? maxBatchSize = null)
     {
-        int batchSize = maxBatchSize ?? (_params.BatchSize > 0 ? (int)_params.BatchSize : (isContinuousBatching ? 8 : 1));
+        int batchSize = maxBatchSize ?? (isContinuousBatching ? DefaultMaxConcurrentSequences : 1);
         bool turboQuant = !string.IsNullOrWhiteSpace(_params.TurboQuantMode);
         string tqMode = turboQuant ? _params.TurboQuantMode! : "auto";
         var request = new ExecutionRequest

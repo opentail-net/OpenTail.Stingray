@@ -66,7 +66,9 @@ public sealed class BatchedExecutor : IExecutor
 
         var sp = inferenceParams.ToSamplingParams();
 
-        await foreach (var chunk in _context.Engine.GenerateChunksAsync(prompt, sp, cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+        await foreach (var chunk in StopSequenceFilter.Apply(sp.StopSequences,
+            ct => _context.Engine.GenerateChunksAsync(prompt, sp, ct), cancellationToken)
+            .WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             yield return chunk;
         }

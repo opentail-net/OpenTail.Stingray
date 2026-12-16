@@ -107,8 +107,25 @@ public sealed record Qwen4ExpHyperparams
     {
         const string arch = "qwen4exp";
 
+        // Fail loud on RoPE scaling this port does not model (previously neither read nor refused).
+        string? ropeScalingType = metadata.TryGetValue($"{arch}.rope.scaling.type", out var rst) ? rst?.ToString() : null;
+        float ropeScalingFactor = GetFloat(metadata, $"{arch}.rope.scaling.factor", 1f);
+        if ((ropeScalingType is not null && ropeScalingType is not ("none" or "linear" or ""))
+            || (ropeScalingFactor != 0f && Math.Abs(ropeScalingFactor - 1f) > 1e-6f))
+            throw new InvalidOperationException(
+                $"qwen4exp rope.scaling (type='{ropeScalingType}', factor={ropeScalingFactor}) is not implemented; refusing to load rather than silently ignoring it.");
+
         var compressRatios = GetIntArray(metadata, $"{arch}.attention.compress_ratios")
             ?? GetIntArray(metadata, $"{arch}.attention.compress_ratio");
+        // Per-layer ratios collapse to one pool size in this port; differing positive
+        // ratios would silently change pooling, so refuse them by name.
+        if (compressRatios is not null)
+        {
+            int firstPositive = compressRatios.FirstOrDefault(r => r > 0);
+            if (compressRatios.Any(r => r > 0 && r != firstPositive))
+                throw new InvalidOperationException(
+                    $"qwen4exp attention.compress_ratios has differing positive values [{string.Join(",", compressRatios)}]; only a single pool size is implemented.");
+        }
 
         int kpool = 0;
         if (compressRatios != null)

@@ -11,8 +11,14 @@ public interface IContextParams
     /// <summary>Maximum context length in tokens allocated for the KV cache. <c>0</c> selects model default.</summary>
     uint ContextSize { get; }
 
-    /// <summary>Prompt processing physical/logical batch size in tokens.</summary>
+    /// <summary>Prompt processing physical/logical batch size in tokens. NOT a concurrency limit:
+    /// see <see cref="MaxConcurrentSequences"/>.</summary>
     uint BatchSize { get; }
+
+    /// <summary>Maximum concurrent decode sequences for continuous batching. <c>0</c> selects the
+    /// safe default (8). Deliberately separate from <see cref="BatchSize"/> (prompt tokens, default
+    /// 512): reusing that as concurrency admitted 512 sequences at ~100 MB fixed state each on Qwen4.</summary>
+    uint MaxConcurrentSequences => 0;
 
     /// <summary>Number of worker threads allocated for CPU compute kernels. <c>0</c> selects system auto-detection.</summary>
     int ThreadCount { get; }
@@ -41,8 +47,13 @@ public record ContextParams : IContextParams
     /// <summary>Maximum context length in tokens allocated for the KV cache. <c>0</c> selects model default.</summary>
     public uint ContextSize { get; init; } = 0;
 
-    /// <summary>Prompt processing physical/logical batch size in tokens. Default is 512.</summary>
+    /// <summary>Prompt processing physical/logical batch size in tokens. Default is 512.
+    /// Not a concurrency limit; see <see cref="MaxConcurrentSequences"/>.</summary>
     public uint BatchSize { get; init; } = 512;
+
+    /// <summary>Maximum concurrent decode sequences for continuous batching. <c>0</c> (default)
+    /// selects the safe default of 8 in <see cref="ModelContext"/>.</summary>
+    public uint MaxConcurrentSequences { get; init; } = 0;
 
     /// <summary>Number of worker threads allocated for CPU compute kernels. <c>0</c> selects system auto-detection.</summary>
     public int ThreadCount { get; init; } = 0;

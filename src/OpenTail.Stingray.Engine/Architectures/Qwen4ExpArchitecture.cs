@@ -22,7 +22,7 @@ internal static class Qwen4ExpArchitecture
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
-        var pass = new Qwen4ExpForwardPass(model, hp, tensors);
+        var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
         ctx.TrackDisposable(pass);
         AttachInFileMtpHead(pass, model, hp, tensors);
         return pass;

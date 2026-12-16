@@ -62,7 +62,9 @@ public sealed class StatelessExecutor : IExecutor
         _context.Reset();
         var sp = inferenceParams.ToSamplingParams();
 
-        await foreach (var chunk in _context.Engine.GenerateChunksAsync(prompt, sp, cancellationToken, canonicalHistoryPrefix: null).WithCancellation(cancellationToken).ConfigureAwait(false))
+        await foreach (var chunk in StopSequenceFilter.Apply(sp.StopSequences,
+            ct => _context.Engine.GenerateChunksAsync(prompt, sp, ct, canonicalHistoryPrefix: null), cancellationToken)
+            .WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             yield return chunk;
         }

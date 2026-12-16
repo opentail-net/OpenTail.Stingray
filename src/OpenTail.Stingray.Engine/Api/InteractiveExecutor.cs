@@ -76,7 +76,9 @@ public sealed class InteractiveExecutor : IExecutor
 
         var outputBuilder = new StringBuilder();
 
-        await foreach (var chunk in _context.Engine.GenerateChunksAsync(prompt, sp, cancellationToken, canonicalHistoryPrefix: prefixToUse).WithCancellation(cancellationToken).ConfigureAwait(false))
+        await foreach (var chunk in StopSequenceFilter.Apply(sp.StopSequences,
+            ct => _context.Engine.GenerateChunksAsync(prompt, sp, ct, canonicalHistoryPrefix: prefixToUse), cancellationToken)
+            .WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             if (chunk.Kind == GenerateChunkKind.Text)
             {

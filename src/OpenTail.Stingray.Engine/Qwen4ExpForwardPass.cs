@@ -133,11 +133,27 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private readonly float[] _shGateUpScratch;
     private readonly float[] _shOutScratch;
 
-    public Qwen4ExpForwardPass(GgufModel model, Qwen4ExpHyperparams hp, Qwen4ExpTensorSet tensors)
+    private readonly int _maxSeqLen;
+    private readonly int _mtpHistoryMaxTokens;
+
+    /// <param name="maxContextLength">Configured context cap in tokens; 0 = native model context.
+    /// Admission (<see cref="MaxSeqLen"/>) is clamped to the smaller of the two, so a caller's
+    /// ContextSize actually bounds memory instead of the native 1M advertising itself.</param>
+    /// <param name="mtpHistoryMaxTokens">Cap on recorded MTP trunk hiddens; -1 = default budget
+    /// (min(MaxSeqLen, 8192), overridable via STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS), 0 = record none.</param>
+    public Qwen4ExpForwardPass(GgufModel model, Qwen4ExpHyperparams hp, Qwen4ExpTensorSet tensors,
+        int maxContextLength = 0, int mtpHistoryMaxTokens = -1)
     {
         _model = model;
         _hp = hp;
         _tensors = tensors;
+        int native = hp.ContextLength > 0 ? hp.ContextLength : 4096;
+        if (maxContextLength < 0) throw new ArgumentOutOfRangeException(nameof(maxContextLength));
+        _maxSeqLen = maxContextLength > 0 ? Math.Min(native, maxContextLength) : native;
+        if (mtpHistoryMaxTokens < -1) throw new ArgumentOutOfRangeException(nameof(mtpHistoryMaxTokens));
+        _mtpHistoryMaxTokens = mtpHistoryMaxTokens >= 0
+            ? Math.Min(mtpHistoryMaxTokens, _maxSeqLen)
+            : ResolveMtpHistoryCap(_maxSeqLen);
 
         _embedDim = hp.EmbedDim > 0 ? hp.EmbedDim : 2560;
         _hc = hp.HyperConnectionCount > 0 ? hp.HyperConnectionCount : 4;
@@ -1731,7 +1747,27 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     internal double? DebugLinearAttnOut0Sum => _q4eDebug ? _linearAttnOut0Accum?[0] : null;
 
     public int VocabSize => _vocabSize;
-    public int MaxSeqLen => _hp.ContextLength > 0 ? _hp.ContextLength : 4096;
+    public int MaxSeqLen => _maxSeqLen;
+
+    /// <summary>Cap on recorded MTP trunk hiddens (each hcDim floats, ~32 KiB/token on Qwen4).</summary>
+    public int MtpHistoryMaxTokens => _mtpHistoryMaxTokens;
+
+    /// <summary>MTP trunk hiddens currently recorded.</summary>
+    public int MtpHistoryCount => _mtpHistory.Count;
+
+    /// <summary>Bytes held by the recorded MTP trunk hiddens.</summary>
+    public long MtpHistoryBytes => (long)_mtpHistory.Count * _hcDim * sizeof(float);
+
+    private static int ResolveMtpHistoryCap(int maxSeqLen)
+    {
+        // Default budget: 8192 tokens (~256 MiB at 32 KiB/token) — enough for packet/chat
+        // contexts, bounded at long context where unconditional recording reached ~1.1 GB
+        // at 33k. Explicit MTP beyond the cap fails loudly in PrefillMtp; raise via env.
+        int cap = Math.Min(maxSeqLen, 8192);
+        if (int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS"), out int env) && env >= 0)
+            cap = Math.Min(env, maxSeqLen);
+        return cap;
+    }
 
     public ReadOnlySpan<float> Prefill(IReadOnlyList<int> tokens, int startPos = 0)
     {
@@ -2720,7 +2756,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             if (p == 0) prev = zero;
             else if (p - 1 < _mtpHistory.Count) prev = _mtpHistory[p - 1];
             else throw new InvalidOperationException(
-                $"PrefillMtp at position {p} needs the trunk hidden of position {p - 1}; prefill that position with the head attached.");
+                $"PrefillMtp at position {p} needs the trunk hidden of position {p - 1}, which was not recorded " +
+                $"(MTP history cap {_mtpHistoryMaxTokens} tokens; raise STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS or shorten the context).");
             _ = ForwardMtp(tokens[i], prev, p, _seq, _mtpHidden);
         }
     }
@@ -2922,7 +2959,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private void RecordMtpHistory(int position)
     {
         if (position < _mtpHistory.Count) _mtpHistory.RemoveRange(position, _mtpHistory.Count - position);
-        if (position == _mtpHistory.Count) _mtpHistory.Add(_resHc.ToArray());
+        // Bounded: past the cap nothing is recorded (PrefillMtp then refuses loudly rather
+        // than silently drafting from a partial history).
+        if (position == _mtpHistory.Count && position < _mtpHistoryMaxTokens) _mtpHistory.Add(_resHc.ToArray());
     }
 
     /// <summary>

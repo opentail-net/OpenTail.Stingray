@@ -146,6 +146,14 @@ public sealed unsafe class Qwen4ExpTensorSet
         var hcHeadDown = Require(model, "output_hc_down.weight");
         var hcHeadUp = Require(model, "output_hc_up.weight");
         var perLayerTokEmbd = Find(model, "per_layer_token_embd.weight");
+        // Fail loud on variants this port does not model, instead of silently degrading:
+        // upstream multiplies gathered PLE rows by per_layer_token_embd.scale when present.
+        if (Find(model, "per_layer_token_embd.scale") is not null)
+            throw new InvalidOperationException(
+                "GGUF tensor 'per_layer_token_embd.scale' is present but qwen4exp PLE scaling is not implemented; refusing to load rather than silently ignoring it.");
+        if (hp.PleLayers is { Count: > 0 } && perLayerTokEmbd is null)
+            throw new InvalidOperationException(
+                "Required Qwen4Exp tensor 'per_layer_token_embd.weight' not found in GGUF model (PLE layers are declared in metadata).");
 
         var layers = new List<Qwen4ExpLayerTensors>(numLayers);
         for (int il = 0; il < numLayers; il++)
@@ -153,7 +161,9 @@ public sealed unsafe class Qwen4ExpTensorSet
             bool isRecr = hp.IsRecurrentLayer(il);
             bool isPle = hp.IsPleLayer(il);
 
-            layers.Add(LoadLayer(model, il, isRecr, isPle, hp));
+            var layer = LoadLayer(model, il, isRecr, isPle, hp);
+            ValidateLayer(layer, hp);
+            layers.Add(layer);
         }
 
         return new Qwen4ExpTensorSet(
@@ -245,6 +255,90 @@ public sealed unsafe class Qwen4ExpTensorSet
         }
 
         return layer;
+    }
+
+    /// <summary>
+    /// Load-time refusal naming the missing tensor, instead of zero-attention / dense-MoE
+    /// silent degradation on variant or malformed GGUFs. Only tensors the forward pass
+    /// unconditionally dereferences for that layer kind are required; genuinely optional
+    /// pieces (indexer when top-k is 0, shared expert when its width is 0, fused vs split
+    /// expert gate/up) stay optional.
+    /// </summary>
+    private static void ValidateLayer(Qwen4ExpLayerTensors layer, Qwen4ExpHyperparams hp)
+    {
+        int il = layer.LayerIndex;
+        void Req(Qwen4ExpTensorRef? tensor, string name)
+        {
+            if (tensor is null)
+                throw new InvalidOperationException($"Required Qwen4Exp tensor '{name}' not found in GGUF model.");
+            if (tensor.Value.Info.Dimensions.Length == 0 || tensor.Value.Info.Dimensions.Any(d => d <= 0))
+                throw new InvalidOperationException($"Qwen4Exp tensor '{name}' has invalid shape [{string.Join(",", tensor.Value.Info.Dimensions)}].");
+        }
+
+        Req(layer.HcAttnNorm, $"blk.{il}.hc_attn_norm.weight");
+        Req(layer.HcAttnDown, $"blk.{il}.hc_attn_down.weight (or hc_attn_down_inject)");
+        Req(layer.HcAttnUp, $"blk.{il}.hc_attn_up.weight");
+        Req(layer.HcAttnInject, $"blk.{il}.hc_attn_inject.weight (or hc_attn_down_inject)");
+        Req(layer.HcFfnNorm, $"blk.{il}.hc_ffn_norm.weight");
+        Req(layer.HcFfnDown, $"blk.{il}.hc_ffn_down.weight (or hc_ffn_down_inject)");
+        Req(layer.HcFfnUp, $"blk.{il}.hc_ffn_up.weight");
+        Req(layer.HcFfnInject, $"blk.{il}.hc_ffn_inject.weight (or hc_ffn_down_inject)");
+
+        if (hp.ExpertCount > 0)
+        {
+            Req(layer.FfnGateInp, $"blk.{il}.ffn_gate_inp.weight");
+            Req(layer.FfnDownExps, $"blk.{il}.ffn_down_exps.weight");
+            if (layer.FfnGateUpExps is null)
+            {
+                Req(layer.FfnGateExps, $"blk.{il}.ffn_gate_exps.weight (or ffn_gate_up_exps)");
+                Req(layer.FfnUpExps, $"blk.{il}.ffn_up_exps.weight (or ffn_gate_up_exps)");
+            }
+        }
+        if (hp.ExpertSharedFeedForwardLength > 0)
+        {
+            Req(layer.FfnGateShexp, $"blk.{il}.ffn_gate_shexp.weight");
+            Req(layer.FfnUpShexp, $"blk.{il}.ffn_up_shexp.weight");
+            Req(layer.FfnDownShexp, $"blk.{il}.ffn_down_shexp.weight");
+        }
+
+        if (layer.IsRecurrent)
+        {
+            Req(layer.AttnQkv, $"blk.{il}.attn_qkv.weight (or attn_qkv_gate)");
+            Req(layer.AttnGate, $"blk.{il}.attn_gate.weight (or attn_qkv_gate)");
+            Req(layer.SsmConv1d, $"blk.{il}.ssm_conv1d.weight");
+            Req(layer.SsmDt, $"blk.{il}.ssm_dt.bias");
+            Req(layer.SsmA, $"blk.{il}.ssm_a");
+            Req(layer.SsmBeta, $"blk.{il}.ssm_beta.weight (or ssm_beta_alpha)");
+            Req(layer.SsmAlpha, $"blk.{il}.ssm_alpha.weight (or ssm_beta_alpha)");
+            Req(layer.SsmNorm, $"blk.{il}.ssm_norm.weight");
+            Req(layer.SsmOut, $"blk.{il}.ssm_out.weight");
+        }
+        else
+        {
+            Req(layer.AttnQ, $"blk.{il}.attn_q.weight");
+            Req(layer.AttnK, $"blk.{il}.attn_k.weight");
+            Req(layer.AttnV, $"blk.{il}.attn_v.weight");
+            Req(layer.AttnOut, $"blk.{il}.attn_output.weight");
+            Req(layer.AttnQNorm, $"blk.{il}.attn_q_norm.weight");
+            Req(layer.AttnKNorm, $"blk.{il}.attn_k_norm.weight");
+            if (hp.IndexerTopK > 0)
+            {
+                Req(layer.IndexQProj, $"blk.{il}.indexer.q_proj.weight (or index_q_proj)");
+                Req(layer.IndexKProj, $"blk.{il}.indexer.k_proj.weight (or index_k_proj)");
+                Req(layer.IndexQNorm, $"blk.{il}.indexer.q_norm.weight (or index_q_norm)");
+                Req(layer.IndexKNorm, $"blk.{il}.indexer.k_norm.weight (or index_k_norm)");
+            }
+        }
+
+        if (layer.IsPle)
+        {
+            Req(layer.PleKey, $"blk.{il}.ple_key.weight");
+            Req(layer.PleValue, $"blk.{il}.ple_value.weight");
+            Req(layer.PleNormKey, $"blk.{il}.ple_norm_key.weight");
+            Req(layer.PleNormQuery, $"blk.{il}.ple_norm_query.weight");
+            Req(layer.PleNormConv, $"blk.{il}.ple_norm_conv.weight");
+            Req(layer.PleConv1d, $"blk.{il}.ple_conv1d.weight");
+        }
     }
 
     internal static Qwen4ExpTensorRef Require(GgufModel model, string name)

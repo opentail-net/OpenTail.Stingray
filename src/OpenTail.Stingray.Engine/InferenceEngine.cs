@@ -1088,6 +1088,14 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     var constraint = sp.Constraint;
                     if (constraint is not null) { useMtp = false; useDSpark = false; constraint.Reset(); }
 
+                    // AllowedChoices on the sequential path (previously honoured only by
+                    // ContinuousBatchingEngine, silently ignored here): same token trie,
+                    // masked per step below; speculative paths don't model it.
+                    var choiceState = sp.AllowedChoices is { Count: > 0 } allowedChoices
+                        ? TokenChoiceTrie.Build(allowedChoices, _tokenizer).CreateState()
+                        : null;
+                    if (choiceState is not null) { useMtp = false; useDSpark = false; }
+
                     // --spec-draft-n-max parity with llama.cpp (issue #30): the MTP
                     // draft-chain length per step. Unset (0) resolves via
                     // STINGRAY_MTP_DRAFT_N → built-in default; MtpDecoder clamps per
@@ -1494,7 +1502,9 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         && _fwd.SupportsGpuArgmax
                         && sp.LogitBias is not { Count: > 0 }
                         && !sp.HasHistoryPenalty
-                        && constraint is null;
+                        && constraint is null
+                        && choiceState is null
+                        && !(sp.ThinkingDisabled && thinkingEnabled);
                     int gpuNext = useGpuArgmax ? Sampler.Greedy(logits) : 0;
 
                     // Assume the budget was exhausted unless the loop finds an explicit stop
@@ -1520,8 +1530,16 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // budget. Mirrors the CLI's --max-thinking-tokens path: the forced close
                         // token still routes through the boundary branch below and is fed back
                         // into forward(...) so the model continues from its post-think state.
+                        if (choiceState is { IsComplete: true }) { hitMaxTokens = false; break; }
                         int next;
-                        if (inThinking && sp.MaxThinkingTokens > 0 && thinkingCount >= sp.MaxThinkingTokens
+                        if (inThinking && sp.ThinkingDisabled && thinkingEnabled && endThinkId > 0)
+                        {
+                            // EnableThinking=false wired, not just filtered: close a
+                            // prompt-primed thinking block immediately instead of burning
+                            // the token budget reasoning and discarding it.
+                            next = endThinkId;
+                        }
+                        else if (inThinking && sp.MaxThinkingTokens > 0 && thinkingCount >= sp.MaxThinkingTokens
                             && thinkingEnabled && endThinkId > 0)
                         {
                             next = endThinkId;
@@ -1538,6 +1556,15 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             var sampleLogits = constraint is { IsConstraining: true }
                                 ? constraint.Filter(logits)
                                 : logits;
+                            if (choiceState is not null || (sp.ThinkingDisabled && thinkingEnabled && thinkId >= 0))
+                            {
+                                // Mask on a copy: logits is the pass's scratch span.
+                                var masked = sampleLogits.ToArray();
+                                choiceState?.MaskLogits(masked);
+                                if (sp.ThinkingDisabled && thinkingEnabled && thinkId >= 0 && thinkId < masked.Length)
+                                    masked[thinkId] = float.NegativeInfinity;
+                                sampleLogits = masked;
+                            }
                             var spWithHistory = recentTokens is { Count: > 0 }
                                 ? sp with { PreviousTokens = recentTokens }
                                 : sp;
@@ -1549,6 +1576,11 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // Advance the grammar constraint with the just-chosen token (every token,
                         // so it can detect a tool-call boundary and begin/end constraining).
                         constraint?.Accept(next);
+                        if (choiceState is not null && !stopIds.Contains(next)
+                            && !(thinkingEnabled && (next == thinkId || next == endThinkId))
+                            && !choiceState.Advance(next))
+                            throw new InvalidOperationException(
+                                "AllowedChoices constraint violated by sampled token; refusing to emit unconstrained text.");
 
                         // Record every emitted/consumed token (stop tokens included) so the
                         // post-decode snapshot of _prevTokens reflects the full transcript.
