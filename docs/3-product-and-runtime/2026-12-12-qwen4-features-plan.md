@@ -285,6 +285,16 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 
 - [ ] 7.1 Structured output: strict JSON schema (nested objects, enums, arrays), typed tool arguments, streamed tool
   calls, multi-step tool use; on chat, Anthropic and Responses, live on Qwen4.
+  - **Status 2026-12-17: mostly built before this plan; not yet verified live.** What already exists: the JSON schema
+    is compiled to a grammar that masks tokens (`JsonSchemaOutputConstraint`, `JsonSchemaGrammarCompiler`); the core tests
+    cover required keys, ordered and unordered properties, nested objects, enums, arrays of objects, null, Unicode and
+    escapes (`JsonSchemaGrammarMaskerTests` 22 and `JsonSchemaOutputConstraintTests` 15); the endpoint tests cover the
+    response_format cases (`JsonSchemaResponseFormatEndpointTests`, 8); tool arguments are coerced to the schema's types
+    (`ToolCallArgumentCoercion`); server tools run in a loop (`ServerToolLoop`); streamed tool arguments are behind
+    `STINGRAY_STREAM_TOOL_ARGUMENTS`, off by default.
+  - **Still to do:** a live check on Qwen4 for each of: `response_format` json_schema on chat; the same on the Responses
+    API; a tool call with typed arguments on the Anthropic route; streamed tool arguments with the switch on; a two-step
+    tool use. Anthropic and Responses structured output are not yet confirmed in the code and need a read first.
 - [ ] 7.2 Reasoning effort xhigh/high/low/off switched between requests in one conversation (state stays exact), with
   streaming and tool calls.
 - [ ] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
