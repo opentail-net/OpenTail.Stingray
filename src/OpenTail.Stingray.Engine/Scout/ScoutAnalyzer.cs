@@ -411,7 +411,7 @@ public static class ScoutAnalyzer
         try { hp = ArchitectureModelResolver.ResolveHyperparams(new IndexOnlyTensorSource(input.Metadata, input.Tensors)); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { hpWhy = $"{ex.GetType().Name}: {ex.Message}"; }
 
-        var est = HostMemoryEstimator.Estimate(input.Tensors, hp, arch.Resolved ? arch.ForwardPassFamily : null, options.ContextTokens, options.BudgetBytes);
+        var est = HostMemoryEstimator.Estimate(input.Tensors, hp, arch.Resolved ? arch.ForwardPassFamily : null, options.ContextTokens, options.BudgetBytes, arch.Declared);
         var ws = est.Bytes is long total
             ? new SizeEstimate(Certainty.Estimated, total, est.Source)
             : new SizeEstimate(Certainty.Unknown, null, hpWhy.Length > 0 ? $"{est.Source} ({hpWhy})" : est.Source);

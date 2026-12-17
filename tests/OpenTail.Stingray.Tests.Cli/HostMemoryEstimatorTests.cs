@@ -279,6 +279,18 @@ public sealed class HostMemoryEstimatorTests
     }
 
     // ── the hybrid recurrent family (Gated-DeltaNet + full attention) ──
+    [Fact]
+    public void Qwen4Exp_scratch_is_one_prefill_chunk_and_other_hybrid_families_keep_the_full_context()
+    {
+        // The hybrid fixture's context is 1,000 tokens; the Qwen4Exp prefill chunk is 512. At 900 tokens, Qwen4Exp holds one chunk.
+        static long Scratch(int ctx, string? arch) =>
+            Part(HostMemoryEstimator.Estimate([Q4K("a")], HybridHp(), "HybridGdn", ctx, null, arch), "prefill_scratch");
+
+        Assert.Equal(Scratch(512, null), Scratch(900, "qwen4exp"));
+        Assert.True(Scratch(900, null) > Scratch(512, null), "other hybrid families keep the full-context scratch");
+        Assert.Equal(Scratch(900, null), Scratch(900, "qwen35"));
+    }
+
     private static ModelHyperparams HybridHp(Func<ModelHyperparams, ModelHyperparams>? tweak = null, int layers = 8, int interval = 4)
     {
         var types = Enumerable.Range(0, layers).Select(i => (i + 1) % interval == 0 ? LayerType.Attention : LayerType.GatedDeltaNet).ToArray();
