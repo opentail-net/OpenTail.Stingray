@@ -60,6 +60,7 @@ public static partial class SessionEndpoints
         app.MapPost("/v1/sessions/{sessionId:guid}/rollback", Rollback);
         // docs/051 item #3: fork lineage/aggregate-metrics observability for HotSessionRuntime.Fork.
         app.MapGet("/v1/sessions/{sessionId:guid}/tree", GetTree);
+        app.MapPost("/v1/sessions/{sessionId:guid}/fork", Fork);
         // docs/051 item #4: explicit proactive suspend, for a caller that knows a session is going
         // idle for a while and wants to free its cache now rather than wait for HotSessionRuntime's
         // own pressure-driven idle reclaim to get to it. Resume is a no-op endpoint offered purely
@@ -352,6 +353,56 @@ public static partial class SessionEndpoints
         {
             return Results.Json(new ErrorResponse("session_rollback_conflict", ex.Message),
                 OpenTailStingrayJsonContext.Default.ErrorResponse, statusCode: StatusCodes.Status409Conflict);
+        }
+    }
+
+    /// <summary>
+    /// Branches a session at its current state: a new session that starts from a copy of this one's cache (Qwen4 clones its
+    /// recurrent state). One branch per call. The parent must be idle; a turn in progress is a 409, not a bad request. A fork
+    /// from an older checkpoint is not offered: a cache rewinds only to a state it can restore, and for Qwen4 that is the
+    /// current turn's start (the rollback limit recorded in the features plan).
+    /// </summary>
+    private static async Task<IResult> Fork(Guid sessionId, HttpContext ctx, IInferenceService inferenceService)
+    {
+        if (TryResolveExistingSession(ctx, sessionId, inferenceService, out var route) is { } error)
+            return error;
+
+        var id = new SessionId(sessionId);
+        ModelRuntimeHandle? branchHandle = null;
+        try
+        {
+            if (inferenceService.IsMultiModel)
+            {
+                // The branch keeps the parent's model resident for its own lifetime: a second handle on the same model.
+                var registry = ctx.RequestServices.GetRequiredService<SessionModelRegistry>();
+                if (!registry.TryGet(id, out var parentHandle))
+                    return Results.NotFound();
+                branchHandle = await inferenceService.AcquireAsync(parentHandle.Runtime.Id, ctx.RequestAborted);
+            }
+
+            var parent = route.ColdRuntime?.Open(id) ?? route.Runtime.Open(id);
+            var branch = route.Runtime.Fork(parent, 1)[0];
+            if (branchHandle is not null)
+            {
+                ctx.RequestServices.GetRequiredService<SessionModelRegistry>().Bind(branch.SessionId, branchHandle);
+                branchHandle = null; // now owned by the registry for the branch's lifetime
+            }
+            return Results.Json(ToResponse(route.Runtime.GetSessionSnapshot(branch.SessionId), branch),
+                OpenTailStingrayJsonContext.Default.SessionResponse, statusCode: StatusCodes.Status201Created);
+        }
+        catch (SessionNotFoundException)
+        {
+            return Results.NotFound();
+        }
+        // The parent is busy, or its backend cannot fork: a conflict with the session's state, not a malformed request.
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            return Results.Json(new ErrorResponse("session_fork_conflict", ex.Message),
+                OpenTailStingrayJsonContext.Default.ErrorResponse, statusCode: StatusCodes.Status409Conflict);
+        }
+        finally
+        {
+            branchHandle?.Dispose();
         }
     }
 

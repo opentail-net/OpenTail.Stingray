@@ -155,11 +155,42 @@ Goal: speak a question, hear Qwen4's answer.
 
 Goal: from one point in a conversation, try several continuations without re-reading the shared part.
 
-- [ ] 4.1 Check what the sessions API's checkpoint, rollback and tree already do with a Qwen4 session (they were written
+- [x] 4.1 Check what the sessions API's checkpoint, rollback and tree already do with a Qwen4 session (they were written
   for the dense lane). Why: build on it rather than beside it.
+  - **Read 2026-12-17 (code, not yet live):**
+    - **Sessions can start for Qwen4** in batching mode: `EnableSessions` with a `ContinuousBatchingEngine` creates a
+      `HotSessionRuntime` (`InferenceEngineLoader.cs`, `BuildLoadedEngine`). The "dense lane only" refusal
+      (`ForwardPassSelection.cs`, around line 373) checks flags the planner never sets (`SessionsPathSupported`,
+      `BatchingSupported`, `IsConcreteCpuDensePass` keep their defaults of true), so it does not refuse Qwen4. Not yet tested
+      live with `EnableSessions` on.
+    - **Checkpoint** (`POST /v1/sessions/{id}/checkpoints`): a token cursor; it does not depend on the cache type.
+    - **Rollback** (`POST .../rollback`): Qwen4's cache rewinds only to position 0 or to its one turn-start snapshot
+      (`Qwen4ExpBatchedForwardPass.cs`, `CanRewindTo`). An older checkpoint returns 409 `session_rollback_conflict`. So
+      rollback reaches the current turn boundary only.
+    - **Tree** (`GET .../tree`): reads the session's tree; it does not depend on the cache.
+    - **Fork already exists in the Sessions layer:** `HotSessionRuntime.Fork(parent, count)` (`Sessions/HotSession.cs`, line
+      1018, inside `HotSessionRuntime`, which starts at line 815) branches through `CapturePrefix` and `ForkPrefix`, which
+      Qwen4 implements as a state clone (`Qwen4ExpBatchedForwardPass.cs`, around line 88-98). No HTTP route exists (no `/fork`
+      in `Server`). The comment at `SessionEndpoints.cs` line 61 is correct; the method does exist.
+    - **Consequence for 4.2:** a fork from the current turn needs a route and a test, not new engine code. A fork from an
+      older checkpoint is not available for Qwen4 (the same rollback limit). The clone cost is the fixed part (about 118 MB,
+      `KvBytesPerToken` and fixed bytes from the Core test) plus about 57 KB per token of context, so about 570 MB at 8k
+      (an estimate; the live fork timing in 4.3 measures it).
 - [ ] 4.2 `POST /v1/sessions/{id}/fork` (from the current turn or a checkpoint): a new session sharing the saved state
   (deep copy of the Qwen4 state, about 100 MB). Then the existing turn route runs each branch.
+  - **Built and tested 2026-12-17:** `SessionEndpoints.Fork` (`POST /v1/sessions/{sessionId}/fork`, 201 with
+    the branch's session, 404 for an unknown session, 409 `session_fork_conflict` when the parent is busy or its backend
+    cannot fork). One branch per call; two branches are two calls. In multi-model mode the branch takes its own handle on
+    the parent's model, so the model stays resident for it. **Not offered: a fork from an older checkpoint.** Qwen4 rewinds
+    only to its turn start (see 4.1), so a checkpoint fork would be a rollback first, which changes the parent.
+    **Tests:** `SessionForkTests` 2 of 2 (`Tests.Server.Fast`): an unknown session is 404, and each branch equals a cold run of
+    its own history (the fake's next token depends on the whole history, and prompts tokenise per character, so the two
+    continuations differ). **Mutation check:** the fake's fork made to return an empty history fails the equality test;
+    restored and passing. `Tests.Server.Fast` 846 total, 0 failed, 2 skipped.
+    **Not covered yet:** the multi-model branch (a second model handle per branch), and the 409 path with a backend that
+    cannot fork.
 - [ ] 4.3 Tests: fork, two different turns, each equal to a cold run of the same history; live timing of a fork at 8k.
+  - **Fast tests done 2026-12-17** (`SessionForkTests`, see 4.2). **Open:** the live timing of a fork at 8k on Qwen4.
 
 ## 5. All-in-one local RAG
 
@@ -230,8 +261,10 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
     listed with the right collection and document; a request without the field is untouched; cosine scores without a
     reranker; unknown collection 404 with no answer made; `top_n` 0 is 400; no user text is 400). Mutation check: placing
     the excerpt after the question fails the ordering test; restored. `Tests.Server.Fast` 819 total, 0 failed, 2 skipped.
-- [ ] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
-  cite the right files. **Done 2026-12-17 on a fresh set of ten (run 3, below); the first set's chunk-level miss (run 2, Q7) stays open as a retrieval limit.**
+- [x] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
+  cite the right files. **Done 2026-12-17 on a fresh set of ten (run 3, below). Closed with one recorded limit: the first set's
+  chunk-level miss (run 2, Q7) is not fixed. A pool of 50 cannot reach that chunk; a larger pool or lexical match is the
+  next step if it recurs on other questions.**
   - **Contract tests:** done with 5.2 and 5.3 (`CollectionEndpointTests` 13, `CollectionChatTests` 6, `CollectionChunkerTests` 4).
   - **Live setup:** Qwen4 Q4_K_M as chat, bge-m3 Q8_0 (`F:\_models\bge-m3-Q8_0.gguf`) for embeddings, gte-reranker-modernbert
     f16 (`H:\_models\gte-reranker-modernbert\...`) for rerank. Collection `repo-docs`: all 72 files in `docs/models` and
@@ -359,7 +392,7 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       counting gap noted in `qwen4.md` (one token per image); a client cannot read the real prompt size from usage.
     - Working set after the two clips: 19.7 GB.
     - Log: `live-7-3-video.log`.
-- [ ] 7.4 Long context: 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
+- [x] 7.4 Long context: 64k, 128k measured; 256k declined by owner 2026-12-17 (see the 128k notes below). 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
   this machine: at about 53 KB of state per token, 1M tokens needs about 53 GB beside the 31 GB model, more than 64 GB
   of RAM; the usable maximum here is estimated at 300-450k tokens (unmeasured). Not advertised beyond what 7.4 measures.
   - **64k measured 2026-12-17 (Qwen4 Q4_K_M, context 65,536, batching mode, 12 threads, one document of 63,239 tokens made
@@ -381,13 +414,28 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       `CacheEndpointTests.Chat_SentWhileTheStartupLoadRuns_WaitsForTheLoad` (mutation check: removing the wait fails it).
       Live, same day: the 63k question sent right after the server answered /v1/models took 33.2 s, reused 63,239 of 63,269
       tokens, and returned the code (`live-race-fix.log`).
-    - Not yet: 128k and 256k. The saved-state budget (50 GB by default) holds about 1M tokens at 48 KB per token, but the
-      prefill takes about 30 minutes per 63k, so 128k is about an hour and 256k about two.
-    - **128k run started 2026-12-17 19:48** (Qwen4 Q4_K_M, context 131,072, batching mode, 12 threads, separate cache folder
+    - **Owner decision 2026-12-17: stop at 128k.** No 256k measurement. The saved-state budget (50 GB by default) holds about
+      1M tokens at 48 KB per token, but prefill runs at about 36 tokens per second on this CPU, so 128k is about 55 minutes and
+      256k would be two to three hours. The 256k case is not claimed: the ceiling estimate (300-450k tokens) stays unmeasured,
+      and nothing is advertised beyond what 128k measured.
+    - **128k run started 2026-12-17 21:33** (a first attempt at 19:48 was stopped on request before its save finished, so nothing
+      was written; this run uses a copy of the server binary) (Qwen4 Q4_K_M, context 131,072, batching mode, 12 threads, separate cache folder
       `F:\_stingray_live_caches_128k`): one document of about 380k characters from the repo docs (estimate 119.5k tokens at
       3.18 characters per token; the real count comes from the save), a new needle `KESTREL-2956` at 50% depth. It saves,
       asks once in the same process, restarts, and asks again with the cache loaded. Logs: `live-7-4-128k.log`,
-      memory samples every two minutes in `mem-7-4-128k.csv`. Result pending.
+      memory samples every two minutes in `mem-7-4-128k.csv`.
+      - **Save, measured 2026-12-17 (`live-7-4-128k.log`):** 112,622 tokens (below the 119.5k estimate); prefill 4,050.9 s, about
+        67.5 minutes, so about 27.8 tokens per second on average, slower than the 36 measured at 64k (attention cost grows with
+        length); state 5,400,869,908 bytes (5.03 GB), about 47,970 bytes per token (the 64k figure was 48,411); write 13.7 s.
+        Working set 32.1 GB after the save, peak 32.1 GB; free RAM fell to about 10 GB, with no paging seen.
+      - **Mistake in the run script:** the save sent no `enable_thinking`, and the first question sent `false`. That changes the
+        rendered prefix, so the question re-read all 112k tokens (as the 64k notes record for a flag mismatch). I stopped it after
+        about 6 minutes, before it finished, and the same-process question has no result. The reload uses the flag the save used.
+      - **Reload** (fresh server on the disk file `F:\_stingray_live_caches_128k\ctx128k.stgcache`, same settings as the save):
+        started 2026-12-17 22:47. **Result:** the cache loaded in 9.5 s (5.47 GB working set after load); the question took 37.0 s,
+        reused 112,622 of 112,653 prompt tokens, and returned `KESTREL-2956`, which is correct. Working set 20.1 GB, peak 20.1 GB
+        (`live-7-4-128k-reload.log`, `mem-7-4-128k-reload.csv`). So 128k is measured: prefill 67.5 minutes once, then 37 s from a
+        restart. The retrieval is the planted needle at 50% depth, one run; it is not a retrieval-accuracy study.
 - [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
   component.
   - **Read 2026-12-17.** Three findings:
