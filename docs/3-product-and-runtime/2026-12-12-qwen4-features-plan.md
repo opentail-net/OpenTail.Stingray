@@ -231,7 +231,7 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
     reranker; unknown collection 404 with no answer made; `top_n` 0 is 400; no user text is 400). Mutation check: placing
     the excerpt after the question fails the ordering test; restored. `Tests.Server.Fast` 819 total, 0 failed, 2 skipped.
 - [ ] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
-  cite the right files. **Partly done 2026-12-17; not closed.**
+  cite the right files. **Done 2026-12-17 on a fresh set of ten (run 3, below); the first set's chunk-level miss (run 2, Q7) stays open as a retrieval limit.**
   - **Contract tests:** done with 5.2 and 5.3 (`CollectionEndpointTests` 13, `CollectionChatTests` 6, `CollectionChunkerTests` 4).
   - **Live setup:** Qwen4 Q4_K_M as chat, bge-m3 Q8_0 (`F:\_models\bge-m3-Q8_0.gguf`) for embeddings, gte-reranker-modernbert
     f16 (`H:\_models\gte-reranker-modernbert\...`) for rerank. Collection `repo-docs`: all 72 files in `docs/models` and
@@ -257,6 +257,19 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
     or smaller chunks. Before choosing, write ten fresh questions on other files, so the choice is not fitted to these
     ten. Closing 5.4 needs that second set run with the same checks.
   - **Keyword checks are weak** (a bare "12" or "50" passes). The answers were read by hand for these results.
+  - **Run 3, fresh set of ten (pool 50, same collection, same chat settings), 2026-12-17 13:47 to 14:02:** questions on
+    other files, facts checked by grep before the run: the BGE-M3 size [embeddings-encoders.md]; the bge-reranker-v2-m3
+    size [embeddings-encoders.md]; the command that pulls a GGUF from Hugging Face [061-coverage-tooling.md]; the default
+    `--ctx-size` [cli-option-inventory.md]; the default quantisation of `stingray pull` [061-coverage-tooling.md]; the gpt-oss
+    weights format [gpt-oss.md]; the variable that keeps StrictSequential prefill as a control
+    [adr-0002-hybrid-gdn-mtp-chunked-prefill.md]; the work not to delegate [delegating-to-a-smaller-model.md]; whether MTP
+    is a numerical reason to disable prefill [adr-0002]; the gpt-oss admission date [gpt-oss.md].
+    **Result: retrieval 10 of 10 at file level; all ten answers correct on reading, each citing the expected file.** One
+    caveat: Q4 lists `--ctx-size` twice in the inventory (2048 as the default, and 0 as model default on another row), and the
+    answer reports both. Retrieval took 14 to 24 s and each answer 56 to 86 s, with `enable_thinking` false.
+  - **Open, not closed by run 3:** the chunk-level miss in run 2 (Q7: the server-example chunk outside the top 5 at a pool of
+    50). The options listed above (larger pool, lexical match on setting names, smaller chunks) are still open, and the next
+    fresh set should decide which one is needed.
 
 ## 6. See and edit images
 
