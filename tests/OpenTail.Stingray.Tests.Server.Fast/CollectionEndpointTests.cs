@@ -226,7 +226,7 @@ public sealed class CollectionEndpointTests : IDisposable
         client.PostAsJsonAsync($"/v1/collections/{collection}/query", new { query, top_n = 2 });
 
     /// <summary>A bag of letters, unit length: documents that share words share letters, which is enough for a fake.</summary>
-    private sealed class FakeCollectionEncoders(string modelFile = "fake-embed.gguf", bool reranker = true) : ICollectionEncoders
+    internal sealed class FakeCollectionEncoders(string modelFile = "fake-embed.gguf", bool reranker = true) : ICollectionEncoders
     {
         public CollectionEncoderIdentity? EmbeddingIdentity { get; init; } = new(modelFile, 4321);
 

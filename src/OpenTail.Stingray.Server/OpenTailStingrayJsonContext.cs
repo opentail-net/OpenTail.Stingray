@@ -138,4 +138,6 @@ namespace OpenTail.Stingray.Server;
 [JsonSerializable(typeof(CollectionListResponse))]
 [JsonSerializable(typeof(CollectionDeleteResponse))]
 [JsonSerializable(typeof(CollectionDocumentDeleteResponse))]
+[JsonSerializable(typeof(CollectionSourceResponse))]
+[JsonSerializable(typeof(CollectionSourceResponse[]))]
 public partial class OpenTailStingrayJsonContext : JsonSerializerContext { }

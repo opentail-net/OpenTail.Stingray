@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Server;
+using OpenTail.Stingray.Server.Collections;
 
 namespace OpenTail.Stingray.Server.Endpoints;
 
@@ -56,6 +57,16 @@ public static class OpenAiEndpoints
             return;
         }
         req = ApplySkills(req);
+
+        // A collection (features plan 5.3): the nearest chunks to the last user message go into the prompt before the
+        // tool loop and the ordinary path, so both see them. An error is answered here, and nothing else runs.
+        if (req.StingrayCollection is not null)
+        {
+            ChatCompletionRequest? withExcerpts = await CollectionChat.AddExcerptsAsync(
+                ctx, req, ctx.RequestServices.GetRequiredService<CollectionStore>(), ctx.RequestServices.GetRequiredService<ICollectionEncoders>());
+            if (withExcerpts is null) return;
+            req = withExcerpts;
+        }
 
         // Server-side tools (MCP): a request that opts in runs the tool loop, which calls
         // ExecuteChatAsync once per model turn and answers with the final turn only. Every other
@@ -603,7 +614,8 @@ public static class OpenAiEndpoints
             requestId, "chat.completion", created, engine.ModelId,
             [new CompletionChoice(0, message, finishReason)],
             usage,
-            includeTiming ? OpenTailResponseTiming.From(timing) : null);
+            includeTiming ? OpenTailResponseTiming.From(timing) : null,
+            StingraySources: CollectionChat.SourcesFrom(ctx));
 
         ctx.Response.ContentType = "application/json";
         await ctx.Response.WriteAsync(
@@ -1291,7 +1303,10 @@ public sealed record ChatCompletionRequest(
     [property: JsonPropertyName("stream_options")] StreamOptions? StreamOptions = null,
     // Server-side tools (MCP, ServerToolLoop) offered to this request: server names, or "*" for every configured
     // server. An empty array turns the server default off for this request; an unknown name is a 400.
-    [property: JsonPropertyName("stingray_tools")] string[]? StingrayTools = null);
+    [property: JsonPropertyName("stingray_tools")] string[]? StingrayTools = null,
+    // The collection the answer is drawn from (features plan 5.3), and how many chunks go into the prompt (default 5).
+    [property: JsonPropertyName("stingray_collection")] string? StingrayCollection = null,
+    [property: JsonPropertyName("stingray_collection_top_n")] int? StingrayCollectionTopN = null);
 
 public sealed record StreamOptions([property: JsonPropertyName("include_usage")] bool? IncludeUsage = null);
 
@@ -1351,7 +1366,9 @@ public sealed record ChatCompletionResponse(
     ChatUsage Usage,
     [property: JsonPropertyName("opentail_timing")] OpenTailResponseTiming? OpenTailTiming = null,
     // Server-side tool calls the server ran to produce this answer (ServerToolLoop). Omitted unless a tool ran.
-    [property: JsonPropertyName("stingray_tool_trace")] ServerToolTraceEntry[]? StingrayToolTrace = null);
+    [property: JsonPropertyName("stingray_tool_trace")] ServerToolTraceEntry[]? StingrayToolTrace = null,
+    // The collection chunks the answer was built from (features plan 5.3). Omitted unless a collection was asked for.
+    [property: JsonPropertyName("stingray_sources")] CollectionSourceResponse[]? StingraySources = null);
 
 public sealed record CompletionChoice(int Index, OaiAssistantMessage Message, string? FinishReason);
 public sealed record OaiAssistantMessage(

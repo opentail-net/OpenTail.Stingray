@@ -259,39 +259,13 @@ public static class CollectionEndpoints
         try
         {
             if (store.DirectoryPath is null) { await WriteErrorAsync(ctx, 501, NotImplemented, NoDirectoryMessage); return; }
-            CollectionFile? file = await store.ReadAsync(name, ctx.RequestAborted);
-            if (file is null) { await WriteErrorAsync(ctx, 404, NotFound, $"There is no collection named '{name}'."); return; }
-            CollectionEncoderIdentity? identity = encoders.EmbeddingIdentity;
-            if (identity is null) { await WriteErrorAsync(ctx, 501, NotImplemented, NoEmbeddingMessage); return; }
-            CollectionStore.CheckModel(file.Header, identity, file.Header.Dimensions);
+            CollectionAnswer? answer = await CollectionRetrieval.QueryAsync(store, encoders, name, query, topK, topN, ctx.RequestAborted);
+            if (answer is null) { await WriteErrorAsync(ctx, 404, NotFound, $"There is no collection named '{name}'."); return; }
 
-            float[] queryVector = (await encoders.EmbedAsync([query], ctx.RequestAborted))[0];
-            if (queryVector.Length != file.Header.Dimensions)
-            {
-                await WriteErrorAsync(ctx, 409, Conflict,
-                    $"The query embeds to {queryVector.Length} dimensions; collection '{name}' has {file.Header.Dimensions}.");
-                return;
-            }
-
-            var nearest = file.Nearest(queryVector, topK);
-            bool reranked = encoders.RerankerConfigured && nearest.Count > 0;
-            CollectionQueryResult[] results;
-            if (reranked)
-            {
-                string[] texts = nearest.Select(n => n.Chunk.Text).ToArray();
-                var scored = await encoders.RerankAsync(query, texts, topN, ctx.RequestAborted);
-                results = scored
-                    .Select(s => new CollectionQueryResult(nearest[s.Index].Chunk.Document, nearest[s.Index].Chunk.ChunkIndex, s.Score, nearest[s.Index].Chunk.Text))
-                    .ToArray();
-            }
-            else
-            {
-                results = nearest.Take(topN)
-                    .Select(n => new CollectionQueryResult(n.Chunk.Document, n.Chunk.ChunkIndex, n.Score, n.Chunk.Text))
-                    .ToArray();
-            }
-
-            await WriteJsonAsync(ctx, 200, new CollectionQueryResponse(name, reranked, identity.ModelFile, results),
+            var results = answer.Hits
+                .Select(h => new CollectionQueryResult(h.Document, h.ChunkIndex, h.Score, h.Text))
+                .ToArray();
+            await WriteJsonAsync(ctx, 200, new CollectionQueryResponse(answer.Collection, answer.Reranked, answer.EmbeddingModel, results),
                 OpenTailStingrayJsonContext.Default.CollectionQueryResponse);
         }
         catch (CollectionConflictException ex) { await WriteErrorAsync(ctx, 409, Conflict, ex.Message); }

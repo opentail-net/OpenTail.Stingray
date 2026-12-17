@@ -209,8 +209,24 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
     the surrogate guard fails the chunker test. Both restored. `Tests.Server.Fast` 813 total, 0 failed, 2 skipped.
   - **Not yet:** the query on the real models (bge-m3 and the reranker) and the chat use (5.3); the endpoints load each
     collection whole, which is fine for the sizes measured in 5.1 (164 chunks) but not for a library.
-- [ ] 5.3 Use from chat: `"stingray_collection": "name"` retrieves and inserts the top chunks with their sources before
+- [x] 5.3 Use from chat: `"stingray_collection": "name"` retrieves and inserts the top chunks with their sources before
   the answer. Why: the same opt-in pattern as 1 and 2.
+  - **Status 2026-12-17: built and tested with fake encoders; the live check on Qwen4 is with 5.4.**
+  - **Request:** `"stingray_collection": "<name>"` and optional `"stingray_collection_top_n"` (1 to 50, default 5). The
+    query is the last user message's text (a multimodal message uses its text parts).
+  - **What the model sees:** a system message inserted just before the last user message: "Answer the question from these
+    excerpts of the collection '<name>'. When you use one, name its document in square brackets. If the excerpts do not
+    answer the question, say so.", then each chunk as `[n] <document> (chunk <i>):` and its text. The excerpts come from
+    the same query as `/v1/collections/{name}/query` (20 nearest, reranked to `top_n`).
+  - **Response:** a non-streamed answer carries `"stingray_sources": [{collection, document, chunk_index, score}]`, which
+    is empty when nothing matched. A request without the field is unchanged.
+  - **Errors:** 404 for an unknown collection (no answer is made), 400 for a bad name, a `top_n` out of range, or no user
+    text, 409 for a model mismatch, 501 when no embedding model is set.
+  - **Limit:** a streamed answer does not carry `stingray_sources` yet; the excerpts still reach the model.
+  - **Evidence 2026-12-17:** `CollectionChatTests` 6 of 6 (the excerpt comes before the question in the prompt; sources
+    listed with the right collection and document; a request without the field is untouched; cosine scores without a
+    reranker; unknown collection 404 with no answer made; `top_n` 0 is 400; no user text is 400). Mutation check: placing
+    the excerpt after the question fails the ordering test; restored. `Tests.Server.Fast` 819 total, 0 failed, 2 skipped.
 - [ ] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
   cite the right files.
 

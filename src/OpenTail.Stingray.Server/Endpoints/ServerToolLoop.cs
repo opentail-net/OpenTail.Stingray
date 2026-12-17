@@ -242,6 +242,7 @@ internal static class ServerToolLoop
         {
             Usage = usage,
             StingrayToolTrace = trace.Count > 0 ? trace.ToArray() : null,
+            StingraySources = OpenTail.Stingray.Server.Collections.CollectionChat.SourcesFrom(ctx),
         };
 
         if (!stream)
