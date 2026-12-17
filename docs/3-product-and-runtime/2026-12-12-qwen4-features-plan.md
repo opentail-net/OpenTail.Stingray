@@ -189,8 +189,19 @@ Goal: from one point in a conversation, try several continuations without re-rea
     restored and passing. `Tests.Server.Fast` 846 total, 0 failed, 2 skipped.
     **Not covered yet:** the multi-model branch (a second model handle per branch), and the 409 path with a backend that
     cannot fork.
-- [ ] 4.3 Tests: fork, two different turns, each equal to a cold run of the same history; live timing of a fork at 8k.
-  - **Fast tests done 2026-12-17** (`SessionForkTests`, see 4.2). **Open:** the live timing of a fork at 8k on Qwen4.
+- [x] 4.3 Tests: fork, two different turns, each equal to a cold run of the same history; live timing of a fork at 8k.
+  - **Fast tests done 2026-12-17** (`SessionForkTests`, see 4.2). **Live done 2026-12-17:** timing and equality below.
+  - **Live at 8k, 2026-12-17 22:51 (`live-4-3-fork8k.log`; Qwen4 Q4_K_M, sessions on, batching 2, context 16,384, 12 threads):**
+    a parent session took a 25,000-character excerpt of the repo docs as its first turn (about 8k tokens by the 3.18 characters
+    per token estimate; the real count was not read back). The turn took 156.7 s. **Fork: 0.04 s, 201 Created.** Each branch
+    turn then took 2.7 s (16 tokens), so the branch did not re-read the excerpt. The branch and the parent, asked different
+    questions, gave different answers.
+    **Equality with a cold run of the same history (`live-4-3-cold8k.log`, 2026-12-17 23:00 to 23:03):** two cold sessions,
+    each run as the excerpt turn then one question, sequentially. Cold A (excerpt, then question A) gave the same 16 tokens as
+    the branch: **equal**. Cold B (excerpt, then question B) gave the same 16 tokens as the parent after the fork: **equal**.
+    The excerpt turns took 155.3 s and 150.4 s; the second turns 2.5 s each.
+    **Note:** the first attempt returned 404 on the fork. The copy of the server binary used there was built at 21:33, before
+    the fork route existed. The run was repeated on the current build.
 
 ## 5. All-in-one local RAG
 
@@ -454,14 +465,19 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     derived from one base: total host memory minus the chat model's weight file minus the ledger. KV is half of that base,
     and the prefix cache is the existing rule (min(4 GiB, 8% of total)) capped at the rest of the base, so the two never add
     up to more than the base. The derived values are passed to the engine as explicit MiB. Behaviour change, owner-visible:
-    on this 63.3 GB host with the 31 GB chat model and no companion, the automatic KV cap falls from about 31.6 GB to about
-    16 GB. Per-token state, two measured figures: `KvBytesPerToken` is 56,836 bytes and the fixed part per sequence is
-    118 MB (`MeasureFixedAndPerTokenStateBytes_OnTheRealCheckpoint`, the UD-IQ1_S checkpoint of the same architecture,
-    Core log 2026-12-17); the 64k save wrote 48,411 bytes per token (bartowski Q4_K_M). Against the 16.5 GB base that is
-    about 290k tokens (or 340k), above the 128k measured. With an image model configured the base falls to 27 GB, about
-    240k tokens, which is below 256k. The admission check (`ContinuousBatchingEngine`, around line 1101) holds a request back
-    only while another sequence is active or prefilling, so a lone 256k request is admitted; the cap only queues long
-    requests behind other work. That is the case to measure before a concurrent 256k run is claimed.
+    on this host the automatic KV cap is now half of (total host memory − the chat weight file − companions).
+    **Corrected 2026-12-17 (live, `live-7-5-budget.log`):** the chat weight file is **37.3 GB** (37,308,182,816 bytes), not the
+    31 GB written earlier in this section; the host total is 67,967,451,136 bytes (63.3 GiB). Live, the KV token budget reported
+    by `/status` was **323,645 tokens** with no image model, and **250,388** with `sd_xl_turbo_1.0_fp16.safetensors` configured
+    (6,938,081,905 bytes by file size). The difference, 73,257 tokens, implies **47,354 bytes per token**; run A alone implies
+    47,366. So the formula holds to 0.03%. The per-token figure of the checkpoint on this machine is therefore about 47.4 KB,
+    which matches the 64k save (48,411 bytes per token); the 56,836 figure from the UD-IQ1_S Core test is a different file.
+    Before this change the cap was total/2, which is about 716k tokens on this host. Now it is 324k without the image model and
+    250k with it. 128k fits either way; 256k would fit only without the image model and only when nothing else is running.
+    The admission check (`ContinuousBatchingEngine`, around line 1101) holds a request back only while another sequence is
+    active or prefilling, so a lone 256k request is admitted; the cap only queues long requests behind other work.
+    (The commit message of `7efe19a0` carries the earlier wrong numbers, 31 GB and 16.5 GB. It is unpushed; this note is the
+    correction, since fixing the message would rewrite the commit.)
     Explicit settings still win and nothing changes when they are set. Speech models register here when they join the server.
     Not decided: a single `STINGRAY_MEMORY_BUDGET_MB` ceiling. The default is no ceiling; the owner can ask for one.
   - **Finding (found while wiring):** `STINGRAY_KV_BUDGET_MB` never reached the engine. `ContinuousBatchingEngine` has a
@@ -486,8 +502,11 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     `ArchitectureDescriptor.RetainsWholeSequenceStates` (qwen4exp: true) and `PrefillChunkTokens` (qwen4exp: the chunk,
     which is `static readonly`, so reading it once is the same as before). The baseline class passes 14 of 14.
     The earlier 08a15023 push went out with this baseline red, which I should have caught before pushing.
-  - **Not done yet:** a live check that the derived values match the arithmetic on the real host (the status page shows the
-    options, not the effective values, so a log line or a status field is needed), and the Core suite result.
+  - **Live check done 2026-12-17** (numbers in the correction above): the KV token budget from `/status` matches the formula
+    with and without the image companion.
+  - **Still open for 7.5:** speech models are not on the shared base yet (they join when they load in this server); the
+    saved-state budget (`STINGRAY_CACHE_MAX_GB`, 50 GB, on disk) and the prefix cache are separate limits. The item stays
+    open until those are decided.
 
 - [x] 7.6 One mode for everything (found 2026-12-12): saved caches and the agent prefix reuse need batching mode
   (`STINGRAY_MAX_BATCH` >= 2), but image and video input refuse batching mode (`InferenceEngineLoader`: "Image input
