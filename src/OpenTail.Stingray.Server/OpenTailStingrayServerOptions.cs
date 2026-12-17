@@ -299,6 +299,13 @@ public sealed class OpenTailStingrayServerOptions
     public string? CacheDirectory { get; set; }
 
     /// <summary>
+    /// Folder of document collections (<c>/v1/collections</c>): one <c>.stcol</c> file per collection, holding the chunks,
+    /// their embedding vectors and the embedding model they were made with. Null (the default) puts <c>_collections</c>
+    /// beside <see cref="ModelPath"/>. Mirrors <c>STINGRAY_COLLECTIONS_DIR</c>.
+    /// </summary>
+    public string? CollectionsDirectory { get; set; }
+
+    /// <summary>
     /// Disk budget in GiB for all saved document caches together. A save that would exceed it is refused with 507, and no
     /// other cache is deleted to make room. Mirrors <c>STINGRAY_CACHE_MAX_GB</c>.
     /// </summary>

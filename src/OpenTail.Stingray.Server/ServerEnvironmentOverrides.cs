@@ -48,6 +48,7 @@ public static class ServerEnvironmentOverrides
         ApplyEnabled("STINGRAY_TOOL_GRAMMAR", () => options.ToolGrammar = true);
         ApplyEnabled("STINGRAY_STREAM_TOOL_ARGUMENTS", () => options.StreamToolArguments = true);
         ApplyString("STINGRAY_CACHE_DIR", value => options.CacheDirectory = value);
+        ApplyString("STINGRAY_COLLECTIONS_DIR", value => options.CollectionsDirectory = value);
         ApplyDouble("STINGRAY_CACHE_MAX_GB", value => double.IsFinite(value) && value > 0, value => options.CacheMaxGb = value);
         ApplyFlag("STINGRAY_CACHE_AUTOLOAD", value => options.CacheAutoLoad = value);
         ApplyString("STINGRAY_MCP_CONFIG", value => options.McpConfigPath = value);

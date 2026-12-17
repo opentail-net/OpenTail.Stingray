@@ -1,8 +1,8 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-12 — `KnownEnvironmentVariables.All` now contains **333** names**
-(added `STINGRAY_MCP_CONFIG`, `STINGRAY_SERVER_TOOLS`, `STINGRAY_TOOL_MAX_STEPS`, `STINGRAY_TOOL_TIMEOUT_SECONDS` and `STINGRAY_TOOL_RESULT_MAX_CHARS` (stable): the MCP server config file, the default server-tool opt-in, the step limit, the per-call timeout and the result size cap; features plan 2026-12-12 item 1.0. Before that 328: the saved-cache count, which added `STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB` and `STINGRAY_CACHE_AUTOLOAD` (stable) to 325, the 2026-12-11 count below.)
+**Reconciled again 2026-12-12 — `KnownEnvironmentVariables.All` now contains **335** names**
+(added `STINGRAY_COLLECTIONS_DIR` (stable): the document-collection folder of `/v1/collections`, features plan 2026-12-12 item 5.2. Before that 333: `STINGRAY_MCP_CONFIG`, `STINGRAY_SERVER_TOOLS`, `STINGRAY_TOOL_MAX_STEPS`, `STINGRAY_TOOL_TIMEOUT_SECONDS` and `STINGRAY_TOOL_RESULT_MAX_CHARS` (stable): the MCP server config file, the default server-tool opt-in, the step limit, the per-call timeout and the result size cap; features plan 2026-12-12 item 1.0. Before that 328: the saved-cache count, which added `STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB` and `STINGRAY_CACHE_AUTOLOAD` (stable) to 325, the 2026-12-11 count below.)
 
 **Reconciled again 2026-12-11 — `KnownEnvironmentVariables.All` now contains **325** names**
 (added `STINGRAY_IMAGE_MODEL` (stable); before that 324: `STINGRAY_Q4E_QSA_COMPACT` (experimental); before that 323: `STINGRAY_Q4E_CHUNK_VERIFY` (expert); before that 322: `STINGRAY_STREAM_TOOL_ARGUMENTS` (expert) for the server's streamed tool-call arguments; before that 321: added the ten Qwen4Exp switches read in `src/` but unlisted: `STINGRAY_Q4E_HC_F32`, `STINGRAY_Q4E_Q4K_Q8K`, `STINGRAY_Q4E_MTP_AUTO` as experimental; `STINGRAY_Q4E_MOE_GROUPED`, `STINGRAY_Q4E_MOE_GROUPS`, `STINGRAY_Q4E_QSA_CHUNK`, `STINGRAY_Q4E_PREFILL_CHUNK`, `STINGRAY_Q4E_MTP` as expert; `STINGRAY_Q4E_PREFILL_TOKEN`, `STINGRAY_Q4E_PROFILE` as diagnostic. Also the missing row for `STINGRAY_LAYER_DUMP_DIR`, registered by `4afcd684`, which made the registry 311 against this header's 310.)
@@ -204,6 +204,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_HC_F32` | experimental | `=1` keeps the Qwen4Exp hyper-connection mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs. |
 | `STINGRAY_Q4E_Q4K_Q8K` | experimental | `=1` quantises Qwen4Exp Q4_K matvec activations to ggml's Q8_K (llama.cpp's arithmetic) instead of Stingray's Q8_KS. Changes the numbers; an owner decision made into a setting, off by default. |
 | `STINGRAY_Q4E_MTP_AUTO` | experimental | `=1` lets the Auto speculative mode use Qwen4Exp's in-file MTP head. Off by default because it measured slower than plain decode (2026-12-11), though the text is identical. |
+| `STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS` | expert | Caps the tokens of MTP history a Qwen4Exp sequence keeps: default `min(MaxSeqLen, 8192)`; `0` records none. Read by commit `ba6c653b` before it was registered (2026-12-17). |
 | `STINGRAY_Q4E_MOE_GROUPED` | expert | `=0` runs a Qwen4Exp decode token's routed experts one matvec at a time instead of grouped (A/B runs). On by default; bit-identical either way. |
 | `STINGRAY_Q4E_MOE_GROUPS` | expert | `=0` turns off the grouped routed-expert matvecs in Qwen4Exp layer-major prefill (A/B runs). On by default; bit-identical either way. |
 | `STINGRAY_Q4E_QSA_CHUNK` | expert | `=0` restores per-token sparse attention in Qwen4Exp layer-major prefill instead of one parallel pass per chunk. On by default; bit-identical either way. |
@@ -528,6 +529,7 @@ dynamically composed names.
 |---|---|---|
 | `STINGRAY_CACHE_AUTOLOAD` | stable | Mirrors `OpenTailStingrayServerOptions.CacheAutoLoad`: `1`/`true` loads every compatible saved document cache at startup (the default), `0`/`false` leaves them to `POST /v1/caches/{name}/load`. |
 | `STINGRAY_CACHE_DIR` | stable | Mirrors `OpenTailStingrayServerOptions.CacheDirectory`: the folder of saved document caches. Unset: `_caches` beside `STINGRAY_MODEL`. |
+| `STINGRAY_COLLECTIONS_DIR` | stable | Mirrors `OpenTailStingrayServerOptions.CollectionsDirectory`: the folder of document collections (`/v1/collections`), one `.stcol` file each. Unset: `_collections` beside `STINGRAY_MODEL`. |
 | `STINGRAY_MCP_CONFIG` | stable | Mirrors `OpenTailStingrayServerOptions.McpConfigPath`: path to a JSON file in the common MCP client shape (`{"mcpServers": {...}}`) whose servers offer server-side tools to chat requests that opt in. Unset: no servers. |
 | `STINGRAY_SERVER_TOOLS` | stable | Mirrors `OpenTailStingrayServerOptions.ServerToolsDefault`: the server-side tools offered to requests that do not say (`stingray_tools`). Empty or unset: off. `*`: every configured server. Otherwise a comma list of server names. |
 | `STINGRAY_TOOL_MAX_STEPS` | stable | Mirrors `OpenTailStingrayServerOptions.ToolMaxSteps`: most model turns one request may take while server tools are in use. Positive integer, default 8. |
