@@ -105,6 +105,11 @@ public static class ResponsesEndpoints
         // Tools, or a conversation that already holds function calls: the chat-completions rendering and tool-call parsing.
         if (HasTools(req) || HasFunctionItems(req.Input))
         {
+            if (ResponsesStructuredOutput.Requested(req))
+            {
+                await WriteBadRequestAsync(ctx, "text.format json_schema cannot be combined with tools yet; send the schema without tools.");
+                return;
+            }
             await ResponsesTools.HandleAsync(ctx, req, engine, chatTemplate, opts, metrics);
             return;
         }
@@ -114,7 +119,9 @@ public static class ResponsesEndpoints
         // reasoning off (ChatTemplateRenderer.ModelDefaultsThinkingOff), and STINGRAY_NO_THINKING
         // forces it off globally. /v1/responses has no per-request thinking flag, so the family
         // default + the server kill-switch are the whole decision.
-        bool enableThinking = !chatTemplate.ModelDefaultsThinkingOff && !opts.DisableThinking;
+        // A text.format json_schema holds the output from its first token, so thinking is off for it (features plan 7.1:
+        // thinking on gave no output at all, measured 2026-12-17). /v1/responses has no per-request flag to refuse.
+        bool enableThinking = !chatTemplate.ModelDefaultsThinkingOff && !opts.DisableThinking && !ResponsesStructuredOutput.Requested(req);
         string prompt;
         try
         {
@@ -132,6 +139,10 @@ public static class ResponsesEndpoints
             topP:        req.TopP,
             maxTokens:   req.MaxOutputTokens,
             thinkingDisabled: !enableThinking);
+
+        var (schemaOk, schemaConstraint) = await ResponsesStructuredOutput.TryBuildAsync(ctx, req, chatTemplate);
+        if (!schemaOk) return;
+        if (schemaConstraint is not null) sp = sp with { Constraint = schemaConstraint };
 
         var responseId = $"resp_{Guid.NewGuid():N}";
         var itemId = $"msg_{Guid.NewGuid():N}";
@@ -410,7 +421,9 @@ public sealed record ResponsesRequest(
     [property: System.Text.Json.Serialization.JsonPropertyName("tools")] JsonElement? Tools = null,
     [property: System.Text.Json.Serialization.JsonPropertyName("previous_response_id")] string? PreviousResponseId = null,
     [property: System.Text.Json.Serialization.JsonPropertyName("tool_choice")] JsonElement? ToolChoice = null,
-    [property: System.Text.Json.Serialization.JsonPropertyName("reasoning")] JsonElement? Reasoning = null);
+    [property: System.Text.Json.Serialization.JsonPropertyName("reasoning")] JsonElement? Reasoning = null,
+    // OpenAI's text options: text.format {type: "json_schema", name, schema, strict} asks for schema-constrained output (features plan 7.1).
+    [property: System.Text.Json.Serialization.JsonPropertyName("text")] JsonElement? Text = null);
 
 public sealed record RespObject(
     string Id,

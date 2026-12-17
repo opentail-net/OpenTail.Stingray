@@ -163,7 +163,16 @@ public static class OpenAiEndpoints
         // models default on; an explicit flag always wins. Server-level DisableThinking
         // (STINGRAY_NO_THINKING) forces reasoning off regardless — for agentic clients that never
         // send the per-request flag.
-        bool enableThinking = ResolveThinking(req, chatTemplate, opts, out var templateVars);
+        // A JSON schema holds the output from its first token, so a thinking block cannot come first (features plan 7.1,
+        // measured 2026-12-17: thinking on gave no output at all). With no flag the server turns thinking off for schema
+        // output; an explicit request for thinking is refused, so the client sees why.
+        bool schemaOutput = req.ResponseFormat?.Type == "json_schema";
+        if (schemaOutput && ThinkingAskedFor(req))
+        {
+            await WriteBadRequestAsync(ctx, "response_format json_schema needs thinking off: the schema holds the output from its first token. Send \"enable_thinking\": false.");
+            return;
+        }
+        bool enableThinking = ResolveThinking(req, chatTemplate, opts, out var templateVars, schemaOutput);
 
         // preserve_thinking (per-request) or STINGRAY_PRESERVE_THINKING (server-wide) keeps prior
         // assistant turns' reasoning in the rendered history instead of the default
@@ -1095,7 +1104,7 @@ public static class OpenAiEndpoints
     /// </summary>
     internal static bool ResolveThinking(
         ChatCompletionRequest req, ChatTemplateRenderer chatTemplate, OpenTailStingrayServerOptions options,
-        out Dictionary<string, object?>? templateVars)
+        out Dictionary<string, object?>? templateVars, bool schemaOutput = false)
     {
         // When enable_thinking is absent the default depends on the model family (see ChatTemplateRenderer.ModelDefaultsThinkingOff);
         // an explicit flag always wins. Server-level DisableThinking forces reasoning off regardless.
@@ -1103,7 +1112,22 @@ public static class OpenAiEndpoints
         templateVars = TemplateVars(req, options.DisableThinking, ref enableThinking);
         if (templateVars != null && templateVars.TryGetValue("reasoning_effort", out var effortVar) && effortVar is string effortText)
             templateVars["reasoning_effort"] = chatTemplate.NormalizeReasoningEffort(effortText);
+        if (schemaOutput)
+        {
+            // Schema output never opens a thinking block (features plan 7.1): the flag and the effort both say off.
+            enableThinking = false;
+            if (templateVars != null && templateVars.ContainsKey("reasoning_effort")) templateVars["reasoning_effort"] = "off";
+        }
         return enableThinking;
+    }
+
+    /// <summary>True when the request asks for thinking: enable_thinking true, the same in chat_template_kwargs, or a reasoning effort other than off.</summary>
+    private static bool ThinkingAskedFor(ChatCompletionRequest req)
+    {
+        if (req.EnableThinking == true) return true;
+        if (req.ChatTemplateKwargs is { } kwargs && kwargs.TryGetValue("enable_thinking", out JsonElement kw) && kw.ValueKind == JsonValueKind.True)
+            return true;
+        return req.ReasoningEffort is { } effort && effort.ToString() is not ("off" or "none" or "");
     }
 
     /// <summary>

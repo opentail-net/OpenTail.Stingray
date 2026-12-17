@@ -292,9 +292,28 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     response_format cases (`JsonSchemaResponseFormatEndpointTests`, 8); tool arguments are coerced to the schema's types
     (`ToolCallArgumentCoercion`); server tools run in a loop (`ServerToolLoop`); streamed tool arguments are behind
     `STINGRAY_STREAM_TOOL_ARGUMENTS`, off by default.
-  - **Still to do:** a live check on Qwen4 for each of: `response_format` json_schema on chat; the same on the Responses
-    API; a tool call with typed arguments on the Anthropic route; streamed tool arguments with the switch on; a two-step
-    tool use. Anthropic and Responses structured output are not yet confirmed in the code and need a read first.
+  - **Live on Qwen4, 2026-12-17 (greedy, one sample each, checked by parsing and validating the output, not by keyword):**
+    - chat `response_format` json_schema (nested array of objects, enum, required keys): valid; title, year, enum genre
+      and two cast items with name and role. (`live-7-1.log`)
+    - chat tool call with an integer and a string argument: `{"seconds":90,"label":"tea"}`, integer 90. Not streamed.
+    - chat streamed tool call with `STINGRAY_STREAM_TOOL_ARGUMENTS=1`: five argument fragments, joined into the same valid JSON.
+  - **Responses had no structured output (found 2026-12-17).** Added `text.format` json_schema (`ResponsesStructuredOutput`):
+    the schema compiles to the same grammar constraint chat uses. A schema with tools is refused with a 400 (not silently
+    dropped), and so is a schema without a model vocabulary or without a schema. `json_object` adds no constraint, as on chat.
+    Tests: `ResponsesStructuredOutputTests` 9 of 9.
+  - **Found live and fixed: thinking on gives no output under a schema.** On the Responses route the first live call
+    returned `output_tokens: 0` with an empty message (thinking is on by default for Qwen4, and the grammar allows only the
+    opening of the JSON). **Decision:** schema output turns thinking off. On the Responses route, which has no per-request
+    flag, the server decides. On chat, a request with no thinking flag is served with thinking off; an explicit
+    `enable_thinking: true` (or a reasoning effort other than off) with a schema is refused with a 400 that says why.
+    Chat with thinking on was not measured live (the fix was written from the Responses result and the chat tests cover the
+    refusal). Live after the fix, Responses: valid JSON in 9.8 s, with the same checks as chat.
+  - **Tests:** `Tests.Server.Fast` 828 total, 0 failed, 2 skipped. Mutation check: removing the constraint line on the
+    Responses route fails the attach test; restored.
+  - **Still open for 7.1:** a live check of a tool call with typed arguments on the Anthropic route (it has forced
+    `tool_choice`, but tool arguments are not grammar-constrained, so this is a different path from a schema); a two-step
+    tool use live; and a Responses check with a tool. Anthropic has no `response_format`, so its structured output is the
+    forced tool call.
 - [ ] 7.2 Reasoning effort xhigh/high/low/off switched between requests in one conversation (state stays exact), with
   streaming and tool calls.
 - [ ] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
