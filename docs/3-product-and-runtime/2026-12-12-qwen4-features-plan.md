@@ -283,7 +283,7 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 
 ## 7. Qwen4 test matrices and long context (review 2026-12-12)
 
-- [ ] 7.1 Structured output: strict JSON schema (nested objects, enums, arrays), typed tool arguments, streamed tool
+- [x] 7.1 Structured output: strict JSON schema (nested objects, enums, arrays), typed tool arguments, streamed tool
   calls, multi-step tool use; on chat, Anthropic and Responses, live on Qwen4.
   - **Status 2026-12-17: mostly built before this plan; not yet verified live.** What already exists: the JSON schema
     is compiled to a grammar that masks tokens (`JsonSchemaOutputConstraint`, `JsonSchemaGrammarCompiler`); the core tests
@@ -310,12 +310,36 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     refusal). Live after the fix, Responses: valid JSON in 9.8 s, with the same checks as chat.
   - **Tests:** `Tests.Server.Fast` 828 total, 0 failed, 2 skipped. Mutation check: removing the constraint line on the
     Responses route fails the attach test; restored.
-  - **Still open for 7.1:** a live check of a tool call with typed arguments on the Anthropic route (it has forced
-    `tool_choice`, but tool arguments are not grammar-constrained, so this is a different path from a schema); a two-step
-    tool use live; and a Responses check with a tool. Anthropic has no `response_format`, so its structured output is the
-    forced tool call.
+  - **Live on Qwen4, 2026-12-17, the remaining three (one greedy sample each):**
+    - Anthropic `/v1/messages`, forced `tool_choice` on `set_timer`: a `tool_use` block with input
+      `{"seconds":90,"label":"tea"}`, 90 an integer. Its tool arguments go through `ToolGrammarHelper` (schema-constrained).
+    - Two-step tool use on chat: the tool call, then a `tool` message with the result, then the final answer "The timer for
+      tea is set." (finish `stop`).
+    - Responses with a function tool: a `function_call` with arguments `{"seconds":90,"label":"tea"}`, 90 an integer.
+    (`live-7-1-tools.log`.)
+  - **7.1 status:** each route, each path (schema, typed tool call, streamed tool call, two-step tool use, Responses schema and
+    Responses tool) has one live pass on Qwen4. Each is a single greedy sample, not a rate. Server-side multi-step tool use
+    (the MCP tool loop) was measured live earlier (commit `63dcb434`). Anthropic has no `response_format`; its structured
+    output is the forced tool call.
 - [ ] 7.2 Reasoning effort xhigh/high/low/off switched between requests in one conversation (state stays exact), with
   streaming and tool calls.
+  - **Status 2026-12-17: effort works live on Qwen4 without tools; xhigh needs a thinking cap; tool calls with effort not yet
+    checked.** Infrastructure already existed: the template's accepted efforts are probed, and a requested value maps to the
+    nearest accepted one (`ChatTemplate.NormalizeReasoningEffort`).
+  - **Live, 2026-12-17 (greedy, one sample per row; reasoning tokens from `usage.completion_tokens_details`):**
+    - Four turns in one conversation, effort low then high then off, then a streamed xhigh: 391, 400, 80, 240, all correct
+      (`live-7-2.log`). The state carried across the effort changes.
+    - One reasoning-heavy train question at each effort (answer 17:28): off 0 reasoning tokens; low 235; medium 387; high 387;
+      xhigh did not finish (3,000 completion tokens, all reasoning, `finish_reason` length, no answer in 342 s).
+      Medium and high gave identical output and counts, so the template seems to accept fewer levels and medium normalises
+      to high (not checked in the template source).
+    - Follow-up: xhigh with `max_thinking_tokens` 1500 gave the answer 17:28:14 with 1,500 reasoning tokens (`stop`), so the
+      cap holds and the answer follows it.
+    - `off` answers in the content, not in a thinking block: the reply bolded 17:25 first, then corrected to 17:28. The final
+      answer was right; the first bold answer was not.
+  - **Decision, open for the owner:** xhigh with no thinking cap can exhaust a 3,000-token budget without answering. Options:
+    a default `max_thinking_tokens` for xhigh, or leave it to the client. Not changed yet; the client-side cap works.
+  - **Still to check:** the effort switch with tool calls in the conversation, and streaming with tool calls at a non-off effort.
 - [ ] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
 - [ ] 7.4 Long context: 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
   this machine: at about 53 KB of state per token, 1M tokens needs about 53 GB beside the 31 GB model, more than 64 GB
