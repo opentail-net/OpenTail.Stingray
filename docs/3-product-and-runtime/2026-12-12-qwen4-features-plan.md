@@ -374,10 +374,19 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 - [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
   component.
 
-- [ ] 7.6 One mode for everything (found 2026-12-12): saved caches and the agent prefix reuse need batching mode
+- [x] 7.6 One mode for everything (found 2026-12-12): saved caches and the agent prefix reuse need batching mode
   (`STINGRAY_MAX_BATCH` >= 2), but image and video input refuse batching mode (`InferenceEngineLoader`: "Image input
   is not supported with continuous batching"). Today a user cannot have both. Either admit Qwen4 vision in batching
   mode or give the default engine saved caches; decide after reading both paths.
+  - **Read 2026-12-17.** The refusal is in two places: `ForwardPassSelection` (the decision) and `InferenceEngineLoader`
+    (the load). Vision feeds precomputed image embeddings into the default engine's prefill; the batching engine prefills
+    token ids only, so admitting vision there is a new embedding path in the batcher (large). Saved caches need the batching
+    engine's retained-prefix list, which the default engine does not have. A second conflict exists: the tool-argument grammar
+    is unavailable under batching (`ServerCompatibilitySnapshot`), so typed tool arguments need the default engine too.
+  - **Decision (owner order: information processing first, images last):** keep saved caches on batching; vision stays on
+    the default engine. A server with both settings still refuses, now with a message that names both settings and the
+    choice (`ForwardPassSelectionTests` 69 of 69). Vision in batching and caches on the default engine stay open, and the
+    reopen condition is an owner decision on which feature must run together.
 - [ ] 7.7 CPU scheduling between Qwen4 and companion jobs: an image or speech job on the same cores slows chat; give
   interactive chat priority (or cap the companion's threads) and measure decode speed with an image job running.
 

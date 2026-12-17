@@ -107,7 +107,8 @@ public static class InferenceEngineLoader
                     $"(NGpuLayers=-1 when the planner fits every layer in VRAM). The configured pass ({instance.ForwardPass.GetType().Name}) does not support it.");
             if (plan.Batching?.MaxBatchSize > 1 && instance.Engine is ContinuousBatchingEngine)
                 throw new InvalidOperationException(
-                    "Image input is not supported with continuous batching (MaxBatchSize > 1). Set MaxBatchSize=1.");
+                    "Image input (STINGRAY_MMPROJ) cannot run in batching mode (STINGRAY_MAX_BATCH > 1), which saved document caches need. " +
+                    "Choose one: unset STINGRAY_MMPROJ to keep caches, or set STINGRAY_MAX_BATCH to 1 for images.");
 
             var mmprojPath = ResolvePath(plan.Modality.MmprojPath, "mmproj projector", "STINGRAY_MMPROJ", "MmprojPath");
             if (qwenVision)
