@@ -1232,7 +1232,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         {
             foreach (var e in _prefixCache)
                 if (e.Tokens.AsSpan().SequenceEqual(tokens) && e.Cache is IPersistableSequenceKvCache persistable)
-                    return new SavedPrefixState(e.Tokens.ToArray(), persistable.ExportKvState());
+                    return new SavedPrefixState(e.Tokens.ToArray(), persistable.SnapshotKvState());
             return null;
         }, ct);
     }
@@ -1261,7 +1261,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             {
                 if (cache is not IPersistableSequenceKvCache persistable)
                     throw new NotSupportedException("This model's sequence caches cannot be restored.");
-                persistable.ImportKvState(state.State);
+                using (Stream kvState = state.State.OpenRead())
+                    persistable.ImportKvState(kvState, state.State.Length);
                 if (cache is IRewindableSequenceKvCache r && r.LogicalPosition != state.Tokens.Length)
                     throw new InvalidOperationException(
                         $"The saved state stands at {r.LogicalPosition} tokens, its token list has {state.Tokens.Length}.");

@@ -124,10 +124,31 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         /// <summary>The whole sequence state (cold sessions: suspend to disk). See <see cref="Qwen4ExpSequenceState.Export"/>.</summary>
         public byte[] ExportKvState() => State.Export();
 
+        /// <summary>
+        /// The state as it stands, as a snapshot that is written later, possibly on another thread (saved caches). Taking
+        /// it is cheap: the QSA rows are shared. See <see cref="Qwen4ExpSequenceState.ExportTo"/>.
+        /// </summary>
+        public SavedStateBody SnapshotKvState() => new Qwen4ExpStateBody(State.Snapshot());
+
         /// <summary>Restores a state written by <see cref="ExportKvState"/>; the cache then stands at that state's position.</summary>
         public void ImportKvState(ReadOnlySpan<byte> kvStateBytes)
         {
             State.Import(kvStateBytes);
+            AfterImport();
+        }
+
+        /// <summary>
+        /// Streams <paramref name="length"/> bytes of a state written by <see cref="ExportTo"/> into this cache, without a
+        /// buffer the size of the state. The cache stands at that state's position afterwards.
+        /// </summary>
+        public void ImportKvState(Stream kvState, long length)
+        {
+            State.ImportFrom(kvState, length);
+            AfterImport();
+        }
+
+        private void AfterImport()
+        {
             TurnSnapshot?.Dispose();
             TurnSnapshot = null;
             LastPrefillEnd = -1;

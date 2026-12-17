@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>
@@ -192,31 +195,59 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         }
     }
 
-    // ── Saving to bytes (cold sessions: suspend a conversation to disk, restore it later) ──
+    // ── Saving (cold sessions and saved caches: the whole state, to bytes or to a stream) ──
     // Layout, little-endian: magic "Q4ES", version, layer count, TokensProcessed, PleTokensSeen; per layer the GDN conv and
     // recurrent arrays (length + floats); the PLE conv history (length + floats); the PLE hasher's token history (count + ints,
     // -1 when there is no hasher); per layer, for each QSA list (K, V, raw indexer K, pooled indexer K): row count, row length,
     // then the rows' floats. Every float is written exactly, so a restored sequence continues bit-identically.
+    // Version 1 is unchanged: states saved before streaming was added still load.
     private const uint SaveMagic = 0x53453451; // "Q4ES"
     private const int SaveVersion = 1;
 
-    /// <summary>The whole state as bytes (<see cref="Import"/> reads it back into a state of the same model).</summary>
+    /// <summary>
+    /// The exact number of bytes <see cref="ExportTo"/> writes for the state as it stands. It is the sum of the arrays
+    /// and list rows the layout holds, so a caller can size a file or check a saved length before it writes anything.
+    /// </summary>
+    public long ExportedLength
+    {
+        get
+        {
+            ThrowIfDisposed();
+            long size = 4 + 4 + 4 + 4 + 4;
+            for (int l = 0; l < GdnState.Length; l++) size += 8 + 4L * (GdnConvState[l].Length + GdnState[l].Length);
+            size += 4 + 4L * PleConvHistory.Length;
+            size += 4 + 4L * (PleHasher?.HistoryLength ?? 0);
+            for (int l = 0; l < QsaKeyCache.Length; l++)
+                foreach (var list in new[] { QsaKeyCache[l], QsaValCache[l], QsaRawIndexKCache[l], QsaPooledKeys[l] })
+                    size += 8 + 4L * list.Count * (list.Count > 0 ? list[0].Length : 0);
+            return size;
+        }
+    }
+
+    /// <summary>The whole state as bytes. Limited to what one array holds: use <see cref="ExportTo"/> for a state past that.</summary>
     public byte[] Export()
     {
-        ThrowIfDisposed();
-        long size = 4 + 4 + 4 + 4 + 4;
-        for (int l = 0; l < GdnState.Length; l++) size += 8 + 4L * (GdnConvState[l].Length + GdnState[l].Length);
-        size += 4 + 4L * PleConvHistory.Length;
-        size += 4 + 4L * (PleHasher?.HistoryLength ?? 0);
-        for (int l = 0; l < QsaKeyCache.Length; l++)
-            foreach (var list in new[] { QsaKeyCache[l], QsaValCache[l], QsaRawIndexKCache[l], QsaPooledKeys[l] })
-                size += 8 + 4L * list.Count * (list.Count > 0 ? list[0].Length : 0);
+        long size = ExportedLength;
         if (size > Array.MaxLength)
             throw new NotSupportedException(
-                $"qwen4exp sequence state is {size / (1024 * 1024)} MiB, past the {Array.MaxLength / (1024 * 1024)} MiB a single save buffer holds.");
-
+                $"qwen4exp sequence state is {size / (1024 * 1024)} MiB, past the {Array.MaxLength / (1024 * 1024)} MiB a single save buffer holds. Use ExportTo.");
         var bytes = GC.AllocateUninitializedArray<byte>((int)size);
-        var w = new SpanWriter(bytes);
+        using var ms = new MemoryStream(bytes, writable: true);
+        ExportTo(ms);
+        return bytes;
+    }
+
+    /// <summary>
+    /// Writes the whole state to <paramref name="destination"/> in the layout <see cref="Export"/> uses, copying each
+    /// array straight from its memory. No buffer the size of the state is made, so a state past one array's size can be
+    /// saved. Writes exactly <see cref="ExportedLength"/> bytes; the caller owns and disposes the stream.
+    /// </summary>
+    public void ExportTo(Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        ThrowIfDisposed();
+        long expected = ExportedLength;
+        var w = new LeWriter(destination);
         w.U32(SaveMagic); w.I32(SaveVersion); w.I32(GdnState.Length); w.I32(TokensProcessed); w.I32(PleTokensSeen);
         for (int l = 0; l < GdnState.Length; l++) { w.Floats(GdnConvState[l]); w.Floats(GdnState[l]); }
         w.Floats(PleConvHistory);
@@ -230,8 +261,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         for (int l = 0; l < QsaKeyCache.Length; l++)
             foreach (var list in new[] { QsaKeyCache[l], QsaValCache[l], QsaRawIndexKCache[l], QsaPooledKeys[l] })
                 w.Rows(list);
-        if (w.Position != bytes.Length) throw new InvalidOperationException("qwen4exp state export size mismatch.");
-        return bytes;
+        if (w.Written != expected) throw new InvalidOperationException("qwen4exp state export size mismatch.");
     }
 
     /// <summary>
@@ -241,10 +271,25 @@ public sealed class Qwen4ExpSequenceState : IDisposable
     /// </summary>
     public void Import(ReadOnlySpan<byte> bytes)
     {
+        using var ms = new MemoryStream(bytes.ToArray(), writable: false);
+        ImportFrom(ms, bytes.Length);
+    }
+
+    /// <summary>
+    /// Replaces this state with the next <paramref name="length"/> bytes of <paramref name="source"/>, written by
+    /// <see cref="ExportTo"/> from a state of the same model. Reads only those bytes, streaming each array into place, so a
+    /// state past one array's size can be loaded. Bad, truncated or mismatched bytes throw <see cref="InvalidDataException"/>
+    /// and leave the state reset (empty), never half-loaded. The caller owns the stream.
+    /// </summary>
+    public void ImportFrom(Stream source, long length)
+    {
+        ArgumentNullException.ThrowIfNull(source);
         ThrowIfDisposed();
+        var r = new LeReader(source, length);
         try
         {
-            ImportCore(bytes);
+            ImportCore(r);
+            if (r.Remaining != 0) throw new InvalidDataException("Trailing bytes after the qwen4exp sequence state.");
         }
         catch (Exception ex) when (ex is InvalidDataException or ArgumentOutOfRangeException or ArgumentException)
         {
@@ -253,9 +298,8 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         }
     }
 
-    private void ImportCore(ReadOnlySpan<byte> bytes)
+    private void ImportCore(LeReader r)
     {
-        var r = new SpanReader(bytes);
         if (r.U32() != SaveMagic) throw new InvalidDataException("Not a qwen4exp sequence state.");
         int version = r.I32();
         if (version != SaveVersion) throw new InvalidDataException($"qwen4exp sequence state version {version}; this build reads {SaveVersion}.");
@@ -274,62 +318,115 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         for (int l = 0; l < layers; l++)
             foreach (var list in new[] { QsaKeyCache[l], QsaValCache[l], QsaRawIndexKCache[l], QsaPooledKeys[l] })
                 r.RowsInto(list);
-        if (r.Position != bytes.Length) throw new InvalidDataException("Trailing bytes after the qwen4exp sequence state.");
         TokensProcessed = tokensProcessed;
         PleTokensSeen = pleSeen;
     }
 
-    private ref struct SpanWriter(Span<byte> dst)
+    /// <summary>Writes the save layout to a stream, little-endian, and counts the bytes written.</summary>
+    private sealed class LeWriter(Stream destination)
     {
-        private readonly Span<byte> _dst = dst;
-        public int Position;
-        public void U32(uint v) { System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(_dst.Slice(Position), v); Position += 4; }
-        public void I32(int v) { System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(_dst.Slice(Position), v); Position += 4; }
+        private readonly Stream _out = destination;
+
+        /// <summary>Bytes written so far.</summary>
+        public long Written { get; private set; }
+
+        public void U32(uint v)
+        {
+            Span<byte> b = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(b, v);
+            Put(b);
+        }
+
+        public void I32(int v)
+        {
+            Span<byte> b = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(b, v);
+            Put(b);
+        }
+
         public void Floats(float[] a)
         {
             I32(a.Length);
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.AsSpan()).CopyTo(_dst.Slice(Position));
-            Position += a.Length * 4;
+            Put(MemoryMarshal.AsBytes(a.AsSpan()));
         }
+
         public void Rows(List<float[]> rows)
         {
             int len = rows.Count > 0 ? rows[0].Length : 0;
-            I32(rows.Count); I32(len);
+            I32(rows.Count);
+            I32(len);
             foreach (var row in rows)
             {
                 if (row.Length != len) throw new InvalidOperationException("qwen4exp state rows of one list differ in length.");
-                System.Runtime.InteropServices.MemoryMarshal.AsBytes(row.AsSpan()).CopyTo(_dst.Slice(Position));
-                Position += len * 4;
+                Put(MemoryMarshal.AsBytes(row.AsSpan()));
             }
+        }
+
+        private void Put(ReadOnlySpan<byte> b)
+        {
+            _out.Write(b);
+            Written += b.Length;
         }
     }
 
-    private ref struct SpanReader(ReadOnlySpan<byte> src)
+    /// <summary>
+    /// Reads the save layout from a stream holding exactly <paramref name="length"/> bytes. Never reads past them, checks
+    /// every declared size against the bytes left before allocating, and reports a short read as corrupt data.
+    /// </summary>
+    private sealed class LeReader(Stream source, long length)
     {
-        private readonly ReadOnlySpan<byte> _src = src;
-        public int Position;
-        public uint U32() { uint v = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(_src.Slice(Position)); Position += 4; return v; }
-        public int I32() { int v = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(_src.Slice(Position)); Position += 4; return v; }
+        /// <summary>Bytes of the saved state not yet read.</summary>
+        public long Remaining { get; private set; } = length;
+
+        public uint U32()
+        {
+            Span<byte> b = stackalloc byte[4];
+            ReadInto(b);
+            return BinaryPrimitives.ReadUInt32LittleEndian(b);
+        }
+
+        public int I32()
+        {
+            Span<byte> b = stackalloc byte[4];
+            ReadInto(b);
+            return BinaryPrimitives.ReadInt32LittleEndian(b);
+        }
+
         public void FloatsInto(float[] a)
         {
             int n = I32();
             if (n != a.Length) throw new InvalidDataException($"Saved buffer has {n} floats; this model's has {a.Length}.");
-            _src.Slice(Position, n * 4).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.AsSpan()));
-            Position += n * 4;
+            ReadInto(MemoryMarshal.AsBytes(a.AsSpan()));
         }
+
         public void RowsInto(List<float[]> rows)
         {
             int count = I32(), len = I32();
             if (count < 0 || len < 0) throw new InvalidDataException("Negative row count or length in a qwen4exp state.");
+            if ((long)count * len * sizeof(float) > Remaining)
+                throw new InvalidDataException("Truncated qwen4exp sequence state: a list's rows are longer than the bytes left.");
             rows.Clear();
             rows.Capacity = Math.Max(rows.Capacity, count);
             for (int i = 0; i < count; i++)
             {
                 var row = new float[len];
-                _src.Slice(Position, len * 4).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(row.AsSpan()));
-                Position += len * 4;
+                ReadInto(MemoryMarshal.AsBytes(row.AsSpan()));
                 rows.Add(row);
             }
+        }
+
+        private void ReadInto(Span<byte> dst)
+        {
+            if (dst.Length > Remaining) throw new InvalidDataException("Truncated qwen4exp sequence state.");
+            try
+            {
+                source.ReadExactly(dst);
+            }
+            catch (EndOfStreamException ex)
+            {
+                throw new InvalidDataException("Truncated qwen4exp sequence state.", ex);
+            }
+            Remaining -= dst.Length;
         }
     }
 
@@ -400,4 +497,19 @@ public sealed class Qwen4ExpSequenceState : IDisposable
             dst[l] = new List<float[]>(src[l]);
         return dst;
     }
+}
+
+/// <summary>
+/// A qwen4exp state snapshot, written as a saved state. The snapshot is a <see cref="Qwen4ExpSequenceState.Snapshot"/>:
+/// its list spines and arrays are its own, and its QSA rows are shared with the sequence it came from. Those rows are
+/// written once and never changed, so writing the snapshot is safe on another thread while the batcher keeps running.
+/// </summary>
+internal sealed class Qwen4ExpStateBody(Qwen4ExpSequenceState snapshot) : SavedStateBody
+{
+    private readonly Qwen4ExpSequenceState _snapshot = snapshot;
+    private readonly long _length = snapshot.ExportedLength;
+
+    public override long Length => _length;
+
+    public override void WriteTo(Stream destination) => _snapshot.ExportTo(destination);
 }

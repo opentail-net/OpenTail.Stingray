@@ -50,6 +50,26 @@ public interface IPersistableSequenceKvCache : ISequenceKvCache
 
     /// <summary>Imports physical KV cache page bytes from a binary payload buffer.</summary>
     void ImportKvState(ReadOnlySpan<byte> kvStateBytes);
+
+    /// <summary>
+    /// The state as it stands now, as a body that can be written later, possibly on another thread. Export runs on the
+    /// batcher thread, so the body must not depend on state the batcher changes afterwards. The default copies the bytes
+    /// into one array; a backend with large state overrides it so that writing streams.
+    /// </summary>
+    SavedStateBody SnapshotKvState() => new ByteArraySavedStateBody(ExportKvState());
+
+    /// <summary>
+    /// Imports exactly <paramref name="length"/> bytes read from <paramref name="kvState"/>. The default reads them into one
+    /// array first, so it is limited to what one array holds; a backend with large state overrides it to stream.
+    /// </summary>
+    void ImportKvState(Stream kvState, long length)
+    {
+        if (length > Array.MaxLength)
+            throw new NotSupportedException($"A {length >> 20} MiB state cannot be imported in one buffer by this backend.");
+        byte[] bytes = GC.AllocateUninitializedArray<byte>((int)length);
+        kvState.ReadExactly(bytes);
+        ImportKvState(bytes);
+    }
 }
 
 /// <summary>

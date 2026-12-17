@@ -106,6 +106,20 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
   record save size, save time, load time and the first answer's latency against a cold re-read.
 - [ ] 2.5 Large-state check: `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
   (around 37k tokens at the measured 53 KB per token). Chunked save and load are required (review 2026-12-12), not optional.
+  - **Status 2026-12-17: code and unit tests done; the live check past the old cap is with 2.4.**
+  - **Design (contracts):** a saved state is a `SavedStateBody` (engine): exactly `Length` bytes, written from a snapshot
+    (`SnapshotKvState`, cheap: the QSA rows are shared and never change) or opened for reading (`OpenRead`). The byte
+    layout is unchanged (version 1), so existing `.stgcache` files still load. Save: one pass hashes the state (SHA-256
+    goes in the header, which precedes the state), a second writes it. Load: one pass verifies the checksum in 1 MiB
+    chunks, then the engine streams the file through a bounded stream; a file replaced after the check is refused. The
+    dense lane keeps byte arrays through default interface members.
+  - **Evidence 2026-12-17:** `Qwen4ExpStateStreamingTests` 7 of 7 (synthetic state, no checkpoint; a streamed export
+    allocates under 1% of a 16 MB state, and a mutation that builds a whole-state buffer fails that test). `SavedCacheFileStreamingTests`
+    5 of 5. `CacheEndpointTests` 16 of 16. Tests.Server.Fast 796 total, 0 failed, 2 skipped; Tests.Sessions.Fast 147, 0 failed;
+    Tests.ForwardPass.Fast 1333, 0 failed, 20 skipped; `Qwen4ExpStatePersistenceTests` (real checkpoint) 1 of 1 in 38 s.
+  - **Open:** the cold-session path (`RetainedSequenceState`, `ColdSessionRuntime`) still writes whole states as bytes, so it
+    keeps the same 2 GB cap (sessions lane, not saved caches). The import reads the file on the batcher thread, so a load
+    blocks that model's batch for the read (once per load; decode is not touched).
 
 ## 3. Voice conversation
 

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
+using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Server.SavedCaches;
 
@@ -23,14 +24,17 @@ public sealed record SavedCacheHeader(
 /// <summary>A saved cache file that cannot be used: damaged, truncated, or written by another format version.</summary>
 public sealed class SavedCacheException(string message) : Exception(message);
 
-/// <summary>What <see cref="SavedCacheFile.ReadAsync"/> returns: the header, the tokens, and the state when it was asked for.</summary>
-public sealed record SavedCacheContents(SavedCacheHeader Header, int[] Tokens, byte[]? State);
+/// <summary>
+/// What <see cref="SavedCacheFile.ReadAsync"/> returns: the header, the tokens, and the state when it was asked for. The state
+/// is read from the file as the engine asks for it (<see cref="SavedStateBody.OpenRead"/>), so it is not held in memory here.
+/// </summary>
+public sealed record SavedCacheContents(SavedCacheHeader Header, int[] Tokens, SavedStateBody? State);
 
 /// <summary>
 /// One saved document cache on disk. Layout, little-endian: the 8 ASCII bytes <c>STGCACHE</c>, an int32 format version,
 /// an int32 header length, the UTF-8 JSON header, <c>TokenCount</c> int32 tokens, then <c>StateLength</c> bytes of engine
 /// state. A file is written to <c>&lt;name&gt;.stgcache.tmp</c> and moved into place, so a crash mid-write never leaves a
-/// half-written file under the real name.
+/// half-written file under the real name. The state is streamed both ways, so its size is not limited by one array.
 /// </summary>
 public static class SavedCacheFile
 {
@@ -43,18 +47,25 @@ public static class SavedCacheFile
     private const int MaxHeaderBytes = 1 << 20;
     private const int PrefixBytes = 16; // magic (8) + format version (4) + header length (4)
     private const int MaxTokens = int.MaxValue / 4;
+    private const int HashChunkBytes = 1 << 20;
     private static readonly byte[] Magic = "STGCACHE"u8.ToArray();
 
     /// <summary>
-    /// Writes a cache file. The counts and the state hash are computed here, so the caller supplies only the identity and
-    /// name fields. Returns the header as written.
+    /// Writes a cache file. The state is written twice: first through a hashing sink, to put its SHA-256 in the header
+    /// (which comes before the state), then to the file. Neither pass makes a buffer the size of the state. The counts and
+    /// the state hash are computed here, so the caller supplies only the identity and name fields. Returns the header as
+    /// written.
     /// </summary>
     public static async Task<SavedCacheHeader> WriteAsync(
-        string path, SavedCacheHeader header, int[] tokens, byte[] state, CancellationToken ct = default)
+        string path, SavedCacheHeader header, int[] tokens, SavedStateBody state, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(state);
-        var written = header with { TokenCount = tokens.Length, StateLength = state.LongLength, StateSha256 = Sha256Hex(state) };
+        long stateLength = state.Length;
+        if (stateLength < 0) throw new ArgumentException("A state cannot have a negative length.", nameof(state));
+
+        string stateSha = await Task.Run(() => HashState(state, stateLength), ct);
+        var written = header with { TokenCount = tokens.Length, StateLength = stateLength, StateSha256 = stateSha };
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(written, OpenTailStingrayJsonContext.Default.SavedCacheHeader);
         byte[] tokenBytes = new byte[tokens.Length * 4];
         for (int i = 0; i < tokens.Length; i++)
@@ -72,7 +83,7 @@ public static class SavedCacheFile
                 await fs.WriteAsync(prefix, ct);
                 await fs.WriteAsync(json, ct);
                 await fs.WriteAsync(tokenBytes, ct);
-                await fs.WriteAsync(state, ct);
+                await Task.Run(() => WriteState(state, stateLength, fs), ct);
             }
             File.Move(temp, path, overwrite: true);
         }
@@ -86,8 +97,9 @@ public static class SavedCacheFile
 
     /// <summary>
     /// Reads a cache file. Verifies the magic, the format version, the header, the exact file length and, when
-    /// <paramref name="includeState"/> is set, the SHA-256 of the state. Throws <see cref="SavedCacheException"/> with the
-    /// reason when the file cannot be used.
+    /// <paramref name="includeState"/> is set, the SHA-256 of the state (read in chunks, so no buffer the size of the state
+    /// is made). The returned state reads from the file when the engine opens it. Throws <see cref="SavedCacheException"/>
+    /// with the reason when the file cannot be used.
     /// </summary>
     public static async Task<SavedCacheContents> ReadAsync(string path, bool includeState, CancellationToken ct = default)
     {
@@ -120,8 +132,11 @@ public static class SavedCacheFile
         {
             throw new SavedCacheException("the header is not valid JSON: " + ex.Message);
         }
-        if (header.TokenCount < 0 || header.TokenCount > MaxTokens || header.StateLength < 0 || header.StateLength > int.MaxValue)
+        if (header.TokenCount < 0 || header.TokenCount > MaxTokens || header.StateLength < 0)
             throw new SavedCacheException("the header's token or state length is out of range");
+        if (header.StateLength > length)
+            throw new SavedCacheException(
+                $"the file is {length} bytes but its header describes a state of {header.StateLength} bytes (truncated or damaged)");
 
         long expected = PrefixBytes + headerLength + 4L * header.TokenCount + header.StateLength;
         if (length != expected)
@@ -137,10 +152,11 @@ public static class SavedCacheFile
         if (!includeState)
             return new SavedCacheContents(header, tokens, null);
 
-        byte[] state = new byte[header.StateLength];
-        await fs.ReadExactlyAsync(state, ct);
-        if (!string.Equals(Sha256Hex(state), header.StateSha256, StringComparison.OrdinalIgnoreCase))
+        long stateOffset = fs.Position;
+        string actual = await HashRegionAsync(fs, header.StateLength, ct);
+        if (!string.Equals(actual, header.StateSha256, StringComparison.OrdinalIgnoreCase))
             throw new SavedCacheException("the state checksum does not match: the file is damaged");
+        var state = new FileSavedStateBody(path, stateOffset, header.StateLength, length, File.GetLastWriteTimeUtc(path));
         return new SavedCacheContents(header, tokens, state);
     }
 
@@ -160,6 +176,67 @@ public static class SavedCacheFile
         }
         catch (UnauthorizedAccessException)
         {
+        }
+    }
+
+    /// <summary>SHA-256 of the state as the engine writes it, through a hashing sink (nothing is stored).</summary>
+    private static string HashState(SavedStateBody state, long expectedLength)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var sink = new HashingSink(hash);
+        state.WriteTo(sink);
+        if (sink.Written != expectedLength)
+            throw new InvalidOperationException($"The state wrote {sink.Written} bytes, not its declared {expectedLength}.");
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    /// <summary>Writes the state to the file and checks it wrote exactly the declared length.</summary>
+    private static void WriteState(SavedStateBody state, long expectedLength, FileStream fs)
+    {
+        long start = fs.Position;
+        state.WriteTo(fs);
+        if (fs.Position - start != expectedLength)
+            throw new InvalidOperationException($"The state wrote {fs.Position - start} bytes, not its declared {expectedLength}.");
+    }
+
+    /// <summary>SHA-256 of the next <paramref name="count"/> bytes of the file, read in chunks.</summary>
+    private static async Task<string> HashRegionAsync(FileStream fs, long count, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[HashChunkBytes];
+        long left = count;
+        while (left > 0)
+        {
+            int n = (int)Math.Min(buffer.Length, left);
+            await fs.ReadExactlyAsync(buffer.AsMemory(0, n), ct);
+            hash.AppendData(buffer, 0, n);
+            left -= n;
+        }
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    /// <summary>A write-only stream that hashes what it is given and stores none of it.</summary>
+    private sealed class HashingSink(IncrementalHash hash) : Stream
+    {
+        /// <summary>Bytes given so far.</summary>
+        public long Written { get; private set; }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            hash.AppendData(buffer);
+            Written += buffer.Length;
         }
     }
 }

@@ -3,9 +3,10 @@ namespace OpenTail.Stingray.Engine;
 /// <summary>
 /// A retained sequence state with the tokens it stands after: what <see cref="ISavedPrefixStateHost.ExportPrefixStateAsync"/>
 /// returns and <see cref="ISavedPrefixStateHost.ImportPrefixStateAsync"/> takes. The state bytes are the model's own
-/// export format (for qwen4exp, <c>Qwen4ExpSequenceState.Export</c>).
+/// export format (for qwen4exp, <c>Qwen4ExpSequenceState.ExportTo</c>), held as a body that streams, so a state past
+/// one array's size can be saved and loaded.
 /// </summary>
-public sealed record SavedPrefixState(int[] Tokens, byte[] State);
+public sealed record SavedPrefixState(int[] Tokens, SavedStateBody State);
 
 /// <summary>
 /// An engine that can save and load retained prefix states (saved document caches, features plan 2026-12-12 item 2).

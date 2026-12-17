@@ -224,7 +224,16 @@ public sealed class CacheEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, load.StatusCode);
         var imported = Assert.Single(second.Imported);
         Assert.Equal(exported.Tokens, imported.Tokens);
-        Assert.Equal(exported.State, imported.State);
+        // The loaded state is read from the file, so compare the bytes each body yields, not the body objects.
+        Assert.Equal(StateBytes(exported.State), StateBytes(imported.State));
+    }
+
+    private static byte[] StateBytes(OpenTail.Stingray.Engine.SavedStateBody body)
+    {
+        using var stream = body.OpenRead();
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return copy.ToArray();
     }
 
     [Fact]

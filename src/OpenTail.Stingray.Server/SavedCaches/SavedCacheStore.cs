@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Server.SavedCaches;
 
@@ -132,7 +133,7 @@ public sealed partial class SavedCacheStore
     /// caches would exceed the budget (<see cref="SavedCacheBudgetException"/>). The file being replaced does not count, and
     /// no other cache is removed to make room.
     /// </summary>
-    public async Task<long> SaveAsync(string name, SavedCacheIdentity identity, int[] tokens, byte[] state, CancellationToken ct = default)
+    public async Task<long> SaveAsync(string name, SavedCacheIdentity identity, int[] tokens, SavedStateBody state, CancellationToken ct = default)
     {
         string dir = RequireDirectory();
         string path = PathFor(dir, name);
@@ -144,7 +145,7 @@ public sealed partial class SavedCacheStore
             foreach (string file in EnumerateCacheFiles(dir))
                 if (!string.Equals(file, path, StringComparison.OrdinalIgnoreCase))
                     others += new FileInfo(file).Length;
-            long incoming = state.LongLength + 4L * tokens.Length + HeaderAllowanceBytes;
+            long incoming = state.Length + 4L * tokens.Length + HeaderAllowanceBytes;
             long budget = BudgetBytes;
             if (others + incoming > budget)
                 throw new SavedCacheBudgetException(
@@ -153,7 +154,7 @@ public sealed partial class SavedCacheStore
                     "DELETE /v1/caches/{name}, or raise the limit.");
 
             var header = new SavedCacheHeader(name, DateTime.UtcNow, identity.ModelFileName, identity.ModelFileSize,
-                identity.ModelHeaderSha256, identity.TemplateSha256, identity.TokenizerSha256, tokens.Length, state.LongLength, "");
+                identity.ModelHeaderSha256, identity.TemplateSha256, identity.TokenizerSha256, tokens.Length, state.Length, "");
             await SavedCacheFile.WriteAsync(path, header, tokens, state, ct);
             return new FileInfo(path).Length;
         }
