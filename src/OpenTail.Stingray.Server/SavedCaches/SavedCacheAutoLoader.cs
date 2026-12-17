@@ -72,5 +72,10 @@ internal sealed class SavedCacheAutoLoader(
         {
             log.LogError(ex, "Loading saved document caches failed; the server keeps running without them.");
         }
+        finally
+        {
+            // Whatever happened above, requests that wait for the load (chat) may now proceed.
+            store.MarkAutoLoadFinished();
+        }
     }
 }

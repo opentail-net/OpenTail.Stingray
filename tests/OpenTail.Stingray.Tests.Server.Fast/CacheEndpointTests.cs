@@ -62,7 +62,16 @@ public sealed class CacheEndpointTests : IDisposable
             return Task.FromResult<SavedPrefixState?>(LastExported);
         }
 
-        public Task<bool> ImportPrefixStateAsync(SavedPrefixState state, CancellationToken ct = default)
+        /// <summary>When set, an import waits for this gate first: a test holds the startup load open to see what a request does meanwhile.</summary>
+        public TaskCompletionSource? HoldImports { get; init; }
+
+        public async Task<bool> ImportPrefixStateAsync(SavedPrefixState state, CancellationToken ct = default)
+        {
+            if (HoldImports is { } gate) await gate.Task.WaitAsync(ct);
+            return await ImportNow(state, ct);
+        }
+
+        private Task<bool> ImportNow(SavedPrefixState state, CancellationToken ct)
         {
             if (!SupportsSavedPrefixStates) throw new NotSupportedException();
             Imported.Enqueue(state);
@@ -352,6 +361,35 @@ public sealed class CacheEndpointTests : IDisposable
 
         Assert.Equal((HttpStatusCode)507, resp.StatusCode);
         Assert.True(File.Exists(Path.Combine(dir, "book.stgcache")));
+    }
+
+    [Fact]
+    public async Task Chat_SentWhileTheStartupLoadRuns_WaitsForTheLoad()
+    {
+        // The regression: a question sent during the autoload ran without the cache and re-read the document (features plan 7.4).
+        var dir = NewDir();
+        string model = WriteModel(dir, "model-A");
+        var client = CreateServer(new StateEngine(), dir, model);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/v1/caches", Document("book", BookText))).StatusCode);
+
+        var gate = new TaskCompletionSource();
+        var second = new StateEngine { HoldImports = gate };
+        var held = CreateServer(second, dir, model, autoLoad: true);
+
+        var chat = held.PostAsJsonAsync("/v1/chat/completions", new
+        {
+            model = "fake-qwen4",
+            messages = new[] { new { role = "user", content = "hi" } },
+            max_tokens = 8,
+        });
+        await Task.Delay(400);
+        Assert.False(chat.IsCompleted, "the chat request ran before the startup load finished");
+        Assert.Empty(second.Imported);
+
+        gate.SetResult();
+        var resp = await chat;
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        Assert.Single(second.Imported);
     }
 
     [Fact]

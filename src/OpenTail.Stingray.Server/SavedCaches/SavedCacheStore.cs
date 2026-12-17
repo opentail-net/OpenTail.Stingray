@@ -26,7 +26,26 @@ public sealed partial class SavedCacheStore
     private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
     private SavedCacheIdentity? _identity;
 
+    // Set when the startup autoload has finished: loaded, skipped, or failed. A chat request waits for it (WaitForAutoLoadAsync),
+    // because a question that names a cached document sent while its load is still running would re-read the document.
+    private readonly TaskCompletionSource _autoLoadFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public SavedCacheStore(IOptions<OpenTailStingrayServerOptions> options) => _options = options;
+
+    /// <summary>Called by the startup autoloader when it has finished, whatever the outcome.</summary>
+    internal void MarkAutoLoadFinished() => _autoLoadFinished.TrySetResult();
+
+    /// <summary>
+    /// Waits for the startup autoload to finish, for at most <paramref name="timeout"/>. Returns true when it has finished, false
+    /// when the wait timed out (the request then goes ahead, as it did before this wait existed).
+    /// </summary>
+    public async Task<bool> WaitForAutoLoadAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        Task finished = _autoLoadFinished.Task;
+        if (finished.IsCompleted) return true;
+        Task winner = await Task.WhenAny(finished, Task.Delay(timeout, ct));
+        return winner == finished;
+    }
 
     [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z")]
     private static partial Regex NameRule();

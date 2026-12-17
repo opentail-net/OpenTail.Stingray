@@ -363,8 +363,12 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       flag changes the rendered prefix), and 2,076 s when the question was sent before the autoloader had loaded the cache.
       **Finding (server):** a request does not wait for the cache autoloader, so a question sent during autoload silently
       re-reads the document (about 30 minutes at 63k). This is the likely cause of the open 900-token stall on the first
-      server (its caches reported `loaded: false` when the question was sent). Fix pending: hold requests that name a cached
-      document until its load finishes.
+      server (its caches reported `loaded: false` when the question was sent). **Fixed 2026-12-17:** the chat, Responses and
+      Anthropic routes wait (at most 10 minutes) for the startup autoload to finish (`SavedCacheStore.WaitForAutoLoadAsync`),
+      so a cache still loading is in the engine before the request runs. Regression test
+      `CacheEndpointTests.Chat_SentWhileTheStartupLoadRuns_WaitsForTheLoad` (mutation check: removing the wait fails it).
+      Live, same day: the 63k question sent right after the server answered /v1/models took 33.2 s, reused 63,239 of 63,269
+      tokens, and returned the code (`live-race-fix.log`).
     - Not yet: 128k and 256k. The saved-state budget (50 GB by default) holds about 1M tokens at 48 KB per token, but the
       prefill takes about 30 minutes per 63k, so 128k is about an hour and 256k about two.
 - [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
@@ -403,7 +407,7 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 | Prefill is slow at length | 42,591 tokens in 1,082.8 s, about 39 tokens/s on average | a save of a long document is a one-off cost of about 18 minutes |
 | Saved state is about 49 KB per token | 2,083,640,219 bytes for 42,591 tokens | a 50 GB budget holds about 1M tokens in total |
 | Saved state past the old array cap | 47,496 tokens, 2.32 GB: saved, autoloaded and answered live | resolved 2026-12-17 (2.5) |
-| A 900-token answer on the 47k state did not finish in 20 minutes on one server; a fresh server answered 126 tokens in 21 s | the first server had two caches autoloaded during the question; CPU time kept rising | open: the cause is not found; reproduce with the same budget before trusting long answers at this length |
+| A 900-token answer on the 47k state did not finish in 20 minutes on one server; a fresh server answered 126 tokens in 21 s | the first server had two caches autoloaded during the question; CPU time kept rising | **Likely cause found and fixed 2026-12-17:** a question sent while the autoload was running re-read its whole document (about 30 minutes at 63k), which looks like the stall. Now requests wait for the load; the 63k case with 900 tokens answered in 33 s after start (`live-race-fix.log`). The 47k case itself was not rerun |
 | Thinking uses the completion budget | `max_tokens` 40 gave empty answers; 300 and 900 gave the answer | the answer checks need about 300 to 900 |
 | Cold sessions still write whole states as bytes | `RetainedSequenceState`, `ColdSessionRuntime` | same 2 GB cap; sessions lane, open |
 | A load reads the file on the batch thread | `ImportPrefixStateAsync` opens the body on the batcher | blocks that model's batch while the load runs; load is rare |

@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Server;
+using OpenTail.Stingray.Server.SavedCaches;
 
 namespace OpenTail.Stingray.Server.Endpoints;
 
@@ -17,6 +18,8 @@ public static class AnthropicEndpoints
         IOptions<OpenTailStingrayServerOptions> options)
     {
         var opts = options.Value;
+        // A saved document cache still loading is not in the engine yet (see the chat route): wait for the startup load, bounded.
+        await ctx.RequestServices.GetRequiredService<SavedCacheStore>().WaitForAutoLoadAsync(OpenAiEndpoints.CacheAutoLoadWait, ctx.RequestAborted);
         AnthropicMessageRequest? req;
         try
         {

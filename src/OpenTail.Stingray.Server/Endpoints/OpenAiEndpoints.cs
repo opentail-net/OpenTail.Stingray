@@ -1,5 +1,6 @@
 using OpenTail.Stingray.Server;
 using OpenTail.Stingray.Server.Collections;
+using OpenTail.Stingray.Server.SavedCaches;
 
 namespace OpenTail.Stingray.Server.Endpoints;
 
@@ -11,6 +12,9 @@ public static class OpenAiEndpoints
         app.MapGet("/v1/models", HandleListModels);
         return app;
     }
+
+    /// <summary>The longest a chat request waits for the startup load of saved caches before it goes ahead anyway.</summary>
+    internal static readonly TimeSpan CacheAutoLoadWait = TimeSpan.FromMinutes(10);
 
     private static async Task HandleChatCompletion(
         HttpContext ctx,
@@ -67,6 +71,10 @@ public static class OpenAiEndpoints
             if (withExcerpts is null) return;
             req = withExcerpts;
         }
+
+        // A saved document cache that is still loading is not in the engine yet: a question sent now would re-read its document
+        // (about 30 minutes at 63k tokens). Wait for the startup load, bounded so a stuck load cannot hold requests forever.
+        await ctx.RequestServices.GetRequiredService<SavedCacheStore>().WaitForAutoLoadAsync(CacheAutoLoadWait, ctx.RequestAborted);
 
         // Server-side tools (MCP): a request that opts in runs the tool loop, which calls
         // ExecuteChatAsync once per model turn and answers with the final turn only. Every other
