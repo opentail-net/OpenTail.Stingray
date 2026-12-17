@@ -540,11 +540,18 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       (almost the whole decode overlapped).
     - **So a concurrent image job cuts chat decode by about 55% when it overlaps the whole decode**, measured here with no
       priority or cap in place. Peak working set 35.4 GB.
-    - **The lever is not chosen yet.** Options: (a) cap the companion's parallel degree through one seam for the diffusion
-      `Parallel.For` sites (124 sites in 32 files; the hot ones must be surveyed first, since the thread pool has no per-job
-      priority); (b) run image work on lower-priority threads (no per-thread pool priority exists, so this needs (a) or a child
-      process). The next step is the survey of the hot sites, then a change measured with the same three-and-three runs.
     - Thread-priority code in `src`: none before this measurement (grep for `ThreadPriority`, `PriorityClass`).
+    - **Survey:** the diffusion code has 123 direct `Parallel.For`/`ForEach` calls in 32 files and no shared helper.
+    - **Tried 1, a task's own scheduler: does not cap the loops.** A `ConcurrentExclusiveSchedulerPair` with 4 slots, with the
+      image running on it, and a `Parallel.For` inside: peak concurrency measured 16, so `Parallel.For` uses the default
+      scheduler, not the task's. Not kept.
+    - **Tried 2, capping the thread pool at 4 workers while an image is made (`ThreadPoolCap`, removed): worse.** Chat
+      2.96, 2.70 and 2.69 tokens per second (baseline about 9.0; uncapped with image 4.0), and the image took 85 to 90 s
+      (uncapped 46 to 63 s). The chat batcher runs as a pool task (`ContinuousBatchingEngine`, `Task.Run(BatcherLoop)`), so
+      starving the pool starves the decode. Not kept; the code is reverted and the tree matches `main`.
+    - **Next option, untried:** a per-loop `MaxDegreeOfParallelism` on the diffusion loops (through a helper that adds
+      `ParallelOptions`), which caps the image's loops without touching the pool limits, so the batcher keeps its threads. That
+      touches the 123 call sites. The same three-and-three measurement decides it.
 
 ## Later (from the review, not scheduled)
 
