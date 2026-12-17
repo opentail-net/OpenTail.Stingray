@@ -350,6 +350,23 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 - [ ] 7.4 Long context: 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
   this machine: at about 53 KB of state per token, 1M tokens needs about 53 GB beside the 31 GB model, more than 64 GB
   of RAM; the usable maximum here is estimated at 300-450k tokens (unmeasured). Not advertised beyond what 7.4 measures.
+  - **64k measured 2026-12-17 (Qwen4 Q4_K_M, context 65,536, batching mode, 12 threads, one document of 63,239 tokens made
+    from the repo docs with a planted code at 50% depth):**
+    - Prompt reading (the save, which is the prefill): 1,770 s, about 36 tokens/s on average. The save then wrote the state.
+    - Saved state: 3,061,694,682 bytes (2.85 GB), about 48 KB per token. Write 3.6 s.
+    - RAM: working set 32.9 GB after the save, peak 37.5 GB during a cold re-read, 20.3 GB after a restart with the caches
+      loaded. The model is memory-mapped, so these include the model pages.
+    - Retrieval: the planted code was returned exactly (`ZEBRA-7731`) in every run (`live-7-4-64k*.log`).
+    - Restart with the cache loaded, asked with the same thinking setting as the save: 17.2 s, 63,239 of 63,269 prompt tokens
+      reused, 81 completion tokens (about 5 tokens/s including the suffix, a rough figure).
+    - Two slow runs were cache misses, not decode: 1,806 s when the question's thinking flag differed from the save (the
+      flag changes the rendered prefix), and 2,076 s when the question was sent before the autoloader had loaded the cache.
+      **Finding (server):** a request does not wait for the cache autoloader, so a question sent during autoload silently
+      re-reads the document (about 30 minutes at 63k). This is the likely cause of the open 900-token stall on the first
+      server (its caches reported `loaded: false` when the question was sent). Fix pending: hold requests that name a cached
+      document until its load finishes.
+    - Not yet: 128k and 256k. The saved-state budget (50 GB by default) holds about 1M tokens at 48 KB per token, but the
+      prefill takes about 30 minutes per 63k, so 128k is about an hour and 256k about two.
 - [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
   component.
 
