@@ -64,7 +64,9 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
 - [ ] 1.3 The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
   on the assistant message, Anthropic as an `image` content block. Streaming: the image arrives as its own event after
   the text that announced it.
-- [ ] 1.4 Default image model choice: a setting, not hard-coded. Recommendation from the comparison: FLUX.1-schnell for
+- [ ] 1.4 Default image model choice: a setting, not hard-coded. **Default recorded 2026-12-17: FLUX.1-schnell** (the
+  recommendation below), held in the setting `STINGRAY_IMAGE_MODEL`, which already exists for the image route. The owner
+  has not chosen yet; changing it is one setting, and SDXL-Turbo is the other option (its file is on F:). Recommendation from the comparison: FLUX.1-schnell for
   quality (155 s), SDXL-Turbo for speed (29 s). Owner decision (below).
 - [ ] 1.5 Tests: fake engine scripting a `generate_image` call and a fake generator (no model); live: Qwen4 + SDXL-Turbo,
   "draw me ..." returns text and a PNG.
