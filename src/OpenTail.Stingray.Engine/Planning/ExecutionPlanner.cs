@@ -251,12 +251,15 @@ public static class ExecutionPlanner
             RopeFrequencyScale: request.RopeFrequencyScale,
             EffectiveRopeTheta: effectiveRopeTheta);
 
+        var (kvBudgetMb, prefixCacheMb) = AutomaticMemoryBudget.ResolveBatching(
+            request, model.Semantics.Architecture, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
         var batchingPlan = new BatchingPlan(
             Mode: request.BatchingMode,
             MaxBatchSize: request.MaxBatchSize,
             MaxConcurrentSessions: request.MaxBatchSize,
             EnableSessions: request.EnableSessions,
-            PrefixCacheMb: request.PrefixCacheMb);
+            PrefixCacheMb: prefixCacheMb,
+            KvBudgetMb: kvBudgetMb);
 
         var speculationPlan = ResolveSpeculation(
             model, request, placementResult, hardwareProfile, forwardPassKind, decisions, warnings);

@@ -36,6 +36,22 @@ public sealed class ServerImageGenerator : IDisposable
     /// <summary>True when an image model is configured.</summary>
     public bool Configured => _modelPath is not null;
 
+    /// <summary>
+    /// The bytes the configured checkpoint and the files its family needs beside it take on disk (plan 7.5: the figure the
+    /// automatic memory budgets subtract). An estimate by file size, not a measured allocation. 0 when no checkpoint of a
+    /// supported family is configured or it is missing.
+    /// </summary>
+    public static long FootprintBytes(string? modelPath)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath) || !File.Exists(modelPath)) return 0;
+        var family = FamilyOf(modelPath);
+        if (family == Family.None) return 0;
+        long total = new FileInfo(modelPath).Length;
+        foreach (var (_, path) in Components(family, modelPath))
+            if (path is not null && File.Exists(path)) total += new FileInfo(path).Length;
+        return total;
+    }
+
     /// <summary>The checkpoint's family name, or null when none is configured or it is not recognised.</summary>
     public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", _ => null };
 

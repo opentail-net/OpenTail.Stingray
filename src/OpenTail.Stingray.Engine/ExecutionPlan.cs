@@ -96,7 +96,11 @@ public sealed record BatchingPlan(
     bool EnableSessions = false,
     // Retained prefix cache budget in MiB for the continuous-batching engine (0 off, negative unlimited, null automatic:
     // see RuntimeInstance). The server's STINGRAY_PREFIX_CACHE_MB only reached its status page until 2026-12-11.
-    long? PrefixCacheMb = null);
+    long? PrefixCacheMb = null,
+    // KV admission budget in MiB (negative unlimited). Null only when the plan is sequential; continuous plans carry the
+    // explicit or derived value (see AutomaticMemoryBudget.ResolveBatching). The engine's 0 means "automatic" and is never
+    // passed through here.
+    long? KvBudgetMb = null);
 
 /// <summary>
 /// Expert-execution choices that change which compute path MoE models take. Null = "not specified":

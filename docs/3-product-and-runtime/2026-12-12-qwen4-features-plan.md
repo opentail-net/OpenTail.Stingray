@@ -383,8 +383,63 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       tokens, and returned the code (`live-race-fix.log`).
     - Not yet: 128k and 256k. The saved-state budget (50 GB by default) holds about 1M tokens at 48 KB per token, but the
       prefill takes about 30 minutes per 63k, so 128k is about an hour and 256k about two.
+    - **128k run started 2026-12-17 19:48** (Qwen4 Q4_K_M, context 131,072, batching mode, 12 threads, separate cache folder
+      `F:\_stingray_live_caches_128k`): one document of about 380k characters from the repo docs (estimate 119.5k tokens at
+      3.18 characters per token; the real count comes from the save), a new needle `KESTREL-2956` at 50% depth. It saves,
+      asks once in the same process, restarts, and asks again with the cache loaded. Logs: `live-7-4-128k.log`,
+      memory samples every two minutes in `mem-7-4-128k.csv`. Result pending.
 - [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
   component.
+  - **Read 2026-12-17.** Three findings:
+    1. The image model (`ServerImageGenerator`, `STINGRAY_IMAGE_MODEL`) is loaded outside `ModelRuntimeManager`, so its
+       weights are not in `ModelRuntimeStats`, `ResourceSnapshot` or the admission check, and nothing subtracts them from
+       any budget. It stays loaded after its first request.
+    2. The two automatic budgets each read **total** host memory (`GCMemoryInfo.TotalAvailableMemoryBytes`), not free
+       memory, and do not see each other or what is already loaded: the KV admission cap is total/2 (`ContinuousBatchingEngine.cs`,
+       `KvBudgetMb` 0), and the prefix cache is min(4 GiB, 8% of total) for qwen4exp (`RuntimeInstance.cs`, `PrefixCacheMb` null).
+    3. Estimate, not measured: on this 63.3 GB host the KV cap is about 31.6 GB and the prefix cap 4 GiB, both ignoring the
+       Qwen4 weights (31 GB mapped) and any image model (FLUX schnell about 6.3 GB by file size, plus its companions). The caps
+       can therefore add up to more than the machine has. They are caps, not allocations, so this is a risk of over-commit,
+       not a measured failure.
+  - **Decision:** one host-wide ledger (`HostMemoryLedger`, server) holds the bytes of companion models loaded beside the
+    chat model; the image model registers its checkpoint size on load (an estimate). The two automatic budgets are then
+    derived from one base: total host memory minus the chat model's weight file minus the ledger. KV is half of that base,
+    and the prefix cache is the existing rule (min(4 GiB, 8% of total)) capped at the rest of the base, so the two never add
+    up to more than the base. The derived values are passed to the engine as explicit MiB. Behaviour change, owner-visible:
+    on this 63.3 GB host with the 31 GB chat model and no companion, the automatic KV cap falls from about 31.6 GB to about
+    16 GB. Per-token state, two measured figures: `KvBytesPerToken` is 56,836 bytes and the fixed part per sequence is
+    118 MB (`MeasureFixedAndPerTokenStateBytes_OnTheRealCheckpoint`, the UD-IQ1_S checkpoint of the same architecture,
+    Core log 2026-12-17); the 64k save wrote 48,411 bytes per token (bartowski Q4_K_M). Against the 16.5 GB base that is
+    about 290k tokens (or 340k), above the 128k measured. With an image model configured the base falls to 27 GB, about
+    240k tokens, which is below 256k. The admission check (`ContinuousBatchingEngine`, around line 1101) holds a request back
+    only while another sequence is active or prefilling, so a lone 256k request is admitted; the cap only queues long
+    requests behind other work. That is the case to measure before a concurrent 256k run is claimed.
+    Explicit settings still win and nothing changes when they are set. Speech models register here when they join the server.
+    Not decided: a single `STINGRAY_MEMORY_BUDGET_MB` ceiling. The default is no ceiling; the owner can ask for one.
+  - **Finding (found while wiring):** `STINGRAY_KV_BUDGET_MB` never reached the engine. `ContinuousBatchingEngine` has a
+    `kvBudgetBytes` parameter, but `RuntimeInstance` never passed it, so the KV cap was always the engine's automatic
+    total/2 whatever the setting said. Fixed in the same change (plan → `BatchingPlan.KvBudgetMb` → engine).
+  - **Built 2026-12-17 (uncommitted at this writing):**
+    - `AutomaticMemoryBudget` (Engine, `Planning/AutomaticMemoryBudget.cs`): `Derive` and `ResolveBatching`. An explicit KV
+      setting wins (positive MiB, or negative unlimited). The explicit prefix setting wins. Otherwise, under continuous
+      batching, KV is half the base (at least 1 MiB, because 0 means automatic to the engine) and the prefix is derived for
+      qwen4exp only; other architectures keep the engine's 256 MiB default.
+    - Inputs: `ExecutionRequest.ChatWeightBytes` (the chat model's file size, from the loader) and
+      `CompanionReservedBytes` (from `HostMemoryLedger`, Server). The ledger is built on each engine load from configuration,
+      not kept as a singleton: the image model loads on its first request, so its size is counted from `STINGRAY_IMAGE_MODEL`
+      and the files its family needs beside it (`ServerImageGenerator.FootprintBytes`, an estimate by file size).
+      Counting from configuration means the budgets already reflect the image model when the chat engine is built.
+    - Tests: `AutomaticMemoryBudgetTests` 15 of 15 (the arithmetic by hand, the invariant over a grid, the ledger, the
+      precedence rules, the image footprint for a missing file). `Tests.Server.Fast` 844 total, 0 failed, 2 skipped.
+  - **Core baseline failure, fixed 2026-12-17.** The first full Core run (1,899 tests) had one failure:
+    `ArchitectureCapabilitiesBaselineTests` counts architecture-id literals outside `Engine/Architectures/`. Two new
+    literals `"qwen4exp"` were the cause: one in `HostMemoryEstimator` (from the preflight fix `08a15023`, already on `main`,
+    so the baseline was red from that commit), and one in the new budget code. Both now read the descriptor:
+    `ArchitectureDescriptor.RetainsWholeSequenceStates` (qwen4exp: true) and `PrefillChunkTokens` (qwen4exp: the chunk,
+    which is `static readonly`, so reading it once is the same as before). The baseline class passes 14 of 14.
+    The earlier 08a15023 push went out with this baseline red, which I should have caught before pushing.
+  - **Not done yet:** a live check that the derived values match the arithmetic on the real host (the status page shows the
+    options, not the effective values, so a log line or a status field is needed), and the Core suite result.
 
 - [x] 7.6 One mode for everything (found 2026-12-12): saved caches and the agent prefix reuse need batching mode
   (`STINGRAY_MAX_BATCH` >= 2), but image and video input refuse batching mode (`InferenceEngineLoader`: "Image input
@@ -401,6 +456,16 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     reopen condition is an owner decision on which feature must run together.
 - [ ] 7.7 CPU scheduling between Qwen4 and companion jobs: an image or speech job on the same cores slows chat; give
   interactive chat priority (or cap the companion's threads) and measure decode speed with an image job running.
+  - **Read 2026-12-17.** The image route makes one image at a time "using every CPU thread" (`ServerImageGenerator`
+    class doc). Diffusion runs its parallel loops on the .NET thread pool (`Parallel.For`, about 124 sites in 32 files under
+    `OpenTail.Stingray.Diffusion`). Qwen4's CPU pool (`SpinParkWorkerPool`) keeps workers spinning between parallel regions,
+    so a companion job and chat compete for the same cores, and the spinning costs more when the cores are shared. No
+    thread-priority code exists in `src` (grep for `ThreadPriority`, `PriorityClass`: none).
+  - **Decision:** measure before changing anything. Baseline: Qwen4 decode alone, same prompt, 3 runs. Then decode while an
+    SDXL-Turbo image job runs (`sd_xl_turbo_1.0_fp16.safetensors`, on F:, needs `clip_tokenizer.json` beside it), 3 runs.
+    Only then pick the lever: a cap on the companion's parallelism (one seam for the diffusion `Parallel.For` sites), or
+    lower-priority companion threads. Keep the change only if decode with the image job is measurably closer to the baseline.
+  - **Not done yet:** the baseline and the image-job runs. These are heavy; they run after the 128k measurement (7.4).
 
 ## Later (from the review, not scheduled)
 

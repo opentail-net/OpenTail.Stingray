@@ -32,6 +32,15 @@ public sealed record ExecutionRequest
 
     /// <summary>Retained prefix cache budget in MiB under continuous batching (0 off, negative unlimited, null automatic).</summary>
     public long? PrefixCacheMb { get; init; }
+
+    /// <summary>KV admission budget in MiB under continuous batching: null or 0 automatic (see <see cref="AutomaticMemoryBudget"/>), negative unlimited, positive explicit.</summary>
+    public long? KvBudgetMb { get; init; }
+
+    /// <summary>Bytes of the chat model's weight file, for the automatic budgets (plan 7.5). 0 when unknown.</summary>
+    public long ChatWeightBytes { get; init; }
+
+    /// <summary>Bytes of companion models held beside the chat model (the image model), subtracted from the automatic budgets (plan 7.5).</summary>
+    public long CompanionReservedBytes { get; init; }
     public bool SnapKvEnabled { get; init; }
     public int SnapKvBudget { get; init; }
     public bool AllowUnverifiedArchitecture { get; init; }

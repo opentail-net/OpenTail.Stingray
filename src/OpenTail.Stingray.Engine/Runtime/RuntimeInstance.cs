@@ -266,8 +266,11 @@ public sealed class RuntimeInstance : IDisposable
                         ? Math.Min(4096, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024) * 8 / 100)
                         : 256);
                 long prefixCacheBytes = prefixCacheMb < 0 ? -1 : prefixCacheMb * 1024L * 1024L;
+                // The plan's KV budget (STINGRAY_KV_BUDGET_MB, or the automatic value from AutomaticMemoryBudget) reached no
+                // engine before 2026-12-17: the engine's kvBudgetBytes was never passed, so it always used total RAM / 2.
+                long kvBudgetBytes = plan.Batching.KvBudgetMb is { } kvMb ? (kvMb < 0 ? -1 : kvMb * 1024L * 1024L) : 0;
                 engine = new ContinuousBatchingEngine(batchedPass, tokenizer, model.Architecture, batchSize, thinkTokenId, endThinkTokenId,
-                    prefillChunkTokens: prefillChunk, prefixCacheBytes: prefixCacheBytes, turnGate: turnGate);
+                    prefillChunkTokens: prefillChunk, prefixCacheBytes: prefixCacheBytes, kvBudgetBytes: kvBudgetBytes, turnGate: turnGate);
             }
             else
             {

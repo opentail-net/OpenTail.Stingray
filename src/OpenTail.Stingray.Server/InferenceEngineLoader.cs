@@ -237,6 +237,10 @@ public static class InferenceEngineLoader
         // A CPU-pinned load never uses an accelerator, so it skips the Vulkan/CUDA probe (which creates and destroys a device).
         var capabilities = BackendCapabilities.Detect(noGpuProbe: opts.Backend == ServerBackend.Cpu);
 
+        // Companion bytes beside the chat model (plan 7.5): the image checkpoint and the files its family needs beside it. The image
+        // model loads on its first request, so its size comes from configuration here, before the automatic budgets are derived.
+        var companions = new HostMemoryLedger();
+        companions.Register("image", ServerImageGenerator.FootprintBytes(opts.ImageModelPath));
         var request = new ExecutionRequest
         {
             ModelPath = modelPath,
@@ -259,6 +263,10 @@ public static class InferenceEngineLoader
             MaxBatchSize = opts.MaxBatchSize > 0 ? opts.MaxBatchSize : 1,
             EnableSessions = opts.EnableSessions,
             PrefixCacheMb = opts.PrefixCacheMb,
+            // 0 means automatic (the planner derives it); negative unlimited; positive explicit MiB.
+            KvBudgetMb = opts.KvBudgetMb != 0 ? opts.KvBudgetMb : null,
+            ChatWeightBytes = File.Exists(modelPath) ? new FileInfo(modelPath).Length : 0,
+            CompanionReservedBytes = companions.ReservedBytes,
             DSparkModelPath = !string.IsNullOrWhiteSpace(opts.DSparkModelPath)
                 ? opts.DSparkModelPath
                 : Environment.GetEnvironmentVariable("STINGRAY_DSPARK_MODEL"),

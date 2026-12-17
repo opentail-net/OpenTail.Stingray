@@ -87,6 +87,14 @@ public sealed class ArchitectureDescriptor
     /// <summary>Reasoning stays off unless a request opts in (e.g. Gemma 4).</summary>
     public bool ThinkingDefaultOff { get; init; }
 
+    /// <summary>Retains whole sequence states (recurrent state and KV together), so a retained prefix is about 100 MB rather than
+    /// a few hundred KB. The automatic prefix-cache budget is then derived from host memory, not the 256 MiB default (plan 7.5).</summary>
+    public bool RetainsWholeSequenceStates { get; init; }
+
+    /// <summary>Prefill chunk in tokens for families that prefill in fixed chunks, so a long prompt's scratch is one chunk rather than
+    /// the whole context. Null when the family prefills the whole prompt at once. Scout's host-memory estimate reads it.</summary>
+    public int? PrefillChunkTokens { get; init; }
+
     public FallbackChatFormat FallbackChat { get; init; } = FallbackChatFormat.ChatMl;
 
     /// <summary>

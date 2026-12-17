@@ -207,7 +207,7 @@ public static class HostMemoryEstimator
         // Qwen4Exp prefills the prompt in layer-major chunks (Qwen4ExpForwardPass.PrefillChunk), so only one chunk's buffers are live:
         // at 65,536 tokens the full-context figure was 17 GiB of scratch for a 2.5 GiB cache (2026-12-17). Other hybrid families keep the
         // full-context figure, the conservative choice until their prefill chunking is checked.
-        int scratchTokens = architecture == "qwen4exp" ? Math.Min(ctx, Qwen4ExpForwardPass.PrefillChunk) : ctx;
+        int scratchTokens = ArchitectureRegistry.Find(architecture)?.PrefillChunkTokens is { } chunk ? Math.Min(ctx, chunk) : ctx;
         long scratch = (long)(HybridScratchMargin * scratchTokens * perToken * sizeof(float));
         parts.Add(new("prefill_scratch", scratch, Certainty.Estimated,
             $"1.10 x {scratchTokens} tokens in flight x (3 x hidden {hp.EmbeddingDim} + 5 x value {gdn.ValueDim} + 3 x ffn {ffn}" + (hp.IsMoE ? $" + expert buffers {moeFloats}" : "") + ") x 4 bytes"
