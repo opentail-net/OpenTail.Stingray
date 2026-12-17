@@ -115,7 +115,7 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
     budget. The cache matched in each case; the answer check needs a budget of about 900.
   - **Cold re-read against the cache:** 1,082.8 s prefill against 9.0 s and 8.5 s with the cache. The load time from
     a cold OS file cache is not measured (the file was still in the OS cache).
-- [ ] 2.5 Large-state check (open until a state past the old cap has been saved and loaded live): `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
+- [x] 2.5 Large-state check (live result 2026-12-17, below): `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
   (around 37k tokens at the measured 53 KB per token). Chunked save and load are required (review 2026-12-12), not optional.
   - **Status 2026-12-17: code and unit tests done; the live check past the old cap is with 2.4.**
   - **Design (contracts):** a saved state is a `SavedStateBody` (engine): exactly `Length` bytes, written from a snapshot
@@ -128,10 +128,12 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
     allocates under 1% of a 16 MB state, and a mutation that builds a whole-state buffer fails that test). `SavedCacheFileStreamingTests`
     5 of 5. `CacheEndpointTests` 16 of 16. Tests.Server.Fast 796 total, 0 failed, 2 skipped; Tests.Sessions.Fast 147, 0 failed;
     Tests.ForwardPass.Fast 1333, 0 failed, 20 skipped; `Qwen4ExpStatePersistenceTests` (real checkpoint) 1 of 1 in 38 s.
-  - **Not yet shown (2026-12-17):** the live state is 2.08 GB, below the old array limit (`Array.MaxLength`, 2,147,483,591
-    bytes). At about 49 KB per token the old limit is reached near 43.9k tokens. A state past it needs a document of about
-    45k tokens or more (about 20 minutes of prefill). Until that run, the evidence that a state past the old cap saves and
-    loads is the synthetic tests only.
+  - **Past-cap live result (2026-12-17):** a 47,496-token document (the same excerpt pattern, planted line at 60%).
+    The state is 2,315,984,099 bytes, above the old array limit (`Array.MaxLength`, 2,147,483,591). Save: prefill
+    1,124.8 s, write 2.5 s. Restart: both caches (2.08 GB and 2.32 GB) autoloaded within 9.1 s on a fresh server. Answer
+    after restart, same server type: `QUARTZ-4417`, 21.1 s, 47,496 of 47,521 prompt tokens reused, 126 completion tokens.
+    The first server answered nothing for 20 minutes with a 900-token budget, and I stopped it; the cause is not found, and
+    the 300-token request on a fresh server returned in 21 s. Recorded as open in the limits table.
   - **Open:** the cold-session path (`RetainedSequenceState`, `ColdSessionRuntime`) still writes whole states as bytes, so it
     keeps the same 2 GB cap (sessions lane, not saved caches). The import reads the file on the batcher thread, so a load
     blocks that model's batch for the read (once per load; decode is not touched).
@@ -241,8 +243,9 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
 | Windows PowerShell 5.1 sends about 4 times the bytes for the same document (641,159 against 162,904, ASCII-escaped JSON) | the 5.1 requests got 400 in 19 ms with an empty body, every time; the same document from PowerShell 7 was accepted | run the scripts under `pwsh`; the 400 with an empty body does not say what was refused, which is itself a limit |
 | Prefill is slow at length | 42,591 tokens in 1,082.8 s, about 39 tokens/s on average | a save of a long document is a one-off cost of about 18 minutes |
 | Saved state is about 49 KB per token | 2,083,640,219 bytes for 42,591 tokens | a 50 GB budget holds about 1M tokens in total |
-| Saved state not yet shown past the old array cap | the old cap is near 43.9k tokens at this size; the live state is 2.08 GB | open until a live run past about 45k tokens |
-| Thinking uses the completion budget | `max_tokens` 40 gave empty answers; 900 gave the answer | the answer checks need about 900 |
+| Saved state past the old array cap | 47,496 tokens, 2.32 GB: saved, autoloaded and answered live | resolved 2026-12-17 (2.5) |
+| A 900-token answer on the 47k state did not finish in 20 minutes on one server; a fresh server answered 126 tokens in 21 s | the first server had two caches autoloaded during the question; CPU time kept rising | open: the cause is not found; reproduce with the same budget before trusting long answers at this length |
+| Thinking uses the completion budget | `max_tokens` 40 gave empty answers; 300 and 900 gave the answer | the answer checks need about 300 to 900 |
 | Cold sessions still write whole states as bytes | `RetainedSequenceState`, `ColdSessionRuntime` | same 2 GB cap; sessions lane, open |
 | A load reads the file on the batch thread | `ImportPrefixStateAsync` opens the body on the batcher | blocks that model's batch while the load runs; load is rare |
 | Decode is about 8 to 9 tokens/s | 173 completion tokens took about 20 s | not changed (performance is out of scope) |
