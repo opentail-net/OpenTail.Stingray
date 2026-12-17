@@ -102,9 +102,20 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
   and give the 8.2k decode speeds: Qwen4 called orca__docs_list (0.26 s) then orca__docs_read on qwen4.md (0.04 s,
   10,633 chars) and answered correctly (8.8 vs 9.5 tok/s). 135.7 s end to end, 9,056 prompt tokens of which 3,088 were
   reused across the tool steps.
-- [ ] 2.4 Tests: fake-engine contract tests; live: a 30k-token document, cache, restart the server, three questions;
+- [x] 2.4 Tests: fake-engine contract tests; live: a long document, cache, restart the server, three questions;
   record save size, save time, load time and the first answer's latency against a cold re-read.
-- [ ] 2.5 Large-state check: `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
+  - **Live result 2026-12-17 (Qwen4 Q4_K_M, 12 threads, batching mode, `OpenTail.Stingray__ContextSize=49152`,
+    `STINGRAY_PREFIX_CACHE_MB=12288`, server host built from `2a4caa25`):** a 42,591-token document (a repo-doc excerpt
+    with one planted line, QUARTZ-4417, at 60% depth). Save: prefill 1,082.8 s (cold read, about 39 tokens/s on average),
+    write 2.7 s, file 2,083,640,219 bytes (about 49 KB per token). Question 1 on the same server: 9.0 s, 42,591 of 42,616 prompt
+    tokens reused. After a restart the cache autoloaded (server ready in 5.2 s, `loaded: true`); questions 2 and 3: 8.5 s and
+    5.4 s, reused 42,591 and 42,612 tokens. Answer, after restart: `QUARTZ-4417` (173 completion tokens, 26.5 s with the
+    thinking included). Log: `F:\_stingray_live_caches\live40k.stgcache` (kept, 2.1 GB).
+  - **Answers blank in the first three questions:** the check used `max_tokens` 40, and Qwen4's thinking used the whole
+    budget. The cache matched in each case; the answer check needs a budget of about 900.
+  - **Cold re-read against the cache:** 1,082.8 s prefill against 9.0 s and 8.5 s with the cache. The load time from
+    a cold OS file cache is not measured (the file was still in the OS cache).
+- [ ] 2.5 Large-state check (open until a state past the old cap has been saved and loaded live): `Qwen4ExpSequenceState.Export` uses one byte array, which caps a state at about 2 GB
   (around 37k tokens at the measured 53 KB per token). Chunked save and load are required (review 2026-12-12), not optional.
   - **Status 2026-12-17: code and unit tests done; the live check past the old cap is with 2.4.**
   - **Design (contracts):** a saved state is a `SavedStateBody` (engine): exactly `Length` bytes, written from a snapshot
@@ -117,6 +128,10 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
     allocates under 1% of a 16 MB state, and a mutation that builds a whole-state buffer fails that test). `SavedCacheFileStreamingTests`
     5 of 5. `CacheEndpointTests` 16 of 16. Tests.Server.Fast 796 total, 0 failed, 2 skipped; Tests.Sessions.Fast 147, 0 failed;
     Tests.ForwardPass.Fast 1333, 0 failed, 20 skipped; `Qwen4ExpStatePersistenceTests` (real checkpoint) 1 of 1 in 38 s.
+  - **Not yet shown (2026-12-17):** the live state is 2.08 GB, below the old array limit (`Array.MaxLength`, 2,147,483,591
+    bytes). At about 49 KB per token the old limit is reached near 43.9k tokens. A state past it needs a document of about
+    45k tokens or more (about 20 minutes of prefill). Until that run, the evidence that a state past the old cap saves and
+    loads is the synthetic tests only.
   - **Open:** the cold-session path (`RetainedSequenceState`, `ColdSessionRuntime`) still writes whole states as bytes, so it
     keeps the same 2 GB cap (sessions lane, not saved caches). The import reads the file on the batcher thread, so a load
     blocks that model's batch for the read (once per load; decode is not touched).
@@ -215,6 +230,22 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
   (speed, about 30 s). Until decided: a setting, default SDXL-Turbo (fast feedback), FLUX documented as the quality
   choice.
 - Where saved caches live and how much disk they may use (2.3): default `models/_caches`, 50 GB, until decided.
+
+## Limits found on 2026-12-17 (live checks, with the fix or the open question)
+
+| Limit | Evidence | Status |
+|---|---|---|
+| Server context defaults to 8192 tokens | a 53,698-token document: "Session context limit exceeded ... maximum context limit (8192)" (commit `ba6c653b`) | set per run with `OpenTail.Stingray__ContextSize`; the default is still 8192 |
+| The preflight refuses a 65,536 context on this 64 GB host | "estimated to need about 55.4 GiB of RAM for a CPU run" | 49,152 accepted; the estimate is conservative and not yet calibrated |
+| The default prefix-cache budget did not keep a 42.6k-token state | 500 "The document's state was not kept: raise STINGRAY_PREFIX_CACHE_MB" after 1,060 s of prefill | `STINGRAY_PREFIX_CACHE_MB=12288` in the run; why the default (4 GiB) is short for 2.1 GB is not explained |
+| Windows PowerShell 5.1 sends about 4 times the bytes for the same document (641,159 against 162,904, ASCII-escaped JSON) | the 5.1 requests got 400 in 19 ms with an empty body, every time; the same document from PowerShell 7 was accepted | run the scripts under `pwsh`; the 400 with an empty body does not say what was refused, which is itself a limit |
+| Prefill is slow at length | 42,591 tokens in 1,082.8 s, about 39 tokens/s on average | a save of a long document is a one-off cost of about 18 minutes |
+| Saved state is about 49 KB per token | 2,083,640,219 bytes for 42,591 tokens | a 50 GB budget holds about 1M tokens in total |
+| Saved state not yet shown past the old array cap | the old cap is near 43.9k tokens at this size; the live state is 2.08 GB | open until a live run past about 45k tokens |
+| Thinking uses the completion budget | `max_tokens` 40 gave empty answers; 900 gave the answer | the answer checks need about 900 |
+| Cold sessions still write whole states as bytes | `RetainedSequenceState`, `ColdSessionRuntime` | same 2 GB cap; sessions lane, open |
+| A load reads the file on the batch thread | `ImportPrefixStateAsync` opens the body on the batcher | blocks that model's batch while the load runs; load is rare |
+| Decode is about 8 to 9 tokens/s | 173 completion tokens took about 20 s | not changed (performance is out of scope) |
 
 ## Not in this plan
 
