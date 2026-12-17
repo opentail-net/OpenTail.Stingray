@@ -346,7 +346,19 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     `{"seconds":45,"label":"toast"}`. Reasoning on these simple calls was 2 to 3 tokens.
   - **Note:** with the switch off (the default), a streamed tool call arrives as one fragment. The switch changes streaming
     granularity, not the arguments.
-- [ ] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
+- [x] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
+  - **Live 2026-12-17 (Qwen4 Q4_K_M with `STINGRAY_MMPROJ` set; default engine; ffmpeg on PATH; greedy, `enable_thinking` false):**
+    real footage from the local CogVideo examples (`examples/`, git-ignored), 6.1 s, 720×480 H.264, sent as a base64
+    `video_url` data URL with one text question.
+    - `train_running.mp4` (577 KB): "A red, white, and blue London Underground train ... at a platform". A
+      mid-clip frame confirms it: the roundel and the platform are in view. Correct.
+    - `kitten.mp4` (882 KB): "A black and white cat is walking towards the camera across a grassy field ... small white
+      flowers." A mid-clip frame confirms the cat and the clover. Correct.
+    - Time: 102 s and 115 s per clip (frame encoding and prefill; not decode).
+    - `usage.prompt_tokens` was 36 for both clips, so the video frames are not counted in usage. This matches the image
+      counting gap noted in `qwen4.md` (one token per image); a client cannot read the real prompt size from usage.
+    - Working set after the two clips: 19.7 GB.
+    - Log: `live-7-3-video.log`.
 - [ ] 7.4 Long context: 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
   this machine: at about 53 KB of state per token, 1M tokens needs about 53 GB beside the 31 GB model, more than 64 GB
   of RAM; the usable maximum here is estimated at 300-450k tokens (unmeasured). Not advertised beyond what 7.4 measures.
