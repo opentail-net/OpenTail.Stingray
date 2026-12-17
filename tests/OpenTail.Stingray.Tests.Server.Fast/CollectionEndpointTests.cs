@@ -1,0 +1,317 @@
+using System.Text;
+using OpenTail.Stingray.Server.Collections;
+
+namespace OpenTail.Stingray.Tests.Server.Fast;
+
+/// <summary>
+/// Document collections (features plan 5.2) against fake encoders: a bag-of-letters embedder and a word-overlap reranker, so
+/// the tests need no model. Each test gets its own folder, which is deleted afterwards.
+/// </summary>
+public sealed class CollectionEndpointTests : IDisposable
+{
+    private const string CatsDoc = "Cats sleep most of the day. Cats purr when they are content and happy at home.";
+    private const string TrainsDoc = "Steam trains burn coal to heat water. The boiler drives the pistons and the wheels.";
+
+    private readonly List<WebApplicationFactory<Program>> _factories = [];
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "stingray-collections-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        foreach (var f in _factories) f.Dispose();
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    [Fact]
+    public async Task IngestThenQuery_RerankedBestChunkComesFirst_AndTheFileIsWritten()
+    {
+        var encoders = new FakeCollectionEncoders();
+        var client = CreateServer(encoders);
+
+        var added = await AddAsync(client, "docs", ("cats.md", CatsDoc), ("trains.md", TrainsDoc));
+        Assert.Equal(HttpStatusCode.OK, added.StatusCode);
+        var body = await added.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, body.GetProperty("documents_added").GetInt32());
+        Assert.True(body.GetProperty("chunks_added").GetInt32() >= 2);
+
+        var answer = await Query(client, "docs", "why do cats purr");
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+        var json = await answer.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(json.GetProperty("reranked").GetBoolean());
+        Assert.Equal("fake-embed.gguf", json.GetProperty("embedding_model").GetString());
+        var first = json.GetProperty("results")[0];
+        Assert.Equal("cats.md", first.GetProperty("document").GetString());
+        Assert.Contains("purr", first.GetProperty("text").GetString());
+
+        Assert.True(File.Exists(Path.Combine(_dir, "docs.stcol")));
+        Assert.Equal("STCOLLEC"u8.ToArray(), (await File.ReadAllBytesAsync(Path.Combine(_dir, "docs.stcol")))[..8]);
+    }
+
+    [Fact]
+    public async Task QueryWithoutReranker_ReturnsCosineRanking_AndSaysSo()
+    {
+        var client = CreateServer(new FakeCollectionEncoders(reranker: false));
+        await AddAsync(client, "plain", ("cats.md", CatsDoc), ("trains.md", TrainsDoc));
+
+        // The query is the trains document itself, so its chunk has cosine 1.0 and ranks first.
+        var json = await (await Query(client, "plain", TrainsDoc)).Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.False(json.GetProperty("reranked").GetBoolean());
+        var first = json.GetProperty("results")[0];
+        Assert.Equal("trains.md", first.GetProperty("document").GetString());
+        Assert.True(first.GetProperty("score").GetSingle() > 0.999f, "the identical chunk should score 1.0 by cosine");
+    }
+
+    [Fact]
+    public async Task TheCollectionSurvivesARestart()
+    {
+        var first = CreateServer(new FakeCollectionEncoders());
+        await AddAsync(first, "kept", ("cats.md", CatsDoc));
+
+        var restarted = CreateServer(new FakeCollectionEncoders());
+        var listed = await restarted.GetFromJsonAsync<JsonElement>("/v1/collections");
+        Assert.Equal("kept", listed.GetProperty("data")[0].GetProperty("name").GetString());
+
+        var json = await (await Query(restarted, "kept", "cats purr")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("cats.md", json.GetProperty("results")[0].GetProperty("document").GetString());
+    }
+
+    [Fact]
+    public async Task QueryWithAnotherEmbeddingModel_IsRefusedWith409()
+    {
+        await AddAsync(CreateServer(new FakeCollectionEncoders("first-model.gguf")), "fixed", ("cats.md", CatsDoc));
+
+        var other = CreateServer(new FakeCollectionEncoders("second-model.gguf"));
+        var resp = await Query(other, "fixed", "cats");
+
+        Assert.Equal(HttpStatusCode.Conflict, resp.StatusCode);
+        Assert.Contains("first-model.gguf", await resp.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task AddingAgain_ReplacesTheDocumentsChunks()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        string longNotes = string.Concat(Enumerable.Repeat(CatsDoc + " ", 20)); // about 2,000 characters: two chunks
+        await AddAsync(client, "replace", ("notes.md", longNotes));
+        var before = await client.GetFromJsonAsync<JsonElement>("/v1/collections/replace");
+        int chunksBefore = before.GetProperty("chunks").GetInt32();
+
+        await AddAsync(client, "replace", ("notes.md", TrainsDoc));
+        var after = await client.GetFromJsonAsync<JsonElement>("/v1/collections/replace");
+
+        Assert.True(chunksBefore > 1);
+        Assert.Equal(1, after.GetProperty("chunks").GetInt32());
+        Assert.Equal("notes.md", after.GetProperty("document_names")[0].GetString());
+        Assert.Equal(1, after.GetProperty("document_names").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task DeleteDocument_ThenCollection_ThenItIsGone()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        await AddAsync(client, "gone", ("cats.md", CatsDoc), ("trains.md", TrainsDoc));
+
+        var docDeleted = await client.DeleteAsync("/v1/collections/gone/documents/trains.md");
+        Assert.Equal(HttpStatusCode.OK, docDeleted.StatusCode);
+        var again = await client.DeleteAsync("/v1/collections/gone/documents/trains.md");
+        Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
+
+        var collectionDeleted = await client.DeleteAsync("/v1/collections/gone");
+        Assert.Equal(HttpStatusCode.OK, collectionDeleted.StatusCode);
+        var missing = await client.GetAsync("/v1/collections/gone");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvalidNames_AreRefused()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+
+        var badCollection = await AddAsync(client, "bad name!", ("cats.md", CatsDoc));
+        Assert.Equal(HttpStatusCode.BadRequest, badCollection.StatusCode);
+
+        var badDocument = await AddAsync(client, "ok", ("bad\u0001name", CatsDoc));
+        Assert.Equal(HttpStatusCode.BadRequest, badDocument.StatusCode);
+    }
+
+    [Fact]
+    public async Task QueryAnUnknownCollection_Is404()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+
+        var resp = await Query(client, "nothere", "cats");
+
+        Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task NoEmbeddingModel_Is501_AndNamesTheSetting()
+    {
+        var client = CreateServer(new FakeCollectionEncoders { EmbeddingIdentity = null });
+
+        var resp = await AddAsync(client, "unset", ("cats.md", CatsDoc));
+
+        Assert.Equal(HttpStatusCode.NotImplemented, resp.StatusCode);
+        Assert.Contains("STINGRAY_EMBEDDING_MODEL", await resp.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task DuplicateDocumentNames_InOneRequest_AreRefused()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+
+        var resp = await AddAsync(client, "dupes", ("cats.md", CatsDoc), ("cats.md", TrainsDoc));
+
+        Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task DamagedFile_IsA500_NotASilentEmptyCollection()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        await AddAsync(client, "cut", ("cats.md", CatsDoc));
+        string path = Path.Combine(_dir, "cut.stcol");
+        byte[] whole = await File.ReadAllBytesAsync(path);
+        await File.WriteAllBytesAsync(path, whole[..(whole.Length - 20)]);
+
+        var resp = await client.GetAsync("/v1/collections/cut");
+
+        Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task EmbedderFailure_IsA501_WithItsMessage()
+    {
+        var encoders = new FakeCollectionEncoders { Unavailable = true };
+        var client = CreateServer(encoders);
+
+        var resp = await AddAsync(client, "down", ("cats.md", CatsDoc));
+
+        Assert.Equal(HttpStatusCode.NotImplemented, resp.StatusCode);
+        Assert.Contains("fake embedder is down", await resp.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task LongDocument_IsEmbeddedInBatches()
+    {
+        var encoders = new FakeCollectionEncoders();
+        var client = CreateServer(encoders);
+        string longText = string.Concat(Enumerable.Repeat(CatsDoc + " ", 1000)); // about 100,000 characters: about 95 chunks
+
+        var resp = await AddAsync(client, "long", ("long.md", longText));
+
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        int chunks = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("chunks_added").GetInt32();
+        Assert.True(chunks > CollectionEndpoints.EmbedBatchSize, $"the test needs more chunks than one batch; got {chunks}.");
+        Assert.Equal((chunks + CollectionEndpoints.EmbedBatchSize - 1) / CollectionEndpoints.EmbedBatchSize, encoders.EmbedCalls);
+    }
+
+    private HttpClient CreateServer(ICollectionEncoders encoders)
+    {
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureServices(s =>
+        {
+            s.AddSingleton<IInferenceEngine>(new FakeInferenceEngine("m"));
+            s.AddSingleton(encoders);
+            s.Configure<OpenTailStingrayServerOptions>(o => o.CollectionsDirectory = _dir);
+        }));
+        _factories.Add(factory);
+        return factory.CreateClient();
+    }
+
+    private static Task<HttpResponseMessage> AddAsync(HttpClient client, string collection, params (string Name, string Text)[] docs) =>
+        client.PostAsJsonAsync($"/v1/collections/{collection}/documents",
+            new { documents = docs.Select(d => new { name = d.Name, text = d.Text }).ToArray() });
+
+    private static Task<HttpResponseMessage> Query(HttpClient client, string collection, string query) =>
+        client.PostAsJsonAsync($"/v1/collections/{collection}/query", new { query, top_n = 2 });
+
+    /// <summary>A bag of letters, unit length: documents that share words share letters, which is enough for a fake.</summary>
+    private sealed class FakeCollectionEncoders(string modelFile = "fake-embed.gguf", bool reranker = true) : ICollectionEncoders
+    {
+        public CollectionEncoderIdentity? EmbeddingIdentity { get; init; } = new(modelFile, 4321);
+
+        public bool RerankerConfigured { get; } = reranker;
+
+        public bool Unavailable { get; init; }
+
+        public int EmbedCalls { get; private set; }
+
+        public Task<float[][]> EmbedAsync(IReadOnlyList<string> texts, CancellationToken ct)
+        {
+            if (Unavailable) throw new CollectionEncoderException("the fake embedder is down");
+            EmbedCalls++;
+            return Task.FromResult(texts.Select(Histogram).ToArray());
+        }
+
+        public Task<IReadOnlyList<(int Index, float Score)>> RerankAsync(string query, IReadOnlyList<string> documents, int topN, CancellationToken ct)
+        {
+            HashSet<string> queryWords = Words(query);
+            var scored = documents
+                .Select((d, i) =>
+                {
+                    HashSet<string> docWords = Words(d);
+                    int shared = queryWords.Count(w => docWords.Contains(w));
+                    return (Index: i, Score: queryWords.Count == 0 ? 0f : (float)shared / queryWords.Count);
+                })
+                .OrderByDescending(s => s.Score)
+                .ThenBy(s => s.Index)
+                .Take(topN)
+                .ToArray();
+            return Task.FromResult<IReadOnlyList<(int Index, float Score)>>(scored);
+        }
+
+        private static float[] Histogram(string text)
+        {
+            var v = new float[26];
+            foreach (char c in text.ToLowerInvariant())
+                if (c is >= 'a' and <= 'z') v[c - 'a']++;
+            float norm = MathF.Sqrt(v.Sum(x => x * x));
+            if (norm > 0) for (int i = 0; i < v.Length; i++) v[i] /= norm;
+            return v;
+        }
+
+        private static HashSet<string> Words(string text) =>
+            text.ToLowerInvariant().Split([' ', '.', ',', '!', '?', '\n'], StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+    }
+}
+
+public sealed class CollectionChunkerTests
+{
+    [Fact]
+    public void Split_UsesWindowsWithTheDefaultOverlap()
+    {
+        string text = string.Concat(Enumerable.Range(0, 3000).Select(i => (char)('A' + i % 26)));
+
+        var chunks = CollectionChunker.Split(text);
+
+        Assert.All(chunks, c => Assert.True(c.Length <= CollectionChunker.DefaultChunkChars));
+        // The second window starts 150 characters before the first one ends.
+        Assert.Equal(text.Substring(1050, 1200), chunks[1]);
+        Assert.Equal(text.Substring(0, 1200), chunks[0]);
+    }
+
+    [Fact]
+    public void Split_BlankText_GivesNoChunks()
+    {
+        Assert.Empty(CollectionChunker.Split(""));
+        Assert.Empty(CollectionChunker.Split("   \n\t  "));
+    }
+
+    [Fact]
+    public void Split_NeverEndsAChunkInsideASurrogatePair()
+    {
+        string emoji = string.Concat(Enumerable.Repeat("\U0001F600", 700)); // 1,400 UTF-16 units
+
+        // 1,201 units: the window would end on the first half of a pair, so it must step back one unit.
+        var chunks = CollectionChunker.Split(emoji, chunkChars: 1201, overlapChars: 150);
+
+        Assert.True(chunks.Count > 1);
+        Assert.All(chunks, c => Assert.False(char.IsHighSurrogate(c[^1]), "a chunk ends with half a surrogate pair"));
+    }
+
+    [Fact]
+    public void Split_OverlapAtLeastTheChunk_IsRefused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => CollectionChunker.Split("abc", chunkChars: 10, overlapChars: 10));
+    }
+}

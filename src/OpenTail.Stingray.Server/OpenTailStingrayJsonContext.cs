@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Server.Collections;
 using OpenTail.Stingray.Server.Endpoints;
 using OpenTail.Stingray.Server.SavedCaches;
 
@@ -123,4 +124,18 @@ namespace OpenTail.Stingray.Server;
 [JsonSerializable(typeof(CacheListResponse))]
 [JsonSerializable(typeof(CacheLoadResponse))]
 [JsonSerializable(typeof(CacheDeleteResponse))]
+[JsonSerializable(typeof(CollectionHeader))]
+[JsonSerializable(typeof(CollectionDocumentInput))]
+[JsonSerializable(typeof(CollectionDocumentInput[]))]
+[JsonSerializable(typeof(CollectionAddRequest))]
+[JsonSerializable(typeof(CollectionAddResponse))]
+[JsonSerializable(typeof(CollectionQueryRequest))]
+[JsonSerializable(typeof(CollectionQueryResult))]
+[JsonSerializable(typeof(CollectionQueryResult[]))]
+[JsonSerializable(typeof(CollectionQueryResponse))]
+[JsonSerializable(typeof(CollectionSummaryResponse))]
+[JsonSerializable(typeof(CollectionSummaryResponse[]))]
+[JsonSerializable(typeof(CollectionListResponse))]
+[JsonSerializable(typeof(CollectionDeleteResponse))]
+[JsonSerializable(typeof(CollectionDocumentDeleteResponse))]
 public partial class OpenTailStingrayJsonContext : JsonSerializerContext { }

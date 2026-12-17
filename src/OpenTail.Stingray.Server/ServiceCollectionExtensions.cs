@@ -53,6 +53,9 @@ public static class ServiceCollectionExtensions
 
         // Saved document caches (POST /v1/caches). The store is cheap; the autoloader returns before loading a model when no cache file exists.
         services.TryAddSingleton<SavedCacheStore>();
+        services.TryAddSingleton<OpenTail.Stingray.Server.Collections.CollectionStore>();
+        services.TryAddSingleton<OpenTail.Stingray.Server.Collections.ICollectionEncoders,
+            OpenTail.Stingray.Server.Collections.ResidentCollectionEncoders>();
         services.AddHostedService<SavedCacheAutoLoader>();
 
         // Server-side tools (STINGRAY_MCP_CONFIG). Resolved only when a request opts in, so the config file is read

@@ -181,8 +181,34 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
   through to the bi-encoder path and ended the request with an empty 500; it now answers with a JSON error naming the
   cause and the supported kinds. Supporting XLM-RoBERTa cross-encoders is open (a bigger reranker family).
   Consequence for RAG: rerank about 20-30 candidates per question (about 10 s), not hundreds.
-- [ ] 5.2 A small in-server index: `POST /v1/collections/{name}/documents` (chunk, embed, store on disk),
+- [x] 5.2 A small in-server index: `POST /v1/collections/{name}/documents` (chunk, embed, store on disk),
   `POST /v1/collections/{name}/query` (embed, nearest chunks, rerank).
+  - **Status 2026-12-17: endpoints built and tested with fake encoders; the live check with the real models is with 5.4.**
+  - **Routes:** `POST /v1/collections/{name}/documents` (body `{"documents":[{"name","text"}]}`, creates the collection on
+    first use); `POST /v1/collections/{name}/query` (body `{"query","top_k","top_n"}`); `GET /v1/collections`;
+    `GET /v1/collections/{name}` (adds `document_names`); `DELETE /v1/collections/{name}`;
+    `DELETE /v1/collections/{name}/documents/{document}` (catch-all, so names may contain `/`).
+  - **Decisions (recorded, change any of them later):**
+    - Models: the server's `STINGRAY_EMBEDDING_MODEL` and `STINGRAY_RERANK_MODEL`, the same settings `/v1/embeddings` and
+      `/v1/rerank` use. No new environment variable.
+    - Chunks of 1,200 characters with 150 overlap (the 5.1 measurement), never splitting a surrogate pair; whitespace-only
+      chunks are dropped.
+    - Query: the 20 nearest chunks by cosine (`top_k`), reranked to the best 5 (`top_n`). Without a reranker the answer says
+      `"reranked": false` and carries cosine scores.
+    - A collection is bound to its embedding model (file name and size), dimensions and chunk settings. Adding documents
+      or querying with another model answers 409; the check runs before any embedding time is spent.
+    - File: `<name>.stcol` in `CollectionsDirectory`, or `_collections` beside the model. Binary layout, version 1, written
+      whole to a temp file and moved into place; read whole on each request (the collections here are small).
+    - Limits per request: 100 documents, 2,000 chunks, embeddings in batches of 32. Document names are labels: 1 to 256
+      characters, no control characters.
+    - Errors: 400 for bad input, 404 for a missing collection or document, 409 for a model or settings mismatch, 501 with
+      the setting named when no embedding or reranking model is configured, 500 for a damaged file.
+  - **Evidence 2026-12-17:** `CollectionChunkerTests` 4 of 4; `CollectionEndpointTests` 13 of 13 (ingest and query with the
+    right document first, restart, model mismatch 409, replace, delete, names, no embedder 501, duplicate names, damaged
+    file 500, embedder failure 501, batching). Mutation checks: breaking the model check fails the mismatch test; removing
+    the surrogate guard fails the chunker test. Both restored. `Tests.Server.Fast` 813 total, 0 failed, 2 skipped.
+  - **Not yet:** the query on the real models (bge-m3 and the reranker) and the chat use (5.3); the endpoints load each
+    collection whole, which is fine for the sizes measured in 5.1 (164 chunks) but not for a library.
 - [ ] 5.3 Use from chat: `"stingray_collection": "name"` retrieves and inserts the top chunks with their sources before
   the answer. Why: the same opt-in pattern as 1 and 2.
 - [ ] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
