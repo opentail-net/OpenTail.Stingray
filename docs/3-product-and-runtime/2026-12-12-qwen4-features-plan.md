@@ -532,7 +532,19 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     SDXL-Turbo image job runs (`sd_xl_turbo_1.0_fp16.safetensors`, on F:, needs `clip_tokenizer.json` beside it), 3 runs.
     Only then pick the lever: a cap on the companion's parallelism (one seam for the diffusion `Parallel.For` sites), or
     lower-priority companion threads. Keep the change only if decode with the image job is measurably closer to the baseline.
-  - **Not done yet:** the baseline and the image-job runs. These are heavy; they run after the 128k measurement (7.4).
+  - **Measured 2026-12-17 23:09 to 23:13 (`live-7-7-cpu.log`; Qwen4 chat with thinking off, 200 tokens, greedy; SDXL-Turbo fp16
+    through the server's image route, 512×512, 4 steps; the same server for all runs):**
+    - Baseline, chat alone: 7.60, 9.03 and 9.04 tokens per second (the first run includes warm-up); about 9.0 steady.
+    - Chat with an image job started just before it: 6.84 tokens per second (image 63.1 s, chat ended 29.3 s in, so only part
+      of the decode overlapped); 4.04 and 4.06 tokens per second with the image finishing at 46 to 47 s and the chat at 49 s
+      (almost the whole decode overlapped).
+    - **So a concurrent image job cuts chat decode by about 55% when it overlaps the whole decode**, measured here with no
+      priority or cap in place. Peak working set 35.4 GB.
+    - **The lever is not chosen yet.** Options: (a) cap the companion's parallel degree through one seam for the diffusion
+      `Parallel.For` sites (124 sites in 32 files; the hot ones must be surveyed first, since the thread pool has no per-job
+      priority); (b) run image work on lower-priority threads (no per-thread pool priority exists, so this needs (a) or a child
+      process). The next step is the survey of the hot sites, then a change measured with the same three-and-three runs.
+    - Thread-priority code in `src`: none before this measurement (grep for `ThreadPriority`, `PriorityClass`).
 
 ## Later (from the review, not scheduled)
 
