@@ -321,7 +321,7 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     Responses tool) has one live pass on Qwen4. Each is a single greedy sample, not a rate. Server-side multi-step tool use
     (the MCP tool loop) was measured live earlier (commit `63dcb434`). Anthropic has no `response_format`; its structured
     output is the forced tool call.
-- [ ] 7.2 Reasoning effort xhigh/high/low/off switched between requests in one conversation (state stays exact), with
+- [x] 7.2 Reasoning effort xhigh/high/low/off switched between requests in one conversation (state stays exact), with
   streaming and tool calls.
   - **Status 2026-12-17: effort works live on Qwen4 without tools; xhigh needs a thinking cap; tool calls with effort not yet
     checked.** Infrastructure already existed: the template's accepted efforts are probed, and a requested value maps to the
@@ -339,7 +339,13 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       answer was right; the first bold answer was not.
   - **Decision, open for the owner:** xhigh with no thinking cap can exhaust a 3,000-token budget without answering. Options:
     a default `max_thinking_tokens` for xhigh, or leave it to the client. Not changed yet; the client-side cap works.
-  - **Still to check:** the effort switch with tool calls in the conversation, and streaming with tool calls at a non-off effort.
+  - **Tool calls with the effort switched, 2026-12-17 (`live-7-2-tools.log`, `live-7-2-stream.log`):** one conversation with
+    a timer tool. Turn 1 at low: `{"seconds":90,"label":"tea"}`, reply after the tool result "Timer set for 90 seconds
+    labeled tea". Turn 2 at high, same conversation: `{"seconds":30,"label":"egg"}`, reply correct. Turn 3 at low, streamed,
+    `STINGRAY_STREAM_TOOL_ARGUMENTS` off: one fragment, valid JSON. Streamed at high with the switch on: five fragments,
+    `{"seconds":45,"label":"toast"}`. Reasoning on these simple calls was 2 to 3 tokens.
+  - **Note:** with the switch off (the default), a streamed tool call arrives as one fragment. The switch changes streaming
+    granularity, not the arguments.
 - [ ] 7.3 Video input live check on a real clip (the route exists; needs ffmpeg).
 - [ ] 7.4 Long context: 64k, 128k, 256k: prompt reading, decode, RAM, saved-state size, retrieval accuracy. Ceiling on
   this machine: at about 53 KB of state per token, 1M tokens needs about 53 GB beside the 31 GB model, more than 64 GB
