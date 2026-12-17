@@ -231,7 +231,32 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
     reranker; unknown collection 404 with no answer made; `top_n` 0 is 400; no user text is 400). Mutation check: placing
     the excerpt after the question fails the ordering test; restored. `Tests.Server.Fast` 819 total, 0 failed, 2 skipped.
 - [ ] 5.4 Tests: contract tests with fake encoders; live: a folder of the repo's docs, ten questions, check answers
-  cite the right files.
+  cite the right files. **Partly done 2026-12-17; not closed.**
+  - **Contract tests:** done with 5.2 and 5.3 (`CollectionEndpointTests` 13, `CollectionChatTests` 6, `CollectionChunkerTests` 4).
+  - **Live setup:** Qwen4 Q4_K_M as chat, bge-m3 Q8_0 (`F:\_models\bge-m3-Q8_0.gguf`) for embeddings, gte-reranker-modernbert
+    f16 (`H:\_models\gte-reranker-modernbert\...`) for rerank. Collection `repo-docs`: all 72 files in `docs/models` and
+    `docs/reference`, 756,429 characters, 747 chunks, ingest 466 s. Chat with `stingray_collection`, `top_n` 5,
+    `enable_thinking` false, `max_tokens` 300.
+  - **Ten questions** (facts taken from the docs and checked by grep; the expected file is in brackets): native context
+    length [qwen4.md]; the image and video input setting [qwen4.md]; disk per 1,000 tokens [qwen4.md]; the default disk
+    budget [qwen4.md]; the MCP config setting [qwen4.md]; the status of `STINGRAY_COLLECTIONS_DIR` [env-var-inventory.md];
+    the CPU threads in the server example [qwen4.md]; the setting for several conversations [qwen4.md]; what a cache
+    records to check the model [qwen4.md]; the ModernBERT reranker file [embeddings-encoders.md].
+  - **Run 1 (candidate pool 20):** retrieval 9 of 10 (Q1 missed the file). Answers: 7 clearly correct, 1 hedged, 2 wrong.
+    The keyword check said 9 of 10, which was wrong for Q7: the answer contained "12" but denied there was a server example.
+  - **Diagnosis:** the reranker only sees the 20 nearest chunks by cosine, and the right chunk was not among them. At a
+    pool of 200 the reranker ranked the Q1 chunk first. Retrieval-only sweep: pool 20, 9 of 10; pool 50, 10 of 10. The
+    default is now 50 (commit `45f33831`).
+  - **Run 2 (pool 50):** retrieval 10 of 10 at file level. Answers: Q1 correct (1,048,576, cites qwen4.md); Q2, Q4, Q5,
+    Q6, Q8, Q9, Q10 correct with the right file cited; Q3 partly right (it gives 55 MB per 1,000 tokens, which the page
+    gives for the prefix-cache memory, and an estimate of 53 to 55 MB per 1,000 tokens from 455 MB for 8,204 tokens; it
+    says the disk figure is not stated); Q7 wrong (retrieved qwen4.md, but the chunk with the server example is not
+    among the top 5: at a pool of 200 it ranked first, so the cosine pool is still the limit for that chunk).
+  - **Open:** Q7 is a chunk-level miss at pool 50. Options, not chosen yet: a larger pool (100 costs about 35 s of
+    reranking per question), a lexical match on the setting names (names like `STINGRAY_CPU_THREADS` are exact strings),
+    or smaller chunks. Before choosing, write ten fresh questions on other files, so the choice is not fitted to these
+    ten. Closing 5.4 needs that second set run with the same checks.
+  - **Keyword checks are weak** (a bare "12" or "50" passes). The answers were read by hand for these results.
 
 ## 6. See and edit images
 
