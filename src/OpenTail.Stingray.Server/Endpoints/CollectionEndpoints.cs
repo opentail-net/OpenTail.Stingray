@@ -60,7 +60,7 @@ public static class CollectionEndpoints
     internal const int MaxDocumentsPerRequest = 100;
     internal const int MaxChunksPerRequest = 2000;
     internal const int EmbedBatchSize = 32;
-    internal const int DefaultTopK = 20;
+    internal const int DefaultTopK = 50; // the candidate pool the reranker sees; 20 missed a relevant file on 1 of 10 live questions (2026-12-17)
     internal const int MaxTopK = 200;
     internal const int DefaultTopN = 5;
     internal const int MaxTopN = 50;

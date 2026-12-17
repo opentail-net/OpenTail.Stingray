@@ -193,8 +193,11 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
       `/v1/rerank` use. No new environment variable.
     - Chunks of 1,200 characters with 150 overlap (the 5.1 measurement), never splitting a surrogate pair; whitespace-only
       chunks are dropped.
-    - Query: the 20 nearest chunks by cosine (`top_k`), reranked to the best 5 (`top_n`). Without a reranker the answer says
-      `"reranked": false` and carries cosine scores.
+    - Query: the 50 nearest chunks by cosine (`top_k`, default 50), reranked to the best 5 (`top_n`). Without a reranker the
+      answer says `"reranked": false` and carries cosine scores. The default was 20 until 2026-12-17: on the live check
+      (ten questions, repo docs) 20 left the expected file out of the top 5 for one question (Q1, native context). The
+      reranker ranked that file first once the pool was 200, and a retrieval-only sweep gave 9 of 10 at 20 and 10 of 10
+      at 50. Reranking 50 costs about 18 s on this CPU (2.7 chunks/s).
     - A collection is bound to its embedding model (file name and size), dimensions and chunk settings. Adding documents
       or querying with another model answers 409; the check runs before any embedding time is spent.
     - File: `<name>.stcol` in `CollectionsDirectory`, or `_collections` beside the model. Binary layout, version 1, written
