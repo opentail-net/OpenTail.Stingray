@@ -61,7 +61,7 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
 - [x] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
   result back ("image 1 generated, 512x512"), and continues the turn; client-declared tools still go to the client.
   Why: one request, one answer; the model can still comment on the image.
-- [ ] 1.3 **Partly done 2026-12-18:** the non-streamed OpenAI answer's assistant message is a content-part array (the text,
+- [x] 1.3 **Done 2026-12-18, with one live check outstanding (the OpenAI streamed picture event):** the non-streamed OpenAI answer's assistant message is a content-part array (the text,
   then `image_url` parts with `data:image/png;base64,...`), checked live (`live-1-3-parts.log`) and in
   `BuiltInImageLoopTests`. The `stingray_images` field stays.
   - **Streamed image event, built 2026-12-18:** a streamed answer sends each picture as a named SSE event
@@ -72,13 +72,49 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
     picture stub; the event follows the text, carries the picture's base64, and the stream ends with `[DONE]`). Tests
     `BuiltInImageLoopTests` 3 of 3, `Tests.Server.Fast` 895 total, 0 failed, 2 skipped. **Not yet run live** with a streamed
     request; the streamed picture path is covered by the fake-engine test only.
-  - **Still open:** the Anthropic `image` block (on the `/v1/messages` answer). **Blocker, read 2026-12-18:** `/v1/messages`
+  - **Anthropic `image` block, built 2026-12-18 (option A below); live check done.** Before this, `/v1/messages`
     (`AnthropicEndpoints.HandleMessages`) runs only the client's own tools and has no `stingray_tools`, so no picture can come
     back on that route. `ServerToolLoop` is written for the OpenAI request and answer shapes and writes OpenAI frames. The
     Anthropic block therefore needs server tools on `/v1/messages`: a request-to-OpenAI converter, the loop run on it, and an
-    answer converter that writes `tool_use`/`tool_result` and an `image` block (JSON and the Anthropic stream events). **Decision
-    pending (owner):** add server tools to `/v1/messages` (recommended: it is the roadmap's stated shape for 1.3, and the same loop
-    then serves both protocols), or leave Anthropic without server tools and record 1.3 as OpenAI-only. Not built in this pass.
+    answer converter that writes `tool_use`/`tool_result` and an `image` block (JSON and the Anthropic stream events).
+  - **Decision 2026-12-18: option A (server tools on `/v1/messages`).** The owner was AFK and asked for continued work, so the
+    recommended option is taken and recorded here. **Design:**
+    - **One loop for both protocols.** `ServerToolLoop` splits into `RunAsync`, which returns an outcome (not selected; refused
+      with a status and a JSON body; or the answer with its trace, usage and pictures), and the OpenAI writer, which keeps its
+      frames byte for byte. The Anthropic route calls `RunAsync` too; its turns go through `OpenAiEndpoints.ExecuteChatAsync`
+      as the OpenAI loop's turns do.
+    - **Request:** `stingray_tools` on `/v1/messages` with the same meaning as on chat; the server default
+      (`STINGRAY_SERVER_TOOLS`) applies to both routes. Without the field and without the default the route is unchanged.
+    - **Request conversion (Anthropic to OpenAI shape):** `system` (string or blocks) to a system message; user text and image
+      blocks to text and `image_url` parts (base64 sources become data URLs, the form the picture-input path reads); assistant
+      `tool_use` blocks to `tool_calls`; user `tool_result` blocks to `tool` messages, placed before any user text. `thinking`
+      blocks are dropped, as the route drops them by default. Tools map to function tools; `max_tokens`, `temperature`, `top_p`
+      carry over.
+    - **Answer conversion (OpenAI to Anthropic):** text, then a `thinking` block when the answer has reasoning, then one `tool_use`
+      block per client tool call (arguments parsed), then one `image` block per picture (base64 source, `image/png`). `stop_reason`
+      is `tool_use` when the answer calls a client tool, otherwise `end_turn`, or `max_tokens` when the answer was cut. Usage
+      maps the prompt and cached tokens as the route already does.
+    - **Errors:** a refusal keeps its status and gets the Anthropic error shape (`type: error`).
+    - **Streaming:** the loop runs without streaming and the answer is then sent as the Anthropic events (`message_start`, one
+      `content_block_start`/`delta`/`stop` per block, `message_delta`, `message_stop`). Token-level streaming of the final turn
+      is not done on this route; recorded as a limit.
+    - **Built (2026-12-18):** `ServerToolLoop.RunAsync` returns a `ServerToolOutcome` (not selected, refused with a status and a JSON
+      body, or the answer with trace, usage and pictures); the OpenAI route writes it as before (`TryRunAsync`, whose output is
+      unchanged: the full server suite passed before and after the split). `AnthropicServerTools` converts the request
+      (`ToChatRequest`), runs the loop and writes the answer (`TryHandleAsync`, `ToAnthropic`, JSON and the event stream).
+      `AnthropicEndpoints.HandleMessages` calls it after skills are applied, and only when the request or the server default
+      selects a server. `AImageSource` and an `image` block on `AContent` and `AContentBlock`. A remote image URL is not fetched
+      and is left out of the prompt. Thinking is not carried into the loop's turns.
+    - **Tests:** `AnthropicServerToolsTests` 7 of 7 (the request conversion, tool results before the user's text, a remote image
+      left out, the answer's block order and usage, stop reasons, the JSON endpoint with the picture, the event order, an unknown
+      server refused in the Anthropic error shape). `Tests.Server.Fast` 932 total, 0 failed, 2 skipped.
+    - **Live, 2026-12-18 (`live-1-3-anthropic.log`, `anth-live-picture.png`, `anth-live-stream.txt`; Qwen4 Q4_K_M, SDXL-Turbo, one
+      request each form; `stingray_tools: ["builtin"]`):** JSON answer in 106.1 s, `stop_reason` end_turn, a text block ("I drew a
+      small red bicycle leaning against an old brick wall in soft sunlight.") and an `image` block (image/png, 695,977 bytes; the picture
+      shows a red bicycle against brick, checked by eye). Stream in 78.8 s; events in order: message_start, content_block_start,
+      content_block_delta, content_block_stop (text), content_block_start, content_block_stop (image), message_delta, message_stop.
+    - **Limits:** the final turn is sent after the loop, not token by token, on `/v1/messages`. The OpenAI streamed picture event
+      (`stingray_image`) is still tested by the fake engine only; a live streamed OpenAI chat with a picture is the one check left.
   The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
   on the assistant message, Anthropic as an `image` content block.
 - [x] 1.4 Default image model choice: a setting, not hard-coded. **Recorded 2026-12-18:** the setting is `STINGRAY_IMAGE_MODEL`

@@ -14,10 +14,10 @@ namespace OpenTail.Stingray.Server.Endpoints;
 internal static class ServerToolLoop
 {
     /// <summary>
-    /// Runs the loop when the request opts in and returns true once it has written the response. Returns false, having
-    /// written nothing, when the request does not opt in (or opts in to no servers that exist and have tools).
+    /// Runs the loop for a request that opts in and returns what it decided, writing nothing. <see cref="ServerToolOutcome.NotSelected"/>
+    /// when the request selects no server that exists and has tools. Both the OpenAI route and the Anthropic route call it.
     /// </summary>
-    public static async Task<bool> TryRunAsync(
+    public static async Task<ServerToolOutcome> RunAsync(
         HttpContext ctx,
         ChatCompletionRequest req,
         IInferenceService inferenceService,
@@ -29,7 +29,7 @@ internal static class ServerToolLoop
         // An explicit list (even an empty one) overrides the server default; a missing list takes the default.
         string[]? selection = req.StingrayTools ?? ParseList(opts.ServerToolsDefault);
         if (selection is not { Length: > 0 })
-            return false;
+            return new ServerToolOutcome.NotSelected();
 
         // The pictures the built-in image tool makes for this request go into the answer (plan 1.2), and the pictures the user
         // attached are there for the edit tool (plan 6.2). Scoped to the request.
@@ -43,11 +43,10 @@ internal static class ServerToolLoop
         }
         catch (ServerToolSelectionException ex)
         {
-            await OpenAiEndpoints.WriteBadRequestAsync(ctx, ex.Message);
-            return true;
+            return Refusal(StatusCodes.Status400BadRequest, ex.Message);
         }
         if (sources.Count == 0)
-            return false;
+            return new ServerToolOutcome.NotSelected();
 
         // Tool names the model will see: the client's own tools, then each server's tools as <server>__<tool>.
         var clientToolNames = new HashSet<string>(StringComparer.Ordinal);
@@ -68,10 +67,9 @@ internal static class ServerToolLoop
                     string exposed = ServerToolRegistry.ExposedName(source.Name, def.Name);
                     if (clientToolNames.Contains(exposed) || routes.ContainsKey(exposed))
                     {
-                        await OpenAiEndpoints.WriteBadRequestAsync(ctx,
+                        return Refusal(StatusCodes.Status400BadRequest,
                             $"The server tool '{def.Name}' from MCP server '{source.Name}' would be named '{exposed}', " +
                             "which another tool in this request already has. Rename one of them.");
-                        return true;
                     }
                     routes[exposed] = (source, def.Name);
                     serverTools.Add(new OaiTool("function", new OaiToolFunction(exposed, def.Description, def.InputSchema)));
@@ -84,19 +82,11 @@ internal static class ServerToolLoop
         }
         catch (Exception ex)
         {
-            ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(
-                JsonSerializer.Serialize(
-                    new ErrorResponse("server_error", $"Could not list the tools of MCP server '{listing}': {ex.Message}"),
-                    OpenTailStingrayJsonContext.Default.ErrorResponse),
-                ctx.RequestAborted);
-            return true;
+            return Refusal(StatusCodes.Status503ServiceUnavailable,
+                $"Could not list the tools of MCP server '{listing}': {ex.Message}", "server_error");
         }
 
         OaiTool[] runTools = [.. req.Tools ?? [], .. serverTools];
-        bool stream = req.Stream == true;
-        bool includeUsage = req.StreamOptions?.IncludeUsage == true;
         int maxSteps = Math.Max(1, opts.ToolMaxSteps);
         var messages = new List<OaiMessage>(req.Messages!);
         var trace = new List<ServerToolTraceEntry>();
@@ -109,8 +99,7 @@ internal static class ServerToolLoop
             if (status != StatusCodes.Status200OK)
             {
                 // The turn refused or failed (400, 404, 422, 503, ...): the client gets that answer unchanged.
-                await ctx.Response.Body.WriteAsync(body, ctx.RequestAborted);
-                return true;
+                return new ServerToolOutcome.Refused(status, body);
             }
 
             ChatCompletionResponse response = JsonSerializer.Deserialize(body, OpenTailStingrayJsonContext.Default.ChatCompletionResponse)
@@ -124,8 +113,7 @@ internal static class ServerToolLoop
                 && calls.All(c => c.Function?.Name is { } n && routes.ContainsKey(n));
             if (!runServerCalls)
             {
-                await WriteAnswerAsync(ctx, response, trace, usage.ToUsage(), stream, includeUsage);
-                return true;
+                return new ServerToolOutcome.Answer(response, trace, usage.ToUsage(), PicturesMade());
             }
 
             messages.Add(new OaiMessage("assistant", ContentOf(message.Content),
@@ -137,6 +125,44 @@ internal static class ServerToolLoop
             }
         }
     }
+
+    /// <summary>
+    /// The OpenAI route's entry point: runs the loop and writes its outcome in the OpenAI shape. Returns false, having written nothing,
+    /// when the request selects no server tool. Writes exactly what the route wrote before the loop was split out (plan 1.3).
+    /// </summary>
+    public static async Task<bool> TryRunAsync(
+        HttpContext ctx,
+        ChatCompletionRequest req,
+        IInferenceService inferenceService,
+        ServerMetrics metrics,
+        IOptions<OpenTailStingrayServerOptions> options)
+    {
+        ServerToolOutcome outcome = await RunAsync(ctx, req, inferenceService, metrics, options);
+        switch (outcome)
+        {
+            case ServerToolOutcome.NotSelected:
+                return false;
+            case ServerToolOutcome.Refused refused:
+                ctx.Response.StatusCode = refused.Status;
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.Body.WriteAsync(refused.Body, ctx.RequestAborted);
+                return true;
+            case ServerToolOutcome.Answer answer:
+                await WriteAnswerAsync(ctx, answer.Last, answer.Trace, answer.Usage, answer.Pictures,
+                    req.Stream == true, req.StreamOptions?.IncludeUsage == true);
+                return true;
+            default:
+                throw new InvalidOperationException("Unknown server tool outcome.");
+        }
+    }
+
+    /// <summary>A refusal with the OpenAI-shaped error body that every route's error writer uses.</summary>
+    internal static ServerToolOutcome Refusal(int status, string message, string type = "invalid_request_error") =>
+        new ServerToolOutcome.Refused(status,
+            JsonSerializer.SerializeToUtf8Bytes(new ErrorResponse(type, message), OpenTailStingrayJsonContext.Default.ErrorResponse));
+
+    /// <summary>The pictures the built-in image tool has made in the running request, as copies (the collector is disposed on return).</summary>
+    private static IReadOnlyList<byte[]> PicturesMade() => ImageAttachments.Current is { } made ? [.. made] : [];
 
     /// <summary>Server names a request selects (<c>*</c> = every configured server). Throws for a name that is not configured.</summary>
     internal static IReadOnlyList<IServerToolSource> Select(string[] names, ServerToolRegistry registry)
@@ -241,6 +267,7 @@ internal static class ServerToolLoop
         ChatCompletionResponse last,
         List<ServerToolTraceEntry> trace,
         ChatUsage usage,
+        IReadOnlyList<byte[]> pictures,
         bool stream,
         bool includeUsage)
     {
@@ -249,16 +276,16 @@ internal static class ServerToolLoop
             Usage = usage,
             StingrayToolTrace = trace.Count > 0 ? trace.ToArray() : null,
             StingraySources = OpenTail.Stingray.Server.Collections.CollectionChat.SourcesFrom(ctx),
-            StingrayImages = ImageAttachments.Current is { Count: > 0 } made
-                ? made.Select(png => new ChatImageResponse("image/png", Convert.ToBase64String(png))).ToArray()
+            StingrayImages = pictures.Count > 0
+                ? pictures.Select(png => new ChatImageResponse("image/png", Convert.ToBase64String(png))).ToArray()
                 : null,
         };
 
         if (!stream)
         {
             string json = JsonSerializer.Serialize(answer, OpenTailStingrayJsonContext.Default.ChatCompletionResponse);
-            if (answer.StingrayImages is { Length: > 0 } pictures)
-                json = WithImageParts(json, pictures);
+            if (answer.StingrayImages is { Length: > 0 } jsonPictures)
+                json = WithImageParts(json, jsonPictures);
             ctx.Response.ContentType = "application/json";
             await ctx.Response.WriteAsync(json, ctx.RequestAborted);
             return;

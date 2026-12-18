@@ -65,6 +65,11 @@ public static class AnthropicEndpoints
         req = RequestParameterValidation.ApplyAnthropicToolChoice(req);   // tool_choice none: the model is not offered the tools
         req = ApplySkills(req);
 
+        // Server tools (features plan 1.3): the loop runs the OpenAI turns, and the answer is written as Anthropic content blocks.
+        // A request that selects no server tool, or whose selection has no servers, takes the engine path below as before.
+        if (AnthropicServerTools.Selected(req, opts) && await AnthropicServerTools.TryHandleAsync(ctx, req, inferenceService, metrics, options))
+            return;
+
         // docs/032 Phase 7: resolve + acquire the requested model — but ONLY in multi-model mode.
         // Single-model mode keeps resolving IInferenceEngine/ChatTemplateRenderer directly from DI,
         // exactly as before Phase 7 existed — see OpenAiEndpoints.HandleChatCompletion's identical
@@ -883,7 +888,7 @@ public static class AnthropicEndpoints
     /// the field's presence is what most clients check. Bounded length keeps the wire
     /// payload small for long reasoning traces.
     /// </summary>
-    private static string MakeSignatureStub(string thinking)
+    internal static string MakeSignatureStub(string thinking)
     {
         // Stable hash → base64 → truncate. Deterministic in-process; not portable across runs
         // because string.GetHashCode is randomized per process — that's fine for an opaque token.
@@ -894,7 +899,7 @@ public static class AnthropicEndpoints
 
     /// <summary>Shared priority order for the streaming and non-streaming handlers: a tool call
     /// in progress always wins, then any form of budget truncation, else a natural end_turn.</summary>
-    private static string DetermineStopReason(bool hasToolCalls, bool truncatedCall, bool truncatedByMaxTokens) =>
+    internal static string DetermineStopReason(bool hasToolCalls, bool truncatedCall, bool truncatedByMaxTokens) =>
         hasToolCalls ? "tool_use"
         : truncatedCall || truncatedByMaxTokens ? "max_tokens"
         : "end_turn";
@@ -1226,7 +1231,7 @@ public static class AnthropicEndpoints
         return (messages, toolsList);
     }
 
-    private static string? ExtractTextContent(JsonElement? contentEl)
+    internal static string? ExtractTextContent(JsonElement? contentEl)
     {
         if (contentEl is null) return null;
         var el = contentEl.Value;
@@ -1293,7 +1298,9 @@ public sealed record AnthropicMessageRequest(
     string[]? StopSequences = null,
     // auto (default) and none are honoured (none drops the tools); any and tool need forced tool use, which this endpoint does not
     // support, so they are refused with a 400 (RequestParameterValidation) instead of being ignored.
-    JsonElement? ToolChoice = null);
+    JsonElement? ToolChoice = null,
+    // Server tools (features plan 1.3): server names, or "*", as on chat. The server default (STINGRAY_SERVER_TOOLS) applies when absent.
+    string[]? StingrayTools = null);
 
 public sealed record AnthropicThinking(string? Type, int? BudgetTokens);
 
@@ -1341,7 +1348,11 @@ public sealed record AContent(
     string? Signature = null,
     string? Id = null,
     string? Name = null,
-    JsonElement? Input = null);
+    JsonElement? Input = null,
+    AImageSource? Source = null);
+
+/// <summary>The source of an <c>image</c> block: base64 bytes and their media type (features plan 1.3).</summary>
+public sealed record AImageSource(string Type, string MediaType, string Data);
 
 /// <summary>Anthropic usage. As in Anthropic's API, <c>input_tokens</c> counts only the prompt tokens
 /// processed for this request; tokens reused from the engine's prefix cache are reported apart in
@@ -1377,7 +1388,8 @@ public sealed record AContentBlock(
     string? Thinking = null,
     string? Id = null,
     string? Name = null,
-    JsonElement? Input = null);
+    JsonElement? Input = null,
+    AImageSource? Source = null);
 
 public sealed record AContentBlockDeltaEvent(string Type, int Index, AContentDelta Delta);
 

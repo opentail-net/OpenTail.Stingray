@@ -45,6 +45,7 @@ namespace OpenTail.Stingray.Server;
 [JsonSerializable(typeof(AnthropicMessage[]))]
 [JsonSerializable(typeof(AnthropicMessageResponse))]
 [JsonSerializable(typeof(AContent[]))]
+[JsonSerializable(typeof(AImageSource))]
 [JsonSerializable(typeof(AUsage))]
 [JsonSerializable(typeof(AMessageStartEvent))]
 [JsonSerializable(typeof(AContentBlockStartEvent))]
