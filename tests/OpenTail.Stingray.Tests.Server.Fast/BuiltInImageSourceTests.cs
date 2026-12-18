@@ -10,10 +10,62 @@ public sealed class BuiltInImageSourceTests
     public async Task The_tool_is_offered_under_the_builtin_source_with_a_required_prompt()
     {
         var tools = await Source().ListAsync(CancellationToken.None);
-        var tool = Assert.Single(tools);
-        Assert.Equal("generate_image", tool.Name);
+        Assert.Equal(["generate_image", "edit_image"], tools.Select(t => t.Name).ToArray());
         Assert.Equal("builtin", BuiltInImageSource.SourceName);
-        Assert.Equal("prompt", tool.InputSchema.GetProperty("required")[0].GetString());
+        Assert.Equal("prompt", tools[0].InputSchema.GetProperty("required")[0].GetString());
+        Assert.Equal("prompt", tools[1].InputSchema.GetProperty("required")[0].GetString());
+    }
+
+    [Fact]
+    public async Task Editing_with_no_attached_picture_is_an_error_result_and_draws_nothing()
+    {
+        using var scope = ImageAttachments.Begin([]);
+        var text = await Source().CallAsync("edit_image", Json("{\"prompt\":\"make it night\"}"), CancellationToken.None);
+        Assert.Equal("Error: no picture is attached to edit. Ask the user to attach one.", text);
+        Assert.Empty(ImageAttachments.Current!);
+    }
+
+    [Theory]
+    [InlineData("{\"prompt\":\"x\",\"strength\":1.5}")]
+    [InlineData("{\"prompt\":\"x\",\"strength\":\"high\"}")]
+    public async Task Editing_with_a_strength_outside_0_to_1_is_an_error_result(string arguments)
+    {
+        using var scope = ImageAttachments.Begin([[1, 2, 3]]);
+        var text = await Source().CallAsync("edit_image", Json(arguments), CancellationToken.None);
+        Assert.Equal("Error: strength must be a number from 0 to 1.", text);
+    }
+
+    [Fact]
+    public async Task Editing_with_an_attached_picture_that_is_not_an_image_is_an_error_result()
+    {
+        using var scope = ImageAttachments.Begin([System.Text.Encoding.ASCII.GetBytes("not an image")]);
+        var text = await Source().CallAsync("edit_image", Json("{\"prompt\":\"make it night\"}"), CancellationToken.None);
+        Assert.Equal("Error: the attached picture could not be read.", text);
+    }
+
+    [Fact]
+    public void Input_pictures_are_the_image_parts_of_the_request_decoded_from_their_data_urls()
+    {
+        byte[] picture = [0x89, 0x50, 0x4E, 0x47, 9, 8, 7];
+        string encoded = Convert.ToBase64String(picture);
+        var parts = Json(
+            "[{\"type\":\"text\",\"text\":\"make it night\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64," + encoded + "\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/remote.png\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,%%%not-base64\"}}]");
+        var messages = new[] { new OaiMessage("user", parts) };
+
+        var pictures = ServerToolLoop.InputImages(messages);
+
+        Assert.Equal([picture], pictures);
+    }
+
+    [Fact]
+    public void A_request_without_picture_parts_has_no_input_pictures()
+    {
+        var messages = new[] { new OaiMessage("user", Json("\"just text\"")) };
+        Assert.Empty(ServerToolLoop.InputImages(messages));
+        Assert.Empty(ServerToolLoop.InputImages(null));
     }
 
     [Fact]

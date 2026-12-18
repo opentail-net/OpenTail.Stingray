@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OpenTail.Stingray.Vision;
 
 namespace OpenTail.Stingray.Server;
 
@@ -34,12 +35,27 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
 
     public string Name => SourceName;
 
+    /// <summary>The tool that changes a picture the user attached (features plan 6.2).</summary>
+    public const string EditToolName = "edit_image";
+
+    private static readonly JsonElement s_editSchema = JsonDocument.Parse("""
+        {"type":"object","properties":{
+          "prompt":{"type":"string","description":"What to change in the attached picture, for example: make it night, with the street lamps on."},
+          "strength":{"type":"number","description":"How far the picture may change, from 0 (hardly) to 1 (a new picture). Default 0.75."}},
+          "required":["prompt"]}
+        """).RootElement.Clone();
+
     public Task<IReadOnlyList<ServerToolDefinition>> ListAsync(CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<ServerToolDefinition>>(
-            [new ServerToolDefinition(ToolName, "Draws one picture from a text prompt. The picture is shown to the user.", s_schema)]);
+        [
+            new ServerToolDefinition(ToolName, "Draws one picture from a text prompt. The picture is shown to the user.", s_schema),
+            new ServerToolDefinition(EditToolName,
+                "Changes the picture the user attached, under the prompt. Use it when the user asks for a change to their picture.", s_editSchema),
+        ]);
 
     public async Task<string> CallAsync(string tool, JsonElement arguments, CancellationToken ct)
     {
+        if (tool == EditToolName) return await EditAttachedAsync(arguments, ct);
         if (tool != ToolName) return "Error: unknown tool '" + tool + "'.";
 
         string prompt = arguments.TryGetProperty("prompt", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
@@ -56,6 +72,48 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         if (collected is null) return $"image generated, {width}x{height}";
         collected.AddRange(pictures);
         return $"image {collected.Count} generated, {width}x{height}";
+    }
+
+    /// <summary>
+    /// Edits the picture the user attached: the first one in the request, read at its own size, under the prompt. The edited
+    /// picture goes to the answer like a generated one (features plan 6.2).
+    /// </summary>
+    private async Task<string> EditAttachedAsync(JsonElement arguments, CancellationToken ct)
+    {
+        string prompt = arguments.TryGetProperty("prompt", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
+        if (prompt.Trim().Length == 0) return "Error: prompt is required.";
+
+        float strength = 0.75f;
+        if (arguments.TryGetProperty("strength", out var s))
+        {
+            if (s.ValueKind != JsonValueKind.Number || !s.TryGetSingle(out strength) || strength < 0f || strength > 1f)
+                return "Error: strength must be a number from 0 to 1.";
+        }
+
+        var attached = ImageAttachments.Input;
+        if (attached.Count == 0) return "Error: no picture is attached to edit. Ask the user to attach one.";
+
+        byte[] rgb;
+        int width;
+        int height;
+        try
+        {
+            using var stream = new MemoryStream(attached[0]);
+            rgb = OpenTail.Stingray.Vision.ImageIO.LoadRgb(stream, out width, out height);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return "Error: the attached picture could not be read.";
+        }
+        if (width < 256 || height < 256 || width > 1536 || height > 1536 || width % 64 != 0 || height % 64 != 0)
+            return $"Error: the attached picture must be 256 to 1536 pixels on each side, each a multiple of 64 (got {width}x{height}).";
+
+        // No image model, or a family that cannot edit: throws, and the tool loop turns that into the tool's error result.
+        byte[] edited = await images.EditAsync(prompt, rgb, width, height, strength, -1, -1, -1f, ct);
+        var collected = ImageAttachments.Current;
+        if (collected is null) return $"image edited, {width}x{height}";
+        collected.Add(edited);
+        return $"image {collected.Count} edited, {width}x{height}";
     }
 
     /// <summary>Reads <c>size</c> as <c>WIDTHxHEIGHT</c>; absent means 512x512.</summary>
@@ -94,19 +152,27 @@ public sealed record ChatImageResponse(
 public static class ImageAttachments
 {
     private static readonly AsyncLocal<List<byte[]>?> s_current = new();
+    private static readonly AsyncLocal<List<byte[]>?> s_input = new();
 
     /// <summary>The pictures collected for the running request, or null outside a request that collects them.</summary>
     public static List<byte[]>? Current => s_current.Value;
 
-    /// <summary>Starts collecting for the running request. Disposing restores whatever was collecting before.</summary>
-    public static IDisposable Begin()
+    /// <summary>The pictures the request's user attached (PNG or JPEG bytes), for the edit tool. Empty when none.</summary>
+    public static IReadOnlyList<byte[]> Input => s_input.Value ?? [];
+
+    /// <summary>
+    /// Starts collecting for the running request, with the pictures the user attached. Disposing restores whatever was collecting before.
+    /// </summary>
+    public static IDisposable Begin(IEnumerable<byte[]>? input = null)
     {
-        var previous = s_current.Value;
+        var previousCurrent = s_current.Value;
+        var previousInput = s_input.Value;
         s_current.Value = [];
-        return new Scope(previous);
+        s_input.Value = input is null ? null : [.. input];
+        return new Scope(previousCurrent, previousInput);
     }
 
-    private sealed class Scope(List<byte[]>? previous) : IDisposable
+    private sealed class Scope(List<byte[]>? previousCurrent, List<byte[]>? previousInput) : IDisposable
     {
         private bool _disposed;
 
@@ -114,7 +180,8 @@ public static class ImageAttachments
         {
             if (_disposed) return;
             _disposed = true;
-            s_current.Value = previous;
+            s_current.Value = previousCurrent;
+            s_input.Value = previousInput;
         }
     }
 }

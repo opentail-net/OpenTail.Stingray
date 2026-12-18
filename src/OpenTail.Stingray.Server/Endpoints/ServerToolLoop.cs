@@ -31,8 +31,9 @@ internal static class ServerToolLoop
         if (selection is not { Length: > 0 })
             return false;
 
-        // The pictures the built-in image tool makes for this request go into the answer (plan 1.2). Scoped to the request.
-        using var pictures = ImageAttachments.Begin();
+        // The pictures the built-in image tool makes for this request go into the answer (plan 1.2), and the pictures the user
+        // attached are there for the edit tool (plan 6.2). Scoped to the request.
+        using var pictures = ImageAttachments.Begin(InputImages(req.Messages));
 
         var registry = ctx.RequestServices.GetRequiredService<ServerToolRegistry>();
         IReadOnlyList<IServerToolSource> sources;
@@ -286,6 +287,38 @@ internal static class ServerToolLoop
         }
         await ctx.Response.WriteAsync("data: [DONE]\n\n", ctx.RequestAborted);
         await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+    }
+
+    /// <summary>
+    /// The pictures in the request's messages: each <c>image_url</c> content part whose URL is a base64 data URL, decoded to its bytes.
+    /// Other URLs are not fetched (the server does not fetch remote content). Plan 6.2.
+    /// </summary>
+    internal static List<byte[]> InputImages(OaiMessage[]? messages)
+    {
+        var pictures = new List<byte[]>();
+        if (messages is null) return pictures;
+        foreach (var message in messages)
+        {
+            if (message.Content is not { ValueKind: JsonValueKind.Array } parts) continue;
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("type", out var type) || type.GetString() != "image_url"
+                    || !part.TryGetProperty("image_url", out var image) || !image.TryGetProperty("url", out var url) || url.GetString() is not { } text
+                    || !text.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int comma = text.IndexOf(',');
+                if (comma < 0) continue;
+                try
+                {
+                    pictures.Add(Convert.FromBase64String(text[(comma + 1)..]));
+                }
+                catch (FormatException)
+                {
+                    // A malformed data URL is not a picture; the model is not shown it.
+                }
+            }
+        }
+        return pictures;
     }
 
     /// <summary>

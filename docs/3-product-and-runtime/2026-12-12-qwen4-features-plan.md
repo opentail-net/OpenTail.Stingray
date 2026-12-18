@@ -438,6 +438,22 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     3 of 3 (unit variance; the start-sigma blend; the text-to-image noise is scaled, so it must not reach the blend).
 - [ ] 6.2 In chat (with 1): when the user attaches an image and asks for a change, Qwen4 (vision) writes the edit prompt
   and calls `edit_image`, which the server runs like `generate_image`.
+  - **Built 2026-12-18:** the built-in source offers `builtin__edit_image` (prompt, strength 0 to 1, default 0.75) beside
+    `generate_image` when an image model is set. The request's attached pictures (its `image_url` data URLs) are collected
+    per request (`ImageAttachments.Input`, decoded by `ServerToolLoop.InputImages`); the tool edits the first one at its own
+    size (256 to 1536, multiples of 64) with the 6.1 route's code, and the edit goes to the answer's content parts.
+  - **Vision works:** one still picture in a chat turn, Qwen4 describes it correctly (the bicycle and the brick wall;
+    `live-6-2-vision.log`, 40 s).
+  - **Live, 2026-12-18 (`live-6-2-explicit.log`, `draw-edit-tool.png`):** with the instruction naming the tool, Qwen4 called
+    `builtin__edit_image` with "make this picture look like night, with the street lamps on"; the edit took 86.5 s; the answer
+    is text plus one image part, and the reply describes the night scene. **The picture kept no bicycle** at the default
+    strength of 0.75, which is a strong edit. The model did not pass a strength.
+  - **Not yet:** 0 of 1 unprompted attempts called the tool. With the request "make this picture look like night ... Use the
+    tool", Qwen4 answered in text and invented a stock-photo link (`live-6-2-raw.log`, `raw-response.json`). The item stays open
+    until the model calls the tool on its own.
+  - **Limits:** the input picture has to reach the default engine (vision in batching mode is refused, 7.6), so this runs
+    without `STINGRAY_MAX_BATCH`. Tests: `BuiltInImageSourceTests` 17 of 17 (the edit tool's refusals; the input picture
+    extraction), `Tests.Server.Fast` 894 total, 0 failed, 2 skipped.
 - [x] 6.3 Tests: route contract tests; live: a photo plus "make it night", record time and result.
   - **Done 2026-12-18:** the route contract tests (6.1) and the live run (84 s, the result as recorded under 6.1). The
     "night" result is weak at strength 0.4 and absent at 0.6; the item asks for the result, and that is what is recorded.
