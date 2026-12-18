@@ -99,7 +99,8 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
 
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
-        var pcm = Synthesize(request.Text, seed: request.Seed ?? -1);
+        // Parler's voice is its caption (Instructions). Null keeps DefaultDescription. Voice is not read here: its default name would be a caption.
+        var pcm = Synthesize(request.Text, request.Instructions, seed: request.Seed ?? -1);
         var result = new AudioGenerationResult(pcm, DefaultSampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
@@ -109,7 +110,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
     }
 
     public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, System.Threading.CancellationToken ct = default)
-        => SynthesizeStreamAsync(request.Text, request.Voice ?? DefaultDescription, ct: ct);
+        => SynthesizeStreamAsync(request.Text, request.Instructions, ct: ct);
 
     public ParlerFullPipeline(string tokenizerJsonPath, SafetensorsLoader loader, IDisposable? ownedLoader = null, IComputeBackend? backend = null)
     {

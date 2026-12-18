@@ -1,19 +1,19 @@
-namespace OpenTail.Stingray.Cli;
+namespace OpenTail.Stingray.Audio;
 
 /// <summary>
 /// The TTS engines <c>stingray tts</c> can drive: one list shared by the <c>--engine</c> help text and the
 /// unknown-engine error (they had drifted: the help named 5 engines while the code accepted 12), the accepted
 /// aliases, and which engines have a sampling step that <c>--seed</c> controls.
 /// </summary>
-internal static class TtsEngines
+public static class TtsEngines
 {
     /// <summary>Canonical engine names in help-text order.</summary>
-    public const string Names = "kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts";
+    public const string Names = "kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice";
 
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["kokoro"] = "kokoro",
-        ["piper"] = "piper",
+        ["kokoro"] = "kokoro", ["kokoro-82m"] = "kokoro",
+        ["piper"] = "piper", ["piper-lessac"] = "piper",
         ["f5"] = "f5tts", ["f5tts"] = "f5tts", ["f5-tts"] = "f5tts",
         ["chatterbox"] = "chatterbox", ["chatterbox-turbo"] = "chatterbox",
         ["melo"] = "melo", ["melotts"] = "melo",
@@ -24,13 +24,14 @@ internal static class TtsEngines
         ["orpheus"] = "orpheus", ["orpheus-tts"] = "orpheus", ["orpheustts"] = "orpheus",
         ["mms"] = "mms", ["mms-tts"] = "mms", ["mmstts"] = "mms",
         ["xtts"] = "xtts", ["xtts-v2"] = "xtts", ["xttsv2"] = "xtts",
+        ["omnivoice"] = "omnivoice", ["omni"] = "omnivoice", ["k2-omnivoice"] = "omnivoice",
     };
 
     /// <summary>The canonical engine name for an accepted spelling, or null if unknown.</summary>
     public static string? Canonical(string name) => Aliases.TryGetValue(name.Trim(), out var c) ? c : null;
 
     /// <summary>Whether <c>--seed</c> changes this engine's output (the engine has a sampling step wired to <c>AudioGenerationRequest.Seed</c>).</summary>
-    public static bool HonorsSeed(string canonical) => canonical is "fishspeech" or "parler" or "qwentts" or "xtts" or "mms" or "cosyvoice";
+    public static bool HonorsSeed(string canonical) => canonical is "fishspeech" or "parler" or "qwentts" or "xtts" or "mms" or "cosyvoice" or "omnivoice";
 
     /// <summary>Every canonical name (without the "(default)" annotation), for tests and tooling.</summary>
     public static IReadOnlyList<string> CanonicalNames { get; } = Aliases.Values.Distinct().ToList();

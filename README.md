@@ -160,6 +160,10 @@ On the test machine below (measured 2026-10-11), the voice generated 2.7 seconds
 seconds, and Whisper transcribed it back word for word. Short sentences with ordinary words come back
 exactly; proper nouns and brand names often do not (it heard "OpenTail Stingray" as "Benail Tina").
 
+### Voices, cloning and steering
+
+Checked on 2026-12-18: Whisper transcribes each output back to the sentence. Kokoro (`af_heart`), F5-TTS and OmniVoice came back exact. Chatterbox (`resemble_default`) came back exact. Orpheus (`tara`) and MeloTTS (`EN-US`) came back with word errors. Voice cloning from your own recording: F5-TTS takes a short reference clip and its exact transcript, as `--ref-audio` and `--ref-text` on the CLI, or `reference_audio` and `reference_text` on the server. The server's `GET /v1/audio/engines` lists what each engine takes. The per-engine table, the controls, what does not work yet (CosyVoice 2 is refused, Parler is unverified), and the popular models we do not cover are in [docs/reference/tts-voices-and-controls.md](docs/reference/tts-voices-and-controls.md).
+
 ## Serve an OpenAI-compatible API
 
 Add `OpenTail.Stingray.Server` to an ASP.NET project, and existing OpenAI clients can talk to a
@@ -278,8 +282,7 @@ levels of polish:
   architectures, on CPU, Vulkan or CUDA. Tool calling, JSON-schema constrained output, speculative
   decoding. How each family works: [model architecture cards](docs/models/README.md).
 - **Vision**: images in, text out. Gemma, Qwen-VL, LLaVA, Pixtral, InternVL, OCR models such as dots.ocr. How it works: [vision card](docs/models/multimodal-vision.md).
-- **Speech**: text-to-speech engines including Kokoro, XTTS-v2 (voice cloning), Qwen3-TTS, Fish
-  Speech and Chatterbox; speech recognition with Whisper, Parakeet and Qwen3-ASR. How it works: [audio card](docs/models/audio-pipelines.md).
+- **Speech**: text-to-speech engines that ran here: Kokoro, F5-TTS (voice cloning from a reference clip), OmniVoice, Chatterbox, Orpheus and MeloTTS; speech recognition with Whisper, Parakeet and Qwen3-ASR. Which engines are checked, and how: [voices and controls](docs/reference/tts-voices-and-controls.md) and the [audio card](docs/models/audio-pipelines.md).
 - **Music and sound effects**: ACE-Step 1.5, Stable Audio 3 (music and SFX), MiniMax-Music3 (with vocals), MusicGen and AudioGen. From C# today; no command-line entry yet. **Listen to real clips in [docs/audio-samples](docs/audio-samples/README.md).**
 - **Image and video generation**: FLUX.1 / FLUX.2, Stable Diffusion 1.5 / XL / 3.5, Z-Image-Turbo, Qwen Image, Wan, LTX-Video,
   HunyuanVideo. These need several model files each; a guided setup is on the way. See the [image and video samples](docs/diffusion-samples/README.md); how it works: [diffusion card](docs/models/diffusion-pipelines.md).

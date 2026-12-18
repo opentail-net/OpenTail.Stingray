@@ -8,6 +8,8 @@ using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.Whisper;
 using Microsoft.Extensions.DependencyInjection;
 using OpenTail.Stingray.Core.Catalog;
+using OpenTail.Stingray.Server.Speech;
+using static OpenTail.Stingray.Server.Endpoints.SpeechRoute;
 
 namespace OpenTail.Stingray.Server.Endpoints;
 
@@ -56,59 +58,92 @@ public static class OpenAiAudioEndpoints
                 return;
             }
 
-            string voice = string.IsNullOrWhiteSpace(req.Voice) ? "af_heart" : req.Voice;
             if (RequestParameterValidation.ValidateSpeechSpeed(req.Speed) is { } speedError)
             {
-                ctx.Response.StatusCode = 400;
-                ctx.Response.ContentType = "application/json";
-                await ctx.Response.WriteAsync(
-                    JsonSerializer.Serialize(new ErrorResponse("invalid_request_error", speedError), OpenTailStingrayJsonContext.Default.ErrorResponse),
-                    ctx.RequestAborted);
+                await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error", speedError);
                 return;
             }
             float speed = req.Speed;
 
-            bool isMelo = req.Model != null && req.Model.Contains("melo", StringComparison.OrdinalIgnoreCase);
-            bool isChatterbox = req.Model != null && req.Model.Contains("chatter", StringComparison.OrdinalIgnoreCase);
-            bool isF5 = req.Model != null && req.Model.Contains("f5", StringComparison.OrdinalIgnoreCase);
-            bool isPiper = req.Model != null && (req.Model.Contains("piper", StringComparison.OrdinalIgnoreCase) || req.Model.Contains("vits", StringComparison.OrdinalIgnoreCase));
-
-            // Kokoro is opened with its installed model and voice (KokoroSpeech): a bare KokoroPipeline() speaks garbled audio.
-            ITextToSpeechPipeline pipeline;
-            try
+            // The engine is named by 'model': an engine name, a catalog id, or an OpenAI default name. An unknown name is refused; before
+            // this, a substring check sent any unmatched name to Kokoro (features plan 8.x).
+            string requested = string.IsNullOrWhiteSpace(req.Model) || IsOpenAiDefaultSpeechModel(req.Model) ? "kokoro" : req.Model;
+            string? engine = TtsEngines.Canonical(requested);
+            if (engine is null)
             {
-                pipeline = isMelo
-                    ? new MeloPipeline()
-                    : (isChatterbox
-                        ? new ChatterboxPipeline()
-                        : (isF5
-                            ? new F5TtsPipeline()
-                            : (isPiper ? new PiperPipeline() : KokoroSpeech.Open(voice))));
-            }
-            catch (SpeechModelUnavailableException ex)
-            {
-                ctx.Response.StatusCode = 503;
-                ctx.Response.ContentType = "application/json";
-                await ctx.Response.WriteAsync(
-                    JsonSerializer.Serialize(new ErrorResponse("model_not_installed", ex.Message), OpenTailStingrayJsonContext.Default.ErrorResponse),
-                    ctx.RequestAborted);
+                await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error",
+                    $"Unknown speech model '{req.Model}'. Served speech models: {TtsEngines.Names}.");
                 return;
             }
+            if (SpeechRefusal(engine, TtsEngineCatalog.For(engine), req) is { } refusal)
+            {
+                await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error", refusal);
+                return;
+            }
+            string? voice = string.IsNullOrWhiteSpace(req.Voice) ? DefaultVoice(engine) : req.Voice;
 
             byte[] wavBytes;
-
-            using (pipeline)
+            if (engine == "kokoro")
             {
-                var audioReq = new AudioGenerationRequest
+                // Kokoro is opened with its installed model and voice (KokoroSpeech): a bare KokoroPipeline() speaks garbled audio.
+                ITextToSpeechPipeline pipeline;
+                try
                 {
-                    Text = req.Input,
-                    Voice = voice,
-                    Speed = speed
-                };
-
-                var result = pipeline.Generate(audioReq);
-                wavBytes = result.ToWavBytes();
-                ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = result.Duration.TotalSeconds; // output audio, for opentail.audio.* metrics
+                    pipeline = KokoroSpeech.Open(voice ?? "af_heart");
+                }
+                catch (SpeechModelUnavailableException ex)
+                {
+                    await WriteSpeechErrorAsync(ctx, 503, "model_not_installed", ex.Message);
+                    return;
+                }
+                using (pipeline)
+                {
+                    wavBytes = GenerateWav(pipeline, new AudioGenerationRequest { Text = req.Input, Voice = voice ?? "af_heart", Speed = speed, Seed = req.Seed }, ctx);
+                }
+            }
+            else
+            {
+                // Every other engine is loaded from its configured checkpoint (its checkpoint variable, see ServerEnvironmentOverrides.TtsVariables), and held for this one generation.
+                string? referencePath = null;
+                if (req.ReferenceAudio is not null)
+                {
+                    try
+                    {
+                        referencePath = Path.Combine(Path.GetTempPath(), "stingray-ref-" + Guid.NewGuid().ToString("N") + ".wav");
+                        await File.WriteAllBytesAsync(referencePath, Convert.FromBase64String(req.ReferenceAudio), ctx.RequestAborted);
+                    }
+                    catch (FormatException)
+                    {
+                        await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error", "'reference_audio' must be base64-encoded WAV bytes.");
+                        return;
+                    }
+                }
+                try
+                {
+                    var registry = ctx.RequestServices.GetRequiredService<TtsEngineRegistry>();
+                    using TtsEngineLease lease = registry.Acquire(engine);
+                    wavBytes = GenerateWav(lease.Pipeline, new AudioGenerationRequest
+                    {
+                        Text = req.Input,
+                        // Parler's voice text is its caption (Instructions), so Voice stays empty for it.
+                        Voice = engine == "parler" ? "" : voice ?? "",
+                        Speed = speed,
+                        Seed = req.Seed,
+                        // Parler's voice is its caption: 'instructions' when given, else the voice text.
+                        Instructions = engine == "parler" ? (req.Instructions ?? req.Voice) : null,
+                        ReferenceAudioPath = referencePath,
+                        ReferenceText = req.ReferenceText,
+                    }, ctx);
+                }
+                catch (SpeechModelUnavailableException ex)
+                {
+                    await WriteSpeechErrorAsync(ctx, 503, "model_not_installed", ex.Message);
+                    return;
+                }
+                finally
+                {
+                    if (referencePath is not null && File.Exists(referencePath)) File.Delete(referencePath);
+                }
             }
 
             ctx.Response.StatusCode = 200;
@@ -116,6 +151,10 @@ public static class OpenAiAudioEndpoints
             ctx.Response.Headers.ContentLength = wavBytes.Length;
             await ctx.Response.Body.WriteAsync(wavBytes, ctx.RequestAborted);
         }).WithOperationMetrics("speech", "openai.audio_speech");
+
+        // The speech engines, what each one takes (voice, cloning, steering), and whether its checkpoint is configured and present.
+        app.MapGet("/v1/audio/engines", (TtsEngineRegistry registry) =>
+            Results.Json(DescribeEngines(registry), OpenTailStingrayJsonContext.Default.SpeechEngineInfoArray));
 
         // 2. Speech-to-Text (ASR) Transcriptions Endpoint
         app.MapPost("/v1/audio/transcriptions", async (HttpContext ctx) =>
@@ -467,6 +506,22 @@ public sealed record SpeechRequest
 
     [JsonPropertyName("speed")]
     public float Speed { get; init; } = 1.0f;
+
+    /// <summary>Free-text steering for engines that take a caption (Parler-TTS). Refused by the others.</summary>
+    [JsonPropertyName("instructions")]
+    public string? Instructions { get; init; }
+
+    /// <summary>A WAV reference clip, base64-encoded, for voice cloning (F5-TTS, XTTS-v2, CosyVoice). Refused by the others.</summary>
+    [JsonPropertyName("reference_audio")]
+    public string? ReferenceAudio { get; init; }
+
+    /// <summary>The exact transcript of <see cref="ReferenceAudio"/>. F5-TTS needs it.</summary>
+    [JsonPropertyName("reference_text")]
+    public string? ReferenceText { get; init; }
+
+    /// <summary>Seed for the engines that sample. Refused by the others.</summary>
+    [JsonPropertyName("seed")]
+    public int? Seed { get; init; }
 }
 
 public sealed record TranscriptionResponse

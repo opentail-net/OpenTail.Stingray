@@ -53,6 +53,28 @@ public sealed class ServerEnvironmentOverridesTests
     }
 
     [Fact]
+    public void Apply_EverySpeechEngineFromTheCatalog_HasItsOwnModelAndAuxiliaryVariables()
+    {
+        // The override list is written out by hand (each name in full, for the inventory check). This keeps it in step with
+        // the engine catalog: a new engine without its two variables fails here.
+        Assert.Equal(OpenTail.Stingray.Audio.TtsEngines.CanonicalNames.Where(e => e != "kokoro").OrderBy(e => e),
+            ServerEnvironmentOverrides.TtsVariables.Keys.OrderBy(e => e));
+        foreach (string engine in OpenTail.Stingray.Audio.TtsEngines.CanonicalNames.Where(e => e != "kokoro"))
+        {
+            (string model, string aux) = ServerEnvironmentOverrides.TtsVariables[engine];
+            Assert.Equal("STINGRAY_TTS_" + engine.ToUpperInvariant(), model);
+            Assert.Equal(model + "_AUX", aux);
+            var options = new OpenTailStingrayServerOptions();
+
+            ServerEnvironmentOverrides.Apply(options, name => name == model ? "/checkpoints/model.gguf"
+                : name == aux ? "/checkpoints/aux.file" : null);
+
+            Assert.Equal("/checkpoints/model.gguf", options.TtsModelPaths[engine]);
+            Assert.Equal("/checkpoints/aux.file", options.TtsAuxiliaryPaths[engine]);
+        }
+    }
+
+    [Fact]
     public void Receipt_SortsNamesAndDoesNotExposeValues()
     {
         var receipt = new ServerEnvironmentOverrideReceipt();

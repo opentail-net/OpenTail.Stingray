@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio;
 namespace OpenTail.Stingray.Tests.Cli;
 
 public sealed class TtsEnginesTests

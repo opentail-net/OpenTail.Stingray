@@ -1,0 +1,97 @@
+# Text to speech: voices, cloning and steering (checked 2026-12-18)
+
+Where each speech engine stands, what it can be told to do, and what is still missing. Everything marked **verified** was
+transcribed back by Whisper (`whisper-base`, the project's own speech recognition) from a file this build produced on
+2026-12-18, against the sentence "Hello there, this is a short test of speech synthesis." Whisper-base is small, so a
+word error may be its mistake and not the speech's. **Unverified** means the code exists but no run here produced usable speech.
+
+## Using it
+
+Server: `POST /v1/audio/speech` picks the engine with `model` (an engine name such as `f5tts`, or a catalog id). `GET
+/v1/audio/engines` lists every engine with what it takes and whether its checkpoint is configured. An engine loads from
+`STINGRAY_TTS_<ENGINE>` (the checkpoint path) and `STINGRAY_TTS_<ENGINE>_AUX` (an optional companion, such as a vocab or
+tokenizer file). Kokoro loads its installed model from the model home instead. On the server, a control an engine does not
+use is refused with a 400 that names it. The CLI passes its controls on, and an engine may ignore one it does not use.
+
+CLI: `stingray tts -e <engine> -m <checkpoint> -t "text" -o out.wav`, with `-v` (voice), `-s` (speed), `--seed`, `--ref-audio`
+and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech).
+
+## Engines
+
+| Engine | Checkpoint here | Status | Voices | Steering | Cloning |
+|---|---|---|---|---|---|
+| Kokoro-82M | yes (model home) | **verified**, exact, via CLI and server | `af_heart` (installed pack). Other packs need `kokoro-voice-<name>.gguf` beside the model | speed | no |
+| F5-TTS | `f5tts_base.safetensors` | **verified**, exact, cloned from a reference clip (server and CLI) | none: the reference clip is the voice | speed | **yes**: a reference clip and its exact transcript (the clip's length limits are not checked here) |
+| OmniVoice (k2-fsa) | folder `omnivoice/` (3.2 GB) | **verified**, exact: via the CLI (no instruction) and via the server (with an instruction) | none | `instructions` (the style caption; the CLI sends `-v` as it), seed. The length is estimated from the text, so speed scales it | not wired yet |
+| Chatterbox-Turbo | `chatterbox-turbo-t3-q4_k.gguf` | **verified**, exact (preset voice) | `resemble_default` | none in this port (no speed, no exaggeration control in the source) | not wired in this port |
+| Orpheus 3B (0.1 ft) | `orpheus-3b-0.1-ft.Q4_K_M.gguf` | **verified**, with word errors in two runs ("this is" came back as "Mrs.") | `tara` (default). Other names are in third-party docs only | the catalog notes that emotion tags such as `<laugh>` in the text pass through to the model; not tested here | no |
+| MeloTTS | `melotts-zh_en.onnx` | **verified** with word errors (two runs) | `EN-US` (default); `EN-BR`, `ZH` per the CLI help; only `EN-US` tried | speed | no |
+| Piper | not on this machine | verified by ear on 2026-09-03; route answers 503 when unconfigured | the model is the voice | speed | no |
+| Parler-TTS mini v1 | `parler-tts-mini-v1-Q8_0.gguf` + tokenizer | **unverified**: audible output (44.1 kHz, RMS 0.146) that Whisper-base transcribes as `[Music]` | the caption (`instructions`, which the CLI sends as `-v` when given) | caption, seed | no |
+| CosyVoice 3 | not on this machine | unverified | none | seed | reference clip |
+| CosyVoice 2 (`.safetensors`) | present | **refused**: its LLM, flow and vocoder are not loaded from the file, so it returned a fixed-length placeholder. Refused until wired | | | |
+| FishSpeech S2-Pro | `s2-pro-q4_k_m.gguf` | needs its tokenizer folder (`--tokenizer`); not run | none | seed | not wired here |
+| XTTS-v2 | not on this machine | unverified | none | seed | reference clip (required) |
+| Qwen3-TTS | not on this machine | unverified | named speakers and voice design not wired | seed | not wired here (the docs describe speaker cloning; not checked here) |
+| MMS-TTS | not on this machine | unverified | one voice per language | speed, seed | no |
+
+Present on disk and in the code but **not reachable from the CLI or the server** (no speech adapter yet): Higgs Audio,
+MOSS-TTS-Nano, NeuTTS, VibeVoice TTS, VoxCPM2 and PersonaPlex.
+
+## Cloning your own voice
+
+Use F5-TTS: record a short, clean clip of your own voice, write down the exact words you said, and send both. The length
+limits for the clip are not checked here. Only clone a voice you own or have permission to use.
+
+```bash
+# CLI
+stingray tts -e f5tts -m F:\_models\f5tts_base.safetensors --ref-audio my-voice.wav --ref-text "the exact words I said" -t "Text to say" -o out.wav
+```
+
+```bash
+# Server (STINGRAY_TTS_F5TTS set to the checkpoint; STINGRAY_TTS_F5TTS_AUX optional, the vocab file); reference_audio is base64 WAV
+curl -s http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
+  -d "{\"model\":\"f5tts\",\"input\":\"Text to say\",\"reference_audio\":\"$(base64 -w0 my-voice.wav)\",\"reference_text\":\"the exact words I said\"}" -o out.wav
+```
+
+The reference clip is also not kept: the server writes it to a temporary file for the one request and deletes it afterwards.
+
+## Popular models we do not cover
+
+Popularity comes from secondary aggregator pages with mixed dates, so treat these figures as rough. Each row is checked against
+this repository's source: "no code" means no mention in `src/`.
+
+| Model | Why it matters | In the code? | Sources |
+|---|---|---|---|
+| Voxtral-4B-TTS (Mistral, March 2026) | a new open TTS from a major lab; the repo has Voxtral Realtime (speech recognition) only | no code | [mistralai/Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) (listed by an aggregator) |
+| Sesame CSM-1B | among the most downloaded TTS repositories (about 249k in one snapshot); gated, so it needs a Hugging Face login | no code | [sesame/csm-1b](https://huggingface.co/sesame/csm-1b) |
+| IndexTTS2 | emotion and speaker identity controlled separately; a 2025 release, AAAI 2026 | no code (old plans only) | [arXiv 2506.21619](https://arxiv.org/html/2506.21619v1) |
+| Zonos (Zyphra) | named as an open TTS with voice cloning in the 2026-12-18 searches; its popularity is not checked | no code (llama.cpp survey only) | searched 2026-12-18; no source fetched |
+| Kyutai TTS, Spark-TTS, OuteTTS, LLaSA, MaskGCT, Bark | named as open TTS families in the 2026-12-18 searches; their popularity is not checked | no code | searched 2026-12-18; no source fetched |
+
+Covered in code but not on this machine: XTTS-v2 (the most downloaded voice-cloning TTS in the same lists), and Qwen3-TTS
+CustomVoice (about 2.36M downloads in one snapshot). Their speakers and voice design are not wired.
+
+## What was fixed on 2026-12-18
+
+- The server's `/v1/audio/speech` returned placeholder audio, with a 200, for Piper, MeloTTS, Chatterbox and F5-TTS: those
+  pipelines were built with no weights, and Whisper heard crickets or `[BLANK_AUDIO]`. Each engine now loads from its configured
+  checkpoint, and returns a 503 naming the variable when none is set. Confirmed live before and after.
+- An unknown `model` was matched by substring and sent to Kokoro. It is now a 400 that lists the served names.
+- The CLI's default Kokoro looked for its voice in a relative folder, found none, and spoke garbled audio. It now uses the model
+  folder. Confirmed by transcription.
+- Parler's CLI voice was ignored: its non-streamed path always used its default caption. The caption now goes through
+  `instructions`.
+- The CLI's `-v` defaulted to `af_heart`, so Parler was captioned with that name whenever `-v` was left out. `-v` is now
+  sent only when given, and it is the caption for Parler and OmniVoice.
+- CosyVoice 2 returned fixed-length placeholder audio. It is refused with the reason.
+- OmniVoice was in the code but reachable from no entry point. It is now a speech engine (CLI and server).
+- The CLI's `--tokenizer` option supplies Parler's and FishSpeech's companion file.
+
+## Open
+
+- Parler: find out whether its audio is speech that Whisper-base cannot hear, or music. A larger speech recogniser would settle it.
+- FishSpeech: its tokenizer folder is not on this machine.
+- Chatterbox: its exaggeration and cfg controls are not in this port.
+- OmniVoice: the length estimate is a text-length rule, not the reference's duration rule; voice cloning from a clip is not wired.
+- Higgs, MOSS, NeuTTS, VibeVoice, VoxCPM2 and PersonaPlex need speech adapters to reach the server.

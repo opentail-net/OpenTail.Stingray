@@ -106,6 +106,17 @@ public sealed class OpenTailStingrayServerOptions
     public string? ImageModelPath { get; set; }
 
     /// <summary>
+    /// The checkpoint of each speech engine the server loads from a path (its checkpoint variable, see <c>ServerEnvironmentOverrides.TtsVariables</c>; features plan 8.x). Kokoro is not
+    /// here: it loads its installed model from the model home.
+    /// </summary>
+    public Dictionary<string, string> TtsModelPaths { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The companion path of a speech engine (its companion variable, see <c>ServerEnvironmentOverrides.TtsVariables</c>): the Parler and FishSpeech tokenizer, or the F5 vocabulary.
+    /// </summary>
+    public Dictionary<string, string> TtsAuxiliaryPaths { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Optional path to a DSpark draft head — model.safetensors, or its directory with
     /// config.json alongside (docs/dspark-plan.md, PR #413 Phase 6). Set via this
     /// property or the <c>STINGRAY_DSPARK_MODEL</c> environment variable. When set, greedy

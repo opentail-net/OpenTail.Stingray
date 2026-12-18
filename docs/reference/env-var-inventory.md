@@ -1,6 +1,8 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
+**Reconciled again 2026-12-18 — `KnownEnvironmentVariables.All` now contains **362** names** (added the 24 speech-engine checkpoint variables `STINGRAY_TTS_<ENGINE>` and `STINGRAY_TTS_<ENGINE>_AUX`, written out in full, and `STINGRAY_IMAGE_THREADS`; registered `STINGRAY_MAX_THINKING_TOKENS` and `STINGRAY_SESSION_DIR`, which the table had and the registry lacked)
+
 **Reconciled again 2026-12-12 — `KnownEnvironmentVariables.All` now contains **335** names**
 (added `STINGRAY_COLLECTIONS_DIR` (stable): the document-collection folder of `/v1/collections`, features plan 2026-12-12 item 5.2. Before that 333: `STINGRAY_MCP_CONFIG`, `STINGRAY_SERVER_TOOLS`, `STINGRAY_TOOL_MAX_STEPS`, `STINGRAY_TOOL_TIMEOUT_SECONDS` and `STINGRAY_TOOL_RESULT_MAX_CHARS` (stable): the MCP server config file, the default server-tool opt-in, the step limit, the per-call timeout and the result size cap; features plan 2026-12-12 item 1.0. Before that 328: the saved-cache count, which added `STINGRAY_CACHE_DIR`, `STINGRAY_CACHE_MAX_GB` and `STINGRAY_CACHE_AUTOLOAD` (stable) to 325, the 2026-12-11 count below.)
 
@@ -541,6 +543,31 @@ dynamically composed names.
 | `STINGRAY_MAX_QUEUE` | stable | Mirrors `OpenTailStingrayServerOptions.MaxQueuedRequests`. See the `STINGRAY_MAX_QUEUED_REQUESTS` dead-name note above. |
 | `STINGRAY_MODEL` | stable | Mirrors `OpenTailStingrayServerOptions.ModelPath`. |
 | `STINGRAY_MODEL_HOME` | stable | Where `stingray setup` stores catalog models (`ModelHome`); default `%LOCALAPPDATA%\stingray\models` / `~/.cache/stingray/models`. |
+| `STINGRAY_TTS_PIPER` | stable | Checkpoint path for the `piper` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_PIPER_AUX` | stable | Optional companion file for the `piper` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_MELO` | stable | Checkpoint path for the `melo` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_MELO_AUX` | stable | Optional companion file for the `melo` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_CHATTERBOX` | stable | Checkpoint path for the `chatterbox` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_CHATTERBOX_AUX` | stable | Optional companion file for the `chatterbox` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_F5TTS` | stable | Checkpoint path for the `f5tts` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_F5TTS_AUX` | stable | Optional companion file for the `f5tts` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_ORPHEUS` | stable | Checkpoint path for the `orpheus` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_ORPHEUS_AUX` | stable | Optional companion file for the `orpheus` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_PARLER` | stable | Checkpoint path for the `parler` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_PARLER_AUX` | stable | Optional companion file for the `parler` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_FISHSPEECH` | stable | Checkpoint path for the `fishspeech` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_FISHSPEECH_AUX` | stable | Optional companion file for the `fishspeech` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_COSYVOICE` | stable | Checkpoint path for the `cosyvoice` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_COSYVOICE_AUX` | stable | Optional companion file for the `cosyvoice` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_MMS` | stable | Checkpoint path for the `mms` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_MMS_AUX` | stable | Optional companion file for the `mms` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_XTTS` | stable | Checkpoint path for the `xtts` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_XTTS_AUX` | stable | Optional companion file for the `xtts` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_OMNIVOICE` | stable | Checkpoint path for the `omnivoice` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_OMNIVOICE_AUX` | stable | Optional companion file for the `omnivoice` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_QWENTTS` | stable | Checkpoint path for the `qwentts` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
+| `STINGRAY_TTS_QWENTTS_AUX` | stable | Optional companion file for the `qwentts` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_IMAGE_THREADS` | stable | Caps the diffusion loop iterations while an image is made. Default 2 (`ServerImageGenerator`, Qwen4 features plan 7.7). |
 | `STINGRAY_MAX_THINKING_TOKENS` | stable | Mirrors `OpenTailStingrayServerOptions.MaxThinkingTokens`: the reasoning cap for a request that does not send `max_thinking_tokens`. `0` (the default) is unlimited. Added 2026-12-18 (features plan 7.2). |
 | `STINGRAY_NO_THINKING` | stable | Mirrors `OpenTailStingrayServerOptions.DisableThinking`. |
 | `STINGRAY_PREFIX_CACHE_MB` | expert | Mirrors `OpenTailStingrayServerOptions.PrefixCacheMb`. |

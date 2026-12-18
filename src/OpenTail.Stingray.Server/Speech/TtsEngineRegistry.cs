@@ -1,0 +1,174 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Options;
+using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Audio.Chatterbox;
+using OpenTail.Stingray.Audio.CosyVoice;
+using OpenTail.Stingray.Audio.F5TTS;
+using OpenTail.Stingray.Audio.FishSpeech;
+using OpenTail.Stingray.Audio.MeloTTS;
+using OpenTail.Stingray.Audio.MmsTts;
+using OpenTail.Stingray.Audio.OmniVoice;
+using OpenTail.Stingray.Audio.Orpheus;
+using OpenTail.Stingray.Audio.Parler;
+using OpenTail.Stingray.Audio.Piper;
+using OpenTail.Stingray.Audio.QwenTTS;
+using OpenTail.Stingray.Audio.Xtts;
+
+namespace OpenTail.Stingray.Server.Speech;
+
+/// <summary>
+/// What one speech engine can take beyond its text (features plan 8.x). The route refuses a control the engine does not use, rather
+/// than ignoring it: an ignored voice or an ignored reference clip is a silent wrong answer.
+/// </summary>
+public sealed record TtsEngineCapabilities(
+    bool NamedVoices,
+    bool Speed,
+    bool Seed,
+    bool ReferenceAudio,
+    bool Instructions,
+    string Note);
+
+/// <summary>The capability table of every speech engine the server can serve, one row per engine, from what each pipeline reads.</summary>
+public static class TtsEngineCatalog
+{
+    public static TtsEngineCapabilities For(string engine) => engine switch
+    {
+        "kokoro" => new(true, true, false, false, false,
+            "Named voice packs (kokoro-voice-<name>.gguf beside the model); af_heart by default."),
+        "piper" => new(false, true, false, false, false,
+            "One voice per model file: the model is the voice."),
+        "melo" => new(true, true, false, false, false,
+            "Speaker names EN-US, EN-BR, ZH (the CLI help lists them)."),
+        "chatterbox" => new(true, false, false, false, false,
+            "Preset voice resemble_default. Speed and reference-clip cloning are not wired in this port."),
+        "f5tts" => new(false, true, false, true, false,
+            "Voice cloning from a reference clip: send the clip and its exact transcript (reference_text). No named voices."),
+        "orpheus" => new(true, false, false, false, false,
+            "Named voices (tara is the default). Emotion tags such as <laugh> in the text are passed through to the model."),
+        "parler" => new(false, false, true, false, true,
+            "Voice is a free-text caption (instructions): speaker, pitch, pace and recording. Named speakers are written into the caption."),
+        "fishspeech" => new(false, false, true, false, false,
+            "Seed only. Reference-clip cloning is in the model, not wired here."),
+        "cosyvoice" => new(false, false, true, true, false,
+            "Reference-clip cloning with the clip and its transcript. Named voices are not wired for CosyVoice 3."),
+        "mms" => new(false, true, true, false, false,
+            "One language voice per checkpoint; seed and speaking rate."),
+        "xtts" => new(false, false, true, true, false,
+            "Voice cloning only: a reference clip is required (3 to 10 seconds)."),
+        "omnivoice" => new(false, true, true, false, true,
+            "Zero-shot text to speech. 'instructions' sets the instruction field (a style caption). The length is estimated from the text, " +
+            "so speed scales it. Voice cloning from a reference clip is not wired yet."),
+        "qwentts" => new(false, false, true, false, false,
+            "Seed only. Named speakers and voice design are not wired in this port."),
+        _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
+    };
+}
+
+/// <summary>Loads one speech engine from its configured checkpoint. The only place the server names a pipeline class.</summary>
+public interface ITtsEngineFactory
+{
+    ITextToSpeechPipeline Create(string engine, string modelPath, string? auxiliaryPath);
+}
+
+internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
+{
+    public ITextToSpeechPipeline Create(string engine, string modelPath, string? auxiliaryPath) => engine switch
+    {
+        "piper" => PiperPipeline.FromConfigFile(modelPath.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase) && File.Exists(modelPath + ".json")
+            ? modelPath + ".json" : modelPath),
+        "melo" => MeloPipeline.Load(modelPath),
+        "chatterbox" => ChatterboxPipeline.Load(modelPath),
+        "f5tts" => F5TtsPipeline.Load(modelPath, auxiliaryPath),
+        "orpheus" => OrpheusPipeline.Load(modelPath),
+        "parler" => ParlerFullPipeline.Load(modelPath, auxiliaryPath),
+        "fishspeech" => FishSpeechFullPipeline.Load(modelPath, auxiliaryPath),
+        "cosyvoice" => modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
+            ? CosyVoice3Pipeline.Load(modelPath)
+            : CosyVoicePipeline.Load(modelPath),
+        "mms" => MmsTtsPipeline.Load(modelPath),
+        "xtts" => XttsPipeline.Load(modelPath),
+        "qwentts" => QwenTtsPipeline.Load(modelPath),
+        "omnivoice" => OmniVoicePipeline.Load(modelPath),
+        _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine the server loads from a path."),
+    };
+}
+
+/// <summary>
+/// The speech engines loaded from their configured paths (its checkpoint variable and an optional companion variable, see <c>ServerEnvironmentOverrides.TtsVariables</c>). An engine loads
+/// on first use and stays resident; a generation holds the engine's lock, so one engine never runs two requests at once.
+/// </summary>
+public sealed class TtsEngineRegistry(ITtsEngineFactory factory, IOptions<OpenTailStingrayServerOptions> options) : IDisposable
+{
+    private sealed class Slot
+    {
+        public readonly object Gate = new();
+        public ITextToSpeechPipeline? Pipeline;
+    }
+
+    private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.Ordinal);
+
+    /// <summary>The configured checkpoint path of an engine, or null when none is set.</summary>
+    public string? ConfiguredModel(string engine) =>
+        options.Value.TtsModelPaths.TryGetValue(engine, out string? path) && !string.IsNullOrWhiteSpace(path) ? path : null;
+
+    /// <summary>The configured companion path (tokenizer or vocabulary) of an engine, or null.</summary>
+    public string? ConfiguredAuxiliary(string engine) =>
+        options.Value.TtsAuxiliaryPaths.TryGetValue(engine, out string? path) && !string.IsNullOrWhiteSpace(path) ? path : null;
+
+    /// <summary>
+    /// Locks the engine and returns it for one generation. Throws <see cref="SpeechModelUnavailableException"/> when no checkpoint is
+    /// configured, the path does not exist, or the engine fails to load. The caller disposes the lease, which releases the lock.
+    /// </summary>
+    public TtsEngineLease Acquire(string engine)
+    {
+        string? model = ConfiguredModel(engine);
+        if (model is null)
+            throw new SpeechModelUnavailableException(engine,
+                $"The speech engine '{engine}' has no checkpoint configured. Set {(ServerEnvironmentOverrides.TtsVariables.TryGetValue(engine, out var variables) ? variables.Model : "its checkpoint variable")} to its checkpoint path.");
+        if (!File.Exists(model) && !Directory.Exists(model))
+            throw new SpeechModelUnavailableException(engine, $"The checkpoint for speech engine '{engine}' does not exist: {model}");
+
+        Slot slot = _slots.GetOrAdd(engine, _ => new Slot());
+        Monitor.Enter(slot.Gate);
+        try
+        {
+            if (slot.Pipeline is null)
+            {
+                try
+                {
+                    slot.Pipeline = factory.Create(engine, model, ConfiguredAuxiliary(engine));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new SpeechModelUnavailableException(engine, $"Speech engine '{engine}' could not be loaded from {model}: {ex.Message}");
+                }
+            }
+            return new TtsEngineLease(slot.Pipeline, slot.Gate);
+        }
+        catch
+        {
+            Monitor.Exit(slot.Gate);
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (Slot slot in _slots.Values)
+        {
+            lock (slot.Gate)
+            {
+                (slot.Pipeline as IDisposable)?.Dispose();
+                slot.Pipeline = null;
+            }
+        }
+    }
+}
+
+/// <summary>One engine held for one generation. Disposing it releases the engine's lock.</summary>
+public readonly struct TtsEngineLease(ITextToSpeechPipeline pipeline, object gate) : IDisposable
+{
+    public ITextToSpeechPipeline Pipeline { get; } = pipeline;
+
+    public void Dispose() => Monitor.Exit(gate);
+}

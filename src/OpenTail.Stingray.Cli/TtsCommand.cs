@@ -5,6 +5,7 @@ using OpenTail.Stingray.Audio.F5TTS;
 using OpenTail.Stingray.Audio.FishSpeech;
 using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.MeloTTS;
+using OpenTail.Stingray.Audio.OmniVoice;
 using OpenTail.Stingray.Audio.MmsTts;
 using OpenTail.Stingray.Audio.Orpheus;
 using OpenTail.Stingray.Audio.Parler;
@@ -23,12 +24,12 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts.")]
+        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice persona style preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart.")]
-        public string Voice { get; init; } = "af_heart";
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler and omnivoice the text is the style caption (instruction) instead.")]
+        public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
         [Description("Speech generation speed multiplier. Default: 1.0.")]
@@ -58,6 +59,10 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         [Description("Custom vocabulary / token file path (F5-TTS vocab.txt).")]
         public string? VocabPath { get; init; }
 
+        [CommandOption("--tokenizer <PATH>")]
+        [Description("Companion tokenizer for engines that need one: Parler-TTS (tokenizer.json) or Fish Speech (a tokenizer folder).")]
+        public string? TokenizerPath { get; init; }
+
         [CommandOption("--nfe <NFE>")]
         [Description("Number of Function Evaluations / ODE solver steps for Flow-Matching DiT (default: 32).")]
         public int Nfe { get; init; } = 32;
@@ -74,8 +79,10 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
     // Default checkpoint locations, searched when --model is not given. Preference order matters: for Fish Speech the
     // Q8_0 file comes first because its Fast-AR stage is essentially the original model while Q4_K_M is a materially
     // different distribution (docs/1-correctness/08, 2026-10-01).
+    // The model home is where 'stingray setup' and the server keep the installed Kokoro: it is searched after the working folder.
     private static readonly ModelSearch KokoroSearch = new("Kokoro", "a Kokoro .gguf checkpoint", "models/kokoro-82m-q8_0.gguf",
-        ["models/kokoro-82m-q8_0.gguf", "models/kokoro-82m.gguf"]);
+        ["models/kokoro-82m-q8_0.gguf", "models/kokoro-82m.gguf",
+         Path.Combine(OpenTail.Stingray.Core.Catalog.ModelHome.DefaultRoot(), "kokoro-82m-q8_0.gguf")]);
     private static readonly ModelSearch ChatterboxSearch = new("Chatterbox", "a Chatterbox T3 .gguf checkpoint", "models/chatterbox-turbo-t3-q4_k.gguf",
         ["models/chatterbox-turbo-t3-q4_k.gguf", "models/chatterbox-turbo-t3.gguf", "models/chatterbox_t3.gguf"]);
     private static readonly ModelSearch CosyVoiceSearch = new("CosyVoice3", "a CosyVoice .gguf checkpoint", "models/cosyvoice3/CosyVoice3-2512_F16.gguf",
@@ -136,9 +143,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         {
             pipeline = engine switch
             {
-                "kokoro" => new KokoroPipeline(KokoroModel.Load(
-                    ResolveKokoroModelPath(s.ModelPath),
-                    ResolveKokoroVoiceFile(s.VoicesDir ?? ResolveKokoroVoicesDir(s.ModelPath), s.Voice))),
+                "kokoro" => LoadKokoro(s),
                 // Accept the voice's .onnx (what people naturally pass) as well as its .onnx.json
                 // config, which piper-voices always ships beside it.
                 "piper" => s.ModelPath is not null
@@ -153,13 +158,19 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "melo" => s.ModelPath is not null
                     ? MeloPipeline.Load(s.ModelPath)
                     : throw new ArgumentException("--model (-m) is required for the melo engine (path to model file)."),
-                "cosyvoice" => CosyVoice3Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(CosyVoiceSearch), backend: gpuBackend),
-                "parler" => ParlerFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ParlerSearch), backend: gpuBackend),
+                // A .safetensors CosyVoice checkpoint is CosyVoice 2 (CosyVoicePipeline); the .gguf is CosyVoice 3.
+                "cosyvoice" => (s.ModelPath ?? "").EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)
+                    ? CosyVoicePipeline.Load(s.ModelPath!)
+                    : CosyVoice3Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(CosyVoiceSearch), backend: gpuBackend),
+                "parler" => ParlerFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ParlerSearch), s.TokenizerPath, backend: gpuBackend),
                 "qwentts" => QwenTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(QwenTtsSearch)),
-                "fishspeech" => FishSpeechFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(FishSpeechSearch)),
+                "fishspeech" => FishSpeechFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(FishSpeechSearch), s.TokenizerPath),
                 "orpheus" => OrpheusPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(OrpheusSearch), allowGpu: allowGpu),
                 "mms" => MmsTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MmsTtsSearch)),
                 "xtts" => XttsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(XttsSearch)),
+                // OmniVoice is a checkpoint folder (model.safetensors, audio_tokenizer/, tokenizer.json), so -m names the folder.
+                "omnivoice" => OmniVoicePipeline.Load(s.ModelPath ?? throw new ArgumentException(
+                    "--model (-m) is required for the omnivoice engine: the checkpoint folder.")),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }
@@ -181,7 +192,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         using (pipeline)
         {
             Console.WriteLine($"{pipeline.Architecture} Native Text-to-Speech");
-            Console.WriteLine($"Voice:    {s.Voice}");
+            Console.WriteLine($"Voice:    {s.Voice ?? "af_heart"}");
             Console.WriteLine($"Speed:    {s.Speed:F2}x");
             if (s.Seed is not null)
             {
@@ -198,7 +209,10 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             var req = new AudioGenerationRequest
             {
                 Text = s.Text,
-                Voice = s.Voice,
+                Voice = s.Voice ?? "af_heart",
+                // Parler's and OmniVoice's voice is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
+                // Only when -v is given: no default, so Parler is not captioned "af_heart" by accident.
+                Instructions = engine is "parler" or "omnivoice" ? s.Voice : null,
                 Speed = s.Speed,
                 OutputPath = s.OutputPath,
                 ReferenceAudioPath = s.ReferenceAudioPath,
@@ -226,6 +240,18 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
     /// </summary>
     private static string ResolveKokoroModelPath(string? given) =>
         given is not null ? ModelPathResolver.RequireExisting("Kokoro", given) : ModelPathResolver.Resolve(KokoroSearch);
+
+    /// <summary>
+    /// Kokoro with its voice. The voice file sits beside the model, so the voices folder is the model's own folder, whether the model
+    /// came from -m or from the model home (the default). Before this, a default run looked in a relative "models" folder, found no voice,
+    /// and spoke with no voice style (garbled audio, found 2026-12-18 by listening check).
+    /// </summary>
+    private static KokoroPipeline LoadKokoro(Settings s)
+    {
+        string modelPath = ResolveKokoroModelPath(s.ModelPath);
+        string? voicesDir = s.VoicesDir ?? Path.GetDirectoryName(modelPath);
+        return new KokoroPipeline(KokoroModel.Load(modelPath, ResolveKokoroVoiceFile(voicesDir, s.Voice ?? "af_heart")));
+    }
 
     private static string? ResolveKokoroVoicesDir(string? modelPath)
     {

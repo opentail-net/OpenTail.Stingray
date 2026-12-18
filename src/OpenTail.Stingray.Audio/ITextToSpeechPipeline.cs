@@ -28,6 +28,12 @@ public record AudioGenerationRequest
     public string? OutputPath { get; init; }
     public string? ReferenceAudioPath { get; init; }
     public string? ReferenceText { get; init; }
+
+    /// <summary>
+    /// Free-text steering for engines that take a description or an instruction (Parler-TTS: the caption that sets speaker, pitch,
+    /// pace and recording). Null when the caller gave none. Engines that do not read it refuse it at the server (features plan 8.x).
+    /// </summary>
+    public string? Instructions { get; init; }
     public Action<int, int>? Progress { get; init; }
 
     /// <summary>RNG seed for engines that sample (Fish Speech, Parler, Qwen-TTS, XTTS, MMS, CosyVoice). Null keeps each engine's own default

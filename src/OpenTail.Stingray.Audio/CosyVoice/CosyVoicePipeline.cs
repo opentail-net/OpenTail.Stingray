@@ -37,13 +37,11 @@ public sealed class CosyVoicePipeline : ITextToSpeechPipeline
         if (string.IsNullOrWhiteSpace(safetensorsPath) || !File.Exists(safetensorsPath))
             throw new FileNotFoundException($"CosyVoice safetensors model not found: {safetensorsPath}");
 
-        var weights = new CosyVoiceWeights(safetensorsPath);
-        var tokenizer = new CosyVoiceTokenizer();
-        var llm = new CosyVoiceLlm();
-        var flowDiT = new CosyVoiceFlowDiT();
-        var hift = new CosyVoiceHiFT();
-
-        return new CosyVoicePipeline(tokenizer, llm, flowDiT, hift, weights);
+        // Not wired yet (2026-12-18, found by the CLI check): the LLM, flow and vocoder below are built with no weights, so Generate
+        // returned a fixed-length placeholder waveform (16 s from 0.2 s of work). Refuse until those components load their tensors.
+        throw new NotSupportedException(
+            "CosyVoice 2 (.safetensors) is not wired in this build: its LLM, flow and vocoder components are not loaded from the file, " +
+            "so it would return placeholder audio. Use the CosyVoice 3 .gguf checkpoint (CosyVoice3Pipeline).");
     }
 
     /// <summary>

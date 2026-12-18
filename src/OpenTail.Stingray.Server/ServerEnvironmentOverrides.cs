@@ -9,6 +9,28 @@ namespace OpenTail.Stingray.Server;
 /// </summary>
 public static class ServerEnvironmentOverrides
 {
+    /// <summary>
+    /// The checkpoint and companion variable of each speech engine the server loads from a path. Written out in full so the
+    /// environment-variable inventory can see every name. Kokoro is not listed: it loads from the model home. The keys must match
+    /// <c>TtsEngines.CanonicalNames</c> minus kokoro; <c>ServerEnvironmentOverridesTests</c> checks that.
+    /// </summary>
+    public static IReadOnlyDictionary<string, (string Model, string Auxiliary)> TtsVariables { get; } =
+        new Dictionary<string, (string Model, string Auxiliary)>(StringComparer.Ordinal)
+        {
+            ["piper"] = ("STINGRAY_TTS_PIPER", "STINGRAY_TTS_PIPER_AUX"),
+            ["melo"] = ("STINGRAY_TTS_MELO", "STINGRAY_TTS_MELO_AUX"),
+            ["chatterbox"] = ("STINGRAY_TTS_CHATTERBOX", "STINGRAY_TTS_CHATTERBOX_AUX"),
+            ["f5tts"] = ("STINGRAY_TTS_F5TTS", "STINGRAY_TTS_F5TTS_AUX"),
+            ["orpheus"] = ("STINGRAY_TTS_ORPHEUS", "STINGRAY_TTS_ORPHEUS_AUX"),
+            ["parler"] = ("STINGRAY_TTS_PARLER", "STINGRAY_TTS_PARLER_AUX"),
+            ["fishspeech"] = ("STINGRAY_TTS_FISHSPEECH", "STINGRAY_TTS_FISHSPEECH_AUX"),
+            ["cosyvoice"] = ("STINGRAY_TTS_COSYVOICE", "STINGRAY_TTS_COSYVOICE_AUX"),
+            ["mms"] = ("STINGRAY_TTS_MMS", "STINGRAY_TTS_MMS_AUX"),
+            ["xtts"] = ("STINGRAY_TTS_XTTS", "STINGRAY_TTS_XTTS_AUX"),
+            ["omnivoice"] = ("STINGRAY_TTS_OMNIVOICE", "STINGRAY_TTS_OMNIVOICE_AUX"),
+            ["qwentts"] = ("STINGRAY_TTS_QWENTTS", "STINGRAY_TTS_QWENTTS_AUX"),
+        };
+
     public static IReadOnlyList<string> Apply(OpenTailStingrayServerOptions options,
         Func<string, string?> environment)
     {
@@ -19,6 +41,13 @@ public static class ServerEnvironmentOverrides
         ApplyString("STINGRAY_MODEL", value => options.ModelPath = value);
         ApplyString("STINGRAY_MMPROJ", value => options.MmprojPath = value);
         ApplyString("STINGRAY_IMAGE_MODEL", value => options.ImageModelPath = value);
+        // Speech engines the server loads from a checkpoint path (features plan 8.x). Kokoro loads from the model home instead.
+        foreach (KeyValuePair<string, (string Model, string Auxiliary)> speech in TtsVariables)
+        {
+            string engine = speech.Key;
+            ApplyString(speech.Value.Model, value => options.TtsModelPaths[engine] = value);
+            ApplyString(speech.Value.Auxiliary, value => options.TtsAuxiliaryPaths[engine] = value);
+        }
         ApplyInt("STINGRAY_MAX_BATCH", value => value > 0, value => options.MaxBatchSize = value);
         ApplyInt("STINGRAY_MAX_QUEUE", value => value >= 0, value => options.MaxQueuedRequests = value);
         ApplyInt("STINGRAY_MAX_CONCURRENT", value => value > 0, value => options.MaxConcurrentRequests = value);
