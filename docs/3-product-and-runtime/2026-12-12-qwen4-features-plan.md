@@ -178,7 +178,7 @@ Goal: from one point in a conversation, try several continuations without re-rea
       older checkpoint is not available for Qwen4 (the same rollback limit). The clone cost is the fixed part (about 118 MB,
       `KvBytesPerToken` and fixed bytes from the Core test) plus about 57 KB per token of context, so about 570 MB at 8k
       (an estimate; the live fork timing in 4.3 measures it).
-- [ ] 4.2 `POST /v1/sessions/{id}/fork` (from the current turn or a checkpoint): a new session sharing the saved state
+- [x] 4.2 `POST /v1/sessions/{id}/fork` (from the current turn or a checkpoint): a new session sharing the saved state
   (deep copy of the Qwen4 state, about 100 MB). Then the existing turn route runs each branch.
   - **Built and tested 2026-12-17:** `SessionEndpoints.Fork` (`POST /v1/sessions/{sessionId}/fork`, 201 with
     the branch's session, 404 for an unknown session, 409 `session_fork_conflict` when the parent is busy or its backend
