@@ -82,6 +82,8 @@ public sealed class ServerEnvironmentOverridesTests
             "STINGRAY_TQ_MODE" => "int8",
             "STINGRAY_NO_THINKING" => "true",
             "STINGRAY_PRESERVE_THINKING" => "1",
+            "STINGRAY_MAX_THINKING_TOKENS" => "1500",
+            "STINGRAY_SESSION_DIR" => "C:/sessions-test",
             _ => null,
         };
 
@@ -99,6 +101,8 @@ public sealed class ServerEnvironmentOverridesTests
         Assert.Equal("int8", options.TqMode);
         Assert.True(options.DisableThinking);
         Assert.True(options.PreserveThinking);
+        Assert.Equal(1500, options.Sampling.MaxThinkingTokens);
+        Assert.Equal("C:/sessions-test", options.SessionStorageDirectory);
 
         var receipt = new ServerEnvironmentOverrideReceipt();
         receipt.Record(applied);
@@ -109,6 +113,7 @@ public sealed class ServerEnvironmentOverridesTests
                 "STINGRAY_KV_DTYPE",
                 "STINGRAY_MAX_CONCURRENT",
                 "STINGRAY_MAX_QUEUE",
+                "STINGRAY_MAX_THINKING_TOKENS",
                 "STINGRAY_MMPROJ",
                 "STINGRAY_NO_THINKING",
                 "STINGRAY_N_GPU_LAYERS",
@@ -116,6 +121,7 @@ public sealed class ServerEnvironmentOverridesTests
                 "STINGRAY_PREFILL_DEQUANT_MB",
                 "STINGRAY_PREFIX_CACHE_MB",
                 "STINGRAY_PRESERVE_THINKING",
+                "STINGRAY_SESSION_DIR",
                 "STINGRAY_TQ_MODE",
             ],
             receipt.Names);

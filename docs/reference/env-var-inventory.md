@@ -541,9 +541,11 @@ dynamically composed names.
 | `STINGRAY_MAX_QUEUE` | stable | Mirrors `OpenTailStingrayServerOptions.MaxQueuedRequests`. See the `STINGRAY_MAX_QUEUED_REQUESTS` dead-name note above. |
 | `STINGRAY_MODEL` | stable | Mirrors `OpenTailStingrayServerOptions.ModelPath`. |
 | `STINGRAY_MODEL_HOME` | stable | Where `stingray setup` stores catalog models (`ModelHome`); default `%LOCALAPPDATA%\stingray\models` / `~/.cache/stingray/models`. |
+| `STINGRAY_MAX_THINKING_TOKENS` | stable | Mirrors `OpenTailStingrayServerOptions.MaxThinkingTokens`: the reasoning cap for a request that does not send `max_thinking_tokens`. `0` (the default) is unlimited. Added 2026-12-18 (features plan 7.2). |
 | `STINGRAY_NO_THINKING` | stable | Mirrors `OpenTailStingrayServerOptions.DisableThinking`. |
 | `STINGRAY_PREFIX_CACHE_MB` | expert | Mirrors `OpenTailStingrayServerOptions.PrefixCacheMb`. |
 | `STINGRAY_PRESERVE_THINKING` | stable | Mirrors `OpenTailStingrayServerOptions.PreserveThinking`. |
+| `STINGRAY_SESSION_DIR` | expert | Mirrors `OpenTailStingrayServerOptions.SessionStorageDirectory`: the folder the cold session lane evicts sessions to after each turn. Unset, sessions are in memory only. Added 2026-12-18 so the lane can be run from configuration. |
 
 ## OpenTail.Stingray.Server.Host
 

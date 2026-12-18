@@ -44,10 +44,14 @@ public static class ServerEnvironmentOverrides
         ApplyEnabled("STINGRAY_TQ", () => options.TurboQuant = true);
         ApplyString("STINGRAY_TQ_MODE", value => options.TqMode = value);
         ApplyEnabled("STINGRAY_NO_THINKING", () => options.DisableThinking = true);
+        // The default reasoning cap for a request that does not send max_thinking_tokens. 0 (the default) is unlimited, as before (plan 7.2).
+        ApplyInt("STINGRAY_MAX_THINKING_TOKENS", value => value >= 0, value => options.Sampling.MaxThinkingTokens = value);
         ApplyEnabled("STINGRAY_PRESERVE_THINKING", () => options.PreserveThinking = true);
         ApplyEnabled("STINGRAY_TOOL_GRAMMAR", () => options.ToolGrammar = true);
         ApplyEnabled("STINGRAY_STREAM_TOOL_ARGUMENTS", () => options.StreamToolArguments = true);
         ApplyString("STINGRAY_CACHE_DIR", value => options.CacheDirectory = value);
+        // The folder the cold session lane evicts sessions to (features plan 7.5, 2026-12-18): without it, a session stays hot in memory only.
+        ApplyString("STINGRAY_SESSION_DIR", value => options.SessionStorageDirectory = value);
         ApplyString("STINGRAY_COLLECTIONS_DIR", value => options.CollectionsDirectory = value);
         ApplyDouble("STINGRAY_CACHE_MAX_GB", value => double.IsFinite(value) && value > 0, value => options.CacheMaxGb = value);
         ApplyFlag("STINGRAY_CACHE_AUTOLOAD", value => options.CacheAutoLoad = value);
