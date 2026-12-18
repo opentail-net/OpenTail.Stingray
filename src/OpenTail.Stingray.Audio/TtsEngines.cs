@@ -8,7 +8,7 @@ namespace OpenTail.Stingray.Audio;
 public static class TtsEngines
 {
     /// <summary>Canonical engine names in help-text order.</summary>
-    public const string Names = "kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice";
+    public const string Names = "kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark";
 
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -25,13 +25,14 @@ public static class TtsEngines
         ["mms"] = "mms", ["mms-tts"] = "mms", ["mmstts"] = "mms",
         ["xtts"] = "xtts", ["xtts-v2"] = "xtts", ["xttsv2"] = "xtts",
         ["omnivoice"] = "omnivoice", ["omni"] = "omnivoice", ["k2-omnivoice"] = "omnivoice",
+        ["bark"] = "bark", ["suno-bark"] = "bark",
     };
 
     /// <summary>The canonical engine name for an accepted spelling, or null if unknown.</summary>
     public static string? Canonical(string name) => Aliases.TryGetValue(name.Trim(), out var c) ? c : null;
 
     /// <summary>Whether <c>--seed</c> changes this engine's output (the engine has a sampling step wired to <c>AudioGenerationRequest.Seed</c>).</summary>
-    public static bool HonorsSeed(string canonical) => canonical is "fishspeech" or "parler" or "qwentts" or "xtts" or "mms" or "cosyvoice" or "omnivoice";
+    public static bool HonorsSeed(string canonical) => canonical is "fishspeech" or "parler" or "qwentts" or "xtts" or "mms" or "cosyvoice" or "omnivoice" or "bark";
 
     /// <summary>Every canonical name (without the "(default)" annotation), for tests and tooling.</summary>
     public static IReadOnlyList<string> CanonicalNames { get; } = Aliases.Values.Distinct().ToList();

@@ -204,6 +204,8 @@ public static class KnownEnvironmentVariables
         "STINGRAY_TTS_XTTS_AUX",
         "STINGRAY_TTS_OMNIVOICE",
         "STINGRAY_TTS_OMNIVOICE_AUX",
+        "STINGRAY_TTS_BARK",
+        "STINGRAY_TTS_BARK_AUX",
         "STINGRAY_TTS_QWENTTS",
         "STINGRAY_TTS_QWENTTS_AUX",
         "STINGRAY_MAX_BATCH",

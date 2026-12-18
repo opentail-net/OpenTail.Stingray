@@ -5,6 +5,7 @@ using OpenTail.Stingray.Audio.F5TTS;
 using OpenTail.Stingray.Audio.FishSpeech;
 using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.MeloTTS;
+using OpenTail.Stingray.Audio.Bark;
 using OpenTail.Stingray.Audio.OmniVoice;
 using OpenTail.Stingray.Audio.MmsTts;
 using OpenTail.Stingray.Audio.Orpheus;
@@ -24,7 +25,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice.")]
+        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
@@ -171,6 +172,9 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 // OmniVoice is a checkpoint folder (model.safetensors, audio_tokenizer/, tokenizer.json), so -m names the folder.
                 "omnivoice" => OmniVoicePipeline.Load(s.ModelPath ?? throw new ArgumentException(
                     "--model (-m) is required for the omnivoice engine: the checkpoint folder.")),
+                // Bark is the suno/bark-small folder (pytorch_model.bin and vocab.txt), so -m names the folder.
+                "bark" => BarkPipeline.Load(s.ModelPath ?? throw new ArgumentException(
+                    "--model (-m) is required for the bark engine: the suno/bark-small folder.")),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }

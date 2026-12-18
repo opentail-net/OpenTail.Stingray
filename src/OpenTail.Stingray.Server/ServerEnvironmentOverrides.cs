@@ -28,6 +28,7 @@ public static class ServerEnvironmentOverrides
             ["mms"] = ("STINGRAY_TTS_MMS", "STINGRAY_TTS_MMS_AUX"),
             ["xtts"] = ("STINGRAY_TTS_XTTS", "STINGRAY_TTS_XTTS_AUX"),
             ["omnivoice"] = ("STINGRAY_TTS_OMNIVOICE", "STINGRAY_TTS_OMNIVOICE_AUX"),
+            ["bark"] = ("STINGRAY_TTS_BARK", "STINGRAY_TTS_BARK_AUX"),
             ["qwentts"] = ("STINGRAY_TTS_QWENTTS", "STINGRAY_TTS_QWENTTS_AUX"),
         };
 

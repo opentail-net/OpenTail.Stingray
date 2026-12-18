@@ -506,7 +506,7 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--backend <BACKEND>` | stable | Compute backend: auto (default), vulkan, or cpu. |
-| `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice. |
+| `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
 | `--nfe <NFE>` | stable | Number of Function Evaluations / ODE solver steps for Flow-Matching DiT (default: 32). |
 | `--output <PATH>` | stable | Output destination path (.wav). Default: speech.wav. |

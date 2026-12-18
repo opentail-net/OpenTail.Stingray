@@ -278,6 +278,8 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_TTS_XTTS_AUX"] = "stable",
         ["STINGRAY_TTS_OMNIVOICE"] = "stable",
         ["STINGRAY_TTS_OMNIVOICE_AUX"] = "stable",
+        ["STINGRAY_TTS_BARK"] = "stable",
+        ["STINGRAY_TTS_BARK_AUX"] = "stable",
         ["STINGRAY_TTS_QWENTTS"] = "stable",
         ["STINGRAY_TTS_QWENTTS_AUX"] = "stable",
         ["STINGRAY_MMPROJ"] = "expert",

@@ -2,7 +2,6 @@ src/OpenTail.Stingray.Cli/ImageCommand.cs|1
 src/OpenTail.Stingray.Cli/RunCommand.Prompt.cs|3
 src/OpenTail.Stingray.Cli/RunCommand.cs|1
 src/OpenTail.Stingray.Cli/StaticPlanCommand.cs|1
-src/OpenTail.Stingray.Cli/TtsEngines.cs|1
 src/OpenTail.Stingray.Core/GgufModel.cs|2
 src/OpenTail.Stingray.Core/GgufTokenizer.cs|16
 src/OpenTail.Stingray.Core/HuggingFaceTokenizerSource.cs|1
