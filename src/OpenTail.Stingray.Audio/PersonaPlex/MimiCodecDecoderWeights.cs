@@ -86,13 +86,16 @@ public sealed class MimiCodecDecoderWeights
     public static readonly int[] StageKernelSizes = [16, 12, 10, 8];
     public static readonly int[] StageStrides = [8, 6, 5, 4];
 
-    public static MimiCodecDecoderWeights Load(Func<string, float[]> get)
+    /// <summary>Loads the Mimi decoder. <paramref name="prefix"/> is the tensor-name prefix (PersonaPlex packs Mimi under "mimi/";
+    /// the standalone Kyutai Mimi file has none). <paramref name="activeCodebooks"/> is 1 semantic + (activeCodebooks - 1) acoustic.</summary>
+    public static MimiCodecDecoderWeights Load(Func<string, float[]> get, string prefix = "mimi/", int activeCodebooks = ActiveCodebooks)
     {
-        string mimi(string name) => "mimi/" + name;
+        if (activeCodebooks < 2) throw new ArgumentOutOfRangeException(nameof(activeCodebooks));
+        string mimi(string name) => prefix + name;
 
         var semanticCodebook = LoadCodebook(get, mimi("quantizer.rvq_first.vq.layers.0._codebook."));
-        var acousticCodebooks = new MimiCodecCodebookWeights[ActiveCodebooks - 1];
-        for (int i = 0; i < ActiveCodebooks - 1; i++)
+        var acousticCodebooks = new MimiCodecCodebookWeights[activeCodebooks - 1];
+        for (int i = 0; i < activeCodebooks - 1; i++)
             acousticCodebooks[i] = LoadCodebook(get, mimi($"quantizer.rvq_rest.vq.layers.{i}._codebook."));
 
         var transformerLayers = new MimiCodecTransformerLayerWeights[NumTransformerLayers];

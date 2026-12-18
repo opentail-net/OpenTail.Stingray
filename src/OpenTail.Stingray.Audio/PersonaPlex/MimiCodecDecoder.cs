@@ -73,12 +73,12 @@ public static class MimiCodecDecoder
         });
         var semanticProjected = ProjectPerFrame(semanticLatent, w.SemanticOutputProjWeight, latent, hidden);
 
-        // Acoustic stream: sum codebooks 1..7 embeddings, then ONE shared projection.
+        // Acoustic stream: sum codebooks 1..N-1 embeddings (N = AcousticCodebooks.Length + 1), then ONE shared projection.
         var acousticLatent = new float[frames][];
         Parallel.For(0, frames, t =>
         {
             var acc = new float[latent];
-            for (int cb = 1; cb < MimiCodecDecoderWeights.ActiveCodebooks; cb++)
+            for (int cb = 1; cb <= w.AcousticCodebooks.Length; cb++)
             {
                 var table = w.AcousticCodebooks[cb - 1].Embedding;
                 long baseIdx = (long)codes[t][cb] * latent;
