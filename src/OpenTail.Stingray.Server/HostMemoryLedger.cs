@@ -1,8 +1,8 @@
 namespace OpenTail.Stingray.Server;
 
 /// <summary>
-/// Bytes held by companion models that load beside the chat model in this process (the image model now; speech models
-/// when they join the server), so the automatic memory budgets can subtract them (plan 7.5). Register on load and release
+/// Bytes held by companion models that load beside the chat model in this process (the image model, and the default
+/// transcription model the voice route keeps resident), so the automatic memory budgets can subtract them (plan 7.5). Register on load and release
 /// on unload. Thread-safe. The figures are estimates (checkpoint file sizes), not measured allocations.
 /// </summary>
 public sealed class HostMemoryLedger

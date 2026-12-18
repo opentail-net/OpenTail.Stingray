@@ -587,13 +587,44 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       - **Mistake in the run script:** the save sent no `enable_thinking`, and the first question sent `false`. That changes the
         rendered prefix, so the question re-read all 112k tokens (as the 64k notes record for a flag mismatch). I stopped it after
         about 6 minutes, before it finished, and the same-process question has no result. The reload uses the flag the save used.
+      - **Correction 2026-12-18:** the reload below is **not** a default-settings result. On the defaults of the build of
+        2026-12-18 before the 7.5 change, the same file is refused: "would need 5150 MB, more than the prefix cache's 4096 MB"
+        (`load128-*.log`), and the autoloader skips it with the newer caches. After the change it loads
+        (`load128b-*.log`, see 7.5). The reload's own settings were not written down beyond "same settings as the save".
       - **Reload** (fresh server on the disk file `F:\_stingray_live_caches_128k\ctx128k.stgcache`, same settings as the save):
         started 2026-12-17 22:47. **Result:** the cache loaded in 9.5 s (5.47 GB working set after load); the question took 37.0 s,
         reused 112,622 of 112,653 prompt tokens, and returned `KESTREL-2956`, which is correct. Working set 20.1 GB, peak 20.1 GB
         (`live-7-4-128k-reload.log`, `mem-7-4-128k-reload.csv`). So 128k is measured: prefill 67.5 minutes once, then 37 s from a
         restart. The retrieval is the planted needle at 50% depth, one run; it is not a retrieval-accuracy study.
-- [ ] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
+- [x] 7.5 One memory budget shared by Qwen4, the image model, speech models and saved states, instead of a limit per
   component.
+  - **Done 2026-12-18** (the last two pieces; the earlier ones are below):
+    - **Speech on the base:** the default transcription model (whisper-base, the voice route's model, 147,951,465 bytes) is a
+      ledger companion `transcribe` when its file is installed (`InstalledWhisperPipelineProvider.ResidentBytes`). It is counted
+      from the install, not from a load, so the budget does not depend on which request came first. Kokoro is **not** counted:
+      it loads per call and is freed after it, so it holds no resident memory between requests.
+      Live (`budget-live2-status.json`, batching, image model configured, `/status` `kv_token_budget`): **248,816** tokens, against
+      **250,388** before this (image only). The drop is 1,572 tokens; the prediction from 147,951,465 bytes at 47,354 bytes per
+      token is about 1,562, which agrees within the rounding of the bytes-per-token figure.
+    - **Saved caches on the prefix budget:** the import refuses a saved state that does not fit the prefix cache (the check in
+      `ContinuousBatchingEngine.ImportPrefixStateAsync`). **Found live 2026-12-18, before this change:** the 128k cache
+      (`ctx128k`, 5,400,869,908 bytes) was **not loaded on the defaults**: the autoloader logged "would need 5150 MB, more than
+      the prefix cache's 4096 MB", and skipped it and the newer caches with it. The earlier 128k reload is therefore not a
+      default-settings result (its settings are not recorded). **Decision:** the derived prefix cap is raised to the size of the
+      saved caches on disk (`SavedCacheStore.OnDiskBytes`, all `.stgcache` files in the cache folder, plus 1 MiB), still capped at
+      what the base leaves after KV. KV is unchanged, so this is not an owner-visible KV change; it is more RAM allowed for retained
+      prefixes, which is what a loaded saved state uses. Live after the change (`load128b-*.log`): `ctx128k` **loaded: true**, no
+      refusal, `kv_token_budget` 322,073 (128k context; 1,572 below the 323,645 measured without Whisper, as above).
+      Not rerun: a question against the reloaded cache under this build (the thinking flag of the save is not recorded, so a
+      question would need the save's own settings to test the reuse).
+    - **Tests:** `AutomaticMemoryBudgetTests` 23 of 23 (the raise, the cap at the base's room after KV, no caches → the rule,
+      the MiB plan value, the byte sum of cache files only, zero without a folder), `ArchitectureCapabilitiesBaselineTests` 14 of 14,
+      `Tests.Server.Fast` 903 total, 0 failed, 2 skipped.
+    - **Decision, disk limit kept separate:** `STINGRAY_CACHE_MAX_GB` (default 50 GB) limits the saved caches on **disk**. It stays
+      its own limit, because it is not memory; the RAM side of a saved cache is covered by the prefix budget above. The owner can
+      change the 50 GB default; it is a setting.
+    - **Still open, not part of 7.5:** a cache that fails to load blocks the newer caches too (the autoloader's current rule);
+      whether that should change is a question for the owner.
   - **Read 2026-12-17.** Three findings:
     1. The image model (`ServerImageGenerator`, `STINGRAY_IMAGE_MODEL`) is loaded outside `ModelRuntimeManager`, so its
        weights are not in `ModelRuntimeStats`, `ResourceSnapshot` or the admission check, and nothing subtracts them from
@@ -649,9 +680,8 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     The earlier 08a15023 push went out with this baseline red, which I should have caught before pushing.
   - **Live check done 2026-12-17** (numbers in the correction above): the KV token budget from `/status` matches the formula
     with and without the image companion.
-  - **Still open for 7.5:** speech models are not on the shared base yet (they join when they load in this server); the
-    saved-state budget (`STINGRAY_CACHE_MAX_GB`, 50 GB, on disk) and the prefix cache are separate limits. The item stays
-    open until those are decided.
+  - **Superseded 2026-12-18:** the speech and saved-state pieces named here as open are built; see the entry above this line
+    under 7.5 (the checkbox is ticked there).
 
 - [x] 7.6 One mode for everything (found 2026-12-12): saved caches and the agent prefix reuse need batching mode
   (`STINGRAY_MAX_BATCH` >= 2), but image and video input refuse batching mode (`InferenceEngineLoader`: "Image input

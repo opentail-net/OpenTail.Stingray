@@ -68,6 +68,20 @@ public sealed partial class SavedCacheStore
         return modelFolder is null ? null : Path.Combine(modelFolder, "_caches");
     }
 
+    /// <summary>
+    /// The bytes of every saved cache file in the folder these options resolve to; 0 when there is no folder or it does not exist.
+    /// The automatic prefix budget reserves this much so the saved caches can load after a restart (plan 7.5).
+    /// </summary>
+    public static long OnDiskBytes(OpenTailStingrayServerOptions options)
+    {
+        string? dir = ResolveDirectory(options);
+        if (dir is null || !Directory.Exists(dir)) return 0;
+        long total = 0;
+        foreach (string file in EnumerateCacheFiles(dir))
+            total += new FileInfo(file).Length;
+        return total;
+    }
+
     /// <summary>The disk budget for all saved caches together, in bytes (<see cref="OpenTailStingrayServerOptions.CacheMaxGb"/>).</summary>
     public long BudgetBytes
     {

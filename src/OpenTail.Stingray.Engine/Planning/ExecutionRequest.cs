@@ -41,6 +41,13 @@ public sealed record ExecutionRequest
 
     /// <summary>Bytes of companion models held beside the chat model (the image model), subtracted from the automatic budgets (plan 7.5).</summary>
     public long CompanionReservedBytes { get; init; }
+
+    /// <summary>
+    /// Bytes of the saved caches on disk (every cache file in the folder). The automatic prefix cache is at least this large, so
+    /// they can all load after a restart, within what the base leaves after KV (plan 7.5). 0 when there are none.
+    /// </summary>
+    public long SavedCacheBytes { get; init; }
+
     public bool SnapKvEnabled { get; init; }
     public int SnapKvBudget { get; init; }
     public bool AllowUnverifiedArchitecture { get; init; }

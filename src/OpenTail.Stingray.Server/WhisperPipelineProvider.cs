@@ -33,6 +33,20 @@ internal sealed class InstalledWhisperPipelineProvider : IWhisperPipelineProvide
 
     public InstalledWhisperPipelineProvider(Func<ModelHome>? home = null) => _home = home ?? ModelHome.Default;
 
+    /// <summary>
+    /// The bytes the default transcription model keeps resident once it is in use (plan 7.5): its catalog size when its file is
+    /// installed, otherwise 0. The voice route always uses this model and its parsed weights stay cached for the server's life,
+    /// so the chat engine's automatic budgets reserve them. The figure comes from the install, not from a load, so the budget
+    /// does not depend on which request came first. Kokoro is not counted: it loads per call and is freed after it.
+    /// </summary>
+    internal static long ResidentBytes(ModelHome? home = null)
+    {
+        var entry = ModelCatalog.DefaultFor("transcribe");
+        if (entry is null) return 0;
+        var installed = home ?? ModelHome.Default();
+        return installed.StateOf(entry) == InstallState.Installed ? entry.MainFile.Size : 0;
+    }
+
     public WhisperPipeline Create(string? model)
     {
         var entry = Resolve(model);

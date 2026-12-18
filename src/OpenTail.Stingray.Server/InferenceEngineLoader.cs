@@ -1,6 +1,7 @@
 #nullable enable
 
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Server.SavedCaches;
 using OpenTail.Stingray.Core.Grammar;
 using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Cuda;
@@ -237,10 +238,12 @@ public static class InferenceEngineLoader
         // A CPU-pinned load never uses an accelerator, so it skips the Vulkan/CUDA probe (which creates and destroys a device).
         var capabilities = BackendCapabilities.Detect(noGpuProbe: opts.Backend == ServerBackend.Cpu);
 
-        // Companion bytes beside the chat model (plan 7.5): the image checkpoint and the files its family needs beside it. The image
-        // model loads on its first request, so its size comes from configuration here, before the automatic budgets are derived.
+        // Companion bytes beside the chat model (plan 7.5): the image checkpoint and the files its family needs beside it, and the
+        // default transcription model that the voice route keeps resident. Both come from configuration or the install, not from a
+        // load, because the automatic budgets are derived here, before either model's first request.
         var companions = new HostMemoryLedger();
         companions.Register("image", ServerImageGenerator.FootprintBytes(opts.ImageModelPath));
+        companions.Register("transcribe", InstalledWhisperPipelineProvider.ResidentBytes());
         var request = new ExecutionRequest
         {
             ModelPath = modelPath,
@@ -267,6 +270,8 @@ public static class InferenceEngineLoader
             KvBudgetMb = opts.KvBudgetMb != 0 ? opts.KvBudgetMb : null,
             ChatWeightBytes = File.Exists(modelPath) ? new FileInfo(modelPath).Length : 0,
             CompanionReservedBytes = companions.ReservedBytes,
+            // Saved caches on disk: the automatic prefix cache is raised to hold them, so they load after a restart (plan 7.5).
+            SavedCacheBytes = SavedCacheStore.OnDiskBytes(opts),
             DSparkModelPath = !string.IsNullOrWhiteSpace(opts.DSparkModelPath)
                 ? opts.DSparkModelPath
                 : Environment.GetEnvironmentVariable("STINGRAY_DSPARK_MODEL"),

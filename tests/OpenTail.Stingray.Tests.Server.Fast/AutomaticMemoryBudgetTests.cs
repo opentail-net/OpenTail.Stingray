@@ -122,7 +122,7 @@ public sealed class AutomaticMemoryBudgetTests
         Assert.Equal(6 * Gib, snap["image"]);
     }
 
-    private static ExecutionRequest Request(BatchingMode mode, long? kvMb = null, long? prefixMb = null, long chatWeight = 0, long companion = 0) =>
+    private static ExecutionRequest Request(BatchingMode mode, long? kvMb = null, long? prefixMb = null, long chatWeight = 0, long companion = 0, long savedCache = 0) =>
         new()
         {
             ModelPath = "model.gguf",
@@ -131,7 +131,77 @@ public sealed class AutomaticMemoryBudgetTests
             PrefixCacheMb = prefixMb,
             ChatWeightBytes = chatWeight,
             CompanionReservedBytes = companion,
+            SavedCacheBytes = savedCache,
         };
+
+    [Fact]
+    public void Saved_caches_larger_than_the_prefix_rule_raise_the_prefix_cap_and_leave_KV_unchanged()
+    {
+        // Total 64 GiB, chat 31 GiB: base 33 GiB, KV 16.5 GiB, room after KV 16.5 GiB. The rule is 4 GiB. A 5150 MiB saved cache
+        // needs 5151 MiB of cap (the cache plus 1 MiB for the whole-MiB budget).
+        var r = AutomaticMemoryBudget.Derive(64 * Gib, 31 * Gib, 0, 5150 * Mib);
+        Assert.Equal(16896 * Mib, r.KvBytes);
+        Assert.Equal(5151 * Mib, r.PrefixBytes);
+    }
+
+    [Fact]
+    public void Saved_caches_larger_than_what_the_base_leaves_after_KV_are_capped_there()
+    {
+        // Total 16 GiB, chat 8 GiB: base 8 GiB, KV 4 GiB, room 4 GiB. Ten GiB of saved caches cannot all be held: the cap is 4 GiB.
+        var r = AutomaticMemoryBudget.Derive(16 * Gib, 8 * Gib, 0, 10 * Gib);
+        Assert.Equal(4 * Gib, r.KvBytes);
+        Assert.Equal(4 * Gib, r.PrefixBytes);
+    }
+
+    [Fact]
+    public void Without_saved_caches_the_prefix_stays_at_the_rule()
+    {
+        var r = AutomaticMemoryBudget.Derive(64 * Gib, 31 * Gib, 0, 0);
+        Assert.Equal(4 * Gib, r.PrefixBytes);
+    }
+
+    [Fact]
+    public void Qwen4_plan_prefix_in_MiB_holds_the_saved_caches_on_disk()
+    {
+        var (kvMb, prefixMb) = AutomaticMemoryBudget.ResolveBatching(
+            Request(BatchingMode.Continuous, chatWeight: 31 * Gib, savedCache: 5150 * Mib), "qwen4exp", 64 * Gib);
+        Assert.Equal(16896L, kvMb);
+        Assert.Equal(5151L, prefixMb);
+    }
+
+    [Fact]
+    public void Saved_cache_bytes_are_the_sum_of_the_cache_files_in_the_folder_and_nothing_else()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "stingray-budget-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using (var a = File.Create(Path.Combine(folder, "ctx128k.stgcache"))) a.SetLength(5_400_869_908L);
+            using (var b = File.Create(Path.Combine(folder, "notes.stgcache.tmp"))) b.SetLength(1_000_000L);
+            using (var c = File.Create(Path.Combine(folder, "small.stgcache"))) c.SetLength(2_000L);
+            using (var d = File.Create(Path.Combine(folder, "readme.txt"))) d.SetLength(999L);
+            var options = new OpenTail.Stingray.Server.OpenTailStingrayServerOptions { CacheDirectory = folder };
+
+            Assert.Equal(5_400_869_908L + 2_000L, OpenTail.Stingray.Server.SavedCaches.SavedCacheStore.OnDiskBytes(options));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Saved_cache_bytes_are_zero_when_no_folder_is_configured_or_it_is_missing()
+    {
+        var none = new OpenTail.Stingray.Server.OpenTailStingrayServerOptions();
+        Assert.Equal(0L, OpenTail.Stingray.Server.SavedCaches.SavedCacheStore.OnDiskBytes(none));
+
+        var missing = new OpenTail.Stingray.Server.OpenTailStingrayServerOptions
+        {
+            CacheDirectory = Path.Combine(Path.GetTempPath(), "stingray-budget-missing-" + Guid.NewGuid().ToString("N")),
+        };
+        Assert.Equal(0L, OpenTail.Stingray.Server.SavedCaches.SavedCacheStore.OnDiskBytes(missing));
+    }
 
     [Fact]
     public void An_explicit_KV_setting_wins_and_negative_stays_unlimited()
@@ -173,6 +243,41 @@ public sealed class AutomaticMemoryBudgetTests
         // The chat model alone exceeds the host: base 0, so KV would be 0, which the engine reads as automatic. The floor is 1 MiB.
         var zeroBase = AutomaticMemoryBudget.ResolveBatching(Request(BatchingMode.Continuous, chatWeight: 70 * Gib), "qwen4exp", 64 * Gib);
         Assert.Equal(1L, zeroBase.KvBudgetMb);
+    }
+
+    [Fact]
+    public void Transcribe_footprint_is_zero_when_the_default_model_is_not_installed()
+    {
+        string empty = Path.Combine(Path.GetTempPath(), "stingray-budget-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(empty);
+        try
+        {
+            Assert.Equal(0L, InstalledWhisperPipelineProvider.ResidentBytes(new OpenTail.Stingray.Core.Catalog.ModelHome(empty)));
+        }
+        finally
+        {
+            Directory.Delete(empty, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Transcribe_footprint_is_the_default_catalog_size_once_its_file_is_installed()
+    {
+        // The default transcription model is whisper-base; the file must be exactly the catalog size to count as installed.
+        var entry = OpenTail.Stingray.Core.Catalog.ModelCatalog.DefaultFor("transcribe")!;
+        string home = Path.Combine(Path.GetTempPath(), "stingray-budget-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(home);
+        try
+        {
+            using (var file = File.Create(Path.Combine(home, entry.MainFile.FileName)))
+                file.SetLength(entry.MainFile.Size);
+            Assert.Equal(entry.MainFile.Size, InstalledWhisperPipelineProvider.ResidentBytes(new OpenTail.Stingray.Core.Catalog.ModelHome(home)));
+            Assert.Equal(147_951_465L, entry.MainFile.Size);
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
     }
 
     [Fact]
