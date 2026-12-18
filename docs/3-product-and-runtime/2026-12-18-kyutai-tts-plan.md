@@ -27,10 +27,10 @@ Reference: `kyutai-labs/moshi` `moshi/moshi/models/tts.py`, `lm.py`, `loaders.py
   with no charmap, pad id 3. `Audio/Kyutai/SentencePieceUnigram.cs`. Evidence: `SentencePieceUnigramTests` 6/6: hand-made model segmentations
   worked out by hand, unknown fusion, control symbols, refusal of unsupported files, and on the real file the round trip of five
   English and French sentences with no unknown ids. OPEN: no golden comparison against the Python `sentencepiece` package (no Python here).)
-- [ ] **S3. LM transformer (16 layers, dim 2048).** Interleaved RoPE (NOT Dia's half-split), RMSNorm (f32), SiLU gating,
+- [x] **S3. LM transformer (16 layers, dim 2048).** (done 2026-12-18 as shape, finiteness and cache-invariant evidence only: `KyutaiLm.cs`; `KyutaiLmTests` 6/6 including one real-checkpoint run of four steps; NO reference values, so the numbers are unverified until the end-to-end Whisper check. Decisions: rms_norm_f32 eps 1e-8; norm_cross is a LayerNorm with bias (eps 1e-5); cross-attention keys and values come from one projection of the speaker tensor plus sinusoidal positions; cfg is applied by the conditioner, so no uncond branch when cfg_coef is 1.0 (CFG distilled).) Interleaved RoPE (NOT Dia's half-split), RMSNorm (f32), SiLU gating,
   cross-attention to the speaker embedding (dim 512) with positional embedding, conditioners: `control` LUT (dim 2048, value
   `ok`) and `cfg` LUT (dim 16, values 1.0 to 4.0 in steps of 0.5). Test: tensor shapes; one forward step runs.
-- [ ] **S4. Depformer (4 layers, dim 1024, weights per codebook step, low-rank embeddings 128).** Test: shapes; step runs.
+- [x] **S4. Depformer (4 layers, dim 1024, weights per codebook step, low-rank embeddings 128).** (done 2026-12-18: `KyutaiDepformer.cs`; `KyutaiDepformerTests` 4/4 including one real-checkpoint frame sampled twice to the same tokens. Decisions: temp 0.6 and top-k 250 for audio; the 11-set schedule is the config list; no RoPE in the depformer; the demuxed depformer text embedding is used as the checkpoint has it. Same unverified status as S3. Test: shapes; step runs.
 - [ ] **S5. Text state machine and generation loop** (`TTSModel.generate`, `prepare_script`, delays, `second_stream_ahead`).
 - [ ] **S6. Voices.** Fetch one voice from `kyutai/tts-voices`, load its speaker tensor. Decision (AFK): default to the first
   voice in the repo whose name is in the English set, and record the name.
