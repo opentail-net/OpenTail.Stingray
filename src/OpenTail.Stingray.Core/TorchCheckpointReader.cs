@@ -283,7 +283,8 @@ public static class TorchCheckpointReader
                 "LongStorage" => 8,
                 "FloatStorage" or "IntStorage" => 4,
                 "HalfStorage" or "BFloat16Storage" => 2,
-                _ => throw new NotSupportedException($"storage type {storage.Type} not supported (Float/Half/BFloat16/Long/Int only)."),
+                "BoolStorage" => 1,
+                _ => throw new NotSupportedException($"storage type {storage.Type} not supported (Float/Half/BFloat16/Long/Int/Bool only)."),
             };
             if (!_storages.TryGetValue(storage.Key, out var raw)) _storages[storage.Key] = raw = loadStorage(storage.Key);
             if (raw.Length < storage.Numel * elemBytes || (offset + count) > storage.Numel)
@@ -295,6 +296,9 @@ public static class TorchCheckpointReader
             {
                 case "FloatStorage":
                     for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadSingleLittleEndian(src[(i * 4)..]);
+                    break;
+                case "BoolStorage":
+                    for (int i = 0; i < result.Length; i++) result[i] = src[i] != 0 ? 1f : 0f;
                     break;
                 case "HalfStorage":
                     for (int i = 0; i < result.Length; i++) result[i] = (float)BinaryPrimitives.ReadHalfLittleEndian(src[(i * 2)..]);

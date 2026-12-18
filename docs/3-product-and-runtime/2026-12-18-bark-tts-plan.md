@@ -32,7 +32,7 @@ the Dia reference).
 
 ## Stages
 
-- [ ] **B1. Reader and config.** Read `pytorch_model.bin` with `TorchCheckpointReader` and list the tensor names and shapes
+- [x] **B1. Reader and config.** (done 2026-12-18: `TorchCheckpointReader` now reads bool storage, which the causal masks need (1 byte per element, mapped to 0 or 1); `BarkCheckpointTests` 4/4 on the real file: 12 blocks of 7 tensors for semantic and coarse, 12 of 8 for fine, 32 EnCodec quantizer levels, shapes as the config, mask values 0/1. The codec IS in the checkpoint as `codec_model.*`, so B5 needs no separate download. Config: 12 layers, 12 heads, width 768, bias false in linears; semantic input 129600, output 10048; coarse input and output 12096; fine input 1056 (8 tables), output 1056 (7 heads); codec 24 kHz, codebook 1024 x 128, upsampling [8,5,4,2], 2 LSTM layers, 6 kbps = 8 codebooks, 75 Hz. The Embeddings suite (61 tests, 0 failed) passes after the reader change; 41 skip (checkpoints absent), so the float path is covered by reading the diff, not by those tests.) Read `pytorch_model.bin` with `TorchCheckpointReader` and list the tensor names and shapes
   for the three stages. Check the EnCodec 24 kHz config against `EncodecDecoderKernels`. Test: the names and shapes match the
   config.
 - [ ] **B2. Semantic GPT** (text to semantic): causal attention, learned positions, GELU MLP, LayerNorm (no bias). Test:
@@ -40,7 +40,7 @@ the Dia reference).
 - [ ] **B3. Coarse GPT** (semantic to coarse codebooks 1 and 2).
 - [ ] **B4. Fine model** (non-causal, codebooks 2 to 8).
 - [ ] **B5. Codec decode**: 8 codebooks to 24 kHz waveform. Weights from `facebook/encodec_24khz` (a separate download,
-  about 100 MB; check its licence and size before fetching).
+  about 100 MB; check its licence and size before fetching). Not needed: the codec weights are in the checkpoint (see B1).
 - [ ] **B6. BERT WordPiece tokenizer** for the text front end (`vocab.txt`). Check whether the engine's WordPiece path covers it.
 - [ ] **B7. Voices and registration** (engine `bark`, a speaker preset from `speaker_embeddings/`). STATUS and README rows only
   after an intelligible Whisper round trip (rule 10).
@@ -58,5 +58,5 @@ invariants.
 
 ## Open
 
-- Whether the 1.6 GB `.bin` holds the codec as well as the three GPTs (B1 settles this).
+- Resolved in B1: the `.bin` holds the codec (`codec_model.*`) as well as the three GPTs.
 - Licence of the `facebook/encodec_24khz` weights (B5 checks it; the tag and card are read then).
