@@ -436,8 +436,13 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     street with lamps and an orange-red sky, and the bicycle is gone. **The "night" result is not achieved**; the edit works.
   - **Tests:** `OtherEndpointParameterTests` (the route's refusals, including a 1x1 PNG below the size rule), `ImgToImgNoiseTests`
     3 of 3 (unit variance; the start-sigma blend; the text-to-image noise is scaled, so it must not reach the blend).
-- [ ] 6.2 In chat (with 1): when the user attaches an image and asks for a change, Qwen4 (vision) writes the edit prompt
+- [x] 6.2 In chat (with 1): when the user attaches an image and asks for a change, Qwen4 (vision) writes the edit prompt
   and calls `edit_image`, which the server runs like `generate_image`.
+  - **Unprompted, after the tool description was made explicit (2026-12-18 02:43, `live-6-2-unprompted2.log`):** with
+    "make this picture look like night ... Use the tool to change it", Qwen4 called `builtin__edit_image` on its own, with
+    "make it night, with the street lamps on" and strength 0.75 (89 s), and the answer carried the text and the picture. The
+    earlier unprompted attempt, before the description change, did not call it. **Sample size is one run on each side**, so this
+    is a single success, not a rate; the item is ticked on that result and should be rechecked over more runs.
   - **Built 2026-12-18:** the built-in source offers `builtin__edit_image` (prompt, strength 0 to 1, default 0.75) beside
     `generate_image` when an image model is set. The request's attached pictures (its `image_url` data URLs) are collected
     per request (`ImageAttachments.Input`, decoded by `ServerToolLoop.InputImages`); the tool edits the first one at its own

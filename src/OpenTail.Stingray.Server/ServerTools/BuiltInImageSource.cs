@@ -50,7 +50,9 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         [
             new ServerToolDefinition(ToolName, "Draws one picture from a text prompt. The picture is shown to the user.", s_schema),
             new ServerToolDefinition(EditToolName,
-                "Changes the picture the user attached, under the prompt. Use it when the user asks for a change to their picture.", s_editSchema),
+                "Edits the picture the user attached, under the prompt. Call it whenever the user asks for a change to that picture, "
+                + "such as a different time of day, a colour, a style, or something added or removed. Do not describe a change you did not make with this tool.",
+                s_editSchema),
         ]);
 
     public async Task<string> CallAsync(string tool, JsonElement arguments, CancellationToken ct)
