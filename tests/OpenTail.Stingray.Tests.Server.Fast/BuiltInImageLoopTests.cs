@@ -121,6 +121,31 @@ public sealed class BuiltInImageLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task A_streamed_answer_sends_the_picture_as_a_stingray_image_event_after_the_text()
+    {
+        var fake = DrawThenDescribe();
+        var source = new PictureStubSource();
+        var (client, _) = CreateClient(fake, source);
+        var body = new
+        {
+            model = "qwen3-coder",
+            messages = new[] { new { role = "user", content = "Draw a red bicycle against a brick wall." } },
+            max_tokens = 64,
+            stream = true,
+            stingray_tools = new[] { "builtin" },
+        };
+
+        var response = await client.PostAsJsonAsync("/v1/chat/completions", body);
+
+        var sse = await response.Content.ReadAsStringAsync();
+        int text = sse.IndexOf("I drew a red bicycle", StringComparison.Ordinal);
+        int picture = sse.IndexOf("event: stingray_image", StringComparison.Ordinal);
+        Assert.True(text >= 0 && picture > text, "the picture event must follow the text that announces it");
+        Assert.Contains(Convert.ToBase64String(FakePng), sse[picture..], StringComparison.Ordinal);
+        Assert.EndsWith("data: [DONE]\n\n", sse, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Without_the_opt_in_the_tool_is_not_offered_and_no_picture_is_made()
     {
         var fake = new FakeInferenceEngine("qwen3-coder", [(GenerateChunkKind.Text, "Sorry, I cannot draw.")]);

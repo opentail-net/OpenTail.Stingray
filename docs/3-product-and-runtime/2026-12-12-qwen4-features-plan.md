@@ -63,11 +63,18 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
   Why: one request, one answer; the model can still comment on the image.
 - [ ] 1.3 **Partly done 2026-12-18:** the non-streamed OpenAI answer's assistant message is a content-part array (the text,
   then `image_url` parts with `data:image/png;base64,...`), checked live (`live-1-3-parts.log`) and in
-  `BuiltInImageLoopTests`. The `stingray_images` field stays. Still open: the streamed image event, and the Anthropic
-  `image` block. The picture is not in streamed answers yet.
+  `BuiltInImageLoopTests`. The `stingray_images` field stays.
+  - **Streamed image event, built 2026-12-18:** a streamed answer sends each picture as a named SSE event
+    `event: stingray_image` with `data: {"index","mime_type","base64"}` after the text that announced it and before the
+    tool-call and finish frames (`ServerToolLoop.WriteAnswerAsync`; `ChatImageEvent` is registered in the JSON context). A
+    client that does not know the event skips it, since it is not a `data:` frame. Test:
+    `BuiltInImageLoopTests.A_streamed_answer_sends_the_picture_as_a_stingray_image_event_after_the_text` (fake engine, a
+    picture stub; the event follows the text, carries the picture's base64, and the stream ends with `[DONE]`). Tests
+    `BuiltInImageLoopTests` 3 of 3, `Tests.Server.Fast` 895 total, 0 failed, 2 skipped. **Not yet run live** with a streamed
+    request; the streamed picture path is covered by the fake-engine test only.
+  - **Still open:** the Anthropic `image` block (on the `/v1/messages` answer).
   The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
-  on the assistant message, Anthropic as an `image` content block. Streaming: the image arrives as its own event after
-  the text that announced it.
+  on the assistant message, Anthropic as an `image` content block.
 - [ ] 1.4 Default image model choice: a setting, not hard-coded. **Default recorded 2026-12-17: FLUX.1-schnell** (the
   recommendation below), held in the setting `STINGRAY_IMAGE_MODEL`, which already exists for the image route. The owner
   has not chosen yet; changing it is one setting, and SDXL-Turbo is the other option (its file is on F:). Recommendation from the comparison: FLUX.1-schnell for
@@ -92,8 +99,8 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
     `stingray_tools: ["builtin"]`: the model called `builtin__generate_image` (prompt "A small red bicycle leaning against a
     brick wall, realistic style, daylight", 512x512); the tool took 80.8 s (the image cap of 2 from 7.7); the answer was one
     sentence and carried one PNG, 512x512, which shows a red bicycle against a brick wall. Total 100.7 s.
-  - **Not done (1.3):** the OpenAI content-part format (`image_url` on the assistant message), the streamed image event, the
-    Anthropic `image` block, and streamed answers (`stingray_images` is non-streaming only). 1.3 stays unchecked.
+  - **1.3 status (2026-12-18):** the OpenAI content-part format and the streamed image event are built (see 1.3 below); the
+    Anthropic `image` block is not. 1.3 stays unchecked.
 
 ## 2. Saved document caches
 

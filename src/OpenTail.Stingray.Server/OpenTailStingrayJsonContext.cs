@@ -148,4 +148,5 @@ namespace OpenTail.Stingray.Server;
 [JsonSerializable(typeof(VoiceErrorEvent))]
 [JsonSerializable(typeof(ChatImageResponse))]
 [JsonSerializable(typeof(ChatImageResponse[]))]
+[JsonSerializable(typeof(ChatImageEvent))]
 public partial class OpenTailStingrayJsonContext : JsonSerializerContext { }

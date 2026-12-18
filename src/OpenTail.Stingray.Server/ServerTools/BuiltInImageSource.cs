@@ -142,6 +142,12 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
     private static bool IsValidSide(int side) => side is >= MinSide and <= MaxSide && side % 8 == 0;
 }
 
+/// <summary>One picture of a streamed answer, sent as a <c>stingray_image</c> event after the text: its position, MIME type and base64 bytes.</summary>
+public sealed record ChatImageEvent(
+    [property: JsonPropertyName("index")] int Index,
+    [property: JsonPropertyName("mime_type")] string MimeType,
+    [property: JsonPropertyName("base64")] string Base64);
+
 /// <summary>One picture in an answer: its MIME type and the bytes as base64.</summary>
 public sealed record ChatImageResponse(
     [property: JsonPropertyName("mime_type")] string MimeType,

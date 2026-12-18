@@ -275,6 +275,17 @@ internal static class ServerToolLoop
             await EmitAsync(ctx, Chunk(answer, new ChunkDelta(null, null, message.ReasoningContent), null));
         if (!string.IsNullOrEmpty(message.Content))
             await EmitAsync(ctx, Chunk(answer, new ChunkDelta(null, message.Content), null));
+        // The pictures come after the text that announced them, as named events (features plan 1.3). Clients that do not know
+        // the event skip it: it is not a data frame.
+        if (answer.StingrayImages is { Length: > 0 } drawn)
+        {
+            for (int i = 0; i < drawn.Length; i++)
+            {
+                string picture = JsonSerializer.Serialize(new ChatImageEvent(i, drawn[i].MimeType, drawn[i].Base64),
+                    OpenTailStingrayJsonContext.Default.ChatImageEvent);
+                await ctx.Response.WriteAsync($"event: stingray_image\ndata: {picture}\n\n", ctx.RequestAborted);
+            }
+        }
         if (message.ToolCalls.Length > 0)
         {
             OaiToolCallDelta[] deltas = [.. message.ToolCalls.Select((c, i) => new OaiToolCallDelta(i, c.Id, c.Type, c.Function))];
