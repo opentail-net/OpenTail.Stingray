@@ -61,7 +61,11 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
 - [x] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
   result back ("image 1 generated, 512x512"), and continues the turn; client-declared tools still go to the client.
   Why: one request, one answer; the model can still comment on the image.
-- [ ] 1.3 The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
+- [ ] 1.3 **Partly done 2026-12-18:** the non-streamed OpenAI answer's assistant message is a content-part array (the text,
+  then `image_url` parts with `data:image/png;base64,...`), checked live (`live-1-3-parts.log`) and in
+  `BuiltInImageLoopTests`. The `stingray_images` field stays. Still open: the streamed image event, and the Anthropic
+  `image` block. The picture is not in streamed answers yet.
+  The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
   on the assistant message, Anthropic as an `image` content block. Streaming: the image arrives as its own event after
   the text that announced it.
 - [ ] 1.4 Default image model choice: a setting, not hard-coded. **Default recorded 2026-12-17: FLUX.1-schnell** (the

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace OpenTail.Stingray.Server.Endpoints;
 
@@ -253,10 +255,11 @@ internal static class ServerToolLoop
 
         if (!stream)
         {
+            string json = JsonSerializer.Serialize(answer, OpenTailStingrayJsonContext.Default.ChatCompletionResponse);
+            if (answer.StingrayImages is { Length: > 0 } pictures)
+                json = WithImageParts(json, pictures);
             ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(
-                JsonSerializer.Serialize(answer, OpenTailStingrayJsonContext.Default.ChatCompletionResponse),
-                ctx.RequestAborted);
+            await ctx.Response.WriteAsync(json, ctx.RequestAborted);
             return;
         }
 
@@ -283,6 +286,29 @@ internal static class ServerToolLoop
         }
         await ctx.Response.WriteAsync("data: [DONE]\n\n", ctx.RequestAborted);
         await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+    }
+
+    /// <summary>
+    /// Re-shapes the answer's message content as an OpenAI content-part array: the text, then each picture as an
+    /// <c>image_url</c> part with a data URL (features plan 1.3). The <c>stingray_images</c> field stays too.
+    /// </summary>
+    internal static string WithImageParts(string json, ChatImageResponse[] pictures)
+    {
+        var root = JsonNode.Parse(json)!.AsObject();
+        var message = root["choices"]!.AsArray()[0]!["message"]!.AsObject();
+        string text = message["content"]?.GetValue<string>() ?? string.Empty;
+
+        var parts = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text });
+        foreach (var picture in pictures)
+        {
+            parts.Add(new JsonObject
+            {
+                ["type"] = "image_url",
+                ["image_url"] = new JsonObject { ["url"] = $"data:{picture.MimeType};base64,{picture.Base64}" },
+            });
+        }
+        message["content"] = parts;
+        return root.ToJsonString();
     }
 
     private static ChatCompletionChunk Chunk(ChatCompletionResponse answer, ChunkDelta delta, string? finishReason) =>

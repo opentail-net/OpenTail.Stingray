@@ -94,8 +94,14 @@ public sealed class BuiltInImageLoopTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var root = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
-        Assert.Equal("I drew a red bicycle against a brick wall.",
-            root.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+        // The assistant message carries the text part and the picture as an OpenAI image_url part (features plan 1.3).
+        var content = root.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
+        Assert.Equal(JsonValueKind.Array, content.ValueKind);
+        Assert.Equal("text", content[0].GetProperty("type").GetString());
+        Assert.Equal("I drew a red bicycle against a brick wall.", content[0].GetProperty("text").GetString());
+        Assert.Equal("image_url", content[1].GetProperty("type").GetString());
+        Assert.Equal("data:image/png;base64," + Convert.ToBase64String(FakePng),
+            content[1].GetProperty("image_url").GetProperty("url").GetString());
 
         // The tool ran once, with the arguments the model gave.
         var call = Assert.Single(source.Calls);
