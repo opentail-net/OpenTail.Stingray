@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenTail.Stingray.Audio;
@@ -94,18 +96,16 @@ internal static class AudioChatEndpoints
             return;
         }
 
+        // Streamed (plan 3.3): each sentence is spoken and sent as soon as the model finishes it.
+        if (string.Equals(form["stream"].ToString(), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            await StreamAnswerAsync(ctx, transcript, conversationId, inferenceService, metrics, options, voices);
+            return;
+        }
+
         // 2. Answer through the chat path. ExecuteChatAsync writes its response to ctx.Response, so the body is captured here and
         // read back. That keeps one chat path (templates, thinking flags, collections, tools) for both routes.
-        var chatRequest = new ChatCompletionRequest(
-            Model: null,
-            Messages: [new OaiMessage(Role: "user", Content: JsonSerializer.SerializeToElement(transcript))],
-            MaxTokens: ReplyMaxTokens,
-            Temperature: 0f,
-            TopP: null,
-            Stream: false,
-            LogitBias: null,
-            ResponseFormat: null,
-            EnableThinking: false);
+        var chatRequest = BuildChatRequest(transcript, stream: false);
 
         double transcribeSeconds = stage.Elapsed.TotalSeconds;
         stage.Restart();
@@ -165,6 +165,119 @@ internal static class AudioChatEndpoints
         ctx.Response.StatusCode = StatusCodes.Status200OK;
         ctx.Response.ContentType = "application/json";
         await ctx.Response.WriteAsync(JsonSerializer.Serialize(body, OpenTailStingrayJsonContext.Default.AudioChatResponse), ctx.RequestAborted);
+    }
+
+    /// <summary>The chat turn for a transcript: the user's words, thinking off, short answers.</summary>
+    internal static ChatCompletionRequest BuildChatRequest(string transcript, bool stream) =>
+        new(
+            Model: null,
+            Messages: [new OaiMessage(Role: "user", Content: JsonSerializer.SerializeToElement(transcript))],
+            MaxTokens: ReplyMaxTokens,
+            Temperature: 0f,
+            TopP: null,
+            Stream: stream,
+            LogitBias: null,
+            ResponseFormat: null,
+            EnableThinking: false);
+
+    /// <summary>
+    /// The streamed voice turn (plan 3.3). The chat runs in its own task and writes its SSE frames into a <see cref="SentenceTap"/>,
+    /// which hands each finished sentence to this loop. The loop is the only writer of the client's response: it speaks each sentence
+    /// and sends it as a <c>sentence</c> event, then <c>done</c>. The transcript event is written with the first event, so a chat
+    /// that is refused before it writes anything can still answer with its status.
+    /// </summary>
+    private static async Task StreamAnswerAsync(
+        HttpContext ctx,
+        string transcript,
+        string? conversationId,
+        IInferenceService inferenceService,
+        ServerMetrics metrics,
+        IOptions<OpenTailStingrayServerOptions> options,
+        IVoiceEngines voices)
+    {
+        var channel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var tap = new SentenceTap(channel.Writer);
+        var chatRequest = BuildChatRequest(transcript, stream: true);
+        var client = ctx.Response.Body;
+        var ct = ctx.RequestAborted;
+
+        ctx.Response.Body = tap;
+        Task chat = Task.Run(async () =>
+        {
+            try
+            {
+                await OpenAiEndpoints.ExecuteChatAsync(ctx, chatRequest, inferenceService, metrics, options);
+            }
+            finally
+            {
+                tap.Complete();
+            }
+        }, ct);
+
+        bool started = false;
+        int sentences = 0;
+        string? failure = null;
+        try
+        {
+            await foreach (string sentence in channel.Reader.ReadAllAsync(ct))
+            {
+                if (!started)
+                {
+                    started = true;
+                    ctx.Response.ContentType = "text/event-stream";
+                    ctx.Response.Headers.CacheControl = "no-cache";
+                    await WriteEventAsync(client, "transcript", new VoiceTranscriptEvent(transcript), ct);
+                }
+                VoiceClip clip;
+                try
+                {
+                    clip = voices.Speak(sentence, Voice);
+                }
+                catch (SpeechModelUnavailableException ex)
+                {
+                    failure = ex.Message;
+                    break;
+                }
+                await WriteEventAsync(client, "sentence",
+                    new VoiceSentenceEvent(sentences++, sentence, Convert.ToBase64String(clip.Wav), clip.Seconds), ct);
+            }
+        }
+        finally
+        {
+            // The chat finishes even when the loop stops early, so the body is restored and its task is awaited.
+            await chat;
+            ctx.Response.Body = client;
+        }
+
+        if (!started && ctx.Response.StatusCode != StatusCodes.Status200OK)
+        {
+            // The chat refused the turn before it produced text: its status stands, with a body that says so.
+            await WriteErrorAsync(ctx, ctx.Response.StatusCode, "chat_refused", "The chat turn was refused.");
+            return;
+        }
+        if (!started)
+        {
+            ctx.Response.ContentType = "text/event-stream";
+            await WriteEventAsync(client, "transcript", new VoiceTranscriptEvent(transcript), ct);
+        }
+        if (failure is not null)
+            await WriteEventAsync(client, "error", new VoiceErrorEvent(failure), ct);
+        await WriteEventAsync(client, "done", new VoiceDoneEvent(tap.Reply, sentences), ct);
+    }
+
+    private static async Task WriteEventAsync<T>(Stream client, string name, T payload, CancellationToken ct)
+    {
+        string json = payload switch
+        {
+            VoiceTranscriptEvent e => JsonSerializer.Serialize(e, OpenTailStingrayJsonContext.Default.VoiceTranscriptEvent),
+            VoiceSentenceEvent e => JsonSerializer.Serialize(e, OpenTailStingrayJsonContext.Default.VoiceSentenceEvent),
+            VoiceDoneEvent e => JsonSerializer.Serialize(e, OpenTailStingrayJsonContext.Default.VoiceDoneEvent),
+            VoiceErrorEvent e => JsonSerializer.Serialize(e, OpenTailStingrayJsonContext.Default.VoiceErrorEvent),
+            _ => throw new InvalidOperationException("Unknown voice event."),
+        };
+        byte[] frame = Encoding.UTF8.GetBytes($"event: {name}\ndata: {json}\n\n");
+        await client.WriteAsync(frame, ct);
+        await client.FlushAsync(ct);
     }
 
     /// <summary>True when some sample reaches a peak of 0.002 (about -54 dBFS). Quieter input counts as silence.</summary>

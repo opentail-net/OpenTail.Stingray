@@ -217,8 +217,24 @@ Goal: speak a question, hear Qwen4's answer.
     Performance is out of scope for this item (the owner's instruction), so it is recorded, not fixed.
   - **Tests:** the fake-engine tests (3.4) are built; see that item. Sentence-by-sentence speech (3.3) is not, so the reply is
     spoken only after the whole answer.
-- [ ] 3.3 Sentence-level streaming: synthesise each finished sentence while Qwen4 writes the next, so speech starts
+- [x] 3.3 Sentence-level streaming: synthesise each finished sentence while Qwen4 writes the next, so speech starts
   after the first sentence instead of the whole answer.
+  - **Built 2026-12-18:** `POST /v1/audio/chat` with `stream=true` (multipart). The chat runs in its own task with
+    `stream: true`, and its SSE output goes into a `SentenceTap` (`AudioChatStreaming.cs`), which splits the text into
+    sentences as they complete. The route is the only writer of the client's response. Events: `transcript`, then one
+    `sentence` per sentence (`index`, `text`, `audio_base64` WAV, `audio_seconds`) as each is spoken, then `done` (`reply`,
+    `sentences`); `error` if speech fails mid-turn. A refused chat before any text keeps its status.
+  - **Splitting rule:** `.`, `!` or `?` followed by whitespace ends a sentence, and closing quotes or brackets may sit between
+    the mark and the space (`country."`). A blank line ends a paragraph. `3.5` does not split.
+  - **Tests:** `AudioChatStreamingTests` 3 of 3: sentences across chunk boundaries, in order, each spoken once with the chat's
+    voice; numbers do not split; a closing quote and a line break end a sentence. Mutation check: a splitter that never ends a
+    sentence early fails the first two tests. `Tests.Server.Fast` 888 total, 0 failed, 2 skipped.
+  - **Live, 2026-12-18 02:25 (`live-3-3-stream2.log`; Qwen4 loaded by the request, whisper-base, Kokoro):** transcript at 6.6 s;
+    the first sentence is spoken and sent at 10.6 s (2.3 s of audio); the reply's six sentences finish at 33.5 s. The
+    non-streamed route for the same question took about 100 s. (The first live attempt split the reply only at the end, which
+    is what the closing-quote and blank-line rules fixed: its third "sentence" was 343 characters and came out at 85.7 s.)
+  - **Open:** the first sentence waits for Qwen4's first tokens, which is most of the time to first audio (about 4 s here after the
+    transcript). The Kokoro speed (about 4 times real time on long sentences, see 3.2) is the other limit.
 - [x] 3.4 Tests: fake ASR, LLM and TTS; live: a recorded question, timings per stage.
   - **Built 2026-12-18:** the route takes its speech engines through `IVoiceEngines` (`VoiceEngines.cs`; the default is the
     catalog Whisper and `KokoroSpeech`). `AudioChatServiceTests` 3 of 3 with a fake transcription, a scripted chat and a fake
