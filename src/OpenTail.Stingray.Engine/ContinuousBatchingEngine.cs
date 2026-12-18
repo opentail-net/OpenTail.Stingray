@@ -1133,9 +1133,11 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 else if (req.RetainedState is not null)
                 {
                     cache = _fwd.CreateCache();
-                    if (req.RetainedState.GetExportedKvBytes() is { Length: > 0 } rawKvBytes && cache is IPersistableSequenceKvCache persistable)
+                    // A restored KV state is read from its body here, streamed where the backend streams (a cold restore's packs are read in order).
+                    if (req.RetainedState.GetExportedKvBody() is { Length: > 0 } rawKv && cache is IPersistableSequenceKvCache persistable)
                     {
-                        persistable.ImportKvState(rawKvBytes);
+                        using var kvStream = rawKv.OpenRead();
+                        persistable.ImportKvState(kvStream, rawKv.Length);
                     }
                     if (cache is IRewindableSequenceKvCache rewindable && req.TurnStartPosition > 0)
                     {

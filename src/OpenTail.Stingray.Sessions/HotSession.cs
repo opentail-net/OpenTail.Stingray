@@ -740,6 +740,13 @@ public sealed class HotSession : IDisposable
         return _state.ExportKvBytes();
     }
 
+    /// <summary>The KV state as a body to write later (see <see cref="RetainedSequenceState.SnapshotKvBody"/>); null when there is none.</summary>
+    internal SavedStateBody? SnapshotKvBody()
+    {
+        ThrowIfDisposed();
+        return _state.SnapshotKvBody();
+    }
+
     /// <summary>True while a turn holds this session's retained state.</summary>
     internal bool IsInUse => _state.IsInUse;
 
@@ -805,6 +812,11 @@ public sealed class HotSession : IDisposable
     internal void RestoreKvBytes(byte[] kvBytes)
     {
         _state.RestoreKvBytes(kvBytes);
+    }
+
+    internal void RestoreKvBody(SavedStateBody? kvBody)
+    {
+        _state.RestoreKvBody(kvBody);
     }
 
     internal void RestoreCompletedOperations(IReadOnlyCollection<SessionOperationSnapshot> operations) =>
@@ -1139,6 +1151,19 @@ public sealed class HotSessionRuntime
     {
         var session = ImportState(stateBytes, expectedModelFingerprint, limits, expectedModelFormat, committedRevision);
         if (kvStateBytes.Length > 0) session.RestoreKvBytes(kvStateBytes.ToArray());
+        return session;
+    }
+
+    /// <summary>
+    /// Like the overload above, with the KV state as a body that is read on the session's next turn, so a body backed by packs keeps no
+    /// KV in memory until then. Not an overload of it: a <c>byte[]</c> argument would convert to both parameter types.
+    /// </summary>
+    public HotSession ImportStateWithKvBody(ReadOnlySpan<byte> stateBytes, SavedStateBody? kvBody,
+        string expectedModelFingerprint = "default", SessionCursorCodecLimits? limits = null,
+        ModelFormat expectedModelFormat = ModelFormat.Gguf, SessionRevision? committedRevision = null)
+    {
+        var session = ImportState(stateBytes, expectedModelFingerprint, limits, expectedModelFormat, committedRevision);
+        if (kvBody is { Length: > 0 }) session.RestoreKvBody(kvBody);
         return session;
     }
 

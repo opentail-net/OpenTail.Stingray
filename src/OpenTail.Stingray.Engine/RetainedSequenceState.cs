@@ -162,21 +162,26 @@ public sealed class RetainedSequenceState : IDisposable
         }
     }
 
-    private byte[]? _exportedKvBytes;
+    // The KV state a cold restore brought back, held until the next turn imports it into a fresh cache. It is a body, not an array,
+    // so a body backed by packs stays on disk until then, and the import streams it (no single array holds a state past 2 GB).
+    private SavedStateBody? _exportedKv;
 
-    internal void RestoreKvBytes(byte[] kvBytes)
+    internal void RestoreKvBytes(byte[] kvBytes) =>
+        RestoreKvBody(kvBytes is { Length: > 0 } ? new ByteArraySavedStateBody(kvBytes) : null);
+
+    internal void RestoreKvBody(SavedStateBody? body)
     {
         lock (_gate)
         {
-            _exportedKvBytes = kvBytes;
+            _exportedKv = body;
         }
     }
 
-    internal byte[]? GetExportedKvBytes()
+    internal SavedStateBody? GetExportedKvBody()
     {
         lock (_gate)
         {
-            return _exportedKvBytes;
+            return _exportedKv;
         }
     }
 
@@ -188,7 +193,26 @@ public sealed class RetainedSequenceState : IDisposable
             {
                 return persistable.ExportKvState();
             }
-            return _exportedKvBytes;
+            if (_exportedKv is not { } body) return null;
+            if (body.Length > Array.MaxLength)
+                throw new NotSupportedException($"A {body.Length >> 20} MiB KV state cannot be exported in one array; use {nameof(SnapshotKvBody)}.");
+            byte[] bytes = new byte[body.Length];
+            using var stream = body.OpenRead();
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
+    }
+
+    /// <summary>
+    /// The KV state as a body to write later, for an eviction that streams it into packs. A backend that streams (Qwen4) writes without
+    /// one array; the default copies it. Null when there is no state.
+    /// </summary>
+    internal SavedStateBody? SnapshotKvBody()
+    {
+        lock (_gate)
+        {
+            if (_cache is IPersistableSequenceKvCache persistable) return persistable.SnapshotKvState();
+            return _exportedKv;
         }
     }
 

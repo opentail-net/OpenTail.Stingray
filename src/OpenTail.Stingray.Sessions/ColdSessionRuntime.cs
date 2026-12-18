@@ -216,20 +216,25 @@ public sealed class ColdSessionRuntime
         }
 
         // Blocks 1..N are the KV byte stream in order. Token positions do not describe a byte chunk,
-        // so they are recorded as zero rather than given a misleading value.
-        byte[]? kvBytes = session.ExportKvBytes();
-        if (kvBytes is { Length: > 0 })
+        // so they are recorded as zero rather than given a misleading value. The state is written as it streams out, cut into
+        // packs as it goes, so no one array holds a state larger than 2 GB (what a single array can hold).
+        SavedStateBody? kvBody = session.SnapshotKvBody();
+        if (kvBody is { Length: > 0 })
         {
-            int chunks = (kvBytes.Length + KvChunkBytes - 1) / KvChunkBytes;
-            for (int i = 0; i < chunks; i++)
+            int index = 0;
+            var writer = new KvChunkWriter(KvChunkBytes, (chunk, length) =>
             {
-                int offset = i * KvChunkBytes;
-                int len = Math.Min(KvChunkBytes, kvBytes.Length - offset);
                 blocks.Add(SegmentPackStore.SaveBlock(
-                    _storageDirectory, $"{KvBlockPrefix}{sid}_{generation}_{i:D5}",
+                    _storageDirectory, $"{KvBlockPrefix}{sid}_{generation}_{index:D5}",
                     startTokenPos: 0, tokenCount: 0,
-                    payload: kvBytes.AsSpan(offset, len)));
-            }
+                    payload: chunk.AsSpan(0, length)));
+                index++;
+            });
+            kvBody.WriteTo(writer);
+            writer.Finish();
+            if (writer.BytesWritten != kvBody.Length)
+                throw new InvalidOperationException(
+                    $"Session '{session.SessionId}' wrote {writer.BytesWritten} KV bytes but its state declares {kvBody.Length}.");
         }
 
         // Persist the STORE's revision — the turn counter RunTurnAsync validates expected_revision
@@ -326,30 +331,20 @@ public sealed class ColdSessionRuntime
             : SessionOperationLedgerCodec.Decode(manifest.SessionId, SegmentPackStore.LoadBlock(
                 SegmentPackStore.GetPackPath(_storageDirectory, operationBlock.BlockId)));
 
-        // Reassemble the KV stream in manifest order. Each pack verifies its own SHA-256 on load,
-        // so a damaged chunk fails here rather than being imported.
-        byte[] kvBytes = [];
+        // The KV stream stays in its packs and is read in manifest order when the session's next turn imports it, so no array holds it
+        // here. Every pack is read once now, though, so a damaged chunk fails at restore, as it always did, and not on a later turn.
+        // Each pack checks its own SHA-256 when it is read.
+        SavedStateBody? kvBody = null;
         if (kvBlocks.Count > 0)
         {
-            long total = 0;
-            foreach (var block in kvBlocks) total += block.UncompressedBytes;
-            kvBytes = new byte[total];
-            int written = 0;
-            foreach (var block in kvBlocks)
-            {
-                byte[] chunk = SegmentPackStore.LoadBlock(
-                    SegmentPackStore.GetPackPath(_storageDirectory, block.BlockId));
-                Buffer.BlockCopy(chunk, 0, kvBytes, written, chunk.Length);
-                written += chunk.Length;
-            }
-            if (written != kvBytes.Length)
-                throw new SessionJournalFormatException(
-                    $"Session '{manifest.SessionId}' KV stream is {written} bytes but the manifest declares {kvBytes.Length}.");
+            var chain = new PackChainStateBody(_storageDirectory, kvBlocks);
+            chain.VerifyPacks();
+            kvBody = chain;
         }
 
         // Seed the store with the PERSISTED revision, so a restored session's concurrency token
         // continues the same counter a live one uses instead of restarting from a position count.
-        var session = _hotRuntime.ImportState(exportedState, kvBytes, manifest.Abi.ModelFingerprint,
+        var session = _hotRuntime.ImportStateWithKvBody(exportedState, kvBody, manifest.Abi.ModelFingerprint,
             expectedModelFormat: _modelFormat, committedRevision: manifest.Revision);
         session.RestoreCompletedOperations(restoredOperations);
         return session;
