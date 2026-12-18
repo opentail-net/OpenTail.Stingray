@@ -1,0 +1,177 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Audio.Kokoro;
+using OpenTail.Stingray.Audio.Whisper;
+
+namespace OpenTail.Stingray.Server.Endpoints;
+
+/// <summary>
+/// <c>POST /v1/audio/chat</c> (plan 3.2): one round trip for a voice client. A WAV upload is transcribed by the Whisper provider
+/// (the catalog's default transcription model), the transcript is answered by the same chat path as <c>/v1/chat/completions</c>
+/// (thinking off, short answers), and the answer is spoken with Kokoro's default voice. The response is JSON with the transcript,
+/// the reply and the speech as base64 WAV. The clients that chain the routes themselves keep using them.
+/// </summary>
+internal static class AudioChatEndpoints
+{
+    /// <summary>Longest reply, in tokens. Short, because the reply is spoken (plan 3.2).</summary>
+    internal const int ReplyMaxTokens = 256;
+
+    /// <summary>The Kokoro voice used for the reply.</summary>
+    internal const string Voice = "af_heart";
+
+    internal static async Task HandleAsync(
+        HttpContext ctx,
+        IInferenceService inferenceService,
+        ServerMetrics metrics,
+        IOptions<OpenTailStingrayServerOptions> options)
+    {
+        if (!ctx.Request.HasFormContentType)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error",
+                "Send multipart/form-data with a WAV file in the 'file' field.");
+            return;
+        }
+
+        var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
+        var file = form.Files.GetFile("file");
+        if (file is null || file.Length == 0)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "'file' (a WAV upload) is required.");
+            return;
+        }
+
+        float[] samples;
+        int sampleRate;
+        try
+        {
+            using var stream = file.OpenReadStream();
+            var decoded = WavReader.ReadWav(stream);
+            samples = decoded.Samples;
+            sampleRate = decoded.SampleRate;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error",
+                $"'file' is not a valid WAV file: {ex.Message}");
+            return;
+        }
+        if (samples.Length == 0)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "'file' contains no audio.");
+            return;
+        }
+
+        string? conversationId = form["conversation_id"].FirstOrDefault();
+        ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = (double)samples.Length / sampleRate;
+
+        // 1. Transcribe with the catalog's default model. A model that is not installed is a 503 that says so.
+        WhisperPipeline asr;
+        try
+        {
+            asr = ctx.RequestServices.GetRequiredService<IWhisperPipelineProvider>().Create(null);
+        }
+        catch (TranscriptionModelUnavailableException ex)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "model_not_installed", ex.Message);
+            return;
+        }
+        string transcript;
+        using (asr)
+        {
+            transcript = asr.Transcribe(new SpeechToTextRequest
+            {
+                AudioSamples = samples,
+                SampleRate = sampleRate,
+                Task = SpeechTask.Transcribe,
+                Temperature = 0f,
+                EnableTimestamps = false,
+            }).Text.Trim();
+        }
+        if (transcript.Length == 0)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
+            return;
+        }
+
+        // 2. Answer through the chat path. ExecuteChatAsync writes its response to ctx.Response, so the body is captured here and
+        // read back. That keeps one chat path (templates, thinking flags, collections, tools) for both routes.
+        var chatRequest = new ChatCompletionRequest(
+            Model: null,
+            Messages: [new OaiMessage(Role: "user", Content: JsonSerializer.SerializeToElement(transcript))],
+            MaxTokens: ReplyMaxTokens,
+            Temperature: 0f,
+            TopP: null,
+            Stream: false,
+            LogitBias: null,
+            ResponseFormat: null,
+            EnableThinking: false);
+
+        var original = ctx.Response.Body;
+        using var captured = new MemoryStream();
+        ctx.Response.Body = captured;
+        try
+        {
+            await OpenAiEndpoints.ExecuteChatAsync(ctx, chatRequest, inferenceService, metrics, options);
+        }
+        finally
+        {
+            ctx.Response.Body = original;
+        }
+
+        captured.Position = 0;
+        if (ctx.Response.StatusCode != StatusCodes.Status200OK)
+        {
+            // The chat refused the turn (its own error body and status are passed through unchanged).
+            ctx.Response.ContentLength = captured.Length;
+            await captured.CopyToAsync(original, ctx.RequestAborted);
+            return;
+        }
+        string reply;
+        using (var doc = JsonDocument.Parse(captured))
+        {
+            reply = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+        }
+
+        // 3. Speak the reply with Kokoro.
+        byte[] wav;
+        double seconds;
+        using (var tts = new KokoroPipeline())
+        {
+            var result = tts.Generate(new AudioGenerationRequest { Text = reply, Voice = Voice, Speed = 1f });
+            wav = result.ToWavBytes();
+            seconds = result.Duration.TotalSeconds;
+        }
+        ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = seconds;
+
+        var body = new AudioChatResponse(
+            ConversationId: conversationId,
+            Transcript: transcript,
+            Reply: reply,
+            AudioFormat: "wav",
+            AudioBase64: Convert.ToBase64String(wav));
+        ctx.Response.ContentLength = null;
+        ctx.Response.StatusCode = StatusCodes.Status200OK;
+        ctx.Response.ContentType = "application/json";
+        await ctx.Response.WriteAsync(JsonSerializer.Serialize(body, OpenTailStingrayJsonContext.Default.AudioChatResponse), ctx.RequestAborted);
+    }
+
+    private static async Task WriteErrorAsync(HttpContext ctx, int status, string type, string message)
+    {
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "application/json";
+        await ctx.Response.WriteAsync(
+            JsonSerializer.Serialize(new ErrorResponse(type, message), OpenTailStingrayJsonContext.Default.ErrorResponse),
+            ctx.RequestAborted);
+    }
+}
+
+/// <summary>The JSON answer of <c>POST /v1/audio/chat</c>.</summary>
+public sealed record AudioChatResponse(
+    [property: JsonPropertyName("conversation_id")] string? ConversationId,
+    [property: JsonPropertyName("transcript")] string Transcript,
+    [property: JsonPropertyName("reply")] string Reply,
+    [property: JsonPropertyName("audio_format")] string AudioFormat,
+    [property: JsonPropertyName("audio_base64")] string AudioBase64);

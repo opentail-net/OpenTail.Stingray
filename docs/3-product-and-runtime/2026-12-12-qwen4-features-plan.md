@@ -162,9 +162,25 @@ Goal: speak a question, hear Qwen4's answer.
       difference is not explained; not investigated.
     - **Still open for 3.1:** the same measurement with Qwen4 resident in a running server (memory and any contention). This
       item stays unchecked until that is measured.
-- [ ] 3.2 `POST /v1/audio/chat` (multipart: audio, optional conversation id): transcribe, chat with Qwen4 (thinking off
+- [x] 3.2 `POST /v1/audio/chat` (multipart: audio, optional conversation id): transcribe, chat with Qwen4 (thinking off
   by default, short answers), synthesise, return the WAV plus the texts as JSON metadata. Why one route: one round trip
   for a voice client; the separate routes stay for clients that chain them themselves.
+  - **Built 2026-12-18** (`Endpoints/AudioChatEndpoints.cs`, route registered with the audio routes; `AudioChatContractTests`
+    4 of 4; `Tests.Server.Fast` 861 total, 0 failed, 2 skipped). The chat step runs the same `ExecuteChatAsync` as
+    `/v1/chat/completions`; its response is captured and read back, so templates, thinking flags, collections and tools
+    stay on one path.
+  - **Decisions (AFK, recorded):** the response is JSON with `transcript`, `reply`, `audio_format` ("wav") and
+    `audio_base64` (the WAV), not a bare WAV with headers. `ReplyMaxTokens` is 256. The reply's thinking is off. The voice is
+    Kokoro's `af_heart`. Transcription uses the catalog's default (`whisper-base`, installed here by `stingray setup -t
+    transcribe -y`), not the larger models measured in 3.1: speed over accuracy for a voice turn.
+  - **Limits:** `conversation_id` is echoed, not kept. There is no history between turns; a multi-turn voice client needs
+    the sessions route. Only WAV uploads, as the existing transcription route. No speech or no model returns 422 or 503;
+    no chat turn runs then.
+  - **Live, 2026-12-18 01:11 (`live-3-2-audiochat.log`; Qwen4 Q4_K_M resident, the 10 s JFK clip):** three runs, 17.8 s (the
+    first, with warm-up), 11.1 s and 11.0 s, each returning the transcript, a reply and a 24 kHz mono WAV of 23.9 s. The
+    transcript from `whisper-base` lacks "country.", as expected from the smaller model. Stage times are not broken out yet.
+  - **Not done:** tests with fake ASR, LLM and TTS (3.4) need seams: the TTS pipelines are created inline, and the ASR provider
+    returns a concrete pipeline. The contract tests cover the errors only.
 - [ ] 3.3 Sentence-level streaming: synthesise each finished sentence while Qwen4 writes the next, so speech starts
   after the first sentence instead of the whole answer.
 - [ ] 3.4 Tests: fake ASR, LLM and TTS; live: a recorded question, timings per stage.
