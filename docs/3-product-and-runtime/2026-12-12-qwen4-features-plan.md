@@ -570,8 +570,10 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       trade the other way.
     - **Tests:** `DiffusionParallelTests` 3, `ServerImageThreadsTests` 8, `Tests.Server.Fast` 857 total, 0 failed, 2 skipped.
       `Tests.Diffusion`: 601 run, 333 skipped (heavy, by default), 1 failed: `WanSpatialCoherenceDiagnosticTest`, which throws
-      `Safetensors tensor not found: 'blocks.0.pos_embedding.embedding.weight'` in `UMT5Encoder` before any parallel loop. Not
-      proven pre-existing: the committed code was not re-run. It needs a check before this is pushed.
+      `Safetensors tensor not found: 'blocks.0.pos_embedding.embedding.weight'` in `UMT5Encoder`. Not caused by this change: the
+      failing path (`UMT5Encoder.EncodeGpu` → `Wt` → `SafetensorsLoader.ReadF32`) has no changed code, and `UMT5Encoder.cs` has
+      no `DiffusionParallel` calls. The checkpoint on disk lacks that tensor. Pushed as `4645c2da` on that basis; the test
+      itself is still red and needs a correct checkpoint or a skip.
 
 ## Later (from the review, not scheduled)
 
