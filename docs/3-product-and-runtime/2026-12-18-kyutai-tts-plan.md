@@ -23,8 +23,10 @@ Reference: `kyutai-labs/moshi` `moshi/moshi/models/tts.py`, `lm.py`, `loaders.py
   (default 8) parameters of `PersonaPlex/MimiCodecDecoderWeights.Load`; the decode reads the count from the loaded weights.
   Test: real Mimi file (gated by env var, visible skip); 32-codebook decode gives 1920 samples per frame, finite, non-silent.
   Decision (AFK): the existing 8-codebook PersonaPlex path must not change; its tests must still pass.
-- [ ] **S2. SentencePiece encoder.** Read the model type from the `.model` protobuf (Unigram or BPE). Implement the
-  encoder; test round trip `decode(encode(s)) == s` on English and French sentences, and token-id stability.
+- [x] **S2. SentencePiece encoder.** (done 2026-12-18. The `.model` is UNIGRAM (model_type 1), 8000 pieces, normaliser `identity`
+  with no charmap, pad id 3. `Audio/Kyutai/SentencePieceUnigram.cs`. Evidence: `SentencePieceUnigramTests` 6/6: hand-made model segmentations
+  worked out by hand, unknown fusion, control symbols, refusal of unsupported files, and on the real file the round trip of five
+  English and French sentences with no unknown ids. OPEN: no golden comparison against the Python `sentencepiece` package (no Python here).)
 - [ ] **S3. LM transformer (16 layers, dim 2048).** Interleaved RoPE (NOT Dia's half-split), RMSNorm (f32), SiLU gating,
   cross-attention to the speaker embedding (dim 512) with positional embedding, conditioners: `control` LUT (dim 2048, value
   `ok`) and `cfg` LUT (dim 16, values 1.0 to 4.0 in steps of 0.5). Test: tensor shapes; one forward step runs.
