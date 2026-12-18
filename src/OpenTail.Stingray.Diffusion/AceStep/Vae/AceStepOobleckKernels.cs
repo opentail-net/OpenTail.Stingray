@@ -18,7 +18,7 @@ internal static class AceStepOobleckKernels
     public static float[] Snake(float[] x, int channels, int t, float[] logAlpha, float[] logBeta)
     {
         var output = new float[x.Length];
-        Parallel.For(0, channels, c =>
+        DiffusionParallel.For(0, channels, c =>
         {
             float alpha = MathF.Exp(logAlpha[c]);
             float beta = MathF.Exp(logBeta[c]);
@@ -67,7 +67,7 @@ internal static class AceStepOobleckKernels
             float* pbLocal = pb;
             float* poLocal = po;
 
-            Parallel.For(0, outCh, oc =>
+            DiffusionParallel.For(0, outCh, oc =>
             {
                 float b = pbLocal != null ? pbLocal[oc] : 0f;
                 float* outRow = poLocal + oc * t;
@@ -114,7 +114,7 @@ internal static class AceStepOobleckKernels
             float* pbLocal = pb;
             float* poLocal = po;
 
-            Parallel.For(0, outCh, oc =>
+            DiffusionParallel.For(0, outCh, oc =>
             {
                 float b = pbLocal != null ? pbLocal[oc] : 0f;
                 float* outBase = poLocal + oc * outT;
@@ -162,7 +162,7 @@ internal static class AceStepOobleckKernels
             float* pbLocal = pb;
             float* poLocal = po;
 
-            Parallel.For(0, outCh, oc =>
+            DiffusionParallel.For(0, outCh, oc =>
             {
                 float b = pbLocal[oc];
                 float* dstBase = poLocal + oc * outT;

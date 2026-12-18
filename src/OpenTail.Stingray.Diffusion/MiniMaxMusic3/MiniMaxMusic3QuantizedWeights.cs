@@ -74,7 +74,7 @@ public sealed class MiniMaxMusic3QuantizedTransformerWeights
         var projIn = QuantizeMatrixQ8(w.ProjInWeight, innerDim, concatChannels);
 
         var blocks = new MiniMaxMusic3QuantizedBlockWeights[w.Blocks.Length];
-        System.Threading.Tasks.Parallel.For(0, w.Blocks.Length, i =>
+        DiffusionParallel.For(0, w.Blocks.Length, i =>
         {
             var b = w.Blocks[i];
             blocks[i] = new MiniMaxMusic3QuantizedBlockWeights
@@ -127,7 +127,7 @@ public sealed class MiniMaxMusic3QuantizedTransformerWeights
             nint srcAddr = (nint)pSrc;
             nint dstAddr = (nint)pDst;
 
-            System.Threading.Tasks.Parallel.For(0, rows, r =>
+            DiffusionParallel.For(0, rows, r =>
             {
                 float* rowSrc = (float*)srcAddr + (long)r * cols;
                 byte* rowDst = (byte*)dstAddr + (long)r * bytesPerRow;

@@ -448,7 +448,7 @@ public sealed class LtxVideoModel : IDisposable
         var scalePlusOne = new float[dim];
         for (int i = 0; i < dim; i++) scalePlusOne[i] = 1.0f + scale[i];
 
-        Parallel.For(0, numTokens, t =>
+        DiffusionParallel.For(0, numTokens, t =>
         {
             int off = t * dim;
             var xSpan = x.AsSpan(off, dim);
@@ -461,7 +461,7 @@ public sealed class LtxVideoModel : IDisposable
 
     private static void ApplyGatedResidual(float[] x, float[] branch, int numTokens, int dim, float[] gate)
     {
-        Parallel.For(0, numTokens, t =>
+        DiffusionParallel.For(0, numTokens, t =>
         {
             int off = t * dim;
             var xSpan = x.AsSpan(off, dim);

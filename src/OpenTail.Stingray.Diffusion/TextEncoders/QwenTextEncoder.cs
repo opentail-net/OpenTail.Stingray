@@ -175,7 +175,7 @@ public sealed class QwenTextEncoder : IDisposable
         float scale   = 1f / MathF.Sqrt(headDim);
         var output    = new float[seqLen * nQ * headDim];
 
-        Parallel.For(0, nQ, h =>
+        DiffusionParallel.For(0, nQ, h =>
         {
             int kvHead    = h / groupSize;
             var scoresBuf = ArrayPool<float>.Shared.Rent(seqLen);

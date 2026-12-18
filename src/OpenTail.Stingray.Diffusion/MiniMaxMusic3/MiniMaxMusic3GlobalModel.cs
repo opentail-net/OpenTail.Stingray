@@ -452,7 +452,7 @@ public sealed unsafe class MiniMaxMusic3GlobalModel : IDisposable
         var output = new float[seqLen * outDim];
         var wBf16 = (ushort*)ptr;
 
-        System.Threading.Tasks.Parallel.For(0, outDim, oc =>
+        DiffusionParallel.For(0, outDim, oc =>
         {
             Span<float> wRow = stackalloc float[inDim];
             var rowBf16 = new ReadOnlySpan<ushort>(wBf16 + (long)oc * inDim, inDim);
@@ -578,7 +578,7 @@ public sealed unsafe class MiniMaxMusic3GlobalModel : IDisposable
         float scale = 1f / MathF.Sqrt(headDim);
 
         var output = new float[seqLen * qRowDim];
-        System.Threading.Tasks.Parallel.For(0, nHeads, hIdx =>
+        DiffusionParallel.For(0, nHeads, hIdx =>
         {
             int kvHead = hIdx / groupSize;
             int qOff = hIdx * headDim;
@@ -618,7 +618,7 @@ public sealed unsafe class MiniMaxMusic3GlobalModel : IDisposable
         int totalLen = keys.Count;
 
         var output = new float[newLen * qRowDim];
-        System.Threading.Tasks.Parallel.For(0, nHeads, hIdx =>
+        DiffusionParallel.For(0, nHeads, hIdx =>
         {
             int kvHead = hIdx / groupSize;
             int qOff = hIdx * headDim;

@@ -281,7 +281,7 @@ public sealed class MMDiTModel : IDisposable
             float* pKLocal = pK;
             float* pVLocal = pV;
 
-            Parallel.For(0, tokenCount, i =>
+            DiffusionParallel.For(0, tokenCount, i =>
             {
                 int srcOff = i * 3 * dim;
                 int dstOff = (dstTokenStart + i) * dim;
@@ -304,7 +304,7 @@ public sealed class MMDiTModel : IDisposable
             float* pXLocal = pX;
             float* pWLocal = pW;
 
-            Parallel.For(0, n * numHeads, idx =>
+            DiffusionParallel.For(0, n * numHeads, idx =>
             {
                 int t = idx / numHeads;
                 int h = idx % numHeads;
@@ -406,7 +406,7 @@ public sealed class MMDiTModel : IDisposable
             {
                 float* pDstLocal = pDst;
                 float* pBLocal = pB;
-                Parallel.For(0, n, i =>
+                DiffusionParallel.For(0, n, i =>
                 {
                     int off = i * outDim;
                     for (int o = 0; o < outDim; o++)
@@ -1145,7 +1145,7 @@ public sealed class MMDiTModel : IDisposable
             float* pShiftLocal = pShift;
             float* pScaleLocal = pScale;
 
-            Parallel.For(0, numTokens, i =>
+            DiffusionParallel.For(0, numTokens, i =>
             {
                 int off = i * dim;
                 var inRow = new ReadOnlySpan<float>(pTokLocal + off, dim);
@@ -1180,7 +1180,7 @@ public sealed class MMDiTModel : IDisposable
             float* pBLocal = pB;
             float* pGLocal = pG;
 
-            Parallel.For(0, numTokens, i =>
+            DiffusionParallel.For(0, numTokens, i =>
             {
                 int off = i * dim;
                 var tSpan = new Span<float>(pTLocal + off, dim);

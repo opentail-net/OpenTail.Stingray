@@ -236,7 +236,7 @@ public static class AceStepDiT
 
         var context = new float[seqLen * qDim];
         int window = AceStepConfig.SlidingWindow;
-        Parallel.For(0, numHeads, h =>
+        DiffusionParallel.For(0, numHeads, h =>
         {
             int kvHead = h / groups;
             int qOff = h * headDim;
@@ -299,7 +299,7 @@ public static class AceStepDiT
         var crossV = ctx.CrossV[layerIndex];
 
         var context = new float[seqLen * qDim];
-        Parallel.For(0, numHeads, h =>
+        DiffusionParallel.For(0, numHeads, h =>
         {
             int kvHead = h / groups;
             int qOff = h * headDim;

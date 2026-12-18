@@ -350,7 +350,7 @@ public sealed class ZImageDiT : IDisposable
         float[] attnOut;
         try
         {
-            Parallel.For(0, nTok, t =>
+            DiffusionParallel.For(0, nTok, t =>
             {
                 int off = t * dim;
                 DiffusionOps.RmsNorm(x, off, dim, normW1, _p.NormEps, attnBuf, off);
@@ -361,7 +361,7 @@ public sealed class ZImageDiT : IDisposable
         finally { ArrayPool<float>.Shared.Return(attnBuf); }
 
         var normW2 = W($"{prefix}.attention_norm2.weight");
-        Parallel.For(0, nTok, t =>
+        DiffusionParallel.For(0, nTok, t =>
         {
             int off = t * dim;
             DiffusionOps.RmsNorm(attnOut, off, dim, normW2, _p.NormEps, attnOut, off);
@@ -376,7 +376,7 @@ public sealed class ZImageDiT : IDisposable
         float[] gate, up, ffnOut;
         try
         {
-            Parallel.For(0, nTok, t =>
+            DiffusionParallel.For(0, nTok, t =>
             {
                 int off = t * dim;
                 DiffusionOps.RmsNorm(x, off, dim, normW3, _p.NormEps, ffnBuf, off);
@@ -394,7 +394,7 @@ public sealed class ZImageDiT : IDisposable
         ffnOut = MatQ(gate, nTok, _p.FfnHidden, $"{prefix}.feed_forward.w2.weight", dim);
 
         var normW4 = W($"{prefix}.ffn_norm2.weight");
-        Parallel.For(0, nTok, t =>
+        DiffusionParallel.For(0, nTok, t =>
         {
             int off = t * dim;
             DiffusionOps.RmsNorm(ffnOut, off, dim, normW4, _p.NormEps, ffnOut, off);
@@ -516,7 +516,7 @@ public sealed class ZImageDiT : IDisposable
         var q = new float[nTok * dim];
         var k = new float[nTok * dim];
         var v = new float[nTok * dim];
-        Parallel.For(0, nTok, tok =>
+        DiffusionParallel.For(0, nTok, tok =>
         {
             int srcOff = tok * 3 * dim;
             int dstOff = tok * dim;

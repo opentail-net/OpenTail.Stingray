@@ -40,7 +40,7 @@ internal static class Conv1dGemm
                 {
                     int tn = Math.Min(rows, t - t0);
                     // im2col: panel[r, ic·K + k] = x[ic, t0 + r + k·dilation − padding], zero outside [0, t).
-                    Parallel.For(0, inCh, ic =>
+                    DiffusionParallel.For(0, inCh, ic =>
                     {
                         float* xRow = pxL + (long)ic * t;
                         for (int k = 0; k < kernel; k++)
@@ -55,7 +55,7 @@ internal static class Conv1dGemm
                         }
                     });
                     PackedSgemmF32.Gemm(tileOut, panel, packed, pb, tn, outCh, kk);
-                    Parallel.For(0, outCh, oc =>
+                    DiffusionParallel.For(0, outCh, oc =>
                     {
                         float* dst = poL + (long)oc * t + t0;
                         float* src = tileOut + oc;
@@ -96,13 +96,13 @@ internal static class Conv1dGemm
             try
             {
                 float* pwL = pw, pxL = px, poL = po, pbL = pb, wTL = wT;
-                Parallel.For(0, inCh, ic =>
+                DiffusionParallel.For(0, inCh, ic =>
                 {
                     float* src = pwL + (long)ic * n;
                     for (int j = 0; j < n; j++) wTL[(long)j * inCh + ic] = src[j];
                 });
                 packed = PackedSgemmF32.PackWeights(wT, n, inCh);
-                Parallel.For(0, outCh, oc =>
+                DiffusionParallel.For(0, outCh, oc =>
                 {
                     float b = pbL[oc];
                     float* dst = poL + (long)oc * outT;
@@ -112,13 +112,13 @@ internal static class Conv1dGemm
                 for (int t0 = 0; t0 < t; t0 += rows)
                 {
                     int tn = Math.Min(rows, t - t0);
-                    Parallel.For(0, inCh, ic =>
+                    DiffusionParallel.For(0, inCh, ic =>
                     {
                         float* src = pxL + (long)ic * t + t0;
                         for (int r = 0; r < tn; r++) panel[(long)r * inCh + ic] = src[r];
                     });
                     PackedSgemmF32.Gemm(z, panel, packed, null, tn, n, inCh);
-                    Parallel.For(0, outCh, oc =>
+                    DiffusionParallel.For(0, outCh, oc =>
                     {
                         float* dst = poL + (long)oc * outT;
                         for (int r = 0; r < tn; r++)

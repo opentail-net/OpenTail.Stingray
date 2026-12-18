@@ -283,7 +283,7 @@ public sealed class T5Encoder : IDisposable
 
         var attnOut = new float[seq * Dim];
 
-        Parallel.For(0, Heads, h =>
+        DiffusionParallel.For(0, Heads, h =>
         {
             var scoresArr = ArrayPool<float>.Shared.Rent(seq * seq);
             var scores = scoresArr.AsSpan(0, seq * seq);

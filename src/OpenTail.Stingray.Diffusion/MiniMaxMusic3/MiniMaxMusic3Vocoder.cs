@@ -244,7 +244,7 @@ public static class MiniMaxMusic3Vocoder
             {
                 int tChunk = Math.Min(tileSize, t - tStart);
 
-                Parallel.For(0, tChunk, tiLocal =>
+                DiffusionParallel.For(0, tChunk, tiLocal =>
                 {
                     int ti = tStart + tiLocal;
                     float* row = (float*)colTileAddr + (long)tiLocal * rowLen;
@@ -260,7 +260,7 @@ public static class MiniMaxMusic3Vocoder
                     }
                 });
 
-                Parallel.For(0, outCh, oc =>
+                DiffusionParallel.For(0, outCh, oc =>
                 {
                     float b = bias?[oc] ?? 0f;
                     float* wOc = (float*)wAddr + (long)oc * rowLen;
@@ -288,7 +288,7 @@ public static class MiniMaxMusic3Vocoder
             nint wAddr = (nint)wPtr;
             nint xAddr = (nint)xPtr;
 
-            Parallel.For(0, outCh, oc =>
+            DiffusionParallel.For(0, outCh, oc =>
             {
                 float b = bias[oc];
                 float* dstCh = (float*)outAddr + (long)oc * outT;

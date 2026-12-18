@@ -44,7 +44,7 @@ internal static class StableAudioAttentionKernels
 
     public static void PerHeadRmsNorm(float[] qkOrV, int seq, int heads, int dim, float[] weight)
     {
-        Parallel.For(0, seq, t =>
+        DiffusionParallel.For(0, seq, t =>
         {
             int baseOff = t * dim;
             for (int h = 0; h < heads; h++)
@@ -64,7 +64,7 @@ internal static class StableAudioAttentionKernels
         float scale = 1f / MathF.Sqrt(HeadDim);
         var outp = new float[seqQ * dim];
 
-        Parallel.For(0, heads, h =>
+        DiffusionParallel.For(0, heads, h =>
         {
             var scores = new float[seqQ * seqKv];
             for (int i = 0; i < seqQ; i++)

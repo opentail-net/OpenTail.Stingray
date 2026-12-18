@@ -523,7 +523,7 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
     the default engine. A server with both settings still refuses, now with a message that names both settings and the
     choice (`ForwardPassSelectionTests` 69 of 69). Vision in batching and caches on the default engine stay open, and the
     reopen condition is an owner decision on which feature must run together.
-- [ ] 7.7 CPU scheduling between Qwen4 and companion jobs: an image or speech job on the same cores slows chat; give
+- [x] 7.7 CPU scheduling between Qwen4 and companion jobs: an image or speech job on the same cores slows chat; give
   interactive chat priority (or cap the companion's threads) and measure decode speed with an image job running.
   - **Read 2026-12-17.** The image route makes one image at a time "using every CPU thread" (`ServerImageGenerator`
     class doc). Diffusion runs its parallel loops on the .NET thread pool (`Parallel.For`, about 124 sites in 32 files under
@@ -551,9 +551,27 @@ Goal: give Qwen4 a picture and an instruction; get an edited picture.
       2.96, 2.70 and 2.69 tokens per second (baseline about 9.0; uncapped with image 4.0), and the image took 85 to 90 s
       (uncapped 46 to 63 s). The chat batcher runs as a pool task (`ContinuousBatchingEngine`, `Task.Run(BatcherLoop)`), so
       starving the pool starves the decode. Not kept; the code is reverted and the tree matches `main`.
-    - **Next option, untried:** a per-loop `MaxDegreeOfParallelism` on the diffusion loops (through a helper that adds
-      `ParallelOptions`), which caps the image's loops without touching the pool limits, so the batcher keeps its threads. That
-      touches the 123 call sites. The same three-and-three measurement decides it.
+    - **Lever kept (2026-12-18): a cap on the diffusion loops' own concurrency.** `DiffusionParallel` (Diffusion assembly) wraps
+      the 120 `Parallel.For`/`ForEach` calls (the other 3 are comments); its degree is 0 (no cap) by default, and
+      `ServerImageGenerator` sets it to `STINGRAY_IMAGE_THREADS` for the length of one image (`DiffusionParallel.CapFor`). The
+      pool's own limits are not touched, so the batcher keeps its thread.
+    - **Measured, same host, three baseline runs and three with an SDXL-Turbo image job overlapping the chat decode**
+      (`live-7-7-degree.log`, `live-7-7-degree2.log`):
+
+      | Setting | Chat alone (tok/s) | Chat with image (tok/s) | Image (s) |
+      |---|---|---|---|
+      | Uncapped (earlier run) | about 9.0 | 4.04, 4.06 | 46, 47 |
+      | Cap 4 | 8.1, 9.4, 9.4 | 6.4, 5.2, 5.1 | 63, 54, 54 |
+      | Cap 2 (default) | 7.9, 9.4, 9.5 | 7.0, 5.9, 5.8 | 76, 66, 68 |
+
+      The first image run in each set overlaps only part of the decode, so the second and third are the fair figures.
+    - **Decision (AFK, recorded here):** default 2, because chat is the priority of this item. The image takes about 45% longer
+      than uncapped at 2 (67 s against 46 s) and about 17% longer at 4. The setting is `STINGRAY_IMAGE_THREADS`; the owner can
+      trade the other way.
+    - **Tests:** `DiffusionParallelTests` 3, `ServerImageThreadsTests` 8, `Tests.Server.Fast` 857 total, 0 failed, 2 skipped.
+      `Tests.Diffusion`: 601 run, 333 skipped (heavy, by default), 1 failed: `WanSpatialCoherenceDiagnosticTest`, which throws
+      `Safetensors tensor not found: 'blocks.0.pos_embedding.embedding.weight'` in `UMT5Encoder` before any parallel loop. Not
+      proven pre-existing: the committed code was not re-run. It needs a check before this is pushed.
 
 ## Later (from the review, not scheduled)
 

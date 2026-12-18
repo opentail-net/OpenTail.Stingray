@@ -351,7 +351,7 @@ public static class MiniMaxMusic3RvqDepthDecoder
         }
 
         var context = new float[seqLen * hidden];
-        Parallel.For(0, numHeads, h =>
+        DiffusionParallel.For(0, numHeads, h =>
         {
             int off = h * headDim;
             var scores = new float[seqLen];

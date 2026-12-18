@@ -689,7 +689,7 @@ public sealed class FluxDiT : IDisposable
         // input on every single block, every token, every forward call. Fixed by re-interleaving
         // into `ws.Lin1` (already stale at this point -- its data was fully consumed by
         // UnpackSingleLin1 above -- reused here as scratch, no new allocation) before `linear2`.
-        Parallel.For(0, nSeq, i =>
+        DiffusionParallel.For(0, nSeq, i =>
         {
             ws.Combined.AsSpan(i * d, d).CopyTo(ws.Lin1.AsSpan(i * d * 5, d));
             ws.Combined.AsSpan(nSeq * d + i * d * 4, d * 4).CopyTo(ws.Lin1.AsSpan(i * d * 5 + d, d * 4));
@@ -731,7 +731,7 @@ public sealed class FluxDiT : IDisposable
         var qScale = W($"{normPath}.query_norm.scale");
         var kScale = W($"{normPath}.key_norm.scale");
         // Norm each head's q and k independently in parallel
-        Parallel.For(0, tokenCount * nh, idx =>
+        DiffusionParallel.For(0, tokenCount * nh, idx =>
         {
             int t = idx / nh;
             int h = idx % nh;
@@ -744,7 +744,7 @@ public sealed class FluxDiT : IDisposable
 
     private static void UnpackQkv(float[] qkv, float[] q, float[] k, float[] v, int dstTokenStart, int tokenCount, int d)
     {
-        Parallel.For(0, tokenCount, i =>
+        DiffusionParallel.For(0, tokenCount, i =>
         {
             int srcOff = i * d * 3;
             int dstOff = (dstTokenStart + i) * d;
@@ -756,7 +756,7 @@ public sealed class FluxDiT : IDisposable
 
     private static void UnpackSingleLin1(float[] lin1, float[] q, float[] k, float[] v, float[] combined, int nSeq, int d)
     {
-        Parallel.For(0, nSeq, i =>
+        DiffusionParallel.For(0, nSeq, i =>
         {
             int srcOff = i * d * 7;
             int dstDOff = i * d;
@@ -812,7 +812,7 @@ public sealed class FluxDiT : IDisposable
             float* pXLocal = pX;
             float* pULocal = pU;
             float* pGate = pMod + gateOff;
-            Parallel.For(0, n, i =>
+            DiffusionParallel.For(0, n, i =>
             {
                 int off = i * d;
                 var xSpan = new Span<float>(pXLocal + off, d);

@@ -192,7 +192,7 @@ public sealed class TinyVaeDecoder : IDisposable, IVaeDecoder
         int outW = w * 2;
         var output = new float[c * outH * outW];
 
-        Parallel.For(0, c, ch =>
+        DiffusionParallel.For(0, c, ch =>
         {
             int inOff = ch * h * w;
             int outOff = ch * outH * outW;

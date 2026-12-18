@@ -74,7 +74,7 @@ internal static unsafe class DiffusionOps
                     int len = x.Length;
                     int chunkSize = Math.Max(2048, len / Environment.ProcessorCount);
                     int numChunks = (len + chunkSize - 1) / chunkSize;
-                    Parallel.For(0, numChunks, c =>
+                    DiffusionParallel.For(0, numChunks, c =>
                     {
                         float* p = (float*)rawPtr;
                         int start = c * chunkSize;
@@ -110,7 +110,7 @@ internal static unsafe class DiffusionOps
         fixed (float* p = x)
         {
             nint addr = (nint)p;
-            Parallel.For(0, (len + Chunk - 1) / Chunk, c =>
+            DiffusionParallel.For(0, (len + Chunk - 1) / Chunk, c =>
             {
                 int start = c * Chunk;
                 SiluChunk(new Span<float>((float*)addr + start, Math.Min(Chunk, len - start)));
@@ -174,7 +174,7 @@ internal static unsafe class DiffusionOps
             float* pInLocal = pIn;
             float* pScaleLocal = pScale;
             float* pShiftLocal = pShift;
-            Parallel.For(0, nTokens, t =>
+            DiffusionParallel.For(0, nTokens, t =>
             {
                 var inRow = new ReadOnlySpan<float>(pInLocal + t * dim, dim);
                 var outRow = new Span<float>(pOutLocal + t * dim, dim);
@@ -217,7 +217,7 @@ internal static unsafe class DiffusionOps
             float* pxLocal = px;
             float* ppLocal = pp;
             float* pgLocal = pg;
-            Parallel.For(0, nTokens, t =>
+            DiffusionParallel.For(0, nTokens, t =>
             {
                 float* xRow = pxLocal + t * dim;
                 float* projRow = ppLocal + t * dim;
@@ -275,7 +275,7 @@ internal static unsafe class DiffusionOps
             float* pxLocal = px;
             float* pwLocal = pw;
             float* pbLocal = pb;
-            Parallel.For(0, n * groups, idx =>
+            DiffusionParallel.For(0, n * groups, idx =>
             {
                 int b = idx / groups;
                 int g = idx % groups;
@@ -365,7 +365,7 @@ internal static unsafe class DiffusionOps
                         int rows = Math.Min(chunk, hw - p0);
 
                         // Gather: row r = output pixel p0+r, column order (ic, kh, kw) matches the kernel.
-                        Parallel.For(0, rows, r =>
+                        DiffusionParallel.For(0, rows, r =>
                         {
                             float* src = (float*)inAddr + inBatch;
                             float* dst = (float*)colAddr + (nint)r * kSize;
@@ -399,7 +399,7 @@ internal static unsafe class DiffusionOps
 
                         // Copy each channel's [rows] slice into NCHW output [outC, hw], adding bias.
                         nint biasAddr = (nint)pBias;
-                        Parallel.For(0, outC, oc =>
+                        DiffusionParallel.For(0, outC, oc =>
                         {
                             var src = new ReadOnlySpan<float>((float*)gAddr + (nint)oc * rows, rows);
                             var dst = new Span<float>((float*)outAddr + outBatch + (nint)oc * hw + p0, rows);
@@ -445,13 +445,13 @@ internal static unsafe class DiffusionOps
             // Fallback (no AVX2/FMA, tiny shapes): token-major copy of the input, then one dot per
             // output written directly in channel-major order (no separate strided unpack pass).
             var packedIn = new float[hw * inC];
-            Parallel.For(0, hw, p =>
+            DiffusionParallel.For(0, hw, p =>
             {
                 int dstOff = p * inC;
                 for (int ic = 0; ic < inC; ic++)
                     packedIn[dstOff + ic] = input[inBatchBase + ic * hw + p];
             });
-            Parallel.For(0, hw, p =>
+            DiffusionParallel.For(0, hw, p =>
             {
                 var rowIn = packedIn.AsSpan(p * inC, inC);
                 for (int oc = 0; oc < outC; oc++)
@@ -477,7 +477,7 @@ internal static unsafe class DiffusionOps
                 nint src = (nint)(pIn + inBase), dst = (nint)packed;
                 // Panel p holds pixels p*16..p*16+15 as [inC][16]: channel ic's 16 pixels are
                 // contiguous in NCHW, so each panel row is one 64-byte copy.
-                Parallel.For(0, panels, p =>
+                DiffusionParallel.For(0, panels, p =>
                 {
                     float* pd = (float*)dst + (long)p * inC * Nr;
                     int c0 = p * Nr, valid = Math.Min(Nr, hw - c0);
@@ -500,7 +500,7 @@ internal static unsafe class DiffusionOps
         }
 
         if (bias is not null)
-            Parallel.For(0, outC, oc =>
+            DiffusionParallel.For(0, outC, oc =>
             {
                 var row = output.AsSpan(outBase + oc * hw, hw);
                 TensorPrimitives.Add(row, bias[oc], row);
@@ -520,7 +520,7 @@ internal static unsafe class DiffusionOps
         {
             float* pInLocal = pIn;
             float* pOutLocal = pOut;
-            Parallel.For(0, n * c, idx =>
+            DiffusionParallel.For(0, n * c, idx =>
             {
                 int cIn = idx * h * w, cOut = idx * oh * ow;
                 for (int y = 0; y < h; y++)
@@ -564,7 +564,7 @@ internal static unsafe class DiffusionOps
             }
             else
             {
-                Parallel.For(0, outDim, o =>
+                DiffusionParallel.For(0, outDim, o =>
                 {
                     float b0 = pbLocal != null ? pbLocal[o] : 0f;
                     float* wRow = pwLocal + (nuint)o * (nuint)inDim;
@@ -596,7 +596,7 @@ internal static unsafe class DiffusionOps
         {
             float* pxLocal = px;
             float* pwLocal = pw;
-            Parallel.For(0, n, row =>
+            DiffusionParallel.For(0, n, row =>
             {
                 var row_ = new Span<float>(pxLocal + row * dim, dim);
                 var w_ = new ReadOnlySpan<float>(pwLocal, dim);
@@ -632,7 +632,7 @@ internal static unsafe class DiffusionOps
             float* pxLocal = px;
             float* pscLocal = psc;
             float* pshLocal = psh;
-            Parallel.For(0, n, row =>
+            DiffusionParallel.For(0, n, row =>
             {
                 float* xRow = pxLocal + row * dim;
                 for (int i = 0; i < dim; i++)
@@ -908,7 +908,7 @@ internal static unsafe class DiffusionOps
     public static void LayerNormNoAffine(float[] x, int dim, float eps = 1e-6f)
     {
         int n = x.Length / dim;
-        Parallel.For(0, n, row =>
+        DiffusionParallel.For(0, n, row =>
         {
             var rowSpan = x.AsSpan(row * dim, dim);
             float mean = TensorPrimitives.Sum(rowSpan) / dim;
@@ -1039,7 +1039,7 @@ internal static unsafe class DiffusionOps
     public static void RmsNormNoAffine(float[] x, int dim, float eps = 1e-6f)
     {
         int n = x.Length / dim;
-        Parallel.For(0, n, row =>
+        DiffusionParallel.For(0, n, row =>
         {
             var rowSpan = x.AsSpan(row * dim, dim);
             float sumSq = TensorPrimitives.SumOfSquares(rowSpan);

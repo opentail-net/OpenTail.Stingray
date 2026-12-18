@@ -331,7 +331,7 @@ public sealed class LtxVaeDecoder : IDisposable
     /// project's transformer code uses elsewhere (this tensor is channel-FIRST, [C,F,H,W]).</summary>
     private static void PixelNormInPlace(float[] x, int c, int spatial)
     {
-        Parallel.For(0, spatial, p =>
+        DiffusionParallel.For(0, spatial, p =>
         {
             float sumSq = 0f;
             for (int ch = 0; ch < c; ch++)
@@ -346,7 +346,7 @@ public sealed class LtxVaeDecoder : IDisposable
 
     private static void ApplyChannelScaleShift(float[] x, int c, int spatial, float[] shift, float[] scale)
     {
-        Parallel.For(0, c, ch =>
+        DiffusionParallel.For(0, c, ch =>
         {
             float sc = 1f + scale[ch];
             float sh = shift[ch];
@@ -383,7 +383,7 @@ public sealed class LtxVaeDecoder : IDisposable
         var w = GetWeight($"{name}.weight");
         var b = GetWeight($"{name}.bias");
         var outF = new float[outDim];
-        Parallel.For(0, outDim, o =>
+        DiffusionParallel.For(0, outDim, o =>
         {
             float sum = b[o] + TensorPrimitives.Dot(x.AsSpan(0, inDim), w.AsSpan(o * inDim, inDim));
             outF[o] = sum;
@@ -448,7 +448,7 @@ public sealed class LtxVaeDecoder : IDisposable
                     if (Math.Clamp(outT - padT + dt, 0, f - 1) == src) taps |= 1 << dt;
                 if (taps == 0) continue;
 
-                Parallel.For(0, outCh * inCh, oi =>
+                DiffusionParallel.For(0, outCh * inCh, oi =>
                 {
                     int wb = oi * 27, ob = oi * 9;
                     for (int j = 0; j < 9; j++)
@@ -492,7 +492,7 @@ public sealed class LtxVaeDecoder : IDisposable
                 float* pbLocal = pb;
                 float* poutLocal = pout;
 
-                Parallel.For(0, outCh, oc =>
+                DiffusionParallel.For(0, outCh, oc =>
                 {
                     float b = pbLocal[oc];
                     int ocWeightBase = oc * inCh * 27;

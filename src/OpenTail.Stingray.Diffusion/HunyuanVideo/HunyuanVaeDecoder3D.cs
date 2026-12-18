@@ -196,7 +196,7 @@ public sealed class HunyuanVaeDecoder3D : IDisposable
 
         var attnOut = new float[seq * ch];
         float scale = 1f / MathF.Sqrt(ch);
-        Parallel.For(0, seq, si =>
+        DiffusionParallel.For(0, seq, si =>
         {
             int frameI = si / spatial;
             var scores = new float[seq];
@@ -282,7 +282,7 @@ public sealed class HunyuanVaeDecoder3D : IDisposable
         var upsampled = new float[ch * outT * spatialOut];
 
         // Frame 0: spatial-only nearest upsample.
-        Parallel.For(0, ch, c =>
+        DiffusionParallel.For(0, ch, c =>
         {
             int inFrameOff = (c * t) * (h * w);
             int outFrameOff = (c * outT) * spatialOut;
@@ -300,7 +300,7 @@ public sealed class HunyuanVaeDecoder3D : IDisposable
         // Remaining frames: full temporal+spatial nearest upsample.
         if (t > 1)
         {
-            Parallel.For(0, ch, c =>
+            DiffusionParallel.For(0, ch, c =>
             {
                 for (int inT = 1; inT < t; inT++)
                 {
@@ -350,7 +350,7 @@ public sealed class HunyuanVaeDecoder3D : IDisposable
 
         var output = new float[outCh * t * h * w];
 
-        Parallel.For(0, outCh, oc =>
+        DiffusionParallel.For(0, outCh, oc =>
         {
             float b = bias[oc];
             for (int outT = 0; outT < t; outT++)
@@ -423,7 +423,7 @@ public sealed class HunyuanVaeDecoder3D : IDisposable
                     if (Math.Max(0, outT - (kt - 1) + dt) == src) taps |= 1 << dt;
                 if (taps == 0) continue;
 
-                Parallel.For(0, outCh * inCh, oi =>
+                DiffusionParallel.For(0, outCh * inCh, oi =>
                 {
                     int wb = oi * kt * 9, ob = oi * 9;
                     for (int j = 0; j < 9; j++)
@@ -435,7 +435,7 @@ public sealed class HunyuanVaeDecoder3D : IDisposable
                     }
                 });
 
-                Parallel.For(0, inCh, ic =>
+                DiffusionParallel.For(0, inCh, ic =>
                 {
                     int srcOff = (ic * t + src) * spatial, dstOff = ic * ph * pw;
                     for (int yy = 0; yy < ph; yy++)

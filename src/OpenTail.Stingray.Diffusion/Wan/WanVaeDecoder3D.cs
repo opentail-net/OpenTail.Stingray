@@ -110,7 +110,7 @@ public sealed class WanVaeDecoder3D : IDisposable
 
         // 3. Decode each latent frame independently through the full decoder stack (parallelized across CPU threads).
         var frameResults = new float[t][];
-        Parallel.For(0, t, fi =>
+        DiffusionParallel.For(0, t, fi =>
         {
             var frameLatent = new float[c * spatial];
             for (int ch = 0; ch < c; ch++)
@@ -194,7 +194,7 @@ public sealed class WanVaeDecoder3D : IDisposable
         // 1x1 Pointwise fast path (GEMM / inner product)
         if (kt == 1 && kh == 1 && kw == 1)
         {
-            Parallel.For(0, outCh, oc =>
+            DiffusionParallel.For(0, outCh, oc =>
             {
                 float b = bias[oc];
                 int wBase = oc * inCh;
@@ -219,7 +219,7 @@ public sealed class WanVaeDecoder3D : IDisposable
             return output;
         }
 
-        Parallel.For(0, outCh, oc =>
+        DiffusionParallel.For(0, outCh, oc =>
         {
             float b = bias[oc];
             for (int outT = 0; outT < t; outT++)
@@ -343,7 +343,7 @@ public sealed class WanVaeDecoder3D : IDisposable
                 {
                     int m = Math.Min(ChunkRows, spatial - s0);
                     // im2col: row = output position, column = (ic, dt, dh, dw)
-                    Parallel.For(0, m, i =>
+                    DiffusionParallel.For(0, m, i =>
                     {
                         int s = s0 + i;
                         int oh = s / w, ow = s % w;
@@ -372,7 +372,7 @@ public sealed class WanVaeDecoder3D : IDisposable
                     PackedSgemmF32.Gemm(opl, colpl, (float*)packedPtr, bp, m, outCh, k);
 
                     // [m, outCh] -> output[oc, outT, s]
-                    Parallel.For(0, outCh, oc =>
+                    DiffusionParallel.For(0, outCh, oc =>
                     {
                         float* dst = outpl + (long)(oc * t + outT) * spatial + s0;
                         for (int i = 0; i < m; i++) dst[i] = opl[(long)i * outCh + oc];
@@ -421,7 +421,7 @@ public sealed class WanVaeDecoder3D : IDisposable
         {
             // Pointwise (1x1) conv over channels at each spatial position -> qkv[3*ch, h*w].
             var qkv = new float[3 * ch * spatial];
-            Parallel.For(0, 3 * ch, oc =>
+            DiffusionParallel.For(0, 3 * ch, oc =>
             {
                 float b = qkvB[oc];
                 int wOff = oc * ch;
@@ -440,7 +440,7 @@ public sealed class WanVaeDecoder3D : IDisposable
             });
 
             var attnOut = new float[ch * spatial];
-            Parallel.For(0, spatial, si =>
+            DiffusionParallel.For(0, spatial, si =>
             {
                 var scores = new float[spatial];
                 for (int sj = 0; sj < spatial; sj++)
@@ -465,7 +465,7 @@ public sealed class WanVaeDecoder3D : IDisposable
                 }
             });
 
-            Parallel.For(0, ch, oc =>
+            DiffusionParallel.For(0, ch, oc =>
             {
                 float b = projB[oc];
                 int wOff = oc * ch;
@@ -502,7 +502,7 @@ public sealed class WanVaeDecoder3D : IDisposable
             // identical to the fused loop below, which reads input (oh + dh - 1) / 2 per tap.
             var up = new float[(long)c * t * outH * outW];
             int inSpatial = h * w;
-            Parallel.For(0, c * t, ct =>
+            DiffusionParallel.For(0, c * t, ct =>
             {
                 int src = ct * inSpatial, dst = ct * outH * outW;
                 for (int oh = 0; oh < outH; oh++)
@@ -521,7 +521,7 @@ public sealed class WanVaeDecoder3D : IDisposable
         var output = new float[outC * t * outH * outW];
         int spatialOut = outH * outW;
 
-        Parallel.For(0, outC, oc =>
+        DiffusionParallel.For(0, outC, oc =>
         {
             float b = bias[oc];
             for (int ti = 0; ti < t; ti++)
@@ -580,7 +580,7 @@ public sealed class WanVaeDecoder3D : IDisposable
 
         for (int ti = 0; ti < t; ti++)
         {
-            Parallel.For(0, spatial, s =>
+            DiffusionParallel.For(0, spatial, s =>
             {
                 float sumSq = 0f;
                 for (int ch = 0; ch < c; ch++)

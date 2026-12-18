@@ -91,7 +91,7 @@ public sealed class DcAeDecoder : IDisposable
         int outW = w * 2;
         var output = new float[c * outH * outW];
 
-        Parallel.For(0, c, ch =>
+        DiffusionParallel.For(0, c, ch =>
         {
             int inOff = ch * h * w;
             int outOff = ch * outH * outW;
@@ -125,7 +125,7 @@ public sealed class DcAeDecoder : IDisposable
         var output = new float[x.Length];
         int spatialSize = h * w;
 
-        Parallel.For(0, spatialSize, s =>
+        DiffusionParallel.For(0, spatialSize, s =>
         {
             float sumSq = 0.0f;
             for (int ch = 0; ch < c; ch++)

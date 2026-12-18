@@ -164,7 +164,7 @@ public sealed class TeaCacheState
                 var order1 = new float[length];
                 float invDelta = 1.0f / deltaStep;
 
-                Parallel.For(0, length, i =>
+                DiffusionParallel.For(0, length, i =>
                 {
                     order1[i] = (newOrder0[i] - prevOrder0[i]) * invDelta;
                 });
@@ -175,7 +175,7 @@ public sealed class TeaCacheState
                     var prevOrder1 = _taylorFactors[1];
                     var order2 = new float[length];
 
-                    Parallel.For(0, length, i =>
+                    DiffusionParallel.For(0, length, i =>
                     {
                         order2[i] = (order1[i] - prevOrder1[i]) * invDelta;
                     });

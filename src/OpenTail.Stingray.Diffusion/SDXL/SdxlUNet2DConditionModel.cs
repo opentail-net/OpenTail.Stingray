@@ -313,7 +313,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
                 // directly-computable range of colBuf (row oh occupies
                 // [(oh-rowStart)*outW*kPts, (oh-rowStart+1)*outW*kPts)), so rows parallelize
                 // cleanly -- no shared mutable index (see the identical fix in VaeDecoder.Im2ColChunk).
-                Parallel.For(rowStart, rowEnd, oh =>
+                DiffusionParallel.For(rowStart, rowEnd, oh =>
                 {
                     int rowBase = (oh - rowStart) * outW * kPts;
                     int ih0 = oh * stride - padding;
@@ -370,7 +370,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
                 // Perf: same class of fix as the im2col gather above -- parallelize this
                 // transpose+bias-add write-back across `pos` (disjoint output locations per pos).
                 int basePos = rowStart * outW;
-                Parallel.For(0, chunkHW, pos =>
+                DiffusionParallel.For(0, chunkHW, pos =>
                 {
                     int absPos = basePos + pos;
                     for (int oc = 0; oc < outC; oc++)
@@ -421,7 +421,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         if (bF is not null)
         {
             // Perf: vectorized (SIMD) per-row bias add instead of a scalar inner loop.
-            Parallel.For(0, n, i =>
+            DiffusionParallel.For(0, n, i =>
             {
                 var row = result.AsSpan(i * outDim, outDim);
                 TensorPrimitives.Add(row, bF, row);
@@ -477,7 +477,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
                 if (bF is not null)
                 {
-                    Parallel.For(0, n, i =>
+                    DiffusionParallel.For(0, n, i =>
                     {
                         var row = result.AsSpan(i * outDim, outDim);
                         TensorPrimitives.Add(row, bF, row);
@@ -855,7 +855,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             int mlpDim = c * 4;
             var ffH = Lin($"{tb}.ff.net.0.proj", ffNorm, hw, c, mlpDim * 2);
             var ffGated = new float[hw * mlpDim];
-            Parallel.For(0, hw, s =>
+            DiffusionParallel.For(0, hw, s =>
             {
                 int srcOff = s * mlpDim * 2;
                 int dstOff = s * mlpDim;

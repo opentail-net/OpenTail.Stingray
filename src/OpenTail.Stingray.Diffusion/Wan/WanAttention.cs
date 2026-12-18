@@ -44,7 +44,7 @@ public static class WanAttention
                 // gives 12 tasks for Wan-1.3B, which leaves cores idle in the second round.
                 int qChunks = Math.Max(1, Math.Min((Environment.ProcessorCount * 2 + numHeads - 1) / numHeads, qSeq / 32));
                 int qChunkLen = (qSeq + qChunks - 1) / qChunks;
-                Parallel.For(0, numHeads * qChunks, task =>
+                DiffusionParallel.For(0, numHeads * qChunks, task =>
                 {
                     int h = task / qChunks;
                     int q0 = (task % qChunks) * qChunkLen;
@@ -398,7 +398,7 @@ public static class WanAttention
         int dim = heads * headDim;
         nint srcAddr = (nint)src;
         nint dstAddr = (nint)dst;
-        Parallel.For(0, heads, h =>
+        DiffusionParallel.For(0, heads, h =>
         {
             float* pSrc = (float*)srcAddr;
             float* pDst = (float*)dstAddr;
@@ -417,7 +417,7 @@ public static class WanAttention
         int dim = heads * headDim;
         nint srcAddr = (nint)src;
         nint dstAddr = (nint)dst;
-        Parallel.For(0, heads, h =>
+        DiffusionParallel.For(0, heads, h =>
         {
             float* pSrc = (float*)srcAddr;
             float* pDst = (float*)dstAddr;

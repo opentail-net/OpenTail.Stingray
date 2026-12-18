@@ -217,7 +217,7 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
         var outp = new float[seqLen * outC];
         int pad = kernel / 2;
         // Output positions are independent: parallel over t, same per-element accumulation order.
-        Parallel.For(0, seqLen, t =>
+        DiffusionParallel.For(0, seqLen, t =>
         {
             for (int oc = 0; oc < outC; oc++)
             {
@@ -309,7 +309,7 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
 
     /// <summary><see cref="DynamicTanh"/> over every <paramref name="dim"/>-wide row, rows in parallel.</summary>
     private static void DynamicTanhRows(float[] x, float alpha, float[] gamma, float[] beta, int dim) =>
-        Parallel.For(0, x.Length / dim, t => DynamicTanh(x.AsSpan(t * dim, dim), alpha, gamma, beta, dim));
+        DiffusionParallel.For(0, x.Length / dim, t => DynamicTanh(x.AsSpan(t * dim, dim), alpha, gamma, beta, dim));
 
     private static void DynamicTanh(Span<float> x, float alpha, ReadOnlySpan<float> gamma, ReadOnlySpan<float> beta, int dim)
     {
@@ -371,7 +371,7 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
 
     private static void PerHeadDynamicTanh(float[] qk, int seq, float alpha, float[] gamma, float[] beta)
     {
-        Parallel.For(0, seq, t =>
+        DiffusionParallel.For(0, seq, t =>
         {
             for (int h = 0; h < NumHeads; h++)
                 DynamicTanh(qk.AsSpan(t * EmbedDim + h * HeadDim, HeadDim), alpha, gamma, beta, HeadDim);
@@ -389,7 +389,7 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
 
         // Heads are independent and write disjoint slices of outp: parallel over heads, same
         // arithmetic per element (bit-identical to the sequential loop).
-        Parallel.For(0, NumHeads, h =>
+        DiffusionParallel.For(0, NumHeads, h =>
         {
             var scoreBuf = new float[2 * window + 1];
             for (int i = 0; i < seq; i++)
@@ -432,7 +432,7 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
 
         var proj = DiffusionOps.Linear(x, w0, b0, seq, EmbedDim, 2 * FfInner);
         var h = new float[seq * FfInner];
-        Parallel.For(0, seq, t =>
+        DiffusionParallel.For(0, seq, t =>
         {
             var val = proj.AsSpan(t * 2 * FfInner, FfInner);
             var gate = proj.AsSpan(t * 2 * FfInner + FfInner, FfInner);
@@ -470,7 +470,7 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
     private static void ApplyPartialRope(float[] qk, int seq, float[] cos, float[] sin)
     {
         int half = RopeRotDim / 2;
-        Parallel.For(0, seq, s =>
+        DiffusionParallel.For(0, seq, s =>
         {
             for (int h = 0; h < NumHeads; h++)
             {

@@ -25,6 +25,16 @@ public sealed class ServerImageGenerator : IDisposable
 {
     private enum Family { None, Sdxl, ZImage, Flux1 }
 
+    /// <summary>
+    /// The most loop iterations the diffusion code runs at once while an image is made: <c>STINGRAY_IMAGE_THREADS</c>, default 2
+    /// (plan 7.7). Measured on this host: chat decode with an image job 9.4 tokens per second alone, 4.0 with no cap, 5.1 at 4,
+    /// 5.8 at 2, and the image takes 46 s with no cap, 54 s at 4, 67 s at 2. Chat is the priority, so the default is 2.
+    /// </summary>
+    internal static int ImageThreads { get; } = ParseImageThreads(Environment.GetEnvironmentVariable("STINGRAY_IMAGE_THREADS"));
+
+    internal static int ParseImageThreads(string? value) =>
+        int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 2;
+
     private readonly string? _modelPath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     // Held as IDisposable, and every pipeline call sits in a NoInlining method: the diffusion assembly then loads only
@@ -98,6 +108,8 @@ public sealed class ServerImageGenerator : IDisposable
                     int imageSeed = baseSeed + i;
                     await Task.Run(() =>
                     {
+                        // The diffusion loops run at most ImageThreads at once for the length of this image (plan 7.7).
+                        using var degree = DiffusionParallel.CapFor(ImageThreads);
                         switch (family)
                         {
                             case Family.Sdxl:

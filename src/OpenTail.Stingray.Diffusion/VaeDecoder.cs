@@ -411,7 +411,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             var v = LinearHW(tokens, wV, hw, ch);
 
             var attnOut = new float[hw * ch];
-            Parallel.For(0, hw, i =>
+            DiffusionParallel.For(0, hw, i =>
             {
                 var qi = q.AsSpan(i * ch, ch);
                 var localScores = new float[hw];
@@ -445,7 +445,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     private static float[] LinearHW(float[] tokens, float[] w, int hw, int ch)
     {
         var result = new float[hw * ch];
-        Parallel.For(0, hw, pos =>
+        DiffusionParallel.For(0, hw, pos =>
         {
             var rowIn  = tokens.AsSpan(pos * ch, ch);
             var rowOut = result.AsSpan(pos * ch, ch);
@@ -542,7 +542,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
                 // writes to disjoint locations across all `oc` (output[oc*hw + absPos]), so rows
                 // parallelize cleanly.
                 int basePos = rowStart * outW;
-                Parallel.For(0, chunkHW, pos =>
+                DiffusionParallel.For(0, chunkHW, pos =>
                 {
                     int absPos = basePos + pos;
                     for (int oc = 0; oc < outCh; oc++)
@@ -569,7 +569,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         // gathers per conv layer while the GPU sits idle waiting for it. Each output row's gather
         // writes a disjoint, directly-computable range of `col` (row r occupies
         // [r*outW*kPts, (r+1)*outW*kPts)), so rows parallelize cleanly -- no shared mutable index.
-        Parallel.For(rowStart, rowEnd, oh =>
+        DiffusionParallel.For(rowStart, rowEnd, oh =>
         {
             int rowBase = (oh - rowStart) * outW * kPts;
             for (int ow = 0; ow < outW; ow++)

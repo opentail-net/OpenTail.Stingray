@@ -250,7 +250,7 @@ public sealed class Flux2KleinTextEncoder : IDisposable
         var output = new float[len * qDim];
         int lastKey = realCount - 1;
 
-        Parallel.For(0, QueryHeads, h =>
+        DiffusionParallel.For(0, QueryHeads, h =>
         {
             int kvh = h / group;
             var scores = new float[len];

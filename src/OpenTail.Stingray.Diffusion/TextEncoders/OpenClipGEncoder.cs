@@ -160,7 +160,7 @@ public sealed class OpenClipGEncoder : IDisposable
         float scale = 1f / MathF.Sqrt(HeadDim);
         var attnOut = new float[seq * Dim];
 
-        Parallel.For(0, Heads, h =>
+        DiffusionParallel.For(0, Heads, h =>
         {
             int hOff = h * HeadDim;
             var scores = new float[seq];
@@ -238,7 +238,7 @@ public sealed class OpenClipGEncoder : IDisposable
         float scale = 1f / MathF.Sqrt(HeadDim);
         var attnOut = new float[seq * Dim];
 
-        Parallel.For(0, Heads, h =>
+        DiffusionParallel.For(0, Heads, h =>
         {
             int hOff = h * HeadDim;
             var scores = new float[seq];

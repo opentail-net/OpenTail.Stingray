@@ -234,7 +234,7 @@ public static class MiniMaxMusic3Transformer
 
                 // 4. Attention (contiguous L2-cache friendly memory traversal)
                 float scale = 1f / MathF.Sqrt(headDim);
-                Parallel.For(0, heads, h =>
+                DiffusionParallel.For(0, heads, h =>
                 {
                     int off = h * headDim;
                     int headBase = h * (seqLen * headDim);
@@ -436,7 +436,7 @@ public static class MiniMaxMusic3Transformer
 
                 // 4. Attention (per sequence across all heads in parallel, contiguous L2-cache friendly)
                 float scale = 1f / MathF.Sqrt(headDim);
-                Parallel.For(0, 2 * heads, bh =>
+                DiffusionParallel.For(0, 2 * heads, bh =>
                 {
                     int b = bh / heads;
                     int h = bh % heads;
@@ -776,7 +776,7 @@ public static class MiniMaxMusic3Transformer
             nint wAddr = (nint)weightsQ8;
             nint sAddr = (nint)scratch;
 
-            Parallel.For(0, rows, r =>
+            DiffusionParallel.For(0, rows, r =>
             {
                 byte* rowW = (byte*)wAddr + (long)r * bytesPerRow;
                 float* outp = (float*)outAddr;
@@ -814,7 +814,7 @@ public static class MiniMaxMusic3Transformer
         nint wqAddr = (nint)wQ, wkAddr = (nint)wK, wvAddr = (nint)wV;
         nint sAddr = (nint)scratchInner;
 
-        Parallel.For(0, dim, r =>
+        DiffusionParallel.For(0, dim, r =>
         {
             byte* rQ = (byte*)wqAddr + (long)r * bytesPerRow;
             byte* rK = (byte*)wkAddr + (long)r * bytesPerRow;
@@ -918,7 +918,7 @@ public static class MiniMaxMusic3Transformer
                 ApplyPartialRope(k, seqLen, heads, headDim, cos, sin);
 
                 float scale = 1f / MathF.Sqrt(headDim);
-                Parallel.For(0, heads, h =>
+                DiffusionParallel.For(0, heads, h =>
                 {
                     int off = h * headDim;
                     Span<float> scores = stackalloc float[seqLen];
@@ -1099,7 +1099,7 @@ public static class MiniMaxMusic3Transformer
                 ApplyPartialRope(new Span<float>(kUncond, seqLen * inner), seqLen, heads, headDim, cos, sin);
 
                 float scale = 1f / MathF.Sqrt(headDim);
-                Parallel.For(0, heads, h =>
+                DiffusionParallel.For(0, heads, h =>
                 {
                     int off = h * headDim;
                     Span<float> scores = stackalloc float[seqLen];

@@ -103,7 +103,7 @@ public sealed class ZImageRoPE
     {
         int halfDim = _headDim / 2;
 
-        Parallel.For(0, nHeads, h =>
+        DiffusionParallel.For(0, nHeads, h =>
         {
             for (int t = 0; t < nTokens; t++)
             {

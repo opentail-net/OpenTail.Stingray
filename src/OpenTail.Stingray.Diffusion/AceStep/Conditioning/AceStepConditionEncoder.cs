@@ -224,7 +224,7 @@ public static class AceStepConditionEncoder
         ApplyRope(k, seqLen, numKvHeads, headDim, cos, sin);
 
         var context = new float[seqLen * qDim];
-        Parallel.For(0, numHeads, h =>
+        DiffusionParallel.For(0, numHeads, h =>
         {
             int kvHead = h / groups;
             int qOff = h * headDim;

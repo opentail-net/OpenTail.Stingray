@@ -1040,7 +1040,7 @@ public sealed class WanModel : IDisposable
     private static void RmsNormHeads(float[] qk, int seqLen, int numHeads, int headDim, float[] gamma)
     {
         int dim = numHeads * headDim;
-        Parallel.For(0, seqLen, s =>
+        DiffusionParallel.For(0, seqLen, s =>
         {
             int rowOff = s * dim;
             var rowSpan = qk.AsSpan(rowOff, dim);
