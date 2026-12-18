@@ -164,7 +164,7 @@ the scheduler thread) and the Qwen4 pass is not thread-safe, so export and impor
 
 Goal: speak a question, hear Qwen4's answer.
 
-- [ ] 3.1 Measure the pieces first: transcription of a 10 s clip (Whisper and Parakeet) and speech for a 30-word answer
+- [x] 3.1 Measure the pieces first: transcription of a 10 s clip (Whisper and Parakeet) and speech for a 30-word answer
   (Kokoro), with Qwen4 loaded. Why: CPU time decides which engines give an acceptable turn.
   - **Standalone numbers, 2026-12-18 (`stingray.exe` Release CLI, no Qwen4 in memory; clip = the first 10 s of the local JFK
     sample, 16 kHz mono; `live-3-1-voice.log`, `live-3-1-voice2.log`, `live-3-1-parakeet.log`):**
@@ -180,8 +180,13 @@ Goal: speak a question, hear Qwen4's answer.
       tensor error. The variant-aware route is `stingray stt -m parakeet`.
     - **Open:** a 45-word text took 65 s for about 15 s of audio on the first attempt, and the 30-word text took 11 s. The
       difference is not explained; not investigated.
-    - **Still open for 3.1:** the same measurement with Qwen4 resident in a running server (memory and any contention). This
-      item stays unchecked until that is measured.
+    - **With Qwen4 loaded (2026-12-18, `live-3-1-resident.log`):** the server with Qwen4 loaded by a one-token request (4.3 s;
+      working set 7.2 GB, since the weights are memory-mapped and load on demand; 20 to 35 GB after real use), idle; then the same
+      CLI timings: Whisper large-v3 17.6 to 19.1 s, Whisper medium 10.0 to 10.2 s, Parakeet 1.4 s, Kokoro 11.5 to 11.9 s. These
+      match the standalone numbers within about a second. The voice route runs its stages one after another, so an idle resident
+      model adds no contention to measure; contention with a running chat is the 7.7 case, measured there.
+    - **Note:** the first resident run started the server without a request and found Qwen4 not loaded (working set 0.29 GB), so
+      it was discarded and rerun with the load.
 - [x] 3.2 `POST /v1/audio/chat` (multipart: audio, optional conversation id): transcribe, chat with Qwen4 (thinking off
   by default, short answers), synthesise, return the WAV plus the texts as JSON metadata. Why one route: one round trip
   for a voice client; the separate routes stay for clients that chain them themselves.
