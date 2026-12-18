@@ -146,6 +146,22 @@ Goal: speak a question, hear Qwen4's answer.
 
 - [ ] 3.1 Measure the pieces first: transcription of a 10 s clip (Whisper and Parakeet) and speech for a 30-word answer
   (Kokoro), with Qwen4 loaded. Why: CPU time decides which engines give an acceptable turn.
+  - **Standalone numbers, 2026-12-18 (`stingray.exe` Release CLI, no Qwen4 in memory; clip = the first 10 s of the local JFK
+    sample, 16 kHz mono; `live-3-1-voice.log`, `live-3-1-voice2.log`, `live-3-1-parakeet.log`):**
+
+    | Engine (file) | Size | Transcription or speech | Output |
+    |---|---|---|---|
+    | Whisper large-v3 (`whisper-large-v3.gguf`) | 2.88 GB | 26.5, 19.2, 18.7 s for the 10 s clip | exact text |
+    | Whisper medium (`whisper-medium.gguf`) | 1.43 GB | 13.0, 10.9, 10.3 s | exact text, one comma |
+    | Parakeet CTC 0.6B q4 (`parakeet-ctc-0.6b-q4_k.gguf`, via `stt -m parakeet`) | 0.36 GB | 1.6, 1.5, 1.4 s | lower case, no punctuation, last word "country" missing |
+    | Kokoro 82M q8 (`kokoro-82m-q8_0.gguf`), 30 words, 9.95 s of audio | 0.13 GB | 11.7, 11.2, 11.2 s | 24 kHz mono 16-bit WAV |
+
+    - **Routing finding:** `stingray transcribe` sends every GGUF to the Whisper loader, so Parakeet fails there with a
+      tensor error. The variant-aware route is `stingray stt -m parakeet`.
+    - **Open:** a 45-word text took 65 s for about 15 s of audio on the first attempt, and the 30-word text took 11 s. The
+      difference is not explained; not investigated.
+    - **Still open for 3.1:** the same measurement with Qwen4 resident in a running server (memory and any contention). This
+      item stays unchecked until that is measured.
 - [ ] 3.2 `POST /v1/audio/chat` (multipart: audio, optional conversation id): transcribe, chat with Qwen4 (thinking off
   by default, short answers), synthesise, return the WAV plus the texts as JSON metadata. Why one route: one round trip
   for a voice client; the separate routes stay for clients that chain them themselves.
