@@ -23,7 +23,7 @@ public static class AnthropicEndpoints
         AnthropicMessageRequest? req;
         try
         {
-            req = await ctx.Request.ReadFromJsonAsync(OpenTailStingrayJsonContext.Default.AnthropicMessageRequest, ctx.RequestAborted);
+            req = await JsonRequestReader.ReadAsync(ctx, OpenTailStingrayJsonContext.Default.AnthropicMessageRequest);
         }
         catch (JsonException ex)
         {

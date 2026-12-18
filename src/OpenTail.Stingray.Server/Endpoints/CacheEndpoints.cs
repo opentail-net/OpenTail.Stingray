@@ -85,7 +85,7 @@ public static class CacheEndpoints
         CacheCreateRequest? req;
         try
         {
-            req = await ctx.Request.ReadFromJsonAsync(OpenTailStingrayJsonContext.Default.CacheCreateRequest, ctx.RequestAborted);
+            req = await JsonRequestReader.ReadAsync(ctx, OpenTailStingrayJsonContext.Default.CacheCreateRequest);
         }
         catch (Exception ex) when (ex is JsonException or BadHttpRequestException)
         {

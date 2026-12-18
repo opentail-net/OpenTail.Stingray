@@ -28,7 +28,12 @@ public static class ResponsesEndpoints
         ResponsesRequest? req;
         try
         {
-            req = await ctx.Request.ReadFromJsonAsync(OpenTailStingrayJsonContext.Default.ResponsesRequest, ctx.RequestAborted);
+            req = await JsonRequestReader.ReadAsync(ctx, OpenTailStingrayJsonContext.Default.ResponsesRequest);
+        }
+        catch (JsonException ex) when (ex.Message == JsonRequestReader.NotUtf8Message)
+        {
+            await WriteBadRequestAsync(ctx, JsonRequestReader.NotUtf8Message);
+            return;
         }
         catch
         {

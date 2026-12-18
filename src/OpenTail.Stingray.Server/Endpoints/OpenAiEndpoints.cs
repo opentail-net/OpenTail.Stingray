@@ -25,7 +25,7 @@ public static class OpenAiEndpoints
         ChatCompletionRequest? req;
         try
         {
-            req = await ctx.Request.ReadFromJsonAsync(OpenTailStingrayJsonContext.Default.ChatCompletionRequest, ctx.RequestAborted);
+            req = await JsonRequestReader.ReadAsync(ctx, OpenTailStingrayJsonContext.Default.ChatCompletionRequest);
         }
         catch (JsonException ex)
         {
