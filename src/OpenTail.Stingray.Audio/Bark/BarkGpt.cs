@@ -126,16 +126,29 @@ public sealed class BarkCausalGpt
     /// <summary>
     /// One position: feeds <paramref name="token"/> at the next position and returns the logits over the output vocabulary.
     /// </summary>
-    public float[] Step(int token, State st)
+    public float[] Step(int token, State st) => StepVector(TokenEmbedding(token), st);
+
+    /// <summary>The input-embedding row for one token id, before the position embedding is added.</summary>
+    public float[] TokenEmbedding(int token)
+    {
+        if (token < 0 || token >= _vocabIn) throw new ArgumentOutOfRangeException(nameof(token), token, "Token outside the input vocabulary.");
+        return _tokenEmbed.AsSpan(token * BarkArchitecture.Hidden, BarkArchitecture.Hidden).ToArray();
+    }
+
+    /// <summary>
+    /// One position from an input embedding. The semantic stage's prompt is a sum of two embeddings per position (text and
+    /// history), so it enters here rather than as a token id. The position embedding is added inside, as in the reference.
+    /// </summary>
+    public float[] StepVector(ReadOnlySpan<float> tokenEmbedding, State st)
     {
         ArgumentNullException.ThrowIfNull(st);
-        if (token < 0 || token >= _vocabIn) throw new ArgumentOutOfRangeException(nameof(token), token, "Token outside the input vocabulary.");
+        if (tokenEmbedding.Length != BarkArchitecture.Hidden) throw new ArgumentException("Embedding must be 768 wide.", nameof(tokenEmbedding));
         if (st.Position >= BarkArchitecture.BlockSize) throw new InvalidOperationException("Bark sequence is past the block size (1024).");
 
         const int D = BarkArchitecture.Hidden;
         int pos = st.Position;
         var x = new float[D];
-        for (int i = 0; i < D; i++) x[i] = _tokenEmbed[token * D + i] + _positionEmbed[pos * D + i];
+        for (int i = 0; i < D; i++) x[i] = tokenEmbedding[i] + _positionEmbed[pos * D + i];
 
         for (int l = 0; l < _blocks.Length; l++)
         {
