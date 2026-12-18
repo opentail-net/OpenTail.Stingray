@@ -35,12 +35,10 @@ the Dia reference).
 - [x] **B1. Reader and config.** (done 2026-12-18: `TorchCheckpointReader` now reads bool storage, which the causal masks need (1 byte per element, mapped to 0 or 1); `BarkCheckpointTests` 4/4 on the real file: 12 blocks of 7 tensors for semantic and coarse, 12 of 8 for fine, 32 EnCodec quantizer levels, shapes as the config, mask values 0/1. The codec IS in the checkpoint as `codec_model.*`, so B5 needs no separate download. Config: 12 layers, 12 heads, width 768, bias false in linears; semantic input 129600, output 10048; coarse input and output 12096; fine input 1056 (8 tables), output 1056 (7 heads); codec 24 kHz, codebook 1024 x 128, upsampling [8,5,4,2], 2 LSTM layers, 6 kbps = 8 codebooks, 75 Hz. The Embeddings suite (61 tests, 0 failed) passes after the reader change; 41 skip (checkpoints absent), so the float path is covered by reading the diff, not by those tests.) Read `pytorch_model.bin` with `TorchCheckpointReader` and list the tensor names and shapes
   for the three stages. Check the EnCodec 24 kHz config against `EncodecDecoderKernels`. Test: the names and shapes match the
   config.
-- [ ] **B2. Semantic GPT** (text to semantic): causal attention, learned positions, GELU MLP, LayerNorm (no bias). Test:
-  shapes; one step runs. (Reference values are not available on this machine.)
-- [ ] **B3. Coarse GPT** (semantic to coarse codebooks 1 and 2).
-- [ ] **B4. Fine model** (non-causal, codebooks 2 to 8).
-- [ ] **B5. Codec decode**: 8 codebooks to 24 kHz waveform. Weights from `facebook/encodec_24khz` (a separate download,
-  about 100 MB; check its licence and size before fetching). Not needed: the codec weights are in the checkpoint (see B1).
+- [x] **B2. Semantic GPT** (text to semantic) (done 2026-12-18: `Bark/BarkGpt.cs`, `BarkCausalGpt`; `BarkGptTests` 4/4 with the LayerNorm and GELU checked by hand and one real semantic step, deterministic. No reference values, so unverified).
+- [x] **B3. Coarse GPT** (semantic to coarse codebooks 1 and 2) (done 2026-12-18: the same `BarkCausalGpt` with prefix `coarse_acoustics.`, vocabulary 12096; one real coarse step in `BarkGptTests`. Unverified).
+- [x] **B4. Fine model** (non-causal, codebooks 2 to 8) (done 2026-12-18: `Bark/BarkFine.cs`, `BarkFineModel`; 8 input tables summed up to the predicted codebook, 7 heads, biased LayerNorms; `BarkFineTests` 3/3 on the real checkpoint, deterministic, codebook 0 and out-of-range codes rejected. Unverified).
+- [x] **B5. Codec decode**: 8 codebooks to 24 kHz waveform (done 2026-12-18 as structure: `Bark/BarkCodec.cs` loads `codec_model.*` from the checkpoint (no separate download). The shared EnCodec kernel gained three optional settings, all off by default: causal convolutions, reflect padding, and 1x1 shortcut convolutions (Bark has `use_conv_shortcut`). `BarkCodecTests` 2/2: 25 frames decode to exactly 8000 samples, finite and not silent. Not checked for audio quality until B7. The AudioGen EnCodec golden test SKIPs here, so the shared default path is not run; the commit stays local.).
 - [ ] **B6. BERT WordPiece tokenizer** for the text front end (`vocab.txt`). Check whether the engine's WordPiece path covers it.
 - [ ] **B7. Voices and registration** (engine `bark`, a speaker preset from `speaker_embeddings/`). STATUS and README rows only
   after an intelligible Whisper round trip (rule 10).

@@ -25,7 +25,11 @@ namespace OpenTail.Stingray.Audio.Primitives;
 /// </summary>
 public sealed class EncodecDecoderWeights
 {
-    public required int LatentDim { get; init; } // == codebook_dim, 128 in both real checkpoints seen so far
+    public required int LatentDim { get; init; }
+    /// <summary>True for causal convolutions (Bark's codec): all convolution padding goes on the left. False keeps the symmetric padding.</summary>
+    public bool Causal { get; init; }
+    /// <summary>True to pad by reflecting the edge samples (PyTorch "reflect", the EnCodec default). False pads with zeros.</summary>
+    public bool ReflectPadding { get; init; } // == codebook_dim, 128 in both real checkpoints seen so far
     public required int[] Ratios { get; init; } // decoder upsample order
     public required int[] ChannelsPerStage { get; init; } // channel count entering each of the 5 top-level stages
 
@@ -93,6 +97,9 @@ public sealed class EncodecUpsampleStageWeights
     public required float[] ResBlockConv0Bias { get; init; }
     public required float[] ResBlockConv1Weight { get; init; } // dim/compress -> dim, k=1
     public required float[] ResBlockConv1Bias { get; init; }
+    /// <summary>Optional 1x1 shortcut conv (EnCodec use_conv_shortcut=true, as in Bark). Null keeps the identity shortcut.</summary>
+    public float[]? ShortcutWeight { get; init; }
+    public float[]? ShortcutBias { get; init; }
 }
 
 public static class EncodecDecoderKernels
@@ -128,7 +135,7 @@ public static class EncodecDecoderKernels
         int t = codes[0].Length;
         int numStages = w.Ratios.Length;
 
-        var x = FullConv1d(z, w.LatentDim, w.ChannelsPerStage[0], t, w.InitConvWeight, w.InitConvBias, kernel: KernelSize, dilation: 1, padding: 3);
+        var x = FullConv1d(z, w.LatentDim, w.ChannelsPerStage[0], t, w.InitConvWeight, w.InitConvBias, kernel: KernelSize, dilation: 1, padding: 3, w.Causal, w.ReflectPadding);
 
         x = LstmWithResidual(x, w.Lstm, t, w.ChannelsPerStage[0]);
 
@@ -141,25 +148,33 @@ public static class EncodecDecoderKernels
             int ratio = w.Ratios[i];
             int kernel = 2 * ratio;
             (x, curT) = TrimmedConvTranspose1d(x, ch, outCh, curT, w.Stages[i].UpsampleWeight, w.Stages[i].UpsampleBias, kernel, ratio);
-            x = ResidualBlock(x, outCh, curT, w.Stages[i]);
+            x = ResidualBlock(x, outCh, curT, w.Stages[i], w.Causal, w.ReflectPadding);
             ch = outCh;
         }
 
         x = Elu(x);
-        var pcm2d = FullConv1d(x, ch, 1, curT, w.OutConvWeight, w.OutConvBias, kernel: KernelSize, dilation: 1, padding: 3);
+        var pcm2d = FullConv1d(x, ch, 1, curT, w.OutConvWeight, w.OutConvBias, kernel: KernelSize, dilation: 1, padding: 3, w.Causal, w.ReflectPadding);
         return pcm2d; // already [1, curT] == mono PCM
     }
 
-    private static float[] ResidualBlock(float[] x, int channels, int t, EncodecUpsampleStageWeights w)
+    private static float[] ResidualBlock(float[] x, int channels, int t, EncodecUpsampleStageWeights w, bool causal, bool reflect)
     {
         int hidden = channels / Compress;
         var y = Elu(x);
-        y = FullConv1d(y, channels, hidden, t, w.ResBlockConv0Weight, w.ResBlockConv0Bias, kernel: ResidualKernelSize, dilation: 1, padding: 1);
+        y = FullConv1d(y, channels, hidden, t, w.ResBlockConv0Weight, w.ResBlockConv0Bias, kernel: ResidualKernelSize, dilation: 1, padding: 1, causal, reflect);
         y = Elu(y);
-        y = FullConv1d(y, hidden, channels, t, w.ResBlockConv1Weight, w.ResBlockConv1Bias, kernel: 1, dilation: 1, padding: 0);
+        y = FullConv1d(y, hidden, channels, t, w.ResBlockConv1Weight, w.ResBlockConv1Bias, kernel: 1, dilation: 1, padding: 0, causal, reflect);
 
         var output = new float[y.Length];
-        for (int i = 0; i < y.Length; i++) output[i] = x[i] + y[i]; // use_conv_shortcut=false: identity shortcut
+        if (w.ShortcutWeight is null)
+        {
+            for (int i = 0; i < y.Length; i++) output[i] = x[i] + y[i];   // identity shortcut
+        }
+        else
+        {
+            var s = FullConv1d(x, channels, channels, t, w.ShortcutWeight, w.ShortcutBias!, kernel: 1, dilation: 1, padding: 0, causal, reflect);
+            for (int i = 0; i < y.Length; i++) output[i] = s[i] + y[i];   // use_conv_shortcut: shortcut(x) + block(x)
+        }
         return output;
     }
 
@@ -214,9 +229,10 @@ public static class EncodecDecoderKernels
     }
 
     /// <summary>Real FULL (non-depthwise) Conv1d, symmetric ("same"-style) padding.</summary>
-    private static unsafe float[] FullConv1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int dilation, int padding)
+    private static unsafe float[] FullConv1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int dilation, int padding, bool causal = false, bool reflect = false)
     {
         int rowLen = inCh * kernel;
+        int left = causal ? (kernel - 1) * dilation : padding;
         var col = GetColBuffer(t * rowLen);
         Parallel.For(0, t, ti =>
         {
@@ -227,7 +243,8 @@ public static class EncodecDecoderKernels
                 int rBase = rowBase + ic * kernel;
                 for (int k = 0; k < kernel; k++)
                 {
-                    int src = ti - padding + k * dilation;
+                    int src = ti - left + k * dilation;
+                    if ((uint)src >= (uint)t && reflect) src = src < 0 ? -src : 2 * (t - 1) - src;
                     col[rBase + k] = (uint)src < (uint)t ? x[xBase + src] : 0f;
                 }
             }
