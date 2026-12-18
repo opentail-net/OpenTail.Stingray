@@ -1,0 +1,77 @@
+# Popular TTS models we do not cover yet (research, 2026-12-18)
+
+Eleven popular text-to-speech models that the engine does not serve. Every number below comes from the Hugging Face API
+(`https://huggingface.co/api/models/<id>?blobs=true`), the model card (`.../raw/main/README.md`), or the repo's `config.json`,
+read on 2026-12-18. `downloads` and `likes` are the Hugging Face API fields, so they move over time. Licence tags are as
+Hugging Face lists them; licence terms were not reviewed beyond the tag.
+
+**Reuse column:** what already exists in `src/` that the model could use. Verified by reading the source files named.
+
+| # | Model (repo) | Downloads / likes | Licence tag | Weights | Components | Reuse in `src/` | Effort | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Zonos (`Zyphra/ZONOS3-Mini`, `Zyphra/ZONOS2-GGUF`, `Zyphra/Zonos-v0.1-transformer`) | 370,920 / 501 (Zonos3-Mini); 98,740 / 9 (ZONOS2-GGUF); 45,783 / 434 (v0.1) | apache-2.0 | ZONOS2 GGUF: 4.9 GB (Q4_K) to 15.3 GB (F16), per its card; Zonos3-Mini repo 30.4 GB; v0.1 3.1 GB | ZONOS2: ECAPA speaker encoder, MoE backbone, DAC-44 kHz decoder (`dac.gguf`), run by `zonos2.cpp`. Zonos3-Mini needs `transformers` from GitHub main and `zyphra-textnorm` | DAC decoder (`Parler/DacDecoder.cs`) | Large | **Next after Dia.** Start from the GGUF route (`zonos2.cpp`), the path this engine is built for |
+| 2 | Kyutai TTS (`kyutai/tts-1.6b-en_fr`) | 97,383 / 382 | cc-by-4.0 | 3.8 GB (3.5 GB model + 367 MB Mimi tokenizer) | Mimi codec (decoder), Moshi-style backbone (1B) and depth transformer (600M), voice embeddings from `kyutai/tts-voices` | Mimi decoder (`PersonaPlex/MimiCodecDecoder.cs`) | Medium-large | **Queued.** Mimi is shared with CSM |
+| 3 | Bark (`suno/bark-small`, `suno/bark`) | 14,481 / 265 (small); 12,024 / 1,582 (full) | mit | small 1.6 GB; full 20.7 GB | 3 GPT-style transformers (semantic, coarse, fine), EnCodec 24 kHz decoder, BERT tokenizer | EnCodec decoder (`EncodecDecoderWeights`) | Medium | **Queued.** Quality is known to be uneven |
+| 4 | Dia 1.6B (`nari-labs/Dia-1.6B-0626`; original `nari-labs/Dia-1.6B` 4,065 / 2,881) | 29,072 / 135 (0626) | apache-2.0 | 6.1 GB safetensors (two shards) | Encoder-decoder transformer (12 + 18 layers), byte-level text, 9 audio codebooks with a delay pattern, DAC-44 kHz decoder | DAC decoder (`Parler/DacDecoder.cs`) | Medium | **Ported, NOT verified (2026-12-18).** Code in `src/OpenTail.Stingray.Audio/Dia/`, not registered as an engine. Output is not intelligible yet. See section Dia below |
+| 5 | IndexTTS-2 / 2.5 (`IndexTeam/IndexTTS-2`, `IndexTeam/IndexTTS-2.5`) | 23,670 / 789 (2); 32,378 / 295 (2.5) | none / other | 5.1 to 5.5 GB | GPT, s2mel flow model, BigVGAN vocoder, w2v-BERT 2.0 features, speaker encoder, Qwen emotion model | BigVGAN (1 file mentions it), Vocos | Large (6+ components) | **Deferred.** Licence tag `other` on 2.5 needs review first |
+| 6 | Voxtral-4B-TTS (`mistralai/Voxtral-4B-TTS-2603`) | 2,452 / 958 | cc-by-nc-4.0 | 7.6 GB consolidated safetensors | Backbone and audio codec; named voice embeddings (`voice_embedding/*.pt`). `cstr/voxtral-4b-tts-GGUF` runs under the CrispASR `voxtral-tts` backend, not llama.cpp | none | Large, architecture not read | **Deferred.** Architecture unread (`params.json` not fetched) |
+| 7 | CSM-1B (`sesame/csm-1b`) | 4,474 / 2,525 | apache-2.0 | 5.9 GB single file; 6.8 GB in two transformers shards | Llama-style backbone plus depth decoder, Mimi codec | Mimi decoder; Llama (`Engine/Architectures/LlamaArchitecture.cs`) | Medium | **Blocked: gated (`gated=auto`).** The owner must accept the access terms on Hugging Face. The ungated copy `unsloth/csm-1b` (6,148 downloads) exists; using it is an owner decision |
+| 8 | OuteTTS 1.0 1B (`OuteAI/Llama-OuteTTS-1.0-1B`; GGUF `BricksDisplay/OuteTTS-1.0-0.6B-GGUF`) | 2,935 / 250 (official); 3,471 (0.6B GGUF) | cc-by-nc-sa-4.0 | 2.4 GB | Llama LLM that emits audio tokens, WavTokenizer decoder, speaker profiles | Llama (exists); WavTokenizer: none | Medium | **Queued.** Needs a WavTokenizer port |
+| 9 | Spark-TTS 0.5B (`SparkAudio/Spark-TTS-0.5B`) | 2,757 / 751 | cc-by-nc-sa-4.0 | 3.7 GB (LLM 1.9 GB, BiCodec 0.6 GB, wav2vec2 1.2 GB) | Qwen2.5 LLM, BiCodec codec, wav2vec2 for cloning | Qwen2 (exists); wav2vec2 (`Wav2Vec2`); BiCodec: none | Medium-large | **Queued.** Gender, pitch and speed controls need no reference clip |
+| 10 | Llasa-1B (`HKUSTAudio/Llasa-1B`) | 2,004 / 103 (Llasa-1B); 2,208 / 44 (Multilingual) | cc-by-nc-4.0 | 2.6 GB | Llama LLM (vocab 193,800), XCodec2 codec | Llama (exists); Vocos decoder (`VocosVocoder`) | Medium | **Queued.** XCodec2 port is the main work |
+| 11 | MaskGCT (`Amphion/MaskGCT`) | 515 / 309 | cc-by-nc-4.0 | 6.1 GB, six files | Semantic codec, T2S and S2A models, acoustic codec, w2v-BERT | none | Large | **Deferred.** Lowest downloads of the eleven |
+
+## Sources
+
+- Hugging Face API and model cards: the repo IDs in the table, read 2026-12-18.
+- Reference code reachable and read: `huggingface/transformers` `models/dia/modeling_dia.py`, `models/csm/modeling_csm.py`,
+  `models/bark/modeling_bark.py`; `nari-labs/dia` `dia/model.py`; `Zyphra/zonos2.cpp` (repo tree via the GitHub API);
+  `kyutai-labs/delayed-streams-modeling` (README and repo tree).
+- Codebase: `src/OpenTail.Stingray.Audio/Parler/DacDecoder.cs`, `src/OpenTail.Stingray.Audio/PersonaPlex/MimiCodecDecoder.cs`,
+  `src/OpenTail.Stingray.Audio/Primitives`.
+
+## Dia 1.6B: ported, not verified (2026-12-18)
+
+**Status:** the network, sampler, tokenizer, delay pattern and DAC hook are written (`src/OpenTail.Stingray.Audio/Dia/`) and
+build clean. Not registered as a speech engine (server, CLI, env vars, README and STATUS all unchanged), because the output is
+not intelligible. Whisper-base hears `(chill music) [BLANK_AUDIO]` on a 30 s run. A generation with 3072 frames never emits EOS.
+
+**Checked and matching the reference (`nari-labs/dia` `dia/layers.py`, `dia/model.py`, `dia/state.py`, `dia/audio.py`; HF
+`modeling_dia.py`):**
+- Shapes of all 335 tensors (`model-0000{1,2}-of-00002.safetensors`, F32), and layer order (self-attention, cross-attention, MLP).
+- RMSNorm (no `1 + w`), SwiGLU chunk order (first half is the gate), RoPE half-split with theta 10000, unscaled attention
+  (scale 1.0, both implementations), grouped-query head mapping (query head h to KV head h / 4), no RoPE in cross-attention.
+- The 9 channel embeddings (offset c * 1028) and the logits split (`c * 1028 + v`).
+- The batched matmul kernel `DenseKernels.LinearBatchedNoBias` against a naive dot product at all Dia shapes
+  (`DiaKernelTests`, 7 passing).
+- The self-attention cache is used: a different step-0 frame changes the step-1 logits by about 8.0 (`DiaDiagnosticTests`).
+- The text changes the conditional logits (max difference about 0.93 between two texts).
+- The sampler masks and the CFG combination are unit-tested (`DiaLogicTests`, 9 passing).
+
+**Evidence of the defect (`DiaDiagnosticTests`, real weights, run with `STINGRAY_RUN_DIA_REAL=1`):**
+- The EOS logit sits about 12 below the best channel-0 audio logit on average over 200 sampled frames. EOS is never the argmax.
+- Cross-attention in layer 17, head 0, locks onto text position 30 with weight 0.99 or more at every step (40 steps checked).
+  Raw scores there reach about 12 against about 0 elsewhere. Layers 0 and 8 spread their weight. Other heads were not measured.
+- Under argmax decoding, channel 0 repeats token 568 across the first four frames.
+
+**Ruled out:** the batched kernel; the safetensors reader (64-bit offsets; tensors read at the right lengths); the weight-norm
+fold in the DAC loader (`DacWeights` folds over the tensor's first dimension, as PyTorch does by default). Parler's output is
+also `[Music]`, and it shares the DAC decoder with Dia. So the DAC decoder is not cleared yet, and it cannot be separated from
+the network without a reference encoder or a reference run.
+
+**Not yet checked:** other heads of cross-attention; the DAC decode on Dia codes against a reference; whether the reference
+itself locks in layer 17 (this needs a reference run, and there is no Python on this machine); the attention between encoder
+positions.
+
+**Next step:** run the reference (nari `dia` package or the HF `DiaForConditionalGeneration`) on the same text and seed with
+`dia/model.py`'s own sampler, and compare the first frames' logits and cross-attention weights. That is the only check that
+separates a network bug from a DAC bug. It needs a Python environment, which this machine does not have.
+
+## Dia 1.6B: the design notes (kept)
+
+- Config (`nari-labs/Dia-1.6B-0626/config.json`): encoder 12 layers, hidden 1024, 16 heads, head dim 128, MLP 4096, byte vocab 256.
+  Decoder 18 layers, hidden 2048, 16 query heads with 4 KV heads (GQA), head dim 128, MLP 8192, 9 audio channels, vocab 1028,
+  cross-attention over the encoder (hidden 1024). Delay pattern `[0, 8, 9, 10, 11, 12, 13, 14, 15]`. BOS 1026, EOS 1024, PAD 1025.
+- The audio codec is DAC 44 kHz with 9 codebooks, as Parler uses. `Parler/DacDecoder.cs` already implements that decoder.
+- Scope chosen for this port (my choice; the owner did not specify): text with dialogue tags (`[S1]`, `[S2]`), no reference
+  audio, the reference's default sampling. Voice-prompt conditioning is left for later.
