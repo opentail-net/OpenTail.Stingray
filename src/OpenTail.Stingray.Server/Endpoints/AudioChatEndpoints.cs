@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenTail.Stingray.Audio;
@@ -64,6 +65,13 @@ internal static class AudioChatEndpoints
             return;
         }
 
+        // Silence is refused before any model runs: Whisper writes words for it (an all-zero clip comes back as "you").
+        if (!HasSound(samples))
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
+            return;
+        }
+
         string? conversationId = form["conversation_id"].FirstOrDefault();
         ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = (double)samples.Length / sampleRate;
 
@@ -90,7 +98,7 @@ internal static class AudioChatEndpoints
                 EnableTimestamps = false,
             }).Text.Trim();
         }
-        if (transcript.Length == 0)
+        if (!HasSpeech(transcript))
         {
             await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
             return;
@@ -157,6 +165,21 @@ internal static class AudioChatEndpoints
         ctx.Response.ContentType = "application/json";
         await ctx.Response.WriteAsync(JsonSerializer.Serialize(body, OpenTailStingrayJsonContext.Default.AudioChatResponse), ctx.RequestAborted);
     }
+
+    /// <summary>True when some sample reaches a peak of 0.002 (about -54 dBFS). Quieter input counts as silence.</summary>
+    internal static bool HasSound(float[] samples)
+    {
+        foreach (float sample in samples)
+            if (MathF.Abs(sample) >= 0.002f) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// True when the transcript holds words. Whisper writes non-speech as bracketed notes ("[BLANK_AUDIO]", "[Music]",
+    /// "(silence)"); a transcript made of those alone is no speech, so no chat turn runs for it.
+    /// </summary>
+    internal static bool HasSpeech(string transcript) =>
+        Regex.Replace(transcript, @"\[[^\]]*\]|\([^)]*\)", " ").Trim().Length > 0;
 
     private static async Task WriteErrorAsync(HttpContext ctx, int status, string type, string message)
     {

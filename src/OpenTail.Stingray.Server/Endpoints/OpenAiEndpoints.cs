@@ -1400,7 +1400,10 @@ public sealed record ChatCompletionResponse(
     // Server-side tool calls the server ran to produce this answer (ServerToolLoop). Omitted unless a tool ran.
     [property: JsonPropertyName("stingray_tool_trace")] ServerToolTraceEntry[]? StingrayToolTrace = null,
     // The collection chunks the answer was built from (features plan 5.3). Omitted unless a collection was asked for.
-    [property: JsonPropertyName("stingray_sources")] CollectionSourceResponse[]? StingraySources = null);
+    [property: JsonPropertyName("stingray_sources")] CollectionSourceResponse[]? StingraySources = null,
+    // Pictures the built-in image tool made for this answer (features plan 1.1-1.3). Omitted unless a picture was made; the
+    // model never sees them. Non-streaming answers only for now.
+    [property: JsonPropertyName("stingray_images")] ChatImageResponse[]? StingrayImages = null);
 
 public sealed record CompletionChoice(int Index, OaiAssistantMessage Message, string? FinishReason);
 public sealed record OaiAssistantMessage(

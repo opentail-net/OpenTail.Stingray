@@ -29,6 +29,9 @@ internal static class ServerToolLoop
         if (selection is not { Length: > 0 })
             return false;
 
+        // The pictures the built-in image tool makes for this request go into the answer (plan 1.2). Scoped to the request.
+        using var pictures = ImageAttachments.Begin();
+
         var registry = ctx.RequestServices.GetRequiredService<ServerToolRegistry>();
         IReadOnlyList<IServerToolSource> sources;
         try
@@ -243,6 +246,9 @@ internal static class ServerToolLoop
             Usage = usage,
             StingrayToolTrace = trace.Count > 0 ? trace.ToArray() : null,
             StingraySources = OpenTail.Stingray.Server.Collections.CollectionChat.SourcesFrom(ctx),
+            StingrayImages = ImageAttachments.Current is { Count: > 0 } made
+                ? made.Select(png => new ChatImageResponse("image/png", Convert.ToBase64String(png))).ToArray()
+                : null,
         };
 
         if (!stream)

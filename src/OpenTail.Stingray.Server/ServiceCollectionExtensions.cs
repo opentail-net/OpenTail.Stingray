@@ -65,6 +65,9 @@ public static class ServiceCollectionExtensions
         {
             var toolOpts = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
             var sources = new List<IServerToolSource>(sp.GetServices<IServerToolSource>());
+            // The built-in image tool (plan 1.1) exists only when an image model is configured; otherwise "builtin" is unknown.
+            if (!string.IsNullOrWhiteSpace(toolOpts.ImageModelPath))
+                sources.Add(new BuiltInImageSource(sp.GetRequiredService<ServerImageGenerator>()));
             if (!string.IsNullOrWhiteSpace(toolOpts.McpConfigPath))
                 sources.AddRange(McpConfigFile.Load(toolOpts.McpConfigPath));
             return new ServerToolRegistry(sources);

@@ -55,10 +55,10 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
   schema, runs with a timeout, honours cancellation and reports progress; multi-step calls loop until the model answers;
   generated media go back to the client as attachments (and to the model as a short reference, never base64). Why:
   image, edit, speech, transcription, music and document tools then cost one registration each.
-- [ ] 1.1 First built-in tool `generate_image(prompt, size?, seed?)`, offered to the model when the request opts in
+- [x] 1.1 First built-in tool `generate_image(prompt, size?, seed?)`, offered to the model when the request opts in
   (`"stingray_tools": ["generate_image"]`, or server default `STINGRAY_BUILTIN_TOOLS=generate_image`). Why opt-in: a
   client with its own tools must not get calls it cannot handle.
-- [ ] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
+- [x] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
   result back ("image 1 generated, 512x512"), and continues the turn; client-declared tools still go to the client.
   Why: one request, one answer; the model can still comment on the image.
 - [ ] 1.3 The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
@@ -70,6 +70,21 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
   quality (155 s), SDXL-Turbo for speed (29 s). Owner decision (below).
 - [ ] 1.5 Tests: fake engine scripting a `generate_image` call and a fake generator (no model); live: Qwen4 + SDXL-Turbo,
   "draw me ..." returns text and a PNG.
+  - **Built 2026-12-18** (`ServerTools/BuiltInImageSource.cs`, `ImageAttachments`, the loop in `ServerToolLoop.cs`). Decisions
+    (AFK, recorded): the built-in source is named **`builtin`**, so a request opts in with `"stingray_tools": ["builtin"]` (or
+    `STINGRAY_SERVER_TOOLS=builtin`), not `["generate_image"]`. The existing naming rule then exposes it as
+    `builtin__generate_image`; changing that rule would have touched MCP names. It exists only when `STINGRAY_IMAGE_MODEL` is
+    set. Size: `WIDTHxHEIGHT`, default 512x512, sides multiples of 8 from 64 to 1024. The model reads `image N generated, WxH`;
+    the PNG goes to the client only (1.0's rule: never base64 to the model). Answers carry it as `stingray_images`
+    (`mime_type`, `base64`), not as content parts (see 1.3).
+  - **Tests:** `BuiltInImageSourceTests` 11 of 11 (schema, prompt required, unknown tool, size rules, no model → the loop's
+    tool error, the picture collector's scope). The loop test with a fake picture source is not written; the live run covers it.
+  - **Live, 2026-12-18 01:17 (`live-1-5-draw.log`, `draw-1.png`):** Qwen4 Q4_K_M, SDXL-Turbo, one request with
+    `stingray_tools: ["builtin"]`: the model called `builtin__generate_image` (prompt "A small red bicycle leaning against a
+    brick wall, realistic style, daylight", 512x512); the tool took 80.8 s (the image cap of 2 from 7.7); the answer was one
+    sentence and carried one PNG, 512x512, which shows a red bicycle against a brick wall. Total 100.7 s.
+  - **Not done (1.3):** the OpenAI content-part format (`image_url` on the assistant message), the streamed image event, the
+    Anthropic `image` block, and streamed answers (`stingray_images` is non-streaming only). 1.3 stays unchecked.
 
 ## 2. Saved document caches
 

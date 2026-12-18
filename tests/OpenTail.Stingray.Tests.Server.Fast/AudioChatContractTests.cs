@@ -52,19 +52,40 @@ public sealed class AudioChatContractTests : IDisposable
     [Fact]
     public async Task A_silent_wav_is_not_answered_as_speech()
     {
-        // Without the Whisper weights the route says the model is not installed (503). With them, a silent clip has no speech (422).
-        // Either way no chat turn runs and no reply is made up.
+        // A silent clip is refused before any model runs (422 no_speech), so no chat turn runs and no reply is made up.
         var client = CreateClient();
         using var form = new MultipartFormDataContent();
         var content = new ByteArrayContent(SilentWav(seconds: 1, sampleRate: 16000));
         content.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
         form.Add(content, "file", "silence.wav");
         var resp = await client.PostAsync("/v1/audio/chat", form);
-        var status = (int)resp.StatusCode;
-        Assert.True(status is 503 or 422, $"expected 503 (model not installed) or 422 (no speech), got {status}");
         var body = await resp.Content.ReadAsStringAsync();
+        Assert.True(resp.StatusCode == HttpStatusCode.UnprocessableEntity, $"expected 422 no_speech, got {(int)resp.StatusCode}: {body}");
+        Assert.Contains("no_speech", body);
         Assert.DoesNotContain("\"reply\"", body);
     }
+
+    [Fact]
+    public void Silence_is_below_the_level_gate_and_a_spoken_peak_is_above_it()
+    {
+        Assert.False(AudioChatEndpoints.HasSound(new float[16000]));
+        Assert.False(AudioChatEndpoints.HasSound([0f, 0.001f, -0.0015f]));
+        Assert.True(AudioChatEndpoints.HasSound([0f, 0.05f]));
+    }
+
+    [Theory]
+    [InlineData("[BLANK_AUDIO]")]
+    [InlineData("[Music] (silence) [ Silence ]")]
+    [InlineData("   ")]
+    [InlineData("")]
+    public void A_transcript_of_only_non_speech_notes_has_no_speech(string transcript) =>
+        Assert.False(AudioChatEndpoints.HasSpeech(transcript));
+
+    [Theory]
+    [InlineData("hello there")]
+    [InlineData("[Music] and so my fellow Americans")]
+    public void A_transcript_with_words_has_speech(string transcript) =>
+        Assert.True(AudioChatEndpoints.HasSpeech(transcript));
 
     private HttpClient CreateClient()
     {
