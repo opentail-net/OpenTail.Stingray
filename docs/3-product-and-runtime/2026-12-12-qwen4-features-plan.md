@@ -61,7 +61,7 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
 - [x] 1.2 Server loop: when Qwen4 calls the built-in tool, the server runs the image route itself, feeds a short tool
   result back ("image 1 generated, 512x512"), and continues the turn; client-declared tools still go to the client.
   Why: one request, one answer; the model can still comment on the image.
-- [x] 1.3 **Done 2026-12-18, with one live check outstanding (the OpenAI streamed picture event):** the non-streamed OpenAI answer's assistant message is a content-part array (the text,
+- [x] 1.3 **Done 2026-12-18; live checks done (OpenAI streamed picture event; Anthropic JSON and stream):** the non-streamed OpenAI answer's assistant message is a content-part array (the text,
   then `image_url` parts with `data:image/png;base64,...`), checked live (`live-1-3-parts.log`) and in
   `BuiltInImageLoopTests`. The `stingray_images` field stays.
   - **Streamed image event, built 2026-12-18:** a streamed answer sends each picture as a named SSE event
@@ -70,8 +70,9 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
     client that does not know the event skips it, since it is not a `data:` frame. Test:
     `BuiltInImageLoopTests.A_streamed_answer_sends_the_picture_as_a_stingray_image_event_after_the_text` (fake engine, a
     picture stub; the event follows the text, carries the picture's base64, and the stream ends with `[DONE]`). Tests
-    `BuiltInImageLoopTests` 3 of 3, `Tests.Server.Fast` 895 total, 0 failed, 2 skipped. **Not yet run live** with a streamed
-    request; the streamed picture path is covered by the fake-engine test only.
+    `BuiltInImageLoopTests` 3 of 3, `Tests.Server.Fast` 895 total, 0 failed, 2 skipped. **Live, 2026-12-18** (`live-1-3-openai-stream.log`,
+    `oa-stream-picture.png`; Qwen4, SDXL-Turbo, streamed chat): the frames came in order: role, content, `stingray_image` (index 0,
+    image/png, 926,940 base64 characters; a red bicycle against brick, checked by eye), finish, `[DONE]`; 102.8 s.
   - **Anthropic `image` block, built 2026-12-18 (option A below); live check done.** Before this, `/v1/messages`
     (`AnthropicEndpoints.HandleMessages`) runs only the client's own tools and has no `stingray_tools`, so no picture can come
     back on that route. `ServerToolLoop` is written for the OpenAI request and answer shapes and writes OpenAI frames. The
@@ -113,8 +114,7 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
       small red bicycle leaning against an old brick wall in soft sunlight.") and an `image` block (image/png, 695,977 bytes; the picture
       shows a red bicycle against brick, checked by eye). Stream in 78.8 s; events in order: message_start, content_block_start,
       content_block_delta, content_block_stop (text), content_block_start, content_block_stop (image), message_delta, message_stop.
-    - **Limits:** the final turn is sent after the loop, not token by token, on `/v1/messages`. The OpenAI streamed picture event
-      (`stingray_image`) is still tested by the fake engine only; a live streamed OpenAI chat with a picture is the one check left.
+    - **Limits:** on both routes the final turn is sent after the loop finishes, not token by token, when server tools ran.
   The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
   on the assistant message, Anthropic as an `image` content block.
 - [x] 1.4 Default image model choice: a setting, not hard-coded. **Recorded 2026-12-18:** the setting is `STINGRAY_IMAGE_MODEL`
