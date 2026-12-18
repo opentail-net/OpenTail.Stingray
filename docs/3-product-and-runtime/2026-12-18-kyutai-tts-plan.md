@@ -52,3 +52,35 @@ compare shapes, lengths, invariants and round trips, not reference values.
 
 - Whether the reference's cross-attention to speaker embeddings needs the voice file at stage S3 (decision: yes, load it
   at S3 and test with the default voice).
+
+## Status after S5 (2026-12-18, evening)
+
+- [x] S5 structure: `KyutaiTts.cs` (script to entries, state machine, generation loop with the audio hook and frame
+  read-back), `KyutaiTtsPipeline.cs` (voice loading, Mimi decode and the reference's frame cropping).
+  Tests: `KyutaiStateMachineTests` 2/2 (a hand-traced sequence: 3, 3, 8011, 11, 8013, 3, 8004; end at step 6);
+  `KyutaiEndToEndTests` script split against the real tokenizer passes; the full synthesis runs with
+  `STINGRAY_RUN_KYUTAI_E2E=1` (73 s, 103 frames, end_step 85, 6.8 s of audio).
+- [ ] **S5 verification: FAILED (not intelligible).** Whisper-base transcribes the output as `(chewing)`.
+- [ ] **S6 voice:** `ex01-ex02_default_001_channel1_168s.wav` fetched (`speaker_wavs` shape [1, 512, 125]); loader in
+  `KyutaiTtsPipeline.LoadVoiceFrames`.
+- [ ] **S7 register:** blocked by S5.
+
+### Blocker (depformer output too flat)
+
+- The text channel is sharp (LM first-step entropy 0.47 against uniform 8.99), so the LM is doing something. The model
+  never samples a new-word token itself, so the state machine forces it every time the padding runs out.
+- The first-codebook depformer logits are flat: std 0.063, entropy 7.62 against uniform 7.63, so at temperature 0.6 the
+  audio codes are close to random. That matches `(chewing)`.
+- Scaling the LM hidden state by 100 makes the same depformer confident (entropy 0.21, p(argmax) 0.97). At x25 it is in
+  between (entropy 7.37). So the depformer's response depends strongly on the input scale.
+- Scale facts: the normalised LM hidden state has RMS 0.095 (out_norm alpha RMS 0.010). The depformer input projection has
+  RMS 0.019. The final depformer state has RMS 0.14, and the head weights have RMS 0.017.
+- Ruled out or not confirmed as the fix: feeding the pre-norm residual (RMS 2.96) to the depformer gives entropy 7.08, not
+  peaked. The per-layer trace shows the attention and gating updates are non-zero (o RMS 0.05 to 0.5).
+- Not yet checked: the reference's depformer residual and norm order (`norm_first`, the layer scale), and the depformer's
+  causal context. Verification needs a reference run, and there is no Python on this machine.
+
+### Next step for S5
+
+Find the scale mismatch in the depformer against the reference `StreamingTransformerLayer` (depformer instance), or obtain a
+reference run. Until then the engine stays unregistered (S7 waits on an intelligible Whisper round trip).

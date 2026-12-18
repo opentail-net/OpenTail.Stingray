@@ -49,6 +49,7 @@ public sealed class KyutaiDepformer
     }
 
     /// <summary>The KV cache of one frame (the 32 codebook steps).</summary>
+
     public sealed class FrameState
     {
         public int Step;

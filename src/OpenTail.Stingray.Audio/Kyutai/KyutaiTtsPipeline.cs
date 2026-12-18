@@ -1,0 +1,128 @@
+using OpenTail.Stingray.Audio.PersonaPlex;
+using OpenTail.Stingray.Core;
+
+namespace OpenTail.Stingray.Audio.Kyutai;
+
+/// <summary>
+/// Kyutai TTS end to end (stages S1 to S6): text to entries, the generation loop, and Mimi decoding with the same frame
+/// cropping as <c>TTSModel.simple_generate</c>. NOT registered as a speech engine yet (plan S7: only after an intelligible
+/// Whisper round trip). Verification so far is structural; see the plan.
+/// </summary>
+public sealed class KyutaiTtsPipeline : IDisposable
+{
+    public const int SampleRate = 24000;
+    public const int SamplesPerFrame = 1920;   // 24 kHz at 12.5 frames per second
+    public const float DefaultCfgCoef = 2.0f;  // simple_generate's default, distilled into the cfg conditioner
+
+    private readonly SentencePieceUnigram _tokenizer;
+    private readonly KyutaiLm _lm;
+    private readonly KyutaiTtsGenerator _generator;
+    private readonly MimiCodecDecoderWeights _mimi;
+    private readonly IDisposable[] _owned;
+
+    private KyutaiTtsPipeline(SentencePieceUnigram tokenizer, KyutaiLm lm, KyutaiDepformer depformer, MimiCodecDecoderWeights mimi, IDisposable[] owned)
+    {
+        _tokenizer = tokenizer;
+        _lm = lm;
+        _generator = new KyutaiTtsGenerator(lm, depformer);
+        _mimi = mimi;
+        _owned = owned;
+    }
+
+    /// <summary>
+    /// Loads a Kyutai TTS checkpoint folder: <c>dsm_tts_1e68beda@240.safetensors</c>, <c>tokenizer-e351c8d8-checkpoint125.safetensors</c>
+    /// (Mimi) and <c>tokenizer_spm_8k_en_fr_audio.model</c>.
+    /// </summary>
+    public static KyutaiTtsPipeline Load(string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        string dsm = Path.Combine(directory, "dsm_tts_1e68beda@240.safetensors");
+        string mimiPath = Path.Combine(directory, "tokenizer-e351c8d8-checkpoint125.safetensors");
+        string spmPath = Path.Combine(directory, "tokenizer_spm_8k_en_fr_audio.model");
+        foreach (string p in new[] { dsm, mimiPath, spmPath })
+            if (!File.Exists(p)) throw new FileNotFoundException("Kyutai TTS file not found.", p);
+
+        var tokenizer = SentencePieceUnigram.Load(File.ReadAllBytes(spmPath));
+        SafetensorsLoader lmLoader = SafetensorsLoader.Open(dsm);
+        SafetensorsLoader mimiLoader = SafetensorsLoader.Open(mimiPath);
+        try
+        {
+            var lm = KyutaiLm.Load(lmLoader.ReadF32, lmLoader.Contains);
+            var depformer = KyutaiDepformer.Load(lmLoader.ReadF32, lmLoader.Contains);
+            var mimi = MimiCodecDecoderWeights.Load(mimiLoader.ReadF32, prefix: "", activeCodebooks: KyutaiArchitecture.AudioCodebooks);
+            return new KyutaiTtsPipeline(tokenizer, lm, depformer, mimi, [lmLoader, mimiLoader]);
+        }
+        catch
+        {
+            lmLoader.Dispose();
+            mimiLoader.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Reads a voice file (<c>speaker_wavs</c>, shape [1, 512, frames], channels first) into the [frames, 512] row-major layout
+    /// the LM expects.
+    /// </summary>
+    public static float[] LoadVoiceFrames(string voicePath, out int frames)
+    {
+        using var loader = SafetensorsLoader.Open(voicePath);
+        if (!loader.Contains("speaker_wavs")) throw new InvalidDataException("Voice file has no speaker_wavs tensor.");
+        int[] shape = loader.GetShape("speaker_wavs");
+        if (shape.Length != 3 || shape[0] != 1 || shape[1] != KyutaiArchitecture.SpeakerDim)
+            throw new InvalidDataException($"Unexpected speaker_wavs shape [{string.Join(", ", shape)}].");
+        frames = shape[2];
+        float[] channelsFirst = loader.ReadF32("speaker_wavs");
+        var rowMajor = new float[frames * KyutaiArchitecture.SpeakerDim];
+        for (int t = 0; t < frames; t++)
+            for (int c = 0; c < KyutaiArchitecture.SpeakerDim; c++)
+                rowMajor[t * KyutaiArchitecture.SpeakerDim + c] = channelsFirst[c * frames + t];
+        return rowMajor;
+    }
+
+    /// <summary>Synthesizes one text with one voice file. The output is mono 24 kHz float PCM.</summary>
+    public (float[] Samples, KyutaiTtsResult Result) Synthesize(string text, string voicePath, Random rng, float cfgCoef = DefaultCfgCoef)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        ArgumentNullException.ThrowIfNull(rng);
+        int cfgIndex = (int)Math.Round((cfgCoef - 1.0f) / 0.5f);
+        if (MathF.Abs(1.0f + cfgIndex * 0.5f - cfgCoef) > 1e-3f || cfgIndex < 0 || cfgIndex > 6)
+            throw new ArgumentOutOfRangeException(nameof(cfgCoef), cfgCoef, "CFG must be 1.0 to 4.0 in 0.5 steps.");
+
+        float[] voice = LoadVoiceFrames(voicePath, out int voiceFrames);
+        var cross = _lm.PrepareCrossSource(voice, voiceFrames);
+        float[] cond = _lm.ConditionSum(cfgIndex);
+        List<KyutaiEntry> entries = KyutaiScript.ToEntries(_tokenizer, text);
+        KyutaiTtsResult result = _generator.Generate(entries, cond, cross, rng);
+        return (Decode(result), result);
+    }
+
+    /// <summary>
+    /// The reference's audio assembly: frames from <see cref="KyutaiTtsConstants.DelaySteps"/> on are decoded, the first two
+    /// decoded frames are dropped, and the audio stops after <c>end_step</c> decoded frames.
+    /// </summary>
+    internal float[] Decode(KyutaiTtsResult result)
+    {
+        int skip = KyutaiTtsConstants.DelaySteps;
+        if (result.Frames.Count <= skip) return [];
+        var codes = new int[result.Frames.Count - skip][];
+        for (int i = 0; i < codes.Length; i++)
+        {
+            int[] frame = result.Frames[skip + i];
+            codes[i] = frame[1..];   // drop the text channel
+        }
+        float[] all = MimiCodecDecoder.Decode(_mimi, codes);
+        int decodedFrames = all.Length / SamplesPerFrame;
+        // pcms_timewise[2:][0:end_step]: decoded frames 2 onward, at most end_step of them.
+        int blocks = Math.Max(0, decodedFrames - 2);
+        if (result.EndStep is int end) blocks = Math.Min(blocks, end);
+        var samples = new float[blocks * SamplesPerFrame];
+        Array.Copy(all, 2 * SamplesPerFrame, samples, 0, samples.Length);
+        return samples;
+    }
+
+    public void Dispose()
+    {
+        foreach (IDisposable d in _owned) d.Dispose();
+    }
+}

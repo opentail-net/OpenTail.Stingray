@@ -114,6 +114,7 @@ public static class KyutaiMath
 /// </summary>
 public sealed class KyutaiLm
 {
+
     private readonly float[][] _audioEmb;      // [32][2049 * 2048]
     private readonly float[] _textEmb;         // [8001 * 2048]
     private readonly float[] _textOut1;        // [2048 * 2048]
