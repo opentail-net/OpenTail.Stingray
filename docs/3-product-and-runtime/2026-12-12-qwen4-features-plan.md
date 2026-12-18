@@ -424,6 +424,21 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
   - **Open, not closed by run 3:** the chunk-level miss in run 2 (Q7: the server-example chunk outside the top 5 at a pool of
     50). The options listed above (larger pool, lexical match on setting names, smaller chunks) are still open, and the next
     fresh set should decide which one is needed.
+  - **Pool sweep, 2026-12-18 (query only, same collection, `sweep-pool.log`, `sweep-q7-200.log`; no ingest, no chat).** Run 2's ten
+    questions at pool 50 and pool 100, top 5. "File" = the expected file in the top 5; "answer chunk" = a top-5 chunk from that file
+    containing the expected text.
+    - Pool 50: file 10 of 10; answer chunk 9 of 10 (Q7 no), about 14 to 25 s per query.
+    - Pool 100: file 10 of 10; answer chunk 9 of 10 (Q7 no), about 27 to 36 s per query. **Pool 100 does not fix Q7.**
+    - Pool 200, Q7 only: answer chunk first (the qwen4.md chunk 2 holding `STINGRAY_CPU_THREADS=12`), 74 s. Works, but about four
+      times the pool-50 latency, so a larger pool is not the default.
+    - **The lexical option as written cannot fix Q7.** Q7 asks "How many CPU threads does the Qwen4 server example use?" and never
+      names `STINGRAY_CPU_THREADS`; the answer is a `STINGRAY_CPU_THREADS=12` line in a bash block. A match on identifiers in the
+      query finds nothing for it. A keyword-scored hybrid (for example BM25 over the stored chunk text, fused with cosine) could
+      reach it, because the words "CPU" and "threads" are in the chunk; that is untested. Selectivity is a concern: 11 of the repo's
+      model and reference docs contain both words. Not built.
+    - Smaller chunks are not tested (they need a re-ingest).
+    - **Choice pending (owner):** build a keyword-scored hybrid and measure it on the same ten questions plus a fresh set, or accept
+      the Q7 miss as the recorded limit of 5.4. The plan does not pick one.
 
 ## 6. See and edit images
 
