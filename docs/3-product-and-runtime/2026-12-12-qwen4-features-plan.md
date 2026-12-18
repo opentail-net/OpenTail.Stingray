@@ -68,8 +68,13 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
   recommendation below), held in the setting `STINGRAY_IMAGE_MODEL`, which already exists for the image route. The owner
   has not chosen yet; changing it is one setting, and SDXL-Turbo is the other option (its file is on F:). Recommendation from the comparison: FLUX.1-schnell for
   quality (155 s), SDXL-Turbo for speed (29 s). Owner decision (below).
-- [ ] 1.5 Tests: fake engine scripting a `generate_image` call and a fake generator (no model); live: Qwen4 + SDXL-Turbo,
+- [x] 1.5 Tests: fake engine scripting a `generate_image` call and a fake generator (no model); live: Qwen4 + SDXL-Turbo,
   "draw me ..." returns text and a PNG.
+  - **Loop test added 2026-12-18:** `BuiltInImageLoopTests` 2 of 2 (the scripted model calls `builtin__generate_image`; the
+    answer carries the picture as base64; the model's second prompt holds the short result and never the bytes; without the
+    opt-in no picture is made). The "fake generator" is a stub tool that adds bytes to the request's collector, because the
+    real generator needs a model; the real tool is unit-tested (`BuiltInImageSourceTests`). Mutation check: leaking the
+    base64 into the text the model reads fails the test; restored and passing. `Tests.Server.Fast` 881 total, 0 failed.
   - **Built 2026-12-18** (`ServerTools/BuiltInImageSource.cs`, `ImageAttachments`, the loop in `ServerToolLoop.cs`). Decisions
     (AFK, recorded): the built-in source is named **`builtin`**, so a request opts in with `"stingray_tools": ["builtin"]` (or
     `STINGRAY_SERVER_TOOLS=builtin`), not `["generate_image"]`. The existing naming rule then exposes it as
