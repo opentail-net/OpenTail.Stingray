@@ -14,7 +14,7 @@ public sealed record CollectionAddResponse(
     string Name, int DocumentsAdded, int ChunksAdded, int Chunks, int Dimensions, string EmbeddingModel);
 
 /// <summary>Body of <c>POST /v1/collections/{name}/query</c>. <c>TopK</c> chunks are reranked; <c>TopN</c> are returned.</summary>
-public sealed record CollectionQueryRequest(string? Query, int? TopK, int? TopN);
+public sealed record CollectionQueryRequest(string? Query, int? TopK, int? TopN, int? LexicalPool = null);
 
 /// <summary>One chunk in a query answer. <c>Score</c> is the reranker's relevance score, or the cosine similarity without one.</summary>
 public sealed record CollectionQueryResult(string Document, int ChunkIndex, float Score, string Text);
@@ -64,6 +64,10 @@ public static class CollectionEndpoints
     internal const int MaxTopK = 200;
     internal const int DefaultTopN = 5;
     internal const int MaxTopN = 50;
+    // Chunks added by keyword match when a reranker is configured (features plan 5.4). On by default: 20 fixed the one chunk-level miss
+    // measured (Q7) and changed no other answer in 20 questions, at about 3 s more per query. lexical_pool 0 turns it off.
+    internal const int DefaultLexicalPool = 20;
+    internal const int MaxLexicalPool = 50;
 
     internal const string NameMessage =
         "name must be 1 to 64 characters: a letter or digit, then letters, digits, '.', '_' or '-'.";
@@ -254,12 +258,14 @@ public static class CollectionEndpoints
         int topN = req.TopN ?? DefaultTopN;
         if (topK is < 1 or > MaxTopK) { await WriteErrorAsync(ctx, 400, InvalidRequest, $"top_k must be from 1 to {MaxTopK}."); return; }
         if (topN is < 1 or > MaxTopN) { await WriteErrorAsync(ctx, 400, InvalidRequest, $"top_n must be from 1 to {MaxTopN}."); return; }
+        int lexicalPool = req.LexicalPool ?? DefaultLexicalPool;
+        if (lexicalPool is < 0 or > MaxLexicalPool) { await WriteErrorAsync(ctx, 400, InvalidRequest, $"lexical_pool must be from 0 to {MaxLexicalPool}."); return; }
         string query = req.Query!;
 
         try
         {
             if (store.DirectoryPath is null) { await WriteErrorAsync(ctx, 501, NotImplemented, NoDirectoryMessage); return; }
-            CollectionAnswer? answer = await CollectionRetrieval.QueryAsync(store, encoders, name, query, topK, topN, ctx.RequestAborted);
+            CollectionAnswer? answer = await CollectionRetrieval.QueryAsync(store, encoders, name, query, topK, topN, ctx.RequestAborted, lexicalPool);
             if (answer is null) { await WriteErrorAsync(ctx, 404, NotFound, $"There is no collection named '{name}'."); return; }
 
             var results = answer.Hits

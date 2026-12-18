@@ -18,9 +18,15 @@ public static class CollectionRetrieval
     /// Runs the query. Returns null when no collection has this name. Throws <see cref="CollectionConflictException"/> when the
     /// collection was built with another model or dimensions, <see cref="CollectionEncoderException"/> when no embedding model
     /// is configured, and <see cref="CollectionFormatException"/> when the file is damaged.
+    /// <para>
+    /// <paramref name="lexicalPool"/> (features plan 5.4) adds up to that many chunks that share a keyword with the query (BM25)
+    /// to the reranker's candidates, beside the nearest <paramref name="topK"/>. It applies only when a reranker orders the hits:
+    /// without one the answer is the cosine ranking, as before. 0 is off.
+    /// </para>
     /// </summary>
     public static async Task<CollectionAnswer?> QueryAsync(
-        CollectionStore store, ICollectionEncoders encoders, string name, string query, int topK, int topN, CancellationToken ct)
+        CollectionStore store, ICollectionEncoders encoders, string name, string query, int topK, int topN, CancellationToken ct,
+        int lexicalPool = 0)
     {
         CollectionFile? file = await store.ReadAsync(name, ct);
         if (file is null) return null;
@@ -39,10 +45,17 @@ public static class CollectionRetrieval
         List<CollectionHit> hits;
         if (reranked)
         {
-            string[] texts = nearest.Select(n => n.Chunk.Text).ToArray();
+            var candidates = nearest.Select(n => n.Chunk).ToList();
+            if (lexicalPool > 0)
+            {
+                var seen = new HashSet<(string Document, int ChunkIndex)>(candidates.Select(c => (c.Document, c.ChunkIndex)));
+                foreach (CollectionChunk keyword in KeywordIndex.TopChunks(file.Chunks, query, lexicalPool))
+                    if (seen.Add((keyword.Document, keyword.ChunkIndex))) candidates.Add(keyword);
+            }
+            string[] texts = candidates.Select(c => c.Text).ToArray();
             var scored = await encoders.RerankAsync(query, texts, topN, ct);
             hits = scored
-                .Select(s => new CollectionHit(nearest[s.Index].Chunk.Document, nearest[s.Index].Chunk.ChunkIndex, s.Score, nearest[s.Index].Chunk.Text))
+                .Select(s => new CollectionHit(candidates[s.Index].Document, candidates[s.Index].ChunkIndex, s.Score, candidates[s.Index].Text))
                 .ToList();
         }
         else

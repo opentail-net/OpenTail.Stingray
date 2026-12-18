@@ -225,6 +225,84 @@ public sealed class CollectionEndpointTests : IDisposable
     private static Task<HttpResponseMessage> Query(HttpClient client, string collection, string query) =>
         client.PostAsJsonAsync($"/v1/collections/{collection}/query", new { query, top_n = 2 });
 
+    private const string KeywordQuestion = "How many CPU threads does the Qwen4 server example use?";
+
+    /// <summary>
+    /// Two documents for the keyword pool. The reversed question has the same letters, so the fake embedder ranks it first by cosine, and no
+    /// word in common, so the fake reranker scores it zero. The other document holds the answer, which the keyword pool must bring in.
+    /// </summary>
+    private static readonly (string Name, string Text)[] KeywordDocuments =
+    [
+        ("reversed.md", new string(KeywordQuestion.Reverse().ToArray())),
+        ("server.md", "The Qwen4 server example sets CPU threads with STINGRAY_CPU_THREADS 12."),
+    ];
+
+    [Fact]
+    public async Task Query_without_a_keyword_pool_takes_only_the_nearest_chunks_so_the_answer_is_out_of_reach()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        Assert.Equal(HttpStatusCode.OK, (await AddAsync(client, "kw", KeywordDocuments)).StatusCode);
+
+        var response = await client.PostAsJsonAsync("/v1/collections/kw/query", new { query = KeywordQuestion, top_k = 1, top_n = 1, lexical_pool = 0 });
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("reversed.md", body.GetProperty("results")[0].GetProperty("document").GetString());
+    }
+
+    [Fact]
+    public async Task Query_without_the_lexical_pool_field_uses_the_default_pool()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        Assert.Equal(HttpStatusCode.OK, (await AddAsync(client, "kw", KeywordDocuments)).StatusCode);
+
+        var response = await client.PostAsJsonAsync("/v1/collections/kw/query", new { query = KeywordQuestion, top_k = 1, top_n = 1 });
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("server.md", body.GetProperty("results")[0].GetProperty("document").GetString());
+    }
+
+    [Fact]
+    public async Task Query_with_a_keyword_pool_adds_the_chunk_that_shares_a_keyword_and_the_reranker_picks_it()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        Assert.Equal(HttpStatusCode.OK, (await AddAsync(client, "kw", KeywordDocuments)).StatusCode);
+
+        var response = await client.PostAsJsonAsync("/v1/collections/kw/query", new { query = KeywordQuestion, top_k = 1, top_n = 1, lexical_pool = 1 });
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var first = body.GetProperty("results")[0];
+        Assert.Equal("server.md", first.GetProperty("document").GetString());
+        Assert.Contains("STINGRAY_CPU_THREADS", first.GetProperty("text").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Query_with_a_keyword_pool_but_no_reranker_still_ranks_by_cosine()
+    {
+        // Without a reranker the keyword pool does not apply: the answer is the cosine ranking, as before.
+        var client = CreateServer(new FakeCollectionEncoders(reranker: false));
+        Assert.Equal(HttpStatusCode.OK, (await AddAsync(client, "kw", KeywordDocuments)).StatusCode);
+
+        var response = await client.PostAsJsonAsync("/v1/collections/kw/query", new { query = KeywordQuestion, top_k = 1, top_n = 1, lexical_pool = 1 });
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("reversed.md", body.GetProperty("results")[0].GetProperty("document").GetString());
+        Assert.False(body.GetProperty("reranked").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(51)]
+    public async Task Query_with_a_keyword_pool_out_of_range_is_400(int lexicalPool)
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        Assert.Equal(HttpStatusCode.OK, (await AddAsync(client, "kw", KeywordDocuments)).StatusCode);
+
+        var response = await client.PostAsJsonAsync("/v1/collections/kw/query", new { query = KeywordQuestion, lexical_pool = lexicalPool });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("lexical_pool must be from 0 to 50", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
     /// <summary>A bag of letters, unit length: documents that share words share letters, which is enough for a fake.</summary>
     internal sealed class FakeCollectionEncoders(string modelFile = "fake-embed.gguf", bool reranker = true) : ICollectionEncoders
     {

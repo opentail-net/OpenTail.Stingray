@@ -53,7 +53,8 @@ public static class CollectionChat
                 return null;
             }
             CollectionAnswer? answer = await CollectionRetrieval.QueryAsync(
-                store, encoders, name, query, CollectionEndpoints.DefaultTopK, topN, ctx.RequestAborted);
+                store, encoders, name, query, CollectionEndpoints.DefaultTopK, topN, ctx.RequestAborted,
+                CollectionEndpoints.DefaultLexicalPool);
             if (answer is null)
             {
                 await WriteErrorAsync(ctx, 404, CollectionEndpoints.NotFound, $"There is no collection named '{name}'.");

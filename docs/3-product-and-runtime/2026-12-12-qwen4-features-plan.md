@@ -433,12 +433,32 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
       times the pool-50 latency, so a larger pool is not the default.
     - **The lexical option as written cannot fix Q7.** Q7 asks "How many CPU threads does the Qwen4 server example use?" and never
       names `STINGRAY_CPU_THREADS`; the answer is a `STINGRAY_CPU_THREADS=12` line in a bash block. A match on identifiers in the
-      query finds nothing for it. A keyword-scored hybrid (for example BM25 over the stored chunk text, fused with cosine) could
-      reach it, because the words "CPU" and "threads" are in the chunk; that is untested. Selectivity is a concern: 11 of the repo's
-      model and reference docs contain both words. Not built.
+      query finds nothing for it. A keyword-scored candidate pool (BM25 over the stored chunk text) could reach it, because the words
+      "CPU" and "threads" are in the chunk. Selectivity was a concern: 11 of the repo's model and reference docs contain both words.
+      **Built and measured below (2026-12-18): it reaches Q7, and the other questions did not move.**
     - Smaller chunks are not tested (they need a re-ingest).
-    - **Choice pending (owner):** build a keyword-scored hybrid and measure it on the same ten questions plus a fresh set, or accept
-      the Q7 miss as the recorded limit of 5.4. The plan does not pick one.
+    - **Keyword pool, built 2026-12-18 (features plan 5.4; commit with this entry).** `lexical_pool` on
+      `POST /v1/collections/{name}/query` (and on chat's `stingray_collection`): BM25 over the stored chunk text adds up to that many
+      chunks to the reranker's candidates, beside the nearest `top_k`. A keyword is a letter, digit or underscore run, lowercase, with
+      stop words dropped; an identifier with underscores also counts as its parts (`STINGRAY_CPU_THREADS` gives `cpu` and `threads`).
+      It applies only when a reranker orders the hits. `KeywordIndex` (BM25, k1 1.2, b 0.75) and `CollectionRetrieval.QueryAsync`.
+      - **Measured** (`sweep-kw.log`; query only; top_k 50, top 5; keyword pool 0 against 20; ingest not repeated):
+        - Run 2's ten questions: answer chunk in the top 5 **10 of 10** with the pool (9 of 10 without; Q7 now ranks 1st, 23.6 s).
+          No other question changed rank. Average 17.1 s without the pool, 20.9 s with it.
+        - A fresh ten (`fresh-1` to `fresh-10`, facts grep-checked in `docs/models`: Kokoro, Whisper, FLUX, Z-Image-Turbo,
+          DeepSeek-OCR): answer chunk in the top 5 **10 of 10** both ways, with the same ranks (eight at 1st, two at 2nd). Average
+          18.1 s without, 20.5 s with.
+        - So the pool fixed the one measured chunk-level miss and changed no other ranking in 20 questions, at about 2 to 4 s more per
+          query.
+      - **Default chosen from these numbers: 20** (`DefaultLexicalPool`), on for the endpoint and for chat. `lexical_pool: 0` turns it
+        off. The sample is 20 questions with one known miss; 20 is not tuned beyond the one measurement.
+      - **Not measured:** chat answers with the pool (the same retrieval feeds them, so the excerpts can differ); other collections;
+        larger collections (the repo collection is 747 chunks); queries with no identifier at all, where BM25 finds little.
+      - **Tests:** `KeywordIndexTests` 5 of 5; `CollectionEndpointTests` 20 of 20 (the pool off gives the cosine answer; the field omitted
+        uses the default; the pool adds the keyword chunk and the reranker picks it; no reranker means no change; 400 outside 0 to 50).
+        `Tests.Server.Fast` 925 total, 0 failed, 2 skipped.
+      - **Q7 is closed as a retrieval miss for this set.** The 5.4 limit above still stands for chunks that share no keyword with the
+        question.
 
 ## 6. See and edit images
 
