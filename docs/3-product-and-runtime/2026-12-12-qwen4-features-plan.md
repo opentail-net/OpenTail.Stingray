@@ -72,7 +72,13 @@ Goal: "draw me a cabin at dusk" in an ordinary chat request returns Qwen4's repl
     picture stub; the event follows the text, carries the picture's base64, and the stream ends with `[DONE]`). Tests
     `BuiltInImageLoopTests` 3 of 3, `Tests.Server.Fast` 895 total, 0 failed, 2 skipped. **Not yet run live** with a streamed
     request; the streamed picture path is covered by the fake-engine test only.
-  - **Still open:** the Anthropic `image` block (on the `/v1/messages` answer).
+  - **Still open:** the Anthropic `image` block (on the `/v1/messages` answer). **Blocker, read 2026-12-18:** `/v1/messages`
+    (`AnthropicEndpoints.HandleMessages`) runs only the client's own tools and has no `stingray_tools`, so no picture can come
+    back on that route. `ServerToolLoop` is written for the OpenAI request and answer shapes and writes OpenAI frames. The
+    Anthropic block therefore needs server tools on `/v1/messages`: a request-to-OpenAI converter, the loop run on it, and an
+    answer converter that writes `tool_use`/`tool_result` and an `image` block (JSON and the Anthropic stream events). **Decision
+    pending (owner):** add server tools to `/v1/messages` (recommended: it is the roadmap's stated shape for 1.3, and the same loop
+    then serves both protocols), or leave Anthropic without server tools and record 1.3 as OpenAI-only. Not built in this pass.
   The picture in the response: OpenAI chat as a content part (`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`)
   on the assistant message, Anthropic as an `image` content block.
 - [ ] 1.4 Default image model choice: a setting, not hard-coded. **Default recorded 2026-12-17: FLUX.1-schnell** (the
