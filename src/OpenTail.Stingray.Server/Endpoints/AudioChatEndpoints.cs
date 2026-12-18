@@ -1,10 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenTail.Stingray.Audio;
-using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.Whisper;
 
 namespace OpenTail.Stingray.Server.Endpoints;
@@ -76,27 +76,17 @@ internal static class AudioChatEndpoints
         ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = (double)samples.Length / sampleRate;
 
         // 1. Transcribe with the catalog's default model. A model that is not installed is a 503 that says so.
-        WhisperPipeline asr;
+        var voices = ctx.RequestServices.GetRequiredService<IVoiceEngines>();
+        string transcript;
+        var stage = Stopwatch.StartNew();
         try
         {
-            asr = ctx.RequestServices.GetRequiredService<IWhisperPipelineProvider>().Create(null);
+            transcript = voices.Transcribe(samples, sampleRate);
         }
         catch (TranscriptionModelUnavailableException ex)
         {
             await WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "model_not_installed", ex.Message);
             return;
-        }
-        string transcript;
-        using (asr)
-        {
-            transcript = asr.Transcribe(new SpeechToTextRequest
-            {
-                AudioSamples = samples,
-                SampleRate = sampleRate,
-                Task = SpeechTask.Transcribe,
-                Temperature = 0f,
-                EnableTimestamps = false,
-            }).Text.Trim();
         }
         if (!HasSpeech(transcript))
         {
@@ -117,6 +107,8 @@ internal static class AudioChatEndpoints
             ResponseFormat: null,
             EnableThinking: false);
 
+        double transcribeSeconds = stage.Elapsed.TotalSeconds;
+        stage.Restart();
         var original = ctx.Response.Body;
         using var captured = new MemoryStream();
         ctx.Response.Body = captured;
@@ -143,23 +135,32 @@ internal static class AudioChatEndpoints
             reply = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
         }
 
-        // 3. Speak the reply with Kokoro.
-        byte[] wav;
-        double seconds;
-        using (var tts = new KokoroPipeline())
+        double replySeconds = stage.Elapsed.TotalSeconds;
+        stage.Restart();
+
+        // 3. Speak the reply.
+        VoiceClip clip;
+        try
         {
-            var result = tts.Generate(new AudioGenerationRequest { Text = reply, Voice = Voice, Speed = 1f });
-            wav = result.ToWavBytes();
-            seconds = result.Duration.TotalSeconds;
+            clip = voices.Speak(reply, Voice);
         }
-        ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = seconds;
+        catch (SpeechModelUnavailableException ex)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "model_not_installed", ex.Message);
+            return;
+        }
+        ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = clip.Seconds;
 
         var body = new AudioChatResponse(
             ConversationId: conversationId,
             Transcript: transcript,
             Reply: reply,
             AudioFormat: "wav",
-            AudioBase64: Convert.ToBase64String(wav));
+            AudioBase64: Convert.ToBase64String(clip.Wav),
+            Timings: new AudioChatTimings(
+                Transcribe: Math.Round(transcribeSeconds, 3),
+                Reply: Math.Round(replySeconds, 3),
+                Speak: Math.Round(stage.Elapsed.TotalSeconds, 3)));
         ctx.Response.ContentLength = null;
         ctx.Response.StatusCode = StatusCodes.Status200OK;
         ctx.Response.ContentType = "application/json";
@@ -197,4 +198,11 @@ public sealed record AudioChatResponse(
     [property: JsonPropertyName("transcript")] string Transcript,
     [property: JsonPropertyName("reply")] string Reply,
     [property: JsonPropertyName("audio_format")] string AudioFormat,
-    [property: JsonPropertyName("audio_base64")] string AudioBase64);
+    [property: JsonPropertyName("audio_base64")] string AudioBase64,
+    [property: JsonPropertyName("timings_seconds")] AudioChatTimings Timings);
+
+/// <summary>The time each stage of a voice turn took, in seconds (plan 3.4).</summary>
+public sealed record AudioChatTimings(
+    [property: JsonPropertyName("transcribe")] double Transcribe,
+    [property: JsonPropertyName("reply")] double Reply,
+    [property: JsonPropertyName("speak")] double Speak);

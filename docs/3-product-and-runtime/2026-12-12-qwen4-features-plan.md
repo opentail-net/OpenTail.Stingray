@@ -196,14 +196,29 @@ Goal: speak a question, hear Qwen4's answer.
   - **Limits:** `conversation_id` is echoed, not kept. There is no history between turns; a multi-turn voice client needs
     the sessions route. Only WAV uploads, as the existing transcription route. No speech or no model returns 422 or 503;
     no chat turn runs then.
-  - **Live, 2026-12-18 01:11 (`live-3-2-audiochat.log`; Qwen4 Q4_K_M resident, the 10 s JFK clip):** three runs, 17.8 s (the
-    first, with warm-up), 11.1 s and 11.0 s, each returning the transcript, a reply and a 24 kHz mono WAV of 23.9 s. The
-    transcript from `whisper-base` lacks "country.", as expected from the smaller model. Stage times are not broken out yet.
-  - **Not done:** tests with fake ASR, LLM and TTS (3.4) need seams: the TTS pipelines are created inline, and the ASR provider
-    returns a concrete pipeline. The contract tests cover the errors only.
+  - **Live, 2026-12-18 (`live-3-4-stages.log`; Qwen4 Q4_K_M resident, the 10 s JFK clip, whisper-base):** three runs of about
+    102 s each: transcribe 0.97 to 2.34 s, reply 9.0 to 11.5 s, speak 90.6 to 92.4 s, for a reply of 22.1 s of audio. The
+    spoken reply transcribes back as the reply (the word "country" comes out as "jontry").
+  - **Correction:** the first live numbers for this route (11 s a turn, 23.9 s of audio, speech stage 0.2 s) were **wrong**. The
+    route spoke with `new KokoroPipeline()`, which has no weights loaded, and the audio was garbled (it transcribed as "[Music]").
+    The same bug was in `/v1/audio/speech`. Both now open Kokoro with the installed model and voice (`KokoroSpeech.Open`, as
+    `stingray speak` does); a missing install is a 503 `model_not_installed`.
+  - **Open, speed:** Kokoro takes about 4 times real time on a reply of this length (22 s of audio in about 91 s). The CLI's
+    30-word run took 11 s for 10 s of audio, and its 45-word run took 65 s for about 15 s. The speech stage now dominates a turn.
+    Performance is out of scope for this item (the owner's instruction), so it is recorded, not fixed.
+  - **Tests:** the fake-engine tests (3.4) are built; see that item. Sentence-by-sentence speech (3.3) is not, so the reply is
+    spoken only after the whole answer.
 - [ ] 3.3 Sentence-level streaming: synthesise each finished sentence while Qwen4 writes the next, so speech starts
   after the first sentence instead of the whole answer.
-- [ ] 3.4 Tests: fake ASR, LLM and TTS; live: a recorded question, timings per stage.
+- [x] 3.4 Tests: fake ASR, LLM and TTS; live: a recorded question, timings per stage.
+  - **Built 2026-12-18:** the route takes its speech engines through `IVoiceEngines` (`VoiceEngines.cs`; the default is the
+    catalog Whisper and `KokoroSpeech`). `AudioChatServiceTests` 3 of 3 with a fake transcription, a scripted chat and a fake
+    speech engine: the transcript reaches the chat, the reply reaches the speech with voice `af_heart`, the answer carries both
+    texts, the WAV and the stage timings; non-speech is 422 with no chat turn; a missing transcription model is 503 with nothing
+    else run. Mutation check: speaking the transcript instead of the reply fails the test; restored and passing.
+    `AudioChatContractTests` 11 of 11 (the level gate and the non-speech notes included), `KokoroSpeechTests` 1 of 1.
+    `Tests.Server.Fast` 885 total, 0 failed, 2 skipped.
+  - **Live timings:** see the 3.2 entry (the stage split: transcribe, reply, speak, and the speech stage dominates).
 
 ## 4. Branching conversations
 

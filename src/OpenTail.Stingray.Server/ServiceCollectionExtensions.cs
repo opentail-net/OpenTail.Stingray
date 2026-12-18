@@ -122,6 +122,7 @@ public static class ServiceCollectionExtensions
 
         // The Whisper pipeline behind /v1/audio/transcriptions and /translations: the installed catalog model, loaded on first use.
         services.TryAddSingleton<IWhisperPipelineProvider>(_ => new InstalledWhisperPipelineProvider());
+        services.TryAddSingleton<IVoiceEngines>(sp => new CatalogVoiceEngines(sp.GetRequiredService<IWhisperPipelineProvider>()));
 
         services.TryAddSingleton<IInferenceEngine>(sp =>
         {

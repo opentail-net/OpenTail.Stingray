@@ -73,13 +73,27 @@ public static class OpenAiAudioEndpoints
             bool isF5 = req.Model != null && req.Model.Contains("f5", StringComparison.OrdinalIgnoreCase);
             bool isPiper = req.Model != null && (req.Model.Contains("piper", StringComparison.OrdinalIgnoreCase) || req.Model.Contains("vits", StringComparison.OrdinalIgnoreCase));
 
-            ITextToSpeechPipeline pipeline = isMelo
-                ? new MeloPipeline()
-                : (isChatterbox
-                    ? new ChatterboxPipeline()
-                    : (isF5
-                        ? new F5TtsPipeline()
-                        : (isPiper ? new PiperPipeline() : new KokoroPipeline())));
+            // Kokoro is opened with its installed model and voice (KokoroSpeech): a bare KokoroPipeline() speaks garbled audio.
+            ITextToSpeechPipeline pipeline;
+            try
+            {
+                pipeline = isMelo
+                    ? new MeloPipeline()
+                    : (isChatterbox
+                        ? new ChatterboxPipeline()
+                        : (isF5
+                            ? new F5TtsPipeline()
+                            : (isPiper ? new PiperPipeline() : KokoroSpeech.Open(voice))));
+            }
+            catch (SpeechModelUnavailableException ex)
+            {
+                ctx.Response.StatusCode = 503;
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.WriteAsync(
+                    JsonSerializer.Serialize(new ErrorResponse("model_not_installed", ex.Message), OpenTailStingrayJsonContext.Default.ErrorResponse),
+                    ctx.RequestAborted);
+                return;
+            }
 
             byte[] wavBytes;
 
