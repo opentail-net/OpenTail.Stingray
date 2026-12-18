@@ -16,12 +16,21 @@ public sealed class VaeEncoder : IDisposable
     private readonly Dictionary<string, float[]> _cpuWeights = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CoreTensor>? _gpuWeights;
     private bool _disposed;
+    private readonly bool _ownsLoader;
 
-    public VaeEncoder(string path) : this(SafetensorsLoader.Open(path)) { }
+    public VaeEncoder(string path) : this(SafetensorsLoader.Open(path), null, ownsLoader: true) { }
 
-    public VaeEncoder(IWeightLoader st, IComputeBackend? backend = null)
+    /// <summary>
+    /// Encodes with weights the caller owns (the checkpoint a pipeline shares with its decoder and UNet). Disposing the encoder
+    /// does not close that loader: the image pipelines dispose their encoder right after encoding, and used to close the shared
+    /// checkpoint with it, so the denoising that followed read a closed file (img2img, 2026-12-18).
+    /// </summary>
+    public VaeEncoder(IWeightLoader st, IComputeBackend? backend = null) : this(st, backend, ownsLoader: false) { }
+
+    private VaeEncoder(IWeightLoader st, IComputeBackend? backend, bool ownsLoader)
     {
         _st = st;
+        _ownsLoader = ownsLoader;
         _backend = backend;
         if (backend is not null)
             _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
@@ -94,6 +103,12 @@ public sealed class VaeEncoder : IDisposable
         string convOutKey = Resolve("encoder.conv_out");
         var moments = ConvBlock(convOutKey, x, 1, ch, h, w, outChans, 3);
 
+        // quant_conv: a 1x1 conv that mixes the moment channels before they are split into mean and log-variance. The CompVis
+        // AutoencoderKL applies it after conv_out (encoder -> quant_conv). This encoder skipped it, so the latent was a wrong mix of
+        // channels and every img2img came out as noise (found 2026-12-18; SD 1.5 and SDXL checkpoints both have quant_conv).
+        if (_st.Contains(Resolve("quant_conv.weight")))
+            moments = ConvBlock("quant_conv", moments, 1, outChans, h, w, outChans, 1, padding: 0);
+
         // 4. Extract mean and optional variance sampling
         var latent = new float[latentChannels * latH * latW];
         float scale = latentChannels == 4 ? 0.18215f : 0.3611f;
@@ -126,6 +141,15 @@ public sealed class VaeEncoder : IDisposable
         }
 
         return latent;
+    }
+
+    /// <summary>The base name of the residual block's 1x1 shortcut: nin_shortcut (CompVis) or conv_shortcut (diffusers), whichever the checkpoint has.</summary>
+    private string ShortcutKey(string prefix)
+    {
+        // Resolve matches exact tensor names, so the test is on the full ".weight" name; ConvBlock resolves the prefix later.
+        foreach (string candidate in new[] { "nin_shortcut", "conv_shortcut" })
+            if (_st.Contains(Resolve($"{prefix}.{candidate}.weight"))) return $"{prefix}.{candidate}";
+        return $"{prefix}.nin_shortcut";
     }
 
     private (float[] outTensor, int outCh, int outH, int outW) DownBlockCompVis(float[] x, int b, int inCh, int h, int w, string prefix, int outCh, bool downsample)
@@ -180,9 +204,10 @@ public sealed class VaeEncoder : IDisposable
         // Optional shortcut convolution if channel mismatch
         if (inCh != outCh)
         {
-            string scKey = Resolve($"{prefix}.nin_shortcut");
-            if (!_st.Contains($"{scKey}.weight"))
-                scKey = Resolve($"{prefix}.conv_shortcut");
+            // The shortcut is nin_shortcut in the original (CompVis) layout and conv_shortcut in diffusers'. The existence check
+            // must test the tensor's full name (key + ".weight"): Resolve's result is a base name, and testing it bare made every
+            // CompVis checkpoint fall through to conv_shortcut and fail (SDXL-Turbo img2img, 2026-12-18).
+            string scKey = ShortcutKey(prefix);
             residual = ConvBlock(scKey, x, b, inCh, h, w, outCh, 1, padding: 0);
         }
 
@@ -306,7 +331,7 @@ public sealed class VaeEncoder : IDisposable
         if (!_disposed)
         {
             _disposed = true;
-            _st.Dispose();
+            if (_ownsLoader) _st.Dispose();
         }
     }
 }

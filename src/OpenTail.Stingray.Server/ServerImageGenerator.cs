@@ -150,6 +150,68 @@ public sealed class ServerImageGenerator : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IDisposable LoadFlux(string dit, string[] p) => ImagePipeline.Load(dit, p[0], p[1], p[2], p[3], p[4]);
 
+    /// <summary>
+    /// One picture made from an input image (features plan 6.1, <c>POST /v1/images/edits</c>): the image is encoded, noised to
+    /// <paramref name="strength"/> of the schedule, and denoised under the prompt. <paramref name="rgb"/> is the image's pixels,
+    /// row-major, three bytes per pixel, and must be <paramref name="width"/> x <paramref name="height"/>. SDXL-family checkpoints only.
+    /// </summary>
+    public async Task<byte[]> EditAsync(string prompt, byte[] rgb, int width, int height, float strength, int seed, int steps,
+        float guidance, CancellationToken ct)
+    {
+        if (Unsupported() is { } why) throw new InvalidOperationException(why);
+        if (FamilyOf(_modelPath!) != Family.Sdxl)
+            throw new NotSupportedException("Image editing (img2img) runs on SDXL-family checkpoints; the other families are not wired for it yet.");
+        if (rgb.Length != checked(width * height * 3))
+            throw new ArgumentException($"The image bytes do not match {width}x{height} RGB.");
+        float[] planar = ToPlanarRgb(rgb, width, height);
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            _pipeline ??= LoadSdxl(_modelPath!);
+            var pipeline = _pipeline;
+            bool distilled = IsDistilled(_modelPath!);
+            int resolvedSteps = steps > 0 ? steps : distilled ? 4 : 20;
+            float resolvedGuidance = guidance >= 0f ? guidance : distilled ? 0f : 7.5f;
+            string file = Path.Combine(Path.GetTempPath(), $"stingray-edit-{Guid.NewGuid():N}.png");
+            try
+            {
+                await Task.Run(() => EditSdxl(pipeline, prompt, width, height, resolvedSteps, resolvedGuidance, seed, file, distilled,
+                    planar, strength), ct);
+                return await File.ReadAllBytesAsync(file, ct);
+            }
+            finally
+            {
+                try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Interleaved RGB bytes to the planar float layout the SDXL pipeline takes (0..1).</summary>
+    internal static float[] ToPlanarRgb(byte[] rgb, int width, int height)
+    {
+        int area = width * height;
+        var planar = new float[3 * area];
+        for (int i = 0; i < area; i++)
+        {
+            planar[i] = rgb[i * 3] / 255f;
+            planar[area + i] = rgb[i * 3 + 1] / 255f;
+            planar[2 * area + i] = rgb[i * 3 + 2] / 255f;
+        }
+        return planar;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void EditSdxl(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed,
+        string file, bool distilled, float[] initRgb, float strength) =>
+        ((SdxlPipeline)pipeline).Generate(prompt, null, width, height, steps, guidance, seed, outputPath: file,
+            timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace,
+            initImageRgb: initRgb, strength: strength);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateSdxl(IDisposable pipeline, string prompt, string? negativePrompt, int width, int height,
         int steps, float guidance, int seed, string file, bool distilled) =>

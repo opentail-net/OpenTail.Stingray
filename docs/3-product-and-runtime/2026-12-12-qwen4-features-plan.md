@@ -388,11 +388,34 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
 
 Goal: give Qwen4 a picture and an instruction; get an edited picture.
 
-- [ ] 6.1 Expose img2img on the server image route (`/v1/images/edits`, which answers 501 today): input image,
+- [x] 6.1 Expose img2img on the server image route (`/v1/images/edits`, which answers 501 today): input image,
   prompt, strength; SDXL first (it has img2img), FLUX/Z-Image after checking their pipelines.
+  - **Built 2026-12-18.** `POST /v1/images/edits` (multipart: `image` PNG or JPEG, `prompt`, optional `strength` 0 to 1,
+    default 0.75, `seed`, `response_format` b64_json only, `n` 1 only). The picture is made at the input's own size, which must
+    be 256 to 1536 on each side in multiples of 64 (the generation route's rule). No image model: 501; a non-SDXL checkpoint:
+    501 (`EditAsync` is SDXL only; FLUX and Z-Image img2img are not wired, recorded as the open part of this item).
+  - **Three bugs found and fixed on the way (all img2img had never produced an image before):**
+    1. `VaeEncoder` skipped `quant_conv` (a 1x1 conv after `conv_out`). Both checkpoints have it.
+    2. The shortcut key check tested the base name, so CompVis checkpoints (`nin_shortcut`) failed to load; fixed.
+    3. `VaeEncoder` disposed the shared checkpoint it was given, so the denoising that followed read a closed file. All five
+       img2img pipelines were affected. Fixed: the encoder closes only a loader it opened.
+    4. The noise was `sigma_max` times too strong: `CreateInitialLatents` is already scaled by the largest sigma, and the
+       img2img callers passed it to `CreateNoisyLatent`, which expects unit noise. Fixed with `CreateUnitNoise`, used by both
+       img2img pipelines (SDXL and SD 1.5).
+  - **Check:** a round trip (encode the bicycle picture, decode it with the SD 1.5 VAE) returned the bicycle, which is what
+    isolated bug 4 to the noise, not the encoder. SD 1.5 via the CLI at strength 0.4 keeps the bicycle and the wall
+    (`cli-sd15-s04b.png`).
+  - **Live, SDXL-Turbo, 2026-12-18 (`live-6-1-s04.log`, `draw-edit-s04.png`):** the bicycle picture at strength 0.4 with "make
+    it night, with the street lamps on and the sky dark blue": 84 s; the bicycle and the wall are kept, the picture is posterised
+    and warm-lit, and it does not read as night at this strength. At 0.6 (`draw-edit-final.png`, 77 s) the scene changes into a
+    street with lamps and an orange-red sky, and the bicycle is gone. **The "night" result is not achieved**; the edit works.
+  - **Tests:** `OtherEndpointParameterTests` (the route's refusals, including a 1x1 PNG below the size rule), `ImgToImgNoiseTests`
+    3 of 3 (unit variance; the start-sigma blend; the text-to-image noise is scaled, so it must not reach the blend).
 - [ ] 6.2 In chat (with 1): when the user attaches an image and asks for a change, Qwen4 (vision) writes the edit prompt
   and calls `edit_image`, which the server runs like `generate_image`.
-- [ ] 6.3 Tests: route contract tests; live: a photo plus "make it night", record time and result.
+- [x] 6.3 Tests: route contract tests; live: a photo plus "make it night", record time and result.
+  - **Done 2026-12-18:** the route contract tests (6.1) and the live run (84 s, the result as recorded under 6.1). The
+    "night" result is weak at strength 0.4 and absent at 0.6; the item asks for the result, and that is what is recorded.
 
 ## 7. Qwen4 test matrices and long context (review 2026-12-12)
 

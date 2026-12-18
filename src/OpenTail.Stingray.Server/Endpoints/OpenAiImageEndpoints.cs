@@ -163,7 +163,93 @@ public static class OpenAiImageEndpoints
                 return;
             }
 
-            await WriteErrorAsync(ctx, 501, NotImplementedMessage);
+            // Image editing (features plan 6.1): the picture is denoised from `strength` of the schedule, under the prompt. SDXL family only.
+            var image = form.Files.GetFile("image");
+            if (image is null || image.Length == 0)
+            {
+                await WriteErrorAsync(ctx, 400, "'image' (a PNG or JPEG file) is required");
+                return;
+            }
+            string responseFormat = form["response_format"].ToString();
+            if (responseFormat.Length > 0 && responseFormat != "b64_json")
+            {
+                await WriteErrorAsync(ctx, 400, "Only response_format 'b64_json' is supported (the server does not host image URLs).");
+                return;
+            }
+            string countText = form["n"].ToString();
+            if (countText.Length > 0 && countText != "1")
+            {
+                await WriteErrorAsync(ctx, 400, "'n' must be 1 for image edits.");
+                return;
+            }
+            float strength = 0.75f;
+            string strengthText = form["strength"].ToString();
+            if (strengthText.Length > 0 && (!float.TryParse(strengthText, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out strength) || strength < 0f || strength > 1f))
+            {
+                await WriteErrorAsync(ctx, 400, "'strength' must be a number from 0 to 1.");
+                return;
+            }
+            int seed = -1;
+            string seedText = form["seed"].ToString();
+            if (seedText.Length > 0 && !int.TryParse(seedText, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out seed))
+            {
+                await WriteErrorAsync(ctx, 400, "'seed' must be an integer.");
+                return;
+            }
+
+            byte[] rgb;
+            int width;
+            int height;
+            try
+            {
+                using var stream = image.OpenReadStream();
+                rgb = OpenTail.Stingray.Vision.ImageIO.LoadRgb(stream, out width, out height);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await WriteErrorAsync(ctx, 400, "'image' could not be read as a PNG or JPEG: " + ex.Message);
+                return;
+            }
+            // The size rule of /v1/images/generations: the picture is made at the input's own size.
+            if (width < 256 || height < 256 || width > 1536 || height > 1536 || width % 64 != 0 || height % 64 != 0)
+            {
+                await WriteErrorAsync(ctx, 400, $"The image must be 256 to 1536 pixels on each side, each a multiple of 64 (got {width}x{height}).");
+                return;
+            }
+
+            var generator = ctx.RequestServices.GetService<ServerImageGenerator>();
+            if (generator is null || !generator.Configured)
+            {
+                await WriteErrorAsync(ctx, 501, NotImplementedMessage);
+                return;
+            }
+            if (generator.Unsupported() is { } why)
+            {
+                await WriteErrorAsync(ctx, 501, why);
+                return;
+            }
+
+            byte[] picture;
+            try
+            {
+                picture = await generator.EditAsync(form["prompt"].ToString(), rgb, width, height, strength, seed,
+                    steps: -1, guidance: -1f, ctx.RequestAborted);
+            }
+            catch (NotSupportedException ex)
+            {
+                await WriteErrorAsync(ctx, 501, ex.Message);
+                return;
+            }
+            catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+            {
+                return;
+            }
+            var edited = new ImageApiResponse { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+            edited.Data.Add(new ImageResponseItem { B64Json = Convert.ToBase64String(picture) });
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(JsonSerializer.Serialize(edited), ctx.RequestAborted);
         }).WithOperationMetrics("image_edit", "openai.images_edits");
 
         return app;

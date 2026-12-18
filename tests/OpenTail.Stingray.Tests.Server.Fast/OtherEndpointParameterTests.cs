@@ -265,15 +265,30 @@ public sealed class OtherEndpointParameterTests
     }
 
     [Fact]
-    public async Task ImageEdits_ValidMultipart_Is501_AndTheRequestChecksStay400()
+    public async Task ImageEdits_NeedAPictureOfAllowedSize_AndTheRequestChecksStay400()
     {
         var (client, _, factory) = Host();
         using var _f = factory; using var _c = client;
 
+        // Plan 6.1: a prompt alone has no picture to edit: 400, and the body names the missing field.
         using var withPrompt = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" } };
         var response = await client.PostAsync("/v1/images/edits", withPrompt);
-        Assert.Equal(HttpStatusCode.NotImplemented, response.StatusCode);
-        Assert.DoesNotContain("b64_json", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("image", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        // Bytes that are not an image are a 400 too.
+        using var junkPicture = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" } };
+        junkPicture.Add(new ByteArrayContent("not an image"u8.ToArray()), "image", "junk.png");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/v1/images/edits", junkPicture)).StatusCode);
+
+        // A 1x1 PNG reads but is below the 256-pixel minimum: 400, with the size rule.
+        using var tiny = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" } };
+        tiny.Add(new ByteArrayContent(Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")), "image", "tiny.png");
+        var tinyResponse = await client.PostAsync("/v1/images/edits", tiny);
+        Assert.Equal(HttpStatusCode.BadRequest, tinyResponse.StatusCode);
+        Assert.Contains("256", await tinyResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.DoesNotContain("b64_json", await tinyResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
         using var noPrompt = new MultipartFormDataContent { { new StringContent("x"), "size" } };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/v1/images/edits", noPrompt)).StatusCode);

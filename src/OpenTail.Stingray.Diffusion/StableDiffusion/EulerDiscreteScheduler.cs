@@ -230,11 +230,23 @@ public sealed class EulerDiscreteScheduler
     /// </summary>
     public float[] CreateNoisyLatent(float[] latent, float[] noise, int startStep)
     {
+        // `noise` is unit-variance (CreateUnitNoise). CreateInitialLatents returns the same noise already scaled by the largest sigma,
+        // for text-to-image; passing that here made every img2img sigma_max (about 14.6) times too noisy (found 2026-12-18).
         float sigma = Sigmas[Math.Clamp(startStep, 0, Sigmas.Length - 1)];
         var result = new float[latent.Length];
         for (int i = 0; i < latent.Length; i++)
             result[i] = latent[i] + noise[i] * sigma;
         return result;
+    }
+
+    /// <summary>Unit-variance Gaussian noise, unscaled: the input <see cref="CreateNoisyLatent"/> expects.</summary>
+    public float[] CreateUnitNoise(int batch, int channels, int height, int width, int seed = -1)
+    {
+        var noise = SampleNoise(batch * channels * height * width, seed);
+        float inverseSigmaMax = 1f / Sigmas[0];
+        for (int i = 0; i < noise.Length; i++)
+            noise[i] *= inverseSigmaMax;
+        return noise;
     }
 
     /// <summary>

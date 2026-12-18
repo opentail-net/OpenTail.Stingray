@@ -118,7 +118,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
             using var vaeEnc = new VaeEncoder(_weights);
             var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed);
             startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
-            var noise = scheduler.CreateInitialLatents(1, latC, latH, latW, seed);
+            var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
             latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
         }
         else
