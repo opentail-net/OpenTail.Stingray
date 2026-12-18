@@ -488,8 +488,14 @@ Goal: index documents and answer questions about them with Qwen4, in one server.
           query.
       - **Default chosen from these numbers: 20** (`DefaultLexicalPool`), on for the endpoint and for chat. `lexical_pool: 0` turns it
         off. The sample is 20 questions with one known miss; 20 is not tuned beyond the one measurement.
-      - **Not measured:** chat answers with the pool (the same retrieval feeds them, so the excerpts can differ); other collections;
-        larger collections (the repo collection is 747 chunks); queries with no identifier at all, where BM25 finds little.
+      - **Chat answers, measured 2026-12-18 (`chat-kw-answers.txt`, `chat-kw.log`; run 2's ten questions through
+        `stingray_collection`, default pool 20, top_n 5, thinking off, max_tokens 300):** the source file is cited for 10 of 10 and the
+        expected text is in the answer for 10 of 10, but the keyword check is weak, so each answer was also read. On reading, 10 of 10
+        are correct. Q7 now answers 12 CPU threads from `qwen4.md` (run 2's chat answer was wrong). Q3 is partial, as in run 2 (it gives
+        the 55 MB per 1,000 tokens prefix figure and about 53 MB per 1,000 tokens on disk, and says the disk figure is not stated).
+        Q2's ffmpeg line and Q4's HTTP 507 are not checked against the docs. 60 to 83 s per answer.
+      - **Not measured:** other collections; larger collections (the repo collection is 747 chunks); queries with no identifier at all,
+        where BM25 finds little; chat with the pool off (the chat route has no field for it, so the comparison is against run 2's record).
       - **Tests:** `KeywordIndexTests` 5 of 5; `CollectionEndpointTests` 20 of 20 (the pool off gives the cosine answer; the field omitted
         uses the default; the pool adds the keyword chunk and the reranker picks it; no reranker means no change; 400 outside 0 to 50).
         `Tests.Server.Fast` 925 total, 0 failed, 2 skipped.
