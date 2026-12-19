@@ -31,15 +31,15 @@ Reference: `kyutai-labs/moshi` `moshi/moshi/models/tts.py`, `lm.py`, `loaders.py
   cross-attention to the speaker embedding (dim 512) with positional embedding, conditioners: `control` LUT (dim 2048, value
   `ok`) and `cfg` LUT (dim 16, values 1.0 to 4.0 in steps of 0.5). Test: tensor shapes; one forward step runs.
 - [x] **S4. Depformer (4 layers, dim 1024, weights per codebook step, low-rank embeddings 128).** (done 2026-12-18: `KyutaiDepformer.cs`; `KyutaiDepformerTests` 4/4 including one real-checkpoint frame sampled twice to the same tokens. Decisions: temp 0.6 and top-k 250 for audio; the 11-set schedule is the config list; no RoPE in the depformer; the demuxed depformer text embedding is used as the checkpoint has it. Same unverified status as S3. Test: shapes; step runs.
-- [ ] **S5. Text state machine and generation loop** (`TTSModel.generate`, `prepare_script`, delays, `second_stream_ahead`).
-- [ ] **S6. Voices.** Fetch one voice from `kyutai/tts-voices`, load its speaker tensor. Decision (AFK): default to the first
+- [x] **S5. Text state machine and generation loop** (done 2026-12-19, see "Solved" at the end. `TTSModel.generate`, `prepare_script`, delays, `second_stream_ahead`).
+- [x] **S6. Voices.** Fetch one voice from `kyutai/tts-voices`, load its speaker tensor. Decision (AFK): default to the first
   voice in the repo whose name is in the English set, and record the name.
 - [ ] **S7. Register** as engine `kyutai` (server, CLI, env vars, inventory rows). STATUS and README rows only after a
   Whisper round trip gives an intelligible sentence (rule 10). Until then the engine stays unregistered, as Dia is.
 
 ## Verification standard
 
-No Python on this machine, so the only end-to-end check is a Whisper-base round trip of a known sentence. Stage tests
+Written before Python was found on this machine (see "Solved" for the goldens since made). The end-to-end check is a Whisper round trip of a known sentence. Stage tests
 compare shapes, lengths, invariants and round trips, not reference values.
 
 ## Decisions (AFK)
@@ -60,8 +60,8 @@ compare shapes, lengths, invariants and round trips, not reference values.
   Tests: `KyutaiStateMachineTests` 2/2 (a hand-traced sequence: 3, 3, 8011, 11, 8013, 3, 8004; end at step 6);
   `KyutaiEndToEndTests` script split against the real tokenizer passes; the full synthesis runs with
   `STINGRAY_RUN_KYUTAI_E2E=1` (73 s, 103 frames, end_step 85, 6.8 s of audio).
-- [ ] **S5 verification: FAILED (not intelligible).** Whisper-base transcribes the output as `(chewing)`.
-- [ ] **S6 voice:** `ex01-ex02_default_001_channel1_168s.wav` fetched (`speaker_wavs` shape [1, 512, 125]); loader in
+- [x] **S5 verification: failed on 2026-12-18, passes since 2026-12-19 (see "Solved").** On 2026-12-18 Whisper-base transcribes the output as `(chewing)`.
+- [x] **S6 voice:** `ex01-ex02_default_001_channel1_168s.wav` fetched (`speaker_wavs` shape [1, 512, 125]); loader in
   `KyutaiTtsPipeline.LoadVoiceFrames`.
 - [ ] **S7 register:** blocked by S5.
 
@@ -95,7 +95,24 @@ compare shapes, lengths, invariants and round trips, not reference values.
   to test with these things." (before: `(chewing)`). Rhythm and some words match; the start and several words do not, so S5
   is closer but not done.
 
-### Next step for S5
+### Solved (2026-12-19): the fault was in the Mimi decoder, not the depformer
 
-Find the scale mismatch in the depformer against the reference `StreamingTransformerLayer` (depformer instance), or obtain a
-reference run. Until then the engine stays unregistered (S7 waits on an intelligible Whisper round trip).
+The depformer, LM, conditioners, state machine, delays and audio hook were compared line by line with the reference source
+and agree. The two parts that had never been checked against an independent implementation were then given goldens:
+
+- **Tokenizer** against the Python `sentencepiece` package 0.2.2: 39 of 40 words matched. The miss was byte fallback
+  (a character outside the vocabulary becomes its UTF-8 byte pieces; ours gave the unknown id). Fixed;
+  `KyutaiTokenizerGoldenTests` 40 of 40.
+- **Mimi decode** against transformers 5.7 `MimiModel` with the same checkpoint: relative RMS error 1.43, so unrelated.
+  Two faults, both also in the PersonaPlex path: the codec transformer had no RoPE, and the frame-rate upsample kernel was
+  reversed at load. With RoPE alone the error stayed at 1.44; with both fixed it is below 1e-3.
+- **Mimi encode** against the same model: 188 of 192 codes equal; the final downsample pads with the first frame, not with
+  zeros. Fixed: 192 of 192.
+
+Goldens: `C:\Git-Public\example\kyutai-ref` (`spm_ids.py`, `mimi_ref.py`, `mimi_enc_ref.py`), outside the repo. Tests:
+`KyutaiMimiDecodeTests` 4 of 4.
+
+Result (`KyutaiEndToEndTests`, seed 1, the same 56 frames as before, 3.04 s): Whisper large-v3 and medium both transcribe
+"Hello there, this is a short test of speech synthesis.", word for word. One sentence, one voice, one seed so far.
+
+The flat first-codebook logits recorded as a blocker above were not a fault.

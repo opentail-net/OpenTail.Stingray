@@ -14,7 +14,7 @@ namespace OpenTail.Stingray.Audio.PersonaPlex;
 ///
 /// <para>Real pipeline: `quantizer_decode` (codebook 0 = semantic, summed codebooks 1-7 =
 /// acoustic, each stream separately projected then ADDED) -&gt; a real per-channel DEPTHWISE
-/// `ConvTranspose1d(kernel=4,stride=2)` doubling the frame rate (real, kernel-reversed-at-load
+/// `ConvTranspose1d(kernel=4,stride=2)` doubling the frame rate (weight used as
 /// weight) -&gt; 8-layer real pre-norm transformer (bias-affine LayerNorm, packed-QKV causal MHA,
 /// LayerScale, GELU-erf FFN) -&gt; `Conv1d(hidden-&gt;1024,k=7)` -&gt; 4x
 /// [ELU -&gt; `ConvTranspose1d`(real per-stage ratio) -&gt; ONE SEANet residual block] -&gt; ELU
@@ -129,6 +129,19 @@ public static class MimiCodecDecoder
             for (int c = 0; c < hidden; c++) x[t][c] = channelMajor[c][t];
         }
 
+        // Interleaved RoPE (Moshi's positional_embedding "rope", max_period 10000): pair i of every head turns by
+        // position * 10000^(-2i / headDim).
+        int pairs = headDim / 2;
+        var cos = new float[frames * pairs];
+        var sin = new float[frames * pairs];
+        for (int t = 0; t < frames; t++)
+            for (int i = 0; i < pairs; i++)
+            {
+                double angle = t * Math.Pow(MimiCodecDecoderWeights.RopeMaxPeriod, -2.0 * i / headDim);
+                cos[t * pairs + i] = (float)Math.Cos(angle);
+                sin[t * pairs + i] = (float)Math.Sin(angle);
+            }
+
         foreach (var layer in layers)
         {
             var normed = new float[frames][];
@@ -142,6 +155,8 @@ public static class MimiCodecDecoder
                 q[t] = DenseKernels.LinearNoBias(normed[t], layer.QWeight, hidden, hidden);
                 k[t] = DenseKernels.LinearNoBias(normed[t], layer.KWeight, hidden, hidden);
                 v[t] = DenseKernels.LinearNoBias(normed[t], layer.VWeight, hidden, hidden);
+                RotateInterleaved(q[t], cos, sin, t, numHeads, headDim);
+                RotateInterleaved(k[t], cos, sin, t, numHeads, headDim);
             });
 
             var attnOut = new float[frames][];
@@ -201,6 +216,19 @@ public static class MimiCodecDecoder
         return output;
     }
 
+    private static void RotateInterleaved(float[] x, float[] cos, float[] sin, int position, int heads, int headDim)
+    {
+        int pairs = headDim / 2, row = position * pairs;
+        for (int h = 0; h < heads; h++)
+            for (int i = 0; i < pairs; i++)
+            {
+                int at = h * headDim + 2 * i;
+                float c = cos[row + i], s = sin[row + i], re = x[at], im = x[at + 1];
+                x[at] = re * c - im * s;
+                x[at + 1] = re * s + im * c;
+            }
+    }
+
     internal static float[][] SeanetResidualUnit(float[][] x, int channels, int hiddenChannels, MimiCodecResidualUnitWeights w)
     {
         var h = (float[][])x.Clone();
@@ -225,8 +253,9 @@ public static class MimiCodecDecoder
     /// call, so a one-shot full-sequence call with this same left-pad is mathematically identical
     /// to the streaming path's first call (not a guess -- this is the exact convention
     /// <see cref="CausalConv1d"/>'s own doc history already established for the stride=1 case,
-    /// generalized here for the encoder's real stride&gt;1 downsample convs).</summary>
-    internal static float[][] CausalConv1dStrided(float[][] input, int inChannels, int outChannels, float[] weight, float[] bias, int kernel, int stride, int dilation = 1)
+    /// generalized here for the encoder's real stride&gt;1 downsample convs). With <paramref name="replicatePad"/> the left
+    /// pad repeats the first frame instead of zeros (Moshi's pad_mode "replicate", used by the final frame-rate downsample).</summary>
+    internal static float[][] CausalConv1dStrided(float[][] input, int inChannels, int outChannels, float[] weight, float[] bias, int kernel, int stride, int dilation = 1, bool replicatePad = false)
     {
         int frames = input[0].Length;
         int padLeft = Math.Max(0, (kernel - 1) * dilation + 1 - stride);
@@ -235,6 +264,7 @@ public static class MimiCodecDecoder
         {
             padded[c] = new float[frames + padLeft];
             Array.Copy(input[c], 0, padded[c], padLeft, frames);
+            if (replicatePad && frames > 0) Array.Fill(padded[c], input[c][0], 0, padLeft);
         });
         int paddedFrames = frames + padLeft;
         int outFrames = (paddedFrames - (kernel - 1) * dilation - 1) / stride + 1;

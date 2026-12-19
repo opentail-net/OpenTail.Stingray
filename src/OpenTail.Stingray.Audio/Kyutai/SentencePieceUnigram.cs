@@ -10,11 +10,12 @@ namespace OpenTail.Stingray.Audio.Kyutai;
 /// UNIGRAM, normaliser <c>identity</c> with no <c>precompiled_charsmap</c>, dummy prefix on, whitespace escaped to U+2581,
 /// whitespace not removed. Encoding is the Viterbi best path over the lattice of vocabulary pieces, with one-character
 /// unknown edges scored <c>min(NORMAL piece score) - 10</c>, as in SentencePiece's <c>unigram_model.cc</c>. Consecutive
-/// unknown characters are fused into one unknown id.
+/// unknown characters are fused into one unknown id, or, when the model has all 256 byte pieces (byte fallback), each
+/// unknown character becomes its UTF-8 bytes.
 /// </para>
 /// <para>
-/// Not verified against the Python <c>sentencepiece</c> package on this machine (no Python). The tests check known
-/// segmentations of a hand-made model and round trips on the real file. A golden comparison is still open.
+/// Golden: <c>KyutaiTokenizerGoldenTests</c> compares the ids with the Python <c>sentencepiece</c> package 0.2.2 on the
+/// real file.
 /// </para>
 /// </summary>
 public sealed class SentencePieceUnigram
@@ -24,6 +25,7 @@ public sealed class SentencePieceUnigram
     public const int TypeUnknown = 2;
     public const int TypeControl = 3;
     public const int TypeUserDefined = 4;
+    public const int TypeByte = 6;
     private const float UnkPenalty = 10f;
     private const string UnknownSurface = " ⁇ "; // SentencePiece's default unk_surface (" ⁇ ")
 
@@ -33,6 +35,7 @@ public sealed class SentencePieceUnigram
     private readonly Dictionary<string, int> _ids;
     private readonly int _maxPieceUnits;
     private readonly float _unkScore;
+    private readonly int[]? _byteIds;   // id of the piece <0xNN> for each byte; null without a full byte table
 
     public int VocabSize => _pieces.Length;
     public int UnkId { get; }
@@ -53,8 +56,13 @@ public sealed class SentencePieceUnigram
         _ids = new Dictionary<string, int>(StringComparer.Ordinal);
         float minNormal = float.PositiveInfinity;
         int maxUnits = 1;
+        var byteIds = new int[256];
+        Array.Fill(byteIds, -1);
         for (int i = 0; i < pieces.Length; i++)
         {
+            if (types[i] == TypeByte && pieces[i] is ['<', '0', 'x', _, _, '>']
+                && byte.TryParse(pieces[i].AsSpan(3, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out byte value))
+                byteIds[value] = i;
             if (types[i] == TypeNormal || types[i] == TypeUserDefined)
             {
                 _ids.TryAdd(pieces[i], i);
@@ -63,6 +71,7 @@ public sealed class SentencePieceUnigram
             if (types[i] == TypeNormal)
                 minNormal = Math.Min(minNormal, scores[i]);
         }
+        _byteIds = Array.IndexOf(byteIds, -1) < 0 ? byteIds : null;
         _maxPieceUnits = maxUnits;
         _unkScore = float.IsPositiveInfinity(minNormal) ? -1e6f : minNormal - UnkPenalty;
     }
@@ -224,6 +233,13 @@ public sealed class SentencePieceUnigram
         var reversed = new List<int>();
         for (int e = n; e > 0; e = backStart[e])
         {
+            if (backId[e] < 0 && _byteIds is not null)
+            {
+                // Byte fallback: the character's UTF-8 bytes, last first because the list is reversed below.
+                byte[] utf8 = Encoding.UTF8.GetBytes(normalized[backStart[e]..e]);
+                for (int b = utf8.Length - 1; b >= 0; b--) reversed.Add(_byteIds[utf8[b]]);
+                continue;
+            }
             int id = backId[e] < 0 ? UnkId : backId[e];
             // Fuse consecutive unknown characters into one unknown id.
             if (id == UnkId && reversed.Count > 0 && reversed[^1] == UnkId && backId[e] < 0) continue;
@@ -238,13 +254,24 @@ public sealed class SentencePieceUnigram
     {
         ArgumentNullException.ThrowIfNull(ids);
         var sb = new StringBuilder();
+        var pendingBytes = new List<byte>();
+        void FlushBytes()
+        {
+            if (pendingBytes.Count == 0) return;
+            sb.Append(Encoding.UTF8.GetString([.. pendingBytes]));
+            pendingBytes.Clear();
+        }
         foreach (int id in ids)
         {
             if (id < 0 || id >= _pieces.Length) throw new ArgumentOutOfRangeException(nameof(ids), id, "Piece id out of range.");
+            int byteValue = _types[id] == TypeByte && _byteIds is not null ? Array.IndexOf(_byteIds, id) : -1;
+            if (byteValue >= 0) { pendingBytes.Add((byte)byteValue); continue; }
+            FlushBytes();
             if (_types[id] == TypeControl) continue;
             if (id == UnkId || _types[id] == TypeUnknown) { sb.Append(UnknownSurface); continue; }
             sb.Append(_pieces[id].Replace(WhitespaceSymbol, ' '));
         }
+        FlushBytes();
         string text = sb.ToString();
         if (text.StartsWith(' ')) text = text[1..];
         return text;

@@ -61,6 +61,7 @@ public sealed class MimiCodecDecoderWeights
     public const int HeadDim = HiddenDim / NumHeads; // 64
     public const int IntermediateSize = 2048;
     public const float NormEps = 1e-5f;
+    public const double RopeMaxPeriod = 10000;
     public const float LinearScaleEps = 1e-5f; // kCodebookEps
 
     public required MimiCodecCodebookWeights SemanticCodebook { get; init; }
@@ -69,7 +70,7 @@ public sealed class MimiCodecDecoderWeights
     public required float[] AcousticOutputProjWeight { get; init; } // [hidden, latent]
 
     // Pre-transformer: depthwise ConvTranspose1d(hidden, kernel=4, stride=2) frame-rate 2x upsample.
-    public required float[] FrameUpsampleWeight { get; init; } // [hidden][4], real kernel REVERSED at load time
+    public required float[] FrameUpsampleWeight { get; init; } // [hidden][4], as stored (PyTorch ConvTranspose1d order)
     public required float[] FrameUpsampleBias { get; init; }
 
     public required MimiCodecTransformerLayerWeights[] TransformerLayers { get; init; }
@@ -126,8 +127,9 @@ public sealed class MimiCodecDecoderWeights
             };
         }
 
-        var frameUpsampleRaw = get(mimi("upsample.convtr.convtr.convtr.weight")); // [hidden, 1, 4]
-        var frameUpsample = ReverseKernelPerChannel(frameUpsampleRaw, HiddenDim, 4);
+        // [hidden, 1, 4]. Used as stored: audio.cpp reverses this kernel at load, but DepthwiseConvTranspose1d already applies it
+        // in PyTorch order, and reversing it here made the decode unrelated to the reference (found 2026-12-19).
+        var frameUpsample = get(mimi("upsample.convtr.convtr.convtr.weight"));
 
         var stages = new MimiCodecDecoderStageWeights[4];
         string[] residualPrefixes = ["decoder.model.3", "decoder.model.6", "decoder.model.9", "decoder.model.12"];
@@ -178,18 +180,5 @@ public sealed class MimiCodecDecoderWeights
             for (int d = 0; d < LatentSize; d++) embedding[baseIdx + d] = embeddingSum[baseIdx + d] / denom;
         }
         return new MimiCodecCodebookWeights { Embedding = embedding };
-    }
-
-    // Real reference reverses the kernel axis of the depthwise frame-rate-upsample conv at load
-    // time (per-channel, confirmed via load_decoder_weights's explicit std::reverse).
-    private static float[] ReverseKernelPerChannel(float[] flat, int channels, int kernel)
-    {
-        var output = (float[])flat.Clone();
-        for (int c = 0; c < channels; c++)
-        {
-            int baseIdx = c * kernel;
-            Array.Reverse(output, baseIdx, kernel);
-        }
-        return output;
     }
 }

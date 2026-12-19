@@ -41,7 +41,7 @@ public static class MimiCodecEncoder
 
         var downsampled = MimiCodecDecoder.CausalConv1dStrided(
             transformed, MimiCodecDecoderWeights.HiddenDim, MimiCodecDecoderWeights.HiddenDim,
-            w.DownsampleConvWeight, w.DownsampleConvBias, kernel: 4, stride: 2);
+            w.DownsampleConvWeight, w.DownsampleConvBias, kernel: 4, stride: 2, replicatePad: true);
 
         int frames = downsampled[0].Length;
         int hiddenDim = MimiCodecDecoderWeights.HiddenDim;

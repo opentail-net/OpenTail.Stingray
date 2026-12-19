@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework />
-    <!-- net11.0 commented out 2026-12-16 at Dmitri request: SDK 10 box cannot build net11 targets; restore net10.0;net11.0 when SDK 11 available. -->
+    <!-- net10.0 only. net11.0 was dropped on 2026-12-16 (owner decision): no material need for it, and it slows the builds. -->
     <TargetFrameworks>net10.0</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <AssemblyName>stingray</AssemblyName>

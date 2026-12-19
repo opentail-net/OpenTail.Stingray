@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework />
-    <!-- net11.0 commented out 2026-12-16 at Dmitri request: SDK 10 box cannot build net11 targets; restore net10.0;net11.0 when SDK 11 available. -->
+    <!-- net10.0 only. net11.0 was dropped on 2026-12-16 (owner decision): no material need for it, and it slows the builds. -->
     <TargetFrameworks>net10.0</TargetFrameworks>
     <Description>Image generation pipelines for OpenTail.Stingray: Z-Image-Turbo (S3-DiT + Qwen3 + FLUX VAE) and FLUX.1 text-to-image, plus Real-ESRGAN ×4 upscaling.</Description>
     <!-- NativeAOT-compatible; AOT analyzers inherited from Directory.Build.props -->
