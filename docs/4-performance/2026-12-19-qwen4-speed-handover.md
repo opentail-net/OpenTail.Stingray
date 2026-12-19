@@ -259,8 +259,27 @@ The pooled medians were 12.488 s for the existing path and 13.426 s for the prot
 7.5% slower for the prototype. llama.cpp's separate three-round median was 8.528 s. Dmitri
 reported using the PC briefly during this test, and the overlap is unknown. Treat these timings
 as provisional. No speculative-sharing change is retained. A quiet-machine A/B is needed before
-concluding that this approach is slower. Reproduction would require rebuilding the removed
-prototype; `run-gdn-comparison.py --speculative` reproduces the current non-shared baseline.
+concluding that this approach is slower. The quiet-machine rerun below replaced that provisional
+measurement. Reproduction would require rebuilding the removed prototype;
+`run-gdn-comparison.py --speculative` reproduces the current non-shared baseline.
+
+**Quiet-PC rerun, 2026-12-19.** The prototype was restored only for an opt-in A/B and the PC was
+left alone during the run. Order was existing / shared / shared / existing, two 64-token rounds
+per Stingray launch. Both requests' prompt and output counts and answer hashes matched across all
+four Stingray variants. The runner confirmed the shared path executed.
+
+| Stingray mode | Round wall times | Median |
+|---|---|---|
+| Existing, first launch | 12.550, 12.025 s | 12.288 s |
+| Shared verification, first launch | 13.511, 13.162 s | 13.337 s |
+| Shared verification, second launch | 13.527, 12.992 s | 13.260 s |
+| Existing, second launch | 12.578, 12.194 s | 12.386 s |
+
+The pooled median was 12.337 s existing and 13.298 s shared, a 7.8% slowdown. llama.cpp's
+tuned speculative CPU server took 8.945 s in three rounds. Since the quiet rerun repeated the
+slowdown and exact output parity, the experimental implementation has been removed. This
+two-request, 64-token result rejects this implementation and workload. It does not rule out a
+different layer-major multi-sequence verifier for longer generations.
 
 ### Speculation enabled comparison
 
