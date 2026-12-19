@@ -42,6 +42,9 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     private readonly BarkFineModel _fine;
     private readonly EncodecDecoderWeights _codec;
 
+    /// <summary>The codec weights, exposed to the benchmark (BarkPerfBenchmarkTests) for per-stage timing.</summary>
+    internal EncodecDecoderWeights CodecWeights => _codec;
+
     private BarkPipeline(BertWordPieceTokenizer tokenizer, BarkCausalGpt semantic, BarkCausalGpt coarse, BarkFineModel fine, EncodecDecoderWeights codec)
     {
         _tokenizer = tokenizer;
@@ -110,12 +113,17 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         for (int i = 0; i < MaxTextTokens; i++)
             positions[i] = i < ids.Count ? ids[i] + TextEncodingOffset : TextPadToken;
 
+        // Prompt: per position the text embedding plus the history embedding (the no-speaker pad block), then the infer token.
+        // One batched prefill, not a step per position.
+        const int D = BarkArchitecture.Hidden;
         var st = _semantic.NewState();
-        float[] history = _semantic.TokenEmbedding(SemanticEosToken);   // no speaker prompt: the pad block
+        float[] textEmb = _semantic.TokenEmbeddings(positions);
+        float[] history = _semantic.TokenEmbeddings([SemanticEosToken]);
+        var prompt = new float[(MaxTextTokens + 1) * D];
         for (int i = 0; i < MaxTextTokens; i++)
-            _semantic.StepVector(Add(_semantic.TokenEmbedding(positions[i]), history), st);
-
-        float[] logits = _semantic.Step(SemanticInferToken, st);
+            for (int j = 0; j < D; j++) prompt[i * D + j] = textEmb[i * D + j] + history[j];
+        _semantic.TokenEmbeddings([SemanticInferToken]).CopyTo(prompt, MaxTextTokens * D);
+        float[] logits = _semantic.Prefill(prompt, st);
         var output = new List<int>();
         for (int i = 0; i < SemanticMaxNewTokens && st.Position < BarkArchitecture.BlockSize; i++)
         {
@@ -150,8 +158,7 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
             for (int i = Math.Max(0, coarse.Count - CoarseHistory); i < coarse.Count; i++) prompt.Add(coarse[i]);
 
             var st = _coarse.NewState();
-            float[] logits = Array.Empty<float>();
-            foreach (int t in prompt) logits = _coarse.Step(t, st);
+            float[] logits = _coarse.Prefill(_coarse.TokenEmbeddings(prompt.ToArray()), st);
 
             int n = Math.Min(CoarseWindow, outLen - total);
             for (int j = 0; j < n; j++)
@@ -231,10 +238,4 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         return candidates[^1];
     }
 
-    private static float[] Add(float[] a, float[] b)
-    {
-        var sum = new float[a.Length];
-        for (int i = 0; i < a.Length; i++) sum[i] = a[i] + b[i];
-        return sum;
-    }
 }

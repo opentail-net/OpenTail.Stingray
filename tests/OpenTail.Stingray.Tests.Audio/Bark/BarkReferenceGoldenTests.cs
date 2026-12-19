@@ -128,17 +128,15 @@ public sealed class BarkReferenceGoldenTests
             float[] reference = ReadFloats($"coarse_w{w}_logits_f32.bin");
             int l0 = input.Length;
 
-            // Fresh cache per window, as in the reference: the window's full prompt, then its generated tokens fed back.
+            // Fresh cache per window, as in the reference. The prompt goes through the batched prefill; the generated tokens
+            // then step one at a time, as in decoding, and each row of logits is checked against the reference.
             var st = gpt.NewState();
-            int seqLen = l0 + gen.Length - 1;
+            float[] logits = gpt.Prefill(gpt.TokenEmbeddings(input), st);
             double maxDiff = 0;
             int argmaxMismatch = 0;
-            for (int t = 0; t < seqLen; t++)
+            for (int k = 0; k < gen.Length; k++)
             {
-                int token = t < l0 ? input[t] : gen[t - l0];
-                float[] logits = gpt.Step(token, st);
-                if (t < l0 - 1) continue;
-                int k = t - (l0 - 1);
+                if (k > 0) logits = gpt.Step(gen[k - 1], st);
                 ReadOnlySpan<float> refRow = reference.AsSpan(k * vocab, vocab);
                 for (int v = 0; v < vocab; v++) maxDiff = Math.Max(maxDiff, Math.Abs(logits[v] - refRow[v]));
                 if (ArgMax(logits, vocab) != ArgMax(refRow, vocab)) argmaxMismatch++;

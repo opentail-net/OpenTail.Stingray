@@ -40,7 +40,7 @@ the Dia reference).
 - [x] **B4. Fine model** (non-causal, codebooks 2 to 8) (done 2026-12-18: `Bark/BarkFine.cs`, `BarkFineModel`; 8 input tables summed up to the predicted codebook, 7 heads, biased LayerNorms; `BarkFineTests` 3/3 on the real checkpoint, deterministic, codebook 0 and out-of-range codes rejected. Golden 2026-12-18: teacher-forced logits for codebooks 2 to 7 over the 1024-frame window (pad frames included, as the reference), max abs diff 1.6e-3, 0 argmax mismatches (`FineStage_TeacherForced_MatchesReferenceLogits`). The gap is larger than the GPT stages and is not yet explained; the argmax matches everywhere.)
 - [x] **B5. Codec decode**: 8 codebooks to 24 kHz waveform (done 2026-12-18 as structure: `Bark/BarkCodec.cs` loads `codec_model.*` from the checkpoint (no separate download). The shared EnCodec kernel gained three optional settings, all off by default: causal convolutions, reflect padding, and 1x1 shortcut convolutions (Bark has `use_conv_shortcut`). `BarkCodecTests` 2/2: 25 frames decode to exactly 8000 samples, finite and not silent. Golden 2026-12-18: the codec decodes the reference's own sampled fine codes (347 frames) to the reference waveform, max abs diff 3.2e-5 over 111040 samples (`Codec_ReferenceFineCodes_MatchReferenceWaveform`). The AudioGen EnCodec golden test SKIPs here (its checkpoint is absent), so the shared default path is not run.)
 - [x] **B6. BERT WordPiece tokenizer** (done 2026-12-18: the engine's `Core/BertWordPieceTokenizer` with `vocab.txt`, `doLowerCase: false`, no special tokens (the Bark processor adds none). Golden: the 12 token ids for "Hello there, this is a short test of speech synthesis." match the reference's `input_ids`, zero-padded to 256 (`Tokenizer_MatchesReferenceInputIds`).)
-- [~] **B7. Pipeline, registration, status** (partly done 2026-12-18). Done: `Bark/BarkPipeline.cs` runs text, semantic, coarse, fine and codec with the checkpoint's sampling settings; the engine `bark` is registered on the CLI (`-e bark -m <folder>`) and the server (`STINGRAY_TTS_BARK`, `_AUX`), with the inventories regenerated and a STATUS row (🟡). Evidence: CLI output for seed 0 is byte-identical to the pipeline test's WAV, and Whisper reads it as 'Other, this is a short test of speech synthesis.' Seeds 1 and 2 read 'sharp' and punctuation-only; see STATUS. Open: (a) performance pass: 259 s for 3.75 s of audio (69x real time), not measured in steps yet; (b) speaker presets from `speaker_embeddings/` (the voice history prompt is not wired; the semantic, coarse and fine stages all take a history); (c) a long-text policy: text over 256 tokens is refused, not split.
+- [~] **B7. Pipeline, registration, status** (partly done 2026-12-18). Done: `Bark/BarkPipeline.cs` runs text, semantic, coarse, fine and codec with the checkpoint's sampling settings; the engine `bark` is registered on the CLI (`-e bark -m <folder>`) and the server (`STINGRAY_TTS_BARK`, `_AUX`), with the inventories regenerated and a STATUS row (🟡). Evidence: CLI output for seed 0 is byte-identical to the pipeline test's WAV, and Whisper reads it as 'Other, this is a short test of speech synthesis.' Seeds 1 and 2 read 'sharp' and punctuation-only; see STATUS. Open: (a) performance pass: done 2026-12-19, see the section below (about 9x real time); (b) speaker presets from `speaker_embeddings/` (the voice history prompt is not wired; the semantic, coarse and fine stages all take a history); (c) a long-text policy: text over 256 tokens is refused, not split.
 
 ## Verification standard
 
@@ -64,3 +64,62 @@ exactly with Whisper ("Hello there, this is a short test of speech synthesis.").
 
 - Resolved in B1: the `.bin` holds the codec (`codec_model.*`) as well as the three GPTs.
 - Licence of the `facebook/encodec_24khz` weights (B5 checks it; the tag and card are read then).
+
+## Performance pass (2026-12-19)
+
+Benchmark: `BarkPerfBenchmarkTests` (gated by `STINGRAY_RUN_BARK_PERF=1`), the two-sentence text in that file, 12.49 s of audio, seed 0.
+Machine: 8 physical cores, shared with the owner's use, so timings carry about ±20% noise on single runs.
+
+| Version | Semantic | Coarse | Fine | Codec | Total | Runs |
+|---|---|---|---|---|---|---|
+| Before (commit 1171ebf8) | 23.7 s | 682.9 s | 116.4 s | 4.6 s | 827.7 s | 1 (PC in use) |
+| Batched prefill, shared block attention, decode attention, parallel mat-vec | 10.4 s | 65.6 s | 12.9 s | 4.2 s | 93.2 s | 1 (3 later runs: 94.2, 96.0, 95.1 s) |
+| **Final: managed decode projections (deterministic)** | 11.2 s | 70.5 s | 11.6 s | 4.0 s | **97.1 s** | 3 (96.6, 98.2, 98.4 s) |
+
+Token counts are unchanged across versions (625 semantic, 1874 coarse, 937 fine frames), and the WAV from the CLI is byte-identical
+to the pre-pass output (5 runs), so the speed changes did not change the audio.
+
+Per-operation timings (`MicroTimings_RealCheckpoint`, 3 repeats, noisy): prefill of 887 tokens about 1.3 s; one decode step 19 ms
+(memory-bound: about 340 MB of weights read per token); one 1024-frame fine window about 2.1 s; GELU over 887x3072 about 22 ms.
+
+CLI, the one-sentence check: 3.75 s of audio in about 35 s (real-time factor 9.3), down from 259 s (69x).
+
+### What changed
+
+1. Prompts go through one batched prefill (`BarkCausalGpt.Prefill`): the semantic prompt (257 positions) and each coarse window
+   (up to 887 positions). Each projection is one GEMM over the rows, so each weight is read once per prompt. A test checks that
+   prefill and the step loop agree on logits and caches (`SemanticStage_Prefill_MatchesTheStepLoopOnTheRealCheckpoint`).
+2. Block attention (`BarkAttention`) is shared by the causal prefill and the non-causal fine model. Each head's two products are
+   GEMMs; the packed copies of the temporary key and value matrices are disposed explicitly (`PackedLinearF32` is disposable),
+   so their native memory is freed when the block ends, not by the finalizer.
+   Checked against a naive reference (`BarkAttentionTests`, 4 cases).
+3. Decode attention uses SIMD dot products and multiply-adds (`TensorPrimitives`).
+4. Decode projections are managed row dot products, split across threads for outputs of 2048 or more. Every output is computed
+   the same way at any thread count.
+5. `DenseKernels.LinearBatchedNoBias` keeps the weight and the packed object alive until the GEMM returns (`GC.KeepAlive`). This
+   is a lifetime precaution in the shared kernel; it changes no numbers.
+
+### Correctness and stability
+
+- Golden set (`BarkReferenceGoldenTests`): 5/5, three identical runs. Codec 3.2e-5, semantic 2.2e-5, coarse windows 2.3e-5 to 3.0e-5,
+  fine 1.7e-3, with zero argmax mismatches throughout.
+- Unit: GPT 5/5, attention 4/4, fine 3/3, codec 2/2, checkpoint 4/4.
+- Stability: 5 CLI runs and 3 benchmark runs of the final code, no access violation.
+
+### Open findings
+
+- **Shared kernel: `SimdKernels.MatVecF32` gives wrong, nondeterministic results with more than one thread.** Bark's decode, which
+  makes many small calls per step, reproduced it: with the parallel mat-vec the semantic golden moved to a logit difference of 1.7,
+  then 3.1, then NaN between identical runs, and the process sometimes crashed in a worker with an access violation. With
+  `STINGRAY_CPU_THREADS=1` the results were stable (3 runs, the same numbers as the reference). Bark no longer calls that path
+  (item 4 above). The root cause in the kernel is not located. Other engines that call `MatVecF32` may be affected; the owner should
+  decide whether to fix it.
+- Three access violations in `PackedSgemmF32.RunTile` were seen while the temporary packed matrices were freed by the finalizer
+  (before item 2's explicit disposal). None has been seen since (8 runs). Not proven to be the same cause.
+
+### Not done
+
+- Decode is memory-bound at about 19 ms per step; the coarse stage is about 70% of the total, half of it prompt prefill. Going lower
+  needs lower-precision weights or a change to the window algorithm, and either changes the numbers.
+- Semantic top-k still sorts the 10001 candidates each step (about 0.5 s per sentence). GELU uses the shared approximation (small).
+- Speaker presets (voice history prompts) are not wired.

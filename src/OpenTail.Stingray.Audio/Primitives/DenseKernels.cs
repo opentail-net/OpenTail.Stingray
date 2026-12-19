@@ -63,6 +63,11 @@ public static class DenseKernels
         if (packed.OutDim != outDim || packed.InDim != inDim)
             throw new ArgumentException($"LinearBatchedNoBias: weight packed as [{packed.OutDim}x{packed.InDim}], called as [{outDim}x{inDim}].");
         packed.Forward(input, output, m);
+        // The packed copy is native memory that its finalizer frees, and the cache entry lives only as long as the weight array.
+        // A temporary weight (for example Bark's per-head keys) could be collected while the parallel GEMM still reads the packed
+        // buffer, which crashes with an access violation. Keeping the weight and the packed object alive until here prevents it.
+        GC.KeepAlive(weight);
+        GC.KeepAlive(packed);
     }
 
     /// <summary>Row-array convenience over <see cref="LinearBatchedNoBias"/>: y[r] = W@x[r] + b for all

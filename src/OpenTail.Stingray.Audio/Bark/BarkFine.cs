@@ -121,7 +121,8 @@ public sealed class BarkFineModel
                 Array.Copy(LayerNormBiased(x.AsSpan(f * D, D), b.Norm1W, b.Norm1B), 0, h, f * D, D);
             var qkv = new float[t * 3 * D];
             DenseKernels.LinearBatchedNoBias(h, b.AttProj, qkv, t, D, 3 * D);
-            var att = FullAttention(qkv, t);
+            var att = new float[t * D];
+            BarkAttention.Multihead(qkv, t, att, causal: false);
             var proj = new float[t * D];
             DenseKernels.LinearBatchedNoBias(att, b.OutProj, proj, t, D, D);
             for (int i = 0; i < x.Length; i++) x[i] += proj[i];
@@ -162,37 +163,5 @@ public sealed class BarkFineModel
         return y;
     }
 
-    /// <summary>Non-causal multi-head attention over all <paramref name="t"/> frames of a [t, 3*768] QKV buffer.</summary>
-    private static float[] FullAttention(float[] qkv, int t)
-    {
-        const int D = BarkArchitecture.Hidden;
-        const int H = BarkArchitecture.HeadDim;
-        const int Stride = 3 * D;
-        var outBuf = new float[t * D];
-        float scale = 1f / MathF.Sqrt(H);
-        var scores = new float[t];
-        for (int head = 0; head < BarkArchitecture.Heads; head++)
-        {
-            int ho = head * H;
-            for (int i = 0; i < t; i++)
-            {
-                float max = float.NegativeInfinity;
-                for (int j = 0; j < t; j++)
-                {
-                    float s = 0f;
-                    for (int d = 0; d < H; d++) s += qkv[i * Stride + ho + d] * qkv[j * Stride + D + ho + d];
-                    scores[j] = s * scale;
-                    if (scores[j] > max) max = scores[j];
-                }
-                float sum = 0f;
-                for (int j = 0; j < t; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
-                for (int j = 0; j < t; j++)
-                {
-                    float p = scores[j] / sum;
-                    for (int d = 0; d < H; d++) outBuf[i * D + ho + d] += p * qkv[j * Stride + 2 * D + ho + d];
-                }
-            }
-        }
-        return outBuf;
-    }
+
 }

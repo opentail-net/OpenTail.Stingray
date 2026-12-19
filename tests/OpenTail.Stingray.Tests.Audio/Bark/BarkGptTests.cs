@@ -71,4 +71,34 @@ public sealed class BarkGptTests
         Assert.Equal(BarkArchitecture.CoarseOutputVocab, logits.Length);
         Assert.All(logits, v => Assert.True(float.IsFinite(v)));
     }
+
+    [Fact]
+    public void SemanticStage_Prefill_MatchesTheStepLoopOnTheRealCheckpoint()
+    {
+        string? path = CheckpointPath();
+        Assert.SkipUnless(path is not null, "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
+        var tensors = TorchCheckpointReader.Read(path!);
+        var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
+            prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: BarkArchitecture.SemanticOutputVocab);
+        int[] tokens = Enumerable.Range(0, 40).Select(i => (i * 977 + 13) % 10000).ToArray();
+
+        var stepped = gpt.NewState();
+        float[] last = [];
+        foreach (int t in tokens) last = gpt.Step(t, stepped);
+
+        var prefilled = gpt.NewState();
+        float[] prefillLast = gpt.Prefill(gpt.TokenEmbeddings(tokens), prefilled);
+        Assert.Equal(tokens.Length, prefilled.Position);
+
+        float maxDiff = 0f;
+        for (int v = 0; v < last.Length; v++) maxDiff = MathF.Max(maxDiff, MathF.Abs(last[v] - prefillLast[v]));
+        Assert.True(maxDiff < 1e-3f, $"prefill logits differ from the step loop by {maxDiff}");
+
+        // The caches agree too: one more token from each state gives the same logits.
+        float[] nextStepped = gpt.Step(42, stepped);
+        float[] nextPrefilled = gpt.Step(42, prefilled);
+        float nextDiff = 0f;
+        for (int v = 0; v < nextStepped.Length; v++) nextDiff = MathF.Max(nextDiff, MathF.Abs(nextStepped[v] - nextPrefilled[v]));
+        Assert.True(nextDiff < 1e-3f, $"the caches differ: the next logits differ by {nextDiff}");
+    }
 }

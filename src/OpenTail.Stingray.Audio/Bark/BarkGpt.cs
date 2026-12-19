@@ -154,23 +154,97 @@ public sealed class BarkCausalGpt
         {
             Block b = _blocks[l];
             var h = LayerNorm(x, b.Norm1);
-            var qkv = KyutaiMath.LinearVec(h, b.AttProj, D, 3 * D);
+            var qkv = Project(h, b.AttProj, D, 3 * D);
             Array.Copy(qkv, D, st.K[l], pos * D, D);
             Array.Copy(qkv, 2 * D, st.V[l], pos * D, D);
             var merged = Attend(qkv.AsSpan(0, D), st.K[l], st.V[l], pos);
-            var attnOut = KyutaiMath.LinearVec(merged, b.OutProj, D, D);
+            var attnOut = Project(merged, b.OutProj, D, D);
             for (int i = 0; i < D; i++) x[i] += attnOut[i];
 
             var h2 = LayerNorm(x, b.Norm2);
-            var mlp = KyutaiMath.LinearVec(h2, b.MlpIn, D, BarkArchitecture.MlpHidden);
+            var mlp = Project(h2, b.MlpIn, D, BarkArchitecture.MlpHidden);
             MimiCodecDecoder.GeluErfInPlace(mlp);
-            var mlpOut = KyutaiMath.LinearVec(mlp, b.MlpOut, BarkArchitecture.MlpHidden, D);
+            var mlpOut = Project(mlp, b.MlpOut, BarkArchitecture.MlpHidden, D);
             for (int i = 0; i < D; i++) x[i] += mlpOut[i];
         }
 
         st.Position = pos + 1;
         var final = LayerNorm(x, _finalNormWeight);
-        return KyutaiMath.LinearVec(final, _head, D, _vocabOut);
+        return Project(final, _head, D, _vocabOut);
+    }
+
+    /// <summary>Token embeddings for a list of ids, row-major [count, 768]; a stage's prompt is built from these.</summary>
+    public float[] TokenEmbeddings(ReadOnlySpan<int> tokens)
+    {
+        const int D = BarkArchitecture.Hidden;
+        var output = new float[tokens.Length * D];
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            int token = tokens[i];
+            if (token < 0 || token >= _vocabIn) throw new ArgumentOutOfRangeException(nameof(tokens), token, "Token outside the input vocabulary.");
+            _tokenEmbed.AsSpan(token * D, D).CopyTo(output.AsSpan(i * D, D));
+        }
+        return output;
+    }
+
+    /// <summary>
+    /// Feeds a whole prompt at once into an empty state. Each projection is one batched GEMM over the rows, so every weight is
+    /// read once per prompt, not once per token: a single-token step reads about 0.4 GB of weights and is memory-bound.
+    /// Returns the logits of the last row, equal to <see cref="StepVector"/> over the same rows to FP32 rounding.
+    /// </summary>
+    /// <param name="embeddings">Row-major [length, 768] input embeddings; the position embedding is added inside.</param>
+    public float[] Prefill(ReadOnlySpan<float> embeddings, State st)
+    {
+        ArgumentNullException.ThrowIfNull(st);
+        const int D = BarkArchitecture.Hidden;
+        const int Mlp = BarkArchitecture.MlpHidden;
+        if (embeddings.Length == 0 || embeddings.Length % D != 0)
+            throw new ArgumentException("Embeddings must be a non-empty [length, 768] block.", nameof(embeddings));
+        if (st.Position != 0) throw new InvalidOperationException("Prefill needs an empty state.");
+        int len = embeddings.Length / D;
+        if (len > BarkArchitecture.BlockSize) throw new InvalidOperationException("Bark sequence is past the block size (1024).");
+
+        var x = new float[len * D];
+        for (int i = 0; i < x.Length; i++) x[i] = embeddings[i] + _positionEmbed[i];
+        var h = new float[len * D];
+        var qkv = new float[len * 3 * D];
+        var merged = new float[len * D];
+        var attn = new float[len * D];
+        var mlp = new float[len * Mlp];
+        var mlpOut = new float[len * D];
+
+        for (int l = 0; l < _blocks.Length; l++)
+        {
+            Block b = _blocks[l];
+            LayerNormRows(x, len, b.Norm1, h);
+            DenseKernels.LinearBatchedNoBias(h, b.AttProj, qkv, len, D, 3 * D);
+            for (int i = 0; i < len; i++)
+            {
+                qkv.AsSpan(i * 3 * D + D, D).CopyTo(st.K[l].AsSpan(i * D, D));
+                qkv.AsSpan(i * 3 * D + 2 * D, D).CopyTo(st.V[l].AsSpan(i * D, D));
+            }
+            BarkAttention.Multihead(qkv, len, merged, causal: true);
+            DenseKernels.LinearBatchedNoBias(merged, b.OutProj, attn, len, D, D);
+            for (int i = 0; i < x.Length; i++) x[i] += attn[i];
+
+            LayerNormRows(x, len, b.Norm2, h);
+            DenseKernels.LinearBatchedNoBias(h, b.MlpIn, mlp, len, D, Mlp);
+            MimiCodecDecoder.GeluErfInPlace(mlp);
+            DenseKernels.LinearBatchedNoBias(mlp, b.MlpOut, mlpOut, len, Mlp, D);
+            for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
+        }
+
+        st.Position = len;
+        float[] last = LayerNorm(x.AsSpan((len - 1) * D, D), _finalNormWeight);
+        return Project(last, _head, D, _vocabOut);
+    }
+
+    /// <summary>LayerNorm (weight only) over each row of a [rows, 768] block.</summary>
+    private static void LayerNormRows(float[] x, int rows, float[] weight, float[] output)
+    {
+        const int D = BarkArchitecture.Hidden;
+        for (int i = 0; i < rows; i++)
+            LayerNorm(x.AsSpan(i * D, D), weight).CopyTo(output.AsSpan(i * D, D));
     }
 
     /// <summary>LayerNorm over one vector, weight only (Bark's causal stages have no LayerNorm bias), eps 1e-5.</summary>
@@ -188,6 +262,30 @@ public sealed class BarkCausalGpt
         return y;
     }
 
+    /// <summary>
+    /// y = W x for one vector. Each output row is one managed dot product, and large projections split their rows over the
+    /// threads, so every output is computed the same way at any thread count. The shared pointer mat-vec kernel gave wrong and
+    /// nondeterministic results under this pattern (many small calls per decode step) with more than one thread; see
+    /// docs/3-product-and-runtime/2026-12-18-bark-tts-plan.md, "Open findings".
+    /// </summary>
+    private static float[] Project(float[] x, float[] weight, int inDim, int outDim)
+    {
+        var y = new float[outDim];
+        if (outDim < 2048)
+        {
+            for (int o = 0; o < outDim; o++) y[o] = System.Numerics.Tensors.TensorPrimitives.Dot(weight.AsSpan(o * inDim, inDim), x);
+            return y;
+        }
+        int chunks = Math.Min(Environment.ProcessorCount, outDim);
+        int per = (outDim + chunks - 1) / chunks;
+        System.Threading.Tasks.Parallel.For(0, chunks, c =>
+        {
+            int from = c * per, to = Math.Min(outDim, from + per);
+            for (int o = from; o < to; o++) y[o] = System.Numerics.Tensors.TensorPrimitives.Dot(weight.AsSpan(o * inDim, inDim), x);
+        });
+        return y;
+    }
+
     /// <summary>Causal multi-head attention of one query over cache positions 0..pos (scale 1/sqrt(head dim)).</summary>
     private static float[] Attend(ReadOnlySpan<float> q, float[] keys, float[] values, int pos)
     {
@@ -200,23 +298,19 @@ public sealed class BarkCausalGpt
         for (int h = 0; h < BarkArchitecture.Heads; h++)
         {
             int qo = h * H;
+            ReadOnlySpan<float> qh = q.Slice(qo, H);
             float max = float.NegativeInfinity;
             for (int j = 0; j < n; j++)
             {
-                int ko = j * D + qo;
-                float s = 0f;
-                for (int d = 0; d < H; d++) s += q[qo + d] * keys[ko + d];
-                scores[j] = s * scale;
-                if (scores[j] > max) max = scores[j];
+                float s = System.Numerics.Tensors.TensorPrimitives.Dot(qh, keys.AsSpan(j * D + qo, H)) * scale;
+                scores[j] = s;
+                if (s > max) max = s;
             }
             float sum = 0f;
             for (int j = 0; j < n; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
+            Span<float> oh = outBuf.AsSpan(qo, H);
             for (int j = 0; j < n; j++)
-            {
-                float p = scores[j] / sum;
-                int vo = j * D + qo;
-                for (int d = 0; d < H; d++) outBuf[qo + d] += p * values[vo + d];
-            }
+                System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(values.AsSpan(j * D + qo, H), scores[j] / sum, oh, oh);
         }
         return outBuf;
     }
