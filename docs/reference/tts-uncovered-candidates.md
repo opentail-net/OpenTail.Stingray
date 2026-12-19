@@ -94,6 +94,19 @@ CLI, env vars, inventories, STATUS row), with the dialogue form documented as th
 **Done (2026-12-19):** the comparison the 2026-12-18 note asked for (the network against the reference, on the same checkpoint)
 is `Dia/DiaReferenceGoldenTests` and `DacReferenceGoldenTests`, in the reference run above.
 
+**Performance pass (2026-12-19).** Decode was memory-bound on F32 decoder weights (about 6.4 GB read per frame for the
+two CFG rows). The decoder's matrices (self-attention Q/K/V/O, cross-attention Q/O, gate-up, down, logits) are now
+quantized to Q8_0 at load and run through `MultiTokenMatVec` (one weight pass for both rows); the encoder, the cross K/V
+precompute and the embeddings stay F32. `STINGRAY_DIA_Q8=0` restores F32. `DiaDecodeTimingTests` (opt-in, 300 steps,
+3 interleaved rounds per side): F32 144.6 / 150.2 / 155.5 ms per step, Q8 55.7 / 56.8 / 59.4 (about 2.6x). Load 2.7 s ->
+5.8-6.9 s (quantization). End to end through the CLI, model card dialogue, seed 1: F32 14.26 s of audio in 300.3 s
+(RTF 21.1), Q8 11.15 s in 138.9 s (RTF 12.5; the sampled path differs, so the lengths differ). Whisper base on the Q8
+clip: "Dia is an open weights text to dialogue model. / You get full control over scripts and voices. / Wow. Amazing. /
+Try it now on GitHub or Hugging Face." Golden: F32 unchanged (max abs 6.8e-5, no argmax mismatches); Q8 max abs logit
+diff 0.42, relative RMS 2.1%, 6 argmax flips of 108, all near-ties (reference margin 0.009 to 0.025); the bound is no
+flip at a margin of 0.05 or more. Not timed: the DAC decode and the sampler (the end-to-end gain is 1.7x against the
+decoder's 2.6x).
+
 ## Dia 1.6B: the design notes (kept)
 
 - Config (`nari-labs/Dia-1.6B-0626/config.json`): encoder 12 layers, hidden 1024, 16 heads, head dim 128, MLP 4096, byte vocab 256.
