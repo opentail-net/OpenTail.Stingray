@@ -677,6 +677,7 @@ public sealed partial class RunCommand
     {
         var mtpDec = new MtpDecoder(mtpFwd, s_speculation);
         mtpDec.Initialize(promptTokens.Count, initialLogits);
+        if (MtpDecoder.CopyDraftsByDefault(mtpFwd)) mtpDec.EnableCopyDrafts(promptTokens);
         // Populate the MTP KV cache for the full prompt. Cost: ~1.6%/token; only paid
         // on the MTP-enabled run.
         mtpFwd.PrefillMtp(promptTokens, 0);
@@ -700,7 +701,7 @@ public sealed partial class RunCommand
 
         if (Environment.GetEnvironmentVariable("STINGRAY_TRACE_MTP") == "1" && mtpDec.TotalDraftsEmitted > 0)
             Console.Error.WriteLine(
-                $"[mtp] phase ms: draft={mtpDec.DraftMs:F0} verify={mtpDec.VerifyMs:F0} commit={mtpDec.CommitMs:F0}");
+                $"[mtp] copied {mtpDec.CopyAccepted}/{mtpDec.CopyDrafted}; phase ms: draft={mtpDec.DraftMs:F0} verify={mtpDec.VerifyMs:F0} commit={mtpDec.CommitMs:F0}");
 
         // Flush the UTF-8 decoder tail, applying the same hide-thinking gate as DecodeLoop.
         var tail = streamDec.Flush();

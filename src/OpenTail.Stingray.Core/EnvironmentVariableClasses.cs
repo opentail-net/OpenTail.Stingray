@@ -26,6 +26,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_Q4E_HC_F32"] = "experimental",
         ["STINGRAY_Q4E_Q4K_Q8K"] = "experimental",
         ["STINGRAY_Q4E_MTP_AUTO"] = "expert",
+        ["STINGRAY_Q4E_MTP_COPY"] = "expert",
         ["STINGRAY_Q4E_MTP_DRAFT_VOCAB"] = "expert",
         ["STINGRAY_Q4E_MTP_PREFILL_CHUNK"] = "expert",
         ["STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS"] = "expert",

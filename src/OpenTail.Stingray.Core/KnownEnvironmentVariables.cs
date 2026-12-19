@@ -308,6 +308,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_Q4E_MTP",
         "STINGRAY_Q4E_QSA_COMPACT",
         "STINGRAY_Q4E_MTP_AUTO",
+        "STINGRAY_Q4E_MTP_COPY",
         "STINGRAY_Q4E_MTP_DRAFT_VOCAB",
         "STINGRAY_Q4E_MTP_PREFILL_CHUNK",
         "STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS",

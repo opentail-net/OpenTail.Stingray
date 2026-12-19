@@ -1432,6 +1432,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // _lastHidden, so the captured hidden remains h_{N-1}.
                         var mtpDec = new MtpDecoder(_fwd, _settings.Speculation);
                         mtpDec.Initialize(tokens.Length, logits);
+                        if (MtpDecoder.CopyDraftsByDefault(_fwd)) mtpDec.EnableCopyDrafts(tokens);
 
                         // Issue #33: populate the MTP KV cache for the prompt so the
                         // first decode-step MTP attention sees the full prompt context.
@@ -1507,6 +1508,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 int closePos = mtpDec.NextPosition;
                                 float[] hPrev = _fwd.HiddenAt(closePos - 1).ToArray();
                                 MtpEmit(endThinkId);
+                                mtpDec.NoteToken(endThinkId);
                                 ReadOnlySpan<float> afterClose = _fwd.Forward(endThinkId, closePos);
                                 float[] afterCloseLogits = afterClose.ToArray();
                                 _fwd.MtpAdvanceCache(endThinkId, closePos, hPrev);
@@ -1535,6 +1537,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             Console.Error.WriteLine(
                                 $"[InferenceEngine] MTP: {mtpDec.TotalDraftsAccepted}/{mtpDec.TotalDraftsEmitted} " +
                                 $"drafts accepted ({mtpDec.AcceptanceRate:P1}); " +
+                                $"copied {mtpDec.CopyAccepted}/{mtpDec.CopyDrafted}; " +
                                 $"phase ms draft={mtpDec.DraftMs:F0} verify={mtpDec.VerifyMs:F0} commit={mtpDec.CommitMs:F0}");
                         }
 

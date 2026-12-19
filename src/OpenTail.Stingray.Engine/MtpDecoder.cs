@@ -104,6 +104,38 @@ public sealed class MtpDecoder
 
     private readonly bool _batchVerifyAllowed;
 
+    // Copy drafting: when the last tokens also occur earlier in the context, the text that followed them there extends the
+    // head's draft, so a step can verify up to MaxBatchVerifyTokens tokens. Only used when the copied text starts with the
+    // head's own draft (or, once the probe has switched the head off, on the match alone).
+    private PromptLookupDraft? _copy;
+    private int _copyLength = CopyLengthStart;   // copied tokens tried per step: grows when all are accepted, shrinks when few are
+    private const int CopyLengthStart = 3, CopyLengthMin = 2, CopyNgramMin = 4, CopyNgramMax = 8;
+
+    /// <summary>Tokens drafted by copying from the context, and how many of them were accepted.</summary>
+    public long CopyDrafted { get; private set; }
+
+    /// <inheritdoc cref="CopyDrafted"/>
+    public long CopyAccepted { get; private set; }
+
+    /// <summary>
+    /// Turns on copy drafting. <paramref name="context"/> is every token before the first one to emit (the prompt). The decoder
+    /// adds the tokens it emits; a token fed by the caller between two <see cref="Decode"/> calls needs <see cref="NoteToken"/>.
+    /// Output is unchanged: the verifier still decides every token.
+    /// </summary>
+    public void EnableCopyDrafts(IReadOnlyList<int> context)
+    {
+        _copy = new PromptLookupDraft(CopyNgramMax, CopyNgramMin);
+        _copy.Reset(context);
+        _copyLength = CopyLengthStart;
+    }
+
+    /// <summary>Whether copy drafting is on for this pass: qwen4exp, unless <c>STINGRAY_Q4E_MTP_COPY=0</c>.</summary>
+    public static bool CopyDraftsByDefault(IForwardPass fwd) =>
+        fwd is Qwen4ExpForwardPass && Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_COPY") != "0";
+
+    /// <summary>Adds a token the caller fed itself to the context copy drafting matches against.</summary>
+    public void NoteToken(int token) => _copy?.Append(token);
+
     public MtpDecoder(IForwardPass fwd, SpeculationSettings? spec = null)
     {
         spec ??= EngineEnvironment.ReadTuning().Speculation;
@@ -244,6 +276,11 @@ public sealed class MtpDecoder
                        Random? rng = null)
     {
         StopToken = -1;
+        if (_copy is { } copy)
+        {
+            Action<int> emit = emitToken;
+            emitToken = t => { copy.Append(t); emit(t); };
+        }
         if (sampling is { Temperature: > 0f })
         {
             if (sampling.HasHistoryPenalty)
@@ -428,6 +465,7 @@ public sealed class MtpDecoder
         bool sampled = sp is { Temperature: > 0f };
         int vocab = _savedMainLogits.Length;
         float[] pDist = sampled ? new float[vocab] : [];
+        float[] pointMass = sampled && _copy is not null ? new float[vocab] : [];
         bool trace = Environment.GetEnvironmentVariable("STINGRAY_TRACE_MTP") == "1";
         // Draft-chain hidden scratch: MtpLastHidden points into pass scratch that the
         // next MtpForward overwrites, so the chain copies it out between calls.
@@ -442,7 +480,9 @@ public sealed class MtpDecoder
             // draft/verify). Greedy-identical to the MTP path; just emits argmax(saved) and
             // advances one position via a single Forward. Keeps the saved-state contract
             // (saved logits predict _nextPos, _savedHidden = hidden at _nextPos-1).
-            if (pMin >= 1.0f && _specCommitted && !_specOn)
+            bool headOff = pMin >= 1.0f && _specCommitted && !_specOn;
+            int maxBlock = Math.Min(Math.Min(maxTokens - generated, _fwd.MaxBatchVerifyTokens), _fwd.MaxSeqLen - P);
+            if (headOff && (_copy is null || maxBlock < 1 + CopyLengthMin || !_fwd.SupportsBatchVerify))
             {
                 int tp = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
                 if (IsStop(tp, stopTokenIds)) { StopToken = tp; return; }
@@ -458,9 +498,7 @@ public sealed class MtpDecoder
             // Step sizing: the batch holds t1 + the draft chain, bounded by the
             // remaining token budget (a step never verifies tokens it can't emit),
             // the pass's snapshot-ring capacity, and the context window.
-            int kEff = Math.Min(1 + draftN, maxTokens - generated);
-            kEff = Math.Min(kEff, _fwd.MaxBatchVerifyTokens);
-            kEff = Math.Min(kEff, _fwd.MaxSeqLen - P);
+            int kEff = Math.Min(1 + draftN, maxBlock);
 
             // Per-step capability re-check (#130: SnapKV compaction turns it off).
             // kEff < 2 also routes here: a 1-token "batch" is just a plain decode
@@ -477,6 +515,25 @@ public sealed class MtpDecoder
             int t1 = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
             if (IsStop(t1, stopTokenIds)) { StopToken = t1; return; }
             emitToken(t1); generated++;
+
+            // What followed the last tokens the previous time they occurred (empty without a match of CopyNgramMin or more).
+            int[] copied = _copy is not null && maxBlock > CopyLengthMin
+                ? _copy.Propose(Math.Min(_copyLength + (headOff ? 0 : 1), maxBlock - 1)) : [];
+            if (headOff)
+            {
+                if (copied.Length < CopyLengthMin)
+                {
+                    // No head and nothing to copy: one plain step, as above, with t1 already emitted.
+                    if (generated >= maxTokens) return;
+                    ReadOnlySpan<float> one = _fwd.Forward(t1, P);
+                    one.CopyTo(_savedMainLogits);
+                    _hasSavedArgmax = false;
+                    _fwd.LastHidden.CopyTo(_savedHidden);
+                    _nextPos = P + 1;
+                    continue;
+                }
+                kEff = 1;   // no head drafts; the copied tokens follow t1
+            }
 
             // ── MTP draft chain: kEff−1 proposals ─────────────────────
             // d1 is conditioned on the trunk's h@P-1; deeper drafts self-chain on
@@ -507,6 +564,14 @@ public sealed class MtpDecoder
                     selfH.CopyTo(chainHidden);
                     prevH = chainHidden;
                 }
+            }
+            int headDrafts = kEff - 1;
+            // Copied tokens extend the head's chain only when they agree with all of it.
+            if (copied.Length > headDrafts && copied.AsSpan(0, headDrafts).SequenceEqual(tokens.AsSpan(1, headDrafts)))
+            {
+                kEff = 1 + copied.Length;
+                Array.Resize(ref tokens, kEff);
+                copied.CopyTo(tokens, 1);
             }
             _totalDraftsEmitted += kEff - 1;
             DraftMs += _phaseSw.Elapsed.TotalMilliseconds;
@@ -544,9 +609,14 @@ public sealed class MtpDecoder
                     // Speculative sampling: accept d with probability min(1, p(d) / q(d)); on rejection the correction is
                     // drawn from the residual max(0, p - q), which keeps the emitted distribution equal to p.
                     Sampler.BuildFilteredDistribution(batch![i - 1], sp!, pDist);
-                    float pd = pDist[tokens[i]], qd = qDists![i][tokens[i]];
+                    // A copied token was proposed with certainty: its q is a point mass, so it is accepted with probability p(d).
+                    bool isCopy = i > headDrafts;
+                    float[] q = isCopy ? pointMass : qDists![i];
+                    if (isCopy) pointMass[tokens[i]] = 1f;
+                    float pd = pDist[tokens[i]], qd = q[tokens[i]];
                     accept = qd > 0f && (pd >= qd || rng!.NextDouble() * qd < pd);
-                    if (!accept) correction = Sampler.ResampleResidual(pDist, qDists[i], rng!);
+                    if (!accept) correction = Sampler.ResampleResidual(pDist, q, rng!);
+                    if (isCopy) pointMass[tokens[i]] = 0f;
                 }
                 else
                 {
@@ -562,10 +632,21 @@ public sealed class MtpDecoder
             _totalDraftsAccepted += a;
             int newPos = P + 1 + a;
 
+            int copyDrafts = kEff - 1 - headDrafts;
+            if (copyDrafts > 0)
+            {
+                int copyAccepted = Math.Max(0, a - headDrafts);
+                CopyDrafted += copyDrafts;
+                CopyAccepted += copyAccepted;
+                if (copyAccepted == copyDrafts) _copyLength = Math.Min(_copyLength * 2, Math.Max(CopyLengthMin, _fwd.MaxBatchVerifyTokens - 2));
+                else if (copyAccepted * 2 < copyDrafts) _copyLength = Math.Max(CopyLengthMin, _copyLength / 2);
+            }
+
+            // The probe judges the head's own drafts only.
             if (pMin >= 1.0f && !_specCommitted)
             {
-                _probeAccepted += a;
-                _probeDrafted += kEff - 1;
+                _probeAccepted += Math.Min(a, headDrafts);
+                _probeDrafted += headDrafts;
                 if (++_probeStepsDone >= _mtpProbeSteps)
                 {
                     float probeAcc = _probeDrafted > 0 ? (float)_probeAccepted / _probeDrafted : 0f;
@@ -601,9 +682,12 @@ public sealed class MtpDecoder
             // contract the legacy N=2 commit kept. The rejected-path correction's
             // MTP entry is written by the NEXT step's first chain call.
             _phaseSw.Restart();
-            _fwd.MtpTruncateTo(P + 1);
-            for (int i = 1; i <= a; i++)
-                _fwd.MtpAdvanceCache(tokens[i], P + i, HiddenAtChecked(P + i - 1));
+            if (!headOff)
+            {
+                _fwd.MtpTruncateTo(P + 1);
+                for (int i = 1; i <= a; i++)
+                    _fwd.MtpAdvanceCache(tokens[i], P + i, HiddenAtChecked(P + i - 1));
+            }
             DraftMs += _phaseSw.Elapsed.TotalMilliseconds;
 
             // ── Emit accepted drafts (stop drafts never reach here — the accept

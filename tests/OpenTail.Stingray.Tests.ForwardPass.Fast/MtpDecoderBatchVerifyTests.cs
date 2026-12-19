@@ -352,4 +352,116 @@ public sealed class MtpDecoderBatchVerifyTests
         dec.Decode(10, [], emitted.Add, pMin: 1f, draftN: 2, sampling: new SamplingParams { Temperature = 0f }, rng: new Random(1));
         Assert.Equal(TargetChain(3, 10), emitted);
     }
+
+    // ── Copy drafting ──
+
+    private static (List<int> Emitted, MtpDecoder Decoder) DecodeWithCopies(ScriptedMtpPass pass, int[] context, int firstToken, int maxTokens,
+        int[]? stops = null)
+    {
+        var dec = new MtpDecoder(pass);
+        dec.Initialize(10, Logits(firstToken));
+        dec.EnableCopyDrafts(context);
+        var emitted = new List<int>();
+        dec.Decode(maxTokens, stops ?? [], emitted.Add, pMin: 1f, draftN: 1);
+        Assert.Equal(dec.NextPosition, pass.MainLen);
+        return (emitted, dec);
+    }
+
+    /// <summary>The context already holds the text being written: blocks grow to the pass's limit and fewer passes are needed.</summary>
+    [Fact]
+    public void CopyDrafts_RepeatedText_VerifiesLongBlocks_AndEmitsTheSameTokens()
+    {
+        var plain = new ScriptedMtpPass(10);
+        Assert.Equal(TargetChain(0, 40), Decode(plain, 10, 0, 40, draftN: 1));
+
+        var pass = new ScriptedMtpPass(10);
+        var (emitted, dec) = DecodeWithCopies(pass, [.. TargetChain(0, 32)], 0, 40);
+        Assert.Equal(TargetChain(0, 40), emitted);
+        Assert.Equal(8, pass.BatchVerifyKs.Max());
+        Assert.True(pass.BatchVerifyCalls * 2 < plain.BatchVerifyCalls, $"{pass.BatchVerifyCalls} passes against {plain.BatchVerifyCalls}");
+        Assert.Equal(dec.CopyDrafted, dec.CopyAccepted);
+        Assert.Equal(0, pass.ForwardCalls);
+    }
+
+    /// <summary>The copied text agrees with the head's draft and then goes wrong: the verifier cuts it off, output is unchanged.</summary>
+    [Fact]
+    public void CopyDrafts_WrongAfterTheFirstToken_AreRejected_AndOutputIsUnchanged()
+    {
+        int[] context = [12, 13, 14, 15, 0, 1, 9, 9, 9, 9, 9, 9, 12, 13, 14, 15];
+        var pass = new ScriptedMtpPass(10);
+        var (emitted, dec) = DecodeWithCopies(pass, context, 0, 12);
+        Assert.Equal(TargetChain(0, 12), emitted);
+        Assert.True(dec.CopyDrafted > 0);
+        Assert.Equal(0, dec.CopyAccepted);
+        Assert.NotEmpty(pass.RestoreCalls);
+    }
+
+    /// <summary>A copied continuation that contradicts the head's own draft is not used.</summary>
+    [Fact]
+    public void CopyDrafts_ThatDisagreeWithTheHead_AreNotUsed()
+    {
+        int[] context = [12, 13, 14, 15, 0, 9, 9, 9, 9, 12, 13, 14, 15];
+        var pass = new ScriptedMtpPass(10);
+        var (emitted, dec) = DecodeWithCopies(pass, context, 0, 8);
+        Assert.Equal(TargetChain(0, 8), emitted);
+        Assert.Equal(0, dec.CopyDrafted);
+    }
+
+    /// <summary>Once the probe has switched a useless head off, copied text alone still drafts, and the head is not called again.</summary>
+    [Fact]
+    public void CopyDrafts_StillWork_AfterTheHeadIsSwitchedOff()
+    {
+        var pass = new ScriptedMtpPass(10);
+        for (int q = 0; q < 200; q++) pass.RejectAtPositions.Add(q);
+        var (emitted, dec) = DecodeWithCopies(pass, [.. TargetChain(0, 32)], 0, 60);
+        Assert.Equal(TargetChain(0, 60), emitted);
+        Assert.Equal(8, pass.MtpCalls.Count);   // the probe's steps only
+        Assert.True(dec.CopyAccepted > 20, $"copied {dec.CopyAccepted}/{dec.CopyDrafted}");
+    }
+
+    [Fact]
+    public void CopyDrafts_AStopInsideTheCopiedText_EndsTheDecode_WithoutEmittingIt()
+    {
+        var pass = new ScriptedMtpPass(10);
+        var (emitted, dec) = DecodeWithCopies(pass, [.. TargetChain(0, 32)], 0, 40, stops: [5]);
+        Assert.Equal(TargetChain(0, 5), emitted);
+        Assert.Equal(5, dec.StopToken);
+    }
+
+    /// <summary>Sampled mode with copied drafts keeps the plain sampling distribution (copied tokens have a point-mass proposal).</summary>
+    [Fact]
+    public void CopyDrafts_SampledMode_KeepThePlainSamplingDistribution()
+    {
+        var sp = new SamplingParams { Temperature = 1f, TopK = 0, TopP = 1f, MinP = 0f };
+        double pNext = Math.E / (Math.E + 15), pOther = 1 / (Math.E + 15);
+        // Every token is followed by its successor 3 times and the runs are long, so short sampled runs find matches often.
+        int[] context = [.. TargetChain(0, 64)];
+        var counts = new long[Vocab];
+        long transitions = 0, copied = 0, accepted = 0;
+        for (int trial = 0; trial < 6000; trial++)
+        {
+            var pass = new ScriptedMtpPass(prefillLen: 10);
+            var dec = new MtpDecoder(pass, new SpeculationSettings(MtpMinAccept: 0f));
+            dec.Initialize(10, Logits(0));
+            dec.EnableCopyDrafts(context);
+            var emitted = new List<int>();
+            dec.Decode(6, [], emitted.Add, pMin: 1f, draftN: 1, sampling: sp, rng: new Random(trial));
+            Assert.Equal(6, emitted.Count);
+            int prev = 15;
+            foreach (int t in emitted)
+            {
+                counts[((t - prev) % Vocab + Vocab) % Vocab]++;
+                transitions++;
+                prev = t;
+            }
+            copied += dec.CopyDrafted;
+            accepted += dec.CopyAccepted;
+        }
+        double tv = 0;
+        for (int o = 0; o < Vocab; o++) tv += Math.Abs(counts[o] / (double)transitions - (o == 1 ? pNext : pOther));
+        tv /= 2;
+        Assert.True(copied > 300 && accepted > 0 && accepted < copied, $"copied drafts not exercised: {accepted}/{copied}");
+        Assert.InRange(counts[1] / (double)transitions, pNext - 0.010, pNext + 0.010);
+        Assert.True(tv < 0.02, $"total variation {tv:F4} from plain sampling");
+    }
 }

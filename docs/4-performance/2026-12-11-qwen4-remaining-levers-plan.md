@@ -228,6 +228,16 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   `Qwen4ExpMtpThinkingEngineTests.GreedyMtp_WithThinkingBudget_ClosesWhereThePlainLoopDoes` (budget 10: Thinking and
   Text equal to plain decode, answer "391"; mutation-checked by skipping the forced close).
 
+- [x] B10 (2026-12-19) Copy drafting: when the last 4 to 8 tokens also occur earlier in the context (prompt or reply), the
+  tokens that followed them there extend the head's draft, up to the verify limit of 8 tokens. Used only when the copied
+  text starts with the head's own draft; the length tried grows while copies are accepted and shrinks when they are not.
+  Works in sampled mode too (a copied token has a point-mass proposal, so the distribution stays exact) and after the probe
+  has switched the head off. `MtpDecoder.EnableCopyDrafts`; `STINGRAY_Q4E_MTP_COPY=0` turns it off.
+  Interleaved, 2 rounds, greedy, -t 12, --no-thinking, text identical in every pair, tok/s off -> on: return a C# class with
+  one method renamed 12.6/12.7 -> 22.1/22.0 (213 of 213 copied tokens accepted); quote the dated sentences of a note
+  12.9/13.2 -> 16.6/16.4 (65 of 90); prose 11.7/11.5 -> 11.8/11.7; new code 12.3/13.2 -> 13.1/13.1.
+  Verify cost: 142 ms for a 2-token block, 283 ms for an (almost always) 8-token block.
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).

@@ -1,7 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-19 (Kyutai TTS) — `KnownEnvironmentVariables.All` now contains **373** names** (added `STINGRAY_TTS_KYUTAI` and `STINGRAY_TTS_KYUTAI_AUX` (stable) for the Kyutai speech engine.)
+**Reconciled again 2026-12-19 (Qwen4 copy drafting) — `KnownEnvironmentVariables.All` now contains **374** names** (added `STINGRAY_Q4E_MTP_COPY` (expert).)
+
+**Reconciled again 2026-12-19 (Kyutai TTS) — `KnownEnvironmentVariables.All` now contained **373** names** (added `STINGRAY_TTS_KYUTAI` and `STINGRAY_TTS_KYUTAI_AUX` (stable) for the Kyutai speech engine.)
 
 **Reconciled again 2026-12-19 (Bark decoder precision) — `KnownEnvironmentVariables.All` now contained **371** names** (added `STINGRAY_TTS_BARK_Q8` (expert, opt-in with `1`; first written as default-on): `1` stores the Bark causal GPTs' (semantic and coarse) block projections and LM heads as Q8_0 at load and runs decode through the Q8_0 matvec; `0` keeps them float32. Read by `BarkCausalGpt`; the Bark performance pass, see docs/3-product-and-runtime/2026-12-18-bark-tts-plan.md; before that 370: added `STINGRAY_Q4E_MTP_PREFILL_CHUNK` (expert), and `STINGRAY_DIA_Q8` (expert) before that.)
 
@@ -212,6 +214,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_HC_F32` | experimental | `=1` keeps the Qwen4Exp hyper-connection mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs. |
 | `STINGRAY_Q4E_Q4K_Q8K` | experimental | `=1` quantises Qwen4Exp Q4_K matvec activations to ggml's Q8_K (llama.cpp's arithmetic) instead of Stingray's Q8_KS. Changes the numbers; an owner decision made into a setting, off by default. |
 | `STINGRAY_Q4E_MTP_AUTO` | expert | `=0` stops the Auto speculative mode from using Qwen4Exp's in-file MTP head. On by default since 2026-12-19, when MTP measured 15-30% faster than plain decode on prose, code and JSON prompts with identical text (it was slower on 2026-12-11). |
+| `STINGRAY_Q4E_MTP_COPY` | expert | `=0` stops Qwen4Exp's MTP decoding from extending a draft with text copied from the context (the tokens that followed the same 4 to 8 tokens earlier, used only when they start with the head's own draft). Output is the same either way. On by default since 2026-12-19: 1.74x faster on returning edited code, 1.26x on quoting, no change on new prose or code. |
 | `STINGRAY_Q4E_MTP_DRAFT_VOCAB` | expert | The Qwen4Exp MTP head drafts over token ids below this value (default 65536; `0` = the whole vocabulary). The verify always uses the whole vocabulary, so output is unchanged. When more than 4 of the last 32 tokens through the head are at or above the limit (for example Chinese), it drafts over the whole vocabulary. Added 2026-12-19. |
 | `STINGRAY_Q4E_MTP_PREFILL_CHUNK` | expert | `=0` replays the prompt into the Qwen4Exp MTP head one token at a time instead of in multi-token chunks (A/B runs; the head cache is the same either way). Added 2026-12-19. |
 | `STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS` | expert | Caps the tokens of MTP history a Qwen4Exp sequence keeps: default `min(MaxSeqLen, 8192)`; `0` records none. Read by commit `ba6c653b` before it was registered (2026-12-17). |
