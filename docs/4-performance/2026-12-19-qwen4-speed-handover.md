@@ -236,6 +236,32 @@ use cross-sequence sharing. Combining speculative verification across requests r
 larger change. Compact attention at long context still needs the additional quality checks listed
 above before considering a default change.
 
+### Cross-request speculative verification attempt
+
+A short-lived prototype drafted one greedy MTP token per request, batched the first trunk step,
+then batched a second step only for requests whose draft matched. Copy-draft matches fell back to
+the existing path. This avoided advancing rejected drafts and matched the previous Stingray
+response hashes in the two-request HTTP test. It did not include sampled requests or long copy
+blocks. The prototype was removed after the run showed no speed benefit.
+
+With tuned llama.cpp speculation and Stingray automatic MTP enabled, the alternating Stingray
+runs used shared-MoE mode for the reference and shared-speculation mode for the experiment.
+Each launch had two 64-token rounds. Stingray output hashes matched across all variants.
+
+| Stingray mode | Round wall times | Median |
+|---|---|---|
+| Existing per-request verification, first launch | 12.517, 12.509 s | 12.513 s |
+| Shared speculative prototype, first launch | 13.787, 13.214 s | 13.501 s |
+| Shared speculative prototype, second launch | 13.630, 13.073 s | 13.352 s |
+| Existing per-request verification, second launch | 12.743, 12.181 s | 12.462 s |
+
+The pooled medians were 12.488 s for the existing path and 13.426 s for the prototype, about
+7.5% slower for the prototype. llama.cpp's separate three-round median was 8.528 s. Dmitri
+reported using the PC briefly during this test, and the overlap is unknown. Treat these timings
+as provisional. No speculative-sharing change is retained. A quiet-machine A/B is needed before
+concluding that this approach is slower. Reproduction would require rebuilding the removed
+prototype; `run-gdn-comparison.py --speculative` reproduces the current non-shared baseline.
+
 ### Speculation enabled comparison
 
 The same two-request HTTP driver was run with Stingray automatic drafting enabled and llama.cpp
