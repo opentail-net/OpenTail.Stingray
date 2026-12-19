@@ -47,4 +47,33 @@ public sealed class DiaRealWeightsTests
         float peak = result.Samples.Max(s => MathF.Abs(s));
         Assert.True(peak > 0.01f, $"silent output (peak {peak})");
     }
+
+    /// <summary>
+    /// The model card's two-speaker dialogue (the form Dia is trained on). A one-line prompt gave non-speech in the reference
+    /// too (2026-12-19), so this is the text to judge intelligibility by. Writes the clip to the temp folder (or
+    /// STINGRAY_TEST_DIA_WAV) for a Whisper check.
+    /// </summary>
+    [Fact]
+    public void Generate_ModelCardDialogue_WritesClip()
+    {
+        string? dir = ModelDirectory();
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_DIA_REAL") == "1", "set STINGRAY_RUN_DIA_REAL=1 to run the real Dia network (several minutes).");
+        Assert.SkipUnless(dir is not null, "Dia checkpoint folder not found (set STINGRAY_TEST_DIA_DIR).");
+        string? dac = DacFile();
+        Assert.SkipUnless(dac is not null, "DAC decoder file not found (set STINGRAY_TEST_DAC_FILE).");
+
+        using DiaPipeline pipeline = DiaPipeline.Load(dir!, dac!);
+        pipeline.MaxTokens = 1100;
+        string wav = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_WAV") ?? Path.Combine(Path.GetTempPath(), "dia-dialogue.wav");
+        AudioGenerationResult result = pipeline.Generate(new AudioGenerationRequest
+        {
+            Text = "[S1] Dia is an open weights text to dialogue model. [S2] You get full control over scripts and voices. " +
+                   "[S1] Wow. Amazing. (laughs) [S2] Try it now on Git hub or Hugging Face.",
+            Seed = 1,
+            OutputPath = wav,
+        });
+        Console.WriteLine($"[DIA-DIALOGUE] samples={result.Samples.Length} seconds={result.Samples.Length / (double)DiaPipeline.SampleRate:F2} wav={wav}");
+        Assert.True(result.Samples.Length > DiaPipeline.SampleRate, $"only {result.Samples.Length} samples");
+        Assert.All(result.Samples, s => Assert.True(float.IsFinite(s)));
+    }
 }
