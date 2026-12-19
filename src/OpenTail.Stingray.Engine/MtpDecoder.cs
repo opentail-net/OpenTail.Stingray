@@ -123,6 +123,13 @@ public sealed class MtpDecoder
         _savedHidden = [];
     }
 
+    /// <summary>The stop token that ended the last <see cref="Decode"/> call (not emitted), or -1 when it ended for another reason
+    /// (the token budget). The caches then sit at <see cref="NextPosition"/>, where that stop token would go.</summary>
+    public int StopToken { get; private set; } = -1;
+
+    /// <summary>Position of the next token: every emitted token is in the caches below it.</summary>
+    public int NextPosition => _nextPos;
+
     /// <summary>Number of MTP drafts emitted as accepted tokens.</summary>
     public long TotalDraftsAccepted => _totalDraftsAccepted;
 
@@ -236,6 +243,7 @@ public sealed class MtpDecoder
                        SamplingParams? sampling = null,
                        Random? rng = null)
     {
+        StopToken = -1;
         if (sampling is { Temperature: > 0f })
         {
             if (sampling.HasHistoryPenalty)
@@ -293,7 +301,7 @@ public sealed class MtpDecoder
         {
             ct.ThrowIfCancellationRequested();
             int t = NextSampled(sp, rng);
-            if (IsStop(t, stopTokenIds)) return;
+            if (IsStop(t, stopTokenIds)) { StopToken = t; return; }
             emitToken(t); generated++;
             if (generated >= maxTokens) return;
             int P = _nextPos;
@@ -318,7 +326,7 @@ public sealed class MtpDecoder
             int remaining = maxTokens - generated;
 
             int t1 = _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
-            if (IsStop(t1, stopTokenIds)) return;
+            if (IsStop(t1, stopTokenIds)) { StopToken = t1; return; }
             emitToken(t1); generated++;
             if (generated >= maxTokens) return;
 
@@ -350,6 +358,7 @@ public sealed class MtpDecoder
 
             if (IsStop(t2, stopTokenIds))
             {
+                StopToken = t2;
                 // Don't emit the stop, but DO sync the main pass's hidden +
                 // logits so a follow-up call resumes from a consistent state.
                 _fwd.LastHidden.CopyTo(_savedHidden);
@@ -436,7 +445,7 @@ public sealed class MtpDecoder
             if (pMin >= 1.0f && _specCommitted && !_specOn)
             {
                 int tp = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
-                if (IsStop(tp, stopTokenIds)) return;
+                if (IsStop(tp, stopTokenIds)) { StopToken = tp; return; }
                 emitToken(tp); generated++;
                 if (generated >= maxTokens) return;
                 ReadOnlySpan<float> lg = _fwd.Forward(tp, P);
@@ -466,7 +475,7 @@ public sealed class MtpDecoder
             // ── Token 1: argmax of last main logits (greedy correctness), or in sampled mode the pending correction or a
             //    draw from them (distributed exactly as plain sampling) ──
             int t1 = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
-            if (IsStop(t1, stopTokenIds)) return;
+            if (IsStop(t1, stopTokenIds)) { StopToken = t1; return; }
             emitToken(t1); generated++;
 
             // ── MTP draft chain: kEff−1 proposals ─────────────────────
@@ -547,7 +556,7 @@ public sealed class MtpDecoder
                         : AcceptDraft(tokens[i], target, batch![i - 1], pMin, out _);
                 }
                 if (!accept) break;
-                if (IsStop(tokens[i], stopTokenIds)) { stopHit = true; break; }
+                if (IsStop(tokens[i], stopTokenIds)) { stopHit = true; StopToken = tokens[i]; break; }
                 a++;
             }
             _totalDraftsAccepted += a;

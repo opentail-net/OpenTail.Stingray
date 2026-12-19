@@ -497,6 +497,25 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
         pos += Math.Max(nx, ny);
     }
 
+    /// <summary>
+    /// MTP with a thinking budget (qwen4exp, 2026-12-19): allowed when the prompt itself opens the thinking block (the
+    /// template primes the open marker), so the budget is counted from the first generated token and the engine can stop the
+    /// decoder exactly at the budget and feed the close marker. A budget with the block opened later by the model stays on the
+    /// plain loop.
+    /// </summary>
+    private bool MtpThinkingBudgetOk(SamplingParams sp, int[] promptTokens, int thinkId, int endThinkId)
+    {
+        if (sp.MaxThinkingTokens <= 0 || sp.ThinkingDisabled || _fwd is not Qwen4ExpForwardPass || thinkId < 0 || endThinkId < 0)
+            return false;
+        bool inThinking = false;
+        foreach (int t in promptTokens)
+        {
+            if (t == thinkId) inThinking = true;
+            else if (t == endThinkId) inThinking = false;
+        }
+        return inThinking;
+    }
+
     private static int CountTokens(int[] tokens, int id)
     {
         int n = 0;
@@ -1061,7 +1080,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 throw new InvalidOperationException(
                                     "SamplingParams.SpecType=Mtp requires sampling without history penalties. Greedy decoding is " +
                                     "argmax-matched; Temperature > 0 uses distribution-exact speculative sampling, which has no penalties.");
-                            if (!mtpReasoningOk)
+                            if (!(mtpReasoningOk || MtpThinkingBudgetOk(sp, tokens, thinkId, endThinkId)))
                                 throw new InvalidOperationException(
                                     "SamplingParams.SpecType=Mtp is incompatible with reasoning mode here (a thinking budget, or a model " +
                                     "other than qwen4exp). Pass --no-thinking (or render the chat template with enable_thinking=false).");
@@ -1082,7 +1101,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 && !mtpEnvDisabled
                                 && (sp.Temperature <= 0f || _fwd is Qwen4ExpForwardPass)
                                 && !sp.HasHistoryPenalty
-                                && mtpReasoningOk;
+                                && (mtpReasoningOk || MtpThinkingBudgetOk(sp, tokens, thinkId, endThinkId));
                             break;
                     }
                     // Image input (#253) splices precomputed embeddings during prefill; neither
@@ -1434,7 +1453,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 else if (pt == endThinkId) mtpInThinking = false;
                             }
 
-                        mtpDec.Decode(sp.MaxNewTokens, stopIds.AsSpan(), tok =>
+                        void MtpEmit(int tok)
                         {
                             if (ttftMs < 0) { ttftMs = swReq.ElapsedMilliseconds; firstTokenTicks = Stopwatch.GetTimestamp(); }
                             decodeTokens++;
@@ -1471,8 +1490,36 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             if (chunk.Length > 0)
                                 channel.Writer.TryWrite(
                                     new GenerateChunk(GenerateChunkKind.Text, chunk));
-                        }, pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct,
-                           sampling: sp.Temperature > 0f ? sp : null, rng: rng);
+                        }
+
+                        SamplingParams? mtpSampling = sp.Temperature > 0f ? sp : null;
+                        if (sp.MaxThinkingTokens > 0 && mtpRouteThinking && mtpInThinking)
+                        {
+                            // Thinking budget (the prompt opened the thinking block): phase 1 decodes at most the budget with the
+                            // close marker as a stop, so it ends exactly where the plain loop would force the close, or earlier
+                            // when the model closes it itself. The close is then fed by hand (trunk forward plus the MTP head's
+                            // cache entry) and phase 2 decodes the answer.
+                            mtpDec.Decode(Math.Min(sp.MaxThinkingTokens, sp.MaxNewTokens), stopIds.Add(endThinkId).AsSpan(), MtpEmit,
+                                pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct, sampling: mtpSampling, rng: rng);
+                            bool realStop = mtpDec.StopToken >= 0 && stopIds.Contains(mtpDec.StopToken);
+                            if (!realStop && decodeTokens < sp.MaxNewTokens && !ct.IsCancellationRequested)
+                            {
+                                int closePos = mtpDec.NextPosition;
+                                float[] hPrev = _fwd.HiddenAt(closePos - 1).ToArray();
+                                MtpEmit(endThinkId);
+                                ReadOnlySpan<float> afterClose = _fwd.Forward(endThinkId, closePos);
+                                float[] afterCloseLogits = afterClose.ToArray();
+                                _fwd.MtpAdvanceCache(endThinkId, closePos, hPrev);
+                                mtpDec.Initialize(closePos + 1, afterCloseLogits);
+                                mtpDec.Decode(sp.MaxNewTokens - decodeTokens, stopIds.AsSpan(), MtpEmit,
+                                    pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct, sampling: mtpSampling, rng: rng);
+                            }
+                        }
+                        else
+                        {
+                            mtpDec.Decode(sp.MaxNewTokens, stopIds.AsSpan(), MtpEmit, pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct,
+                                sampling: mtpSampling, rng: rng);
+                        }
 
                         var textFlushMtp = textDecMtp.Flush();
                         if (textFlushMtp.Length > 0)

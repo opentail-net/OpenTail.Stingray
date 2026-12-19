@@ -221,6 +221,13 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   prompt and a short answer plain decode stays ahead; break-even at this length is about 200 generated tokens. A
   two-turn server chat with MTP on reused the first turn (`cached_tokens` 30) and answered correctly.
 
+- [x] B9 (2026-12-19) MTP with a thinking budget (qwen4exp; the prompt opens the thinking block, as the chat template
+  does): phase 1 decodes at most the budget with the close marker as an extra stop (`MtpDecoder.StopToken`,
+  `NextPosition`), then the engine feeds the close marker (trunk forward and the head's cache entry) and phase 2 decodes
+  the answer. This covers Anthropic-style requests with `thinking.budget_tokens`, which stayed on the plain loop before.
+  `Qwen4ExpMtpThinkingEngineTests.GreedyMtp_WithThinkingBudget_ClosesWhereThePlainLoopDoes` (budget 10: Thinking and
+  Text equal to plain decode, answer "391"; mutation-checked by skipping the forced close).
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).
