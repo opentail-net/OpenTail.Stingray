@@ -3003,7 +3003,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     private int[] _batchTokens = Array.Empty<int>();
 
     /// <summary>Cap on one verify block; each block takes a full state snapshot, so the cap keeps that cost bounded.</summary>
-    public int MaxBatchVerifyTokens => 8;
+    public int MaxBatchVerifyTokens => 16;
 
     /// <summary>
     /// Opts into the replay form when the chunk path cannot run (it was slower than the sequential MTP path on this CPU:

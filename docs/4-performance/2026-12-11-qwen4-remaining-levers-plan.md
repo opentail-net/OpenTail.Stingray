@@ -237,6 +237,14 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   one method renamed 12.6/12.7 -> 22.1/22.0 (213 of 213 copied tokens accepted); quote the dated sentences of a note
   12.9/13.2 -> 16.6/16.4 (65 of 90); prose 11.7/11.5 -> 11.8/11.7; new code 12.3/13.2 -> 13.1/13.1.
   Verify cost: 142 ms for a 2-token block, 283 ms for an (almost always) 8-token block.
+- [x] B11 (2026-12-19) Verify limit 8 -> 16 tokens for long copies: after three full acceptances in a row at 6 copied tokens,
+  a step tries 14. The code edit: 43 -> 27 passes, 19.5/20.1 -> 22.8/21.4 tok/s; the quoting prompt takes exactly the same
+  37 passes as before. Private memory peak 1.70 -> 1.97 GB on the long copy (rollback copies per position), unchanged on the
+  other. With a trigger of two acceptances the quoting prompt lost about 3% (3 rounds), so three.
+- Tried 2026-12-19, not kept: confident depth. With one draft per step, go on to three (a 4-token verify) when the head's top
+  probability is at least 0.80 after the first and second draft. 3 rounds interleaved, text identical: JSON 13.2/13.4/13.3
+  -> 13.9/14.1/13.0, new code 12.8/12.8/11.8 -> 11.8/12.6/11.6. Block cost on the code prompt: 2 tokens 136 ms, 3 tokens
+  176 ms, 4 tokens 196 ms; the extra drafts (about 5 ms each, many discarded) use up the gain.
 
 ## C. Long-context decode
 

@@ -109,7 +109,8 @@ public sealed class MtpDecoder
     // head's own draft (or, once the probe has switched the head off, on the match alone).
     private PromptLookupDraft? _copy;
     private int _copyLength = CopyLengthStart;   // copied tokens tried per step: grows when all are accepted, shrinks when few are
-    private const int CopyLengthStart = 3, CopyLengthMin = 2, CopyNgramMin = 4, CopyNgramMax = 8;
+    private int _copyRuns;                       // steps in a row whose copied tokens were all accepted at CopyLengthUsual
+    private const int CopyLengthStart = 3, CopyLengthMin = 2, CopyLengthUsual = 6, CopyNgramMin = 4, CopyNgramMax = 8;
 
     /// <summary>Tokens drafted by copying from the context, and how many of them were accepted.</summary>
     public long CopyDrafted { get; private set; }
@@ -127,6 +128,7 @@ public sealed class MtpDecoder
         _copy = new PromptLookupDraft(CopyNgramMax, CopyNgramMin);
         _copy.Reset(context);
         _copyLength = CopyLengthStart;
+        _copyRuns = 0;
     }
 
     /// <summary>Whether copy drafting is on for this pass: qwen4exp, unless <c>STINGRAY_Q4E_MTP_COPY=0</c>.</summary>
@@ -638,8 +640,20 @@ public sealed class MtpDecoder
                 int copyAccepted = Math.Max(0, a - headDrafts);
                 CopyDrafted += copyDrafts;
                 CopyAccepted += copyAccepted;
-                if (copyAccepted == copyDrafts) _copyLength = Math.Min(_copyLength * 2, Math.Max(CopyLengthMin, _fwd.MaxBatchVerifyTokens - 2));
-                else if (copyAccepted * 2 < copyDrafts) _copyLength = Math.Max(CopyLengthMin, _copyLength / 2);
+                // Up to CopyLengthUsual at once; the longest blocks only after several full acceptances in a row, since a miss there
+                // wastes most of the block.
+                int longest = Math.Max(CopyLengthMin, _fwd.MaxBatchVerifyTokens - 2);
+                if (copyAccepted == copyDrafts)
+                {
+                    if (_copyLength < CopyLengthUsual) _copyLength = Math.Min(_copyLength * 2, Math.Min(CopyLengthUsual, longest));
+                    else if (++_copyRuns >= 3) _copyLength = longest;
+                }
+                else
+                {
+                    _copyRuns = 0;
+                    _copyLength = copyAccepted * 2 < copyDrafts
+                        ? Math.Max(CopyLengthMin, Math.Min(_copyLength, CopyLengthUsual) / 2) : Math.Min(_copyLength, CopyLengthUsual);
+                }
             }
 
             // The probe judges the head's own drafts only.

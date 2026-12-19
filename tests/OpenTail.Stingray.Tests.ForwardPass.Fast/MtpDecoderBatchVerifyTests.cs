@@ -464,4 +464,15 @@ public sealed class MtpDecoderBatchVerifyTests
         Assert.InRange(counts[1] / (double)transitions, pNext - 0.010, pNext + 0.010);
         Assert.True(tv < 0.02, $"total variation {tv:F4} from plain sampling");
     }
+
+    /// <summary>With a 16-token limit, the longest blocks come only after three full acceptances in a row at the usual length.</summary>
+    [Fact]
+    public void CopyDrafts_LongestBlocks_OnlyAfterARunOfFullAcceptances()
+    {
+        var pass = new ScriptedMtpPass(10) { MaxBatch = 16 };
+        var (emitted, _) = DecodeWithCopies(pass, [.. TargetChain(0, 48)], 0, 80);
+        Assert.Equal(TargetChain(0, 80), emitted);
+        // Head draft and 3 copied tokens, then 6 copied (three times), then 14.
+        Assert.Equal([5, 8, 8, 8, 16], pass.BatchVerifyKs.Where(k => k > 2).Take(5));
+    }
 }
