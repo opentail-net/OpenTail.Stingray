@@ -108,12 +108,19 @@ CLI, the one-sentence check: 3.75 s of audio in about 35 s (real-time factor 9.3
 
 ### Open findings
 
-- **Shared kernel: `SimdKernels.MatVecF32` gives wrong, nondeterministic results with more than one thread.** Bark's decode, which
-  makes many small calls per step, reproduced it: with the parallel mat-vec the semantic golden moved to a logit difference of 1.7,
-  then 3.1, then NaN between identical runs, and the process sometimes crashed in a worker with an access violation. With
-  `STINGRAY_CPU_THREADS=1` the results were stable (3 runs, the same numbers as the reference). Bark no longer calls that path
-  (item 4 above). The root cause in the kernel is not located. Other engines that call `MatVecF32` may be affected; the owner should
-  decide whether to fix it.
+- **Shared kernel: `SimdKernels.MatVecF32` gives wrong or NaN results with more than one thread, under Bark's decode (2026-12-19 hunt).**
+  Reproduction: point `Bark/BarkGpt.cs` `Project` at `DenseKernels.LinearBatchedNoBias` (the single-row path into `MatVecF32`), then run
+  `BarkReferenceGoldenTests`. Six of six runs were wrong or NaN. With `STINGRAY_CPU_THREADS=1` the results were stable.
+  Localized: the same chunk code run in sequence on the caller thread is correct (3 of 3). A managed parallel split of the same rows is
+  correct (3 of 3). The failure needs the pointer-based AVX chunks running on `Parallel.For` workers.
+  Ruled out: the pins (the arrays stay where `fixed` put them: 0 broken pins in failing runs); garbage collection and allocation churn
+  (no failure in isolated repros: 10,000 calls, and a 1.7 GB live heap); the liveness of the pinned pointers (keeping them live changed
+  nothing); the workers' floating-point state (denormals survive on every worker); shared mutable statics in the path; the closure
+  capturing raw pointers (passing them in a struct array changed nothing). Also, one moved-array observation earlier was taken before the pin,
+  so it does not show a moved pinned array.
+  Not identified: the mechanism inside the pointer path on workers. The isolated repros in `DenseKernels` on Bark's shapes passed, so the
+  failure needs Bark's call sequence. Other engines that call `MatVecF32` may be affected; the owner decides on the fix.
+
 - Three access violations in `PackedSgemmF32.RunTile` were seen while the temporary packed matrices were freed by the finalizer
   (before item 2's explicit disposal). None has been seen since (8 runs). Not proven to be the same cause.
 
