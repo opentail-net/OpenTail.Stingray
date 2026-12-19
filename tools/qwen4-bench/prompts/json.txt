@@ -1,0 +1,1 @@
+Return a JSON array of 8 employee records with the fields id, name, role, email, salary and active. Output only the JSON.

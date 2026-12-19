@@ -1499,7 +1499,8 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // ~1.6%/token overhead — only paid on MTP-enabled runs.
                         // A state saved during a prefill holds less of the head's cache than of the trunk's (the head replays
                         // the prompt after the trunk has read all of it), so the replay starts where the head's cache ends.
-                        if (suffixTokens.Length > 0)
+                        if (!MtpDecoder.HeadCanFollow(_fwd, tokens.Length)) mtpDec.DecodeWithoutHead();
+                        else if (suffixTokens.Length > 0)
                             PrefillMtpChunked(tokens, _fwd is IConversationStateHost headHost ? Math.Min(prefixLen, headHost.MtpCacheLength) : prefixLen,
                                 tokens.Length, ct);
 
@@ -1569,13 +1570,15 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             if (!realStop && decodeTokens < sp.MaxNewTokens && !ct.IsCancellationRequested)
                             {
                                 int closePos = mtpDec.NextPosition;
+                                bool headCanFollow = MtpDecoder.HeadCanFollow(_fwd, closePos + 1);
                                 float[] hPrev = _fwd.HiddenAt(closePos - 1).ToArray();
                                 MtpEmit(endThinkId);
                                 mtpDec.NoteToken(endThinkId);
                                 ReadOnlySpan<float> afterClose = _fwd.Forward(endThinkId, closePos);
                                 float[] afterCloseLogits = afterClose.ToArray();
-                                _fwd.MtpAdvanceCache(endThinkId, closePos, hPrev);
+                                if (headCanFollow) _fwd.MtpAdvanceCache(endThinkId, closePos, hPrev);
                                 mtpDec.Initialize(closePos + 1, afterCloseLogits);
+                                if (!headCanFollow) mtpDec.DecodeWithoutHead();
                                 mtpDec.Decode(sp.MaxNewTokens - decodeTokens, stopIds.AsSpan(), MtpEmit,
                                     pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct, sampling: mtpSampling, rng: rng);
                             }

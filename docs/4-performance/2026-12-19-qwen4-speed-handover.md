@@ -1,0 +1,144 @@
+# Qwen4-35B-A3B speed: everything tried so far (handover, 2026-12-19)
+
+Written at the owner's request for whoever works on this next, so nothing is tried twice by accident. It summarises two
+plans that hold the full numbers: [2026-12-10-qwen4-cpu-performance-plan.md](2026-12-10-qwen4-cpu-performance-plan.md)
+(called P1 below) and [2026-12-11-qwen4-remaining-levers-plan.md](2026-12-11-qwen4-remaining-levers-plan.md) (P2, with its
+item letters). Add new results to P2 and one line here.
+
+## The setup
+
+- Model: bartowski Qwen4-35B-A3B Q4_K_M (`qwen4exp`), `C:\_models\qwen4-bartowski\` (a junction to E: since 2026-12-19).
+  40 layers (30 gated-delta-net, 10 sparse attention), 256 experts with 8 active plus 1 shared, hyper-connections, and an
+  MTP draft head in the file (block 40: not a trunk layer).
+- Machine: Ryzen 7 5700G (8 cores, AVX2, no AVX-512, no VNNI), 64 GB RAM, no discrete GPU. Use `-t 12`.
+- Code: `src/OpenTail.Stingray.Engine/Qwen4ExpForwardPass.cs` (forward pass), `MtpDecoder.cs` (drafting),
+  `ConversationBank.cs` and `InferenceEngine.cs` (reuse), `src/OpenTail.Stingray.Cpu/MultiTokenMatVec.cs` (batched kernels).
+
+## Against llama.cpp (2026-12-19, one round)
+
+Both servers, the same five chat requests (59 to 748 prompt tokens, up to 300 written), temperature 0, thinking off, `-t 12`,
+wall time per request. llama.cpp is the local CPU build of commit 3a4d304.
+
+| | Prose | New code | JSON | Edit | Quote | Total |
+|---|---|---|---|---|---|---|
+| llama.cpp, default | 32.0 s | 38.4 | 34.3 | 52.2 | 19.9 | 176.8 |
+| `--spec-type draft-mtp --spec-draft-n-max 1` | 31.2 | 28.3 | 30.5 | 44.1 | 17.9 | 152.0 |
+| `--spec-type ngram-simple,draft-mtp --spec-draft-n-max 1` | 26.7 | 23.2 | 24.8 | 24.6 | 20.7 | 120.0 |
+| Stingray, defaults | 29.5 | 24.7 | 22.5 | 26.8 | 12.4 | 115.9 |
+
+So level with llama.cpp at its best, and well ahead of its defaults. The three modes of llama.cpp and ours do not all write the same
+text, so single columns can differ for that reason. The PC was in light use during the first llama.cpp row. llama.cpp's writing
+speed on the edit was 28.8 tok/s with copies of up to 48 tokens; ours stop at 14.
+
+## Where the time goes
+
+Writing one token reads about 3.15 GB of weights. This machine delivers roughly 30 to 38 GB/s, so plain writing cannot go
+much past 10 to 11 tok/s whatever the kernels do. Last per-token profile, in ms: GDN 28.6, routed experts 26.1 (21.6 after
+E1), HC mix 12.3, logits 10.7, sparse attention 8.6, shared expert 3.9, PLE 2.6. GDN and logits are at the memory floor.
+Experts (floor about 19.5) and HC mix (floor about 9) are slightly above it.
+
+Reading a prompt is different: it is limited by arithmetic in the kernels, not by memory.
+
+## What worked
+
+| Change | Effect | Where |
+|---|---|---|
+| HC mix on the stored weights, rows split over threads | decode 6.2 -> 8.1 tok/s; also closed an accuracy gap | P1 |
+| Layer-major prefill: whole chunks through batched kernels | prompt reading 7.8 -> 15.9, later 47 to 53 tok/s | P1 |
+| Recurrence, attention, HC, router and expert work over tokens in parallel; pooled buffers | 620-token prompt 31 -> 47.5 | P1 |
+| Exact threshold selection for the sparse attention, in parallel | 33k-token prompt 25.8 -> 45.0 tok/s | P1 |
+| Parallel pool scoring in decode at long context | decode at 33k 7.3 -> 8.1 | P2 C1 |
+| Quantizing each distinct input once in `MatVecMany` | experts 24 -> 21.6 ms per token | P2 E1 |
+| MTP drafting made cheap: batched verify, cache-only head steps, reduced draft vocabulary, two-token row passes | 9.1-9.5 -> 11-13 tok/s | P2 B1 to B8 |
+| MTP with sampling and with thinking (with or without a budget) | same gain outside greedy | P2 B5, B6, B9 |
+| Copy drafting: continue from where the same text occurred in the context | editing 12.6 -> 22, quoting 13 -> 16.5 tok/s | P2 B10 |
+| Blocks of 16 for long copies | editing a further 6 to 17% | P2 B11 |
+| Conversation bank: several chats and shared system prompts kept ready | two alternating chats 74 -> 22 s | P2 G |
+
+The last four are from 2026-12-19. The pattern of the whole effort: once kernels were near the memory limit, the gains came
+from producing more tokens per pass and from not reading anything twice.
+
+## What was tried and did not help
+
+Do not repeat these without a new idea; each was measured.
+
+| Tried | Result | Where |
+|---|---|---|
+| All experts' matrices in one dispatch instead of 24 per layer | no change; decode is not dispatch-bound | P1 |
+| Spinning thread pool (`STINGRAY_CPU_POOL=spin`), twice | within noise, slower prompt reading | P1 |
+| ggml's Q8_K activation for Q4_K (`STINGRAY_Q4E_Q4K_Q8K=1`) | no speed gain in the model, different numbers; left as a switch | P1, P2 A |
+| Q8_0 kernel with 2 rows x 4 tokens sharing loads | inside the run-to-run spread; per-output arithmetic is the limit without VNNI | P1 |
+| ggml's loop order (16 x 16 tiles) | slower: 95 against 160 G multiply-adds/s | P1 |
+| Splitting small matrices into more token groups | unchanged | P1 |
+| Shared expert gate and up in one call, decode and verify | no change | P1, P2 B2b |
+| Expert scheduling by size in 16/32/64-token slices | no change at any size | P2 A4 |
+| Smaller row blocks for verify blocks | no change | P2 B2b |
+| Two MTP drafts per step | slower on every prompt: a 3-token verify costs 176 ms, 2 tokens 136, 4 tokens 196 | P2 B3 |
+| Three drafts when the head is confident (probability 0.80 or more, twice) | JSON +3%, new code -3% | P2 B11 |
+| 16-token copies after only two full acceptances | 3% slower on quoting; three is the setting | P2 B11 |
+| Threads 14 or 16 instead of 12; prefill chunk 1024 instead of 512 | no change worth having | P2 F |
+| Reusing the attention mask and score buffers | fewer allocations, no speed change at 4k tokens | P2 C3 |
+
+Ruled out by the owner: OpenBLAS (never), copying expert weights to RAM a second time. Not measured as useful here: Vulkan on
+the integrated GPU, which shares the same memory.
+
+## What is left, with the gain I would expect
+
+Expectations are estimates from the profile, not measurements.
+
+1. **Drafting in the batching engine.** `ContinuousBatchingEngine` has no MTP or copy drafting, so parallel requests decode at
+   plain speed. Largest remaining gain for more than one user; also the largest job.
+2. **Compact attention for long context** (`STINGRAY_Q4E_QSA_COMPACT=1`, built, off). One run at 33k: prompt 43.5 -> 49.6,
+   decode 8.2 -> 8.5 tok/s; perplexity at 8k +0.09%. Needs two or three more long texts before it can be the default.
+3. **Prompt reading, small pieces** (P2 D1 to D4, A2, A3): router, shared expert, HC mix, PLE, a small-batch Q4_K tile. The gap
+   to llama.cpp at 620 tokens is about 10 to 13%, and these together are most of it.
+4. **Repacked Q4_K expert gates** (P2 A5): parked by the owner. About a third of the expert arithmetic in prompt reading.
+   Changes the numbers and needs a second copy of those weights or private pages.
+5. **Longer copy blocks** (cheap to try): llama.cpp verifies up to 48 copied tokens at once and is faster than us on the edit.
+   `Qwen4ExpForwardPass.MaxBatchVerifyTokens` is 16; each position in a block keeps a rollback copy, about 35 MB each.
+6. **The draft head past 8,192 tokens**: it needs the trunk's hidden state of every prompt position, kept only up to
+   `STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS`. Longer prompts decode without the head (copy drafting still works). Replaying the
+   head chunk by chunk during the prefill would remove the limit without keeping the history.
+7. **Plain decode**: experts and HC mix are about 5 ms per token above the memory floor together, so 5% at most.
+
+Ideas nobody has tried: a smaller quantization of only the tensors that decode reads in full every token (GDN is Q8_0, about 1 GB
+per token, and the output matrix Q8_0, 0.5 GB), which trades accuracy for speed and needs a perplexity check; and longer copy
+drafts from text outside the conversation, such as the documents of a collection.
+
+## How to measure without fooling yourself
+
+- **Compare builds interleaved** (A, B, A, B), at least two or three rounds. The machine drifts about 10% over a day, and a busy
+  PC can move one run by 15% or more. Throw away the first run after the model has been out of memory.
+- **The text must not change.** Every default-on change so far is bit-identical: compare a hash of the output between builds.
+  Anything that changes numbers goes behind a switch, off, with a perplexity figure beside it (Stingray 4.7136, llama.cpp
+  4.7031 on the reference text, P1).
+- `STINGRAY_Q4E_PROFILE=1` prints the time per stage. `STINGRAY_TRACE_MTP=1` prints every draft block and a summary: count the
+  blocks, since that number does not depend on how busy the machine is.
+- `tools/kernel-bench-cs` times kernels alone, on the real weights with `MT_GGUF`. A faster kernel there often changes nothing
+  in the model.
+- `tools/qwen4-bench/compare.ps1` sends the prompts behind the tables here to a running server, ours or llama-server, and with
+  `-Conversations` the two alternating chats.
+- Same prompt on both sides when comparing with llama.cpp: check the token counts first. Three false gaps came from different
+  input.
+- Keep prompts of different kinds: prose, new code, JSON, editing and quoting react differently to drafting.
+
+## Traps already paid for
+
+- The in-file MTP block must not run as a 41st trunk layer (perplexity went to 13.7).
+- Recurrent state cannot be rolled back: going back needs a saved copy at exactly that position.
+- A saved position taken during a prefill holds less of the draft head's cache than of the trunk's; the head replays from where
+  its own cache ends.
+- Qwen4's template writes two system messages, the first a one-line reasoning effort, so "the first message" is not the system
+  prompt.
+- Prompts past the draft head's history limit failed after reading the whole prompt, from the morning MTP became the default until
+  the same evening (2026-12-19). Nothing caught it because the server's default context equals the limit. Test past 8,192 tokens.
+- Deciding whether to use a draft by looking at the drawn token breaks exact sampling. Use the distribution only.
+- A method that pins memory and then runs a parallel loop must not be inlined (`NoInlining`), or results go wrong at random.
+- Every new `STINGRAY_*` variable must be registered in three places, or CI fails (see P2, contracts).
+
+## Tests that protect this
+
+`MtpDecoderBatchVerifyTests` (drafting rules and exact sampling), `MultiTokenMatVecTests` (kernels equal the single-token ones),
+`ConversationBankTests`; with the real model: `Qwen4ExpSpeculativeLosslessTests`, `Qwen4ExpBatchVerifyTests`,
+`Qwen4ExpMtpForwardTests`, `Qwen4ExpMtpThinkingEngineTests`, `Qwen4ExpConversationBankTests`. The real-model ones use the Qwen 3.8
+Flash Next checkpoint of the same architecture; the whole Core suite takes about 20 minutes.

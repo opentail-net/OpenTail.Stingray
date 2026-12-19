@@ -680,7 +680,8 @@ public sealed partial class RunCommand
         if (MtpDecoder.CopyDraftsByDefault(mtpFwd)) mtpDec.EnableCopyDrafts(promptTokens);
         // Populate the MTP KV cache for the full prompt. Cost: ~1.6%/token; only paid
         // on the MTP-enabled run.
-        mtpFwd.PrefillMtp(promptTokens, 0);
+        if (!MtpDecoder.HeadCanFollow(mtpFwd, promptTokens.Count)) mtpDec.DecodeWithoutHead();
+        else mtpFwd.PrefillMtp(promptTokens, 0);
 
         var streamDec = new Utf8StreamDecoder();
         bool inThinking = false;

@@ -1,0 +1,1 @@
+Explain in detail how a modern CPU executes instructions out of order, covering the reorder buffer, register renaming, reservation stations, and branch prediction.

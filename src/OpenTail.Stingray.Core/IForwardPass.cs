@@ -204,6 +204,12 @@ public interface IForwardPass : IDisposable, IThreadAffineBackend
     // but advances in lockstep (one position per forward).
 
     /// <summary>
+    /// Positions from this one on have no recorded trunk hidden, so the MTP head cannot draft there. Unlimited by default; a pass
+    /// that bounds its hidden history returns the bound, and decoding past it goes on without the head.
+    /// </summary>
+    int MtpHistoryLimit => int.MaxValue;
+
+    /// <summary>
     /// True when this pass has loaded an MTP / NEXTN head and can serve
     /// <see cref="MtpForward"/> calls.
     /// </summary>

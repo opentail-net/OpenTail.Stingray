@@ -1,0 +1,1 @@
+Write a C# class that implements an LRU cache with Get, Put and Count, with short comments.

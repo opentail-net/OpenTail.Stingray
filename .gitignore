@@ -449,6 +449,7 @@ tools/SpirvGen/bin/
 tools/SpirvGen/obj/
 !tools/kernel-bench/
 !tools/kernel-bench-cs/
+!tools/qwen4-bench/
 tools/kernel-bench-cs/bin/
 tools/kernel-bench-cs/obj/
 tmp/

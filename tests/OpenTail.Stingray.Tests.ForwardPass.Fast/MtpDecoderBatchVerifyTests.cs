@@ -69,12 +69,14 @@ public sealed class MtpDecoderBatchVerifyTests
         public bool HasMtpHead => true;
         public bool SupportsBatchVerify => BatchVerifySupported;
         public int MaxBatchVerifyTokens => MaxBatch;
+        public int HistoryLimit = int.MaxValue;
+        public int MtpHistoryLimit => HistoryLimit;
         public ReadOnlySpan<float> LastHidden => _lastHidden;
         public ReadOnlySpan<float> MtpLastHidden => _mtpSelfHidden;
 
         public ReadOnlySpan<float> HiddenAt(int position)
         {
-            if (position < 0 || position >= HistLen) return default;
+            if (position < 0 || position >= HistLen || position >= HistoryLimit) return default;
             return _hist.TryGetValue(position, out var h) ? h : default;
         }
 
@@ -474,5 +476,40 @@ public sealed class MtpDecoderBatchVerifyTests
         Assert.Equal(TargetChain(0, 80), emitted);
         // Head draft and 3 copied tokens, then 6 copied (three times), then 14.
         Assert.Equal([5, 8, 8, 8, 16], pass.BatchVerifyKs.Where(k => k > 2).Take(5));
+    }
+
+    // ── A bounded hidden history ──
+
+    /// <summary>Decoding runs past the positions whose hiddens the pass records: the head stops there, the text does not change.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HiddenHistoryLimit_ReachedWhileDecoding_GoesOnWithoutTheHead(bool copies)
+    {
+        var pass = new ScriptedMtpPass(10) { HistoryLimit = 40 };
+        var dec = new MtpDecoder(pass);
+        dec.Initialize(10, Logits(0));
+        if (copies) dec.EnableCopyDrafts([.. TargetChain(0, 32)]);
+        var emitted = new List<int>();
+        dec.Decode(80, [], emitted.Add, pMin: 1f, draftN: 1);
+        Assert.Equal(TargetChain(0, 80), emitted);
+        Assert.All(pass.MtpCalls, c => Assert.True(c.Pos < 40, $"the head was called at {c.Pos}"));
+        Assert.Equal(copies, dec.CopyAccepted > 40);
+    }
+
+    /// <summary>A prompt past the limit: the head is never called, copied text still drafts.</summary>
+    [Fact]
+    public void DecodeWithoutHead_StillDraftsByCopying()
+    {
+        var pass = new ScriptedMtpPass(100) { HistoryLimit = 40 };
+        var dec = new MtpDecoder(pass);
+        dec.Initialize(100, Logits(0));
+        dec.EnableCopyDrafts([.. TargetChain(0, 32)]);
+        dec.DecodeWithoutHead();
+        var emitted = new List<int>();
+        dec.Decode(50, [], emitted.Add, pMin: 1f, draftN: 1);
+        Assert.Equal(TargetChain(0, 50), emitted);
+        Assert.Empty(pass.MtpCalls);
+        Assert.True(dec.CopyAccepted > 30, $"copied {dec.CopyAccepted}/{dec.CopyDrafted}");
     }
 }

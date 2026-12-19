@@ -1784,6 +1784,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     /// <summary>Cap on recorded MTP trunk hiddens (each hcDim floats, ~32 KiB/token on Qwen4).</summary>
     public int MtpHistoryMaxTokens => _mtpHistoryMaxTokens;
 
+    /// <inheritdoc />
+    public int MtpHistoryLimit => _mtpHistoryMaxTokens;
+
     /// <summary>MTP trunk hiddens currently recorded.</summary>
     public int MtpHistoryCount => _mtpHistory.Count;
 

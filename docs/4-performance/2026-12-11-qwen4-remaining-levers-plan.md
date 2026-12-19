@@ -4,6 +4,8 @@ Owner request (2026-12-11): "make a plan for the remaining levers, so we know ho
 Model: bartowski Qwen4-35B-A3B Q4_K_M (`qwen4exp`), CPU, `-t 12`, Ryzen 7 5700G, AVX2. Reference: llama.cpp at
 `-t 12` (llama-server / llama-bench). History and finished work: [2026-12-10-qwen4-cpu-performance-plan.md](2026-12-10-qwen4-cpu-performance-plan.md).
 
+Summary of everything tried, for whoever continues: [2026-12-19-qwen4-speed-handover.md](2026-12-19-qwen4-speed-handover.md).
+
 ## Where we stand (measured 2026-12-11, CLI, quiet machine unless noted)
 
 | Case | Stingray | llama.cpp | Ratio |
@@ -245,6 +247,9 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   probability is at least 0.80 after the first and second draft. 3 rounds interleaved, text identical: JSON 13.2/13.4/13.3
   -> 13.9/14.1/13.0, new code 12.8/12.8/11.8 -> 11.8/12.6/11.6. Block cost on the code prompt: 2 tokens 136 ms, 3 tokens
   176 ms, 4 tokens 196 ms; the extra drafts (about 5 ms each, many discarded) use up the gain.
+- [x] B12 (2026-12-19) Prompts longer than the head's hidden history (8,192 tokens by default) failed with "PrefillMtp ... was not
+  recorded" after the whole prompt had been read, since Auto uses the head. Now the decoder runs without the head there, and when a
+  reply grows past the limit, with copy drafting still on (`IForwardPass.MtpHistoryLimit`, `MtpDecoder.DecodeWithoutHead`).
 
 ## C. Long-context decode
 
@@ -353,7 +358,8 @@ Times approximate (the owner used the PC during some runs); reuse counts are exa
   Two faults of the MTP path fixed with it: it did not keep the end of a reply (the plain path does), so since MTP became
   the default an agent's next turn read that reply again; and after resuming, the head replayed the prompt from the trunk's
   position instead of where its own cache ended (drafting only, never the output).
-- [ ] The same shared starts in the batching engine, whose entries are whole prompts and finished conversations.
+- [x] (2026-12-19) The same shared starts in the batching engine (`ContinuousBatchingEngine.FindSharedStarts`): a new conversation starts after the system
+  part it shares. `Qwen4ExpPrefixReuseTests.AnotherConversation_StartsAfterTheSharedSystemPrompt_AndMatchesColdRun` (real model).
 - [x] Cold sessions end to end for qwen4exp, by hand (2026-12-11): server with `EnableSessions` and a
   `SessionStorageDirectory`; turn 1 appends an 8,189-token document (168 s) and the turn is saved automatically (436 MB
   on disk); the server process is stopped and a new one started; turn 2 on the same session restores from disk and runs

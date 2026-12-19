@@ -135,6 +135,23 @@ public sealed class MtpDecoder
     public static bool CopyDraftsByDefault(IForwardPass fwd) =>
         fwd is Qwen4ExpForwardPass && Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_COPY") != "0";
 
+    /// <summary>
+    /// Whether the head can still draft at <paramref name="position"/>: a whole verify block from there must lie inside the pass's
+    /// hidden history (<see cref="IForwardPass.MtpHistoryLimit"/>). Always true for a pass without a limit.
+    /// </summary>
+    public static bool HeadCanFollow(IForwardPass fwd, int position) =>
+        fwd.MtpHistoryLimit == int.MaxValue || (long)position + fwd.MaxBatchVerifyTokens <= fwd.MtpHistoryLimit;
+
+    /// <summary>
+    /// Starts with the head off, for a prompt it could not follow (longer than <see cref="IForwardPass.MtpHistoryLimit"/>, so it was
+    /// not replayed): plain steps, with copy drafting if that is on. Call after <see cref="Initialize"/>.
+    /// </summary>
+    public void DecodeWithoutHead()
+    {
+        _specCommitted = true;
+        _specOn = false;
+    }
+
     /// <summary>Adds a token the caller fed itself to the context copy drafting matches against.</summary>
     public void NoteToken(int token) => _copy?.Append(token);
 
@@ -482,8 +499,11 @@ public sealed class MtpDecoder
             // draft/verify). Greedy-identical to the MTP path; just emits argmax(saved) and
             // advances one position via a single Forward. Keeps the saved-state contract
             // (saved logits predict _nextPos, _savedHidden = hidden at _nextPos-1).
-            bool headOff = pMin >= 1.0f && _specCommitted && !_specOn;
             int maxBlock = Math.Min(Math.Min(maxTokens - generated, _fwd.MaxBatchVerifyTokens), _fwd.MaxSeqLen - P);
+            // Past the pass's hidden history the head has nothing to draft from: off for the rest of the call, whatever pMin is.
+            bool pastHistory = !HeadCanFollow(_fwd, P);
+            if (pastHistory) DecodeWithoutHead();
+            bool headOff = (pMin >= 1.0f || pastHistory) && _specCommitted && !_specOn;
             if (headOff && (_copy is null || maxBlock < 1 + CopyLengthMin || !_fwd.SupportsBatchVerify))
             {
                 int tp = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
@@ -721,7 +741,7 @@ public sealed class MtpDecoder
             // Sampled mode: after a rejection the next certain token is the residual draw, not a fresh draw from batch[a]
             // (which predicts the same position). After an accepted stop draft nothing is pending.
             _pendingToken = sampled && !stopHit && a < kEff - 1 ? correction : -1;
-            HiddenAtChecked(newPos - 1).CopyTo(_savedHidden);
+            if (!headOff) HiddenAtChecked(newPos - 1).CopyTo(_savedHidden);
             _nextPos = newPos;
             if (stopHit) return;
         }
