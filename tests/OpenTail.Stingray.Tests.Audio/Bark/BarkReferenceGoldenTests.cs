@@ -17,16 +17,16 @@ public sealed class BarkReferenceGoldenTests
 
     private static string RefDir => Environment.GetEnvironmentVariable("STINGRAY_BARK_REF_DIR") ?? DefaultRefDir;
 
-    private static string CheckpointPath => Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+    internal static string CheckpointPath => Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
 
-    private static void SkipUnlessGolden(params string[] files)
+    internal static void SkipUnlessGolden(params string[] files)
     {
         foreach (string f in files)
             Assert.SkipUnless(File.Exists(Path.Combine(RefDir, f)), $"Bark reference golden '{f}' not found (set STINGRAY_BARK_REF_DIR).");
         Assert.SkipUnless(File.Exists(CheckpointPath), "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
     }
 
-    private static int[] ReadInts(string file)
+    internal static int[] ReadInts(string file)
     {
         byte[] b = File.ReadAllBytes(Path.Combine(RefDir, file));
         var v = new int[b.Length / 4];
@@ -34,7 +34,7 @@ public sealed class BarkReferenceGoldenTests
         return v;
     }
 
-    private static float[] ReadFloats(string file)
+    internal static float[] ReadFloats(string file)
     {
         byte[] b = File.ReadAllBytes(Path.Combine(RefDir, file));
         var v = new float[b.Length / 4];
@@ -42,7 +42,7 @@ public sealed class BarkReferenceGoldenTests
         return v;
     }
 
-    private static int ArgMax(ReadOnlySpan<float> v, int count)
+    internal static int ArgMax(ReadOnlySpan<float> v, int count)
     {
         int best = 0;
         for (int i = 1; i < count; i++) if (v[i] > v[best]) best = i;

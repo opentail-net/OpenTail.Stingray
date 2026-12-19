@@ -8,7 +8,8 @@ namespace OpenTail.Stingray.Audio.Bark;
 /// stages with the checkpoint's own sampling settings (generation_config.json), then the EnCodec 24 kHz decoder.
 /// Each stage follows the Hugging Face BarkModel.generate code step by step; the golden tests check the stages against a
 /// reference run on the reference's own tokens. Sampling uses a seeded <see cref="Random"/>, so a seed gives repeatable
-/// audio here, but not the same tokens as torch's sampler.
+/// audio here, but not the same tokens as torch's sampler. A speaker preset (<see cref="BarkVoicePreset"/>) conditions every
+/// stage on its history, as the reference's <c>history_prompt</c> does; without one the stages run unprompted.
 /// </summary>
 public sealed class BarkPipeline : ITextToSpeechPipeline
 {
@@ -35,6 +36,11 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     private const float CoarseTemperature = 0.7f;
     private const int CoarseTopK = 50;
     private const float FineTemperature = 0.5f;
+    private const int MaxFineHistory = 512;            // max_fine_history_length
+
+    // Coarse tokens per semantic token, and the semantic frames of history that fit the coarse window (as the reference computes them).
+    private static readonly double SemanticToCoarseRatio = CoarseRateHz / SemanticRateHz * CoarseCodebooks;
+    private static readonly int MaxSemanticHistory = (int)Math.Floor(CoarseHistory / SemanticToCoarseRatio);
 
     private readonly BertWordPieceTokenizer _tokenizer;
     private readonly BarkCausalGpt _semantic;
@@ -69,14 +75,17 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
             BarkCodec.Load(tensors));
     }
 
-    /// <summary>Speech for <paramref name="text"/> as mono float PCM at 24 kHz. The same seed gives the same audio.</summary>
-    public float[] Synthesize(string text, int seed)
+    /// <summary>
+    /// Speech for <paramref name="text"/> as mono float PCM at 24 kHz. The same seed gives the same audio. A <paramref name="voice"/>
+    /// (a speaker preset) conditions every stage on its history; null is the unprompted voice.
+    /// </summary>
+    public float[] Synthesize(string text, int seed, BarkVoicePreset? voice = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         var rng = new Random(seed);
-        int[] semantic = GenerateSemantic(text, rng);
-        int[] coarse = GenerateCoarse(semantic, rng);
-        int[][] fine = GenerateFine(coarse, rng);
+        int[] semantic = GenerateSemantic(text, rng, voice);
+        int[] coarse = GenerateCoarse(semantic, rng, voice);
+        int[][] fine = GenerateFine(coarse, rng, voice);
         return BarkCodec.Decode(_codec, fine);
     }
 
@@ -84,12 +93,17 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     public string Architecture => "Bark";
     public int DefaultSampleRate => BarkCodec.SampleRate;
 
+    /// <summary>
+    /// Generates speech. The request's <c>Voice</c> selects a speaker preset (<see cref="BarkVoicePreset.Resolve(string?)"/>):
+    /// a name under the folder in <c>STINGRAY_TTS_BARK_VOICES</c>. A voice that is not a preset is unprompted.
+    /// </summary>
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.Text))
             return new AudioGenerationResult([], BarkCodec.SampleRate);
-        var result = new AudioGenerationResult(Synthesize(request.Text, request.Seed ?? DefaultSeed), BarkCodec.SampleRate);
+        BarkVoicePreset? voice = BarkVoicePreset.Resolve(request.Voice);
+        var result = new AudioGenerationResult(Synthesize(request.Text, request.Seed ?? DefaultSeed, voice), BarkCodec.SampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
             result.SaveWav(request.OutputPath);
         return result;
@@ -103,8 +117,11 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     {
     }
 
-    /// <summary>Text to semantic tokens: the prompt is text and history embeddings summed per position, then the infer token.</summary>
-    internal int[] GenerateSemantic(string text, Random rng)
+    /// <summary>
+    /// Text to semantic tokens: the prompt is text and history embeddings summed per position, then the infer token.
+    /// The history is the voice's last 256 semantic tokens, or the pad id everywhere without a voice (as BarkSemanticModel.generate).
+    /// </summary>
+    internal int[] GenerateSemantic(string text, Random rng, BarkVoicePreset? voice = null)
     {
         List<int> ids = _tokenizer.EncodeIds(text);
         if (ids.Count > MaxTextTokens)
@@ -113,15 +130,13 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         for (int i = 0; i < MaxTextTokens; i++)
             positions[i] = i < ids.Count ? ids[i] + TextEncodingOffset : TextPadToken;
 
-        // Prompt: per position the text embedding plus the history embedding (the no-speaker pad block), then the infer token.
-        // One batched prefill, not a step per position.
+        // Prompt: per position the text embedding plus the history embedding, then the infer token. One batched prefill, not a step per position.
         const int D = BarkArchitecture.Hidden;
         var st = _semantic.NewState();
         float[] textEmb = _semantic.TokenEmbeddings(positions);
-        float[] history = _semantic.TokenEmbeddings([SemanticEosToken]);
+        float[] history = _semantic.TokenEmbeddings(SemanticHistoryTokens(voice));
         var prompt = new float[(MaxTextTokens + 1) * D];
-        for (int i = 0; i < MaxTextTokens; i++)
-            for (int j = 0; j < D; j++) prompt[i * D + j] = textEmb[i * D + j] + history[j];
+        for (int i = 0; i < MaxTextTokens * D; i++) prompt[i] = textEmb[i] + history[i];
         _semantic.TokenEmbeddings([SemanticInferToken]).CopyTo(prompt, MaxTextTokens * D);
         float[] logits = _semantic.Prefill(prompt, st);
         var output = new List<int>();
@@ -136,29 +151,29 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         return output.ToArray();
     }
 
-    /// <summary>Semantic to coarse tokens: sliding windows of 60 with up to 630 earlier coarse tokens as history.</summary>
-    internal int[] GenerateCoarse(int[] semantic, Random rng)
+    /// <summary>
+    /// Semantic to coarse tokens: sliding windows of 60 with up to 630 earlier coarse tokens as history. With a voice the semantic
+    /// history precedes the semantic tokens and the coarse history precedes the output, as in BarkCoarseModel.generate; only the
+    /// new coarse tokens are returned.
+    /// </summary>
+    internal int[] GenerateCoarse(int[] semantic, Random rng, BarkVoicePreset? voice = null)
     {
-        double ratio = CoarseRateHz / SemanticRateHz * CoarseCodebooks;   // coarse tokens per semantic token
-        int maxSemanticHistory = (int)Math.Floor(CoarseHistory / ratio);
-        var semanticMasked = semantic.Select(t => t == SemanticEosToken ? CoarseSemanticPad : t).ToArray();
+        int[] semanticMasked = MaskSemanticPad(semantic);
         int nonPad = semanticMasked.Count(t => t != CoarseSemanticPad);
-        int outLen = (int)Math.Round(Math.Floor(nonPad * ratio / CoarseCodebooks) * CoarseCodebooks, MidpointRounding.ToEven);
+        int outLen = (int)Math.Round(Math.Floor(nonPad * SemanticToCoarseRatio / CoarseCodebooks) * CoarseCodebooks, MidpointRounding.ToEven);
 
-        var coarse = new List<int>(outLen);
+        (int[] histSemantic, int[] histCoarse) = CoarseHistoryTokens(voice);
+        int[] semanticAll = [.. histSemantic, .. semanticMasked];
+        var coarse = new List<int>(histCoarse.Length + outLen);
+        coarse.AddRange(histCoarse);
         int total = 0;
         while (total < outLen)
         {
-            int semanticIdx = (int)Math.Round(total / ratio, MidpointRounding.ToEven);
-            var prompt = new List<int>(CoarseInputLength + 1 + CoarseHistory);
-            for (int i = Math.Max(0, semanticIdx - maxSemanticHistory); i < semanticMasked.Length && prompt.Count < CoarseInputLength; i++)
-                prompt.Add(semanticMasked[i]);
-            while (prompt.Count < CoarseInputLength) prompt.Add(CoarseSemanticPad);
-            prompt.Add(CoarseInferToken);
-            for (int i = Math.Max(0, coarse.Count - CoarseHistory); i < coarse.Count; i++) prompt.Add(coarse[i]);
+            int semanticIdx = histSemantic.Length + (int)Math.Round(total / SemanticToCoarseRatio, MidpointRounding.ToEven);
+            int[] prompt = CoarseWindowPrompt(semanticAll, semanticIdx, coarse);
 
             var st = _coarse.NewState();
-            float[] logits = _coarse.Prefill(_coarse.TokenEmbeddings(prompt.ToArray()), st);
+            float[] logits = _coarse.Prefill(_coarse.TokenEmbeddings(prompt), st);
 
             int n = Math.Min(CoarseWindow, outLen - total);
             for (int j = 0; j < n; j++)
@@ -173,40 +188,141 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
                 if (j + 1 < n) logits = _coarse.Step(token, st);
             }
         }
-        return coarse.ToArray();
+        return coarse.GetRange(histCoarse.Length, coarse.Count - histCoarse.Length).ToArray();
     }
 
-    /// <summary>Coarse to fine codes: one 1024-frame window, codebooks 2..7 sampled in order, each conditioned on the others.</summary>
-    internal int[][] GenerateFine(int[] coarse, Random rng)
+    /// <summary>
+    /// Coarse to fine codes, as BarkFineModel.generate: the input frames (history first, see <see cref="FineInputFrames"/>) are
+    /// filled by sliding 1024-frame windows. Each window samples codebooks 2..7 in order, each conditioned on the others, from the
+    /// first frame that the window is responsible for. Returns the codes of the new frames only.
+    /// </summary>
+    internal int[][] GenerateFine(int[] coarse, Random rng, BarkVoicePreset? voice = null)
     {
         int frames = coarse.Length / CoarseCodebooks;
         const int window = BarkArchitecture.BlockSize;
-        const int pad = BarkCodec.CodebookSize;
-        var buffer = new int[window][];   // [frame][8]
-        for (int f = 0; f < window; f++)
-        {
-            buffer[f] = new int[BarkCodec.Codebooks];
-            for (int c = 0; c < BarkCodec.Codebooks; c++)
-                buffer[f][c] = c < CoarseCodebooks && f < frames ? (coarse[f * CoarseCodebooks + c] - SemanticVocab) % BarkCodec.CodebookSize : pad;
-        }
+        int[][] input = FineInputFrames(voice, coarse, out int history);
 
-        // The reference samples every frame of the window, including the pad frames past the clip, and those samples
-        // feed the non-causal attention of the later codebooks. The same is done here.
-        for (int k = CoarseCodebooks; k < BarkCodec.Codebooks; k++)
+        // The reference's window count: one loop for a clip that fits, more for longer ones (its "fine_input" is overwritten
+        // in place, so a frame can be sampled by two windows; the later one wins, as in the reference).
+        int loops = Math.Max(0, (int)Math.Ceiling((frames - (window - history)) / (double)MaxFineHistory)) + 1;
+        for (int n = 0; n < loops; n++)
         {
-            float[][] logits = _fine.Logits(buffer, k);
-            for (int f = 0; f < window; f++)
-                buffer[f][k] = SampleFrom(logits[f], 0, BarkCodec.CodebookSize, FineTemperature, topK: 0, rng: rng);
+            int start = Math.Min(n * MaxFineHistory, input.Length - window);
+            int fill = Math.Min(history + n * MaxFineHistory, input.Length - MaxFineHistory);
+            int rel = fill - start;
+            // The window's rows are the input's own rows, so a sample is visible to the next codebook's logits (the reference's view).
+            var buffer = new int[window][];
+            for (int b = 0; b < window; b++) buffer[b] = input[start + b];
+            // The reference samples every frame from rel on, including the pad frames past the clip, and those samples
+            // feed the non-causal attention of the later codebooks. The same is done here.
+            for (int k = CoarseCodebooks; k < BarkCodec.Codebooks; k++)
+            {
+                float[][] logits = _fine.Logits(buffer, k);
+                for (int b = rel; b < window; b++)
+                    buffer[b][k] = SampleFrom(logits[b], 0, BarkCodec.CodebookSize, FineTemperature, topK: 0, rng: rng);
+            }
         }
 
         var codes = new int[BarkCodec.Codebooks][];
         for (int c = 0; c < codes.Length; c++)
         {
             codes[c] = new int[frames];
-            for (int f = 0; f < frames; f++) codes[c][f] = buffer[f][c];
+            for (int f = 0; f < frames; f++) codes[c][f] = input[history + f][c];
         }
         return codes;
     }
+
+    /// <summary>
+    /// The semantic history row for the 256 text positions: the voice's last 256 semantic tokens, right-padded with the pad id
+    /// (10000). Without a voice every entry is the pad id, as the reference's <c>torch.full</c> makes it.
+    /// </summary>
+    internal static int[] SemanticHistoryTokens(BarkVoicePreset? voice)
+    {
+        var history = new int[MaxTextTokens];
+        Array.Fill(history, SemanticEosToken);
+        if (voice is null) return history;
+        int[] prompt = voice.Semantic;
+        int take = Math.Min(MaxTextTokens, prompt.Length);
+        Array.Copy(prompt, prompt.Length - take, history, 0, take);
+        return history;
+    }
+
+    /// <summary>
+    /// The coarse stage's histories, as BarkCoarseModel.preprocess_histories builds them (codebook size 1024): the coarse prompt
+    /// flattened with the codebooks interleaved, codebook c offset by c * 1024 and the semantic vocabulary, and both histories
+    /// trimmed to the same span of semantic frames. The last two coarse history tokens are dropped, as the reference does.
+    /// Both are empty without a voice.
+    /// </summary>
+    internal static (int[] Semantic, int[] Coarse) CoarseHistoryTokens(BarkVoicePreset? voice)
+    {
+        if (voice is null) return ([], []);
+        int[] semanticPrompt = voice.Semantic;
+        int frames = voice.Coarse[0].Length;
+        var flat = new int[CoarseCodebooks * frames];
+        for (int f = 0; f < frames; f++)
+            for (int c = 0; c < CoarseCodebooks; c++)
+                flat[f * CoarseCodebooks + c] = voice.Coarse[c][f] + c * BarkCodec.CodebookSize + SemanticVocab;
+
+        int nSemantic = Math.Min(
+            Math.Min(MaxSemanticHistory, semanticPrompt.Length - semanticPrompt.Length % 2),
+            (int)Math.Floor(flat.Length / SemanticToCoarseRatio));
+        int nCoarse = (int)Math.Round(nSemantic * SemanticToCoarseRatio, MidpointRounding.ToEven);
+        int[] semantic = PythonTail(semanticPrompt, nSemantic);
+        int[] coarse = PythonTail(flat, nCoarse);
+        return (semantic, coarse[..Math.Max(0, coarse.Length - 2)]);
+    }
+
+    /// <summary>
+    /// One coarse window's prompt, as BarkCoarseModel.generate builds it: up to 256 semantic tokens from max_semantic_history before
+    /// the window (padded with the coarse semantic pad), the infer token, then the last 630 coarse tokens so far (history included).
+    /// </summary>
+    internal static int[] CoarseWindowPrompt(int[] semanticAll, int semanticIdx, List<int> coarse)
+    {
+        var prompt = new int[CoarseInputLength + 1 + Math.Min(CoarseHistory, coarse.Count)];
+        int start = Math.Max(0, semanticIdx - MaxSemanticHistory);
+        int p = 0;
+        for (int i = 0; i < CoarseInputLength; i++)
+            prompt[p++] = start + i < semanticAll.Length ? semanticAll[start + i] : CoarseSemanticPad;
+        prompt[p++] = CoarseInferToken;
+        for (int i = Math.Max(0, coarse.Count - CoarseHistory); i < coarse.Count; i++) prompt[p++] = coarse[i];
+        return prompt;
+    }
+
+    /// <summary>The semantic tokens with the EOS/pad id replaced by the coarse stage's semantic pad.</summary>
+    internal static int[] MaskSemanticPad(int[] semantic) =>
+        semantic.Select(t => t == SemanticEosToken ? CoarseSemanticPad : t).ToArray();
+
+    /// <summary>
+    /// The fine model's input before its windows, as BarkFineModel.generate builds it: the last 512 frames of the voice's fine
+    /// prompt (all eight codebooks), then one frame per coarse frame (codebooks 0 and 1 from the coarse tokens, the rest pad 1024),
+    /// then pad frames up to at least 1024 rows. <paramref name="history"/> is the number of history frames at the front.
+    /// </summary>
+    internal static int[][] FineInputFrames(BarkVoicePreset? voice, int[] coarse, out int history)
+    {
+        int frames = coarse.Length / CoarseCodebooks;
+        history = voice is null ? 0 : Math.Min(MaxFineHistory, voice.Fine[0].Length);
+        int length = Math.Max(history + frames, BarkArchitecture.BlockSize);
+        var rows = new int[length][];
+        for (int i = 0; i < length; i++)
+        {
+            rows[i] = new int[BarkCodec.Codebooks];
+            Array.Fill(rows[i], BarkCodec.CodebookSize);
+        }
+        if (voice is not null)
+        {
+            int tail = voice.Fine[0].Length - history;
+            for (int i = 0; i < history; i++)
+                for (int c = 0; c < BarkCodec.Codebooks; c++)
+                    rows[i][c] = voice.Fine[c][tail + i];
+        }
+        for (int f = 0; f < frames; f++)
+            for (int c = 0; c < CoarseCodebooks; c++)
+                rows[history + f][c] = (coarse[f * CoarseCodebooks + c] - SemanticVocab) % BarkCodec.CodebookSize;
+        return rows;
+    }
+
+    /// <summary>x[-n:] as Python slices it: n = 0 gives the whole array, the reference's quirk, kept so the edge matches HF.</summary>
+    private static int[] PythonTail(int[] x, int n) => n == 0 ? x : x[Math.Max(0, x.Length - n)..];
 
     /// <summary>Samples an index in [lo, hi) with temperature and optional top-k, as torch's multinomial over the kept logits.</summary>
     private static int SampleFrom(float[] logits, int lo, int hi, float temperature, int topK, Random rng)

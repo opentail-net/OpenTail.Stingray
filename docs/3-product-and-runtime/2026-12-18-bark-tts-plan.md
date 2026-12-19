@@ -40,7 +40,7 @@ the Dia reference).
 - [x] **B4. Fine model** (non-causal, codebooks 2 to 8) (done 2026-12-18: `Bark/BarkFine.cs`, `BarkFineModel`; 8 input tables summed up to the predicted codebook, 7 heads, biased LayerNorms; `BarkFineTests` 3/3 on the real checkpoint, deterministic, codebook 0 and out-of-range codes rejected. Golden 2026-12-18: teacher-forced logits for codebooks 2 to 7 over the 1024-frame window (pad frames included, as the reference), max abs diff 1.6e-3, 0 argmax mismatches (`FineStage_TeacherForced_MatchesReferenceLogits`). The gap is larger than the GPT stages and is not yet explained; the argmax matches everywhere.)
 - [x] **B5. Codec decode**: 8 codebooks to 24 kHz waveform (done 2026-12-18 as structure: `Bark/BarkCodec.cs` loads `codec_model.*` from the checkpoint (no separate download). The shared EnCodec kernel gained three optional settings, all off by default: causal convolutions, reflect padding, and 1x1 shortcut convolutions (Bark has `use_conv_shortcut`). `BarkCodecTests` 2/2: 25 frames decode to exactly 8000 samples, finite and not silent. Golden 2026-12-18: the codec decodes the reference's own sampled fine codes (347 frames) to the reference waveform, max abs diff 3.2e-5 over 111040 samples (`Codec_ReferenceFineCodes_MatchReferenceWaveform`). The AudioGen EnCodec golden test SKIPs here (its checkpoint is absent), so the shared default path is not run.)
 - [x] **B6. BERT WordPiece tokenizer** (done 2026-12-18: the engine's `Core/BertWordPieceTokenizer` with `vocab.txt`, `doLowerCase: false`, no special tokens (the Bark processor adds none). Golden: the 12 token ids for "Hello there, this is a short test of speech synthesis." match the reference's `input_ids`, zero-padded to 256 (`Tokenizer_MatchesReferenceInputIds`).)
-- [~] **B7. Pipeline, registration, status** (partly done 2026-12-18). Done: `Bark/BarkPipeline.cs` runs text, semantic, coarse, fine and codec with the checkpoint's sampling settings; the engine `bark` is registered on the CLI (`-e bark -m <folder>`) and the server (`STINGRAY_TTS_BARK`, `_AUX`), with the inventories regenerated and a STATUS row (🟡). Evidence: CLI output for seed 0 is byte-identical to the pipeline test's WAV, and Whisper reads it as 'Other, this is a short test of speech synthesis.' Seeds 1 and 2 read 'sharp' and punctuation-only; see STATUS. Open: (a) performance pass: done 2026-12-19, see the section below (about 9x real time); (b) speaker presets from `speaker_embeddings/` (the voice history prompt is not wired; the semantic, coarse and fine stages all take a history); (c) a long-text policy: text over 256 tokens is refused, not split.
+- [~] **B7. Pipeline, registration, status** (partly done 2026-12-18). Done: `Bark/BarkPipeline.cs` runs text, semantic, coarse, fine and codec with the checkpoint's sampling settings; the engine `bark` is registered on the CLI (`-e bark -m <folder>`) and the server (`STINGRAY_TTS_BARK`, `_AUX`), with the inventories regenerated and a STATUS row (🟡). Evidence: CLI output for seed 0 is byte-identical to the pipeline test's WAV, and Whisper reads it as 'Other, this is a short test of speech synthesis.' Seeds 1 and 2 read 'sharp' and punctuation-only; see STATUS. Done 2026-12-19: (a) performance pass (about 9x real time, see the section below); (b) speaker presets (the voice history prompt is wired and golden-checked per stage, see B7b at the end). Open: (c) a long-text policy: text over 256 tokens is refused, not split.
 
 ## Verification standard
 
@@ -121,7 +121,7 @@ CLI, the one-sentence check: 3.75 s of audio in about 35 s (real-time factor 9.3
 - Decode is memory-bound at about 19 ms per step; the coarse stage is about 70% of the total, half of it prompt prefill. Going lower
   needs lower-precision weights or a change to the window algorithm, and either changes the numbers.
 - Semantic top-k still sorts the 10001 candidates each step (about 0.5 s per sentence). GELU uses the shared approximation (small).
-- Speaker presets (voice history prompts) are not wired.
+- Speaker presets: wired 2026-12-19 (see B7b at the end).
 
 ## DRY pass (2026-12-19)
 
@@ -137,3 +137,40 @@ CLI, the one-sentence check: 3.75 s of audio in about 35 s (real-time factor 9.3
   `LinearBatchedNoBias` call. The direct call is about 4% faster and is now protected by NoInlining, but the managed
   form is deterministic by construction and the root cause of the race is not identified. Revisit if the JIT hole is
   pinned down.
+
+## B7b. Speaker presets (voice history prompts), 2026-12-19
+
+- [x] Done. `Bark/BarkVoicePreset.cs` reads suno's `.npz` presets (int64 or int32 members; `coarse_prompt` is stored
+  Fortran-ordered in suno's files and is reordered to C order; ranges as suno asserts: semantic 0..9999, codes 0..1023,
+  two coarse rows, eight fine rows). `BarkPipeline` conditions every stage on the preset as HF `BarkModel` does:
+  semantic history (last 256, pad 10000), coarse history (`BarkCoarseModel.preprocess_histories`, including the two-token
+  trim), fine history (last 512 frames, then HF's window loop, now also for clips over 1024 frames, which the old code
+  could not hold). Without a preset every stage runs as before (same code path; the existing Bark classes pass unchanged).
+- Evidence (real weights, reference `golden\voice_en6`, made by `golden\dump_voice_teacher_forced.py` with the HF
+  `BarkModel` and `v2/en_speaker_6`, seed 0):
+  - `BarkVoicePresetTests` 7/7, 0 skipped, about 73 s: the reader on the real preset (lengths 309 / 464 / 464), synthetic
+    presets (int64, int32, Fortran order, every rejection), name resolution, the three teacher-forced goldens, and a
+    stage glue test (`Stages_WithVoice_ProduceTheReferenceShapesAndCodeRanges`).
+  - Semantic: 201 steps, max abs logit diff 2.48e-5, 0 argmax mismatches. The unprompted control gives a first-step
+    difference of 16.4, so the golden does test the history.
+  - Coarse: windows 0, 1 and 9 (last), prompts equal to the reference exactly (`Assert.Equal` on the ints), logits
+    max abs diff 2.67e-5, 2.67e-5, 2.86e-5, 0 argmax mismatches.
+  - Fine: 300 frames, 464 history rows, codebooks 2..7, max abs logit diff 1.48e-3, 0 argmax mismatches (the same
+    gap as the unprompted golden, 1.7e-3, not explained).
+  - Regression (same build): `BarkReferenceGoldenTests` 5/5 (30 s), `BarkPipelineTests` 1/1 (35 s), `BarkGptTests` 5/5,
+    `BarkFineTests` 3/3, `BarkAttentionTests` 4/4, `BarkCheckpointTests` 4/4, `BarkCodecTests` 2/2; env-var registry
+    (`KnownEnvironmentVariablesTests`, which holds the inventory and class-map checks) 14/14.
+- How to pick a voice: set `STINGRAY_TTS_BARK_VOICES` to a folder that holds `v2\en_speaker_6.npz` (the suno assets
+  folder `example\bark-ref\bark\bark\assets\prompts` works). Then `POST /v1/audio/speech` with `model` = `bark` and
+  `voice` = `v2/en_speaker_6`, or the CLI `stingray tts -e bark -m <folder> -v v2/en_speaker_6`. Only files inside that
+  folder are read: a rooted path, a drive, `..` segments or a name resolving outside it is refused (orchestrator review,
+  2026-12-19: voices arrive over HTTP; `BarkVoicePresetTests.Resolve_OnlyReadsInsideThePresetsFolder`). A voice that is not a preset (the default `af_heart` of the OpenAI route) is unprompted.
+- Decisions (AFK, recorded here): an unknown name is unprompted, not an error, because the OpenAI route sends `af_heart`
+  on every request. The server capability row for `bark` now has `NamedVoices = true`, so the route accepts the voice
+  (before it refused any voice). The env var is classed `expert`.
+- Not done: no Whisper or listening check of a preset output; the sampled tokens are not compared with torch's sampler
+  (not reproducible); the fine golden uses the reference's convention (pad rows past the clip are 1024, as in
+  `dump_teacher_forced.py`); multi-window fine clips (over about 512 new frames) are not golden-checked, only the single
+  window of this reference run.
+- Resolved in review (2026-12-19): the explicit `.npz` path form the coder added was removed, so a request cannot reach
+  files outside the presets folder.

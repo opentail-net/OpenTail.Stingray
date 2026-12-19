@@ -59,8 +59,9 @@ public static class TtsEngineCatalog
         "omnivoice" => new(false, true, true, false, true,
             "Zero-shot text to speech. 'instructions' sets the instruction field (a style caption). The length is estimated from the text, " +
             "so speed scales it. Voice cloning from a reference clip is not wired yet."),
-        "bark" => new(false, false, true, false, false,
-            "Seed only. No speaker presets yet: every request uses the unprompted voice. Up to 256 text tokens per request; longer text is refused."),
+        "bark" => new(true, false, true, false, false,
+            "Seed and speaker presets: 'voice' names a suno preset under STINGRAY_TTS_BARK_VOICES (for example v2/en_speaker_6); only files inside that folder are read. " +
+            "A voice that is not a preset, such as the default af_heart, is unprompted. Up to 256 text tokens per request; longer text is refused."),
         "qwentts" => new(false, false, true, false, false,
             "Seed only. Named speakers and voice design are not wired in this port."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
