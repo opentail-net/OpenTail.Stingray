@@ -115,6 +115,12 @@ CLI, the one-sentence check: 3.75 s of audio in about 35 s (real-time factor 9.3
 
 - Three access violations in `PackedSgemmF32.RunTile` were seen while the temporary packed matrices were freed by the finalizer
   (before item 2's explicit disposal). None has been seen since (8 runs). Not proven to be the same cause.
+  Audit 2026-12-19 (pinned-plus-parallel paths): `PackedLinearF32.Forward` read the native panels and then nothing kept
+  the object alive, so its finalizer could free the panels during the parallel GEMM whenever a caller held no other
+  reference. That matches these access violations (temporary packed matrices, before explicit disposal). Fixed with
+  `GC.KeepAlive(this)` after the GEMM (3cd64d65); the other native-memory finalizers (`CpuSgemm` thread buffers,
+  `QuantizedWeightCache`) are held by long-lived owners. The NoInlining hole in `LinearBatchedNoBias` is a separate case:
+  its failing path was the single-row mat-vec on pinned managed arrays, with no finalizer involved.
 
 ### Not done
 

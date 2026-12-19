@@ -14,7 +14,7 @@ tokenizer file). Kokoro loads its installed model from the model home instead. O
 use is refused with a 400 that names it. The CLI passes its controls on, and an engine may ignore one it does not use.
 
 CLI: `stingray tts -e <engine> -m <checkpoint> -t "text" -o out.wav`, with `-v` (voice), `-s` (speed), `--seed`, `--ref-audio`
-and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech).
+and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech, and Dia's DAC codec file).
 
 ## Engines
 
@@ -24,6 +24,7 @@ and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech).
 | F5-TTS | `f5tts_base.safetensors` | **verified**, exact, cloned from a reference clip (server and CLI) | none: the reference clip is the voice | speed | **yes**: a reference clip and its exact transcript (the clip's length limits are not checked here) |
 | OmniVoice (k2-fsa) | folder `omnivoice/` (3.2 GB) | **verified**, exact: via the CLI (no instruction) and via the server (with an instruction) | none | `instructions` (the style caption; the CLI sends `-v` as it), seed. The length is estimated from the text, so speed scales it | not wired yet |
 | Bark (suno/bark-small) | folder with `pytorch_model.bin` and `vocab.txt` (1.7 GB) | **intelligible, not yet timed for quality**: three Whisper-base seeds (see STATUS.md) | speaker presets: `voice` = a suno preset name under `STINGRAY_TTS_BARK_VOICES` (for example `v2/en_speaker_6`; only files inside that folder are read); a name that is not a preset (such as the default `af_heart`) is unprompted | seed only | Speaker presets are wired and golden-checked per stage with the preset (2026-12-19, [plan B7b](../3-product-and-runtime/2026-12-18-bark-tts-plan.md)). Text up to 256 tokens per request. Real-time factor 9.3× on this CPU (2026-12-19). |
+| Dia 1.6B (nari-labs, 0626) | folder `dia-1.6b-0626` (two safetensors shards, 6.4 GB on disk) and the companion DAC codec `parler-tts-mini-v1.safetensors` (`--tokenizer`, `STINGRAY_TTS_DIA_AUX`) | **intelligible, not timed for quality**: the model card's two-speaker dialogue, transcribed by Whisper base (see STATUS.md). A one-line prompt gives no speech, in the reference too | none | seed only; speed must be 1.0 | no. Write the text as dialogue with `[S1]` and `[S2]` tags. Audio stops at 3072 frames (about 36 s). |
 | Chatterbox-Turbo | `chatterbox-turbo-t3-q4_k.gguf` | **verified**, exact (preset voice) | `resemble_default` | none in this port (no speed, no exaggeration control in the source) | not wired in this port |
 | Orpheus 3B (0.1 ft) | `orpheus-3b-0.1-ft.Q4_K_M.gguf` | **verified**, with word errors in two runs ("this is" came back as "Mrs.") | `tara` (default). Other names are in third-party docs only | the catalog notes that emotion tags such as `<laugh>` in the text pass through to the model; not tested here | no |
 | MeloTTS | `melotts-zh_en.onnx` | **verified** with word errors (two runs) | `EN-US` (default); `EN-BR`, `ZH` per the CLI help; only `EN-US` tried | speed | no |

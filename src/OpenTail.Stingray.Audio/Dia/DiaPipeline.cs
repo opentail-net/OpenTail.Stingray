@@ -6,10 +6,10 @@ namespace OpenTail.Stingray.Audio.Dia;
 /// Dia 1.6B text-to-speech as one <see cref="ITextToSpeechPipeline"/>. Speaker tags in the text (<c>[S1]</c>, <c>[S2]</c>)
 /// select the speakers. Audio is 44.1 kHz, decoded from nine DAC codebooks.
 /// <para>
-/// STATUS 2026-12-18: ported, NOT VERIFIED. The network matches the reference line by line, but the generated speech is not
-/// intelligible (Whisper hears no speech) and EOS is never reached. Per the project's rule for unverified families this
-/// class is not registered as a speech engine (no server route, no CLI engine name, no README or STATUS row). The evidence
-/// and the open list are in docs/reference/tts-uncovered-candidates.md.
+/// STATUS 2026-12-19: verified and registered as the speech engine <c>dia</c> (CLI <c>-e dia</c>, server <c>STINGRAY_TTS_DIA</c>).
+/// The network and the DAC decoder match transformers' reference. The input must be dialogue with <c>[S1]</c>/<c>[S2]</c> tags:
+/// a one-line <c>[S1]</c> prompt gives non-speech in the reference as well. Not timed for quality. The evidence is in
+/// docs/reference/tts-uncovered-candidates.md (Dia section).
 /// </para>
 /// <para>
 /// The generation loop follows <c>nari-labs/dia</c> <c>Dia.generate</c> with its defaults: guidance 3.0, temperature 1.2,

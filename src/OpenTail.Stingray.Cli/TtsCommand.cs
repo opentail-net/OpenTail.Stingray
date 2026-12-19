@@ -6,6 +6,7 @@ using OpenTail.Stingray.Audio.FishSpeech;
 using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.MeloTTS;
 using OpenTail.Stingray.Audio.Bark;
+using OpenTail.Stingray.Audio.Dia;
 using OpenTail.Stingray.Audio.OmniVoice;
 using OpenTail.Stingray.Audio.MmsTts;
 using OpenTail.Stingray.Audio.Orpheus;
@@ -25,7 +26,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark.")]
+        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
@@ -61,7 +62,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? VocabPath { get; init; }
 
         [CommandOption("--tokenizer <PATH>")]
-        [Description("Companion tokenizer for engines that need one: Parler-TTS (tokenizer.json) or Fish Speech (a tokenizer folder).")]
+        [Description("Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors).")]
         public string? TokenizerPath { get; init; }
 
         [CommandOption("--nfe <NFE>")]
@@ -69,7 +70,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public int Nfe { get; init; } = 32;
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice) so two runs are comparable. Default: each engine's own default (fishspeech, xtts and mms are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia) so two runs are comparable. Default: each engine's own default (fishspeech, xtts and mms are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
@@ -175,6 +176,10 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 // Bark is the suno/bark-small folder (pytorch_model.bin and vocab.txt), so -m names the folder.
                 "bark" => BarkPipeline.Load(s.ModelPath ?? throw new ArgumentException(
                     "--model (-m) is required for the bark engine: the suno/bark-small folder.")),
+                // Dia is the checkpoint folder (model-0000x-of-00002.safetensors) plus its DAC codec file, which is the companion (--tokenizer).
+                "dia" => DiaPipeline.Load(
+                    s.ModelPath ?? throw new ArgumentException("--model (-m) is required for the dia engine: the dia-1.6b folder."),
+                    s.TokenizerPath ?? throw new ArgumentException("--tokenizer is required for the dia engine: the DAC codec file (parler-tts-mini-v1.safetensors).")),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }

@@ -155,8 +155,10 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
     (first pair of each set discarded as warm-up: 9.4 vs 10.9); code 11.9/11.8 -> 12.5/11.4 (noisy). Text unchanged.
   - Tried 2026-12-19, no gain, not kept: smaller row blocks in MultiTokenMatVec for fewer than 32 tokens (about four
     blocks per thread, so the 260-row HC down gets 44 blocks instead of 17). Verify 17.3-17.5 s either way.
-  - [ ] Shared expert at n = 2 (3.6-4.0 ms per token): three parallel dispatches per layer for 512-row matrices; fuse
+  - [x] Shared expert at n = 2 (3.6-4.0 ms per token): three parallel dispatches per layer for 512-row matrices; fuse
     gate and up into one `MatVecGroups` call.
+    Tried 2026-12-19 (gate and up in one `MatVecGroups` call, serial activation and combine below 4 tokens): shared
+    stage 726/779 -> 701/742 ms per run, decode 11.5/10.8 -> 11.6/11.0 tok/s, within noise. Not kept.
   - [ ] HC down (260 rows, 9 row blocks of 32) at n = 2: too few work items for 12 threads.
   - Interleaved plain vs MTP (3 rounds, machine in use): plain 8.6 / 8.6 / 8.1, MTP 8.5 / 8.5 / 8.6. Level; Auto stays
     off until MTP wins on a quiet machine across three prompts (B4).

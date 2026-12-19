@@ -50,8 +50,9 @@ public sealed class DiaRealWeightsTests
 
     /// <summary>
     /// The model card's two-speaker dialogue (the form Dia is trained on). A one-line prompt gave non-speech in the reference
-    /// too (2026-12-19), so this is the text to judge intelligibility by. Writes the clip to the temp folder (or
-    /// STINGRAY_TEST_DIA_WAV) for a Whisper check.
+    /// too (2026-12-19), so this is the text to judge intelligibility by. Uses the engine's own frame limit: a lower limit cut
+    /// the last phrase short (2026-12-19, 1100 frames gave 12.6 s; the engine default gives 14.3 s and the full sentence).
+    /// Writes the clip to the temp folder (or STINGRAY_TEST_DIA_WAV) for a Whisper check.
     /// </summary>
     [Fact]
     public void Generate_ModelCardDialogue_WritesClip()
@@ -63,7 +64,6 @@ public sealed class DiaRealWeightsTests
         Assert.SkipUnless(dac is not null, "DAC decoder file not found (set STINGRAY_TEST_DAC_FILE).");
 
         using DiaPipeline pipeline = DiaPipeline.Load(dir!, dac!);
-        pipeline.MaxTokens = 1100;
         string wav = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_WAV") ?? Path.Combine(Path.GetTempPath(), "dia-dialogue.wav");
         AudioGenerationResult result = pipeline.Generate(new AudioGenerationRequest
         {
