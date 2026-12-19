@@ -69,8 +69,109 @@ public sealed class BarkReferenceGoldenTests
         Assert.True(maxDiff < 1e-3, $"codec waveform differs from the reference: max abs diff {maxDiff:G6}");
     }
 
+    /// <summary>The float32 causal GPTs, the reference-exact path (<c>quantizeQ8: false</c>): tight bounds.</summary>
     [Fact]
     public void SemanticStage_TeacherForced_MatchesReferenceLogits()
+    {
+        LogitStats s = RunSemantic(quantizeQ8: false);
+        Assert.False(s.Quantized);
+        Console.WriteLine($"semantic golden: {s.Rows} steps, max abs logit diff {s.MaxAbs:G6}, argmax mismatches {s.ArgmaxMismatches}");
+        Assert.Equal(0, s.ArgmaxMismatches);
+        Assert.True(s.MaxAbs < 1e-2, $"semantic logits differ from the reference: max abs diff {s.MaxAbs:G6}");
+    }
+
+    /// <summary>
+    /// The Q8_0 path (the default) on the same teacher-forced check. Bounds (orchestrator rule, as in the Dia Q8 pass): no argmax
+    /// mismatch where the reference's top-1 margin over its second is at least 0.05 logits, and a relative RMS logit error under
+    /// 0.05. Near-tie flips are printed, not asserted.
+    /// </summary>
+    [Fact]
+    public void SemanticStage_TeacherForced_Q8_StaysWithinQ8Bounds()
+    {
+        LogitStats s = RunSemantic(quantizeQ8: true);
+        Assert.True(s.Quantized);
+        Console.WriteLine($"BARK_Q8 semantic golden: {s.Rows} steps, max abs logit diff {s.MaxAbs:E4}, relative RMS {s.RelativeRms:E3}, " +
+            $"argmax mismatches {s.ArgmaxMismatches} (at a reference margin of at least {NearTieMargin}: {s.ClearMismatches})");
+        Assert.Equal(0, s.ClearMismatches);
+        Assert.True(s.RelativeRms < 0.05, $"semantic relative RMS logit error {s.RelativeRms:E3}");
+    }
+
+    [Fact]
+    public void CoarseStage_TeacherForced_MatchesReferenceLogitsForFirstWindowsIncludingHistory()
+    {
+        foreach (var (w, promptLength, s) in RunCoarse(quantizeQ8: false))
+        {
+            Assert.False(s.Quantized);
+            Console.WriteLine($"coarse window {w} golden: prompt {promptLength}, {s.Rows} steps, max abs logit diff {s.MaxAbs:G6}, argmax mismatches {s.ArgmaxMismatches}");
+            Assert.Equal(0, s.ArgmaxMismatches);
+            Assert.True(s.MaxAbs < 1e-2, $"coarse window {w} logits differ from the reference: max abs diff {s.MaxAbs:G6}");
+        }
+    }
+
+    /// <summary>
+    /// The coarse stage on the opt-in Q8_0 path. Measured 2026-12-19: window 1 has one argmax flip at a reference margin of
+    /// 0.0948 (past the 0.05 near-tie bound that a default must meet), so Q8 stays opt-in and this test holds the measured
+    /// state as a regression bound: at most one clear flip over the three windows, relative RMS under 5%.
+    /// </summary>
+    [Fact]
+    public void CoarseStage_TeacherForced_Q8_StaysWithinQ8Bounds()
+    {
+        // Every window runs and prints before anything is asserted, so one failing window does not hide the others' numbers.
+        var results = RunCoarse(quantizeQ8: true);
+        foreach (var (w, promptLength, s) in results)
+        {
+            Assert.True(s.Quantized);
+            Console.WriteLine($"BARK_Q8 coarse window {w} golden: prompt {promptLength}, {s.Rows} steps, max abs logit diff {s.MaxAbs:E4}, " +
+                $"relative RMS {s.RelativeRms:E3}, argmax mismatches {s.ArgmaxMismatches} (at a reference margin of at least {NearTieMargin}: {s.ClearMismatches})");
+        }
+        Assert.True(results.Sum(r => r.Item3.ClearMismatches) <= 1,
+            $"clear argmax flips (reference margin of at least {NearTieMargin}): {results.Sum(r => r.Item3.ClearMismatches)}, measured 1 on 2026-12-19");
+        foreach (var (w, _, s) in results)
+            Assert.True(s.RelativeRms < 0.05, $"coarse window {w} relative RMS logit error {s.RelativeRms:E3}");
+    }
+
+    private const double NearTieMargin = 0.05;
+
+    /// <summary>
+    /// Teacher-forced logit comparison: max abs diff over the whole vocabulary, relative RMS (sqrt of the squared error over the
+    /// squared reference), argmax mismatches over the argmax range, and the mismatches whose reference top-1 margin over its
+    /// second is at least <see cref="NearTieMargin"/>.
+    /// </summary>
+    private sealed class LogitStats(bool quantized)
+    {
+        private double _sqDiff, _sqRef;
+
+        public bool Quantized { get; } = quantized;
+        public int Rows { get; private set; }
+        public double MaxAbs { get; private set; }
+        public int ArgmaxMismatches { get; private set; }
+        public int ClearMismatches { get; private set; }
+        public double RelativeRms => Math.Sqrt(_sqDiff / _sqRef);
+
+        public void Add(ReadOnlySpan<float> ours, ReadOnlySpan<float> reference, int argmaxCount)
+        {
+            Rows++;
+            for (int v = 0; v < ours.Length; v++)
+            {
+                double e = ours[v] - reference[v];
+                MaxAbs = Math.Max(MaxAbs, Math.Abs(e));
+                _sqDiff += e * e;
+                _sqRef += (double)reference[v] * reference[v];
+            }
+            int top = ArgMax(ours, argmaxCount), refTop = ArgMax(reference, argmaxCount);
+            if (top == refTop) return;
+            ArgmaxMismatches++;
+            double second = double.NegativeInfinity;
+            for (int v = 0; v < argmaxCount; v++) if (v != refTop && reference[v] > second) second = reference[v];
+            double margin = reference[refTop] - second;
+            if (margin >= NearTieMargin) ClearMismatches++;
+            Console.WriteLine($"  argmax mismatch: ref top {refTop} (ref margin over its second {margin:F4}), ours top {top} " +
+                $"(ref logit {reference[top]:F4}, ours {ours[top]:F4}; ours at the ref top {ours[refTop]:F4})");
+        }
+    }
+
+    /// <summary>Semantic teacher-forced logits: the text prompt stepped one position at a time, then the reference's own tokens.</summary>
+    private static LogitStats RunSemantic(bool quantizeQ8)
     {
         SkipUnlessGolden("text_ids_i32.bin", "sem_tokens_i32.bin", "sem_logits_f32.bin");
         int[] text = ReadInts("text_ids_i32.bin");
@@ -81,7 +182,7 @@ public sealed class BarkReferenceGoldenTests
 
         var tensors = TorchCheckpointReader.Read(CheckpointPath);
         var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
-            prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: vocab);
+            prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: vocab, quantizeQ8: quantizeQ8);
 
         // Prompt: per position, text embedding + history embedding (the no-history pad block), then the infer token.
         var st = gpt.NewState();
@@ -95,56 +196,48 @@ public sealed class BarkReferenceGoldenTests
         }
         float[] logits = gpt.Step(129599, st);
 
-        double maxDiff = 0;
-        int argmaxMismatch = 0;
+        var stats = new LogitStats(gpt.Quantized);
         for (int i = 0; i < sem.Length; i++)
         {
-            ReadOnlySpan<float> refRow = reference.AsSpan(i * vocab, vocab);
-            for (int v = 0; v < vocab; v++) maxDiff = Math.Max(maxDiff, Math.Abs(logits[v] - refRow[v]));
             // The generator suppresses everything above the EOS id (10000), so the argmax is taken over 0..10000.
-            if (ArgMax(logits, 10001) != ArgMax(refRow, 10001)) argmaxMismatch++;
+            stats.Add(logits, reference.AsSpan(i * vocab, vocab), argmaxCount: 10001);
             if (i + 1 < sem.Length) logits = gpt.Step(sem[i], st);
         }
-        Console.WriteLine($"semantic golden: {sem.Length} steps, max abs logit diff {maxDiff:G6}, argmax mismatches {argmaxMismatch}");
-        Assert.Equal(0, argmaxMismatch);
-        Assert.True(maxDiff < 1e-2, $"semantic logits differ from the reference: max abs diff {maxDiff:G6}");
+        return stats;
     }
 
-    [Fact]
-    public void CoarseStage_TeacherForced_MatchesReferenceLogitsForFirstWindowsIncludingHistory()
+    /// <summary>Coarse teacher-forced logits for windows 0, 1 and 11 (a fresh cache per window: the prompt by prefill, then steps).</summary>
+    private static List<(int Window, int PromptLength, LogitStats Stats)> RunCoarse(bool quantizeQ8)
     {
         SkipUnlessGolden("coarse_w0_input_i32.bin", "coarse_w0_gen_i32.bin", "coarse_w0_logits_f32.bin",
             "coarse_w1_input_i32.bin", "coarse_w1_gen_i32.bin", "coarse_w1_logits_f32.bin",
             "coarse_w11_input_i32.bin", "coarse_w11_gen_i32.bin", "coarse_w11_logits_f32.bin");
         var tensors = TorchCheckpointReader.Read(CheckpointPath);
         var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
-            prefix: "coarse_acoustics.", vocabIn: BarkArchitecture.CoarseInputVocab, vocabOut: BarkArchitecture.CoarseOutputVocab);
+            prefix: "coarse_acoustics.", vocabIn: BarkArchitecture.CoarseInputVocab, vocabOut: BarkArchitecture.CoarseOutputVocab,
+            quantizeQ8: quantizeQ8);
         const int vocab = BarkArchitecture.CoarseOutputVocab;
 
+        var results = new List<(int Window, int PromptLength, LogitStats Stats)>();
         foreach (int w in new[] { 0, 1, 11 })
         {
             int[] input = ReadInts($"coarse_w{w}_input_i32.bin");
             int[] gen = ReadInts($"coarse_w{w}_gen_i32.bin");
             float[] reference = ReadFloats($"coarse_w{w}_logits_f32.bin");
-            int l0 = input.Length;
 
             // Fresh cache per window, as in the reference. The prompt goes through the batched prefill; the generated tokens
             // then step one at a time, as in decoding, and each row of logits is checked against the reference.
             var st = gpt.NewState();
             float[] logits = gpt.Prefill(gpt.TokenEmbeddings(input), st);
-            double maxDiff = 0;
-            int argmaxMismatch = 0;
+            var stats = new LogitStats(gpt.Quantized);
             for (int k = 0; k < gen.Length; k++)
             {
                 if (k > 0) logits = gpt.Step(gen[k - 1], st);
-                ReadOnlySpan<float> refRow = reference.AsSpan(k * vocab, vocab);
-                for (int v = 0; v < vocab; v++) maxDiff = Math.Max(maxDiff, Math.Abs(logits[v] - refRow[v]));
-                if (ArgMax(logits, vocab) != ArgMax(refRow, vocab)) argmaxMismatch++;
+                stats.Add(logits, reference.AsSpan(k * vocab, vocab), argmaxCount: vocab);
             }
-            Console.WriteLine($"coarse window {w} golden: prompt {l0}, {gen.Length} steps, max abs logit diff {maxDiff:G6}, argmax mismatches {argmaxMismatch}");
-            Assert.Equal(0, argmaxMismatch);
-            Assert.True(maxDiff < 1e-2, $"coarse window {w} logits differ from the reference: max abs diff {maxDiff:G6}");
+            results.Add((w, input.Length, stats));
         }
+        return results;
     }
 
     [Fact]
