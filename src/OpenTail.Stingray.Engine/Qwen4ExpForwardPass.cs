@@ -2671,6 +2671,15 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// </summary>
     public ReadOnlySpan<float> ForwardMtp(
         int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence, Span<float> hOut)
+        => ForwardMtpCore(draftToken, hIn, position, sequence, hOut, cacheOnly: false);
+
+    /// <summary>
+    /// <see cref="ForwardMtp"/>; with <paramref name="cacheOnly"/> it stops after the attention block, which writes the
+    /// head's cache entry at <paramref name="position"/> (the FFN, the output mixer and the full-vocabulary logits do not
+    /// feed the cache), and returns no logits. <paramref name="hOut"/> is not written then.
+    /// </summary>
+    private ReadOnlySpan<float> ForwardMtpCore(
+        int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence, Span<float> hOut, bool cacheOnly)
     {
         var head = _mtpHead ?? throw new InvalidOperationException("No MTP head attached (AttachMtpHead).");
         if (hIn.Length != _hcDim || hOut.Length != _hcDim)
@@ -2704,6 +2713,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             // 4. attention block with the head's own cache.
             HcMix(res, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
             ExecuteQsaMixer(head0, layer, _mixed, position, _blockOut);
+            if (cacheOnly) return default;
             Qwen4ExpGatedResidual.Combine(res, _blockOut, _inject, _hc, _embedDim);
 
             // 5. FFN block (routed MoE + shared expert).
@@ -2753,6 +2763,19 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         return ForwardMtp(token, prevHidden, position, _seq, _mtpHidden);
     }
 
+    /// <summary>The head's cache entry at <paramref name="position"/> only (the <see cref="IForwardPass.MtpAdvanceCache"/>
+    /// contract): the attention block of <see cref="MtpForward"/>, without the FFN, the output mixer and the logits.</summary>
+    public void MtpAdvanceCache(int token, int position, ReadOnlySpan<float> prevHidden) =>
+        AdvanceMtpCache(token, prevHidden, position, _seq);
+
+    /// <summary>The head's cache entry at <paramref name="position"/> in <paramref name="sequence"/>, as
+    /// <see cref="ForwardMtp"/> writes it, without the work after the attention block.</summary>
+    public void AdvanceMtpCache(int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence)
+    {
+        _mtpHidden ??= new float[_hcDim];
+        _ = ForwardMtpCore(draftToken, hIn, position, sequence, _mtpHidden, cacheOnly: true);
+    }
+
     /// <summary>Fills the head's attention cache for prompt tokens from the recorded trunk hiddens (the PrefillMtp contract).</summary>
     public void PrefillMtp(IReadOnlyList<int> tokens, int startPos = 0)
     {
@@ -2768,7 +2791,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
             else throw new InvalidOperationException(
                 $"PrefillMtp at position {p} needs the trunk hidden of position {p - 1}, which was not recorded " +
                 $"(MTP history cap {_mtpHistoryMaxTokens} tokens; raise STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS or shorten the context).");
-            _ = ForwardMtp(tokens[i], prev, p, _seq, _mtpHidden);
+            _ = ForwardMtpCore(tokens[i], prev, p, _seq, _mtpHidden, cacheOnly: true);
         }
     }
 

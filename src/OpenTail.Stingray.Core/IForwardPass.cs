@@ -240,6 +240,14 @@ public interface IForwardPass : IDisposable, IThreadAffineBackend
             $"{GetType().Name} does not implement an MTP head. Check HasMtpHead before calling.");
 
     /// <summary>
+    /// <see cref="MtpForward"/> when only the MTP head's attention cache entry at <paramref name="position"/> is wanted
+    /// (prompt replay, or rewriting accepted positions after a verify): the logits and the head's output hidden are not
+    /// used. A pass may skip the head's work after the attention block; the cache it leaves must equal MtpForward's.
+    /// The default calls <see cref="MtpForward"/>.
+    /// </summary>
+    void MtpAdvanceCache(int token, int position, ReadOnlySpan<float> prevHidden) => _ = MtpForward(token, position, prevHidden);
+
+    /// <summary>
     /// Populate the MTP attention KV cache for a sequence of prompt tokens, calling
     /// <see cref="MtpForward"/> at each position with the previous main forward's
     /// hidden state. Must be called after a matching <see cref="Prefill"/> (or

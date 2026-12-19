@@ -143,6 +143,12 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
     --no-thinking: gdn prep 815-846 -> 362-484 ms per run, verify 16.8-18.2 -> 15.9-17.1 s, decode 8.7/9.1/9.3 ->
     9.3/9.2/9.8 tok/s. Text md5 unchanged. Per 2-token verify step now (ms): GDN 49, routed experts 44 (gate/up 24,
     down 12), HC mix 25, QSA 14, shared 8.5; a plain token: 35, 30.5, 15, 10, 5.
+  - [x] (2026-12-19) Cache-only MTP head steps. The post-verify refresh (rewriting accepted positions with trunk
+    hiddens) and the prompt replay (PrefillMtp) ran the whole head, FFN, output mixer and 248k-row logits included,
+    for a cache entry that only the attention block writes. New `IForwardPass.MtpAdvanceCache` (default: MtpForward);
+    qwen4exp stops after the attention block. `Qwen4ExpMtpForwardTests.CacheOnlyStep_LeavesTheSameHeadCacheAsTheFullStep`
+    (mutation-checked). Interleaved A/B, 3 rounds: draft phase 3.3 -> 2.1 s, MTP decode 9.7/9.7/9.8 -> 11.0/10.8/10.8
+    tok/s, 78% accepted, text md5 unchanged. Plain decode is 9.1-9.3 in the same session, so MTP now wins on this prompt.
   - Tried 2026-12-19, no gain, not kept: smaller row blocks in MultiTokenMatVec for fewer than 32 tokens (about four
     blocks per thread, so the 260-row HC down gets 44 blocks instead of 17). Verify 17.3-17.5 s either way.
   - [ ] Shared expert at n = 2 (3.6-4.0 ms per token): three parallel dispatches per layer for 512-row matrices; fuse

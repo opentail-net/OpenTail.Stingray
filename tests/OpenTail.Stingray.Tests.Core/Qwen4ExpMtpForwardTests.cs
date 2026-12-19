@@ -77,5 +77,56 @@ public sealed class Qwen4ExpMtpForwardTests
         Assert.Equal(hOut, h2);
     }
 
+    /// <summary>
+    /// The cache-only step (prompt replay and the post-verify refresh) must leave the head's cache exactly as the full
+    /// step does: a following draft step gives the same logits and hidden either way.
+    /// </summary>
+    [Fact]
+    public void CacheOnlyStep_LeavesTheSameHeadCacheAsTheFullStep()
+    {
+        string? trunkPath = FindTrunk();
+        string? mtpPath = FindMtp();
+        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+
+        using var trunk = GgufModel.Open(trunkPath!);
+        int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
+        var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
+        using var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
+        using var mtp = GgufModel.Open(mtpPath!);
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        int hcDim = hp.HyperConnectionCount * hp.EmbedDim;
+
+        (float[] Logits, float[] Hidden) Run(bool cacheOnly)
+        {
+            var state = pass.CreateSequenceState();
+            var hidden = new float[Prompt.Length][];
+            ReadOnlySpan<float> lg = default;
+            for (int pos = 0; pos < Prompt.Length; pos++)
+            {
+                lg = pass.Forward(Prompt[pos], pos, state);
+                hidden[pos] = pass.LastHcResidual.ToArray();
+            }
+            int draft = 0;
+            for (int i = 1; i < lg.Length; i++) if (lg[i] > lg[draft]) draft = i;
+            var scratch = new float[hcDim];
+            for (int p = 0; p < Prompt.Length; p++)
+            {
+                ReadOnlySpan<float> prev = p == 0 ? new float[hcDim] : hidden[p - 1];
+                if (cacheOnly) pass.AdvanceMtpCache(Prompt[p], prev, p, state);
+                else _ = pass.ForwardMtp(Prompt[p], prev, p, state, scratch);
+            }
+            var hOut = new float[hcDim];
+            var logits = pass.ForwardMtp(draft, hidden[^1], Prompt.Length, state, hOut).ToArray();
+            return (logits, hOut);
+        }
+
+        var full = Run(cacheOnly: false);
+        var cacheOnly = Run(cacheOnly: true);
+        Assert.Equal(full.Logits, cacheOnly.Logits);
+        Assert.Equal(full.Hidden, cacheOnly.Hidden);
+    }
+
     private static int trunk_vocab(Qwen4ExpTensorSet tensors) => (int)tensors.Output.Info.Dimensions[1];
 }

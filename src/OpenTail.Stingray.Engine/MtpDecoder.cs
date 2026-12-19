@@ -323,7 +323,7 @@ public sealed class MtpDecoder
             // The mismatch case still gets a valid MTP cache update at P+1:
             // it's conditioned on t2 (the actually-emitted token, draft or
             // target) so subsequent mtp forwards see consistent K/V history.
-            _ = _fwd.MtpForward(t2, P + 1, _fwd.LastHidden);
+            _fwd.MtpAdvanceCache(t2, P + 1, _fwd.LastHidden);
             ReadOnlySpan<float> mainLogitsAfter = _fwd.Forward(t2, P + 1);
 
             // ── Update saved state for next iter ─────────────────────
@@ -512,7 +512,7 @@ public sealed class MtpDecoder
             _phaseSw.Restart();
             _fwd.MtpTruncateTo(P + 1);
             for (int i = 1; i <= a; i++)
-                _ = _fwd.MtpForward(tokens[i], P + i, HiddenAtChecked(P + i - 1));
+                _fwd.MtpAdvanceCache(tokens[i], P + i, HiddenAtChecked(P + i - 1));
             DraftMs += _phaseSw.Elapsed.TotalMilliseconds;
 
             // ── Emit accepted drafts (stop drafts never reach here — the accept
