@@ -55,7 +55,7 @@ public sealed partial class RunCommand
         // MTP head AND sampling is greedy AND the user disabled thinking on the chat
         // template (--no-thinking) AND sp.SpecType permits. STINGRAY_DISABLE_MTP=1 is
         // a back-compat off-switch that wins.
-        bool useMtp = ResolveCliMtp(mtpFwd, sp, s_noThinking, out string? mtpReject);
+        bool useMtp = ResolveCliMtp(mtpFwd, sp, s_noThinking, out string? mtpReject, s.MaxThinkingTokens);
         if (mtpReject != null)
         {
             AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(mtpReject)}");

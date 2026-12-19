@@ -589,15 +589,19 @@ public sealed partial class RunCommand
     // The CLI path can engage MTP even on models that registered <think>/</think>,
     // as long as the user passed --no-thinking — in that case the template renders
     // with enable_thinking=false and no think tokens appear in the prompt or output.
-    private static bool ResolveCliMtp(IForwardPass? mtpFwd, SamplingParams sp, bool noThinking, out string? rejectReason)
+    private static bool ResolveCliMtp(IForwardPass? mtpFwd, SamplingParams sp, bool noThinking, out string? rejectReason,
+        int maxThinkingTokens = 0)
     {
         rejectReason = null;
+        // With thinking on, MTP runs on qwen4exp when no thinking budget is set: the budget needs a forced close token,
+        // which speculative decoding cannot insert (EmitToken handles the reasoning markers as in the plain loop).
+        bool reasoningOk = noThinking || (maxThinkingTokens <= 0 && mtpFwd is Qwen4ExpForwardPass);
         bool envDisabled = !s_speculation.MtpEnabled;
         bool eligible = mtpFwd is not null
                         && mtpFwd.MtpAutoEligible
-                        && sp.Temperature <= 0f
+                        && (sp.Temperature <= 0f || mtpFwd is Qwen4ExpForwardPass)   // sampled MTP: qwen4exp only, as the server
                         && !sp.HasHistoryPenalty
-                        && noThinking
+                        && reasoningOk
                         && !envDisabled;
 
         // Spec-decode CLI flag validation:
@@ -637,7 +641,7 @@ public sealed partial class RunCommand
                 // Temperature > 0 decodes by distribution-exact speculative sampling (MtpDecoder sampled mode), which has
                 // no history penalties: refuse them instead of silently dropping them.
                 if (sp.Temperature > 0f && sp.HasHistoryPenalty) { rejectReason = "--spec-type mtp with --temp > 0 needs no history penalties (pass --repeat-penalty 1.0)."; return false; }
-                if (!noThinking) { rejectReason = "--spec-type mtp requires --no-thinking (chat template must render with enable_thinking=false)."; return false; }
+                if (!reasoningOk) { rejectReason = "--spec-type mtp with thinking needs a qwen4exp model and no --max-thinking-tokens; otherwise pass --no-thinking."; return false; }
                 if (sp.HasHistoryPenalty)
                     AnsiConsole.MarkupLine("[yellow]Note:[/] --spec-type mtp decodes by pure argmax and ignores the repetition/presence penalties; pass --repeat-penalty 1.0 to make plain decoding match it exactly.");
                 WarnIfDraftNClamped(sp.SpecDraftNMax, maxDraftN);

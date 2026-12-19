@@ -191,6 +191,13 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   --no-thinking, temp 0.7, top-p 0.8, top-k 20, interleaved, seeds 1 and 2: prose plain 8.1 / 9.4 vs MTP 8.2 / 10.9
   tok/s (64% / 75% accepted); code plain 8.7 / 9.4 vs MTP 11.3 / 12.0 (88% / 91%).
 
+- [x] B6 (2026-12-19) MTP with thinking on (qwen4exp, no thinking budget): the engine's MTP callback routes reasoning to
+  Thinking chunks as the plain loop does (seeded from a prompt-primed `<think>`, markers consumed). A thinking budget
+  needs a forced close token, so such requests stay on the plain loop. CLI: Auto and `--spec-type mtp` without
+  `--no-thinking` on qwen4exp. `Qwen4ExpMtpThinkingEngineTests` (greedy: Thinking and Text equal to plain decode;
+  mutation-checked by disabling the routing). Measured, thinking on, temp 0.6 / top-p 0.95 / top-k 20, 200 tokens,
+  seeds 1 and 2: plain 7.8 / 9.1 vs MTP 10.2 / 10.4 tok/s (75% / 70% accepted).
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).

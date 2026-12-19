@@ -895,6 +895,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
             int endThinkId = _endThinkTokenId;
             bool thinkingEnabled = thinkId >= 0 && endThinkId >= 0;
             bool requestReasoningOff = sp.ThinkingDisabled || !thinkingEnabled;
+            // MTP with a reasoning phase (qwen4exp only, 2026-12-19): the MTP emit callback routes thinking to Thinking chunks as
+            // the plain loop does. A thinking budget needs a forced close token, which speculative decoding cannot insert, so a
+            // request with MaxThinkingTokens stays on the plain loop.
+            bool mtpReasoningOk = requestReasoningOff || (sp.MaxThinkingTokens <= 0 && _fwd is Qwen4ExpForwardPass);
 
             // Run the blocking generation on the engine's dedicated forward-pass thread (issue
             // #302), not an arbitrary thread-pool thread — CUDA contexts are thread-affine.
@@ -1057,10 +1061,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 throw new InvalidOperationException(
                                     "SamplingParams.SpecType=Mtp requires sampling without history penalties. Greedy decoding is " +
                                     "argmax-matched; Temperature > 0 uses distribution-exact speculative sampling, which has no penalties.");
-                            if (!requestReasoningOff)
+                            if (!mtpReasoningOk)
                                 throw new InvalidOperationException(
-                                    "SamplingParams.SpecType=Mtp is incompatible with reasoning mode. " +
-                                    "Pass --no-thinking (or render the chat template with enable_thinking=false).");
+                                    "SamplingParams.SpecType=Mtp is incompatible with reasoning mode here (a thinking budget, or a model " +
+                                    "other than qwen4exp). Pass --no-thinking (or render the chat template with enable_thinking=false).");
                             useMtp = true;
                             break;
                         default: // Auto
@@ -1078,7 +1082,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 && !mtpEnvDisabled
                                 && (sp.Temperature <= 0f || _fwd is Qwen4ExpForwardPass)
                                 && !sp.HasHistoryPenalty
-                                && requestReasoningOff;
+                                && mtpReasoningOk;
                             break;
                     }
                     // Image input (#253) splices precomputed embeddings during prefill; neither
@@ -1417,6 +1421,18 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             PrefillMtpChunked(tokens, prefixLen, tokens.Length, ct);
 
                         var textDecMtp = new Utf8StreamDecoder();
+                        var thinkDecMtp = new Utf8StreamDecoder();
+                        // A reasoning request routes its thinking as the plain loop does: seeded from the prompt (a template that
+                        // primes <think> starts inside it), boundary tokens consumed and never emitted, state flipped only on a
+                        // valid transition. A no-thinking request keeps everything as text and swallows stray markers.
+                        bool mtpRouteThinking = thinkingEnabled && !requestReasoningOff;
+                        bool mtpInThinking = false;
+                        if (mtpRouteThinking)
+                            foreach (int pt in tokens)
+                            {
+                                if (pt == thinkId) mtpInThinking = true;
+                                else if (pt == endThinkId) mtpInThinking = false;
+                            }
 
                         mtpDec.Decode(sp.MaxNewTokens, stopIds.AsSpan(), tok =>
                         {
@@ -1426,8 +1442,31 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             // Reasoning boundary tokens are consumed, never emitted (the
                             // ITokenizer contract; CLI EmitToken parity) — a no-thinking
                             // request can still see a stray marker (e.g. an orphan close).
-                            if (thinkingEnabled && (tok == thinkId || tok == endThinkId)) return;
+                            if (thinkingEnabled && (tok == thinkId || tok == endThinkId))
+                            {
+                                if (!mtpRouteThinking) return;
+                                if (tok == thinkId && !mtpInThinking)
+                                {
+                                    var tail = textDecMtp.Flush();
+                                    if (tail.Length > 0) channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Text, tail));
+                                    mtpInThinking = true;
+                                }
+                                else if (tok == endThinkId && mtpInThinking)
+                                {
+                                    var tail = thinkDecMtp.Flush();
+                                    if (tail.Length > 0) channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, tail));
+                                    mtpInThinking = false;
+                                }
+                                return;
+                            }
                             var bytes = _tokenizer.DecodeBytes(tok);
+                            if (mtpRouteThinking && mtpInThinking)
+                            {
+                                var thinkChunk = thinkDecMtp.Append(bytes);
+                                if (thinkChunk.Length > 0)
+                                    channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, thinkChunk));
+                                return;
+                            }
                             var chunk = textDecMtp.Append(bytes);
                             if (chunk.Length > 0)
                                 channel.Writer.TryWrite(
@@ -1439,6 +1478,9 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         if (textFlushMtp.Length > 0)
                             channel.Writer.TryWrite(
                                 new GenerateChunk(GenerateChunkKind.Text, textFlushMtp));
+                        var thinkFlushMtp = thinkDecMtp.Flush();
+                        if (thinkFlushMtp.Length > 0)
+                            channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, thinkFlushMtp));
 
                         if (Environment.GetEnvironmentVariable("STINGRAY_TRACE_MTP") == "1"
                             && mtpDec.TotalDraftsEmitted > 0)
