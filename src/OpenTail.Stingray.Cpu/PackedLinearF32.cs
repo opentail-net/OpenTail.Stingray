@@ -44,6 +44,10 @@ public sealed unsafe class PackedLinearF32 : IDisposable
             if (_packed != null)
             {
                 PackedSgemmF32.Gemm(yp, xp, _packed, bp, m, OutDim, InDim);
+                // The finalizer frees _packed. Without this, `this` is unreachable once _packed has been read, so a GC
+                // during the parallel GEMM could free the panels it is still reading (use after free: garbage, NaN or an
+                // access violation in RunTile) whenever the caller holds no other reference.
+                GC.KeepAlive(this);
                 return;
             }
             fixed (float* wp = _plain)
