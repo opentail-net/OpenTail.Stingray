@@ -12,12 +12,18 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     private readonly int _kvBytesPerToken;
     private readonly int _maxSeqLen;
     private readonly SpeculationSettings _spec;
+    private readonly bool _shareGdnProjections;
 
-    public Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, int numLayers)
-        : this(pass, hp, EngineEnvironment.ReadTuning().Speculation) { }
+    public Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, int numLayers,
+        bool? shareGdnProjections = null)
+        : this(pass, hp, EngineEnvironment.ReadTuning().Speculation)
+    {
+        if (shareGdnProjections.HasValue) _shareGdnProjections = shareGdnProjections.Value;
+    }
 
     internal Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, SpeculationSettings spec)
     {
+        _shareGdnProjections = Environment.GetEnvironmentVariable("STINGRAY_Q4E_SHARE_GDN") != "0";
         _spec = spec;
         _pass = pass ?? throw new ArgumentNullException(nameof(pass));
         ArgumentNullException.ThrowIfNull(hp);
@@ -124,7 +130,41 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
 
     public float[][] BatchForwardMulti(int[] tokens, int[] positions, ISequenceKvCache[] caches)
     {
+        if (tokens.Length != positions.Length || tokens.Length != caches.Length)
+            throw new ArgumentException("Tokens, positions and caches must have equal lengths.");
         var result = new float[tokens.Length][];
+        if (_shareGdnProjections && _pass.CanShareGdn && tokens.Length is >= 2 and <= 4)
+        {
+            var states = caches.Select(c => ToCache(c).State).ToArray();
+            if (states.Distinct().Count() == states.Length)
+            {
+                foreach (var cache in caches) ToCache(cache).LastHidden = null;
+                return _pass.ForwardSharedGdn(tokens, positions, states);
+            }
+        }
+        // Bound temporary logits storage. The trunk still advances each independent state in order.
+        // The shared output projection reads the Q8_0 weights once for the group.
+        const int maxHeadBatch = 4;
+        if (_pass.CanBatchHead)
+        {
+            int start = 0, width = _pass.HeadInputSize;
+            for (; start + 1 < tokens.Length;)
+            {
+                int count = Math.Min(maxHeadBatch, tokens.Length - start);
+                var inputs = new float[checked(count * width)];
+                for (int i = 0; i < count; i++)
+                {
+                    var c = ToCache(caches[start + i]);
+                    c.LastHidden = null;
+                    _pass.ForwardHeadInput(tokens[start + i], positions[start + i], c.State, inputs.AsSpan(i * width, width));
+                }
+                var logits = _pass.ProjectHeadInputs(inputs, count);
+                Array.Copy(logits, 0, result, start, count);
+                start += count;
+            }
+            if (start < tokens.Length) result[start] = ForwardOne(tokens[start], positions[start], caches[start]);
+            return result;
+        }
         for (int s = 0; s < tokens.Length; s++)
             result[s] = ForwardOne(tokens[s], positions[s], caches[s]);
         return result;

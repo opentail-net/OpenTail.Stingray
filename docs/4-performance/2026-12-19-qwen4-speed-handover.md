@@ -155,6 +155,62 @@ drafts from text outside the conversation, such as the documents of a collection
 - A method that pins memory and then runs a parallel loop must not be inlined (`NoInlining`), or results go wrong at random.
 - Every new `STINGRAY_*` variable must be registered in three places, or CI fails (see P2, contracts).
 
+## Shared output projection experiment
+
+On the Ryzen 5700G, `sequence-matvec` compared independent calls with `MultiTokenMatVec` on the
+Q4_K_M checkpoint's Q8_0 tensors, using distinct synthetic inputs, 12 threads and three interleaved
+rounds after warmup. All outputs matched bitwise. Median speedups for 2 / 4 / 8 sequences were
+1.76 / 3.20 / 3.58 for GDN input projections, 1.28 / 1.70 / 1.85 for GDN output, and
+2.05 / 3.79 / 5.17 for the vocabulary projection. The first two measurements span 30 layers;
+the vocabulary projection is one matrix. Reproduce with
+`dotnet run -c Release --project tools/kernel-bench-cs -- sequence-matvec <model.gguf>` and
+`STINGRAY_CPU_THREADS=12`.
+
+The batching adapter now shares the Q8_0 vocabulary projection across up to four sequences.
+The trunk remains sequential. A real-model forward test compared every logit bitwise across three
+positions, for two and five sequences. Three measured rounds after warmup gave the following total
+times in milliseconds. Order alternated each round.
+
+| Sequences | Independent | Shared head | Median improvement |
+|---|---|---|---|
+| 2 | 619.9, 616.3, 634.2 | 585.9, 579.6, 584.6 | 5.7% |
+| 5 | 1654.2, 1628.4, 1582.0 | 1607.2, 1467.2, 1463.1 | 9.9% |
+
+These are direct adapter forwards at short context, with fixed tokens and no speculative drafting.
+
+### Shared GDN input implementation
+
+The adapter now advances two to four independent states layer by layer, sharing GDN input
+projections. Each state's convolution, recurrence, attention and PLE remain separate. The
+real-weight test also attaches the MTP head and compares every logit bitwise against the
+shared-output-only path over three positions. Three measured rounds after warmup, in ms
+for three forwards per sequence, alternated execution order.
+
+| Sequences | Shared output only | Shared GDN and output | Median reduction |
+|---|---|---|---|
+| 2 | 618.7, 599.0, 590.7 | 538.9, 562.7, 544.8 | 9.0% |
+| 4 | 1060.3, 1075.6, 1070.7 | 840.4, 887.7, 926.0 | 17.1% |
+
+### HTTP comparison with llama.cpp
+
+Two simultaneous requests, code and prose, 64 tokens each, temperature 0, reasoning off.
+Both servers used the same Q4_K_M file, 12 CPU threads and four slots. Stingray's automatic
+MTP and llama.cpp speculation were disabled to exercise shared GDN decode. llama.cpp was
+the CPU build at 3a4d304. Prompt counts matched at 52 and 59 tokens. Answers sometimes differed
+between engines. Servers ran separately, in head-only / shared / shared / head-only order,
+with two measured rounds per Stingray launch and three for llama.cpp.
+
+| Server | Round wall times | Median | Aggregate tokens/s at median |
+|---|---|---|---|
+| Stingray shared output only | 14.961, 14.271, 14.764, 14.069 s | 14.518 s | 8.82 |
+| Stingray shared GDN and output | 13.957, 13.378, 13.779, 13.138 s | 13.579 s | 9.43 |
+| llama.cpp | 10.124, 10.021, 9.930 s | 10.021 s | 12.77 |
+
+GDN sharing reduced median HTTP wall time by 6.5% against shared output alone. llama.cpp
+completed this workload in 26.2% less time than Stingray with GDN sharing. This is a small
+two-request workload and a single llama.cpp launch. Reproduce with
+`tools/qwen4-bench/run-gdn-comparison.py --ab` and the paths shown by `--help`.
+
 ## Tests that protect this
 
 `MtpDecoderBatchVerifyTests` (drafting rules and exact sampling), `MultiTokenMatVecTests` (kernels equal the single-token ones),

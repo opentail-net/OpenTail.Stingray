@@ -21,7 +21,7 @@ namespace OpenTail.Stingray.Engine;
 /// 36 GDN linear attention layers and 12 QSA sparse attention layers wrapped in
 /// 4-stream GatedResidual hyper-connections, with PLE at layer 2 and a 512-expert MoE.
 /// </summary>
-public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStateHost
+public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversationStateHost
 {
     private readonly GgufModel _model;
     private readonly Qwen4ExpHyperparams _hp;
@@ -3444,6 +3444,36 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         try { return Forward(token, position); }
         finally { _seq = previous; }
     }
+
+    /// <summary>Advance one sequence and copy its final normalized head input for a shared output projection.</summary>
+    internal void ForwardHeadInput(int token, int position, Qwen4ExpSequenceState sequence, Span<float> headInput)
+    {
+        sequence.ThrowIfDisposed();
+        if (headInput.Length != _embedDim) throw new ArgumentException("Invalid head input size.", nameof(headInput));
+        var previous = _seq;
+        _seq = sequence;
+        try
+        {
+            ForwardCore(token, position, computeLogits: false);
+            _mixed.AsSpan(0, _embedDim).CopyTo(headInput);
+        }
+        finally { _seq = previous; }
+    }
+
+    internal float[][] ProjectHeadInputs(float[] inputs, int count)
+    {
+        int vocab = _logits.Length;
+        if (count < 1 || inputs.Length != checked(count * _embedDim)) throw new ArgumentException("Invalid head inputs.");
+        var all = new float[checked(count * vocab)];
+        var output = _tensors.Output;
+        DenseMulti(output.DataPtr, output.DType, inputs, all, count, vocab, _embedDim);
+        var result = new float[count][];
+        for (int i = 0; i < count; i++) result[i] = all.AsSpan(i * vocab, vocab).ToArray();
+        return result;
+    }
+
+    internal int HeadInputSize => _embedDim;
+    internal bool CanBatchHead => _tensors.Output.DType == DType.Q8_0 && !_dumpActive;
 
     public void Dispose() { }
 }
