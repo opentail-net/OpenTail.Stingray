@@ -139,5 +139,5 @@ The flat first-codebook logits recorded as a blocker above were not a fault.
   - Mimi convolutions vectorised in cache-sized blocks over all threads: about 15 s -> 0.3 s (PersonaPlex uses the same code).
   - Voice preparation batched, and kept for the next request with the same voice.
   - The LM and depformer now read about 4.8 GB of weights per audio frame, which is what limits them on this machine.
-- [ ] DRY pass.
-- [ ] Live server request (the route is covered by tests with a stand-in pipeline only).
+- [x] DRY pass (2026-12-19): Bark and Dia had their own copies of the float32/Q8_0 matrix type; all three now use `Primitives/DenseMatrix.cs`. Bark and Dia reference goldens pass unchanged.
+- [x] Live server request (2026-12-19, Server.Host): a named voice and the default voice with a one-second `<break>`, both transcribed word for word by Whisper large-v3 (11.5 s and 13.8 s per request); an unknown voice is a 400 that lists the installed ones.

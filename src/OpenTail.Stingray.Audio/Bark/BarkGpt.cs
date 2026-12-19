@@ -33,7 +33,7 @@ public static class BarkArchitecture
 /// Precision: when the opt-in Q8 path is on (see <see cref="Q8EnvironmentVariable"/>), the block projections and the head
 /// are stored as Q8_0 blocks at load time. Decode steps run them through <see cref="MultiTokenMatVec"/> (one row, the per-token
 /// kernel), prefill through the same kernel over all rows. The token and position embeddings, the LayerNorms and the fine model
-/// stay float32. Off, every matrix stays float32 and decode keeps the managed row dot products (see <see cref="Project(float[], float[], int, int)"/>).
+/// stay float32. Off, every matrix stays float32 and decode uses managed row dot products (see <see cref="DenseMatrix.Apply"/>).
 /// </para>
 /// </summary>
 public sealed class BarkCausalGpt
@@ -45,37 +45,20 @@ public sealed class BarkCausalGpt
     private readonly float[] _positionEmbed;  // [1024 * 768]
     private readonly Block[] _blocks;
     private readonly float[] _finalNormWeight;
-    private readonly Mat _head;               // [vocabOut * 768]
+    private readonly DenseMatrix _head;       // [vocabOut * 768]
     private readonly int _vocabIn;
     private readonly int _vocabOut;
 
     /// <summary>True when the block projections and the head are stored as Q8_0 (see the class remarks).</summary>
-    public bool Quantized => _head.Q8 is not null;
-
-    /// <summary>
-    /// A weight matrix, row-major [OutDim, InDim] (torch convention). Holds float32 when the Q8 path is off and Q8_0 blocks
-    /// (<see cref="Q8_0WeightQuantizer"/>, 34 bytes per 32 values) when it is on, never both. Q8_0 needs InDim a multiple of 32;
-    /// every Bark projection has InDim 768 or 3072, so all are quantized when the path is on.
-    /// </summary>
-    private sealed class Mat
-    {
-        public required int OutDim, InDim;
-        public float[]? F32;
-        public byte[]? Q8;
-
-        public static Mat Create(float[] data, int outDim, int inDim, bool q8) =>
-            q8 && inDim % 32 == 0
-                ? new Mat { OutDim = outDim, InDim = inDim, Q8 = Q8_0WeightQuantizer.Quantize(data, outDim, inDim) }
-                : new Mat { OutDim = outDim, InDim = inDim, F32 = data };
-    }
+    public bool Quantized => _head.Precision == DensePrecision.Q8;
 
     private sealed class Block
     {
         public required float[] Norm1, Norm2;   // [768]
-        public required Mat AttProj;            // [2304 * 768]
-        public required Mat OutProj;            // [768 * 768]
-        public required Mat MlpIn;              // [3072 * 768]
-        public required Mat MlpOut;             // [768 * 3072]
+        public required DenseMatrix AttProj;            // [2304 * 768]
+        public required DenseMatrix OutProj;            // [768 * 768]
+        public required DenseMatrix MlpIn;              // [3072 * 768]
+        public required DenseMatrix MlpOut;             // [768 * 3072]
     }
 
     /// <summary>The KV cache of one sequence.</summary>
@@ -86,7 +69,7 @@ public sealed class BarkCausalGpt
         public required float[][] V;
     }
 
-    private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, Block[] blocks, float[] finalNorm, Mat head, int vocabIn, int vocabOut)
+    private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, Block[] blocks, float[] finalNorm, DenseMatrix head, int vocabIn, int vocabOut)
     {
         _tokenEmbed = tokenEmbed;
         _positionEmbed = positionEmbed;
@@ -119,7 +102,8 @@ public sealed class BarkCausalGpt
             return v;
         }
 
-        Mat Weight(string name, int outDim, int inDim) => Mat.Create(Need(name, outDim * inDim), outDim, inDim, q8);
+        DensePrecision precision = q8 ? DensePrecision.Q8 : DensePrecision.Float32;
+        DenseMatrix Weight(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, precision);
 
         var blocks = new Block[BarkArchitecture.Layers];
         for (int l = 0; l < blocks.Length; l++)
@@ -190,23 +174,23 @@ public sealed class BarkCausalGpt
         {
             Block b = _blocks[l];
             var h = LayerNorm(x, b.Norm1);
-            var qkv = Project(h, b.AttProj);
+            var qkv = b.AttProj.Apply(h);
             Array.Copy(qkv, D, st.K[l], pos * D, D);
             Array.Copy(qkv, 2 * D, st.V[l], pos * D, D);
             var merged = Attend(qkv.AsSpan(0, D), st.K[l], st.V[l], pos);
-            var attnOut = Project(merged, b.OutProj);
+            var attnOut = b.OutProj.Apply(merged);
             for (int i = 0; i < D; i++) x[i] += attnOut[i];
 
             var h2 = LayerNorm(x, b.Norm2);
-            var mlp = Project(h2, b.MlpIn);
+            var mlp = b.MlpIn.Apply(h2);
             MimiCodecDecoder.GeluErfInPlace(mlp);
-            var mlpOut = Project(mlp, b.MlpOut);
+            var mlpOut = b.MlpOut.Apply(mlp);
             for (int i = 0; i < D; i++) x[i] += mlpOut[i];
         }
 
         st.Position = pos + 1;
         var final = LayerNorm(x, _finalNormWeight);
-        return Project(final, _head);
+        return _head.Apply(final);
     }
 
     /// <summary>Token embeddings for a list of ids, row-major [count, 768]; a stage's prompt is built from these.</summary>
@@ -253,51 +237,26 @@ public sealed class BarkCausalGpt
         {
             Block b = _blocks[l];
             LayerNormRows(x, len, b.Norm1, h);
-            Batched(h, b.AttProj, qkv, len);
+            b.AttProj.ApplyRows(h, qkv, len);
             for (int i = 0; i < len; i++)
             {
                 qkv.AsSpan(i * 3 * D + D, D).CopyTo(st.K[l].AsSpan(i * D, D));
                 qkv.AsSpan(i * 3 * D + 2 * D, D).CopyTo(st.V[l].AsSpan(i * D, D));
             }
             BarkAttention.Multihead(qkv, len, merged, causal: true);
-            Batched(merged, b.OutProj, attn, len);
+            b.OutProj.ApplyRows(merged, attn, len);
             for (int i = 0; i < x.Length; i++) x[i] += attn[i];
 
             LayerNormRows(x, len, b.Norm2, h);
-            Batched(h, b.MlpIn, mlp, len);
+            b.MlpIn.ApplyRows(h, mlp, len);
             MimiCodecDecoder.GeluErfInPlace(mlp);
-            Batched(mlp, b.MlpOut, mlpOut, len);
+            b.MlpOut.ApplyRows(mlp, mlpOut, len);
             for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
         }
 
         st.Position = len;
         float[] last = LayerNorm(x.AsSpan((len - 1) * D, D), _finalNormWeight);
-        return Project(last, _head);
-    }
-
-    /// <summary>
-    /// Y[m, OutDim] = X[m, InDim] W^T for a block projection, no bias, over m rows. Float32 goes through
-    /// <see cref="DenseKernels.LinearBatchedNoBias"/> exactly as before; Q8_0 goes through <see cref="MatmulQ8"/>.
-    /// </summary>
-    private static void Batched(ReadOnlySpan<float> input, Mat w, Span<float> output, int m)
-    {
-        if (w.F32 is not null) DenseKernels.LinearBatchedNoBias(input, w.F32, output, m, w.InDim, w.OutDim);
-        else MatmulQ8(input, w, output, m);
-    }
-
-    /// <summary>
-    /// Y[m, OutDim] = X[m, InDim] W^T in Q8_0 through <see cref="MultiTokenMatVec.MatVec"/>, which reads each weight block once
-    /// for all m rows. Not inlined, for the same pinning reason as <see cref="DenseKernels.LinearBatchedNoBias"/>: the pinned
-    /// regions must stay in this frame while the parallel mat-vec runs (see its comment).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static unsafe void MatmulQ8(ReadOnlySpan<float> input, Mat w, Span<float> output, int m)
-    {
-        fixed (byte* wp = w.Q8)
-        fixed (float* xp = input, yp = output)
-        {
-            MultiTokenMatVec.MatVec(yp, wp, xp, m, w.OutDim, w.InDim, DType.Q8_0);
-        }
+        return _head.Apply(last);
     }
 
     /// <summary>LayerNorm over each row of a [rows, 768] block, with an optional bias (the fine model's).</summary>
@@ -329,42 +288,6 @@ public sealed class BarkCausalGpt
             for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i];
         else
             for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i] + bias[i];
-        return y;
-    }
-
-    /// <summary>
-    /// y = W x for one decode vector. Float32 keeps the managed path below; Q8_0 runs the Q8_0 mat-vec (one row, the per-token
-    /// kernel of <see cref="MultiTokenMatVec"/>).
-    /// </summary>
-    private static float[] Project(float[] x, Mat w)
-    {
-        if (w.F32 is not null) return Project(x, w.F32, w.InDim, w.OutDim);
-        var y = new float[w.OutDim];
-        MatmulQ8(x, w, y, 1);
-        return y;
-    }
-
-    /// <summary>
-    /// y = W x for one vector. Each output row is one managed dot product, and large projections split their rows over the
-    /// threads, so every output is computed the same way at any thread count. The shared pointer mat-vec kernel gave wrong and
-    /// nondeterministic results under this pattern (many small calls per decode step) with more than one thread; see
-    /// docs/3-product-and-runtime/2026-12-18-bark-tts-plan.md, "Open findings".
-    /// </summary>
-    private static float[] Project(float[] x, float[] weight, int inDim, int outDim)
-    {
-        var y = new float[outDim];
-        if (outDim < 2048)
-        {
-            for (int o = 0; o < outDim; o++) y[o] = System.Numerics.Tensors.TensorPrimitives.Dot(weight.AsSpan(o * inDim, inDim), x);
-            return y;
-        }
-        int chunks = Math.Min(Environment.ProcessorCount, outDim);
-        int per = (outDim + chunks - 1) / chunks;
-        System.Threading.Tasks.Parallel.For(0, chunks, c =>
-        {
-            int from = c * per, to = Math.Min(outDim, from + per);
-            for (int o = from; o < to; o++) y[o] = System.Numerics.Tensors.TensorPrimitives.Dot(weight.AsSpan(o * inDim, inDim), x);
-        });
         return y;
     }
 

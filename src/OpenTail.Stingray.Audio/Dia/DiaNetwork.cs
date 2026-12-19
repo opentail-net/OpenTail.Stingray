@@ -66,24 +66,13 @@ public sealed class DiaNetwork
     private readonly float[] _encNorm;
     private readonly float[] _decEmbed;
     private readonly float[] _decNorm;
-    private readonly Mat _logits;
+    private readonly DenseMatrix _logits;
     private readonly EncLayer[] _enc;
     private readonly DecLayer[] _dec;
     private readonly float[] _invFreq;
 
     /// <summary>True when the decoder's per-step matrices are stored as Q8_0 (see the class remarks).</summary>
     public bool DecoderQuantized { get; }
-
-    /// <summary>
-    /// A decoder weight matrix, row-major [OutDim, InDim] (torch convention). Holds float32 when the Q8 path is off and Q8_0
-    /// blocks (<see cref="Q8_0WeightQuantizer"/>, 34 bytes per 32 values) when it is on, never both.
-    /// </summary>
-    private sealed class Mat
-    {
-        public required int OutDim, InDim;
-        public float[]? F32;
-        public byte[]? Q8;
-    }
 
     private sealed class EncLayer
     {
@@ -93,10 +82,10 @@ public sealed class DiaNetwork
     private sealed class DecLayer
     {
         public required float[] PreSaNorm, PreCaNorm, PreMlpNorm;
-        public required Mat SaQ, SaK, SaV, SaO;
-        public required Mat CaQ, CaO;
+        public required DenseMatrix SaQ, SaK, SaV, SaO;
+        public required DenseMatrix CaQ, CaO;
         public required float[] CaK, CaV;    // float32 always: PrecomputeCross runs once per request
-        public required Mat GateUp, Down;
+        public required DenseMatrix GateUp, Down;
     }
 
     /// <summary>Cross-attention keys and values of every decoder layer, for both branches (index 0 unconditional, 1 conditional).</summary>
@@ -190,33 +179,8 @@ public sealed class DiaNetwork
     }
 
     /// <summary>Loads a decoder matrix as float32, or quantizes it once to Q8_0 (the float32 array is then dropped).</summary>
-    private static Mat Decoder(Func<string, float[]> read, Func<string, bool> contains, string name, int outDim, int inDim, bool q8)
-    {
-        float[] data = Need(read, contains, name, outDim * inDim);
-        return q8
-            ? new Mat { OutDim = outDim, InDim = inDim, Q8 = Q8_0WeightQuantizer.Quantize(data, outDim, inDim) }
-            : new Mat { OutDim = outDim, InDim = inDim, F32 = data };
-    }
-
-    /// <summary>
-    /// Y[m, OutDim] = X[m, InDim] @ W^T for a decoder matrix, no bias. Float32 goes through <see cref="DenseKernels.LinearBatchedNoBias"/>
-    /// exactly as before; Q8_0 goes through <see cref="MultiTokenMatVec.MatVec"/>, which reads each weight block once for all m rows.
-    /// </summary>
-    // Not inlined, for the same pinning reason as DenseKernels.LinearBatchedNoBias (see its comment).
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static unsafe void Matmul(ReadOnlySpan<float> input, Mat w, Span<float> output, int m)
-    {
-        if (w.Q8 is null)
-        {
-            DenseKernels.LinearBatchedNoBias(input, w.F32!, output, m, w.InDim, w.OutDim);
-            return;
-        }
-        fixed (byte* wp = w.Q8)
-        fixed (float* xp = input, yp = output)
-        {
-            MultiTokenMatVec.MatVec(yp, wp, xp, m, w.OutDim, w.InDim, DType.Q8_0);
-        }
-    }
+    private static DenseMatrix Decoder(Func<string, float[]> read, Func<string, bool> contains, string name, int outDim, int inDim, bool q8) =>
+        DenseMatrix.Create(Need(read, contains, name, outDim * inDim), outDim, inDim, q8 ? DensePrecision.Q8 : DensePrecision.Float32);
 
     /// <summary>Encodes text ids (no zero bytes, at most 1024). Returns [0] = unconditional, [1] = conditional, each [S, 1024].</summary>
     public float[][] EncodeText(int[] ids)
@@ -303,9 +267,9 @@ public sealed class DiaNetwork
 
             // Self-attention with RoPE, grouped-query, causal through the KV cache.
             float[] xn = RmsNorm(x, Rows, DecD, w.PreSaNorm);
-            Matmul(xn, w.SaQ, q, Rows);
-            Matmul(xn, w.SaK, kNew, Rows);
-            Matmul(xn, w.SaV, vNew, Rows);
+            w.SaQ.ApplyRows(xn, q, Rows);
+            w.SaK.ApplyRows(xn, kNew, Rows);
+            w.SaV.ApplyRows(xn, vNew, Rows);
             for (int b = 0; b < Rows; b++)
             {
                 Rope(q, b * QDim, DiaArchitecture.QueryHeads, position);
@@ -315,28 +279,28 @@ public sealed class DiaNetwork
             }
             for (int b = 0; b < Rows; b++)
                 SelfAttention(q, b * QDim, st.SelfK[l][b], st.SelfV[l][b], position, attn, b * QDim);
-            Matmul(attn, w.SaO, proj, Rows);
+            w.SaO.ApplyRows(attn, proj, Rows);
             AddInPlace(x, proj);
 
             // Cross-attention over the encoder output (no RoPE).
             xn = RmsNorm(x, Rows, DecD, w.PreCaNorm);
-            Matmul(xn, w.CaQ, q, Rows);
+            w.CaQ.ApplyRows(xn, q, Rows);
             for (int b = 0; b < Rows; b++)
                 CrossAttention(q, b * QDim, st.Cross.K[l][b], st.Cross.V[l][b], st.Cross.Length, attn, b * QDim);
-            Matmul(attn, w.CaO, proj, Rows);
+            w.CaO.ApplyRows(attn, proj, Rows);
             AddInPlace(x, proj);
 
             // SwiGLU MLP.
             xn = RmsNorm(x, Rows, DecD, w.PreMlpNorm);
-            Matmul(xn, w.GateUp, gate, Rows);
+            w.GateUp.ApplyRows(xn, gate, Rows);
             SwiGlu(gate, act, Rows, DiaArchitecture.DecoderMlp);
-            Matmul(act, w.Down, proj, Rows);
+            w.Down.ApplyRows(act, proj, Rows);
             AddInPlace(x, proj);
         }
 
         float[] final = RmsNorm(x, Rows, DecD, _decNorm);
         var logits = new float[Rows * StepLogits];
-        Matmul(final, _logits, logits, Rows);
+        _logits.ApplyRows(final, logits, Rows);
         return logits;
     }
 

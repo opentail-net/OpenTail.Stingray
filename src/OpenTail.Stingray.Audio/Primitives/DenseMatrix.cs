@@ -73,7 +73,7 @@ public sealed class DenseMatrix
         var y = new float[OutDim];
         if (_q8 is not null)
         {
-            ApplyQ8(x, y);
+            ApplyQ8(x, y, 1);
             return y;
         }
         if (_bf16 is not null)
@@ -108,12 +108,25 @@ public sealed class DenseMatrix
             for (int o = from; o < to; o++) y[o] = SimdKernels.DotBF16(wp + (long)o * InDim, xp, InDim);
     }
 
+    /// <summary>
+    /// Y = X W^T for <paramref name="rows"/> rows at once ([rows, InDim] to [rows, OutDim]), which reads each weight once for all of
+    /// them. Float32 goes through the packed GEMM, so its last bits can differ from <see cref="Apply"/>.
+    /// </summary>
+    public void ApplyRows(ReadOnlySpan<float> input, Span<float> output, int rows)
+    {
+        if (input.Length < (long)rows * InDim || output.Length < (long)rows * OutDim) throw new ArgumentException("DenseMatrix: input or output too small.");
+        if (_q8 is not null) ApplyQ8(input, output, rows);
+        else if (_f32 is not null) DenseKernels.LinearBatchedNoBias(input, _f32, output, rows, InDim, OutDim);
+        else
+            for (int r = 0; r < rows; r++) Apply(input.Slice(r * InDim, InDim).ToArray()).CopyTo(output[(r * OutDim)..]);
+    }
+
     // Not inlined: the pinned regions must stay in this frame while the parallel mat-vec runs (see DenseKernels.LinearBatchedNoBias).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private unsafe void ApplyQ8(float[] x, float[] y)
+    private unsafe void ApplyQ8(ReadOnlySpan<float> x, Span<float> y, int rows)
     {
         fixed (byte* wp = _q8)
         fixed (float* xp = x, yp = y)
-            MultiTokenMatVec.MatVec(yp, wp, xp, 1, OutDim, InDim, DType.Q8_0);
+            MultiTokenMatVec.MatVec(yp, wp, xp, rows, OutDim, InDim, DType.Q8_0);
     }
 }
