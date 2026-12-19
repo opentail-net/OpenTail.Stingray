@@ -371,6 +371,15 @@ public static unsafe class MultiTokenMatVec
                             out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r]);
                     }
                 }
+                // Two tokens per pass (a speculative-verify block): DotQ8_0_Q8_0_2In_Avx2 is bit-identical to the single dot.
+                if (Avx2.IsSupported && Fma.IsSupported)
+                    for (; t + 2 <= tokens; t += 2)
+                    {
+                        byte* s = scratch + (long)t * stride;
+                        float* o = output + (long)t * rows;
+                        for (int r = r0; r < r1; r++)
+                            SimdKernels.DotQ8_0_Q8_0_2In_Avx2(weights + (long)r * bpr, s, s + stride, cols / 32, out o[r], out o[rows + r]);
+                    }
                 for (; t < tokens; t++)
                 {
                     byte* s = scratch + (long)t * stride;
@@ -418,6 +427,21 @@ public static unsafe class MultiTokenMatVec
                             v0 += 0f; v1 += 0f; v2 += 0f; v3 += 0f;
                         }
                         o[r] = v0; o[rows + r] = v1; o[2L * rows + r] = v2; o[3L * rows + r] = v3;
+                    }
+                }
+                // Two tokens per pass: DotQ4K_Q8KS_2In is bit-identical to DotQ4K_Q8KS per token (same -0 fix as above).
+                for (; t + 2 <= tokens; t += 2)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                    {
+                        SimdKernels.DotQ4K_Q8KS_2In(weights + (long)r * bpr, s, s + stride, cols, out float v0, out float v1);
+                        if (q4ParallelBranch && (rows & 1) == 1 && r == rows - 1)
+                        {
+                            v0 += 0f; v1 += 0f;
+                        }
+                        o[r] = v0; o[rows + r] = v1;
                     }
                 }
                 for (; t < tokens; t++)
@@ -470,6 +494,14 @@ public static unsafe class MultiTokenMatVec
                         SimdKernels.DotQ6K_Q8K_4In(weights + (long)r * bpr, s, s + stride, s + 2L * stride, s + 3L * stride, cols,
                             out o[r], out o[rows + r], out o[2L * rows + r], out o[3L * rows + r]);
                     }
+                }
+                // Two tokens per pass: DotQ6K_Q8K_2In is bit-identical to DotQ6K_Q8K per token.
+                for (; t + 2 <= tokens; t += 2)
+                {
+                    byte* s = scratch + (long)t * stride;
+                    float* o = output + (long)t * rows;
+                    for (int r = r0; r < r1; r++)
+                        SimdKernels.DotQ6K_Q8K_2In(weights + (long)r * bpr, s, s + stride, cols, out o[r], out o[rows + r]);
                 }
                 for (; t < tokens; t++)
                 {

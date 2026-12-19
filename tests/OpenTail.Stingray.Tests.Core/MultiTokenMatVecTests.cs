@@ -14,7 +14,7 @@ public unsafe class MultiTokenMatVecTests
     {
         var data = new TheoryData<DType, int, int, int>();
         foreach (DType dtype in new[] { DType.Q8_0, DType.Q4_K, DType.Q6_K, DType.BFloat16 })
-            foreach (int tokens in new[] { 1, 3, 12, 17 })
+            foreach (int tokens in new[] { 1, 2, 3, 6, 12, 17 })
                 foreach ((int rows, int cols) in new[] { (1, 256), (7, 256), (64, 2048), (513, 2048) })
                     data.Add(dtype, tokens, rows, cols);
         // 32+ tokens on few row blocks: the parallel path also splits the tokens (2026-12-11).

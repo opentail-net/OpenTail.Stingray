@@ -149,6 +149,10 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
     qwen4exp stops after the attention block. `Qwen4ExpMtpForwardTests.CacheOnlyStep_LeavesTheSameHeadCacheAsTheFullStep`
     (mutation-checked). Interleaved A/B, 3 rounds: draft phase 3.3 -> 2.1 s, MTP decode 9.7/9.7/9.8 -> 11.0/10.8/10.8
     tok/s, 78% accepted, text md5 unchanged. Plain decode is 9.1-9.3 in the same session, so MTP now wins on this prompt.
+  - [x] (2026-12-19) Two-token row passes in `MultiTokenMatVec.RunBlock` (Q8_0, Q4_K, Q6_K: the existing bit-identical
+    2-input dots), so a 2-token verify block decodes each weight block once. `MultiTokenMatVecTests` now covers 2 and 6
+    tokens (132 pass). Interleaved A/B, MTP default: prose verify 16.1/16.1 -> 15.1/15.0 s, 10.8/10.8 -> 11.4/11.4 tok/s
+    (first pair of each set discarded as warm-up: 9.4 vs 10.9); code 11.9/11.8 -> 12.5/11.4 (noisy). Text unchanged.
   - Tried 2026-12-19, no gain, not kept: smaller row blocks in MultiTokenMatVec for fewer than 32 tokens (about four
     blocks per thread, so the 260-row HC down gets 44 blocks instead of 17). Verify 17.3-17.5 s either way.
   - [ ] Shared expert at n = 2 (3.6-4.0 ms per token): three parallel dispatches per layer for 512-row matrices; fuse
