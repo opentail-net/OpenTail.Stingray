@@ -136,6 +136,15 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   - [x] HC mix: below 4 tokens the gated collapse splits each token over the rows (as decode) instead of one thread per
     token. Interleaved A/B, MTP runs: HC mix 11.9-12.2 against 12.7-13.4 ms per token, decode 8.4-8.5 against
     8.2-8.4 (machine in use: plain decode was 8.1-8.6 in that window). Text md5 unchanged.
+  - [x] (2026-12-19) MTP default draft count: qwen4exp used the generic 3 drafts, which accepted 29% and made the
+    adaptive probe drop MTP, so Auto/--spec-type mtp ran plain. Now 1 draft (b4743061): 78% accepted, kept.
+  - [x] (2026-12-19) GDN chunk prep for a verify block (n < 4) runs on the calling thread, and its window buffer is a
+    pooled chunk slot (was a fresh ~200 KB array per layer). Interleaved A/B, 3 rounds, MTP 1 draft, 200 tokens,
+    --no-thinking: gdn prep 815-846 -> 362-484 ms per run, verify 16.8-18.2 -> 15.9-17.1 s, decode 8.7/9.1/9.3 ->
+    9.3/9.2/9.8 tok/s. Text md5 unchanged. Per 2-token verify step now (ms): GDN 49, routed experts 44 (gate/up 24,
+    down 12), HC mix 25, QSA 14, shared 8.5; a plain token: 35, 30.5, 15, 10, 5.
+  - Tried 2026-12-19, no gain, not kept: smaller row blocks in MultiTokenMatVec for fewer than 32 tokens (about four
+    blocks per thread, so the 260-row HC down gets 44 blocks instead of 17). Verify 17.3-17.5 s either way.
   - [ ] Shared expert at n = 2 (3.6-4.0 ms per token): three parallel dispatches per layer for 512-row matrices; fuse
     gate and up into one `MatVecGroups` call.
   - [ ] HC down (260 rows, 9 row blocks of 32) at n = 2: too few work items for 12 threads.

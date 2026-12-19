@@ -1913,7 +1913,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         // depend on each other: the first kernel-1 windows start in the conv state, the rest lie inside qkvAll.
         int retained = Math.Max(0, _ssmDConv - 1);
         int headRows = retained + Math.Min(n, retained);
-        var head = new float[Math.Max(1, headRows * qkvDim)];
+        var head = ChunkBuf(SlotGdnHead, Math.Max(1, headRows * qkvDim));
         if (hasConv && retained > 0)
         {
             convState.AsSpan(0, retained * qkvDim).CopyTo(head);
@@ -1925,7 +1925,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         fixed (float* pQkv = qkvAll, pHead = head, pPost = postAll, pW = wConvT, pqT = qT, pkT = kT, pvT = vT)
         {
             float* qkvP = pQkv, headP = pHead, postP = pPost, wP = pW, qTP = pqT, kTP = pkT, vTP = pvT;
-            Parallel.For(0, n, s_moeParallel, t =>
+            // A speculative-verify block (a few tokens) runs on this thread, as decode does: a parallel hand-off per layer
+            // costs more than the work. The per-token arithmetic is the same either way.
+            if (n < SmallChunkSerialTokens) for (int t = 0; t < n; t++) PrepToken(t);
+            else Parallel.For(0, n, s_moeParallel, PrepToken);
+
+            void PrepToken(int t)
             {
                 float* o = postP + (long)t * qkvDim;
                 if (hasConv)
@@ -1963,7 +1968,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
                     k.CopyTo(kt);
                 }
                 new ReadOnlySpan<float>(o + keyDim * 2, valDim).CopyTo(new Span<float>(vTP + (long)t * valDim, valDim));
-            });
+            }
         }
         // Speculative verify: the conv state after token t (t < n-1) is the kernel-1 raw inputs ending at t, i.e. rows
         // [t+1, t+1+retained) of [old conv state | qkvAll]. Taken before the state is overwritten below.
@@ -2225,7 +2230,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     // cost zeroing and page faults (2026-12-11). Each slot's contents are fully written, or cleared, before they are read,
     // except the deferred output projection's input, whose stale rows (tokens the mixer skipped) are never used.
     private const int SlotPre0 = 0, SlotGdnQ = 8, SlotGdnK = 9, SlotGdnV = 10, SlotGdnOut = 11, SlotGdnPost = 12,
-        SlotQsaAttn = 13, SlotMixerOut = 14, SlotDeferOut = 15, SlotPleEmb = 16, SlotPleKey = 17, SlotPleVal = 18, SlotCount = 19;
+        SlotQsaAttn = 13, SlotMixerOut = 14, SlotDeferOut = 15, SlotPleEmb = 16, SlotPleKey = 17, SlotPleVal = 18, SlotGdnHead = 19,
+        SlotCount = 20;
+
+    // Below this many tokens a chunk's GDN conv/norm stage runs on the calling thread (a speculative-verify block).
+    private const int SmallChunkSerialTokens = 4;
     private readonly float[]?[] _chunkBufs = new float[SlotCount][];
 
     private float[] ChunkBuf(int slot, int size)
