@@ -5,6 +5,15 @@ plans that hold the full numbers: [2026-12-10-qwen4-cpu-performance-plan.md](202
 (called P1 below) and [2026-12-11-qwen4-remaining-levers-plan.md](2026-12-11-qwen4-remaining-levers-plan.md) (P2, with its
 item letters). Add new results to P2 and one line here.
 
+## State at handover (2026-12-19, evening)
+
+- Work is paused. Everything described as working here is committed and on `main`; no experiment is left in the code.
+- **Start with item 1 or 2 of "What is left"**: item 1 is cheap and was about to be measured, item 2 is the largest gain.
+- The speed numbers for the last day were taken while the owner sometimes used the PC. Re-measure your own baseline first.
+- Plain answers without thinking were checked once on ten questions (logic, arithmetic, a false premise, notes with a missing
+  fact, JSON extraction, C#, bug finding, SQL, an email, an explanation): all ten correct. That is a sanity check, not a quality
+  benchmark.
+
 ## The setup
 
 - Model: bartowski Qwen4-35B-A3B Q4_K_M (`qwen4exp`), `C:\_models\qwen4-bartowski\` (a junction to E: since 2026-12-19).
@@ -26,7 +35,10 @@ wall time per request. llama.cpp is the local CPU build of commit 3a4d304.
 | `--spec-type ngram-simple,draft-mtp --spec-draft-n-max 1` | 26.7 | 23.2 | 24.8 | 24.6 | 20.7 | 120.0 |
 | Stingray, defaults | 29.5 | 24.7 | 22.5 | 26.8 | 12.4 | 115.9 |
 
-So level with llama.cpp at its best, and well ahead of its defaults. The three modes of llama.cpp and ours do not all write the same
+The same five requests through `tools/qwen4-bench/compare.ps1` an hour or two later took Stingray 129.3 s, so treat differences of
+about 10% as noise: one round each is not enough to rank the last two rows.
+
+So about level with llama.cpp at its best, and well ahead of its defaults. The three modes of llama.cpp and ours do not all write the same
 text, so single columns can differ for that reason. The PC was in light use during the first llama.cpp row. llama.cpp's writing
 speed on the edit was 28.8 tok/s with copies of up to 48 tokens; ours stop at 14.
 
@@ -54,8 +66,9 @@ Reading a prompt is different: it is limited by arithmetic in the kernels, not b
 | Copy drafting: continue from where the same text occurred in the context | editing 12.6 -> 22, quoting 13 -> 16.5 tok/s | P2 B10 |
 | Blocks of 16 for long copies | editing a further 6 to 17% | P2 B11 |
 | Conversation bank: several chats and shared system prompts kept ready | two alternating chats 74 -> 22 s | P2 G |
+| The same shared system prompts in the batching engine | a new chat skips them; tested for correctness, not timed | P2 G |
 
-The last four are from 2026-12-19. The pattern of the whole effort: once kernels were near the memory limit, the gains came
+The last five, and MTP paying off at all, are from 2026-12-19. The pattern of the whole effort: once kernels were near the memory limit, the gains came
 from producing more tokens per pass and from not reading anything twice.
 
 ## What was tried and did not help
@@ -86,16 +99,20 @@ the integrated GPU, which shares the same memory.
 
 Expectations are estimates from the profile, not measurements.
 
-1. **Drafting in the batching engine.** `ContinuousBatchingEngine` has no MTP or copy drafting, so parallel requests decode at
+1. **Longer copy blocks** (not measured: the runs were stopped at the handover before the first result). llama.cpp drafts up to 48
+   copied tokens at once and is faster than us on the edit. To try it: raise `Qwen4ExpForwardPass.MaxBatchVerifyTokens` (16), and
+   in `MtpDecoder` let the copy length go 3, 6, 14 as now and then to the new limit only after two more full acceptances in a
+   row, since a missed long block is expensive. Check that the quoting prompt still takes 37 passes. Watch memory: every position
+   in a block keeps a rollback copy, about 35 MB each, so 48 would need about 1.6 GB; keeping copies at some positions only and
+   replaying the few tokens between would avoid that. Cost so far: 142 ms for 2 tokens, 283 for 8, about 450 for 16.
+2. **Drafting in the batching engine.** `ContinuousBatchingEngine` has no MTP or copy drafting, so parallel requests decode at
    plain speed. Largest remaining gain for more than one user; also the largest job.
-2. **Compact attention for long context** (`STINGRAY_Q4E_QSA_COMPACT=1`, built, off). One run at 33k: prompt 43.5 -> 49.6,
+3. **Compact attention for long context** (`STINGRAY_Q4E_QSA_COMPACT=1`, built, off). One run at 33k: prompt 43.5 -> 49.6,
    decode 8.2 -> 8.5 tok/s; perplexity at 8k +0.09%. Needs two or three more long texts before it can be the default.
-3. **Prompt reading, small pieces** (P2 D1 to D4, A2, A3): router, shared expert, HC mix, PLE, a small-batch Q4_K tile. The gap
+4. **Prompt reading, small pieces** (P2 D1 to D4, A2, A3): router, shared expert, HC mix, PLE, a small-batch Q4_K tile. The gap
    to llama.cpp at 620 tokens is about 10 to 13%, and these together are most of it.
-4. **Repacked Q4_K expert gates** (P2 A5): parked by the owner. About a third of the expert arithmetic in prompt reading.
+5. **Repacked Q4_K expert gates** (P2 A5): parked by the owner. About a third of the expert arithmetic in prompt reading.
    Changes the numbers and needs a second copy of those weights or private pages.
-5. **Longer copy blocks** (cheap to try): llama.cpp verifies up to 48 copied tokens at once and is faster than us on the edit.
-   `Qwen4ExpForwardPass.MaxBatchVerifyTokens` is 16; each position in a block keeps a rollback copy, about 35 MB each.
 6. **The draft head past 8,192 tokens**: it needs the trunk's hidden state of every prompt position, kept only up to
    `STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS`. Longer prompts decode without the head (copy drafting still works). Replaying the
    head chunk by chunk during the prefill would remove the limit without keeping the history.
@@ -140,5 +157,7 @@ drafts from text outside the conversation, such as the documents of a collection
 
 `MtpDecoderBatchVerifyTests` (drafting rules and exact sampling), `MultiTokenMatVecTests` (kernels equal the single-token ones),
 `ConversationBankTests`; with the real model: `Qwen4ExpSpeculativeLosslessTests`, `Qwen4ExpBatchVerifyTests`,
-`Qwen4ExpMtpForwardTests`, `Qwen4ExpMtpThinkingEngineTests`, `Qwen4ExpConversationBankTests`. The real-model ones use the Qwen 3.8
+`Qwen4ExpMtpForwardTests`, `Qwen4ExpMtpThinkingEngineTests`, `Qwen4ExpConversationBankTests`, `Qwen4ExpPrefixReuseTests`, and
+`Qwen4ExpColdRestartTests` in Tests.Sessions (a session saved in one process and continued in another; needs
+`STINGRAY_RUN_HEAVY_TESTS=1`). The real-model ones use the Qwen 3.8
 Flash Next checkpoint of the same architecture; the whole Core suite takes about 20 minutes.

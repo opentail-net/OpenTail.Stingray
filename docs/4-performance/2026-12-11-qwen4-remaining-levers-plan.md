@@ -366,7 +366,7 @@ Times approximate (the owner used the PC during some runs); reuse counts are exa
   in 9.5 s, processing only its 13 new tokens. Its text equals, word for word, turn 2 of a reference session that ran
   both turns without a restart (7.7 s in process, so about 2 s for the restore, against about 170 s to re-read).
   Driver: `gaps/tools/sess.js`.
-- [ ] An automated cross-process test for qwen4exp, like the dense lane's
+- [x] (2026-12-19) An automated cross-process test for qwen4exp (`Qwen4ExpColdRestartTests`, Tests.Sessions, 32 s), like the dense lane's
   `HotSessionGreedyReplayTests.ColdSession_RealModel_CrossProcessRestore_MatchesFullGreedyReplay`.
 - [ ] Save and load times at 33k (expected about 1.6 GB on disk).
 
