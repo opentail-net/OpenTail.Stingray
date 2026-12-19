@@ -634,7 +634,9 @@ public sealed partial class RunCommand
             case SpecType.Mtp:
                 if (envDisabled) { rejectReason = "--spec-type mtp conflicts with STINGRAY_DISABLE_MTP=1."; return false; }
                 if (mtpFwd is null || !mtpFwd.HasMtpHead) { rejectReason = "--spec-type mtp requires a model with an MTP head (nextn tensors)."; return false; }
-                if (sp.Temperature > 0f) { rejectReason = "--spec-type mtp requires greedy sampling (--temp 0)."; return false; }
+                // Temperature > 0 decodes by distribution-exact speculative sampling (MtpDecoder sampled mode), which has
+                // no history penalties: refuse them instead of silently dropping them.
+                if (sp.Temperature > 0f && sp.HasHistoryPenalty) { rejectReason = "--spec-type mtp with --temp > 0 needs no history penalties (pass --repeat-penalty 1.0)."; return false; }
                 if (!noThinking) { rejectReason = "--spec-type mtp requires --no-thinking (chat template must render with enable_thinking=false)."; return false; }
                 if (sp.HasHistoryPenalty)
                     AnsiConsole.MarkupLine("[yellow]Note:[/] --spec-type mtp decodes by pure argmax and ignores the repetition/presence penalties; pass --repeat-penalty 1.0 to make plain decoding match it exactly.");
@@ -667,7 +669,7 @@ public sealed partial class RunCommand
     // Requires --no-thinking, so no thinking-mode bookkeeping here.
     private static (int generated, int totalDecoded, float acceptanceRate, long accepted, long emitted) DecodeLoopMtp(
         IForwardPass mtpFwd, IReadOnlyList<int> promptTokens, ReadOnlySpan<float> initialLogits,
-        GgufTokenizer tok, SamplingParams sp, bool hideThinking, bool verbosePromptLogging = false)
+        GgufTokenizer tok, SamplingParams sp, bool hideThinking, bool verbosePromptLogging = false, Random? rng = null)
     {
         var mtpDec = new MtpDecoder(mtpFwd, s_speculation);
         mtpDec.Initialize(promptTokens.Count, initialLogits);
@@ -690,7 +692,7 @@ public sealed partial class RunCommand
             totalDecoded++;
             if (EmitToken(next, tok, streamDec, ref inThinking, hideThinking)) generated++;
         }, pMin: sp.SpecDraftPMin, draftN: MtpDecoder.ResolveDraftN(sp.SpecDraftNMax, s_speculation, mtpFwd),
-           ct: CancellationToken.None);
+           ct: CancellationToken.None, sampling: sp.Temperature > 0f ? sp : null, rng: rng);
 
         if (Environment.GetEnvironmentVariable("STINGRAY_TRACE_MTP") == "1" && mtpDec.TotalDraftsEmitted > 0)
             Console.Error.WriteLine(

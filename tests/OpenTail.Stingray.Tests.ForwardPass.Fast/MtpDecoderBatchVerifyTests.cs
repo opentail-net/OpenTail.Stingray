@@ -296,4 +296,60 @@ public sealed class MtpDecoderBatchVerifyTests
         Assert.Equal(TargetChain(3, 6), emitted);
         Assert.Equal(new List<int> { 4, 2 }, pass.BatchVerifyKs);
     }
+
+    /// <summary>
+    /// Sampled mode (temperature 1) is distribution-exact speculative sampling: the emitted tokens follow plain sampling
+    /// from the trunk's logits whatever the head drafts. With these one-hot logits (1 at the next token, 0 elsewhere) the
+    /// next token is the scripted successor with probability e / (e + 15) and each other token with 1 / (e + 15). Half of
+    /// the draft positions propose a wrong successor, so the accept test and the residual draw are both exercised.
+    /// </summary>
+    [Fact]
+    public void SampledMode_EmitsThePlainSamplingDistribution()
+    {
+        var sp = new SamplingParams { Temperature = 1f, TopK = 0, TopP = 1f, MinP = 0f };
+        double pNext = Math.E / (Math.E + 15), pOther = 1 / (Math.E + 15);
+        var counts = new long[Vocab];
+        long transitions = 0, batches = 0, accepted = 0, drafted = 0;
+        for (int trial = 0; trial < 2000; trial++)
+        {
+            var pass = new ScriptedMtpPass(prefillLen: 10);
+            for (int q = 0; q < 64; q += 2) pass.RejectAtPositions.Add(q);
+            var dec = new MtpDecoder(pass, new SpeculationSettings(MtpMinAccept: 0f));
+            dec.Initialize(10, Logits(5));
+            var emitted = new List<int>();
+            dec.Decode(6, [], emitted.Add, pMin: 1f, draftN: 2, sampling: sp, rng: new Random(trial));
+            Assert.Equal(6, emitted.Count);
+            int prev = 4;   // Logits(5) is the trunk's prediction after token 4
+            foreach (int t in emitted)
+            {
+                counts[((t - prev) % Vocab + Vocab) % Vocab]++;
+                transitions++;
+                prev = t;
+            }
+            batches += pass.BatchVerifyCalls;
+            accepted += dec.TotalDraftsAccepted;
+            drafted += dec.TotalDraftsEmitted;
+        }
+        double tv = 0;
+        for (int o = 0; o < Vocab; o++)
+            tv += Math.Abs(counts[o] / (double)transitions - (o == 1 ? pNext : pOther));
+        tv /= 2;
+        double freqNext = counts[1] / (double)transitions;
+        Assert.True(batches > 0 && accepted > 0 && accepted < drafted, $"accept test not exercised: {accepted}/{drafted}");
+        Assert.InRange(freqNext, pNext - 0.016, pNext + 0.016);
+        Assert.True(tv < 0.03, $"total variation {tv:F4} from plain sampling (successor frequency {freqNext:F4}, expected {pNext:F4})");
+    }
+
+    /// <summary>A greedy decode is unchanged by the sampled-mode plumbing: temperature 0 passed as sampling keeps the chain.</summary>
+    [Fact]
+    public void SampledMode_TemperatureZero_StaysGreedy()
+    {
+        var pass = new ScriptedMtpPass(prefillLen: 10);
+        for (int q = 0; q < 64; q += 3) pass.RejectAtPositions.Add(q);
+        var dec = new MtpDecoder(pass);
+        dec.Initialize(10, Logits(3));
+        var emitted = new List<int>();
+        dec.Decode(10, [], emitted.Add, pMin: 1f, draftN: 2, sampling: new SamplingParams { Temperature = 0f }, rng: new Random(1));
+        Assert.Equal(TargetChain(3, 10), emitted);
+    }
 }

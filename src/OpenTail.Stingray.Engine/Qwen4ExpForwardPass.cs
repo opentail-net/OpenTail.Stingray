@@ -2744,7 +2744,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     public bool HasMtpHead => _mtpHead != null;
 
     /// <summary>
-    /// SpecType.Auto uses the MTP head (greedy, reasoning off, no history penalty). Measured 2026-12-19 on bartowski
+    /// SpecType.Auto uses the MTP head (greedy or sampled, reasoning off, no history penalty). Measured 2026-12-19 on bartowski
     /// Qwen4-35B-A3B Q4_K_M, -t 12, 200 tokens, interleaved, 3 rounds: MTP 10.9-11.0 / 11.5-11.9 / 11.2-11.9 tok/s against
     /// plain 9.1-9.5 / 8.7-9.5 / 8.9-9.6 on prose, code and JSON prompts, identical text (levers plan, B4).
     /// STINGRAY_Q4E_MTP_AUTO=0 turns it off.

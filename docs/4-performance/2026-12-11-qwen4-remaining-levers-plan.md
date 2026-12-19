@@ -181,6 +181,16 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   numbers and leave it off.
 - Done when: B4 decided from data.
 
+- [x] B5 (2026-12-19) Sampled MTP: distribution-exact speculative sampling in `MtpDecoder` (drafts drawn from the head's
+  filtered distribution q under the request's parameters, accepted with probability min(1, p/q), corrections drawn from
+  the residual max(0, p - q); `Sampler.BuildFilteredDistribution` / `ResampleResidual`, as the draft-model decoder uses).
+  Emitted tokens follow plain sampling exactly (not the same RNG draws). Not with history penalties or constraints.
+  `MtpDecoderBatchVerifyTests.SampledMode_EmitsThePlainSamplingDistribution` (2,000 seeded runs against the analytic
+  distribution, mutation-checked: replacing the residual draw by a plain draw fails it). CLI: `--spec-type mtp` now takes
+  `--temp > 0` (needs `--repeat-penalty 1.0`); server Auto uses it for qwen4exp only. Measured, -t 12, 200 tokens,
+  --no-thinking, temp 0.7, top-p 0.8, top-k 20, interleaved, seeds 1 and 2: prose plain 8.1 / 9.4 vs MTP 8.2 / 10.9
+  tok/s (64% / 75% accepted); code plain 8.7 / 9.4 vs MTP 11.3 / 12.0 (88% / 91%).
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).

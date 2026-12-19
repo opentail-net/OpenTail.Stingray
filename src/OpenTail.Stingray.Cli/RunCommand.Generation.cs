@@ -75,7 +75,7 @@ public sealed partial class RunCommand
         if (useMtp)
         {
             (generated, totalDecoded, acceptanceRate, mtpAccepted, mtpEmitted) =
-                DecodeLoopMtp(mtpFwd!, tokens, logits, tok, sp, s.HideThinking, s.VerbosePrompt);
+                DecodeLoopMtp(mtpFwd!, tokens, logits, tok, sp, s.HideThinking, s.VerbosePrompt, rng);
         }
         else
         {

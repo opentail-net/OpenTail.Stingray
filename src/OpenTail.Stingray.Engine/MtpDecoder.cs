@@ -63,6 +63,10 @@ public sealed class MtpDecoder
     private int _savedMainArgmax;
     private bool _hasSavedArgmax;
 
+    // Sampled mode (temperature > 0): the next certain token when it was already drawn (a correction from the residual
+    // distribution after a rejected draft), or -1 when it is still to be drawn from _savedMainLogits.
+    private int _pendingToken = -1;
+
     // Acceptance statistics (per Decode call cumulative)
     private long _totalDraftsEmitted;
     private long _totalDraftsAccepted;
@@ -147,6 +151,7 @@ public sealed class MtpDecoder
         _nextPos = nextPosition;
         lastMainLogits.CopyTo(_savedMainLogits);
         _hasSavedArgmax = false;
+        _pendingToken = -1;
         // Snapshot the main pass's current LastHidden so the first draft can use it.
         var h = _fwd.LastHidden;
         if (h.IsEmpty)
@@ -217,11 +222,32 @@ public sealed class MtpDecoder
     /// batch is <c>1 + draftN</c> wide — the certain token rides in the batch). Clamped
     /// per step to <see cref="IForwardPass.MaxBatchVerifyTokens"/>, the remaining token
     /// budget, and the context window. <c>1</c> reproduces the legacy N=2 behaviour.</param>
+    /// <param name="sampling">With a temperature above 0, decode by sampling with distribution-exact speculative sampling
+    /// (Leviathan et al.): each draft is drawn from the MTP head's filtered distribution q under the same parameters,
+    /// accepted with probability min(1, p/q) where p is the verifier's filtered distribution, and a rejection draws the
+    /// correction from the residual max(0, p - q). The emitted tokens are then distributed exactly as plain sampling with
+    /// <paramref name="sampling"/> (not the same RNG draws). History penalties and logit constraints are not supported
+    /// here (the caller keeps those requests on plain decode). Null or temperature 0 keeps greedy decoding.</param>
+    /// <param name="rng">Random source for sampled mode (seeded by the caller for reproducible runs).</param>
     public void Decode(int maxTokens, ReadOnlySpan<int> stopTokenIds, Action<int> emitToken,
                        float pMin = 1f,
                        int draftN = 1,
-                       CancellationToken ct = default)
+                       CancellationToken ct = default,
+                       SamplingParams? sampling = null,
+                       Random? rng = null)
     {
+        if (sampling is { Temperature: > 0f })
+        {
+            if (sampling.HasHistoryPenalty)
+                throw new ArgumentException("Sampled MTP decoding does not support history penalties.", nameof(sampling));
+            rng ??= Random.Shared;
+            if (_fwd.SupportsBatchVerify && _batchVerifyAllowed)
+                DecodeBatched(maxTokens, stopTokenIds, emitToken, 1f, Math.Max(1, draftN), ct, sampling, rng);
+            else
+                DecodePlainSampled(maxTokens, stopTokenIds, emitToken, sampling, rng, ct);
+            return;
+        }
+
         // Treat 0 and negative as the default (argmax-match) for back-compat with
         // callers that left SpecDraftPMin at the previous default of 0f.
         if (pMin <= 0f) pMin = 1f;
@@ -248,6 +274,35 @@ public sealed class MtpDecoder
             return;
         }
         DecodeSequential(maxTokens, stopTokenIds, emitToken, pMin, ct);
+    }
+
+    /// <summary>The next certain token in sampled mode: the pending correction, or a draw from the saved logits.</summary>
+    private int NextSampled(SamplingParams sp, Random rng)
+    {
+        int t = _pendingToken >= 0 ? _pendingToken : Sampler.Sample(_savedMainLogits, sp, rng);
+        _pendingToken = -1;
+        return t;
+    }
+
+    /// <summary>Plain per-token sampled decoding (no drafts), for passes without batched verify.</summary>
+    private void DecodePlainSampled(int maxTokens, ReadOnlySpan<int> stopTokenIds, Action<int> emitToken,
+                                    SamplingParams sp, Random rng, CancellationToken ct)
+    {
+        int generated = 0;
+        while (generated < maxTokens)
+        {
+            ct.ThrowIfCancellationRequested();
+            int t = NextSampled(sp, rng);
+            if (IsStop(t, stopTokenIds)) return;
+            emitToken(t); generated++;
+            if (generated >= maxTokens) return;
+            int P = _nextPos;
+            ReadOnlySpan<float> lg = _fwd.Forward(t, P);
+            lg.CopyTo(_savedMainLogits);
+            _hasSavedArgmax = false;
+            _fwd.LastHidden.CopyTo(_savedHidden);
+            _nextPos = P + 1;
+        }
     }
 
     private void DecodeSequential(int maxTokens, ReadOnlySpan<int> stopTokenIds, Action<int> emitToken,
@@ -358,8 +413,12 @@ public sealed class MtpDecoder
     /// sequence: every emitted token is argmax of main logits when pMin == 1.
     /// </summary>
     private void DecodeBatched(int maxTokens, ReadOnlySpan<int> stopTokenIds, Action<int> emitToken,
-                               float pMin, int draftN, CancellationToken ct)
+                               float pMin, int draftN, CancellationToken ct,
+                               SamplingParams? sp = null, Random? rng = null)
     {
+        bool sampled = sp is { Temperature: > 0f };
+        int vocab = _savedMainLogits.Length;
+        float[] pDist = sampled ? new float[vocab] : [];
         bool trace = Environment.GetEnvironmentVariable("STINGRAY_TRACE_MTP") == "1";
         // Draft-chain hidden scratch: MtpLastHidden points into pass scratch that the
         // next MtpForward overwrites, so the chain copies it out between calls.
@@ -376,7 +435,7 @@ public sealed class MtpDecoder
             // (saved logits predict _nextPos, _savedHidden = hidden at _nextPos-1).
             if (pMin >= 1.0f && _specCommitted && !_specOn)
             {
-                int tp = _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
+                int tp = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
                 if (IsStop(tp, stopTokenIds)) return;
                 emitToken(tp); generated++;
                 if (generated >= maxTokens) return;
@@ -399,12 +458,14 @@ public sealed class MtpDecoder
             // step, which the sequential loop already implements.
             if (kEff < 2 || !_fwd.SupportsBatchVerify)
             {
-                DecodeSequential(maxTokens - generated, stopTokenIds, emitToken, pMin, ct);
+                if (sampled) DecodePlainSampled(maxTokens - generated, stopTokenIds, emitToken, sp!, rng!, ct);
+                else DecodeSequential(maxTokens - generated, stopTokenIds, emitToken, pMin, ct);
                 return;
             }
 
-            // ── Token 1: argmax of last main logits (greedy correctness) ──
-            int t1 = _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
+            // ── Token 1: argmax of last main logits (greedy correctness), or in sampled mode the pending correction or a
+            //    draw from them (distributed exactly as plain sampling) ──
+            int t1 = sampled ? NextSampled(sp!, rng!) : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
             if (IsStop(t1, stopTokenIds)) return;
             emitToken(t1); generated++;
 
@@ -415,11 +476,18 @@ public sealed class MtpDecoder
             _phaseSw.Restart();
             var tokens = new int[kEff];
             tokens[0] = t1;
+            // Sampled mode keeps each draft's proposal distribution q (the head's logits buffer is reused by the next call).
+            float[][]? qDists = sampled ? new float[kEff][] : null;
             ReadOnlySpan<float> prevH = _savedHidden;
             for (int i = 1; i < kEff; i++)
             {
                 ReadOnlySpan<float> mtpLogits = _fwd.MtpForward(tokens[i - 1], P + i - 1, prevH);
-                tokens[i] = ArgMax(mtpLogits);
+                if (sampled)
+                {
+                    qDists![i] = new float[vocab];
+                    tokens[i] = Sampler.SampleWithDistribution(mtpLogits, sp!, qDists[i], rng);
+                }
+                else tokens[i] = ArgMax(mtpLogits);
                 if (i < kEff - 1)
                 {
                     var selfH = _fwd.MtpLastHidden;
@@ -438,7 +506,7 @@ public sealed class MtpDecoder
             // #219: a pure-greedy verify (pMin >= 1.0) on a GPU pass fetches only the per-position
             // argmaxes (k*8 bytes) instead of k full-vocab logits vectors. pMin < 1.0 still needs
             // the distributions (AcceptDraft's softmax branch), so it keeps the full download.
-            bool argmaxFast = pMin >= 1.0f && _fwd.SupportsBatchVerifyArgmax;
+            bool argmaxFast = !sampled && pMin >= 1.0f && _fwd.SupportsBatchVerifyArgmax;
             _phaseSw.Restart();
             float[][]? batch = null;
             (int Index, float Value)[]? verifyArgmax = null;
@@ -458,12 +526,26 @@ public sealed class MtpDecoder
             // emit-loop stop check returned with the caches stranded past _nextPos.
             int a = 0;
             bool stopHit = false;
+            int correction = -1;
             for (int i = 1; i < kEff; i++)
             {
-                int target = Target(i - 1);
-                bool accept = argmaxFast
-                    ? tokens[i] == target                              // pMin>=1.0: argmax-match only
-                    : AcceptDraft(tokens[i], target, batch![i - 1], pMin, out _);
+                bool accept;
+                if (sampled)
+                {
+                    // Speculative sampling: accept d with probability min(1, p(d) / q(d)); on rejection the correction is
+                    // drawn from the residual max(0, p - q), which keeps the emitted distribution equal to p.
+                    Sampler.BuildFilteredDistribution(batch![i - 1], sp!, pDist);
+                    float pd = pDist[tokens[i]], qd = qDists![i][tokens[i]];
+                    accept = qd > 0f && (pd >= qd || rng!.NextDouble() * qd < pd);
+                    if (!accept) correction = Sampler.ResampleResidual(pDist, qDists[i], rng!);
+                }
+                else
+                {
+                    int target = Target(i - 1);
+                    accept = argmaxFast
+                        ? tokens[i] == target                              // pMin>=1.0: argmax-match only
+                        : AcceptDraft(tokens[i], target, batch![i - 1], pMin, out _);
+                }
                 if (!accept) break;
                 if (IsStop(tokens[i], stopTokenIds)) { stopHit = true; break; }
                 a++;
@@ -494,7 +576,7 @@ public sealed class MtpDecoder
                 Console.Error.WriteLine(
                     $"[mtp-batch] P={P} k={kEff} t1={t1} " +
                     $"drafts=[{string.Join(",", tokens[1..])}] accepted={a}/{kEff - 1}" +
-                    (a < kEff - 1 ? $" correction={Target(a)}" : ""));
+                    (a < kEff - 1 ? $" correction={(sampled ? correction : Target(a))}" : ""));
 
             _phaseSw.Restart();
             // ── Roll back the rejected tail (no-op when fully accepted) ──
@@ -529,6 +611,9 @@ public sealed class MtpDecoder
             // exactly at newPos, so a follow-up call resumes consistently.
             if (argmaxFast) { _savedMainArgmax = verifyArgmax![a].Index; _hasSavedArgmax = true; }
             else            { batch![a].CopyTo(_savedMainLogits, 0); _hasSavedArgmax = false; }
+            // Sampled mode: after a rejection the next certain token is the residual draw, not a fresh draw from batch[a]
+            // (which predicts the same position). After an accepted stop draft nothing is pending.
+            _pendingToken = sampled && !stopHit && a < kEff - 1 ? correction : -1;
             HiddenAtChecked(newPos - 1).CopyTo(_savedHidden);
             _nextPos = newPos;
             if (stopHit) return;

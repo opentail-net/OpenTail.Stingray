@@ -1053,10 +1053,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 throw new InvalidOperationException(
                                     "SamplingParams.SpecType=Mtp requires a model with an MTP head. " +
                                     $"{_fwd.GetType().Name} reports HasMtpHead=false (no nextn tensors in the GGUF).");
-                            if (sp.Temperature > 0f || sp.HasHistoryPenalty)
+                            if (sp.HasHistoryPenalty)
                                 throw new InvalidOperationException(
-                                    "SamplingParams.SpecType=Mtp requires unpenalized greedy sampling (Temperature=0). " +
-                                    "MTP verification is greedy (argmax match); sampling support is not yet implemented.");
+                                    "SamplingParams.SpecType=Mtp requires sampling without history penalties. Greedy decoding is " +
+                                    "argmax-matched; Temperature > 0 uses distribution-exact speculative sampling, which has no penalties.");
                             if (!requestReasoningOff)
                                 throw new InvalidOperationException(
                                     "SamplingParams.SpecType=Mtp is incompatible with reasoning mode. " +
@@ -1070,10 +1070,13 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 && sp.Temperature <= 0f
                                 && !sp.HasHistoryPenalty
                                 && requestReasoningOff;
+                            // Greedy everywhere; sampled requests (distribution-exact speculative sampling in MtpDecoder) only on
+                            // qwen4exp, where it measured faster than plain sampling (2026-12-19, levers plan B5). Other passes
+                            // are unmeasured with sampling (GPU passes would also lose the argmax-only verify download).
                             useMtp = !useDSpark
                                 && _fwd.MtpAutoEligible
                                 && !mtpEnvDisabled
-                                && sp.Temperature <= 0f
+                                && (sp.Temperature <= 0f || _fwd is Qwen4ExpForwardPass)
                                 && !sp.HasHistoryPenalty
                                 && requestReasoningOff;
                             break;
@@ -1429,7 +1432,8 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             if (chunk.Length > 0)
                                 channel.Writer.TryWrite(
                                     new GenerateChunk(GenerateChunkKind.Text, chunk));
-                        }, pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct);
+                        }, pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct,
+                           sampling: sp.Temperature > 0f ? sp : null, rng: rng);
 
                         var textFlushMtp = textDecMtp.Flush();
                         if (textFlushMtp.Length > 0)
