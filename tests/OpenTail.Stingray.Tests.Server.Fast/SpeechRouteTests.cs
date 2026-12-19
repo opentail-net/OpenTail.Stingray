@@ -29,6 +29,7 @@ public sealed class SpeechRouteTests : IDisposable
 
         public AudioGenerationResult Generate(AudioGenerationRequest request)
         {
+            if (owner.Refusal is { } refusal) throw refusal;
             owner.Requests.Add((engine, request, request.ReferenceAudioPath is { } p && File.Exists(p)));
             return new AudioGenerationResult(new float[2400], 24000);
         }
@@ -47,6 +48,7 @@ public sealed class SpeechRouteTests : IDisposable
     {
         public List<(string Engine, AudioGenerationRequest Request, bool ReferenceExisted)> Requests { get; } = [];
         public List<string> Loaded { get; } = [];
+        public Exception? Refusal { get; set; }
 
         public ITextToSpeechPipeline Create(string engine, string modelPath, string? auxiliaryPath)
         {
@@ -145,6 +147,18 @@ public sealed class SpeechRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task A_voice_the_engine_refuses_is_400_with_its_message()
+    {
+        var (client, factory) = CreateClient(("kyutai", Checkpoint()));
+        factory.Refusal = new ArgumentException("Kyutai TTS has no voice 'nobody'. Installed: a/one.wav.");
+
+        var (status, body) = await Speak(client, new { model = "kyutai", input = "Hello.", voice = "nobody" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Contains("has no voice 'nobody'", MessageOf(body), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_catalog_id_and_an_openai_default_name_resolve_to_their_engines()
     {
         var (client, factory) = CreateClient(("orpheus", Checkpoint()));
@@ -206,6 +220,8 @@ public sealed class SpeechRouteTests : IDisposable
     [InlineData("omnivoice", "{\"voice\":\"tara\"}", "'voice' is not supported by 'omnivoice'")]
     [InlineData("dia", "{\"voice\":\"af_heart\"}", "'voice' is not supported by 'dia'")]
     [InlineData("dia", "{\"speed\":1.5}", "'speed' is not supported by 'dia'")]
+    [InlineData("kyutai", "{\"speed\":1.5}", "'speed' is not supported by 'kyutai'")]
+    [InlineData("kyutai", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'kyutai'")]
     [InlineData("dia", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'dia'")]
     public async Task A_control_the_engine_cannot_use_is_refused_before_anything_is_loaded(string engine, string extraJson, string message)
     {

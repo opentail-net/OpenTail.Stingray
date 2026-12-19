@@ -210,6 +210,8 @@ public static class KnownEnvironmentVariables
         "STINGRAY_TTS_BARK_Q8",
         "STINGRAY_TTS_DIA",
         "STINGRAY_TTS_DIA_AUX",
+        "STINGRAY_TTS_KYUTAI",
+        "STINGRAY_TTS_KYUTAI_AUX",
         "STINGRAY_DIA_Q8",
         "STINGRAY_TTS_QWENTTS",
         "STINGRAY_TTS_QWENTTS_AUX",

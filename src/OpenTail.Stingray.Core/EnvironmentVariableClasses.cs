@@ -286,6 +286,8 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_TTS_BARK_Q8"] = "expert",
         ["STINGRAY_TTS_DIA"] = "stable",
         ["STINGRAY_TTS_DIA_AUX"] = "stable",
+        ["STINGRAY_TTS_KYUTAI"] = "stable",
+        ["STINGRAY_TTS_KYUTAI_AUX"] = "stable",
         ["STINGRAY_DIA_Q8"] = "expert",
         ["STINGRAY_TTS_QWENTTS"] = "stable",
         ["STINGRAY_TTS_QWENTTS_AUX"] = "stable",

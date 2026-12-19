@@ -34,7 +34,7 @@ Reference: `kyutai-labs/moshi` `moshi/moshi/models/tts.py`, `lm.py`, `loaders.py
 - [x] **S5. Text state machine and generation loop** (done 2026-12-19, see "Solved" at the end. `TTSModel.generate`, `prepare_script`, delays, `second_stream_ahead`).
 - [x] **S6. Voices.** Fetch one voice from `kyutai/tts-voices`, load its speaker tensor. Decision (AFK): default to the first
   voice in the repo whose name is in the English set, and record the name.
-- [ ] **S7. Register** as engine `kyutai` (server, CLI, env vars, inventory rows). STATUS and README rows only after a
+- [x] **S7. Register** as engine `kyutai` (server, CLI, env vars, inventory rows). STATUS and README rows only after a
   Whisper round trip gives an intelligible sentence (rule 10). Until then the engine stays unregistered, as Dia is.
 
 ## Verification standard
@@ -63,7 +63,7 @@ compare shapes, lengths, invariants and round trips, not reference values.
 - [x] **S5 verification: failed on 2026-12-18, passes since 2026-12-19 (see "Solved").** On 2026-12-18 Whisper-base transcribes the output as `(chewing)`.
 - [x] **S6 voice:** `ex01-ex02_default_001_channel1_168s.wav` fetched (`speaker_wavs` shape [1, 512, 125]); loader in
   `KyutaiTtsPipeline.LoadVoiceFrames`.
-- [ ] **S7 register:** blocked by S5.
+- [x] **S7 register:** done 2026-12-19 (see "Registered").
 
 ### Blocker (depformer output too flat)
 
@@ -116,3 +116,18 @@ Result (`KyutaiEndToEndTests`, seed 1, the same 56 frames as before, 3.04 s): Wh
 "Hello there, this is a short test of speech synthesis.", word for word. One sentence, one voice, one seed so far.
 
 The flat first-codebook logits recorded as a blocker above were not a fault.
+
+### Registered (2026-12-19)
+
+- Engine `kyutai` in the CLI and the server. Voices by their `kyutai/tts-voices` path from `voices/` in the checkpoint
+  folder (matched against the installed files, never used to build a path); a name that is not installed is a 400.
+- The self-attention cache is a ring of 500 rows (the model's context). It was allocated for the 30,000-frame limit, about
+  7.8 GB; now about 130 MB. `KyutaiEngineTests.Attend_OverAWrappedRing_EqualsTheFullCache`.
+- Wider check, CLI, Whisper large-v3, all word for word: "The quick brown fox jumps over the lazy dog, and then it runs back
+  home before the rain starts." (casual, seed 1); "Good morning. Your meeting with the design team has moved to three
+  o'clock, so you have time for lunch." (casual, seed 2); "I didn't expect it to work on the first try, but it did!" (ex01,
+  seed 3); "Bonjour, je m'appelle Claire et j'habite à Paris depuis cinq ans." (cml-tts/fr, seed 1).
+- [ ] Performance pass. Baseline, load included in none of these: 5.44 s of audio in 63.2 s, 5.20 in 60.0, 4.56 in 55.6, 4.72
+  in 55.4 (RTF 11.5 to 12.2).
+- [ ] DRY pass.
+- [ ] Live server request (the route is covered by tests with a stand-in pipeline only).

@@ -25,7 +25,8 @@ public static class KyutaiDepformerArchitecture
 /// model's hidden state and the previous token. Port of <c>moshi/models/lm.py</c> (<c>forward_depformer</c>,
 /// <c>depformer_step</c>) and <c>utils/sampling.py</c>. Weight sets are chosen per step by the schedule; there is no
 /// positional rotation in the depformer (its positional embedding is "none").
-/// <para>Not verified against a reference yet; see the plan. Tested for shapes, finiteness and determinism.</para>
+/// <para>No reference values for the network itself; tested for shapes, finiteness and determinism, and end to end by a Whisper
+/// round trip (2026-12-19; see the plan).</para>
 /// </summary>
 public sealed class KyutaiDepformer
 {

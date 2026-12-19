@@ -109,8 +109,8 @@ public static class KyutaiMath
 /// text logits plus the hidden state for the depformer. Port of <c>moshi/models/lm.py</c> (<c>forward_text</c>, <c>LMGen._step</c>)
 /// and <c>modules/transformer.py</c>, with the layout and shapes read from <c>dsm_tts_1e68beda@240.safetensors</c>.
 /// <para>
-/// Not verified yet: no reference output is available on this machine. The step is checked for shapes and finiteness on the
-/// real file, and for the invariants of the sliding-window cache. The end-to-end check is a Whisper round trip, at the end.
+/// No reference values for the network itself: the code was compared line by line with the reference source, and the step is
+/// checked for shapes and finiteness on the real file. End to end, Whisper transcribes the speech word for word (2026-12-19).
 /// </para>
 /// </summary>
 public sealed class KyutaiLm
@@ -147,12 +147,16 @@ public sealed class KyutaiLm
         public required float[][] V;
     }
 
-    /// <summary>The self-attention cache of one generation (positions 0..capacity-1).</summary>
+    /// <summary>
+    /// The self-attention cache of one generation of up to Capacity frames. It is a ring of <see cref="Slots"/> rows: a step
+    /// attends to the last <see cref="KyutaiArchitecture.Context"/> frames only, so frame p lives in row p % Slots.
+    /// </summary>
     public sealed class State
     {
         public required int Capacity;
+        public required int Slots;
         public int Position;
-        public required float[][] K;   // [layer] -> [Capacity * 2048]
+        public required float[][] K;   // [layer] -> [Slots * 2048]
         public required float[][] V;
     }
 
@@ -292,15 +296,22 @@ public sealed class KyutaiLm
     public State NewState(int capacity)
     {
         if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+        return NewState(capacity, Math.Min(capacity, KyutaiArchitecture.Context));
+    }
+
+    /// <summary>As <see cref="NewState(int)"/> with the ring size given, so a test can compare a ring with a full cache.</summary>
+    internal State NewState(int capacity, int slots)
+    {
+        if (slots < Math.Min(capacity, KyutaiArchitecture.Context)) throw new ArgumentOutOfRangeException(nameof(slots));
         const int D = KyutaiArchitecture.Dim;
         var k = new float[KyutaiArchitecture.Layers][];
         var v = new float[KyutaiArchitecture.Layers][];
         for (int l = 0; l < KyutaiArchitecture.Layers; l++)
         {
-            k[l] = new float[capacity * D];
-            v[l] = new float[capacity * D];
+            k[l] = new float[slots * D];
+            v[l] = new float[slots * D];
         }
-        return new State { Capacity = capacity, K = k, V = v };
+        return new State { Capacity = capacity, Slots = slots, K = k, V = v };
     }
 
     /// <summary>
@@ -346,9 +357,10 @@ public sealed class KyutaiLm
             var v = qkv.AsSpan(2 * D, D).ToArray();
             KyutaiMath.RopeInterleaved(q, 0, KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim, pos);
             KyutaiMath.RopeInterleaved(k, 0, KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim, pos);
-            Array.Copy(k, 0, state.K[l], pos * D, D);
-            Array.Copy(v, 0, state.V[l], pos * D, D);
-            var attn = Attend(q, state.K[l], state.V[l], first, pos, D);
+            int slot = pos % state.Slots;
+            Array.Copy(k, 0, state.K[l], slot * D, D);
+            Array.Copy(v, 0, state.V[l], slot * D, D);
+            var attn = Attend(q, state.K[l], state.V[l], first, pos, state.Slots, D);
             var attnOut = KyutaiMath.LinearVec(attn, w.SelfOut, D, D);
             for (int i = 0; i < D; i++) x[i] += attnOut[i];
 
@@ -401,8 +413,8 @@ public sealed class KyutaiLm
         return y;
     }
 
-    /// <summary>Causal attention for one query over cache positions [first, last] (scale 1/sqrt(head dim)).</summary>
-    private static float[] Attend(float[] q, float[] keys, float[] values, int first, int last, int dim)
+    /// <summary>Causal attention for one query over frames [first, last] of a ring of <paramref name="slots"/> rows (scale 1/sqrt(head dim)).</summary>
+    internal static float[] Attend(float[] q, float[] keys, float[] values, int first, int last, int slots, int dim)
     {
         const int H = KyutaiArchitecture.HeadDim;
         var outBuf = new float[dim];
@@ -415,7 +427,7 @@ public sealed class KyutaiLm
             float max = float.NegativeInfinity;
             for (int j = 0; j < n; j++)
             {
-                int ko = (first + j) * dim + h * H;
+                int ko = (first + j) % slots * dim + h * H;
                 float s = 0f;
                 for (int d = 0; d < H; d++) s += q[qo + d] * keys[ko + d];
                 scores[j] = s * scale;
@@ -426,7 +438,7 @@ public sealed class KyutaiLm
             for (int j = 0; j < n; j++)
             {
                 float p = scores[j] / sum;
-                int vo = (first + j) * dim + h * H;
+                int vo = (first + j) % slots * dim + h * H;
                 for (int d = 0; d < H; d++) outBuf[qo + d] += p * values[vo + d];
             }
         }

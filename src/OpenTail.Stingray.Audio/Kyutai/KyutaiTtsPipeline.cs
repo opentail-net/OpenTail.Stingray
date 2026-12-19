@@ -5,13 +5,16 @@ namespace OpenTail.Stingray.Audio.Kyutai;
 
 /// <summary>
 /// Kyutai TTS end to end (stages S1 to S6): text to entries, the generation loop, and Mimi decoding with the same frame
-/// cropping as <c>TTSModel.simple_generate</c>. NOT registered as a speech engine yet (plan S7: only after an intelligible
-/// Whisper round trip). Verification so far is structural; see the plan.
+/// cropping as <c>TTSModel.simple_generate</c>. Registered as the speech engine <c>kyutai</c> (CLI <c>-e kyutai</c>, server
+/// <c>STINGRAY_TTS_KYUTAI</c>). Evidence: docs/3-product-and-runtime/2026-12-18-kyutai-tts-plan.md.
 /// </summary>
-public sealed class KyutaiTtsPipeline : IDisposable
+public sealed class KyutaiTtsPipeline : ITextToSpeechPipeline
 {
     public const int SampleRate = 24000;
     public const int SamplesPerFrame = 1920;   // 24 kHz at 12.5 frames per second
+    public const int DefaultSeed = 1;
+    public const string VoiceSuffix = ".1e68beda@240.safetensors";   // of this checkpoint's voice files in kyutai/tts-voices
+    public const string VoicesFolder = "voices";
     public const float DefaultCfgCoef = 2.0f;  // simple_generate's default, distilled into the cfg conditioner
 
     private readonly SentencePieceUnigram _tokenizer;
@@ -19,9 +22,14 @@ public sealed class KyutaiTtsPipeline : IDisposable
     private readonly KyutaiTtsGenerator _generator;
     private readonly MimiCodecDecoderWeights _mimi;
     private readonly IDisposable[] _owned;
+    private readonly string _voicesRoot;
 
-    private KyutaiTtsPipeline(SentencePieceUnigram tokenizer, KyutaiLm lm, KyutaiDepformer depformer, MimiCodecDecoderWeights mimi, IDisposable[] owned)
+    public string Architecture => "Kyutai TTS";
+    public int DefaultSampleRate => SampleRate;
+
+    private KyutaiTtsPipeline(SentencePieceUnigram tokenizer, KyutaiLm lm, KyutaiDepformer depformer, MimiCodecDecoderWeights mimi, IDisposable[] owned, string voicesRoot)
     {
+        _voicesRoot = voicesRoot;
         _tokenizer = tokenizer;
         _lm = lm;
         _generator = new KyutaiTtsGenerator(lm, depformer);
@@ -31,7 +39,8 @@ public sealed class KyutaiTtsPipeline : IDisposable
 
     /// <summary>
     /// Loads a Kyutai TTS checkpoint folder: <c>dsm_tts_1e68beda@240.safetensors</c>, <c>tokenizer-e351c8d8-checkpoint125.safetensors</c>
-    /// (Mimi) and <c>tokenizer_spm_8k_en_fr_audio.model</c>.
+    /// (Mimi) and <c>tokenizer_spm_8k_en_fr_audio.model</c>. Voices are files of <c>kyutai/tts-voices</c> for this checkpoint,
+    /// kept under <c>voices</c> in the same folder at their path in that repository.
     /// </summary>
     public static KyutaiTtsPipeline Load(string directory)
     {
@@ -50,7 +59,7 @@ public sealed class KyutaiTtsPipeline : IDisposable
             var lm = KyutaiLm.Load(lmLoader.ReadF32, lmLoader.Contains);
             var depformer = KyutaiDepformer.Load(lmLoader.ReadF32, lmLoader.Contains);
             var mimi = MimiCodecDecoderWeights.Load(mimiLoader.ReadF32, prefix: "", activeCodebooks: KyutaiArchitecture.AudioCodebooks);
-            return new KyutaiTtsPipeline(tokenizer, lm, depformer, mimi, [lmLoader, mimiLoader]);
+            return new KyutaiTtsPipeline(tokenizer, lm, depformer, mimi, [lmLoader, mimiLoader], Path.Combine(directory, VoicesFolder));
         }
         catch
         {
@@ -59,6 +68,54 @@ public sealed class KyutaiTtsPipeline : IDisposable
             throw;
         }
     }
+
+    /// <summary>The voices installed under <paramref name="voicesRoot"/>, as repository paths without the checkpoint suffix, in ordinal order.</summary>
+    internal static string[] InstalledVoices(string voicesRoot)
+    {
+        if (!Directory.Exists(voicesRoot)) return [];
+        string[] names = [.. Directory.EnumerateFiles(voicesRoot, "*" + VoiceSuffix, SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(voicesRoot, f).Replace('\\', '/')[..^VoiceSuffix.Length])];
+        Array.Sort(names, StringComparer.Ordinal);
+        return names;
+    }
+
+    /// <summary>
+    /// The file of a named voice: the repository path, with or without <c>.wav</c> (for example <c>alba-mackenna/casual</c>). Empty,
+    /// or the request default <c>af_heart</c> (a Kokoro name), means the first installed voice. The name is matched against the
+    /// installed files and never used to build a path, so it cannot reach outside the folder. An unknown name is refused.
+    /// </summary>
+    internal static string ResolveVoice(string voicesRoot, string? voice)
+    {
+        string[] installed = InstalledVoices(voicesRoot);
+        if (installed.Length == 0)
+            throw new FileNotFoundException($"Kyutai TTS needs a voice file: put one from huggingface.co/kyutai/tts-voices (*{VoiceSuffix}) under '{voicesRoot}'.");
+        string wanted = (voice ?? string.Empty).Trim();
+        string? name = wanted.Length == 0 || wanted == "af_heart"
+            ? installed[0]
+            : installed.FirstOrDefault(n => n.Equals(wanted, StringComparison.OrdinalIgnoreCase)
+                || n.Equals(wanted + ".wav", StringComparison.OrdinalIgnoreCase));
+        if (name is null)
+            throw new ArgumentException($"Kyutai TTS has no voice '{wanted}'. Installed: {string.Join(", ", installed.Take(20))}{(installed.Length > 20 ? ", ..." : "")}.");
+        return Path.Combine(voicesRoot, name.Replace('/', Path.DirectorySeparatorChar) + VoiceSuffix);
+    }
+
+    public AudioGenerationResult Generate(AudioGenerationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Speed != 1.0f)
+            throw new NotSupportedException("Kyutai TTS has no speed control; use a speed of 1.0.");
+        if (string.IsNullOrWhiteSpace(request.Text))
+            return new AudioGenerationResult([], SampleRate);
+        string voice = ResolveVoice(_voicesRoot, request.Voice);
+        var (samples, _) = Synthesize(request.Text, voice, new Random(request.Seed ?? DefaultSeed));
+        var result = new AudioGenerationResult(samples, SampleRate);
+        if (!string.IsNullOrEmpty(request.OutputPath))
+            result.SaveWav(request.OutputPath);
+        return result;
+    }
+
+    public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, CancellationToken ct = default) =>
+        TtsStreamingHelper.SplitAndGenerateAsync(request, Generate, ct);
 
     /// <summary>
     /// Reads a voice file (<c>speaker_wavs</c>, shape [1, 512, frames], channels first) into the [frames, 512] row-major layout

@@ -7,6 +7,7 @@ using OpenTail.Stingray.Audio.CosyVoice;
 using OpenTail.Stingray.Audio.Dia;
 using OpenTail.Stingray.Audio.F5TTS;
 using OpenTail.Stingray.Audio.FishSpeech;
+using OpenTail.Stingray.Audio.Kyutai;
 using OpenTail.Stingray.Audio.MeloTTS;
 using OpenTail.Stingray.Audio.MmsTts;
 using OpenTail.Stingray.Audio.OmniVoice;
@@ -67,6 +68,10 @@ public static class TtsEngineCatalog
             "Seed only: no named voices, no speed control, no voice cloning. Write the text as dialogue with [S1] and [S2] tags; a single line " +
             "with one tag may give no speech (the reference does the same). The DAC codec file is the companion (STINGRAY_TTS_DIA_AUX). " +
             "Audio stops at 3072 frames, about 36 s."),
+        "kyutai" => new(true, false, true, false, false,
+            "English and French. 'voice' names a voice file of kyutai/tts-voices kept under voices/ in the checkpoint folder (for example " +
+            "alba-mackenna/casual); the first installed one by default, and a name that is not installed is refused. Seed; no speed control and no " +
+            "cloning from a clip. <break time=\"1s\"/> in the text makes a pause."),
         "qwentts" => new(false, false, true, false, false,
             "Seed only. Named speakers and voice design are not wired in this port."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
@@ -101,6 +106,7 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
         "bark" => BarkPipeline.Load(modelPath),
         "dia" => DiaPipeline.Load(modelPath, auxiliaryPath ?? throw new InvalidOperationException(
             "Dia needs its DAC codec file: set STINGRAY_TTS_DIA_AUX to parler-tts-mini-v1.safetensors.")),
+        "kyutai" => KyutaiTtsPipeline.Load(modelPath),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine the server loads from a path."),
     };
 }

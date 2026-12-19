@@ -140,6 +140,13 @@ public static class OpenAiAudioEndpoints
                     await WriteSpeechErrorAsync(ctx, 503, "model_not_installed", ex.Message);
                     return;
                 }
+                // An engine refuses a value it cannot use, such as a voice that is not installed, with a plain ArgumentException. The
+                // derived types (null, out of range) are faults of ours and stay server errors.
+                catch (ArgumentException ex) when (ex.GetType() == typeof(ArgumentException))
+                {
+                    await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error", ex.Message);
+                    return;
+                }
                 finally
                 {
                     if (referencePath is not null && File.Exists(referencePath)) File.Delete(referencePath);

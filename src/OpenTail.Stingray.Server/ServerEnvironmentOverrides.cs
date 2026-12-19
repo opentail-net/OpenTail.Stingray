@@ -30,6 +30,7 @@ public static class ServerEnvironmentOverrides
             ["omnivoice"] = ("STINGRAY_TTS_OMNIVOICE", "STINGRAY_TTS_OMNIVOICE_AUX"),
             ["bark"] = ("STINGRAY_TTS_BARK", "STINGRAY_TTS_BARK_AUX"),
             ["dia"] = ("STINGRAY_TTS_DIA", "STINGRAY_TTS_DIA_AUX"),
+            ["kyutai"] = ("STINGRAY_TTS_KYUTAI", "STINGRAY_TTS_KYUTAI_AUX"),
             ["qwentts"] = ("STINGRAY_TTS_QWENTTS", "STINGRAY_TTS_QWENTTS_AUX"),
         };
 

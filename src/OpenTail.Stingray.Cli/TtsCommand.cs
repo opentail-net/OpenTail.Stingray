@@ -7,6 +7,7 @@ using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.MeloTTS;
 using OpenTail.Stingray.Audio.Bark;
 using OpenTail.Stingray.Audio.Dia;
+using OpenTail.Stingray.Audio.Kyutai;
 using OpenTail.Stingray.Audio.OmniVoice;
 using OpenTail.Stingray.Audio.MmsTts;
 using OpenTail.Stingray.Audio.Orpheus;
@@ -26,7 +27,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia.")]
+        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
@@ -70,7 +71,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public int Nfe { get; init; } = 32;
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia) so two runs are comparable. Default: each engine's own default (fishspeech, xtts and mms are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai) so two runs are comparable. Default: each engine's own default (fishspeech, xtts and mms are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
@@ -180,6 +181,9 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "dia" => DiaPipeline.Load(
                     s.ModelPath ?? throw new ArgumentException("--model (-m) is required for the dia engine: the dia-1.6b folder."),
                     s.TokenizerPath ?? throw new ArgumentException("--tokenizer is required for the dia engine: the DAC codec file (parler-tts-mini-v1.safetensors).")),
+                // Kyutai is the tts-1.6b-en_fr folder (LM, Mimi, text tokenizer, and voice files under voices/).
+                "kyutai" => KyutaiTtsPipeline.Load(s.ModelPath ?? throw new ArgumentException(
+                    "--model (-m) is required for the kyutai engine: the kyutai/tts-1.6b-en_fr folder.")),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }
