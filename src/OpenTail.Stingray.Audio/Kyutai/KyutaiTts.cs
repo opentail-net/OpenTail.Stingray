@@ -213,6 +213,15 @@ public sealed class KyutaiTtsGenerator
     private readonly KyutaiLm _lm;
     private readonly KyutaiDepformer _depformer;
 
+    /// <summary>Time of the last generation spent in the main model and in the depformer, in milliseconds.</summary>
+    public double LmMs { get; private set; }
+
+    /// <inheritdoc cref="LmMs"/>
+    public double DepformerMs { get; private set; }
+
+    /// <summary>Called after each step with the step's inputs (33), the processed text token and the sampled audio before the hook (for tests).</summary>
+    internal Action<int[], int, int[]>? StepObserver { get; set; }
+
     public KyutaiTtsGenerator(KyutaiLm lm, KyutaiDepformer depformer)
     {
         _lm = lm ?? throw new ArgumentNullException(nameof(lm));
@@ -236,6 +245,9 @@ public sealed class KyutaiTtsGenerator
             cache[t] = new int[Channels];
             Array.Fill(cache[t], KyutaiTtsConstants.Ungenerated);
         }
+        LmMs = 0;
+        DepformerMs = 0;
+        var clock = new System.Diagnostics.Stopwatch();
         var frames = new List<int[]>();
         var inputs = new int[Channels];
         var audioIn = new int[KyutaiArchitecture.AudioCodebooks];
@@ -250,7 +262,9 @@ public sealed class KyutaiTtsGenerator
                 inputs[c] = offset <= delays[c] ? initial[c] : cache[offset][c];
             Array.Copy(inputs, 1, audioIn, 0, audioIn.Length);
 
+            clock.Restart();
             var (hidden, textLogits) = _lm.Step(inputs[0], audioIn, conditionSum, cross, lmState);
+            LmMs += clock.Elapsed.TotalMilliseconds;
             int sampled = KyutaiDepformer.Sample(textLogits, rng, KyutaiTtsConstants.Temperature, KyutaiTtsConstants.TopKText);
             int processed = KyutaiStateMachine.Process(offset, machine, sampled);
 
@@ -263,8 +277,11 @@ public sealed class KyutaiTtsGenerator
             }
             else
             {
+                clock.Restart();
                 audio = _depformer.SampleFrame(processed, hidden, rng, KyutaiTtsConstants.Temperature, KyutaiTtsConstants.TopKAudio);
+                DepformerMs += clock.Elapsed.TotalMilliseconds;
             }
+            StepObserver?.Invoke((int[])inputs.Clone(), processed, (int[])audio.Clone());
             // The audio hook: zero until each audio channel's delay plus the text lead has passed.
             for (int q = 0; q < audio.Length; q++)
                 if (offset < delays[q + 1] + KyutaiTtsConstants.DelaySteps)

@@ -1,7 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-19 (Qwen4 copy drafting) — `KnownEnvironmentVariables.All` now contains **374** names** (added `STINGRAY_Q4E_MTP_COPY` (expert).)
+**Reconciled again 2026-12-19 (Kyutai speed pass) — `KnownEnvironmentVariables.All` now contains **376** names** (added `STINGRAY_TTS_KYUTAI_Q8` (expert) and `STINGRAY_TTS_KYUTAI_TRACE` (diagnostic).)
+
+**Reconciled again 2026-12-19 (Qwen4 copy drafting) — `KnownEnvironmentVariables.All` now contained **374** names** (added `STINGRAY_Q4E_MTP_COPY` (expert).)
 
 **Reconciled again 2026-12-19 (Kyutai TTS) — `KnownEnvironmentVariables.All` now contained **373** names** (added `STINGRAY_TTS_KYUTAI` and `STINGRAY_TTS_KYUTAI_AUX` (stable) for the Kyutai speech engine.)
 
@@ -584,6 +586,8 @@ dynamically composed names.
 | `STINGRAY_TTS_DIA_AUX` | stable | Companion file for the `dia` speech engine, required: the DAC 44 kHz codec `.safetensors` under the `audio_encoder.*` names (for example `parler-tts-mini-v1.safetensors`); the CLI passes it as `--tokenizer`. Added 2026-12-19. |
 | `STINGRAY_TTS_KYUTAI` | stable | Checkpoint folder for the `kyutai` speech engine (kyutai/tts-1.6b-en_fr: the LM, the Mimi codec, the text tokenizer, and voice files under `voices/`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-19. |
 | `STINGRAY_TTS_KYUTAI_AUX` | stable | Optional companion file for the `kyutai` speech engine, for an engine that takes one; Kyutai takes none. Added 2026-12-19. |
+| `STINGRAY_TTS_KYUTAI_Q8` | expert | `=1` stores the Kyutai LM and depformer weights as Q8_0 at load: faster, but teacher-forced it changed 189 of 1,344 audio predictions (0 of 58 text ones), so it is off. Unset or any other value: the checkpoint's own bfloat16, which changes none. Added 2026-12-19. |
+| `STINGRAY_TTS_KYUTAI_TRACE` | diagnostic | `=1` prints the time each Kyutai request spent on the voice, the LM, the depformer and the Mimi decoder to stderr. Added 2026-12-19. |
 | `STINGRAY_DIA_Q8` | expert | Dia (`dia` speech engine) decoder precision. Unset, or any value but `0`: the decoder's per-step matrices (self- and cross-attention projections, gate-up, down, logits) are quantized to Q8_0 once at load and run through the Q8_0 matvec, reading about a quarter of the bytes per frame; the encoder and the cross-attention K/V stay float32. `0`: every decoder matrix stays float32, the path `Dia/DiaReferenceGoldenTests` checks. Added 2026-12-19. |
 | `STINGRAY_TTS_QWENTTS` | stable | Checkpoint path for the `qwentts` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
 | `STINGRAY_TTS_QWENTTS_AUX` | stable | Optional companion file for the `qwentts` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |

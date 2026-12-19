@@ -259,103 +259,114 @@ public static class MimiCodecDecoder
     {
         int frames = input[0].Length;
         int padLeft = Math.Max(0, (kernel - 1) * dilation + 1 - stride);
-        var padded = new float[inChannels][];
-        Parallel.For(0, inChannels, c =>
-        {
-            padded[c] = new float[frames + padLeft];
-            Array.Copy(input[c], 0, padded[c], padLeft, frames);
-            if (replicatePad && frames > 0) Array.Fill(padded[c], input[c][0], 0, padLeft);
-        });
         int paddedFrames = frames + padLeft;
         int outFrames = (paddedFrames - (kernel - 1) * dilation - 1) / stride + 1;
 
-        var output = new float[outChannels][];
-        Parallel.For(0, outChannels, oc =>
+        // Each input channel split by position modulo the stride: part ph holds padded[n * stride + ph], so the samples one kernel
+        // tap reads for consecutive outputs are consecutive.
+        var parts = new float[inChannels][][];
+        Parallel.For(0, inChannels, c =>
         {
-            output[oc] = new float[outFrames];
-            int wBaseOc = oc * inChannels * kernel;
-            for (int t = 0; t < outFrames; t++)
+            var padded = new float[paddedFrames];
+            Array.Copy(input[c], 0, padded, padLeft, frames);
+            if (replicatePad && frames > 0) Array.Fill(padded, input[c][0], 0, padLeft);
+            parts[c] = new float[stride][];
+            for (int ph = 0; ph < stride; ph++)
             {
-                float sum = bias[oc];
-                int start = t * stride;
-                for (int ic = 0; ic < inChannels; ic++)
-                {
-                    int wBase = wBaseOc + ic * kernel;
-                    var row = padded[ic];
-                    for (int kk = 0; kk < kernel; kk++) sum += weight[wBase + kk] * row[start + kk * dilation];
-                }
-                output[oc][t] = sum;
+                var part = new float[(paddedFrames - ph + stride - 1) / stride];
+                for (int n = 0; n < part.Length; n++) part[n] = padded[n * stride + ph];
+                parts[c][ph] = part;
             }
         });
-        return output;
+
+        return ForBlocks(outChannels, outFrames, bias, (oc, from, output) =>
+        {
+            int wBaseOc = oc * inChannels * kernel;
+            for (int ic = 0; ic < inChannels; ic++)
+                for (int kk = 0; kk < kernel; kk++)
+                {
+                    int at = kk * dilation;
+                    AddScaled(parts[ic][at % stride].AsSpan(at / stride + from, output.Length), weight[wBaseOc + ic * kernel + kk], output);
+                }
+        });
     }
 
     internal static float[][] CausalConv1d(float[][] input, int inChannels, int outChannels, float[] weight, float[] bias, int kernel, int dilation)
     {
         int frames = input[0].Length;
-        int padLeft = (kernel - 1) * dilation;
-        var padded = new float[inChannels][];
-        Parallel.For(0, inChannels, c =>
+        return ForBlocks(outChannels, frames, bias, (oc, from, output) =>
         {
-            padded[c] = new float[frames + padLeft];
-            Array.Copy(input[c], 0, padded[c], padLeft, frames);
-        });
-
-        var output = new float[outChannels][];
-        Parallel.For(0, outChannels, oc =>
-        {
-            output[oc] = new float[frames];
             int wBaseOc = oc * inChannels * kernel;
-            for (int t = 0; t < frames; t++)
-            {
-                float sum = bias[oc];
-                for (int ic = 0; ic < inChannels; ic++)
+            for (int ic = 0; ic < inChannels; ic++)
+                for (int kk = 0; kk < kernel; kk++)
                 {
-                    int wBase = wBaseOc + ic * kernel;
-                    var row = padded[ic];
-                    for (int kk = 0; kk < kernel; kk++) sum += weight[wBase + kk] * row[t + kk * dilation];
+                    // Tap kk reads `back` samples before the output position; what lies before the start is zero.
+                    int back = (kernel - 1 - kk) * dilation;
+                    int skip = Math.Max(0, back - from);
+                    if (skip < output.Length)
+                        AddScaled(input[ic].AsSpan(from + skip - back, output.Length - skip), weight[wBaseOc + ic * kernel + kk], output[skip..]);
                 }
-                output[oc][t] = sum;
-            }
+        });
+    }
+
+    // A block is short enough for one block of every input channel to stay in the L2 cache while the output channels read it.
+    private const int BlockFrames = 1024;
+
+    /// <summary>
+    /// Fills [channels][frames], starting from each channel's bias, in parallel blocks: <paramref name="add"/> gets the channel, the
+    /// block's first frame and the block to add to.
+    /// </summary>
+    private static float[][] ForBlocks(int channels, int frames, float[] bias, BlockAdder add)
+    {
+        var output = new float[channels][];
+        for (int c = 0; c < channels; c++) output[c] = new float[frames];
+        int blocks = (frames + BlockFrames - 1) / BlockFrames;
+        // All channels of one block are neighbours, so a thread working through them keeps reading the same input.
+        Parallel.For(0, blocks * channels, item =>
+        {
+            int b = item / channels, c = item - b * channels, from = b * BlockFrames;
+            Span<float> block = output[c].AsSpan(from, Math.Min(BlockFrames, frames - from));
+            block.Fill(bias[c]);
+            add(c, from, block);
         });
         return output;
     }
 
+    private delegate void BlockAdder(int channel, int from, Span<float> output);
+
+    private static void AddScaled(ReadOnlySpan<float> x, float w, Span<float> y) => TensorPrimitives.MultiplyAdd(x, w, y, y);
+
     private static float[][] ConvTranspose1d(float[][] input, int inChannels, int outChannels, float[] weight, float[] bias, int kernel, int stride)
     {
         int inLen = input[0].Length;
-        int rawLen = (inLen - 1) * stride + kernel;
-        int outLen = inLen * stride;
-        var raw = new float[outChannels][];
-        Parallel.For(0, outChannels, oc =>
+        int outLen = inLen * stride;   // the causal trim: the tail past inLen * stride is dropped
+        // Output n * stride + ph is the sum over taps k = ph + j * stride of weight[k] * input[n - j], so each phase ph is an
+        // ordinary causal convolution at the input rate. The phases are computed as separate rows and interleaved at the end.
+        var phaseBias = new float[outChannels * stride];
+        for (int i = 0; i < phaseBias.Length; i++) phaseBias[i] = bias[i / stride];
+        float[][] phases = ForBlocks(outChannels * stride, inLen, phaseBias, (row, from, output) =>
         {
-            raw[oc] = new float[rawLen];
-            Array.Fill(raw[oc], bias[oc]);
-        });
-        for (int ic = 0; ic < inChannels; ic++)
-        {
-            var inRow = input[ic];
-            int wBaseIc = ic * outChannels * kernel;
-            for (int i = 0; i < inLen; i++)
-            {
-                float v = inRow[i];
-                if (v == 0f) continue;
-                int baseOut = i * stride;
-                for (int k = 0; k < kernel; k++)
+            int oc = row / stride, ph = row - oc * stride;
+            for (int ic = 0; ic < inChannels; ic++)
+                for (int k = ph, back = 0; k < kernel; k += stride, back++)
                 {
-                    int o = baseOut + k;
-                    for (int oc = 0; oc < outChannels; oc++)
-                        raw[oc][o] += weight[wBaseIc + oc * kernel + k] * v;
+                    int skip = Math.Max(0, back - from);
+                    if (skip < output.Length)
+                        AddScaled(input[ic].AsSpan(from + skip - back, output.Length - skip), weight[(ic * outChannels + oc) * kernel + k], output[skip..]);
                 }
-            }
-        }
-        var output = new float[outChannels][];
+        });
+        var result = new float[outChannels][];
         Parallel.For(0, outChannels, oc =>
         {
-            output[oc] = new float[outLen];
-            Array.Copy(raw[oc], 0, output[oc], 0, outLen);
+            var row = new float[outLen];
+            for (int ph = 0; ph < stride; ph++)
+            {
+                float[] phase = phases[oc * stride + ph];
+                for (int n = 0, o = ph; n < inLen; n++, o += stride) row[o] = phase[n];
+            }
+            result[oc] = row;
         });
-        return output;
+        return result;
     }
 
     /// <summary>Depthwise ConvTranspose1d: one filter per channel, weight `[channels][kernel]`.</summary>

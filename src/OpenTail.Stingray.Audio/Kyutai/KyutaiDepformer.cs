@@ -1,3 +1,6 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
+
 namespace OpenTail.Stingray.Audio.Kyutai;
 
 /// <summary>Kyutai TTS depformer dimensions (config and checkpoint shapes).</summary>
@@ -31,22 +34,22 @@ public static class KyutaiDepformerArchitecture
 public sealed class KyutaiDepformer
 {
     private const int D = KyutaiDepformerArchitecture.Dim;
-    private readonly float[][] _in;            // [11][1024 * 2048]: depformer_in.N
+    private readonly DenseMatrix[] _in;        // [11][1024 * 2048]: depformer_in.N
     private readonly float[][] _emb;           // [31][2049 * 128]: depformer_emb.N.weight
     private readonly float[][] _embLowRank;    // [31][1024 * 128]: depformer_emb.N.low_rank.weight
     private readonly float[] _textEmb;         // [8001 * 128]: depformer_text_emb.weight
     private readonly float[] _textOut1;        // [1024 * 128]
     private readonly float[] _textOut2;        // [1024 * 128]
-    private readonly float[][] _heads;         // [32][2048 * 1024]: linears.N.weight
+    private readonly DenseMatrix[] _heads;     // [32][2048 * 1024]: linears.N.weight
     private readonly Layer[] _layers;
 
     private sealed class Layer
     {
         public required float[] Norm1, Norm2;      // [1024]
-        public required float[] InProj;            // [11 sets][3072 * 1024]
-        public required float[] OutProj;           // [11 sets][1024 * 1024]
-        public required float[][] GateIn;          // [11][4096 * 1024]
-        public required float[][] GateOut;         // [11][1024 * 2048]
+        public required DenseMatrix[] InProj;      // [11 sets][3072 * 1024]
+        public required DenseMatrix[] OutProj;     // [11 sets][1024 * 1024]
+        public required DenseMatrix[] GateIn;      // [11][4096 * 1024]
+        public required DenseMatrix[] GateOut;     // [11][1024 * 2048]
     }
 
     /// <summary>The KV cache of one frame (the 32 codebook steps).</summary>
@@ -58,7 +61,7 @@ public sealed class KyutaiDepformer
         public required float[][] V;
     }
 
-    private KyutaiDepformer(float[][] inProj, float[][] emb, float[][] embLowRank, float[] textEmb, float[] textOut1, float[] textOut2, float[][] heads, Layer[] layers)
+    private KyutaiDepformer(DenseMatrix[] inProj, float[][] emb, float[][] embLowRank, float[] textEmb, float[] textOut1, float[] textOut2, DenseMatrix[] heads, Layer[] layers)
     {
         _in = inProj;
         _emb = emb;
@@ -70,9 +73,10 @@ public sealed class KyutaiDepformer
         _layers = layers;
     }
 
-    /// <summary>Loads every depformer tensor by checkpoint name, checking lengths.</summary>
-    public static KyutaiDepformer Load(Func<string, float[]> read, Func<string, bool> contains)
+    /// <summary>Loads every depformer tensor by checkpoint name, checking lengths. Precision as in <see cref="KyutaiLm.Load"/>.</summary>
+    public static KyutaiDepformer Load(Func<string, float[]> read, Func<string, bool> contains, DensePrecision? precision = null)
     {
+        DensePrecision stored = precision ?? KyutaiLm.DefaultPrecision;
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(contains);
         const int Dm = KyutaiDepformerArchitecture.Dim;
@@ -88,8 +92,17 @@ public sealed class KyutaiDepformer
             return v;
         }
 
-        var inProj = new float[Sets][];
-        for (int s = 0; s < Sets; s++) inProj[s] = Need($"depformer_in.{s}.weight", Dm * KyutaiArchitecture.Dim);
+        DenseMatrix Mat(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, stored);
+        // One tensor holding the matrices of all weight sets, one after another.
+        DenseMatrix[] PerSet(string name, int outDim, int inDim)
+        {
+            float[] all = Need(name, Sets * outDim * inDim);
+            int size = outDim * inDim;
+            return [.. Enumerable.Range(0, Sets).Select(s => DenseMatrix.Create(all[(s * size)..((s + 1) * size)], outDim, inDim, stored))];
+        }
+
+        var inProj = new DenseMatrix[Sets];
+        for (int s = 0; s < Sets; s++) inProj[s] = Mat($"depformer_in.{s}.weight", Dm, KyutaiArchitecture.Dim);
 
         var emb = new float[KyutaiDepformerArchitecture.Steps - 1][];
         var embLr = new float[KyutaiDepformerArchitecture.Steps - 1][];
@@ -99,27 +112,27 @@ public sealed class KyutaiDepformer
             embLr[c] = Need($"depformer_emb.{c}.low_rank.weight", Dm * Lr);
         }
 
-        var heads = new float[KyutaiDepformerArchitecture.Steps][];
+        var heads = new DenseMatrix[KyutaiDepformerArchitecture.Steps];
         for (int c = 0; c < heads.Length; c++)
-            heads[c] = Need($"linears.{c}.weight", KyutaiDepformerArchitecture.Card * Dm);
+            heads[c] = Mat($"linears.{c}.weight", KyutaiDepformerArchitecture.Card, Dm);
 
         var layers = new Layer[KyutaiDepformerArchitecture.Layers];
         for (int l = 0; l < layers.Length; l++)
         {
             string p = $"depformer.layers.{l}.";
-            var gi = new float[Sets][];
-            var go = new float[Sets][];
+            var gi = new DenseMatrix[Sets];
+            var go = new DenseMatrix[Sets];
             for (int s = 0; s < Sets; s++)
             {
-                gi[s] = Need($"{p}gating.{s}.linear_in.weight", 2 * Hid * Dm);
-                go[s] = Need($"{p}gating.{s}.linear_out.weight", Dm * Hid);
+                gi[s] = Mat($"{p}gating.{s}.linear_in.weight", 2 * Hid, Dm);
+                go[s] = Mat($"{p}gating.{s}.linear_out.weight", Dm, Hid);
             }
             layers[l] = new Layer
             {
                 Norm1 = Need(p + "norm1.alpha", Dm),
                 Norm2 = Need(p + "norm2.alpha", Dm),
-                InProj = Need(p + "self_attn.in_proj_weight", Sets * 3 * Dm * Dm),
-                OutProj = Need(p + "self_attn.out_proj.weight", Sets * Dm * Dm),
+                InProj = PerSet(p + "self_attn.in_proj_weight", 3 * Dm, Dm),
+                OutProj = PerSet(p + "self_attn.out_proj.weight", Dm, Dm),
                 GateIn = gi,
                 GateOut = go,
             };
@@ -179,22 +192,20 @@ public sealed class KyutaiDepformer
         if (hidden.Length != KyutaiArchitecture.Dim) throw new ArgumentException($"Expected {KyutaiArchitecture.Dim} hidden values.", nameof(hidden));
 
         int set = KyutaiDepformerArchitecture.Schedule[cb];
-        float[] x = KyutaiMath.LinearVec(hidden, _in[set], KyutaiArchitecture.Dim, D);
+        float[] x = _in[set].Apply(hidden);
         float[] last = LastTokenInput(cb, prevToken);
         for (int i = 0; i < D; i++) x[i] += last[i];
 
         const int H = KyutaiDepformerArchitecture.HeadDim;
         const int Nh = KyutaiDepformerArchitecture.Heads;
         const int Hid = KyutaiDepformerArchitecture.Hidden;
-        const int Qkv = 3 * D;
         float scale = 1f / MathF.Sqrt(H);
 
         for (int l = 0; l < _layers.Length; l++)
         {
             Layer w = _layers[l];
             var xn = KyutaiMath.RmsNorm(x, w.Norm1);
-            var inSet = w.InProj.AsSpan(set * Qkv * D, Qkv * D);
-            var qkv = KyutaiMath.LinearVec(xn, inSet, D, Qkv);
+            var qkv = w.InProj[set].Apply(xn);
             var q = qkv.AsSpan(0, D).ToArray();
             Array.Copy(qkv, D, state.K[l], cb * D, D);
             Array.Copy(qkv, 2 * D, state.V[l], cb * D, D);
@@ -207,9 +218,7 @@ public sealed class KyutaiDepformer
                 float max = float.NegativeInfinity;
                 for (int j = 0; j <= cb; j++)
                 {
-                    float s = 0f;
-                    for (int d = 0; d < H; d++) s += q[h * H + d] * state.K[l][j * D + h * H + d];
-                    scores[j] = s * scale;
+                    scores[j] = TensorPrimitives.Dot(q.AsSpan(h * H, H), state.K[l].AsSpan(j * D + h * H, H)) * scale;
                     if (scores[j] > max) max = scores[j];
                 }
                 float sum = 0f;
@@ -217,27 +226,26 @@ public sealed class KyutaiDepformer
                 for (int j = 0; j <= cb; j++)
                 {
                     float p = scores[j] / sum;
-                    for (int d = 0; d < H; d++) att[h * H + d] += p * state.V[l][j * D + h * H + d];
+                    TensorPrimitives.MultiplyAdd(state.V[l].AsSpan(j * D + h * H, H), p, att.AsSpan(h * H, H), att.AsSpan(h * H, H));
                 }
             }
-            var outSet = w.OutProj.AsSpan(set * D * D, D * D);
-            var o = KyutaiMath.LinearVec(att, outSet, D, D);
+            var o = w.OutProj[set].Apply(att);
             for (int i = 0; i < D; i++) x[i] += o[i];
 
             var fn = KyutaiMath.RmsNorm(x, w.Norm2);
-            var gi = KyutaiMath.LinearVec(fn, w.GateIn[set], D, 2 * Hid);
+            var gi = w.GateIn[set].Apply(fn);
             var act = new float[Hid];
             for (int j = 0; j < Hid; j++)
             {
                 float g = gi[j];
                 act[j] = g / (1f + MathF.Exp(-g)) * gi[Hid + j];
             }
-            var go = KyutaiMath.LinearVec(act, w.GateOut[set], Hid, D);
+            var go = w.GateOut[set].Apply(act);
             for (int i = 0; i < D; i++) x[i] += go[i];
         }
 
         state.Step = cb + 1;
-        return KyutaiMath.LinearVec(x, _heads[cb], D, KyutaiDepformerArchitecture.Card);
+        return _heads[cb].Apply(x);
     }
 
     /// <summary>The input embedding of the previous token: the demuxed text embedding for step 0, the low-rank audio embedding otherwise. -1 is zero.</summary>
@@ -286,11 +294,18 @@ public sealed class KyutaiDepformer
         int k = Math.Min(topK > 0 ? topK : probs.Length, probs.Length);
         var order = new int[probs.Length];
         for (int i = 0; i < order.Length; i++) order[i] = i;
-        Array.Sort(order, (a, b) =>
+        // Descending by probability, then by id: sorting the negated probabilities as plain keys avoids a comparer call per
+        // comparison (2,048 entries, 32 times per frame). Equal probabilities are then put in id order.
+        var keys = new float[probs.Length];
+        for (int i = 0; i < keys.Length; i++) keys[i] = -probs[i];
+        Array.Sort(keys, order);
+        for (int i = 0; i < order.Length;)
         {
-            int byProb = probs[b].CompareTo(probs[a]);
-            return byProb != 0 ? byProb : a.CompareTo(b);
-        });
+            int j = i + 1;
+            while (j < order.Length && keys[j] == keys[i]) j++;
+            if (j - i > 1) Array.Sort(order, i, j - i);
+            i = j;
+        }
         double total = 0;
         for (int i = 0; i < k; i++) total += probs[order[i]];
         double u = rng.NextDouble() * total;

@@ -127,7 +127,17 @@ The flat first-codebook logits recorded as a blocker above were not a fault.
   home before the rain starts." (casual, seed 1); "Good morning. Your meeting with the design team has moved to three
   o'clock, so you have time for lunch." (casual, seed 2); "I didn't expect it to work on the first try, but it did!" (ex01,
   seed 3); "Bonjour, je m'appelle Claire et j'habite à Paris depuis cinq ans." (cml-tts/fr, seed 1).
-- [ ] Performance pass. Baseline, load included in none of these: 5.44 s of audio in 63.2 s, 5.20 in 60.0, 4.56 in 55.6, 4.72
-  in 55.4 (RTF 11.5 to 12.2).
+- [x] Performance pass (2026-12-19). One clip (5.44 s of audio, casual, seed 1), generation time without the model load:
+  63.2 s at the start, 13.6 to 14.0 s now (3 runs; RTF 11.6 -> 2.5). Per part, now: voice 0.44 s, LM 6.7 s, depformer 6.2 s,
+  Mimi 0.3 s. The other baselines were 5.20 s in 60.0, 4.56 in 55.6, 4.72 in 55.4.
+  - Weights kept in the checkpoint's own bfloat16 (`Primitives/DenseMatrix.cs`) and read by all threads: teacher-forced
+    against float32, 0 of 58 text and 0 of 1,344 audio predictions change, largest logit difference 3e-5. The clip was
+    byte-identical to the first port's at this stage. 30 s.
+  - Q8_0 weights (`STINGRAY_TTS_KYUTAI_Q8=1`) are opt-in: 23.4 to 24.0 s against 28.0 to 30.4 at that stage, and Whisper still
+    reads the sentence, but 189 of 1,344 audio predictions change, some at a margin of 0.73 (bound 0.05). Q8 for the LM
+    only: 20 changes, worst margin 0.08. Depformer only: 181, 0.47.
+  - Mimi convolutions vectorised in cache-sized blocks over all threads: about 15 s -> 0.3 s (PersonaPlex uses the same code).
+  - Voice preparation batched, and kept for the next request with the same voice.
+  - The LM and depformer now read about 4.8 GB of weights per audio frame, which is what limits them on this machine.
 - [ ] DRY pass.
 - [ ] Live server request (the route is covered by tests with a stand-in pipeline only).

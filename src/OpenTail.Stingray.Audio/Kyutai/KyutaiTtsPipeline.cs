@@ -23,6 +23,7 @@ public sealed class KyutaiTtsPipeline : ITextToSpeechPipeline
     private readonly MimiCodecDecoderWeights _mimi;
     private readonly IDisposable[] _owned;
     private readonly string _voicesRoot;
+    private (string Path, KyutaiLm.CrossSource Source)? _lastVoice;
 
     public string Architecture => "Kyutai TTS";
     public int DefaultSampleRate => SampleRate;
@@ -146,12 +147,24 @@ public sealed class KyutaiTtsPipeline : ITextToSpeechPipeline
         if (MathF.Abs(1.0f + cfgIndex * 0.5f - cfgCoef) > 1e-3f || cfgIndex < 0 || cfgIndex > 6)
             throw new ArgumentOutOfRangeException(nameof(cfgCoef), cfgCoef, "CFG must be 1.0 to 4.0 in 0.5 steps.");
 
-        float[] voice = LoadVoiceFrames(voicePath, out int voiceFrames);
-        var cross = _lm.PrepareCrossSource(voice, voiceFrames);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // Preparing a voice costs as much as several frames and depends on the voice file alone, so the last one is kept.
+        if (_lastVoice is not { } kept || kept.Path != voicePath)
+        {
+            float[] voice = LoadVoiceFrames(voicePath, out int voiceFrames);
+            _lastVoice = kept = (voicePath, _lm.PrepareCrossSource(voice, voiceFrames));
+        }
+        var cross = kept.Source;
+        double voiceMs = clock.Elapsed.TotalMilliseconds;
         float[] cond = _lm.ConditionSum(cfgIndex);
         List<KyutaiEntry> entries = KyutaiScript.ToEntries(_tokenizer, text);
         KyutaiTtsResult result = _generator.Generate(entries, cond, cross, rng);
-        return (Decode(result), result);
+        clock.Restart();
+        float[] samples = Decode(result);
+        if (Environment.GetEnvironmentVariable("STINGRAY_TTS_KYUTAI_TRACE") == "1")
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"[kyutai] frames={result.Frames.Count} voice={voiceMs:F0} ms lm={_generator.LmMs:F0} ms depformer={_generator.DepformerMs:F0} ms mimi={clock.Elapsed.TotalMilliseconds:F0} ms"));
+        return (samples, result);
     }
 
     /// <summary>

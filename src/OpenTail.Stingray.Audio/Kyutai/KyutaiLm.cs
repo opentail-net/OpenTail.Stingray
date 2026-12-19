@@ -1,3 +1,6 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
+
 namespace OpenTail.Stingray.Audio.Kyutai;
 
 /// <summary>Kyutai TTS (kyutai/tts-1.6b-en_fr) main-model dimensions, from its config.json and the checkpoint's tensor shapes.</summary>
@@ -115,12 +118,20 @@ public static class KyutaiMath
 /// </summary>
 public sealed class KyutaiLm
 {
+    /// <summary>
+    /// Precision of the per-step weights of the LM and the depformer: <c>1</c> stores them as Q8_0 (faster, changes some audio
+    /// predictions); unset or anything else keeps the checkpoint's own bfloat16, which loses nothing.
+    /// </summary>
+    public const string Q8EnvironmentVariable = "STINGRAY_TTS_KYUTAI_Q8";
+
+    internal static DensePrecision DefaultPrecision =>
+        Environment.GetEnvironmentVariable(Q8EnvironmentVariable) == "1" ? DensePrecision.Q8 : DensePrecision.NativeBf16;
 
     private readonly float[][] _audioEmb;      // [32][2049 * 2048]
     private readonly float[] _textEmb;         // [8001 * 2048]
-    private readonly float[] _textOut1;        // [2048 * 2048]
-    private readonly float[] _textOut2;        // [2048 * 2048]
-    private readonly float[] _textLinear;      // [8000 * 2048]
+    private readonly DenseMatrix _textOut1;    // [2048 * 2048]
+    private readonly DenseMatrix _textOut2;    // [2048 * 2048]
+    private readonly DenseMatrix _textLinear;  // [8000 * 2048]
     private readonly float[] _outNorm;         // [2048]
     private readonly float[] _speakerProj;     // [2048 * 512]
     private readonly float[]? _speakerPadding; // [2048]: speaker_wavs.learnt_padding, the value of an empty speaker slot
@@ -133,10 +144,11 @@ public sealed class KyutaiLm
     private sealed class Layer
     {
         public required float[] Norm1, Norm2;             // RMS alphas [2048]
-        public required float[] SelfIn, SelfOut;          // [6144 * 2048], [2048 * 2048]
-        public required float[] CrossIn, CrossOut;        // [6144 * 2048], [2048 * 2048]
+        public required DenseMatrix SelfIn, SelfOut;      // [6144 * 2048], [2048 * 2048]
+        public required DenseMatrix CrossQ, CrossOut;     // [2048 * 2048] each
+        public required float[] CrossK, CrossV;           // [2048 * 2048] each, float32: used once per voice
         public required float[] NormCrossW, NormCrossB;   // LayerNorm [2048]
-        public required float[] GateIn, GateOut;          // [11264 * 2048], [2048 * 5632]
+        public required DenseMatrix GateIn, GateOut;      // [11264 * 2048], [2048 * 5632]
     }
 
     /// <summary>Speaker keys and values of every layer, computed once per voice.</summary>
@@ -160,7 +172,7 @@ public sealed class KyutaiLm
         public required float[][] V;
     }
 
-    private KyutaiLm(float[][] audioEmb, float[] textEmb, float[] textOut1, float[] textOut2, float[] textLinear, float[] outNorm,
+    private KyutaiLm(float[][] audioEmb, float[] textEmb, DenseMatrix textOut1, DenseMatrix textOut2, DenseMatrix textLinear, float[] outNorm,
         float[] speakerProj, float[] cfgEmbed, float[] cfgProj, float[] controlEmbed, float[] controlProj, Layer[] layers,
         float[]? speakerPadding = null)
     {
@@ -179,9 +191,13 @@ public sealed class KyutaiLm
         _layers = layers;
     }
 
-    /// <summary>Loads every tensor by its checkpoint name. Throws <see cref="InvalidDataException"/> on a missing tensor or a wrong length.</summary>
-    public static KyutaiLm Load(Func<string, float[]> read, Func<string, bool> contains)
+    /// <summary>
+    /// Loads every tensor by its checkpoint name. Throws <see cref="InvalidDataException"/> on a missing tensor or a wrong length.
+    /// <paramref name="precision"/> is that of the per-step weights; null reads <see cref="Q8EnvironmentVariable"/>.
+    /// </summary>
+    public static KyutaiLm Load(Func<string, float[]> read, Func<string, bool> contains, DensePrecision? precision = null)
     {
+        DensePrecision stored = precision ?? DefaultPrecision;
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(contains);
         const int D = KyutaiArchitecture.Dim;
@@ -194,6 +210,8 @@ public sealed class KyutaiLm
             return v;
         }
 
+        DenseMatrix Mat(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, stored);
+
         var audioEmb = new float[KyutaiArchitecture.AudioCodebooks][];
         for (int c = 0; c < audioEmb.Length; c++)
             audioEmb[c] = Need($"emb.{c}.weight", (KyutaiArchitecture.AudioCard + 1) * D);
@@ -202,27 +220,30 @@ public sealed class KyutaiLm
         for (int l = 0; l < layers.Length; l++)
         {
             string p = $"transformer.layers.{l}.";
+            float[] crossIn = Need(p + "cross_attention.in_proj_weight", 3 * D * D);   // rows: queries, keys, values
             layers[l] = new Layer
             {
                 Norm1 = Need(p + "norm1.alpha", D),
                 Norm2 = Need(p + "norm2.alpha", D),
-                SelfIn = Need(p + "self_attn.in_proj_weight", 3 * D * D),
-                SelfOut = Need(p + "self_attn.out_proj.weight", D * D),
-                CrossIn = Need(p + "cross_attention.in_proj_weight", 3 * D * D),
-                CrossOut = Need(p + "cross_attention.out_proj.weight", D * D),
+                SelfIn = Mat(p + "self_attn.in_proj_weight", 3 * D, D),
+                SelfOut = Mat(p + "self_attn.out_proj.weight", D, D),
+                CrossQ = DenseMatrix.Create(crossIn[..(D * D)], D, D, stored),
+                CrossK = crossIn[(D * D)..(2 * D * D)],
+                CrossV = crossIn[(2 * D * D)..],
+                CrossOut = Mat(p + "cross_attention.out_proj.weight", D, D),
                 NormCrossW = Need(p + "norm_cross.weight", D),
                 NormCrossB = Need(p + "norm_cross.bias", D),
-                GateIn = Need(p + "gating.linear_in.weight", 2 * KyutaiArchitecture.GatingHidden * D),
-                GateOut = Need(p + "gating.linear_out.weight", D * KyutaiArchitecture.GatingHidden),
+                GateIn = Mat(p + "gating.linear_in.weight", 2 * KyutaiArchitecture.GatingHidden, D),
+                GateOut = Mat(p + "gating.linear_out.weight", D, KyutaiArchitecture.GatingHidden),
             };
         }
 
         return new KyutaiLm(
             audioEmb: audioEmb,
             textEmb: Need("text_emb.weight", KyutaiArchitecture.TextInputCard * D),
-            textOut1: Need("text_emb.out1.weight", D * D),
-            textOut2: Need("text_emb.out2.weight", D * D),
-            textLinear: Need("text_linear.weight", KyutaiArchitecture.TextCard * D),
+            textOut1: Mat("text_emb.out1.weight", D, D),
+            textOut2: Mat("text_emb.out2.weight", D, D),
+            textLinear: Mat("text_linear.weight", KyutaiArchitecture.TextCard, D),
             outNorm: Need("out_norm.alpha", D),
             speakerProj: Need("condition_provider.conditioners.speaker_wavs.output_proj.weight", D * KyutaiArchitecture.SpeakerDim),
             cfgEmbed: Need("condition_provider.conditioners.cfg.embed.weight", 8 * 16),
@@ -277,17 +298,10 @@ public sealed class KyutaiLm
         var v = new float[KyutaiArchitecture.Layers][];
         for (int l = 0; l < KyutaiArchitecture.Layers; l++)
         {
-            var kv = _layers[l].CrossIn;
             k[l] = new float[frames * D];
             v[l] = new float[frames * D];
-            for (int t = 0; t < frames; t++)
-            {
-                var x = src.AsSpan(t * D, D);
-                var kr = KyutaiMath.LinearVec(x, kv.AsSpan(D * D, D * D), D, D);   // rows D..2D-1 of in_proj: keys
-                var vr = KyutaiMath.LinearVec(x, kv.AsSpan(2 * D * D, D * D), D, D); // rows 2D..3D-1: values
-                Array.Copy(kr, 0, k[l], t * D, D);
-                Array.Copy(vr, 0, v[l], t * D, D);
-            }
+            DenseKernels.LinearBatchedNoBias(src, _layers[l].CrossK, k[l], frames, D, D);
+            DenseKernels.LinearBatchedNoBias(src, _layers[l].CrossV, v[l], frames, D, D);
         }
         return new CrossSource { Length = frames, K = k, V = v };
     }
@@ -351,7 +365,7 @@ public sealed class KyutaiLm
 
             // Self-attention over the last Context frames, interleaved RoPE, scale 1/sqrt(head dim).
             var xn = KyutaiMath.RmsNorm(x, w.Norm1);
-            var qkv = KyutaiMath.LinearVec(xn, w.SelfIn, D, 3 * D);
+            var qkv = w.SelfIn.Apply(xn);
             var q = qkv.AsSpan(0, D).ToArray();
             var k = qkv.AsSpan(D, D).ToArray();
             var v = qkv.AsSpan(2 * D, D).ToArray();
@@ -361,32 +375,32 @@ public sealed class KyutaiLm
             Array.Copy(k, 0, state.K[l], slot * D, D);
             Array.Copy(v, 0, state.V[l], slot * D, D);
             var attn = Attend(q, state.K[l], state.V[l], first, pos, state.Slots, D);
-            var attnOut = KyutaiMath.LinearVec(attn, w.SelfOut, D, D);
+            var attnOut = w.SelfOut.Apply(attn);
             for (int i = 0; i < D; i++) x[i] += attnOut[i];
 
             // Cross-attention over the speaker source (no positional rotation on the query or keys).
             var cn = KyutaiMath.LayerNorm(x, w.NormCrossW, w.NormCrossB);
-            var cq = KyutaiMath.LinearVec(cn, w.CrossIn.AsSpan(0, D * D), D, D);
+            var cq = w.CrossQ.Apply(cn);
             var cattn = AttendAll(cq, cross.K[l], cross.V[l], cross.Length, D);
-            var crossOut = KyutaiMath.LinearVec(cattn, w.CrossOut, D, D);
+            var crossOut = w.CrossOut.Apply(cattn);
             for (int i = 0; i < D; i++) x[i] += crossOut[i];
 
             // Gated feed-forward: silu(first half) * second half.
             var fn = KyutaiMath.RmsNorm(x, w.Norm2);
-            var gi = KyutaiMath.LinearVec(fn, w.GateIn, D, 2 * KyutaiArchitecture.GatingHidden);
+            var gi = w.GateIn.Apply(fn);
             var act = new float[KyutaiArchitecture.GatingHidden];
             for (int j = 0; j < act.Length; j++)
             {
                 float g = gi[j];
                 act[j] = g / (1f + MathF.Exp(-g)) * gi[KyutaiArchitecture.GatingHidden + j];
             }
-            var ffOut = KyutaiMath.LinearVec(act, w.GateOut, KyutaiArchitecture.GatingHidden, D);
+            var ffOut = w.GateOut.Apply(act);
             for (int i = 0; i < D; i++) x[i] += ffOut[i];
         }
 
         state.Position = pos + 1;
         var hidden = KyutaiMath.RmsNorm(x, _outNorm);
-        var logits = KyutaiMath.LinearVec(hidden, _textLinear, D, KyutaiArchitecture.TextCard);
+        var logits = _textLinear.Apply(hidden);
         return (hidden, logits);
     }
 
@@ -401,13 +415,11 @@ public sealed class KyutaiLm
         if (token == KyutaiArchitecture.ZeroToken) return y;
         int left = token % KyutaiArchitecture.TextInputCard;
         int right = token / KyutaiArchitecture.TextInputCard - 1;
-        var e = _textEmb.AsSpan(left * D, D);
-        var a = KyutaiMath.LinearVec(e, _textOut1, D, D);
+        var a = _textOut1.Apply(_textEmb.AsSpan(left * D, D).ToArray());
         for (int i = 0; i < D; i++) y[i] = a[i];
         if (right >= 0)
         {
-            var e2 = _textEmb.AsSpan(right * D, D);
-            var b = KyutaiMath.LinearVec(e2, _textOut2, D, D);
+            var b = _textOut2.Apply(_textEmb.AsSpan(right * D, D).ToArray());
             for (int i = 0; i < D; i++) y[i] += b[i];
         }
         return y;
@@ -428,9 +440,7 @@ public sealed class KyutaiLm
             for (int j = 0; j < n; j++)
             {
                 int ko = (first + j) % slots * dim + h * H;
-                float s = 0f;
-                for (int d = 0; d < H; d++) s += q[qo + d] * keys[ko + d];
-                scores[j] = s * scale;
+                scores[j] = TensorPrimitives.Dot(q.AsSpan(qo, H), keys.AsSpan(ko, H)) * scale;
                 if (scores[j] > max) max = scores[j];
             }
             float sum = 0f;
@@ -439,7 +449,7 @@ public sealed class KyutaiLm
             {
                 float p = scores[j] / sum;
                 int vo = (first + j) % slots * dim + h * H;
-                for (int d = 0; d < H; d++) outBuf[qo + d] += p * values[vo + d];
+                TensorPrimitives.MultiplyAdd(values.AsSpan(vo, H), p, outBuf.AsSpan(qo, H), outBuf.AsSpan(qo, H));
             }
         }
         return outBuf;
@@ -459,9 +469,7 @@ public sealed class KyutaiLm
             for (int j = 0; j < length; j++)
             {
                 int ko = j * dim + h * H;
-                float s = 0f;
-                for (int d = 0; d < H; d++) s += q[qo + d] * keys[ko + d];
-                scores[j] = s * scale;
+                scores[j] = TensorPrimitives.Dot(q.AsSpan(qo, H), keys.AsSpan(ko, H)) * scale;
                 if (scores[j] > max) max = scores[j];
             }
             float sum = 0f;
@@ -470,7 +478,7 @@ public sealed class KyutaiLm
             {
                 float p = scores[j] / sum;
                 int vo = j * dim + h * H;
-                for (int d = 0; d < H; d++) outBuf[qo + d] += p * values[vo + d];
+                TensorPrimitives.MultiplyAdd(values.AsSpan(vo, H), p, outBuf.AsSpan(qo, H), outBuf.AsSpan(qo, H));
             }
         }
         return outBuf;
