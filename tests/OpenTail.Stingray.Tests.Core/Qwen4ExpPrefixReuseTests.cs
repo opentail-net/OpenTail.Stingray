@@ -106,6 +106,40 @@ public sealed class Qwen4ExpPrefixReuseTests
         Assert.True(reused > firstTurnTokens, $"the next turn reused {reused} tokens, not past the first prompt's {firstTurnTokens}");
     }
 
+    /// <summary>Two conversations with the same system prompt: the second one's first turn starts after it, and matches a cold run.</summary>
+    [Fact]
+    public async Task AnotherConversation_StartsAfterTheSharedSystemPrompt_AndMatchesColdRun()
+    {
+        string? path = FindModel();
+        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+
+        using var model = GgufModel.Open(path!);
+        int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
+        using var pass = new Qwen4ExpForwardPass(model, hp, tensors);
+        var tokenizer = GgufTokenizer.FromGgufModel(model);
+        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 6 };
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+
+        string system = "<|im_start|>system\n" + string.Concat(Enumerable.Range(1, 14)
+            .Select(i => $"Rule {i}: keep answers short and state only what you know. ")) + "<|im_end|>\n";
+        string Ask(string text) => system + $"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n";
+        int systemTokens = tokenizer.Encode(system).Count;
+        Assert.True(systemTokens >= ConversationBank.MinSharedTokens);
+
+        using var engine = new ContinuousBatchingEngine(new Qwen4ExpBatchedForwardPass(pass, hp, totalLayers), tokenizer, "qwen4exp-test",
+            maxBatchSize: 4, prefixCacheBytes: 4L << 30);
+        string first = await CollectAsync(engine, Ask("Name the capital of France."), sp, cts.Token);
+        long before = engine.PrefillTokensReused;
+        string second = await CollectAsync(engine, Ask("What is 12 times 12?"), sp, cts.Token);
+
+        Assert.Equal(0, before);
+        Assert.Equal(systemTokens, engine.PrefillTokensReused);
+        Assert.Equal(await ColdAsync(pass, tokenizer, Ask("Name the capital of France."), sp, cts.Token), first);
+        Assert.Equal(await ColdAsync(pass, tokenizer, Ask("What is 12 times 12?"), sp, cts.Token), second);
+    }
+
     private static async Task<string> ColdAsync(
         Qwen4ExpForwardPass pass, ITokenizer tokenizer, string prompt, SamplingParams sp, CancellationToken ct)
     {

@@ -168,6 +168,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         public int InitialConsumed;           // reused immutable prefix; mixed snapshots are not promoted
         public int CacheablePrefixLength;     // aligned canonical/request prefix to retain after prefill
         public PrefixCacheEntry? RetainedEntry; // the prefix entry this request retained, if any
+        /// <summary>Positions, ascending, whose state is also retained on the way: starts this prompt shares with others (exact-state adapters only).</summary>
+        public Queue<int> SharedStarts = new();
         public Func<int, bool>? ReservationRenewer;
     }
 
@@ -1181,6 +1183,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             req.Telemetry.PrefillStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             prefilling.Add(new PrefillingSeq
             {
+                SharedStarts = FindSharedStarts(tokens, reused, cacheablePrefixLength),
                 Req = req,
                 Tokens = tokens,
                 Cache = cache!,
@@ -1383,6 +1386,40 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         return false;
     }
 
+    /// <summary>
+    /// Positions inside this prompt that other conversations are likely to share, so their state is worth keeping on its own: the
+    /// end of the system part (system prompt and tools), and the end of what the prompt has in common with a retained entry. Only
+    /// for adapters whose prefixes are exact deep-copied states (qwen4exp): an entry there serves only prompts that contain all
+    /// of it, so a whole prompt or a finished conversation never helps a different one.
+    /// </summary>
+    private Queue<int> FindSharedStarts(int[] tokens, int reused, int cacheableLength)
+    {
+        var starts = new Queue<int>();
+        if (!RetainsFinalState || cacheableLength <= 0) return starts;
+        int system = ConversationBank.SystemPartEnd(tokens), common = 0;
+        foreach (var e in _prefixCache) common = Math.Max(common, tokens.AsSpan().CommonPrefixLength(e.Tokens));
+        int from = reused;
+        foreach (int at in new[] { Math.Min(system, common), Math.Max(system, common) })
+        {
+            if (at < from + ConversationBank.MinSharedTokens || at >= cacheableLength) continue;
+            starts.Enqueue(at);
+            from = at;
+        }
+        return starts;
+    }
+
+    /// <summary>Retains the state at the next shared start when the prefill has just reached it.</summary>
+    private void RetainSharedStart(PrefillingSeq p)
+    {
+        if (p.SharedStarts.Count == 0 || p.SharedStarts.Peek() != p.Consumed) return;
+        int length = p.SharedStarts.Dequeue();
+        long bytes = checked((long)length * _fwd.KvBytesPerToken + _fwd.FixedBytesPerSequence);
+        if (bytes > _prefixCacheBytes) return;
+        foreach (var e in _prefixCache)
+            if (e.Tokens.AsSpan().SequenceEqual(p.Tokens.AsSpan(0, length))) return;
+        InsertPrefixEntry(new PrefixCacheEntry(p.Tokens[..length], _prefixFwd!.CapturePrefix(p.Cache, length), bytes));
+    }
+
     private void RetainPrefix(PrefillingSeq p)
     {
         // A request that started from a retained prefix may still retain its own, longer boundary when the adapter
@@ -1464,6 +1501,13 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             float[] logits;
             try
             {
+                while (p.SharedStarts.TryPeek(out int sharedStart))
+                {
+                    var shared = new ArraySegment<int>(p.Tokens, p.Consumed, sharedStart - p.Consumed);
+                    _fwd.PrefillWithCache(shared, p.Cache, startPos: p.StartPosition + p.Consumed);
+                    p.Consumed = sharedStart;
+                    RetainSharedStart(p);
+                }
                 if (_prefixFwd is { RequiresExactPrefixBoundary: true } exact && p.CacheablePrefixLength > p.Consumed)
                 {
                     var head = new ArraySegment<int>(p.Tokens, p.Consumed, p.CacheablePrefixLength - p.Consumed);
@@ -1503,6 +1547,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             int take = Math.Min(p.Tokens.Length - p.Consumed, perSeq);
             if (_prefixFwd is { RequiresExactPrefixBoundary: true } && p.CacheablePrefixLength > p.Consumed)
                 take = Math.Min(take, p.CacheablePrefixLength - p.Consumed);
+            if (p.SharedStarts.TryPeek(out int nextShared)) take = Math.Min(take, nextShared - p.Consumed);
             chunks[s] = p.Tokens.AsMemory(p.Consumed, take);
             startPos[s] = p.StartPosition + p.Consumed;
             caches[s] = p.Cache;
@@ -1541,6 +1586,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         {
             var p = prefilling[s];
             p.Consumed += takes[s];
+            RetainSharedStart(p);
             if (_prefixFwd is { RequiresExactPrefixBoundary: true } && p.Consumed == p.CacheablePrefixLength)
                 RetainPrefix(p);
             if (logitsPerSeq[s] is { } logits)
