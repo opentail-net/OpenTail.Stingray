@@ -162,7 +162,12 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   must pass.
 - [ ] B3 Draft depth: 1, 2 and 3 drafts per step, measured on three prompts (code, prose, a tool call), since
   acceptance differs by content.
-- [ ] B4 If MTP beats plain on all three prompts in interleaved A/B: turn `MtpAutoEligible` on for qwen4exp by default
+- [x] B4 (2026-12-19) MTP beats plain on all three prompts, so Auto now uses it for qwen4exp (`STINGRAY_Q4E_MTP_AUTO=0`
+  turns it off; registry class expert). Interleaved, 3 rounds, -t 12, 200 tokens, --no-thinking, quiet machine, text
+  identical per prompt: prose (short.txt) plain 9.1/9.5/9.5, MTP 11.0/10.9/10.9 (78% accepted); code (an LRU cache class)
+  plain 8.7/9.4/9.5, MTP 11.5/11.7/11.9 (94%); JSON (8 records, standing in for a tool call) plain 8.9/9.6/9.0, MTP
+  11.9/11.2/11.7 (95%). Auto still needs greedy sampling, reasoning off and no history penalty.
+- [ ] (was B4) If MTP beats plain on all three prompts in interleaved A/B: turn `MtpAutoEligible` on for qwen4exp by default
   and keep `STINGRAY_Q4E_MTP_AUTO=0` as the off switch (update its registry class and docs row). If not: record the
   numbers and leave it off.
 - Done when: B4 decided from data.

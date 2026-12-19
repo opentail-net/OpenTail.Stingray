@@ -375,6 +375,7 @@ chunk. `Qwen4ExpQsa.SelectTopKPools` was a partial selection sort: 512 passes ov
 - Result, CLI, quiet machine, md5 unchanged: 8,200-token prompt 43.6 -> 50.8 tok/s (llama-server 52.4), decode at
   8.2k 8.2 -> 8.4; 33,100-token prompt 25.8 -> 45.0 tok/s (llama-server 38.9), decode at 33k 6.3 -> 7.3 (llama
   9.0). QSA mixer at 33k 22.1 -> 7.1 ms per token.
-- [ ] Decode at long context: the per-token scoring still runs on one thread in decode (one token, 8,192 pools at
-  33k). Splitting the pool range across threads is bit-identical.
+- [x] Decode at long context: the per-token scoring still runs on one thread in decode (one token, 8,192 pools at
+  33k). Splitting the pool range across threads is bit-identical. Done as lever C1 (`BuildQsaSelection(parallelScores:
+  true)` from 2,048 pools; levers plan 0.1, 7.3 -> 8.1 tok/s at 33k); box closed 2026-12-19 after checking the code.
 - [ ] Expert layers (routed MoE 6.5-7.5 ms per prompt token against llama.cpp's ~3.7): next.

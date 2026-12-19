@@ -205,7 +205,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_EXPERT_F32` | experimental | `=1` computes the Qwen4Exp routed experts as dequantised f32 dot products. Off by default; numerics experiment only. |
 | `STINGRAY_Q4E_HC_F32` | experimental | `=1` keeps the Qwen4Exp hyper-connection mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs. |
 | `STINGRAY_Q4E_Q4K_Q8K` | experimental | `=1` quantises Qwen4Exp Q4_K matvec activations to ggml's Q8_K (llama.cpp's arithmetic) instead of Stingray's Q8_KS. Changes the numbers; an owner decision made into a setting, off by default. |
-| `STINGRAY_Q4E_MTP_AUTO` | experimental | `=1` lets the Auto speculative mode use Qwen4Exp's in-file MTP head. Off by default because it measured slower than plain decode (2026-12-11), though the text is identical. |
+| `STINGRAY_Q4E_MTP_AUTO` | expert | `=0` stops the Auto speculative mode from using Qwen4Exp's in-file MTP head. On by default since 2026-12-19, when MTP measured 15-30% faster than plain decode on prose, code and JSON prompts with identical text (it was slower on 2026-12-11). |
 | `STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS` | expert | Caps the tokens of MTP history a Qwen4Exp sequence keeps: default `min(MaxSeqLen, 8192)`; `0` records none. Read by commit `ba6c653b` before it was registered (2026-12-17). |
 | `STINGRAY_Q4E_MOE_GROUPED` | expert | `=0` runs a Qwen4Exp decode token's routed experts one matvec at a time instead of grouped (A/B runs). On by default; bit-identical either way. |
 | `STINGRAY_Q4E_MOE_GROUPS` | expert | `=0` turns off the grouped routed-expert matvecs in Qwen4Exp layer-major prefill (A/B runs). On by default; bit-identical either way. |
