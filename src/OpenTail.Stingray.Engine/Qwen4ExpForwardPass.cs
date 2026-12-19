@@ -257,9 +257,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     // Default 65536. Measured 2026-12-19 (greedy MTP, 200 tokens, 2 interleaved rounds, text unchanged): code 12.5/12.2 ->
     // 13.1/12.9 tok/s, JSON 12.8/12.6 -> 13.3/13.3, prose 11.5/11.6 -> 11.9/11.7, Chinese 12.2/12.3 -> 12.1/11.8 (the window
     // below hands Chinese back to the full vocabulary most of the time).
-    private const int MtpRecentWindow = 32, MtpRecentHighMax = 4;
-    private readonly bool[] _mtpRecentHigh = new bool[MtpRecentWindow];
-    private int _mtpRecentPos, _mtpRecentHighCount;
+    private const int MtpRecentHighMax = 4;
+    private uint _mtpRecentHigh; // one bit for each of the last 32 tokens through the draft head
+
+    private void ObserveDraftToken(int token) =>
+        _mtpRecentHigh = (_mtpRecentHigh << 1) | (token >= MtpDraftVocab ? 1u : 0u);
     private static readonly int MtpDraftVocab =
         int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_DRAFT_VOCAB"), out int dv) ? Math.Max(0, dv) : 65536;
     private float[]? _hcXn, _hcLo, _hcGate, _hcRound;
@@ -1785,7 +1787,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     public int MtpHistoryMaxTokens => _mtpHistoryMaxTokens;
 
     /// <inheritdoc />
-    public int MtpHistoryLimit => _mtpHistoryMaxTokens;
+    public int MtpHistoryLimit => (int)Math.Min(int.MaxValue, (long)_historyStart + _mtpHistoryMaxTokens);
 
     /// <summary>MTP trunk hiddens currently recorded.</summary>
     public int MtpHistoryCount => _mtpHistory.Count;
@@ -1797,7 +1799,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     {
         // Default budget: 8192 tokens (~256 MiB at 32 KiB/token) — enough for packet/chat
         // contexts, bounded at long context where unconditional recording reached ~1.1 GB
-        // at 33k. Explicit MTP beyond the cap fails loudly in PrefillMtp; raise via env.
+        // at 33k. The engine feeds longer prompts to the head one chunk at a time.
         int cap = Math.Min(maxSeqLen, 8192);
         if (int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS"), out int env) && env >= 0)
             cap = Math.Min(env, maxSeqLen);
@@ -2009,9 +2011,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         // [t+1, t+1+retained) of [old conv state | qkvAll]. Taken before the state is overwritten below.
         if (_verifyCap is { } capC && hasConv && retained > 0)
         {
-            for (int t = 0; t < n - 1; t++)
+            for (int t = 0; t < n - 1; t += capC.Stride)
             {
-                var dst = capC.ConvBuf(t, layerIdx, convState.Length);
+                var dst = capC.ConvBuf(t / capC.Stride, layerIdx, convState.Length);
                 convState.AsSpan().CopyTo(dst);
                 for (int r = 0; r < retained; r++)
                 {
@@ -2037,8 +2039,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         if (_verifyCap is { } capG)
         {
             statesAfter = new float*[n];
-            for (int t = 0; t < n - 1; t++)
-                statesAfter[t] = VerifyCapture.Ptr(capG.GdnBuf(t, layerIdx, _seq.GdnState[layerIdx].Length));
+            for (int t = 0; t < n - 1; t += capG.Stride)
+                statesAfter[t] = VerifyCapture.Ptr(capG.GdnBuf(t / capG.Stride, layerIdx, _seq.GdnState[layerIdx].Length));
         }
         fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
             GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa, pb, ssmA, ssmDt, normWeight, pz, _seq.GdnState[layerIdx], po,
@@ -2071,7 +2073,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     }
 
     private ReadOnlySpan<float> PrefillChunkLayerMajor(IReadOnlyList<int> tokens, int offset, int n, int pos0, bool wantLogits,
-        float[][]? logitsPerToken = null)
+        float[][]? logitsPerToken = null, (int Index, float Value)[]? winners = null)
     {
         int E = _embedDim, H = _hcDim;
         EnsureLm(ref _lmRes, n * H); EnsureLm(ref _lmEmb, n * E); EnsureLm(ref _lmMixed, n * E); EnsureLm(ref _lmInj, n * _hc);
@@ -2103,7 +2105,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
                 for (int t = 0; t < n; t++)
                 {
                     GatherPleEmbedding(emb.AsSpan(t * E, E), tokens[offset + t], pleEmbAll.AsSpan(t * E, E));
-                    if (_verifyCap is { } capH && t < n - 1) capH.Hasher[t] = _seq.PleHasher?.Clone();
+                    if (_verifyCap is { } capH && t < n - 1 && t % capH.Stride == 0)
+                        capH.Hasher[t / capH.Stride] = _seq.PleHasher?.Clone();
                 }
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
                 DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw));
@@ -2113,10 +2116,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
                     res.AsSpan(t * H, H).CopyTo(_resHc);
                     ApplyPle(il, pos0 + t, layer, pleEmbAll.AsSpan(t * E, E), keyAll.AsSpan(t * H, H), valAll.AsSpan(t * E, E));
                     _resHc.AsSpan(0, H).CopyTo(res.AsSpan(t * H, H));
-                    if (_verifyCap is { } capP && t < n - 1)
+                    if (_verifyCap is { } capP && t < n - 1 && t % capP.Stride == 0)
                     {
-                        capP.PleConv[t] = (float[])_seq.PleConvHistory.Clone();
-                        capP.PleSeen[t] = _seq.PleTokensSeen;
+                        capP.PleConv[t / capP.Stride] = (float[])_seq.PleConvHistory.Clone();
+                        capP.PleSeen[t / capP.Stride] = _seq.PleTokensSeen;
                     }
                 }
             }
@@ -2221,10 +2224,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         }
 
         if (_verifyCap is { } capR)
-            for (int t = 0; t < n - 1; t++) capR.Res[t] = res.AsSpan(t * H, H).ToArray();
+            for (int t = 0; t < n - 1; t += capR.Stride)
+                capR.Res[t / capR.Stride] = res.AsSpan(t * H, H).ToArray();
 
         // Speculative verify: the logits after every token, each as Forward computes them from that token's residual.
-        if (logitsPerToken != null)
+        if (logitsPerToken != null || winners != null)
         {
             // Head mix per token as Forward does it, then one multi-token pass over the output weights (DenseMulti has
             // ComputeLogits' numerics per token), so the 0.5 GB projection is read once for the block.
@@ -2236,10 +2240,21 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
                 HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
                 _mixed.AsSpan(0, E).CopyTo(headIn.AsSpan(t * E, E));
             }
-            var outAll = new float[(long)n * V];
+            // A 248k-vocabulary row is almost a megabyte. Greedy verification only
+            // needs the winner. Reduce in reusable scratch before the next block.
+            var outAll = winners != null ? ChunkBuf(SlotVerify, checked(n * V)) : new float[(long)n * V];
             var ow = _tensors.Output;
             DenseMulti(ow.DataPtr, ow.DType, headIn, outAll, n, V, E);
-            for (int t = 0; t < n; t++) logitsPerToken[t] = outAll.AsSpan(t * V, V).ToArray();
+            for (int t = 0; t < n; t++)
+            {
+                var row = outAll.AsSpan(t * V, V);
+                if (winners is null) logitsPerToken![t] = row.ToArray();
+                else
+                {
+                    int id = Sampler.Greedy(row);
+                    winners[t] = (id, row[id]);
+                }
+            }
         }
 
         // The sequence continues from the last token's residual, as after Forward.
@@ -2267,7 +2282,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     // except the deferred output projection's input, whose stale rows (tokens the mixer skipped) are never used.
     private const int SlotPre0 = 0, SlotGdnQ = 8, SlotGdnK = 9, SlotGdnV = 10, SlotGdnOut = 11, SlotGdnPost = 12,
         SlotQsaAttn = 13, SlotMixerOut = 14, SlotDeferOut = 15, SlotPleEmb = 16, SlotPleKey = 17, SlotPleVal = 18, SlotGdnHead = 19,
-        SlotCount = 20;
+        SlotVerify = 20, SlotCount = 21;
 
     // Below this many tokens a chunk's GDN conv/norm stage runs on the calling thread (a speculative-verify block).
     private const int SmallChunkSerialTokens = 4;
@@ -2569,7 +2584,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
             // Back to a captured state (chat-turn prefix reuse). The snapshot stays held, so a
             // later turn can return to it again.
             _seq.Restore(held);
-            if (length < _mtpHistory.Count) _mtpHistory.RemoveRange(length, _mtpHistory.Count - length);
+            RestoreWindow(ReferenceEquals(held, _snapshot) ? _snapshotWindow : _continuationWindow);
             return;
         }
         // GDN conv/recurrent state and the QSA raw-key/pool caches are destructively updated
@@ -2592,6 +2607,20 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     // re-prefilled the whole conversation. A snapshot costs a copy of the GDN states and the PLE
     // history; the QSA attention rows are shared, not copied (see Qwen4ExpSequenceState.CopyLists).
     private Qwen4ExpSequenceState? _snapshot;
+    private HiddenWindow _snapshotWindow, _continuationWindow;
+
+    // A long prefill advances the head between chunks and drops old hidden rows.
+    // Keep the offset with each snapshot. The rows are immutable and shared.
+    private readonly record struct HiddenWindow(int Start, float[][] Rows);
+
+    private HiddenWindow SaveWindow() => new(_historyStart, [.. _mtpHistory]);
+
+    private void RestoreWindow(HiddenWindow window)
+    {
+        _historyStart = window.Start;
+        _mtpHistory.Clear();
+        _mtpHistory.AddRange(window.Rows);
+    }
 
     /// <inheritdoc />
     public bool SupportsSnapshot => true;
@@ -2604,6 +2633,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     {
         _snapshot?.Dispose();
         _snapshot = _seq.Snapshot();
+        _snapshotWindow = SaveWindow();
     }
 
     // The end of the previous reply (see IForwardPass.ContinuationSnapshotLength). Safe to hold
@@ -2618,16 +2648,17 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     {
         _continuationSnapshot?.Dispose();
         _continuationSnapshot = _seq.Snapshot();
+        _continuationWindow = SaveWindow();
     }
 
     // ── Saved conversations (ConversationBank) ──
 
     /// <summary>The trunk and head state at one position, and the trunk hiddens up to it. Attention rows and hiddens are shared by
     /// reference: they are only ever appended as fresh arrays.</summary>
-    private sealed class SavedConversation(Qwen4ExpSequenceState state, float[][] history, long bytes) : ISavedConversation
+    private sealed class SavedConversation(Qwen4ExpSequenceState state, HiddenWindow history, long bytes) : ISavedConversation
     {
         public Qwen4ExpSequenceState State { get; } = state;
-        public float[][] History { get; } = history;
+        public HiddenWindow History { get; } = history;
         public int Length => State.TokensProcessed;
         public long Bytes { get; } = bytes;
         public void Dispose() => State.Dispose();
@@ -2641,8 +2672,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     {
         var state = _seq.Snapshot();
         int n = state.TokensProcessed;
-        float[][] history = [.. _mtpHistory.Take(n)];
-        long bytes = FixedStateBytesPerSequence + PerTokenStateBytes * n + (long)history.Length * _hcDim * sizeof(float);
+        var history = SaveWindow();
+        long bytes = FixedStateBytesPerSequence + PerTokenStateBytes * n + (long)history.Rows.Length * _hcDim * sizeof(float)
+            + DraftCacheBytesPerToken * MtpCacheLength;
         return new SavedConversation(state, history, bytes);
     }
 
@@ -2651,12 +2683,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     {
         if (saved is not SavedConversation s) throw new ArgumentException("The state was not saved by a Qwen4Exp forward pass.", nameof(saved));
         _seq.Restore(s.State);
-        _mtpHistory.Clear();
-        _mtpHistory.AddRange(s.History);
+        RestoreWindow(s.History);
         _snapshot?.Dispose();
         _snapshot = null;
         _continuationSnapshot?.Dispose();
         _continuationSnapshot = null;
+        _snapshotWindow = _continuationWindow = default;
     }
 
     /// <summary>The state that <see cref="Forward(int, int)"/> writes to. <c>ResetCache</c> clears it in place, so it stays valid.</summary>
@@ -2666,11 +2698,13 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     {
         _seq.Reset();
         Array.Clear(_resHc);
+        _historyStart = 0;
         _mtpHistory.Clear();
         _snapshot?.Dispose();
         _snapshot = null;
         _continuationSnapshot?.Dispose();
         _continuationSnapshot = null;
+        _snapshotWindow = _continuationWindow = default;
     }
 
     /// <summary>A new, empty sequence state for this model (its own PLE token history and caches).</summary>
@@ -2705,6 +2739,10 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
                 attention, indexers, _numHeadsKv, _headDim, _indexerKeyLength, _indexerKPool, _hp.PleLayers is { Count: > 0 });
         }
     }
+
+    internal long DraftCacheBytesPerToken => _mtpHead is null ? 0 :
+        Qwen4ExpSequenceState.PerTokenBytes(1, _mtpHead.Layer.IndexKProj is null ? 0 : 1,
+            _numHeadsKv, _headDim, _indexerKeyLength, _indexerKPool, false);
 
     // Sequence-state sizing: one definition, used by both the allocation and the byte count above.
     private int SeqNumLayers => _numLayers + 1; // + the MTP head's block, whose attention cache lives at index _numLayers
@@ -2764,16 +2802,12 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
 
         // Text that uses high token ids (Chinese measured: 50% accepted against 89% with the full vocabulary, and the
         // adaptive probe then dropped MTP) drafts over the full vocabulary: more than MtpRecentHighMax of the last
-        // MtpRecentWindow tokens through the head at or above the limit turn the reduced draft off. The window counts the
+        // 32 tokens through the head at or above the limit turn the reduced draft off. The window counts the
         // prompt replay and the cache refreshes too, so a Chinese prompt starts with the full vocabulary. English code
         // had 4 of 120 generated tokens above 64k.
         if (MtpDraftVocab > 0)
         {
-            bool high = draftToken >= MtpDraftVocab;
-            if (_mtpRecentHigh[_mtpRecentPos]) _mtpRecentHighCount--;
-            _mtpRecentHigh[_mtpRecentPos] = high;
-            if (high) _mtpRecentHighCount++;
-            _mtpRecentPos = (_mtpRecentPos + 1) % MtpRecentWindow;
+            ObserveDraftToken(draftToken);
         }
 
         var previous = _seq;
@@ -2818,7 +2852,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
             // 6. head output mixer (no injection), then the shared output projection.
             HcMix(res, head.HcHeadNorm, head.HcHeadDown, head.HcHeadUp, null, _mixed, Span<float>.Empty);
             // Only the decoder's draft surface (MtpForward) limits the vocabulary; ForwardMtp returns full logits.
-            int draftVocab = !draftVocabLimit || _mtpRecentHighCount > MtpRecentHighMax ? 0 : MtpDraftVocab;
+            int draftVocab = !draftVocabLimit || System.Numerics.BitOperations.PopCount(_mtpRecentHigh) > MtpRecentHighMax ? 0 : MtpDraftVocab;
             if (draftVocab > 0 && draftVocab < _logits.Length)
             {
                 // Draft over the first draftVocab token ids only (BPE ids are roughly in merge order, so the low ids are
@@ -2838,9 +2872,34 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     }
 
     // ── IForwardPass MTP surface (MtpDecoder, sequential path) ─────────────────────────
-    // The head's attention cache is the sequence's slot _numLayers (SeqNumLayers = _numLayers + 1). The trunk hidden of every
-    // position is recorded while the head is attached, so PrefillMtp can replay the prompt into the head's cache.
-    private readonly List<float[]> _mtpHistory = new();
+    // The head's attention cache is the sequence's slot _numLayers. Its replay needs
+    // the preceding trunk hidden for each position. Long prefills slide this window.
+    private List<float[]> _mtpHistory = new();
+    private int _historyStart;
+
+    // In continuous batching, replay the head at each prefill chunk, then discard
+    // the chunk's hiddens. Only the last row crosses a scheduler boundary. A shared
+    // pass must never look up another request's history at the same position.
+    internal T WithDraftWindow<T>(Qwen4ExpSequenceState state, float[]? previousHidden, ref uint recentHigh, Func<T> run)
+    {
+        var savedSequence = _seq;
+        var savedHistory = _mtpHistory;
+        uint savedHigh = _mtpRecentHigh;
+        _mtpRecentHigh = recentHigh;
+        int savedStart = _historyStart;
+        _seq = state;
+        _mtpHistory = previousHidden is null ? [] : [previousHidden];
+        _historyStart = state.TokensProcessed - _mtpHistory.Count;
+        try { return run(); }
+        finally
+        {
+            _seq = savedSequence;
+            recentHigh = _mtpRecentHigh;
+            _mtpRecentHigh = savedHigh;
+            _mtpHistory = savedHistory;
+            _historyStart = savedStart;
+        }
+    }
     private float[]? _mtpHidden;
 
     /// <summary>True once an MTP head is attached.</summary>
@@ -2890,7 +2949,8 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         ReadOnlySpan<float> PrevHidden(int p)
         {
             if (p == 0) return zero;
-            if (p - 1 < _mtpHistory.Count) return _mtpHistory[p - 1];
+            var hidden = HiddenAt(p - 1);
+            if (!hidden.IsEmpty) return hidden;
             throw new InvalidOperationException(
                 $"PrefillMtp at position {p} needs the trunk hidden of position {p - 1}, which was not recorded " +
                 $"(MTP history cap {_mtpHistoryMaxTokens} tokens; raise STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS or shorten the context).");
@@ -2917,6 +2977,37 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         }
     }
 
+    internal int DraftPrefillSize => Math.Min(PrefillChunk, _mtpHistoryMaxTokens - 1);
+
+    // A prefix produced without the head may lack the rows needed to catch it up.
+    internal bool CanStreamHead(int prefix) =>
+        _mtpHistoryMaxTokens > MaxBatchVerifyTokens &&
+        (prefix == 0 || (!HiddenAt(prefix - 1).IsEmpty && (_historyStart == 0 || MtpCacheLength > _historyStart)));
+
+    internal float[] PrefillWithHead(IReadOnlyList<int> tokens, int start, bool wantLogits)
+    {
+        if (tokens.Count == 0 || tokens.Count > DraftPrefillSize)
+            throw new ArgumentOutOfRangeException(nameof(tokens));
+        if (MtpCacheLength != start || _seq.TokensProcessed != start)
+            throw new InvalidOperationException("The draft and trunk caches must both be at the chunk boundary.");
+        // Keep just the hidden needed by the next token. The head has already
+        // consumed the earlier rows. Each call must fit in the bounded window.
+        if (start > 0)
+        {
+            var previous = _mtpHistory[start - 1 - _historyStart];
+            _mtpHistory.Clear();
+            _mtpHistory.Add(previous);
+            _historyStart = start - 1;
+        }
+        var logits = PrefillSequence(tokens, start, _seq, wantLogits).ToArray();
+        PrefillMtp(tokens, start);
+        var last = _mtpHistory[^1];
+        _mtpHistory.Clear();
+        _mtpHistory.Add(last);
+        _historyStart = start + tokens.Count - 1;
+        return logits;
+    }
+
     // STINGRAY_Q4E_MTP_PREFILL_CHUNK=0 replays the prompt into the MTP head one token at a time (A/B runs).
     private static readonly bool MtpPrefillChunked = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_PREFILL_CHUNK") != "0";
 
@@ -2939,11 +3030,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         if (MtpDraftVocab > 0)
             for (int t = 0; t < n; t++)
             {
-                bool high = tokens[offset + t] >= MtpDraftVocab;
-                if (_mtpRecentHigh[_mtpRecentPos]) _mtpRecentHighCount--;
-                _mtpRecentHigh[_mtpRecentPos] = high;
-                if (high) _mtpRecentHighCount++;
-                _mtpRecentPos = (_mtpRecentPos + 1) % MtpRecentWindow;
+                ObserveDraftToken(tokens[offset + t]);
             }
 
         // 1-2. eh_proj input rows: for token t and stream c, concat(enorm(embed(token)), hnorm_c(prev hidden)).
@@ -3031,7 +3118,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
 
     /// <summary>The trunk hidden at an absolute position, from the MTP hidden history. Empty when that position is not recorded.</summary>
     public ReadOnlySpan<float> HiddenAt(int position)
-        => (uint)position < (uint)_mtpHistory.Count ? _mtpHistory[position] : default;
+        => (uint)(position - _historyStart) < (uint)_mtpHistory.Count ? _mtpHistory[position - _historyStart] : default;
 
     private static void TruncateCache(List<float[]> cache, int count)
     {
@@ -3044,8 +3131,11 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
     private int _batchStart;
     private int[] _batchTokens = Array.Empty<int>();
 
-    /// <summary>Cap on one verify block; each block takes a full state snapshot, so the cap keeps that cost bounded.</summary>
-    public int MaxBatchVerifyTokens => 16;
+    // Keep the normal block near a history boundary. Only longer copies need sparse checkpoints.
+    internal const int NormalVerifyTokens = 16;
+
+    /// <summary>Long copies checkpoint the recurrent state sparsely to bound scratch memory.</summary>
+    public int MaxBatchVerifyTokens => 3 * NormalVerifyTokens;
 
     /// <summary>
     /// Opts into the replay form when the chunk path cannot run (it was slower than the sequential MTP path on this CPU:
@@ -3094,7 +3184,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         if (keep < 0 || keep > _batchTokens.Length)
             throw new ArgumentOutOfRangeException(nameof(lengthAfter), $"lengthAfter must lie inside the last block [{_batchStart}, {_batchStart + _batchTokens.Length}].");
         _seq.Restore(_batchSnapshot);
-        if (lengthAfter < _mtpHistory.Count) _mtpHistory.RemoveRange(lengthAfter, _mtpHistory.Count - lengthAfter);
+        TruncateHistory(lengthAfter);
         for (int i = 0; i < keep; i++)
             Forward(_batchTokens[i], _batchStart + i);
     }
@@ -3114,16 +3204,36 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
 
     // ── Batched verify through the layer-major chunk path ──
     // The verify block runs as one prefill chunk: every weight is read once for the block (the expert union aside), and the
-    // chunk path is bit-identical to token-by-token Forward. Rollback needs the state at each position inside the block, so
-    // the chunk keeps copies as it goes (VerifyCapture): the GDN recurrent and conv states, the PLE history and hasher, and
-    // the residual after every token but the last. QSA rows are append-only and are truncated instead. A rollback costs a
-    // copy, not a replay. STINGRAY_Q4E_CHUNK_VERIFY=0 restores the replay form.
+    // chunk path is bit-identical to token-by-token Forward. Rollback starts at the nearest checkpoint.
+    // Each checkpoint keeps the GDN states, PLE history and hasher, and residual. QSA rows are append-only.
+    // Long blocks may replay one or two tokens after restoring. STINGRAY_Q4E_CHUNK_VERIFY=0 uses full replay.
     private static readonly bool ChunkVerify = Environment.GetEnvironmentVariable("STINGRAY_Q4E_CHUNK_VERIFY") != "0";
     private VerifyCapture? _verifyCap;      // set only while a verify block runs through the chunk path
     private VerifyCapture? _verifyCapPool;  // the buffers, kept for the next block (grow-only)
     private bool _batchFromChunk;
 
-    private float[][] BatchVerifyChunk(int[] tokens, int startPos)
+    public bool SupportsBatchVerifyArgmax => ChunkVerify && CanPrefillLayerMajor(2);
+
+    public (int Index, float Value)[] BatchVerifyArgmax(int[] tokens, int startPos)
+    {
+        if (tokens.Length == 0 || tokens.Length > MaxBatchVerifyTokens)
+            throw new ArgumentOutOfRangeException(nameof(tokens));
+        var winners = new (int Index, float Value)[tokens.Length];
+        if (ChunkVerify && CanPrefillLayerMajor(tokens.Length))
+            BatchVerifyChunk(tokens, startPos, winners);
+        else
+        {
+            var rows = BatchVerify(tokens, startPos);
+            for (int t = 0; t < rows.Length; t++)
+            {
+                int id = Sampler.Greedy(rows[t]);
+                winners[t] = (id, rows[t][id]);
+            }
+        }
+        return winners;
+    }
+
+    private float[][] BatchVerifyChunk(int[] tokens, int startPos, (int Index, float Value)[]? winners = null)
     {
         int n = tokens.Length;
         if (n == 0 || n > MaxBatchVerifyTokens)
@@ -3138,17 +3248,17 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
 
         var cap = _verifyCapPool ??= new VerifyCapture(_numLayers);
         cap.Begin(n - 1);
-        var logits = new float[n][];
+        var logits = winners is null ? new float[n][] : null;
         _verifyCap = cap;
         try
         {
-            PrefillChunkLayerMajor(tokens, 0, n, startPos, wantLogits: false, logitsPerToken: logits);
+            PrefillChunkLayerMajor(tokens, 0, n, startPos, wantLogits: false, logitsPerToken: logits, winners: winners);
         }
         finally
         {
             _verifyCap = null;
         }
-        return logits;
+        return logits ?? [];
     }
 
     /// <summary>Back to <paramref name="lengthAfter"/> inside the last chunk-verified block, from the copies it kept.</summary>
@@ -3160,15 +3270,19 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
                 $"lengthAfter must lie inside the last block [{_batchStart + 1}, {_batchStart + _batchTokens.Length}].");
         if (keep == _batchTokens.Length) return; // every token kept: the state already is that
         var cap = _verifyCapPool!;
-        int t = keep - 1; // the copies after token t
-        _seq.RestoreVerifyPosition(lengthAfter, _numLayers, cap.Gdn[t], cap.Conv[t],
-            cap.PleConv[t] ?? _seq.PleConvHistory, cap.PleConv[t] != null ? cap.PleSeen[t] : _seq.PleTokensSeen,
-            cap.Hasher[t], _indexerKPool);
-        cap.Res[t].AsSpan().CopyTo(_resHc);
-        if (lengthAfter < _mtpHistory.Count) _mtpHistory.RemoveRange(lengthAfter, _mtpHistory.Count - lengthAfter);
+        int slot = (keep - 1) / cap.Stride;
+        int t = slot * cap.Stride;
+        int checkpoint = _batchStart + t + 1;
+        _seq.RestoreVerifyPosition(checkpoint, _numLayers, cap.Gdn[slot], cap.Conv[slot],
+            cap.PleConv[slot] ?? _seq.PleConvHistory, cap.PleConv[slot] != null ? cap.PleSeen[slot] : _seq.PleTokensSeen,
+            cap.Hasher[slot], _indexerKPool);
+        cap.Res[slot].AsSpan().CopyTo(_resHc);
+        TruncateHistory(checkpoint);
+        for (int p = checkpoint; p < lengthAfter; p++)
+            ForwardCore(_batchTokens[p - _batchStart], p, computeLogits: false);
     }
 
-    /// <summary>Per-position copies taken while a verify block runs (index t: the state after the block's token t).</summary>
+    /// <summary>Checkpoints taken during verification. Slot i holds the state after token i * Stride.</summary>
     private sealed class VerifyCapture(int layers)
     {
         public float[]?[][] Gdn = [], Conv = [];
@@ -3177,8 +3291,14 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         public Qwen4ExpPleHasher?[] Hasher = [];
         public float[][] Res = [];
 
+        // A recurrent snapshot is about 35 MiB. Keep at most 16 and replay at most
+        // two tokens on a partial hit. Short blocks still restore every position directly.
+        public int Stride { get; private set; }
+
         public void Begin(int positions)
         {
+            Stride = Math.Max(1, (positions + NormalVerifyTokens - 1) / NormalVerifyTokens);
+            positions = (positions + Stride - 1) / Stride;
             if (Gdn.Length < positions)
             {
                 Array.Resize(ref Gdn, positions); Array.Resize(ref Conv, positions);
@@ -3199,12 +3319,18 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStat
         public static float* Ptr(float[] pinned) => (float*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(pinned));
     }
 
+    private void TruncateHistory(int position)
+    {
+        int count = position - _historyStart;
+        if ((uint)count < (uint)_mtpHistory.Count) _mtpHistory.RemoveRange(count, _mtpHistory.Count - count);
+    }
+
     private void RecordMtpHistory(int position)
     {
-        if (position < _mtpHistory.Count) _mtpHistory.RemoveRange(position, _mtpHistory.Count - position);
+        TruncateHistory(position);
         // Bounded: past the cap nothing is recorded (PrefillMtp then refuses loudly rather
         // than silently drafting from a partial history).
-        if (position == _mtpHistory.Count && position < _mtpHistoryMaxTokens) _mtpHistory.Add(_resHc.ToArray());
+        if (position - _historyStart == _mtpHistory.Count && _mtpHistory.Count < _mtpHistoryMaxTokens) _mtpHistory.Add(_resHc.ToArray());
     }
 
     /// <summary>

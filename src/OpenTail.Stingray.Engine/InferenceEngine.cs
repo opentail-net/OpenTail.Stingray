@@ -671,14 +671,19 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     /// <paramref name="ct"/> before each chunk so a client disconnect aborts prefill promptly.
     /// Returns the logits for the last processed token (the only ones a caller consumes).
     /// </summary>
-    private ReadOnlySpan<float> PrefillChunked(int[] tokens, int from, int to, CancellationToken ct)
+    private ReadOnlySpan<float> PrefillChunked(int[] tokens, int from, int to, CancellationToken ct,
+        Qwen4ExpForwardPass? streaming = null)
     {
         ReadOnlySpan<float> logits = default;
-        for (int pos = from; pos < to; pos += _prefillChunkSize)
+        int size = streaming is null ? _prefillChunkSize :
+            Math.Min(_prefillChunkSize, streaming.DraftPrefillSize);
+        for (int pos = from; pos < to; pos += size)
         {
             ct.ThrowIfCancellationRequested();
-            int len = Math.Min(_prefillChunkSize, to - pos);
-            logits = _fwd.Prefill(new ArraySegment<int>(tokens, pos, len), pos);
+            int len = Math.Min(size, to - pos);
+            var part = new ArraySegment<int>(tokens, pos, len);
+            logits = streaming is null ? _fwd.Prefill(part, pos) :
+                streaming.PrefillWithHead(part, pos, wantLogits: pos + len == to);
         }
         return logits;
     }
@@ -798,7 +803,8 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     /// <see cref="PrefillChunked"/> that also saves the starts this prompt is likely to share with other conversations: its system
     /// part (system prompt and tools), and whatever it has in common with a conversation already held.
     /// </summary>
-    private ReadOnlySpan<float> PrefillSavingSharedStarts(int[] tokens, int from, int to, CancellationToken ct)
+    private ReadOnlySpan<float> PrefillSavingSharedStarts(int[] tokens, int from, int to, CancellationToken ct,
+        Qwen4ExpForwardPass? streaming = null)
     {
         if (_bank is { } bank && _fwd is IConversationStateHost host)
         {
@@ -806,12 +812,12 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
             foreach (int at in new[] { Math.Min(message, common), Math.Max(message, common) })
             {
                 if (at < from + ConversationBank.MinSharedTokens || at >= to || bank.Holds(tokens.AsSpan(0, at))) continue;
-                PrefillChunked(tokens, from, at, ct);
+                PrefillChunked(tokens, from, at, ct, streaming);
                 bank.Add(tokens[..at], host.SaveConversation(), shared: true);
                 from = at;
             }
         }
-        return PrefillChunked(tokens, from, to, ct);
+        return PrefillChunked(tokens, from, to, ct, streaming);
     }
 
     /// <summary>Keeps the state as it stands in the bank, under the first tokens of <paramref name="sequence"/> that it holds.</summary>
@@ -1193,6 +1199,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     // tokens.Length; for an image request each <|image|> placeholder expands to
                     // open + soft tokens + close, so startPos > tokens.Length and the decode
                     // below must advance positions from there.
+                    Qwen4ExpForwardPass? streaming = null;
                     int startPos;
                     int prefixLen = 0;      // cached-prefix length; 0 for the image path (no reuse)
                     int[] suffixTokens;     // suffix after any cached prefix; reused by the MTP path
@@ -1363,10 +1370,19 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             && _fwd.SupportsSnapshot;
 
                         suffixTokens = prefixLen > 0 ? tokens[prefixLen..] : tokens;
+                        if (useMtp && _fwd is Qwen4ExpForwardPass qwen &&
+                            !MtpDecoder.HeadCanFollow(qwen, tokens.Length) && qwen.CanStreamHead(prefixLen) &&
+                            MtpDecoder.CanAmortizeReplay(sp, tokens.Length - qwen.MtpCacheLength))
+                        {
+                            // Saved short prefixes can predate the head replay. Catch up
+                            // before discarding any of the trunk's earlier hidden rows.
+                            PrefillMtpChunked(tokens, qwen.MtpCacheLength, prefixLen, ct);
+                            streaming = qwen;
+                        }
 
                         if (useCanonicalSnapshot)
                         {
-                            PrefillSavingSharedStarts(tokens, prefixLen, canonicalLen, ct);
+                            PrefillSavingSharedStarts(tokens, prefixLen, canonicalLen, ct, streaming);
                             _fwd.CaptureSnapshot();
                             BankConversation(tokens, supersede: true);
                             // Pair _prevTokens with the snapshot atomically: stage-2 failure or
@@ -1377,12 +1393,12 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             // turn — the next request could pass the snapshot-match check and
                             // TruncateTo to state that doesn't correspond to its prefix.
                             _prevTokens = tokens[..canonicalLen];
-                            logits = PrefillChunked(tokens, canonicalLen, tokens.Length, ct);
+                            logits = PrefillChunked(tokens, canonicalLen, tokens.Length, ct, streaming);
                         }
                         else
                         {
                             if (suffixTokens.Length > 0)
-                                logits = PrefillSavingSharedStarts(tokens, prefixLen, tokens.Length, ct);
+                                logits = PrefillSavingSharedStarts(tokens, prefixLen, tokens.Length, ct, streaming);
                             else
                                 logits = _fwd.Forward(tokens[^1], tokens.Length - 1);
 
@@ -1500,7 +1516,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // A state saved during a prefill holds less of the head's cache than of the trunk's (the head replays
                         // the prompt after the trunk has read all of it), so the replay starts where the head's cache ends.
                         if (!MtpDecoder.HeadCanFollow(_fwd, tokens.Length)) mtpDec.DecodeWithoutHead();
-                        else if (suffixTokens.Length > 0)
+                        else if (streaming is null && suffixTokens.Length > 0)
                             PrefillMtpChunked(tokens, _fwd is IConversationStateHost headHost ? Math.Min(prefixLen, headHost.MtpCacheLength) : prefixLen,
                                 tokens.Length, ct);
 

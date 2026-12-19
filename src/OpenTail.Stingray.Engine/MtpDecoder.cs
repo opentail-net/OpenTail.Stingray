@@ -57,7 +57,7 @@ public sealed class MtpDecoder
     private int _nextPos;
     private readonly float[] _savedMainLogits;
     private float[] _savedHidden;
-    // #219: on the greedy verify fast path (pMin=1.0 + BatchVerifyArgmax) we carry only the saved
+    // On the greedy verify fast path (pMin=1.0 + BatchVerifyArgmax) we carry only the saved
     // next-token's argmax index, not its full logits. _hasSavedArgmax says which is current; every
     // full-logits write to _savedMainLogits clears it, every argmax-path save sets it.
     private int _savedMainArgmax;
@@ -135,12 +135,20 @@ public sealed class MtpDecoder
     public static bool CopyDraftsByDefault(IForwardPass fwd) =>
         fwd is Qwen4ExpForwardPass && Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_COPY") != "0";
 
+    // Qwen4 on the 5700G: replaying 6,551 prompt tokens broke even around 200
+    // generated tokens. A requested ceiling below that cannot amortise a cold
+    // replay. Explicit MTP remains available and a cached head needs no replay.
+    internal static bool CanAmortizeReplay(SamplingParams sp, int uncached) =>
+        sp.SpecType == SpecType.Mtp || (long)sp.MaxNewTokens * 32 >= uncached;
+
     /// <summary>
-    /// Whether the head can still draft at <paramref name="position"/>: a whole verify block from there must lie inside the pass's
+    /// Whether the head can still draft at <paramref name="position"/>: a normal verify block from there must lie inside the pass's
     /// hidden history (<see cref="IForwardPass.MtpHistoryLimit"/>). Always true for a pass without a limit.
     /// </summary>
     public static bool HeadCanFollow(IForwardPass fwd, int position) =>
-        fwd.MtpHistoryLimit == int.MaxValue || (long)position + fwd.MaxBatchVerifyTokens <= fwd.MtpHistoryLimit;
+        fwd.MtpHistoryLimit == int.MaxValue ||
+        (long)position + (fwd is Qwen4ExpForwardPass
+            ? Qwen4ExpForwardPass.NormalVerifyTokens : fwd.MaxBatchVerifyTokens) <= fwd.MtpHistoryLimit;
 
     /// <summary>
     /// Starts with the head off, for a prompt it could not follow (longer than <see cref="IForwardPass.MtpHistoryLimit"/>, so it was
@@ -199,7 +207,10 @@ public sealed class MtpDecoder
     /// </summary>
     /// <param name="nextPosition">Position of the first token to emit (= prompt length).</param>
     /// <param name="lastMainLogits">Logits from the final prompt-token forward (predicts <paramref name="nextPosition"/>).</param>
-    public void Initialize(int nextPosition, ReadOnlySpan<float> lastMainLogits)
+    public void Initialize(int nextPosition, ReadOnlySpan<float> lastMainLogits) =>
+        Initialize(nextPosition, lastMainLogits, _fwd.LastHidden);
+
+    internal void Initialize(int nextPosition, ReadOnlySpan<float> lastMainLogits, ReadOnlySpan<float> h)
     {
         if (lastMainLogits.Length != _savedMainLogits.Length)
             throw new ArgumentException(
@@ -211,7 +222,6 @@ public sealed class MtpDecoder
         _hasSavedArgmax = false;
         _pendingToken = -1;
         // Snapshot the main pass's current LastHidden so the first draft can use it.
-        var h = _fwd.LastHidden;
         if (h.IsEmpty)
             throw new InvalidOperationException(
                 "LastHidden is empty — the main forward pass has not produced any hidden " +
@@ -338,6 +348,26 @@ public sealed class MtpDecoder
             return;
         }
         DecodeSequential(maxTokens, stopTokenIds, emitToken, pMin, ct);
+    }
+
+    // The scheduler has already emitted the first token. Materialise it and its verified
+    // successors, leaving the next prediction pending for the scheduler's normal stop checks.
+    internal int DecodeGreedyBlock(int current, int limit, ReadOnlySpan<int> stops, List<int> accepted)
+    {
+        if (limit < 2 || !_batchVerifyAllowed || !_fwd.SupportsBatchVerify)
+            throw new InvalidOperationException("A greedy block requires room for the pending token and a draft.");
+        _savedMainArgmax = current;
+        _hasSavedArgmax = true;
+        StopToken = -1;
+        accepted.Clear();
+        bool first = true;
+        DecodeBatched(limit, stops, token =>
+        {
+            NoteToken(token);
+            if (!first) accepted.Add(token);
+            first = false;
+        }, 1f, 1, default, singleBlock: true);
+        return StopToken >= 0 ? StopToken : _hasSavedArgmax ? _savedMainArgmax : ArgMax(_savedMainLogits);
     }
 
     /// <summary>The next certain token in sampled mode: the pending correction, or a draw from the saved logits.</summary>
@@ -479,7 +509,7 @@ public sealed class MtpDecoder
     /// </summary>
     private void DecodeBatched(int maxTokens, ReadOnlySpan<int> stopTokenIds, Action<int> emitToken,
                                float pMin, int draftN, CancellationToken ct,
-                               SamplingParams? sp = null, Random? rng = null)
+                               SamplingParams? sp = null, Random? rng = null, bool singleBlock = false)
     {
         bool sampled = sp is { Temperature: > 0f };
         int vocab = _savedMainLogits.Length;
@@ -490,7 +520,7 @@ public sealed class MtpDecoder
         // next MtpForward overwrites, so the chain copies it out between calls.
         var chainHidden = new float[_savedHidden.Length];
         int generated = 0;
-        while (generated < maxTokens)
+        while (generated < maxTokens && (!singleBlock || generated == 0))
         {
             ct.ThrowIfCancellationRequested();
 
@@ -503,6 +533,7 @@ public sealed class MtpDecoder
             // Past the pass's hidden history the head has nothing to draft from: off for the rest of the call, whatever pMin is.
             bool pastHistory = !HeadCanFollow(_fwd, P);
             if (pastHistory) DecodeWithoutHead();
+            else maxBlock = Math.Min(maxBlock, _fwd.MtpHistoryLimit - P);
             bool headOff = (pMin >= 1.0f || pastHistory) && _specCommitted && !_specOn;
             if (headOff && (_copy is null || maxBlock < 1 + CopyLengthMin || !_fwd.SupportsBatchVerify))
             {
@@ -599,8 +630,8 @@ public sealed class MtpDecoder
             DraftMs += _phaseSw.Elapsed.TotalMilliseconds;
 
             // ── ONE batched main verify over tokens[0..kEff) ──────────
-            // #219: a pure-greedy verify (pMin >= 1.0) on a GPU pass fetches only the per-position
-            // argmaxes (k*8 bytes) instead of k full-vocab logits vectors. pMin < 1.0 still needs
+            // A pure-greedy verify can return just the per-position argmaxes
+            // (k*8 bytes) instead of k full-vocab logits vectors. pMin < 1.0 still needs
             // the distributions (AcceptDraft's softmax branch), so it keeps the full download.
             bool argmaxFast = !sampled && pMin >= 1.0f && _fwd.SupportsBatchVerifyArgmax;
             _phaseSw.Restart();
@@ -660,13 +691,14 @@ public sealed class MtpDecoder
                 int copyAccepted = Math.Max(0, a - headDrafts);
                 CopyDrafted += copyDrafts;
                 CopyAccepted += copyAccepted;
-                // Up to CopyLengthUsual at once; the longest blocks only after several full acceptances in a row, since a miss there
-                // wastes most of the block.
+                // Two successes at the intermediate length before risking a long block.
+                // A miss wastes the tail and may need a short replay after the nearest checkpoint.
                 int longest = Math.Max(CopyLengthMin, _fwd.MaxBatchVerifyTokens - 2);
                 if (copyAccepted == copyDrafts)
                 {
                     if (_copyLength < CopyLengthUsual) _copyLength = Math.Min(_copyLength * 2, Math.Min(CopyLengthUsual, longest));
-                    else if (++_copyRuns >= 3) _copyLength = longest;
+                    else if (++_copyRuns >= 3)
+                        _copyLength = _copyRuns >= 5 ? longest : Math.Min(Qwen4ExpForwardPass.NormalVerifyTokens - 2, longest);
                 }
                 else
                 {

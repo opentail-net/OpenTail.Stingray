@@ -478,6 +478,56 @@ public sealed class MtpDecoderBatchVerifyTests
         Assert.Equal([5, 8, 8, 8, 16], pass.BatchVerifyKs.Where(k => k > 2).Take(5));
     }
 
+    [Fact]
+    public void ColdReplay_UsesTheUncachedSuffixAndHonoursExplicitMtp()
+    {
+        var sp = new SamplingParams { MaxNewTokens = 64 };
+        Assert.False(MtpDecoder.CanAmortizeReplay(sp, 8355));
+        Assert.True(MtpDecoder.CanAmortizeReplay(sp, 355));
+        Assert.True(MtpDecoder.CanAmortizeReplay(sp with { SpecType = SpecType.Mtp }, 8355));
+        Assert.True(MtpDecoder.CanAmortizeReplay(sp with { MaxNewTokens = 300 }, 8355));
+    }
+
+    [Fact]
+    public void ScheduledBlock_LeavesOnePendingToken_AndRollsBackAtStop()
+    {
+        var pass = new ScriptedMtpPass(10) { MaxBatch = 48 };
+        var dec = new MtpDecoder(pass);
+        dec.Initialize(10, Logits(0));
+        dec.EnableCopyDrafts([.. TargetChain(0, 32)]);
+        var accepted = new List<int>();
+        int next = dec.DecodeGreedyBlock(0, 12, [7], accepted);
+        Assert.Equal([1, 2, 3, 4], accepted);
+        Assert.Equal(5, next);
+        Assert.Equal(15, pass.MainLen);
+        next = dec.DecodeGreedyBlock(next, 7, [7], accepted);
+        Assert.Equal([6], accepted);
+        Assert.Equal(7, next);
+        Assert.Equal(7, dec.StopToken);
+        Assert.Equal(17, pass.MainLen);
+        Assert.Equal(pass.MainLen, pass.MtpLen);
+        Assert.Equal(pass.MainLen, dec.NextPosition);
+    }
+
+    [Fact]
+    public void ScheduledBlocks_RejectAndCorrect_ThenReachLimit()
+    {
+        var pass = new ScriptedMtpPass(10) { RejectAtPositions = [11] };
+        var dec = new MtpDecoder(pass);
+        dec.Initialize(10, Logits(0));
+        var accepted = new List<int>();
+        int next = dec.DecodeGreedyBlock(0, 3, [], accepted);
+        Assert.Empty(accepted);
+        Assert.Equal(1, next);
+        Assert.Equal(11, pass.MainLen);
+        next = dec.DecodeGreedyBlock(next, 2, [], accepted);
+        Assert.Equal([2], accepted);
+        Assert.Equal(3, next);
+        Assert.Equal(13, pass.MainLen);
+        Assert.Equal(13, pass.MtpLen);
+        Assert.Equal(13, dec.NextPosition);
+    }
+
     // ── A bounded hidden history ──
 
     /// <summary>Decoding runs past the positions whose hiddens the pass records: the head stops there, the text does not change.</summary>

@@ -37,7 +37,7 @@ HC mix 14.4, logits 10.7, QSA 10, shared 4.
   to the single-token kernel (`SimdKernels.DotQ4K_Q8KS` and friends). The unit tests pin this; a new tile must be
   added to them.
 - **`IForwardPass` MTP members** (`MtpForward`, `PrefillMtp`, `BatchVerify`, `RestoreBatchSnapshot`,
-  `MaxBatchVerifyTokens` = 8 on Qwen4, `MtpAutoEligible`): `MtpDecoder` relies on BatchVerify returning the logits
+  `MaxBatchVerifyTokens` = 48 on Qwen4, `MtpAutoEligible`): `MtpDecoder` relies on BatchVerify returning the logits
   after each token and on RestoreBatchSnapshot rewinding GDN and QSA state to any length inside the block.
   `Qwen4ExpSpeculativeLosslessTests` pins greedy MTP output = plain output.
 - **`Qwen4ExpQsa.SelectTopKPools`**: picks exactly the set `SelectTopKPoolsBySelectionSort` picks (theory test).
@@ -250,6 +250,89 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 - [x] B12 (2026-12-19) Prompts longer than the head's hidden history (8,192 tokens by default) failed with "PrefillMtp ... was not
   recorded" after the whole prompt had been read, since Auto uses the head. Now the decoder runs without the head there, and when a
   reply grows past the limit, with copy drafting still on (`IForwardPass.MtpHistoryLimit`, `MtpDecoder.DecodeWithoutHead`).
+
+### B13–B16. Ryzen 7 5700G follow-up, 2026-12-19
+
+Local work based on `d946ccd1`. Both that commit and the long-prompt fix `b66d10d3` passed upstream CI before
+the experiment. These numbers use the 35B bartowski Q4_K_M itself, .NET 10 Release, CPU, 12 threads, temperature
+zero, thinking off. Each server starts fresh and gets a 60-token warm-up. One server at a time. The comparison
+requests use `[run 1]` each time to keep the input fixed across processes.
+
+**B13. Longer copies.** A successful sequence grows from 3 copied tokens to 6, then 14 after three successes,
+then up to 46 after another two. The pending token and the head proposal make a 48-position block. At most
+16 recurrent checkpoints are shared across requests. Save every second or third position for wider blocks and
+replay at most two accepted tokens without projecting logits when a rollback falls between checkpoints.
+
+| Single request | Original | Longer copies | Verification passes | Answer SHA-256 prefix |
+|---|---|---|---|---|
+| Edit, 748 in / 300 out | 27.5, 26.4 s | 25.0, 25.0, 25.6 s | 44 → 35 | `cfc07c31` |
+| Quote, 235 in / 139 out | 11.7, 11.8 s | 11.6, 11.5, 11.8 s | 37 → 37 | `82cb162a` |
+
+Order after warm-up and comparison runs was B, A, B, A, B. A 31.7 s baseline edit overlapped a build and
+was excluded. The edit accepted all 235 copied tokens against 217 originally. Verification alone took
+9.87–10.08 s against 11.23–11.45 s. All four full 48-position blocks succeeded. The quote still accepted
+65/90 copied tokens. A long interrupted copy can lose time and a wide block can delay streaming of the next token.
+
+**B14. Continuous batching.** The adapter still visits the sequences in turn. It now verifies one block per
+eligible request on each scheduler iteration. Each sequence has its own draft cache, vocabulary window and last
+hidden row. The scheduler emits accepted tokens through the ordinary text/thinking path and holds one next token
+pending. Stop tokens and rejected drafts never enter the output. Plain requests can run in the same batch.
+The fast path targets unconstrained greedy generation with one head proposal. Sampling, history penalties,
+logit biases, forced thinking budgets, choices, grammar, retained sessions and per-token reservations stay plain.
+A cached prefix missing the required head state also stays plain. Existing MTP and batch-verify opt-outs apply.
+
+The concurrent edit and quote took 63.857 and 64.485 s on the original two-slot server, 36.761 and 36.911 s
+after adding speculative blocks, and 37.636 s after separating the draft vocabulary windows and bounding replay.
+Both responses matched on the full SHA-256, prompt count, completion count and finish reason. No prompt cache
+hits. These times cover both requests including prefill. The combined output is 439 tokens. The experiment
+measures elapsed time until both finish, not latency to the first streamed token.
+
+**B15. Bounded head replay.** For long prompts the trunk now feeds the draft head chunk by chunk with one
+previous hidden row carried across the boundary. Saved conversations and snapshots carry the window offset.
+The batch adapter does this on every eligible prefill. The single-request engine uses it when the prompt would
+put the head past the history limit. Missing prefix history still falls back safely. A generation that runs out
+of recorded history can still finish without the head. For Auto, the new replay paths avoid paying for cold
+head replay when the output ceiling is less than one token per 32 uncached input tokens (the B8 break-even
+estimate). An explicit MTP request bypasses that heuristic. The output ceiling can overestimate actual length.
+
+With a 12,288-token context, `compare.ps1 -LongPrompt` sent 8,355 tokens and got 300 back, hash `ee0902e7`
+on both builds. The streaming build ran first in 198.65 s and accepted 150/187 drafts, 13 of them copies.
+The original took 204.18 s and accepted 31/88, all copies. This demonstrates head use past 8,192.
+One pair with a 2.7% wall-time difference is insufficient to claim a reliable end-to-end speedup.
+
+**B16. Greedy score reduction.** Reuse one packed score buffer and reduce each row with the same greedy
+selector. The full distributions remain available to sampling and soft acceptance. On a warmed 48-token block,
+the calling thread allocated 133,838,200 bytes with full rows and 38,472,024 with greedy reduction. That is
+about 91 MiB less allocation per block, excluding worker allocations. The largest packed buffer stays resident.
+All 48 token IDs and winning scores matched. No separate wall-time gain is attributed to this change.
+
+#### Final comparison and next experiments
+
+The final local build passed 56 focused fast tests and 10 Core tests including the three real 35B
+`Qwen4ExpDraftWindowTests`. The full Core suite was not rerun. Both benchmarks used the same prompts.
+The llama.cpp CPU build was 3a4d304 with `--spec-type ngram-simple,draft-mtp --spec-draft-n-max 1`.
+Use `tools/qwen4-bench/compare.ps1` with one slot or `parallel.ps1` with two slots, 8,192 context per slot.
+
+| Wall seconds | Stingray final | llama.cpp tuned |
+|---|---:|---:|
+| Code | 23.0 | 23.7 |
+| Edit | 25.1 | 24.0 |
+| Quote | 11.7 | 19.8 |
+| JSON | 21.0 | 23.7 |
+| Prose | 24.9 | 24.9 |
+| Sequential total | 105.7 | 116.1 |
+| Concurrent edit + quote | 37.846 | 42.777 |
+
+Stingray matched all five original answer hashes. Across engines only the sequential edit and quote
+matched. The concurrent quote matched, with llama.cpp reporting 140 output tokens against 139 and 13
+cached input tokens against zero. The concurrent edits differed. The earlier tuned llama.cpp total
+was 114.4 s. Most of the final gap came from quotation. One final pair cannot establish a general lead.
+
+Next, compare shared weight reads across two active sequences against the current per-request blocks
+on new code and prose. Measure first-token latency, longest streaming gap and group throughput.
+Then compare sampled batching against plain sampling on fixed prompts, checking distributions and
+acceptance. For long prompts vary answer lengths across the estimated replay break-even and compare
+cold versus resumed requests. Keep compact attention opt-in until several long texts have quality checks.
 
 ## C. Long-context decode
 

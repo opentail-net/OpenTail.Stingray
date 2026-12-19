@@ -248,7 +248,7 @@ public sealed class RuntimeInstance : IDisposable
                 // qwen4exp runs under continuous batching through its adapter (one Qwen4ExpSequenceState per request, the
                 // weights shared). The server never wrapped it, so STINGRAY_MAX_BATCH > 1 failed to load qwen4exp at all.
                 IBatchedForwardPass? qwen4Batched = forwardPass is Qwen4ExpForwardPass q4
-                    ? new Qwen4ExpBatchedForwardPass(q4, q4.Hyperparameters, q4.NumLayers)
+                    ? new Qwen4ExpBatchedForwardPass(q4, q4.Hyperparameters, settings.Speculation)
                     : null;
                 if ((qwen4Batched ?? forwardPass as IBatchedForwardPass) is not IBatchedForwardPass batchedPass)
                 {

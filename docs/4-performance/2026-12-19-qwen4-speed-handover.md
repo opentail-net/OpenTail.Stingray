@@ -5,6 +5,8 @@ plans that hold the full numbers: [2026-12-10-qwen4-cpu-performance-plan.md](202
 (called P1 below) and [2026-12-11-qwen4-remaining-levers-plan.md](2026-12-11-qwen4-remaining-levers-plan.md) (P2, with its
 item letters). Add new results to P2 and one line here.
 
+**Later on 2026-12-19** — [P2, B13–B16](2026-12-11-qwen4-remaining-levers-plan.md#b13b16-ryzen-7-5700g-follow-up-2026-12-19) records the local 48-position copies, greedy batching, bounded draft replay past 8,192, score-buffer reuse and new comparisons. The original handover below describes `d946ccd1`.
+
 ## State at handover (2026-12-19, evening)
 
 - Work is paused. Everything described as working here is committed and on `main`; no experiment is left in the code.

@@ -2,25 +2,30 @@ namespace OpenTail.Stingray.Engine;
 
 /// <summary>
 /// Adapter that lets <see cref="ContinuousBatchingEngine"/> drive a qwen4exp model (Phase 2 of the Qwen 3.8 plan).
-/// Each admitted request gets its own <see cref="Qwen4ExpSequenceState"/>; the model weights are shared. The first
-/// version runs the requests of a batch one after another through the per-sequence forward pass, which is the
-/// sequential path the plan asks for. Batched GEMM is not used, so no numerics change relative to single-sequence runs.
+/// Requests share weights and verification scratch. Each has a separate sequence state,
+/// latest hidden row and draft vocabulary window. The scheduler visits requests in turn,
+/// verifying several positions at once for eligible greedy requests.
 /// </summary>
 public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCacheableBatchedForwardPass
 {
     private readonly Qwen4ExpForwardPass _pass;
     private readonly int _kvBytesPerToken;
     private readonly int _maxSeqLen;
+    private readonly SpeculationSettings _spec;
 
     public Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, int numLayers)
+        : this(pass, hp, EngineEnvironment.ReadTuning().Speculation) { }
+
+    internal Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, SpeculationSettings spec)
     {
+        _spec = spec;
         _pass = pass ?? throw new ArgumentNullException(nameof(pass));
         ArgumentNullException.ThrowIfNull(hp);
         _maxSeqLen = pass.MaxSeqLen; // honour the pass's configured context cap, not native length
 
         // Growing per-token state, counted exactly by the pass: K and V rows, the raw and pooled indexer keys of each
         // attention layer that has an indexer, and the PLE token history.
-        _kvBytesPerToken = (int)Math.Min(int.MaxValue, pass.PerTokenStateBytes);
+        _kvBytesPerToken = (int)Math.Min(int.MaxValue, pass.PerTokenStateBytes + pass.DraftCacheBytesPerToken);
     }
 
     public ISequenceKvCache CreateCache() => new Cache(_pass.CreateSequenceState());
@@ -28,10 +33,7 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     public ReadOnlySpan<float> PrefillWithCache(IReadOnlyList<int> tokens, ISequenceKvCache cache, int startPos = 0)
     {
         var c = ToCache(cache);
-        MarkTurnStart(c, startPos);
-        var last = _pass.PrefillSequence(tokens, startPos, c.State, wantLogits: true);
-        c.LastPrefillEnd = startPos + tokens.Count;
-        return last;
+        return Prefill(tokens, c, startPos, wantLogits: true);
     }
 
     public float[]?[] PrefillPackedMulti(
@@ -42,22 +44,89 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         {
             var c = ToCache(caches[s]);
             var span = chunks[s].Span;
-            MarkTurnStart(c, startPos[s]);
-            if (span.Length > 0)
-            {
-                var last = _pass.PrefillSequence(span.ToArray(), startPos[s], c.State, wantLogits[s]);
-                if (wantLogits[s]) result[s] = last.ToArray();
-            }
-            c.LastPrefillEnd = startPos[s] + span.Length;
+            var last = Prefill(span.ToArray(), c, startPos[s], wantLogits[s]);
+            if (wantLogits[s] && span.Length > 0) result[s] = last.ToArray();
         }
         return result;
+    }
+
+    // A retained session may need a per-token reservation or a rollback to the
+    // turn boundary. The scheduler keeps it on the plain, one-token path.
+    internal void PrepareDrafts(ISequenceKvCache cache, SamplingParams sp, int uncached)
+    {
+        var c = ToCache(cache);
+        c.Draft = _spec.MtpEnabled && _spec.BatchVerify && _pass.SupportsBatchVerify &&
+            _pass.HasMtpHead && (sp.SpecType == SpecType.Mtp || (sp.SpecType == SpecType.Auto && _pass.MtpAutoEligible)) &&
+            sp.Temperature <= 0 && !sp.HasHistoryPenalty && sp.LogitBias is not { Count: > 0 } &&
+            sp.Constraint is null && sp.AllowedChoices is not { Count: > 0 } &&
+            sp.MaxThinkingTokens <= 0 && sp.MaxNewTokens > 1 && sp.SpecDraftNMax <= 1 && _spec.MtpDraftN <= 1 &&
+            _pass.MtpHistoryMaxTokens > _pass.MaxBatchVerifyTokens && MtpDecoder.CanAmortizeReplay(sp, uncached) &&
+            (c.LogicalPosition == 0 || (c.LastHidden != null && c.State.QsaKeyCache[_pass.NumLayers].Count == c.LogicalPosition));
+    }
+
+    private ReadOnlySpan<float> Prefill(IReadOnlyList<int> tokens, Cache c, int start, bool wantLogits)
+    {
+        MarkTurnStart(c, start);
+        c.LastPrefillEnd = start + tokens.Count;
+        if (!c.Draft || tokens.Count == 0)
+        {
+            c.LastHidden = null;
+            return _pass.PrefillSequence(tokens, start, c.State, wantLogits);
+        }
+        // A caller can disable scheduler chunking. Still bound the head replay to
+        // one trunk chunk and leave room for the previous chunk's final hidden.
+        int size = _pass.DraftPrefillSize;
+        int[] ids = tokens as int[] ?? tokens.ToArray();
+        float[] last = [];
+        for (int offset = 0; offset < ids.Length; offset += size)
+        {
+            var part = new ArraySegment<int>(ids, offset, Math.Min(size, ids.Length - offset));
+            int position = start + offset;
+            bool final = wantLogits && offset + part.Count == ids.Length;
+            last = _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh, () =>
+            {
+                var logits = _pass.PrefillWithHead(part, position, final);
+                c.LastHidden = _pass.LastHidden.ToArray();
+                return logits;
+            });
+        }
+        return last;
+    }
+
+    internal MtpDecoder? StartDrafts(ISequenceKvCache cache, int[] prompt, float[] logits)
+    {
+        var c = ToCache(cache);
+        if (!c.Draft || c.LastHidden is null) return null;
+        var decoder = new MtpDecoder(_pass, _spec);
+        decoder.Initialize(prompt.Length, logits, c.LastHidden);
+        if (MtpDecoder.CopyDraftsByDefault(_pass)) decoder.EnableCopyDrafts(prompt);
+        return decoder;
+    }
+
+    internal int VerifyBlock(ISequenceKvCache cache, MtpDecoder decoder, int pending, int limit,
+        System.Collections.Immutable.ImmutableArray<int> stops, List<int> accepted)
+    {
+        var c = ToCache(cache);
+        return _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh, () =>
+        {
+            int next = decoder.DecodeGreedyBlock(pending, limit, stops.AsSpan(), accepted);
+            c.LastHidden = _pass.LastHidden.ToArray();
+            return next;
+        });
+    }
+
+    internal float[] ForwardOne(int token, int position, ISequenceKvCache cache)
+    {
+        var c = ToCache(cache);
+        c.LastHidden = null;
+        return _pass.Forward(token, position, c.State).ToArray();
     }
 
     public float[][] BatchForwardMulti(int[] tokens, int[] positions, ISequenceKvCache[] caches)
     {
         var result = new float[tokens.Length][];
         for (int s = 0; s < tokens.Length; s++)
-            result[s] = _pass.Forward(tokens[s], positions[s], ToCache(caches[s]).State).ToArray();
+            result[s] = ForwardOne(tokens[s], positions[s], caches[s]);
         return result;
     }
 
@@ -66,7 +135,8 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     public long KvBytesPerToken => _kvBytesPerToken;
 
     /// <summary>Recurrent conv and state plus PLE history, held by every sequence whatever its length.</summary>
-    public long FixedBytesPerSequence => _pass.FixedStateBytesPerSequence;
+    public long FixedBytesPerSequence => _pass.FixedStateBytesPerSequence +
+        (_pass.HasMtpHead ? (long)_pass.LastHidden.Length * sizeof(float) : 0);
 
     /// <summary>A turn that starts after earlier positions keeps a turn-start snapshot (see <see cref="MarkTurnStart"/>).</summary>
     public bool KeepsTurnSnapshot => true;
@@ -87,15 +157,16 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     /// </summary>
     public ISequenceKvCache CapturePrefix(ISequenceKvCache cache, int prefixLength)
     {
-        var state = ToCache(cache).State;
+        var c = ToCache(cache);
+        var state = c.State;
         if (state.TokensProcessed != prefixLength)
             throw new InvalidOperationException(
                 $"qwen4exp prefix capture at {prefixLength} but the sequence stands at {state.TokensProcessed}.");
-        return new Cache(state.Clone());
+        return c.Fork();
     }
 
     /// <summary>A writable sequence starting from a copy of the retained prefix.</summary>
-    public ISequenceKvCache ForkPrefix(ISequenceKvCache prefix) => new Cache(ToCache(prefix).State.Clone());
+    public ISequenceKvCache ForkPrefix(ISequenceKvCache prefix) => ToCache(prefix).Fork();
 
     public void BindToCurrentThread() { }
 
@@ -120,6 +191,10 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         IPersistableSequenceKvCache
     {
         public Qwen4ExpSequenceState State { get; } = state;
+        public bool Draft;
+        public uint RecentHigh;
+        public float[]? LastHidden; // immutable row shared with a captured prefix
+        public Cache Fork() => new(State.Clone()) { LastHidden = LastHidden, RecentHigh = RecentHigh };
 
         /// <summary>The whole sequence state (cold sessions: suspend to disk). See <see cref="Qwen4ExpSequenceState.Export"/>.</summary>
         public byte[] ExportKvState() => State.Export();

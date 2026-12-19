@@ -17,10 +17,10 @@ namespace OpenTail.Stingray.Engine;
 ///      prefilling at once, their chunks run as one packed forward pass
 ///      (<see cref="ForwardPass.PrefillPackedMulti"/>, issue #183 Gap 2) so weight reads are
 ///      amortized across prompts exactly like decode batching.
-///   4. All active sequences are decoded together in a single <see cref="ForwardPass.BatchForwardMulti"/> call.
+///   4. Decode all active sequences together. The sequential Qwen4 adapter can verify a block per request.
 ///   5. Sequences that hit EOS or max tokens are retired; their caches are returned to the pool.
 ///
-/// Not supported for MoE models or when TurboQuant KV cache is enabled.
+/// Requires a batching adapter for the model. TurboQuant KV cache is not supported.
 ///
 /// Reasoning support: when constructed with <c>thinkTokenId</c> / <c>endThinkTokenId</c>,
 /// the engine splits each sequence's output into <see cref="GenerateChunkKind.Thinking"/>
@@ -225,6 +225,9 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         /// completion (no truncation flag), not a stop token or a budget cutoff.
         /// </summary>
         public bool ChoiceAlreadyComplete;
+        public MtpDecoder? Drafts;
+        public List<int>? Accepted;
+        public int? VerifiedNext;
         public int TokenCount;
         // Per-sequence stateful UTF-8 decoders: reassembles multi-byte characters
         // split across tokens (CJK, emoji, smart quotes). Independent decoders for
@@ -779,7 +782,28 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             long iterationStart = EngineTelemetry.IterationEnabled ? Stopwatch.GetTimestamp() : 0;
             float[][]? logitsBatch = null;
             (int Token, float Logit)[]? argmaxBatch = null;
-            if (allGreedy)
+            if (_fwd is Qwen4ExpBatchedForwardPass qwen && active.Exists(static s => s.Drafts != null))
+            {
+                // This adapter already visits each sequence separately. Give each eligible
+                // one a single verify block per turn, sharing the same rollback scratch.
+                logitsBatch = new float[n][];
+                for (int i = 0; i < n; i++)
+                {
+                    var s = active[i];
+                    int limit = Math.Min(s.Sp.MaxNewTokens - s.TokenCount + 1, _fwd.MaxSeqLen - s.Position - 1);
+                    if (s.Drafts is { } drafts && limit >= 2)
+                    {
+                        s.VerifiedNext = qwen.VerifyBlock(s.Cache, drafts, s.CurrentToken, limit, s.StopIds, s.Accepted ??= []);
+                    }
+                    else
+                    {
+                        logitsBatch[i] = qwen.ForwardOne(s.CurrentToken, s.Position, s.Cache);
+                    }
+                }
+                Interlocked.Increment(ref _batchedFullLogitsSteps);
+                Interlocked.Add(ref _batchedFullLogitsSequences, n);
+            }
+            else if (allGreedy)
             {
                 argmaxBatch = _fwd.BatchForwardMultiArgmax(tokensBuf[..n], posBuf[..n], cacheBuf[..n]);
                 Interlocked.Increment(ref _batchedArgmaxSteps);
@@ -803,7 +827,16 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 // boundary branch below and is fed back as the next CurrentToken so the
                 // model continues from its post-think state on the next batched step.
                 int next;
-                if (argmaxBatch is not null)
+                if (seq.VerifiedNext is int prediction)
+                {
+                    seq.VerifiedNext = null;
+                    // Only unconstrained greedy requests enter here. The decoder excluded
+                    // stop tokens and rolled back all rejected positions before returning.
+                    if (!seq.Ct.IsCancellationRequested)
+                        foreach (int token in seq.Accepted!) EmitGenerated(seq, token);
+                    next = prediction;
+                }
+                else if (argmaxBatch is not null)
                 {
                     // All-greedy fast path: the on-device argmax already picked each token (the
                     // gate above excluded any sampled / force-closing seq from this branch).
@@ -892,8 +925,6 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 }
                 else
                 {
-                    seq.GeneratedTokenIds?.Add(next);
-                    seq.RetainSampled?.Add(next);
                     if (isChoiceDone)
                     {
                         // `next` completes the allowed choice and is emitted normally below; there
@@ -903,57 +934,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                         seq.ChoiceState = null;
                         seq.ChoiceAlreadyComplete = true;
                     }
-                    // Counter update mirrors RunCommand.DecodeLoop: reset on each <think>
-                    // open, otherwise increment whenever seq.InThinking was true on entry to
-                    // this step. That includes the </think> boundary token — so N reasoning
-                    // tokens trip the force-close on step N+1.
-                    if (_thinkingEnabled && next == _thinkTokenId) seq.ThinkingCount = 0;
-                    else if (seq.InThinking) seq.ThinkingCount++;
-
-                    // Reasoning boundary tokens are ALWAYS consumed and never emitted. State flips
-                    // only on a valid transition, so a malformed double-open or an orphan close is
-                    // swallowed rather than leaking its literal marker as text — e.g. a bare Gemma 4
-                    // <channel|> close with no preceding open (issue #304).
-                    if (_thinkingEnabled && next == _thinkTokenId)
-                    {
-                        if (!seq.InThinking)
-                        {
-                            var textTail = seq.TextDec.Flush();
-                            if (textTail.Length > 0)
-                                seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Text, textTail));
-                            seq.InThinking = true;
-                        }
-                    }
-                    else if (_thinkingEnabled && next == _endThinkTokenId)
-                    {
-                        if (seq.InThinking)
-                        {
-                            var thinkTail = seq.ThinkDec.Flush();
-                            if (thinkTail.Length > 0)
-                                seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, thinkTail));
-                            seq.InThinking = false;
-                        }
-                    }
-                    else
-                    {
-                        var bytes = _tokenizer.DecodeBytes(next);
-                        if (seq.InThinking)
-                        {
-                            var chunk = seq.ThinkDec.Append(bytes);
-                            if (chunk.Length > 0)
-                                seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, chunk));
-                        }
-                        else
-                        {
-                            var chunk = seq.TextDec.Append(bytes);
-                            if (chunk.Length > 0)
-                                seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Text, chunk));
-                        }
-                    }
-
-                    seq.CurrentToken = next;
-                    seq.Position++;
-                    seq.TokenCount++;
+                    EmitGenerated(seq, next);
                 }
             }
         }
@@ -1017,13 +998,64 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         }
     }
 
-    /// <summary>
-    /// Moves requests from the local pending queue into the prefilling set while batch
-    /// slots are free and the KV token budget allows (issue #183 Gap 3). FIFO: a
-    /// too-large head request blocks the queue until running sequences retire — except
-    /// when nothing is running, where it is always admitted so a single oversized
-    /// request can't deadlock the engine (it then fails in prefill if it truly can't fit).
-    /// </summary>
+    // Shared by ordinary predictions and already verified drafts, including reasoning boundaries.
+    private void EmitGenerated(ActiveSeq seq, int next)
+    {
+        seq.GeneratedTokenIds?.Add(next);
+        seq.RetainSampled?.Add(next);
+        // Counter update mirrors RunCommand.DecodeLoop: reset on each <think>
+        // open, otherwise increment whenever seq.InThinking was true on entry to
+        // this step. That includes the </think> boundary token — so N reasoning
+        // tokens trip the force-close on step N+1.
+        if (_thinkingEnabled && next == _thinkTokenId) seq.ThinkingCount = 0;
+        else if (seq.InThinking) seq.ThinkingCount++;
+
+        // Reasoning boundary tokens are ALWAYS consumed and never emitted. State flips
+        // only on a valid transition, so a malformed double-open or an orphan close is
+        // swallowed rather than leaking its literal marker as text — e.g. a bare Gemma 4
+        // <channel|> close with no preceding open (issue #304).
+        if (_thinkingEnabled && next == _thinkTokenId)
+        {
+            if (!seq.InThinking)
+            {
+                var textTail = seq.TextDec.Flush();
+                if (textTail.Length > 0)
+                    seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Text, textTail));
+                seq.InThinking = true;
+            }
+        }
+        else if (_thinkingEnabled && next == _endThinkTokenId)
+        {
+            if (seq.InThinking)
+            {
+                var thinkTail = seq.ThinkDec.Flush();
+                if (thinkTail.Length > 0)
+                    seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, thinkTail));
+                seq.InThinking = false;
+            }
+        }
+        else
+        {
+            var bytes = _tokenizer.DecodeBytes(next);
+            if (seq.InThinking)
+            {
+                var chunk = seq.ThinkDec.Append(bytes);
+                if (chunk.Length > 0)
+                    seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, chunk));
+            }
+            else
+            {
+                var chunk = seq.TextDec.Append(bytes);
+                if (chunk.Length > 0)
+                    seq.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Text, chunk));
+            }
+        }
+
+        seq.CurrentToken = next;
+        seq.Position++;
+        seq.TokenCount++;
+    }
+
     /// <summary>
     /// Completes waiting requests that were cancelled, wherever they sit in the queue, so their queue slots are freed
     /// now rather than when the head of the queue is next reached. Live requests keep their FIFO order.
@@ -1045,6 +1077,13 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         }
     }
 
+    /// <summary>
+    /// Moves requests from the local pending queue into the prefilling set while batch
+    /// slots are free and the KV token budget allows (issue #183 Gap 3). FIFO: a
+    /// too-large head request blocks the queue until running sequences retire — except
+    /// when nothing is running, where it is always admitted so a single oversized
+    /// request can't deadlock the engine (it then fails in prefill if it truly can't fit).
+    /// </summary>
     private void AdmitPending(Queue<PendingRequest> pending, List<PrefillingSeq> prefilling, List<ActiveSeq> active)
     {
         while (pending.Count > 0 && active.Count + prefilling.Count < _maxBatchSize)
@@ -1173,6 +1212,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 continue;
             }
 
+            if (_fwd is Qwen4ExpBatchedForwardPass qwen && req.RetainedState is null && req.ReservationRenewer is null)
+                qwen.PrepareDrafts(cache!, req.Sp, tokens.Length - reused);
             _committedTokens += projected;
             // Surface the prompt-token count out-of-band so endpoints can report
             // usage.prompt_tokens / input_tokens without re-tokenizing (issue #150).
@@ -1787,6 +1828,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         var seq = new ActiveSeq
         {
             Telemetry = req.Telemetry,
+            Drafts = (_fwd as Qwen4ExpBatchedForwardPass)?.StartDrafts(p.Cache, p.Tokens, logits),
             CurrentToken = firstToken,
             Position = p.StartPosition + p.Tokens.Length,
             Cache = p.Cache,

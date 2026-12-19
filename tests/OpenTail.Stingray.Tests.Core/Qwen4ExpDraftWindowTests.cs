@@ -1,0 +1,148 @@
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Engine;
+using OpenTail.Stingray.Engine.Verification;
+
+namespace OpenTail.Stingray.Tests.Core;
+
+/// <summary>35B Q4_K_M, in-file MTP. Skip explicitly when the checkpoint is absent.</summary>
+public sealed class Qwen4ExpDraftWindowTests
+{
+    private const string Text = "The printing press was one of the most important inventions in history.";
+    private const string DecodeText = Text + " Johannes Gutenberg developed movable type in Mainz.";
+
+    private static GgufModel OpenModel()
+    {
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path != null, "Qwen4-35B-A3B Q4_K_M checkpoint required.");
+        return GgufModel.Open(path!);
+    }
+
+    private static Qwen4ExpForwardPass CreatePass(GgufModel model, int history = 256)
+    {
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, tensors, mtpHistoryMaxTokens: history);
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(model, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
+        return pass;
+    }
+
+    // Use the 35B checkpoint with the in-file head, so this exercises both the
+    // recurrent state and hidden history used by production copy verification.
+    [Fact]
+    public void LongCopy_RollbackBetweenCheckpoints_MatchesFreshPrefix()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        int[] prompt = tok.Encode(Text).ToArray();
+        int[] block = tok.Encode(string.Concat(Enumerable.Repeat(DecodeText, 4))).Take(48).ToArray();
+        Assert.Equal(48, block.Length);
+        Assert.True(pass.SupportsBatchVerify);
+        pass.Prefill(prompt);
+        _ = pass.BatchVerifyArgmax(block, prompt.Length); // warm both the checkpoints and the score buffer
+        pass.ResetCache();
+        pass.Prefill(prompt);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var rows = pass.BatchVerify(block, prompt.Length);
+        long fullBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        foreach (int keep in new[] { 2, 24, 46, 47 })
+        {
+            pass.ResetCache();
+            pass.Prefill(prompt);
+            start = GC.GetAllocatedBytesForCurrentThread();
+            var winners = pass.BatchVerifyArgmax(block, prompt.Length);
+            long reducedBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            if (keep == 2) Console.WriteLine($"Verify caller bytes: full={fullBytes}, greedy={reducedBytes}");
+            for (int t = 0; t < block.Length; t++)
+            {
+                int id = Sampler.Greedy(rows[t]);
+                Assert.Equal((id, rows[t][id]), winners[t]);
+            }
+            int end = prompt.Length + keep;
+            pass.RestoreBatchSnapshot(end);
+            Assert.Equal(end, pass.DefaultSequence.TokensProcessed);
+            Assert.Equal(end, pass.MtpHistoryCount);
+            float[] hidden = pass.LastHidden.ToArray();
+            Assert.True(pass.HiddenAt(end - 1).SequenceEqual(hidden));
+            int alternative = block[keep] + 1;
+            float[] rolled = pass.Forward(alternative, end).ToArray();
+            pass.ResetCache();
+            pass.Prefill(prompt);
+            var reference = pass.Prefill(block[..keep], prompt.Length);
+            Assert.True(reference.SequenceEqual(rows[keep - 1]), $"verified logits at {keep}");
+            Assert.True(pass.LastHidden.SequenceEqual(hidden), $"residual at {keep}");
+            Assert.True(pass.Forward(alternative, end).SequenceEqual(rolled), $"rollback at {keep}");
+        }
+    }
+
+    [Fact]
+    public void ChunkedReplay_HeadAndTrunkMatchFullHistory_AfterSnapshotAndBankRestore()
+    {
+        using var model = OpenModel();
+        var tok = GgufTokenizer.FromGgufModel(model);
+        int[] ids = tok.Encode(string.Concat(Enumerable.Repeat(DecodeText, 6))).Take(90).ToArray();
+        Assert.Equal(90, ids.Length);
+        using var full = CreatePass(model);
+        var logits = full.Prefill(ids).ToArray();
+        full.PrefillMtp(ids);
+        int next = Sampler.Greedy(logits);
+        var draft = full.MtpForward(next, ids.Length, full.LastHidden).ToArray();
+
+        using var pass = CreatePass(model, 64);
+        pass.PrefillWithHead(ids[..40], 0, false);
+        pass.CaptureSnapshot();
+        using var saved = pass.SaveConversation();
+        void Continue()
+        {
+            var actual = pass.PrefillWithHead(ids[40..], 40, true);
+            Assert.Equal(1, pass.MtpHistoryCount);
+            Assert.True(pass.HiddenAt(40).IsEmpty);
+            Assert.True(pass.HiddenAt(89).SequenceEqual(full.HiddenAt(89)));
+            Assert.Equal(90, pass.MtpCacheLength);
+            Assert.True(actual.AsSpan().SequenceEqual(logits));
+            Assert.True(pass.MtpForward(next, ids.Length, pass.LastHidden).SequenceEqual(draft));
+        }
+        Continue();
+        pass.TruncateTo(40);
+        Continue();
+        pass.ResetCache();
+        pass.RestoreConversation(saved);
+        Continue();
+    }
+
+    [Fact]
+    public async Task MixedBatch_WithSmallHistoryAndChunkedPrompts_MatchesPlainAndReusesPrefix()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model, 64);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var adapter = new Qwen4ExpBatchedForwardPass(pass, pass.Hyperparameters, pass.NumLayers);
+        using var engine = new ContinuousBatchingEngine(adapter, tok, "qwen4exp", maxBatchSize: 2,
+            prefillChunkTokens: 31, prefixCacheBytes: 512L << 20);
+        string prompt = string.Concat(Enumerable.Repeat(DecodeText, 4)) + " Continue this passage with";
+        Assert.True(tok.Encode(prompt).Count > pass.MtpHistoryMaxTokens);
+        var greedy = new SamplingParams { Temperature = 0, MaxNewTokens = 12, SpecType = SpecType.Mtp };
+        var plain = greedy with { SpecType = SpecType.None };
+        async Task<string> Collect(string input, SamplingParams sp)
+        {
+            var text = new System.Text.StringBuilder();
+            await foreach (var chunk in engine.GenerateAsync(input, sp, TestContext.Current.CancellationToken))
+                text.Append(chunk);
+            return text.ToString();
+        }
+        var results = await Task.WhenAll(Collect(prompt, greedy), Collect("A prime number is", plain));
+        Assert.NotEmpty(results[0]);
+        Assert.Equal(results[1], await Collect("A prime number is", plain));
+        long reused = engine.PrefillTokensReused;
+        Assert.Equal(results[0], await Collect(prompt, greedy));
+        Assert.True(engine.PrefillTokensReused > reused);
+        using var cold = CreatePass(model, 64);
+        using var single = new InferenceEngine(cold, tok, "qwen4exp", -1, -1);
+        var expected = new System.Text.StringBuilder();
+        await foreach (var chunk in single.GenerateAsync(prompt, plain, TestContext.Current.CancellationToken))
+            expected.Append(chunk);
+        Assert.Equal(expected.ToString(), results[0]);
+        Assert.Equal(0, engine.CommittedKvTokens);
+    }
+}

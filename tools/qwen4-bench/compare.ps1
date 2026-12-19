@@ -16,7 +16,9 @@ param(
     [int] $Rounds = 1,
     [int] $MaxTokens = 300,
     # Two conversations with one system prompt taking turns, instead of the single prompts.
-    [switch] $Conversations
+    [switch] $Conversations,
+    # Exercise the 8,192-token head-history boundary (use a 12,288-token server context).
+    [switch] $LongPrompt
 )
 $ErrorActionPreference = 'Stop'
 
@@ -43,7 +45,21 @@ function Get-ShortHash([string] $Text) {
 $total = 0.0
 [void](Send-Chat @(@{ role = 'user'; content = 'Write three sentences about rivers.' }) 60)
 
-if ($Conversations) {
+if ($LongPrompt) {
+    # Only use the checked-in benchmark material. Repeat an example as background
+    # to test long prefill, then ask for new code so copying cannot mask a missing head.
+    $example = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'prompts/edit.txt'))
+    $example = $example.Substring($example.IndexOf('public sealed class'))
+    $question = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'prompts/code.txt'))
+    foreach ($round in 1..$Rounds) {
+        $context = "[run $round]`nReference code samples for style only.`n" + (($example + "`n`n") * 12)
+        $r = Send-Chat @(@{ role = 'user'; content = "$context`nNew task`n$question" }) $MaxTokens
+        if ($r.Prompt -le 8192) { throw "Only $($r.Prompt) prompt tokens. The history boundary was not exercised." }
+        $total += $r.Seconds
+        '{0} #{1} long {2:N2} s  prompt {3} (reused {4})  written {5}  text {6}' -f $Label, $round, $r.Seconds, $r.Prompt, $r.Cached, $r.Written, (Get-ShortHash $r.Text)
+    }
+}
+elseif ($Conversations) {
     $system = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'prompts/handbook-system.md'))
     $questions = @{
         A = 'How much is the team plan and how many users does it allow?', 'Does it include single sign-on?', 'When is the invoice sent?'
