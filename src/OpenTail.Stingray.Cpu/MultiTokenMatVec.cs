@@ -224,6 +224,11 @@ public static unsafe class MultiTokenMatVec
             for (int i = 0; i < count; i++)
             {
                 byte* s = scratch + (long)i * scratchPerItem;
+                // A decode step's gate and up matvecs of every expert share one input: quantize it once and copy the
+                // bytes (the same deterministic quantization, so outputs are unchanged).
+                int same = -1;
+                for (int j = 0; j < i; j++) if (inputs[j] == inputs[i]) { same = j; break; }
+                if (same >= 0) { Buffer.MemoryCopy(scratch + (long)same * scratchPerItem, s, scratchPerItem, scratchPerItem); continue; }
                 if (dtype == DType.Q8_0) SimdKernels.QuantizeRowToQ8_0(inputs[i], cols, s);
                 else if (dtype == DType.Q4_K) SimdKernels.QuantizeRowToQ8KS(inputs[i], cols, s);
                 else if (dtype == DType.Q6_K) SimdKernels.QuantizeRowToQ8K(inputs[i], cols, s);

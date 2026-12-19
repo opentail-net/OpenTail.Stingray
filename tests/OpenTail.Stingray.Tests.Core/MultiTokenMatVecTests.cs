@@ -104,7 +104,10 @@ public unsafe class MultiTokenMatVecTests
     [InlineData(DType.Q4_K, 513, 2048, 16)]
     [InlineData(DType.Q6_K, 512, 2048, 32)]
     [InlineData(DType.BFloat16, 64, 2048, 32)]
-    public void MatVecMany_MatchesPerMatrixMatVecBitForBit(DType dtype, int rows, int cols, int rowBlock)
+    [InlineData(DType.Q4_K, 512, 2048, 32, true)]
+    [InlineData(DType.Q8_0, 512, 2048, 32, true)]
+    [InlineData(DType.Q6_K, 512, 2048, 32, true)]
+    public void MatVecMany_MatchesPerMatrixMatVecBitForBit(DType dtype, int rows, int cols, int rowBlock, bool shareInputs = false)
     {
         const int count = 5;
         var rng = new Random(77 + (int)dtype + rows);
@@ -116,6 +119,8 @@ public unsafe class MultiTokenMatVecTests
             inputs[i] = new float[cols];
             for (int j = 0; j < cols; j++) inputs[i][j] = Uniform(rng, -2f, 2f);
         }
+        // Shared inputs (a decode step's gate and up matvecs read one vector): MatVecMany quantizes it once.
+        if (shareInputs) { inputs[1] = inputs[0]; inputs[3] = inputs[0]; }
 
         var expected = new float[count * rows];
         var actual = new float[count * rows];

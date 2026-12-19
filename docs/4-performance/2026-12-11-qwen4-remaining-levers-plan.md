@@ -237,6 +237,10 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 
 ## E. Decode internals (each bit-identical)
 
+- [x] E1 part (2026-12-19): `MatVecMany` quantized the decode step's shared expert input once per matrix (8 gates and 8 ups
+  read the same vector, so 16 quantizations per layer). It now quantizes each distinct input once and copies the bytes.
+  Plain decode, interleaved: experts 24.4/23.8 -> 21.6/21.7 ms per token, prose 9.4/9.5 -> 9.8/9.7 tok/s, code 9.3 -> 9.4
+  (and 8.7 -> 9.8, first pair warm-up). Text md5 unchanged; `MatVecMany` shared-input cases added (mutation-checked).
 - [ ] E1 Decode experts (26.1 ms against a bandwidth floor near 19.5) and HC mix (12.3 against about 9): both are
   read-bound kernels running below the machine's bandwidth; `kernel-bench-cs moe-decode` measured 33.5 GB/s for the
   expert pass in isolation. Logits are already at the floor (Q8_0, 515 MB, 10.7 ms).
