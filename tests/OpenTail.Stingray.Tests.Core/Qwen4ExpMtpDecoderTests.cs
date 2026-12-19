@@ -73,7 +73,10 @@ public sealed class Qwen4ExpMtpDecoderTests
         var decoder = new MtpDecoder(pass);
         decoder.Initialize(prompt.Length, lastLogits);
         var emitted = new List<int>();
-        decoder.Decode(Generate, ReadOnlySpan<int>.Empty, t => emitted.Add(t), pMin: 1f, draftN: 1);
+        // qwen4exp defaults to one draft per step (3 drafts dropped acceptance to 29% on Qwen4-35B-A3B, 2026-12-19).
+        int draftN = MtpDecoder.ResolveDraftN(0, new SpeculationSettings(), pass);
+        Assert.Equal(1, draftN);
+        decoder.Decode(Generate, ReadOnlySpan<int>.Empty, t => emitted.Add(t), pMin: 1f, draftN: draftN);
 
         Console.WriteLine($"MTP_DECODER emitted={emitted.Count} drafts={decoder.TotalDraftsEmitted} accepted={decoder.TotalDraftsAccepted} rate={decoder.AcceptanceRate:F4}");
         Console.WriteLine($"MTP_DECODER_TEXT {tok.Decode(emitted.ToArray())}");

@@ -192,9 +192,11 @@ public sealed class MtpDecoder
     /// (76% accepted), depth 2 = 2.4, depth 3 = 2.2 (41% accepted, which the adaptive probe then abandons), plain = 2.4. A CPU
     /// verify step still costs ~1.5x a plain step per extra token, so deeper chains lose more to rejection than they gain.
     /// Explicit <c>--spec-draft-n-max</c> / <c>STINGRAY_MTP_DRAFT_N</c> still win.
+    /// Qwen4ExpForwardPass (qwen4exp) also defaults to one draft. Measured 2026-12-19 on Qwen4-35B-A3B Q4_K_M, 200 tokens,
+    /// --no-thinking: 3 drafts gave 29% acceptance, so the adaptive probe dropped MTP; 1 draft gave 78% and kept it.
     /// </summary>
     public static int ResolveDraftN(int specDraftNMax, SpeculationSettings spec, IForwardPass? fwd) =>
-        specDraftNMax < 1 && spec.MtpDraftN < 1 && fwd is HybridGdnForwardPass ? 1 : ResolveDraftN(specDraftNMax, spec);
+        specDraftNMax < 1 && spec.MtpDraftN < 1 && fwd is HybridGdnForwardPass or Qwen4ExpForwardPass ? 1 : ResolveDraftN(specDraftNMax, spec);
 
     /// <summary>
     /// Decode up to <paramref name="maxTokens"/> tokens. Calls <paramref name="emitToken"/>
