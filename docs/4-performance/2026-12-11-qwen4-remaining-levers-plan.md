@@ -240,8 +240,10 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   the unselected ones at minus infinity. Changes the last bits (the vectorised sum sees fewer zeros), so a setting,
   default off: `STINGRAY_Q4E_QSA_COMPACT=1`. Measure decode at 33k and max logit difference against the default; then
   perplexity. Why: removes about 31k wasted exponentials per head, layer and token at 33k.
-- [ ] C3 Reuse the per-token selection mask buffer (a `bool[numTokens]` per token and layer today: 33 KB each at 33k).
-  Bit-identical.
+- [x] C3 (2026-12-19) The selection mask is a reused buffer (decode) or a pooled one (chunk path), and decode's attention
+  score buffer grows with slack: it was an exact fit, so every decoded token allocated heads x tokens floats again.
+  Fewer allocations, no speed gain: 4,239-token prompt, 120 tokens, interleaved, plain: before 8.6/8.7, after 8.7/8.6 tok/s;
+  prefill 46.2/46.9 against 46.6/46.7. MTP, one pair: 8.0 against 8.5. Text identical in all seven runs. Not measured at 33k.
 - Done when: decode at 33k within 10% of llama.cpp (9.0), or C2/C3 measured and recorded.
 
 ## D. Small prompt-reading pieces (each bit-identical, each its own A/B)
