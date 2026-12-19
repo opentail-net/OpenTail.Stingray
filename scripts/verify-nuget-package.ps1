@@ -85,11 +85,22 @@ try {
         'OpenTail.Stingray.Server' = @('README.md', 'THIRD_PARTY_NOTICES.md', 'lib/net10.0/OpenTail.Stingray.Server.dll')
         'OpenTail.Stingray.Cli' = @('README.md', 'THIRD_PARTY_NOTICES.md', 'tools/net10.0/any/stingray.dll')
     }
-    # Each package ships a net10.0 and a net11.0 build; require the net11.0 entry for every net10.0 entry.
-    foreach ($key in @($requiredEntriesByPackage.Keys)) {
+    # The net11.0 checks follow the projects: they run only while the packages target net11.0 (commented out of the
+    # project files on 2026-12-16). Read as XML so the commented-out value does not count.
+    $net11Flags = @($packageProjects | ForEach-Object {
+        $projectXml = [xml](Get-Content -Raw -LiteralPath (Join-Path $projectRoot $_.Project))
+        $frameworks = @($projectXml.SelectNodes('/Project/PropertyGroup/TargetFrameworks') | ForEach-Object { $_.InnerText -split ';' })
+        if ($frameworks -notcontains 'net10.0') { throw "$($_.Id) does not target net10.0; found: $($frameworks -join ', ')" }
+        $frameworks -contains 'net11.0'
+    })
+    if (@($net11Flags | Select-Object -Unique).Count -ne 1) { throw 'Some packages target net11.0 and some do not.' }
+    $targetsNet11 = $net11Flags[0]
+    Write-Host "Packages target net11.0: $targetsNet11"
+    # When both are targeted, require the net11.0 entry for every net10.0 entry.
+    if ($targetsNet11) { foreach ($key in @($requiredEntriesByPackage.Keys)) {
         $base = @($requiredEntriesByPackage[$key])
         $requiredEntriesByPackage[$key] = @($base) + @($base | Where-Object { $_ -like '*net10.0*' } | ForEach-Object { $_ -replace 'net10\.0', 'net11.0' })
-    }
+    } }
     foreach ($package in $packageProjects) {
         $archive = [IO.Compression.ZipFile]::OpenRead($packagePaths[$package.Id])
         try {
@@ -135,6 +146,7 @@ app.MapOpenTailStingray();
     if ($LASTEXITCODE -ne 0) { throw 'Local server-consumer package compilation failed.' }
 
     # Same two consumers against net11.0 (the net11.0 builds of the packages).
+    if ($targetsNet11) {
     New-Item -ItemType Directory -Path $smokeRoot11 | Out-Null
     & dotnet new console --framework net11.0 --output $smokeRoot11 --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the net11.0 local-consumer smoke project.' }
@@ -164,6 +176,7 @@ app.MapOpenTailStingray();
 '@ | Set-Content -NoNewline (Join-Path $serverSmokeRoot11 'Program.cs')
     & dotnet build $serverSmokeProject11 -c $Configuration --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'net11.0 server-consumer package compilation failed.' }
+    }
 
     & dotnet tool install --tool-path $cliSmokeRoot OpenTail.Stingray.Cli --version $PackageVersion --add-source $OutputDirectory
     if ($LASTEXITCODE -ne 0) { throw 'CLI package installation from the local source failed.' }

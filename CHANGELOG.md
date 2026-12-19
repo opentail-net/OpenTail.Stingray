@@ -40,8 +40,8 @@ advertised and do not run through `stingray run`.
 
 ### Added
 
-- **Packages target net10.0 and net11.0.** The library, Server and CLI packages, and the projects they
-  ship, build for both frameworks. `OpenTail.Stingray.Mlx` stays net10.0-only and is not in the packages.
+- **Packages target net10.0.** The net11.0 target added earlier in this cycle is switched off in the project files
+  (2026-12-16); `OpenTail.Stingray.Mlx` is net10.0-only and is not in the packages.
 - **LFM3-Omni-2B text path admitted (CPU only).** `lfm3`: text generation verified against llama.cpp master
   33aeb17 (11/11 and 10/10 exact on two prompts, the longer one past the 256-token sliding window).
 - **Telemetry (in progress, see `docs/3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md`).** New `System.Diagnostics.Metrics` instruments alongside the existing `opentailllm.*` ones: engine meter `OpenTail.Stingray.Engine` (requests, prefill/decode/first-token/generation duration and tokens, model load) and `gen_ai.server.*` request duration, time to first token and time per output token, plus `opentail.requests.active`, `opentail.queue.wait` and `opentail.requests.rejected` on the server meter. No content, paths or identifiers are recorded; no OpenTelemetry package is referenced.
