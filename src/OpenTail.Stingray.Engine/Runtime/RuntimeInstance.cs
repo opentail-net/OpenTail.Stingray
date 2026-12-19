@@ -263,7 +263,7 @@ public sealed class RuntimeInstance : IDisposable
                 // so it gets min(4 GiB, 8% of RAM) to hold a few agent conversations; other models keep the 256 MiB default.
                 long prefixCacheMb = plan.Batching.PrefixCacheMb
                     ?? (forwardPass is Qwen4ExpForwardPass
-                        ? Math.Min(4096, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024) * 8 / 100)
+                        ? Qwen4PrefixCacheMb()
                         : 256);
                 long prefixCacheBytes = prefixCacheMb < 0 ? -1 : prefixCacheMb * 1024L * 1024L;
                 // The plan's KV budget (STINGRAY_KV_BUDGET_MB, or the automatic value from AutomaticMemoryBudget) reached no
@@ -280,8 +280,17 @@ public sealed class RuntimeInstance : IDisposable
                 var seen = new HashSet<IDisposable>(ReferenceEqualityComparer.Instance) { forwardPass };
                 for (int i = ownedDisposables.Count - 1; i >= 0; i--)
                     if (seen.Add(ownedDisposables[i])) engineOwned.Add(ownedDisposables[i]);
-                engine = new InferenceEngine(forwardPass, tokenizer, model.Architecture, thinkTokenId, endThinkTokenId, settings, owned: [.. engineOwned]);
+                var single = new InferenceEngine(forwardPass, tokenizer, model.Architecture, thinkTokenId, endThinkTokenId, settings, owned: [.. engineOwned]);
+                // Several conversations held at once, with the same budget rule as the batching engine's prefix cache above.
+                if (forwardPass is Qwen4ExpForwardPass)
+                {
+                    long conversationMb = plan.Batching?.PrefixCacheMb ?? Qwen4PrefixCacheMb();
+                    single.ConversationCacheBytes = conversationMb < 0 ? long.MaxValue : conversationMb * 1024L * 1024L;
+                }
+                engine = single;
             }
+
+            static long Qwen4PrefixCacheMb() => Math.Min(4096, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024) * 8 / 100);
 
             var created = new RuntimeInstance(
                 plan,

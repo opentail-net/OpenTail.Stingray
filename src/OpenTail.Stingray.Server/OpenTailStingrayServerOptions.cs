@@ -426,6 +426,8 @@ public sealed class OpenTailStingrayServerOptions
     /// </summary>
     /// Unset (null, the default): automatic, 256 MiB for most models and min(4 GiB, 8% of RAM) for qwen4exp, whose
     /// retained states are about 100 MB each (recurrent state), so 256 MiB held only two conversations.
+    /// For qwen4exp it also applies without batching: the single-request engine keeps that many conversations, and the
+    /// system prompts they share, ready to continue.
     public long? PrefixCacheMb { get; set; }
 
     // ── MoE expert-cache tuning ──────────────────────────────────────────────

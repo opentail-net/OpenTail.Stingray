@@ -773,9 +773,60 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     private const int OwnedSlotIdx = 0;
     private const int ScratchSlotIdx = 1;
 
+    // Positions of several conversations, for a pass that can hold them (qwen4exp). Null when off. Guarded by the request lock.
+    private ConversationBank? _bank;
+
+    /// <summary>
+    /// Memory for keeping several conversations (and the system prompts they share) ready to continue, in bytes; 0 turns it off
+    /// and keeps only the last conversation. Only for a pass that implements <see cref="IConversationStateHost"/>. Set it before
+    /// the first request.
+    /// </summary>
+    public long ConversationCacheBytes
+    {
+        get => _bank?.BudgetBytes ?? 0;
+        set
+        {
+            _bank?.Dispose();
+            _bank = value > 0 && _fwd is IConversationStateHost ? new ConversationBank(value) : null;
+        }
+    }
+
+    /// <summary>Saved conversation positions currently held.</summary>
+    public int ConversationCacheEntries => _bank?.Count ?? 0;
+
+    /// <summary>
+    /// <see cref="PrefillChunked"/> that also saves the starts this prompt is likely to share with other conversations: its system
+    /// part (system prompt and tools), and whatever it has in common with a conversation already held.
+    /// </summary>
+    private ReadOnlySpan<float> PrefillSavingSharedStarts(int[] tokens, int from, int to, CancellationToken ct)
+    {
+        if (_bank is { } bank && _fwd is IConversationStateHost host)
+        {
+            int message = ConversationBank.SystemPartEnd(tokens), common = bank.LongestCommonStart(tokens);
+            foreach (int at in new[] { Math.Min(message, common), Math.Max(message, common) })
+            {
+                if (at < from + ConversationBank.MinSharedTokens || at >= to || bank.Holds(tokens.AsSpan(0, at))) continue;
+                PrefillChunked(tokens, from, at, ct);
+                bank.Add(tokens[..at], host.SaveConversation(), shared: true);
+                from = at;
+            }
+        }
+        return PrefillChunked(tokens, from, to, ct);
+    }
+
+    /// <summary>Keeps the state as it stands in the bank, under the first tokens of <paramref name="sequence"/> that it holds.</summary>
+    private void BankConversation(IReadOnlyList<int> sequence, bool supersede)
+    {
+        if (_bank is null || _fwd is not IConversationStateHost host) return;
+        ISavedConversation saved = host.SaveConversation();
+        if (saved.Length <= 0 || saved.Length > sequence.Count) { saved.Dispose(); return; }
+        _bank.Add([.. sequence.Take(saved.Length)], saved, shared: false, supersede);
+    }
+
     /// <inheritdoc/>
     public void Reset()
     {
+        _bank?.Clear();
         _fwd.ResetCache();
         _prevTokens = null;
         _contTokens = null;
@@ -1243,6 +1294,14 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             }
                             if (prefixLen > 0) _fwd.TruncateTo(prefixLen);
                         }
+                        // Another conversation, or the system prompt it shares with one, may be held further along than the
+                        // pass's own snapshots. Restoring it drops those snapshots, so nothing is left to pair them with.
+                        if (_bank?.TakeLongest(tokens) is { } saved && saved.Length > prefixLen)
+                        {
+                            ((IConversationStateHost)_fwd).RestoreConversation(saved);
+                            _contTokens = null;
+                            prefixLen = saved.Length;
+                        }
                         if (prefixLen == 0)
                         {
                             _fwd.ResetCache();
@@ -1307,8 +1366,9 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
 
                         if (useCanonicalSnapshot)
                         {
-                            PrefillChunked(tokens, prefixLen, canonicalLen, ct);
+                            PrefillSavingSharedStarts(tokens, prefixLen, canonicalLen, ct);
                             _fwd.CaptureSnapshot();
+                            BankConversation(tokens, supersede: true);
                             // Pair _prevTokens with the snapshot atomically: stage-2 failure or
                             // mid-decode cancellation now leaves snapshot + _prevTokens consistent
                             // with each other (both describe this turn's canonical state). Without
@@ -1322,7 +1382,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         else
                         {
                             if (suffixTokens.Length > 0)
-                                logits = PrefillChunked(tokens, prefixLen, tokens.Length, ct);
+                                logits = PrefillSavingSharedStarts(tokens, prefixLen, tokens.Length, ct);
                             else
                                 logits = _fwd.Forward(tokens[^1], tokens.Length - 1);
 
@@ -1437,8 +1497,11 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // Issue #33: populate the MTP KV cache for the prompt so the
                         // first decode-step MTP attention sees the full prompt context.
                         // ~1.6%/token overhead — only paid on MTP-enabled runs.
+                        // A state saved during a prefill holds less of the head's cache than of the trunk's (the head replays
+                        // the prompt after the trunk has read all of it), so the replay starts where the head's cache ends.
                         if (suffixTokens.Length > 0)
-                            PrefillMtpChunked(tokens, prefixLen, tokens.Length, ct);
+                            PrefillMtpChunked(tokens, _fwd is IConversationStateHost headHost ? Math.Min(prefixLen, headHost.MtpCacheLength) : prefixLen,
+                                tokens.Length, ct);
 
                         var textDecMtp = new Utf8StreamDecoder();
                         var thinkDecMtp = new Utf8StreamDecoder();
@@ -1555,6 +1618,14 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             if (_slotTokens is not null && mutatedSlotIdx >= 0)
                                 _slotTokens[mutatedSlotIdx] = snapMtp;
                         }
+                        else if (useCanonicalSnapshot && !ct.IsCancellationRequested && _fwd.SupportsSnapshot)
+                        {
+                            // As in the plain loop below: also keep the end of this reply.
+                            _fwd.CaptureContinuationSnapshot();
+                            int contLen = _fwd.ContinuationSnapshotLength;
+                            _contTokens = contLen > 0 && contLen <= fullSeq.Count ? fullSeq.GetRange(0, contLen).ToArray() : null;
+                        }
+                        if (!ct.IsCancellationRequested) BankConversation(fullSeq, supersede: false);
                         // MtpDecoder.Decode never invokes emitToken for the stop token itself
                         // (documented contract), so decodeTokens reaching MaxNewTokens here means
                         // the budget was exhausted before a stop token was seen.
@@ -1786,6 +1857,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         int contLen = _fwd.ContinuationSnapshotLength;
                         _contTokens = contLen > 0 && contLen <= fullSeq.Count ? fullSeq.GetRange(0, contLen).ToArray() : null;
                     }
+                    if (!ct.IsCancellationRequested && imageBytes is null && videos is null) BankConversation(fullSeq, supersede: false);
 
                     channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: hitMaxTokens, Stats: Snapshot()));
                     channel.Writer.TryComplete();
@@ -1921,6 +1993,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     /// </summary>
     private void DisposeCore(bool drained)
     {
+        _bank?.Dispose();
         DrainedOnDispose = drained;
         if (!drained)
         {

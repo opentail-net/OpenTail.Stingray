@@ -594,7 +594,7 @@ dynamically composed names.
 | `STINGRAY_IMAGE_THREADS` | stable | Caps the diffusion loop iterations while an image is made. Default 2 (`ServerImageGenerator`, Qwen4 features plan 7.7). |
 | `STINGRAY_MAX_THINKING_TOKENS` | stable | Mirrors `OpenTailStingrayServerOptions.MaxThinkingTokens`: the reasoning cap for a request that does not send `max_thinking_tokens`. `0` (the default) is unlimited. Added 2026-12-18 (features plan 7.2). |
 | `STINGRAY_NO_THINKING` | stable | Mirrors `OpenTailStingrayServerOptions.DisableThinking`. |
-| `STINGRAY_PREFIX_CACHE_MB` | expert | Mirrors `OpenTailStingrayServerOptions.PrefixCacheMb`. |
+| `STINGRAY_PREFIX_CACHE_MB` | expert | Mirrors `OpenTailStingrayServerOptions.PrefixCacheMb`: memory for retained prompt prefixes under continuous batching and, for qwen4exp since 2026-12-19, for the conversations the single-request engine keeps ready (default min(4 GiB, 8% of RAM) there; `0` keeps only the last conversation). |
 | `STINGRAY_PRESERVE_THINKING` | stable | Mirrors `OpenTailStingrayServerOptions.PreserveThinking`. |
 | `STINGRAY_SESSION_DIR` | expert | Mirrors `OpenTailStingrayServerOptions.SessionStorageDirectory`: the folder the cold session lane evicts sessions to after each turn. Unset, sessions are in memory only. Added 2026-12-18 so the lane can be run from configuration. |
 

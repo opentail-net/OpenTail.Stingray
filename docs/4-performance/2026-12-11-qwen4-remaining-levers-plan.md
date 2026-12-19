@@ -339,7 +339,21 @@ Times approximate (the owner used the PC during some runs); reuse counts are exa
   with my default", 2026-12-11; the owner can change the default.)
 - [x] Entries per turn: once a turn's finished state is kept, its prompt-boundary entry moves to the eviction end (kept
   for a retry of the same prompt, dropped first under memory pressure) instead of being deleted.
-- [ ] Cross-conversation sharing of a common system prompt and tools on first turns (llama.cpp reuses 347 tokens there).
+- [x] (2026-12-19) Several conversations in the default single-request engine, and a shared system prompt on first turns.
+  `ConversationBank` keeps saved positions of any number of conversations (the end of the history and the end of the reply of
+  each, plus the system part of a prompt and any start it has in common with a conversation already held), least recently
+  used first out, within `STINGRAY_PREFIX_CACHE_MB` (default min(4 GiB, 8% of RAM), as the batching engine; 0 turns it off).
+  Saved positions of one conversation share their attention rows. Before, this engine held one conversation only, so two
+  that took turns re-read everything; only the batching engine held several, and it has no MTP decoding.
+  Server, Qwen4-35B-A3B, two conversations with a 553-token system prompt taking turns, 3 turns each, MTP on, warmed up:
+  74.2 s before, 22.1 and 22.7 s after; 0 and 2,987 of 3,653 prompt tokens reused. The second conversation's first turn
+  12.0 -> 2.8 s, later turns 12.4-12.7 -> 1.5-2.1 s. The six answers are the same. Private memory 1.77 -> 2.4 GB.
+  Tests: `ConversationBankTests`; `Qwen4ExpConversationBankTests` (real trunk and head: alternating conversations give
+  the same replies as cold runs).
+  Two faults of the MTP path fixed with it: it did not keep the end of a reply (the plain path does), so since MTP became
+  the default an agent's next turn read that reply again; and after resuming, the head replayed the prompt from the trunk's
+  position instead of where its own cache ended (drafting only, never the output).
+- [ ] The same shared starts in the batching engine, whose entries are whole prompts and finished conversations.
 - [x] Cold sessions end to end for qwen4exp, by hand (2026-12-11): server with `EnableSessions` and a
   `SessionStorageDirectory`; turn 1 appends an 8,189-token document (168 s) and the turn is saved automatically (436 MB
   on disk); the server process is stopped and a new one started; turn 2 on the same session restores from disk and runs

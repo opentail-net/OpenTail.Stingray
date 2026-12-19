@@ -21,7 +21,7 @@ namespace OpenTail.Stingray.Engine;
 /// 36 GDN linear attention layers and 12 QSA sparse attention layers wrapped in
 /// 4-stream GatedResidual hyper-connections, with PLE at layer 2 and a 512-expert MoE.
 /// </summary>
-public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
+public sealed unsafe class Qwen4ExpForwardPass : IForwardPass, IConversationStateHost
 {
     private readonly GgufModel _model;
     private readonly Qwen4ExpHyperparams _hp;
@@ -2615,6 +2615,45 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     {
         _continuationSnapshot?.Dispose();
         _continuationSnapshot = _seq.Snapshot();
+    }
+
+    // ── Saved conversations (ConversationBank) ──
+
+    /// <summary>The trunk and head state at one position, and the trunk hiddens up to it. Attention rows and hiddens are shared by
+    /// reference: they are only ever appended as fresh arrays.</summary>
+    private sealed class SavedConversation(Qwen4ExpSequenceState state, float[][] history, long bytes) : ISavedConversation
+    {
+        public Qwen4ExpSequenceState State { get; } = state;
+        public float[][] History { get; } = history;
+        public int Length => State.TokensProcessed;
+        public long Bytes { get; } = bytes;
+        public void Dispose() => State.Dispose();
+    }
+
+    /// <inheritdoc />
+    public int MtpCacheLength => _seq.QsaKeyCache[_numLayers].Count;
+
+    /// <inheritdoc />
+    public ISavedConversation SaveConversation()
+    {
+        var state = _seq.Snapshot();
+        int n = state.TokensProcessed;
+        float[][] history = [.. _mtpHistory.Take(n)];
+        long bytes = FixedStateBytesPerSequence + PerTokenStateBytes * n + (long)history.Length * _hcDim * sizeof(float);
+        return new SavedConversation(state, history, bytes);
+    }
+
+    /// <inheritdoc />
+    public void RestoreConversation(ISavedConversation saved)
+    {
+        if (saved is not SavedConversation s) throw new ArgumentException("The state was not saved by a Qwen4Exp forward pass.", nameof(saved));
+        _seq.Restore(s.State);
+        _mtpHistory.Clear();
+        _mtpHistory.AddRange(s.History);
+        _snapshot?.Dispose();
+        _snapshot = null;
+        _continuationSnapshot?.Dispose();
+        _continuationSnapshot = null;
     }
 
     /// <summary>The state that <see cref="Forward(int, int)"/> writes to. <c>ResetCache</c> clears it in place, so it stays valid.</summary>
