@@ -227,7 +227,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_QSA_CHUNK` | expert | `=0` restores per-token sparse attention in Qwen4Exp layer-major prefill instead of one parallel pass per chunk. On by default; bit-identical either way. |
 | `STINGRAY_Q4E_PREFILL_CHUNK` | expert | Tokens per chunk in Qwen4Exp layer-major prefill. Default 512; larger chunks use more buffer memory. |
 | `STINGRAY_Q4E_CHUNK_VERIFY` | expert | Qwen4: `=0` turns off the speculative-verify block through the layer-major chunk path (back to the replay form). |
-| `STINGRAY_Q4E_SHARE_GDN` | expert | Qwen4: `=0` disables sharing GDN input projections across independent sequences. |
+| `STINGRAY_Q4E_SHARE_GDN` | expert | Qwen4: default shares GDN inputs and batches MoE across sequences. `=1` shares GDN only, `=0` disables both. |
 | `STINGRAY_Q4E_QSA_COMPACT` | experimental | Qwen4: `=1` runs the sparse attention over the selected tokens only (softmax over about 2k instead of the whole context); last bits differ from the default. |
 | `STINGRAY_Q4E_MTP` | expert | `=0` skips attaching Qwen4Exp's in-file MTP head at load (it is otherwise attached when the GGUF has one). |
 | `STINGRAY_Q4E_PREFILL_TOKEN` | diagnostic | `=1` runs Qwen4Exp prefill token by token instead of layer-major, as the reference path for A/B runs. |

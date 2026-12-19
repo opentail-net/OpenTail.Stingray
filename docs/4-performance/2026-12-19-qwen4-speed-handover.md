@@ -211,6 +211,31 @@ completed this workload in 26.2% less time than Stingray with GDN sharing. This 
 two-request workload and a single llama.cpp launch. Reproduce with
 `tools/qwen4-bench/run-gdn-comparison.py --ab` and the paths shown by `--help`.
 
+### Shared MoE across sequences
+
+The same layer-by-layer adapter now uses `ExecuteMoeMulti` for independent sequences,
+sharing expert weights and the shared expert projections. The real-weight test matched all
+logits bitwise against the sequential MoE path for two and four sequences across three positions.
+`STINGRAY_Q4E_SHARE_GDN=1` restores GDN-only sharing. The default now includes MoE sharing.
+
+The same two-request HTTP workload above was repeated in GDN-only / GDN+MoE / GDN+MoE /
+GDN-only order, with two rounds per launch. All Stingray response hashes matched across variants.
+
+| Server | Round wall times | Median | Aggregate tokens/s at median |
+|---|---|---|---|
+| Stingray GDN only | 13.481, 12.899, 13.228, 12.849 s | 13.064 s | 9.80 |
+| Stingray GDN + MoE | 12.359, 11.931, 12.289, 11.901 s | 12.110 s | 10.57 |
+| llama.cpp | 9.979, 9.400, 9.531 s | 9.531 s | 13.43 |
+
+MoE sharing reduced median wall time by 7.3%. llama.cpp took 21.3% less time on this workload.
+Speculation remained disabled on both servers, and llama.cpp had one launch. Reproduce with
+`tools/qwen4-bench/run-gdn-comparison.py --moe-ab` and the required paths.
+
+The scheduler currently runs eligible speculative requests separately, so those requests do not
+use cross-sequence sharing. Combining speculative verification across requests remains a possible
+larger change. Compact attention at long context still needs the additional quality checks listed
+above before considering a default change.
+
 ## Tests that protect this
 
 `MtpDecoderBatchVerifyTests` (drafting rules and exact sampling), `MultiTokenMatVecTests` (kernels equal the single-token ones),

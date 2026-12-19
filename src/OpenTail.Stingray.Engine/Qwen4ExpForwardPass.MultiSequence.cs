@@ -6,6 +6,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass
     // state is updated with the owning sequence bound to _seq.
     internal bool CanShareGdn => CanPrefillLayerMajor(2) && CanBatchHead &&
         _tensors.Layers.Take(_numLayers).Any(l => l.IsRecurrent && l.AttnQkv?.DType == Core.DType.Q8_0);
+    private static readonly bool ShareMoeAcrossSequences =
+        Environment.GetEnvironmentVariable("STINGRAY_Q4E_SHARE_GDN") is not ("0" or "1");
 
     internal float[][] ForwardSharedGdn(int[] tokens, int[] positions, Qwen4ExpSequenceState[] states)
     {
@@ -39,7 +41,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass
                     if (layer.IsPle && layer.PleKey != null && layer.PleValue != null)
                         ExecutePle(il, positions[s], layer, embeddings.AsSpan(s * e, e), tokens[s]);
                     HcMix(_resHc, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
-                    _resHc.AsSpan(0, h).CopyTo(residual.AsSpan(s * h, h));
+                        _resHc.AsSpan(0, h).CopyTo(residual.AsSpan(s * h, h));
                     _mixed.AsSpan(0, e).CopyTo(mixed.AsSpan(s * e, e));
                     _inject.AsSpan(0, _hc).CopyTo(inject.AsSpan(s * _hc, _hc));
                 }
@@ -75,9 +77,31 @@ public sealed unsafe partial class Qwen4ExpForwardPass
                     else ExecuteQsaMixer(il, layer, _mixed, positions[s], _blockOut);
                     Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, e);
                     HcMix(_resHc, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
-                    ExecuteMoe(layer, _mixed, _blockOut);
-                    Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, e);
-                    _resHc.AsSpan(0, h).CopyTo(residual.AsSpan(s * h, h));
+                    if (ShareMoeAcrossSequences)
+                    {
+                        _resHc.AsSpan(0, h).CopyTo(residual.AsSpan(s * h, h));
+                        _mixed.AsSpan(0, e).CopyTo(mixed.AsSpan(s * e, e));
+                        _inject.AsSpan(0, _hc).CopyTo(inject.AsSpan(s * _hc, _hc));
+                    }
+                    else
+                    {
+                        ExecuteMoe(layer, _mixed, _blockOut);
+                        Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, e);
+                        _resHc.AsSpan(0, h).CopyTo(residual.AsSpan(s * h, h));
+                    }
+                }
+                if (ShareMoeAcrossSequences)
+                {
+                    var moe = new float[n * e];
+                    ExecuteMoeMulti(layer, mixed, moe, n);
+                    for (int s = 0; s < n; s++)
+                    {
+                        residual.AsSpan(s * h, h).CopyTo(_resHc);
+                        inject.AsSpan(s * _hc, _hc).CopyTo(_inject);
+                        moe.AsSpan(s * e, e).CopyTo(_blockOut);
+                        Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, e);
+                        _resHc.AsSpan(0, h).CopyTo(residual.AsSpan(s * h, h));
+                    }
                 }
             }
             for (int s = 0; s < n; s++)
