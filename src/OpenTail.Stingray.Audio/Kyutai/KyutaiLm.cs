@@ -14,6 +14,7 @@ public static class KyutaiArchitecture
     public const int TextCard = 8000;         // text ids 0..7999; text_linear outputs 8000
     public const int TextInputCard = 8001;    // text embedding rows (text_card + 1)
     public const int SpeakerDim = 512;        // speaker_wavs tensor channels
+    public const int MaxSpeakers = 5;         // moshi tts.py DEFAULT_MAX_SPEAKERS (tts_config has no max_speakers)
     public const int ZeroToken = -1;          // an input id of -1 means "no token": its embedding is exactly zero
     public const float RmsEps = 1e-8f;        // rms_norm_f32
     public const float LayerNormEps = 1e-5f;  // norm_cross (nn.LayerNorm)
@@ -122,6 +123,7 @@ public sealed class KyutaiLm
     private readonly float[] _textLinear;      // [8000 * 2048]
     private readonly float[] _outNorm;         // [2048]
     private readonly float[] _speakerProj;     // [2048 * 512]
+    private readonly float[]? _speakerPadding; // [2048]: speaker_wavs.learnt_padding, the value of an empty speaker slot
     private readonly float[] _cfgEmbed;        // [8 * 16]
     private readonly float[] _cfgProj;         // [2048 * 16]
     private readonly float[] _controlEmbed;    // [2 * 2048]
@@ -155,8 +157,10 @@ public sealed class KyutaiLm
     }
 
     private KyutaiLm(float[][] audioEmb, float[] textEmb, float[] textOut1, float[] textOut2, float[] textLinear, float[] outNorm,
-        float[] speakerProj, float[] cfgEmbed, float[] cfgProj, float[] controlEmbed, float[] controlProj, Layer[] layers)
+        float[] speakerProj, float[] cfgEmbed, float[] cfgProj, float[] controlEmbed, float[] controlProj, Layer[] layers,
+        float[]? speakerPadding = null)
     {
+        _speakerPadding = speakerPadding;
         _audioEmb = audioEmb;
         _textEmb = textEmb;
         _textOut1 = textOut1;
@@ -221,7 +225,9 @@ public sealed class KyutaiLm
             cfgProj: Need("condition_provider.conditioners.cfg.output_proj.weight", D * 16),
             controlEmbed: Need("condition_provider.conditioners.control.embed.weight", 2 * D),
             controlProj: Need("condition_provider.conditioners.control.output_proj.weight", D * D),
-            layers: layers);
+            layers: layers,
+            speakerPadding: contains("condition_provider.conditioners.speaker_wavs.learnt_padding")
+                ? Need("condition_provider.conditioners.speaker_wavs.learnt_padding", D) : null);
     }
 
     /// <summary>
@@ -246,14 +252,22 @@ public sealed class KyutaiLm
         if (speaker.Length != frames * KyutaiArchitecture.SpeakerDim)
             throw new ArgumentException($"Expected {frames} x {KyutaiArchitecture.SpeakerDim} speaker values.", nameof(speaker));
 
-        var src = new float[frames * D];
+        // The reference (tts.py make_condition_attributes) fills MaxSpeakers slots of `frames` positions each: the voice in
+        // slot 0 and the unused slots masked, which the conditioner replaces by its learnt padding vector. The cross-attention
+        // has no mask, so every position is attended, and the positional embedding runs over all MaxSpeakers * frames.
+        int slots = _speakerPadding is null ? 1 : KyutaiArchitecture.MaxSpeakers;
+        int length = slots * frames;
+        var src = new float[length * D];
         for (int t = 0; t < frames; t++)
         {
             var row = KyutaiMath.LinearVec(speaker.Slice(t * KyutaiArchitecture.SpeakerDim, KyutaiArchitecture.SpeakerDim), _speakerProj, KyutaiArchitecture.SpeakerDim, D);
             for (int i = 0; i < D; i++) src[t * D + i] = row[i];
         }
-        float[] pos = KyutaiMath.SinEmbedding(frames, D);
+        for (int t = frames; t < length; t++)
+            _speakerPadding!.AsSpan().CopyTo(src.AsSpan(t * D, D));
+        float[] pos = KyutaiMath.SinEmbedding(length, D);
         for (int i = 0; i < src.Length; i++) src[i] += pos[i];
+        frames = length;
 
         var k = new float[KyutaiArchitecture.Layers][];
         var v = new float[KyutaiArchitecture.Layers][];

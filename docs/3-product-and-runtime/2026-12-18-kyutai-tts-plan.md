@@ -80,6 +80,21 @@ compare shapes, lengths, invariants and round trips, not reference values.
 - Not yet checked: the reference's depformer residual and norm order (`norm_first`, the layer scale), and the depformer's
   causal context. Verification needs a reference run, and there is no Python on this machine.
 
+### Speaker cross-attention fix (2026-12-19)
+
+- Found by reading `moshi/models/tts.py` (`make_condition_attributes`) and `conditioners/base.py` (cloned to
+  `C:\Git-Public\example\moshi-ref`, read only; running it was refused by the session's safety classifier): the reference
+  builds the cross-attention source from `max_speakers` = 5 slots of the voice's frame count. Slot 0 holds the voice; the
+  other four are masked, and the conditioner replaces masked positions by its `learnt_padding` vector
+  (`condition_provider.conditioners.speaker_wavs.learnt_padding`, [1, 1, 2048]). The cross-attention has no mask, so all
+  5 x 125 positions are attended, and the sine positional embedding runs over all of them. The port used only the 125
+  voice positions.
+- Fix: `KyutaiLm.PrepareCrossSource` adds the four padding slots when the checkpoint has the padding tensor.
+- Result (`KyutaiEndToEndTests` with `STINGRAY_RUN_KYUTAI_E2E=1`, seed 1, "Hello there, this is a short test of speech
+  synthesis."): 56 frames, end_step 38, 3.04 s. Whisper base now hears speech: "a little bit earlier, this is a bit easier
+  to test with these things." (before: `(chewing)`). Rhythm and some words match; the start and several words do not, so S5
+  is closer but not done.
+
 ### Next step for S5
 
 Find the scale mismatch in the depformer against the reference `StreamingTransformerLayer` (depformer instance), or obtain a
