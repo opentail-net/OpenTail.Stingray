@@ -43,6 +43,9 @@ public static class DenseKernels
     /// (cached per weight array, 64-byte-aligned native memory freed with the array) and runs the
     /// blocked <see cref="PackedSgemmF32"/> GEMM. Results match the mat-vec to FP32 rounding.
     /// </summary>
+    // Not inlined. Under tiered PGO and on-stack replacement the JIT inlined this method's pinned regions into callers, and a GC
+    // during the parallel mat-vec then gave wrong or NaN results (BarkReferenceGoldenTests, 2026-12-19). Keep this attribute.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static unsafe void LinearBatchedNoBias(ReadOnlySpan<float> input, float[] weight, Span<float> output, int m, int inDim, int outDim)
     {
         if (m <= 0) return;
