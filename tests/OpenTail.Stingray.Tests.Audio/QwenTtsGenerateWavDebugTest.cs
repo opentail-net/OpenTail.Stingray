@@ -28,9 +28,10 @@ public sealed class QwenTtsGenerateWavDebugTest : HeavyTestBase
 
         Assert.True(wav.Length > 0, "QwenTTS produced empty audio");
 
-        string repoRoot = Directory.GetParent(Path.GetDirectoryName(talkerPath!)!)!.FullName;
+        // Debug output goes to the temp folder: the model may sit on a shared model drive, so its
+        // folder says nothing about where the repo is, and docs/audio-samples is a curated set.
         var result = new AudioGenerationResult(wav, 24000);
-        string outPath = Path.Combine(repoRoot, "docs", "audio-samples", "qwentts-nonstreaming-samesentence.wav");
+        string outPath = Path.Combine(Path.GetTempPath(), "qwentts-nonstreaming-samesentence.wav");
         result.SaveWav(outPath);
         Console.WriteLine($"Wrote {outPath}, {wav.Length} samples, {wav.Length / 24000.0:F2}s");
     }

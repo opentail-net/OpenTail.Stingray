@@ -47,7 +47,10 @@ internal static class FunAsrGgufTestModelLocator
             rejected.Add($"{path} (architecture={architecture ?? "<missing>"}, name={name ?? "<missing>"}, pf.vocab={model.Metadata.ContainsKey("pf.vocab")})");
         }
 
-        throw new InvalidDataException($"Found {FileName} candidates, but none matched expected {identity}: {string.Join("; ", rejected)}");
+        // Paraformer and Fun-ASR-Nano GGUFs share the file name, so a copy of one model is not
+        // evidence that the other is present: report the rejected candidates and let the test skip.
+        Console.WriteLine($"[FunAsrFixture] found {FileName} candidates, but none matched expected {identity}: {string.Join("; ", rejected)}");
+        return null;
     }
 
     private static IEnumerable<string> GetCandidatePaths()

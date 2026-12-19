@@ -31,7 +31,9 @@ public sealed class ParlerDecoderTests : HeavyTestBase
             if (parent is null) break;
             dir = parent.FullName;
         }
-        return null;
+        // The checkpoint usually sits on a shared model drive, not in the repo.
+        string? shared = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("parler-tts-mini-v1.safetensors");
+        return shared is not null && new FileInfo(shared).Length > 50L * 1024 * 1024 ? shared : null;
     }
 
     [Fact]

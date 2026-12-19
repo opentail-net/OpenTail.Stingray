@@ -19,33 +19,15 @@ public sealed class CosyVoiceRealWeightsTests : HeavyTestBase
     }
 
     [Fact]
-    public void CosyVoicePipeline_LoadRealSafetensors_SynthesizesAudio()
+    public void CosyVoicePipeline_LoadRealSafetensors_RefusesUntilWired()
     {
+        // Since 2026-12-18 the CosyVoice 2 safetensors path refuses to load: its LLM, flow and vocoder
+        // are not built from the file, and Generate used to return a fixed-length placeholder waveform.
+        // When those components are wired, replace this with a real synthesis check.
         string? modelPath = FindModelPath(ModelFileName);
         if (modelPath is null) Assert.Skip("modelPath not found (checkpoint or fixture missing).");
 
-        using var pipeline = CosyVoicePipeline.Load(modelPath);
-        Assert.NotNull(pipeline);
-        Assert.Equal("CosyVoice3", pipeline.Architecture);
-        Assert.Equal(24000, pipeline.DefaultSampleRate);
-
-        var request = new AudioGenerationRequest
-        {
-            Text = "CosyVoice expressive multilingual speech synthesis with zero-shot voice cloning.",
-            Voice = "default",
-            Speed = 1.0f
-        };
-
-        var result = pipeline.Generate(request);
-        Assert.NotNull(result);
-        Assert.Equal(24000, result.SampleRate);
-        Assert.True(result.Samples.Length > 0);
-        Assert.True(result.Duration.TotalSeconds > 0.5);
-
-        for (int i = 0; i < result.Samples.Length; i++)
-        {
-            Assert.False(float.IsNaN(result.Samples[i]), $"NaN in CosyVoice sample {i}");
-            Assert.False(float.IsInfinity(result.Samples[i]), $"Infinity in CosyVoice sample {i}");
-        }
+        var ex = Assert.Throws<NotSupportedException>(() => CosyVoicePipeline.Load(modelPath));
+        Assert.Contains("not wired", ex.Message, StringComparison.Ordinal);
     }
 }
