@@ -1,3 +1,4 @@
+using System.Linq;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Engine;
 
@@ -126,6 +127,52 @@ public sealed class Qwen4ExpMtpForwardTests
         var cacheOnly = Run(cacheOnly: true);
         Assert.Equal(full.Logits, cacheOnly.Logits);
         Assert.Equal(full.Hidden, cacheOnly.Hidden);
+    }
+
+    /// <summary>
+    /// The chunked prompt replay (PrefillMtp: eh_proj, HC mix and QSA projections as multi-token matvecs) leaves the head's
+    /// cache exactly as one cache-only step per token: a following draft step gives the same logits and hidden.
+    /// </summary>
+    [Fact]
+    public void ChunkedPromptReplay_LeavesTheSameHeadCacheAsPerTokenSteps()
+    {
+        string? trunkPath = FindTrunk();
+        string? mtpPath = FindMtp();
+        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+
+        using var trunk = GgufModel.Open(trunkPath!);
+        int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
+        var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
+        using var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
+        using var mtp = GgufModel.Open(mtpPath!);
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+
+        // 37 tokens: several indexer pools, an odd count, ids below the draft-vocabulary limit.
+        var rng = new Random(5);
+        int[] prompt = Enumerable.Range(0, 37).Select(_ => rng.Next(100, 20000)).ToArray();
+
+        (float[] Logits, float[] Hidden) Run(bool chunked)
+        {
+            pass.ResetCache();
+            ReadOnlySpan<float> lg = default;
+            for (int pos = 0; pos < prompt.Length; pos++) lg = pass.Forward(prompt[pos], pos);
+            int draft = 0;
+            for (int v = 1; v < lg.Length; v++) if (lg[v] > lg[draft]) draft = v;
+            float[] lastHidden = pass.LastHidden.ToArray();
+            if (chunked) pass.PrefillMtp(prompt, 0);
+            else
+                for (int p = 0; p < prompt.Length; p++)
+                    pass.MtpAdvanceCache(prompt[p], p, p == 0 ? new float[lastHidden.Length] : pass.HiddenAt(p - 1).ToArray());
+            float[] logits = pass.MtpForward(draft, prompt.Length, lastHidden).ToArray();
+            return (logits, pass.MtpLastHidden.ToArray());
+        }
+
+        var perToken = Run(chunked: false);
+        var chunked = Run(chunked: true);
+        Assert.Equal(perToken.Logits, chunked.Logits);
+        Assert.Equal(perToken.Hidden, chunked.Hidden);
     }
 
     private static int trunk_vocab(Qwen4ExpTensorSet tensors) => (int)tensors.Output.Info.Dimensions[1];

@@ -1192,6 +1192,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     }
 
     private QsaDeferred? _qsaDefer;
+    private bool _qsaCacheOnly;   // ExecuteQsaMixer writes the caches only (MTP head replay and refresh)
 
     // Pools from which a single query's indexer scores are split across threads (decode at long context; 2,048 pools
     // is about 8k tokens). Below it the work is too small to pay for the hand-off.
@@ -1242,14 +1243,18 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         int totalKDim = _numHeadsKv * _headDim;
         int totalVDim = _numHeadsKv * _headDim;
 
-        // Q (interleaved Q + gate), K, V
-        Span<float> qFull = _qFullScratch.AsSpan(0, totalQDim);
-        Proj(layer.AttnQ.Value, input, qFull);
-
+        // Q (interleaved Q + gate), K, V. A cache-only step (the MTP head's prompt replay and refresh) needs only the cache
+        // writes below, so it skips the query, the indexer query and the attention.
+        bool cacheOnly = _qsaCacheOnly;
         Span<float> q = _qScratch;
         Span<float> gate = _qGateScratch;
-        var qNorm = AsFloatSpan(layer.AttnQNorm);
-        Qwen4ExpQsa.SplitAndNormQGated(qFull, qNorm, q, gate, _numHeads, _headDim, _eps);
+        if (!cacheOnly)
+        {
+            Span<float> qFull = _qFullScratch.AsSpan(0, totalQDim);
+            Proj(layer.AttnQ.Value, input, qFull);
+            var qNorm = AsFloatSpan(layer.AttnQNorm);
+            Qwen4ExpQsa.SplitAndNormQGated(qFull, qNorm, q, gate, _numHeads, _headDim, _eps);
+        }
 
         Span<float> k = _kScratch.AsSpan(0, totalKDim);
         Proj(layer.AttnK.Value, input, k);
@@ -1267,7 +1272,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         }
 
         // Apply 4-section IMRoPE to Q and K at current token position
-        Qwen4ExpRope.ApplyImRope(q, position, _numHeads, _headDim, _hp.RopeDimensionSections, _ropeDim, _ropeTheta);
+        if (!cacheOnly) Qwen4ExpRope.ApplyImRope(q, position, _numHeads, _headDim, _hp.RopeDimensionSections, _ropeDim, _ropeTheta);
         Qwen4ExpRope.ApplyImRope(k, position, _numHeadsKv, _headDim, _hp.RopeDimensionSections, _ropeDim, _ropeTheta);
 
         Span<float> v = _vScratch.AsSpan(0, totalVDim);
@@ -1310,6 +1315,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         }
 
         Prof.Add(Prof.QsaProj, ref qt);
+        if (cacheOnly) return;
         int numTokens = _seq.QsaKeyCache[layerIdx].Count;
         float invSqrtD = 1.0f / MathF.Sqrt(_headDim);
 
@@ -2736,7 +2742,9 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
             // 4. attention block with the head's own cache.
             HcMix(res, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
-            ExecuteQsaMixer(head0, layer, _mixed, position, _blockOut);
+            _qsaCacheOnly = cacheOnly;
+            try { ExecuteQsaMixer(head0, layer, _mixed, position, _blockOut); }
+            finally { _qsaCacheOnly = false; }
             if (cacheOnly) return default;
             Qwen4ExpGatedResidual.Combine(res, _blockOut, _inject, _hc, _embedDim);
 
@@ -2819,16 +2827,121 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
         if (_mtpHead is null) return;
         _mtpHidden ??= new float[_hcDim];
         var zero = new float[_hcDim];
+        ReadOnlySpan<float> PrevHidden(int p)
+        {
+            if (p == 0) return zero;
+            if (p - 1 < _mtpHistory.Count) return _mtpHistory[p - 1];
+            throw new InvalidOperationException(
+                $"PrefillMtp at position {p} needs the trunk hidden of position {p - 1}, which was not recorded " +
+                $"(MTP history cap {_mtpHistoryMaxTokens} tokens; raise STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS or shorten the context).");
+        }
+        if (MtpPrefillChunked && tokens.Count >= 2 && CanPrefillLayerMajor(tokens.Count))
+        {
+            for (int c0 = 0; c0 < tokens.Count; c0 += PrefillChunk)
+            {
+                int n = Math.Min(PrefillChunk, tokens.Count - c0);
+                if (n < 2)
+                {
+                    _ = ForwardMtpCore(tokens[c0], PrevHidden(startPos + c0), startPos + c0, _seq, _mtpHidden, cacheOnly: true);
+                    continue;
+                }
+                for (int t = 0; t < n; t++) PrevHidden(startPos + c0 + t);   // the history check, before any cache is written
+                PrefillMtpChunk(tokens, c0, n, startPos + c0, PrevHidden);
+            }
+            return;
+        }
         for (int i = 0; i < tokens.Count; i++)
         {
             int p = startPos + i;
-            ReadOnlySpan<float> prev;
-            if (p == 0) prev = zero;
-            else if (p - 1 < _mtpHistory.Count) prev = _mtpHistory[p - 1];
-            else throw new InvalidOperationException(
-                $"PrefillMtp at position {p} needs the trunk hidden of position {p - 1}, which was not recorded " +
-                $"(MTP history cap {_mtpHistoryMaxTokens} tokens; raise STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS or shorten the context).");
-            _ = ForwardMtpCore(tokens[i], prev, p, _seq, _mtpHidden, cacheOnly: true);
+            _ = ForwardMtpCore(tokens[i], PrevHidden(p), p, _seq, _mtpHidden, cacheOnly: true);
+        }
+    }
+
+    // STINGRAY_Q4E_MTP_PREFILL_CHUNK=0 replays the prompt into the MTP head one token at a time (A/B runs).
+    private static readonly bool MtpPrefillChunked = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_PREFILL_CHUNK") != "0";
+
+    private delegate ReadOnlySpan<float> PrevHiddenAt(int position);
+
+    /// <summary>
+    /// The head's cache entries for <paramref name="n"/> prompt tokens at once, equal to n cache-only steps
+    /// (<see cref="ForwardMtpCore"/> with cacheOnly): the per-token embedding and norms, then eh_proj for every token and stream
+    /// as one multi-token matvec, the HC mix for the chunk, the QSA key, value and indexer-key projections for the chunk, and
+    /// the QSA mixer per token in order in cache-only mode (no query, no attention: only its cache writes are wanted). At 6.5k prompt tokens
+    /// the per-token replay cost about 3 ms per token, mostly re-reading eh_proj's weights for every token.
+    /// </summary>
+    private void PrefillMtpChunk(IReadOnlyList<int> tokens, int offset, int n, int pos0, PrevHiddenAt prevHidden)
+    {
+        var head = _mtpHead!;
+        var layer = head.Layer;
+        int E = _embedDim, H = _hcDim, head0 = _numLayers;
+
+        // Draft-vocabulary window: every token through the head counts, as in ForwardMtpCore.
+        if (MtpDraftVocab > 0)
+            for (int t = 0; t < n; t++)
+            {
+                bool high = tokens[offset + t] >= MtpDraftVocab;
+                if (_mtpRecentHigh[_mtpRecentPos]) _mtpRecentHighCount--;
+                _mtpRecentHigh[_mtpRecentPos] = high;
+                if (high) _mtpRecentHighCount++;
+                _mtpRecentPos = (_mtpRecentPos + 1) % MtpRecentWindow;
+            }
+
+        // 1-2. eh_proj input rows: for token t and stream c, concat(enorm(embed(token)), hnorm_c(prev hidden)).
+        var concat = new float[n * _hc * 2 * E];
+        var emb = new float[E];
+        var enorm = new float[E];
+        var hnorm = new float[H];
+        for (int t = 0; t < n; t++)
+        {
+            EmbedToken(tokens[offset + t], emb);
+            Qwen4ExpPle.GroupedRmsNorm(emb, AsFloatSpan(head.EnNorm), enorm, 1, E, _eps);
+            Qwen4ExpPle.GroupedRmsNorm(prevHidden(pos0 + t), AsFloatSpan(head.HNorm), hnorm, _hc, E, _eps);
+            for (int c = 0; c < _hc; c++)
+            {
+                int row = (t * _hc + c) * 2 * E;
+                enorm.AsSpan().CopyTo(concat.AsSpan(row, E));
+                hnorm.AsSpan(c * E, E).CopyTo(concat.AsSpan(row + E, E));
+            }
+        }
+        EnsureLm(ref _lmRes, n * H); EnsureLm(ref _lmMixed, n * E); EnsureLm(ref _lmInj, n * _hc);
+        EnsureLm(ref _lmBlock, n * E); EnsureLm(ref _lmXn, n * H); EnsureLm(ref _lmLo, n * _hcLowRank);
+        EnsureLm(ref _lmGate, n * H); EnsureLm(ref _lmRound, n * H);
+        float[] res = _lmRes!, mixed = _lmMixed!, inj = _lmInj!, block = _lmBlock!;
+        // Row (t * hc + c) of the output is stream c of token t, which is where res keeps it ([t][c][E]).
+        var ehW = head.EhProj;
+        DenseMulti(ehW.DataPtr, ehW.DType, concat, res, n * _hc, Rows(ehW), Cols(ehW));
+
+        // 3. HC mix for the chunk.
+        HcMixMulti(res, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, mixed, inj, n);
+
+        // 4. QSA input projections for the chunk, then the mixer per token (cache writes; attention deferred, not run).
+        var pre = new Dictionary<nint, float[]>();
+        void Pre(Qwen4ExpTensorRef? w)
+        {
+            if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
+            var buf = ChunkBuf(SlotPre0 + pre.Count, n * Rows(r));
+            DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r));
+            pre[(nint)r.DataPtr] = buf;
+        }
+        Pre(layer.AttnK); Pre(layer.AttnV); Pre(layer.IndexKProj);   // the queries are not needed for cache writes
+        _preProj = pre;
+        _deferIn = new Dictionary<nint, float[]>();
+        _deferUsed = new bool[n];
+        _qsaCacheOnly = true;
+        try
+        {
+            for (int t = 0; t < n; t++)
+            {
+                _preT = t;
+                ExecuteQsaMixer(head0, layer, mixed.AsSpan(t * E, E), pos0 + t, block.AsSpan(t * E, E));
+            }
+        }
+        finally
+        {
+            _preProj = null;
+            _deferIn = null;
+            _deferUsed = null;
+            _qsaCacheOnly = false;
         }
     }
 

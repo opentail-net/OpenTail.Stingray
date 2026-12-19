@@ -210,6 +210,17 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   Interleaved, greedy, 2 rounds: code 12.5/12.2 -> 13.1/12.9 tok/s (and 12.5/12.4 -> 13.0/13.1 in a second pair), JSON
   12.8/12.6 -> 13.3/13.3, prose 11.5/11.6 -> 11.9/11.7, Chinese 12.2/12.3 -> 12.1/11.8 (85% against 89% accepted).
 
+- [x] B8 (2026-12-19) Long prompts and MTP: the prompt replay into the MTP head (PrefillMtp) ran one cache-only head step per
+  prompt token, about 3 ms per token, so at 6,551 prompt tokens MTP decode was 4.3 tok/s against 7.6 plain (150
+  generated). Now chunked (`PrefillMtpChunk`: eh_proj for every token and stream, the HC mix and the K/V/indexer-K
+  projections as multi-token matvecs; the QSA mixer per token in a new cache-only mode that skips the query, the indexer
+  query and the attention, also used by the per-token refresh). `ChunkedPromptReplay_LeavesTheSameHeadCacheAsPerTokenSteps`
+  (bit-identical head cache, mutation-checked); `STINGRAY_Q4E_MTP_PREFILL_CHUNK=0` restores the per-token replay. At
+  6,551 prompt tokens, 150 generated: MTP 4.3 -> 6.9 -> 7.7 tok/s (chunking, then the cache-only mixer) against 8.4 plain.
+  The replay still costs about 0.75 ms per prompt token (compute-bound, about two layers of prefill), so with a long
+  prompt and a short answer plain decode stays ahead; break-even at this length is about 200 generated tokens. A
+  two-turn server chat with MTP on reused the first turn (`cached_tokens` 30) and answered correctly.
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).
