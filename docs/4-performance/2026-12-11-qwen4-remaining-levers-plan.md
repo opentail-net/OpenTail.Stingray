@@ -164,7 +164,10 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   expert grouping as prefill (today's verify may run tokens one by one inside the block; check the code). Bit-identity:
   the chunk path is already bit-identical to token-by-token, so logits stay equal; `Qwen4ExpSpeculativeLosslessTests`
   must pass.
-- [ ] B3 Draft depth: 1, 2 and 3 drafts per step, measured on three prompts (code, prose, a tool call), since
+- [x] B3 (2026-12-19, after the fixes above) 1 draft beats 2 on every prompt, so the default stays 1. Interleaved, 2
+  rounds, tok/s 1 draft vs 2: code 12.7/12.6 vs 11.4/11.6 (2 drafts: 73% accepted), JSON 11.9/12.6 vs 11.2/11.7 (74%),
+  prose 11.5/11.5 vs 9.4/9.3 (the probe saw 44% and fell back to plain). Text identical throughout.
+- [ ] (was B3) Draft depth: 1, 2 and 3 drafts per step, measured on three prompts (code, prose, a tool call), since
   acceptance differs by content.
 - [x] B4 (2026-12-19) MTP beats plain on all three prompts, so Auto now uses it for qwen4exp (`STINGRAY_Q4E_MTP_AUTO=0`
   turns it off; registry class expert). Interleaved, 3 rounds, -t 12, 200 tokens, --no-thinking, quiet machine, text

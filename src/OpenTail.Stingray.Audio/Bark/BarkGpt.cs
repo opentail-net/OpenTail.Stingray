@@ -239,16 +239,22 @@ public sealed class BarkCausalGpt
         return Project(last, _head, D, _vocabOut);
     }
 
-    /// <summary>LayerNorm (weight only) over each row of a [rows, 768] block.</summary>
-    private static void LayerNormRows(float[] x, int rows, float[] weight, float[] output)
+    /// <summary>LayerNorm over each row of a [rows, 768] block, with an optional bias (the fine model's).</summary>
+    internal static void LayerNormRows(float[] x, int rows, float[] weight, float[] output, float[]? bias = null)
     {
         const int D = BarkArchitecture.Hidden;
         for (int i = 0; i < rows; i++)
-            LayerNorm(x.AsSpan(i * D, D), weight).CopyTo(output.AsSpan(i * D, D));
+            LayerNorm(x.AsSpan(i * D, D), weight, bias).CopyTo(output.AsSpan(i * D, D));
     }
 
     /// <summary>LayerNorm over one vector, weight only (Bark's causal stages have no LayerNorm bias), eps 1e-5.</summary>
-    internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight)
+    internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight) => LayerNorm(x, weight, default);
+
+    /// <summary>
+    /// LayerNorm over one vector with an optional bias (the fine model has one; an empty bias adds nothing), eps 1e-5.
+    /// Mean and variance in double, as both Bark models need for the reference's numbers.
+    /// </summary>
+    internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight, ReadOnlySpan<float> bias)
     {
         var y = new float[x.Length];
         double mean = 0;
@@ -258,7 +264,10 @@ public sealed class BarkCausalGpt
         for (int i = 0; i < x.Length; i++) { double d = x[i] - mean; variance += d * d; }
         variance /= x.Length;
         float inv = (float)(1.0 / Math.Sqrt(variance + BarkArchitecture.LayerNormEps));
-        for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i];
+        if (bias.IsEmpty)
+            for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i];
+        else
+            for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i] + bias[i];
         return y;
     }
 

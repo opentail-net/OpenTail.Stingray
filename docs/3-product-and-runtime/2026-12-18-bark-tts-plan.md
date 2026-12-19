@@ -122,3 +122,18 @@ CLI, the one-sentence check: 3.75 s of audio in about 35 s (real-time factor 9.3
   needs lower-precision weights or a change to the window algorithm, and either changes the numbers.
 - Semantic top-k still sorts the 10001 candidates each step (about 0.5 s per sentence). GELU uses the shared approximation (small).
 - Speaker presets (voice history prompts) are not wired.
+
+## DRY pass (2026-12-19)
+
+- [x] The causal GPT and the fine model each had their own LayerNorm (double mean and variance, eps 1e-5), the fine one
+  with a bias. Now one `BarkCausalGpt.LayerNorm(x, weight, bias)` and `LayerNormRows` (an empty bias adds nothing, so
+  the causal path's arithmetic is unchanged). Already shared before this pass: the block attention (`BarkAttention`),
+  the batched projections (`DenseKernels.LinearBatchedNoBias`), the exact GELU (`MimiCodecDecoder.GeluErfInPlace`)
+  and the codec decoder (`EncodecDecoderKernels`). Left apart on purpose: the decode-step `Attend` (one query over the
+  cache) and the block `Multihead` have different shapes and kernels.
+- Evidence: Bark test classes after the change: BarkReferenceGoldenTests 5/5 (29.8 s), BarkGptTests 5/5, BarkFineTests
+  3/3, BarkAttentionTests 4/4, BarkPipelineTests 1/1 (35.5 s).
+- Decision (AFK, 2026-12-19): the decode projections stay managed (`Project`) rather than going back to the direct
+  `LinearBatchedNoBias` call. The direct call is about 4% faster and is now protected by NoInlining, but the managed
+  form is deterministic by construction and the root cause of the race is not identified. Revisit if the JIT hole is
+  pinned down.

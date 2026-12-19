@@ -117,8 +117,7 @@ public sealed class BarkFineModel
         {
             Block b = _blocks[l];
             var h = new float[t * D];
-            for (int f = 0; f < t; f++)
-                Array.Copy(LayerNormBiased(x.AsSpan(f * D, D), b.Norm1W, b.Norm1B), 0, h, f * D, D);
+            BarkCausalGpt.LayerNormRows(x, t, b.Norm1W, h, b.Norm1B);
             var qkv = new float[t * 3 * D];
             DenseKernels.LinearBatchedNoBias(h, b.AttProj, qkv, t, D, 3 * D);
             var att = new float[t * D];
@@ -128,8 +127,7 @@ public sealed class BarkFineModel
             for (int i = 0; i < x.Length; i++) x[i] += proj[i];
 
             var h2 = new float[t * D];
-            for (int f = 0; f < t; f++)
-                Array.Copy(LayerNormBiased(x.AsSpan(f * D, D), b.Norm2W, b.Norm2B), 0, h2, f * D, D);
+            BarkCausalGpt.LayerNormRows(x, t, b.Norm2W, h2, b.Norm2B);
             var mlp = new float[t * BarkArchitecture.MlpHidden];
             DenseKernels.LinearBatchedNoBias(h2, b.MlpIn, mlp, t, D, BarkArchitecture.MlpHidden);
             MimiCodecDecoder.GeluErfInPlace(mlp);
@@ -139,8 +137,7 @@ public sealed class BarkFineModel
         }
 
         var final = new float[t * D];
-        for (int f = 0; f < t; f++)
-            Array.Copy(LayerNormBiased(x.AsSpan(f * D, D), _finalNormWeight, _finalNormBias), 0, final, f * D, D);
+        BarkCausalGpt.LayerNormRows(x, t, _finalNormWeight, final, _finalNormBias);
         var head = _heads[codebookIdx - CodebooksGiven];
         var logits = new float[t * Vocab];
         DenseKernels.LinearBatchedNoBias(final, head, logits, t, D, Vocab);
@@ -149,19 +146,6 @@ public sealed class BarkFineModel
         return rows;
     }
 
-    private static float[] LayerNormBiased(ReadOnlySpan<float> x, ReadOnlySpan<float> weight, ReadOnlySpan<float> bias)
-    {
-        var y = new float[x.Length];
-        double mean = 0;
-        for (int i = 0; i < x.Length; i++) mean += x[i];
-        mean /= x.Length;
-        double variance = 0;
-        for (int i = 0; i < x.Length; i++) { double d = x[i] - mean; variance += d * d; }
-        variance /= x.Length;
-        float inv = (float)(1.0 / Math.Sqrt(variance + BarkArchitecture.LayerNormEps));
-        for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i] + bias[i];
-        return y;
-    }
 
 
 }
