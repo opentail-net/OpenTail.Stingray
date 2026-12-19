@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--model", required=True, type=pathlib.Path)
     parser.add_argument("--ab", action="store_true", help="Alternate GDN sharing off/on before llama.cpp")
     parser.add_argument("--moe-ab", action="store_true", help="Alternate shared GDN with and without batched MoE")
+    parser.add_argument("--speculative", action="store_true", help="Compare automatic Stingray drafting with tuned llama.cpp speculation")
     args = parser.parse_args()
     for path in (args.stingray, args.llama, args.model):
         if not path.is_file():
@@ -35,6 +36,10 @@ def main():
                  os.environ.copy(), args.llama.resolve().parent)]
     # llama needs the same selected port as the HTTP driver.
     commands[1][1].extend(["--host", "127.0.0.1", "--port", str(port)])
+    if args.speculative:
+        base["STINGRAY_Q4E_MTP_AUTO"] = "1"
+        commands[1][1][commands[1][1].index("--spec-type") + 1] = "ngram-simple,draft-mtp"
+        commands[1][1].extend(["--spec-draft-n-max", "1"])
     if args.ab and args.moe_ab:
         parser.error("Choose either --ab or --moe-ab")
     if args.ab or args.moe_ab:

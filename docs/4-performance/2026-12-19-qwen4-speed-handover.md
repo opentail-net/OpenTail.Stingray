@@ -236,6 +236,22 @@ use cross-sequence sharing. Combining speculative verification across requests r
 larger change. Compact attention at long context still needs the additional quality checks listed
 above before considering a default change.
 
+### Speculation enabled comparison
+
+The same two-request HTTP driver was run with Stingray automatic drafting enabled and llama.cpp
+using `--spec-type ngram-simple,draft-mtp --spec-draft-n-max 1`. The servers ran separately, with
+three rounds each. Both produced 128 tokens per round. Some response hashes differed between engines.
+
+| Server | Wall times | Median | Aggregate tokens/s at median |
+|---|---|---|---|
+| Stingray | 12.545, 12.178, 12.276 s | 12.276 s | 10.43 |
+| llama.cpp tuned | 8.404, 8.507, 8.261 s | 8.404 s | 15.23 |
+
+llama.cpp took 31.5% less time for this short workload. This single launch per server has
+limited coverage. Use `run-gdn-comparison.py --speculative` to repeat it. Eligible speculative
+requests currently run individually in Stingray, so this result does not measure shared GDN/MoE
+verification. That remains the main opportunity for concurrent greedy generation.
+
 ## Tests that protect this
 
 `MtpDecoderBatchVerifyTests` (drafting rules and exact sampling), `MultiTokenMatVecTests` (kernels equal the single-token ones),
