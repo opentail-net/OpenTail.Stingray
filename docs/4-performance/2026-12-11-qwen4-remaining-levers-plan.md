@@ -197,6 +197,18 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   `--no-thinking` on qwen4exp. `Qwen4ExpMtpThinkingEngineTests` (greedy: Thinking and Text equal to plain decode;
   mutation-checked by disabling the routing). Measured, thinking on, temp 0.6 / top-p 0.95 / top-k 20, 200 tokens,
   seeds 1 and 2: plain 7.8 / 9.1 vs MTP 10.2 / 10.4 tok/s (75% / 70% accepted).
+  Live server check (2026-12-19, Server.Host, `/v1/chat/completions` with no sampling fields, so the model file's
+  defaults temp 1 / top-k 20 / top-p 0.95 and thinking on): the engine logged MTP 95/104 drafts accepted, the reply had
+  `reasoning_content` and a code answer, usage `reasoning_tokens` 62 of 199. Tests.Core after the change: 1933 total, 0
+  failed.
+
+- [x] B7 (2026-12-19) Reduced draft vocabulary: the MTP head's draft logits read the first 65,536 rows of the output
+  projection instead of 248,320 (`STINGRAY_Q4E_MTP_DRAFT_VOCAB`, default 65536, 0 = off); the verify keeps the full
+  vocabulary, so greedy output is unchanged and sampled output keeps its distribution. A window over the last 32 tokens
+  through the head (prompt replay included) hands text with many high ids back to the full vocabulary: without it a
+  Chinese prompt fell to 50% accepted and the probe dropped MTP. Draft phase about 2.1 -> 1.0 s per 200 tokens.
+  Interleaved, greedy, 2 rounds: code 12.5/12.2 -> 13.1/12.9 tok/s (and 12.5/12.4 -> 13.0/13.1 in a second pair), JSON
+  12.8/12.6 -> 13.3/13.3, prose 11.5/11.6 -> 11.9/11.7, Chinese 12.2/12.3 -> 12.1/11.8 (85% against 89% accepted).
 
 ## C. Long-context decode
 

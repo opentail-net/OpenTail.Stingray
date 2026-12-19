@@ -253,6 +253,15 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
     // STINGRAY_Q4E_HC_F32=1 keeps the HC mixes on F32 copies of their weights (the path before 2026-12-10), for A/B runs.
     private static readonly bool HcF32 = Environment.GetEnvironmentVariable("STINGRAY_Q4E_HC_F32") == "1";
+    // STINGRAY_Q4E_MTP_DRAFT_VOCAB=N: the MTP head drafts over token ids below N only; 0 drafts over the whole vocabulary.
+    // Default 65536. Measured 2026-12-19 (greedy MTP, 200 tokens, 2 interleaved rounds, text unchanged): code 12.5/12.2 ->
+    // 13.1/12.9 tok/s, JSON 12.8/12.6 -> 13.3/13.3, prose 11.5/11.6 -> 11.9/11.7, Chinese 12.2/12.3 -> 12.1/11.8 (the window
+    // below hands Chinese back to the full vocabulary most of the time).
+    private const int MtpRecentWindow = 32, MtpRecentHighMax = 4;
+    private readonly bool[] _mtpRecentHigh = new bool[MtpRecentWindow];
+    private int _mtpRecentPos, _mtpRecentHighCount;
+    private static readonly int MtpDraftVocab =
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_DRAFT_VOCAB"), out int dv) ? Math.Max(0, dv) : 65536;
     private float[]? _hcXn, _hcLo, _hcGate, _hcRound;
 
     /// <summary>
@@ -2671,7 +2680,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// </summary>
     public ReadOnlySpan<float> ForwardMtp(
         int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence, Span<float> hOut)
-        => ForwardMtpCore(draftToken, hIn, position, sequence, hOut, cacheOnly: false);
+        => ForwardMtpCore(draftToken, hIn, position, sequence, hOut, cacheOnly: false, draftVocabLimit: false);
 
     /// <summary>
     /// <see cref="ForwardMtp"/>; with <paramref name="cacheOnly"/> it stops after the attention block, which writes the
@@ -2679,12 +2688,27 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     /// feed the cache), and returns no logits. <paramref name="hOut"/> is not written then.
     /// </summary>
     private ReadOnlySpan<float> ForwardMtpCore(
-        int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence, Span<float> hOut, bool cacheOnly)
+        int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence, Span<float> hOut, bool cacheOnly,
+        bool draftVocabLimit = false)
     {
         var head = _mtpHead ?? throw new InvalidOperationException("No MTP head attached (AttachMtpHead).");
         if (hIn.Length != _hcDim || hOut.Length != _hcDim)
             throw new ArgumentException($"MTP residual must have {_hcDim} values.");
         sequence.ThrowIfDisposed();
+
+        // Text that uses high token ids (Chinese measured: 50% accepted against 89% with the full vocabulary, and the
+        // adaptive probe then dropped MTP) drafts over the full vocabulary: more than MtpRecentHighMax of the last
+        // MtpRecentWindow tokens through the head at or above the limit turn the reduced draft off. The window counts the
+        // prompt replay and the cache refreshes too, so a Chinese prompt starts with the full vocabulary. English code
+        // had 4 of 120 generated tokens above 64k.
+        if (MtpDraftVocab > 0)
+        {
+            bool high = draftToken >= MtpDraftVocab;
+            if (_mtpRecentHigh[_mtpRecentPos]) _mtpRecentHighCount--;
+            _mtpRecentHigh[_mtpRecentPos] = high;
+            if (high) _mtpRecentHighCount++;
+            _mtpRecentPos = (_mtpRecentPos + 1) % MtpRecentWindow;
+        }
 
         var previous = _seq;
         _seq = sequence;
@@ -2725,7 +2749,18 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
 
             // 6. head output mixer (no injection), then the shared output projection.
             HcMix(res, head.HcHeadNorm, head.HcHeadDown, head.HcHeadUp, null, _mixed, Span<float>.Empty);
-            ComputeLogits(_mixed, _logits);
+            // Only the decoder's draft surface (MtpForward) limits the vocabulary; ForwardMtp returns full logits.
+            int draftVocab = !draftVocabLimit || _mtpRecentHighCount > MtpRecentHighMax ? 0 : MtpDraftVocab;
+            if (draftVocab > 0 && draftVocab < _logits.Length)
+            {
+                // Draft over the first draftVocab token ids only (BPE ids are roughly in merge order, so the low ids are
+                // the common tokens): the head's output projection reads that many rows instead of all 248k. The verify
+                // still uses the full vocabulary, so the output is unchanged (greedy) or keeps its distribution (sampled).
+                fixed (float* pOut = _logits, pIn = _mixed)
+                    MatVecLlamaNumerics(pOut, _tensors.Output.DataPtr, pIn, draftVocab, _embedDim, _tensors.Output.DType);
+                _logits.AsSpan(draftVocab).Fill(float.NegativeInfinity);
+            }
+            else ComputeLogits(_mixed, _logits);
             return _logits;
         }
         finally
@@ -2762,7 +2797,7 @@ public sealed unsafe class Qwen4ExpForwardPass : IForwardPass
     public ReadOnlySpan<float> MtpForward(int token, int position, ReadOnlySpan<float> prevHidden)
     {
         _mtpHidden ??= new float[_hcDim];
-        return ForwardMtp(token, prevHidden, position, _seq, _mtpHidden);
+        return ForwardMtpCore(token, prevHidden, position, _seq, _mtpHidden, cacheOnly: false, draftVocabLimit: true);
     }
 
     /// <summary>The head's cache entry at <paramref name="position"/> only (the <see cref="IForwardPass.MtpAdvanceCache"/>
