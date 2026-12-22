@@ -271,6 +271,11 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
   - **Changes this iteration:** `StageCapture.Record` calls (no-ops unless capture is enabled) in `HybridForwardPass.CpuLayer`/`CpuMoeFfn` and in `ForwardPass.Moe.cs` (router only). Default behaviour is unchanged: the Fast forward-pass suite gives 1219 total, 0 failed, 16 skipped; the logits figures above reproduce for the all-CPU and forced-CPU variants.
 - **Next step:** symptom 2 is done (above). Symptom 1 stays open: it comes from mixing the GPU and CPU expert paths, which is owner decision (h), recorded there with this evidence. Possible follow-up for the one-token case: tap Q and K after RoPE to see whether the case-2 `attn_out` gap is in the cache or in Q/K.
 
+##### A34. Fix the findings of the 2026-12-22 code review (not started)
+
+- [ ] [The list](1-correctness/2026-12-22-code-review-findings.md) has one must-fix: after a failed decode step the server accepts requests it
+  never answers while `/health` says "ok" (R1). Start there.
+
 ##### A33. Use the Qwen4 speed lessons on other models (plan ready, 2026-12-22; not started)
 
 - [ ] After Qwen4 is finished: [the plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md). The disk test (1.1) is done:

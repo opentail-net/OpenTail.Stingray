@@ -462,6 +462,11 @@ separate sessions, and a file search overlapped part of the later one.
 - Repacked Q4_K (A5): approved to build ("do that", 2026-12-11); default stays off until the A5 gate is met and the
   owner agrees. Open: second copy or copy-on-write repack (see A5).
 - Compact attention (C2): built as a setting, default off, for the same reason.
+- **2026-12-22: the owner delegated three defaults** (decide from measurements): compact attention, the thinking limit, and the
+  chat image model.
+- [ ] Before a default thinking limit is set: `Qwen4ExpBatchedForwardPass.PrepareDrafts` turns drafting off for any request with
+  `MaxThinkingTokens` above 0. In the server's batching mode a default limit would therefore remove the draft speed-up from every
+  thinking request. B9 solved this for the single-request engine only. Do the same for the batched one first.
 
 ## G. Several conversations, and saving one to disk (owner request 2026-12-11)
 
