@@ -68,7 +68,8 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         var clip        = new ClipLEncoder(clipPath);
         var t5          = new T5Encoder(t5Path);
         var clipTok     = ClipTokenizer.FromFile(clipTokenizerPath);
-        var t5Tok       = T5Tokenizer.FromFile(t5TokenizerPath, maxLen: 256); // FLUX's real T5 sequence length (see Generate())
+        // Uncapped here: FitT5Tokens cuts to the variant's length in Generate(), where it can say how much was dropped.
+        var t5Tok       = T5Tokenizer.FromFile(t5TokenizerPath, maxLen: int.MaxValue);
         return new ImagePipeline(dit, vae, clip, t5, clipTok, t5Tok, p, compBackend, ownsBackend);
     }
 
@@ -84,6 +85,26 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         if (!guidanceDistilled) return 1f;
         float mu = 0.5f + (imageSeqLen - 256) * ((1.15f - 0.5f) / (4096f - 256f));
         return MathF.Exp(mu);
+    }
+
+    /// <summary>
+    /// T5 sequence length of a FLUX.1 checkpoint, as BFL's CLI sets it (examples/flux/src/flux/cli.py:
+    /// <c>max_length=256 if name == "flux-schnell" else 512</c>): 512 for the guidance-distilled ones (dev), 256 for schnell.
+    /// </summary>
+    internal static int FluxT5Length(bool guidanceDistilled) => guidanceDistilled ? 512 : 256;
+
+    /// <summary>
+    /// Cuts or pads T5 ids (which end in EOS) to exactly <paramref name="length"/>. A cut keeps the first
+    /// <paramref name="length"/> - 1 ids and the EOS, as the HuggingFace tokenizer's truncation does; a short prompt is
+    /// padded with 0 (T5's pad id). <paramref name="dropped"/> is the number of prompt tokens cut off.
+    /// </summary>
+    internal static int[] FitT5Tokens(int[] tokens, int length, out int dropped)
+    {
+        dropped = Math.Max(0, tokens.Length - length);
+        var fitted = new int[length];
+        Array.Copy(tokens, fitted, Math.Min(tokens.Length, length));
+        if (dropped > 0) fitted[length - 1] = tokens[^1];
+        return fitted;
     }
 
     /// <summary>
@@ -147,11 +168,12 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         // found 2026-09-13 while chasing the long-standing "repeating tiled background" artifact
         // (docs/done/056-flux-tiling-artifact-handoff.md) as a genuine, previously-unexamined structural
         // divergence from both references.
-        const int T5MaxSequenceLength = 256; // matches stable-diffusion.cpp's FluxCLIPEmbedder::chunk_len
-        var t5TokensRaw = _t5Tok.Tokenize(prompt);
-        var t5Tokens = new int[T5MaxSequenceLength];
-        Array.Copy(t5TokensRaw, t5Tokens, Math.Min(t5TokensRaw.Length, T5MaxSequenceLength));
-        // Remaining entries stay 0 (T5's <pad> token id), matching real T5 padding.
+        // The length depends on the variant (FluxT5Length). sd.cpp pads to 256 for dev too (FluxCLIPEmbedder::chunk_len), so
+        // parity runs of a dev checkpoint against sd-cli no longer see the same number of text rows.
+        int t5Length = FluxT5Length(_params.HasGuidanceIn);
+        var t5Tokens = FitT5Tokens(_t5Tok.Tokenize(prompt), t5Length, out int t5Dropped);
+        if (t5Dropped > 0)
+            Console.Error.WriteLine($"[FLUX] warning: the prompt is longer than the {t5Length} T5 tokens this model takes; the last {t5Dropped} tokens were dropped.");
         // T5 device: on an integrated GPU the CPU encode is faster (measured 2026-09-24, FLUX.1 512²:
         // 14.8s CPU vs 32.4s on the Vega 8 iGPU, which has to take ~9.5 GB of T5 weights out of the
         // same shared RAM for a single encode). A discrete GPU keeps the GPU encode. Override with
