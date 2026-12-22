@@ -342,8 +342,7 @@ public sealed class WanVaeDecoder3D : IDisposable
     {
         int outC = c / 2;
         int outH = h * 2, outW = w * 2;
-        // Nearest x2 upsample, then the 3x3 conv (zero pad 1) through the im2col GEMM path —
-        // identical to the fused loop below, which reads input (oh + dh - 1) / 2 per tap.
+        // Nearest x2 upsample, then the 3x3 convolution (zero padding 1).
         var up = new float[(long)c * t * outH * outW];
         int inSpatial = h * w;
         DiffusionParallel.For(0, c * t, ct =>
