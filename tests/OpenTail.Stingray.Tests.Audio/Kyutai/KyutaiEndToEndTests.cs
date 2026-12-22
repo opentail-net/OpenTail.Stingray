@@ -11,7 +11,7 @@ namespace OpenTail.Stingray.Tests.Audio.Kyutai;
 /// </summary>
 public sealed class KyutaiEndToEndTests
 {
-    private static string Dir() => Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\kyutai-tts-1.6b-en_fr";
+    private static string Dir() => Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr";
 
     [Fact]
     public void ScriptSplit_WithTheRealTokenizer_GivesOneEntryPerWordWithTheMainSpeakerFirst()

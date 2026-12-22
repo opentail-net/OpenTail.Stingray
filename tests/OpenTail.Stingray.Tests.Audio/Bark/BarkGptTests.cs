@@ -33,7 +33,7 @@ public sealed class BarkGptTests
 
     private static string? CheckpointPath()
     {
-        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\tts\bark-small\pytorch_model.bin";
         return File.Exists(path) ? path : null;
     }
 

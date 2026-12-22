@@ -104,6 +104,8 @@ public sealed class ModelLocatorTests : IDisposable
     [InlineData("embed")]
     [InlineData("tts")]
     [InlineData("stt")]
+    [InlineData("audio")]
+    [InlineData("other")]
     public void ConventionalFolders_SearchesEachGroupFolderAsARootOfItsOwn(string group)
     {
         // drive/_models/<group>/<package>/text_encoder/<file> is one level deeper than FindDeep looks from _models alone.

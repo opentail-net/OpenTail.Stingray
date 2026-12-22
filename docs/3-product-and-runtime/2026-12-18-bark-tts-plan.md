@@ -48,7 +48,7 @@ exactly with Whisper ("Hello there, this is a short test of speech synthesis.").
 
 ## Decisions (AFK)
 
-- Checkpoint folder: `F:\_models\bark-small\`.
+- Checkpoint folder: `F:\_models\tts\bark-small\`.
 - No separate EnCodec download: the codec is inside `pytorch_model.bin` (`codec_model.*`), so nothing extra is fetched.
 - Owner instruction (2026-12-18, standing): install Python, clone the reference repos to `C:\Git-Public\example\`, use them for the best results, download one model at a time.
 - Sampling for the reference and the port follows the checkpoint's generation config (semantic and coarse temperature 0.7, top-k 50; fine temperature 0.5). Greedy is not used (it collapses).
@@ -111,7 +111,7 @@ the block projections (QKV, attention output, MLP in and out) and the LM head as
 Q8_0 matvec (one row); prefill runs `MultiTokenMatVec` over all rows. The embeddings, LayerNorms, fine model and codec stay float32.
 With the switch at `0`, every matrix stays float32 and decode keeps the managed dot products, as before.
 
-Timing: CLI `stingray tts -e bark -m F:/_models/bark-small`, the 12.49 s two-sentence text of `BarkPerfBenchmarkTests`, seed 0,
+Timing: CLI `stingray tts -e bark -m F:/_models/tts/bark-small`, the 12.49 s two-sentence text of `BarkPerfBenchmarkTests`, seed 0,
 three interleaved rounds per side, one session. The PC was in use, so expect about ±20%.
 
 | Side | Wall, 3 runs (s) | Generate, 3 runs (s) | Clip (s) | Real-time factor, 3 runs |

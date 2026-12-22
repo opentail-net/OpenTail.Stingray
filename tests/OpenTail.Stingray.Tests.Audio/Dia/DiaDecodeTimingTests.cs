@@ -22,7 +22,7 @@ public sealed class DiaDecodeTimingTests
     public void DecodeStep_Q8AndF32_InterleavedRounds()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_DIA_REAL") == "1", "set STINGRAY_RUN_DIA_REAL=1 to time the real Dia decoder (several minutes).");
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_DIR") ?? @"F:\_models\dia-1.6b-0626";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_DIR") ?? @"F:\_models\tts\dia-1.6b-0626";
         Assert.SkipUnless(File.Exists(Path.Combine(dir, "model.safetensors.index.json")), $"Dia checkpoint folder not found: {dir}");
 
         int[] ids = DiaTokenizer.Encode(Dialogue);

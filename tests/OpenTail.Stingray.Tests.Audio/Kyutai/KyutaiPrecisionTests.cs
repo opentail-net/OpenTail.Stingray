@@ -52,7 +52,7 @@ public sealed class KyutaiPrecisionTests
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_KYUTAI_E2E") == "1",
             "set STINGRAY_RUN_KYUTAI_E2E=1 to run the Kyutai precision comparison (slow on the CPU).");
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\kyutai-tts-1.6b-en_fr";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr";
         string voice = Path.Combine(dir, "voices", "ex01-ex02_default_001_channel1_168s.wav.1e68beda@240.safetensors");
         Assert.SkipUnless(File.Exists(voice), "Kyutai voice file not found.");
 

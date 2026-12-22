@@ -9,7 +9,7 @@ namespace OpenTail.Stingray.Tests.Audio;
 /// `OpenTail.Stingray.Audio.FunASR` (confirmed broken this session -- missing `pf.vocab` GGUF
 /// metadata, a bad conversion). Uses the real local checkpoint
 /// `models/_models/paraformer-zh-small.int8.onnx` plus the real downloaded
-/// `F:\_models\paraformer-zh-small-tokens.txt` vocab (confirmed the real match for this checkpoint
+/// `F:\_models\stt\paraformer-zh-small-tokens.txt` vocab (confirmed the real match for this checkpoint
 /// by exact line-count-equals-vocab_size and `&lt;/s&gt;`-at-id-2 agreement -- see
 /// `ParaformerOnnxVocab`'s doc comment).
 /// </summary>

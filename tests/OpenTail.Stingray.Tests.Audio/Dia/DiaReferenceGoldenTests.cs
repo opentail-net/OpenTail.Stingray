@@ -11,7 +11,7 @@ namespace OpenTail.Stingray.Tests.Audio.Dia;
 public sealed class DiaReferenceGoldenTests
 {
     private const string DefaultRefDir = @"C:\Git-Public\example\dia-ref\golden";
-    private const string DefaultModelDir = @"F:\_models\dia-1.6b-0626";
+    private const string DefaultModelDir = @"F:\_models\tts\dia-1.6b-0626";
     private static string RefDir => Environment.GetEnvironmentVariable("STINGRAY_DIA_REF_DIR") ?? DefaultRefDir;
     private static string ModelDir => Environment.GetEnvironmentVariable("STINGRAY_DIA_MODEL_DIR") ?? DefaultModelDir;
 

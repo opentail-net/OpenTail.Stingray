@@ -5,9 +5,9 @@ namespace OpenTail.Stingray.Tests.Audio;
 /// <summary>
 /// Real, first-attempt exercise of the newly-ported SenseVoice-Small CTC ASR pipeline
 /// (<see cref="SenseVoicePipeline"/>) against the real local checkpoint
-/// (`F:\_models\sensevoice-small.int8.onnx`, resolved via the same absolute-path convention as
+/// (`F:\_models\stt\sensevoice-small.int8.onnx`, resolved via the same absolute-path convention as
 /// this session's other "fetched-outside-the-repo" sidecar files) and its real tokens.txt
-/// (`F:\_models\sensevoice-small-tokens.txt`, downloaded from
+/// (`F:\_models\stt\sensevoice-small-tokens.txt`, downloaded from
 /// `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17` on Hugging Face -- confirmed
 /// vocab_size=25055 matching the checkpoint's own real ONNX metadata), on the same real
 /// LibriSpeech clip used throughout this session's other ASR ports (see

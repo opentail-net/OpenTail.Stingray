@@ -17,7 +17,7 @@ public sealed class BarkPipelineTests
     [Fact]
     public void Synthesize_RealCheckpoint_GivesFiniteSpeechLengthAudio()
     {
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_BARK_DIR") ?? @"F:\_models\bark-small";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_BARK_DIR") ?? @"F:\_models\tts\bark-small";
         Assert.SkipUnless(File.Exists(Path.Combine(dir, "pytorch_model.bin")) && File.Exists(Path.Combine(dir, "vocab.txt")),
             "Bark checkpoint directory not found (set STINGRAY_BARK_DIR).");
 

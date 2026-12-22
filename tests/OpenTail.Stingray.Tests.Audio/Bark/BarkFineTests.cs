@@ -12,7 +12,7 @@ public sealed class BarkFineTests
 {
     private static BarkFineModel Load()
     {
-        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\tts\bark-small\pytorch_model.bin";
         Assert.SkipUnless(File.Exists(path), "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
         var tensors = TorchCheckpointReader.Read(path);
         return BarkFineModel.Load(name => tensors[name].Data, name => tensors.ContainsKey(name));

@@ -28,7 +28,7 @@ public sealed class KyutaiTokenizerGoldenTests
     [Fact]
     public void Encode_MatchesTheSentencePiecePackage_WordByWord()
     {
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\kyutai-tts-1.6b-en_fr";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr";
         string path = Path.Combine(dir, "tokenizer_spm_8k_en_fr_audio.model");
         Assert.SkipUnless(File.Exists(path), "Kyutai text tokenizer not found (set STINGRAY_KYUTAI_DIR).");
 

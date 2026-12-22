@@ -71,7 +71,7 @@ public sealed class KyutaiLmTests
     private static string? CheckpointPath()
     {
         string path = Environment.GetEnvironmentVariable("STINGRAY_TEST_KYUTAI_LM")
-            ?? @"F:\_models\kyutai-tts-1.6b-en_fr\dsm_tts_1e68beda@240.safetensors";
+            ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr\dsm_tts_1e68beda@240.safetensors";
         return File.Exists(path) ? path : null;
     }
 

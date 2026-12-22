@@ -13,7 +13,7 @@ public sealed class BarkCodecTests
     [Fact]
     public void Decode_RealCodec_GivesOneHopPerFrame()
     {
-        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\tts\bark-small\pytorch_model.bin";
         Assert.SkipUnless(File.Exists(path), "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
 
         var tensors = TorchCheckpointReader.Read(path);
@@ -38,7 +38,7 @@ public sealed class BarkCodecTests
     [Fact]
     public void Decode_RejectsWrongCodebookCountAndOutOfRangeCodes()
     {
-        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\tts\bark-small\pytorch_model.bin";
         Assert.SkipUnless(File.Exists(path), "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
         var weights = BarkCodec.Load(TorchCheckpointReader.Read(path));
         Assert.Throws<ArgumentException>(() => BarkCodec.Decode(weights, new int[3][]));

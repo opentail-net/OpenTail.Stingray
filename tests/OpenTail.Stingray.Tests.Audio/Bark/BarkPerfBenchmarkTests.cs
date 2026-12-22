@@ -18,7 +18,7 @@ public sealed class BarkPerfBenchmarkTests
     public void StageTimings_RealCheckpoint()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_BARK_PERF") == "1", "set STINGRAY_RUN_BARK_PERF=1 to run the Bark benchmark.");
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_BARK_DIR") ?? @"F:\_models\bark-small";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_BARK_DIR") ?? @"F:\_models\tts\bark-small";
         Assert.SkipUnless(File.Exists(Path.Combine(dir, "pytorch_model.bin")), "Bark checkpoint directory not found (set STINGRAY_BARK_DIR).");
         int runs = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_BARK_PERF_RUNS"), out int r) && r > 0 ? r : 1;
 
@@ -49,7 +49,7 @@ public sealed class BarkPerfBenchmarkTests
     public void MicroTimings_RealCheckpoint()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_BARK_PERF") == "1", "set STINGRAY_RUN_BARK_PERF=1 to run the Bark benchmark.");
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_BARK_DIR") ?? @"F:\_models\bark-small";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_BARK_DIR") ?? @"F:\_models\tts\bark-small";
         Assert.SkipUnless(File.Exists(Path.Combine(dir, "pytorch_model.bin")), "Bark checkpoint directory not found (set STINGRAY_BARK_DIR).");
         var tensors = TorchCheckpointReader.Read(Path.Combine(dir, "pytorch_model.bin"));
         var coarse = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),

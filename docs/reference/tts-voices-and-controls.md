@@ -48,7 +48,7 @@ limits for the clip are not checked here. Only clone a voice you own or have per
 
 ```bash
 # CLI
-stingray tts -e f5tts -m F:\_models\f5tts_base.safetensors --ref-audio my-voice.wav --ref-text "the exact words I said" -t "Text to say" -o out.wav
+stingray tts -e f5tts -m F:\_models\tts\f5tts_base.safetensors --ref-audio my-voice.wav --ref-text "the exact words I said" -t "Text to say" -o out.wav
 ```
 
 ```bash

@@ -21,7 +21,7 @@ public sealed class DiaDiagnosticTests
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_DIA_REAL") == "1",
             "set STINGRAY_RUN_DIA_REAL=1 to run the Dia diagnostics against the real checkpoint.");
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_DIR") ?? @"F:\_models\dia-1.6b-0626";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_DIR") ?? @"F:\_models\tts\dia-1.6b-0626";
         Assert.SkipUnless(File.Exists(Path.Combine(dir, "model.safetensors.index.json")), "Dia checkpoint folder not found.");
         var loader = SafetensorsLoader.OpenDirectory(dir);
         // The loader stays open for the test process; the OS releases it on exit.

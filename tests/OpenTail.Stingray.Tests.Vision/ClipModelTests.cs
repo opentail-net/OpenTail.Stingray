@@ -29,7 +29,7 @@ public sealed class ClipModelTests : HeavyTestBase
     [Fact]
     public void Clip_MatchesOnnx_AndZeroShotClassifiesPhotos()
     {
-        // The repo's models folder first, then the shared model roots (the checkpoint sits in F:\_models\hf on this machine).
+        // The repo's models folder first, then the shared model roots (the checkpoint sits in F:\_models\other\hf on this machine).
         string? dir = Find("models/_models/hf/openai__clip-vit-base-patch32")
             ?? Path.GetDirectoryName(OpenTail.Stingray.Engine.Verification.ModelLocator.Find(Path.Combine("hf", "openai__clip-vit-base-patch32", "config.json")) ?? "");
         if (string.IsNullOrEmpty(dir)) dir = null;

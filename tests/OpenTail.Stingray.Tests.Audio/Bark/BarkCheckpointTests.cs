@@ -12,7 +12,7 @@ public sealed class BarkCheckpointTests
 {
     private static Dictionary<string, TorchTensor> Read()
     {
-        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+        string path = Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\tts\bark-small\pytorch_model.bin";
         Assert.SkipUnless(File.Exists(path), "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
         return TorchCheckpointReader.Read(path);
     }

@@ -14,7 +14,7 @@ public sealed class DiaRealWeightsTests
 {
     private static string? ModelDirectory()
     {
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_DIR") ?? @"F:\_models\dia-1.6b-0626";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_TEST_DIA_DIR") ?? @"F:\_models\tts\dia-1.6b-0626";
         return File.Exists(Path.Combine(dir, "model.safetensors.index.json")) ? dir : null;
     }
 

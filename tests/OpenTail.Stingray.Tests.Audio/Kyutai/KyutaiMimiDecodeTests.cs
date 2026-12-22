@@ -16,7 +16,7 @@ public sealed class KyutaiMimiDecodeTests
     private static string MimiPath()
     {
         string path = Environment.GetEnvironmentVariable("STINGRAY_TEST_KYUTAI_MIMI")
-            ?? @"F:\_models\kyutai-tts-1.6b-en_fr\tokenizer-e351c8d8-checkpoint125.safetensors";
+            ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr\tokenizer-e351c8d8-checkpoint125.safetensors";
         Assert.SkipUnless(File.Exists(path), "Kyutai Mimi checkpoint not found (set STINGRAY_TEST_KYUTAI_MIMI).");
         return path;
     }

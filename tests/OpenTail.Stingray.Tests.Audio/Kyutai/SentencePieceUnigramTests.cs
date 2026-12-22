@@ -139,7 +139,7 @@ public sealed class SentencePieceUnigramTests
     private static string? KyutaiModelPath()
     {
         string path = Environment.GetEnvironmentVariable("STINGRAY_TEST_KYUTAI_SPM")
-            ?? @"F:\_models\kyutai-tts-1.6b-en_fr\tokenizer_spm_8k_en_fr_audio.model";
+            ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr\tokenizer_spm_8k_en_fr_audio.model";
         return File.Exists(path) ? path : null;
     }
 

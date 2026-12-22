@@ -17,7 +17,7 @@ public sealed class BarkReferenceGoldenTests
 
     private static string RefDir => Environment.GetEnvironmentVariable("STINGRAY_BARK_REF_DIR") ?? DefaultRefDir;
 
-    internal static string CheckpointPath => Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\bark-small\pytorch_model.bin";
+    internal static string CheckpointPath => Environment.GetEnvironmentVariable("STINGRAY_BARK_BIN") ?? @"F:\_models\tts\bark-small\pytorch_model.bin";
 
     internal static void SkipUnlessGolden(params string[] files)
     {

@@ -21,7 +21,7 @@ public sealed class KyutaiLogitProbeTests
     public void Probe_FirstSteps()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_KYUTAI_E2E") == "1", "set STINGRAY_RUN_KYUTAI_E2E=1.");
-        string dir = Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\kyutai-tts-1.6b-en_fr";
+        string dir = Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_DIR") ?? @"F:\_models\tts\kyutai-tts-1.6b-en_fr";
         using var loader = SafetensorsLoader.Open(Path.Combine(dir, "dsm_tts_1e68beda@240.safetensors"));
         var lm = KyutaiLm.Load(loader.ReadF32, loader.Contains);
         var dep = KyutaiDepformer.Load(loader.ReadF32, loader.Contains);
