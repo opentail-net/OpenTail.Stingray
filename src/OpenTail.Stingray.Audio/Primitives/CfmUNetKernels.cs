@@ -433,52 +433,11 @@ public static class CfmUNetKernels
     private static void CopyChannels(float[] src, float[] dst, int dstChannelOffset, int channels, int t) =>
         Array.Copy(src, 0, dst, dstChannelOffset * t, channels * t);
 
-    private static void CausalConv1d(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, float[] output)
-    {
-        int pad = kernel - 1;
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = output.AsSpan(oc * t, t);
-            outRow.Fill(bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k - pad;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, t);
-                }
-            }
-        });
-    }
+    private static void CausalConv1d(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, float[] output) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation: 1, pad: kernel - 1, output);
 
-    private static void Conv1dK1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, float[] output)
-    {
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = output.AsSpan(oc * t, t);
-            outRow.Fill(bias[oc]);
-            int wBase = oc * inCh;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                TensorPrimitives.MultiplyAdd(inRow, weight[wBase + ic], outRow, outRow);
-            }
-        });
-    }
-
-    private static void AxpyShifted(ReadOnlySpan<float> input, float scale, Span<float> output, int shift, int t)
-    {
-        int start = Math.Max(0, -shift);
-        int end = Math.Min(t, t - shift);
-        int len = end - start;
-        if (len <= 0) return;
-        var inSlice = input.Slice(start + shift, len);
-        var outSlice = output.Slice(start, len);
-        TensorPrimitives.MultiplyAdd(inSlice, scale, outSlice, outSlice);
-    }
+    private static void Conv1dK1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, float[] output) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel: 1, dilation: 1, pad: 0, output);
 
     private static void LayerNormChannelFirstInPlace(float[] x, int ch, int t, float[] weight, float[] bias, float eps = 1e-5f)
     {
