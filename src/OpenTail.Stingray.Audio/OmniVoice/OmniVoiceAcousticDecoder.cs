@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.OmniVoice;
 
@@ -65,7 +66,7 @@ public static class OmniVoiceAcousticDecoder
             int padding = (stride + 1) / 2;
             int outputPadding = stride % 2;
 
-            SnakeInPlace(x, block.SnakeAlpha, channels, t2);
+            HifiGanKernels.SnakeInPlace(x, block.SnakeAlpha, channels, t2);
             (x, t2) = ConvTranspose1dPyTorch(x, channels, t2, block.ConvTWeight, block.ConvTBias, block.OutChannels, kernel: 2 * stride, stride: stride, padding: padding, outputPadding: outputPadding);
             channels = block.OutChannels;
 
@@ -74,7 +75,7 @@ public static class OmniVoiceAcousticDecoder
             x = ResidualUnit(x, channels, t2, block.Res3, dilation: 9);
         }
 
-        SnakeInPlace(x, w.FinalSnakeAlpha, channels, t2);
+        HifiGanKernels.SnakeInPlace(x, w.FinalSnakeAlpha, channels, t2);
         var audio = Conv1dSamePad(x, channels, t2, w.Conv2Weight, w.Conv2Bias, outCh: 1, kernel: 7, dilation: 1);
         return audio; // channels=1, so this flat array is already the raw waveform
     }
@@ -82,86 +83,21 @@ public static class OmniVoiceAcousticDecoder
     private static float[] ResidualUnit(float[] x, int channels, int frames, OmniVoiceResidualUnitWeights r, int dilation)
     {
         var h = (float[])x.Clone();
-        SnakeInPlace(h, r.Snake1Alpha, channels, frames);
+        HifiGanKernels.SnakeInPlace(h, r.Snake1Alpha, channels, frames);
         int padding = 3 * dilation;
         h = Conv1dSamePad(h, channels, frames, r.Conv1Weight, r.Conv1Bias, outCh: channels, kernel: 7, dilation: dilation, explicitPadding: padding);
-        SnakeInPlace(h, r.Snake2Alpha, channels, frames);
+        HifiGanKernels.SnakeInPlace(h, r.Snake2Alpha, channels, frames);
         h = Conv1dSamePad(h, channels, frames, r.Conv2Weight, r.Conv2Bias, outCh: channels, kernel: 1, dilation: 1);
         var output = new float[x.Length];
         for (int i = 0; i < x.Length; i++) output[i] = x[i] + h[i];
         return output;
     }
 
-    /// <summary>Real Snake activation: `x + sin(alpha*x)^2/alpha`, alpha broadcast per-channel.</summary>
-    private static void SnakeInPlace(float[] x, float[] alpha, int channels, int frames)
-    {
-        Parallel.For(0, channels, c =>
-        {
-            float a = alpha[c];
-            int baseIdx = c * frames;
-            for (int t = 0; t < frames; t++)
-            {
-                float v = x[baseIdx + t];
-                float s = MathF.Sin(a * v);
-                x[baseIdx + t] = v + (s * s) / a;
-            }
-        });
-    }
+    private static float[] Conv1dSamePad(float[] x, int inCh, int frames, float[] weight, float[] bias, int outCh, int kernel, int dilation, int? explicitPadding = null) =>
+        HifiGanKernels.Conv1dPadded(x, inCh, frames, weight, bias, outCh, kernel, dilation, explicitPadding ?? ((kernel - 1) / 2) * dilation);
 
-    private static float[] Conv1dSamePad(float[] x, int inCh, int frames, float[] weight, float[] bias, int outCh, int kernel, int dilation, int? explicitPadding = null)
-    {
-        int pad = explicitPadding ?? ((kernel - 1) / 2) * dilation;
-        var output = new float[outCh * frames];
-        Parallel.For(0, outCh, oc =>
-        {
-            float b = bias[oc];
-            int wBase = oc * inCh * kernel;
-            for (int t = 0; t < frames; t++)
-            {
-                float sum = b;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int wIcBase = wBase + ic * kernel;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int it = t - pad + k * dilation;
-                        if ((uint)it >= (uint)frames) continue;
-                        sum += weight[wIcBase + k] * x[ic * frames + it];
-                    }
-                }
-                output[oc * frames + t] = sum;
-            }
-        });
-        return output;
-    }
-
-    /// <summary>Real PyTorch ConvTranspose1d(stride,kernel,padding,output_padding) -- computes the
-    /// unpadded transpose-conv, then crops `[padding, padding+croppedLen)`.</summary>
-    private static (float[] Output, int OutLen) ConvTranspose1dPyTorch(float[] x, int inCh, int inLen, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding, int outputPadding)
-    {
-        int rawLen = (inLen - 1) * stride + kernel;
-        var raw = new float[outCh * rawLen];
-        for (int oc = 0; oc < outCh; oc++)
-            for (int ot = 0; ot < rawLen; ot++) raw[oc * rawLen + ot] = bias[oc];
-        for (int ic = 0; ic < inCh; ic++)
-        {
-            for (int it = 0; it < inLen; it++)
-            {
-                float v = x[ic * inLen + it];
-                if (v == 0f) continue;
-                int outBase = stride * it;
-                for (int oc = 0; oc < outCh; oc++)
-                {
-                    int wBase = (ic * outCh + oc) * kernel;
-                    for (int k = 0; k < kernel; k++)
-                        raw[oc * rawLen + outBase + k] += v * weight[wBase + k];
-                }
-            }
-        }
-        int croppedLen = (inLen - 1) * stride - 2 * padding + kernel + outputPadding;
-        var output = new float[outCh * croppedLen];
-        for (int oc = 0; oc < outCh; oc++)
-            Array.Copy(raw, oc * rawLen + padding, output, oc * croppedLen, croppedLen);
-        return (output, croppedLen);
-    }
+    /// <summary>Real PyTorch ConvTranspose1d(stride,kernel,padding,output_padding).</summary>
+    private static (float[] Output, int OutLen) ConvTranspose1dPyTorch(float[] x, int inCh, int inLen, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding, int outputPadding) =>
+        (HifiGanKernels.ConvTranspose1dCropped(x, inCh, inLen, weight, bias, outCh, kernel, stride, padding, outputPadding),
+         (inLen - 1) * stride - 2 * padding + kernel + outputPadding);
 }
