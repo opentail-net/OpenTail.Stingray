@@ -63,15 +63,19 @@ public sealed class HifiGanConvolutionTests
     [InlineData(40, 33, 97, 3, 1)]
     [InlineData(8, 16, 70, 11, 5)]
     [InlineData(4, 4, 20, 7, 3)]
-    public void Conv1dDilated_MatchesItsDefinition(int inCh, int outCh, int t, int kernel, int dilation)
+    public void Conv1d_MatchesItsDefinition(int inCh, int outCh, int t, int kernel, int dilation)
     {
         var rng = new Random(7);
         float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => (float)rng.NextDouble() - 0.5f)];
         float[] x = Values(inCh * t), w = Values(outCh * inCh * kernel), bias = Values(outCh);
+        // Same padding, all of it on the left (causal) and none of it: the three ways the engines call the shared kernel.
+        int same = (kernel - 1) * dilation / 2;
+        foreach (int pad in new[] { same, (kernel - 1) * dilation, 0 })
         foreach (float[]? b in new[] { bias, null })
         {
-            float[] got = HifiGanKernels.Conv1dDilated(x, inCh, t, w, b, outCh, kernel, dilation);
-            int pad = (kernel - 1) * dilation / 2;
+            float[] got = pad == same
+                ? HifiGanKernels.Conv1dDilated(x, inCh, t, w, b, outCh, kernel, dilation)
+                : HifiGanKernels.Conv1dPadded(x, inCh, t, w, b, outCh, kernel, dilation, pad);
             for (int oc = 0; oc < outCh; oc++)
                 for (int ti = 0; ti < t; ti++)
                 {

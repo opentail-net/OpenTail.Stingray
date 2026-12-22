@@ -87,9 +87,24 @@ public static class HifiGanKernels
         return output;
     }
 
-    public static void Conv1dDilated(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int dilation, float[] output)
+    public static void Conv1dDilated(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int dilation, float[] output) =>
+        Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation, (kernel * dilation - dilation) / 2, output);
+
+    /// <summary>
+    /// Stride-1 Conv1d with the output as long as the input and zeros beyond both ends: <paramref name="pad"/> is how far before its own time
+    /// the first tap reads. <c>(kernel-1)*dilation</c> is a causal convolution, 0 a look-ahead one, half of it "same" padding.
+    /// Layout: input [inCh, t], weight [outCh, inCh, kernel], output [outCh, t].
+    /// </summary>
+    public static float[] Conv1dPadded(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int dilation, int pad)
     {
-        int pad = (kernel * dilation - dilation) / 2;
+        var output = new float[outCh * t];
+        Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation, pad, output);
+        return output;
+    }
+
+    /// <summary>As the allocating overload, into the first <c>outCh * t</c> floats of <paramref name="output"/>.</summary>
+    public static void Conv1dPadded(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int dilation, int pad, float[] output)
+    {
         if (PackedSgemmF32.IsSupported && t >= 64 && inCh * kernel >= 16)
         {
             Conv1dGemm(input, inCh, t, weight, bias, outCh, kernel, dilation, pad, output);
@@ -190,6 +205,62 @@ public static class HifiGanKernels
         var src = new ReadOnlySpan<float>(input, srcBase + tiStart + shift, len);
         var dst = new Span<float>(output, dstBase + tiStart, len);
         TensorPrimitives.MultiplyAdd(src, weight, dst, dst);
+    }
+
+    /// <summary>Snake activation in place, <c>x + sin(alpha*x)^2 / alpha</c>, with one alpha per channel of [ch, t].</summary>
+    public static void SnakeInPlace(float[] x, float[] alpha, int ch, int t)
+    {
+        Parallel.For(0, ch, c =>
+        {
+            float a = alpha[c];
+            float invA = MathF.Abs(a) > 1e-9f ? 1f / a : 0f;
+            Span<float> sin = stackalloc float[256];
+            var row = x.AsSpan(c * t, t);
+            for (; row.Length > 0; row = row[Math.Min(256, row.Length)..])
+            {
+                var part = row[..Math.Min(256, row.Length)];
+                var sv = sin[..part.Length];
+                TensorPrimitives.Multiply(part, a, sv);
+                TensorPrimitives.Sin(sv, sv);
+                TensorPrimitives.Multiply(sv, sv, sv);
+                TensorPrimitives.MultiplyAdd(sv, invA, part, part);
+            }
+        });
+    }
+
+    /// <summary>
+    /// PyTorch ConvTranspose1d with padding and output padding: <c>outT = (t-1)*stride - 2*padding + kernel + outputPadding</c>.
+    /// Input [inCh, t], weight [inCh, outCh, kernel], output [outCh, outT].
+    /// </summary>
+    public static float[] ConvTranspose1dCropped(float[] x, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding, int outputPadding = 0)
+    {
+        int outT = (t - 1) * stride - 2 * padding + kernel + outputPadding;
+        var output = new float[outCh * outT];
+        Parallel.For(0, outCh, oc =>
+        {
+            int dstBase = oc * outT;
+            output.AsSpan(dstBase, outT).Fill(bias[oc]);
+
+            for (int ic = 0; ic < inCh; ic++)
+            {
+                int srcBase = ic * t;
+                int wBase = (ic * outCh + oc) * kernel;
+                for (int ti = 0; ti < t; ti++)
+                {
+                    float v = x[srcBase + ti];
+                    int outStart = ti * stride - padding;
+
+                    int kStart = outStart < 0 ? -outStart : 0;
+                    int kEnd = outStart + kernel > outT ? outT - outStart : kernel;
+                    if (kStart >= kEnd) continue;
+
+                    var wSpan = weight.AsSpan(wBase + kStart, kEnd - kStart);
+                    var dstSpan = output.AsSpan(dstBase + outStart + kStart, kEnd - kStart);
+                    TensorPrimitives.MultiplyAdd(wSpan, v, dstSpan, dstSpan);
+                }
+            }
+        });
+        return output;
     }
 
     /// <summary>weight shape [inCh, outCh, kernel] (ConvTranspose convention). pad = (kernel-stride)/2
