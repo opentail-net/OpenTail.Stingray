@@ -66,7 +66,7 @@ public sealed class ZImageParams
     public int LatentChannels { get; init; } = 16;
 
     // ── Inference defaults ────────────────────────────────────────────────
-    /// <summary>4 NFEs. Z-Image-Turbo is DMD-distilled and designed for 4-step inference.</summary>
+    /// <summary>4, for speed. The model is distilled for 8, which is a little sharper and takes nearly twice as long (compared 2026-12-22).</summary>
     public int   DefaultSteps    { get; init; } = 4;
     public float DefaultGuidance { get; init; } = 0.0f;
 }

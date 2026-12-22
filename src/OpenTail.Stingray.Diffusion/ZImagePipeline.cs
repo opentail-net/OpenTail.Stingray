@@ -165,8 +165,9 @@ public sealed class ZImagePipeline : IDisposable, IDiffusionPipeline
         int nTxt = tokenIds.Length;
 
         // ── 2. Build position IDs ─────────────────────────────────────────
-        int[] txtPosIds = ZImageRoPE.TextPosIds(nTxt);
-        int[] imgPosIds = ZImageRoPE.ImagePosIds(nTxt, patchH, patchW);
+        int paddedTxt = ZImageRoPE.PaddedLength(nTxt);
+        int[] txtPosIds = ZImageRoPE.TextPosIds(paddedTxt);
+        int[] imgPosIds = ZImageRoPE.ImagePosIds(paddedTxt + 1, patchH, patchW, ZImageRoPE.PaddedLength(nImg));
 
         // ── 3. Sample noise latent ────────────────────────────────────────
         var noiseLatent = EulerFlowScheduler.SampleNoise(_p.LatentChannels * latH * latW, seed);

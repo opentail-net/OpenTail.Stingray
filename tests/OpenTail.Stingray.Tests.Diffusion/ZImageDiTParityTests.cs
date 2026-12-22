@@ -46,7 +46,7 @@ public sealed class ZImageDiTParityTests
         void AddWeight(string name, int size)
         {
             var arr = new float[size];
-            for (int i = 0; i < size; i++) arr[i] = (float)(random.NextDouble() * 0.02 - 0.01);
+            for (int i = 0; i < size; i++) arr[i] = (float)(random.NextDouble() * 0.4 - 0.2);
             loader.Add(name, arr);
         }
 
@@ -59,6 +59,8 @@ public sealed class ZImageDiTParityTests
         AddWeight("cap_embedder.0.weight", p.CapFeatDim);
         AddWeight("cap_embedder.1.weight", dim * p.CapFeatDim);
         AddWeight("cap_embedder.1.bias", dim);
+        AddWeight("cap_pad_token", dim);
+        AddWeight("x_pad_token", dim);
         AddWeight("t_embedder.mlp.0.weight", 1024 * 256);
         AddWeight("t_embedder.mlp.0.bias", 1024);
         AddWeight("t_embedder.mlp.2.weight", p.AdalnEmbedDim * 1024);
@@ -119,5 +121,21 @@ public sealed class ZImageDiTParityTests
             Assert.True(MathF.Abs(outStep1[i] - outStep2[i]) < 1e-6f,
                 $"Mismatch between step 1 and step 2 at index {i}: {outStep1[i]} vs {outStep2[i]}");
         }
+
+        // Padding: only the real image tokens come back, and the pad tokens take part in attention.
+        int paddedTxt = ZImageRoPE.PaddedLength(nTxt), paddedImg = ZImageRoPE.PaddedLength(nImg);
+        Assert.Equal((32, 32), (paddedTxt, paddedImg));
+        var paddedTxtIds = ZImageRoPE.TextPosIds(paddedTxt);
+        var paddedImgIds = ZImageRoPE.ImagePosIds(paddedTxt + 1, 2, 2, paddedImg);
+        var padded = dit.Forward(imgPatches, paddedImgIds, txtEmbeds, paddedTxtIds, 1.0f);
+        Assert.Equal(outStep1.Length, padded.Length);
+        Assert.NotEqual(outStep1, padded);
+
+        // One instance draws pictures of different shapes and prompts: it must answer as a fresh one does.
+        var tallIds = ZImageRoPE.ImagePosIds(paddedTxt + 1, 4, 1, paddedImg);
+        var reused = dit.Forward(imgPatches, tallIds, txtEmbeds, paddedTxtIds, 1.0f);
+        using var fresh = new ZImageDiT(loader, p);
+        Assert.Equal(fresh.Forward(imgPatches, tallIds, txtEmbeds, paddedTxtIds, 1.0f), reused);
+        Assert.NotEqual(padded, reused);
     }
 }

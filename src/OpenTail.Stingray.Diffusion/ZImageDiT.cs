@@ -116,9 +116,9 @@ public sealed class ZImageDiT : IDisposable
     /// Run the S3-DiT forward pass for one denoising step.
     /// </summary>
     /// <param name="imgPatches">Noisy image patches [nImg, 64].</param>
-    /// <param name="imgPosIds">Image patch position IDs [nImg*3].</param>
+    /// <param name="imgPosIds">Position IDs of the image tokens and their padding; positions beyond nImg get the learned x_pad_token.</param>
     /// <param name="txtEmbeds">Qwen3 text hidden states [nTxt, 2560].</param>
-    /// <param name="txtPosIds">Text position IDs [nTxt*3].</param>
+    /// <param name="txtPosIds">Position IDs of the text tokens and their padding; positions beyond nTxt get the learned cap_pad_token.</param>
     /// <param name="t">Fractional timestep in [0,1].</param>
     /// <returns>Predicted velocity (packed patches) [nImg, 64].</returns>
     public float[] Forward(
@@ -126,22 +126,27 @@ public sealed class ZImageDiT : IDisposable
         float[] txtEmbeds,  int[] txtPosIds,
         float t)
     {
-        int nImg = imgPatches.Length / _p.PatchDim;
-        int nTxt = txtEmbeds.Length / _p.CapFeatDim;
+        int nImgReal = imgPatches.Length / _p.PatchDim;
+        int nTxtReal = txtEmbeds.Length / _p.CapFeatDim;
+        int nImg = imgPosIds.Length / 3;
+        int nTxt = txtPosIds.Length / 3;
         int dim  = _p.Dim;
 
         // ── 1. Embed ──────────────────────────────────────────────────────
-        var imgHid = MatQ(imgPatches, nImg, _p.PatchDim, "x_embedder.weight", "x_embedder.bias", dim);
+        var imgHid = PadTokens(MatQ(imgPatches, nImgReal, _p.PatchDim, "x_embedder.weight", "x_embedder.bias", dim), nImgReal, nImg, "x_pad_token");
         var adaln  = TimestepEmbed(t);           // [256]
 
         // ── 2. Build per-group RoPE freqs (cached: pos IDs are constant across steps) ──
+        // The combined table below is dropped here with either part: the pipeline is reused for pictures of other sizes and prompts.
         if (!ReferenceEquals(imgPosIds, _cachedImgPosIds))
         {
+            _cachedCombinedFreqs = null;
             _cachedImgFreqs  = _rope.BuildFreqs(imgPosIds, nImg);
             _cachedImgPosIds = imgPosIds;
         }
         if (!ReferenceEquals(txtPosIds, _cachedTxtPosIds))
         {
+            _cachedCombinedFreqs = null;
             _cachedTxtFreqs  = _rope.BuildFreqs(txtPosIds, nTxt);
             _cachedTxtPosIds = txtPosIds;
         }
@@ -150,7 +155,7 @@ public sealed class ZImageDiT : IDisposable
 
         // ── 3. Refine separately ──────────────────────────────────────────
         // Context refiner: 2 unmodulated blocks on text tokens with text RoPE
-        var txtHid = EmbedCap(txtEmbeds, nTxt);
+        var txtHid = PadTokens(EmbedCap(txtEmbeds, nTxtReal), nTxtReal, nTxt, "cap_pad_token");
         for (int r = 0; r < _p.NRefinerLayers; r++)
             ApplyBlock($"context_refiner.{r}", txtHid, nTxt, txtFreqs, null, false);
 
@@ -166,10 +171,7 @@ public sealed class ZImageDiT : IDisposable
         Array.Copy(txtHid, 0, x, nImg * dim, nTxt * dim);
 
         // Build combined position IDs and RoPE freqs: [imgPos, txtPos]
-        // Cache the combined freqs alongside img/txt — they change iff either input changes.
-        if (_cachedCombinedFreqs is null ||
-            !ReferenceEquals(imgPosIds, _cachedImgPosIds) ||
-            !ReferenceEquals(txtPosIds, _cachedTxtPosIds))
+        if (_cachedCombinedFreqs is null)
         {
             var combinedPos = new int[(nImg + nTxt) * 3];
             Array.Copy(imgPosIds, 0, combinedPos, 0,        nImg * 3);
@@ -200,11 +202,22 @@ public sealed class ZImageDiT : IDisposable
                 ApplyBlock($"layers.{l}", x, nTotal, freqs, adaln, true);
         }
 
-        // ── 5. Extract image portion (first nImg tokens) and apply final layer
-        var imgOut = new float[nImg * dim];
-        Array.Copy(x, 0, imgOut, 0, nImg * dim);
+        // ── 5. Extract the real image tokens (they come first) and apply final layer
+        var imgOut = new float[nImgReal * dim];
+        Array.Copy(x, 0, imgOut, 0, nImgReal * dim);
 
-        return FinalLayer(imgOut, nImg, adaln);
+        return FinalLayer(imgOut, nImgReal, adaln);
+    }
+
+    /// <summary>Extends embedded tokens to <paramref name="total"/> with a learned pad token (Z-Image pads text and image to multiples of 32).</summary>
+    private float[] PadTokens(float[] hidden, int count, int total, string padTokenName)
+    {
+        if (total == count) return hidden;
+        var pad = W(padTokenName);
+        Array.Resize(ref hidden, total * _p.Dim);
+        for (int i = count; i < total; i++)
+            pad.AsSpan(0, _p.Dim).CopyTo(hidden.AsSpan(i * _p.Dim));
+        return hidden;
     }
 
     // GPU-resident dispatch for the 30 main `layers.N` blocks (docs/094 Phase 7). Mutates `x` in
@@ -239,6 +252,7 @@ public sealed class ZImageDiT : IDisposable
             _cachedGpuRopeCos = ropeCos;
             _cachedGpuRopeSin = ropeSin;
             _cachedGpuRopeFreqsKey = freqs;
+            _residentGpuNTok = -1; // the workspace holds the old table
         }
 
         if (_residentGpuWorkspace is null || _residentGpuNTok != nTok)

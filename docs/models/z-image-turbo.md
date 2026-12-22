@@ -52,5 +52,5 @@ stingray image \
   --qwen-encoder models/Z-Image-AbliteratedV1.Q5_K_M.gguf \
   --qwen-tokenizer models/z-image-turbo/tokenizer/tokenizer.json \
   -p "A serene mountain lake at sunrise, crystal clear water, highly detailed" \
-  -W 512 -H 512 --steps 4 -o out.png
+  -W 512 -H 512 --steps 4 -o out.png   # --steps 8 is a little sharper and takes nearly twice as long
 ```

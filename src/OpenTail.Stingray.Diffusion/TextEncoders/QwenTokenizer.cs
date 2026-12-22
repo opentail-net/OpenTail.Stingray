@@ -139,7 +139,7 @@ public sealed class QwenTokenizer
     /// <summary>
     /// Encode a text prompt using the model's chat template with thinking mode enabled.
     /// If a Jinja2 template is available (from tokenizer_config.json), it is used.
-    /// Otherwise falls back to the hardcoded Qwen3 ChatML + &lt;think&gt; format.
+    /// Otherwise falls back to the hardcoded Qwen3 ChatML format.
     /// Returns token IDs (excludes the final EOS that the LLM would generate).
     /// </summary>
     public int[] EncodeWithTemplate(string prompt)
@@ -155,15 +155,11 @@ public sealed class QwenTokenizer
                 ["add_generation_prompt"] = true,
                 ["tools"]                 = null,
             });
-            // Z-Image encoder always runs in thinking mode: append <think>\n so the model
-            // produces structured reasoning that the vision head can use.
-            if (!text.Contains("<think>"))
-                text += "<think>\n";
         }
         else
         {
-            // Hardcoded Qwen3 ChatML with thinking mode
-            text = $"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n";
+            // Qwen3's template with enable_thinking=true, which adds no <think> tag (diffusers' Z-Image pipeline, stable-diffusion.cpp).
+            text = $"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n";
         }
 
         return Encode(text);

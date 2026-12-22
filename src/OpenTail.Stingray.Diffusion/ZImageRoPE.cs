@@ -124,7 +124,15 @@ public sealed class ZImageRoPE
     }
 
     /// <summary>
-    /// Build position IDs for text tokens: t = 1..nTxt, h = 0, w = 0.
+    /// Text and image tokens are each padded to a multiple of this, as in diffusers (SEQ_MULTI_OF) and stable-diffusion.cpp.
+    /// </summary>
+    public const int SequenceMultiple = 32;
+
+    /// <summary>Rounds a token count up to <see cref="SequenceMultiple"/>.</summary>
+    public static int PaddedLength(int count) => (count + SequenceMultiple - 1) / SequenceMultiple * SequenceMultiple;
+
+    /// <summary>
+    /// Build position IDs for text tokens: t = 1..nTxt, h = 0, w = 0. Padding continues the count, so pass the padded length.
     /// </summary>
     public static int[] TextPosIds(int nTxt)
     {
@@ -140,12 +148,12 @@ public sealed class ZImageRoPE
 
     /// <summary>
     /// Build position IDs for image patches: t = tOffset, h = 0..nRows-1, w = 0..nCols-1.
-    /// tOffset = nTxt + 1  (image tokens start right after text).
+    /// tOffset = padded text length + 1 (image tokens start right after text). Padding up to <paramref name="totalTokens"/> sits at (0, 0, 0).
     /// </summary>
-    public static int[] ImagePosIds(int tOffset, int nRows, int nCols)
+    public static int[] ImagePosIds(int tOffset, int nRows, int nCols, int totalTokens = 0)
     {
         int nImg = nRows * nCols;
-        var ids  = new int[nImg * 3];
+        var ids  = new int[Math.Max(nImg, totalTokens) * 3];
         for (int r = 0; r < nRows; r++)
         for (int c = 0; c < nCols; c++)
         {
