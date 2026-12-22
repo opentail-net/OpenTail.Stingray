@@ -466,9 +466,6 @@ public static class Qwen4ExpGatedResidual
             StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
     }
 
-    /// <summary>Below this many tokens a chunk's per-token stages split each token across threads instead of one thread per token.</summary>
-    private const int SmallChunkTokens = 4;
-
     private static int StoredRowBytes(DType type, int cols) => type == DType.BFloat16 ? cols * 2 : cols / 32 * 34;
 
     /// <summary>
@@ -510,12 +507,18 @@ public static class Qwen4ExpGatedResidual
         Parallel.For(0, tokens, s_parallel, t => ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc));
 
         StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
-        if (tokens < SmallChunkTokens)
+        if (tokens < s_parallel.MaxDegreeOfParallelism)
         {
-            // A few tokens (a speculative-verify block): split each token's collapse over the rows, as decode does, instead
-            // of one thread per token. Every output is the same expression in the same order either way.
-            for (int t = 0; t < tokens; t++)
-                GatedCollapse(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc);
+            // Fewer tokens than threads (verify blocks): one pass over pieces of all tokens' rows, so no thread idles. Every
+            // output is the same expression in the same order either way.
+            int piece = Math.Max(64, embedDim * tokens / (2 * s_parallel.MaxDegreeOfParallelism) + 15 & ~15);
+            int pieces = (embedDim + piece - 1) / piece;
+            Parallel.For(0, tokens * pieces, s_parallel, j =>
+            {
+                int t = j / pieces, from = (j - t * pieces) * piece;
+                GatedCollapseRange(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim),
+                    hc, embedDim, invHc, from, Math.Min(embedDim, from + piece));
+            });
         }
         else
         {
@@ -542,9 +545,13 @@ public static class Qwen4ExpGatedResidual
     /// (hc * embedDim exps per call, 80 calls per decode token); each output is computed exactly as serially.
     /// </summary>
     /// <summary><see cref="GatedCollapse"/> on the calling thread, for callers that parallelise over tokens.</summary>
-    private static void GatedCollapseSerial(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
+    private static void GatedCollapseSerial(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc) =>
+        GatedCollapseRange(xn, gate, mixed, hc, embedDim, invHc, 0, embedDim);
+
+    private static void GatedCollapseRange(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc,
+        int from, int to)
     {
-        for (int i = 0; i < embedDim; i++)
+        for (int i = from; i < to; i++)
         {
             float acc = 0f;
             for (int c = 0; c < hc; c++)

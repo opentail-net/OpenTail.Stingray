@@ -564,43 +564,59 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// </summary>
     private void GatherPleEmbedding(ReadOnlySpan<float> tokEmb, int token, Span<float> pleEmb)
     {
-        bool gatheredFromTable = false;
-
-        if (_pleHasher != null && _tensors.PerLayerTokEmbd != null && _pleHeadRows != null)
-        {
-            _seq.PleHasher!.PushToken(token);
-            _seq.PleHasher!.ComputeRowIndices(_pleHeadRows);
-
-            var info = _tensors.PerLayerTokEmbd.Value.Info;
-            long totalRows = info.Dimensions.Length > 1 ? info.Dimensions[1] : 1;
-            int pleHeadDim = _pleHeadDim;
-            int bytesPerRow = (pleHeadDim / DTypeInfo.BlockSize(info.DType)) * DTypeInfo.BytesPerBlock(info.DType);
-
-            for (int h = 0; h < _pleHeadRows.Length; h++)
-            {
-                long row = _pleHeadRows[h];
-                if (row < 0 || row >= totalRows)
-                {
-                    throw new InvalidOperationException(
-                        $"PLE head {h} computed row index {row} out of bounds [0, {totalRows}) in PerLayerTokEmbd.");
-                }
-
-                byte* rowPtr = _tensors.PerLayerTokEmbd.Value.DataPtr + row * bytesPerRow;
-                var headSlice = pleEmb.Slice(h * pleHeadDim, pleHeadDim);
-                fixed (float* pHead = headSlice)
-                {
-                    SimdKernels.DequantRow(rowPtr, pHead, pleHeadDim, info.DType);
-                }
-                _pleGatherRows++;
-                _pleGatherBytes += bytesPerRow;
-            }
-            gatheredFromTable = true;
-        }
-
-        if (!gatheredFromTable)
+        if (!PushPleRows(token, _pleHeadRows))
         {
             tokEmb.CopyTo(pleEmb);
+            return;
         }
+        AdvisePleRows(_pleHeadRows);
+        for (int h = 0; h < _pleHeadRows!.Length; h++) DequantPleRow(_pleHeadRows[h], pleEmb.Slice(h * _pleHeadDim, _pleHeadDim));
+    }
+
+    /// <summary>Advances the sequence's hasher by one token and writes its table rows, checked. False without an n-gram table.</summary>
+    private bool PushPleRows(int token, Span<long> rows)
+    {
+        if (_pleHasher == null || _tensors.PerLayerTokEmbd == null || _pleHeadRows == null) return false;
+        _seq.PleHasher!.PushToken(token);
+        _seq.PleHasher!.ComputeRowIndices(rows);
+        var dims = _tensors.PerLayerTokEmbd.Value.Info.Dimensions;
+        long totalRows = dims.Length > 1 ? dims[1] : 1;
+        for (int h = 0; h < rows.Length; h++)
+            if (rows[h] < 0 || rows[h] >= totalRows)
+                throw new InvalidOperationException(
+                    $"PLE head {h} computed row index {rows[h]} out of bounds [0, {totalRows}) in PerLayerTokEmbd.");
+        _pleGatherRows += rows.Length;
+        _pleGatherBytes += (long)rows.Length * PleRowBytes;
+        return true;
+    }
+
+    private int PleRowBytes
+    {
+        get
+        {
+            var type = _tensors.PerLayerTokEmbd!.Value.Info.DType;
+            return _pleHeadDim / DTypeInfo.BlockSize(type) * DTypeInfo.BytesPerBlock(type);
+        }
+    }
+
+    /// <summary>
+    /// Asks the OS for all these table rows in one request. The table is gigabytes, memory-mapped and read at scattered
+    /// rows, so on new text most rows come from disk, and touching them in turn waits for each one. Measured 2026-12-22 on
+    /// random rows of a 13 GiB table: 64 rows 1.3 ms against 25.9 ms in turn (8.4 ms from 12 threads); 1,136 rows 13 against 443 ms.
+    /// </summary>
+    private void AdvisePleRows(ReadOnlySpan<long> rows)
+    {
+        byte* table = _tensors.PerLayerTokEmbd!.Value.DataPtr;
+        int bytes = PleRowBytes;
+        var regions = new List<(nint Ptr, long Bytes)>(rows.Length);
+        foreach (long row in rows) regions.Add(((nint)(table + row * bytes), bytes));
+        MmapPrefault.TryAdvise(regions);
+    }
+
+    private void DequantPleRow(long row, Span<float> output)
+    {
+        var table = _tensors.PerLayerTokEmbd!.Value;
+        fixed (float* p = output) SimdKernels.DequantRow(table.DataPtr + row * PleRowBytes, p, _pleHeadDim, table.Info.DType);
     }
 
     /// <summary>The rest of a PLE step for one token, given its key and value projections: gate, conv, residual (_resHc).</summary>
@@ -1979,7 +1995,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             float* qkvP = pQkv + qkv0, headP = pHead, postP = pPost, wP = pW, qTP = pqT, kTP = pkT, vTP = pvT;
             // A speculative-verify block (a few tokens) runs on this thread, as decode does: a parallel hand-off per layer
             // costs more than the work. The per-token arithmetic is the same either way.
-            if (n < SmallChunkSerialTokens) for (int t = 0; t < n; t++) PrepToken(t);
+            // Several requests with enough tokens in all do pay for it (three pairs, 2026-12-22: 275 against 359 ms per run).
+            if (n < SmallChunkSerialTokens && total < SmallChunkSerialTokens) for (int t = 0; t < n; t++) PrepToken(t);
             else Parallel.For(0, n, s_moeParallel, PrepToken);
 
             void PrepToken(int t)
@@ -2165,17 +2182,28 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 // whole chunk (MultiTokenMatVec, as MatVec per token), so the 21 MB of PLE weights are read once per
                 // chunk instead of once per token. Gate, conv and residual stay per token, in order.
                 float[] pleEmbAll = ChunkBuf(SlotPleEmb, n * E), keyAll = ChunkBuf(SlotPleKey, n * H), valAll = ChunkBuf(SlotPleVal, n * E);
+                // Every token's rows are found first, so they can be asked for together (AdvisePleRows).
+                int pleHeads = _pleHeadRows?.Length ?? 0;
+                long[] pleRows = new long[n * pleHeads];
+                bool pleTable = false;
                 foreach (var segment in segments)
                 {
                     _seq = segment.State;
                     for (int i = 0; i < segment.Count; i++)
                     {
                         int t = segment.Row + i;
-                        GatherPleEmbedding(emb.AsSpan(t * E, E), tokens[offset + t], pleEmbAll.AsSpan(t * E, E));
+                        pleTable = PushPleRows(tokens[offset + t], pleRows.AsSpan(t * pleHeads, pleHeads));
                         if (segment.Cap is { } capH && i < segment.Count - 1 && i % capH.Stride == 0)
                             capH.Hasher[i / capH.Stride] = _seq.PleHasher?.Clone();
                     }
                 }
+                if (pleTable)
+                {
+                    AdvisePleRows(pleRows);
+                    for (int r = 0; r < pleRows.Length; r++)
+                        DequantPleRow(pleRows[r], pleEmbAll.AsSpan(r / pleHeads * E + r % pleHeads * _pleHeadDim, _pleHeadDim));
+                }
+                else emb.AsSpan(0, n * E).CopyTo(pleEmbAll);
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
                 DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw));
                 DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw));

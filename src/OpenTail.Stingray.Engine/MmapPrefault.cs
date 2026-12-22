@@ -133,7 +133,7 @@ internal static unsafe partial class MmapPrefault
 
     /// <summary>Best-effort OS read-ahead hint. Wrapped so a P/Invoke failure (missing
     /// symbol, unsupported platform) never derails the guaranteed stride read.</summary>
-    private static void TryAdvise(List<(nint Ptr, long Bytes)> regions)
+    internal static void TryAdvise(List<(nint Ptr, long Bytes)> regions)
     {
         try
         {

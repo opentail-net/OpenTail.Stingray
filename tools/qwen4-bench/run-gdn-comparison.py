@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--speculative", action="store_true", help="Compare automatic Stingray drafting with tuned llama.cpp speculation")
     parser.add_argument("--blocks-ab", action="store_true", help="Alternate one shared block for all requests with the earlier per-request form")
     parser.add_argument("--skip-llama", action="store_true")
+    parser.add_argument("--tokens", type=int, default=64, help="Tokens written per request")
+    parser.add_argument("--rounds", type=int, help="Rounds per server (default 2 for alternated variants, else 3)")
     args = parser.parse_args()
     for path in (args.stingray, args.llama, args.model):
         if not path.is_file():
@@ -74,7 +76,8 @@ def main():
                         raise TimeoutError(f"{name} startup timed out")
                     print(name, flush=True)
                     subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("compare-concurrent.py")), url,
-                                    "--rounds", "2" if (args.ab or args.moe_ab or args.blocks_ab) and name != "llama" else "3"], check=True)
+                                    "--tokens", str(args.tokens), "--rounds",
+                                    str(args.rounds or (2 if (args.ab or args.moe_ab or args.blocks_ab) and name != "llama" else 3))], check=True)
                 except Exception:
                     log.flush()
                     print(log_path.read_text(encoding="utf-8", errors="replace")[-6000:], file=sys.stderr)

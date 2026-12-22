@@ -380,6 +380,24 @@ and the logits after 14 steps are bit-identical to each alone), 23 existing batc
 
 Not measured: three or four requests over HTTP, long contexts, first-token latency.
 
+- [x] **B19. Where the rest of the parallel time went (2026-12-22).** A probe of two requests: a step took 211 to 236 ms, of which
+  drafting was 18 ms, so sharing the drafting would gain little. PLE took 17.6 ms a step on new text and about 2.7 ms on text already read:
+  its table (13.1 GiB, memory-mapped, 16 scattered rows per token) was read from disk one row at a time.
+  - All rows of a block are now requested in one `PrefetchVirtualMemory` call (`posix_madvise` on Linux, not run here). Random cold
+    rows on this machine: 64 rows 1.3 ms, against 25.9 one at a time and 8.4 from 12 threads; 1,136 rows 13, against 443 and 128 ms.
+  - Small blocks split the HC collapse over all tokens' rows, and GDN prep over tokens when the requests together have four or more.
+    Three interleaved pairs: HC mix 1,407 against 1,549 ms, GDN prep 275 against 359 ms per run of about 12 s. Same output hash.
+
+| Two requests, 200 tokens each, `--speculative --tokens 200 --rounds 2` | Round wall times | Median |
+|---|---|---|
+| Stingray before | 27.678, 26.909, 25.947, 25.887 s | 26.43 s |
+| llama.cpp tuned, same session | 22.323, 23.025, 22.013, 22.361 s | 22.34 s |
+| Stingray after | 27.159, 24.543, 23.669, 23.393 s | 24.11 s |
+| llama.cpp tuned, same session | 22.594, 23.023, 22.289, 22.635 s | 22.61 s |
+
+About 18% behind before, about 7% after. Stingray's answer hashes are the same before and after. The before and after builds ran in
+separate sessions, and a file search overlapped part of the later one.
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).
@@ -408,7 +426,8 @@ Not measured: three or four requests over HTTP, long contexts, first-token laten
   the per-token matvec; if it cannot, drop it).
 - [ ] D2 Shared expert (0.9-1.0 against 0.62): check it uses the multi-token path with the chunk's full token count.
 - [ ] D3 HC mix (2.9 against ~2): profile which of down, inject, collapse dominates at 620 tokens.
-- [ ] D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token.
+- [ ] D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token. Probably the disk waits removed
+  in B19; still to be timed at 8k.
 
 ## E. Decode internals (each bit-identical)
 
