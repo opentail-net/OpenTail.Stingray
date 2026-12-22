@@ -18,6 +18,10 @@ stingray embed -m <model> -f lines.txt -o vectors.json     # one text per line, 
 - The vectors are length-normalised by default (`--no-norm` turns that off).
 - `-d 512` shortens the vector (Matryoshka-style models such as Qwen3-Embedding support it).
 - `--pooling mean|cls|last` overrides the model's own choice, which is the right default.
+- **Qwen3-Embedding wants an instruction in front of a question**, and none in front of a document:
+  `Instruct: Given a web search query, retrieve relevant passages that answer the query`, a new line, then `Query:` and the question. Without it the
+  right passage came first for 19 of 40 test questions instead of 26. Add it yourself with `stingray embed` and `/v1/embeddings`; collections (below)
+  do it for you.
 - On the reference machine one short text takes about 0.3 s (1024 dimensions).
 
 ## Reranking
@@ -42,6 +46,10 @@ Checked against independent references (see [STATUS.md](../STATUS.md)):
   the others raw values, so compare scores only within one model. An embedding model given to `rerank` compares vectors instead.
 - **CLIP:** image and text embeddings in one space, for searching images by text (library API).
 
+**Which pair to pick:** on 40 questions over this repository's own documents, Qwen3-Reranker put the right passage first for 34 and bge-reranker-v2-m3
+for 30. Qwen3-Embedding was slightly ahead of bge-m3 (26 against 22). The Qwen3 pair takes about 2.5 times as long: about 1.0 s against 0.4 s for each
+passage reranked. The [plan](../3-product-and-runtime/2026-12-22-qwen3-search-models-plan.md) has the full table and its limits.
+
 The CLI takes a model directory or GGUF as shown in the examples above; the model each command
 accepts is in `stingray embed --help` and `stingray rerank --help`.
 
@@ -50,9 +58,22 @@ accepts is in `stingray embed --help` and `stingray rerank --help`.
 `POST /v1/embeddings` (OpenAI format) and `POST /v1/rerank` (Cohere format). See the
 [serving guide](serve-an-api.md).
 
+### Let the server keep the documents
+
+Collections split, embed, store and search documents for you. Set `STINGRAY_EMBEDDING_MODEL`, and `STINGRAY_RERANK_MODEL` for a better order; the files
+go in `STINGRAY_COLLECTIONS_DIR`, or in `_collections` beside the chat model.
+
+```bash
+curl http://127.0.0.1:8080/v1/collections/manuals/documents -H "Content-Type: application/json" \
+     -d '{"documents":[{"name":"printer.md","text":"..."}]}'
+curl http://127.0.0.1:8080/v1/collections/manuals/query -H "Content-Type: application/json" \
+     -d '{"query":"how do I change the toner?","top_n":3}'
+```
+
+Add `"stingray_collection": "manuals"` to a `/v1/chat/completions` request and the model answers from those documents.
+
 ## Limits
 
-- Stingray gives you the vectors and the scores. **It does not include a vector database.** Store
-  and search the vectors with your own code or store.
+- Collections are for modest amounts of text: every search reads the whole collection. For more, keep the vectors in your own store.
 - Use the same model for the documents and the query. Vectors from different models are not
   comparable.

@@ -84,11 +84,17 @@ Each sentence is a separate call to the speech engine, so the speaker must not d
 
 Talk, stop talking, and hear the answer, with no button and no file to upload. Needs 0.3 and section 4 first.
 
-- [ ] 5.1 Notice when someone starts and stops talking, with the Silero VAD already in the engine. The length of silence that ends a turn is a setting.
-- [ ] 5.2 One connection that takes microphone sound in and sends speech out (a WebSocket route). Check the OpenAI Realtime message format in its
-  documentation first and follow it where it fits, so existing clients can connect.
-- [ ] 5.3 Talking over the answer stops it: Qwen4 stops writing and the voice stops.
-- [ ] 5.4 A small page served by Stingray to try it from a browser: microphone, transcript, answer.
+- [x] 5.1 Notice when someone starts and stops talking, with the Silero VAD already in the engine. The length of silence that ends a turn is a setting.
+- [x] 5.2 One connection that takes microphone sound in and sends speech out (a WebSocket route). Check the OpenAI Realtime message format in its
+  documentation first and follow it where it fits, so existing clients can connect. `/v1/realtime`; no OpenAI client has been tried yet.
+- [x] 5.3 Talking over the answer stops it: Qwen4 stops writing and the voice stops.
+- [x] 5.4 A small page served by Stingray to try it from a browser: microphone, transcript, answer.
+
+Checked 2026-12-22 (`RealtimeVoiceTests`; and `/voice` in headless Chrome with a recording as the microphone, Silero, Parakeet v3 and Kokoro real,
+SmolLM2 1.7B in place of Qwen4, 6 threads, PC in use, one run): both questions were heard, talking over the first answer dropped it, and the second
+was spoken in full. From the end of the question to its transcript 1.0 s; to the first sound **8.5 s**, most of it Kokoro making a 5 s first
+sentence (section 1). Not checked: Qwen4, loudspeakers with echo, a person's voice, other browsers.
+
 - [ ] 5.5 Measure from the end of speech to the first sound, five questions, and write it here. Done when it holds a five-turn conversation by ear.
 
 This replaces the unscheduled idea in the [levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), section K.

@@ -331,6 +331,16 @@ public sealed class CollectionEndpointTests : IDisposable
     }
 
     /// <summary>A bag of letters, unit length: documents that share words share letters, which is enough for a fake.</summary>
+    [Theory]
+    [InlineData("Qwen3-Embedding-0.6B-Q8_0.gguf", "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:cats")]
+    [InlineData("bge-m3-Q8_0.gguf", "cats")]
+    public async Task AQuestion_GetsTheInstructionItsModelExpects(string model, string expected)
+    {
+        var encoders = new FakeCollectionEncoders(model);
+        await ((ICollectionEncoders)encoders).EmbedQueryAsync("cats", default);
+        Assert.Equal([expected], encoders.LastTexts);
+    }
+
     internal sealed class FakeCollectionEncoders(string modelFile = "fake-embed.gguf", bool reranker = true) : ICollectionEncoders
     {
         public CollectionEncoderIdentity? EmbeddingIdentity { get; init; } = new(modelFile, 4321);
@@ -341,10 +351,13 @@ public sealed class CollectionEndpointTests : IDisposable
 
         public int EmbedCalls { get; private set; }
 
+        public IReadOnlyList<string> LastTexts { get; private set; } = [];
+
         public Task<float[][]> EmbedAsync(IReadOnlyList<string> texts, CancellationToken ct)
         {
             if (Unavailable) throw new CollectionEncoderException("the fake embedder is down");
             EmbedCalls++;
+            LastTexts = texts;
             return Task.FromResult(texts.Select(Histogram).ToArray());
         }
 

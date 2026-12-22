@@ -117,6 +117,12 @@ re-reading it. Needs batching mode: `STINGRAY_MAX_BATCH=2` and a prefix cache la
 Measured 2026-12-12, 8,204-token document: saving took 168 s (the one-off read) and wrote 455 MB. A question then took
 5.0 s instead of 193 s; after a server restart, 10.3 s instead of 162 s, with the same answer text as a cold run.
 
+## Answers from your documents
+
+For the passages Qwen4 answers from, use Qwen3-Embedding 0.6B with Qwen3-Reranker 0.6B (0.64 GB each). In a comparison with the bge pair on 40 questions
+(2026-12-22, without Qwen4 itself) they found the right passage more often, at about 2.5 times the time. Set `STINGRAY_EMBEDDING_MODEL` and
+`STINGRAY_RERANK_MODEL`, then use [collections](../guides/search-embeddings-rerank.md#let-the-server-keep-the-documents).
+
 ## Server tools (MCP)
 
 The server can run tools itself. Point `STINGRAY_MCP_CONFIG` at a JSON file in the common MCP client shape (the

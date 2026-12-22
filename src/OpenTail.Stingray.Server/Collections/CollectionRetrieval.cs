@@ -35,7 +35,7 @@ public static class CollectionRetrieval
             ?? throw new CollectionEncoderException(CollectionEndpoints.NoEmbeddingMessage);
         CollectionStore.CheckModel(file.Header, identity, file.Header.Dimensions);
 
-        float[] queryVector = (await encoders.EmbedAsync([query], ct))[0];
+        float[] queryVector = await encoders.EmbedQueryAsync(query, ct);
         if (queryVector.Length != file.Header.Dimensions)
             throw new CollectionConflictException(
                 $"The query embeds to {queryVector.Length} dimensions; collection '{name}' has {file.Header.Dimensions}.");

@@ -12,6 +12,7 @@ the options that matter, and the limits. For the overview of everything Stingray
 | Get JSON out of a model, or let it call my functions | [structured-output-and-tools.md](structured-output-and-tools.md) |
 | Turn text into speech, or transcribe audio | [speech.md](speech.md) |
 | Search by meaning (embeddings and reranking) | [search-embeddings-rerank.md](search-embeddings-rerank.md) |
+| Talk with a model and hear it answer | [voice-chat.md](voice-chat.md) |
 | Generate images or short video | [images-and-video.md](images-and-video.md) |
 | Serve all of this to OpenAI, Anthropic or Cohere clients | [serve-an-api.md](serve-an-api.md) |
 | Use models already on my disk (any GGUF folder, Ollama, Hugging Face downloads) | [using-models-you-already-have.md](using-models-you-already-have.md) |

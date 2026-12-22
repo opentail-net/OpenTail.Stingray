@@ -19,6 +19,7 @@ public static class OpenAiAudioEndpoints
     {
         // 0. Voice round trip (plan 3.2): WAV in, transcript, chat reply and spoken WAV out.
         app.MapPost("/v1/audio/chat", AudioChatEndpoints.HandleAsync).WithConcurrencyLimit();
+        RealtimeEndpoints.Map(app);
 
         // 1. Text-to-Speech (TTS) Endpoint
         app.MapPost("/v1/audio/speech", async (HttpContext ctx) =>

@@ -1,0 +1,486 @@
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Threading.Channels;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Server.Endpoints;
+
+namespace OpenTail.Stingray.Server.Voice;
+
+/// <summary>
+/// One live voice conversation over a WebSocket, in the message format of the OpenAI Realtime API (the parts in docs/guides/voice-chat.md): microphone
+/// sound comes in, the detector finds the turns, each turn is transcribed and answered by the chat model, and the answer goes out sentence by sentence.
+/// Talking over an answer stops it. The conversation lives as long as the connection.
+/// </summary>
+internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider services, Func<float[], float>? detector, CancellationToken closed)
+{
+    /// <summary>The instructions until the client sends its own: an answer that is heard should not be written like a page.</summary>
+    internal const string DefaultInstructions = "Your answers are spoken aloud. Answer in short, plain sentences, without lists, headings, markup or emoji.";
+
+    private const int LongestMessage = 20 * 1024 * 1024;
+
+    private readonly IVoiceEngines _voices = services.GetRequiredService<IVoiceEngines>();
+    private readonly SpeechTurnDetector? _turns = detector is null ? null : new SpeechTurnDetector(detector);
+    private readonly SemaphoreSlim _sending = new(1, 1);
+    private readonly List<VoiceExchange> _said = [];
+    private readonly List<float> _manual = []; // sound collected while turn detection is off
+    private readonly object _lock = new();
+
+    private string _instructions = DefaultInstructions, _voice = AudioChatEndpoints.Voice;
+    private bool _detecting = detector is not null, _answerTurns = true, _interruptible = true;
+    private string? _question;                 // asked, not answered yet
+    private Task _work = Task.CompletedTask;   // turns run one after the other
+    private CancellationTokenSource? _answering;
+    private Spoken? _last;
+
+    /// <summary>The latest answer: each sentence sent and where it starts, so it can be cut to what was heard.</summary>
+    private sealed class Spoken(string item)
+    {
+        public readonly string Item = item;
+        public readonly List<(string Text, double StartMs)> Sentences = [];
+        public double Ms, HeardMs = double.MaxValue;
+        public string Heard => string.Join(' ', Sentences.Where(s => s.StartMs < HeardMs).Select(s => s.Text));
+    }
+
+    public async Task RunAsync()
+    {
+        await SendAsync("session.created", new() { ["session"] = Describe() });
+        var buffer = new byte[64 * 1024];
+        using var message = new MemoryStream();
+        try
+        {
+            while (socket.State == WebSocketState.Open)
+            {
+                message.SetLength(0);
+                ValueWebSocketReceiveResult part;
+                do
+                {
+                    part = await socket.ReceiveAsync(buffer.AsMemory(), closed);
+                    if (part.MessageType == WebSocketMessageType.Close) return;
+                    message.Write(buffer, 0, part.Count);
+                    if (message.Length > LongestMessage)
+                    {
+                        await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "message too big", closed);
+                        return;
+                    }
+                } while (!part.EndOfMessage);
+
+                string? id = null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+                    id = Text(doc.RootElement, "event_id");
+                    await HandleAsync(doc.RootElement);
+                }
+                catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException or InvalidOperationException)
+                {
+                    await ErrorAsync("invalid_request_error", ex.Message, id);
+                }
+            }
+        }
+        catch (Exception ex) when (Left(ex)) { } // the client left
+        finally
+        {
+            Interrupt();
+            await _work;
+        }
+    }
+
+    private async Task HandleAsync(JsonElement e)
+    {
+        switch (Text(e, "type"))
+        {
+            case "session.update":
+                Update(e.GetProperty("session"));
+                await SendAsync("session.updated", new() { ["session"] = Describe() });
+                break;
+            case "input_audio_buffer.append":
+                await ListenAsync(Samples(e.GetProperty("audio").GetString() ?? ""));
+                break;
+            case "input_audio_buffer.clear":
+                _manual.Clear();
+                _turns?.Clear();
+                await SendAsync("input_audio_buffer.cleared", []);
+                break;
+            case "input_audio_buffer.commit":
+                if (_detecting) throw new InvalidDataException("Turn detection commits the sound itself; set turn_detection to null to do it yourself.");
+                if (_manual.Count == 0) throw new InvalidDataException("The input audio buffer is empty.");
+                float[] sound = [.. _manual];
+                _manual.Clear();
+                await HeardAsync(sound, NewId("item"), answer: false);
+                break;
+            case "conversation.item.create":
+                var item = e.GetProperty("item");
+                if (Text(item, "type") != "message" || Text(item, "role") != "user")
+                    throw new InvalidDataException("Only user messages can be added.");
+                string typed = string.Join(' ', item.GetProperty("content").EnumerateArray().Where(c => Text(c, "type") == "input_text").Select(c => Text(c, "text"))).Trim();
+                if (typed.Length == 0) throw new InvalidDataException("The message has no input_text.");
+                lock (_lock) _question = Join(_question, typed);
+                await ItemAsync(NewId("item"), new JsonObject { ["type"] = "input_text", ["text"] = typed });
+                break;
+            case "response.create":
+                Enqueue(AnswerAsync);
+                break;
+            case "response.cancel":
+                Interrupt();
+                break;
+            case "conversation.item.truncate":
+                Cut(e.GetProperty("item_id").GetString()!, e.GetProperty("audio_end_ms").GetDouble());
+                break;
+            case var other:
+                throw new InvalidDataException($"The event type '{other}' is not supported.");
+        }
+    }
+
+    // ---- listening -------------------------------------------------------------------------------------------------------------------------
+
+    private async Task ListenAsync(float[] samples)
+    {
+        if (!_detecting)
+        {
+            if (_manual.Count + samples.Length > SpeechTurnDetector.LongestTurnMs * (SpeechTurnDetector.Rate / 1000))
+                throw new InvalidDataException("The input audio buffer is full; commit or clear it.");
+            _manual.AddRange(samples);
+            return;
+        }
+        foreach (var turn in _turns!.Push(samples))
+        {
+            if (turn.Audio is null)
+            {
+                _item = NewId("item");
+                if (_interruptible) Interrupt();
+                await SendAsync("input_audio_buffer.speech_started", new() { ["item_id"] = _item, ["audio_start_ms"] = turn.AtMs });
+                continue;
+            }
+            await SendAsync("input_audio_buffer.speech_stopped", new() { ["item_id"] = _item, ["audio_end_ms"] = turn.AtMs });
+            await HeardAsync(turn.Audio, _item, _answerTurns);
+        }
+    }
+
+    private string _item = "";
+
+    /// <summary>A finished turn: transcribed after the turns before it, then answered.</summary>
+    private async Task HeardAsync(float[] sound, string item, bool answer)
+    {
+        await SendAsync("input_audio_buffer.committed", new() { ["item_id"] = item });
+        Enqueue(async () =>
+        {
+            string words = AudioChatEndpoints.HasSound(sound) ? _voices.Transcribe(sound, SpeechTurnDetector.Rate) : "";
+            if (!AudioChatEndpoints.HasSpeech(words)) words = "";
+            await ItemAsync(item, new JsonObject { ["type"] = "input_audio", ["transcript"] = words });
+            await SendAsync("conversation.item.input_audio_transcription.completed",
+                new() { ["item_id"] = item, ["content_index"] = 0, ["transcript"] = words });
+            if (words.Length == 0) return;
+            lock (_lock) _question = Join(_question, words);
+            // Someone who has started talking again is not finished: what they say next is added to this question.
+            if (answer && !(_interruptible && _turns!.Speaking)) await AnswerAsync();
+        });
+    }
+
+    // ---- answering -------------------------------------------------------------------------------------------------------------------------
+
+    private void Enqueue(Func<Task> turn)
+    {
+        lock (_lock) _work = After(_work, turn);
+
+        async Task After(Task before, Func<Task> next)
+        {
+            await before;
+            await Task.Yield();
+            if (closed.IsCancellationRequested) return;
+            try { await Task.Run(next); }
+            catch (Exception ex) when (Left(ex)) { }
+            catch (Exception ex) when (ex is TranscriptionModelUnavailableException or SpeechModelUnavailableException)
+            {
+                await ErrorAsync("model_not_installed", ex.Message, null);
+            }
+            catch (Exception ex)
+            {
+                services.GetService<ILoggerFactory>()?.CreateLogger<RealtimeVoiceSession>().LogError(ex, "A voice turn failed.");
+                await ErrorAsync("server_error", "The turn failed; the server log says why.", null);
+            }
+        }
+    }
+
+    private void Interrupt()
+    {
+        lock (_lock) _answering?.Cancel();
+    }
+
+    private async Task AnswerAsync()
+    {
+        string? question;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(closed);
+        lock (_lock)
+        {
+            question = _question;
+            if (question is null) { _ = ErrorAsync("invalid_request_error", "There is nothing to answer yet.", null); return; }
+            _answering = stop;
+        }
+        string response = NewId("resp"), item = NewId("item");
+        var spoken = new Spoken(item);
+        string status = "completed";
+        JsonObject Where() => new() { ["response_id"] = response, ["item_id"] = item, ["output_index"] = 0, ["content_index"] = 0 };
+        JsonObject Item(string state) => new()
+        {
+            ["id"] = item, ["object"] = "realtime.item", ["type"] = "message", ["role"] = "assistant", ["status"] = state,
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "output_audio", ["transcript"] = spoken.Heard }),
+        };
+        JsonObject Response(string state) => new()
+        {
+            ["id"] = response, ["object"] = "realtime.response", ["status"] = state,
+            ["status_details"] = state == "cancelled" ? new JsonObject { ["type"] = "cancelled", ["reason"] = "turn_detected" } : null,
+            ["output"] = state == "in_progress" ? new JsonArray() : new JsonArray(Item(state == "completed" ? "completed" : "incomplete")),
+        };
+        try
+        {
+            await SendAsync("response.created", new() { ["response"] = Response("in_progress") });
+            await SendAsync("response.output_item.added", new() { ["response_id"] = response, ["output_index"] = 0, ["item"] = Item("in_progress") });
+            var added = Where();
+            added["part"] = new JsonObject { ["type"] = "audio", ["transcript"] = "" };
+            await SendAsync("response.content_part.added", added);
+            try
+            {
+                lock (_lock) _last = spoken;
+                await foreach (string sentence in SentencesAsync(question, stop.Token))
+                {
+                    var clip = _voices.Speak(sentence, _voice);
+                    stop.Token.ThrowIfCancellationRequested(); // the voice cannot stop inside a sentence, so one that is no longer wanted is dropped here
+                    lock (_lock)
+                    {
+                        spoken.Sentences.Add((sentence, spoken.Ms));
+                        spoken.Ms += clip.Seconds * 1000;
+                    }
+                    var words = Where();
+                    words["delta"] = spoken.Sentences.Count == 1 ? sentence : " " + sentence;
+                    await SendAsync("response.output_audio_transcript.delta", words);
+                    foreach (string piece in Pcm(clip.Wav))
+                    {
+                        stop.Token.ThrowIfCancellationRequested();
+                        var sound = Where();
+                        sound["delta"] = piece;
+                        await SendAsync("response.output_audio.delta", sound);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (!closed.IsCancellationRequested) { status = "cancelled"; }
+            catch (Exception) { status = "failed"; throw; }
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _answering = null;
+                if (spoken.Sentences.Count > 0)
+                {
+                    _said.Add(new VoiceExchange(question, spoken.Heard));
+                    VoiceConversations.Trim(_said);
+                    _question = null;
+                }
+                else if (status == "completed") _question = null; // an empty answer; asking again would give another
+                // Otherwise nothing was said yet: the question stays, and what comes next is added to it.
+            }
+            if (!closed.IsCancellationRequested)
+            {
+                await SendAsync("response.output_audio.done", Where());
+                var words = Where();
+                words["transcript"] = spoken.Heard;
+                await SendAsync("response.output_audio_transcript.done", words);
+                await SendAsync("response.output_item.done", new() { ["response_id"] = response, ["output_index"] = 0, ["item"] = Item(status == "completed" ? "completed" : "incomplete") });
+                await SendAsync("response.done", new() { ["response"] = Response(status) });
+            }
+        }
+    }
+
+    /// <summary>The chat model's answer, sentence by sentence, through the same path as <c>/v1/chat/completions</c>.</summary>
+    private async IAsyncEnumerable<string> SentencesAsync(string question, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var gate = services.GetRequiredService<RequestConcurrencyGate>();
+        if (!gate.TryEnter()) throw new InvalidOperationException("The inference queue is full.");
+        try
+        {
+            VoiceExchange[] before;
+            lock (_lock) before = [.. _said];
+            var channel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+            var tap = new SentenceTap(channel.Writer);
+            var http = new DefaultHttpContext { RequestServices = services, RequestAborted = ct };
+            http.Response.Body = tap;
+            var request = AudioChatEndpoints.BuildChatRequest(question, stream: true, before, _instructions);
+            var chat = Task.Run(async () =>
+            {
+                try
+                {
+                    await OpenAiEndpoints.ExecuteChatAsync(http, request, services.GetRequiredService<IInferenceService>(),
+                        services.GetRequiredService<ServerMetrics>(), services.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>());
+                }
+                finally { tap.Complete(); }
+            }, CancellationToken.None);
+            try
+            {
+                await foreach (string sentence in channel.Reader.ReadAllAsync(ct)) yield return sentence;
+            }
+            finally
+            {
+                try { await chat; } // the model has stopped before the next turn starts
+                catch (OperationCanceledException) { }
+            }
+            ct.ThrowIfCancellationRequested();
+            if (http.Response.StatusCode != StatusCodes.Status200OK) throw new InvalidOperationException($"The chat model refused the turn ({http.Response.StatusCode}).");
+        }
+        finally { gate.Exit(); }
+    }
+
+    /// <summary>The client stopped playing here: the rest was never heard, so it is not part of the conversation.</summary>
+    private void Cut(string item, double heardMs)
+    {
+        lock (_lock)
+        {
+            if (_last is not { } last || last.Item != item) return;
+            last.HeardMs = heardMs;
+            if (_answering is null && _said.Count > 0) _said[^1] = _said[^1] with { Answer = last.Heard };
+        }
+    }
+
+    // ---- the session -----------------------------------------------------------------------------------------------------------------------
+
+    private void Update(JsonElement session)
+    {
+        if (Text(session, "instructions") is { } instructions) _instructions = instructions;
+        if (!session.TryGetProperty("audio", out var audio)) return;
+        if (audio.TryGetProperty("output", out var output))
+        {
+            CheckFormat(output);
+            if (Text(output, "voice") is { } voice)
+                _voice = Regex.IsMatch(voice, "^[a-z0-9_]{1,40}$") ? voice : throw new InvalidDataException($"'{voice}' is not a voice name.");
+        }
+        if (!audio.TryGetProperty("input", out var input)) return;
+        CheckFormat(input);
+        if (!input.TryGetProperty("turn_detection", out var detection)) return;
+        if (detection.ValueKind == JsonValueKind.Null)
+        {
+            _detecting = false;
+            return;
+        }
+        if (Text(detection, "type") is { } type && type != "server_vad") throw new InvalidDataException($"The turn detection '{type}' is not supported; use server_vad.");
+        if (_turns is null) throw new InvalidDataException(NoDetector);
+        var now = _turns.Settings;
+        _turns.Settings = new TurnSettings(
+            Math.Clamp(Number(detection, "threshold", now.Threshold), 0.05f, 0.99f),
+            (int)Math.Clamp(Number(detection, "prefix_padding_ms", now.PrefixMs), 0, 2000),
+            (int)Math.Clamp(Number(detection, "silence_duration_ms", now.SilenceMs), 100, 5000));
+        if (detection.TryGetProperty("create_response", out var create)) _answerTurns = create.GetBoolean();
+        if (detection.TryGetProperty("interrupt_response", out var interrupt)) _interruptible = interrupt.GetBoolean();
+        _detecting = true;
+    }
+
+    internal const string NoDetector = "Turn detection needs the Silero voice detector (silero_vad.onnx). Put it in the models folder or set STINGRAY_SILERO_VAD_PATH.";
+
+    private static void CheckFormat(JsonElement side)
+    {
+        if (side.TryGetProperty("format", out var format)
+            && (Text(format, "type") is not (null or "audio/pcm") || Number(format, "rate", SpeechTurnDetector.Rate) != SpeechTurnDetector.Rate))
+            throw new InvalidDataException("Only audio/pcm at 24000 Hz is supported.");
+    }
+
+    private JsonObject Describe()
+    {
+        static JsonObject Format() => new() { ["type"] = "audio/pcm", ["rate"] = SpeechTurnDetector.Rate };
+        var settings = _turns?.Settings ?? default;
+        return new()
+        {
+            ["type"] = "realtime",
+            ["object"] = "realtime.session",
+            ["instructions"] = _instructions,
+            ["audio"] = new JsonObject
+            {
+                ["input"] = new JsonObject
+                {
+                    ["format"] = Format(),
+                    ["turn_detection"] = !_detecting ? null : new JsonObject
+                    {
+                        ["type"] = "server_vad", ["threshold"] = settings.Threshold, ["prefix_padding_ms"] = settings.PrefixMs,
+                        ["silence_duration_ms"] = settings.SilenceMs, ["create_response"] = _answerTurns, ["interrupt_response"] = _interruptible,
+                    },
+                },
+                ["output"] = new JsonObject { ["format"] = Format(), ["voice"] = _voice },
+            },
+        };
+    }
+
+    // ---- messages --------------------------------------------------------------------------------------------------------------------------
+
+    private async Task ItemAsync(string id, JsonObject content)
+    {
+        foreach (string type in new[] { "conversation.item.added", "conversation.item.done" })
+            await SendAsync(type, new()
+            {
+                ["item"] = new JsonObject
+                {
+                    ["id"] = id, ["object"] = "realtime.item", ["type"] = "message", ["role"] = "user", ["status"] = "completed",
+                    ["content"] = new JsonArray(content.DeepClone()),
+                },
+            });
+    }
+
+    private Task ErrorAsync(string type, string message, string? clientEvent) =>
+        SendAsync("error", new() { ["error"] = new JsonObject { ["type"] = type, ["code"] = null, ["message"] = message, ["param"] = null, ["event_id"] = clientEvent } });
+
+    private async Task SendAsync(string type, JsonObject body)
+    {
+        body["type"] = type;
+        body["event_id"] = NewId("event");
+        byte[] bytes = Encoding.UTF8.GetBytes(body.ToJsonString());
+        try
+        {
+            await _sending.WaitAsync(closed);
+            try
+            {
+                if (socket.State == WebSocketState.Open) await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, closed);
+            }
+            finally { _sending.Release(); }
+        }
+        catch (Exception ex) when (Left(ex)) { } // the client left; the receive loop ends the session
+    }
+
+    private static bool Left(Exception ex) => ex is WebSocketException or OperationCanceledException or IOException or ObjectDisposedException;
+
+    private static string NewId(string kind) => kind + "_" + Guid.NewGuid().ToString("N");
+    private static string Join(string? a, string b) => string.IsNullOrEmpty(a) ? b : a + " " + b;
+
+    private static string? Text(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static float Number(JsonElement e, string name, float otherwise) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetSingle() : otherwise;
+
+    /// <summary>Base64 of 16-bit little-endian mono PCM.</summary>
+    internal static float[] Samples(string base64)
+    {
+        byte[] bytes = Convert.FromBase64String(base64);
+        if (bytes.Length % 2 != 0) throw new InvalidDataException("The audio is not 16-bit PCM.");
+        var pcm = MemoryMarshal.Cast<byte, short>(bytes);
+        var samples = new float[pcm.Length];
+        for (int i = 0; i < samples.Length; i++) samples[i] = pcm[i] / 32768f;
+        return samples;
+    }
+
+    /// <summary>A spoken WAV as base64 PCM at 24 kHz, in pieces of half a second so an interruption takes effect quickly.</summary>
+    private static IEnumerable<string> Pcm(byte[] wav)
+    {
+        using var stream = new MemoryStream(wav);
+        var (samples, rate, _) = WavReader.ReadWav(stream);
+        if (rate != SpeechTurnDetector.Rate) samples = AudioResampler.Resample(samples, rate, SpeechTurnDetector.Rate);
+        foreach (float[] piece in samples.Chunk(SpeechTurnDetector.Rate / 2))
+        {
+            var pcm = new short[piece.Length];
+            for (int i = 0; i < pcm.Length; i++) pcm[i] = (short)Math.Clamp(piece[i] * 32767f, -32768f, 32767f);
+            yield return Convert.ToBase64String(MemoryMarshal.AsBytes(pcm.AsSpan()));
+        }
+    }
+}

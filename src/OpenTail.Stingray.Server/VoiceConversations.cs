@@ -49,19 +49,24 @@ internal sealed class VoiceConversations(TimeProvider? clock = null)
             if (_conversation is null || string.IsNullOrWhiteSpace(answer)) return;
             var said = _conversation.Said;
             said.Add(new VoiceExchange(question, answer.Trim()));
-            int total = said.Sum(Size);
-            if (total <= MaxCharacters) return;
-            int drop = 0;
-            while (drop < said.Count - 1 && total > MaxCharacters / 2) total -= Size(said[drop++]);
-            said.RemoveRange(0, drop);
+            Trim(said);
         }
-
-        private static int Size(VoiceExchange e) => e.Question.Length + e.Answer.Length;
 
         public void Dispose()
         {
             if (_conversation is not null) _owner!.End(_conversation);
         }
+    }
+
+    /// <summary>Drops the oldest half once there is more than <see cref="MaxCharacters"/>; the latest exchange always stays.</summary>
+    internal static void Trim(List<VoiceExchange> said)
+    {
+        static int Size(VoiceExchange e) => e.Question.Length + e.Answer.Length;
+        int total = said.Sum(Size);
+        if (total <= MaxCharacters) return;
+        int drop = 0;
+        while (drop < said.Count - 1 && total > MaxCharacters / 2) total -= Size(said[drop++]);
+        said.RemoveRange(0, drop);
     }
 
     /// <summary>Starts a turn, after any turn of the same conversation still running. <paramref name="caller"/> keeps callers with different keys apart.</summary>

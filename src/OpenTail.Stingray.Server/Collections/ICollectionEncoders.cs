@@ -26,6 +26,19 @@ public interface ICollectionEncoders
     /// <summary>Embeds each text into one unit-length vector, in input order.</summary>
     Task<float[][]> EmbedAsync(IReadOnlyList<string> texts, CancellationToken ct);
 
+    /// <summary>Embeds a question. Some models read questions differently from documents; the others get the text as it is.</summary>
+    async Task<float[]> EmbedQueryAsync(string query, CancellationToken ct) =>
+        (await EmbedAsync([QueryText(EmbeddingIdentity?.ModelFile, query)], ct))[0];
+
+    /// <summary>
+    /// Qwen3-Embedding expects an instruction before a question and none before a document. On 40 questions over this repository's documents the
+    /// right passage came first 26 times with it and 19 without (2026-12-22). The model is known by its file or folder name.
+    /// </summary>
+    internal static string QueryText(string? modelFile, string query) =>
+        modelFile?.Contains("qwen3-embedding", StringComparison.OrdinalIgnoreCase) == true
+            ? "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:" + query
+            : query;
+
     /// <summary>Scores the documents against the query and returns the best <paramref name="topN"/> as (index, score), best first.</summary>
     Task<IReadOnlyList<(int Index, float Score)>> RerankAsync(string query, IReadOnlyList<string> documents, int topN, CancellationToken ct);
 }

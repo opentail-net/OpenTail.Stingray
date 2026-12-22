@@ -196,11 +196,12 @@ internal static class AudioChatEndpoints
     }
 
     /// <summary>The chat turn for a transcript: what was said before, the user's words, thinking off, short answers.</summary>
-    internal static ChatCompletionRequest BuildChatRequest(string transcript, bool stream, IReadOnlyList<VoiceExchange>? before = null) =>
+    internal static ChatCompletionRequest BuildChatRequest(string transcript, bool stream, IReadOnlyList<VoiceExchange>? before = null, string? instructions = null) =>
         new(
             Model: null,
             Messages:
             [
+                .. string.IsNullOrWhiteSpace(instructions) ? Array.Empty<OaiMessage>() : [Say("system", instructions)],
                 .. (before ?? []).SelectMany(e => new[] { Say("user", e.Question), Say("assistant", e.Answer) }),
                 Say("user", transcript),
             ],

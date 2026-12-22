@@ -90,6 +90,10 @@ model that answers "yes" or "no" to whether a document fits the query; the score
 scores instead, so a cut-off chosen for one does not fit the other. Conversions without `cls.output.weight` and the `rerank` prompt are refused,
 because their scores mean nothing. Query and document together are read up to 8,192 tokens; a longer document is cut at its end.
 
+Compared with bge on 40 questions (2026-12-22): it ordered the passages better and took about 2.5 times as long
+([table](../3-product-and-runtime/2026-12-22-qwen3-search-models-plan.md#steps)). Questions for Qwen3-Embedding need an instruction in front; the
+[guide](../guides/search-embeddings-rerank.md) shows it.
+
 ## 4. ModernBERT reranker (GGUF `modern-bert`)
 
 Checkpoint: `jolleyboy/gte-reranker-modernbert-base-GGUF`, file `gte-reranker-modernbert-base-f16.gguf` (revision `574c2d4ed756`, SHA-256 `772b80e2bfc477e437b9f6d4ce6855cb7f2dc64042b0803bab524084a4bf48dd`). It is a cross-encoder reranker on the ModernBERT backbone. Run it with `stingray rerank -m <file.gguf> -q <query> -f <documents>`. The GGUF is routed by `EncoderPipelineFactory.CreateReranker`. The same GGUF also serves embeddings (`stingray embed`, mean pooling, L2-normalised, verified on 2026-11-29 against llama-server `/v1/embeddings`).
