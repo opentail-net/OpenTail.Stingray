@@ -16,12 +16,17 @@ Only one job is timed at a time.
 | 3x3 convolution of the picture models (`DiffusionOps.Conv2DInBlocks`), 128 to 1280 channels | 41-329 ms | 16-136 ms (1.3 to 2.9 times) | cosine 1.000000000 |
 | SDXL-Turbo 512x512, 4 steps, CPU: final decode | 9.5, 10.7 s | 5.5, 5.5 s | at most 1.9% of values differ, by at most 10 of 255 |
 | The same picture, steps 2 to 4 | 5.2-6.1 s | 5.1-6.1 s (about 4%) | |
+| Attention of the picture and video models, two matrix products per head ([PerformanceLeague](../../PerformanceLeague.md)) | 15-330 ms per call | 2-87 ms | differs by 2e-7 |
+| SDXL-Turbo 512x512, 4 steps, with the linear layers and GEGLU too | 33.5, 33.9 s | 29.1-30.3 s | 0.06% of values differ, by 1 |
+| SD 1.5 512x512, 4 steps | 41.3, 41.7 s | 32.5-32.6 s | 0.03% of values differ, by 1 |
 
 ## Steps
 
 - [ ] 1. Merge the voices' shared kernel; time OmniVoice and Fish Speech from text to finished speech, old against new, then against audio.cpp.
-- [ ] 2. Pictures: profile an SDXL and an SD 1.5 step and the decoders of FLUX/Z-Image, Qwen-Image, Wan, HunyuanVideo and LTX. Take the largest
-  shares first. Why: the 3x3 filter became twice as fast and a step gained 4%, so most of a step is something else.
+- [ ] 2. Pictures. Done 2026-12-22: SDXL and SD 1.5 steps profiled; linear layers, attention, GEGLU changed; Wan's decoder, HunyuanVideo, LTX and the
+  upscaler use the fast 3x3 (Wan's frames crashed on a shared cache, fixed). Open: profile the decoders of FLUX/Z-Image, Qwen-Image, HunyuanVideo and LTX and
+  their transformers. Largest shares left: linear layers (59% of an SDXL step), 3x3 (54% of an SD 1.5 step, 77-80% of the VAE decode, near the
+  processor's peak already), reading the weights in the first step (3 to 7.5 s).
 - [ ] 3. Voices that still have their own loops: VibeVoice (behind C++), Higgs, QwenTTS, Mimi, the OmniVoice semantic encoder.
 - [ ] 4. Search models: profile Qwen3-Embedding and the reranker. "Little to gain" is a guess until then.
 - [ ] 5. Qwen4: profile reading a prompt (many words at once share the weights, unlike writing). Writing stays with drafting.
