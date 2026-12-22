@@ -77,4 +77,5 @@ parallel mechanism.
 | `RepetitionPenalty` | `float` | | Repetition penalty. 1.0 = disabled. Mirrors --rep-penalty. |
 | `MaxNewTokens` | `int` | | Cap on generated tokens when the request doesn't specify max_tokens. Mirrors --n-predict. |
 | `MaxThinkingTokens` | `int` | | Maximum reasoning tokens before the engine forces &lt;/think&gt;. 0 = unlimited. Mirrors --max-thinking-tokens. |
+| `ThinkingMaxNewTokens` | `int` | | The same cap for a Qwen4 request with thinking on. Default 4096; not used when `MaxNewTokens` is configured or `KeepAnswerRoom` is off. |
 | `KeepAnswerRoom` | `bool` | | Qwen4: with no thinking limit set, end the thinking early enough to leave half of the reply (at most 1,024 tokens) for the answer. Default true; a request opts out with max_thinking_tokens 0. |

@@ -66,6 +66,7 @@ Useful settings:
 | `STINGRAY_PREFIX_CACHE_MB` | retained-state budget; unset = automatic, min(4 GiB, 8% of RAM) for qwen4exp |
 | `OpenTail.Stingray__ContextSize` | longest conversation in tokens; 0 = 32,768 for Qwen4 (since 2026-12-22, 8,192 before). Memory grows with use: about 1.8 GB for a full 32,768 |
 | `OpenTail.Stingray__Sampling__KeepAnswerRoom=false` | lets thinking use the whole reply. By default (since 2026-12-22) a request without a thinking limit stops thinking in time to leave half of the reply, at most 1,024 tokens, for the answer |
+| `OpenTail.Stingray__Sampling__ThinkingMaxNewTokens` | longest reply, thinking included, when the request does not say. Default 4,096 with thinking on (since 2026-12-22), 512 without. Six everyday questions with unlimited thinking used 89 to 1,349 tokens. Not used when `MaxNewTokens` is configured |
 | `STINGRAY_IMAGE_MODEL=<SDXL checkpoint>` | `POST /v1/images/generations` draws images |
 | `STINGRAY_STREAM_TOOL_ARGUMENTS=1` | stream tool-call arguments as they are written |
 | `OpenTail.Stingray__EnableSessions=true`, `OpenTail.Stingray__SessionStorageDirectory=<dir>` | sessions API, saved to disk after each turn |

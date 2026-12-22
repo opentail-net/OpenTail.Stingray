@@ -236,7 +236,7 @@ public sealed class Qwen4TemplateRequestTests
     }
 
     [Theory]
-    [InlineData(true, 0, 256)]      // the server's own reply length, 512
+    [InlineData(true, 0, 4096 - 1024)]      // the server's own reply length for thinking, 4096
     [InlineData(true, 50, 50)]
     [InlineData(false, 0, 0)]
     public void ThinkingLimit_TheOperatorsSettingWinsOverTheDefault(bool keepRoom, int configured, int expected)
@@ -246,5 +246,18 @@ public sealed class Qwen4TemplateRequestTests
         options.Sampling.MaxThinkingTokens = configured;
         Assert.Equal(expected, SamplingParamsBuilder.Build(options, keepAnswerRoom: true).MaxThinkingTokens);
         Assert.Equal(configured, SamplingParamsBuilder.Build(options).MaxThinkingTokens); // another model family
+    }
+
+    [Fact]
+    public void ReplyLength_IsLongerForThinking_UnlessTheOperatorOrTheRequestSetsIt()
+    {
+        var options = new OpenTailStingrayServerOptions();
+        Assert.Equal(4096, SamplingParamsBuilder.Build(options, keepAnswerRoom: true).MaxNewTokens);
+        Assert.Equal(512, SamplingParamsBuilder.Build(options, keepAnswerRoom: true, thinkingDisabled: true).MaxNewTokens);
+        Assert.Equal(512, SamplingParamsBuilder.Build(options).MaxNewTokens); // another model family
+        Assert.Equal(90, SamplingParamsBuilder.Build(options, maxTokens: 90, keepAnswerRoom: true).MaxNewTokens);
+
+        options.Sampling.MaxNewTokens = 512; // configured, although to the built-in value
+        Assert.Equal(512, SamplingParamsBuilder.Build(options, keepAnswerRoom: true).MaxNewTokens);
     }
 }

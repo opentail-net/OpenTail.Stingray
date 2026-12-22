@@ -28,9 +28,10 @@ internal static class SamplingParamsBuilder
         bool   keepAnswerRoom = false)
     {
         var d = options.Sampling;
-        int newTokens = maxTokens ?? d.MaxNewTokens;
+        bool longThinking = keepAnswerRoom && d.KeepAnswerRoom && !thinkingDisabled;
+        int newTokens = maxTokens ?? d.ReplyLengthFor(longThinking);
         int thinkingLimit = maxThinking ?? d.MaxThinkingTokens;
-        if (keepAnswerRoom && d.KeepAnswerRoom && maxThinking is null && thinkingLimit == 0 && !thinkingDisabled)
+        if (longThinking && maxThinking is null && thinkingLimit == 0)
             thinkingLimit = ThinkingLimitFor(newTokens);
 
         return new SamplingParams

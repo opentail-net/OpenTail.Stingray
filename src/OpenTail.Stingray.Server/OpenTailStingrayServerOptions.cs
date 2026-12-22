@@ -579,7 +579,18 @@ public sealed class SamplingDefaults
     /// Cap on generated tokens when the request doesn't specify <c>max_tokens</c>.
     /// Mirrors <c>--n-predict</c>.
     /// </summary>
-    public int MaxNewTokens { get; set; } = 512;
+    public int MaxNewTokens { get => _maxNewTokens ?? 512; set => _maxNewTokens = value; }
+    private int? _maxNewTokens;
+
+    /// <summary>
+    /// The same cap for a Qwen4 request with thinking on, where the thinking counts towards the reply. Default 4096. Not used
+    /// when <see cref="MaxNewTokens"/> was configured, or when <see cref="KeepAnswerRoom"/> is off.
+    /// </summary>
+    public int ThinkingMaxNewTokens { get; set; } = 4096;
+
+    /// <summary>The cap for a request without its own; <paramref name="longThinking"/> for a model that can think past a short reply.</summary>
+    internal int ReplyLengthFor(bool longThinking) =>
+        longThinking && _maxNewTokens is null ? Math.Max(ThinkingMaxNewTokens, MaxNewTokens) : MaxNewTokens;
 
     /// <summary>
     /// Maximum reasoning tokens before the engine forces <c>&lt;/think&gt;</c>. <c>0</c> =
