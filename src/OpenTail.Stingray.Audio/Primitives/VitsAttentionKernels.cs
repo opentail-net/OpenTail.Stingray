@@ -102,32 +102,8 @@ public static class VitsAttentionKernels
     }
 
     /// <summary>"Same"-padded Conv1d (odd kernel, pad = kernel/2), channel-first in/out.</summary>
-    public static float[] Conv1dSamePad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel)
-    {
-        int pad = kernel / 2;
-        var output = new float[outCh * t];
-        Parallel.For(0, outCh, oc =>
-        {
-            float b = bias[oc];
-            int wOcBase = oc * inCh * kernel;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float sum = b;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int wBase = wOcBase + ic * kernel;
-                    int srcBase = ic * t;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int src = ti - pad + k;
-                        if ((uint)src < (uint)t) sum += weight[wBase + k] * input[srcBase + src];
-                    }
-                }
-                output[oc * t + ti] = sum;
-            }
-        });
-        return output;
-    }
+    public static float[] Conv1dSamePad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation: 1, pad: kernel / 2);
 
     public static float[] LayerNormChannelFirst(float[] x, int ch, int t, float[] gamma, float[] beta, float eps = 1e-5f)
     {
