@@ -64,8 +64,8 @@ for whisper-base; clips of 12 to 19 s take about the same. Wrong words: 17 of 41
 
 The figure that matters is the time from the end of the question to the first sound, then no gaps between sentences.
 
-- [ ] Measure it: transcription, Qwen4's first token, first sentence, first sound, and each gap; three questions, three runs, model
-  already loaded. The numbers above are one run each.
+- [x] Measure it: transcription, first sound, and each gap (section 5.5, five questions, two runs, 2026-12-22). Qwen4's first token and first
+  sentence were not timed apart.
 - [x] Find out why Kokoro is about four times slower on long replies, and fix it if it can be fixed. Done 2026-12-22: its convolutions streamed whole
   rows of sound through memory once per weight, and a row outgrows the cache after about two seconds of speech. They now work in small blocks
   (`HifiGanKernels.Conv1dGemm`, shared with Piper, MeloTTS, MMS and XTTS). Work per second of speech, 6 threads, PC in use, last of three runs:
@@ -93,7 +93,7 @@ Qwen4 and the voice use the same cores, so either can starve the other.
 - [ ] Measure Qwen4's tokens per second and the voice's speed, alone and together, for Piper and Kokoro (the two light voices with
   recorded speeds below real time, 0.19 and 0.89), then MMS-TTS (0.38) if neither fits.
 - [ ] From those numbers choose the default voice engine and a thread cap for it. Done when speech keeps ahead of playback after the
-  first sentence, with the cost to Qwen4 written down.
+  first sentence, with the cost to Qwen4 written down. Speech does keep ahead with Kokoro (5.5); the cost to Qwen4 is not measured.
 
 ## 3. A steady voice
 
@@ -132,5 +132,18 @@ sentence. With the faster Kokoro (section 1), second run: **5.8 s** for a long f
 it was being spoken. Not checked: Qwen4, loudspeakers with echo, a person's voice, other browsers.
 
 - [ ] 5.5 Measure from the end of speech to the first sound, five questions, and write it here. Done when it holds a five-turn conversation by ear.
+  Measured 2026-12-22, **not yet listened to**: Qwen4, Parakeet v3 and Kokoro real, 12 threads, PC quiet, recorded questions sent in real time over
+  `/v1/realtime`, the same five-question conversation twice (seconds after the server noticed the end of speech, which is 0.5 s of silence):
+
+  | Question | Transcript | First sound, run 1 / 2 | Speech | Gaps in playback, run 1 / 2 |
+  |---|---|---|---|---|
+  | 1 | 2.3 / 0.8 | 9.6 (first use) / 4.3 | 49 s | 0.05 / 0.02 |
+  | 2 | 0.8 / 0.7 | 4.4 / 4.4 | 45 s | none |
+  | 3 | 0.8 / 0.8 | 5.3 / 5.3 | 43 s | 1.3 / 1.0 |
+  | 4 | 0.7 / 0.8 | 3.7 / 3.7 | 54 s | 0.5 / 0.4 |
+  | 5 | 0.8 / 0.8 | 5.8 / 5.2 | 13 s | none |
+
+  Follow-up questions were answered from what was said before, and the last answer summed the conversation up. 3.3 s of gaps in 408 s of speech, so
+  Kokoro with its default threads keeps ahead of playback beside Qwen4. The answers are long for speech (43 to 54 s, near the 256-token limit).
 
 This replaces the unscheduled idea in the [levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), section K.
