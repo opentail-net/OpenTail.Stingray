@@ -47,6 +47,10 @@ between sentences belong there.
 
 ## From your own program
 
+In your own ASP.NET app, set `"AllowedHosts": "localhost;127.0.0.1;[::1]"` (or your own host names) in `appsettings.json`, as Stingray's server does.
+The connection refuses pages from other sites by comparing the page's address with the host it was called by, and that check is only as good as the
+host names you accept.
+
 `/v1/realtime` is a WebSocket that uses the message format of the OpenAI Realtime API, with 16-bit mono PCM at 24 kHz both ways.
 
 | You send | What it does |

@@ -22,7 +22,7 @@
 <footer><select id="voice" aria-label="Voice" hidden></select><button id="go">Start talking</button><span id="state">Not listening</span></footer>
 <script>
 const $ = id => document.getElementById(id), rate = 24000;
-let socket, audio, ears, microphone, playing = [], playAt = 0, item = null, played = {}, answer = null;
+let socket, audio, ears, microphone, playing = [], playAt = 0, item = null, played = {}, answer = null, voice = null;
 
 // The microphone keeps its own rate (some browsers refuse to convert it); each 24 kHz sample is the average of the sound it covers.
 const capture = `registerProcessor('capture', class extends AudioWorkletProcessor {
@@ -86,7 +86,8 @@ const handle = {
   'response.output_audio_transcript.delta': e => { (answer ??= line('answer', '')).textContent += e.delta; answer.scrollIntoView({ block: 'end' }); },
   'response.output_audio.delta': e => { if (e.item_id === item) { say('Speaking'); play(e.delta); } },
   'response.done': () => { if (!playing.length) say('Listening'); },
-  'error': e => fail(e.error.message),
+  'session.updated': e => { voice = e.session.audio.output.voice; $('voice').value = voice; },
+  'error': e => { fail(e.error.message); if (voice) $('voice').value = voice; }, // a refused voice is not the one in use
 };
 async function start() {
   fail('');
