@@ -660,6 +660,13 @@ RTF = wall-clock ÷ audio duration (lower is better; <1.0x is faster than real t
 | MMS-TTS eng (VITS) | text → 3.65 s audio | CPU | 1.38 s | **0.38x** | - | - | - | 2026-09-09 |
 | Kokoro-82M (Q8_0 GGUF) | text → 2.93 s audio, warm | CPU | 2.60 s | **0.89x** | - | - | - | 2026-09-09 |
 | Kokoro-82M (Q8_0 GGUF), blocked convolutions | text → 11.3 s audio, warm, 6 threads, PC in use | CPU | 4.7 s (before, same session: 11.8 s) | **0.42x** | - | - | - | 2026-12-22 |
+| MeloTTS zh_en (ONNX), shared convolutions | text → ~7.3 s audio, end to end, warm, 4 threads, PC in use | CPU | 4.8 s (before, same session: 7.5 s) | **0.65x** | - | - | - | 2026-12-22 |
+| Chatterbox-Turbo (Q4_K), shared convolutions | text → 6.1-6.4 s audio, end to end, warm, 4 threads, PC in use | CPU | 16.3 s (before, same session: 17.5-22 s) | **2.6x** | - | - | - | 2026-12-22 |
+| DAC decoder (Parler) | vocoder stage only, 8.0 s audio, warm, 4 threads, PC in use | CPU | 11.5 s (before, same session: 39 s) | **1.4x** | - | - | - | 2026-12-22 |
+| OmniVoice acoustic decoder | vocoder stage only, 8.0 s audio, warm, 4 threads, PC in use | CPU | 1.65 s (before, same session: 16.4 s) | **0.21x** | - | - | - | 2026-12-22 |
+| HiFT vocoder (CosyVoice2) | vocoder stage only, 8.0 s audio, warm, 4 threads, PC in use | CPU | 1.60 s (before, same session: 3.0 s) | **0.20x** | - | - | - | 2026-12-22 |
+| HiFT vocoder (Chatterbox) | vocoder stage only, 8.0 s audio, warm, 4 threads, PC in use | CPU | 1.49 s (before, same session: 2.97 s) | **0.19x** | - | - | - | 2026-12-22 |
+| Fish Speech codec | vocoder stage only, 7.9 s audio, warm, 4 threads, PC in use | CPU | 8.1 s (before, same session: 39.8 s) | **1.0x** | - | - | - | 2026-12-22 |
 | Kokoro-82M (Q8_0 GGUF) | text → 2.93 s audio, cold CLI | CPU | ~3.9 s (mean of 3) | ~1.33x | - | - | - | 2026-09-10 |
 | Kokoro-82M (Q8_0 GGUF) | text → 2.93 s audio, cold CLI | Vulkan iGPU | ~3.7 s (mean of 3) | ~1.27x | - | - | - | 2026-09-10 |
 | MeloTTS zh_en (ONNX) | text → 2.74 s audio, warm | CPU | 3.11 s | **1.14x** | - | - | - | 2026-09-09 |

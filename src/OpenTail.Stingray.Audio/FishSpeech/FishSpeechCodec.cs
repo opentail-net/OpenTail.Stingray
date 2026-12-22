@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.FishSpeech;
 
@@ -87,133 +88,9 @@ public static class FishSpeechCodec
         return zq;
     }
 
-    /// <summary>
-    /// Real causal FULL Conv1d: left-pad only by `(kernel-1)*dilation` (equivalently `causalPadLeft`), zero right-pad. Weight layout [out, in, kernel] flat row-major.
-    ///
-    /// <para>Implemented as im2col + GEMM (mirrors the real `ggml_conv_1d`'s own im2col+mul_mat
-    /// lowering, see `examples/s2.cpp`'s `s2_codec.cpp`): the gather (im2col) is independent of
-    /// `oc`, so it is hoisted out of the per-output-channel loop and done once; each output
-    /// channel then reduces to one contiguous AVX2/FMA dot product per timestep via
-    /// <see cref="SimdKernels.DotF32"/>, instead of a scalar `inCh*kernel` loop. Measured ~9x
-    /// faster in the full codec decode (see docs/audio-review-progress.md's Fish Speech codec
-    /// SIMD section) -- the previous scalar-loop version was the dominant remaining bottleneck.</para>
-    /// </summary>
-    private static unsafe float[] FullConv1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int dilation, int causalPadLeft)
-    {
-        if (kernel == 1 && dilation == 1 && causalPadLeft == 0)
-        {
-            float[] col1 = ArrayPool<float>.Shared.Rent(t * inCh);
-            try
-            {
-                fixed (float* xPtr = x, colPtr = col1, weightPtr = weight, biasPtr = bias)
-                {
-                    var xPtrLocal = xPtr;
-                    var colPtrLocal = colPtr;
-                    var weightPtrLocal = weightPtr;
-                    var biasPtrLocal = biasPtr;
-
-                    if (t <= 32)
-                    {
-                        for (int ic = 0; ic < inCh; ic++)
-                        {
-                            float* xRow = xPtrLocal + ic * t;
-                            for (int ti = 0; ti < t; ti++)
-                                colPtrLocal[ti * inCh + ic] = xRow[ti];
-                        }
-                    }
-                    else
-                    {
-                        Parallel.For(0, inCh, ic =>
-                        {
-                            float* xRow = xPtrLocal + ic * t;
-                            for (int ti = 0; ti < t; ti++)
-                                colPtrLocal[ti * inCh + ic] = xRow[ti];
-                        });
-                    }
-
-                    var output = new float[outCh * t];
-                    fixed (float* outputPtr = output)
-                    {
-                        var outputPtrLocal = outputPtr;
-                        Parallel.For(0, outCh, oc =>
-                        {
-                            float b = biasPtrLocal[oc];
-                            float* wOc = weightPtrLocal + oc * inCh;
-                            float* outBase = outputPtrLocal + oc * t;
-                            for (int ti = 0; ti < t; ti++)
-                                outBase[ti] = b + SimdKernels.DotF32(wOc, colPtrLocal + ti * inCh, inCh);
-                        });
-                    }
-                    return output;
-                }
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(col1);
-            }
-        }
-
-        int rowLen = inCh * kernel;
-        float[] col = ArrayPool<float>.Shared.Rent(t * rowLen);
-        try
-        {
-            if (t <= 32)
-            {
-                for (int ti = 0; ti < t; ti++)
-                {
-                    int rowBase = ti * rowLen;
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        int xBase = ic * t;
-                        int rBase = rowBase + ic * kernel;
-                        for (int k = 0; k < kernel; k++)
-                        {
-                            int src = ti - causalPadLeft + k * dilation;
-                            col[rBase + k] = (uint)src < (uint)t ? x[xBase + src] : 0f;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                Parallel.For(0, t, ti =>
-                {
-                    int rowBase = ti * rowLen;
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        int xBase = ic * t;
-                        int rBase = rowBase + ic * kernel;
-                        for (int k = 0; k < kernel; k++)
-                        {
-                            int src = ti - causalPadLeft + k * dilation;
-                            col[rBase + k] = (uint)src < (uint)t ? x[xBase + src] : 0f;
-                        }
-                    }
-                });
-            }
-
-            var output = new float[outCh * t];
-            fixed (float* colPtr = col, weightPtr = weight, outputPtr = output)
-            {
-                var colPtrLocal = colPtr;
-                var weightPtrLocal = weightPtr;
-                var outputPtrLocal = outputPtr;
-                Parallel.For(0, outCh, oc =>
-                {
-                    float b = bias[oc];
-                    float* wOc = weightPtrLocal + oc * rowLen;
-                    float* outBase = outputPtrLocal + oc * t;
-                    for (int ti = 0; ti < t; ti++)
-                        outBase[ti] = b + SimdKernels.DotF32(wOc, colPtrLocal + ti * rowLen, rowLen);
-                });
-            }
-            return output;
-        }
-        finally
-        {
-            ArrayPool<float>.Shared.Return(col);
-        }
-    }
+    /// <summary>Real causal FULL Conv1d: left-pad only by `causalPadLeft`, zero right-pad. Weight layout [out, in, kernel] flat row-major.</summary>
+    private static float[] FullConv1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int dilation, int causalPadLeft) =>
+        HifiGanKernels.Conv1dPadded(x, inCh, t, weight, bias, outCh, kernel, dilation, causalPadLeft);
 
     /// <summary>Real causal depthwise Conv1d (groups=channels), same left-pad convention as <see cref="FullConv1d"/>. Weight layout [channels, 1, kernel] flat -> effectively [channels, kernel].</summary>
     private static float[] DepthwiseConv1d(float[] x, int channels, int t, float[] weight, float[] bias, int kernel, int causalPadLeft)

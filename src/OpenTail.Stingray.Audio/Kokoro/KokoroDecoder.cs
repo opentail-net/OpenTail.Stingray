@@ -236,37 +236,16 @@ public static class KokoroDecoder
             int dil = dilatDilations[i];
 
             float[] xt = KokoroAdainResBlk1d.AdaIn1d(cur, s, w.Adain1Weight[i], w.Adain1Bias[i], ch, styleDim, t);
-            Snake1DInPlace(xt, w.Alpha1[i], ch, t);
+            HifiGanKernels.SnakeInPlace(xt, w.Alpha1[i], ch, t);
             xt = HifiGanKernels.Conv1dDilated(xt, ch, t, w.Convs1Weight[i], w.Convs1Bias[i], ch, kernel, dilation: dil);
 
             xt = KokoroAdainResBlk1d.AdaIn1d(xt, s, w.Adain2Weight[i], w.Adain2Bias[i], ch, styleDim, t);
-            Snake1DInPlace(xt, w.Alpha2[i], ch, t);
+            HifiGanKernels.SnakeInPlace(xt, w.Alpha2[i], ch, t);
             xt = HifiGanKernels.Conv1dDilated(xt, ch, t, w.Convs2Weight[i], w.Convs2Bias[i], ch, kernel, dilation: 1);
 
             System.Numerics.Tensors.TensorPrimitives.Add(cur, xt, cur);
         }
         return cur;
-    }
-
-    private static void Snake1DInPlace(float[] x, float[] alpha, int ch, int t)
-    {
-        // alpha shape stored as [channels] (was [1,channels,1] in PyTorch)
-        Parallel.For(0, ch, c =>
-        {
-            float a = alpha[c];
-            float invA = MathF.Abs(a) > 1e-8f ? 1f / a : 1f;
-            Span<float> sin = stackalloc float[256];
-            var row = x.AsSpan(c * t, t);
-            for (; row.Length > 0; row = row[Math.Min(256, row.Length)..])
-            {
-                var part = row[..Math.Min(256, row.Length)];
-                var sv = sin[..part.Length];
-                TensorPrimitives.Multiply(part, a, sv);
-                TensorPrimitives.Sin(sv, sv);
-                TensorPrimitives.Multiply(sv, sv, sv);
-                TensorPrimitives.MultiplyAdd(sv, invA, part, part);
-            }
-        });
     }
 
     // -----------------------------------------------------------------------
