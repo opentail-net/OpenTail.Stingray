@@ -271,12 +271,10 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
   - **Changes this iteration:** `StageCapture.Record` calls (no-ops unless capture is enabled) in `HybridForwardPass.CpuLayer`/`CpuMoeFfn` and in `ForwardPass.Moe.cs` (router only). Default behaviour is unchanged: the Fast forward-pass suite gives 1219 total, 0 failed, 16 skipped; the logits figures above reproduce for the all-CPU and forced-CPU variants.
 - **Next step:** symptom 2 is done (above). Symptom 1 stays open: it comes from mixing the GPU and CPU expert paths, which is owner decision (h), recorded there with this evidence. Possible follow-up for the one-token case: tap Q and K after RoPE to see whether the case-2 `attn_out` gap is in the cache or in Q/K.
 
-##### A33. Ask for a layer's chosen experts in one disk request (idea, 2026-12-22; not started)
+##### A33. Use the Qwen4 speed lessons on other models (plan ready, 2026-12-22; not started)
 
-- [ ] When an MoE model does not fit in free RAM, its routed experts are paged in on demand. The router names them just before use, so
-  they could be requested together, as the Qwen4 n-gram rows now are (B19 in
-  [the Qwen4 levers plan](4-performance/2026-12-11-qwen4-remaining-levers-plan.md)). Try it on one model larger than free RAM, after
-  Qwen4 is finished; keep it only if decode is measurably faster. No gain is expected when the model fits in RAM.
+- [ ] After Qwen4 is finished: [the plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md). Start with 1.1, a one-minute
+  disk read test that decides whether asking for MoE experts together is worth building.
 
 #### Part B: Waiting on you or a machine
 
