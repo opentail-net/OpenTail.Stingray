@@ -1,0 +1,56 @@
+# Qwen4 with a voice
+
+Owner, 2026-12-22: getting speech to work alongside Qwen4 is one of the things that set this project apart, and the three goals
+below belong on the roadmap. Tier 4 of the [current work](../00-current-work.md). Nothing here is started.
+
+## Where it stands
+
+`POST /v1/audio/chat` with `stream=true` already transcribes a WAV question, lets Qwen4 answer, and speaks and sends each sentence
+while the next is being written (built 2026-12-18; [record, items 3.1 to 3.4](../done/2026-12-12-qwen4-features-plan.md)).
+
+| Measured 2026-12-18 (one run) | Time after the request |
+|---|---|
+| Question transcribed (whisper-base) | 6.6 s |
+| First sentence sent (2.3 s of speech, Kokoro) | 10.6 s |
+| All six sentences sent | 33.5 s |
+
+Limits, from the code (`AudioChatEndpoints.cs`) and that record:
+- The voice is always Kokoro's `af_heart`; a reply has at most 256 tokens and no thinking.
+- `conversation_id` is echoed, not kept: every question starts from nothing.
+- Only the voice route does this. `/v1/chat/completions` cannot speak its answer, and a typed question cannot be answered aloud.
+- Kokoro took about 4 times real time on long replies there, against 0.89 in the [league table](../../PerformanceLeague.md). Unexplained.
+
+## 1. Heard sooner
+
+The figure that matters is the time from the end of the question to the first sound, then no gaps between sentences.
+
+- [ ] Measure it: transcription, Qwen4's first token, first sentence, first sound, and each gap; three questions, three runs, model
+  already loaded. The numbers above are one run each.
+- [ ] Find out why Kokoro is about four times slower on long replies, and fix it if it can be fixed.
+- [ ] Try a shorter first piece (end at a comma or a set number of words) and check by ear that it still sounds natural.
+- [ ] Speak the answer to a typed question too, through the same sentence splitter.
+
+## 2. Sharing the processor
+
+Qwen4 and the voice use the same cores, so either can starve the other.
+
+- [ ] Measure Qwen4's tokens per second and the voice's speed, alone and together, for Piper and Kokoro (the two light voices with
+  recorded speeds below real time, 0.19 and 0.89), then MMS-TTS (0.38) if neither fits.
+- [ ] From those numbers choose the default voice engine and a thread cap for it. Done when speech keeps ahead of playback after the
+  first sentence, with the cost to Qwen4 written down.
+
+## 3. A steady voice
+
+Each sentence is a separate call to the speech engine, so the speaker must not depend on chance.
+
+- [ ] Let the request choose the engine and voice; keep one voice for the whole answer.
+- [ ] Check every engine offered here for a stable speaker between sentences, by ear and with a speaker-similarity score. Bark does not
+  pass today: its speaker changes between streamed sentences ([Bark plan](2026-12-18-bark-tts-plan.md)).
+
+## 4. A conversation
+
+- [ ] Keep the history between turns for a `conversation_id`, so a follow-up question works.
+- [ ] Stop speaking and writing when the listener interrupts (closing the request must stop both).
+
+Speech recognition that listens continuously and notices the end of a turn stays an unscheduled idea in the
+[levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), section K.
