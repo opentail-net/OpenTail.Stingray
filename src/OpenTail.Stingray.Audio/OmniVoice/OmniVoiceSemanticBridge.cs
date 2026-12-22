@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.OmniVoice;
 
@@ -38,30 +39,6 @@ public static class OmniVoiceSemanticBridge
 
     /// <summary>Real "same"-padding (stride 1) dilated Conv1d over a [C][T] channel-major tensor.
     /// Weight real PyTorch layout [outCh, inCh, kernel].</summary>
-    private static float[] Conv1dSamePad(float[] x, int inCh, int frames, float[] weight, float[]? bias, int outCh, int kernel, int dilation)
-    {
-        int pad = ((kernel - 1) / 2) * dilation;
-        var output = new float[outCh * frames];
-        for (int oc = 0; oc < outCh; oc++)
-        {
-            float b = bias is null ? 0f : bias[oc];
-            int wBase = oc * inCh * kernel;
-            for (int t = 0; t < frames; t++)
-            {
-                float sum = b;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int wIcBase = wBase + ic * kernel;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int it = t - pad + k * dilation;
-                        if ((uint)it >= (uint)frames) continue;
-                        sum += weight[wIcBase + k] * x[ic * frames + it];
-                    }
-                }
-                output[oc * frames + t] = sum;
-            }
-        }
-        return output;
-    }
+    private static float[] Conv1dSamePad(float[] x, int inCh, int frames, float[] weight, float[]? bias, int outCh, int kernel, int dilation) =>
+        HifiGanKernels.Conv1dPadded(x, inCh, frames, weight, bias, outCh, kernel, dilation, ((kernel - 1) / 2) * dilation);
 }
