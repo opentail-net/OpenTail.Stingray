@@ -85,7 +85,7 @@ public sealed class GgufAudioAndEmbeddingRealWeightsTests
     [Fact]
     public void Paraformer_GGUF_RealModelFile_LoadsAndInspectsMetadata()
     {
-        string? modelPath = FindModelPath("_models/paraformer-q8.gguf");
+        string? modelPath = FindModelPath("paraformer-q8.gguf");
         if (modelPath is null) Assert.Skip("modelPath not found (checkpoint or fixture missing).");
 
         using var model = GgufModel.Open(modelPath);

@@ -179,7 +179,7 @@ public sealed class EmbeddingEndpointTests : IClassFixture<WebApplicationFactory
     // ── HTTP against a real encoder (visibly skipped when the checkpoint is absent) ──
 
     private static string? FindMiniLm() =>
-        new[] { @"F:\_models\all-MiniLM-L6-v2-Q8_0.gguf", @"E:\_models\embeddings\minilm-q8.gguf" }
+        new[] { @"F:\_models\embed\all-MiniLM-L6-v2-Q8_0.gguf", @"E:\_models\embeddings\minilm-q8.gguf" }
             .FirstOrDefault(File.Exists);
 
     [Fact]

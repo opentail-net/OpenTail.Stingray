@@ -15,7 +15,7 @@ public static class ModelLocator
     /// Group folders inside <c>_models</c>, by kind of model. Each is searched as a root of its own, so a package kept in one keeps its full folder
     /// depth (<c>_models\diffusion\flux2-klein-4b\text_encoder\*.safetensors</c>, <c>_models\llm\qwen38-flash-next\UD-IQ1_S\*.gguf</c>).
     /// </summary>
-    private static readonly string[] s_groupFolders = ["llm", "diffusion", "embed", "tts", "stt"];
+    private static readonly string[] s_groupFolders = ["llm", "vision", "diffusion", "video", "embed", "tts", "stt"];
 
     /// <summary>The conventional model folders under one drive root, in search order. They may not exist.</summary>
     internal static IEnumerable<string> ConventionalFolders(string driveRoot)

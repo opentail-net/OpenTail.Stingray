@@ -20,7 +20,7 @@ public sealed class DiaRealWeightsTests
 
     private static string? DacFile()
     {
-        string file = Environment.GetEnvironmentVariable("STINGRAY_TEST_DAC_FILE") ?? @"F:\_models\parler-tts-mini-v1.safetensors";
+        string file = Environment.GetEnvironmentVariable("STINGRAY_TEST_DAC_FILE") ?? @"F:\_models\tts\parler-tts-mini-v1.safetensors";
         return File.Exists(file) ? file : null;
     }
 

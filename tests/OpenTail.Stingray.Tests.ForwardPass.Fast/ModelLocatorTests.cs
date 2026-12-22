@@ -98,7 +98,9 @@ public sealed class ModelLocatorTests : IDisposable
 
     [Theory]
     [InlineData("llm")]
+    [InlineData("vision")]
     [InlineData("diffusion")]
+    [InlineData("video")]
     [InlineData("embed")]
     [InlineData("tts")]
     [InlineData("stt")]

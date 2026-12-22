@@ -53,7 +53,7 @@ vocab turned most words into `[UNK]`. `BertWordPieceTokenizer.FromGgufVocab` inv
 host: a two-text batch gives 384-d unit-norm vectors with correct indices and `usage`; the single call with
 `encoding_format=base64` decodes to the same floats (5 decimal places); `/api/embed` with `dimensions=64` returns a
 re-normalised 64-d prefix. It is skipped, visibly, when no checkpoint is found. It ran on
-`F:\_models\all-MiniLM-L6-v2-Q8_0.gguf`, SHA-256 `263215c3cadd6e16740741a7624ab4cbb6c8e777688bd5331ecfbf5681c2f8ed`:
+`F:\_models\embed\all-MiniLM-L6-v2-Q8_0.gguf`, SHA-256 `263215c3cadd6e16740741a7624ab4cbb6c8e777688bd5331ecfbf5681c2f8ed`:
 the `second-state/All-MiniLM-L6-v2-Embedding-GGUF` file TensorSharp pins, a different conversion from the `leliuga` file
 above, so the same encoder code now has two independent MiniLM conversions behind it (cosine against llama.cpp was
 measured on the leliuga file only). Also new: `encoding_format` other than `float`/`base64` and `dimensions <= 0` are 400s.

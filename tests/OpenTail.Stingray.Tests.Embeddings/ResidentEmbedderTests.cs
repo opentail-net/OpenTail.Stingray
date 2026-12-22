@@ -114,7 +114,7 @@ public sealed class ResidentEmbedderTests
     // ── Real model ───────────────────────────────────────────────────────────
 
     private static string? FindMiniLm() =>
-        new[] { Environment.GetEnvironmentVariable("STINGRAY_TEST_MINILM_GGUF"), @"F:\_models\all-MiniLM-L6-v2-Q8_0.gguf", @"E:\_models\embeddings\minilm-q8.gguf" }
+        new[] { Environment.GetEnvironmentVariable("STINGRAY_TEST_MINILM_GGUF"), @"F:\_models\embed\all-MiniLM-L6-v2-Q8_0.gguf", @"E:\_models\embeddings\minilm-q8.gguf" }
             .FirstOrDefault(p => p is { Length: > 0 } && File.Exists(p));
 
     [Fact]

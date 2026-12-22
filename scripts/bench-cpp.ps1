@@ -291,9 +291,10 @@ function Run-S2CppTask {
 
     $modelPath = Join-Path $repoRoot $ModelRelPath
     if (-not (Test-Path $modelPath)) {
-        $fallback = Join-Path "F:\_models" ([System.IO.Path]::GetFileName($ModelRelPath))
-        if (Test-Path $fallback) {
-            $modelPath = $fallback
+        # Loose files are sorted into F:\_models\<kind>, so look one folder down as well.
+        $fallback = Get-ChildItem -Path "F:\_models" -Filter ([System.IO.Path]::GetFileName($ModelRelPath)) -File -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($fallback) {
+            $modelPath = $fallback.FullName
         } else {
             Write-Host "  [SKIP] $Name - Model not found: $modelPath" -ForegroundColor Yellow
             return

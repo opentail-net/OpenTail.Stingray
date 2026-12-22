@@ -19,7 +19,7 @@ public sealed class DacReferenceGoldenTests
         string audioPath = Path.Combine(RefDir, "dac_audio_f32.bin");
         Assert.SkipUnless(File.Exists(codesPath) && File.Exists(audioPath), $"DAC golden not found in {RefDir} (run dac_golden.py).");
         string? modelPath = AudioTestPaths.FindRepoOrModel("models/parler-tts-mini-v1.safetensors")
-            ?? (File.Exists(@"F:\_models\parler-tts-mini-v1.safetensors") ? @"F:\_models\parler-tts-mini-v1.safetensors" : null);
+            ?? (File.Exists(@"F:\_models\tts\parler-tts-mini-v1.safetensors") ? @"F:\_models\tts\parler-tts-mini-v1.safetensors" : null);
         Assert.SkipUnless(modelPath != null, "parler-tts-mini-v1.safetensors not found");
 
         int[] flat = ReadI32(codesPath);
