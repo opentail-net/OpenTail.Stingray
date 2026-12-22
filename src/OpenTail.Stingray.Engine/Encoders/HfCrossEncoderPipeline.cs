@@ -4,7 +4,8 @@ using OpenTail.Stingray.Core.Embeddings;
 namespace OpenTail.Stingray.Engine.Encoders;
 
 /// <summary>
-/// Cross-encoder reranker from a HF <c>*ForSequenceClassification</c> checkpoint: each (query, document)
+/// Cross-encoder reranker from a HF <c>*ForSequenceClassification</c> checkpoint, or a BERT-family GGUF with the same head
+/// (<c>cls.weight</c>, <c>cls.output.weight</c>; e.g. bge-reranker-v2-m3): each (query, document)
 /// pair is tokenized as one pair input (BERT <c>[CLS] q [SEP] d [SEP]</c>, XLM-R <c>&lt;s&gt; q &lt;/s&gt;&lt;/s&gt; d &lt;/s&gt;</c>),
 /// encoded, and scored by the checkpoint's classification head on the first token:
 /// <list type="bullet">
@@ -67,6 +68,25 @@ public sealed class HfCrossEncoderPipeline : IRerankerPipeline
         {
             MaxSequenceLength = Math.Min(maxSequenceLength ?? int.MaxValue, encoder.Config.MaxSequenceLength),
         };
+    }
+
+    /// <summary>True when the GGUF carries a classification head, so it is a cross-encoder and not an embedder.</summary>
+    public static bool HasGgufHead(OpenTail.Stingray.Core.GgufModel model) =>
+        model.FindTensor("cls.weight") is not null && model.FindTensor("cls.output.weight") is not null;
+
+    /// <summary>Loads a BERT-family GGUF: dense, tanh, output on the first token, as llama.cpp does for these files (rank pooling).</summary>
+    public static HfCrossEncoderPipeline LoadGguf(string path)
+    {
+        using var model = OpenTail.Stingray.Core.GgufModel.Open(path);
+        if (!HasGgufHead(model))
+            throw new InvalidDataException($"'{Path.GetFileName(path)}' has no classification head (cls.* tensors): it is an embedding model, not a reranker.");
+        float[] Read(string name) => TransformerEncoder.ReadGgufF32(model, name);
+        float[] denseW = Read("cls.weight"), outW = Read("cls.output.weight");
+        var (tokenizer, config, encoder) = HfEncoderEmbeddingPipeline.LoadGgufEncoder(model);
+        int labels = outW.Length / config.HiddenSize;
+        float[] denseB = model.FindTensor("cls.bias") is null ? new float[config.HiddenSize] : Read("cls.bias");
+        float[] outB = model.FindTensor("cls.output.bias") is null ? new float[labels] : Read("cls.output.bias");
+        return new HfCrossEncoderPipeline(Path.GetFileNameWithoutExtension(path), tokenizer, encoder, denseW, denseB, outW, outB, labels);
     }
 
     /// <summary>All label logits per (query, document) pair, [documents][labels].</summary>

@@ -56,8 +56,6 @@ public static class RerankEndpoints
                 return;
             }
 
-            var engine = Engine.Encoders.EncoderPipelineFactory.GetSharedReranker(modelPath);
-
             var rerankReq = new RerankRequest
             {
                 Query = req.Query,
@@ -70,17 +68,18 @@ public static class RerankEndpoints
             RerankResult result;
             try
             {
+                var engine = Engine.Encoders.EncoderPipelineFactory.GetSharedReranker(modelPath);
                 lock (engine) result = engine.Rerank(rerankReq); // the GGUF forward pass is not re-entrant
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // A checkpoint the factory cannot run (e.g. an XLM-RoBERTa cross-encoder GGUF such as bge-reranker-v2-m3, which
-                // falls through to the bi-encoder path) used to end the connection with an empty 500. Name the cause instead.
+                // A checkpoint the factory cannot run (e.g. a BERT embedding GGUF, which has no
+                // classification head) used to end the connection with an empty 500. Name the cause instead.
                 ctx.Response.StatusCode = 500;
                 ctx.Response.ContentType = "application/json";
                 await ctx.Response.WriteAsync(JsonSerializer.Serialize(new ErrorResponse("internal_error",
                     $"The rerank model '{Path.GetFileName(modelPath)}' could not run ({ex.GetType().Name}: {ex.Message}). Supported rerankers: " +
-                    "ModernBERT reranker GGUFs, Hugging Face cross-encoder directories, and GGUF embedding models (cosine)."),
+                    "BERT-family and ModernBERT reranker GGUFs, Hugging Face cross-encoder directories, and GGUF decoder embedding models (cosine)."),
                     OpenTailStingrayJsonContext.Default.ErrorResponse), ctx.RequestAborted);
                 return;
             }

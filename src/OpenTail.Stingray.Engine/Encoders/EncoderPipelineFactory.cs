@@ -10,7 +10,9 @@ namespace OpenTail.Stingray.Engine.Encoders;
 /// <item>an HF encoder checkpoint directory (<c>config.json</c> with an encoder <c>model_type</c> + safetensors +
 /// <c>tokenizer.json</c>) → <see cref="HfEncoderEmbeddingPipeline"/>, or for rerank
 /// <see cref="HfCrossEncoderPipeline"/> (the checkpoint must have a sequence-classification head);</item>
-/// <item>a <c>.gguf</c> file → <see cref="EmbeddingEngine"/> (decoder embedder forward pass; its rerank is a
+/// <item>a BERT-family <c>.gguf</c> → <see cref="HfEncoderEmbeddingPipeline"/>, or for rerank <see cref="HfCrossEncoderPipeline"/> (it must have a
+/// classification head, as bge-reranker-v2-m3 has);</item>
+/// <item>any other <c>.gguf</c> file → <see cref="EmbeddingEngine"/> (decoder embedder forward pass; its rerank is a
 /// bi-encoder cosine, not a cross-encoder).</item>
 /// </list>
 /// Anything else throws: there is no synthetic fallback.
@@ -85,10 +87,11 @@ public static class EncoderPipelineFactory
     {
         if (IsHfEncoderDirectory(model)) return HfCrossEncoderPipeline.Load(model);
         if (IsGgufModernBert(model)) return ModernBertRerankPipeline.Load(model);
+        if (IsGgufBertEncoder(model)) return HfCrossEncoderPipeline.LoadGguf(model); // without a head it is an embedder, and this says so
         if (model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && File.Exists(model)) return new EmbeddingEngine(model);
         throw new FileNotFoundException(
             $"Reranker model '{model}' not found. Pass an HF cross-encoder checkpoint directory " +
-            "(*ForSequenceClassification) or a GGUF embedding model (bi-encoder cosine).", model);
+            "(*ForSequenceClassification), a cross-encoder GGUF, or a GGUF decoder embedding model (bi-encoder cosine).", model);
     }
 
     /// <summary>Resident embedder per model path (for the server): loaded on first use, kept until unloaded.</summary>

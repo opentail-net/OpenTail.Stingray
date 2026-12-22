@@ -1,3 +1,5 @@
+using OpenTail.Stingray.Engine.Encoders;
+using OpenTail.Stingray.Core.Embeddings;
 using System.Diagnostics;
 
 namespace OpenTail.Stingray.Tests.Embeddings;
@@ -96,5 +98,37 @@ public sealed class CrossEncoderParityTests
         }
         Console.WriteLine($"[BgeM3Rerank] ours {oursMs} ms for {Docs.Length} pairs; max |diff| {worst:F4}");
         Assert.Equal(Enumerable.Range(0, Docs.Length).OrderByDescending(i => reference[i]), Enumerable.Range(0, Docs.Length).OrderByDescending(i => ours[i]));
+    }
+
+    /// <summary>The same model from its GGUF, against the scores its model card gives. Before 2026-12-22 the GGUF had no cross-encoder path and failed.</summary>
+    [Theory]
+    [InlineData("bge-reranker-v2-m3-FP16.gguf", 0.05f)]
+    [InlineData("bge-reranker-v2-m3-Q8_0.gguf", 0.25f)]
+    public void BgeRerankerV2M3_Gguf_MatchesTheModelCard(string file, float tolerance)
+    {
+        string? gguf = BertEncoderOnnxParityTests.FindModelFileHeavy(file);
+        Assert.SkipUnless(gguf != null, $"{file} not found, or heavy tests are off");
+
+        using var reranker = EncoderPipelineFactory.CreateReranker(gguf!);
+        float Score(string query, string passage) =>
+            reranker.Rerank(new RerankRequest { Query = query, Documents = [passage] }).Results[0].RelevanceScore;
+        float[] ours =
+        [
+            Score("query", "passage"),
+            Score("what is panda?", "hi"),
+            Score("what is panda?", "The giant panda (Ailuropoda melanoleuca), sometimes called a panda bear or simply panda, is a bear species endemic to China."),
+        ];
+        float[] card = [-5.65234375f, -8.1875f, 5.26171875f];
+        Console.WriteLine($"[BgeM3RerankGguf] {file}: ours {string.Join(", ", ours.Select(x => x.ToString("F4")))}; card {string.Join(", ", card)}");
+        for (int i = 0; i < card.Length; i++) Assert.InRange(ours[i], card[i] - tolerance, card[i] + tolerance);
+    }
+
+    [Fact]
+    public void AnEmbeddingGguf_IsRefusedAsAReranker_AndSaysWhy()
+    {
+        string? gguf = BertEncoderOnnxParityTests.FindModelFileHeavy("bge-small-en-v1.5-q8_0.gguf");
+        Assert.SkipUnless(gguf != null, "bge-small-en-v1.5-q8_0.gguf not found, or heavy tests are off");
+        var error = Assert.Throws<InvalidDataException>(() => EncoderPipelineFactory.CreateReranker(gguf!));
+        Assert.Contains("not a reranker", error.Message);
     }
 }

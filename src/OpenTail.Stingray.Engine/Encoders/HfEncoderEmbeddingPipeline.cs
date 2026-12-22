@@ -65,6 +65,22 @@ public sealed class HfEncoderEmbeddingPipeline : IEmbeddingPipeline
         using var model = OpenTail.Stingray.Core.GgufModel.Open(ggufPath);
         var md = model.Metadata;
 
+        var (tokenizer, config, encoder) = LoadGgufEncoder(model);
+
+        // Pooling is keyed by the file's own architecture (bert.pooling_type, nomic-bert.pooling_type); the reference reads the same key.
+        string garch = md.TryGetValue("general.architecture", out var ga) && ga is string gas ? gas : "bert";
+        var pooling = md.TryGetValue($"{garch}.pooling_type", out var pt)
+            ? (PoolingType)Convert.ToInt32(pt, System.Globalization.CultureInfo.InvariantCulture)
+            : PoolingType.Mean;
+        if (pooling == PoolingType.None) pooling = PoolingType.Mean;
+        string name = md.TryGetValue("general.name", out var gn) && gn is string s && s.Length > 0 ? s : Path.GetFileNameWithoutExtension(ggufPath);
+        return new HfEncoderEmbeddingPipeline(name, tokenizer, encoder, pooling, normalize: true, config.MaxSequenceLength);
+    }
+
+    /// <summary>The tokenizer, settings and encoder of a BERT-family GGUF, shared by the embedder and the cross-encoder.</summary>
+    internal static (EncoderTokenizer Tokenizer, EncoderConfig Config, TransformerEncoder Encoder) LoadGgufEncoder(OpenTail.Stingray.Core.GgufModel model)
+    {
+        var md = model.Metadata;
         string tokModel = md.TryGetValue("tokenizer.ggml.model", out var tm) ? tm as string ?? "" : "";
         var tokens = ((object[])md["tokenizer.ggml.tokens"]).Select(o => (string)o).ToList();
         int MdInt(string key, int fallback) => md.TryGetValue(key, out var v) ? Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture) : fallback;
@@ -93,15 +109,7 @@ public sealed class HfEncoderEmbeddingPipeline : IEmbeddingPipeline
         int typeVocab = model.FindTensor("token_types.weight") is { } tt ? (tt.Dimensions.Length > 1 ? (int)tt.Dimensions[1] : 1) : 0;
         var config = EncoderConfig.FromGguf(md, typeVocab);
         var encoder = TransformerEncoder.LoadGguf(config, model);
-
-        // Pooling is keyed by the file's own architecture (bert.pooling_type, nomic-bert.pooling_type); the reference reads the same key.
-        string garch = md.TryGetValue("general.architecture", out var ga) && ga is string gas ? gas : "bert";
-        var pooling = md.TryGetValue($"{garch}.pooling_type", out var pt)
-            ? (PoolingType)Convert.ToInt32(pt, System.Globalization.CultureInfo.InvariantCulture)
-            : PoolingType.Mean;
-        if (pooling == PoolingType.None) pooling = PoolingType.Mean;
-        string name = md.TryGetValue("general.name", out var gn) && gn is string s && s.Length > 0 ? s : Path.GetFileNameWithoutExtension(ggufPath);
-        return new HfEncoderEmbeddingPipeline(name, tokenizer, encoder, pooling, normalize: true, config.MaxSequenceLength);
+        return (tokenizer, config, encoder);
     }
 
     private static (PoolingType Pooling, bool Normalize) ReadSentenceTransformersModules(string modelDir)
