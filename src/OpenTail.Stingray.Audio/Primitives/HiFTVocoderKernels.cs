@@ -360,12 +360,12 @@ public static class HiFTVocoderKernels
         for (int i = 0; i < 3; i++)
         {
             var xt = (float[])cur.Clone();
-            SnakeInPlace(xt, rw.Alpha1[i], ch, t);
+            HifiGanKernels.SnakeInPlace(xt, rw.Alpha1[i], ch, t);
             xt = causal
                 ? CausalConv1dDilatedLeftPad(xt, rw.Convs1Weight[i], rw.Convs1Bias[i], ch, ch, t, kernel, dilations[i])
                 : Conv1dDilated(xt, rw.Convs1Weight[i], rw.Convs1Bias[i], ch, ch, t, kernel, dilations[i]);
 
-            SnakeInPlace(xt, rw.Alpha2[i], ch, t);
+            HifiGanKernels.SnakeInPlace(xt, rw.Alpha2[i], ch, t);
             xt = causal
                 ? CausalConv1dDilatedLeftPad(xt, rw.Convs2Weight[i], rw.Convs2Bias[i], ch, ch, t, kernel, dilation: 1)
                 : Conv1dDilated(xt, rw.Convs2Weight[i], rw.Convs2Bias[i], ch, ch, t, kernel, dilation: 1);
@@ -373,22 +373,6 @@ public static class HiFTVocoderKernels
             for (int j = 0; j < cur.Length; j++) cur[j] += xt[j];
         }
         return cur;
-    }
-
-    private static void SnakeInPlace(float[] x, float[] alpha, int ch, int t)
-    {
-        for (int c = 0; c < ch; c++)
-        {
-            float a = alpha[c];
-            float invA = MathF.Abs(a) > 1e-9f ? 1f / a : 0f;
-            int row = c * t;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float v = x[row + ti];
-                float sv = MathF.Sin(a * v);
-                x[row + ti] = v + invA * sv * sv;
-            }
-        }
     }
 
     private sealed class DftBasis
@@ -536,155 +520,28 @@ public static class HiFTVocoderKernels
         return w;
     }
 
+    // The stride-1 convolutions all go through the shared cache-blocked kernel; only how far back the first tap reads differs.
+
     /// <summary>Real causal Conv1d, left-zero-pad by (kernel-1) then valid conv (output length == input length). Channel-first [inCh,T] flat layout, weight [outCh,inCh,kernel].</summary>
-    private static float[] CausalConv1dLeftPad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel)
-    {
-        int pad = kernel - 1;
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k - pad;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, t);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
-    }
+    private static float[] CausalConv1dLeftPad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation: 1, pad: kernel - 1);
 
     /// <summary>Real causal Conv1d, right-zero-pad by (kernel-1) then valid conv (output length == input length). Same layout as <see cref="CausalConv1dLeftPad"/>.</summary>
-    private static float[] CausalConv1dRightPad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel)
-    {
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k; // no left pad; taps k=0..kernel-1 read input[ti..ti+kernel-1], right edge implicitly zero via AxpyShifted's clamped range
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, t);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
-    }
+    private static float[] CausalConv1dRightPad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation: 1, pad: 0);
 
     /// <summary>Real causal dilated Conv1d, left-zero-pad by (kernel-1)*dilation then valid conv (output length == input length) -- CosyVoice's real `ResBlock` convention (confirmed `causal_type=left` for every dilation in `examples/cosyvoice.cpp`'s `ResBlock::OnLoad`), distinct from Chatterbox's real symmetric `get_padding` formula used by <see cref="Conv1dDilated"/>.</summary>
-    private static float[] CausalConv1dDilatedLeftPad(float[] input, float[] weight, float[] bias, int inCh, int outCh, int t, int kernel, int dilation)
-    {
-        int pad = (kernel - 1) * dilation;
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k * dilation - pad;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, t);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
-    }
+    private static float[] CausalConv1dDilatedLeftPad(float[] input, float[] weight, float[] bias, int inCh, int outCh, int t, int kernel, int dilation) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation, pad: (kernel - 1) * dilation);
 
-    private static float[] Conv1dSamePad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel)
-    {
-        int pad = kernel / 2;
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k - pad;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, t);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
-    }
+    private static float[] Conv1dSamePad(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel, dilation: 1, pad: kernel / 2);
 
-    private static float[] Conv1dDilated(float[] input, float[] weight, float[] bias, int inCh, int outCh, int t, int kernel, int dilation)
-    {
-        int pad = (kernel * dilation - dilation) / 2;
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k * dilation - pad;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, t);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
-    }
+    private static float[] Conv1dDilated(float[] input, float[] weight, float[] bias, int inCh, int outCh, int t, int kernel, int dilation) =>
+        HifiGanKernels.Conv1dDilated(input, inCh, t, weight, bias, outCh, kernel, dilation);
 
-    private static float[] Conv1dK1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh)
-    {
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = output.AsSpan(oc * t, t);
-            outRow.Fill(bias[oc]);
-            int wBase = oc * inCh;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                TensorPrimitives.MultiplyAdd(inRow, weight[wBase + ic], outRow, outRow);
-            }
-        });
-        return output;
-    }
-
-    private static void AxpyShifted(ReadOnlySpan<float> input, float scale, Span<float> output, int shift, int t)
-    {
-        int start = Math.Max(0, -shift);
-        int end = Math.Min(t, t - shift);
-        int len = end - start;
-        if (len <= 0) return;
-        var inSlice = input.Slice(start + shift, len);
-        var outSlice = output.Slice(start, len);
-        TensorPrimitives.MultiplyAdd(inSlice, scale, outSlice, outSlice);
-    }
+    private static float[] Conv1dK1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh) =>
+        HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel: 1, dilation: 1, pad: 0);
 
     private static float[] Conv1dStrided(float[] input, int inCh, int inT, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding)
     {
