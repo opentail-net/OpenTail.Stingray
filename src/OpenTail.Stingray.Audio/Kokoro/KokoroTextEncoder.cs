@@ -13,7 +13,6 @@ public static class KokoroTextEncoder
 {
     private const float LayerNormEps = 1e-5f;
     private const int KernelSize = 5;
-    private const int Padding = 2;
     private const float LeakyReluSlope = 0.2f;
 
     /// <summary>Returns t_en, channel-first [channels, T] (channels = KokoroWeights.HiddenDim, 512).</summary>
@@ -36,7 +35,7 @@ public static class KokoroTextEncoder
 
         for (int layer = 0; layer < 3; layer++)
         {
-            var conv = Conv1d(cf, w.ConvWeight[layer], w.ConvBias[layer], channels, channels, t, KernelSize, Padding);
+            var conv = HifiGanKernels.Conv1dSamePad(cf, channels, t, w.ConvWeight[layer], w.ConvBias[layer], channels, KernelSize);
             var normed = ChannelLayerNormPerStep(conv, w.ConvLnGamma[layer], w.ConvLnBeta[layer], channels, t);
             for (int i = 0; i < normed.Length; i++)
                 normed[i] = normed[i] >= 0f ? normed[i] : LeakyReluSlope * normed[i];
@@ -71,36 +70,6 @@ public static class KokoroTextEncoder
             for (int c = 0; c < cols; c++)
                 dst[c * rows + r] = src[r * cols + c];
         return dst;
-    }
-
-    /// <summary>Conv1d over channel-first [inCh, T] input with zero padding, weight [outCh, inCh, kernel] row-major.</summary>
-    private static float[] Conv1d(float[] input, float[] weight, float[] bias, int inCh, int outCh, int t, int kernel, int padding)
-    {
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k - padding;
-                    int start = Math.Max(0, -shift);
-                    int end = Math.Min(t, t - shift);
-                    int len = end - start;
-                    if (len <= 0) continue;
-                    var inSlice = inRow.Slice(start + shift, len);
-                    var outSlice = outRow.AsSpan(start, len);
-                    System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(inSlice, weight[wBase + k], outSlice, outSlice);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
     }
 
     /// <summary>

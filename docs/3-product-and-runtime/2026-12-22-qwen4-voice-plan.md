@@ -17,7 +17,7 @@ while the next is being written (built 2026-12-18; [record, items 3.1 to 3.4](..
 Limits, from the code (`AudioChatEndpoints.cs`) and that record:
 - The voice is always Kokoro's `af_heart`; a reply has at most 256 tokens and no thinking.
 - Only the voice route does this. `/v1/chat/completions` cannot speak its answer.
-- Kokoro took about 4 times real time on long replies there, against 0.89 in the [league table](../../PerformanceLeague.md). Unexplained.
+- Kokoro took about 4 times real time on long replies there, against 0.89 in the [league table](../../PerformanceLeague.md) (section 1).
 
 ## 0. Listening with Parakeet v3
 
@@ -50,7 +50,17 @@ The figure that matters is the time from the end of the question to the first so
 
 - [ ] Measure it: transcription, Qwen4's first token, first sentence, first sound, and each gap; three questions, three runs, model
   already loaded. The numbers above are one run each.
-- [ ] Find out why Kokoro is about four times slower on long replies, and fix it if it can be fixed.
+- [x] Find out why Kokoro is about four times slower on long replies, and fix it if it can be fixed. Done 2026-12-22: its convolutions streamed whole
+  rows of sound through memory once per weight, and a row outgrows the cache after about two seconds of speech. They now work in small blocks
+  (`HifiGanKernels.Conv1dGemm`, shared with Piper, MeloTTS, MMS and XTTS). Work per second of speech, 6 threads, PC in use, last of three runs:
+
+  | Speech | Before | After |
+  |---|---|---|
+  | 1.9 s | 0.82 | 0.39 |
+  | 4.6 s | 0.93 | 0.43 |
+  | 11.3 s | 1.05 | 0.42 |
+
+  The factor of four itself was not reproduced; it was measured with Qwen4 running beside it (section 2).
 - [ ] Try a shorter first piece (end at a comma or a set number of words) and check by ear that it still sounds natural.
 - [x] Speak the answer to a typed question too: send `text` in place of `file` (2026-12-22).
 
@@ -92,8 +102,9 @@ Talk, stop talking, and hear the answer, with no button and no file to upload. N
 
 Checked 2026-12-22 (`RealtimeVoiceTests`; and `/voice` in headless Chrome with a recording as the microphone, Silero, Parakeet v3 and Kokoro real,
 SmolLM2 1.7B in place of Qwen4, 6 threads, PC in use, one run): both questions were heard, talking over the first answer dropped it, and the second
-was spoken in full. From the end of the question to its transcript 1.0 s; to the first sound **8.5 s**, most of it Kokoro making a 5 s first
-sentence (section 1). Not checked: Qwen4, loudspeakers with echo, a person's voice, other browsers.
+was spoken in full. From the end of the question to its transcript 1.0 s; to the first sound 8.5 s, most of it Kokoro making a 5 s first
+sentence. With the faster Kokoro (section 1), second run: **5.8 s** for a long first sentence, **3.4 s** for a short one, and the answer stopped while
+it was being spoken. Not checked: Qwen4, loudspeakers with echo, a person's voice, other browsers.
 
 - [ ] 5.5 Measure from the end of speech to the first sound, five questions, and write it here. Done when it holds a five-turn conversation by ear.
 

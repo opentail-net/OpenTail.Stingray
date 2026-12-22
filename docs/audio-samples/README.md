@@ -33,7 +33,7 @@ Every clip says **"Hello from {model} on OpenTail Stingray."** (the Chatterbox c
 | Chatterbox-Turbo | [chatterbox-sample.wav](chatterbox-sample.wav) | 2.68s in 5.3s (2.0x) |
 | Piper VITS (Lessac) | [piper-lessac-sample.wav](piper-lessac-sample.wav) | 2.39s in 1.2s (0.49x) |
 | MMS-TTS | [mms-eng-sample.wav](mms-eng-sample.wav), [tts-mms.wav](tts-mms.wav) | 3.65s in 2.1s (0.58x) |
-| Kokoro 82M (`af_heart`) | [kokoro-af_heart-sample.wav](kokoro-af_heart-sample.wav) | 2.78s in 3.9s (1.4x) |
+| Kokoro 82M (`af_heart`) | [kokoro-af_heart-sample.wav](kokoro-af_heart-sample.wav) | 2.77s in 2.6s (0.95x, model load included) |
 | MeloTTS (zh/en) | [melotts-zh_en-sample.wav](melotts-zh_en-sample.wav) | 2.91s in 4.9s (1.7x) |
 | Qwen3-TTS 0.6B | [tts-qwen3-tts.wav](tts-qwen3-tts.wav) | 3.92s in 11.2s (2.9x) |
 | CosyVoice 3 | [tts-cosyvoice3.wav](tts-cosyvoice3.wav) | 4.68s in 20.2s (4.3x) |

@@ -659,6 +659,7 @@ RTF = wall-clock ÷ audio duration (lower is better; <1.0x is faster than real t
 | Piper lessac-medium (ONNX) | text → ~2.2-2.4 s audio, cold CLI | CPU / Vulkan | 1.08 s / 1.05 s (RTF ~0.46-0.47x both) | - | - | - | - | 2026-09-10 |
 | MMS-TTS eng (VITS) | text → 3.65 s audio | CPU | 1.38 s | **0.38x** | - | - | - | 2026-09-09 |
 | Kokoro-82M (Q8_0 GGUF) | text → 2.93 s audio, warm | CPU | 2.60 s | **0.89x** | - | - | - | 2026-09-09 |
+| Kokoro-82M (Q8_0 GGUF), blocked convolutions | text → 11.3 s audio, warm, 6 threads, PC in use | CPU | 4.7 s (before, same session: 11.8 s) | **0.42x** | - | - | - | 2026-12-22 |
 | Kokoro-82M (Q8_0 GGUF) | text → 2.93 s audio, cold CLI | CPU | ~3.9 s (mean of 3) | ~1.33x | - | - | - | 2026-09-10 |
 | Kokoro-82M (Q8_0 GGUF) | text → 2.93 s audio, cold CLI | Vulkan iGPU | ~3.7 s (mean of 3) | ~1.27x | - | - | - | 2026-09-10 |
 | MeloTTS zh_en (ONNX) | text → 2.74 s audio, warm | CPU | 3.11 s | **1.14x** | - | - | - | 2026-09-09 |

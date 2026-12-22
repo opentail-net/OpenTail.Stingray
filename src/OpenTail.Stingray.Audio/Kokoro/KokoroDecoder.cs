@@ -59,7 +59,7 @@ public static class KokoroDecoder
         float[] x = KokoroAdainResBlk1d.Forward(dw.Encode, catIn, dimIn: 514, dimOut: 1024, t: t, style: sDec, styleDim: styleDim);
 
         // asr_res: Conv1d(512->64, k=1)
-        float[] asrRes = Conv1dK1(asr, dw.AsrResWeight, dw.AsrResBias, inCh: 512, outCh: 64, inT: t);
+        float[] asrRes = HifiGanKernels.Conv1dSamePad(asr, 512, t, dw.AsrResWeight, dw.AsrResBias, 64, kernel: 1);
 
         // 4 decode blocks. In the reference, res starts True and flips False after the upsample
         // block (block 3, the only one with PoolWeight). While res=True, concat [x, asrRes, F0, N].
@@ -118,24 +118,20 @@ public static class KokoroDecoder
         int numUp    = upsampleRates.Length;   // 2
         int numKernels = resblockKernels.Length; // 3
 
-        // Upsample F0 by prod(upsampleRates)*genHop = 300 (nearest)
-        int totalUp = genHop;
-        foreach (int r in upsampleRates) totalUp *= r; // 300
-
-        int f0Len   = f0Curve.Length; // 2T
-        int f0UpLen = f0Len * totalUp;
-        float[] f0Up = LinearUpsample1D(f0Curve, f0UpLen);
+        // One F0 value covers prod(upsampleRates)*genHop = 300 samples
+        int hop = genHop;
+        foreach (int r in upsampleRates) hop *= r;
+        int f0UpLen = f0Curve.Length * hop;
 
         // SineGen: 9-harmonic cumulative-phase sine source
-        float[] harSource = SineGen(f0Up, f0UpLen, kw.SampleRate, harmonicNum: 8,
-                                    sineAmp: 0.1f, noiseStd: 0.0f, voicedThreshold: 10f);
+        float[] harSource = SineGen(f0Curve, hop, kw.SampleRate, harmonicNum: 8,
+                                    sineAmp: 0.1f, noiseStd: 0.003f, voicedThreshold: 10f);
 
         // SourceModuleHnNSF: Linear(9->1) + Tanh
         float[] harMerged = LinearTanh9to1(harSource, f0UpLen, gw.MSourceWeight, gw.MSourceBias);
 
-        // STFT of harMerged: TorchSTFT(filter=genNFft, hop=genHop, win=genNFft)
-        int stftFrames = (f0UpLen - genNFft) / genHop + 1;
-        if (stftFrames <= 0) stftFrames = 1;
+        // torch.stft(n_fft=genNFft, hop=genHop) with its defaults: centred frames, reflected edges
+        int stftFrames = f0UpLen / genHop + 1;
         float[] har = ComputeHarSTFT(harMerged, f0UpLen, genNFft, genHop, stftFrames);
         // har [genNFft+2=22, stftFrames] channel-first: [:11]=mag, [11:]=phase
 
@@ -147,7 +143,7 @@ public static class KokoroDecoder
             int chOut = initialChannel >> (i + 1); // 256, 128
 
             // LeakyReLU(x, 0.1)
-            LeakyReluInPlace(x, LeakySlope01);
+            HifiGanKernels.LeakyReluInPlace(x, LeakySlope01);
 
             // noise_convs[i](har)
             float[] xSource;
@@ -163,7 +159,7 @@ public static class KokoroDecoder
             }
             else
             {
-                xSource  = Conv1dK1(har, gw.NoiseConvWeight[i], gw.NoiseConvBias[i], genNFft + 2, chOut, stftFrames);
+                xSource  = HifiGanKernels.Conv1dSamePad(har, genNFft + 2, stftFrames, gw.NoiseConvWeight[i], gw.NoiseConvBias[i], chOut, kernel: 1);
                 xSourceT = stftFrames;
             }
 
@@ -176,8 +172,7 @@ public static class KokoroDecoder
             // ups[i]: ConvTranspose1d(chIn, chOut, k=upsampleKernels[i], stride=upsampleRates[i], pad=(k-u)/2)
             int upK   = upsampleKernels[i];
             int upS   = upsampleRates[i];
-            int upPad = (upK - upS) / 2;
-            x    = ConvTranspose1d(x, gw.UpWeight[i], gw.UpBias[i], chIn, chOut, curT, upK, upS, upPad);
+            x    = HifiGanKernels.ConvTranspose1d(x, chIn, curT, gw.UpWeight[i], gw.UpBias[i], chOut, upK, upS);
             curT = x.Length / chOut;
 
             // Last stage only: ReflectionPad1d((1, 0))
@@ -187,19 +182,8 @@ public static class KokoroDecoder
                 curT += 1;
             }
 
-            // Align xSource length to curT (conv output may differ by 1 sample)
-            xSourceT = xSource.Length / chOut;
-            if (xSourceT != curT)
-            {
-                var aligned = new float[chOut * curT];
-                int copyT = Math.Min(xSourceT, curT);
-                for (int c = 0; c < chOut; c++)
-                    Array.Copy(xSource, c * xSourceT, aligned, c * curT, copyT);
-                xSource = aligned;
-            }
-
             // x += xSource
-            for (int j = 0; j < x.Length; j++) x[j] += xSource[j];
+            TensorPrimitives.Add(x, xSource, x); // the same length by construction
 
             // Average of numKernels resblocks
             float[]? xs = null;
@@ -210,18 +194,17 @@ public static class KokoroDecoder
                 // are [1,3,5] for every (stage, kernel) pair per the reference's HiFi-GAN defaults.
                 var rbOut = AdaINResBlock1Forward(gw.ResBlocks[rbIdx], x, chOut, curT, s, styleDim, resblockKernels[j]);
                 if (xs == null) xs = rbOut;
-                else for (int k2 = 0; k2 < xs.Length; k2++) xs[k2] += rbOut[k2];
+                else TensorPrimitives.Add(xs, rbOut, xs);
             }
-            float invK = 1f / numKernels;
-            for (int j = 0; j < xs!.Length; j++) xs[j] *= invK;
-            x = xs;
+            TensorPrimitives.Multiply(xs, 1f / numKernels, xs);
+            x = xs!;
         }
 
         // Final LeakyReLU (F.leaky_relu default slope = 0.01)
-        LeakyReluInPlace(x, 0.01f);
+        HifiGanKernels.LeakyReluInPlace(x, 0.01f);
 
         // conv_post: Conv1d(128, genNFft+2=22, k=7, padding=3)
-        x = Conv1d(x, gw.ConvPostWeight, gw.ConvPostBias, inCh: 128, outCh: genNFft + 2, inT: curT, kernel: 7, padding: 3);
+        x = HifiGanKernels.Conv1dSamePad(x, 128, curT, gw.ConvPostWeight, gw.ConvPostBias, genNFft + 2, kernel: 7);
         int outT = x.Length / (genNFft + 2);
 
         // spec = exp(x[:11]), phase = sin(x[11:22])
@@ -252,13 +235,13 @@ public static class KokoroDecoder
         {
             int dil = dilatDilations[i];
 
-            float[] xt = AdaIn1d(cur, s, w.Adain1Weight[i], w.Adain1Bias[i], ch, styleDim, t);
+            float[] xt = KokoroAdainResBlk1d.AdaIn1d(cur, s, w.Adain1Weight[i], w.Adain1Bias[i], ch, styleDim, t);
             Snake1DInPlace(xt, w.Alpha1[i], ch, t);
-            xt = Conv1dDilated(xt, w.Convs1Weight[i], w.Convs1Bias[i], ch, ch, t, kernel: kernel, dilation: dil);
+            xt = HifiGanKernels.Conv1dDilated(xt, ch, t, w.Convs1Weight[i], w.Convs1Bias[i], ch, kernel, dilation: dil);
 
-            xt = AdaIn1d(xt, s, w.Adain2Weight[i], w.Adain2Bias[i], ch, styleDim, t);
+            xt = KokoroAdainResBlk1d.AdaIn1d(xt, s, w.Adain2Weight[i], w.Adain2Bias[i], ch, styleDim, t);
             Snake1DInPlace(xt, w.Alpha2[i], ch, t);
-            xt = Conv1dDilated(xt, w.Convs2Weight[i], w.Convs2Bias[i], ch, ch, t, kernel: kernel, dilation: 1);
+            xt = HifiGanKernels.Conv1dDilated(xt, ch, t, w.Convs2Weight[i], w.Convs2Bias[i], ch, kernel, dilation: 1);
 
             System.Numerics.Tensors.TensorPrimitives.Add(cur, xt, cur);
         }
@@ -268,91 +251,65 @@ public static class KokoroDecoder
     private static void Snake1DInPlace(float[] x, float[] alpha, int ch, int t)
     {
         // alpha shape stored as [channels] (was [1,channels,1] in PyTorch)
-        for (int c = 0; c < ch; c++)
+        Parallel.For(0, ch, c =>
         {
-            float a    = alpha[c];
-            float invA = (MathF.Abs(a) > 1e-8f) ? 1f / a : 1f;
-            int   row  = c * t;
-            for (int ti = 0; ti < t; ti++)
+            float a = alpha[c];
+            float invA = MathF.Abs(a) > 1e-8f ? 1f / a : 1f;
+            Span<float> sin = stackalloc float[256];
+            var row = x.AsSpan(c * t, t);
+            for (; row.Length > 0; row = row[Math.Min(256, row.Length)..])
             {
-                float v = x[row + ti];
-                float sv = MathF.Sin(a * v);
-                x[row + ti] = v + invA * (sv * sv);
+                var part = row[..Math.Min(256, row.Length)];
+                var sv = sin[..part.Length];
+                TensorPrimitives.Multiply(part, a, sv);
+                TensorPrimitives.Sin(sv, sv);
+                TensorPrimitives.Multiply(sv, sv, sv);
+                TensorPrimitives.MultiplyAdd(sv, invA, part, part);
             }
-        }
-    }
-
-    private static unsafe float[] AdaIn1d(float[] x, float[] style, float[] fcWeight, float[] fcBias, int ch, int styleDim, int t)
-    {
-        var h = new float[2 * ch];
-        fixed (float* w = fcWeight, s = style, y = h)
-        {
-            SimdKernels.MatVecF32(y, w, s, 2 * ch, styleDim);
-        }
-        for (int o = 0; o < 2 * ch; o++) h[o] += fcBias[o];
-
-        var output = new float[ch * t];
-        for (int c = 0; c < ch; c++)
-        {
-            var srcSpan = x.AsSpan(c * t, t);
-            var dstSpan = output.AsSpan(c * t, t);
-
-            float mean = System.Numerics.Tensors.TensorPrimitives.Sum(srcSpan) / t;
-            float varSum = 0f;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float d = srcSpan[ti] - mean;
-                varSum += d * d;
-            }
-            float invStd = 1.0f / MathF.Sqrt(varSum / t + 1e-5f);
-            float scale = (1f + h[c]) * invStd;
-            float shift = h[ch + c] - mean * scale;
-            System.Numerics.Tensors.TensorPrimitives.Multiply(srcSpan, scale, dstSpan);
-            System.Numerics.Tensors.TensorPrimitives.Add(dstSpan, shift, dstSpan);
-        }
-        return output;
+        });
     }
 
     // -----------------------------------------------------------------------
     // SineGen (_f02sine, non-pulse mode, fixed-seed for determinism)
     // -----------------------------------------------------------------------
 
-    private static float[] SineGen(float[] f0Up, int len, int sr, int harmonicNum,
-                                    float sineAmp, float noiseStd, float voicedThreshold)
+    /// <summary>
+    /// The harmonics of the pitch, plus noise. As in the reference, the phase advances once per F0 value and is interpolated between the middles of
+    /// those steps, and all harmonics start together: the reference draws a random start for each, but adds it only to the first sample, which its
+    /// own downsampling then skips. Seeded, so the same text gives the same sound.
+    /// </summary>
+    internal static float[] SineGen(float[] f0, int hop, int sr, int harmonicNum, float sineAmp, float noiseStd, float voicedThreshold)
     {
-        int dim = harmonicNum + 1; // 9
+        int dim = harmonicNum + 1, len = f0.Length * hop;
         var harSource = new float[len * dim]; // [len, 9]
-
-        // Random initial phase for harmonics 1..8 (harmonic 0 = fundamental, no noise per reference)
+        var turns = new double[f0.Length * dim]; // phase after each F0 value, in turns
+        for (int h = 0; h < dim; h++)
+        {
+            double sum = 0;
+            for (int j = 0; j < f0.Length; j++)
+            {
+                double step = (double)f0[j] * (h + 1) / sr;
+                turns[j * dim + h] = sum += (step - Math.Floor(step)) * hop;
+            }
+        }
         var rng = new Random(0);
-        var randIni = new double[dim];
-        randIni[0] = 0.0;
-        for (int h = 1; h < dim; h++) randIni[h] = rng.NextDouble();
-
-        var cumPhase = new double[dim];
-        for (int h = 0; h < dim; h++) cumPhase[h] = randIni[h];
-
         for (int n = 0; n < len; n++)
         {
-            float f0  = f0Up[n];
-            bool voiced = f0 > voicedThreshold;
-            float uv = voiced ? 1f : 0f;
-
-            for (int h = 0; h < dim; h++)
-            {
-                double rad = (double)(f0 * (h + 1)) / sr;
-                cumPhase[h] = (cumPhase[h] + rad) % 1.0;
-                harSource[n * dim + h] = (float)Math.Sin(cumPhase[h] * 2.0 * Math.PI) * sineAmp;
-            }
-
-            // noise_amp = uv*noise_std + (1-uv)*sine_amp/3; then sine*uv + noise
-            float noiseAmp = uv * noiseStd + (1f - uv) * sineAmp / 3f;
+            double at = Math.Clamp((n + 0.5) / hop - 0.5, 0, f0.Length - 1);
+            int j0 = (int)at, j1 = Math.Min(j0 + 1, f0.Length - 1);
+            bool voiced = f0[n / hop] > voicedThreshold;
+            float noiseAmp = voiced ? noiseStd : sineAmp / 3f;
             for (int h = 0; h < dim; h++)
             {
                 float u1 = MathF.Max(1e-7f, (float)rng.NextDouble());
                 float u2 = (float)rng.NextDouble();
-                float noise = MathF.Sqrt(-2f * MathF.Log(u1)) * MathF.Cos(2f * MathF.PI * u2) * noiseAmp;
-                harSource[n * dim + h] = harSource[n * dim + h] * uv + noise;
+                float value = MathF.Sqrt(-2f * MathF.Log(u1)) * MathF.Cos(2f * MathF.PI * u2) * noiseAmp;
+                if (voiced)
+                {
+                    double from = turns[j0 * dim + h], phase = from + (turns[j1 * dim + h] - from) * (at - j0);
+                    value += MathF.Sin((float)((phase - Math.Floor(phase)) * 2 * Math.PI)) * sineAmp;
+                }
+                harSource[n * dim + h] = value;
             }
         }
         return harSource;
@@ -378,7 +335,7 @@ public static class KokoroDecoder
     // STFT / iSTFT
     // -----------------------------------------------------------------------
 
-    private static float[] ComputeHarSTFT(float[] signal, int sigLen, int nFft, int hopLen, int frames)
+    internal static float[] ComputeHarSTFT(float[] signal, int sigLen, int nFft, int hopLen, int frames)
     {
         int specBins = nFft / 2 + 1; // 11
         int outCh    = specBins * 2;  // 22
@@ -388,25 +345,43 @@ public static class KokoroDecoder
         for (int i = 0; i < nFft; i++)
             window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / nFft));
 
-        for (int f = 0; f < frames; f++)
+        var (cos, sin) = Dft(nFft, specBins);
+        Parallel.For(0, frames, f =>
         {
-            int start = f * hopLen;
+            int start = f * hopLen - nFft / 2;
             for (int k = 0; k < specBins; k++)
             {
                 float real = 0f, imag = 0f;
-                float step = -2f * MathF.PI * k / nFft;
                 for (int n = 0; n < nFft; n++)
                 {
-                    float s = (start + n < sigLen ? signal[start + n] : 0f) * window[n];
-                    float angle = step * n;
-                    real += s * MathF.Cos(angle);
-                    imag += s * MathF.Sin(angle);
+                    int at = Math.Abs(start + n);
+                    if (at >= sigLen) at = 2 * (sigLen - 1) - at;
+                    float s = signal[at] * window[n];
+                    real += s * cos[k * nFft + n];
+                    imag -= s * sin[k * nFft + n];
                 }
                 har[k * frames + f]              = MathF.Sqrt(real * real + imag * imag);
                 har[(specBins + k) * frames + f] = MathF.Atan2(imag, real);
             }
-        }
+        });
         return har;
+    }
+
+    /// <summary>
+    /// cos and sin of 2*pi*k*n/nFft as [k, n]. The sine of the first and last bin is exactly 0: with rounding noise there, the phase of a negative
+    /// value would jump between +pi and -pi from frame to frame.
+    /// </summary>
+    private static (float[] Cos, float[] Sin) Dft(int nFft, int bins)
+    {
+        var cos = new float[bins * nFft];
+        var sin = new float[bins * nFft];
+        for (int k = 0; k < bins; k++)
+            for (int n = 0; n < nFft; n++)
+            {
+                (sin[k * nFft + n], cos[k * nFft + n]) = MathF.SinCos(2f * MathF.PI * (k * n % nFft) / nFft);
+                if (k == 0 || 2 * k == nFft) sin[k * nFft + n] = 0f;
+            }
+        return (cos, sin);
     }
 
     private static float[] InverseSTFT(float[] spec, float[] phase, int specBins, int frames, int nFft, int hopLen)
@@ -421,36 +396,28 @@ public static class KokoroDecoder
         for (int i = 0; i < nFft; i++)
             window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / nFft));
 
+        var (cos, sin) = Dft(nFft, specBins);
+        Span<float> frame = stackalloc float[nFft];
         for (int f = 0; f < frames; f++)
         {
-            int start = f * hopLen;
-            for (int n = 0; n < nFft; n++)
+            frame.Clear();
+            for (int k = 0; k < specBins; k++)
             {
-                float val = 0f;
-                for (int k = 0; k < specBins; k++)
-                {
-                    float mag = spec[k * frames + f];
-                    float ph  = phase[k * frames + f];
-                    float rC  = mag * MathF.Cos(ph);
-                    float iC  = mag * MathF.Sin(ph);
-                    float angle = 2f * MathF.PI * k * n / nFft;
-                    val += rC * MathF.Cos(angle) - iC * MathF.Sin(angle);
-                    if (k > 0 && k < specBins - 1) // conjugate mirror bins
-                        val += rC * MathF.Cos(angle) - iC * MathF.Sin(angle);
-                }
-                val /= nFft;
-                int si = start + n;
-                if (si < outputLen)
-                {
-                    output[si] += val * window[n];
-                    norm[si]   += window[n] * window[n];
-                }
+                var (sp, cp) = MathF.SinCos(phase[k * frames + f]);
+                float mag = spec[k * frames + f] * (k > 0 && k < specBins - 1 ? 2f : 1f) / nFft; // the inner bins stand for their mirror image too
+                float re = mag * cp, im = mag * sp;
+                for (int n = 0; n < nFft; n++) frame[n] += re * cos[k * nFft + n] - im * sin[k * nFft + n];
+            }
+            for (int n = 0, start = f * hopLen; n < nFft; n++)
+            {
+                output[start + n] += frame[n] * window[n];
+                norm[start + n]   += window[n] * window[n];
             }
         }
         for (int i = 0; i < outputLen; i++)
             if (norm[i] > 1e-8f) output[i] /= norm[i];
 
-        return output;
+        return output[(nFft / 2)..^(nFft / 2)]; // the centred transform's padding
     }
 
     // -----------------------------------------------------------------------
@@ -500,30 +467,6 @@ public static class KokoroDecoder
         return output;
     }
 
-    // 1x1 conv. Parallelized over output channels + vectorized: for a fixed (oc,ic) the whole
-    // output row is `output += weight[ic] * input[ic]`, a single TensorPrimitives.MultiplyAdd
-    // over a contiguous span instead of a per-timestep strided scalar sum -- this is the same
-    // reordering fix applied to ChatterboxCfmDecoder.cs/ChatterboxVocoder.cs (see those files'
-    // comments for the full rationale); Kokoro's Generator runs these at full 24kHz sample rate
-    // through several resblock stages, same as Chatterbox's vocoder was before that fix (14.7x
-    // there).
-    private static float[] Conv1dK1(float[] input, float[] weight, float[] bias, int inCh, int outCh, int inT)
-    {
-        var output = new float[outCh * inT];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = output.AsSpan(oc * inT, inT);
-            outRow.Fill(bias[oc]);
-            int wBase = oc * inCh;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * inT, inT);
-                TensorPrimitives.MultiplyAdd(inRow, weight[wBase + ic], outRow, outRow);
-            }
-        });
-        return output;
-    }
-
     // Strided Conv1d (noise_convs[0])
     private static float[] Conv1dStrided(float[] input, int inCh, int inT, float[] weight, float[] bias,
                                           int outCh, int kernel, int stride, int padding)
@@ -531,125 +474,19 @@ public static class KokoroDecoder
         int outT = (inT + 2 * padding - kernel) / stride + 1;
         if (outT <= 0) outT = 1;
         var output = new float[outCh * outT];
-        for (int oc = 0; oc < outCh; oc++)
-        {
-            float b = bias[oc];
-            int wOcBase = oc * inCh * kernel;
-            for (int ot = 0; ot < outT; ot++)
-            {
-                float sum = b;
-                int center = ot * stride - padding;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int wBase = wOcBase + ic * kernel;
-                    int srcBase = ic * inT;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int src = center + k;
-                        if ((uint)src < (uint)inT) sum += weight[wBase + k] * input[srcBase + src];
-                    }
-                }
-                output[oc * outT + ot] = sum;
-            }
-        }
-        return output;
-    }
-
-    // Standard Conv1d stride=1. Same scale-and-shift-add vectorization as Conv1dK1 above.
-    private static float[] Conv1d(float[] input, float[] weight, float[] bias,
-                                   int inCh, int outCh, int inT, int kernel, int padding)
-    {
-        var output = new float[outCh * inT];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[inT];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
+        int patch = inCh * kernel;
+        var patches = new float[outT * patch]; // each output time's inputs in the weights' order
+        for (int ot = 0; ot < outT; ot++)
             for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * inT, inT);
-                int wBase = wOcBase + ic * kernel;
                 for (int k = 0; k < kernel; k++)
                 {
-                    int shift = k - padding;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, inT);
+                    int src = ot * stride - padding + k;
+                    if ((uint)src < (uint)inT) patches[ot * patch + ic * kernel + k] = input[ic * inT + src];
                 }
-            }
-            Array.Copy(outRow, 0, output, oc * inT, inT);
-        });
-        return output;
-    }
-
-    // Dilated Conv1d (AdaINResBlock1 convs). Same vectorization.
-    private static float[] Conv1dDilated(float[] input, float[] weight, float[] bias,
-                                          int inCh, int outCh, int inT, int kernel, int dilation)
-    {
-        int padding = (kernel * dilation - dilation) / 2;
-        var output = new float[outCh * inT];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
+        Parallel.For(0, outCh, oc =>
         {
-            var outRow = new float[inT];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * inT, inT);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int shift = k * dilation - padding;
-                    AxpyShifted(inRow, weight[wBase + k], outRow, shift, inT);
-                }
-            }
-            Array.Copy(outRow, 0, output, oc * inT, inT);
-        });
-        return output;
-    }
-
-    /// <summary>output[ti] += scale * input[ti + shift] for every ti where ti+shift is in [0,t).</summary>
-    private static void AxpyShifted(ReadOnlySpan<float> input, float scale, Span<float> output, int shift, int t)
-    {
-        int start = Math.Max(0, -shift);
-        int end = Math.Min(t, t - shift);
-        int len = end - start;
-        if (len <= 0) return;
-        var inSlice = input.Slice(start + shift, len);
-        var outSlice = output.Slice(start, len);
-        TensorPrimitives.MultiplyAdd(inSlice, scale, outSlice, outSlice);
-    }
-
-    // ConvTranspose1d for ups[i].
-    // PyTorch ConvTranspose1d weight layout: [inCh, outCh, kernel]. Loop order is oc-outer (each
-    // output channel reads from all input channels/positions) so this parallelizes the same way
-    // as the other conv helpers, unlike the original ic-outer scatter which would need per-output
-    // locking or atomics to run concurrently.
-    private static float[] ConvTranspose1d(float[] input, float[] weight, float[] bias,
-                                            int inCh, int outCh, int inT,
-                                            int kernel, int stride, int padding)
-    {
-        int outT = (inT - 1) * stride - 2 * padding + kernel;
-        var output = new float[outCh * outT];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            float b = bias[oc];
-            int dstBase = oc * outT;
-            for (int ti = 0; ti < outT; ti++) output[dstBase + ti] = b;
-
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int srcBase = ic * inT;
-                int wBase0 = (ic * outCh + oc) * kernel;
-                for (int ti = 0; ti < inT; ti++)
-                {
-                    float v = input[srcBase + ti];
-                    int outStart = ti * stride - padding;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int to = outStart + k;
-                        if ((uint)to < (uint)outT) output[dstBase + to] += v * weight[wBase0 + k];
-                    }
-                }
-            }
+            var w = weight.AsSpan(oc * patch, patch);
+            for (int ot = 0; ot < outT; ot++) output[oc * outT + ot] = bias[oc] + TensorPrimitives.Dot(w, patches.AsSpan(ot * patch, patch));
         });
         return output;
     }
@@ -667,35 +504,5 @@ public static class KokoroDecoder
             Array.Copy(input, srcBase, output, dstBase + 1, t);
         }
         return output;
-    }
-
-    private static float[] LinearUpsample1D(float[] input, int targetLen)
-    {
-        int inLen = input.Length;
-        if (inLen == 0) return new float[targetLen];
-        if (inLen == 1)
-        {
-            var res = new float[targetLen];
-            Array.Fill(res, input[0]);
-            return res;
-        }
-
-        var output = new float[targetLen];
-        float scale = (float)(inLen - 1) / (targetLen - 1);
-        for (int i = 0; i < targetLen; i++)
-        {
-            float pos = i * scale;
-            int idx = (int)pos;
-            int nextIdx = Math.Min(idx + 1, inLen - 1);
-            float frac = pos - idx;
-            output[i] = input[idx] + (input[nextIdx] - input[idx]) * frac;
-        }
-        return output;
-    }
-
-    private static void LeakyReluInPlace(float[] x, float slope)
-    {
-        for (int i = 0; i < x.Length; i++)
-            if (x[i] < 0f) x[i] *= slope;
     }
 }

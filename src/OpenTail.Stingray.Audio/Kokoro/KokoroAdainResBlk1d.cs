@@ -21,23 +21,23 @@ public static class KokoroAdainResBlk1d
     {
         // _residual(x, s)
         var xt = AdaIn1d(x, style, w.Adain1Weight, w.Adain1Bias, dimIn, styleDim, t);
-        LeakyReluInPlace(xt);
+        HifiGanKernels.LeakyReluInPlace(xt, LeakyReluSlope);
         int poolT = t;
         if (w.PoolWeight is not null)
         {
             xt = DepthwiseConvTranspose1d(xt, w.PoolWeight, w.PoolBias!, dimIn, t, kernel: 3, stride: 2, padding: 1, outputPadding: 1);
             poolT = t * 2;
         }
-        xt = Conv1d(xt, w.Conv1Weight, w.Conv1Bias, dimIn, dimOut, poolT, kernel: 3, padding: 1);
+        xt = HifiGanKernels.Conv1dSamePad(xt, dimIn, poolT, w.Conv1Weight, w.Conv1Bias, dimOut, kernel: 3);
         xt = AdaIn1d(xt, style, w.Adain2Weight, w.Adain2Bias, dimOut, styleDim, poolT);
-        LeakyReluInPlace(xt);
-        xt = Conv1d(xt, w.Conv2Weight, w.Conv2Bias, dimOut, dimOut, poolT, kernel: 3, padding: 1);
+        HifiGanKernels.LeakyReluInPlace(xt, LeakyReluSlope);
+        xt = HifiGanKernels.Conv1dSamePad(xt, dimOut, poolT, w.Conv2Weight, w.Conv2Bias, dimOut, kernel: 3);
 
         // _shortcut(x)
         float[] xs = w.PoolWeight is not null ? NearestUpsample2x(x, dimIn, t) : x;
         int shortcutT = w.PoolWeight is not null ? t * 2 : t;
         if (w.Conv1x1Weight is not null)
-            xs = Conv1dNoBias(xs, w.Conv1x1Weight, dimIn, dimOut, shortcutT, kernel: 1, padding: 0);
+            xs = HifiGanKernels.Conv1dSamePad(xs, dimIn, shortcutT, w.Conv1x1Weight, bias: null, dimOut, kernel: 1);
 
         float invSqrt2 = 1f / MathF.Sqrt(2f);
         var output = new float[dimOut * poolT];
@@ -47,7 +47,7 @@ public static class KokoroAdainResBlk1d
     }
 
     /// <summary>AdaIN1d: InstanceNorm1d (per-channel, over T, affine=False) then (1+gamma)*norm+beta from fc(style).</summary>
-    private static unsafe float[] AdaIn1d(float[] x, float[] style, float[] fcWeight, float[] fcBias, int channels, int styleDim, int t)
+    internal static unsafe float[] AdaIn1d(float[] x, float[] style, float[] fcWeight, float[] fcBias, int channels, int styleDim, int t)
     {
         var h = new float[2 * channels];
         fixed (float* w = fcWeight, s = style, y = h)
@@ -63,70 +63,10 @@ public static class KokoroAdainResBlk1d
             var dstSpan = output.AsSpan(c * t, t);
 
             float mean = System.Numerics.Tensors.TensorPrimitives.Sum(srcSpan) / t;
-            float varSum = 0f;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float d = srcSpan[ti] - mean;
-                varSum += d * d;
-            }
-            float invStd = 1.0f / MathF.Sqrt(varSum / t + InstanceNormEps);
-            float scale = (1f + h[c]) * invStd;
-            float shift = h[channels + c] - mean * scale;
-
-            System.Numerics.Tensors.TensorPrimitives.Multiply(srcSpan, scale, dstSpan);
-            System.Numerics.Tensors.TensorPrimitives.Add(dstSpan, shift, dstSpan);
-        });
-        return output;
-    }
-
-    private static void LeakyReluInPlace(float[] x)
-    {
-        for (int i = 0; i < x.Length; i++)
-        {
-            float v = x[i];
-            if (v < 0f) x[i] = v * LeakyReluSlope;
-        }
-    }
-
-    // Scale-and-shift-add vectorization -- see ChatterboxCfmDecoder.cs/ChatterboxVocoder.cs for
-    // the full rationale (14.7x win there): for a fixed (oc,ic,k), `output[ti] += w*input[ti+shift]`
-    // over the valid ti range is one TensorPrimitives.MultiplyAdd over a contiguous span, instead
-    // of a per-timestep strided scalar sum with a bounds check on every element.
-    private static float[] Conv1d(float[] input, float[] weight, float[] bias, int inCh, int outCh, int t, int kernel, int padding)
-    {
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            Array.Fill(outRow, bias[oc]);
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                    AxpyShifted(inRow, weight[wBase + k], outRow, k - padding, t);
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
-        });
-        return output;
-    }
-
-    private static float[] Conv1dNoBias(float[] input, float[] weight, int inCh, int outCh, int t, int kernel, int padding)
-    {
-        var output = new float[outCh * t];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            var outRow = new float[t];
-            int wOcBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var inRow = input.AsSpan(ic * t, t);
-                int wBase = wOcBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                    AxpyShifted(inRow, weight[wBase + k], outRow, k - padding, t);
-            }
-            Array.Copy(outRow, 0, output, oc * t, t);
+            System.Numerics.Tensors.TensorPrimitives.Subtract(srcSpan, mean, dstSpan);
+            float invStd = 1.0f / MathF.Sqrt(System.Numerics.Tensors.TensorPrimitives.SumOfSquares((ReadOnlySpan<float>)dstSpan) / t + InstanceNormEps);
+            System.Numerics.Tensors.TensorPrimitives.Multiply(dstSpan, (1f + h[c]) * invStd, dstSpan);
+            System.Numerics.Tensors.TensorPrimitives.Add(dstSpan, h[channels + c], dstSpan);
         });
         return output;
     }

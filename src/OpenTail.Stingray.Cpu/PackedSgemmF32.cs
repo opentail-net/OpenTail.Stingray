@@ -114,6 +114,16 @@ public static unsafe class PackedSgemmF32
         });
     }
 
+    /// <summary><see cref="Gemm"/> on the calling thread, for callers that already spread their own blocks over the threads.</summary>
+    public static void GemmSerial(float* output, float* input, float* packedW, float* bias, int m, int n, int k)
+    {
+        if (!IsSupported) throw new PlatformNotSupportedException("PackedSgemmF32 requires AVX2 and FMA.");
+        int panels = (n + Nr - 1) / Nr;
+        for (int nb = 0; nb * NcPanels < panels; nb++)
+            for (int mb = 0; mb * Mc < m; mb++)
+                RunTile(output, input, packedW, bias, m, n, k, mb, nb);
+    }
+
     private static void RunTile(float* output, float* input, float* packedW, float* bias,
         int m, int n, int k, int mb, int nb)
     {

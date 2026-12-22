@@ -1,7 +1,9 @@
 
 using System.Numerics.Tensors;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
@@ -88,6 +90,11 @@ public static class HifiGanKernels
     public static void Conv1dDilated(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int dilation, float[] output)
     {
         int pad = (kernel * dilation - dilation) / 2;
+        if (PackedSgemmF32.IsSupported && t >= 64 && inCh * kernel >= 16)
+        {
+            Conv1dGemm(input, inCh, t, weight, bias, outCh, kernel, dilation, pad, output);
+            return;
+        }
         Parallel.For(0, outCh, oc =>
         {
             float b = bias is null ? 0f : bias[oc];
@@ -107,6 +114,69 @@ public static class HifiGanKernels
                 }
             }
         });
+    }
+
+    /// <summary>
+    /// The same convolution as a matrix product, a few output times at a go. The loop above streams a whole row through memory for every single
+    /// weight, which gets slow once a row outgrows the cache (about 2 s of sound in a vocoder's last stage). Here each block gathers its inputs as
+    /// <c>[time, tap, channel]</c>, so a tap is one copy, and everything it touches stays in the cache. The weights are repacked on every call:
+    /// that is cheap beside the product, and keeping a packed copy would double the memory of the model.
+    /// </summary>
+    private static unsafe void Conv1dGemm(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int dilation, int pad, float[] output)
+    {
+        const int rows = 48;
+        const int nr = PackedSgemmF32.Nr;
+        int patch = inCh * kernel;
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        // The kernel reads the weights with aligned loads, which an array does not promise.
+        nint packed = (nint)NativeMemory.AlignedAlloc((nuint)(PackedSgemmF32.PackedFloats(outCh, patch) * sizeof(float)), 64);
+        float[] byTime = pool.Rent(inCh * t);
+        try
+        {
+            Parallel.For(0, (outCh + nr - 1) / nr, p =>
+            {
+                var panel = new Span<float>((float*)packed + (long)p * patch * nr, patch * nr);
+                int valid = Math.Min(nr, outCh - p * nr);
+                if (valid < nr) panel.Clear();
+                for (int j = 0; j < valid; j++)
+                    for (int ic = 0; ic < inCh; ic++)
+                    {
+                        var taps = weight.AsSpan(((p * nr + j) * inCh + ic) * kernel, kernel);
+                        for (int k = 0; k < kernel; k++) panel[(k * inCh + ic) * nr + j] = taps[k];
+                    }
+            });
+            int blocks = (t + rows - 1) / rows;
+            Parallel.For(0, blocks, b =>
+            {
+                int t0 = b * rows, t1 = Math.Min(t, t0 + rows);
+                for (int ic = 0; ic < inCh; ic++)
+                    for (int ti = t0, src = ic * t; ti < t1; ti++) byTime[ti * inCh + ic] = input[src + ti];
+            });
+            Parallel.For(0, blocks, b =>
+            {
+                int t0 = b * rows, m = Math.Min(t, t0 + rows) - t0;
+                float[] patches = pool.Rent(m * patch), y = pool.Rent(m * outCh);
+                for (int r = 0; r < m; r++)
+                    for (int k = 0; k < kernel; k++)
+                    {
+                        int from = t0 + r + k * dilation - pad;
+                        var tap = patches.AsSpan(r * patch + k * inCh, inCh);
+                        if ((uint)from < (uint)t) byTime.AsSpan(from * inCh, inCh).CopyTo(tap);
+                        else tap.Clear();
+                    }
+                fixed (float* pY = y, pX = patches, pB = bias)
+                    PackedSgemmF32.GemmSerial(pY, pX, (float*)packed, pB, m, outCh, patch);
+                for (int oc = 0; oc < outCh; oc++)
+                    for (int r = 0, dst = oc * t + t0; r < m; r++) output[dst + r] = y[r * outCh + oc];
+                pool.Return(patches);
+                pool.Return(y);
+            });
+        }
+        finally
+        {
+            NativeMemory.AlignedFree((void*)packed);
+            pool.Return(byTime);
+        }
     }
 
     /// <summary>output[dstBase+ti] += weight * input[srcBase+ti+shift] for all ti where the shifted
