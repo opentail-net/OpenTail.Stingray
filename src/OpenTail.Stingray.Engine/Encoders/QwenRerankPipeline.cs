@@ -88,6 +88,17 @@ public sealed class QwenRerankPipeline : IRerankerPipeline
     /// <summary>Breaks up chat markers such as <c>&lt;|im_end|&gt;</c> in text from outside: with them a document could close the prompt and answer "yes" itself.</summary>
     internal static string Plain(string text) => text.Replace("<|", "< |", StringComparison.Ordinal);
 
+    /// <summary>How many tokens of one document fit beside the two parts of the prompt. A query that leaves none is refused.</summary>
+    internal static int DocumentRoom(int maxLength, int headLength, int tailLength)
+    {
+        int room = maxLength - headLength - tailLength;
+        return room >= 1 ? room : throw new ArgumentException($"The query is too long for this reranker, which reads {maxLength} tokens at a time.");
+    }
+
+    /// <summary>What is read after the prompt's head: the document, cut at its end to <paramref name="room"/> tokens, then the whole ending.
+    /// The ending is never cut: the model answers from its last tokens.</summary>
+    internal static int[] AfterHead(IEnumerable<int> document, int[] tail, int room) => [.. document.Take(room), .. tail];
+
     /// <summary>The share of "yes" from the two head outputs.</summary>
     internal static float YesShare(float yes, float no) => 1f / (1f + MathF.Exp(no - yes));
 
@@ -99,8 +110,7 @@ public sealed class QwenRerankPipeline : IRerankerPipeline
         string gap = before.EndsWith(' ') ? " " : "";
         int[] head = [.. _tokenizer.Encode(before[..^gap.Length])];
         int[] tail = [.. _tokenizer.Encode(after)];
-        int room = MaxSequenceLength - head.Length - tail.Length;
-        if (room < 1) throw new ArgumentException($"The query is too long for this reranker, which reads {MaxSequenceLength} tokens at a time.");
+        int room = DocumentRoom(MaxSequenceLength, head.Length, tail.Length);
 
         var ranked = new List<RerankDocumentResult>(request.Documents.Count);
         int tokens = 0;
@@ -110,7 +120,7 @@ public sealed class QwenRerankPipeline : IRerankerPipeline
             _ = _forward.Prefill(head);
             for (int i = 0; i < request.Documents.Count; i++)
             {
-                int[] rest = [.. _tokenizer.Encode(gap + Plain(request.Documents[i])).Take(room), .. tail];
+                int[] rest = AfterHead(_tokenizer.Encode(gap + Plain(request.Documents[i])), tail, room);
                 _forward.TruncateTo(head.Length);
                 _ = _forward.Prefill(rest, head.Length);
                 var hidden = _forward.LastHidden;

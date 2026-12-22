@@ -21,6 +21,21 @@ public sealed class QwenRerankPromptTests
         Assert.Throws<InvalidDataException>(() => QwenRerankPipeline.SplitTemplate(template, "q", out _, out _));
 
     [Fact]
+    public void ALongDocument_IsCutAtItsEnd_AndTheTemplatesEndingIsKeptWhole()
+    {
+        int room = QwenRerankPipeline.DocumentRoom(maxLength: 10, headLength: 4, tailLength: 3);
+        Assert.Equal(3, room);
+        Assert.Equal([11, 12, 13, 91, 92, 93], QwenRerankPipeline.AfterHead([11, 12, 13, 14, 15], [91, 92, 93], room));
+        Assert.Equal([11, 91, 92, 93], QwenRerankPipeline.AfterHead([11], [91, 92, 93], room));
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(9)]
+    public void AQueryThatLeavesNoRoomForADocument_IsRefused(int headLength) =>
+        Assert.Throws<ArgumentException>(() => QwenRerankPipeline.DocumentRoom(10, headLength, 3));
+
+    [Fact]
     public void YesShare_IsTheSoftmax()
     {
         Assert.Equal(0.5f, QwenRerankPipeline.YesShare(3f, 3f));
