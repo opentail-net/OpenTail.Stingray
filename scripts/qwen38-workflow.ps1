@@ -21,7 +21,7 @@ Host RAM budget given to scout, e.g. 63.3G.
 Also run the full Core gate (about 13 minutes).
 #>
 param(
-    [string]$Trunk = "E:\_models\qwen38-flash-next\UD-IQ1_S\Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
+    [string]$Trunk = "E:\_models\llm\qwen38-flash-next\UD-IQ1_S\Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
     [string]$OutDir = (Join-Path $env:TEMP ("qwen38-workflow-" + (Get-Date -Format "yyyyMMdd-HHmmss"))),
     [string]$Budget = "63.3G",
     [switch]$Full

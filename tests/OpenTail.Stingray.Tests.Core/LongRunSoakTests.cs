@@ -63,13 +63,5 @@ public sealed class LongRunSoakTests
 
     private static string Trim(string s) => s.Length > 80 ? s[..80] + "..." : s;
 
-    private static string? FindModel(string file)
-    {
-        foreach (var dir in new[] { @"F:\_models", @"E:\_models", @"H:\_models" })
-        {
-            var p = Path.Combine(dir, file);
-            if (File.Exists(p)) return p;
-        }
-        return null;
-    }
+    private static string? FindModel(string file) => OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(file);
 }

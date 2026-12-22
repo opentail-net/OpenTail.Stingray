@@ -96,11 +96,15 @@ public sealed class ModelLocatorTests : IDisposable
         Assert.Equal(Path.Combine(nested, "ancestor.gguf"), ModelLocator.Find(roots, ["ancestor.gguf"]));
     }
 
-    [Fact]
-    public void ConventionalFolders_SearchesTheDiffusionGroupFolderAsARootOfItsOwn()
+    [Theory]
+    [InlineData("llm")]
+    [InlineData("diffusion")]
+    [InlineData("embed")]
+    [InlineData("tts")]
+    public void ConventionalFolders_SearchesEachGroupFolderAsARootOfItsOwn(string group)
     {
-        // drive/_models/diffusion/<package>/text_encoder/<file> is one level deeper than FindDeep looks from _models alone.
-        string encoder = Make(Path.Combine("drive", "_models", "diffusion", "klein", "text_encoder"), "encoder.safetensors");
+        // drive/_models/<group>/<package>/text_encoder/<file> is one level deeper than FindDeep looks from _models alone.
+        string encoder = Make(Path.Combine("drive", "_models", group, "klein", "text_encoder"), "encoder.safetensors");
         string drive = Path.Combine(_root, "drive");
         Assert.Null(ModelLocator.FindDeep([Path.Combine(drive, "_models")], ["encoder.safetensors"]));
 

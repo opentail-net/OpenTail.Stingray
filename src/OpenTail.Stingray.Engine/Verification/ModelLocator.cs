@@ -12,10 +12,10 @@ public static class ModelLocator
     private static readonly string[] s_driveRootFolders = ["_models", "_other_models", "models"];
 
     /// <summary>
-    /// Group folder inside <c>_models</c> that is searched as a root of its own, so image and video packages kept together in it keep their full
-    /// folder depth (<c>_models\diffusion\flux2-klein-4b\text_encoder\*.safetensors</c>).
+    /// Group folders inside <c>_models</c>, by kind of model. Each is searched as a root of its own, so a package kept in one keeps its full folder
+    /// depth (<c>_models\diffusion\flux2-klein-4b\text_encoder\*.safetensors</c>, <c>_models\llm\qwen38-flash-next\UD-IQ1_S\*.gguf</c>).
     /// </summary>
-    private const string DiffusionGroupFolder = "diffusion";
+    private static readonly string[] s_groupFolders = ["llm", "diffusion", "embed", "tts"];
 
     /// <summary>The conventional model folders under one drive root, in search order. They may not exist.</summary>
     internal static IEnumerable<string> ConventionalFolders(string driveRoot)
@@ -23,7 +23,9 @@ public static class ModelLocator
         foreach (var folder in s_driveRootFolders)
         {
             yield return Path.Combine(driveRoot, folder);
-            if (folder == "_models") yield return Path.Combine(driveRoot, folder, DiffusionGroupFolder);
+            if (folder != "_models") continue;
+            foreach (var group in s_groupFolders)
+                yield return Path.Combine(driveRoot, folder, group);
         }
     }
 

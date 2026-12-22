@@ -65,7 +65,7 @@ public sealed class BatchedEmbeddingBiasTests
     [Fact]
     public void Gemma4_BatchedEmbeddingsMatchOneAtATime()
     {
-        string? gguf = FindGguf("STINGRAY_GEMMA4_26B_GGUF", @"E:\_models\gemma4-26b-a4b\google_gemma-4-26B-A4B-it-Q4_K_M.gguf");
+        string? gguf = FindGguf("STINGRAY_GEMMA4_26B_GGUF", @"E:\_models\llm\gemma4-26b-a4b\google_gemma-4-26B-A4B-it-Q4_K_M.gguf");
         Assert.SkipUnless(gguf != null, "Gemma 4 26B-A4B Q4_K_M GGUF not found (set STINGRAY_GEMMA4_26B_GGUF)");
 
         using var pipeline = EncoderPipelineFactory.CreateEmbedding(gguf!);
