@@ -14,7 +14,7 @@ namespace OpenTail.Stingray.Server;
 /// <item><b>SDXL family</b> (one file): distilled checkpoints (turbo/lcm in the name) 4 steps, guidance off; others 20
 /// steps, guidance 7.5. Needs <c>clip_tokenizer.json</c> beside it.</item>
 /// <item><b>Z-Image Turbo</b> (the DiT, e.g. <c>z_image_turbo-Q5_0.gguf</c>): beside it the VAE (<c>ae.safetensors</c>),
-/// the Qwen3-4B text encoder (<c>Z-Image-*.gguf</c> or <c>Qwen3-4B*.gguf</c>) and <c>z-image-turbo/tokenizer/tokenizer.json</c>.
+/// the Qwen3-4B text encoder (<c>Z-Image-Abliterated*.gguf</c> or <c>Qwen3-4B*.gguf</c>) and <c>z-image-turbo/tokenizer/tokenizer.json</c>.
 /// The pipeline's own step count.</item>
 /// <item><b>FLUX.1</b> (e.g. <c>flux1-schnell-Q4_K_S.gguf</c>): beside it <c>ae.safetensors</c>, <c>clip_l.safetensors</c>,
 /// <c>clip_tokenizer.json</c>, <c>t5xxl*.safetensors</c> and <c>tokenizer_2/tokenizer.json</c> (T5). Schnell 4 steps,
@@ -40,6 +40,19 @@ public sealed class ServerImageGenerator : IDisposable
     // Held as IDisposable, and every pipeline call sits in a NoInlining method: the diffusion assembly then loads only
     // when an image is actually made, so a server (or test host) without an image model never needs it.
     private IDisposable? _pipeline;
+    private readonly CancellationTokenSource _lifetime = new();
+    private int _disposed;
+
+    /// <summary>How long <see cref="Dispose"/> waits for an image in progress to stop at its next step.</summary>
+    internal TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Tests only: stand in for loading a checkpoint and for drawing one image to a file (with the per-step callback).</summary>
+    internal Func<IDisposable>? LoadOverride { get; init; }
+    internal Action<string, Action<int, int>>? DrawOverride { get; init; }
+
+    // The pipelines take no cancellation token, but every one of them calls its progress callback after each denoising step on
+    // the drawing thread, so throwing from there stops the image within one step.
+    private static Action<int, int> StopWhenCancelled(CancellationToken ct) => (_, _) => ct.ThrowIfCancellationRequested();
 
     public ServerImageGenerator(string? modelPath) => _modelPath = string.IsNullOrWhiteSpace(modelPath) ? null : modelPath;
 
@@ -86,10 +99,13 @@ public sealed class ServerImageGenerator : IDisposable
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
         var family = FamilyOf(_modelPath!);
         var parts = Components(family, _modelPath!).Select(c => c.Path!).ToArray();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        ct = linked.Token;
         await _gate.WaitAsync(ct);
         try
         {
-            _pipeline ??= family switch
+            _pipeline ??= LoadOverride is { } load ? load() : family switch
             {
                 Family.Sdxl => LoadSdxl(_modelPath!),
                 Family.ZImage => LoadZImage(_modelPath!, parts),
@@ -106,8 +122,10 @@ public sealed class ServerImageGenerator : IDisposable
                 {
                     var pipeline = _pipeline;
                     int imageSeed = baseSeed + i;
+                    var progress = StopWhenCancelled(ct);
                     await Task.Run(() =>
                     {
+                        if (DrawOverride is { } draw) { draw(file, progress); return; }
                         // The diffusion loops run at most ImageThreads at once for the length of this image (plan 7.7).
                         using var degree = DiffusionParallel.CapFor(ImageThreads);
                         switch (family)
@@ -115,14 +133,14 @@ public sealed class ServerImageGenerator : IDisposable
                             case Family.Sdxl:
                                 GenerateSdxl(pipeline, prompt, negativePrompt, width, height,
                                     steps > 0 ? steps : distilled ? 4 : 20, guidance >= 0f ? guidance : distilled ? 0f : 7.5f,
-                                    imageSeed, file, distilled);
+                                    imageSeed, file, distilled, progress);
                                 break;
                             case Family.ZImage:
-                                GenerateZImage(pipeline, prompt, width, height, steps > 0 ? steps : -1, imageSeed, file);
+                                GenerateZImage(pipeline, prompt, width, height, steps > 0 ? steps : -1, imageSeed, file, progress);
                                 break;
                             default:
                                 GenerateFlux(pipeline, prompt, width, height, steps > 0 ? steps : distilled ? 4 : 20,
-                                    guidance >= 0f ? guidance : 1.0f, imageSeed, file);
+                                    guidance >= 0f ? guidance : 1.0f, imageSeed, file, progress);
                                 break;
                         }
                     }, ct);
@@ -165,10 +183,13 @@ public sealed class ServerImageGenerator : IDisposable
             throw new ArgumentException($"The image bytes do not match {width}x{height} RGB.");
         float[] planar = ToPlanarRgb(rgb, width, height);
 
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        ct = linked.Token;
         await _gate.WaitAsync(ct);
         try
         {
-            _pipeline ??= LoadSdxl(_modelPath!);
+            _pipeline ??= LoadOverride is { } load ? load() : LoadSdxl(_modelPath!);
             var pipeline = _pipeline;
             bool distilled = IsDistilled(_modelPath!);
             int resolvedSteps = steps > 0 ? steps : distilled ? 4 : 20;
@@ -176,8 +197,14 @@ public sealed class ServerImageGenerator : IDisposable
             string file = Path.Combine(Path.GetTempPath(), $"stingray-edit-{Guid.NewGuid():N}.png");
             try
             {
-                await Task.Run(() => EditSdxl(pipeline, prompt, width, height, resolvedSteps, resolvedGuidance, seed, file, distilled,
-                    planar, strength), ct);
+                var progress = StopWhenCancelled(ct);
+                await Task.Run(() =>
+                {
+                    if (DrawOverride is { } draw) { draw(file, progress); return; }
+                    // Same cap as for a new image, so an edit leaves cores for chat too (plan 7.7).
+                    using var degree = DiffusionParallel.CapFor(ImageThreads);
+                    EditSdxl(pipeline, prompt, width, height, resolvedSteps, resolvedGuidance, seed, file, distilled, planar, strength, progress);
+                }, ct);
                 return await File.ReadAllBytesAsync(file, ct);
             }
             finally
@@ -207,24 +234,24 @@ public sealed class ServerImageGenerator : IDisposable
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void EditSdxl(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed,
-        string file, bool distilled, float[] initRgb, float strength) =>
+        string file, bool distilled, float[] initRgb, float strength, Action<int, int> progress) =>
         ((SdxlPipeline)pipeline).Generate(prompt, null, width, height, steps, guidance, seed, outputPath: file,
             timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace,
-            initImageRgb: initRgb, strength: strength);
+            initImageRgb: initRgb, strength: strength, progress: progress);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateSdxl(IDisposable pipeline, string prompt, string? negativePrompt, int width, int height,
-        int steps, float guidance, int seed, string file, bool distilled) =>
+        int steps, float guidance, int seed, string file, bool distilled, Action<int, int> progress) =>
         ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps, guidance, seed, outputPath: file,
-            timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace);
+            timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace, progress: progress);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void GenerateZImage(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file) =>
-        ((ZImagePipeline)pipeline).Generate(prompt, width, height, steps, seed, file);
+    private static void GenerateZImage(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file, Action<int, int> progress) =>
+        ((ZImagePipeline)pipeline).Generate(prompt, width, height, steps, seed, file, progress: progress);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void GenerateFlux(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed, string file) =>
-        ((ImagePipeline)pipeline).Generate(prompt, width, height, steps, guidance, seed, file);
+    private static void GenerateFlux(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed, string file, Action<int, int> progress) =>
+        ((ImagePipeline)pipeline).Generate(prompt, width, height, steps, guidance, seed, file, progress);
 
     private static Family FamilyOf(string? path)
     {
@@ -259,7 +286,7 @@ public sealed class ServerImageGenerator : IDisposable
             Family.ZImage =>
             [
                 ("ae.safetensors (VAE)", First("ae.safetensors")),
-                ("Z-Image-*.gguf or Qwen3-4B*.gguf (text encoder)", First("Z-Image-Abliterated*.gguf", "Qwen3-4B*.gguf")),
+                ("Z-Image-Abliterated*.gguf or Qwen3-4B*.gguf (text encoder)", First("Z-Image-Abliterated*.gguf", "Qwen3-4B*.gguf")),
                 ("z-image-turbo/tokenizer/tokenizer.json", First(Path.Combine("z-image-turbo", "tokenizer", "tokenizer.json"))),
             ],
             Family.Flux1 =>
@@ -290,7 +317,12 @@ public sealed class ServerImageGenerator : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lifetime.Cancel();
+        // An image in progress uses the pipeline's memory. If it does not stop in time, leave the memory to process exit
+        // rather than free it underneath the drawing thread.
+        if (!_gate.Wait(DrainTimeout)) return;
         _pipeline?.Dispose();
-        _gate.Dispose();
+        _pipeline = null;
     }
 }

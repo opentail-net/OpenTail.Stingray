@@ -145,4 +145,56 @@ public sealed class Qwen4ExpDraftWindowTests
         Assert.Equal(expected.ToString(), results[0]);
         Assert.Equal(0, engine.CommittedKvTokens);
     }
+
+    /// <summary>
+    /// A thinking limit no longer turns drafts off: with it the batcher must close the thinking at the same token as plain
+    /// decoding, whatever the limit does to the last block, and answer the same, alone and with a second request beside it.
+    /// </summary>
+    [Fact]
+    public async Task ThinkingLimit_WithDrafts_ClosesWherePlainDecodingDoes()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (think, endThink) = tok.ReasoningTokens;
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var adapter = new Qwen4ExpBatchedForwardPass(pass, Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers), layers);
+        using var engine = new ContinuousBatchingEngine(adapter, tok, "qwen4exp", maxBatchSize: 2, thinkTokenId: think,
+            endThinkTokenId: endThink);
+        const string first = "<|im_start|>user\nWhat is 17 times 23? Answer briefly.<|im_end|>\n<|im_start|>assistant\n<think>\n";
+        const string second = "<|im_start|>user\nName three prime numbers.<|im_end|>\n<|im_start|>assistant\n<think>\n";
+
+        foreach (int budget in new[] { 1, 2, 9, 10 }) // the close falls after a whole block for some, inside one for others
+        {
+            var plain = new SamplingParams { Temperature = 0, MaxNewTokens = 26, MaxThinkingTokens = budget, SpecType = SpecType.None };
+            var drafts = plain with { SpecType = SpecType.Mtp };
+            var expected = await Collect(first, plain);
+            var expectedSecond = await Collect(second, plain);
+            Assert.NotEmpty(expected.Text);
+            Assert.True(tok.Encode(expected.Thinking).Count <= budget, $"thinking ran past the limit of {budget}");
+
+            long blocks = adapter.DraftBlocks;
+            Assert.Equal(expected, await Collect(first, drafts));
+            Assert.True(adapter.DraftBlocks > blocks, "the request with a thinking limit ran without drafts");
+            var together = await Task.WhenAll(Collect(first, drafts), Collect(second, drafts));
+            Assert.Equal(expected, together[0]);
+            Assert.Equal(expectedSecond, together[1]);
+        }
+
+        // Sampled drafts differ from plain draws, but the limit still holds.
+        var sampled = await Collect(first, new SamplingParams
+            { Temperature = 0.7f, Seed = 5, MaxNewTokens = 26, MaxThinkingTokens = 9, SpecType = SpecType.Mtp });
+        Assert.NotEmpty(sampled.Text);
+        Assert.True(tok.Encode(sampled.Thinking).Count <= 9);
+
+        async Task<(string Thinking, string Text)> Collect(string input, SamplingParams sp)
+        {
+            var thinking = new System.Text.StringBuilder();
+            var text = new System.Text.StringBuilder();
+            await foreach (var chunk in engine.GenerateChunksAsync(input, sp, TestContext.Current.CancellationToken))
+                if (chunk.Kind == GenerateChunkKind.Thinking) thinking.Append(chunk.Text);
+                else if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+            return (thinking.ToString(), text.ToString());
+        }
+    }
 }

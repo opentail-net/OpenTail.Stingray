@@ -111,7 +111,7 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
             _pass.HasMtpHead && (sp.SpecType == SpecType.Mtp || (sp.SpecType == SpecType.Auto && _pass.MtpAutoEligible)) &&
             !sp.HasHistoryPenalty && sp.LogitBias is not { Count: > 0 } &&
             sp.Constraint is null && sp.AllowedChoices is not { Count: > 0 } &&
-            sp.MaxThinkingTokens <= 0 && sp.MaxNewTokens > 1 && sp.SpecDraftNMax <= 1 && _spec.MtpDraftN <= 1 &&
+            sp.MaxNewTokens > 1 && sp.SpecDraftNMax <= 1 && _spec.MtpDraftN <= 1 &&
             _pass.MtpHistoryMaxTokens > _pass.MaxBatchVerifyTokens && MtpDecoder.CanAmortizeReplay(sp, uncached) &&
             (c.LogicalPosition == 0 || (c.LastHidden != null && c.State.QsaKeyCache[_pass.NumLayers].Count == c.LogicalPosition));
     }
@@ -145,6 +145,9 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         return last;
     }
 
+    /// <summary>Draft blocks run so far, for all requests.</summary>
+    internal long DraftBlocks { get; private set; }
+
     internal MtpDecoder? StartDrafts(ISequenceKvCache cache, int[] prompt, float[] logits)
     {
         var c = ToCache(cache);
@@ -163,6 +166,7 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         System.Collections.Immutable.ImmutableArray<int> stops, List<int> accepted, SamplingParams sp, Random rng)
     {
         var c = ToCache(cache);
+        DraftBlocks++;
         return _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh, () =>
         {
             int next = sp.Temperature > 0f
@@ -170,6 +174,29 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
                 : decoder.DecodeGreedyBlock(pending, limit, stops.AsSpan(), accepted);
             c.LastHidden = _pass.LastHidden.ToArray();
             return next;
+        });
+    }
+
+    /// <summary>
+    /// Feeds one token without drafting, and keeps the decoder ready to draft from the next one: used where the scheduler, not the
+    /// model, chooses what follows (the forced end of thinking). The trunk advances, the head's cache gets the same entry, and
+    /// the decoder starts again behind the token, as the single-request engine does at its thinking budget.
+    /// </summary>
+    internal void FeedWithoutDraft(ISequenceKvCache cache, MtpDecoder decoder, int token)
+    {
+        var c = ToCache(cache);
+        float[] previous = c.LastHidden ?? throw new InvalidOperationException("The sequence has no draft state.");
+        _pass.WithDraftWindow(c.State, previous, ref c.RecentHigh, () =>
+        {
+            int position = decoder.NextPosition;
+            bool headCanFollow = MtpDecoder.HeadCanFollow(_pass, position + 1);
+            decoder.NoteToken(token);
+            float[] logits = _pass.Forward(token, position).ToArray();
+            c.LastHidden = _pass.LastHidden.ToArray();
+            if (headCanFollow) _pass.MtpAdvanceCache(token, position, previous);
+            decoder.Initialize(position + 1, logits, c.LastHidden);
+            if (!headCanFollow) decoder.DecodeWithoutHead();
+            return 0;
         });
     }
 
@@ -203,8 +230,11 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
             int[] tokens = [r.Token];
             bool winners = false;
             if (r.Decoder is { } decoder)
+            {
+                DraftBlocks++;
                 tokens = _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh,
                     () => decoder.BeginSharedBlock(r.Token, r.Limit, r.Sampling, r.Rng, out winners));
+            }
             parts[i] = new()
             {
                 State = c.State, Tokens = tokens, Position = r.Position,

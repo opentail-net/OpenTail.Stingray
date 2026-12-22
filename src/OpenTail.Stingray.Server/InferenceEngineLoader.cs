@@ -464,6 +464,8 @@ internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInsta
     public string ModelId             => inner.ModelId;
     public int QueueDepth             => inner.QueueDepth;
     public int ActiveRequests         => inner.ActiveRequests;
+    // Forwarded, not defaulted: the interface default would report every loaded engine as healthy.
+    public bool HasFailed             => inner.HasFailed;
     public bool PrefixCacheEnabled    => inner.PrefixCacheEnabled;
     public long PrefillTokensReused   => inner.PrefillTokensReused;
     public bool IsContinuousBatching => Batching?.IsContinuousBatching ?? false;

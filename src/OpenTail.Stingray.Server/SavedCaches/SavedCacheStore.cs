@@ -125,7 +125,11 @@ public sealed partial class SavedCacheStore
                 string? reason;
                 try
                 {
-                    header = (await SavedCacheFile.ReadAsync(file, includeState: false, ct)).Header;
+                    // Under the file gate, one file at a time: Windows refuses to replace a file that is open here, so a
+                    // save to the same name would fail.
+                    await _fileGate.WaitAsync(ct);
+                    try { header = (await SavedCacheFile.ReadAsync(file, includeState: false, ct)).Header; }
+                    finally { _fileGate.Release(); }
                     reason = identity.Mismatch(header);
                 }
                 catch (SavedCacheException ex)

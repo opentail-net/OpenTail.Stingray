@@ -92,6 +92,9 @@ internal sealed class ResidentModelsDiagnosticsEngine(
     public string ModelId => defaultAlias;
     public int QueueDepth => (int)Sum(e => e.QueueDepth);
     public int ActiveRequests => (int)Sum(e => e.ActiveRequests);
+
+    /// <summary>True when any resident model's engine has stopped on an error.</summary>
+    public bool HasFailed => Sum(e => e.HasFailed ? 1 : 0) > 0;
     public long PrefillTokensReused => Sum(e => e.PrefillTokensReused);
 
     /// <summary>False when any resident model cannot reuse prefixes; true when none is resident.</summary>

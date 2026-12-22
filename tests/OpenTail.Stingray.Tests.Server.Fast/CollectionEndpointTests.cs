@@ -180,6 +180,33 @@ public sealed class CollectionEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task List_ShowsADamagedCollectionWithItsReason_AndTheOthersAsUsual()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        await AddAsync(client, "cut", ("cats.md", CatsDoc));
+        await AddAsync(client, "good", ("cats.md", CatsDoc), ("more.md", CatsDoc));
+        await AddAsync(client, "header", ("cats.md", CatsDoc));
+        string cut = Path.Combine(_dir, "cut.stcol"), header = Path.Combine(_dir, "header.stcol");
+        byte[] whole = await File.ReadAllBytesAsync(cut);
+        await File.WriteAllBytesAsync(cut, whole[..(whole.Length - 20)]);
+        byte[] bad = await File.ReadAllBytesAsync(header);
+        bad[16] = (byte)'x'; // the first byte of the JSON header
+        await File.WriteAllBytesAsync(header, bad);
+
+        using var list = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync("/v1/collections"));
+        var items = list.RootElement.GetProperty("data").EnumerateArray().ToDictionary(e => e.GetProperty("name").GetString()!);
+
+        Assert.Equal(3, items.Count);
+        Assert.Contains("truncated", items["cut"].GetProperty("error").GetString());
+        Assert.Contains("JSON", items["header"].GetProperty("error").GetString());
+        using var one = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync("/v1/collections/good"));
+        Assert.Equal(2, items["good"].GetProperty("documents").GetInt32());
+        Assert.Equal(one.RootElement.GetProperty("chunks").GetInt32(), items["good"].GetProperty("chunks").GetInt32());
+        Assert.False(items["good"].TryGetProperty("error", out _));
+        Assert.Equal(HttpStatusCode.InternalServerError, (await client.GetAsync("/v1/collections/header")).StatusCode);
+    }
+
+    [Fact]
     public async Task EmbedderFailure_IsA501_WithItsMessage()
     {
         var encoders = new FakeCollectionEncoders { Unavailable = true };

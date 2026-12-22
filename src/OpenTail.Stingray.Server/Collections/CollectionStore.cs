@@ -62,8 +62,8 @@ public sealed class CollectionFormatException(string message) : Exception(messag
 /// <summary>A write refused because the collection was built with other settings, or a query uses another model.</summary>
 public sealed class CollectionConflictException(string message) : Exception(message);
 
-/// <summary>One collection in a listing.</summary>
-public sealed record CollectionSummary(CollectionHeader Header, int Documents, int Chunks);
+/// <summary>One collection in a listing. A damaged file has no <c>Header</c>; <c>Error</c> says what is wrong with it.</summary>
+public sealed record CollectionSummary(string Name, CollectionHeader? Header, int Documents, int Chunks, string? Error = null);
 
 /// <summary>
 /// The document collections of one server (features plan 5.2): one <c>.stcol</c> file per collection. Layout, little-endian:
@@ -119,7 +119,10 @@ public sealed class CollectionStore(IOptions<OpenTailStingrayServerOptions> opti
         }
     }
 
-    /// <summary>Lists every collection with its settings and counts.</summary>
+    /// <summary>
+    /// Lists every collection with its settings and counts. A damaged file is listed with its reason, so it cannot hide the
+    /// others. The vectors are skipped, not read.
+    /// </summary>
     public async Task<IReadOnlyList<CollectionSummary>> ListAsync(CancellationToken ct = default)
     {
         string? dir = DirectoryPath;
@@ -130,8 +133,20 @@ public sealed class CollectionStore(IOptions<OpenTailStingrayServerOptions> opti
         {
             foreach (string file in Directory.EnumerateFiles(dir, "*" + Extension).OrderBy(f => f, StringComparer.Ordinal))
             {
-                CollectionFile c = Parse(await File.ReadAllBytesAsync(file, ct));
-                list.Add(new CollectionSummary(c.Header, c.Documents.Count, c.Chunks.Count));
+                ct.ThrowIfCancellationRequested();
+                string name = Path.GetFileNameWithoutExtension(file);
+                try
+                {
+                    using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    (CollectionHeader header, List<CollectionChunk> chunks) = Read(stream, withVectors: false);
+                    int documents = chunks.Select(c => c.Document).Distinct(StringComparer.Ordinal).Count();
+                    list.Add(new CollectionSummary(name, header, documents, chunks.Count));
+                }
+                catch (Exception ex) when (ex is CollectionFormatException or IOException or UnauthorizedAccessException)
+                {
+                    // An I/O message can hold the full path, so only the kind of failure is reported.
+                    list.Add(new CollectionSummary(name, null, 0, 0, ex is CollectionFormatException ? ex.Message : "the file could not be read"));
+                }
             }
         }
         finally
@@ -298,13 +313,19 @@ public sealed class CollectionStore(IOptions<OpenTailStingrayServerOptions> opti
 
     internal static CollectionFile Parse(byte[] bytes)
     {
-        if (bytes.Length < 16 || !bytes.AsSpan(0, 8).SequenceEqual(Magic))
-            throw new CollectionFormatException("not a collection file (the magic bytes are wrong)");
         using var ms = new MemoryStream(bytes, writable: false);
-        using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+        (CollectionHeader header, List<CollectionChunk> chunks) = Read(ms, withVectors: true);
+        return new CollectionFile(header, chunks);
+    }
+
+    /// <summary>Reads a collection. Without vectors, the chunks carry no text and an empty vector: enough to count them.</summary>
+    private static (CollectionHeader Header, List<CollectionChunk> Chunks) Read(Stream stream, bool withVectors)
+    {
+        using var r = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         try
         {
-            r.ReadBytes(8);
+            if (stream.Length < 16 || !r.ReadBytes(8).AsSpan().SequenceEqual(Magic))
+                throw new CollectionFormatException("not a collection file (the magic bytes are wrong)");
             int version = r.ReadInt32();
             if (version != FormatVersion)
                 throw new CollectionFormatException($"written by format version {version}; this server reads version {FormatVersion}");
@@ -320,17 +341,30 @@ public sealed class CollectionStore(IOptions<OpenTailStingrayServerOptions> opti
             var chunks = new List<CollectionChunk>();
             for (int i = 0; i < count; i++)
             {
-                string doc = Encoding.UTF8.GetString(r.ReadBytes(Length(r, bytes.Length)));
+                string doc = Encoding.UTF8.GetString(r.ReadBytes(Length(r, stream.Length)));
                 int index = r.ReadInt32();
-                string text = Encoding.UTF8.GetString(r.ReadBytes(Length(r, bytes.Length)));
-                if (bytes.Length - ms.Position < 4L * header.Dimensions)
+                int textLength = Length(r, stream.Length);
+                string text = "";
+                if (withVectors) text = Encoding.UTF8.GetString(r.ReadBytes(textLength));
+                else stream.Seek(textLength, SeekOrigin.Current);
+                if (stream.Length - stream.Position < 4L * header.Dimensions)
                     throw new CollectionFormatException("truncated: a chunk's vector runs past the end of the file");
+                if (!withVectors)
+                {
+                    stream.Seek(4L * header.Dimensions, SeekOrigin.Current);
+                    chunks.Add(new CollectionChunk(doc, index, text, []));
+                    continue;
+                }
                 var vector = new float[header.Dimensions];
                 for (int j = 0; j < vector.Length; j++) vector[j] = r.ReadSingle();
                 chunks.Add(new CollectionChunk(doc, index, text, vector));
             }
-            if (ms.Position != ms.Length) throw new CollectionFormatException("trailing bytes after the last chunk");
-            return new CollectionFile(header, chunks);
+            if (stream.Position != stream.Length) throw new CollectionFormatException("trailing bytes after the last chunk");
+            return (header, chunks);
+        }
+        catch (JsonException)
+        {
+            throw new CollectionFormatException("the header is not valid JSON (the file is damaged)");
         }
         catch (EndOfStreamException ex)
         {

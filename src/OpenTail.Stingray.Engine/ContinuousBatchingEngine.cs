@@ -81,6 +81,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         Channel.CreateUnbounded<PendingRequest>(new UnboundedChannelOptions { SingleWriter = false, SingleReader = true });
     private readonly Task _batcherTask;
     private volatile bool _disposed;
+    private volatile Exception? _failure; // set once, when the batcher loop dies on an unhandled error
     private readonly IExecutionTurnGate? _turnGate;
     private readonly CancellationTokenSource _lifetime = new();
 
@@ -369,6 +370,23 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             throw new EngineQueueFullException(ModelId, _maxQueuedRequests);
     }
 
+    /// <summary>True once the batching loop has stopped on an unhandled error. Every later request is refused.</summary>
+    public bool HasFailed => _failure is not null;
+
+    private void ThrowIfFailed()
+    {
+        if (_failure is { } cause) throw new EngineFailedException(ModelId, cause);
+    }
+
+    /// <summary>Hands a request to the batcher, or refuses it at once when the queue is full or the loop has died.</summary>
+    private async ValueTask EnqueueAsync(PendingRequest request, CancellationToken ct)
+    {
+        ThrowIfFailed();
+        ThrowIfQueueFull();
+        try { await _queue.Writer.WriteAsync(request, ct).ConfigureAwait(false); }
+        catch (ChannelClosedException) when (_failure is not null) { throw new EngineFailedException(ModelId, _failure!); }
+    }
+
     /// <summary>Number of requests currently being prefilled or decoded.</summary>
     public int ActiveRequests => _activeCount;
 
@@ -535,8 +553,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         {
             try
             {
-                ThrowIfQueueFull();
-                await _queue.Writer.WriteAsync(request, ct).ConfigureAwait(false);
+                await EnqueueAsync(request, ct).ConfigureAwait(false);
             }
             catch
             {
@@ -585,8 +602,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         Interlocked.Increment(ref _pendingCount);
         try
         {
-            ThrowIfQueueFull();
-            await _queue.Writer.WriteAsync(
+            await EnqueueAsync(
                 new PendingRequest(prompt, sp, ct, channel, canonicalHistoryPrefix: null, state,
                     lease.Cache, lease.TurnStartPosition, reservationRenewer), ct).ConfigureAwait(false);
         }
@@ -768,8 +784,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             for (int i = 0; i < n && allGreedy; i++)
             {
                 var s = active[i];
-                bool forcedClose = _thinkingEnabled && s.InThinking && s.Sp.MaxThinkingTokens > 0
-                                   && s.ThinkingCount >= s.Sp.MaxThinkingTokens && _endThinkTokenId > 0;
+                bool forcedClose = AtThinkingLimit(s);
                 // The raw GPU argmax has no visibility of per-sequence token history.
                 // Presence/frequency/repetition penalties can therefore change even a
                 // temperature-zero choice, so those requests must use full logits.
@@ -787,35 +802,47 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 // This adapter already visits each sequence separately. Give each eligible
                 // one a single verify block per turn, sharing the same rollback scratch.
                 logitsBatch = new float[n][];
-                bool together = n >= 2 && qwen.CanStepTogether;
+                // A request with drafts whose thinking limit is reached feeds its pending token by itself, and the close follows.
+                for (int i = 0; i < n; i++)
+                {
+                    var s = active[i];
+                    if (s.Drafts is null || !AtThinkingLimit(s) || DraftLimit(s) < 2) continue;
+                    qwen.FeedWithoutDraft(s.Cache, s.Drafts, s.CurrentToken);
+                    s.Accepted ??= [];
+                    s.Accepted.Clear();
+                    s.VerifiedNext = _endThinkTokenId;
+                }
+                var stepping = active.FindAll(static s => s.VerifiedNext is null);
+                bool together = stepping.Count >= 2 && qwen.CanStepTogether;
                 if (together)
                 {
                     // Each request drafts, one pass verifies all of them, each accepts and rolls back by itself.
-                    var step = new Qwen4ExpBatchedForwardPass.StepRequest[n];
-                    for (int i = 0; i < n; i++)
+                    var step = new Qwen4ExpBatchedForwardPass.StepRequest[stepping.Count];
+                    for (int i = 0; i < step.Length; i++)
                     {
-                        var s = active[i];
-                        int limit = Math.Min(s.Sp.MaxNewTokens - s.TokenCount + 1, _fwd.MaxSeqLen - s.Position - 1);
+                        var s = stepping[i];
+                        int limit = DraftLimit(s);
                         step[i] = new()
                         {
                             Cache = s.Cache, Token = s.CurrentToken, Position = s.Position, Limit = limit,
-                            Decoder = limit >= 2 ? s.Drafts : null, Stops = s.StopIds, Accepted = s.Accepted ??= [], Sampling = s.Sp, Rng = s.Rng,
+                            Decoder = limit >= 2 ? s.Drafts : null, Stops = DraftStops(s), Accepted = s.Accepted ??= [], Sampling = s.Sp, Rng = s.Rng,
                         };
                     }
                     qwen.StepTogether(step);
-                    for (int i = 0; i < n; i++)
+                    for (int i = 0; i < step.Length; i++)
                     {
-                        active[i].VerifiedNext = step[i].Next;
-                        logitsBatch[i] = step[i].Logits!;
+                        stepping[i].VerifiedNext = step[i].Next;
+                        logitsBatch[active.IndexOf(stepping[i])] = step[i].Logits!;
                     }
                 }
                 for (int i = 0; i < n && !together; i++)
                 {
                     var s = active[i];
-                    int limit = Math.Min(s.Sp.MaxNewTokens - s.TokenCount + 1, _fwd.MaxSeqLen - s.Position - 1);
+                    if (s.VerifiedNext is not null) continue;   // fed above
+                    int limit = DraftLimit(s);
                     if (s.Drafts is { } drafts && limit >= 2)
                     {
-                        s.VerifiedNext = qwen.VerifyBlock(s.Cache, drafts, s.CurrentToken, limit, s.StopIds, s.Accepted ??= [], s.Sp, s.Rng);
+                        s.VerifiedNext = qwen.VerifyBlock(s.Cache, drafts, s.CurrentToken, limit, DraftStops(s), s.Accepted ??= [], s.Sp, s.Rng);
                     }
                     else
                     {
@@ -849,59 +876,71 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 // boundary branch below and is fed back as the next CurrentToken so the
                 // model continues from its post-think state on the next batched step.
                 int next;
-                if (seq.VerifiedNext is int prediction)
-                {
-                    seq.VerifiedNext = null;
-                    // Only unconstrained requests with drafts enter here (greedy or sampled). The decoder excluded
-                    // stop tokens and rolled back all rejected positions before returning.
-                    if (!seq.Ct.IsCancellationRequested)
-                        foreach (int token in seq.Accepted!) EmitGenerated(seq, token);
-                    next = prediction;
-                }
-                else if (argmaxBatch is not null)
-                {
-                    // All-greedy fast path: the on-device argmax already picked each token (the
-                    // gate above excluded any sampled / force-closing seq from this branch).
-                    next = argmaxBatch[i].Token;
-                }
-                else if (_thinkingEnabled && seq.InThinking && seq.Sp.MaxThinkingTokens > 0
-                    && seq.ThinkingCount >= seq.Sp.MaxThinkingTokens && _endThinkTokenId > 0)
-                {
-                    next = _endThinkTokenId;
-                }
-                else
-                {
-                    // While this sequence's constraint is inside a constrained region, sample from the
-                    // masked logits (grammar-forbidden tokens set to -inf); otherwise sample the raw
-                    // logits exactly as the unconstrained path would (issue #377). The gate above kept
-                    // a constraining seq off the argmax fast path, so logitsBatch is populated here.
-                    // A choice constraint masks first (in place — the row is this step's own fresh
-                    // array), then the grammar constraint's own filter applies on top, matching the
-                    // order ActivateSeq uses for the first token.
-                    var row = logitsBatch![i];
-                    if (seq.ChoiceState is not null)
-                        seq.ChoiceState.MaskLogits(row);
-                    var rowLogits = seq.Constraint is { IsConstraining: true } ctr
-                        ? ctr.Filter(row)
-                        : (ReadOnlySpan<float>)row;
-                    var spWithHistory = seq.RecentTokens is { Count: > 0 }
-                        ? seq.Sp with { PreviousTokens = seq.RecentTokens }
-                        : seq.Sp;
-                    next = seq.Sp.Temperature <= 0f && !spWithHistory.HasHistoryPenalty
-                        ? Sampler.Greedy(rowLogits)
-                        : Sampler.Sample(rowLogits, spWithHistory, seq.Rng);
-                }
-
-                // Advance the grammar constraint with the just-chosen token (every token, including the
-                // argmax-tail and force-close paths, so it can detect a tool-call boundary and
-                // begin/end constraining). No-op when this sequence has no constraint.
-                seq.Constraint?.Accept(next);
                 bool isChoiceDone = false;
-                if (seq.ChoiceState is not null)
+                try
                 {
-                    if (!seq.ChoiceState.Advance(next))
-                        throw new InvalidOperationException($"Sampled token {next} is not permitted by choice constraint.");
-                    isChoiceDone = seq.ChoiceState.IsComplete;
+                    if (seq.VerifiedNext is int prediction)
+                    {
+                        seq.VerifiedNext = null;
+                        // Only unconstrained requests with drafts enter here (greedy or sampled). The decoder excluded
+                        // stop tokens and rolled back all rejected positions before returning.
+                        if (!seq.Ct.IsCancellationRequested)
+                            foreach (int token in seq.Accepted!) EmitGenerated(seq, token);
+                        // The block may have used up the thinking limit; the token after it is then the close, as below.
+                        next = AtThinkingLimit(seq) ? _endThinkTokenId : prediction;
+                    }
+                    else if (argmaxBatch is not null)
+                    {
+                        // All-greedy fast path: the on-device argmax already picked each token (the
+                        // gate above excluded any sampled / force-closing seq from this branch).
+                        next = argmaxBatch[i].Token;
+                    }
+                    else if (AtThinkingLimit(seq))
+                    {
+                        next = _endThinkTokenId;
+                    }
+                    else
+                    {
+                        // While this sequence's constraint is inside a constrained region, sample from the
+                        // masked logits (grammar-forbidden tokens set to -inf); otherwise sample the raw
+                        // logits exactly as the unconstrained path would (issue #377). The gate above kept
+                        // a constraining seq off the argmax fast path, so logitsBatch is populated here.
+                        // A choice constraint masks first (in place — the row is this step's own fresh
+                        // array), then the grammar constraint's own filter applies on top, matching the
+                        // order ActivateSeq uses for the first token.
+                        var row = logitsBatch![i];
+                        if (seq.ChoiceState is not null)
+                            seq.ChoiceState.MaskLogits(row);
+                        var rowLogits = seq.Constraint is { IsConstraining: true } ctr
+                            ? ctr.Filter(row)
+                            : (ReadOnlySpan<float>)row;
+                        var spWithHistory = seq.RecentTokens is { Count: > 0 }
+                            ? seq.Sp with { PreviousTokens = seq.RecentTokens }
+                            : seq.Sp;
+                        next = seq.Sp.Temperature <= 0f && !spWithHistory.HasHistoryPenalty
+                            ? Sampler.Greedy(rowLogits)
+                            : Sampler.Sample(rowLogits, spWithHistory, seq.Rng);
+                    }
+
+                    // Advance the grammar constraint with the just-chosen token (every token, including the
+                    // argmax-tail and force-close paths, so it can detect a tool-call boundary and
+                    // begin/end constraining). No-op when this sequence has no constraint.
+                    seq.Constraint?.Accept(next);
+                    if (seq.ChoiceState is not null)
+                    {
+                        if (!seq.ChoiceState.Advance(next))
+                            throw new InvalidOperationException($"Sampled token {next} is not permitted by choice constraint.");
+                        isChoiceDone = seq.ChoiceState.IsComplete;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // The error belongs to this request alone (its constraint or its sampling), so only this request ends.
+                    // The forward pass has already returned, so the other sequences' caches are sound.
+                    RetireSeq(seq, rollback: true);
+                    seq.Output.Writer.TryComplete(ex);
+                    active.RemoveAt(i);
+                    continue;
                 }
                 seq.RecentTokens?.Add(next);
 
@@ -964,6 +1003,10 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         catch (Exception ex)
         {
             fatal = ex;
+            // Close the queue before the drain below: a request written from now on is refused at once, and one written
+            // before is drained. Without this, later requests would wait for a reader that no longer exists.
+            _failure = ex;
+            _queue.Writer.TryComplete(ex);
         }
         finally
         {
@@ -1019,6 +1062,28 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             active.Clear();
         }
     }
+
+    private bool HasThinkingLimit(ActiveSeq s) => _thinkingEnabled && s.Sp.MaxThinkingTokens > 0 && _endThinkTokenId > 0;
+
+    /// <summary>True when the request has used its thinking limit, so the next token is the end of thinking, not the model's choice.</summary>
+    private bool AtThinkingLimit(ActiveSeq s) =>
+        HasThinkingLimit(s) && s.InThinking && s.ThinkingCount >= s.Sp.MaxThinkingTokens;
+
+    /// <summary>
+    /// Most tokens a draft block may cover, the pending one included: what is left of the output, of the context, and, while
+    /// thinking, of the thinking limit (a block never runs past the point where the close is forced).
+    /// </summary>
+    private int DraftLimit(ActiveSeq s)
+    {
+        int limit = Math.Min(s.Sp.MaxNewTokens - s.TokenCount + 1, _fwd.MaxSeqLen - s.Position - 1);
+        if (HasThinkingLimit(s) && s.InThinking && s.ThinkingCount < s.Sp.MaxThinkingTokens)
+            limit = Math.Min(limit, s.Sp.MaxThinkingTokens - s.ThinkingCount + 1);
+        return limit;
+    }
+
+    /// <summary>With a thinking limit, a block also ends before a new start of thinking, so the limit applies from its first token.</summary>
+    private System.Collections.Immutable.ImmutableArray<int> DraftStops(ActiveSeq s) =>
+        HasThinkingLimit(s) && !s.InThinking && !s.StopIds.Contains(_thinkTokenId) ? s.StopIds.Add(_thinkTokenId) : s.StopIds;
 
     // Shared by ordinary predictions and already verified drafts, including reasoning boundaries.
     private void EmitGenerated(ActiveSeq seq, int next)
@@ -1275,6 +1340,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
     private Task<T> RunOnBatcherAsync<T>(Func<T> work, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfFailed();
         var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var action = new ControlAction(
             () => { if (ct.IsCancellationRequested) done.TrySetCanceled(ct); else done.TrySetResult(work()); },
@@ -1762,6 +1828,27 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
     /// </summary>
     private void ActivateSeq(PrefillingSeq p, float[] logits, List<ActiveSeq> active)
     {
+        bool settled = false;
+        try
+        {
+            ActivateSeqCore(p, logits, active, ref settled);
+        }
+        catch (Exception ex) when (!settled)
+        {
+            // The request has left the prefilling list and is not active yet, so nothing else would ever end it.
+            if (p.RetainedState is { } state)
+                state.RollbackAndComplete(p.Cache, p.TurnStartPosition);
+            else
+                p.Cache.Dispose();
+            _committedTokens -= p.ProjectedTokens;
+            Interlocked.Decrement(ref _activeCount);
+            p.Req.Output.Writer.TryComplete(ex);
+        }
+    }
+
+    /// <param name="settled">Set once the request has been released or handed to the active set.</param>
+    private void ActivateSeqCore(PrefillingSeq p, float[] logits, List<ActiveSeq> active, ref bool settled)
+    {
         var req = p.Req;
 
         // Stop on ANY end-of-generation token, not just the configured EOS — matches the
@@ -1822,6 +1909,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             // prefill — which is why it escaped: it needs a stop token as the very first sample AND
             // the losing interleaving. The ordinary retire path below already gets this right
             // (`state.Complete` then `TryComplete`); this branch was the odd one out.
+            settled = true;
             if (p.RetainedState is { } state)
                 state.Complete(p.Cache, p.TurnStartPosition);
             else
@@ -1891,6 +1979,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             var bytes = _tokenizer.DecodeBytes(firstToken);
             if (seq.InThinking)
             {
+                seq.ThinkingCount = 1;   // it counts towards the thinking limit, as in InferenceEngine
                 var firstChunk = seq.ThinkDec.Append(bytes);
                 if (firstChunk.Length > 0)
                     req.Output.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Thinking, firstChunk));
@@ -1916,6 +2005,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         }
 
         active.Add(seq);
+        settled = true;
     }
 
     /// <summary>

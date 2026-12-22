@@ -23,7 +23,10 @@ public sealed record CollectionQueryResult(string Document, int ChunkIndex, floa
 public sealed record CollectionQueryResponse(
     string Collection, bool Reranked, string EmbeddingModel, CollectionQueryResult[] Results);
 
-/// <summary>One collection. <c>DocumentNames</c> is set on the single-collection route and null in the listing.</summary>
+/// <summary>
+/// One collection. <c>DocumentNames</c> is set on the single-collection route and null in the listing. <c>Error</c> is set in
+/// the listing when the file is damaged; its other fields are then empty.
+/// </summary>
 public sealed record CollectionSummaryResponse(
     string Name,
     DateTime CreatedUtc,
@@ -33,7 +36,8 @@ public sealed record CollectionSummaryResponse(
     int Dimensions,
     int ChunkChars,
     int OverlapChars,
-    string[]? DocumentNames = null);
+    string[]? DocumentNames = null,
+    string? Error = null);
 
 /// <summary>Response of <c>GET /v1/collections</c>.</summary>
 public sealed record CollectionListResponse(CollectionSummaryResponse[] Data);
@@ -100,7 +104,9 @@ public static class CollectionEndpoints
         try
         {
             IReadOnlyList<CollectionSummary> list = await store.ListAsync(ctx.RequestAborted);
-            var data = list.Select(s => Summary(s.Header, s.Documents, s.Chunks, null)).ToArray();
+            var data = list.Select(s => s.Header is { } header
+                ? Summary(header, s.Documents, s.Chunks, null)
+                : new CollectionSummaryResponse(s.Name, default, 0, 0, "", 0, 0, 0, Error: s.Error)).ToArray();
             await WriteJsonAsync(ctx, 200, new CollectionListResponse(data), OpenTailStingrayJsonContext.Default.CollectionListResponse);
         }
         catch (InvalidOperationException) { await WriteErrorAsync(ctx, 501, NotImplemented, NoDirectoryMessage); }

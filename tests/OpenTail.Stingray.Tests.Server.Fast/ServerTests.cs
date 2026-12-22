@@ -34,6 +34,20 @@ public sealed class ServerTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
+    public async Task Health_And_Status_ReportAFailedEngine()
+    {
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.ConfigureServices(services =>
+                services.AddSingleton<IInferenceEngine>(new FakeInferenceEngine("test-model") { HasFailed = true })));
+        using var client = factory.CreateClient();
+
+        var health = await client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, health.StatusCode);
+        Assert.Contains("\"status\":\"failed\"", await health.Content.ReadAsStringAsync());
+        Assert.Contains("\"status\":\"failed\"", await client.GetStringAsync("/status"));
+    }
+
+    [Fact]
     public async Task Metrics_ReturnsPrometheusText()
     {
         var response = await _client.GetAsync("/metrics");
@@ -1573,6 +1587,7 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
     public string ModelId { get; }
     public int QueueDepth => 0;
     public int ActiveRequests => 0;
+    public bool HasFailed { get; init; }
     public bool PrefixCacheEnabled => true;
     public long PrefillTokensReused => 0;
 

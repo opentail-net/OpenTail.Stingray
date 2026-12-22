@@ -81,8 +81,9 @@ public sealed class ContinuousBatchingCancellationMemoryTests
     }
 
     /// <summary>Counts cache creation and disposal. Emits 'a' each step, or end-of-generation after <paramref name="stopAfter"/> steps.</summary>
-    internal sealed class CountingForwardPass(int? stopAfter = null, TimeSpan? stepDelay = null) : IBatchedForwardPass
+    internal sealed class CountingForwardPass(int? stopAfter = null, TimeSpan? stepDelay = null, int? failAtStep = null) : IBatchedForwardPass
     {
+        public const string FailureMessage = "forward pass failed";
         private const int Token = ByteBase + 'a';
         private int _created, _disposed;
         public int Created => Volatile.Read(ref _created);
@@ -133,6 +134,7 @@ public sealed class ContinuousBatchingCancellationMemoryTests
             {
                 var c = (Cache)caches[i];
                 c.Steps++;
+                if (c.Steps == failAtStep) throw new IOException(FailureMessage);
                 result[i] = Next(c.Steps);
             }
             return result;

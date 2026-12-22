@@ -72,7 +72,7 @@ builder.Services.AddOpenTailStingray(builder.Configuration);
 | `POST /v1/messages` | Anthropic Messages | Anthropic Messages API parity |
 | `POST /v1/responses` | OpenAI Responses | OpenAI Responses endpoint |
 | `GET  /v1/models` | OpenAI Models | Model enumeration |
-| `GET  /health`, `/metrics` | Observability | Liveness + Prometheus metrics |
+| `GET  /health`, `/metrics` | Observability | Liveness (503 with `"status":"failed"` once an engine has stopped on an error) + Prometheus metrics |
 | `GET  /status` | Diagnostics | Versioned runtime status: placement, traffic, latency, cache |
 | `GET  /capabilities` | Diagnostics | Read-only protocol/configuration diagnostics |
 | `POST/GET/DELETE /v1/sessions` | Sessions | Opt-in CPU-dense GGUF named-session lifecycle |

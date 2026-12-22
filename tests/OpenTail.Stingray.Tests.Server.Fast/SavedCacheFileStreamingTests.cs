@@ -54,6 +54,25 @@ public sealed class SavedCacheFileStreamingTests : IDisposable
     }
 
     [Fact]
+    public async Task ListingWhileSaving_NeverMakesASaveFail()
+    {
+        var store = new SavedCacheStore(Microsoft.Extensions.Options.Options.Create(new OpenTailStingrayServerOptions { CacheDirectory = _dir }));
+        var identity = new SavedCacheIdentity("m.gguf", 1, "a", "b", "c");
+        await store.SaveAsync("same", identity, [1, 2], Pattern(500));
+        using var stop = new CancellationTokenSource();
+        var listing = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested) Assert.Single(await store.ListAsync(identity));
+        })).ToArray();
+
+        // On Windows, replacing a file that a listing has open is refused, which made the save throw.
+        for (int i = 0; i < 200; i++) await store.SaveAsync("same", identity, [1, 2], Pattern(500));
+
+        stop.Cancel();
+        await Task.WhenAll(listing);
+    }
+
+    [Fact]
     public async Task DamagedState_FailsTheChecksum()
     {
         string path = Path.Combine(_dir, "damaged.stgcache");

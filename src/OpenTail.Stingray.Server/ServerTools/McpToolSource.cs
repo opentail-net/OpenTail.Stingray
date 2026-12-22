@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -7,14 +8,15 @@ namespace OpenTail.Stingray.Server;
 
 /// <summary>
 /// One MCP server as a server-tool source, over whatever transport the factory returns. It connects on first use,
-/// drops the connection after a failed call so the next call reconnects, and closes it when disposed. Per-call time
-/// limits come from the <see cref="CancellationToken"/> the caller passes.
+/// drops the connection after a call fails on it so the next call reconnects, and closes it when disposed. Calls share the
+/// connection: a call the server merely refuses does not drop it, and a dropped one is closed only when its other calls have
+/// ended. Per-call time limits come from the <see cref="CancellationToken"/> the caller passes.
 /// </summary>
 public sealed class McpToolSource : IServerToolSource, IAsyncDisposable
 {
     private readonly Func<IClientTransport> _transportFactory;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private McpClient? _client;
+    private Connection? _connection;
     private bool _disposed;
 
     public McpToolSource(string name, Func<IClientTransport> transportFactory)
@@ -73,53 +75,84 @@ public sealed class McpToolSource : IServerToolSource, IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        McpClient? client;
+        Connection? connection;
         await _gate.WaitAsync();
         try
         {
-            client = _client;
-            _client = null;
+            connection = _connection;
+            _connection = null;
         }
         finally
         {
             _gate.Release();
         }
-        if (client is not null) await client.DisposeAsync();
+        if (connection is not null) await connection.Client.DisposeAsync();
     }
 
     private async Task<T> WithClientAsync<T>(Func<McpClient, Task<T>> action, CancellationToken ct)
     {
-        McpClient client = await ConnectAsync(ct);
+        Connection connection = await ConnectAsync(ct);
+        bool broken = false;
         try
         {
-            return await action(client);
+            return await action(connection.Client);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not (OperationCanceledException or McpProtocolException))
         {
-            // The connection may be broken (server exited, transport closed): drop it so the next call reconnects.
-            await ForgetAsync(client);
+            // The connection may be broken (server exited, transport closed): drop it so the next call reconnects. A protocol
+            // error is an answer from a server that is still there (unknown tool, bad arguments), so it is not one of these.
+            broken = true;
             throw;
+        }
+        finally
+        {
+            await ReleaseAsync(connection, broken);
         }
     }
 
-    private async Task<McpClient> ConnectAsync(CancellationToken ct)
+    /// <summary>A shared connection and the calls using it. Changed only under <see cref="_gate"/>.</summary>
+    private sealed class Connection(McpClient client)
+    {
+        public McpClient Client { get; } = client;
+        public int Users { get; set; }
+        public bool Dropped { get; set; }
+    }
+
+    /// <summary>The live connection, opened if there is none, with this call counted on it.</summary>
+    private async Task<Connection> ConnectAsync(CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await _gate.WaitAsync(ct);
         try
         {
-            if (_client is { } live) return live;
+            if (_connection is { } live)
+            {
+                // A session that ended while nobody was calling (the server exited) can swallow the next call, which then waits
+                // out its time limit. Time limits do not drop a connection, so without this check every later call would too.
+                if (!live.Client.Completion.IsCompleted)
+                {
+                    live.Users++;
+                    return live;
+                }
+                live.Dropped = true;
+                _connection = null;
+                if (live.Users == 0)
+                {
+                    try { await live.Client.DisposeAsync(); }
+                    catch (Exception) { /* It has already ended; closing it must not stop the new connection. */ }
+                }
+            }
             IClientTransport transport = _transportFactory();
             try
             {
-                _client = await McpClient.CreateAsync(transport, null, null, ct);
+                _connection = new Connection(await McpClient.CreateAsync(transport, null, null, ct)) { Users = 1 };
             }
             catch
             {
                 if (transport is IAsyncDisposable disposable) await disposable.DisposeAsync();
                 throw;
             }
-            return _client;
+            return _connection;
         }
         finally
         {
@@ -127,20 +160,29 @@ public sealed class McpToolSource : IServerToolSource, IAsyncDisposable
         }
     }
 
-    private async Task ForgetAsync(McpClient broken)
+    /// <summary>Ends one call's use. A broken connection takes no new calls, and is closed when its last call has ended.</summary>
+    private async Task ReleaseAsync(Connection connection, bool broken)
     {
+        bool close;
         await _gate.WaitAsync();
         try
         {
-            if (ReferenceEquals(_client, broken)) _client = null;
+            connection.Users--;
+            if (broken)
+            {
+                connection.Dropped = true;
+                if (ReferenceEquals(_connection, connection)) _connection = null;
+            }
+            close = connection.Dropped && connection.Users == 0;
         }
         finally
         {
             _gate.Release();
         }
+        if (!close) return;
         try
         {
-            await broken.DisposeAsync();
+            await connection.Client.DisposeAsync();
         }
         catch (Exception)
         {

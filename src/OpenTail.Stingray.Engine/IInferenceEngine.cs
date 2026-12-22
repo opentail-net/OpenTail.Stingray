@@ -16,6 +16,9 @@ public interface IInferenceEngine
     /// <summary>Number of requests currently being generated.</summary>
     int ActiveRequests { get; }
 
+    /// <summary>True when the engine has stopped on an unhandled error and refuses every request until the model is loaded again.</summary>
+    bool HasFailed => false;
+
     /// <summary>
     /// Whether this engine is *capable* of prefix-cache reuse — not whether a reuse just
     /// happened. Returns <c>false</c> when the underlying forward pass cannot partially

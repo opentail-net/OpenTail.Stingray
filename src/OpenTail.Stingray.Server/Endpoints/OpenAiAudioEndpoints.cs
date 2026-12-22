@@ -104,13 +104,12 @@ public static class OpenAiAudioEndpoints
             else
             {
                 // Every other engine is loaded from its configured checkpoint (its checkpoint variable, see ServerEnvironmentOverrides.TtsVariables), and held for this one generation.
-                string? referencePath = null;
+                byte[]? referenceBytes = null;
                 if (req.ReferenceAudio is not null)
                 {
                     try
                     {
-                        referencePath = Path.Combine(Path.GetTempPath(), "stingray-ref-" + Guid.NewGuid().ToString("N") + ".wav");
-                        await File.WriteAllBytesAsync(referencePath, Convert.FromBase64String(req.ReferenceAudio), ctx.RequestAborted);
+                        referenceBytes = Convert.FromBase64String(req.ReferenceAudio);
                     }
                     catch (FormatException)
                     {
@@ -118,8 +117,15 @@ public static class OpenAiAudioEndpoints
                         return;
                     }
                 }
+                string? referencePath = null;
                 try
                 {
+                    if (referenceBytes is not null)
+                    {
+                        // Inside the try, so the finally below also removes a recording whose write was cut short.
+                        referencePath = Path.Combine(Path.GetTempPath(), "stingray-ref-" + Guid.NewGuid().ToString("N") + ".wav");
+                        await File.WriteAllBytesAsync(referencePath, referenceBytes, ctx.RequestAborted);
+                    }
                     var registry = ctx.RequestServices.GetRequiredService<TtsEngineRegistry>();
                     using TtsEngineLease lease = registry.Acquire(engine);
                     wavBytes = GenerateWav(lease.Pipeline, new AudioGenerationRequest

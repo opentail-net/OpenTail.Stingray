@@ -143,7 +143,7 @@ public sealed record ServerStatusSnapshot(
 
         return new ServerStatusSnapshot(
             SchemaVersion: CurrentSchemaVersion,
-            Status: saturated ? "saturated" : "ok",
+            Status: engine.HasFailed ? "failed" : saturated ? "saturated" : "ok",
             Model: engine.ModelId,
             Architecture: loadedArchitecture ?? options.Architecture,
             UptimeSeconds: (long)uptimeSeconds,

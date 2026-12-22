@@ -9,8 +9,11 @@ public static class HealthEndpoints
         app.MapGet("/health", (IServiceProvider services, ServerMetrics metrics) =>
         {
             var target = ServerDiagnosticsTarget.Resolve(services);
-            return Results.Ok(new HealthStatus("ok", target.Model,
-                (long)metrics.Uptime.TotalSeconds, target.ConfiguredModels));
+            // 503 when an engine has stopped on an error, so a supervisor that watches this route can restart the server.
+            bool failed = target.Engine.HasFailed;
+            return Results.Json(new HealthStatus(failed ? "failed" : "ok", target.Model,
+                    (long)metrics.Uptime.TotalSeconds, target.ConfiguredModels),
+                OpenTailStingrayJsonContext.Default.HealthStatus, statusCode: failed ? 503 : 200);
         });
 
         app.MapGet("/metrics", HandleMetrics);
