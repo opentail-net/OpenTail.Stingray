@@ -33,7 +33,7 @@ No audio.
 | Streamed tool arguments | opt-in | `STINGRAY_STREAM_TOOL_ARGUMENTS=1` (an invalid call then shows as a started call plus the error) |
 | Image input | ✓ | `STINGRAY_MMPROJ` = the mmproj file |
 | Video input | ✓ | needs ffmpeg on PATH |
-| MTP draft head (faster decode, identical output) | opt-in | `--spec-type mtp --no-thinking --temp 0` (CLI); 10.3 against 9.9 tok/s plain |
+| MTP draft head (faster decode, identical output) | on by default (Auto, since 2026-12-19) | 10.3 against 9.9 tok/s plain on a short prose prompt |
 | Prefix reuse across turns | ✓ | the next agent turn resumes after the previous reply |
 | Several conversations at once | ✓ | `STINGRAY_MAX_BATCH=2` or more; each conversation's state is kept (about 100 MB each) |
 | Save a conversation to disk, restore after a restart | ✓ | sessions API with `EnableSessions` and a `SessionStorageDirectory` |
@@ -157,8 +157,7 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 ## Limits
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
-- MTP is not turned on automatically yet; it has beaten plain decoding on one prompt type so far.
 - Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
-- The server's image route runs SDXL-family checkpoints only (Z-Image and FLUX run through `stingray image`).
+- The server's image route runs SDXL, FLUX.1 and Z-Image Turbo; only SDXL can edit a picture. Image input cannot be combined with `STINGRAY_MAX_BATCH` above 1, which saved document caches need.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).
