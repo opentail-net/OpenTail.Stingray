@@ -16,6 +16,7 @@ Related: [stable-diffusion](stable-diffusion.md), [z-image-turbo](z-image-turbo.
 
 > [!NOTE]
 > **FLUX.2:** Actively supported in source with real weight loading across DiT, Mistral text conditioning taps, and VAE unshuffle (Tier 3 in `docs/STATUS.md`).
+> **FLUX.2 Klein 4B:** `stingray image -m <folder>/flux-2-klein-4b.safetensors -p "..." -W 512 -H 512 -o out.png` (4 steps, no guidance). The `text_encoder/`, `tokenizer/` and `vae/` folders of the model repository must be beside the file. The server takes the same file as `STINGRAY_IMAGE_MODEL`.
 > **FLUX.3:** Strictly excluded (closed as unreleased speculative scaffolding per Rule 14).
 
 ---

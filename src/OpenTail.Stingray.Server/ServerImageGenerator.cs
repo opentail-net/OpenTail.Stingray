@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Diffusion;
+using OpenTail.Stingray.Diffusion.Flux2;
 using OpenTail.Stingray.Diffusion.SDXL;
 using OpenTail.Stingray.Diffusion.StableDiffusion;
 
@@ -18,12 +19,14 @@ namespace OpenTail.Stingray.Server;
 /// The pipeline's own step count.</item>
 /// <item><b>FLUX.1</b> (e.g. <c>flux1-schnell-Q4_K_S.gguf</c>): beside it <c>ae.safetensors</c>, <c>clip_l.safetensors</c>,
 /// <c>clip_tokenizer.json</c>, <c>t5xxl*.safetensors</c> and <c>tokenizer_2/tokenizer.json</c> (T5). Schnell 4 steps,
-/// dev 20; guidance 1.0.</item>
+/// dev 20 at guidance 3.5.</item>
+/// <item><b>FLUX.2 Klein 4B</b> (<c>flux-2-klein-4b.safetensors</c>, the distilled one): beside it the repository's <c>text_encoder/</c>,
+/// <c>tokenizer/</c> and <c>vae/</c> folders. 4 steps, no guidance.</item>
 /// </list>
 /// </summary>
 public sealed class ServerImageGenerator : IDisposable
 {
-    private enum Family { None, Sdxl, ZImage, Flux1 }
+    private enum Family { None, Sdxl, ZImage, Flux1, Flux2Klein }
 
     /// <summary>
     /// The most loop iterations the diffusion code runs at once while an image is made: <c>STINGRAY_IMAGE_THREADS</c>, default 2
@@ -71,12 +74,16 @@ public sealed class ServerImageGenerator : IDisposable
         if (family == Family.None) return 0;
         long total = new FileInfo(modelPath).Length;
         foreach (var (_, path) in Components(family, modelPath))
-            if (path is not null && File.Exists(path)) total += new FileInfo(path).Length;
+        {
+            if (path is null) continue;
+            if (File.Exists(path)) total += new FileInfo(path).Length;
+            else if (Directory.Exists(path)) total += new DirectoryInfo(path).EnumerateFiles().Sum(f => f.Length);
+        }
         return total;
     }
 
     /// <summary>The checkpoint's family name, or null when none is configured or it is not recognised.</summary>
-    public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", _ => null };
+    public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", Family.Flux2Klein => "FLUX.2 Klein 4B", _ => null };
 
     /// <summary>Null when the configured checkpoint, and every file it needs beside it, are present; otherwise why not.</summary>
     public string? Unsupported()
@@ -85,7 +92,7 @@ public sealed class ServerImageGenerator : IDisposable
         if (!File.Exists(_modelPath)) return $"The image model '{_modelPath}' does not exist.";
         var family = FamilyOf(_modelPath);
         if (family == Family.None)
-            return "The server's image route runs SDXL-family, Z-Image Turbo and FLUX.1 checkpoints (FLUX.2, SD3, Qwen-Image and "
+            return "The server's image route runs SDXL-family, Z-Image Turbo, FLUX.1 and FLUX.2 Klein 4B checkpoints (FLUX.2 dev, SD3, Qwen-Image and "
                    + "video models run with `stingray image`).";
         var missing = Components(family, _modelPath).Where(c => c.Path is null).Select(c => c.Needed).ToList();
         return missing.Count == 0 ? null
@@ -109,6 +116,7 @@ public sealed class ServerImageGenerator : IDisposable
             {
                 Family.Sdxl => LoadSdxl(_modelPath!),
                 Family.ZImage => LoadZImage(_modelPath!, parts),
+                Family.Flux2Klein => LoadFlux2Klein(_modelPath!, parts),
                 _ => LoadFlux(_modelPath!, parts),
             };
             bool distilled = IsDistilled(_modelPath!);
@@ -137,6 +145,9 @@ public sealed class ServerImageGenerator : IDisposable
                                 break;
                             case Family.ZImage:
                                 GenerateZImage(pipeline, prompt, width, height, steps > 0 ? steps : -1, imageSeed, file, progress);
+                                break;
+                            case Family.Flux2Klein:
+                                GenerateFlux2Klein(pipeline, prompt, width, height, steps > 0 ? steps : 4, imageSeed, file, progress);
                                 break;
                             default:
                                 GenerateFlux(pipeline, prompt, width, height, steps > 0 ? steps : distilled ? 4 : 20,
@@ -167,6 +178,9 @@ public sealed class ServerImageGenerator : IDisposable
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IDisposable LoadFlux(string dit, string[] p) => ImagePipeline.Load(dit, p[0], p[1], p[2], p[3], p[4]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IDisposable LoadFlux2Klein(string dit, string[] p) => Flux2Pipeline.LoadKlein(dit, p[0], p[1], p[2]);
 
     /// <summary>
     /// One picture made from an input image (features plan 6.1, <c>POST /v1/images/edits</c>): the image is encoded, noised to
@@ -255,6 +269,13 @@ public sealed class ServerImageGenerator : IDisposable
     private static void GenerateFlux(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed, string file, Action<int, int> progress) =>
         ((ImagePipeline)pipeline).Generate(prompt, width, height, steps, guidance, seed, file, progress);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void GenerateFlux2Klein(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file, Action<int, int> progress) =>
+        ((Flux2Pipeline)pipeline).Generate(new Flux2GenerationRequest
+        {
+            Prompt = prompt, Width = width, Height = height, Steps = steps, Guidance = 1f, Seed = seed, OutputPath = file, Progress = progress,
+        });
+
     private static Family FamilyOf(string? path)
     {
         if (path is null) return Family.None;
@@ -262,6 +283,9 @@ public sealed class ServerImageGenerator : IDisposable
         if (IsSdxlFamily(path)) return Family.Sdxl;
         if ((n.Contains("z_image") || n.Contains("z-image") || n.Contains("zimage")) && !n.Contains("abliterated")) return Family.ZImage;
         if (n.Contains("flux") && !n.Contains("flux2") && !n.Contains("flux.2") && !n.Contains("flux-2")) return Family.Flux1;
+        // The distilled 4B only: the 9B has other sizes, and the undistilled "base" needs guidance passes the pipeline does not run.
+        if (n.Contains("klein") && !n.Contains("9b") && !n.Contains("base") && path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase))
+            return Family.Flux2Klein;
         return Family.None;
     }
 
@@ -282,6 +306,11 @@ public sealed class ServerImageGenerator : IDisposable
             }
             return null;
         }
+        string? Folder(string name, string holds)
+        {
+            string folder = Path.Combine(dir, name);
+            return Directory.Exists(folder) && Directory.EnumerateFiles(folder, holds).Any() ? folder : null;
+        }
         return family switch
         {
             Family.Sdxl => [("clip_tokenizer.json", First("clip_tokenizer.json"))],
@@ -298,6 +327,12 @@ public sealed class ServerImageGenerator : IDisposable
                 ("clip_tokenizer.json", First("clip_tokenizer.json")),
                 ("t5xxl*.safetensors", First("t5xxl*.safetensors")),
                 ("tokenizer_2/tokenizer.json (T5)", First(Path.Combine("tokenizer_2", "tokenizer.json"))),
+            ],
+            Family.Flux2Klein =>
+            [
+                ("text_encoder/ (Qwen3-4B)", Folder("text_encoder", "*.safetensors")),
+                ("tokenizer/", Folder("tokenizer", "*.json")),
+                ("vae/diffusion_pytorch_model.safetensors", First(Path.Combine("vae", "diffusion_pytorch_model.safetensors"))),
             ],
             _ => [],
         };

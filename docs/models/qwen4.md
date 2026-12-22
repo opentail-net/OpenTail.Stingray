@@ -37,7 +37,7 @@ No audio.
 | Prefix reuse across turns | ✓ | the next agent turn resumes after the previous reply |
 | Several conversations at once | ✓ | `STINGRAY_MAX_BATCH=2` or more; each conversation's state is kept (about 100 MB each) |
 | Save a conversation to disk, restore after a restart | ✓ | sessions API with `EnableSessions` and a `SessionStorageDirectory` |
-| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast, and the only family here that can edit pictures), another SDXL checkpoint, FLUX.1 or Z-Image Turbo |
+| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast, and the only family here that can edit pictures), another SDXL checkpoint, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B |
 | Long context | ✓ | measured to 33k tokens |
 
 ## Running it
@@ -158,6 +158,6 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
 - Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
-- The server's image route runs SDXL, FLUX.1 and Z-Image Turbo; only SDXL can edit a picture. Image input cannot be combined with `STINGRAY_MAX_BATCH` above 1, which saved document caches need.
+- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; only SDXL can edit a picture. Image input cannot be combined with `STINGRAY_MAX_BATCH` above 1, which saved document caches need.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).

@@ -9,6 +9,7 @@ namespace OpenTail.Stingray.Diffusion.Flux2;
 public sealed record Flux2GenerationRequest
 {
     public required string Prompt { get; init; }
+    /// <summary>Not supported yet: <see cref="Flux2Pipeline.Generate"/> refuses a request that has any.</summary>
     public IReadOnlyList<float[]>? ReferenceImagesRgb { get; init; }
     public int Width { get; init; } = 512;
     public int Height { get; init; } = 512;
@@ -38,6 +39,8 @@ public sealed class Flux2Pipeline : IDisposable
     private readonly Flux2Params _params;
     private readonly bool _sequential;
     private readonly Flux2KleinTextEncoder? _kleinEncoder;
+    private string? _kleinPrompt;
+    private float[]? _kleinEmbeds;
     private bool _disposed;
 
     private static float[]? s_diagPrevVelocity;
@@ -173,6 +176,10 @@ public sealed class Flux2Pipeline : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(request);
+        if (request.ReferenceImagesRgb is { Count: > 0 })
+            throw new NotSupportedException("FLUX.2 reference images are not supported yet: this pipeline does not encode a picture to latents.");
+        if (request.Width < 16 || request.Height < 16 || request.Width % 16 != 0 || request.Height % 16 != 0)
+            throw new ArgumentException($"FLUX.2 pictures need a width and height that are multiples of 16 (got {request.Width}x{request.Height}).");
 
         int patchW = request.Width / 16;
         int patchH = request.Height / 16;
@@ -197,37 +204,9 @@ public sealed class Flux2Pipeline : IDisposable
             }
         }
 
-        // 2. Build Reference Images Grids & Mock Latents (t=r+1, h, w, l=0)
+        // 2. Reference images: the transformer takes their latents, but nothing here encodes a picture to them yet.
         List<float[]>? refLatents = null;
         List<int[]>? refPositions = null;
-
-        if (request.ReferenceImagesRgb != null && request.ReferenceImagesRgb.Count > 0)
-        {
-            refLatents = new List<float[]>();
-            refPositions = new List<int[]>();
-
-            for (int r = 0; r < request.ReferenceImagesRgb.Count; r++)
-            {
-                var rLatent = new float[nTargetTokens * inChannels];
-                Array.Fill(rLatent, 0.2f * (r + 1));
-                refLatents.Add(rLatent);
-
-                var rPos = new int[nTargetTokens * 4];
-                int rIdx = 0;
-                for (int y = 0; y < patchH; y++)
-                {
-                    for (int x = 0; x < patchW; x++)
-                    {
-                        rPos[rIdx * 4 + 0] = r + 1; // t: reference image index (temporal offset)
-                        rPos[rIdx * 4 + 1] = y;     // h
-                        rPos[rIdx * 4 + 2] = x;     // w
-                        rPos[rIdx * 4 + 3] = 0;     // l: dummy for image tokens
-                        rIdx++;
-                    }
-                }
-                refPositions.Add(rPos);
-            }
-        }
 
         // 3. Initialize Target Gaussian Latents
         var rng = request.Seed >= 0 ? new Random(request.Seed) : new Random();
@@ -252,7 +231,13 @@ public sealed class Flux2Pipeline : IDisposable
         {
             // FLUX.2 Klein: Qwen3-4B hidden states at layers 9, 18 and 27, all 512 positions (padding included),
             // as the DiT consumes them (see Flux2KleinTextEncoder).
-            txtEmbeds = _kleinEncoder.Encode(request.Prompt);
+            // The last prompt's rows are kept: another seed of the same prompt then skips the encoder.
+            if (_kleinPrompt != request.Prompt)
+            {
+                _kleinEmbeds = _kleinEncoder.Encode(request.Prompt);
+                _kleinPrompt = request.Prompt;
+            }
+            txtEmbeds = _kleinEmbeds!;
             nTxt = Flux2KleinTextEncoder.MaxSequenceLength;
         }
         else if (_sequential && _mistralPath != null)

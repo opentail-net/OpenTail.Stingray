@@ -2,7 +2,7 @@
 
 Diffusion and multimodal video/audio generation for .NET 10: managed C# running in-process, with no Python, no subprocesses and no separate inference server, and NativeAOT compatible. The GPU paths call the vendor Vulkan or CUDA driver libraries, and ONNX-based components use ONNX Runtime; the diffusion math itself is C#.
 
-Supports the entire modern image, video, and acoustic diffusion landscape: **Stable Diffusion 1.5, SDXL, Stable Diffusion 3 / 3.5, FLUX.1, FLUX.2 (Klein & Kontext), FLUX 3 Multimodal A/V, Stable Audio 3, Z-Image-Turbo, Qwen Image & Edit, Wan 2.1 / 2.2 Video, and HunyuanVideo / 1.5**, accelerated natively on CPU (AVX2/AVX-512) and GPU (Vulkan / CUDA).
+Supports the entire modern image, video, and acoustic diffusion landscape: **Stable Diffusion 1.5, SDXL, Stable Diffusion 3 / 3.5, FLUX.1, FLUX.2 (dev and Klein 4B), FLUX 3 Multimodal A/V, Stable Audio 3, Z-Image-Turbo, Qwen Image & Edit, Wan 2.1 / 2.2 Video, and HunyuanVideo / 1.5**, accelerated natively on CPU (AVX2/AVX-512) and GPU (Vulkan / CUDA).
 
 [![.NET 10](https://img.shields.io/badge/.NET-10-blue)]()
 [![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-green)]()
@@ -20,7 +20,7 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 | **Stable Diffusion XL (SDXL)** | 3-Stage UNet + 2048d Cross-Attn | Dual: CLIP-L (768d) + OpenCLIP-bigG (1280d) + Pooled (1280d) + Micro-Coords | Euler, Euler-A, DDIM, DPM++ 2M, DPM++ 2M Karras, LCM | 4 | 4-ch AutoencoderKL | Text-to-Image, Img2Img, Inpainting, LoRA |
 | **Stable Diffusion 3 / 3.5** | MMDiT Dual-Stream + Single-Stream DiT | Triple: CLIP-L (768d) + OpenCLIP-bigG (1280d) + T5-XXL + Pooled (2048d) | Rectified Flow-Matching | 16 | 16-ch AutoencoderKL | Text-to-Image |
 | **FLUX.1 (schnell / dev)** | MM-DiT Dual-Stream + Single-Stream DiT | Dual: CLIP-L + T5-XXL | Rectified Flow-Matching | 16 | 16-ch AutoencoderKL | Text-to-Image |
-| **FLUX.2 (Klein & Kontext)** | Multi-Reference MM-DiT + 3D Context RoPE | Dual: CLIP-L + T5-XXL | Rectified Flow-Matching | 64 | 16-ch AutoencoderKL | Multi-Image Conditioning, Character Consistency, Contextual Editing |
+| **FLUX.2 (dev / Klein 4B)** | MM-DiT Dual-Stream + Single-Stream, 4D RoPE | dev: Mistral-Small 24B; Klein: Qwen3-4B | Rectified Flow-Matching (Klein: 4 steps) | 32 (128 after 2x2 packing) | 32-ch AutoencoderKL | Text-to-Image. Reference pictures and editing are not supported yet |
 | **FLUX 3 (Multimodal A/V)** | Triple-Stream (Video+Audio+Text) DiT | Dual: CLIP-L + T5-XXL | Self-Flow Rectified Flow ODE | 64 (Vid) / 32 (Aud) | 3D Causal VAE + Neural Vocoder | Text-to-Video, Synchronized Audio, 3D/4D RoPE, Layer KV Cache |
 | **Stable Audio 3** | Continuous MMDiT Audio Transformer | T5-XXL + Continuous Timing Fourier Features | Rectified Flow-Matching | 64 | Semantic-Acoustic Latent Decoder | Variable-Length Audio (1s-6min), 44.1kHz Stereo, TPDF Dithered WAV |
 | **Z-Image-Turbo** | S3-DiT Scaled Transformer | Qwen3-4B LLM Text Encoder | Rectified Flow-Matching (4 steps) | 16 | 16-ch AutoencoderKL | Distilled Text-to-Image |
@@ -37,9 +37,9 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 * **Video Generation & Animated GIF Exporters:**
   * `GifWriter`: Standalone zero-dependency GIF89a streaming animator with 256-color uniform palette quantization, Netscape 2.0 infinite looping, and variable-length LZW compression.
   * `VideoFrameExporter`: Automatically saves output directly to looping `.gif` animations or numbered 24-bit PNG frame sequences (`_frame_0001.png`).
-* **FLUX.2 Multi-Reference Architecture (`Flux2/`):**
-  * `Flux2RoPE`: 3D Context RoPE $(i_{\text{image}}, y, x)$ assigning distinct coordinate planes to arbitrary reference images.
-  * `Flux2DiT` & `Flux2Pipeline`: Multi-reference conditioning for zero-shot subject transfer and contextual editing.
+* **FLUX.2 (`Flux2/`):**
+  * `Flux2Pipeline.Load` runs FLUX.2 dev; `Flux2Pipeline.LoadKlein` runs the distilled Klein 4B from its repository folder.
+  * `Flux2DiT` takes reference-image latents, but nothing encodes a picture to them yet, so the pipeline refuses reference pictures.
 * **FLUX 3 Multimodal Architecture (`Flux3/`):**
   * `Flux3RoPE`: 3D spatiotemporal $(t, y, x)$ and 2D audio $(t, \text{freq})$ rotary frequency embedding engine.
   * `Flux3KvCache`: Reference token KV cache across double and single layers for keyframe conditioning and context extension.

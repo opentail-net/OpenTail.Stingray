@@ -231,10 +231,32 @@ public sealed partial class ImageCommand
     private static int RunFlux2(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
-        int steps = s.Steps > 0 ? s.Steps : 20;
-        float guidance = s.CfgScale >= 0 ? s.CfgScale : 3.5f;
+        // Klein 4B is distilled: four steps, no guidance, and its own Qwen3-4B text encoder from the model's folder.
+        bool klein = Path.GetFileName(modelPath).Contains("klein", StringComparison.OrdinalIgnoreCase);
+        int steps = s.Steps > 0 ? s.Steps : klein ? 4 : 20;
+        float guidance = klein ? 1f : s.CfgScale >= 0 ? s.CfgScale : 3.5f;
 
-        if (string.IsNullOrWhiteSpace(s.TextEncoderPath) || string.IsNullOrWhiteSpace(s.VaePath))
+        string? kleinText = null, kleinTokenizer = null, kleinVae = null;
+        if (klein)
+        {
+            string name = Path.GetFileName(modelPath).ToLowerInvariant();
+            if (name.Contains("9b") || name.Contains("base") || !name.EndsWith(".safetensors", StringComparison.Ordinal))
+            {
+                AnsiConsole.ErrorLine("[red]Error:[/] Of the FLUX.2 Klein models only the distilled 4B runs, from [yellow]flux-2-klein-4b.safetensors[/].");
+                return 1;
+            }
+            string dir = Path.GetDirectoryName(Path.GetFullPath(modelPath)) ?? ".";
+            kleinText = s.TextEncoderPath ?? Path.Combine(dir, "text_encoder");
+            kleinTokenizer = Path.Combine(dir, "tokenizer");
+            kleinVae = s.VaePath ?? Path.Combine(dir, "vae", "diffusion_pytorch_model.safetensors");
+            if (!Directory.Exists(kleinText) || !Directory.Exists(kleinTokenizer) || !File.Exists(kleinVae))
+            {
+                AnsiConsole.ErrorLine("[red]Error:[/] FLUX.2 Klein needs [yellow]text_encoder/[/], [yellow]tokenizer/[/] and [yellow]vae/diffusion_pytorch_model.safetensors[/] beside the model file.");
+                return 1;
+            }
+            if (s.CfgScale > 1f) AnsiConsole.MarkupLine("[yellow]Note:[/] FLUX.2 Klein is distilled and takes no guidance; --cfg-scale is ignored.");
+        }
+        else if (string.IsNullOrWhiteSpace(s.TextEncoderPath) || string.IsNullOrWhiteSpace(s.VaePath))
         {
             AnsiConsole.ErrorLine("[red]Error:[/] FLUX.2 needs [yellow]--text-encoder <Mistral-Small GGUF>[/] and [yellow]--vae <flux2-vae.safetensors>[/].");
             return 1;
@@ -247,7 +269,7 @@ public sealed partial class ImageCommand
             catch (Exception ex) { AnsiConsole.MarkupLine($"[yellow]Note:[/] Vulkan GPU init failed ({Markup.Escape(ex.Message)}); falling back to CPU."); }
         }
 
-        AnsiConsole.MarkupLine("[bold]FLUX.2 (MM-DiT + Mistral-Small conditioning)[/]");
+        AnsiConsole.MarkupLine(klein ? "[bold]FLUX.2 Klein 4B (MM-DiT + Qwen3-4B conditioning)[/]" : "[bold]FLUX.2 (MM-DiT + Mistral-Small conditioning)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
         AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}  guidance={guidance}  seed={s.Seed}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
@@ -256,7 +278,9 @@ public sealed partial class ImageCommand
         try
         {
             var sw = Stopwatch.StartNew();
-            using var pipeline = OpenTail.Stingray.Diffusion.Flux2.Flux2Pipeline.Load(modelPath, s.TextEncoderPath, s.VaePath, ditBackend: gpu);
+            using var pipeline = klein
+                ? OpenTail.Stingray.Diffusion.Flux2.Flux2Pipeline.LoadKlein(modelPath, kleinText!, kleinTokenizer!, kleinVae!, gpu)
+                : OpenTail.Stingray.Diffusion.Flux2.Flux2Pipeline.Load(modelPath, s.TextEncoderPath!, s.VaePath!, ditBackend: gpu);
             string target = gpu is not null ? gpu.Name : "CPU";
             pipeline.Generate(new OpenTail.Stingray.Diffusion.Flux2.Flux2GenerationRequest
             {
