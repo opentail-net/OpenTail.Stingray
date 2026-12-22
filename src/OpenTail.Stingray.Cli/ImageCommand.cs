@@ -263,23 +263,47 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         };
     }
 
-    private static float[]? LoadInitImage(string? path)
+    /// <summary>
+    /// Reads <c>--init-image</c> as planar RGB (0..1); true with a null picture when the option is not given. A picture of another
+    /// size than asked for is handled as the server's image edits do (<see cref="Vision.EditPicture"/>): the picture decides,
+    /// scaled and trimmed to the model's blocks, and <paramref name="width"/>/<paramref name="height"/> become its size.
+    /// False, with the error printed, when the file is missing or unreadable or the picture cannot be fitted.
+    /// </summary>
+    internal static bool TryLoadInitImage(string? path, ref int width, ref int height, out float[]? planar)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-        byte[] raw = OpenTail.Stingray.Vision.ImageIO.LoadRgb(path, out int w, out int h);
-        var planar = new float[3 * h * w];
-        for (int y = 0; y < h; y++)
+        planar = null;
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        if (!File.Exists(path)) return InitImageError($"Init image not found: {path}");
+
+        byte[] rgb;
+        int w, h;
+        try { rgb = Vision.ImageIO.LoadRgb(path, out w, out h); }
+        catch (Exception ex) { return InitImageError($"Init image could not be read: {path} ({ex.Message})"); }
+
+        if (w != width || h != height)
         {
-            for (int x = 0; x < w; x++)
-            {
-                int src = (y * w + x) * 3;
-                int dst = y * w + x;
-                planar[0 * (h * w) + dst] = raw[src + 0] / 255.0f;
-                planar[1 * (h * w) + dst] = raw[src + 1] / 255.0f;
-                planar[2 * (h * w) + dst] = raw[src + 2] / 255.0f;
-            }
+            if (!Vision.EditPicture.TryFit(rgb, w, h, out rgb, out int newWidth, out int newHeight, out string? error))
+                return InitImageError($"{error} ({path})");
+            if (newWidth != width || newHeight != height)
+                AnsiConsole.MarkupLine($"[yellow]Note:[/] the init image is {w}x{h}, so the picture is drawn at {newWidth}x{newHeight}, not {width}x{height}.");
+            (width, height) = (newWidth, newHeight);
         }
-        return planar;
+
+        int area = width * height;
+        planar = new float[3 * area];
+        for (int i = 0; i < area; i++)
+        {
+            planar[i] = rgb[i * 3] / 255.0f;
+            planar[area + i] = rgb[i * 3 + 1] / 255.0f;
+            planar[2 * area + i] = rgb[i * 3 + 2] / 255.0f;
+        }
+        return true;
+    }
+
+    private static bool InitImageError(string message)
+    {
+        AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(message)}");
+        return false;
     }
 }
 

@@ -20,6 +20,9 @@ public sealed partial class ImageCommand
         bool forceCuda = backendChoice == "cuda";
         bool forceVulkan = backendChoice == "vulkan";
 
+        int width = s.Width, height = s.Height;
+        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
+
         IComputeBackend? gpu = null;
         if (!forceCpu)
         {
@@ -49,14 +52,13 @@ public sealed partial class ImageCommand
         }
 
         var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
-        float[]? initImage = LoadInitImage(s.InitImagePath);
         // SD-Turbo's own scheduler_config.json sets timestep_spacing="trailing" too (same real
         // diffusers config as SDXL-Turbo) -- reuse the existing turbo/schnell/lcm heuristic.
         var timestepSpacing = IsDistilled(modelPath) ? TimestepSpacing.Trailing : TimestepSpacing.Linspace;
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion 1.5[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
         if (initImage is not null)
             AnsiConsole.MarkupLine($"[dim]Init Image:[/] {Markup.Escape(s.InitImagePath!)} (strength={s.Strength:F2})");
         if (s.UpscalerPath is not null)
@@ -82,8 +84,8 @@ public sealed partial class ImageCommand
                     pipeline.Generate(
                         prompt: s.Prompt!,
                         negativePrompt: s.NegativePrompt,
-                        width: s.Width,
-                        height: s.Height,
+                        width: width,
+                        height: height,
                         steps: steps,
                         guidance: guidance,
                         seed: s.Seed,
@@ -228,6 +230,10 @@ public sealed partial class ImageCommand
         bool forceCuda = backendChoice == "cuda";
         bool forceVulkan = backendChoice == "vulkan";
 
+        int width = s.Width > 0 ? s.Width : 1024;
+        int height = s.Height > 0 ? s.Height : 1024;
+        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
+
         IComputeBackend? gpu = null;
         if (!forceCpu)
         {
@@ -246,9 +252,6 @@ public sealed partial class ImageCommand
                 catch when (deviceIndex < 0) { }
             }
         }
-
-        int width = s.Width > 0 ? s.Width : 1024;
-        int height = s.Height > 0 ? s.Height : 1024;
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion XL (SDXL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
@@ -270,7 +273,6 @@ public sealed partial class ImageCommand
                 upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
 
             var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
-            float[]? initImage = LoadInitImage(s.InitImagePath);
             // SDXL-Turbo's own scheduler_config.json sets timestep_spacing="trailing" (confirmed
             // 2026-09-11 against real diffusers source) -- base SDXL/SD1.5 use "linspace". Reuse
             // the existing turbo/schnell/lcm filename heuristic (IsDistilled) rather than adding a

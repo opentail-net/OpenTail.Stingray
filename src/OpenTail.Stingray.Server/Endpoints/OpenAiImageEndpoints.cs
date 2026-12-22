@@ -213,7 +213,7 @@ public static class OpenAiImageEndpoints
                 return;
             }
             // The model draws in blocks of 64 pixels: a picture of another size is scaled and trimmed to the nearest one.
-            if (!EditPicture.TryFit(rgb, width, height, out rgb, out width, out height, out string? sizeError))
+            if (!OpenTail.Stingray.Vision.EditPicture.TryFit(rgb, width, height, out rgb, out width, out height, out string? sizeError))
             {
                 await WriteErrorAsync(ctx, 400, sizeError!);
                 return;

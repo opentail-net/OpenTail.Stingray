@@ -1,10 +1,11 @@
 using OpenTail.Stingray.Vision.Classification;
 
-namespace OpenTail.Stingray.Server;
+namespace OpenTail.Stingray.Vision;
 
 /// <summary>
 /// Brings a picture to a size the image model can edit. The model draws in blocks of 64 pixels, which hardly any photo matches, so refusing
-/// every other size (the rule until 2026-12-22) refused nearly every attached photo.
+/// every other size (the rule until 2026-12-22) refused nearly every attached photo. Shared by the server's image edits and
+/// the CLI's <c>--init-image</c>.
 /// </summary>
 internal static class EditPicture
 {

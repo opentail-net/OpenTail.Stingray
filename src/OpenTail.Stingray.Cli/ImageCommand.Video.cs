@@ -10,7 +10,8 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : 20;
         float guidance = s.CfgScale >= 0 ? s.CfgScale : 6.0f;
         int frames = s.VideoFrames > 0 ? s.VideoFrames : 1;
-        float[]? initImage = LoadInitImage(s.InitImagePath);
+        int width = s.Width, height = s.Height;
+        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
 
         IComputeBackend? gpu = null;
         if (!deviceNone && deviceIndex >= 0)
@@ -21,7 +22,7 @@ public sealed partial class ImageCommand
 
         AnsiConsole.MarkupLine("[bold]HunyuanVideo Video Diffusion (DiT + Dual Text Conditioning)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height} (frames={frames})  steps={steps}  guidance={guidance}  seed={s.Seed}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height} (frames={frames})  steps={steps}  guidance={guidance}  seed={s.Seed}");
         if (initImage is not null)
             AnsiConsole.MarkupLine($"[dim]Init Image:[/] {Markup.Escape(s.InitImagePath!)} (I2V mode)");
         if (s.UpscalerPath is not null)
@@ -47,8 +48,8 @@ public sealed partial class ImageCommand
                     pipeline.Generate(
                         prompt: s.Prompt!,
                         negativePrompt: s.NegativePrompt,
-                        width: s.Width,
-                        height: s.Height,
+                        width: width,
+                        height: height,
                         numFrames: frames,
                         steps: steps,
                         guidance: guidance,

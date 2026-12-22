@@ -20,6 +20,10 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="OpenTail.Stingray.Tests.Vision" />
+    <!-- EditPicture is shared by the server, the CLI (assembly name "stingray") and the server's tests. -->
+    <InternalsVisibleTo Include="OpenTail.Stingray.Server" />
+    <InternalsVisibleTo Include="OpenTail.Stingray.Tests.Server.Fast" />
+    <InternalsVisibleTo Include="stingray" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,3 +1,5 @@
+using OpenTail.Stingray.Vision;
+
 namespace OpenTail.Stingray.Tests.Server.Fast;
 
 /// <summary>Pictures of ordinary sizes are fitted to the image model's 64-pixel blocks instead of being refused.</summary>
