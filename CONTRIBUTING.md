@@ -120,7 +120,7 @@ be asked for evidence.
 ## Ground rules
 
 - Do not attach or upload model weights. Link to the Hugging Face repo and name the exact file.
-- Check that code you copy is compatible with MIT, and say where it came from. Model files have
+- Copy only code whose licence allows use in a commercial product (MIT, BSD or Apache-2.0), and say where it came from. Model files have
   their own licenses; see each model's page.
 - Check bundles and logs for anything private before posting them.
 - Be kind. People here are at different levels and most are volunteering their time.

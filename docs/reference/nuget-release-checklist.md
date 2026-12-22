@@ -38,7 +38,7 @@ whose version differs from `<Version>`.
    release notes. Record the hardware/backend rows actually exercised.
 - [ ] 3. Install the published package from NuGet.org into a clean consumer once, repeating the minimal
    compile/run smoke test. This verifies the public feed rather than only the local package folder.
-- [ ] 4. Verify the NuGet gallery metadata: MIT licence, repository link, README rendering, tags, and
+- [ ] 4. Verify the NuGet gallery metadata: proprietary LICENSE file with acceptance required, repository link, README rendering, tags, and
    symbol package visibility. Verify any CLI/server package separately because it is not covered by
    the `OpenTail.Stingray` library smoke test.
 

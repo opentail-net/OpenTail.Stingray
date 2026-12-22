@@ -9,7 +9,7 @@
 sidecar process — the engine itself is managed .NET 10 code that runs in your process and
 NativeAOT-publishes to a single binary.
 
-[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
+[![Licence: proprietary and commercial](https://img.shields.io/badge/Licence-proprietary%20and%20commercial-red.svg)](../LICENSE)
 ![.NET 10](https://img.shields.io/badge/.NET-10-blue)
 ![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-green)
 [![NuGet](https://img.shields.io/nuget/v/OpenTail.Stingray.svg)](https://www.nuget.org/packages/OpenTail.Stingray)
@@ -297,4 +297,4 @@ with CUDA 12.x. Building from source needs the .NET 10 SDK and `dotnet build -c 
 
 ## License
 
-PolyForm Noncommercial License 1.0.0 — Copyright (c) 2026 OpenTail. See [LICENSE](../LICENSE).
+Proprietary and commercial. All rights reserved. Any use needs a signed commercial licence agreement with OpenTail; see [LICENSE](../LICENSE).
