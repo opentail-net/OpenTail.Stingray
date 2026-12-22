@@ -273,8 +273,8 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
 
 ##### A33. Use the Qwen4 speed lessons on other models (plan ready, 2026-12-22; not started)
 
-- [ ] After Qwen4 is finished: [the plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md). Start with 1.1, a one-minute
-  disk read test that decides whether asking for MoE experts together is worth building.
+- [ ] After Qwen4 is finished: [the plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md). The disk test (1.1) is done:
+  asking for MoE experts together is dropped for SSDs. Start with part 3.
 
 #### Part B: Waiting on you or a machine
 
