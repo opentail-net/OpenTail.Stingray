@@ -14,6 +14,12 @@ public sealed class SdxlPipeline : IDiffusionPipeline
     private readonly OpenClipGEncoder _clipG;
     private readonly SdxlUNet2DConditionModel _unet;
     private readonly VaeDecoder _vae;
+
+    /// <summary>
+    /// SDXL's own VAE scaling factor (its <c>vae/config.json</c>; stable-diffusion.cpp <c>auto_encoder_kl.hpp</c>). The VAE classes default to
+    /// SD 1.5's 0.18215 for four channels, which made every SDXL picture too flat until 2026-12-22.
+    /// </summary>
+    internal const float VaeScalingFactor = 0.13025f;
     private bool _disposed;
 
     public string Architecture => "SDXL";
@@ -145,7 +151,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         if (initImageRgb is not null)
         {
             using var vaeEnc = new VaeEncoder(_weights);
-            var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed);
+            var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed, scaleOverride: VaeScalingFactor);
             startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
             var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
             latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
@@ -194,7 +200,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
 
         // 5. VAE Decode
         stageSw?.Restart();
-        var pixels = _vae.Decode(denoised, latH, latW);
+        var pixels = _vae.Decode(denoised, latH, latW, scaleOverride: 1f / VaeScalingFactor, shiftOverride: 0f);
         LogStage("VAE decode");
 
         // 6. Optional Upscaler

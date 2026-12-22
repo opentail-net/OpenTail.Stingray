@@ -19,6 +19,10 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
     /// <summary>The tool the model calls.</summary>
     public const string ToolName = "generate_image";
 
+    /// <summary>Ends every result: the model never sees the picture, and used to assure the user of changes that had not happened (2026-12-22).</summary>
+    internal const string NotSeenNote =
+        " The user sees the picture; you do not. Say what you asked for, not how it turned out, and do not claim that the change worked.";
+
     /// <summary>Default and largest side length, in pixels. Sides must be multiples of 8 between 64 and 1024.</summary>
     internal const int DefaultSide = 512;
 
@@ -71,9 +75,9 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         // No image model configured, or one that cannot run: throws, and the tool loop turns that into the tool's error result.
         var pictures = await images.GenerateAsync(prompt, null, width, height, 1, seed, steps: -1, guidance: -1f, ct);
         var collected = ImageAttachments.Current;
-        if (collected is null) return $"image generated, {width}x{height}";
+        if (collected is null) return $"image generated, {width}x{height}." + NotSeenNote;
         collected.AddRange(pictures);
-        return $"image {collected.Count} generated, {width}x{height}";
+        return $"image {collected.Count} generated, {width}x{height}." + NotSeenNote;
     }
 
     /// <summary>
@@ -113,9 +117,9 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         // No image model, or a family that cannot edit: throws, and the tool loop turns that into the tool's error result.
         byte[] edited = await images.EditAsync(prompt, rgb, width, height, strength, -1, -1, -1f, ct);
         var collected = ImageAttachments.Current;
-        if (collected is null) return $"image edited, {width}x{height}";
+        if (collected is null) return $"image edited, {width}x{height}." + NotSeenNote;
         collected.Add(edited);
-        return $"image {collected.Count} edited, {width}x{height}";
+        return $"image {collected.Count} edited, {width}x{height}." + NotSeenNote;
     }
 
     /// <summary>Reads <c>size</c> as <c>WIDTHxHEIGHT</c>; absent means 512x512.</summary>

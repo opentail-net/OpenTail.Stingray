@@ -9,7 +9,7 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 | **Provider** | Wan Video Team |
 | **Model Formats** | GGUF (`wan2.1-t2v-1.3B-Q4_K_M.gguf`) & SafeTensors |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Wan.WanPipeline`, `WanVaeDecoder3D` |
-| **Modalities** | Text-to-Video, Image-to-Video |
+| **Modalities** | Text-to-Video. Image-to-Video does not work yet: Wan's own picture encoder is not ported (checked 2026-12-22) |
 | **Architecture** | 3D Spatio-Temporal Diffusion Transformer (3D DiT) |
 | **Video Exporter** | Pure C# animated GIF & animated PNG sequence writer with Floyd-Steinberg dithering |
 | **Status & Confidence** | 🟢 **Admitted & Golden-Verified** (`Wan 2.1 1.3B & 14B`, VAE 3D and 3D DiT components Level 2 Proven) |

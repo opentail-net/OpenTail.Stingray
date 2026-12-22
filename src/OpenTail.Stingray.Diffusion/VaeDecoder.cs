@@ -70,7 +70,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     /// them. <paramref name="scaleOverride"/>/<paramref name="shiftOverride"/> let a caller that
     /// knows which checkpoint it has pass the real values explicitly; omitted, this falls back to
     /// the channel-count heuristic (correct for SD1.5's 4-channel VAE and FLUX/Z-Image's 16-channel
-    /// VAE, WRONG for SD3/3.5's 16-channel VAE -- <see cref="Sd3.Sd3Pipeline"/> always passes its
+    /// VAE, WRONG for SDXL's 4-channel VAE (0.13025, passed by its pipeline) and for SD3/3.5's 16-channel VAE -- <see cref="Sd3.Sd3Pipeline"/> always passes its
     /// own real values, `1/1.5305` and `0.0609`, confirmed from the real `stabilityai/
     /// stable-diffusion-3.5-medium` `vae/config.json`).</para>
     /// </summary>
@@ -372,9 +372,9 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         var wK   = Wt($"{prefix}.k.weight");
         var wV   = Wt($"{prefix}.v.weight");
         var wOut = Wt($"{prefix}.proj_out.weight");
-        var bOut = _st.Contains($"{prefix}.proj_out.bias") ? Wt($"{prefix}.proj_out.bias") : null;
 
-        return ComputeSpatialSelfAttn(x, normed, wQ, wK, wV, wOut, bOut, n, ch, h, w);
+        return ComputeSpatialSelfAttn(x, normed, wQ, wK, wV, wOut,
+            Bias($"{prefix}.q"), Bias($"{prefix}.k"), Bias($"{prefix}.v"), Bias($"{prefix}.proj_out"), n, ch, h, w);
     }
 
     private float[] MidAttnDiffusers(string prefix, float[] x, int n, int ch, int h, int w)
@@ -388,12 +388,19 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         var wK   = Wt($"{prefix}.to_k.weight");
         var wV   = Wt($"{prefix}.to_v.weight");
         var wOut = Wt($"{prefix}.to_out.0.weight");
-        var bOut = _st.Contains($"{prefix}.to_out.0.bias") ? Wt($"{prefix}.to_out.0.bias") : null;
 
-        return ComputeSpatialSelfAttn(x, normed, wQ, wK, wV, wOut, bOut, n, ch, h, w);
+        return ComputeSpatialSelfAttn(x, normed, wQ, wK, wV, wOut,
+            Bias($"{prefix}.to_q"), Bias($"{prefix}.to_k"), Bias($"{prefix}.to_v"), Bias($"{prefix}.to_out.0"), n, ch, h, w);
     }
 
-    private float[] ComputeSpatialSelfAttn(float[] x, float[] normed, float[] wQ, float[] wK, float[] wV, float[] wOut, float[]? bOut, int n, int ch, int h, int w)
+    private float[]? Bias(string layer) => _st.Contains($"{layer}.bias") ? Wt($"{layer}.bias") : null;
+
+    /// <summary>
+    /// The VAE's single-head attention over all positions, added to <paramref name="x"/>; shared with <see cref="VaeEncoder"/>. All four
+    /// projections have a bias in the known checkpoints. Until 2026-12-22 only the output's was applied.
+    /// </summary>
+    internal static float[] ComputeSpatialSelfAttn(float[] x, float[] normed, float[] wQ, float[] wK, float[] wV, float[] wOut,
+        float[]? bQ, float[]? bK, float[]? bV, float[]? bOut, int n, int ch, int h, int w)
     {
         int hw = h * w;
         float scale = 1f / MathF.Sqrt(ch);
@@ -406,9 +413,9 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             for (int c2 = 0; c2 < ch; c2++)
                 tokens[pos * ch + c2] = normed[b * ch * hw + c2 * hw + pos];
 
-            var q = LinearHW(tokens, wQ, hw, ch);
-            var k = LinearHW(tokens, wK, hw, ch);
-            var v = LinearHW(tokens, wV, hw, ch);
+            var q = LinearHW(tokens, wQ, bQ, hw, ch);
+            var k = LinearHW(tokens, wK, bK, hw, ch);
+            var v = LinearHW(tokens, wV, bV, hw, ch);
 
             var attnOut = new float[hw * ch];
             DiffusionParallel.For(0, hw, i =>
@@ -430,19 +437,19 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
                     TensorPrimitives.MultiplyAdd<float>(v.AsSpan(j * ch, ch), localScores[j], outRow, outRow);
             });
 
-            var proj = LinearHW(attnOut, wOut, hw, ch);
+            var proj = LinearHW(attnOut, wOut, bOut, hw, ch);
             for (int pos = 0; pos < hw; pos++)
             for (int c2 = 0; c2 < ch; c2++)
             {
                 int nchwOff = b * ch * hw + c2 * hw + pos;
-                result[nchwOff] += proj[pos * ch + c2] + (bOut is not null ? bOut[c2] : 0f);
+                result[nchwOff] += proj[pos * ch + c2];
             }
         }
 
         return result;
     }
 
-    private static float[] LinearHW(float[] tokens, float[] w, int hw, int ch)
+    private static float[] LinearHW(float[] tokens, float[] w, float[]? bias, int hw, int ch)
     {
         var result = new float[hw * ch];
         DiffusionParallel.For(0, hw, pos =>
@@ -451,6 +458,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             var rowOut = result.AsSpan(pos * ch, ch);
             for (int oc = 0; oc < ch; oc++)
                 rowOut[oc] = TensorPrimitives.Dot(rowIn, w.AsSpan(oc * ch, ch));
+            if (bias is not null) TensorPrimitives.Add(rowOut, bias.AsSpan(0, ch), rowOut);
         });
         return result;
     }

@@ -5,7 +5,7 @@ namespace OpenTail.Stingray.Diffusion;
 /// <summary>
 /// Universal VAE encoder: encodes RGB image [1, 3, H, W] to latent distribution [1, C, H/8, W/8].
 /// Supports:
-///   - 4-channel latents (Stable Diffusion 1.5, SDXL) with scaling factor 0.18215
+///   - 4-channel latents: Stable Diffusion 1.5 (scaling factor 0.18215, the default) and SDXL (0.13025, passed by its pipeline)
 ///   - 16-channel latents (SD3, FLUX.1) with scaling factor 1.5305 / 0.3611
 /// Reference: stable-diffusion.cpp:src/model/vae/auto_encoder_kl.hpp
 /// </summary>
@@ -45,12 +45,16 @@ public sealed class VaeEncoder : IDisposable
     }
 
     /// <summary>
-    /// Encodes RGB float [3, H, W] (in [0, 1]) into latent space [C, H/8, W/8].
+    /// Encodes RGB float [3, H, W] (in [0, 1]) into latent space [C, H/8, W/8]. <paramref name="scaleOverride"/> is the checkpoint's
+    /// own scaling factor: the channel count cannot tell SDXL (0.13025) from SD 1.5 (0.18215).
     /// </summary>
-    public float[] Encode(float[] rgb, int height, int width, int latentChannels = 4, bool sampleDeterministic = true, int seed = -1)
+    public float[] Encode(float[] rgb, int height, int width, int latentChannels = 4, bool sampleDeterministic = true, int seed = -1,
+        float? scaleOverride = null)
     {
         if (height % 8 != 0 || width % 8 != 0)
             throw new ArgumentException($"Image dimensions must be divisible by 8 (got {width}x{height})");
+        if (rgb.Length != checked(3 * height * width))
+            throw new ArgumentException($"The input picture has {rgb.Length / 3} pixels, not {width}x{height}.");
 
         int latH = height / 8;
         int latW = width / 8;
@@ -111,7 +115,7 @@ public sealed class VaeEncoder : IDisposable
 
         // 4. Extract mean and optional variance sampling
         var latent = new float[latentChannels * latH * latW];
-        float scale = latentChannels == 4 ? 0.18215f : 0.3611f;
+        float scale = scaleOverride ?? (latentChannels == 4 ? 0.18215f : 0.3611f);
 
         var rng = seed >= 0 ? new Random(seed) : new Random();
 
@@ -159,7 +163,7 @@ public sealed class VaeEncoder : IDisposable
 
         if (downsample)
         {
-            x = ConvBlock($"{prefix}.downsample.conv", x, b, outCh, h, w, outCh, 3, stride: 2, padding: 1);
+            x = Downsample($"{prefix}.downsample.conv", x, b, outCh, h, w);
             h /= 2;
             w /= 2;
         }
@@ -174,7 +178,7 @@ public sealed class VaeEncoder : IDisposable
 
         if (downsample)
         {
-            x = ConvBlock($"{prefix}.downsamplers.0.conv", x, b, outCh, h, w, outCh, 3, stride: 2, padding: 1);
+            x = Downsample($"{prefix}.downsamplers.0.conv", x, b, outCh, h, w);
             h /= 2;
             w /= 2;
         }
@@ -223,17 +227,9 @@ public sealed class VaeEncoder : IDisposable
         var normX = (float[])x.Clone();
         DiffusionOps.GroupNorm(normX, gnGamma, gnBeta, b, ch, h, w, 32);
 
-        var q = ConvBlock($"{prefix}.q", normX, b, ch, h, w, ch, 1, padding: 0);
-        var k = ConvBlock($"{prefix}.k", normX, b, ch, h, w, ch, 1, padding: 0);
-        var v = ConvBlock($"{prefix}.v", normX, b, ch, h, w, ch, 1, padding: 0);
-
-        var outAttn = SelfAttentionSpatial(q, k, v, ch, h, w);
-        outAttn = ConvBlock($"{prefix}.proj_out", outAttn, b, ch, h, w, ch, 1, padding: 0);
-
-        for (int i = 0; i < x.Length; i++)
-            outAttn[i] += x[i];
-
-        return outAttn;
+        return VaeDecoder.ComputeSpatialSelfAttn(x, normX,
+            GetWeight($"{prefix}.q.weight"), GetWeight($"{prefix}.k.weight"), GetWeight($"{prefix}.v.weight"), GetWeight($"{prefix}.proj_out.weight"),
+            Bias($"{prefix}.q"), Bias($"{prefix}.k"), Bias($"{prefix}.v"), Bias($"{prefix}.proj_out"), b, ch, h, w);
     }
 
     private float[] MidAttnDiffusers(string prefix, float[] x, int b, int ch, int h, int w)
@@ -242,68 +238,36 @@ public sealed class VaeEncoder : IDisposable
         var normX = (float[])x.Clone();
         DiffusionOps.GroupNorm(normX, gnGamma, gnBeta, b, ch, h, w, 32);
 
-        var q = ConvBlock($"{prefix}.to_q", normX, b, ch, h, w, ch, 1, padding: 0);
-        var k = ConvBlock($"{prefix}.to_k", normX, b, ch, h, w, ch, 1, padding: 0);
-        var v = ConvBlock($"{prefix}.to_v", normX, b, ch, h, w, ch, 1, padding: 0);
-
-        var outAttn = SelfAttentionSpatial(q, k, v, ch, h, w);
-        outAttn = ConvBlock($"{prefix}.to_out.0", outAttn, b, ch, h, w, ch, 1, padding: 0);
-
-        for (int i = 0; i < x.Length; i++)
-            outAttn[i] += x[i];
-
-        return outAttn;
+        return VaeDecoder.ComputeSpatialSelfAttn(x, normX,
+            GetWeight($"{prefix}.to_q.weight"), GetWeight($"{prefix}.to_k.weight"), GetWeight($"{prefix}.to_v.weight"), GetWeight($"{prefix}.to_out.0.weight"),
+            Bias($"{prefix}.to_q"), Bias($"{prefix}.to_k"), Bias($"{prefix}.to_v"), Bias($"{prefix}.to_out.0"), b, ch, h, w);
     }
 
-    private static float[] SelfAttentionSpatial(float[] q, float[] k, float[] v, int ch, int h, int w)
+    /// <summary>
+    /// The VAE's strided convolution pads one row at the bottom and one column at the right only (diffusers <c>F.pad(0, 1, 0, 1)</c>,
+    /// stable-diffusion.cpp <c>vae_downsample</c>). Padding every side instead shifts the picture by a pixel at each of the three levels.
+    /// </summary>
+    private float[] Downsample(string prefix, float[] x, int b, int ch, int h, int w)
     {
-        int seqLen = h * w;
-        float scale = 1.0f / MathF.Sqrt(ch);
-        var output = new float[ch * seqLen];
-
-        for (int i = 0; i < seqLen; i++)
-        {
-            var scores = new float[seqLen];
-            float maxScore = float.NegativeInfinity;
-
-            for (int j = 0; j < seqLen; j++)
-            {
-                float dot = 0f;
-                for (int c = 0; c < ch; c++)
-                    dot += q[c * seqLen + i] * k[c * seqLen + j];
-                dot *= scale;
-                scores[j] = dot;
-                if (dot > maxScore) maxScore = dot;
-            }
-
-            float sumExp = 0f;
-            for (int j = 0; j < seqLen; j++)
-            {
-                scores[j] = MathF.Exp(scores[j] - maxScore);
-                sumExp += scores[j];
-            }
-            float invSum = 1f / sumExp;
-            for (int j = 0; j < seqLen; j++)
-                scores[j] *= invSum;
-
-            for (int c = 0; c < ch; c++)
-            {
-                float sum = 0f;
-                for (int j = 0; j < seqLen; j++)
-                    sum += scores[j] * v[c * seqLen + j];
-                output[c * seqLen + i] = sum;
-            }
-        }
-
-        return output;
+        var padded = new float[b * ch * (h + 1) * (w + 1)];
+        for (int plane = 0; plane < b * ch; plane++)
+            for (int row = 0; row < h; row++)
+                Array.Copy(x, (plane * h + row) * w, padded, (plane * (h + 1) + row) * (w + 1), w);
+        return ConvBlock(prefix, padded, b, ch, h + 1, w + 1, ch, 3, stride: 2, padding: 0);
     }
 
     private float[] ConvBlock(string prefix, float[] input, int b, int inCh, int h, int w, int outCh, int kernelSize, int stride = 1, int padding = 1)
     {
         var wData = GetWeight($"{prefix}.weight");
-        var bData = _st.Contains($"{prefix}.bias") ? GetWeight($"{prefix}.bias") : null;
+        var bData = Bias(prefix);
         return DiffusionOps.Conv2D(input, wData, bData, b, inCh, h, w, outCh, kernelSize, kernelSize, stride, padding);
     }
+
+    /// <summary>
+    /// A layer's bias, or null when the checkpoint has none. The name is resolved first: checkpoints that keep the VAE under
+    /// "first_stage_model." or "vae." lost every convolution bias here (found 2026-12-22).
+    /// </summary>
+    private float[]? Bias(string layer) => _st.Contains(Resolve($"{layer}.bias")) ? GetWeight($"{layer}.bias") : null;
 
     private (float[] gamma, float[] beta) GetNormWeights(string prefix, int channels)
     {
