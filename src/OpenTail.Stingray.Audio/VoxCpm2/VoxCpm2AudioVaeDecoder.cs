@@ -1,3 +1,5 @@
+using OpenTail.Stingray.Audio.Primitives;
+
 namespace OpenTail.Stingray.Audio.VoxCpm2;
 
 /// <summary>
@@ -33,19 +35,8 @@ public static class VoxCpm2AudioVaeDecoder
     /// <summary>Real exact Snake activation: x + (1/(alpha+eps)) * sin(alpha*x)^2, per-channel alpha.</summary>
     private static float[] Snake(float[] x, int channels, int t, float[] alpha)
     {
-        var output = new float[x.Length];
-        Parallel.For(0, channels, c =>
-        {
-            float a = alpha[c];
-            float invA = 1f / (a + 1e-9f);
-            int baseIdx = c * t;
-            for (int i = 0; i < t; i++)
-            {
-                float v = x[baseIdx + i];
-                float s = MathF.Sin(a * v);
-                output[baseIdx + i] = v + invA * s * s;
-            }
-        });
+        var output = (float[])x.Clone();
+        HifiGanKernels.SnakeInPlace(output, alpha, channels, t);
         return output;
     }
 
@@ -62,19 +53,9 @@ public static class VoxCpm2AudioVaeDecoder
         return output;
     }
 
-    /// <summary>Real causal-padded FULL Conv1d (im2col+GEMM, same technique as `DacDecoder.FullConv1d`):
-    /// left-pads by `(kernel-1)*dilation` (stride is always 1 in this decode-only path -- the
-    /// reference's strided/output_padding variant is only used by the encoder, not ported here),
-    /// then a standard valid convolution. Output length equals input length.</summary>
-    [ThreadStatic] private static float[]? t_colBuf;
-
-    private static float[] GetColBuffer(int size)
-    {
-        if (t_colBuf == null || t_colBuf.Length < size) t_colBuf = new float[Math.Max(size, 65536)];
-        return t_colBuf;
-    }
-
-    private static unsafe float[] CausalConv1d(float[] x, int t, VoxCpm2Conv1dWeights w, int dilation)
+    /// <summary>Real causal-padded Conv1d: left-pads by `(kernel-1)*dilation` (stride is always 1 in this decode-only path), then a
+    /// standard valid convolution. Output length equals input length. The full (non-depthwise) form runs on the shared kernel.</summary>
+    private static float[] CausalConv1d(float[] x, int t, VoxCpm2Conv1dWeights w, int dilation)
     {
         int inCh = w.InChannels;
         int outCh = w.OutChannels;
@@ -105,39 +86,7 @@ public static class VoxCpm2AudioVaeDecoder
             return output;
         }
 
-        int rowLen = inCh * kernel;
-        var col = GetColBuffer(t * rowLen);
-        Parallel.For(0, t, ti =>
-        {
-            int rowBase = ti * rowLen;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int xBase = ic * t;
-                int rBase = rowBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int src = ti - leftPad + k * dilation;
-                    col[rBase + k] = (uint)src < (uint)t ? x[xBase + src] : 0f;
-                }
-            }
-        });
-
-        var outResult = new float[outCh * t];
-        fixed (float* colPtr = col, weightPtr = w.Weight, outputPtr = outResult)
-        {
-            var colPtrLocal = colPtr;
-            var weightPtrLocal = weightPtr;
-            var outputPtrLocal = outputPtr;
-            Parallel.For(0, outCh, oc =>
-            {
-                float b = w.Bias[oc];
-                float* wOc = weightPtrLocal + oc * rowLen;
-                float* outBase = outputPtrLocal + oc * t;
-                for (int ti = 0; ti < t; ti++)
-                    outBase[ti] = b + SimdKernels.DotF32(wOc, colPtrLocal + ti * rowLen, rowLen);
-            });
-        }
-        return outResult;
+        return HifiGanKernels.Conv1dPadded(x, inCh, t, w.Weight, w.Bias, outCh, kernel, dilation, leftPad);
     }
 
     /// <summary>Real causal ConvTranspose1d: computes the full (unclamped) transpose-conv output
