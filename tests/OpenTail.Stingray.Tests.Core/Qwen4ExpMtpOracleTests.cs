@@ -24,8 +24,6 @@ public sealed class Qwen4ExpMtpOracleTests
 
     private static string? FindTrunk() => ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
 
-    private static string? FindMtp() => ModelLocator.FindDeep("mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf");
-
 
     [Fact]
     public void MtpHead_PerStep_MatchesTheReferenceWithinTolerance()
@@ -33,9 +31,7 @@ public sealed class Qwen4ExpMtpOracleTests
         string? dir = Environment.GetEnvironmentVariable("STINGRAY_MTP_ORACLE_DIR");
         Assert.SkipUnless(!string.IsNullOrWhiteSpace(dir), "Set STINGRAY_MTP_ORACLE_DIR to the oracle work folder.");
         string? trunkPath = FindTrunk();
-        string? mtpPath = FindMtp();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
         Directory.CreateDirectory(dir!);
 
         using var trunk = GgufModel.Open(trunkPath!);
@@ -44,8 +40,7 @@ public sealed class Qwen4ExpMtpOracleTests
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         using var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
         var tok = GgufTokenizer.FromGgufModel(trunk);
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
 
         // Trunk pass: the token at each position, then its residual hidden state (the MTP input for the next position).
         var seq = tok.Encode(Text).ToList();

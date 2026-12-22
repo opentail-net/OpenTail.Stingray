@@ -27,7 +27,7 @@ public sealed class Qwen4ExpRefDumpTests
         Assert.SkipUnless(refDir is not null && Directory.Exists(refDir),
             "Set QWEN_REF_DUMP_DIR to the llama.cpp eval-callback dump directory.");
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -35,8 +35,8 @@ public sealed class Qwen4ExpRefDumpTests
         var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
         var ssmOut = tensors.Layers[0].SsmOut!.Value;
 
-        int inDim = 6144;
-        int outDim = (int)(ssmOut.Info.ElementCount / inDim);
+        int inDim = (int)ssmOut.Info.Dimensions[0];
+        int outDim = (int)ssmOut.Info.Dimensions[1];
         var w = new float[ssmOut.Info.ElementCount];
         long byteSize = OpenTail.Stingray.Core.DTypeInfo.ByteSize((int)ssmOut.Info.ElementCount, ssmOut.DType);
         OpenTail.Stingray.Cpu.Dequantize.ToFloat32(new ReadOnlySpan<byte>(ssmOut.DataPtr, checked((int)byteSize)), w, ssmOut.DType, w.Length);
@@ -75,7 +75,7 @@ public sealed class Qwen4ExpRefDumpTests
         Assert.SkipUnless(int.TryParse(stepsText, out int steps) && steps > 0,
             "Set QWEN_GREEDY_STEPS to the number of greedy tokens to generate.");
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -128,7 +128,7 @@ public sealed class Qwen4ExpRefDumpTests
         Assert.SkipUnless(outDir is not null && Directory.Exists(outDir),
             "Set QWEN_STINGRAY_DUMP_DIR to an existing directory to run the Qwen dump.");
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         string? customPrompt = Environment.GetEnvironmentVariable("QWEN_DUMP_PROMPT");
         using var tokModel = OpenTail.Stingray.Core.GgufModel.Open(path!);
@@ -161,7 +161,7 @@ public sealed class Qwen4ExpRefDumpTests
 
             Assert.False(float.IsNaN(logits[0]) || float.IsInfinity(logits[0]));
             Assert.True(File.Exists(Path.Combine(outDir!, "result_output.bin")));
-            Assert.True(File.Exists(Path.Combine(outDir!, $"l_last_{totalLayers - 2}.bin")));
+            Assert.True(File.Exists(Path.Combine(outDir!, $"l_last_{forwardPass.NumLayers - 2}.bin")));
         }
         finally
         {

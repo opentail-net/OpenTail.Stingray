@@ -15,16 +15,11 @@ public sealed class Qwen4ExpMtpForwardTests
     private static string? FindTrunk() => OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(
         Qwen4ExpTestSupport.TrunkFileName);
 
-    private static string? FindMtp() => OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(
-        "mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf");
-
     [Fact]
     public void DraftStep_IsFiniteAndDeterministic()
     {
         string? trunkPath = FindTrunk();
-        string? mtpPath = FindMtp();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
@@ -32,8 +27,7 @@ public sealed class Qwen4ExpMtpForwardTests
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         using var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
 
-        using var mtp = GgufModel.Open(mtpPath!);
-        var head = Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount);
+        var head = Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp);
         pass.AttachMtpHead(head);
 
         var state = pass.CreateSequenceState();
@@ -86,17 +80,14 @@ public sealed class Qwen4ExpMtpForwardTests
     public void CacheOnlyStep_LeavesTheSameHeadCacheAsTheFullStep()
     {
         string? trunkPath = FindTrunk();
-        string? mtpPath = FindMtp();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         using var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
         int hcDim = hp.HyperConnectionCount * hp.EmbedDim;
 
         (float[] Logits, float[] Hidden) Run(bool cacheOnly)
@@ -137,17 +128,14 @@ public sealed class Qwen4ExpMtpForwardTests
     public void ChunkedPromptReplay_LeavesTheSameHeadCacheAsPerTokenSteps()
     {
         string? trunkPath = FindTrunk();
-        string? mtpPath = FindMtp();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         using var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
 
         // 37 tokens: several indexer pools, an odd count, ids below the draft-vocabulary limit.
         var rng = new Random(5);

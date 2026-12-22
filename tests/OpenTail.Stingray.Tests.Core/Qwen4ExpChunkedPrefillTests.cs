@@ -27,7 +27,7 @@ public sealed class Qwen4ExpChunkedPrefillTests
     public async Task ChunkedPrefill_GivesTheSameGreedyContinuation_AsUnchunked()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var fixture = Fixture.Open(path!);
         int promptTokens = fixture.Tokenizer.Encode(Prompt).ToArray().Length;
@@ -47,7 +47,7 @@ public sealed class Qwen4ExpChunkedPrefillTests
     public void MeasureFixedAndPerTokenStateBytes_OnTheRealCheckpoint()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var fixture = Fixture.Open(path!);
         long fixedBytes = fixture.Batched.FixedBytesPerSequence;
@@ -61,7 +61,7 @@ public sealed class Qwen4ExpChunkedPrefillTests
     public void MeasureTextThroughput_OnTheRealCheckpoint()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var fixture = Fixture.Open(path!);
         int[] ids = fixture.Tokenizer.Encode(Prompt).ToArray();

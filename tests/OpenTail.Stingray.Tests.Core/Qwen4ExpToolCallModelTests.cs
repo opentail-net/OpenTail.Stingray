@@ -27,7 +27,7 @@ public sealed class Qwen4ExpToolCallModelTests
     public void RealModel_WritesAToolCall_ThatTheAdapterParsesAndTheSchemaAccepts()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         var prompt = new StringBuilder();
         prompt.Append("<|im_start|>system\nYou are a helpful assistant.\n\n# Tools\n\n");

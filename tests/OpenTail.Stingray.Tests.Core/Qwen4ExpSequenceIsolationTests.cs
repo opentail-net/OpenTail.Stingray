@@ -19,7 +19,7 @@ public sealed class Qwen4ExpSequenceIsolationTests
     public void TwoSequences_Interleaved_MatchSeparateRunsBitwise()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -45,7 +45,7 @@ public sealed class Qwen4ExpSequenceIsolationTests
     public void ResetOfOneSequence_DoesNotChangeTheOther()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -80,7 +80,7 @@ public sealed class Qwen4ExpSequenceIsolationTests
     public void Clone_ContinuesIdentically_AndDivergesIndependently()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -110,7 +110,7 @@ public sealed class Qwen4ExpSequenceIsolationTests
     public void DisposedSequence_RejectsUse_AndLeavesOthersIntact()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -140,7 +140,7 @@ public sealed class Qwen4ExpSequenceIsolationTests
     public void Restore_ReturnsTheSequenceToTheSnapshot()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);

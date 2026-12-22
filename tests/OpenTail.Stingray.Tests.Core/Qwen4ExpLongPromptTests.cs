@@ -22,7 +22,7 @@ public sealed class Qwen4ExpLongPromptTests
         string? promptFile = Environment.GetEnvironmentVariable("QWEN_LONG_PROMPT_FILE");
         Assert.SkipUnless(promptFile is not null && File.Exists(promptFile), "Set QWEN_LONG_PROMPT_FILE to a text file.");
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         string prompt = File.ReadAllText(promptFile!);
         using var model = GgufModel.Open(path!);

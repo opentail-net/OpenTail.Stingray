@@ -6,20 +6,20 @@ namespace OpenTail.Stingray.Tests.Core;
 
 /// <summary>
 /// Qwen 3.8 plan, Phase 6.1, real checkpoint: a sharded qwen4exp GGUF loads through memory-mapped pointers, and the per-layer
-/// token table (<c>per_layer_token_embd</c>) takes no managed heap. Skipped when the UD-IQ1_S trunk is absent.
+/// token table (<c>per_layer_token_embd</c>) takes no managed heap. Skipped when the two-shard Q8_0 checkpoint is absent.
 /// </summary>
 public sealed class Qwen4ExpShardedLoadingTests
 {
-    private static string? FindModel() => ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
+    private static string? FindModel() => ModelLocator.FindDeep("Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf");
 
     [Fact]
     public void ShardedCheckpoint_MapsEveryShard_AndKeepsThePerLayerTableOffTheManagedHeap()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, "Qwen4-35B-A3B Q8_0 checkpoint is required (two shards, 60 GB).");
 
         string[] shardPaths = GgufModel.ResolveShardPaths(path!);
-        Assert.True(shardPaths.Length > 1, "the UD-IQ1_S checkpoint is three shards; the test must see more than one");
+        Assert.True(shardPaths.Length > 1, "the Q8_0 checkpoint is two shards; the test must see more than one");
 
         GC.Collect();
         GC.WaitForPendingFinalizers();

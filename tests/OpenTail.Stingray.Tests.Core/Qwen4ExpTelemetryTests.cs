@@ -24,7 +24,7 @@ public sealed class Qwen4ExpTelemetryTests
     public void ForwardCounters_ReportTheRealPleGatherAfterTokens()
     {
         string? trunkPath = FindTrunk();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);

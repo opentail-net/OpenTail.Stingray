@@ -20,7 +20,7 @@ namespace OpenTail.Stingray.Tests.Core;
 /// logits -- still not a parity test (no reference output pinned), just "doesn't crash or produce
 /// NaN/Inf" on a real checkpoint.</para>
 /// </summary>
-public sealed class Qwen4ExpRealWeightsSmokeTests
+public sealed class Qwen4ExpRealWeightsSmokeTests(ITestOutputHelper output)
 {
     private static string? FindModel() => OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(
         Qwen4ExpTestSupport.TrunkFileName);
@@ -29,7 +29,7 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
     public void Prefill_OnRealCheckpoint_ProducesFiniteLogits()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -56,16 +56,16 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
 
     /// <summary>
     /// Numeric cross-check against llama.cpp's own eval-callback dump on the identical real
-    /// checkpoint and prompt (2026-11-07 diagnostic): llama.cpp reports "number of input tokens
+    /// checkpoint and prompt (Qwen4-35B-A3B Q4_K_M, 2026-12-22): llama.cpp reports "number of input tokens
     /// = 5" (tokens 760, 6511, 314, 9338, 369, no BOS) and its "model.input_embed" node sum =
-    /// 2.627300. If our tokenization or embedding-table dequant disagrees with llama.cpp's,
+    /// -0.943430. If our tokenization or embedding-table dequant disagrees with llama.cpp's,
     /// nothing downstream can be right -- so this checks that FIRST, before any layer math.
     /// </summary>
     [Fact]
     public unsafe void Tokenization_And_Embedding_MatchLlamaCppDump()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -94,9 +94,9 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
             foreach (float v in row) sum += v;
         }
 
-        // llama.cpp's cb() dump prints "sum = 2.627300" for model.input_embed on this exact
+        // llama.cpp's cb() dump prints "sum = -0.943430" for model.input_embed on this exact
         // checkpoint and prompt. Loose tolerance: it sums in a different order/precision path.
-        Assert.True(Math.Abs(sum - 2.627300) < 0.01, $"embedding sum {sum:F6} vs llama.cpp's 2.627300 -- tokenization/embedding dequant divergence, not layer math.");
+        Assert.True(Math.Abs(sum - (-0.943430)) < 0.01, $"embedding sum {sum:F6} vs llama.cpp's -0.943430 -- tokenization/embedding dequant divergence, not layer math.");
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
     public void Generate_OnRealCheckpoint_GreedyContinuation_RecordsTokensForReproduction()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -165,15 +165,15 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
     /// cref="HybridGdnForwardPass"/> (Qwen 3.5 hybrid, already verified) already transposes this
     /// at load time; this port never did. Asserts layer 0's raw GDN-mixer output sum (aggregated
     /// over the 5-token prefill, before HC-combine) against llama.cpp's independent eval-callback
-    /// dump of the identical checkpoint/prompt (<c>linear_attn_out-0</c>, sum = -2.591775) --
-    /// before the fix this was +30.497038 (wrong sign, ~12x off); reverting
+    /// dump of the identical checkpoint/prompt (<c>linear_attn_out-0</c>, sum = 55.288139 on Qwen4-35B-A3B
+    /// Q4_K_M, 2026-12-22). On Qwen 3.8 Flash Next the unfixed code gave the wrong sign, ~12x off; reverting
     /// <see cref="Qwen4ExpForwardPass"/>'s transpose would reproduce that failure.
     /// </summary>
     [Fact]
     public void Layer0GdnMixerOutput_MatchesLlamaCppEvalCallback_AfterConv1dTransposeFix()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         string? old = Environment.GetEnvironmentVariable("STINGRAY_Q4E_DEBUG");
         try
@@ -194,12 +194,11 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
 
             double? sum = forwardPass.DebugLinearAttnOut0Sum;
             Assert.NotNull(sum);
-            // Loose tolerance: quantised real checkpoint, different summation order/precision
-            // path than llama.cpp's ggml graph. What this test actually guards is the sign and
-            // the order of magnitude -- the broken version was +30.5, twelve times the reference
-            // and the wrong sign.
-            Assert.True(sum.Value < 0, $"expected a negative sum (llama.cpp: -2.591775), got {sum.Value:F6} -- conv1d weight transpose may have regressed");
-            Assert.True(Math.Abs(sum.Value - (-2.591775)) < 1.5, $"layer0 GDN mixer output sum {sum.Value:F6} vs llama.cpp's -2.591775 -- outside tolerance");
+            // Loose tolerance: quantised real checkpoint, different summation order and activation precision from
+            // llama.cpp's ggml graph.
+            const double reference = 55.288139;
+            output.WriteLine($"layer0 GDN mixer output sum {sum.Value:F6}, llama.cpp {reference:F6}");
+            Assert.True(Math.Abs(sum.Value - reference) < 1.5, $"layer0 GDN mixer output sum {sum.Value:F6} vs llama.cpp's {reference:F6} -- conv1d weight transpose may have regressed");
         }
         finally
         {
@@ -220,7 +219,7 @@ public sealed class Qwen4ExpRealWeightsSmokeTests
     public void TruncateTo_RejectsIntermediateLength_OnlyAcceptsZeroOrCurrent()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);

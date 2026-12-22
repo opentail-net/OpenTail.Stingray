@@ -43,7 +43,7 @@ public sealed class Qwen4ExpLogitParityTests
         string? dir = Environment.GetEnvironmentVariable("STINGRAY_LOGIT_PARITY_DIR");
         Assert.SkipUnless(!string.IsNullOrWhiteSpace(dir), "Set STINGRAY_LOGIT_PARITY_DIR to the parity work folder.");
         string? trunkPath = FindTrunk();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
         Directory.CreateDirectory(dir!);
 
         using var model = GgufModel.Open(trunkPath!);

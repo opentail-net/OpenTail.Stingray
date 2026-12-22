@@ -17,12 +17,12 @@ public sealed class Qwen4ExpDraftWindowTests
         return GgufModel.Open(path!);
     }
 
-    private static Qwen4ExpForwardPass CreatePass(GgufModel model, int history = 256)
+    private static Qwen4ExpForwardPass CreatePass(GgufModel model, int history = 256, int context = 0)
     {
         int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
-        var pass = new Qwen4ExpForwardPass(model, hp, tensors, mtpHistoryMaxTokens: history);
+        var pass = new Qwen4ExpForwardPass(model, hp, tensors, context, history);
         pass.AttachMtpHead(Qwen4ExpMtpHead.Load(model, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
         return pass;
     }
@@ -144,6 +144,40 @@ public sealed class Qwen4ExpDraftWindowTests
             expected.Append(chunk);
         Assert.Equal(expected.ToString(), results[0]);
         Assert.Equal(0, engine.CommittedKvTokens);
+    }
+
+    /// <summary>A reply longer than the context has room for ends at the context limit, with drafts as without them.</summary>
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.7f)]
+    public async Task LongReply_StopsAtTheContextLimit_WithDrafts(float temperature)
+    {
+        const int room = 12;
+        using var model = OpenModel();
+        var tok = GgufTokenizer.FromGgufModel(model);
+        int prompt = tok.Encode(DecodeText).Count;
+        using var pass = CreatePass(model, context: prompt + room);
+        Assert.Equal(prompt + room, pass.MaxSeqLen);
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", -1, -1);
+
+        var plain = await Run(SpecType.None);
+        var drafts = await Run(SpecType.Mtp);
+
+        Assert.True(plain.Truncated);
+        Assert.True(drafts.Truncated);
+        if (temperature == 0f) Assert.Equal(plain.Text, drafts.Text);
+
+        async Task<(string Text, bool Truncated)> Run(SpecType spec)
+        {
+            var text = new System.Text.StringBuilder();
+            bool truncated = false;
+            var sp = new SamplingParams { Temperature = temperature, Seed = 3, MaxNewTokens = 60, SpecType = spec };
+            await foreach (var chunk in engine.GenerateChunksAsync(DecodeText, sp, TestContext.Current.CancellationToken))
+                if (chunk.Kind == GenerateChunkKind.Stop) truncated = chunk.TruncatedByMaxTokens;
+                else text.Append(chunk.Text);
+            Assert.True(pass.DefaultSequence.TokensProcessed <= pass.MaxSeqLen, $"{spec} read {pass.DefaultSequence.TokensProcessed} tokens");
+            return (text.ToString(), truncated);
+        }
     }
 
     /// <summary>

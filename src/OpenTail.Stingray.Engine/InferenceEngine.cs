@@ -1506,6 +1506,9 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // PrefillMtp's MtpForward calls overwrite the shared _logits
                         // scratch buffer (issue #33). PrefillMtp does not touch
                         // _lastHidden, so the captured hidden remains h_{N-1}.
+                        // Bounded by the context as the plain loop below is: the decoder caps a draft block at MaxSeqLen, then
+                        // carries on one token at a time until this budget is spent.
+                        int mtpBudget = (int)Math.Min(sp.MaxNewTokens, Math.Max(0L, _fwd.MaxSeqLen - tokens.Length));
                         var mtpDec = new MtpDecoder(_fwd, _settings.Speculation);
                         mtpDec.Initialize(tokens.Length, logits);
                         if (MtpDecoder.CopyDraftsByDefault(_fwd)) mtpDec.EnableCopyDrafts(tokens);
@@ -1580,28 +1583,36 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             // close marker as a stop, so it ends exactly where the plain loop would force the close, or earlier
                             // when the model closes it itself. The close is then fed by hand (trunk forward plus the MTP head's
                             // cache entry) and phase 2 decodes the answer.
-                            mtpDec.Decode(Math.Min(sp.MaxThinkingTokens, sp.MaxNewTokens), stopIds.Add(endThinkId).AsSpan(), MtpEmit,
+                            mtpDec.Decode(Math.Min(sp.MaxThinkingTokens, mtpBudget), stopIds.Add(endThinkId).AsSpan(), MtpEmit,
                                 pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct, sampling: mtpSampling, rng: rng);
                             bool realStop = mtpDec.StopToken >= 0 && stopIds.Contains(mtpDec.StopToken);
-                            if (!realStop && decodeTokens < sp.MaxNewTokens && !ct.IsCancellationRequested)
+                            if (!realStop && decodeTokens < mtpBudget && !ct.IsCancellationRequested)
                             {
-                                int closePos = mtpDec.NextPosition;
-                                bool headCanFollow = MtpDecoder.HeadCanFollow(_fwd, closePos + 1);
-                                float[] hPrev = _fwd.HiddenAt(closePos - 1).ToArray();
+                                // A phase that ended on a plain step has emitted its last token without running it through the
+                                // model (the decoder returns as soon as the budget is spent). Run it first, or the close would
+                                // take its position and the model would never see that token.
+                                if (mtpDec.NextPosition < fullSeq.Count) Feed(fullSeq[^1]);
                                 MtpEmit(endThinkId);
                                 mtpDec.NoteToken(endThinkId);
-                                ReadOnlySpan<float> afterClose = _fwd.Forward(endThinkId, closePos);
-                                float[] afterCloseLogits = afterClose.ToArray();
-                                if (headCanFollow) _fwd.MtpAdvanceCache(endThinkId, closePos, hPrev);
-                                mtpDec.Initialize(closePos + 1, afterCloseLogits);
-                                if (!headCanFollow) mtpDec.DecodeWithoutHead();
-                                mtpDec.Decode(sp.MaxNewTokens - decodeTokens, stopIds.AsSpan(), MtpEmit,
+                                Feed(endThinkId);
+
+                                void Feed(int token)
+                                {
+                                    int pos = mtpDec.NextPosition;
+                                    bool headCanFollow = MtpDecoder.HeadCanFollow(_fwd, pos + 1);
+                                    float[] hPrev = _fwd.HiddenAt(pos - 1).ToArray();
+                                    float[] after = _fwd.Forward(token, pos).ToArray();
+                                    if (headCanFollow) _fwd.MtpAdvanceCache(token, pos, hPrev);
+                                    mtpDec.Initialize(pos + 1, after);
+                                    if (!headCanFollow) mtpDec.DecodeWithoutHead();
+                                }
+                                mtpDec.Decode(mtpBudget - decodeTokens, stopIds.AsSpan(), MtpEmit,
                                     pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct, sampling: mtpSampling, rng: rng);
                             }
                         }
                         else
                         {
-                            mtpDec.Decode(sp.MaxNewTokens, stopIds.AsSpan(), MtpEmit, pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct,
+                            mtpDec.Decode(mtpBudget, stopIds.AsSpan(), MtpEmit, pMin: sp.SpecDraftPMin, draftN: mtpDraftN, ct: ct,
                                 sampling: mtpSampling, rng: rng);
                         }
 
@@ -1649,7 +1660,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // (documented contract), so decodeTokens reaching MaxNewTokens here means
                         // the budget was exhausted before a stop token was seen.
                         channel.Writer.TryWrite(new GenerateChunk(
-                            GenerateChunkKind.Stop, "", TruncatedByMaxTokens: decodeTokens >= sp.MaxNewTokens, Stats: Snapshot()));
+                            GenerateChunkKind.Stop, "", TruncatedByMaxTokens: decodeTokens >= mtpBudget, Stats: Snapshot()));
                         channel.Writer.TryComplete();
                         return;
                     }

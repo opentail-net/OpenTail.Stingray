@@ -20,16 +20,12 @@ public sealed class Qwen4ExpMtpDecoderTests
 
     private static string? FindTrunk() => ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
 
-    private static string? FindMtp() => ModelLocator.FindDeep("mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf");
-
 
     [Fact]
     public void MtpDecoder_OnTheQwenPass_EmitsThePlainGreedyTokens()
     {
         string? trunkPath = FindTrunk();
-        string? mtpPath = FindMtp();
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
@@ -39,8 +35,7 @@ public sealed class Qwen4ExpMtpDecoderTests
         var tok = GgufTokenizer.FromGgufModel(trunk);
 
         // The head is attached before the prompt, so the trunk hiddens of the prompt positions are recorded.
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
         Assert.True(pass.HasMtpHead);
 
         int[] prompt = tok.Encode(Text).ToArray();

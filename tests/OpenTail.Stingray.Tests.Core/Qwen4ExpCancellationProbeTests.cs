@@ -19,7 +19,7 @@ public sealed class Qwen4ExpCancellationProbeTests
     public async Task CancelledRealRequest_DisposesItsCache_AndReleasesItsReservation()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var fixture = QwenProbeFixture.Open(path!);
         using var engine = new ContinuousBatchingEngine(fixture.Probe, fixture.Tokenizer, "qwen4exp-probe", maxBatchSize: 2);
@@ -46,7 +46,7 @@ public sealed class Qwen4ExpCancellationProbeTests
     public async Task FinishedRealRequest_DisposesItsCache_AndReleasesItsReservation()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var fixture = QwenProbeFixture.Open(path!);
         using var engine = new ContinuousBatchingEngine(fixture.Probe, fixture.Tokenizer, "qwen4exp-probe", maxBatchSize: 2);

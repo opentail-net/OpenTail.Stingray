@@ -19,17 +19,14 @@ public sealed class Qwen4ExpMtpThinkingEngineTests
     public async Task GreedyMtp_WithThinking_RoutesLikePlainDecode()
     {
         string? trunkPath = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
-        string? mtpPath = ModelLocator.FindDeep("mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf");
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
         var tok = GgufTokenizer.FromGgufModel(trunk);
         var (thinkId, endThinkId) = tok.ReasoningTokens;
         Assert.True(thinkId >= 0 && endThinkId >= 0, "the tokenizer has no reasoning tokens");
@@ -47,36 +44,37 @@ public sealed class Qwen4ExpMtpThinkingEngineTests
 
     /// <summary>
     /// With a thinking budget the MTP path stops at the budget and feeds the close marker itself, as the plain loop forces
-    /// it: greedy, the Thinking and Text match plain decoding (budget 10, so the close is forced mid-thought).
+    /// it: greedy, the Thinking and Text match plain decoding. Several budgets, so the phase ends both after a whole draft block and
+    /// on a single plain step (whose token the model had not been given before the close, until 2026-12-22).
     /// </summary>
     [Fact]
     public async Task GreedyMtp_WithThinkingBudget_ClosesWhereThePlainLoopDoes()
     {
         string? trunkPath = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
-        string? mtpPath = ModelLocator.FindDeep("mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf");
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
         var tok = GgufTokenizer.FromGgufModel(trunk);
         var (thinkId, endThinkId) = tok.ReasoningTokens;
 
         using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
-        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 40, MaxThinkingTokens = 10, RepetitionPenalty = 1f };
-        var plain = await Collect(engine, sp with { SpecType = SpecType.None });
-        var withMtp = await Collect(engine, sp with { SpecType = SpecType.Mtp });
+        foreach (int budget in new[] { 1, 2, 9, 10, 11 })
+        {
+            var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 40, MaxThinkingTokens = budget, RepetitionPenalty = 1f };
+            var plain = await Collect(engine, sp with { SpecType = SpecType.None });
+            var withMtp = await Collect(engine, sp with { SpecType = SpecType.Mtp });
 
-        Console.WriteLine($"PLAIN thinking=[{plain.Thinking}] text=[{plain.Text}]");
-        Console.WriteLine($"MTP   thinking=[{withMtp.Thinking}] text=[{withMtp.Text}]");
-        Assert.False(string.IsNullOrEmpty(plain.Text), "the budget should force an answer after the thinking block");
-        Assert.Equal(plain.Thinking, withMtp.Thinking);
-        Assert.Equal(plain.Text, withMtp.Text);
+            Console.WriteLine($"PLAIN {budget} thinking=[{plain.Thinking}] text=[{plain.Text}]");
+            Console.WriteLine($"MTP   {budget} thinking=[{withMtp.Thinking}] text=[{withMtp.Text}]");
+            Assert.False(string.IsNullOrEmpty(plain.Text), "the budget should force an answer after the thinking block");
+            Assert.Equal(plain.Thinking, withMtp.Thinking);
+            Assert.Equal(plain.Text, withMtp.Text);
+        }
     }
 
     private static async Task<(string Thinking, string Text)> Collect(InferenceEngine engine, SamplingParams sp)

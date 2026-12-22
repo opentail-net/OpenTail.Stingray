@@ -26,7 +26,7 @@ public sealed class Qwen4ExpBatchingTests
     public async Task ConcurrentAndStaggeredRequests_MatchIsolatedRuns()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -66,7 +66,7 @@ public sealed class Qwen4ExpBatchingTests
     public async Task CancelledRequest_DoesNotChangeTheOthers()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -98,7 +98,7 @@ public sealed class Qwen4ExpBatchingTests
     public async Task ShortRequestFinishingFirst_LeavesLongerOnesIntact_AndReleasesMemory()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -129,7 +129,7 @@ public sealed class Qwen4ExpBatchingTests
     public async Task TightKvBudget_QueuesRequests_AndAllFinishUnchanged()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);

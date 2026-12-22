@@ -22,17 +22,14 @@ public sealed class Qwen4ExpConversationBankTests
     public async Task AlternatingConversations_ResumeWhereTheyLeftOff_AndMatchColdRuns()
     {
         string? trunkPath = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
-        string? mtpPath = ModelLocator.FindDeep("mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf");
-        Assert.SkipUnless(trunkPath is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
-        Assert.SkipUnless(mtpPath is not null, "Qwen3.8 MTP shared Q4_K_M head is required (1.9 GB).");
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var trunk = GgufModel.Open(trunkPath!);
         int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(trunk, hp, totalLayers);
         var pass = new Qwen4ExpForwardPass(trunk, hp, tensors);
-        using var mtp = GgufModel.Open(mtpPath!);
-        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(mtp, tensors, blockIndex: totalLayers, embedDim: hp.EmbedDim, hc: hp.HyperConnectionCount));
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(trunk, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
         var tok = GgufTokenizer.FromGgufModel(trunk);
         var (thinkId, endThinkId) = tok.ReasoningTokens;
         using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);

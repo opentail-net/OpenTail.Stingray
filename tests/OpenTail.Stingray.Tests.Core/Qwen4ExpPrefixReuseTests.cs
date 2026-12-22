@@ -20,7 +20,7 @@ public sealed class Qwen4ExpPrefixReuseTests
     public async Task RepeatedPrompt_ReusesPrefix_AndMatchesColdRun()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -46,7 +46,7 @@ public sealed class Qwen4ExpPrefixReuseTests
     public async Task Branches_StayIndependent_AndABA_MatchesColdRuns()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -79,7 +79,7 @@ public sealed class Qwen4ExpPrefixReuseTests
     public async Task NextTurn_RepeatingTheReply_ResumesAfterIt_AndMatchesColdRun()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
@@ -111,7 +111,7 @@ public sealed class Qwen4ExpPrefixReuseTests
     public async Task AnotherConversation_StartsAfterTheSharedSystemPrompt_AndMatchesColdRun()
     {
         string? path = FindModel();
-        Assert.SkipUnless(path is not null, "Qwen3.8-Flash-Next UD-IQ1_S checkpoint is required (paged, 72.5 GB).");
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
 
         using var model = GgufModel.Open(path!);
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
