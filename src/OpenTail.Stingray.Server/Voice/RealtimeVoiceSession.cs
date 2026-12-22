@@ -18,17 +18,26 @@ namespace OpenTail.Stingray.Server.Voice;
 /// sound comes in, the detector finds the turns, each turn is transcribed and answered by the chat model, and the answer goes out sentence by sentence.
 /// Talking over an answer stops it. The conversation lives as long as the connection.
 /// </summary>
-internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider services, Func<float[], float>? detector, CancellationToken closed)
+internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider services, Func<float[], float>? detector, CancellationToken aborted)
 {
     /// <summary>The instructions until the client sends its own: an answer that is heard should not be written like a page.</summary>
     internal const string DefaultInstructions = "Your answers are spoken aloud. Answer in short, plain sentences, without lists, headings, markup or emoji.";
 
     private const int LongestMessage = 20 * 1024 * 1024;
 
+    /// <summary>Turns heard but not answered yet, and the characters of a question. A client that sends more has lost the plot; it gets an error.</summary>
+    private const int MostWaiting = 8, LongestQuestion = 32_000;
+
+    /// <summary>A client that stops reading for this long is gone; without a limit it would hold its place in the queue for ever.</summary>
+    private static readonly TimeSpan SendLimit = TimeSpan.FromSeconds(30);
+
+    private readonly CancellationTokenSource _session = CancellationTokenSource.CreateLinkedTokenSource(aborted);
+    private CancellationToken Closed => _session.Token;
+
     private readonly IVoiceEngines _voices = services.GetRequiredService<IVoiceEngines>();
     private readonly SpeechTurnDetector? _turns = detector is null ? null : new SpeechTurnDetector(detector);
     private readonly SemaphoreSlim _sending = new(1, 1);
-    private readonly List<VoiceExchange> _said = [];
+    private readonly List<(string Item, VoiceExchange Turn)> _said = [];
     private readonly List<float> _manual = []; // sound collected while turn detection is off
     private readonly object _lock = new();
 
@@ -38,6 +47,8 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
     private Task _work = Task.CompletedTask;   // turns run one after the other
     private CancellationTokenSource? _answering;
     private Spoken? _last;
+    private int _waiting;                      // turns in the queue
+    private int _interruptions;                // counts them, so a turn that was queued before one knows
 
     /// <summary>The latest answer: each sentence sent and where it starts, so it can be cut to what was heard.</summary>
     private sealed class Spoken(string item)
@@ -61,12 +72,12 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                 ValueWebSocketReceiveResult part;
                 do
                 {
-                    part = await socket.ReceiveAsync(buffer.AsMemory(), closed);
+                    part = await socket.ReceiveAsync(buffer.AsMemory(), Closed);
                     if (part.MessageType == WebSocketMessageType.Close) return;
                     message.Write(buffer, 0, part.Count);
                     if (message.Length > LongestMessage)
                     {
-                        await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "message too big", closed);
+                        await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "message too big", Closed);
                         return;
                     }
                 } while (!part.EndOfMessage);
@@ -78,17 +89,18 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                     id = Text(doc.RootElement, "event_id");
                     await HandleAsync(doc.RootElement);
                 }
-                catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException or InvalidOperationException)
+                catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException or InvalidOperationException or KeyNotFoundException)
                 {
-                    await ErrorAsync("invalid_request_error", ex.Message, id);
+                    await ErrorAsync("invalid_request_error", ex is KeyNotFoundException ? "The event lacks a required field." : ex.Message, id);
                 }
             }
         }
         catch (Exception ex) when (Left(ex)) { } // the client left
         finally
         {
-            Interrupt();
+            await _session.CancelAsync(); // whatever is still waiting is for nobody
             await _work;
+            _session.Dispose();
         }
     }
 
@@ -121,7 +133,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                     throw new InvalidDataException("Only user messages can be added.");
                 string typed = string.Join(' ', item.GetProperty("content").EnumerateArray().Where(c => Text(c, "type") == "input_text").Select(c => Text(c, "text"))).Trim();
                 if (typed.Length == 0) throw new InvalidDataException("The message has no input_text.");
-                lock (_lock) _question = Join(_question, typed);
+                Ask(typed);
                 await ItemAsync(NewId("item"), new JsonObject { ["type"] = "input_text", ["text"] = typed });
                 break;
             case "response.create":
@@ -169,59 +181,92 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
     private async Task HeardAsync(float[] sound, string item, bool answer)
     {
         await SendAsync("input_audio_buffer.committed", new() { ["item_id"] = item });
-        Enqueue(async () =>
+        Enqueue(async interruptions =>
         {
             string words = AudioChatEndpoints.HasSound(sound) ? _voices.Transcribe(sound, SpeechTurnDetector.Rate) : "";
             if (!AudioChatEndpoints.HasSpeech(words)) words = "";
             await ItemAsync(item, new JsonObject { ["type"] = "input_audio", ["transcript"] = words });
             await SendAsync("conversation.item.input_audio_transcription.completed",
                 new() { ["item_id"] = item, ["content_index"] = 0, ["transcript"] = words });
-            if (words.Length == 0) return;
-            lock (_lock) _question = Join(_question, words);
+            if (words.Length > 0) Ask(words);
+            // A cough while the model was thinking stopped the answer; the question is still there and still wants one.
+            lock (_lock) if (_question is null) return;
             // Someone who has started talking again is not finished: what they say next is added to this question.
-            if (answer && !(_interruptible && _turns!.Speaking)) await AnswerAsync();
+            lock (_lock) if (interruptions != _interruptions) return;
+            if (answer) await AnswerAsync(interruptions);
         });
+    }
+
+    private void Ask(string words)
+    {
+        lock (_lock)
+        {
+            if ((_question?.Length ?? 0) + words.Length > LongestQuestion) throw new InvalidDataException("The question is too long.");
+            _question = Join(_question, words);
+        }
     }
 
     // ---- answering -------------------------------------------------------------------------------------------------------------------------
 
-    private void Enqueue(Func<Task> turn)
+    private void Enqueue(Func<int, Task> turn)
     {
-        lock (_lock) _work = After(_work, turn);
+        lock (_lock)
+        {
+            if (_waiting >= MostWaiting) throw new InvalidDataException("Too many turns are waiting for an answer.");
+            _waiting++;
+            _work = After(_work, turn, _interruptions);
+        }
 
-        async Task After(Task before, Func<Task> next)
+        async Task After(Task before, Func<int, Task> next, int interruptions)
         {
             await before;
             await Task.Yield();
-            if (closed.IsCancellationRequested) return;
-            try { await Task.Run(next); }
+            try
+            {
+                if (!Closed.IsCancellationRequested) await Task.Run(() => next(interruptions));
+            }
             catch (Exception ex) when (Left(ex)) { }
             catch (Exception ex) when (ex is TranscriptionModelUnavailableException or SpeechModelUnavailableException)
             {
                 await ErrorAsync("model_not_installed", ex.Message, null);
+            }
+            catch (InvalidDataException ex)
+            {
+                await ErrorAsync("invalid_request_error", ex.Message, null);
             }
             catch (Exception ex)
             {
                 services.GetService<ILoggerFactory>()?.CreateLogger<RealtimeVoiceSession>().LogError(ex, "A voice turn failed.");
                 await ErrorAsync("server_error", "The turn failed; the server log says why.", null);
             }
+            finally { lock (_lock) _waiting--; }
         }
     }
 
     private void Interrupt()
     {
-        lock (_lock) _answering?.Cancel();
+        lock (_lock)
+        {
+            _interruptions++;
+            _answering?.Cancel();
+        }
     }
 
-    private async Task AnswerAsync()
+    private async Task AnswerAsync(int interruptions)
     {
         string? question;
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(closed);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Closed);
         lock (_lock)
         {
             question = _question;
-            if (question is null) { _ = ErrorAsync("invalid_request_error", "There is nothing to answer yet.", null); return; }
-            _answering = stop;
+            _question = null; // taken: what is asked from here on is the next question
+            if (question is not null) _answering = stop;
+            if (interruptions != _interruptions) stop.Cancel(); // stopped before it began
+        }
+        if (question is null)
+        {
+            await ErrorAsync("invalid_request_error", "There is nothing to answer yet.", null);
+            return;
         }
         string response = NewId("resp"), item = NewId("item");
         var spoken = new Spoken(item);
@@ -265,11 +310,11 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                         stop.Token.ThrowIfCancellationRequested();
                         var sound = Where();
                         sound["delta"] = piece;
-                        await SendAsync("response.output_audio.delta", sound);
+                        await SendAsync("response.output_audio.delta", sound, stop.Token);
                     }
                 }
             }
-            catch (OperationCanceledException) when (!closed.IsCancellationRequested) { status = "cancelled"; }
+            catch (OperationCanceledException) when (!Closed.IsCancellationRequested) { status = "cancelled"; }
             catch (Exception) { status = "failed"; throw; }
         }
         finally
@@ -277,16 +322,15 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
             lock (_lock)
             {
                 _answering = null;
-                if (spoken.Sentences.Count > 0)
+                if (spoken.Heard.Length > 0)
                 {
-                    _said.Add(new VoiceExchange(question, spoken.Heard));
-                    VoiceConversations.Trim(_said);
-                    _question = null;
+                    _said.Add((item, new VoiceExchange(question, spoken.Heard)));
+                    VoiceConversations.Trim(_said, s => s.Turn);
                 }
-                else if (status == "completed") _question = null; // an empty answer; asking again would give another
-                // Otherwise nothing was said yet: the question stays, and what comes next is added to it.
+                // Nothing was heard yet: the question stays, and what was asked since is added to it. An empty answer is final; another try would be too.
+                else if (status != "completed") _question = _question is null ? question : Join(question, _question);
             }
-            if (!closed.IsCancellationRequested)
+            if (!Closed.IsCancellationRequested)
             {
                 await SendAsync("response.output_audio.done", Where());
                 var words = Where();
@@ -306,7 +350,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
         try
         {
             VoiceExchange[] before;
-            lock (_lock) before = [.. _said];
+            lock (_lock) before = [.. _said.Select(s => s.Turn)];
             var channel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             var tap = new SentenceTap(channel.Writer);
             var http = new DefaultHttpContext { RequestServices = services, RequestAborted = ct };
@@ -343,7 +387,10 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
         {
             if (_last is not { } last || last.Item != item) return;
             last.HeardMs = heardMs;
-            if (_answering is null && _said.Count > 0) _said[^1] = _said[^1] with { Answer = last.Heard };
+            int at = _said.FindIndex(s => s.Item == item);
+            if (at < 0) return; // still being given, or nothing of it was heard
+            if (last.Heard.Length > 0) _said[at] = (item, _said[at].Turn with { Answer = last.Heard });
+            else _said.RemoveAt(at);
         }
     }
 
@@ -431,21 +478,29 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
     private Task ErrorAsync(string type, string message, string? clientEvent) =>
         SendAsync("error", new() { ["error"] = new JsonObject { ["type"] = type, ["code"] = null, ["message"] = message, ["param"] = null, ["event_id"] = clientEvent } });
 
-    private async Task SendAsync(string type, JsonObject body)
+    /// <param name="unlessStopped">Checked once it is this message's turn, so no sound follows the news that someone started talking.</param>
+    private async Task SendAsync(string type, JsonObject body, CancellationToken unlessStopped = default)
     {
         body["type"] = type;
         body["event_id"] = NewId("event");
         byte[] bytes = Encoding.UTF8.GetBytes(body.ToJsonString());
         try
         {
-            await _sending.WaitAsync(closed);
+            await _sending.WaitAsync(Closed);
             try
             {
-                if (socket.State == WebSocketState.Open) await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, closed);
+                if (unlessStopped.IsCancellationRequested || socket.State != WebSocketState.Open) return;
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(Closed);
+                limit.CancelAfter(SendLimit);
+                await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, limit.Token);
             }
             finally { _sending.Release(); }
         }
-        catch (Exception ex) when (Left(ex)) { } // the client left; the receive loop ends the session
+        catch (Exception ex) when (Left(ex)) // the client left, or stopped reading
+        {
+            try { await _session.CancelAsync(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     private static bool Left(Exception ex) => ex is WebSocketException or OperationCanceledException or IOException or ObjectDisposedException;

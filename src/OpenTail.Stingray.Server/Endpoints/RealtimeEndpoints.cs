@@ -10,7 +10,7 @@ internal static class RealtimeEndpoints
     internal static void Map(IEndpointRouteBuilder app)
     {
         // A host that is not a WebApplication has to call UseWebSockets itself.
-        (app as IApplicationBuilder)?.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+        (app as IApplicationBuilder)?.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30), KeepAliveTimeout = TimeSpan.FromSeconds(30) });
         app.MapGet("/v1/realtime", (RequestDelegate)HandleAsync);
         app.MapGet("/voice", (RequestDelegate)(async ctx =>
         {

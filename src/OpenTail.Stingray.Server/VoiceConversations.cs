@@ -59,9 +59,11 @@ internal sealed class VoiceConversations(TimeProvider? clock = null)
     }
 
     /// <summary>Drops the oldest half once there is more than <see cref="MaxCharacters"/>; the latest exchange always stays.</summary>
-    internal static void Trim(List<VoiceExchange> said)
+    internal static void Trim(List<VoiceExchange> said) => Trim(said, e => e);
+
+    internal static void Trim<T>(List<T> said, Func<T, VoiceExchange> exchange)
     {
-        static int Size(VoiceExchange e) => e.Question.Length + e.Answer.Length;
+        int Size(T item) => exchange(item).Question.Length + exchange(item).Answer.Length;
         int total = said.Sum(Size);
         if (total <= MaxCharacters) return;
         int drop = 0;

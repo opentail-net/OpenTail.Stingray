@@ -136,6 +136,8 @@ public sealed class RealtimeVoiceTests
             }
         }
 
+        public Task CloseAsync() => socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, default);
+
         public IEnumerable<string> Types => Seen.Select(e => (string)e["type"]!);
 
         public void Dispose()
@@ -223,6 +225,90 @@ public sealed class RealtimeVoiceTests
     }
 
     [Fact]
+    public async Task ACoughWhileTheModelThinks_DoesNotLoseTheQuestion()
+    {
+        var engine = Replies("Unused.", "Sunny.");
+        var voices = new Voices { HoldAt = "Unused.", Hears = new(["what is the weather?", ""]) };
+        using var talk = await Talk.OpenAsync(engine, voices);
+        await talk.HearAsync(Tone(600), Quiet(700));
+        await talk.UntilAsync("response.created");
+        voices.Holding.Wait(TimeSpan.FromSeconds(20));
+        await talk.HearAsync(Tone(200), Quiet(700));
+        await talk.UntilAsync("input_audio_buffer.committed");
+        voices.Release.Set();
+        Assert.Equal("cancelled", (string?)(await talk.UntilAsync("response.done"))["response"]!["status"]);
+        Assert.Equal("Sunny.", Word(await talk.UntilAsync("response.done")));
+        Assert.Contains("what is the weather?", engine.Prompts[1]);
+    }
+
+    private static string Typed(string text) =>
+        $$$"""{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"{{{text}}}"}]}}""";
+
+    [Fact]
+    public async Task AQuestionTypedDuringAnAnswer_IsTheNextQuestion()
+    {
+        var engine = Replies("First answer.", "Second answer.");
+        var voices = new Voices { HoldAt = "First answer." };
+        using var talk = await Talk.OpenAsync(engine, voices, detector: false);
+        await talk.SendAsync(Typed("question one"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.created");
+        voices.Holding.Wait(TimeSpan.FromSeconds(20));
+        await talk.SendAsync(Typed("question two"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        voices.Release.Set();
+        await talk.UntilAsync("response.done");
+        Assert.Equal("Second answer.", Word(await talk.UntilAsync("response.done")));
+        Assert.Contains("First answer.", engine.Prompts[1]);
+        Assert.Contains("question two", engine.Prompts[1]);
+    }
+
+    [Fact]
+    public async Task AnAnswerCancelledBeforeItBegan_LeavesTheOneBeforeItAlone()
+    {
+        var engine = Replies("First answer.", "Never said.", "Third answer.");
+        using var talk = await Talk.OpenAsync(engine, new Voices(), detector: false);
+        await talk.SendAsync(Typed("question one"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.done");
+
+        await talk.SendAsync(Typed("question two"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.SendAsync("""{"type":"response.cancel"}""");
+        var item = await talk.UntilAsync("response.output_item.added");
+        Assert.Equal("cancelled", (string?)(await talk.UntilAsync("response.done"))["response"]!["status"]);
+        await talk.SendAsync($$"""{"type":"conversation.item.truncate","item_id":"{{item["item"]!["id"]}}","content_index":0,"audio_end_ms":0}""");
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.done");
+        Assert.Contains("First answer.", engine.Prompts[^1]);
+        Assert.Contains("question two", engine.Prompts[^1]);
+    }
+
+    [Fact]
+    public async Task TurnsWithoutEnd_AreRefused_AndLeavingDropsTheOnesThatWait()
+    {
+        var engine = Replies("Held.");
+        var voices = new Voices { HoldAt = "Held.", Hears = new(Enumerable.Repeat("more", 20)) };
+        using var talk = await Talk.OpenAsync(engine, voices, detector: false);
+        await talk.SendAsync(Typed("question"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.created");
+        voices.Holding.Wait(TimeSpan.FromSeconds(20));
+        for (int i = 0; i < 9; i++)
+        {
+            await talk.HearAsync(Tone(100));
+            await talk.SendAsync("""{"type":"input_audio_buffer.commit"}""");
+        }
+        Assert.Contains("Too many turns", (string)(await talk.UntilAsync("error"))["error"]!["message"]!);
+
+        var closing = talk.CloseAsync();
+        await Task.Delay(200); // the close arrives while the voice is still at work
+        voices.Release.Set();
+        await closing.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(20, voices.Hears.Count);
+    }
+
+    [Fact]
     public async Task WithoutDetection_TheClientCommits_AndTypedTextIsAnsweredWithItsVoiceAndInstructions()
     {
         var engine = Replies("Hello.", "Yes.");
@@ -252,6 +338,8 @@ public sealed class RealtimeVoiceTests
     [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"input":{"turn_detection":{"type":"server_vad"}}}}}""", "Silero")]
     [InlineData("""{"type":"input_audio_buffer.append","event_id":"e1","audio":"!!"}""", "")]
     [InlineData("not json", "")]
+    [InlineData("""{"type":"session.update","event_id":"e1"}""", "required field")]
+    [InlineData("""{"type":"conversation.item.truncate","event_id":"e1"}""", "required field")]
     public async Task AMistake_IsAnsweredWithAnError_AndTheConversationGoesOn(string message, string says)
     {
         using var talk = await Talk.OpenAsync(Replies("Hi."), new Voices(), detector: false);

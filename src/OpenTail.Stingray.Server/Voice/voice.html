@@ -21,16 +21,20 @@
 <footer><button id="go">Start talking</button><span id="state">Not listening</span></footer>
 <script>
 const $ = id => document.getElementById(id), rate = 24000;
-let socket, audio, microphone, playing = [], playAt = 0, item = null, sent = 0, answer = null;
+let socket, audio, ears, microphone, playing = [], playAt = 0, item = null, played = {}, answer = null;
 
+// The microphone keeps its own rate (some browsers refuse to convert it); each 24 kHz sample is the average of the sound it covers.
 const capture = `registerProcessor('capture', class extends AudioWorkletProcessor {
-  constructor() { super(); this.kept = []; this.n = 0; }
+  constructor() { super(); this.step = sampleRate / ${rate}; this.left = this.step; this.sum = 0; this.pcm = new Int16Array(1536); this.n = 0; }
+  put(v) {
+    this.pcm[this.n++] = Math.max(-1, Math.min(1, v)) * 32767;
+    if (this.n === this.pcm.length) { this.port.postMessage(this.pcm.slice().buffer); this.n = 0; }
+  }
   process([input]) {
-    if (input[0]) { this.kept.push(input[0].slice()); this.n += input[0].length; }
-    if (this.n >= 1536) {
-      const pcm = new Int16Array(this.n); let at = 0;
-      for (const part of this.kept) for (const v of part) pcm[at++] = Math.max(-1, Math.min(1, v)) * 32767;
-      this.port.postMessage(pcm.buffer, [pcm.buffer]); this.kept = []; this.n = 0;
+    for (const v of input[0] ?? []) {
+      let part = 1;
+      while (part >= this.left) { this.sum += v * this.left; part -= this.left; this.put(this.sum / this.step); this.sum = 0; this.left = this.step; }
+      this.sum += v * part; this.left -= part;
     }
     return true;
   }
@@ -54,21 +58,27 @@ function play(data) {
   const source = audio.createBufferSource(); source.buffer = sound; source.connect(audio.destination);
   playAt = Math.max(playAt, audio.currentTime + .05);
   source.at = playAt; source.start(playAt); playAt += sound.duration;
-  playing.push(source); source.onended = () => { playing = playing.filter(s => s !== source); sent += sound.duration; if (!playing.length) say('Listening'); };
+  source.item = item; playing.push(source);
+  source.onended = () => {
+    playing = playing.filter(p => p !== source);
+    played[source.item] = (played[source.item] ?? 0) + sound.duration;
+    if (!playing.length) say('Listening');
+  };
 }
 function hush() {
-  if (!playing.length) return;
-  const heard = sent + Math.max(0, audio.currentTime - playing[0].at); // finished pieces, and the one playing now
-  for (const s of playing) { s.onended = null; s.stop(); }
-  playing = []; playAt = 0;
-  send({ type: 'conversation.item.truncate', item_id: item, content_index: 0, audio_end_ms: Math.round(heard * 1000) });
+  // Tell the server how much of each answer was heard: the finished pieces, and part of the one playing now.
+  const heard = new Map(playing.map(p => [p.item, played[p.item] ?? 0]));
+  if (playing.length) heard.set(playing[0].item, heard.get(playing[0].item) + Math.max(0, audio.currentTime - playing[0].at));
+  for (const p of playing) { p.onended = null; p.stop(); }
+  playing = []; playAt = 0; item = null; // pieces still on their way are not played
+  for (const [id, seconds] of heard) send({ type: 'conversation.item.truncate', item_id: id, content_index: 0, audio_end_ms: Math.round(seconds * 1000) });
 }
 const handle = {
-  'session.created': e => { if (!e.session.audio.input.turn_detection) { fail('The server has no voice detector, so it cannot hear when you stop talking.'); stop(); } },
+  'session.created': e => { if (!e.session.audio.input.turn_detection) { stop(); fail('The server has no voice detector, so it cannot hear when you stop talking.'); } },
   'input_audio_buffer.speech_started': () => { hush(); say('You are talking'); },
   'input_audio_buffer.speech_stopped': () => say('Thinking'),
   'conversation.item.input_audio_transcription.completed': e => e.transcript ? line('user', e.transcript) : say('Listening'),
-  'response.output_item.added': e => { item = e.item.id; sent = 0; answer = null; },
+  'response.output_item.added': e => { item = e.item.id; answer = null; },
   'response.output_audio_transcript.delta': e => { (answer ??= line('answer', '')).textContent += e.delta; answer.scrollIntoView({ block: 'end' }); },
   'response.output_audio.delta': e => { if (e.item_id === item) { say('Speaking'); play(e.delta); } },
   'response.done': () => { if (!playing.length) say('Listening'); },
@@ -78,23 +88,23 @@ async function start() {
   fail('');
   try {
     microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch (e) { fail('The microphone could not be opened: ' + e.message); return; }
-  audio = new AudioContext({ sampleRate: rate });
-  await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([capture], { type: 'text/javascript' })));
+    audio = new AudioContext({ sampleRate: rate });
+    ears = new AudioContext();
+    await ears.audioWorklet.addModule(URL.createObjectURL(new Blob([capture], { type: 'text/javascript' })));
+    const node = new AudioWorkletNode(ears, 'capture');
+    node.port.onmessage = m => send({ type: 'input_audio_buffer.append', audio: base64(m.data) });
+    ears.createMediaStreamSource(microphone).connect(node);
+  } catch (e) { stop(); fail('The microphone could not be opened: ' + e.message); return; }
   socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/v1/realtime');
   socket.onmessage = m => { const e = JSON.parse(m.data); handle[e.type]?.(e); };
-  socket.onclose = () => stop();
-  socket.onopen = () => {
-    const node = new AudioWorkletNode(audio, 'capture');
-    node.port.onmessage = m => send({ type: 'input_audio_buffer.append', audio: base64(m.data) });
-    audio.createMediaStreamSource(microphone).connect(node);
-    say('Listening'); $('go').textContent = 'Stop';
-  };
+  socket.onclose = () => { stop(); fail('The server closed the connection. Behind a proxy, it must pass on the Host header and WebSockets.'); };
+  socket.onopen = () => { say('Listening'); $('go').textContent = 'Stop'; };
 }
 function stop() {
-  const s = socket; socket = null; s?.close();
+  if (socket) { socket.onclose = socket.onmessage = null; socket.close(); socket = null; }
   microphone?.getTracks().forEach(t => t.stop()); microphone = null;
-  audio?.close(); audio = null; playing = []; playAt = 0;
+  for (const p of playing) p.onended = null;
+  audio?.close(); ears?.close(); audio = ears = null; playing = []; playAt = 0; item = null; played = {};
   say('Not listening'); $('go').textContent = 'Start talking';
 }
 $('go').onclick = () => microphone ? stop() : start();
