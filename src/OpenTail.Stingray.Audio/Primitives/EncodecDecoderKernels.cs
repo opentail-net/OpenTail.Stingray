@@ -217,54 +217,30 @@ public static class EncodecDecoderKernels
         return output;
     }
 
-    [ThreadStatic] private static float[]? t_colBuf;
-
-    private static float[] GetColBuffer(int size)
+    /// <summary>
+    /// Real FULL (non-depthwise) Conv1d through the shared kernel, symmetric padding or, when <paramref name="causal"/>, all of it on the left.
+    /// With <paramref name="reflect"/> the taps that fall outside read the input mirrored about its end instead of zero.
+    /// </summary>
+    private static float[] FullConv1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int dilation, int padding, bool causal = false, bool reflect = false)
     {
-        if (t_colBuf == null || t_colBuf.Length < size)
-        {
-            t_colBuf = new float[Math.Max(size, 65536)];
-        }
-        return t_colBuf;
-    }
-
-    /// <summary>Real FULL (non-depthwise) Conv1d, symmetric ("same"-style) padding.</summary>
-    private static unsafe float[] FullConv1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int dilation, int padding, bool causal = false, bool reflect = false)
-    {
-        int rowLen = inCh * kernel;
         int left = causal ? (kernel - 1) * dilation : padding;
-        var col = GetColBuffer(t * rowLen);
-        Parallel.For(0, t, ti =>
-        {
-            int rowBase = ti * rowLen;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int xBase = ic * t;
-                int rBase = rowBase + ic * kernel;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int src = ti - left + k * dilation;
-                    if ((uint)src >= (uint)t && reflect) src = src < 0 ? -src : 2 * (t - 1) - src;
-                    col[rBase + k] = (uint)src < (uint)t ? x[xBase + src] : 0f;
-                }
-            }
-        });
+        int right = Math.Max(0, (kernel - 1) * dilation - left);
+        if (!reflect || (left == 0 && right == 0))
+            return HifiGanKernels.Conv1dPadded(x, inCh, t, weight, bias, outCh, kernel, dilation, left);
 
-        var output = new float[outCh * t];
-        fixed (float* colPtr = col, weightPtr = weight, outputPtr = output)
-        {
-            var colPtrLocal = colPtr;
-            var weightPtrLocal = weightPtr;
-            var outputPtrLocal = outputPtr;
-            Parallel.For(0, outCh, oc =>
+        // The mirrored samples are laid out around the signal, the convolution runs over the longer one, and the first t outputs are kept.
+        int paddedT = left + t + right;
+        var padded = new float[inCh * paddedT];
+        for (int ic = 0; ic < inCh; ic++)
+            for (int i = 0; i < paddedT; i++)
             {
-                float b = bias[oc];
-                float* wOc = weightPtrLocal + oc * rowLen;
-                float* outBase = outputPtrLocal + oc * t;
-                for (int ti = 0; ti < t; ti++)
-                    outBase[ti] = b + SimdKernels.DotF32(wOc, colPtrLocal + ti * rowLen, rowLen);
-            });
-        }
+                int src = i - left;
+                if ((uint)src >= (uint)t) src = src < 0 ? -src : 2 * (t - 1) - src;
+                if ((uint)src < (uint)t) padded[ic * paddedT + i] = x[ic * t + src];
+            }
+        var full = HifiGanKernels.Conv1dPadded(padded, inCh, paddedT, weight, bias, outCh, kernel, dilation, pad: 0);
+        var output = new float[outCh * t];
+        for (int oc = 0; oc < outCh; oc++) Array.Copy(full, oc * paddedT, output, oc * t, t);
         return output;
     }
 
