@@ -130,6 +130,33 @@ internal static unsafe class DiffusionOps
         }
     }
 
+    /// <summary>
+    /// The gate of a GEGLU feed-forward: <paramref name="x"/> is [rows, 2 * dim], each row's values then its gates, and the result is
+    /// value * gelu_tanh(gate), [rows, dim].
+    /// </summary>
+    public static float[] Geglu(float[] x, int rows, int dim)
+    {
+        var output = new float[rows * dim];
+        DiffusionParallel.For(0, rows, row =>
+        {
+            var value = x.AsSpan(row * dim * 2, dim);
+            var gate = x.AsSpan(row * dim * 2 + dim, dim);
+            var result = output.AsSpan(row * dim, dim);
+            // result = tanh(0.7978845608 * (gate + 0.044715 * gate^3))
+            TensorPrimitives.Multiply(gate, gate, result);
+            TensorPrimitives.Multiply(result, 0.044715f, result);
+            TensorPrimitives.Add(result, 1f, result);
+            TensorPrimitives.Multiply(result, gate, result);
+            TensorPrimitives.Multiply(result, 0.79788456f, result);
+            TensorPrimitives.Tanh(result, result);
+            TensorPrimitives.Add(result, 1f, result);
+            TensorPrimitives.Multiply(result, gate, result);
+            TensorPrimitives.Multiply(result, 0.5f, result);
+            TensorPrimitives.Multiply(result, value, result);
+        });
+        return output;
+    }
+
     // ── Normalization ─────────────────────────────────────────────────────
 
     /// <summary>
