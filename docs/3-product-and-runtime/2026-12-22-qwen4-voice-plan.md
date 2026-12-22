@@ -1,7 +1,7 @@
 # Qwen4 with a voice
 
 Owner, 2026-12-22: getting speech to work alongside Qwen4 is one of the things that set this project apart, and the three goals
-below belong on the roadmap. Tier 4 of the [current work](../00-current-work.md). Nothing here is started.
+below (1 to 3) belong on the roadmap. Added the same day at the owner's request: Parakeet v3 for listening (section 0) and a full voice chat (section 5). Tier 4 of the [current work](../00-current-work.md). Nothing here is started.
 
 ## Where it stands
 
@@ -19,6 +19,25 @@ Limits, from the code (`AudioChatEndpoints.cs`) and that record:
 - `conversation_id` is echoed, not kept: every question starts from nothing.
 - Only the voice route does this. `/v1/chat/completions` cannot speak its answer, and a typed question cannot be answered aloud.
 - Kokoro took about 4 times real time on long replies there, against 0.89 in the [league table](../../PerformanceLeague.md). Unexplained.
+
+## 0. Listening with Parakeet v3
+
+Transcribing took 6.6 of the 10.6 seconds before the first sound, so this is the largest single part of the wait. Parakeet TDT 0.6B v3 covers 25
+European languages and finds the language itself. Whether it is faster than whisper-base on this CPU is **not measured**.
+
+**Contracts this must satisfy**
+- `IVoiceEngines.Transcribe(samples, sampleRate)` (`VoiceEngines.cs`): returns the text, and throws `TranscriptionModelUnavailableException` when no
+  model is installed, which the route answers with 503.
+- `IWhisperPipelineProvider` returns a `WhisperPipeline`, so Parakeet cannot be passed through it. The choice of model belongs in `CatalogVoiceEngines`
+  for the voice route, and in a shared step for `/v1/audio/transcriptions`.
+- `/v1/audio/translations` (speech to English text) stays with Whisper: Parakeet does not translate.
+- The memory budget counts the listening model (`companions.Register("transcribe", ...)` in `InferenceEngineLoader.cs`).
+
+- [ ] 0.1 Load `parakeet-tdt-0.6b-v3-q4_k.gguf` with the code that runs v2 (`ParakeetPipeline`, `ParakeetTdtDecoder`) and fix what differs. Expected
+  differences, to verify in the file: a larger vocabulary. Check against CrispASR, or against clips with known text, in English and two other languages.
+- [ ] 0.2 Time it against whisper-base and v2 on the same clips: three runs each, model already loaded.
+- [ ] 0.3 Let the voice route and `/v1/audio/transcriptions` use it. Requests naming a Whisper model keep working unchanged.
+- [ ] 0.4 If 0.2 shows it is faster and at least as accurate, make it the default of the voice route when it is installed; otherwise a setting.
 
 ## 1. Heard sooner
 
@@ -52,5 +71,15 @@ Each sentence is a separate call to the speech engine, so the speaker must not d
 - [ ] Keep the history between turns for a `conversation_id`, so a follow-up question works.
 - [ ] Stop speaking and writing when the listener interrupts (closing the request must stop both).
 
-Speech recognition that listens continuously and notices the end of a turn stays an unscheduled idea in the
-[levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), section K.
+## 5. A voice chat
+
+Talk, stop talking, and hear the answer, with no button and no file to upload. Needs 0.3 and section 4 first.
+
+- [ ] 5.1 Notice when someone starts and stops talking, with the Silero VAD already in the engine. The length of silence that ends a turn is a setting.
+- [ ] 5.2 One connection that takes microphone sound in and sends speech out (a WebSocket route). Check the OpenAI Realtime message format in its
+  documentation first and follow it where it fits, so existing clients can connect.
+- [ ] 5.3 Talking over the answer stops it: Qwen4 stops writing and the voice stops.
+- [ ] 5.4 A small page served by Stingray to try it from a browser: microphone, transcript, answer.
+- [ ] 5.5 Measure from the end of speech to the first sound, five questions, and write it here. Done when it holds a five-turn conversation by ear.
+
+This replaces the unscheduled idea in the [levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), section K.
