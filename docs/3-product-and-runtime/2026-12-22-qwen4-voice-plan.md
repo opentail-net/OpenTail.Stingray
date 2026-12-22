@@ -16,8 +16,7 @@ while the next is being written (built 2026-12-18; [record, items 3.1 to 3.4](..
 
 Limits, from the code (`AudioChatEndpoints.cs`) and that record:
 - The voice is always Kokoro's `af_heart`; a reply has at most 256 tokens and no thinking.
-- `conversation_id` is echoed, not kept: every question starts from nothing.
-- Only the voice route does this. `/v1/chat/completions` cannot speak its answer, and a typed question cannot be answered aloud.
+- Only the voice route does this. `/v1/chat/completions` cannot speak its answer.
 - Kokoro took about 4 times real time on long replies there, against 0.89 in the [league table](../../PerformanceLeague.md). Unexplained.
 
 ## 0. Listening with Parakeet v3
@@ -53,7 +52,7 @@ The figure that matters is the time from the end of the question to the first so
   already loaded. The numbers above are one run each.
 - [ ] Find out why Kokoro is about four times slower on long replies, and fix it if it can be fixed.
 - [ ] Try a shorter first piece (end at a comma or a set number of words) and check by ear that it still sounds natural.
-- [ ] Speak the answer to a typed question too, through the same sentence splitter.
+- [x] Speak the answer to a typed question too: send `text` in place of `file` (2026-12-22).
 
 ## 2. Sharing the processor
 
@@ -74,8 +73,12 @@ Each sentence is a separate call to the speech engine, so the speaker must not d
 
 ## 4. A conversation
 
-- [ ] Keep the history between turns for a `conversation_id`, so a follow-up question works.
-- [ ] Stop speaking and writing when the listener interrupts (closing the request must stop both).
+- [x] Keep the history between turns for a `conversation_id`, so a follow-up question works (`VoiceConversations`, 2026-12-22). In memory only;
+  forgotten after 30 minutes without a question, or when 64 newer conversations exist; at most 16,000 characters each; separate per API key.
+- [x] When the listener interrupts (closes the request), the turn ends and is remembered as far as it was sent; the next question waits for that.
+  Tested with stand-ins for the models. The sentence being spoken at that moment is still finished first, because the voice cannot be stopped
+  inside a sentence.
+- [ ] Check both with Qwen4 and Kokoro, and time how long an interruption takes to free the processor.
 
 ## 5. A voice chat
 

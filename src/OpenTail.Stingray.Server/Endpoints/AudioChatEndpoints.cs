@@ -39,75 +39,43 @@ internal static class AudioChatEndpoints
         }
 
         var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
-        var file = form.Files.GetFile("file");
-        if (file is null || file.Length == 0)
-        {
-            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "'file' (a WAV upload) is required.");
-            return;
-        }
-
-        float[] samples;
-        int sampleRate;
-        try
-        {
-            using var stream = file.OpenReadStream();
-            var decoded = WavReader.ReadWav(stream);
-            samples = decoded.Samples;
-            sampleRate = decoded.SampleRate;
-        }
-        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+        string? conversationId = form["conversation_id"].FirstOrDefault();
+        if (conversationId?.Length > VoiceConversations.MaxIdLength)
         {
             await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error",
-                $"'file' is not a valid WAV file: {ex.Message}");
-            return;
-        }
-        if (samples.Length == 0)
-        {
-            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "'file' contains no audio.");
+                $"'conversation_id' may have at most {VoiceConversations.MaxIdLength} characters.");
             return;
         }
 
-        // Silence is refused before any model runs: Whisper writes words for it (an all-zero clip comes back as "you").
-        if (!HasSound(samples))
-        {
-            await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
-            return;
-        }
-
-        string? conversationId = form["conversation_id"].FirstOrDefault();
-        ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = (double)samples.Length / sampleRate;
-
-        // 1. Transcribe with the catalog's default model. A model that is not installed is a 503 that says so.
+        // 1. The question: typed, or spoken and transcribed.
         var voices = ctx.RequestServices.GetRequiredService<IVoiceEngines>();
-        string transcript;
+        string? typed = form["text"].FirstOrDefault()?.Trim();
         var stage = Stopwatch.StartNew();
-        try
+        string? transcript;
+        if (string.IsNullOrEmpty(typed)) transcript = await ListenAsync(ctx, form, voices);
+        else if (form.Files.GetFile("file") is null) transcript = typed;
+        else
         {
-            transcript = voices.Transcribe(samples, sampleRate);
-        }
-        catch (TranscriptionModelUnavailableException ex)
-        {
-            await WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "model_not_installed", ex.Message);
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "Send 'file' or 'text', not both.");
             return;
         }
-        if (!HasSpeech(transcript))
-        {
-            await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
-            return;
-        }
+        if (transcript is null) return; // the reason has been written
+        double transcribeSeconds = stage.Elapsed.TotalSeconds;
+
+        var conversations = ctx.RequestServices.GetRequiredService<VoiceConversations>();
+        using var turn = await conversations.BeginAsync(ctx.Request.Headers.Authorization.ToString() + ctx.Request.Headers["x-api-key"], conversationId, ctx.RequestAborted);
 
         // Streamed (plan 3.3): each sentence is spoken and sent as soon as the model finishes it.
         if (string.Equals(form["stream"].ToString(), "true", StringComparison.OrdinalIgnoreCase))
         {
-            await StreamAnswerAsync(ctx, transcript, conversationId, inferenceService, metrics, options, voices);
+            await StreamAnswerAsync(ctx, transcript, turn, inferenceService, metrics, options, voices);
             return;
         }
 
         // 2. Answer through the chat path. ExecuteChatAsync writes its response to ctx.Response, so the body is captured here and
         // read back. That keeps one chat path (templates, thinking flags, collections, tools) for both routes.
-        var chatRequest = BuildChatRequest(transcript, stream: false);
+        var chatRequest = BuildChatRequest(transcript, stream: false, turn.Before);
 
-        double transcribeSeconds = stage.Elapsed.TotalSeconds;
         stage.Restart();
         var original = ctx.Response.Body;
         using var captured = new MemoryStream();
@@ -150,6 +118,7 @@ internal static class AudioChatEndpoints
             return;
         }
         ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = clip.Seconds;
+        turn.Remember(transcript, reply);
 
         var body = new AudioChatResponse(
             ConversationId: conversationId,
@@ -167,11 +136,74 @@ internal static class AudioChatEndpoints
         await ctx.Response.WriteAsync(JsonSerializer.Serialize(body, OpenTailStingrayJsonContext.Default.AudioChatResponse), ctx.RequestAborted);
     }
 
-    /// <summary>The chat turn for a transcript: the user's words, thinking off, short answers.</summary>
-    internal static ChatCompletionRequest BuildChatRequest(string transcript, bool stream) =>
+    /// <summary>The words of the uploaded WAV; null when there are none or it cannot be read, with the reason written as the response.</summary>
+    private static async Task<string?> ListenAsync(HttpContext ctx, IFormCollection form, IVoiceEngines voices)
+    {
+        var file = form.Files.GetFile("file");
+        if (file is null || file.Length == 0)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "'file' (a WAV upload) or 'text' is required.");
+            return null;
+        }
+
+        float[] samples;
+        int sampleRate;
+        try
+        {
+            using var stream = file.OpenReadStream();
+            var decoded = WavReader.ReadWav(stream);
+            samples = decoded.Samples;
+            sampleRate = decoded.SampleRate;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error",
+                $"'file' is not a valid WAV file: {ex.Message}");
+            return null;
+        }
+        if (samples.Length == 0)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", "'file' contains no audio.");
+            return null;
+        }
+
+        // Silence is refused before any model runs: Whisper writes words for it (an all-zero clip comes back as "you").
+        if (!HasSound(samples))
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
+            return null;
+        }
+
+        ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = (double)samples.Length / sampleRate;
+
+        // A model that is not installed is a 503 that says so.
+        string transcript;
+        try
+        {
+            transcript = voices.Transcribe(samples, sampleRate);
+        }
+        catch (TranscriptionModelUnavailableException ex)
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "model_not_installed", ex.Message);
+            return null;
+        }
+        if (!HasSpeech(transcript))
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status422UnprocessableEntity, "no_speech", "No speech was recognised in the file.");
+            return null;
+        }
+        return transcript;
+    }
+
+    /// <summary>The chat turn for a transcript: what was said before, the user's words, thinking off, short answers.</summary>
+    internal static ChatCompletionRequest BuildChatRequest(string transcript, bool stream, IReadOnlyList<VoiceExchange>? before = null) =>
         new(
             Model: null,
-            Messages: [new OaiMessage(Role: "user", Content: JsonSerializer.SerializeToElement(transcript))],
+            Messages:
+            [
+                .. (before ?? []).SelectMany(e => new[] { Say("user", e.Question), Say("assistant", e.Answer) }),
+                Say("user", transcript),
+            ],
             MaxTokens: ReplyMaxTokens,
             Temperature: 0f,
             TopP: null,
@@ -179,6 +211,8 @@ internal static class AudioChatEndpoints
             LogitBias: null,
             ResponseFormat: null,
             EnableThinking: false);
+
+    private static OaiMessage Say(string role, string text) => new(Role: role, Content: JsonSerializer.SerializeToElement(text));
 
     /// <summary>
     /// The streamed voice turn (plan 3.3). The chat runs in its own task and writes its SSE frames into a <see cref="SentenceTap"/>,
@@ -189,7 +223,7 @@ internal static class AudioChatEndpoints
     private static async Task StreamAnswerAsync(
         HttpContext ctx,
         string transcript,
-        string? conversationId,
+        VoiceConversations.Turn turn,
         IInferenceService inferenceService,
         ServerMetrics metrics,
         IOptions<OpenTailStingrayServerOptions> options,
@@ -197,7 +231,7 @@ internal static class AudioChatEndpoints
     {
         var channel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         var tap = new SentenceTap(channel.Writer);
-        var chatRequest = BuildChatRequest(transcript, stream: true);
+        var chatRequest = BuildChatRequest(transcript, stream: true, turn.Before);
         var client = ctx.Response.Body;
         var ct = ctx.RequestAborted;
 
@@ -217,6 +251,8 @@ internal static class AudioChatEndpoints
         bool started = false;
         int sentences = 0;
         string? failure = null;
+        var sent = new StringBuilder();
+        bool finished = false;
         try
         {
             await foreach (string sentence in channel.Reader.ReadAllAsync(ct))
@@ -240,13 +276,21 @@ internal static class AudioChatEndpoints
                 }
                 await WriteEventAsync(client, "sentence",
                     new VoiceSentenceEvent(sentences++, sentence, Convert.ToBase64String(clip.Wav), clip.Seconds), ct);
+                sent.Append(sentence).Append(' ');
             }
+            finished = failure is null;
         }
         finally
         {
-            // The chat finishes even when the loop stops early, so the body is restored and its task is awaited.
-            await chat;
-            ctx.Response.Body = client;
+            // The chat ends even when the loop stops early (a closed request cancels it), so its task is awaited and the body restored. An answer
+            // the listener interrupted is remembered as far as it was sent.
+            try { await chat; }
+            catch (Exception) when (!finished) { } // the loop's own exception says why
+            finally
+            {
+                ctx.Response.Body = client;
+                turn.Remember(transcript, finished && !ct.IsCancellationRequested ? tap.Reply : sent.ToString());
+            }
         }
 
         if (!started && ctx.Response.StatusCode != StatusCodes.Status200OK)
