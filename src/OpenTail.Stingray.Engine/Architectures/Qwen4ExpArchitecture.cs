@@ -10,6 +10,8 @@ internal static class Qwen4ExpArchitecture
         StatusAnchor = "Qwen 3.8 Flash Next (`qwen4exp`)",
         ForwardPassFamily = ForwardPassFamily.HybridGdn, // Gated-DeltaNet hybrid, like qwen35
         RetainsWholeSequenceStates = true, // about 100 MB per retained prefix (plan 7.5)
+        ThinkingLeavesAnswerRoom = true,
+        DefaultContextTokens = 32_768, // state grows with use, about 57 KB a token (1.8 GB when full); the longest length measured
         PrefillChunkTokens = Qwen4ExpForwardPass.PrefillChunk, // a long prompt's scratch is one chunk (scout's estimate)
         ImageProjector = ImageProjectorKind.QwenVl, // the loader accepts an mmproj; SupportsImageInput stays false until verified
         // Admitted 2026-11-09 for text generation and tool calls on the UD-IQ1_S checkpoint. Image input, video,

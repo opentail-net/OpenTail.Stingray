@@ -25,7 +25,7 @@ keys produce evidence, and `experimental` keys are not a release promise.
 
 | Class | Keys |
 |---|---|
-| stable | `DisableThinking`, `PreserveThinking`, `ModelPath`, `Backend`, `ContextSize`, `MaxBatchSize`, `MaxQueuedRequests`, `MaxConcurrentRequests`, `KvBudgetMb`, `Sampling`, `Temperature`, `TopK`, `TopP`, `MinP`, `RepetitionPenalty`, `MaxNewTokens`, `MaxThinkingTokens` |
+| stable | `DisableThinking`, `PreserveThinking`, `ModelPath`, `Backend`, `ContextSize`, `MaxBatchSize`, `MaxQueuedRequests`, `MaxConcurrentRequests`, `KvBudgetMb`, `Sampling`, `Temperature`, `TopK`, `TopP`, `MinP`, `RepetitionPenalty`, `MaxNewTokens`, `MaxThinkingTokens`, `KeepAnswerRoom` |
 | expert | `ToolGrammar`, `MmprojPath`, `Architecture`, `NGpuLayers`, `TurboQuant`, `TqMode`, `KvType`, `MinBatchBlas`, `CpuThreads`, `PrefillChunkTokens`, `PrefillDequantCacheMb`, `PrefixCacheMb`, `MoeWarmPin`, `MoeWarmPinAfter`, `MoePredictPrefetch`, `CpuMoe`, `SpecType`, `SpecDraftNMax`, `SpecDraftNMin`, `SpecDraftPMin` |
 | diagnostic | `ExpertStatsPath` |
 | experimental | `DSparkModelPath`, `DSparkPlace`, `GpuMoePrefill` |
@@ -46,7 +46,7 @@ parallel mechanism.
 | `Architecture` | `string` | | Architecture hint used by  as a fallback when the model's GGUF metadata is missing general.architecture and no Jinja template is bundled. Defaults to "qwen2" (ChatML). |
 | `Backend` | `ServerBackend` | | GPU backend selection. Mirrors the CLI's --backend. Auto picks CUDA when available, falls through to Vulkan, then CPU. Only consulted when is non-zero. |
 | `NGpuLayers` | `int` | | Number of model layers to offload to the GPU. Mirrors the CLI's --n-gpu-layers (-g): 0 = CPU only, -1 = let TierPlanner size the split from available VRAM, N = explicit. Default 0. |
-| `ContextSize` | `int` | | Context size / max sequence length. 0 = use the model's GGUF default. Mirrors --ctx-size. |
+| `ContextSize` | `int` | | Context size / max sequence length. 0 = chosen for the model: 32,768 for Qwen4, 8,192 for the others, never more than the model supports. Mirrors --ctx-size. |
 | `TurboQuant` | `bool` | | Enable TurboQuant KV-cache compression. Mirrors --tq. Requires head dimension ∈ {128, 256}; the loader falls back to non-TQ otherwise. The quantizer is selected by . |
 | `TqMode` | `string` | | TurboQuant quantizer for . Mirrors the CLI's --tq-mode: "auto" (default) picks KVarN (4-bit K / 2-bit V, issue #180) wherever the resolved forward pass supports it and falls bac... |
 | `KvType` | `string?` | | KV-cache element type for the CUDA dense path. Mirrors the CLI's --kv-type / STINGRAY_KV_DTYPE: "fp32" (default), "bf16" (half the KV VRAM → ~2× context), or "q8_0" (block-qu... |
@@ -77,3 +77,4 @@ parallel mechanism.
 | `RepetitionPenalty` | `float` | | Repetition penalty. 1.0 = disabled. Mirrors --rep-penalty. |
 | `MaxNewTokens` | `int` | | Cap on generated tokens when the request doesn't specify max_tokens. Mirrors --n-predict. |
 | `MaxThinkingTokens` | `int` | | Maximum reasoning tokens before the engine forces &lt;/think&gt;. 0 = unlimited. Mirrors --max-thinking-tokens. |
+| `KeepAnswerRoom` | `bool` | | Qwen4: with no thinking limit set, end the thinking early enough to leave half of the reply (at most 1,024 tokens) for the answer. Default true; a request opts out with max_thinking_tokens 0. |

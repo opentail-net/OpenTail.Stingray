@@ -203,7 +203,11 @@ image is made. Tests: `OtherEndpointParameterTests` (missing/unsupported model, 
 
 The [features plan](../done/2026-12-12-qwen4-features-plan.md) is done. These are the notes it left open.
 
-- [ ] The server's default context is 8,192 tokens, small for documents. Decide a larger default with its memory cost.
+- [x] The server's default context is 8,192 tokens, small for documents. Decide a larger default with its memory cost.
+  **Decided 2026-12-22 (AFK): 32,768 for Qwen4**, set in its architecture descriptor; the other families keep 8,192. Qwen4 keeps
+  state only for tokens it has read (56,836 bytes a token plus 118 MB fixed), so a full conversation takes about 1.8 GB and a
+  short one no more than before. 33k is the longest length measured. Reading 32k tokens takes about 15 minutes at 35 tok/s.
+  - [ ] Live check on the server: `/status` shows 32,768 and a prompt over 8,192 tokens is answered.
 - [ ] At the highest effort (`xhigh`) with no thinking limit, a 3,000-token budget can run out before the answer. Goes with the
   thinking-limit default above.
 - [ ] Ask Qwen4 to edit an attached picture without naming the tool: the one try did not call it.

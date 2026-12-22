@@ -224,7 +224,8 @@ public sealed class OpenTailStingrayServerOptions
     public int NGpuLayers { get; set; } = 0;
 
     /// <summary>
-    /// Context size / max sequence length. <c>0</c> = use the model's GGUF default.
+    /// Context size / max sequence length. <c>0</c> = chosen for the model: 32,768 for Qwen4, 8,192 for the others, never more
+    /// than the model supports.
     /// Mirrors <c>--ctx-size</c>.
     /// </summary>
     public int ContextSize { get; set; } = 0;
@@ -585,6 +586,13 @@ public sealed class SamplingDefaults
     /// unlimited. Mirrors <c>--max-thinking-tokens</c>.
     /// </summary>
     public int MaxThinkingTokens { get; set; } = 0;
+
+    /// <summary>
+    /// For models that can think past the end of the reply (Qwen4): when neither the request nor
+    /// <see cref="MaxThinkingTokens"/> sets a limit, end the thinking early enough to leave part of <c>max_tokens</c> for the
+    /// answer. Default true. A request turns it off for itself with <c>max_thinking_tokens: 0</c>.
+    /// </summary>
+    public bool KeepAnswerRoom { get; set; } = true;
 
     /// <summary>
     /// Use the model file's own sampling defaults (<c>general.sampling.*</c>, as llama.cpp does) for every value above

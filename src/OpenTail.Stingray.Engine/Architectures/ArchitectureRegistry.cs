@@ -112,6 +112,13 @@ public static class ArchitectureRegistry
 
     public static bool ThinkingDefaultOff(string? architecture) => Find(architecture)?.ThinkingDefaultOff ?? false;
 
+    /// <summary>See <see cref="ArchitectureDescriptor.DefaultContextTokens"/>; 8,192 when the family sets none.</summary>
+    public static int DefaultContextTokens(string? architecture) =>
+        Find(architecture)?.DefaultContextTokens is > 0 and var tokens ? tokens : 8192;
+
+    /// <summary>See <see cref="ArchitectureDescriptor.ThinkingLeavesAnswerRoom"/>.</summary>
+    public static bool ThinkingLeavesAnswerRoom(string? architecture) => Find(architecture)?.ThinkingLeavesAnswerRoom ?? false;
+
     public static FallbackChatFormat FallbackChat(string? architecture) =>
         Find(architecture)?.FallbackChat ?? FallbackChatFormat.ChatMl;
 

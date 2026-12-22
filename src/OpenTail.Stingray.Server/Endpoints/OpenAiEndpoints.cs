@@ -290,7 +290,8 @@ public static class OpenAiEndpoints
             frequencyPenalty: req.FrequencyPenalty,
             logitBias:   logitBias,
             thinkingDisabled: !enableThinking,
-            seed:        req.Seed);
+            seed:        req.Seed,
+            keepAnswerRoom: chatTemplate.ThinkingLeavesAnswerRoom);
 
         // Tool-active agentic turn: add the model family's tool-boundary stop (Gemma 4:
         // <|tool_response>) so generation halts the instant the tool calls finish rather than

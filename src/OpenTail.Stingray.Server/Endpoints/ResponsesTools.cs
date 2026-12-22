@@ -86,7 +86,8 @@ internal static class ResponsesTools
         if (!prompt.StartsWith(canonical, StringComparison.Ordinal)) canonical = null;
 
         var sp = SamplingParamsBuilder.Build(opts, temperature: req.Temperature, topP: req.TopP, maxTokens: req.MaxOutputTokens,
-            thinkingDisabled: !enableThinking);
+            thinkingDisabled: !enableThinking,
+            keepAnswerRoom: chatTemplate.ThinkingLeavesAnswerRoom);
         using var timing = metrics.BeginServingRequest("openai.responses", engine.ModelId, ctx.RequestAborted);
 
         var text = new StringBuilder();

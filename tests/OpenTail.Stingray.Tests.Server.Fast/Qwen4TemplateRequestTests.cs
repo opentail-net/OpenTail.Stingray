@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Server.Endpoints;
 using System.Text.Json;
 
 namespace OpenTail.Stingray.Tests.Server.Fast;
@@ -197,5 +198,53 @@ public sealed class Qwen4TemplateRequestTests
         var off = new SamplingDefaults { UseModelDefaults = false };
         Assert.Null(off.ApplyModelDefaults(md));
         Assert.Equal(0, off.TopK);
+    }
+
+    /// <summary>With no limit set anywhere, Qwen4's thinking ends early enough for an answer; anything explicit wins.</summary>
+    [Theory]
+    [InlineData("/v1/chat/completions", "max_tokens", 600, 300)]
+    [InlineData("/v1/chat/completions", "max_tokens", 4000, 4000 - 1024)]
+    [InlineData("/v1/chat/completions", "max_completion_tokens", 600, 300)]
+    [InlineData("/v1/messages", "max_tokens", 600, 300)]
+    [InlineData("/v1/responses", "max_output_tokens", 600, 300)]
+    public async Task ThinkingLeavesRoomForTheAnswer_OnEveryRoute(string route, string lengthField, int length, int expected)
+    {
+        var (client, fake, factory) = Host();
+        using var _ = factory;
+        var body = new Dictionary<string, object?> { ["model"] = "test-model", [lengthField] = length };
+        if (route == "/v1/responses") body["input"] = "Hi";
+        else body["messages"] = new object[] { new { role = "user", content = "Hi" } };
+
+        var response = await client.PostAsJsonAsync(route, body);
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.Equal(length, fake.LastSamplingParams!.MaxNewTokens);
+        Assert.Equal(expected, fake.LastSamplingParams!.MaxThinkingTokens);
+    }
+
+    [Theory]
+    [InlineData("max_thinking_tokens", 40, 40)]
+    [InlineData("max_thinking_tokens", 0, 0)]       // asked for: no limit
+    [InlineData("enable_thinking", false, 0)]
+    public async Task ThinkingLimit_WhatTheRequestSaysWins(string field, object value, int expected)
+    {
+        var (client, fake, factory) = Host();
+        using var _ = factory;
+        await client.PostAsJsonAsync("/v1/chat/completions",
+            Body(new object[] { new { role = "user", content = "Hi" } }, ("max_tokens", 600), (field, value)));
+        Assert.Equal(expected, fake.LastSamplingParams!.MaxThinkingTokens);
+    }
+
+    [Theory]
+    [InlineData(true, 0, 256)]      // the server's own reply length, 512
+    [InlineData(true, 50, 50)]
+    [InlineData(false, 0, 0)]
+    public void ThinkingLimit_TheOperatorsSettingWinsOverTheDefault(bool keepRoom, int configured, int expected)
+    {
+        var options = new OpenTailStingrayServerOptions();
+        options.Sampling.KeepAnswerRoom = keepRoom;
+        options.Sampling.MaxThinkingTokens = configured;
+        Assert.Equal(expected, SamplingParamsBuilder.Build(options, keepAnswerRoom: true).MaxThinkingTokens);
+        Assert.Equal(configured, SamplingParamsBuilder.Build(options).MaxThinkingTokens); // another model family
     }
 }

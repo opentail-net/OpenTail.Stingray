@@ -87,6 +87,18 @@ public sealed class ArchitectureDescriptor
     /// <summary>Reasoning stays off unless a request opts in (e.g. Gemma 4).</summary>
     public bool ThinkingDefaultOff { get; init; }
 
+    /// <summary>
+    /// The family can think for longer than the whole reply allows. The server then ends the thinking early enough to leave room
+    /// for an answer, unless the request or the operator sets a limit.
+    /// </summary>
+    public bool ThinkingLeavesAnswerRoom { get; init; }
+
+    /// <summary>
+    /// Context size when nobody asks for one (balanced and quality goals); 0 = the planner's 8,192. For families whose context
+    /// takes memory only as it fills.
+    /// </summary>
+    public int DefaultContextTokens { get; init; }
+
     /// <summary>Retains whole sequence states (recurrent state and KV together), so a retained prefix is about 100 MB rather than
     /// a few hundred KB. The automatic prefix-cache budget is then derived from host memory, not the 256 MiB default (plan 7.5).</summary>
     public bool RetainsWholeSequenceStates { get; init; }

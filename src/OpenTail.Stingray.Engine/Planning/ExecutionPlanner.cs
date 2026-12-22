@@ -42,7 +42,8 @@ public static class ExecutionPlanner
 
         // 2. Context Size Selection
         int ctxSize = ResolveContextSize(
-            model.PlanningFacts, resolvedGoal, request.PinnedContextSize, decisions, warnings);
+            model.PlanningFacts, ArchitectureRegistry.DefaultContextTokens(model.Semantics.Architecture), resolvedGoal,
+            request.PinnedContextSize, decisions, warnings);
 
         // 3. KV DType Selection
         DType kvDtype = ResolveKvDtype(
@@ -578,6 +579,7 @@ public static class ExecutionPlanner
 
     private static int ResolveContextSize(
         ModelPlanningFacts hp,
+        int familyDefault,
         string goal,
         int? pinContextSize,
         ImmutableArray<ExecutionPlanDecisionDetail>.Builder decisions,
@@ -599,8 +601,7 @@ public static class ExecutionPlanner
             "long-context" => hp.ContextLength,
             "low-memory" => Math.Min(2048, hp.ContextLength),
             "throughput" => Math.Min(4096, hp.ContextLength),
-            "quality" => Math.Min(8192, hp.ContextLength),
-            _ => Math.Min(8192, hp.ContextLength)
+            _ => Math.Min(familyDefault, hp.ContextLength)
         };
 
         decisions.Add(new("CONTEXT_SIZE", ctx.ToString(), $"Context size selected based on '{goal}' goal.", "auto_planner"));

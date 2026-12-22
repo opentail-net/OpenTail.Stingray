@@ -30,7 +30,9 @@ diffusion pipelines themselves, and the CLI.
     only. Found while fixing: a first token that failed left its request on no list, so it was never answered, and
     `AllowedChoices = [""]` was enough to stop the engine. Tests: `ContinuousBatchingFailureTests` (3) and
     `Health_And_Status_ReportAFailedEngine`; the three engine tests fail with the fix switched off.
-  - [ ] Still open: a failed engine does not restart itself; the model has to be loaded again.
+  - [x] Decided 2026-12-22 (AFK): a failed engine does not restart itself. After a step that threw, the caches and scratch shared by
+    the requests are in an unknown state, and going on could give wrong answers that nobody notices. The server says 503
+    `"failed"`, so a person or a supervisor restarts it.
 
 ## Should fix
 
@@ -65,6 +67,15 @@ diffusion pipelines themselves, and the CLI.
   by Qwen4), `PackedSgemmF32`, `Q8_0BatchedLinear`, `RepackedGemm`, `BlockwiseQuant`, `SkipLayerNorm`, parts of `SimdKernels`, and
   the encoders. Some are deliberate (`ParallelForUncapped`), and `MmapPrefault` waits on the disk, so do not change them in bulk.
   Fix: go through them one by one and time each on the path that uses it, because a cap can also slow a loop down.
+  **Sites listed 2026-12-22 (by reading; nothing timed).** The cap is `SimdKernels.ParallelOpts`; a plain `Parallel.For` ignores it and
+  the spin pool as well. In this order:
+  - [ ] `GdnKernels.cs:825` (`GdnStepFast`): Qwen4, every token, every GDN layer.
+  - [ ] `GdnKernels.cs:850` (`GdnRecurrenceChunk`): Qwen4 prompt reading and draft checking, every GDN layer.
+  - [ ] `SimdKernels.cs:653` and `:794`: preparing batched matrix products, other text models.
+  - [ ] `ForwardPass.Attention.cs:1141` and `:1189`: attention at decode in other text models (`ParallelForUncapped`).
+  - [ ] `PackedSgemmF32.cs:109`: audio, vision, diffusion and encoders; time each user, one change moves all of them.
+  - Corrections to the examples above: Qwen4 does not use `PackedSgemmF32`, and `Q8_0BatchedLinear` serves audio only. Audio (about 325
+    loops) and vision (83) apply no cap at all; diffusion has its own (`DiffusionParallel`). `CpuSgemm` is deliberate: it was measured.
 
 ## Notes
 

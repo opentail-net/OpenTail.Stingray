@@ -88,6 +88,9 @@ public sealed class ChatTemplateRenderer
     /// </summary>
     public bool ModelDefaultsThinkingOff => ArchitectureRegistry.ThinkingDefaultOff(_architecture);
 
+    /// <summary>True when this model's thinking is limited by default so that an answer still fits (Qwen4).</summary>
+    internal bool ThinkingLeavesAnswerRoom => ArchitectureRegistry.ThinkingLeavesAnswerRoom(_architecture);
+
     /// <summary>Compiled Jinja template, if the loaded model shipped one.</summary>
     public JinjaChatTemplate? JinjaTemplate => _template;
 

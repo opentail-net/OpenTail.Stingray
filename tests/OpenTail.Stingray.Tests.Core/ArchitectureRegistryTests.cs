@@ -30,6 +30,18 @@ public sealed class ArchitectureRegistryTests
     public void ThinkingDefaultOff_MatchesLegacyBehaviour(string arch, bool expected) =>
         Assert.Equal(expected, ArchitectureRegistry.ThinkingDefaultOff(arch));
 
+    /// <summary>Qwen4's context takes memory only as it fills, so its default is larger; the other families keep 8,192.</summary>
+    [Theory]
+    [InlineData("qwen4exp", 32_768, true)]
+    [InlineData("llama", 8192, false)]
+    [InlineData("not-a-family", 8192, false)]
+    [InlineData(null, 8192, false)]
+    public void Qwen4_HasItsOwnContextAndThinkingDefaults(string? arch, int context, bool leavesAnswerRoom)
+    {
+        Assert.Equal(context, ArchitectureRegistry.DefaultContextTokens(arch));
+        Assert.Equal(leavesAnswerRoom, ArchitectureRegistry.ThinkingLeavesAnswerRoom(arch));
+    }
+
     [Theory]
     [InlineData("llama", FallbackChatFormat.Llama3)]
     [InlineData("llama4", FallbackChatFormat.Llama4)]

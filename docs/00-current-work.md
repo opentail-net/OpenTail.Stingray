@@ -15,7 +15,7 @@ and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-
 
 | Tier | What belongs here | Items |
 |---|---|---|
-| **1. Now** | Anything that can hang, lose data or give a wrong answer | [Code review findings](1-correctness/2026-12-22-code-review-findings.md): R6 (needs timing runs) and the restart part of R1 are open; the rest is done |
+| **1. Now** | Anything that can hang, lose data or give a wrong answer | [Code review findings](1-correctness/2026-12-22-code-review-findings.md): R6 (needs timing runs) is open; the rest is done |
 | **2. Finish Qwen4** | What a user of the chat model notices | [Levers plan](4-performance/2026-12-11-qwen4-remaining-levers-plan.md): the default thinking limit (drafts work with one since 2026-12-22), the default context size (K), the chat image model, live checks (J), one fresh comparison with llama.cpp |
 | **3. Spread the gains** | Gains already proven on Qwen4 | [Lessons plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md) |
 | **4. Text to speech** | Any TTS work: quality, speed and new voices or engines | [Qwen4 with a voice](3-product-and-runtime/2026-12-22-qwen4-voice-plan.md) (heard sooner, sharing the processor, a steady voice); [Bark](3-product-and-runtime/2026-12-18-bark-tts-plan.md) (text over 256 tokens, the Q8 default, open findings); CosyVoice3 step count (item 10 below); new engines from the [uncovered TTS list](reference/tts-uncovered-candidates.md) and the [port wave](2-coverage/2026-11-28-llama-cpp-port-wave-plan.md) (18 to 21). TTS on a graphics card stays under Waiting ([checklist](4-performance/audio/080-tts-asr-gpu-residency-checklist.md)) |
@@ -247,7 +247,7 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
   - **Changes this iteration:** `StageCapture.Record` calls (no-ops unless capture is enabled) in `HybridForwardPass.CpuLayer`/`CpuMoeFfn` and in `ForwardPass.Moe.cs` (router only). Default behaviour is unchanged: the Fast forward-pass suite gives 1219 total, 0 failed, 16 skipped; the logits figures above reproduce for the all-CPU and forced-CPU variants.
 - **Next step:** symptom 2 is done (above). Symptom 1 stays open: it comes from mixing the GPU and CPU expert paths, which is owner decision (h), recorded there with this evidence. Possible follow-up for the one-token case: tap Q and K after RoPE to see whether the case-2 `attn_out` gap is in the cache or in Q/K.
 
-##### A34. Fix the findings of the 2026-12-22 code review (R6 and a restart after R1 open)
+##### A34. Fix the findings of the 2026-12-22 code review (R6 open)
 
 - [ ] [The list](1-correctness/2026-12-22-code-review-findings.md) has one must-fix: after a failed decode step the server accepts requests it
   never answers while `/health` says "ok" (R1). Start there.

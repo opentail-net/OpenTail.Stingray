@@ -24,9 +24,14 @@ internal static class SamplingParamsBuilder
         IReadOnlyDictionary<int, float>? logitBias = null,
         bool   thinkingDisabled = false,
         IReadOnlyList<string>? allowedChoices = null,
-        int?   seed         = null)
+        int?   seed         = null,
+        bool   keepAnswerRoom = false)
     {
         var d = options.Sampling;
+        int newTokens = maxTokens ?? d.MaxNewTokens;
+        int thinkingLimit = maxThinking ?? d.MaxThinkingTokens;
+        if (keepAnswerRoom && d.KeepAnswerRoom && maxThinking is null && thinkingLimit == 0 && !thinkingDisabled)
+            thinkingLimit = ThinkingLimitFor(newTokens);
 
         return new SamplingParams
         {
@@ -37,8 +42,8 @@ internal static class SamplingParamsBuilder
             RepetitionPenalty = repPenalty  ?? d.RepetitionPenalty,
             PresencePenalty   = presencePenalty ?? 0f,
             FrequencyPenalty  = frequencyPenalty ?? 0f,
-            MaxNewTokens      = maxTokens   ?? d.MaxNewTokens,
-            MaxThinkingTokens = maxThinking ?? d.MaxThinkingTokens,
+            MaxNewTokens      = newTokens,
+            MaxThinkingTokens = thinkingLimit,
             LogitBias         = logitBias,
             AllowedChoices    = allowedChoices,
             Seed              = seed,
@@ -53,6 +58,13 @@ internal static class SamplingParamsBuilder
             SpecDraftPMin     = options.SpecDraftPMin,
         };
     }
+
+    /// <summary>Most room kept for the answer; a long reply can spend the rest on thinking.</summary>
+    internal const int MaxAnswerRoom = 1024;
+
+    /// <summary>The thinking limit that leaves half of the reply, at most <see cref="MaxAnswerRoom"/> tokens, for the answer.</summary>
+    internal static int ThinkingLimitFor(int maxNewTokens) =>
+        Math.Max(1, maxNewTokens - Math.Min(maxNewTokens / 2, MaxAnswerRoom));
 
     private static SpecType MapSpecType(ServerSpecType s) => s switch
     {

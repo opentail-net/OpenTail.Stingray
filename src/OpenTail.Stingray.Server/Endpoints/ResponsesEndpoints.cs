@@ -146,7 +146,8 @@ public static class ResponsesEndpoints
             temperature: req.Temperature,
             topP:        req.TopP,
             maxTokens:   req.MaxOutputTokens,
-            thinkingDisabled: !enableThinking);
+            thinkingDisabled: !enableThinking,
+            keepAnswerRoom: chatTemplate.ThinkingLeavesAnswerRoom);
 
         var (schemaOk, schemaConstraint) = await ResponsesStructuredOutput.TryBuildAsync(ctx, req, chatTemplate);
         if (!schemaOk) return;

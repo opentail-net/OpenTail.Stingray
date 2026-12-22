@@ -234,7 +234,8 @@ public static class AnthropicEndpoints
             topK:        req.TopK,
             maxTokens:   req.MaxTokens,
             maxThinking: req.Thinking?.BudgetTokens,
-            thinkingDisabled: !enableThinking);
+            thinkingDisabled: !enableThinking,
+            keepAnswerRoom: chatTemplate.ThinkingLeavesAnswerRoom);
 
         // Tool-active turn: add the model family's tool-boundary stop (Gemma 4: <|tool_response>)
         // so generation halts when the tool calls finish instead of running on. Additive — keeps
