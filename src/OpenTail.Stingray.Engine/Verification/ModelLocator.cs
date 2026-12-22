@@ -12,6 +12,22 @@ public static class ModelLocator
     private static readonly string[] s_driveRootFolders = ["_models", "_other_models", "models"];
 
     /// <summary>
+    /// Group folder inside <c>_models</c> that is searched as a root of its own, so image and video packages kept together in it keep their full
+    /// folder depth (<c>_models\diffusion\flux2-klein-4b\text_encoder\*.safetensors</c>).
+    /// </summary>
+    private const string DiffusionGroupFolder = "diffusion";
+
+    /// <summary>The conventional model folders under one drive root, in search order. They may not exist.</summary>
+    internal static IEnumerable<string> ConventionalFolders(string driveRoot)
+    {
+        foreach (var folder in s_driveRootFolders)
+        {
+            yield return Path.Combine(driveRoot, folder);
+            if (folder == "_models") yield return Path.Combine(driveRoot, folder, DiffusionGroupFolder);
+        }
+    }
+
+    /// <summary>
     /// Existing directories to search, in priority order: <c>STINGRAY_MODEL_DIRS</c> entries, then <c>models</c> and <c>models/_models</c>
     /// under the working directory and the test binary directory and their ancestors (up to 8 levels), then the conventional folders at
     /// the root of each fixed or removable drive. Only directories that exist are returned.
@@ -54,8 +70,8 @@ public static class ModelLocator
                 bool ready;
                 try { ready = drive.IsReady; } catch { ready = false; }
                 if (!ready) continue;
-                foreach (var folder in s_driveRootFolders)
-                    Add(Path.Combine(drive.RootDirectory.FullName, folder));
+                foreach (var folder in ConventionalFolders(drive.RootDirectory.FullName))
+                    Add(folder);
             }
         }
         catch { /* drive enumeration unavailable on this platform: the other roots still apply */ }
