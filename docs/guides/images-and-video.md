@@ -65,4 +65,6 @@ To integrate text-to-image generation directly into a .NET application, see the 
 
 ## Over HTTP
 
-The HTTP image routes (`POST /v1/images/generations` and `/v1/images/edits`) are **not implemented**: they answer `501` and point here. Generate images with `stingray image` or from .NET with the diffusion pipelines above. (Until 2026-11-01 they returned a placeholder gradient with a 200; that was removed because it was not a generated image.) There is no `/v1/images/variations` route.
+Set `STINGRAY_IMAGE_MODEL` to a checkpoint (SDXL, SDXL-Turbo, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B) and the server draws pictures with
+`POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint only. Without that setting both routes
+answer `501`. There is no `/v1/images/variations` route. Which model suits what: [Qwen4 guide](../models/qwen4.md).
