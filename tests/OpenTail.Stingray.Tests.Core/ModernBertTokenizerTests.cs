@@ -10,7 +10,7 @@ namespace OpenTail.Stingray.Tests.Core;
 /// </summary>
 public sealed class ModernBertTokenizerTests
 {
-    private static readonly string DefaultGguf = @"H:\_models\gte-reranker-modernbert\gte-reranker-modernbert-base-f16.gguf";
+    private static readonly string DefaultGguf = @"H:\_models\embed\gte-reranker-modernbert\gte-reranker-modernbert-base-f16.gguf";
 
     private static string GgufPath => Environment.GetEnvironmentVariable("STINGRAY_MODERNBERT_GGUF") ?? DefaultGguf;
 

@@ -15,7 +15,7 @@ public sealed class FlintDescriptorTests
     private const int NumLayers = 49;
 
     private static string SlicePath => Environment.GetEnvironmentVariable("STINGRAY_FLINT_SLICE")
-        ?? @"H:\_models\flint-slice-l6-e32\flint-slice-l6-e32.gguf";
+        ?? @"H:\_models\llm\flint-slice-l6-e32\flint-slice-l6-e32.gguf";
 
     [Fact]
     public void Descriptor_IsNotAdmitted_CpuOnly_NeoxRope()

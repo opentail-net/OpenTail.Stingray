@@ -31,7 +31,7 @@ Rule 14 applies: a family stays refused until a real checkpoint, an independent 
 | `laguna` (top group) | NotAdmitted | deleted 2026-12-22 (owner), download again to resume; was `E:\_models\llm\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | re-checked 2026-11-29 on the pinned 36d818e16: the short prompt Exact 16/16; the 32-token continuation of the 157-token Harwick passage DIVERGES (30/32, confident at position 23). Batched prefill and stepwise decode agree on that prompt, so the open question is the decode path at context about 180 | more prompts, a prompt beyond the 512-token window, YaRN beyond 8192, timed runs, STATUS row (owner decision) |
 | `nemotron_h_moe` (top group) | NotAdmitted | `E:\_models\llm\nemotron-3.5-lightning-30b-a3b` (Q4_0) | 17.60 GB | Exact on the default, second and long cases (2026-11-25; re-run 2026-11-27) | rule-7 performance and DRY passes (open); STATUS row and descriptor flip (owner decision; the plan says "AFK: not done") |
 | `diffusion-gemma` | NotAdmitted | `E:\_models\llm\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | its own port plan | a diffusion LM, a separate runtime |
-| `flint` | NotAdmitted | `H:\_models\flint-slice-l6-e32` (3.52 GB); `J:\_models\flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | — | **Owner decision (NearTie) pending. Do not act.** |
+| `flint` | NotAdmitted | `H:\_models\llm\flint-slice-l6-e32` (3.52 GB); `J:\_models\flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | — | **Owner decision (NearTie) pending. Do not act.** |
 
 Descriptor status is the source for "NotAdmitted". The family plans are the source for the golden states, and the plans' own status lines were read on 2026-11-29; no new golden was run for this table.
 
@@ -154,7 +154,7 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 
 **1. `mellum` (JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF, revision `42f68c5f5397`)**
 - **Scout (`stingray scout -r ... -f Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf --budget 40G -c 4096`, GGUF index only):** the header reads as `general.architecture = mellum`, 47 metadata keys, 339 tensors, licence Apache-2.0. Hypothesis, not proof: structurally identical to the admitted `qwen3moe` (15 of 15 tensor patterns shared, 0 differences), with per-head RMS norm on Q and K. Not registered, so `ModelCompatibility` refuses it. The working set is unknown because the architecture has no state layout yet, so execution is blocked. Static inspection passed.
-- **Checkpoint:** not on any local drive before this tick. Downloaded to `H:\_models\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf` (7.52 GiB) at the scouted revision. The download was in progress at the time of writing. H: had 15 GB free before it, so about 7 GB remain.
+- **Checkpoint:** not on any local drive before this tick. Downloaded to `H:\_models\llm\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf` (7.52 GiB) at the scouted revision. The download was in progress at the time of writing. H: had 15 GB free before it, so about 7 GB remain.
 - **Next:** finish the download, then `stingray hash` to pin the SHA-256 (the scout reports `ecc4d5b8…` for the Hugging Face copy). A golden needs the newer llama.cpp oracle at `36d818e16`. The b10306 oracle does not list `mellum`, so the build (wave-plan item 12) is needed first. Only then `capture-golden` and `admit-arch`, and the admission rule applies. A port is not started until the golden shows whether `mellum` can share the `qwen3moe` code path.
 
 **2–5. `qwen3vlmoe`, `clover_moe`, `kimi-linear`, `clef`.** No checkpoint on any local drive. The files named `Qwen3VL-2B` and `kimi-vl-a3b` on F: are different models from these picks, so they do not count. Not scouted yet; they follow `mellum` in order.
@@ -173,7 +173,7 @@ Scout is advisory (CLAUDE.md rule 15): its structural matches are hypotheses. Ev
 
 ### F.3 `mellum`: checkpoint pinned, oracle rebuilt (loop tick 3, 2026-12-02)
 
-- **Checkpoint pinned.** `H:\_models\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf`, 8,071,295,264 bytes. SHA-256 `ecc4d5b8107fc219e23c494b2d107552137637b6c6002ee713e0ba8af7fa2755`, the same value scout read from the Hugging Face index at revision `42f68c5f`.
+- **Checkpoint pinned.** `H:\_models\llm\mellum2.1-12b-thinking\Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf`, 8,071,295,264 bytes. SHA-256 `ecc4d5b8107fc219e23c494b2d107552137637b6c6002ee713e0ba8af7fa2755`, the same value scout read from the Hugging Face index at revision `42f68c5f`.
 - **Why the first oracle build failed.** C: was at 0 bytes free while the build ran, so the MSVC compiler could not write its temporary files (`MSB6003`, a "could not find a part of path" error during the compiler test). Once the owner freed space, C: had about 16 GB free. The build directory was reconfigured with the same generator and no platform flag, and the build of `llama-cli`, `llama-tokenize` and `llama-perplexity` at `36d818e16` was restarted in the background (log in the scratchpad as `build_llama_oracle2.log`).
 - **Disk.** The mellum checkpoint is on H: (about 6.8 GB free after it). The oracle build is in the repo's build directory on C:. Nothing was deleted.
 

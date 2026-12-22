@@ -9,7 +9,7 @@ namespace OpenTail.Stingray.Tests.Embeddings;
 /// The <c>modern-bert</c> embedding route against llama-server 36d818e16 <c>/v1/embeddings</c> with <c>--embedding --pooling mean</c> on the
 /// gte-reranker-modernbert F16 GGUF (plan "Embedding route", steps 11 to 13). The fixture <c>Fixtures/modernbert-embedding-llama.json</c>
 /// holds the framed ids and the unit-norm vectors for three inputs. The weights are looked up at <c>STINGRAY_MODERNBERT_GGUF</c> or
-/// <c>H:\_models\gte-reranker-modernbert</c>; without them the weight tests skip visibly. <see cref="Frame_EqualsTheReferenceInput"/> needs
+/// <c>H:\_models\embed\gte-reranker-modernbert</c>; without them the weight tests skip visibly. <see cref="Frame_EqualsTheReferenceInput"/> needs
 /// no weights.
 /// </summary>
 public sealed class ModernBertEmbeddingGoldenTests
@@ -26,7 +26,7 @@ public sealed class ModernBertEmbeddingGoldenTests
     {
         string? env = Environment.GetEnvironmentVariable("STINGRAY_MODERNBERT_GGUF");
         if (env is { Length: > 0 } && File.Exists(env)) return env;
-        const string local = @"H:\_models\gte-reranker-modernbert\gte-reranker-modernbert-base-f16.gguf";
+        const string local = @"H:\_models\embed\gte-reranker-modernbert\gte-reranker-modernbert-base-f16.gguf";
         return File.Exists(local) ? local : null;
     }
 

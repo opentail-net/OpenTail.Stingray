@@ -74,7 +74,7 @@ public sealed class FlintPreTokenizerTests
 /// </summary>
 public sealed class FlintSliceTokenizerTests
 {
-    private static readonly string DefaultSlice = @"H:\_models\flint-slice-l6-e32\flint-slice-l6-e32.gguf";
+    private static readonly string DefaultSlice = @"H:\_models\llm\flint-slice-l6-e32\flint-slice-l6-e32.gguf";
 
     [Fact]
     public void ProbePrompt_IdsEqualTheReference()
