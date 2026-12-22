@@ -67,6 +67,12 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
+        if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
+        {
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            return 1;
+        }
+
         if (IsFlux2(modelPath))
             return RunFlux2(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage(modelPath))
@@ -86,6 +92,16 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsStableDiffusion(modelPath))
             return RunStableDiffusion(s, modelPath, deviceIndex, deviceNone);
         return RunFlux(s, modelPath, deviceIndex, deviceNone);
+    }
+
+    /// <summary>Whether the family that <see cref="RunNative"/> picks for this file, in the same order, starts from <c>--init-image</c>.</summary>
+    internal static bool ReadsInitImage(string modelPath)
+    {
+        if (IsFlux2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
+        if (IsSdxl(modelPath)) return true;
+        if (IsWan(modelPath)) return false;
+        if (IsHunyuanVideo(modelPath)) return true;
+        return !IsLtxVideo(modelPath) && IsStableDiffusion(modelPath);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────

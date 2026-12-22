@@ -32,6 +32,19 @@ public sealed class InitImageTests : IDisposable
         finally { Console.SetOut(originalOut); Console.SetError(originalErr); }
     }
 
+    [Theory]
+    [InlineData("v1-5-pruned-emaonly.safetensors", true)]
+    [InlineData("sd_xl_turbo_1.0.safetensors", true)]
+    [InlineData("flux1-schnell-Q4_K_S.gguf", false)]
+    [InlineData("z-image-turbo-Q4_K.gguf", false)]
+    [InlineData("flux-2-klein-4b.safetensors", false)]
+    public void OnlyFamiliesThatStartFromAPicture_TakeTheOption(string file, bool reads)
+    {
+        string path = Path.Combine(_tmp, file);
+        File.WriteAllBytes(path, new byte[16]);
+        Assert.Equal(reads, ImageCommand.ReadsInitImage(path));
+    }
+
     [Fact]
     public void NoOption_IsNoPicture()
     {
