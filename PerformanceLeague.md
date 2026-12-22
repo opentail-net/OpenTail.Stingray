@@ -134,6 +134,7 @@ Ratio = C# ÷ llama.cpp. Each row is the newest C# measurement for its key. **Sa
 | DeepSeek-V2-Lite-Chat Q8_0 | decode, 502 tok prompt, 24 tok gen | 13.6 | 2026-09-11 | 14.83 | 2026-09-11 | **0.92x** |
 | DeepSeek-V2-Lite-Chat Q8_0 | decode, 502 tok prompt (2026-10-11 recheck) | 11.7 | 2026-10-11 | 14.83 | 2026-09-11 | 0.79x (cross-date) |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 620 tok (final run, quiet machine; was 47.4-47.7 before the QSA selection fix) | 52.4-53.3 | 2026-12-11 | 59.45 ± 0.21 (pp620, same session) | 2026-12-11 | 0.88-0.90x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`) | prefill, 492 tok, Q4_K product for four inputs (3 alternating rounds; 48.6-49.7 before, same day) | 51.6-52.1 | 2026-12-22 | not measured in this session | | |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 141 tok (final run) | 42.1-42.6 | 2026-12-11 | 58.88 ± 0.67 (pp141, same session) | 2026-12-11 | 0.72x |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode, short prompt, 128-200 tok (final run); MTP 1 draft (`--spec-type mtp`, chunk-path verify): 10.3, identical text | 9.7-10.0 | 2026-12-11 | 10.82 ± 0.03 (tg128, same session) | 2026-12-11 | 0.90-0.92x (MTP 0.95x) |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 8,200 tok needle prompt (final run) | 51.0 | 2026-12-11 | 52.6 (llama-server, same session) | 2026-12-11 | 0.97x |

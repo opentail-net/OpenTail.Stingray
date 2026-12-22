@@ -1072,6 +1072,13 @@ public sealed unsafe class SimdKernelsQ8KSTests
                     Assert.Equal(BitConverter.SingleToInt32Bits(ref1), BitConverter.SingleToInt32Bits(v1));
                     Assert.Equal(BitConverter.SingleToInt32Bits(ref2), BitConverter.SingleToInt32Bits(v2));
                     Assert.Equal(BitConverter.SingleToInt32Bits(ref3), BitConverter.SingleToInt32Bits(v3));
+
+                    // Eight inputs, in an order that shows a value landing in the wrong place.
+                    SimdKernels.DotQ4K_Q8KS_8In(rowP, sp3, sp1, sp0, sp2, sp2, sp3, sp1, sp0, cols,
+                        out float w0, out float w1, out float w2, out float w3, out float w4, out float w5, out float w6, out float w7);
+                    Assert.Equal(
+                        new[] { ref3, ref1, ref0, ref2, ref2, ref3, ref1, ref0 }.Select(BitConverter.SingleToInt32Bits),
+                        new[] { w0, w1, w2, w3, w4, w5, w6, w7 }.Select(BitConverter.SingleToInt32Bits));
                 }
             }
         }

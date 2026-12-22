@@ -44,4 +44,6 @@ Only one job is timed at a time.
     it the output projection), hyper-connection mixes 14%. All of these already run many tokens per pass. An expert sees about 17 tokens of such a
     prompt, below the 24 from which the float product pays.
   - The first prompt after a start took 49 s, 39 s of it in the experts: the 35 GB file was still being read from its SATA drive.
+  - Done: the Q4_K product for four inputs, same bits, 31 to 42 GMAC/s on one core and about 200 to 260 on 16 threads. The experts take 11% less time and
+    the prompt goes from 48.6-49.7 to 51.6-52.1 tokens/s (three alternating rounds). The same rewrite of the Q8_0 product gained 1 to 7% and changed bits: dropped.
 - [ ] 6. One kernel in place of the copies in Audio and Diffusion, if it costs no speed.
