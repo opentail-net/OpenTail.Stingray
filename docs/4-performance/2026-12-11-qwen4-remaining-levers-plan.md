@@ -334,6 +334,52 @@ Then compare sampled batching against plain sampling on fixed prompts, checking 
 acceptance. For long prompts vary answer lengths across the estimated replay break-even and compare
 cold versus resumed requests. Keep compact attention opt-in until several long texts have quality checks.
 
+### B17–B18. Drafting for sampled requests, and one verify block for several requests (plan, 2026-12-22)
+
+Owner, 2026-12-22: finish everything left on Qwen4, parallel speed included.
+
+- [x] **B17. Sampled requests draft in the batching engine.** `MtpDecoder` runs one sampled verify block per scheduler turn with
+  the rule of the single-request path (accept with min(1, p/q), otherwise draw from the residual). Every other exclusion of B14 stays.
+  Check: distribution test on the fake pass, mutation-checked; then a timed pair on the real model.
+- [x] **B18. One verify block for several requests.** Why: the 2026-12-19 prototype ran two shared one-token steps, so every layer's
+  weights were still read twice. The measured cost of a block is about 136 to 142 ms for 2 tokens and 196 ms for 4 (B3), so two
+  requests of 2 tokens should cost about 196 ms in one block against about 280 ms in two. That is an expectation, not a result.
+  - [x] `PrefillChunkLayerMajor` takes segments (sequence state, first position, token range, rollback copies). HC mixes, input
+    and output projections, experts and the output matrix run over all tokens. PLE, the GDN convolution and recurrence, QSA and the
+    MTP history run per segment. One segment must behave exactly as today.
+  - [x] Rollback copies, block start and block tokens are held per segment, since each request rolls back by itself.
+  - [x] `MtpDecoder.DecodeBatched` is split into "draft" and "commit" around the verify, used by the single and the shared path, so
+    there is one acceptance rule.
+  - [x] The scheduler drafts for each request, verifies all blocks together, then commits each. A request without drafts takes part
+    with one token. Cap the total tokens per block at `MaxBatchVerifyTokens`; a long copy block runs alone.
+  - [x] Prompts that arrive together (`PrefillPackedMulti`) use the same segments.
+  - Contracts: `IBatchedForwardPass` results per sequence stay bit-identical to running it alone; a cancelled or failing request
+    must not disturb the others; no state may be left bound to `_seq` or the draft window after an exception.
+  - Check: bitwise logits against the separate path for 2 to 4 requests with unequal block lengths and partial rejections; equal
+    answer hashes; then `run-gdn-comparison.py --speculative`, old and new builds interleaved, against tuned llama.cpp
+    (2026-12-19: 12.3 s against 8.4 s). Kept only if it is faster.
+
+**Result, 2026-12-22.** Two simultaneous requests (52 and 59 prompt tokens, 64 written each), `run-gdn-comparison.py --speculative
+--blocks-ab`, Ryzen 7 5700G, 12 threads. Order: separate, blocks, blocks, separate, llama.cpp. All Stingray answers have the same hash.
+
+| Server | Round wall times | Median |
+|---|---|---|
+| One block per request, first launch (not counted: model still loading from disk) | 24.676, 14.018 s | |
+| Shared block, two launches | 10.410, 10.107, 10.568, 10.283 s | 10.35 s |
+| One block per request, second launch | 13.392, 12.720 s | 13.06 s |
+| llama.cpp, tuned speculation | 8.563, 8.714, 8.521 s | 8.56 s |
+
+So about 21% less time than before on the one clean old-form launch, and about 21% more than llama.cpp (2026-12-19: 46% more).
+On by default; `STINGRAY_Q4E_SHARE_GDN=2` gives the form before it. Sampled requests (temperature 0.7, fixed seeds,
+`sampled-parallel.py`): 11.49 and 10.61 s with drafting, 11.79 and 11.96 s without, one launch each; with drafting, the texts are the same
+alone and in parallel. Blocks of up to 24 tokens are shared; a longer copy runs by itself.
+
+Tests: `Qwen4ExpSharedBlockTests` (greedy with long copies, sampled with rollbacks, and plain requests together: tokens, prefill logits
+and the logits after 14 steps are bit-identical to each alone), 23 existing batching, rollback and prefix tests, and
+`MtpDecoderBatchVerifyTests` (the sampled distribution test fails when the residual draw is replaced by a fresh one).
+
+Not measured: three or four requests over HTTP, long contexts, first-token latency.
+
 ## C. Long-context decode
 
 - [x] C1 Decode pool scoring split across threads above 2,048 pools (`BuildQsaSelection(parallelScores)`).

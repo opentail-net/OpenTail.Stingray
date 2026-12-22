@@ -787,13 +787,35 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 // This adapter already visits each sequence separately. Give each eligible
                 // one a single verify block per turn, sharing the same rollback scratch.
                 logitsBatch = new float[n][];
-                for (int i = 0; i < n; i++)
+                bool together = n >= 2 && qwen.CanStepTogether;
+                if (together)
+                {
+                    // Each request drafts, one pass verifies all of them, each accepts and rolls back by itself.
+                    var step = new Qwen4ExpBatchedForwardPass.StepRequest[n];
+                    for (int i = 0; i < n; i++)
+                    {
+                        var s = active[i];
+                        int limit = Math.Min(s.Sp.MaxNewTokens - s.TokenCount + 1, _fwd.MaxSeqLen - s.Position - 1);
+                        step[i] = new()
+                        {
+                            Cache = s.Cache, Token = s.CurrentToken, Position = s.Position, Limit = limit,
+                            Decoder = limit >= 2 ? s.Drafts : null, Stops = s.StopIds, Accepted = s.Accepted ??= [], Sampling = s.Sp, Rng = s.Rng,
+                        };
+                    }
+                    qwen.StepTogether(step);
+                    for (int i = 0; i < n; i++)
+                    {
+                        active[i].VerifiedNext = step[i].Next;
+                        logitsBatch[i] = step[i].Logits!;
+                    }
+                }
+                for (int i = 0; i < n && !together; i++)
                 {
                     var s = active[i];
                     int limit = Math.Min(s.Sp.MaxNewTokens - s.TokenCount + 1, _fwd.MaxSeqLen - s.Position - 1);
                     if (s.Drafts is { } drafts && limit >= 2)
                     {
-                        s.VerifiedNext = qwen.VerifyBlock(s.Cache, drafts, s.CurrentToken, limit, s.StopIds, s.Accepted ??= []);
+                        s.VerifiedNext = qwen.VerifyBlock(s.Cache, drafts, s.CurrentToken, limit, s.StopIds, s.Accepted ??= [], s.Sp, s.Rng);
                     }
                     else
                     {
@@ -830,7 +852,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 if (seq.VerifiedNext is int prediction)
                 {
                     seq.VerifiedNext = null;
-                    // Only unconstrained greedy requests enter here. The decoder excluded
+                    // Only unconstrained requests with drafts enter here (greedy or sampled). The decoder excluded
                     // stop tokens and rolled back all rejected positions before returning.
                     if (!seq.Ct.IsCancellationRequested)
                         foreach (int token in seq.Accepted!) EmitGenerated(seq, token);

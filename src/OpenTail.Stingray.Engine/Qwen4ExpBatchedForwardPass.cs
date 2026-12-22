@@ -4,7 +4,9 @@ namespace OpenTail.Stingray.Engine;
 /// Adapter that lets <see cref="ContinuousBatchingEngine"/> drive a qwen4exp model (Phase 2 of the Qwen 3.8 plan).
 /// Requests share weights and verification scratch. Each has a separate sequence state,
 /// latest hidden row and draft vocabulary window. The scheduler visits requests in turn,
-/// verifying several positions at once for eligible greedy requests.
+/// verifying several positions at once for eligible requests: greedy ones by argmax match,
+/// sampled ones (temperature above 0) by distribution-exact speculative sampling
+/// (<see cref="MtpDecoder.DecodeSampledBlock"/>), so their output follows plain sampling.
 /// </summary>
 public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCacheableBatchedForwardPass
 {
@@ -13,17 +15,20 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
     private readonly int _maxSeqLen;
     private readonly SpeculationSettings _spec;
     private readonly bool _shareGdnProjections;
+    private readonly bool _shareBlocks;   // one block for all requests' tokens; STINGRAY_Q4E_SHARE_GDN=0, 1 or 2 selects an older form
 
     public Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, int numLayers,
         bool? shareGdnProjections = null)
         : this(pass, hp, EngineEnvironment.ReadTuning().Speculation)
     {
-        if (shareGdnProjections.HasValue) _shareGdnProjections = shareGdnProjections.Value;
+        if (shareGdnProjections.HasValue) _shareGdnProjections = _shareBlocks = shareGdnProjections.Value;
     }
 
     internal Qwen4ExpBatchedForwardPass(Qwen4ExpForwardPass pass, Qwen4ExpHyperparams hp, SpeculationSettings spec)
     {
-        _shareGdnProjections = Environment.GetEnvironmentVariable("STINGRAY_Q4E_SHARE_GDN") != "0";
+        string? share = Environment.GetEnvironmentVariable("STINGRAY_Q4E_SHARE_GDN");
+        _shareGdnProjections = share != "0";
+        _shareBlocks = share is not ("0" or "1" or "2");
         _spec = spec;
         _pass = pass ?? throw new ArgumentNullException(nameof(pass));
         ArgumentNullException.ThrowIfNull(hp);
@@ -46,6 +51,7 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         ReadOnlyMemory<int>[] chunks, int[] startPos, ISequenceKvCache[] caches, bool[] wantLogits)
     {
         var result = new float[]?[chunks.Length];
+        if (PrefillTogether(chunks, startPos, caches, wantLogits, result)) return result;
         for (int s = 0; s < chunks.Length; s++)
         {
             var c = ToCache(caches[s]);
@@ -56,6 +62,46 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         return result;
     }
 
+    // Prompts that arrive together: one chunk for all of them. False when they must run one by one.
+    private bool PrefillTogether(ReadOnlyMemory<int>[] chunks, int[] startPos, ISequenceKvCache[] caches, bool[] wantLogits, float[]?[] result)
+    {
+        if (!_shareBlocks || !_pass.CanRunTogether || chunks.Length < 2) return false;
+        int total = 0;
+        var states = new HashSet<Qwen4ExpSequenceState>();
+        for (int s = 0; s < chunks.Length; s++)
+        {
+            int n = chunks[s].Length;
+            var c = ToCache(caches[s]);
+            if (n == 0 || (c.Draft && n > _pass.DraftPrefillSize) || !states.Add(c.State)) return false;
+            total += n;
+        }
+        if (total > Qwen4ExpForwardPass.PrefillChunk) return false;
+        var parts = new Qwen4ExpForwardPass.SharedPart[chunks.Length];
+        for (int s = 0; s < parts.Length; s++)
+        {
+            var c = ToCache(caches[s]);
+            MarkTurnStart(c, startPos[s]);
+            c.LastPrefillEnd = startPos[s] + chunks[s].Length;
+            parts[s] = new() { State = c.State, Tokens = chunks[s].ToArray(), Position = startPos[s], KeepHidden = c.Draft, WantLast = wantLogits[s] };
+        }
+        _pass.RunTogether(parts);
+        for (int s = 0; s < parts.Length; s++)
+        {
+            var c = ToCache(caches[s]);
+            var part = parts[s];
+            result[s] = part.Last;
+            if (!c.Draft) { c.LastHidden = null; continue; }
+            _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh, () =>
+            {
+                _pass.BindPart(part);
+                _pass.PrefillMtp(part.Tokens, part.Position);
+                c.LastHidden = part.Hidden[^1];
+                return 0;
+            }, part.Position);
+        }
+        return true;
+    }
+
     // A retained session may need a per-token reservation or a rollback to the
     // turn boundary. The scheduler keeps it on the plain, one-token path.
     internal void PrepareDrafts(ISequenceKvCache cache, SamplingParams sp, int uncached)
@@ -63,7 +109,7 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         var c = ToCache(cache);
         c.Draft = _spec.MtpEnabled && _spec.BatchVerify && _pass.SupportsBatchVerify &&
             _pass.HasMtpHead && (sp.SpecType == SpecType.Mtp || (sp.SpecType == SpecType.Auto && _pass.MtpAutoEligible)) &&
-            sp.Temperature <= 0 && !sp.HasHistoryPenalty && sp.LogitBias is not { Count: > 0 } &&
+            !sp.HasHistoryPenalty && sp.LogitBias is not { Count: > 0 } &&
             sp.Constraint is null && sp.AllowedChoices is not { Count: > 0 } &&
             sp.MaxThinkingTokens <= 0 && sp.MaxNewTokens > 1 && sp.SpecDraftNMax <= 1 && _spec.MtpDraftN <= 1 &&
             _pass.MtpHistoryMaxTokens > _pass.MaxBatchVerifyTokens && MtpDecoder.CanAmortizeReplay(sp, uncached) &&
@@ -109,16 +155,89 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         return decoder;
     }
 
+    /// <summary>
+    /// One verify block for a request with drafts: greedy when <paramref name="sp"/> is at temperature 0, otherwise sampled
+    /// with <paramref name="rng"/> (the request's own RNG, the one that drew its first token).
+    /// </summary>
     internal int VerifyBlock(ISequenceKvCache cache, MtpDecoder decoder, int pending, int limit,
-        System.Collections.Immutable.ImmutableArray<int> stops, List<int> accepted)
+        System.Collections.Immutable.ImmutableArray<int> stops, List<int> accepted, SamplingParams sp, Random rng)
     {
         var c = ToCache(cache);
         return _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh, () =>
         {
-            int next = decoder.DecodeGreedyBlock(pending, limit, stops.AsSpan(), accepted);
+            int next = sp.Temperature > 0f
+                ? decoder.DecodeSampledBlock(pending, limit, stops.AsSpan(), accepted, sp, rng)
+                : decoder.DecodeGreedyBlock(pending, limit, stops.AsSpan(), accepted);
             c.LastHidden = _pass.LastHidden.ToArray();
             return next;
         });
+    }
+
+    /// <summary>A request in a shared verify step: <see cref="Decoder"/> null means one plain token.</summary>
+    internal sealed class StepRequest
+    {
+        public required ISequenceKvCache Cache;
+        public required int Token, Position, Limit;
+        public MtpDecoder? Decoder;
+        public System.Collections.Immutable.ImmutableArray<int> Stops;
+        public List<int>? Accepted;
+        public required SamplingParams Sampling;
+        public required Random Rng;
+        public int? Next;           // with a decoder: the next certain token
+        public float[]? Logits;     // without one: the logits after Token
+    }
+
+    internal bool CanStepTogether => _shareBlocks && _pass.CanRunTogether;
+
+    /// <summary>
+    /// One decode step for several requests: each drafts, all blocks are verified in one pass over the weights, then each accepts
+    /// and rolls back by itself. A request's tokens do not depend on who shares the step.
+    /// </summary>
+    internal void StepTogether(IReadOnlyList<StepRequest> requests)
+    {
+        var parts = new Qwen4ExpForwardPass.SharedPart[requests.Count];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var r = requests[i];
+            var c = ToCache(r.Cache);
+            int[] tokens = [r.Token];
+            bool winners = false;
+            if (r.Decoder is { } decoder)
+                tokens = _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh,
+                    () => decoder.BeginSharedBlock(r.Token, r.Limit, r.Sampling, r.Rng, out winners));
+            parts[i] = new()
+            {
+                State = c.State, Tokens = tokens, Position = r.Position,
+                Rollback = tokens.Length > 1, KeepHidden = r.Decoder != null, WantWinners = winners, WantLogits = !winners,
+            };
+        }
+        for (int from = 0; from < parts.Length;)
+        {
+            int to = from + 1, total = parts[from].Tokens.Length;
+            while (to < parts.Length && total + parts[to].Tokens.Length <= Qwen4ExpForwardPass.SharedBlockTokens) total += parts[to++].Tokens.Length;
+            _pass.RunTogether(parts[from..to]);
+            // Before the next group reuses the rollback copies.
+            for (int i = from; i < to; i++) Finish(requests[i], parts[i]);
+            from = to;
+        }
+
+        void Finish(StepRequest r, Qwen4ExpForwardPass.SharedPart part)
+        {
+            var c = ToCache(r.Cache);
+            if (r.Decoder is not { } decoder)
+            {
+                c.LastHidden = null;
+                r.Logits = part.Logits![0];
+                return;
+            }
+            r.Next = _pass.WithDraftWindow(c.State, c.LastHidden, ref c.RecentHigh, () =>
+            {
+                _pass.BindPart(part);
+                int next = decoder.EndSharedBlock(part.Logits, part.Winners, r.Stops.AsSpan(), r.Accepted!, r.Sampling, r.Rng);
+                c.LastHidden = _pass.LastHidden.ToArray();
+                return next;
+            }, part.Position);
+        }
     }
 
     internal float[] ForwardOne(int token, int position, ISequenceKvCache cache)
@@ -133,6 +252,23 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
         if (tokens.Length != positions.Length || tokens.Length != caches.Length)
             throw new ArgumentException("Tokens, positions and caches must have equal lengths.");
         var result = new float[tokens.Length][];
+        if (CanStepTogether && tokens.Length >= 2 && caches.Select(c => ToCache(c).State).Distinct().Count() == tokens.Length)
+        {
+            for (int from = 0; from < tokens.Length; from += Qwen4ExpForwardPass.SharedBlockTokens)
+            {
+                int count = Math.Min(Qwen4ExpForwardPass.SharedBlockTokens, tokens.Length - from);
+                var parts = new Qwen4ExpForwardPass.SharedPart[count];
+                for (int i = 0; i < count; i++)
+                {
+                    var c = ToCache(caches[from + i]);
+                    c.LastHidden = null;
+                    parts[i] = new() { State = c.State, Tokens = [tokens[from + i]], Position = positions[from + i], WantLogits = true };
+                }
+                _pass.RunTogether(parts);
+                for (int i = 0; i < count; i++) result[from + i] = parts[i].Logits![0];
+            }
+            return result;
+        }
         if (_shareGdnProjections && _pass.CanShareGdn && tokens.Length is >= 2 and <= 4)
         {
             var states = caches.Select(c => ToCache(c).State).ToArray();

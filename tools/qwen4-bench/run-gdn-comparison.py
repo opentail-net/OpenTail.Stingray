@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--ab", action="store_true", help="Alternate GDN sharing off/on before llama.cpp")
     parser.add_argument("--moe-ab", action="store_true", help="Alternate shared GDN with and without batched MoE")
     parser.add_argument("--speculative", action="store_true", help="Compare automatic Stingray drafting with tuned llama.cpp speculation")
+    parser.add_argument("--blocks-ab", action="store_true", help="Alternate one shared block for all requests with the earlier per-request form")
+    parser.add_argument("--skip-llama", action="store_true")
     args = parser.parse_args()
     for path in (args.stingray, args.llama, args.model):
         if not path.is_file():
@@ -40,17 +42,19 @@ def main():
         base["STINGRAY_Q4E_MTP_AUTO"] = "1"
         commands[1][1][commands[1][1].index("--spec-type") + 1] = "ngram-simple,draft-mtp"
         commands[1][1].extend(["--spec-draft-n-max", "1"])
-    if args.ab and args.moe_ab:
-        parser.error("Choose either --ab or --moe-ab")
-    if args.ab or args.moe_ab:
+    if args.ab + args.moe_ab + args.blocks_ab > 1:
+        parser.error("Choose one of --ab, --moe-ab and --blocks-ab")
+    if args.ab or args.moe_ab or args.blocks_ab:
         name, cmd, env, cwd = commands[0]
         variants = []
-        choices = ((("gdn-only-a", "1"), ("gdn-moe-a", "2"), ("gdn-moe-b", "2"), ("gdn-only-b", "1"))
+        choices = (("separate-a", "2"), ("blocks-a", ""), ("blocks-b", ""), ("separate-b", "2")) if args.blocks_ab else ((("gdn-only-a", "1"), ("gdn-moe-a", "2"), ("gdn-moe-b", "2"), ("gdn-only-b", "1"))
                    if args.moe_ab else (("head-only-a", "0"), ("shared-gdn-a", "1"),
                                         ("shared-gdn-b", "1"), ("head-only-b", "0")))
         for label, enabled in choices:
             variants.append((label, cmd, dict(env, STINGRAY_Q4E_SHARE_GDN=enabled), cwd))
         commands = variants + commands[1:]
+    if args.skip_llama:
+        commands = commands[:-1]
     with tempfile.TemporaryDirectory(prefix="qwen4-compare-") as tmp:
         for name, cmd, env, cwd in commands:
             log_path = pathlib.Path(tmp) / (name + ".log")
@@ -70,7 +74,7 @@ def main():
                         raise TimeoutError(f"{name} startup timed out")
                     print(name, flush=True)
                     subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("compare-concurrent.py")), url,
-                                    "--rounds", "2" if (args.ab or args.moe_ab) and name != "llama" else "3"], check=True)
+                                    "--rounds", "2" if (args.ab or args.moe_ab or args.blocks_ab) and name != "llama" else "3"], check=True)
                 except Exception:
                     log.flush()
                     print(log_path.read_text(encoding="utf-8", errors="replace")[-6000:], file=sys.stderr)

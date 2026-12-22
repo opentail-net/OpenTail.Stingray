@@ -1206,35 +1206,35 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// it (<see cref="QsaAttendHead"/> over the keys cached up to that token), then the gate per token. Writes the gated
     /// attention output, [n][heads * headDim], into <paramref name="attnIn"/>.
     /// </summary>
-    private void QsaAttendChunk(int layerIdx, QsaDeferred qd, int n, float[] attnIn)
+    private void QsaAttendChunk(int layerIdx, QsaDeferred qd, int n, float[] attnIn, int row0 = 0)
     {
         int headDim = _headDim, heads = _numHeads, headsPerKv = _numHeads / _numHeadsKv, qDim = heads * headDim;
         float invSqrtD = 1.0f / MathF.Sqrt(_headDim);
         var keys = _seq.QsaKeyCache[layerIdx];
         var vals = _seq.QsaValCache[layerIdx];
         int maxTokens = 0;
-        for (int t = 0; t < n; t++) maxTokens = Math.Max(maxTokens, qd.Count[t]);
+        for (int t = row0; t < row0 + n; t++) maxTokens = Math.Max(maxTokens, qd.Count[t]);
 
         // Deferred sparse selections, all tokens in parallel (each exactly as ExecuteQsaMixer would have made it).
         var pooled = _seq.QsaPooledKeys[layerIdx];
         int topKPools = Math.Max(1, _indexerTopK / Math.Max(1, _indexerKPool));
-        Parallel.For(0, n, s_moeParallel, t =>
+        Parallel.For(row0, row0 + n, s_moeParallel, t =>
         {
             if (qd.IdxQ[t] is not { } idxQ) return;
             bool[] mask = System.Buffers.ArrayPool<bool>.Shared.Rent(qd.Count[t]);
             BuildQsaSelection(pooled, idxQ, qd.Pools[t], topKPools, qd.Count[t], mask);
             qd.Mask[t] = mask;
         });
-        Array.Clear(attnIn, 0, n * qDim);
+        Array.Clear(attnIn, row0 * qDim, n * qDim);
         int kvHeads = _numHeadsKv;
-        Parallel.For(0, n * kvHeads, s_moeParallel, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
+        Parallel.For(row0 * kvHeads, (row0 + n) * kvHeads, s_moeParallel, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
         {
             int t = j / kvHeads, kv = j - t * kvHeads;
             QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim, headDim, qd.Count[t], qd.Mask[t],
                 invSqrtD, scores, attnIn, t * qDim + kv * headsPerKv * headDim);
             return scores;
         }, _ => { });
-        for (int t = 0; t < n; t++)
+        for (int t = row0; t < row0 + n; t++)
         {
             // Only the masks rented above (tokens with an indexer query) go back to the pool.
             if (qd.IdxQ[t] is not null && qd.Mask[t] is { } rented)
@@ -1922,23 +1922,38 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// heads in parallel, tokens in order per head) instead of one parallel dispatch per token, and the output projection
     /// is one multi-token matvec. Bit-identical to the per-token mixer.
     /// </summary>
-    private void ExecuteGdnMixerChunk(int layerIdx, Qwen4ExpLayerTensors layer, Dictionary<nint, float[]> pre, float[] block, int n)
+    private void ExecuteGdnMixerChunk(int layerIdx, Qwen4ExpLayerTensors layer, Dictionary<nint, float[]> pre, float[] block, int total,
+        ChunkSegment[] segments)
     {
-        int E = _embedDim;
-        Array.Clear(block, 0, n * E);
+        Array.Clear(block, 0, total * _embedDim);
         if (layer.AttnQkv == null) return;
+        var outAll = ChunkBuf(SlotGdnOut, total * _ssmDState * _ssmDtRank);
+        foreach (var segment in segments)
+        {
+            _seq = segment.State;
+            GdnMixSegment(layerIdx, layer, pre, outAll, total, segment);
+        }
+        if (layer.SsmOut is { } ow)
+            DenseMulti(ow.DataPtr, ow.DType, outAll, block, total, Rows(ow), Cols(ow));
+    }
+
+    /// <summary>The conv, norms and recurrence of one sequence's tokens (rows from <c>segment.Row</c>) of a chunk.</summary>
+    private void GdnMixSegment(int layerIdx, Qwen4ExpLayerTensors layer, Dictionary<nint, float[]> pre, float[] outAll, int total,
+        ChunkSegment segment)
+    {
+        int n = segment.Count, row0 = segment.Row;
 
         int keyDim = _ssmDState * _ssmNGroup;
         int valDim = _ssmDState * _ssmDtRank;
         int qkvDim = keyDim * 2 + valDim;
         int hv = _ssmDtRank;
-        float[] qkvAll = pre[(nint)layer.AttnQkv.Value.DataPtr];
-        float[] zAll = layer.AttnGate is { } g ? pre[(nint)g.DataPtr] : new float[n * valDim];
-        float[] alphaAll = layer.SsmAlpha is { } a ? pre[(nint)a.DataPtr] : new float[n * hv];
-        float[] betaAll = layer.SsmBeta is { } b ? pre[(nint)b.DataPtr] : new float[n * hv];
+        float[] qkvAll = pre[(nint)layer.AttnQkv!.Value.DataPtr];
+        int qkv0 = row0 * qkvDim;
+        float[] zAll = layer.AttnGate is { } g ? pre[(nint)g.DataPtr] : new float[total * valDim];
+        float[] alphaAll = layer.SsmAlpha is { } a ? pre[(nint)a.DataPtr] : new float[total * hv];
+        float[] betaAll = layer.SsmBeta is { } b ? pre[(nint)b.DataPtr] : new float[total * hv];
 
         float[] qT = ChunkBuf(SlotGdnQ, n * valDim), kT = ChunkBuf(SlotGdnK, n * valDim), vT = ChunkBuf(SlotGdnV, n * valDim);
-        float[] outAll = ChunkBuf(SlotGdnOut, n * valDim);
         var convState = _seq.GdnConvState[layerIdx];
         bool hasConv = layer.SsmConv1d != null;
         ReadOnlySpan<float> wConvT = hasConv ? GetTransposedConvWeight(layer, qkvDim) : default;
@@ -1954,14 +1969,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (hasConv && retained > 0)
         {
             convState.AsSpan(0, retained * qkvDim).CopyTo(head);
-            qkvAll.AsSpan(0, Math.Min(n, retained) * qkvDim).CopyTo(head.AsSpan(retained * qkvDim));
+            qkvAll.AsSpan(qkv0, Math.Min(n, retained) * qkvDim).CopyTo(head.AsSpan(retained * qkvDim));
         }
         var postAll = ChunkBuf(SlotGdnPost, n * qkvDim);
         int nGroup = _ssmNGroup, dState = _ssmDState, kernel = _ssmDConv;
         float eps = _eps;
         fixed (float* pQkv = qkvAll, pHead = head, pPost = postAll, pW = wConvT, pqT = qT, pkT = kT, pvT = vT)
         {
-            float* qkvP = pQkv, headP = pHead, postP = pPost, wP = pW, qTP = pqT, kTP = pkT, vTP = pvT;
+            float* qkvP = pQkv + qkv0, headP = pHead, postP = pPost, wP = pW, qTP = pqT, kTP = pkT, vTP = pvT;
             // A speculative-verify block (a few tokens) runs on this thread, as decode does: a parallel hand-off per layer
             // costs more than the work. The per-token arithmetic is the same either way.
             if (n < SmallChunkSerialTokens) for (int t = 0; t < n; t++) PrepToken(t);
@@ -2009,7 +2024,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         }
         // Speculative verify: the conv state after token t (t < n-1) is the kernel-1 raw inputs ending at t, i.e. rows
         // [t+1, t+1+retained) of [old conv state | qkvAll]. Taken before the state is overwritten below.
-        if (_verifyCap is { } capC && hasConv && retained > 0)
+        if (segment.Cap is { } capC && hasConv && retained > 0)
         {
             for (int t = 0; t < n - 1; t += capC.Stride)
             {
@@ -2020,7 +2035,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     int src = t + 1 + r; // row index in [old conv | qkvAll]
                     ReadOnlySpan<float> row = src < retained
                         ? convState.AsSpan(src * qkvDim, qkvDim)
-                        : qkvAll.AsSpan((src - retained) * qkvDim, qkvDim);
+                        : qkvAll.AsSpan(qkv0 + (src - retained) * qkvDim, qkvDim);
                     row.CopyTo(dst.AsSpan(r * qkvDim, qkvDim));
                 }
             }
@@ -2028,7 +2043,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // The conv state ends as the last kernel-1 raw inputs, as after kernel-1 decode shifts.
         if (hasConv && retained > 0)
         {
-            if (n >= retained) qkvAll.AsSpan((n - retained) * qkvDim, retained * qkvDim).CopyTo(convState);
+            if (n >= retained) qkvAll.AsSpan(qkv0 + (n - retained) * qkvDim, retained * qkvDim).CopyTo(convState);
             else head.AsSpan(n * qkvDim, retained * qkvDim).CopyTo(convState);
         }
         Prof.Add(Prof.GdnPrep, ref gt);
@@ -2036,19 +2051,17 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         var ssmDt = AsFloatSpan(layer.SsmDt);
         var normWeight = layer.SsmNorm != null ? AsFloatSpan(layer.SsmNorm) : ReadOnlySpan<float>.Empty;
         float*[]? statesAfter = null;
-        if (_verifyCap is { } capG)
+        if (segment.Cap is { } capG)
         {
             statesAfter = new float*[n];
             for (int t = 0; t < n - 1; t += capG.Stride)
                 statesAfter[t] = VerifyCapture.Ptr(capG.GdnBuf(t / capG.Stride, layerIdx, _seq.GdnState[layerIdx].Length));
         }
         fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
-            GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa, pb, ssmA, ssmDt, normWeight, pz, _seq.GdnState[layerIdx], po,
+            GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa + (long)row0 * hv, pb + (long)row0 * hv, ssmA, ssmDt, normWeight,
+                pz + (long)row0 * valDim, _seq.GdnState[layerIdx], po + (long)row0 * valDim,
                 hv, _ssmDState, _eps, useSigmoidGate: true, statesAfter);
         Prof.Add(Prof.GdnRecur, ref gt);
-
-        if (layer.SsmOut is { } ow)
-            DenseMulti(ow.DataPtr, ow.DType, outAll, block, n, Rows(ow), Cols(ow));
     }
 
     private static int Rows(Qwen4ExpTensorRef w) => (int)w.Info.Dimensions[1];
@@ -2075,16 +2088,66 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private ReadOnlySpan<float> PrefillChunkLayerMajor(IReadOnlyList<int> tokens, int offset, int n, int pos0, bool wantLogits,
         float[][]? logitsPerToken = null, (int Index, float Value)[]? winners = null)
     {
+        var own = new ChunkSegment { State = _seq, Position = pos0, Count = n, Cap = _verifyCap, Logits = logitsPerToken, Winners = winners };
+        RunChunk(tokens, offset, n, [own]);
+        if (_mtpHead != null)
+            for (int t = 0; t < n; t++)
+            {
+                _lmRes.AsSpan(t * _hcDim, _hcDim).CopyTo(_resHc);
+                RecordMtpHistory(pos0 + t);
+            }
+        // The sequence continues from the last token's residual, as after Forward.
+        _lmRes.AsSpan((n - 1) * _hcDim, _hcDim).CopyTo(_resHc);
+        return wantLogits ? LogitsFromResidual() : default;
+    }
+
+    /// <summary>The logits of the residual in <see cref="_resHc"/>, as Forward computes them.</summary>
+    private float[] LogitsFromResidual()
+    {
+        long pt = Prof.Now();
+        if (Prof.On) Prof.LogitTokens++;
+        HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
+        Prof.Add(Prof.Head, ref pt);
+        ComputeLogits(_mixed, _logits);
+        Prof.Add(Prof.Logits, ref pt);
+        return _logits.ToArray();
+    }
+
+    /// <summary>One sequence's tokens inside a chunk: rows [Row, Row + Count) of every token-major buffer.</summary>
+    private sealed class ChunkSegment
+    {
+        public required Qwen4ExpSequenceState State;
+        public int Row, Position, Count;
+        public VerifyCapture? Cap;                          // rollback copies (a verify block)
+        public float[][]? Logits;                           // logits after every token, or
+        public (int Index, float Value)[]? Winners;         // only each row's greedy choice
+    }
+
+    /// <summary>
+    /// The trunk over <paramref name="n"/> tokens, one layer at a time, for one or more sequences. Weights are read once for all
+    /// tokens; recurrence, attention, PLE and rollback copies belong to a segment's own sequence, so each sequence gets exactly what
+    /// a chunk of its own would give it. The residuals after the last layer are left in <see cref="_lmRes"/>. The MTP history is the
+    /// caller's job.
+    /// </summary>
+    private void RunChunk(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments)
+    {
+        var bound = _seq;
+        try { RunChunkCore(tokens, offset, n, segments); }
+        finally { _seq = bound; }
+    }
+
+    private void RunChunkCore(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments)
+    {
         int E = _embedDim, H = _hcDim;
         EnsureLm(ref _lmRes, n * H); EnsureLm(ref _lmEmb, n * E); EnsureLm(ref _lmMixed, n * E); EnsureLm(ref _lmInj, n * _hc);
         EnsureLm(ref _lmBlock, n * E); EnsureLm(ref _lmXn, n * H); EnsureLm(ref _lmLo, n * _hcLowRank);
         EnsureLm(ref _lmGate, n * H); EnsureLm(ref _lmRound, n * H);
         float[] res = _lmRes!, emb = _lmEmb!, mixed = _lmMixed!, inj = _lmInj!, block = _lmBlock!;
 
-        if (Prof.On) { Prof.Tokens += n; if (wantLogits) Prof.LogitTokens++; }
+        if (Prof.On) Prof.Tokens += n;
         long pt = Prof.Now();
 
-        _seq.TokensProcessed += n;
+        foreach (var segment in segments) segment.State.TokensProcessed += segment.Count;
         for (int t = 0; t < n; t++)
         {
             var e = emb.AsSpan(t * E, E);
@@ -2102,24 +2165,34 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 // whole chunk (MultiTokenMatVec, as MatVec per token), so the 21 MB of PLE weights are read once per
                 // chunk instead of once per token. Gate, conv and residual stay per token, in order.
                 float[] pleEmbAll = ChunkBuf(SlotPleEmb, n * E), keyAll = ChunkBuf(SlotPleKey, n * H), valAll = ChunkBuf(SlotPleVal, n * E);
-                for (int t = 0; t < n; t++)
+                foreach (var segment in segments)
                 {
-                    GatherPleEmbedding(emb.AsSpan(t * E, E), tokens[offset + t], pleEmbAll.AsSpan(t * E, E));
-                    if (_verifyCap is { } capH && t < n - 1 && t % capH.Stride == 0)
-                        capH.Hasher[t / capH.Stride] = _seq.PleHasher?.Clone();
+                    _seq = segment.State;
+                    for (int i = 0; i < segment.Count; i++)
+                    {
+                        int t = segment.Row + i;
+                        GatherPleEmbedding(emb.AsSpan(t * E, E), tokens[offset + t], pleEmbAll.AsSpan(t * E, E));
+                        if (segment.Cap is { } capH && i < segment.Count - 1 && i % capH.Stride == 0)
+                            capH.Hasher[i / capH.Stride] = _seq.PleHasher?.Clone();
+                    }
                 }
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
                 DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw));
                 DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw));
-                for (int t = 0; t < n; t++)
+                foreach (var segment in segments)
                 {
-                    res.AsSpan(t * H, H).CopyTo(_resHc);
-                    ApplyPle(il, pos0 + t, layer, pleEmbAll.AsSpan(t * E, E), keyAll.AsSpan(t * H, H), valAll.AsSpan(t * E, E));
-                    _resHc.AsSpan(0, H).CopyTo(res.AsSpan(t * H, H));
-                    if (_verifyCap is { } capP && t < n - 1 && t % capP.Stride == 0)
+                    _seq = segment.State;
+                    for (int i = 0; i < segment.Count; i++)
                     {
-                        capP.PleConv[t / capP.Stride] = (float[])_seq.PleConvHistory.Clone();
-                        capP.PleSeen[t / capP.Stride] = _seq.PleTokensSeen;
+                        int t = segment.Row + i;
+                        res.AsSpan(t * H, H).CopyTo(_resHc);
+                        ApplyPle(il, segment.Position + i, layer, pleEmbAll.AsSpan(t * E, E), keyAll.AsSpan(t * H, H), valAll.AsSpan(t * E, E));
+                        _resHc.AsSpan(0, H).CopyTo(res.AsSpan(t * H, H));
+                        if (segment.Cap is { } capP && i < segment.Count - 1 && i % capP.Stride == 0)
+                        {
+                            capP.PleConv[i / capP.Stride] = (float[])_seq.PleConvHistory.Clone();
+                            capP.PleSeen[i / capP.Stride] = _seq.PleTokensSeen;
+                        }
                     }
                 }
             }
@@ -2150,7 +2223,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Prof.Add(Prof.LmProj, ref st);
             if (layer.IsRecurrent)
             {
-                ExecuteGdnMixerChunk(il, layer, pre, block, n);
+                ExecuteGdnMixerChunk(il, layer, pre, block, n, segments);
                 Prof.Add(Prof.LmCore, ref st);
             }
             else
@@ -2158,17 +2231,18 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             _preProj = pre;
             _deferIn = new Dictionary<nint, float[]>();
             _deferUsed = new bool[n];
-            var qsaDefer = !layer.IsRecurrent && QsaChunk ? new QsaDeferred(n) : null;
+            var qsaDefer = QsaChunk ? new QsaDeferred(n) : null;
             _qsaDefer = qsaDefer;
             try
             {
-                for (int t = 0; t < n; t++)
+                foreach (var segment in segments)
                 {
-                    _preT = t;
-                    var mt = mixed.AsSpan(t * E, E);
-                    var bt = block.AsSpan(t * E, E);
-                    if (layer.IsRecurrent) ExecuteGdnMixer(il, layer, mt, bt, pos0 + t);
-                    else ExecuteQsaMixer(il, layer, mt, pos0 + t, bt);
+                    _seq = segment.State;
+                    for (int i = 0; i < segment.Count; i++)
+                    {
+                        int t = _preT = segment.Row + i;
+                        ExecuteQsaMixer(il, layer, mixed.AsSpan(t * E, E), segment.Position + i, block.AsSpan(t * E, E));
+                    }
                 }
             }
             finally
@@ -2181,7 +2255,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 long at = Prof.Now();
                 int qDim = _numHeads * _headDim;
                 var attnIn = ChunkBuf(SlotQsaAttn, n * qDim);
-                QsaAttendChunk(il, qsaDefer, n, attnIn);
+                foreach (var segment in segments)
+                {
+                    _seq = segment.State;
+                    QsaAttendChunk(il, qsaDefer, segment.Count, attnIn, segment.Row);
+                }
                 Prof.Add(Prof.QsaChunkAttn, ref at);
                 _deferIn[(nint)aOut.DataPtr] = attnIn;
                 Array.Fill(_deferUsed, true);
@@ -2189,8 +2267,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Prof.Add(Prof.LmCore, ref st);
             var deferIn = _deferIn; var used = _deferUsed;
             _deferIn = null; _deferUsed = null;
-            Qwen4ExpTensorRef? outW = layer.IsRecurrent ? layer.SsmOut : layer.AttnOut;
-            if (outW is { } ow && deferIn.TryGetValue((nint)ow.DataPtr, out var outIn))
+            if (layer.AttnOut is { } ow && deferIn.TryGetValue((nint)ow.DataPtr, out var outIn))
             {
                 var outBuf = ChunkBuf(SlotMixerOut, n * E);
                 DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow));
@@ -2214,59 +2291,51 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Prof.Add(Prof.Combine, ref pt);
         }
 
-        if (_mtpHead != null)
-        {
-            for (int t = 0; t < n; t++)
-            {
-                res.AsSpan(t * H, H).CopyTo(_resHc);
-                RecordMtpHistory(pos0 + t);
-            }
-        }
-
-        if (_verifyCap is { } capR)
-            for (int t = 0; t < n - 1; t += capR.Stride)
-                capR.Res[t / capR.Stride] = res.AsSpan(t * H, H).ToArray();
+        foreach (var segment in segments)
+            if (segment.Cap is { } capR)
+                for (int i = 0; i < segment.Count - 1; i += capR.Stride)
+                    capR.Res[i / capR.Stride] = res.AsSpan((segment.Row + i) * H, H).ToArray();
 
         // Speculative verify: the logits after every token, each as Forward computes them from that token's residual.
-        if (logitsPerToken != null || winners != null)
+        // One head mix per token, then one multi-token pass over the output weights (DenseMulti has ComputeLogits' numerics per
+        // token), so the 0.5 GB projection is read once for the block. Tokens whose logits nobody asked for are left out.
+        int V = _logits.Length, rows = 0;
+        bool full = false;
+        foreach (var segment in segments)
+            if (segment.Logits != null || segment.Winners != null) { rows += segment.Count; full |= segment.Logits != null; }
+        if (rows == 0) return;
+        var headIn = new float[rows * E];
+        int at0 = 0;
+        foreach (var segment in segments)
         {
-            // Head mix per token as Forward does it, then one multi-token pass over the output weights (DenseMulti has
-            // ComputeLogits' numerics per token), so the 0.5 GB projection is read once for the block.
-            int V = _logits.Length;
-            var headIn = new float[n * E];
-            for (int t = 0; t < n; t++)
+            if (segment.Logits == null && segment.Winners == null) continue;
+            for (int i = 0; i < segment.Count; i++, at0++)
             {
-                res.AsSpan(t * H, H).CopyTo(_resHc);
+                res.AsSpan((segment.Row + i) * H, H).CopyTo(_resHc);
                 HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
-                _mixed.AsSpan(0, E).CopyTo(headIn.AsSpan(t * E, E));
+                _mixed.AsSpan(0, E).CopyTo(headIn.AsSpan(at0 * E, E));
             }
-            // A 248k-vocabulary row is almost a megabyte. Greedy verification only
-            // needs the winner. Reduce in reusable scratch before the next block.
-            var outAll = winners != null ? ChunkBuf(SlotVerify, checked(n * V)) : new float[(long)n * V];
-            var ow = _tensors.Output;
-            DenseMulti(ow.DataPtr, ow.DType, headIn, outAll, n, V, E);
-            for (int t = 0; t < n; t++)
+        }
+        // A 248k-vocabulary row is almost a megabyte: a verify block reuses one buffer. A long scoring chunk (perplexity) does not
+        // keep its hundreds of rows afterwards.
+        var outAll = !full || rows <= MaxBatchVerifyTokens ? ChunkBuf(SlotVerify, checked(rows * V)) : new float[(long)rows * V];
+        var ow2 = _tensors.Output;
+        DenseMulti(ow2.DataPtr, ow2.DType, headIn, outAll, rows, V, E);
+        at0 = 0;
+        foreach (var segment in segments)
+        {
+            if (segment.Logits == null && segment.Winners == null) continue;
+            for (int i = 0; i < segment.Count; i++, at0++)
             {
-                var row = outAll.AsSpan(t * V, V);
-                if (winners is null) logitsPerToken![t] = row.ToArray();
+                var row = outAll.AsSpan(at0 * V, V);
+                if (segment.Logits is { } logits) logits[i] = row.ToArray();
                 else
                 {
                     int id = Sampler.Greedy(row);
-                    winners[t] = (id, row[id]);
+                    segment.Winners![i] = (id, row[id]);
                 }
             }
         }
-
-        // The sequence continues from the last token's residual, as after Forward.
-        res.AsSpan((n - 1) * H, H).CopyTo(_resHc);
-        if (!wantLogits) return default;
-
-        pt = Prof.Now();
-        HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
-        Prof.Add(Prof.Head, ref pt);
-        ComputeLogits(_mixed, _logits);
-        Prof.Add(Prof.Logits, ref pt);
-        return _logits.ToArray();
     }
 
     /// <summary>Combine for every token of a chunk, the tokens in parallel (each token's arithmetic as in Forward).</summary>
@@ -2880,7 +2949,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     // In continuous batching, replay the head at each prefill chunk, then discard
     // the chunk's hiddens. Only the last row crosses a scheduler boundary. A shared
     // pass must never look up another request's history at the same position.
-    internal T WithDraftWindow<T>(Qwen4ExpSequenceState state, float[]? previousHidden, ref uint recentHigh, Func<T> run)
+    internal T WithDraftWindow<T>(Qwen4ExpSequenceState state, float[]? previousHidden, ref uint recentHigh, Func<T> run, int? position = null)
     {
         var savedSequence = _seq;
         var savedHistory = _mtpHistory;
@@ -2889,7 +2958,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         int savedStart = _historyStart;
         _seq = state;
         _mtpHistory = previousHidden is null ? [] : [previousHidden];
-        _historyStart = state.TokensProcessed - _mtpHistory.Count;
+        _historyStart = (position ?? state.TokensProcessed) - _mtpHistory.Count;
         try { return run(); }
         finally
         {
@@ -3210,6 +3279,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private static readonly bool ChunkVerify = Environment.GetEnvironmentVariable("STINGRAY_Q4E_CHUNK_VERIFY") != "0";
     private VerifyCapture? _verifyCap;      // set only while a verify block runs through the chunk path
     private VerifyCapture? _verifyCapPool;  // the buffers, kept for the next block (grow-only)
+    private VerifyCapture? _verifyCapLast;  // the copies of the block that RestoreBatchSnapshot rolls back
     private bool _batchFromChunk;
 
     public bool SupportsBatchVerifyArgmax => ChunkVerify && CanPrefillLayerMajor(2);
@@ -3248,6 +3318,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
         var cap = _verifyCapPool ??= new VerifyCapture(_numLayers);
         cap.Begin(n - 1);
+        _verifyCapLast = cap;
         var logits = winners is null ? new float[n][] : null;
         _verifyCap = cap;
         try
@@ -3269,7 +3340,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             throw new ArgumentOutOfRangeException(nameof(lengthAfter),
                 $"lengthAfter must lie inside the last block [{_batchStart + 1}, {_batchStart + _batchTokens.Length}].");
         if (keep == _batchTokens.Length) return; // every token kept: the state already is that
-        var cap = _verifyCapPool!;
+        var cap = _verifyCapLast!;
         int slot = (keep - 1) / cap.Stride;
         int t = slot * cap.Stride;
         int checkpoint = _batchStart + t + 1;

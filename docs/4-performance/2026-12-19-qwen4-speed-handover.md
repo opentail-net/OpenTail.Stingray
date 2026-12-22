@@ -7,6 +7,10 @@ item letters). Add new results to P2 and one line here.
 
 **Later on 2026-12-19** — [P2, B13–B16](2026-12-11-qwen4-remaining-levers-plan.md#b13b16-ryzen-7-5700g-follow-up-2026-12-19) records the local 48-position copies, greedy batching, bounded draft replay past 8,192, score-buffer reuse and new comparisons. The original handover below describes `d946ccd1`.
 
+**2026-12-22** — work resumed. Requests in the batching engine now verify their drafts in one shared block and sampled requests draft too:
+[P2, B17–B18](2026-12-11-qwen4-remaining-levers-plan.md). Two parallel requests: 13.1 -> 10.35 s (llama.cpp tuned 8.56 s). This
+replaces the rejected two-step prototype described below.
+
 ## State at handover (2026-12-19, evening)
 
 - Work is paused. Everything described as working here is committed and on `main`; no experiment is left in the code.

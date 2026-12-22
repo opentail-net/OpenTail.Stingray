@@ -21,10 +21,10 @@ public sealed class MtpDecoderBatchVerifyTests
     /// <summary>Deterministic trunk chain: next token after t is (t + 1) % Vocab.</summary>
     private static int NextTarget(int t) => (t + 1) % Vocab;
 
-    private static float[] Logits(int next)
+    private static float[] Logits(int next, float value = 1f)
     {
         var l = new float[Vocab];
-        l[next] = 1f;
+        l[next] = value;
         return l;
     }
 
@@ -39,6 +39,7 @@ public sealed class MtpDecoderBatchVerifyTests
         public bool BatchVerifySupported = true;
         public int MaxBatch = 8;
         public HashSet<int> RejectAtPositions = new();
+        public float MtpLogitScale = 1f;   // the head's logit on its draft; above 1 makes the head's distribution sharper
 
         public int MainLen;            // trunk cache length
         public int MtpLen;             // MTP KV cache length
@@ -136,7 +137,7 @@ public sealed class MtpDecoderBatchVerifyTests
             int draft = RejectAtPositions.Contains(position + 1)
                 ? (token + 2) % Vocab
                 : NextTarget(token);
-            return Logits(draft);
+            return Logits(draft, MtpLogitScale);
         }
 
         public void MtpTruncateTo(int length)
@@ -353,6 +354,155 @@ public sealed class MtpDecoderBatchVerifyTests
         var emitted = new List<int>();
         dec.Decode(10, [], emitted.Add, pMin: 1f, draftN: 2, sampling: new SamplingParams { Temperature = 0f }, rng: new Random(1));
         Assert.Equal(TargetChain(3, 10), emitted);
+    }
+
+    // ── Sampled blocks (the continuous-batching path, one block per scheduler step) ──
+
+    /// <summary>
+    /// A head whose draft logit is 4 (against the trunk's 1), so its proposals are far from the target and the accept test
+    /// rejects most of them; rejects also land at every <paramref name="rejectEvery"/>th draft position, where the head proposes a wrong token.
+    /// </summary>
+    private static ScriptedMtpPass SharpHeadPass(int rejectEvery)
+    {
+        var pass = new ScriptedMtpPass(prefillLen: 10) { MtpLogitScale = 4f };
+        for (int q = 1; q < 64; q += rejectEvery) pass.RejectAtPositions.Add(q);
+        return pass;
+    }
+
+    /// <summary>
+    /// Drives <see cref="MtpDecoder.DecodeSampledBlock"/> the way the scheduler does: the caller draws the first token, then
+    /// every block is handed the token the previous block returned, and the emitted tokens are the blocks' tokens.
+    /// </summary>
+    private static (List<int> Emitted, MtpDecoder Decoder) SampledBlocks(ScriptedMtpPass pass, int total, SamplingParams sp, int seed)
+    {
+        var rng = new Random(seed);
+        var dec = new MtpDecoder(pass, new SpeculationSettings(MtpMinAccept: 0f));
+        dec.Initialize(10, Logits(5));
+        int current = Sampler.Sample(Logits(5), sp, rng);
+        var emitted = new List<int>();
+        var accepted = new List<int>();
+        while (emitted.Count < total)
+        {
+            int limit = total - emitted.Count;
+            if (limit < 2) { emitted.Add(current); break; }
+            int next = dec.DecodeSampledBlock(current, limit, [], accepted, sp, rng);
+            emitted.Add(current);
+            emitted.AddRange(accepted);
+            current = next;
+        }
+        return (emitted, dec);
+    }
+
+    private static (List<int> Emitted, MtpDecoder Decoder) SampledDecode(ScriptedMtpPass pass, int total, SamplingParams sp, int seed)
+    {
+        var dec = new MtpDecoder(pass, new SpeculationSettings(MtpMinAccept: 0f));
+        dec.Initialize(10, Logits(5));
+        var emitted = new List<int>();
+        dec.Decode(total, [], emitted.Add, pMin: 1f, draftN: 1, sampling: sp, rng: new Random(seed));
+        return (emitted, dec);
+    }
+
+    /// <summary>
+    /// Block-by-block sampled decoding emits the plain sampling distribution, as <see cref="SampledMode_EmitsThePlainSamplingDistribution"/>
+    /// checks for the whole-budget path. The sharp head is rejected often, so the residual corrections (returned as the next token)
+    /// carry much of the distribution. Mutating the block to return a fresh draw from the verified logits instead of the residual
+    /// must make this fail.
+    /// </summary>
+    [Fact]
+    public void SampledBlocks_EmitThePlainSamplingDistribution()
+    {
+        var sp = new SamplingParams { Temperature = 1f, TopK = 0, TopP = 1f, MinP = 0f };
+        double pNext = Math.E / (Math.E + 15), pOther = 1 / (Math.E + 15);
+        var counts = new long[Vocab];
+        long transitions = 0, accepted = 0, drafted = 0;
+        for (int trial = 0; trial < 2000; trial++)
+        {
+            var (emitted, dec) = SampledBlocks(SharpHeadPass(rejectEvery: 2), 6, sp, trial);
+            Assert.Equal(6, emitted.Count);
+            int prev = 4;   // Logits(5) is the trunk's prediction after token 4
+            foreach (int t in emitted)
+            {
+                counts[((t - prev) % Vocab + Vocab) % Vocab]++;
+                transitions++;
+                prev = t;
+            }
+            accepted += dec.TotalDraftsAccepted;
+            drafted += dec.TotalDraftsEmitted;
+        }
+        double tv = 0;
+        for (int o = 0; o < Vocab; o++)
+            tv += Math.Abs(counts[o] / (double)transitions - (o == 1 ? pNext : pOther));
+        tv /= 2;
+        double freqNext = counts[1] / (double)transitions;
+        Assert.True(accepted > 0 && accepted < drafted, $"accept test not exercised: {accepted}/{drafted}");
+        Assert.InRange(freqNext, pNext - 0.016, pNext + 0.016);
+        Assert.True(tv < 0.02, $"total variation {tv:F4} from plain sampling (successor frequency {freqNext:F4}, expected {pNext:F4})");
+    }
+
+    /// <summary>
+    /// With one seed, block-by-block sampling draws the same tokens as <see cref="MtpDecoder.Decode"/> (draft length 1 in both): the
+    /// two make the same draws in the same order (first token, then per step the draft, the accept test, and the residual or next draw).
+    /// </summary>
+    [Fact]
+    public void SampledBlocks_OnOneSeed_MatchDecodeTokenForToken()
+    {
+        var sp = new SamplingParams { Temperature = 1f, TopK = 0, TopP = 1f, MinP = 0f };
+        for (int seed = 0; seed < 40; seed++)
+        {
+            var (blocks, _) = SampledBlocks(SharpHeadPass(rejectEvery: 3), 24, sp, seed);
+            var (decoded, _) = SampledDecode(SharpHeadPass(rejectEvery: 3), 24, sp, seed);
+            Assert.Equal(decoded, blocks);
+        }
+    }
+
+    /// <summary>A stop draft that is accepted ends the block: the stop is returned, not accepted, and nothing past it is committed.</summary>
+    [Fact]
+    public void SampledBlock_AStopDraft_IsReturnedAndNotAccepted()
+    {
+        // Temperature 0.01 makes every distribution here exactly one-hot, so the chain and the stop are certain.
+        var sp = new SamplingParams { Temperature = 0.01f };
+        var pass = new ScriptedMtpPass(prefillLen: 10);
+        var dec = new MtpDecoder(pass, new SpeculationSettings(MtpMinAccept: 0f));
+        dec.Initialize(10, Logits(3));
+        var rng = new Random(1);
+        var accepted = new List<int>();
+
+        int next = dec.DecodeSampledBlock(3, 12, [6], accepted, sp, rng);
+        Assert.Equal([4], accepted);
+        Assert.Equal(5, next);
+
+        next = dec.DecodeSampledBlock(next, 11, [6], accepted, sp, rng);
+        Assert.Empty(accepted);
+        Assert.Equal(6, next);
+        Assert.Equal(6, dec.StopToken);
+        Assert.Equal(13, pass.MainLen);
+        Assert.Equal(13, dec.NextPosition);
+    }
+
+    /// <summary>A rejected draft: the block returns the residual correction (not a draw from the verified logits), and the next block feeds it once.</summary>
+    [Fact]
+    public void SampledBlock_ARejectedDraft_ReturnsTheResidualCorrection()
+    {
+        // The head drafts 2 for position 11; the trunk wants 1. p(2) is about 0 and q(2) is 1, so the draft is rejected and the
+        // residual max(0, p - q) is all on 1.
+        var sp = new SamplingParams { Temperature = 0.01f };
+        var pass = new ScriptedMtpPass(prefillLen: 10) { RejectAtPositions = [11] };
+        var dec = new MtpDecoder(pass, new SpeculationSettings(MtpMinAccept: 0f));
+        dec.Initialize(10, Logits(0));
+        var accepted = new List<int>();
+
+        int next = dec.DecodeSampledBlock(0, 3, [], accepted, sp, new Random(7));
+        Assert.Empty(accepted);
+        Assert.Equal(1, next);
+        Assert.Equal(11, pass.MainLen);
+        Assert.Equal(11, dec.NextPosition);
+
+        // The correction is fed at its own position: the trunk verifies it, accepts the draft 2, and returns 3.
+        next = dec.DecodeSampledBlock(next, 2, [], accepted, sp, new Random(7));
+        Assert.Equal([2], accepted);
+        Assert.Equal(3, next);
+        Assert.Equal(13, pass.MainLen);
+        Assert.Equal(13, dec.NextPosition);
     }
 
     // ── Copy drafting ──

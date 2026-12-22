@@ -2,6 +2,104 @@ namespace OpenTail.Stingray.Engine;
 
 public sealed unsafe partial class Qwen4ExpForwardPass
 {
+    /// <summary>One request's tokens in a block shared with other requests (<see cref="RunTogether"/>).</summary>
+    internal sealed class SharedPart
+    {
+        public required Qwen4ExpSequenceState State;
+        public required int[] Tokens;
+        public required int Position;
+        public bool Rollback;                           // the caller may keep only some of the tokens
+        public bool KeepHidden;                         // the caller needs the trunk hidden of every token
+        public bool WantLogits, WantWinners;            // after every token
+        public bool WantLast;                           // logits after the last token only
+        public float[][]? Logits;
+        public (int Index, float Value)[]? Winners;
+        public float[]? Last;
+        internal float[][] Hidden = [];
+        internal object? Copies;
+    }
+
+    // Tokens of all requests in one shared verify block, and the largest block of one request that joins one. Each kept position
+    // holds about 35 MB of recurrent state, so long copies run by themselves.
+    internal const int SharedBlockTokens = 24;
+    private readonly List<VerifyCapture> _sharedCaps = [];
+
+    internal bool CanRunTogether => ChunkVerify && CanPrefillLayerMajor(2);
+
+    /// <summary>
+    /// Runs every part's tokens through the trunk as one block, so weights are read once for all requests. Each sequence ends
+    /// exactly as if its tokens had run alone. Call <see cref="BindPart"/> before continuing one of them.
+    /// </summary>
+    internal void RunTogether(SharedPart[] parts)
+    {
+        int total = 0;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var p = parts[i];
+            p.State.ThrowIfDisposed();
+            if (p.Tokens.Length == 0) throw new ArgumentException("A shared part needs at least one token.");
+            if (p.State.TokensProcessed != p.Position)
+                throw new InvalidOperationException($"Shared block at {p.Position}, but the sequence holds {p.State.TokensProcessed} tokens.");
+            for (int j = 0; j < i; j++)
+                if (ReferenceEquals(parts[j].State, p.State)) throw new ArgumentException("A sequence can appear once in a shared block.");
+            total += p.Tokens.Length;
+        }
+        var tokens = new int[total];
+        var segments = new ChunkSegment[parts.Length];
+        for (int i = 0, row = 0; i < parts.Length; i++)
+        {
+            var p = parts[i];
+            int n = p.Tokens.Length;
+            VerifyCapture? cap = null;
+            if (p.Rollback)
+            {
+                while (_sharedCaps.Count <= i) _sharedCaps.Add(new VerifyCapture(_numLayers));
+                cap = _sharedCaps[i];
+                cap.Begin(n - 1);
+            }
+            p.Copies = cap;
+            if (p.WantWinners) p.Winners = new (int, float)[n];
+            else if (p.WantLogits) p.Logits = new float[n][];
+            p.Tokens.CopyTo(tokens, row);
+            segments[i] = new ChunkSegment { State = p.State, Row = row, Position = p.Position, Count = n, Cap = cap, Logits = p.Logits, Winners = p.Winners };
+            row += n;
+        }
+        RunChunk(tokens, 0, total, segments);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var (p, s) = (parts[i], segments[i]);
+            if (p.KeepHidden)
+            {
+                p.Hidden = new float[s.Count][];
+                for (int t = 0; t < s.Count; t++) p.Hidden[t] = _lmRes.AsSpan((s.Row + t) * _hcDim, _hcDim).ToArray();
+            }
+            if (!p.WantLast) continue;
+            _lmRes.AsSpan((s.Row + s.Count - 1) * _hcDim, _hcDim).CopyTo(_resHc);
+            p.Last = LogitsFromResidual();
+        }
+    }
+
+    /// <summary>
+    /// Makes a part of the last shared block the current one: its hiddens enter the draft history and
+    /// <see cref="RestoreBatchSnapshot"/> rolls it back. Call inside <see cref="WithDraftWindow"/> of its sequence, opened at the
+    /// part's first position.
+    /// </summary>
+    internal void BindPart(SharedPart part)
+    {
+        if (!ReferenceEquals(_seq, part.State)) throw new InvalidOperationException("The part's sequence is not bound.");
+        _batchSnapshot?.Dispose();
+        _batchSnapshot = null;
+        _batchStart = part.Position;
+        _batchTokens = part.Tokens;
+        _batchFromChunk = true;
+        _verifyCapLast = (VerifyCapture?)part.Copies;
+        for (int t = 0; t < part.Hidden.Length; t++)
+        {
+            part.Hidden[t].CopyTo(_resHc, 0);
+            RecordMtpHistory(part.Position + t);
+        }
+    }
+
     // Independent sequences share only projection weights. All recurrent, attention and PLE
     // state is updated with the owning sequence bound to _seq.
     internal bool CanShareGdn => CanPrefillLayerMajor(2) && CanBatchHead &&
