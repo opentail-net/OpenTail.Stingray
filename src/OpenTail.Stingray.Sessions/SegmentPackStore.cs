@@ -68,7 +68,7 @@ public static class SegmentPackStore
             fs.Flush(flushToDisk: true);
         }
 
-        File.Move(tempPath, packPath, overwrite: true);
+        OpenTail.Stingray.Core.AtomicFile.Replace(tempPath, packPath);
 
         return new SegmentBlockRef(
             blockId,

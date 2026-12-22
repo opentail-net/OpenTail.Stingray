@@ -196,7 +196,7 @@ public static class FileSessionManifest
             fs.Flush(flushToDisk: true);
         }
 
-        File.Move(tempPath, manifestPath, overwrite: true);
+        OpenTail.Stingray.Core.AtomicFile.Replace(tempPath, manifestPath);
     }
 
     public static SessionManifestEnvelope Load(string manifestPath)

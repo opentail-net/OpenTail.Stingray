@@ -85,7 +85,7 @@ public static class SavedCacheFile
                 await fs.WriteAsync(tokenBytes, ct);
                 await Task.Run(() => WriteState(state, stateLength, fs), ct);
             }
-            File.Move(temp, path, overwrite: true);
+            OpenTail.Stingray.Core.AtomicFile.Replace(temp, path);
         }
         catch
         {

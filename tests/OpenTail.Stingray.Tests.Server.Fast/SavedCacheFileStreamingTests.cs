@@ -73,6 +73,21 @@ public sealed class SavedCacheFileStreamingTests : IDisposable
     }
 
     [Fact]
+    public async Task SavingOverAFileAnotherProgramHasOpen_WaitsForIt()
+    {
+        string path = Path.Combine(_dir, "scanned.stgcache");
+        await SavedCacheFile.WriteAsync(path, Header("old"), [1], Pattern(100));
+        var scanner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var save = Task.Run(() => SavedCacheFile.WriteAsync(path, Header("new"), [1, 2, 3], Pattern(200)));
+        await Task.Delay(150);
+        await scanner.DisposeAsync();
+        await save;
+
+        Assert.Equal(3, (await SavedCacheFile.ReadAsync(path, includeState: true)).Header.TokenCount);
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Fact]
     public async Task DamagedState_FailsTheChecksum()
     {
         string path = Path.Combine(_dir, "damaged.stgcache");

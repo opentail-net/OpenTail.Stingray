@@ -274,7 +274,7 @@ public sealed class CollectionStore(IOptions<OpenTailStingrayServerOptions> opti
         try
         {
             await File.WriteAllBytesAsync(temp, bytes, ct);
-            File.Move(temp, path, overwrite: true);
+            OpenTail.Stingray.Core.AtomicFile.Replace(temp, path);
         }
         catch
         {
