@@ -129,7 +129,7 @@ public sealed class PreTokenizerParityTests
         { "youtu", 283386, "IT'S 12345", new[] { 1208, 22501, 220, 16, 17, 18, 19, 20 } },
         // DeepSeek-V2-Lite-Chat (Q8_0) and EXAONE-4.5-33B (Q4_K_M), both unmapped until 2026-09-27. EXAONE-MoE letter
         // runs continue across single spaces (" is an" is one token), which the GPT-2 fallback split. Both checkpoints
-        // live on K:\_other_models on the dev machine, so these rows skip unless one is moved back into models/.
+        // live on K:\_models\llm on the dev machine; these rows skip where no such checkpoint is found.
         { "deepseek-llm", 102400, "Boulter is an English film actor", new[] { 33, 5027, 367, 317, 274, 3517, 6131, 14112 } },
         { "deepseek-llm", 102400, "poet Du Fu ( 杜甫 ; 712 ) ！？", new[] { 86627, 9497, 39088, 334, 207, 17141, 65577, 6204, 207, 22, 16, 17, 2238, 61198, 2224 } },
         { "exaone-moe", 153600, "Boulter is an English film actor", new[] { 395, 10103, 813, 115413, 6273, 4779, 16502 } },
@@ -154,9 +154,16 @@ public sealed class PreTokenizerParityTests
     /// Finds a GGUF declaring the given <c>tokenizer.ggml.pre</c>. Keyed on the pre-type rather than
     /// a filename because the behaviour belongs to the tokenizer family, not to one checkpoint.
     /// </summary>
-    private static GgufTokenizer? FindTokenizerByPre(string pre)
+    private static GgufTokenizer? FindTokenizerByPre(string pre) =>
+        s_tokenizersByPre.GetOrAdd(pre, static p => new Lazy<GgufTokenizer?>(() => ScanForPre(p))).Value;
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<GgufTokenizer?>> s_tokenizersByPre = new();
+
+    private static GgufTokenizer? ScanForPre(string pre)
     {
-        foreach (var dir in CandidateModelDirs())
+        // Files directly in a root first, then checkpoints kept in a folder of their own (_models\llm\qwen\qwen4-bartowski\*.gguf).
+        var roots = CandidateModelDirs().ToList();
+        foreach (var dir in roots.Concat(roots.SelectMany(SubFolders)))
         {
             foreach (var path in Directory.EnumerateFiles(dir, "*.gguf"))
             {
@@ -174,6 +181,12 @@ public sealed class PreTokenizerParityTests
             }
         }
         return null;
+    }
+
+    private static IEnumerable<string> SubFolders(string root)
+    {
+        try { return Directory.GetDirectories(root); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
     private static IEnumerable<string> CandidateModelDirs() =>

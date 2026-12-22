@@ -8,7 +8,7 @@ namespace OpenTail.Stingray.Tests.Embeddings;
 /// The <c>modern-bert</c> cross-encoder reranker against llama-server 36d818e16 <c>/v1/rerank</c> on the gte-reranker-modernbert F16 GGUF
 /// (plan <c>docs/2-coverage/2026-11-29-modernbert-port-plan.md</c>, steps 3, 6 and 8). The fixture
 /// <c>Fixtures/modernbert-rerank-llama.json</c> holds the reference core token ids, the framed input ids and the scores for two
-/// queries. The weights are looked up at <c>STINGRAY_MODERNBERT_GGUF</c> or <c>H:\_models\embed\gte-reranker-modernbert</c>; without them the
+/// queries. The weights are looked up at <c>STINGRAY_MODERNBERT_GGUF</c> or <c>F:\_models\embed\gte-reranker-modernbert</c>; without them the
 /// weight test skips (visibly). <see cref="Frame_EqualsTheReferenceRerankInput"/> needs no weights.
 /// </summary>
 public sealed class ModernBertRerankGoldenTests
@@ -22,7 +22,7 @@ public sealed class ModernBertRerankGoldenTests
     {
         string? env = Environment.GetEnvironmentVariable("STINGRAY_MODERNBERT_GGUF");
         if (env is { Length: > 0 } && File.Exists(env)) return env;
-        const string local = @"H:\_models\embed\gte-reranker-modernbert\gte-reranker-modernbert-base-f16.gguf";
+        const string local = @"F:\_models\embed\gte-reranker-modernbert\gte-reranker-modernbert-base-f16.gguf";
         return File.Exists(local) ? local : null;
     }
 

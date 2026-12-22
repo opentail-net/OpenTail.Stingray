@@ -6,7 +6,7 @@ public sealed class AfmoeAblationScratchTests : HeavyTestBase
     [Fact]
     public void Ablation()
     {
-        var path = new[] { @"H:\_models\llm\Trinity-Mini-Q4_K_M.gguf" }.FirstOrDefault(File.Exists);
+        var path = new[] { @"E:\_models\llm\Trinity-Mini-Q4_K_M.gguf" }.FirstOrDefault(File.Exists);
         Assert.SkipWhen(path is null, "model missing");
         using var handle = SharedModelCacheFixture.Instance.Acquire(path!);
         var model = handle.Model;

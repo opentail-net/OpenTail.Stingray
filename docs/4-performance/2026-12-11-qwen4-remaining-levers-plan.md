@@ -150,7 +150,11 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   answer. Greedy output equals plain decoding at limits of 1, 2, 9 and 10, alone and with a second request beside it
   (`ThinkingLimit_WithDrafts_ClosesWherePlainDecodingDoes`, 35B Q4_K_M). Found with it and fixed: the batcher did not count the
   first thinking token, so a limit of N let N + 1 through. Not measured: the speed gained.
-- [ ] Choose the default thinking limit (about 2,048 for Qwen4 only is the starting point; a request's own limit wins).
+- [x] Choose the default thinking limit (about 2,048 for Qwen4 only was the starting point; a request's own limit wins).
+  **Done 2026-12-22:** no flat cap. A Qwen4 reply with thinking on defaults to 4,096 tokens (`c506fc15`), and the answer-room rule
+  keeps 1,024 of them for the answer, so thinking gets 3,072. Measured with thinking unlimited (35B Q4_K_M, one run each, seed 7,
+  temperature 1): six short questions took 1,340, 231, 165, 1,349, 355 and 89 tokens in all, thinking included, and all stopped by
+  themselves. Not measured: long or hard questions, and `xhigh` (section K).
 
 ## G. Several conversations, and saving one to disk (owner request 2026-12-11)
 
