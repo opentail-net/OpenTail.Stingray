@@ -10,6 +10,8 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 
 ## Focus (2026-12-22)
 
+New here, or picking the work up again: read the [handover of 2026-12-22](2026-12-22-handover.md) first.
+
 What to work on first, across all the plans. Nothing was removed: every item keeps its text and its box in its own plan. Six tiers
 and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-12-22).
 
