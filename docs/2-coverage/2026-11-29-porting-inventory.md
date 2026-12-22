@@ -31,7 +31,7 @@ Rule 14 applies: a family stays refused until a real checkpoint, an independent 
 | `laguna` (top group) | NotAdmitted | deleted 2026-12-22 (owner), download again to resume; was `E:\_models\llm\laguna-xs-2.1` (Q4_K_M) | 18.88 GB | re-checked 2026-11-29 on the pinned 36d818e16: the short prompt Exact 16/16; the 32-token continuation of the 157-token Harwick passage DIVERGES (30/32, confident at position 23). Batched prefill and stepwise decode agree on that prompt, so the open question is the decode path at context about 180 | more prompts, a prompt beyond the 512-token window, YaRN beyond 8192, timed runs, STATUS row (owner decision) |
 | `nemotron_h_moe` (top group) | NotAdmitted | `E:\_models\llm\nemotron-3.5-lightning-30b-a3b` (Q4_0) | 17.60 GB | Exact on the default, second and long cases (2026-11-25; re-run 2026-11-27) | rule-7 performance and DRY passes (open); STATUS row and descriptor flip (owner decision; the plan says "AFK: not done") |
 | `diffusion-gemma` | NotAdmitted | `E:\_models\llm\diffusiongemma-26b-a4b-it-gguf` (Q4_K_M) | 15.65 GB | its own port plan | a diffusion LM, a separate runtime |
-| `flint` | NotAdmitted | `H:\_models\flint-slice-l6-e32` (3.52 GB); `flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | — | **Owner decision (NearTie) pending. Do not act.** |
+| `flint` | NotAdmitted | `H:\_models\flint-slice-l6-e32` (3.52 GB); `J:\_models\flint-q4kxl` (23.3 GB) | 3.5 / 23.3 GB | — | **Owner decision (NearTie) pending. Do not act.** |
 
 Descriptor status is the source for "NotAdmitted". The family plans are the source for the golden states, and the plans' own status lines were read on 2026-11-29; no new golden was run for this table.
 
