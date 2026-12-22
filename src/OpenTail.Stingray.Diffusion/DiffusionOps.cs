@@ -340,6 +340,12 @@ internal static unsafe class DiffusionOps
         // That orientation measured ~1.8x faster than [pixels, outC] on VAE shapes (outC is small
         // for the microkernel's N dimension). Rows are chunked to bound the col buffer (~chunk*K).
         int hw = outH * outW;
+        if (PackedSgemmF32.IsSupported && outC >= PackedSgemmF32.Nr / 2 && hw >= 64)
+        {
+            for (int b = 0; b < n; b++)
+                Conv2DInBlocks(input, b * inC * inH * inW, kernel, bias, output, b * outC * hw, inC, inH, inW, outC, outH, outW, kH, kW, stride, padding);
+            return output;
+        }
         int inHW = inH * inW;
         int kSize = inC * kH * kW;
         int chunk = Math.Min(hw, Math.Max(64, (16 << 20) / Math.Max(1, kSize))); // ~64MB col buffer
@@ -416,6 +422,74 @@ internal static unsafe class DiffusionOps
             ArrayPool<float>.Shared.Return(gemmOut);
         }
         return output;
+    }
+
+    /// <summary>
+    /// The convolution as one packed matrix product per small block of output pixels: a block's patches are gathered, multiplied and written out
+    /// while they are still in the core's own cache. Patches are [kh, kw, channel], so gathering is a copy of whole pixels.
+    /// Against the im2col form (3x3, 16 threads, ms, 2026-12-22): 128 channels at 512x512 325 -> 130, 256 at 256x256 300 -> 125, 512 at 128x128
+    /// 250 -> 130, 960 to 640 at 32x32 80 -> 28, 320 at 64x64 45 -> 17.
+    /// </summary>
+    private static void Conv2DInBlocks(float[] input, int inBase, float[] kernel, float[]? bias, float[] output, int outBase,
+        int inC, int inH, int inW, int outC, int outH, int outW, int kH, int kW, int stride, int padding)
+    {
+        const int rows = 48; // 24 and 96 were level or slower
+        const int nr = PackedSgemmF32.Nr;
+        int patch = inC * kH * kW, hw = outH * outW, blocks = (hw + rows - 1) / rows;
+        nint packed = (nint)NativeMemory.AlignedAlloc((nuint)(PackedSgemmF32.PackedFloats(outC, patch) * sizeof(float)), 64);
+        float[] byPixel = ArrayPool<float>.Shared.Rent(inC * inH * inW);
+        try
+        {
+            DiffusionParallel.For(0, (outC + nr - 1) / nr, p =>
+            {
+                var panel = new Span<float>((float*)packed + (long)p * patch * nr, patch * nr);
+                int valid = Math.Min(nr, outC - p * nr);
+                if (valid < nr) panel.Clear();
+                for (int j = 0; j < valid; j++)
+                    for (int ic = 0; ic < inC; ic++)
+                    {
+                        var taps = kernel.AsSpan(((p * nr + j) * inC + ic) * kH * kW, kH * kW);
+                        for (int k = 0; k < taps.Length; k++) panel[(k * inC + ic) * nr + j] = taps[k];
+                    }
+            });
+            DiffusionParallel.For(0, inH, y =>
+            {
+                for (int ic = 0; ic < inC; ic++)
+                {
+                    var row = input.AsSpan(inBase + (ic * inH + y) * inW, inW);
+                    for (int x = 0, to = y * inW * inC + ic; x < row.Length; x++, to += inC) byPixel[to] = row[x];
+                }
+            });
+            DiffusionParallel.For(0, blocks, b =>
+            {
+                int p0 = b * rows, m = Math.Min(hw, p0 + rows) - p0;
+                float[] patches = ArrayPool<float>.Shared.Rent(m * patch), result = ArrayPool<float>.Shared.Rent(m * outC);
+                for (int r = 0; r < m; r++)
+                {
+                    int top = (p0 + r) / outW * stride - padding, left = (p0 + r) % outW * stride - padding;
+                    int from = Math.Max(0, -left), to = Math.Min(kW, inW - left); // the taps inside the picture
+                    for (int kh = 0; kh < kH; kh++)
+                    {
+                        var line = patches.AsSpan((r * kH + kh) * kW * inC, kW * inC);
+                        if ((uint)(top + kh) >= (uint)inH || from >= to) { line.Clear(); continue; }
+                        line[..(from * inC)].Clear();
+                        byPixel.AsSpan(((top + kh) * inW + left + from) * inC, (to - from) * inC).CopyTo(line[(from * inC)..]);
+                        line[(to * inC)..].Clear();
+                    }
+                }
+                fixed (float* pY = result, pX = patches, pB = bias)
+                    PackedSgemmF32.GemmSerial(pY, pX, (float*)packed, pB, m, outC, patch);
+                for (int oc = 0; oc < outC; oc++)
+                    for (int r = 0, dst = outBase + oc * hw + p0; r < m; r++) output[dst + r] = result[r * outC + oc];
+                ArrayPool<float>.Shared.Return(patches);
+                ArrayPool<float>.Shared.Return(result);
+            });
+        }
+        finally
+        {
+            NativeMemory.AlignedFree((void*)packed);
+            ArrayPool<float>.Shared.Return(byPixel);
+        }
     }
 
     private static float[] Conv2D1x1Simd(float[] input, float[] kernel, float[]? bias,
