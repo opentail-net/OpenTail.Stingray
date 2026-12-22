@@ -1,5 +1,7 @@
+using System.Text.RegularExpressions;
 using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.Kokoro;
+using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.Whisper;
 using OpenTail.Stingray.Core.Catalog;
 
@@ -16,6 +18,60 @@ public interface IVoiceEngines
 
     /// <summary>Speaks the text with the named voice; the WAV and the length of its audio.</summary>
     VoiceClip Speak(string text, string voice);
+
+    /// <summary>
+    /// The voices <see cref="Speak"/> can use now, the default first; empty when no speech model is installed. Only voices whose speaker stays
+    /// the same from one call to the next belong here: an answer is spoken one sentence at a time.
+    /// </summary>
+    IReadOnlyList<string> InstalledVoices { get; }
+}
+
+/// <summary>Which voices are installed, which one is the default, and what a request for any other is told.</summary>
+internal static partial class VoiceChoice
+{
+    /// <summary>The installed Piper voice, by its catalog id. It is one speaker, so it is one voice.</summary>
+    internal const string Piper = "piper-lessac";
+
+    /// <summary>Kokoro's default voice; its file is part of the catalog bundle.</summary>
+    internal const string DefaultKokoro = "af_heart";
+
+    /// <summary>A Kokoro voice name is part of a file name, so it holds nothing that could name another folder.</summary>
+    [GeneratedRegex(@"^[a-z0-9_]{1,40}\z")]
+    internal static partial Regex KokoroName();
+
+    /// <summary>
+    /// The voices of the installed models, given their main files (null: not installed): af_heart, the other Kokoro voices whose file is beside
+    /// the model, then Piper.
+    /// </summary>
+    internal static IReadOnlyList<string> Installed(string? kokoroModel, string? piperModel)
+    {
+        const string prefix = "kokoro-voice-", suffix = ".gguf";
+        var voices = new List<string>();
+        if (kokoroModel is not null)
+        {
+            voices.AddRange(Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(kokoroModel))!, prefix + "*" + suffix)
+                .Select(path => Path.GetFileName(path))
+                .Where(name => name.StartsWith(prefix, StringComparison.Ordinal) && name.EndsWith(suffix, StringComparison.Ordinal))
+                .Select(name => name[prefix.Length..^suffix.Length])
+                .Where(name => KokoroName().IsMatch(name))
+                .OrderBy(name => name != DefaultKokoro)
+                .ThenBy(name => name, StringComparer.Ordinal));
+        }
+        if (piperModel is not null) voices.Add(Piper);
+        return voices;
+    }
+
+    /// <summary>The voice of a request that names none. With nothing installed it is af_heart, whose refusal says what to install.</summary>
+    internal static string Default(IReadOnlyList<string> installed) => installed.Count > 0 ? installed[0] : DefaultKokoro;
+
+    /// <summary>What a request for a voice that is not installed is told.</summary>
+    internal static string Refusal(string voice, IReadOnlyList<string> installed)
+    {
+        if (voice.Length > 40) voice = voice[..40] + "...";
+        return installed.Count > 0
+            ? $"The voice '{voice}' is not installed. Installed voices: {string.Join(", ", installed)}."
+            : $"The voice '{voice}' is not installed, and no other voice is either. Run `stingray setup -t speak -y`.";
+    }
 }
 
 /// <summary>A spoken clip: the WAV bytes and the length of the audio in seconds.</summary>
@@ -40,6 +96,9 @@ internal static class KokoroSpeech
     /// <exception cref="SpeechModelUnavailableException">The model or the voice is not installed.</exception>
     internal static KokoroPipeline Open(string voice)
     {
+        // The name becomes part of a file name, and /v1/audio/speech passes the client's own.
+        if (!VoiceChoice.KokoroName().IsMatch(voice))
+            throw new SpeechModelUnavailableException(ModelId, $"'{voice}' is not a voice name.");
         if (!ModelHome.TryResolveModelPath(ModelId, out string? modelPath) || modelPath is null)
             throw new SpeechModelUnavailableException(ModelId,
                 $"The speech model '{ModelId}' is not installed. Run `stingray setup -t speak -y`.");
@@ -51,7 +110,7 @@ internal static class KokoroSpeech
     }
 }
 
-/// <summary>The default engines: an installed catalog transcription model (Parakeet v3, else Whisper) and Kokoro for speech.</summary>
+/// <summary>The default engines: an installed catalog transcription model (Parakeet v3, else Whisper) and Kokoro or Piper for speech.</summary>
 internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper) : IVoiceEngines
 {
     public string Transcribe(float[] samples, int sampleRate)
@@ -67,9 +126,21 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper) : IV
         }).Text.Trim();
     }
 
+    public IReadOnlyList<string> InstalledVoices => VoiceChoice.Installed(PathOf(KokoroSpeech.ModelId), PathOf(VoiceChoice.Piper));
+
+    private static string? PathOf(string modelId) => ModelHome.TryResolveModelPath(modelId, out string? path) ? path : null;
+
+    private static ITextToSpeechPipeline Open(string voice)
+    {
+        if (voice != VoiceChoice.Piper) return KokoroSpeech.Open(voice);
+        string model = PathOf(VoiceChoice.Piper) ?? throw new SpeechModelUnavailableException(VoiceChoice.Piper,
+            $"The voice '{VoiceChoice.Piper}' is not installed. Run `stingray setup {VoiceChoice.Piper}`.");
+        return PiperPipeline.FromConfigFile(model + ".json");
+    }
+
     public VoiceClip Speak(string text, string voice)
     {
-        using var tts = KokoroSpeech.Open(voice);
+        using var tts = Open(voice);
         var result = tts.Generate(new AudioGenerationRequest { Text = text, Voice = voice, Speed = 1f });
         return new VoiceClip(result.ToWavBytes(), result.Duration.TotalSeconds);
     }

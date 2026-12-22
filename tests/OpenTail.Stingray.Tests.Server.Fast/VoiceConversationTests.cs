@@ -13,6 +13,7 @@ public sealed class VoiceConversationTests
 
         public string Transcribe(float[] samples, int sampleRate) => throw new InvalidOperationException("these tests type their questions");
 
+        public IReadOnlyList<string> InstalledVoices { get; init; } = ["af_heart"];
         public VoiceClip Speak(string text, string voice)
         {
             if (text == HoldAt) Release.Wait(TimeSpan.FromSeconds(20));

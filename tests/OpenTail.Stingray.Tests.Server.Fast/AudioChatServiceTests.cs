@@ -31,6 +31,7 @@ public sealed class AudioChatServiceTests : IDisposable
             return transcript;
         }
 
+        public IReadOnlyList<string> InstalledVoices { get; init; } = ["af_heart"];
         public VoiceClip Speak(string text, string voice)
         {
             Spoken.Add((text, voice));

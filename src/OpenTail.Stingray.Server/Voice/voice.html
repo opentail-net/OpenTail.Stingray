@@ -12,13 +12,14 @@
   .answer { border: 1px solid #8886; margin-right: 3rem; }
   footer { position: fixed; inset: auto 0 0 0; padding: 1rem; background: Canvas; border-top: 1px solid #8884; text-align: center; }
   button { font: inherit; padding: .5rem 1.4rem; border-radius: 2rem; border: 1px solid #888; cursor: pointer; }
+  #voice { font: inherit; margin-right: .8rem; }
   #state { margin-left: .8rem; }
   #problem { color: #c33; }
 </style>
 <h1>Stingray voice chat</h1>
 <div id="talk" aria-live="polite"></div>
 <p id="problem" role="alert"></p>
-<footer><button id="go">Start talking</button><span id="state">Not listening</span></footer>
+<footer><select id="voice" aria-label="Voice" hidden></select><button id="go">Start talking</button><span id="state">Not listening</span></footer>
 <script>
 const $ = id => document.getElementById(id), rate = 24000;
 let socket, audio, ears, microphone, playing = [], playAt = 0, item = null, played = {}, answer = null;
@@ -48,6 +49,9 @@ function line(kind, text) {
   const p = document.createElement('div'); p.className = kind; p.textContent = text;
   $('talk').append(p); p.scrollIntoView({ block: 'end' }); return p;
 }
+function chooseVoice() {
+  if (!$('voice').hidden) send({ type: 'session.update', session: { type: 'realtime', audio: { output: { voice: $('voice').value } } } });
+}
 function base64(buffer) {
   let s = ''; for (const b of new Uint8Array(buffer)) s += String.fromCharCode(b); return btoa(s);
 }
@@ -74,7 +78,7 @@ function hush() {
   for (const [id, seconds] of heard) send({ type: 'conversation.item.truncate', item_id: id, content_index: 0, audio_end_ms: Math.round(seconds * 1000) });
 }
 const handle = {
-  'session.created': e => { if (!e.session.audio.input.turn_detection) { stop(); fail('The server has no voice detector, so it cannot hear when you stop talking.'); } },
+  'session.created': e => { if (!e.session.audio.input.turn_detection) { stop(); fail('The server has no voice detector, so it cannot hear when you stop talking.'); } else chooseVoice(); },
   'input_audio_buffer.speech_started': () => { hush(); say('You are talking'); },
   'input_audio_buffer.speech_stopped': () => say('Thinking'),
   'conversation.item.input_audio_transcription.completed': e => e.transcript ? line('user', e.transcript) : say('Listening'),
@@ -108,5 +112,11 @@ function stop() {
   say('Not listening'); $('go').textContent = 'Start talking';
 }
 $('go').onclick = () => microphone ? stop() : start();
+$('voice').onchange = () => { fail(''); chooseVoice(); };
+// The list is offered only when there is something to choose.
+fetch('/v1/audio/voices').then(r => r.json()).then(list => {
+  $('voice').append(...list.voices.map(name => new Option(name)));
+  $('voice').hidden = list.voices.length < 2;
+}).catch(() => {});
 </script>
 </html>

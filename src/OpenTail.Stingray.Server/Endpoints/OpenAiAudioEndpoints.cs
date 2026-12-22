@@ -170,6 +170,10 @@ public static class OpenAiAudioEndpoints
         app.MapGet("/v1/audio/engines", (TtsEngineRegistry registry) =>
             Results.Json(DescribeEngines(registry), OpenTailStingrayJsonContext.Default.SpeechEngineInfoArray));
 
+        // The voices a spoken conversation can use (/v1/audio/chat and /v1/realtime), the default first.
+        app.MapGet("/v1/audio/voices", (IVoiceEngines voices) =>
+            Results.Json(new VoiceList([.. voices.InstalledVoices]), OpenTailStingrayJsonContext.Default.VoiceList));
+
         // 2. Speech-to-Text (ASR) Transcriptions Endpoint
         app.MapPost("/v1/audio/transcriptions", async (HttpContext ctx) =>
         {

@@ -16,6 +16,35 @@ Start the server and open `http://127.0.0.1:8080/voice`. Press **Start talking**
 `localhost` or over HTTPS, so from another device you need HTTPS in front. Headphones help: with loudspeakers the answer can be taken for you
 talking.
 
+## Choosing a voice
+
+One voice speaks a whole answer. `GET /v1/audio/voices` lists the installed ones, the default first.
+
+| Where | How |
+|---|---|
+| The page `/voice` | the list beside the button (shown when there are two or more voices) |
+| `/v1/realtime` | `session.update` with `session.audio.output.voice`; it applies from the next answer |
+| `/v1/audio/chat` | the form field `voice` |
+
+A voice that is not installed is refused with the installed names: status 400 on `/v1/audio/chat`, an `error` event on `/v1/realtime`, where the
+session keeps its voice. The default is `af_heart`; without Kokoro it is Piper.
+
+**Adding a voice**
+
+- **Kokoro:** each voice is a file named `kokoro-voice-<name>.gguf` in the folder that holds the Kokoro model (the model home,
+  `%LOCALAPPDATA%\stingray\models` on Windows unless `STINGRAY_MODEL_HOME` is set). See what there is and fetch one:
+
+  ```
+  stingray pull -r cstr/kokoro-voices-GGUF --list
+  stingray pull -r cstr/kokoro-voices-GGUF -q kokoro-voice-<name>.gguf -o <model home>
+  ```
+
+  Kokoro here reads English; voices made for other languages have not been tried.
+- **Piper:** `stingray setup piper-lessac` installs one voice, listed as `piper-lessac`. The voice is for research use only; setup shows the terms.
+
+Bark and the other engines are not offered in a conversation: the answer is spoken one sentence at a time, and only voices that stay the same
+between sentences belong there.
+
 ## From your own program
 
 `/v1/realtime` is a WebSocket that uses the message format of the OpenAI Realtime API, with 16-bit mono PCM at 24 kHz both ways.
@@ -23,7 +52,7 @@ talking.
 | You send | What it does |
 |---|---|
 | `input_audio_buffer.append` | microphone sound, as it comes |
-| `session.update` | `instructions`, the voice, and `turn_detection` (`threshold` 0.5, `prefix_padding_ms` 300, `silence_duration_ms` 500, `create_response`, `interrupt_response`), or `null` to decide the turns yourself |
+| `session.update` | `instructions`, the voice ([above](#choosing-a-voice)), and `turn_detection` (`threshold` 0.5, `prefix_padding_ms` 300, `silence_duration_ms` 500, `create_response`, `interrupt_response`), or `null` to decide the turns yourself |
 | `input_audio_buffer.commit`, `response.create` | end the turn and ask for the answer, when turn detection is off |
 | `conversation.item.create`, `response.create` | ask in writing |
 | `conversation.item.truncate` | how much of the answer was played before it was cut off; the rest is forgotten |

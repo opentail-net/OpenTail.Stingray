@@ -14,16 +14,13 @@ namespace OpenTail.Stingray.Server.Endpoints;
 /// <summary>
 /// <c>POST /v1/audio/chat</c> (plan 3.2): one round trip for a voice client. A WAV upload is transcribed by Parakeet v3
 /// when it is installed, else by the catalog's default transcription model, the transcript is answered by the same chat path as <c>/v1/chat/completions</c>
-/// (thinking off, short answers), and the answer is spoken with Kokoro's default voice. The response is JSON with the transcript,
+/// (thinking off, short answers), and the answer is spoken with the voice named in <c>voice</c> (else the first installed one). The response is JSON with the transcript,
 /// the reply and the speech as base64 WAV. The clients that chain the routes themselves keep using them.
 /// </summary>
 internal static class AudioChatEndpoints
 {
     /// <summary>Longest reply, in tokens. Short, because the reply is spoken (plan 3.2).</summary>
     internal const int ReplyMaxTokens = 256;
-
-    /// <summary>The Kokoro voice used for the reply.</summary>
-    internal const string Voice = "af_heart";
 
     internal static async Task HandleAsync(
         HttpContext ctx,
@@ -47,8 +44,18 @@ internal static class AudioChatEndpoints
             return;
         }
 
-        // 1. The question: typed, or spoken and transcribed.
+        // The voice is settled before any model runs, and is the same for the whole answer.
         var voices = ctx.RequestServices.GetRequiredService<IVoiceEngines>();
+        var installed = voices.InstalledVoices;
+        string voice = form["voice"].FirstOrDefault()?.Trim() ?? "";
+        if (voice.Length == 0) voice = VoiceChoice.Default(installed);
+        else if (!installed.Contains(voice))
+        {
+            await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request_error", VoiceChoice.Refusal(voice, installed));
+            return;
+        }
+
+        // 1. The question: typed, or spoken and transcribed.
         string? typed = form["text"].FirstOrDefault()?.Trim();
         var stage = Stopwatch.StartNew();
         string? transcript;
@@ -68,7 +75,7 @@ internal static class AudioChatEndpoints
         // Streamed (plan 3.3): each sentence is spoken and sent as soon as the model finishes it.
         if (string.Equals(form["stream"].ToString(), "true", StringComparison.OrdinalIgnoreCase))
         {
-            await StreamAnswerAsync(ctx, transcript, turn, inferenceService, metrics, options, voices);
+            await StreamAnswerAsync(ctx, transcript, turn, inferenceService, metrics, options, voices, voice);
             return;
         }
 
@@ -110,7 +117,7 @@ internal static class AudioChatEndpoints
         VoiceClip clip;
         try
         {
-            clip = voices.Speak(reply, Voice);
+            clip = voices.Speak(reply, voice);
         }
         catch (SpeechModelUnavailableException ex)
         {
@@ -228,7 +235,8 @@ internal static class AudioChatEndpoints
         IInferenceService inferenceService,
         ServerMetrics metrics,
         IOptions<OpenTailStingrayServerOptions> options,
-        IVoiceEngines voices)
+        IVoiceEngines voices,
+        string voice)
     {
         var channel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         var tap = new SentenceTap(channel.Writer);
@@ -268,7 +276,7 @@ internal static class AudioChatEndpoints
                 VoiceClip clip;
                 try
                 {
-                    clip = voices.Speak(sentence, Voice);
+                    clip = voices.Speak(sentence, voice);
                 }
                 catch (SpeechModelUnavailableException ex)
                 {

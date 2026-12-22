@@ -66,7 +66,7 @@ Runnable version: [samples/ChatServer](../../samples/ChatServer/Program.cs). Use
 | `POST /v1/messages` | Anthropic Messages API |
 | `POST /v1/responses` | OpenAI Responses API |
 | `POST /v1/embeddings`, `POST /v1/rerank` | [Search building blocks](search-embeddings-rerank.md) |
-| `GET /v1/realtime` (WebSocket), `POST /v1/audio/chat`, `GET /voice` | [Voice chat](voice-chat.md) |
+| `GET /v1/realtime` (WebSocket), `POST /v1/audio/chat`, `GET /v1/audio/voices`, `GET /voice` | [Voice chat](voice-chat.md) |
 | `POST /v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations` | [Speech](speech.md) |
 | `POST /v1/images/generations`, `/edits` | Pictures, once `STINGRAY_IMAGE_MODEL` names a checkpoint; `501` without it. See [Images](images-and-video.md) |
 | `GET /v1/models`, `/health`, `/metrics`, `/capabilities` | Discovery, liveness, Prometheus metrics, diagnostics |

@@ -15,7 +15,7 @@ while the next is being written (built 2026-12-18; [record, items 3.1 to 3.4](..
 | All six sentences sent | 33.5 s |
 
 Limits, from the code (`AudioChatEndpoints.cs`) and that record:
-- The voice is always Kokoro's `af_heart`; a reply has at most 256 tokens and no thinking.
+- The voice is Kokoro's `af_heart` unless the request names another installed one (section 3); a reply has at most 256 tokens and no thinking.
 - Only the voice route does this. `/v1/chat/completions` cannot speak its answer.
 - Kokoro took about 4 times real time on long replies there, against 0.89 in the [league table](../../PerformanceLeague.md) (section 1).
 
@@ -93,7 +93,10 @@ Qwen4 and the voice use the same cores, so either can starve the other.
 
 Each sentence is a separate call to the speech engine, so the speaker must not depend on chance.
 
-- [ ] Let the request choose the engine and voice; keep one voice for the whole answer.
+- [x] Let the request choose the engine and voice; keep one voice for the whole answer. Done 2026-12-22: the voice name picks the engine (Kokoro
+  voices whose file is installed, and `piper-lessac`), on `/v1/audio/chat`, `/v1/realtime` and the page `/voice`
+  ([guide](../guides/voice-chat.md#choosing-a-voice)). Tested with stand-ins; Kokoro `af_heart` and Piper each spoke one sentence for real.
+  Not tried: a second Kokoro voice (none installed here), the list on the page in a browser.
 - [ ] Check every engine offered here for a stable speaker between sentences, by ear and with a speaker-similarity score. Bark does not
   pass today: its speaker changes between streamed sentences ([Bark plan](2026-12-18-bark-tts-plan.md)).
 

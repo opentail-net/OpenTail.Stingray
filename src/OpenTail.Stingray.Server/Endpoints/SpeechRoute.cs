@@ -83,6 +83,9 @@ internal static class SpeechRoute
             .ToArray();
 }
 
+/// <summary>The answer of <c>GET /v1/audio/voices</c>: the installed voices of a spoken conversation, the default first.</summary>
+public sealed record VoiceList(string[] Voices);
+
 /// <summary>One speech engine as <c>GET /v1/audio/engines</c> reports it.</summary>
 public sealed record SpeechEngineInfo(
     string Name,

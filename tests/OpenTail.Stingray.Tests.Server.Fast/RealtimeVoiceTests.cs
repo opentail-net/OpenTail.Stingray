@@ -68,6 +68,8 @@ public sealed class RealtimeVoiceTests
         public ManualResetEventSlim Release { get; } = new();
         public Queue<string> Hears { get; init; } = new();
         public string? LastVoice;
+        public List<string> Spoken { get; } = [];
+        public IReadOnlyList<string> InstalledVoices { get; init; } = ["af_heart", "bf_emma", "piper-lessac"];
 
         public string Transcribe(float[] samples, int sampleRate)
         {
@@ -78,6 +80,7 @@ public sealed class RealtimeVoiceTests
         public VoiceClip Speak(string text, string voice)
         {
             LastVoice = voice;
+            Spoken.Add(voice);
             if (text == HoldAt)
             {
                 Holding.Set();
@@ -333,7 +336,9 @@ public sealed class RealtimeVoiceTests
     [Theory]
     [InlineData("""{"type":"no.such.event","event_id":"e1"}""", "not supported")]
     [InlineData("""{"type":"response.create","event_id":"e1"}""", "nothing to answer")]
-    [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"output":{"voice":"../../secret"}}}}""", "not a voice name")]
+    [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"output":{"voice":"../../secret"}}}}""", "Installed voices: af_heart, bf_emma, piper-lessac.")]
+    [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"output":{"voice":"af_nobody"}}}}""", "'af_nobody' is not installed")]
+    [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"output":{"voice":{"id":"bf_emma"}}}}}""", "not installed")]
     [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"input":{"format":{"type":"audio/pcmu"}}}}}""", "24000")]
     [InlineData("""{"type":"session.update","event_id":"e1","session":{"audio":{"input":{"turn_detection":{"type":"server_vad"}}}}}""", "Silero")]
     [InlineData("""{"type":"input_audio_buffer.append","event_id":"e1","audio":"!!"}""", "")]
@@ -347,6 +352,51 @@ public sealed class RealtimeVoiceTests
         Assert.Contains(says, (string)(await talk.UntilAsync("error"))["error"]!["message"]!);
         await talk.SendAsync("""{"type":"input_audio_buffer.clear"}""");
         await talk.UntilAsync("input_audio_buffer.cleared");
+    }
+
+    private static string Choose(string voice) =>
+        $$$$$"""{"type":"session.update","session":{"type":"realtime","instructions":"Talk as {{{{{voice}}}}}.","audio":{"output":{"voice":"{{{{{voice}}}}}"}}}}""";
+
+    private static string VoiceOf(JsonNode session) => (string)session["session"]!["audio"]!["output"]!["voice"]!;
+
+    [Fact]
+    public async Task AVoiceThatIsNotInstalled_ChangesNothing_AndOneChosenDuringAnAnswer_StartsWithTheNext()
+    {
+        var engine = Replies("One. Two.", "Three.");
+        var voices = new Voices { HoldAt = "One." };
+        using var talk = await Talk.OpenAsync(engine, voices, detector: false);
+        await talk.SendAsync(Choose("bf_emma"));
+        Assert.Equal("bf_emma", VoiceOf(await talk.UntilAsync("session.updated")));
+        await talk.SendAsync(Choose("af_nobody"));
+        await talk.UntilAsync("error");
+
+        await talk.SendAsync(Typed("question"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.created");
+        voices.Holding.Wait(TimeSpan.FromSeconds(20));
+        await talk.SendAsync(Choose("piper-lessac"));
+        Assert.Equal("piper-lessac", VoiceOf(await talk.UntilAsync("session.updated")));
+        voices.Release.Set();
+        await talk.UntilAsync("response.done");
+        Assert.Equal(["bf_emma", "bf_emma"], voices.Spoken);
+        Assert.Contains("Talk as bf_emma.", engine.Prompts[0]); // the refused update did not change the instructions either
+
+        await talk.SendAsync(Typed("again"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.done");
+        Assert.Equal("piper-lessac", voices.LastVoice);
+    }
+
+    [Fact]
+    public async Task WithoutKokoro_TheSessionStartsWithPiper()
+    {
+        var voices = new Voices { InstalledVoices = ["piper-lessac"] };
+        using var talk = await Talk.OpenAsync(Replies("Hi."), voices, detector: false);
+        Assert.Equal("piper-lessac", VoiceOf(talk.Seen[0]));
+        await talk.SendAsync(Typed("question"));
+        await talk.SendAsync("""{"type":"response.create"}""");
+        await talk.UntilAsync("response.done");
+        Assert.Equal("piper-lessac", voices.LastVoice);
     }
 
     [Fact]

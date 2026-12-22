@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -41,7 +40,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
     private readonly List<float> _manual = []; // sound collected while turn detection is off
     private readonly object _lock = new();
 
-    private string _instructions = DefaultInstructions, _voice = AudioChatEndpoints.Voice;
+    private string _instructions = DefaultInstructions, _voice = "";
     private bool _detecting = detector is not null, _answerTurns = true, _interruptible = true;
     private string? _question;                 // asked, not answered yet
     private Task _work = Task.CompletedTask;   // turns run one after the other
@@ -61,6 +60,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
 
     public async Task RunAsync()
     {
+        _voice = VoiceChoice.Default(_voices.InstalledVoices);
         await SendAsync("session.created", new() { ["session"] = Describe() });
         var buffer = new byte[64 * 1024];
         using var message = new MemoryStream();
@@ -269,6 +269,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
             return;
         }
         string response = NewId("resp"), item = NewId("item");
+        string voice = _voice; // one voice for the whole answer, whatever the session is told meanwhile
         var spoken = new Spoken(item);
         string status = "completed";
         JsonObject Where() => new() { ["response_id"] = response, ["item_id"] = item, ["output_index"] = 0, ["content_index"] = 0 };
@@ -295,7 +296,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                 lock (_lock) _last = spoken;
                 await foreach (string sentence in SentencesAsync(question, stop.Token))
                 {
-                    var clip = _voices.Speak(sentence, _voice);
+                    var clip = _voices.Speak(sentence, voice);
                     stop.Token.ThrowIfCancellationRequested(); // the voice cannot stop inside a sentence, so one that is no longer wanted is dropped here
                     lock (_lock)
                     {
@@ -398,13 +399,19 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
 
     private void Update(JsonElement session)
     {
+        // The voice is checked first, so an update that is refused for it changes nothing.
+        if (session.TryGetProperty("audio", out var sides) && sides.TryGetProperty("output", out var side)
+            && side.TryGetProperty("voice", out var named) && named.ValueKind != JsonValueKind.Null)
+        {
+            var installed = _voices.InstalledVoices;
+            string name = named.ValueKind == JsonValueKind.String ? named.GetString()! : named.GetRawText();
+            _voice = installed.Contains(name) ? name : throw new InvalidDataException(VoiceChoice.Refusal(name, installed));
+        }
         if (Text(session, "instructions") is { } instructions) _instructions = instructions;
         if (!session.TryGetProperty("audio", out var audio)) return;
         if (audio.TryGetProperty("output", out var output))
         {
             CheckFormat(output);
-            if (Text(output, "voice") is { } voice)
-                _voice = Regex.IsMatch(voice, "^[a-z0-9_]{1,40}$") ? voice : throw new InvalidDataException($"'{voice}' is not a voice name.");
         }
         if (!audio.TryGetProperty("input", out var input)) return;
         CheckFormat(input);
