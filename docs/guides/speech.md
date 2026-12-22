@@ -50,6 +50,9 @@ or `parakeet`, `voxtral`, `sensevoice`, `paraformer`.
 Options: `-l` language code, `-t translate` (to English), `--no-timestamps`, `--vad` (Silero voice
 detection to skip silence), `-o file` to save the transcript or subtitles.
 
+Parakeet reads a recording of up to 30 seconds whole. A longer one is cut at quiet places into pieces of at most 30 seconds, so
+memory stays about the same however long it is; the word times are those of the whole recording.
+
 **Audio format:** the input is a 16 kHz WAV. Convert other formats first (for example with ffmpeg).
 
 ## Close the loop

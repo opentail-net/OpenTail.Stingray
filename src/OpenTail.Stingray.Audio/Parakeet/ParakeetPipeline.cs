@@ -66,14 +66,37 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
 
         TimeSpan totalDuration = TimeSpan.FromSeconds((double)pcm16k.Length / SampleRate);
 
+        // A recording up to one piece long is read whole. A longer one is cut at quiet places (see ParakeetSplitter).
+        var pieces = ParakeetSplitter.Split(pcm16k);
+        var texts = new List<string>();
+        var segments = new List<SpeechSegment>();
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            request.Cancellation.ThrowIfCancellationRequested();
+            var (start, length) = pieces[i];
+            var (text, pieceSegments) = TranscribePiece(pcm16k.AsSpan(start, length));
+            if (text.Length > 0) texts.Add(text);
+            var offset = TimeSpan.FromSeconds((double)start / SampleRate);
+            foreach (var segment in pieceSegments)
+                segments.Add(segment with { Id = segments.Count, Start = segment.Start + offset, End = segment.End + offset });
+            if (pieces.Count > 1) request.Progress?.Invoke(i + 1, pieces.Count);
+        }
+
+        return new SpeechToTextResult(
+            text: string.Join(' ', texts),
+            language: request.Language ?? UnstatedLanguage,
+            duration: totalDuration,
+            segments: segments);
+    }
+
+    private (string Text, IReadOnlyList<SpeechSegment> Segments) TranscribePiece(ReadOnlySpan<float> pcm16k)
+    {
         // 1. Extract 80-channel Log-Mel Spectrogram
         float[] mel = _melExtractor.ExtractMel(pcm16k);
         int inMelFrames = mel.Length / _melExtractor.MelCount;
 
         if (inMelFrames == 0)
-        {
-            return new SpeechToTextResult(string.Empty, request.Language ?? UnstatedLanguage, totalDuration, []);
-        }
+            return (string.Empty, []);
 
         if (_weights == null)
             throw new InvalidOperationException("ParakeetPipeline requires real GGUF weights (use ParakeetPipeline.Load) -- no procedural fallback exists for the FastConformer encoder.");
@@ -89,11 +112,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
                 numFrames: numConformerFrames,
                 timeOffset: TimeSpan.Zero);
 
-        return new SpeechToTextResult(
-            text: fullText,
-            language: request.Language ?? UnstatedLanguage,
-            duration: totalDuration,
-            segments: segments);
+        return (fullText, segments);
     }
 
     /// <summary>

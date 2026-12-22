@@ -40,6 +40,9 @@ public sealed record SpeechToTextRequest
     public int BeamSize { get; init; } = 1;
     public string? InitialPrompt { get; init; }
     public Action<int, int>? Progress { get; init; }
+
+    /// <summary>Stops a long transcription between its pieces. Only Parakeet, which cuts long recordings into pieces, reads it.</summary>
+    public CancellationToken Cancellation { get; init; }
 }
 
 public sealed record SpeechSegment

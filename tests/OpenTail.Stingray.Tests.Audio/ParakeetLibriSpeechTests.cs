@@ -97,6 +97,55 @@ public sealed class ParakeetLibriSpeechTests
         }
     }
 
+    /// <summary>
+    /// About two minutes made of the four clips, 0.3 s apart. Read in one piece, v3 loses whole stretches of it; cut into pieces
+    /// (<c>ParakeetSplitter</c>) it must give every clip's words, once each, with the word times on the recording's own clock.
+    /// </summary>
+    [Fact]
+    public void Tdt06bV3_LongRecording_NoWordsLostOrDoubled()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_HEAVY_TESTS") == "1", "Set STINGRAY_RUN_HEAVY_TESTS=1.");
+        const string file = "parakeet-tdt-0.6b-v3-q4_k.gguf";
+        string? model = Find($"models/_models/parakeet-tdt-0.6b-v3/{file}") ?? Find($"models/_models/{file}") ?? Find($"models/{file}");
+        string? clipDir = Find("examples/audio.cpp/assets/asr_validation/librispeech");
+        Assert.SkipUnless(model != null && clipDir != null, $"{file} or the LibriSpeech clips not found");
+
+        var audio = new List<float>();
+        var expected = new List<string>();
+        string[] wavs = [.. Directory.GetFiles(clipDir!, "*.wav").Order()];
+        for (int i = 0; audio.Count < 120 * 16000; i++)
+        {
+            string wav = wavs[i % wavs.Length];
+            var (samples, sr, _) = WavReader.ReadWav(wav);
+            Assert.Equal(16000, sr);
+            audio.AddRange(samples);
+            audio.AddRange(new float[4800]);
+            expected.AddRange(Words(s_crispAsr[Path.GetFileNameWithoutExtension(wav)]));
+        }
+
+        var progress = new List<(int Done, int Total)>();
+        using var pipeline = OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline.Load(model!);
+        var result = pipeline.Transcribe(new SpeechToTextRequest { AudioSamples = [.. audio], Progress = (d, t) => progress.Add((d, t)) });
+
+        string[] heard = Words(result.Text);
+        int edits = WordEdits([.. expected], heard);
+        Console.WriteLine($"[Parakeet v3 long] {audio.Count / 16000.0:F1} s, {progress.Count} pieces, {edits}/{expected.Count} edits");
+        // A clip that starts a piece is heard with the small differences CrispASR also shows ("plentable"); a lost clip is 8 words or more.
+        Assert.True(edits <= expected.Count / 100, $"{edits}/{expected.Count} edits:\n{result.Text}");
+
+        Assert.True(progress.Count > 1);
+        Assert.Equal((progress.Count, progress.Count), progress[^1]);
+        Assert.Equal(result.Segments.Select((_, i) => i), result.Segments.Select(s => s.Id));
+        for (int i = 1; i < result.Segments.Count; i++)
+            Assert.True(result.Segments[i].Start >= result.Segments[i - 1].Start, $"word {i} goes back in time");
+        Assert.InRange(result.Segments[^1].End.TotalSeconds, audio.Count / 16000.0 - 2, audio.Count / 16000.0);
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            pipeline.Transcribe(new SpeechToTextRequest { AudioSamples = [.. audio], Cancellation = cancelled.Token }));
+    }
+
     /// <summary>Parakeet TDT 0.6B v2 (no CTC head): greedy TDT decoding, docs/103 item 14.</summary>
     [Fact]
     public void Tdt06bV2_LibriSpeech_MatchesCrispAsr()
