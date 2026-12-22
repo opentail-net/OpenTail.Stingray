@@ -29,4 +29,36 @@ public sealed class ClipTokenizerTests
         Assert.Equal(expected, ids[1..(expected.Length + 1)]);
         Assert.All(ids[(expected.Length + 1)..], id => Assert.Equal(ClipTokenizer.EosToken, id));
     }
+
+    /// <summary>A long prompt comes back whole, 75 tokens to a block, each block between its own start and end token.</summary>
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 1)]
+    [InlineData(75, 1)]
+    [InlineData(76, 2)]
+    [InlineData(150, 2)]
+    [InlineData(151, 3)]
+    public void TokenizeChunks_KeepsTheWholePrompt(int words, int blocks)
+    {
+        const int Red = 736, Apple = 3055;
+        string file = Path.GetTempFileName();
+        File.WriteAllText(file, $$$"""{"model":{"vocab":{"a</w>":{{{Red}}},"b</w>":{{{Apple}}}},"merges":[]}}""");
+        var tokenizer = ClipTokenizer.FromFile(file);
+        File.Delete(file);
+        int[] expected = [.. Enumerable.Range(0, words).Select(i => i % 3 == 0 ? Red : Apple)];
+        string prompt = string.Join(' ', expected.Select(id => id == Red ? "a" : "b"));
+
+        var chunks = tokenizer.TokenizeChunks(prompt);
+
+        Assert.Equal(blocks, chunks.Count);
+        Assert.Equal(expected, chunks.SelectMany(c => c[1..^1]).Take(words));
+        Assert.All(chunks.SelectMany(c => c[1..^1]).Skip(words), id => Assert.Equal(ClipTokenizer.EosToken, id));
+        Assert.All(chunks, c =>
+        {
+            Assert.Equal(ClipTokenizer.MaxLen, c.Length);
+            Assert.Equal(ClipTokenizer.BosToken, c[0]);
+            Assert.Equal(ClipTokenizer.EosToken, c[^1]);
+        });
+        Assert.Equal(chunks[0], tokenizer.Tokenize(prompt));
+    }
 }

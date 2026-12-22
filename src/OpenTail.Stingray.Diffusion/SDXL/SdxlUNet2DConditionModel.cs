@@ -683,7 +683,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         return CpuAttentionIsland(imageOps, qGpu, kGpu, vGpu, qSeq, kvSeq, c, nHeads);
     }
 
-    private CoreTensor SpatialTransformerGpu(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, CoreTensor contextGpu, int c, int depth, int h, int w)
+    private CoreTensor SpatialTransformerGpu(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, CoreTensor contextGpu, int textTokens, int c, int depth, int h, int w)
     {
         int hw = h * w;
         int nHeads = c / HeadDim;
@@ -729,10 +729,10 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
             var caQ = LinGpuTensor($"{tb}.attn2.to_q", caNorm, hw, c, c);
             imageOps.Free(caNorm);
-            var caK = LinGpuTensor($"{tb}.attn2.to_k", contextGpu, 77, ContextDim, c);
-            var caV = LinGpuTensor($"{tb}.attn2.to_v", contextGpu, 77, ContextDim, c);
+            var caK = LinGpuTensor($"{tb}.attn2.to_k", contextGpu, textTokens, ContextDim, c);
+            var caV = LinGpuTensor($"{tb}.attn2.to_v", contextGpu, textTokens, ContextDim, c);
 
-            var caAttnOut = AttentionIsland(imageOps, caQ, caK, caV, hw, 77, c, nHeads);
+            var caAttnOut = AttentionIsland(imageOps, caQ, caK, caV, hw, textTokens, c, nHeads);
             imageOps.Free(caQ); imageOps.Free(caK); imageOps.Free(caV);
 
             var caProjOut = LinGpuTensor($"{tb}.attn2.to_out.0", caAttnOut, hw, c, c);
@@ -774,10 +774,10 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         var resident = TryResidentStep(_imageOps, ref _spatialTransformerResidencySupported, c * hw0, ops =>
         {
             var xGpu = ops.Upload(x.AsSpan(0, c * hw0), TensorShape.D1(c * hw0));
-            var contextGpu = ops.Upload(context.AsSpan(0, 77 * ContextDim), TensorShape.D1(77 * ContextDim));
+            var contextGpu = ops.Upload(context, TensorShape.D1(context.Length));
             try
             {
-                return SpatialTransformerGpu(ops, prefix, xGpu, contextGpu, c, depth, h, w);
+                return SpatialTransformerGpu(ops, prefix, xGpu, contextGpu, context.Length / ContextDim, c, depth, h, w);
             }
             finally
             {
@@ -828,7 +828,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
             TensorPrimitives.Add(xSeq, saProjOut, xSeq);
 
-            // 2. Cross-Attention to [77, 2048] text context
+            // 2. Cross-Attention to the text context, [tokens, 2048] (77 for each block of the prompt)
             var caNormW = GetWeight($"{tb}.norm2.weight");
             var caNormB = GetWeight($"{tb}.norm2.bias");
             var caNorm = (float[])xSeq.Clone();
@@ -838,10 +838,10 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             // Perf: K and V both read the same `context` input -- upload it once instead of twice.
             var caKv = LinMulti(
                 [$"{tb}.attn2.to_k", $"{tb}.attn2.to_v"],
-                context, 77, ContextDim, [c, c]);
+                context, context.Length / ContextDim, ContextDim, [c, c]);
             var caK = caKv[0]; var caV = caKv[1];
 
-            var caAttnOut = MultiHeadAttention(caQ, caK, caV, hw, 77, c, nHeads, HeadDim);
+            var caAttnOut = MultiHeadAttention(caQ, caK, caV, hw, context.Length / ContextDim, c, nHeads, HeadDim);
             var caProjOut = Lin($"{tb}.attn2.to_out.0", caAttnOut, hw, c, c);
 
             TensorPrimitives.Add(xSeq, caProjOut, xSeq);
@@ -1108,12 +1108,13 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     {
         EnsureGpuResident();
 
+        int textTokens = context.Length / ContextDim;
         CoreTensor contextGpu;
         lock (_cachedContextGpu)
         {
             if (!_cachedContextGpu.TryGetValue(context, out contextGpu!))
             {
-                contextGpu = imageOps.Upload(context.AsSpan(0, 77 * ContextDim), TensorShape.D1(77 * ContextDim));
+                contextGpu = imageOps.Upload(context, TensorShape.D1(context.Length));
                 _cachedContextGpu[context] = contextGpu;
             }
         }
@@ -1145,11 +1146,11 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             savedInputs.Add(cur);
 
             cur = ResBlockGpu(imageOps, "input_blocks.4.0", cur, tEmbGpu, 320, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, 640, depth: 2, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, textTokens, 640, depth: 2, h, w);
             savedInputs.Add(cur);
 
             cur = ResBlockGpu(imageOps, "input_blocks.5.0", cur, tEmbGpu, 640, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, 640, depth: 2, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, textTokens, 640, depth: 2, h, w);
             savedInputs.Add(cur);
 
             cur = ConvGpuTensor(imageOps, "input_blocks.6.0.op", cur, 640, h, w, 640, 3, padding: 1, stride: 2);
@@ -1157,11 +1158,11 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             savedInputs.Add(cur);
 
             cur = ResBlockGpu(imageOps, "input_blocks.7.0", cur, tEmbGpu, 640, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, 1280, depth: 10, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, textTokens, 1280, depth: 10, h, w);
             savedInputs.Add(cur);
 
             cur = ResBlockGpu(imageOps, "input_blocks.8.0", cur, tEmbGpu, 1280, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, 1280, depth: 10, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, textTokens, 1280, depth: 10, h, w);
             savedInputs.Add(cur);
 
             EndBatchTimed(imageOps);
@@ -1172,7 +1173,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
             batchActive = true;
 
             cur = ResBlockGpu(imageOps, "middle_block.0", cur, tEmbGpu, 1280, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, 1280, depth: 10, h, w);
+            cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, textTokens, 1280, depth: 10, h, w);
             cur = ResBlockGpu(imageOps, "middle_block.2", cur, tEmbGpu, 1280, h, w, 1280);
 
             EndBatchTimed(imageOps);
@@ -1193,15 +1194,15 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
             cur = CatAndFreeSkip(cur, 8, 1280, 1280);
             cur = ResBlockGpu(imageOps, "output_blocks.0.0", cur, tEmbGpu, 2560, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.0.1", cur, contextGpu, 1280, depth: 10, h, w);
+            cur = SpatialTransformerGpu(imageOps, "output_blocks.0.1", cur, contextGpu, textTokens, 1280, depth: 10, h, w);
 
             cur = CatAndFreeSkip(cur, 7, 1280, 1280);
             cur = ResBlockGpu(imageOps, "output_blocks.1.0", cur, tEmbGpu, 2560, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.1.1", cur, contextGpu, 1280, depth: 10, h, w);
+            cur = SpatialTransformerGpu(imageOps, "output_blocks.1.1", cur, contextGpu, textTokens, 1280, depth: 10, h, w);
 
             cur = CatAndFreeSkip(cur, 6, 1280, 640);
             cur = ResBlockGpu(imageOps, "output_blocks.2.0", cur, tEmbGpu, 1920, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.2.1", cur, contextGpu, 1280, depth: 10, h, w);
+            cur = SpatialTransformerGpu(imageOps, "output_blocks.2.1", cur, contextGpu, textTokens, 1280, depth: 10, h, w);
             var upsampled2 = imageOps.Upsample2xGpu(cur, 1280, h, w);
             imageOps.Free(cur);
             h *= 2; w *= 2;
@@ -1210,15 +1211,15 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
             cur = CatAndFreeSkip(cur, 5, 1280, 640);
             cur = ResBlockGpu(imageOps, "output_blocks.3.0", cur, tEmbGpu, 1920, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.3.1", cur, contextGpu, 640, depth: 2, h, w);
+            cur = SpatialTransformerGpu(imageOps, "output_blocks.3.1", cur, contextGpu, textTokens, 640, depth: 2, h, w);
 
             cur = CatAndFreeSkip(cur, 4, 640, 640);
             cur = ResBlockGpu(imageOps, "output_blocks.4.0", cur, tEmbGpu, 1280, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.4.1", cur, contextGpu, 640, depth: 2, h, w);
+            cur = SpatialTransformerGpu(imageOps, "output_blocks.4.1", cur, contextGpu, textTokens, 640, depth: 2, h, w);
 
             cur = CatAndFreeSkip(cur, 3, 640, 320);
             cur = ResBlockGpu(imageOps, "output_blocks.5.0", cur, tEmbGpu, 960, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.5.1", cur, contextGpu, 640, depth: 2, h, w);
+            cur = SpatialTransformerGpu(imageOps, "output_blocks.5.1", cur, contextGpu, textTokens, 640, depth: 2, h, w);
             var upsampled5 = imageOps.Upsample2xGpu(cur, 640, h, w);
             imageOps.Free(cur);
             h *= 2; w *= 2;

@@ -158,6 +158,6 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
 - Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
-- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; only SDXL can edit a picture. Image input cannot be combined with `STINGRAY_MAX_BATCH` above 1, which saved document caches need.
+- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; only SDXL can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64. Image input cannot be combined with `STINGRAY_MAX_BATCH` above 1, which saved document caches need.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).

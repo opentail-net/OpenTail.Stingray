@@ -212,10 +212,10 @@ public static class OpenAiImageEndpoints
                 await WriteErrorAsync(ctx, 400, "'image' could not be read as a PNG or JPEG: " + ex.Message);
                 return;
             }
-            // The size rule of /v1/images/generations: the picture is made at the input's own size.
-            if (width < 256 || height < 256 || width > 1536 || height > 1536 || width % 64 != 0 || height % 64 != 0)
+            // The model draws in blocks of 64 pixels: a picture of another size is scaled and trimmed to the nearest one.
+            if (!EditPicture.TryFit(rgb, width, height, out rgb, out width, out height, out string? sizeError))
             {
-                await WriteErrorAsync(ctx, 400, $"The image must be 256 to 1536 pixels on each side, each a multiple of 64 (got {width}x{height}).");
+                await WriteErrorAsync(ctx, 400, sizeError!);
                 return;
             }
 

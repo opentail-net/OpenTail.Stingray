@@ -73,30 +73,34 @@ public sealed class ClipTokenizer
     }
 
     /// <summary>
-    /// Tokenize a text string. Returns 77 token ids.
-    /// Padded with EosToken (49407) as required by CLIP/SD1.5.
+    /// Tokenize a text string. Returns 77 token ids, padded with EosToken (49407) as required by CLIP/SD1.5.
+    /// Text past the first 75 tokens is left out; <see cref="TokenizeChunks"/> keeps all of it.
     /// </summary>
-    public int[] Tokenize(string text)
-    {
-        var ids = new List<int> { BosToken };
+    public int[] Tokenize(string text) => TokenizeChunks(text)[0];
 
-        var words = SplitWords(text.Normalize(NormalizationForm.FormC).ToLowerInvariant());
-        foreach (var word in words)
-        {
-            var bpeTokens = Bpe(word);
-            foreach (var tok in bpeTokens)
-            {
-                if (ids.Count >= MaxLen - 1) break; // leave room for EOS
+    /// <summary>
+    /// The whole text in blocks of 77 ids, each 75 tokens between BosToken and EosToken, the last one padded with EosToken. The text encoder
+    /// reads the blocks one by one and the picture model attends to all of them (stable-diffusion.cpp <c>Tokenizer::pad_tokens</c>). At least one.
+    /// </summary>
+    public IReadOnlyList<int[]> TokenizeChunks(string text)
+    {
+        var ids = new List<int>();
+        foreach (var word in SplitWords(text.Normalize(NormalizationForm.FormC).ToLowerInvariant()))
+            foreach (var tok in Bpe(word))
                 if (_vocab.TryGetValue(tok, out var id))
                     ids.Add(id);
-            }
-            if (ids.Count >= MaxLen - 1) break;
+
+        const int room = MaxLen - 2;
+        var chunks = new List<int[]>();
+        for (int start = 0; start == 0 || start < ids.Count; start += room)
+        {
+            var chunk = new int[MaxLen];
+            Array.Fill(chunk, EosToken);
+            chunk[0] = BosToken;
+            ids.CopyTo(start, chunk, 1, Math.Min(room, ids.Count - start));
+            chunks.Add(chunk);
         }
-
-        while (ids.Count < MaxLen)
-            ids.Add(EosToken);
-
-        return ids.ToArray();
+        return chunks;
     }
 
     private static List<string> SplitWords(string text)

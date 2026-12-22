@@ -477,12 +477,13 @@ public sealed class ControlNetModel : IDisposable
         int h = latH, w = latW;
 
         // Pre-upload all host inputs before BeginBatch() so transfer commands do not interrupt batch recording
+        int textTokens = context.Length / 768;
         CoreTensor contextGpu;
         lock (_cachedContextGpu)
         {
             if (!_cachedContextGpu.TryGetValue(context, out contextGpu!))
             {
-                contextGpu = imageOps.Upload(context.AsSpan(0, 77 * 768), TensorShape.D1(77 * 768));
+                contextGpu = imageOps.Upload(context, TensorShape.D1(context.Length));
                 _cachedContextGpu[context] = contextGpu;
             }
         }
@@ -506,12 +507,12 @@ public sealed class ControlNetModel : IDisposable
 
             // Block 1
             cur = ResBlockGpu(imageOps, "input_blocks.1.0", cur, tEmbGpu, 320, h, w, 320);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.1.1", cur, contextGpu, 320, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.1.1", cur, contextGpu, textTokens, 320, h, w);
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.1.0", cur, 320, h, w, conditioningScale));
 
             // Block 2
             cur = ResBlockGpu(imageOps, "input_blocks.2.0", cur, tEmbGpu, 320, h, w, 320);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.2.1", cur, contextGpu, 320, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.2.1", cur, contextGpu, textTokens, 320, h, w);
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.2.0", cur, 320, h, w, conditioningScale));
 
             // Block 3: Downsample (Conv2D 320 -> 320, stride 2)
@@ -521,12 +522,12 @@ public sealed class ControlNetModel : IDisposable
 
             // Block 4
             cur = ResBlockGpu(imageOps, "input_blocks.4.0", cur, tEmbGpu, 320, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, 640, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, textTokens, 640, h, w);
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.4.0", cur, 640, h, w, conditioningScale));
 
             // Block 5
             cur = ResBlockGpu(imageOps, "input_blocks.5.0", cur, tEmbGpu, 640, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, 640, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, textTokens, 640, h, w);
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.5.0", cur, 640, h, w, conditioningScale));
 
             // Block 6: Downsample (Conv2D 640 -> 640, stride 2)
@@ -536,12 +537,12 @@ public sealed class ControlNetModel : IDisposable
 
             // Block 7
             cur = ResBlockGpu(imageOps, "input_blocks.7.0", cur, tEmbGpu, 640, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, 1280, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, textTokens, 1280, h, w);
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.7.0", cur, 1280, h, w, conditioningScale));
 
             // Block 8
             cur = ResBlockGpu(imageOps, "input_blocks.8.0", cur, tEmbGpu, 1280, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, 1280, h, w);
+            cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, textTokens, 1280, h, w);
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.8.0", cur, 1280, h, w, conditioningScale));
 
             // Block 9: Downsample (Conv2D 1280 -> 1280, stride 2)
@@ -559,7 +560,7 @@ public sealed class ControlNetModel : IDisposable
 
             // Middle Block
             cur = ResBlockGpu(imageOps, "middle_block.0", cur, tEmbGpu, 1280, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, 1280, h, w);
+            cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, textTokens, 1280, h, w);
             cur = ResBlockGpu(imageOps, "middle_block.2", cur, tEmbGpu, 1280, h, w, 1280);
 
             var midResidualGpu = ZeroConvGpu(imageOps, "middle_block_out.0", cur, 1280, h, w, conditioningScale);
@@ -703,7 +704,7 @@ public sealed class ControlNetModel : IDisposable
         return h2Conv;
     }
 
-    private CoreTensor SpatialTransformerGpu(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, CoreTensor contextGpu, int c, int h, int w)
+    private CoreTensor SpatialTransformerGpu(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, CoreTensor contextGpu, int textTokens, int c, int h, int w)
     {
         int hw = h * w;
         var normW = GetGpuBias(imageOps, $"{prefix}.norm.weight", GetNormWeights($"{prefix}.norm", c).g);
@@ -745,10 +746,10 @@ public sealed class ControlNetModel : IDisposable
 
         var caQ = LinGpuTensor($"{tb}.attn2.to_q", caNorm, hw, c, c);
         imageOps.Free(caNorm);
-        var caK = LinGpuTensor($"{tb}.attn2.to_k", contextGpu, 77, 768, c);
-        var caV = LinGpuTensor($"{tb}.attn2.to_v", contextGpu, 77, 768, c);
+        var caK = LinGpuTensor($"{tb}.attn2.to_k", contextGpu, textTokens, 768, c);
+        var caV = LinGpuTensor($"{tb}.attn2.to_v", contextGpu, textTokens, 768, c);
 
-        var caAttnOut = AttentionIsland(imageOps, caQ, caK, caV, hw, 77, c, 8);
+        var caAttnOut = AttentionIsland(imageOps, caQ, caK, caV, hw, textTokens, c, 8);
         imageOps.Free(caQ); imageOps.Free(caK); imageOps.Free(caV);
 
         var caProjOut = LinGpuTensor($"{tb}.attn2.to_out.0", caAttnOut, hw, c, c);
@@ -923,7 +924,7 @@ public sealed class ControlNetModel : IDisposable
         var q2 = Linear($"{p}.attn2.to_q", h2, channels, channels);
         var k2 = Linear($"{p}.attn2.to_k", context, 768, channels);
         var v2 = Linear($"{p}.attn2.to_v", context, 768, channels);
-        var attn2Out = DiffusionOps.MultiHeadAttention(q2, k2, v2, seqLen, 77, 8, channels / 8);
+        var attn2Out = DiffusionOps.MultiHeadAttention(q2, k2, v2, seqLen, context.Length / 768, 8, channels / 8);
         var caProjOut = Linear($"{p}.attn2.to_out.0", attn2Out, channels, channels);
         TensorPrimitives.Add(xSeq, caProjOut, xSeq);
 

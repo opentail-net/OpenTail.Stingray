@@ -43,6 +43,18 @@ public sealed class BuiltInImageSourceTests
         Assert.Equal("Error: the attached picture could not be read.", text);
     }
 
+    /// <summary>A 300x300 picture used to be refused for its size; now it reaches the image model (none is configured here, so that call throws).</summary>
+    [Fact]
+    public async Task Editing_a_picture_of_an_ordinary_size_reaches_the_image_model()
+    {
+        string file = Path.GetTempFileName();
+        OpenTail.Stingray.Diffusion.PngWriter.Write(file, new float[300 * 300 * 3], 300, 300);
+        using var scope = ImageAttachments.Begin([File.ReadAllBytes(file)]);
+        File.Delete(file);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Source().CallAsync("edit_image", Json("{\"prompt\":\"make it night\"}"), CancellationToken.None));
+    }
+
     [Fact]
     public void Input_pictures_are_the_image_parts_of_the_request_decoded_from_their_data_urls()
     {
@@ -89,8 +101,10 @@ public sealed class BuiltInImageSourceTests
     [InlineData("100x100")]
     [InlineData("2048x512")]
     [InlineData("513x512")]
+    [InlineData("520x512")]
+    [InlineData("192x512")]
     [InlineData("512")]
-    public void A_size_that_is_not_WIDTHxHEIGHT_on_multiples_of_8_in_range_is_refused(string size)
+    public void A_size_that_is_not_WIDTHxHEIGHT_on_multiples_of_64_in_range_is_refused(string size)
     {
         var args = Json($"{{\"prompt\":\"x\",\"size\":\"{size}\"}}");
         Assert.False(BuiltInImageSource.TryParseSize(args, out _, out _, out string? error));

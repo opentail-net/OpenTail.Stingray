@@ -121,10 +121,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         // encode_prompt`) uses `hidden_states[-2]` (penultimate, pre-final-LayerNorm) for BOTH
         // CLIP-L and CLIP-G -- this call site was taking CLIP-L's FINAL hidden state (the first
         // tuple element), the same asymmetry ClipLEncoder itself had internally, now fixed there.
-        var condTokens = _clipTokenizer.Tokenize(prompt);
-        var (_, condHiddenL, _) = _clipL.Encode(condTokens);
-        var (condHiddenG, condPooledG) = _clipG.Encode(condTokens);
-        var condContext = ConcatContext(condHiddenL, condHiddenG);
+        var (condContext, condPooledG) = EncodePrompt(prompt);
         var condAddEmbeds = BuildAddEmbeddings(condPooledG, height, width, 0, 0, height, width);
 
         float[]? uncondContext = null;
@@ -140,10 +137,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             }
             else
             {
-                var uncondTokens = _clipTokenizer.Tokenize(negativePrompt);
-                var (_, uncondHiddenL, _) = _clipL.Encode(uncondTokens);
-                (var uncondHiddenG, uncondPooledG) = _clipG.Encode(uncondTokens);
-                uncondContext = ConcatContext(uncondHiddenL, uncondHiddenG);
+                (uncondContext, uncondPooledG) = EncodePrompt(negativePrompt);
             }
             uncondAddEmbeds = BuildAddEmbeddings(uncondPooledG, height, width, 0, 0, height, width);
             LogStage("Text encode (CLIP-L + CLIP-G, cond + uncond)");
@@ -228,6 +222,21 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         }
 
         PngWriter.Write(outputPath, pixels, outWidth, outHeight);
+    }
+
+    /// <summary>The whole prompt, 77 tokens at a time: rows of 2048 for every block, and the pooled vector of the first (stable-diffusion.cpp).</summary>
+    private (float[] Context, float[] Pooled) EncodePrompt(string prompt)
+    {
+        var rows = new List<float[]>();
+        float[]? pooled = null;
+        foreach (int[] tokens in _clipTokenizer.TokenizeChunks(prompt))
+        {
+            var (_, hiddenL, _) = _clipL.Encode(tokens);
+            var (hiddenG, pooledG) = _clipG.Encode(tokens);
+            pooled ??= pooledG;
+            rows.Add(ConcatContext(hiddenL, hiddenG));
+        }
+        return (rows.Count == 1 ? rows[0] : [.. rows.SelectMany(r => r)], pooled!);
     }
 
     private static float[] ConcatContext(float[] hiddenL, float[] hiddenG)

@@ -101,12 +101,10 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         int latC = 4;
 
         // 1. Text Conditioning:
-        var condTokens = _tokenizer.Tokenize(prompt);
-        var (condContext, _, _) = _textEncoder.Encode(condTokens);
+        var condContext = EncodePrompt(prompt);
 
         // 2. Negative / Unconditional Conditioning:
-        var uncondTokens = _tokenizer.Tokenize(negativePrompt ?? "");
-        var (uncondContext, _, _) = _textEncoder.Encode(uncondTokens);
+        var uncondContext = EncodePrompt(negativePrompt ?? "");
 
         // 3. Scheduler & Initial Noise / Latent Setup:
         var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
@@ -230,4 +228,8 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
             _vae.Dispose();
         }
     }
+
+    /// <summary>The whole prompt, 77 tokens at a time: rows of 768 for every block (stable-diffusion.cpp).</summary>
+    private float[] EncodePrompt(string prompt) =>
+        [.. _tokenizer.TokenizeChunks(prompt).SelectMany(tokens => _textEncoder.Encode(tokens).finalHidden)];
 }

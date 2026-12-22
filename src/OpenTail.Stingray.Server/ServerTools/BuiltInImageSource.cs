@@ -23,16 +23,16 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
     internal const string NotSeenNote =
         " The user sees the picture; you do not. Say what you asked for, not how it turned out, and do not claim that the change worked.";
 
-    /// <summary>Default and largest side length, in pixels. Sides must be multiples of 8 between 64 and 1024.</summary>
+    /// <summary>Default and largest side length, in pixels. Sides must be multiples of 64 between 256 and 1024, which every image family can draw.</summary>
     internal const int DefaultSide = 512;
 
-    private const int MinSide = 64;
+    private const int MinSide = 256;
     private const int MaxSide = 1024;
 
     private static readonly JsonElement s_schema = JsonDocument.Parse("""
         {"type":"object","properties":{
           "prompt":{"type":"string","description":"What to draw."},
-          "size":{"type":"string","description":"Width x height in pixels, for example 512x512. Default 512x512."},
+          "size":{"type":"string","description":"Width x height in pixels, each a multiple of 64 from 256 to 1024, for example 512x512. Default 512x512."},
           "seed":{"type":"integer","description":"Optional seed; the same seed and prompt give the same picture."}},
           "required":["prompt"]}
         """).RootElement.Clone();
@@ -111,8 +111,8 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         {
             return "Error: the attached picture could not be read.";
         }
-        if (width < 256 || height < 256 || width > 1536 || height > 1536 || width % 64 != 0 || height % 64 != 0)
-            return $"Error: the attached picture must be 256 to 1536 pixels on each side, each a multiple of 64 (got {width}x{height}).";
+        if (!EditPicture.TryFit(rgb, width, height, out rgb, out width, out height, out string? sizeError))
+            return "Error: " + sizeError;
 
         // No image model, or a family that cannot edit: throws, and the tool loop turns that into the tool's error result.
         byte[] edited = await images.EditAsync(prompt, rgb, width, height, strength, -1, -1, -1f, ct);
@@ -137,13 +137,13 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
             || !IsValidSide(width) || !IsValidSide(height))
         {
             width = height = DefaultSide;
-            error = $"size must be WIDTHxHEIGHT with both sides multiples of 8 between {MinSide} and {MaxSide} (got '{text}').";
+            error = $"size must be WIDTHxHEIGHT with both sides multiples of 64 between {MinSide} and {MaxSide} (got '{text}').";
             return false;
         }
         return true;
     }
 
-    private static bool IsValidSide(int side) => side is >= MinSide and <= MaxSide && side % 8 == 0;
+    private static bool IsValidSide(int side) => side is >= MinSide and <= MaxSide && side % 64 == 0;
 }
 
 /// <summary>One picture of a streamed answer, sent as a <c>stingray_image</c> event after the text: its position, MIME type and base64 bytes.</summary>
