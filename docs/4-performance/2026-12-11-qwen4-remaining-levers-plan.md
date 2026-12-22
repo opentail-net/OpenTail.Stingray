@@ -388,6 +388,9 @@ Not measured: three or four requests over HTTP, long contexts, first-token laten
   chunk path (keys and values read once per KV group). 33k prompt, one run each: prefill 43.5 -> 49.6 tok/s, decode
   8.2 -> 8.5; text differs. Perplexity at 8k (hay-8k.txt -c 8192 --batched): 4.5428 against 4.5386 (+0.09%). Stays
   off; before any default change, check two or three more long texts.
+  **Checked, 2026-12-20 and 2026-12-22** (8,191 scored tokens each, `tools/qwen4-bench/compact-ppl-ab.ps1`), mean NLL off / on:
+  Pride and Prejudice 2.137378 / 2.137371, Frankenstein 0.443263 / 0.443293, Moby-Dick 0.788892 / 0.786442. No loss on these
+  texts. Times moved both ways at 8k (211 to 270 s, noise). **Owner decision open:** turn it on by default. Not checked: quality past 8k.
 - [ ] C2 (original item) Attention over the selected tokens only (about 2,050 of 33k) instead of a softmax over every cached token with
   the unselected ones at minus infinity. Changes the last bits (the vectorised sum sees fewer zeros), so a setting,
   default off: `STINGRAY_Q4E_QSA_COMPACT=1`. Measure decode at 33k and max logit difference against the default; then
