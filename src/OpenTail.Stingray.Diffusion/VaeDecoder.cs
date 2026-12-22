@@ -403,7 +403,6 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         float[]? bQ, float[]? bK, float[]? bV, float[]? bOut, int n, int ch, int h, int w)
     {
         int hw = h * w;
-        float scale = 1f / MathF.Sqrt(ch);
         var result = (float[])x.Clone();
 
         for (int b = 0; b < n; b++)
@@ -413,31 +412,11 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             for (int c2 = 0; c2 < ch; c2++)
                 tokens[pos * ch + c2] = normed[b * ch * hw + c2 * hw + pos];
 
-            var q = LinearHW(tokens, wQ, bQ, hw, ch);
-            var k = LinearHW(tokens, wK, bK, hw, ch);
-            var v = LinearHW(tokens, wV, bV, hw, ch);
-
-            var attnOut = new float[hw * ch];
-            DiffusionParallel.For(0, hw, i =>
-            {
-                var qi = q.AsSpan(i * ch, ch);
-                var localScores = new float[hw];
-                for (int j = 0; j < hw; j++)
-                    localScores[j] = TensorPrimitives.Dot(qi, k.AsSpan(j * ch, ch)) * scale;
-
-                float maxS = TensorPrimitives.Max(localScores.AsSpan());
-                TensorPrimitives.Subtract(localScores.AsSpan(), maxS, localScores.AsSpan());
-                TensorPrimitives.Exp(localScores.AsSpan(), localScores.AsSpan());
-                TensorPrimitives.Divide(localScores.AsSpan(),
-                    TensorPrimitives.Sum(localScores.AsSpan()), localScores.AsSpan());
-
-                var outRow = attnOut.AsSpan(i * ch, ch);
-                outRow.Clear();
-                for (int j = 0; j < hw; j++)
-                    TensorPrimitives.MultiplyAdd<float>(v.AsSpan(j * ch, ch), localScores[j], outRow, outRow);
-            });
-
-            var proj = LinearHW(attnOut, wOut, bOut, hw, ch);
+            var q = DiffusionOps.Linear(tokens, wQ, bQ, hw, ch, ch);
+            var k = DiffusionOps.Linear(tokens, wK, bK, hw, ch, ch);
+            var v = DiffusionOps.Linear(tokens, wV, bV, hw, ch, ch);
+            var attnOut = DiffusionOps.MultiHeadAttention(q, k, v, hw, hw, numHeads: 1, headDim: ch);
+            var proj = DiffusionOps.Linear(attnOut, wOut, bOut, hw, ch, ch);
             for (int pos = 0; pos < hw; pos++)
             for (int c2 = 0; c2 < ch; c2++)
             {
@@ -446,20 +425,6 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             }
         }
 
-        return result;
-    }
-
-    private static float[] LinearHW(float[] tokens, float[] w, float[]? bias, int hw, int ch)
-    {
-        var result = new float[hw * ch];
-        DiffusionParallel.For(0, hw, pos =>
-        {
-            var rowIn  = tokens.AsSpan(pos * ch, ch);
-            var rowOut = result.AsSpan(pos * ch, ch);
-            for (int oc = 0; oc < ch; oc++)
-                rowOut[oc] = TensorPrimitives.Dot(rowIn, w.AsSpan(oc * ch, ch));
-            if (bias is not null) TensorPrimitives.Add(rowOut, bias.AsSpan(0, ch), rowOut);
-        });
         return result;
     }
 

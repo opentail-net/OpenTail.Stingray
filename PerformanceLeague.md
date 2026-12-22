@@ -793,6 +793,30 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 | HunyuanVideo (720p cfgdistill fp8) | ✅ colours fixed 2026-09-25 | ✅ blocks match CPU (2026-11-29, parity only) | **185.7 s** generate, 256² 1 frame 8-step (~19 s per step, 2026-09-25); ~55 s per step at 512² | N/A | N/M (vendored sd-cli is HunyuanVideo 1.5 only) | N/M |
 | Z-Image-Turbo | ✅ | ✅ Vulkan | **87.8-97.8 s**, 256² 4-step (2026-09-24); **131.1 s** (2026-11-29, one run) | **52.8-57.6 s**, same config (2026-09-24); **63.9 s** (2026-11-29, one run) | N/M | N/M |
 
+### Linear layers, attention and GEGLU, old build against new (2026-12-22)
+
+Ryzen 7 5700G, CPU, 16 threads, old and new alternating on a quiet PC, `stingray image` 512x512, seed 42. Old = main at 1fe91488. The picture totals include loading the model.
+
+| What | Old | New | Output |
+|---|---|---|---|
+| SDXL-Turbo, 4 steps, whole picture (runs 2 and 3; run 1 of the old build read the file cold, 49.6 s) | 33.9, 33.5 s | 29.1-30.3 s (3 runs) | 0.060% of 8-bit values differ, by 1 |
+| SDXL-Turbo, steps 2 to 4 | 5.5-5.9 s | 4.5-4.9 s | |
+| SDXL-Turbo, VAE decode | 5.6, 5.6, 6.2 s | 5.3, 5.3, 5.5 s | |
+| SD 1.5, 4 steps, CFG 7.5, whole picture (old run 1 cold: 51.0 s) | 41.3, 41.7 s | 32.5, 32.6, 32.6 s | 0.034% of 8-bit values differ, by 1 |
+
+Where a UNet step goes (one instrumented run each, milliseconds, one UNet call):
+
+| Kind of work | SDXL old | SDXL new | SD 1.5 old | SD 1.5 new |
+|---|---:|---:|---:|---:|
+| Linear layers | 3200 | 2700 | 790 | 550 |
+| 3x3 convolution | 1220 | 1250 | 1700 | 1660 |
+| Self- and cross-attention | 660 | 250 | 1420 | 450 |
+| GEGLU | 220 | 75 | 70 | 30-75 |
+| Everything else | 350 | 300 | 340 | 330 |
+| Whole call | 5650 | 4570-4850 | 4300-4480 | 3070-3160 |
+
+The first step or call also reads the weights (about 3 s extra for SDXL-Turbo, 7.5 s for SD 1.5); that is unchanged.
+
 ### Current timings by configuration (newest measurement per key)
 
 | Model | Config | Backend | Time | Date | Notes |

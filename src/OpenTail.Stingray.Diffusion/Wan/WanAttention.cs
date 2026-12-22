@@ -1,396 +1,153 @@
 using System.Buffers;
 using System.Numerics.Tensors;
-using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
+using System.Runtime.InteropServices;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Diffusion.Wan;
 
 /// <summary>
-/// High-performance cache-friendly MultiHeadAttention kernel for Wan 2.1 DiT.
-/// Transposes input to head-contiguous memory [heads, seq, headDim] to eliminate 6KB memory strides
-/// and keep inner token dot products strictly within sequential L1/L2 cache lines.
+/// Multi-head attention of the picture and video models on the CPU. Each head is two packed matrix products over a block of queries:
+/// scores = Q K^T, softmax per row, output = scores V. Until 2026-12-22 every query-key pair was one dot with its own horizontal sum and a
+/// scalar exp.
 /// </summary>
 public static class WanAttention
 {
+    /// <summary>Queries per work item: 96 rows of 4096 scores are 1.5 MB, so the threads' blocks fit the shared cache together.</summary>
+    private const int QueryBlock = 96;
+
     public static unsafe void TiledMultiHeadAttention(
         ReadOnlySpan<float> q, ReadOnlySpan<float> k, ReadOnlySpan<float> v, Span<float> output,
         int qSeq, int kvSeq, int numHeads, int headDim)
     {
         int totalQ = qSeq * numHeads * headDim;
-        int totalKV = kvSeq * numHeads * headDim;
 
         float[] qTrans = ArrayPool<float>.Shared.Rent(totalQ);
-        float[] kTrans = ArrayPool<float>.Shared.Rent(totalKV);
-        float[] vTrans = ArrayPool<float>.Shared.Rent(totalKV);
         float[] outTrans = ArrayPool<float>.Shared.Rent(totalQ);
 
         try
         {
-            fixed (float* pQ = q, pK = k, pV = v, pOut = output,
-                          pQT = qTrans, pKT = kTrans, pVT = vTrans, pOT = outTrans)
+            fixed (float* pQ = q, pK = k, pV = v, pOut = output, pQT = qTrans, pOT = outTrans)
             {
                 TransposeToHeadContiguous(pQ, pQT, qSeq, numHeads, headDim);
-                TransposeToHeadContiguous(pK, pKT, kvSeq, numHeads, headDim);
-                TransposeToHeadContiguous(pV, pVT, kvSeq, numHeads, headDim);
-
                 float scale = 1.0f / MathF.Sqrt(headDim);
-                nint qtAddr = (nint)pQT;
-                nint ktAddr = (nint)pKT;
-                nint vtAddr = (nint)pVT;
-                nint otAddr = (nint)pOT;
-
-                // Split each head's query rows into chunks as well: parallelising over heads alone
-                // gives 12 tasks for Wan-1.3B, which leaves cores idle in the second round.
-                int qChunks = Math.Max(1, Math.Min((Environment.ProcessorCount * 2 + numHeads - 1) / numHeads, qSeq / 32));
-                int qChunkLen = (qSeq + qChunks - 1) / qChunks;
-                DiffusionParallel.For(0, numHeads * qChunks, task =>
-                {
-                    int h = task / qChunks;
-                    int q0 = (task % qChunks) * qChunkLen;
-                    int qLen = Math.Min(qChunkLen, qSeq - q0);
-                    if (qLen <= 0) return;
-                    float* qHead = (float*)qtAddr + ((long)h * qSeq + q0) * headDim;
-                    float* kHead = (float*)ktAddr + (long)h * kvSeq * headDim;
-                    float* vHead = (float*)vtAddr + (long)h * kvSeq * headDim;
-                    float* oHead = (float*)otAddr + ((long)h * qSeq + q0) * headDim;
-
-                    if (Avx2.IsSupported && Fma.IsSupported && headDim == 128)
-                    {
-                        ComputeHeadAttentionAvx2_Dim128(qHead, kHead, vHead, oHead, qLen, kvSeq, scale);
-                    }
-                    else if (Avx2.IsSupported && Fma.IsSupported && (headDim % 8 == 0))
-                    {
-                        ComputeHeadAttentionAvx2_Generic(qHead, kHead, vHead, oHead, qLen, kvSeq, headDim, scale);
-                    }
-                    else
-                    {
-                        ComputeHeadAttentionScalar(qHead, kHead, vHead, oHead, qLen, kvSeq, headDim, scale);
-                    }
-                });
-
+                if (PackedSgemmF32.IsSupported)
+                    Packed(pQT, pK, pV, pOT, qSeq, kvSeq, numHeads, headDim, scale);
+                else
+                    Scalar(pQT, pK, pV, pOT, qSeq, kvSeq, numHeads, headDim, scale);
                 TransposeFromHeadContiguous(pOT, pOut, qSeq, numHeads, headDim);
             }
         }
         finally
         {
             ArrayPool<float>.Shared.Return(qTrans);
-            ArrayPool<float>.Shared.Return(kTrans);
-            ArrayPool<float>.Shared.Return(vTrans);
             ArrayPool<float>.Shared.Return(outTrans);
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe void ComputeHeadAttentionAvx2_Dim128(
-        float* qHead, float* kHead, float* vHead, float* oHead,
-        int qSeq, int kvSeq, float scale)
+    /// <summary>
+    /// <paramref name="q"/> and <paramref name="o"/> are [head, seq, headDim]; <paramref name="k"/> and <paramref name="v"/> are still
+    /// [seq, head, headDim] and are read straight into the panels of <see cref="PackedSgemmF32"/>.
+    /// </summary>
+    private static unsafe void Packed(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int numHeads, int headDim, float scale)
     {
-        const int headDim = 128;
-        float* scores;
-        float* heapScores = null;
-        if (kvSeq <= 4096)
-        {
-            float* stackBuf = stackalloc float[kvSeq];
-            scores = stackBuf;
-        }
-        else
-        {
-            heapScores = (float*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)kvSeq, sizeof(float));
-            scores = heapScores;
-        }
-
+        const int nr = PackedSgemmF32.Nr;
+        // Both products get whole panels: the keys are padded to kp tokens and the head to dp values, with zeros.
+        int kp = (kvSeq + nr - 1) / nr * nr, dp = (headDim + nr - 1) / nr * nr, dim = numHeads * headDim;
+        long keyFloats = (long)kp * headDim, valueFloats = (long)dp * kp;
+        float* packed = (float*)NativeMemory.AlignedAlloc((nuint)((keyFloats + valueFloats) * numHeads * sizeof(float)), 64);
         try
         {
-            var vScale = Vector256.Create(scale);
-
-            for (int i = 0; i < qSeq; i++)
+            nint pq = (nint)q, pk = (nint)k, pv = (nint)v, po = (nint)o, pp = (nint)packed;
+            DiffusionParallel.For(0, numHeads, h =>
             {
-                float* qRow = qHead + (long)i * headDim;
-
-                // Load Q row into 16 YMM registers
-                Vector256<float> q0 = Avx.LoadVector256(qRow + 0);
-                Vector256<float> q1 = Avx.LoadVector256(qRow + 8);
-                Vector256<float> q2 = Avx.LoadVector256(qRow + 16);
-                Vector256<float> q3 = Avx.LoadVector256(qRow + 24);
-                Vector256<float> q4 = Avx.LoadVector256(qRow + 32);
-                Vector256<float> q5 = Avx.LoadVector256(qRow + 40);
-                Vector256<float> q6 = Avx.LoadVector256(qRow + 48);
-                Vector256<float> q7 = Avx.LoadVector256(qRow + 56);
-                Vector256<float> q8 = Avx.LoadVector256(qRow + 64);
-                Vector256<float> q9 = Avx.LoadVector256(qRow + 72);
-                Vector256<float> q10 = Avx.LoadVector256(qRow + 80);
-                Vector256<float> q11 = Avx.LoadVector256(qRow + 88);
-                Vector256<float> q12 = Avx.LoadVector256(qRow + 96);
-                Vector256<float> q13 = Avx.LoadVector256(qRow + 104);
-                Vector256<float> q14 = Avx.LoadVector256(qRow + 112);
-                Vector256<float> q15 = Avx.LoadVector256(qRow + 120);
-
-                float maxScore = float.NegativeInfinity;
-
-                for (int j = 0; j < kvSeq; j++)
+                float* keys = (float*)pp + h * (keyFloats + valueFloats);
+                float* values = keys + keyFloats;
+                // Key panel p is [headDim][16 tokens].
+                for (int t = 0; t < kp; t++)
                 {
-                    float* kRow = kHead + (long)j * headDim;
-
-                    Vector256<float> dot0 = Avx.Multiply(q0, Avx.LoadVector256(kRow + 0));
-                    dot0 = Fma.MultiplyAdd(q1, Avx.LoadVector256(kRow + 8), dot0);
-                    dot0 = Fma.MultiplyAdd(q2, Avx.LoadVector256(kRow + 16), dot0);
-                    dot0 = Fma.MultiplyAdd(q3, Avx.LoadVector256(kRow + 24), dot0);
-                    dot0 = Fma.MultiplyAdd(q4, Avx.LoadVector256(kRow + 32), dot0);
-                    dot0 = Fma.MultiplyAdd(q5, Avx.LoadVector256(kRow + 40), dot0);
-                    dot0 = Fma.MultiplyAdd(q6, Avx.LoadVector256(kRow + 48), dot0);
-                    dot0 = Fma.MultiplyAdd(q7, Avx.LoadVector256(kRow + 56), dot0);
-
-                    Vector256<float> dot1 = Avx.Multiply(q8, Avx.LoadVector256(kRow + 64));
-                    dot1 = Fma.MultiplyAdd(q9, Avx.LoadVector256(kRow + 72), dot1);
-                    dot1 = Fma.MultiplyAdd(q10, Avx.LoadVector256(kRow + 80), dot1);
-                    dot1 = Fma.MultiplyAdd(q11, Avx.LoadVector256(kRow + 88), dot1);
-                    dot1 = Fma.MultiplyAdd(q12, Avx.LoadVector256(kRow + 96), dot1);
-                    dot1 = Fma.MultiplyAdd(q13, Avx.LoadVector256(kRow + 104), dot1);
-                    dot1 = Fma.MultiplyAdd(q14, Avx.LoadVector256(kRow + 112), dot1);
-                    dot1 = Fma.MultiplyAdd(q15, Avx.LoadVector256(kRow + 120), dot1);
-
-                    Vector256<float> dotTot = Avx.Add(dot0, dot1);
-                    // Horizontal sum across 8 floats in dotTot
-                    Vector128<float> low = dotTot.GetLower();
-                    Vector128<float> high = dotTot.GetUpper();
-                    Vector128<float> sum128 = Sse.Add(low, high);
-                    sum128 = Sse3.HorizontalAdd(sum128, sum128);
-                    sum128 = Sse3.HorizontalAdd(sum128, sum128);
-                    float dot = sum128.ToScalar() * scale;
-
-                    scores[j] = dot;
-                    if (dot > maxScore) maxScore = dot;
+                    float* panel = keys + (long)(t / nr) * headDim * nr + t % nr;
+                    float* src = (float*)pk + (long)t * dim + h * headDim;
+                    for (int d = 0; d < headDim; d++) panel[d * nr] = t < kvSeq ? src[d] : 0f;
                 }
-
-                float sumExp = 0f;
-                for (int j = 0; j < kvSeq; j++)
+                // Value panel p is [kp tokens][16 of the head's values].
+                for (int p = 0; p < dp / nr; p++)
                 {
-                    float e = MathF.Exp(scores[j] - maxScore);
-                    scores[j] = e;
-                    sumExp += e;
+                    int width = Math.Min(nr, headDim - p * nr);
+                    for (int t = 0; t < kp; t++)
+                    {
+                        var row = new Span<float>(values + ((long)p * kp + t) * nr, nr);
+                        if (t >= kvSeq) { row.Clear(); continue; }
+                        new ReadOnlySpan<float>((float*)pv + (long)t * dim + h * headDim + p * nr, width).CopyTo(row);
+                        row[width..].Clear();
+                    }
                 }
-                float invSum = 1f / sumExp;
+            });
 
-                // FlashAttention-style register accumulation for O row (16 YMM registers)
-                Vector256<float> o0 = Vector256<float>.Zero;
-                Vector256<float> o1 = Vector256<float>.Zero;
-                Vector256<float> o2 = Vector256<float>.Zero;
-                Vector256<float> o3 = Vector256<float>.Zero;
-                Vector256<float> o4 = Vector256<float>.Zero;
-                Vector256<float> o5 = Vector256<float>.Zero;
-                Vector256<float> o6 = Vector256<float>.Zero;
-                Vector256<float> o7 = Vector256<float>.Zero;
-                Vector256<float> o8 = Vector256<float>.Zero;
-                Vector256<float> o9 = Vector256<float>.Zero;
-                Vector256<float> o10 = Vector256<float>.Zero;
-                Vector256<float> o11 = Vector256<float>.Zero;
-                Vector256<float> o12 = Vector256<float>.Zero;
-                Vector256<float> o13 = Vector256<float>.Zero;
-                Vector256<float> o14 = Vector256<float>.Zero;
-                Vector256<float> o15 = Vector256<float>.Zero;
-
-                for (int j = 0; j < kvSeq; j++)
+            int blocks = (qSeq + QueryBlock - 1) / QueryBlock;
+            DiffusionParallel.For(0, numHeads * blocks, task =>
+            {
+                int h = task / blocks, q0 = task % blocks * QueryBlock, rows = Math.Min(QueryBlock, qSeq - q0);
+                float* keys = (float*)pp + h * (keyFloats + valueFloats);
+                float[] scores = ArrayPool<float>.Shared.Rent(rows * kp), result = ArrayPool<float>.Shared.Rent(rows * dp);
+                fixed (float* pS = scores, pR = result)
                 {
-                    float s = scores[j] * invSum;
-                    if (s == 0f) continue;
-                    var vs = Vector256.Create(s);
-                    float* vRow = vHead + (long)j * headDim;
-
-                    o0 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 0), o0);
-                    o1 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 8), o1);
-                    o2 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 16), o2);
-                    o3 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 24), o3);
-                    o4 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 32), o4);
-                    o5 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 40), o5);
-                    o6 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 48), o6);
-                    o7 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 56), o7);
-                    o8 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 64), o8);
-                    o9 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 72), o9);
-                    o10 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 80), o10);
-                    o11 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 88), o11);
-                    o12 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 96), o12);
-                    o13 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 104), o13);
-                    o14 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 112), o14);
-                    o15 = Fma.MultiplyAdd(vs, Avx.LoadVector256(vRow + 120), o15);
+                    PackedSgemmF32.GemmSerial(pS, (float*)pq + ((long)h * qSeq + q0) * headDim, keys, null, rows, kp, headDim);
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var all = new Span<float>(pS + (long)r * kp, kp);
+                        var s = all[..kvSeq];
+                        TensorPrimitives.Subtract(s, TensorPrimitives.Max<float>(s), s);
+                        TensorPrimitives.Multiply(s, scale, s);
+                        ExpKernels.ExpInPlace(s);
+                        TensorPrimitives.Multiply(s, 1f / TensorPrimitives.Sum<float>(s), s);
+                        all[kvSeq..].Clear();
+                    }
+                    float* dst = (float*)po + ((long)h * qSeq + q0) * headDim;
+                    float* values = keys + keyFloats;
+                    if (dp == headDim)
+                    {
+                        PackedSgemmF32.GemmSerial(dst, pS, values, null, rows, dp, kp);
+                    }
+                    else
+                    {
+                        PackedSgemmF32.GemmSerial(pR, pS, values, null, rows, dp, kp);
+                        for (int r = 0; r < rows; r++)
+                            new ReadOnlySpan<float>(pR + r * dp, headDim).CopyTo(new Span<float>(dst + (long)r * headDim, headDim));
+                    }
                 }
-
-                float* oRow = oHead + (long)i * headDim;
-                Avx.Store(oRow + 0, o0);
-                Avx.Store(oRow + 8, o1);
-                Avx.Store(oRow + 16, o2);
-                Avx.Store(oRow + 24, o3);
-                Avx.Store(oRow + 32, o4);
-                Avx.Store(oRow + 40, o5);
-                Avx.Store(oRow + 48, o6);
-                Avx.Store(oRow + 56, o7);
-                Avx.Store(oRow + 64, o8);
-                Avx.Store(oRow + 72, o9);
-                Avx.Store(oRow + 80, o10);
-                Avx.Store(oRow + 88, o11);
-                Avx.Store(oRow + 96, o12);
-                Avx.Store(oRow + 104, o13);
-                Avx.Store(oRow + 112, o14);
-                Avx.Store(oRow + 120, o15);
-            }
+                ArrayPool<float>.Shared.Return(scores);
+                ArrayPool<float>.Shared.Return(result);
+            });
         }
         finally
         {
-            if (heapScores != null)
-                System.Runtime.InteropServices.NativeMemory.Free(heapScores);
+            NativeMemory.AlignedFree(packed);
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe void ComputeHeadAttentionAvx2_Generic(
-        float* qHead, float* kHead, float* vHead, float* oHead,
-        int qSeq, int kvSeq, int headDim, float scale)
+    /// <summary>For processors without AVX2 and FMA.</summary>
+    private static unsafe void Scalar(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int numHeads, int headDim, float scale)
     {
-        float* scores;
-        float* heapScores = null;
-        if (kvSeq <= 4096)
+        int dim = numHeads * headDim;
+        nint pq = (nint)q, pk = (nint)k, pv = (nint)v, po = (nint)o;
+        DiffusionParallel.For(0, numHeads, h =>
         {
-            float* stackBuf = stackalloc float[kvSeq];
-            scores = stackBuf;
-        }
-        else
-        {
-            heapScores = (float*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)kvSeq, sizeof(float));
-            scores = heapScores;
-        }
-
-        try
-        {
-            int numVecs = headDim / 8;
-
+            var scores = new float[kvSeq];
             for (int i = 0; i < qSeq; i++)
             {
-                float* qRow = qHead + (long)i * headDim;
-                float maxScore = float.NegativeInfinity;
-
+                var query = new ReadOnlySpan<float>((float*)pq + ((long)h * qSeq + i) * headDim, headDim);
                 for (int j = 0; j < kvSeq; j++)
-                {
-                    float* kRow = kHead + (long)j * headDim;
-                    Vector256<float> dotVec = Vector256<float>.Zero;
+                    scores[j] = TensorPrimitives.Dot(query, new ReadOnlySpan<float>((float*)pk + (long)j * dim + h * headDim, headDim)) * scale;
+                TensorPrimitives.Subtract(scores, TensorPrimitives.Max<float>(scores), scores);
+                TensorPrimitives.Exp(scores, scores);
+                TensorPrimitives.Divide(scores, TensorPrimitives.Sum<float>(scores), scores);
 
-                    for (int v = 0; v < numVecs; v++)
-                    {
-                        dotVec = Fma.MultiplyAdd(
-                            Avx.LoadVector256(qRow + v * 8),
-                            Avx.LoadVector256(kRow + v * 8),
-                            dotVec);
-                    }
-
-                    Vector128<float> low = dotVec.GetLower();
-                    Vector128<float> high = dotVec.GetUpper();
-                    Vector128<float> sum128 = Sse.Add(low, high);
-                    sum128 = Sse3.HorizontalAdd(sum128, sum128);
-                    sum128 = Sse3.HorizontalAdd(sum128, sum128);
-                    float dot = sum128.ToScalar() * scale;
-
-                    scores[j] = dot;
-                    if (dot > maxScore) maxScore = dot;
-                }
-
-                float sumExp = 0f;
+                var row = new Span<float>((float*)po + ((long)h * qSeq + i) * headDim, headDim);
+                row.Clear();
                 for (int j = 0; j < kvSeq; j++)
-                {
-                    float e = MathF.Exp(scores[j] - maxScore);
-                    scores[j] = e;
-                    sumExp += e;
-                }
-                float invSum = 1f / sumExp;
-
-                float* oRow = oHead + (long)i * headDim;
-                for (int v = 0; v < numVecs; v++)
-                {
-                    Avx.Store(oRow + v * 8, Vector256<float>.Zero);
-                }
-
-                for (int j = 0; j < kvSeq; j++)
-                {
-                    float s = scores[j] * invSum;
-                    if (s == 0f) continue;
-                    var vs = Vector256.Create(s);
-                    float* vRow = vHead + (long)j * headDim;
-
-                    for (int v = 0; v < numVecs; v++)
-                    {
-                        var existing = Avx.LoadVector256(oRow + v * 8);
-                        var vVal = Avx.LoadVector256(vRow + v * 8);
-                        Avx.Store(oRow + v * 8, Fma.MultiplyAdd(vs, vVal, existing));
-                    }
-                }
+                    TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>((float*)pv + (long)j * dim + h * headDim, headDim), scores[j], row, row);
             }
-        }
-        finally
-        {
-            if (heapScores != null)
-                System.Runtime.InteropServices.NativeMemory.Free(heapScores);
-        }
-    }
-
-    private static unsafe void ComputeHeadAttentionScalar(
-        float* qHead, float* kHead, float* vHead, float* oHead,
-        int qSeq, int kvSeq, int headDim, float scale)
-    {
-        float* scores;
-        float* heapScores = null;
-        if (kvSeq <= 4096)
-        {
-            float* stackBuf = stackalloc float[kvSeq];
-            scores = stackBuf;
-        }
-        else
-        {
-            heapScores = (float*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)kvSeq, sizeof(float));
-            scores = heapScores;
-        }
-
-        try
-        {
-            for (int i = 0; i < qSeq; i++)
-            {
-                float* qRow = qHead + (long)i * headDim;
-                var qSpan = new ReadOnlySpan<float>(qRow, headDim);
-                float maxScore = float.NegativeInfinity;
-
-                for (int j = 0; j < kvSeq; j++)
-                {
-                    float* kRow = kHead + (long)j * headDim;
-                    var kSpan = new ReadOnlySpan<float>(kRow, headDim);
-                    float dot = TensorPrimitives.Dot(qSpan, kSpan) * scale;
-                    scores[j] = dot;
-                    if (dot > maxScore) maxScore = dot;
-                }
-
-                float sumExp = 0f;
-                for (int j = 0; j < kvSeq; j++)
-                {
-                    scores[j] = MathF.Exp(scores[j] - maxScore);
-                    sumExp += scores[j];
-                }
-                float invSum = 1f / sumExp;
-
-                float* oRow = oHead + (long)i * headDim;
-                var outSpan = new Span<float>(oRow, headDim);
-                outSpan.Clear();
-
-                for (int j = 0; j < kvSeq; j++)
-                {
-                    float s = scores[j] * invSum;
-                    if (s == 0f) continue;
-                    float* vRow = vHead + (long)j * headDim;
-                    var vSpan = new ReadOnlySpan<float>(vRow, headDim);
-                    TensorPrimitives.MultiplyAdd(vSpan, s, outSpan, outSpan);
-                }
-            }
-        }
-        finally
-        {
-            if (heapScores != null)
-                System.Runtime.InteropServices.NativeMemory.Free(heapScores);
-        }
+        });
     }
 
     public static unsafe void TransposeToHeadContiguous(float* src, float* dst, int seq, int heads, int headDim)
