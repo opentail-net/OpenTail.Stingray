@@ -23,6 +23,20 @@ Only one job is timed at a time.
 - [ ] 2. Pictures: profile an SDXL and an SD 1.5 step and the decoders of FLUX/Z-Image, Qwen-Image, Wan, HunyuanVideo and LTX. Take the largest
   shares first. Why: the 3x3 filter became twice as fast and a step gained 4%, so most of a step is something else.
 - [ ] 3. Voices that still have their own loops: VibeVoice (behind C++), Higgs, QwenTTS, Mimi, the OmniVoice semantic encoder.
-- [ ] 4. Search models: profile Qwen3-Embedding and the reranker. "Little to gain" is a guess until then.
+- [x] 4. Search models. "Little to gain" was wrong: Qwen3-Embedding-0.6B Q8_0 went from 320-350 to 420-495 tokens/s (1.2 to 1.4 times, two
+  alternating rounds). Against the fastest of three llama.cpp CPU builds here, in its embedding mode at `-t 16`, two rounds: 408-422 against
+  354-362 on 128 tokens (about 1.16 times), 385-399 against 377-382 on 512 (level). Its Vulkan build on this PC's own graphics reaches 500-600.
+  - They never write, so nothing has to match a step-by-step result, and prompts can use the float product (`ForwardPass.ReadsOnly`).
+  - Weights are unpacked eight values at a time, bit for bit as before (Q8_0, Q4_K, Q5_K, Q6_K). The product takes 8 to 40% less time.
+  - It is used from 24 tokens on: below that int8 is as fast or faster.
+  - It is also more exact. The reranker's one undecided test score is 0.1416 on the F16 file; on the Q8_0 file it was 0.166, is now 0.140,
+    and llama.cpp gives 0.196.
+  - Chat models can choose it with `STINGRAY_CPU_PREFILL_FLOAT=1`; the default is unchanged. SmolLM2-1.7B Q4_K_M: 104 to 133 tokens/s, perplexity
+    6.944 to 6.919 (2,048 tokens of wikitext, last half). `STINGRAY_CPU_PREFILL_FAST_GEMM=1` reaches 193 at 6.989. Qwen3-4B Q8_0: 54.6 to 64.0, where
+    the other switch does nothing. Both can change the wording of an answer.
 - [ ] 5. Qwen4: profile reading a prompt (many words at once share the weights, unlike writing). Writing stays with drafting.
+  - Profile, 492 tokens, weights in memory: 10.4 s, of which experts 37% (gate and up 23%, down 11%), mixer projections 22%, mixer cores 16% (half of
+    it the output projection), hyper-connection mixes 14%. All of these already run many tokens per pass. An expert sees about 17 tokens of such a
+    prompt, below the 24 from which the float product pays.
+  - The first prompt after a start took 49 s, 39 s of it in the experts: the 35 GB file was still being read from its SATA drive.
 - [ ] 6. One kernel in place of the copies in Audio and Diffusion, if it costs no speed.

@@ -212,7 +212,7 @@ public static unsafe class PackedSgemmF32
         nint o = (nint)output, x = (nint)input, w = (nint)weights;
         Parallel.For(0, nBlocks,
             () => (Buf: (nint)NativeMemory.AlignedAlloc((nuint)(NcPanels * Kc * Nr * sizeof(float)), 64),
-                   Row: new float[Kc]),
+                   Row: new float[8 * Kc]),
             (nb, _, local) =>
             {
                 float* bufBase = (float*)local.Buf;
@@ -224,20 +224,18 @@ public static unsafe class PackedSgemmF32
                     int kc = Math.Min(Kc, k - k0);
                     int srcBytes = kc / bs * DTypeInfo.BytesPerBlock(dtype);
                     // Dequantize rows [c0, c1) x [k0, k0+kc) straight into panel layout.
-                    for (int c = c0; c < p1 * Nr; c++)
+                    for (int c = c0; c < p1 * Nr; c += 8)
                     {
-                        int p = c / Nr - p0, j = c % Nr;
-                        float* pd = bufBase + (long)p * Kc * Nr + j;
-                        if (c < c1)
+                        for (int j = 0; j < 8; j++)
                         {
-                            var src = new ReadOnlySpan<byte>((byte*)w + c * rowBytes + (long)k0 / bs * DTypeInfo.BytesPerBlock(dtype), srcBytes);
-                            Dequantize.ToFloat32(src, local.Row.AsSpan(0, kc), dtype, kc);
-                            for (int kk = 0; kk < kc; kk++) pd[kk * Nr] = local.Row[kk];
+                            var row = local.Row.AsSpan(j * Kc, kc);
+                            if (c + j < c1)
+                                Dequantize.ToFloat32(new ReadOnlySpan<byte>((byte*)w + (c + j) * rowBytes + (long)k0 / bs * DTypeInfo.BytesPerBlock(dtype), srcBytes), row, dtype, kc);
+                            else
+                                row.Clear();
                         }
-                        else
-                        {
-                            for (int kk = 0; kk < kc; kk++) pd[kk * Nr] = 0f;
-                        }
+                        fixed (float* rows = local.Row)
+                            Interleave8(rows, bufBase + (long)(c / Nr - p0) * Kc * Nr + c % Nr, kc);
                     }
 
                     bool acc = k0 > 0;
@@ -269,6 +267,34 @@ public static unsafe class PackedSgemmF32
                 return local;
             },
             local => NativeMemory.AlignedFree((void*)local.Buf));
+    }
+
+    /// <summary>Writes 8 rows of <paramref name="kc"/> floats, <see cref="Kc"/> apart, as columns of a panel <see cref="Nr"/> wide.</summary>
+    private static void Interleave8(float* rows, float* panel, int kc)
+    {
+        int k = 0;
+        for (; k + 8 <= kc; k += 8, panel += 8 * Nr)
+        {
+            float* r = rows + k;
+            var a0 = Avx.LoadVector256(r); var a1 = Avx.LoadVector256(r + Kc);
+            var a2 = Avx.LoadVector256(r + 2 * Kc); var a3 = Avx.LoadVector256(r + 3 * Kc);
+            var a4 = Avx.LoadVector256(r + 4 * Kc); var a5 = Avx.LoadVector256(r + 5 * Kc);
+            var a6 = Avx.LoadVector256(r + 6 * Kc); var a7 = Avx.LoadVector256(r + 7 * Kc);
+            var t0 = Avx.UnpackLow(a0, a1); var t1 = Avx.UnpackHigh(a0, a1);
+            var t2 = Avx.UnpackLow(a2, a3); var t3 = Avx.UnpackHigh(a2, a3);
+            var t4 = Avx.UnpackLow(a4, a5); var t5 = Avx.UnpackHigh(a4, a5);
+            var t6 = Avx.UnpackLow(a6, a7); var t7 = Avx.UnpackHigh(a6, a7);
+            a0 = Avx.Shuffle(t0, t2, 0x44); a1 = Avx.Shuffle(t0, t2, 0xEE);
+            a2 = Avx.Shuffle(t1, t3, 0x44); a3 = Avx.Shuffle(t1, t3, 0xEE);
+            a4 = Avx.Shuffle(t4, t6, 0x44); a5 = Avx.Shuffle(t4, t6, 0xEE);
+            a6 = Avx.Shuffle(t5, t7, 0x44); a7 = Avx.Shuffle(t5, t7, 0xEE);
+            Avx.Store(panel, Avx.Permute2x128(a0, a4, 0x20)); Avx.Store(panel + Nr, Avx.Permute2x128(a1, a5, 0x20));
+            Avx.Store(panel + 2 * Nr, Avx.Permute2x128(a2, a6, 0x20)); Avx.Store(panel + 3 * Nr, Avx.Permute2x128(a3, a7, 0x20));
+            Avx.Store(panel + 4 * Nr, Avx.Permute2x128(a0, a4, 0x31)); Avx.Store(panel + 5 * Nr, Avx.Permute2x128(a1, a5, 0x31));
+            Avx.Store(panel + 6 * Nr, Avx.Permute2x128(a2, a6, 0x31)); Avx.Store(panel + 7 * Nr, Avx.Permute2x128(a3, a7, 0x31));
+        }
+        for (; k < kc; k++, panel += Nr)
+            for (int j = 0; j < 8; j++) panel[j] = rows[j * Kc + k];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

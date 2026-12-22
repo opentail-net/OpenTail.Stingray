@@ -1,3 +1,7 @@
+using System.Runtime.Intrinsics.X86;
+using System.Runtime.Intrinsics;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Cpu;
@@ -273,15 +277,50 @@ public static class Dequantize
                 float d2 = d * sc2;
                 float dm2 = dmin * m2;
 
-                for (int l = 0; l < 32; l++)
+                if (Avx2.IsSupported)
                 {
-                    y[j + l] = d1 * (qs[qIdx + l] & 0xF) - dm1;
-                    y[j + l + 32] = d2 * (qs[qIdx + l] >> 4) - dm2;
+                    var both = Vector256.Create<byte>(qs.Slice(qIdx, 32));
+                    var low = Vector256.Create((byte)0xF);
+                    Scale32(both & low, d1, dm1, y.Slice(j, 32));
+                    Scale32(Avx2.ShiftRightLogical(both.AsUInt16(), 4).AsByte() & low, d2, dm2, y.Slice(j + 32, 32));
+                }
+                else
+                {
+                    for (int l = 0; l < 32; l++)
+                    {
+                        y[j + l] = d1 * (qs[qIdx + l] & 0xF) - dm1;
+                        y[j + l + 32] = d2 * (qs[qIdx + l] >> 4) - dm2;
+                    }
                 }
                 qIdx += 32;
                 scaleIdx += 2;
             }
         }
+    }
+
+    /// <summary>32 unsigned bytes as <c>scale * q - min</c>: a product and a subtraction, not fused, as the scalar loops do, so the bits are the same.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Scale32(Vector256<byte> q, float scale, float min, Span<float> y)
+    {
+        var s = Vector256.Create(scale);
+        var m = Vector256.Create(min);
+        ref float to = ref MemoryMarshal.GetReference(y[..32]);
+        var lo = q.GetLower();
+        var hi = q.GetUpper();
+        (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(lo)) * s - m).StoreUnsafe(ref to);
+        (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(lo, 8))) * s - m).StoreUnsafe(ref to, 8);
+        (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(hi)) * s - m).StoreUnsafe(ref to, 16);
+        (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(hi, 8))) * s - m).StoreUnsafe(ref to, 24);
+    }
+
+    /// <summary>16 signed bytes as <c>scale * q</c>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Scale16(Vector128<sbyte> q, float scale, Span<float> y)
+    {
+        var s = Vector256.Create(scale);
+        ref float to = ref MemoryMarshal.GetReference(y[..16]);
+        (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(q)) * s).StoreUnsafe(ref to);
+        (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(q, 8))) * s).StoreUnsafe(ref to, 8);
     }
 
     /// <summary>
@@ -333,7 +372,20 @@ public static class Dequantize
             int scBase = 0;
             for (int n = 0; n < QK_K; n += 128)
             {
-                for (int l = 0; l < 32; l++)
+                if (Avx2.IsSupported)
+                {
+                    var low = Vector256.Create((byte)0xF);
+                    var two = Vector256.Create((byte)0x30);
+                    var ql0 = Vector256.Create<byte>(x.Slice(qlOff, 32));
+                    var ql1 = Vector256.Create<byte>(x.Slice(qlOff + 32, 32));
+                    var qh = Vector256.Create<byte>(x.Slice(qhOff, 32));
+                    // The two high bits of each value move to bits 4 and 5; shifting whole 16-bit words is undone by the mask.
+                    Q6Part(ql0 & low | Avx2.ShiftLeftLogical(qh.AsUInt16(), 4).AsByte() & two, d, x.Slice(scOff + scBase, 2), y.Slice(yOff, 32));
+                    Q6Part(ql1 & low | Avx2.ShiftLeftLogical(qh.AsUInt16(), 2).AsByte() & two, d, x.Slice(scOff + scBase + 2, 2), y.Slice(yOff + 32, 32));
+                    Q6Part(Avx2.ShiftRightLogical(ql0.AsUInt16(), 4).AsByte() & low | qh & two, d, x.Slice(scOff + scBase + 4, 2), y.Slice(yOff + 64, 32));
+                    Q6Part(Avx2.ShiftRightLogical(ql1.AsUInt16(), 4).AsByte() & low | Avx2.ShiftRightLogical(qh.AsUInt16(), 2).AsByte() & two, d, x.Slice(scOff + scBase + 6, 2), y.Slice(yOff + 96, 32));
+                }
+                else for (int l = 0; l < 32; l++)
                 {
                     int isc = l / 16; // 0 for l<16, 1 for l>=16
 
@@ -353,6 +405,14 @@ public static class Dequantize
                 scBase += 8;
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Q6Part(Vector256<byte> q, float d, ReadOnlySpan<byte> scales, Span<float> y)
+    {
+        var signed = q.AsSByte() - Vector256.Create((sbyte)32);
+        Scale16(signed.GetLower(), d * (sbyte)scales[0], y[..16]);
+        Scale16(signed.GetUpper(), d * (sbyte)scales[1], y.Slice(16, 16));
     }
 
     /// <summary>
@@ -400,7 +460,18 @@ public static class Dequantize
                 float d2 = d * sc2;
                 float dm2 = dmin * m2;
 
-                for (int l = 0; l < 32; l++)
+                if (Avx2.IsSupported)
+                {
+                    var both = Vector256.Create<byte>(ql.Slice(qIdx, 32));
+                    var high = Vector256.Create<byte>(qh);
+                    var low = Vector256.Create((byte)0xF);
+                    var sixteen = Vector256.Create((byte)16);
+                    var bit1 = Vector256.Create(u1);
+                    var bit2 = Vector256.Create(u2);
+                    Scale32(both & low | Avx2.CompareEqual(high & bit1, bit1) & sixteen, d1, dm1, y.Slice(j, 32));
+                    Scale32(Avx2.ShiftRightLogical(both.AsUInt16(), 4).AsByte() & low | Avx2.CompareEqual(high & bit2, bit2) & sixteen, d2, dm2, y.Slice(j + 32, 32));
+                }
+                else for (int l = 0; l < 32; l++)
                 {
                     int hLo = (qh[l] & u1) != 0 ? 16 : 0;
                     int hHi = (qh[l] & u2) != 0 ? 16 : 0;
@@ -659,6 +730,12 @@ public static class Dequantize
             var x = src.Slice((int)(block * bytesPerBlock), bytesPerBlock);
             float d = HalfToFloat(x[0], x[1]);
             var y = dst.Slice((int)(block * QK), QK);
+            if (Avx2.IsSupported)
+            {
+                Scale16(Vector128.Create<byte>(x.Slice(2, 16)).AsSByte(), d, y[..16]);
+                Scale16(Vector128.Create<byte>(x.Slice(18, 16)).AsSByte(), d, y.Slice(16, 16));
+                continue;
+            }
             for (int j = 0; j < QK; j++)
                 y[j] = (sbyte)x[2 + j] * d;
         }

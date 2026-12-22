@@ -84,7 +84,7 @@ public sealed class EmbeddingEngine : IEmbeddingPipeline, IRerankerPipeline
                 var cpuBackend = new CpuBackend();
                 _ownedDisposables.Add(cpuBackend);
 
-                var fwd = new ForwardPass(model, cpuBackend, hp);
+                var fwd = new ForwardPass(model, cpuBackend, hp) { ReadsOnly = true };
                 _ownedDisposables.Add(fwd);
                 _forwardPass = fwd;
 

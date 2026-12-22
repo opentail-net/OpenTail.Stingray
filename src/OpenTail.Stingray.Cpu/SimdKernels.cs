@@ -470,6 +470,14 @@ public static unsafe class SimdKernels
     public static bool Q8PrefillFastGemm { get; set; } =
         Environment.GetEnvironmentVariable("STINGRAY_CPU_PREFILL_FAST_GEMM") == "1";
 
+    /// <summary>
+    /// Opt-in (<c>STINGRAY_CPU_PREFILL_FLOAT=1</c>): dense chat models read prompts with weights unpacked to float a block at a
+    /// time and inputs left in float. Not bit-identical to decode. Where <see cref="Q8PrefillFastGemm"/> also covers a format, that
+    /// one is used. Embedding and reranking models always read this way.
+    /// </summary>
+    public static bool FloatPrefillEnabled { get; set; } =
+        Environment.GetEnvironmentVariable("STINGRAY_CPU_PREFILL_FLOAT") == "1";
+
     /// <summary>Anything but an explicit <c>0</c> turns the exact int8 prefill on.</summary>
     internal static bool ResolveQ8PrefillDefault(string? setting) => setting != "0";
 

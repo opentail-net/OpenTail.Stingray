@@ -150,9 +150,15 @@ public sealed class CrossEncoderParityTests
         using (var server = LlamaServerOracle.Start(exe!, gguf!, "--rerank", extraArgs: ["-t", "4", "-tb", "4"])) reference = server.Rerank(Query, Docs);
         for (int i = 0; i < Docs.Length; i++) Console.WriteLine($"[Qwen3Rerank] doc {i}: ours {ours[i]:F5}  llama.cpp {reference[i]:F5}");
         Console.WriteLine($"[Qwen3Rerank] ours {ms} ms for {Docs.Length} documents");
-        // Rounding in the Q8_0 file moves both engines: document 2 is 0.1416 in both on the F16 file, and here 0.166 (ours) and 0.196. On F16 the
-        // largest gap over 12 documents was 0.00012 (2026-12-22), so this allows for the file, not for the code.
-        for (int i = 0; i < Docs.Length; i++) Assert.InRange(ours[i], reference[i] - 0.05f, reference[i] + 0.05f);
+        // Rounding in the Q8_0 file and of the inputs moves the one undecided score, document 2. Both engines give 0.1416 on the F16 file
+        // (2026-12-22); on this file llama.cpp, with int8 inputs, gives 0.196, and this engine gave 0.166 with int8 inputs and 0.140 with
+        // float ones. So that document is held to the F16 score, and the decided ones to llama.cpp.
+        const float Document2OnF16 = 0.1416f;
+        for (int i = 0; i < Docs.Length; i++)
+        {
+            float expected = i == 2 ? Document2OnF16 : reference[i];
+            Assert.InRange(ours[i], expected - 0.01f, expected + 0.01f);
+        }
 
         // Alone or after others, a document gets the same score: nothing of an earlier one stays behind.
         Assert.Equal(ours[3], Scores(Docs[3])[0], 1e-3f);

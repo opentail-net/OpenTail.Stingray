@@ -568,6 +568,8 @@ Comparative benchmark against `llama-bench -embd 1 -n 0 -t 6 -r 3` (single promp
 | Qwen3-Embedding-0.6B Q8_0 | batch4 (4×128 tok) | 45.5 | 304.09 (pp512) | 0.15x | 2026-09-17 |
 | Qwen3-Embedding-0.6B Q8_0 | batch8 (8×64 tok) | 46.6 | 299.78 (pp64) | 0.16x | 2026-09-17 |
 | Qwen3-Embedding-0.6B Q8_0 | embed, 605 tok, after the fused Q8_0 4-input dot (3 runs, 3.39-3.57 s) | **~175** | 349.64 (`-t 16`; 229.13 at 6 thr) | **~0.50x** | 2026-10-01 |
+| Qwen3-Embedding-0.6B Q8_0 | pp128, float product (2 rounds) | **408-422** | 354-362 (fastest of 3 CPU builds, `-embd 1 -t 16`) | **~1.16x** | 2026-12-22 |
+| Qwen3-Embedding-0.6B Q8_0 | pp512 (ours 524 tok), float product (2 rounds) | **385-399** | 377-382 (same) | **~1.03x** | 2026-12-22 |
 | Qwen3-0.6B Q8_0 | prefill, 623 tok, after the fused Q8_0 dot (158-184) | 174 | 443.15 (pp512, `-t 16`) | **0.39x** | 2026-10-01 |
 | Qwen2.5-0.5B-Instruct Q4_K_M | prefill, 633 tok, int8 prefill tier off (default since 7791e3c9) | 142 (141-143) | 524.22 (pp512, `-t 16`) | 0.27x | 2026-10-01 |
 | Qwen2.5-0.5B-Instruct Q4_K_M | prefill, 633 tok, int8 prefill tier on | 284 (260-308) | 524.22 (pp512, `-t 16`) | 0.54x | 2026-10-01 |
