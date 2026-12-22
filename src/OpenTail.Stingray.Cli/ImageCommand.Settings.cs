@@ -93,7 +93,7 @@ public sealed partial class ImageCommand
         public int Steps { get; init; }
 
         [CommandOption("--cfg-scale")]
-        [Description("Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell (default: auto)")]
+        [Description("Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto)")]
         [DefaultValue(-1f)]
         public float CfgScale { get; init; }
 
@@ -134,7 +134,7 @@ public sealed partial class ImageCommand
         public float Strength { get; init; } = 0.75f;
 
         [CommandOption("--sampler")]
-        [Description("Diffusion scheduler algorithm: euler (default), euler-a, ddim, dpm2m, dpm2m-karras, lcm")]
+        [Description("Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, lcm")]
         public string? Sampler { get; init; }
 
         [CommandOption("--control-net|--controlnet")]

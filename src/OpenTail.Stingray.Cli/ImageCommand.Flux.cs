@@ -20,7 +20,7 @@ public sealed partial class ImageCommand
 
         string output = s.OutputPath ?? "output.png";
         int steps     = s.Steps > 0 ? s.Steps : IsDistilled(modelPath) ? 4 : 20;
-        float cfg     = s.CfgScale >= 0f ? s.CfgScale : 1.0f;
+        float cfg     = s.CfgScale >= 0f ? s.CfgScale : IsDistilled(modelPath) ? 1.0f : 3.5f; // dev reads it as an input; 3.5 is its published default
 
         string backendChoice = (s.Backend ?? "auto").ToLowerInvariant();
         if (deviceNone && (backendChoice is "cuda" or "vulkan"))

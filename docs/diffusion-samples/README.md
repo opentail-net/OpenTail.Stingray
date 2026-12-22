@@ -10,7 +10,7 @@ Times are wall-clock for the whole run, one model at a time. "GPU (Vulkan)" mean
 | Model | Image | Size / steps | Time |
 |---|---|---|---|
 | Stable Diffusion 1.5 | ![SD1.5](sd15-apple-512.png) | 512×512, 20 | 162s, GPU (Vulkan) |
-| SDXL-Turbo | ![SDXL-Turbo](sdxl-turbo-apple-512.png) | 512×512, 4 | 42s, GPU (Vulkan) |
+| SDXL-Turbo | ![SDXL-Turbo](sdxl-turbo-apple-512.png) | 512×512, 4 | about 45s, CPU (8 threads); redrawn 2026-12-22 |
 | SDXL base 1.0 (fp16 safetensors) | ![SDXL base](sdxl-base-apple-1024.png) | 1024×1024, 20 | 690s, GPU (Vulkan) |
 | FLUX.1-schnell (Q4_K_S) | ![FLUX.1](flux1-schnell-apple-512.png) | 512×512, 4 | 156s, GPU (Vulkan) |
 | FLUX.2-dev (Q4_K_S + Mistral-Small-3.2-24B encoder) | ![FLUX.2](flux2-dev-apple-512.png) | 512×512, 20 | 3,260s (about 54 min), GPU (Vulkan) |
@@ -18,7 +18,7 @@ Times are wall-clock for the whole run, one model at a time. "GPU (Vulkan)" mean
 | Z-Image-Turbo (Q4_0) | ![Z-Image](zimage-turbo-apple-512.png) | 512×512, 4 | 129s, GPU (Vulkan) |
 | Stable Diffusion 3.5 Medium (Q4_K_M) | ![SD3.5](sd35-medium-apple-512.png) | 512×512, 20 | 203s, GPU (Vulkan) |
 
-SDXL base is shown at its native 1024×1024: at 512×512 it produced a two-panel collage, which is expected for a model trained at 1024. The Q4_0 SDXL-base GGUF uses sd.cpp-style tensor names that our loader does not read yet, so the safetensors file was used.
+The SDXL base picture predates the SDXL colour and prompt fixes of 2026-12-22 and has not been redrawn yet. It is shown at its native 1024×1024: at 512×512 it produced a two-panel collage, which is expected for a model trained at 1024. The Q4_0 SDXL-base GGUF uses sd.cpp-style tensor names that our loader does not read yet, so the safetensors file was used.
 
 
 

@@ -169,7 +169,8 @@ Measured first: two agent conversations taking turns (A1, B1, A2, B2, ..., `gaps
 
 Times approximate (the owner used the PC during some runs); reuse counts are exact.
 
-- [ ] Save and load times at 33k (expected about 1.6 GB on disk).
+- [x] Save and load times at 33k. **Done 2026-12-22**, 31,860 tokens: read 684 s, saved in 5.8 s, 1.58 GB. After a restart it loads by itself and a question is answered in 3.7 s.
+- [x] Four requests at once (`STINGRAY_MAX_BATCH=4`), 2026-12-22: four greedy replies of 160 tokens equal the ones made one at a time; 36.2 s against 59.5 s.
 
 ## H. Final comparison (2026-12-11, quiet machine, one session)
 
@@ -197,11 +198,13 @@ guidance off; others 20 steps, guidance 7.5), loaded on the first request, one i
 Extensions: `negative_prompt`, `seed`, `steps`, `guidance_scale`. Unset: 501 as before; a missing or non-SDXL checkpoint:
 501 with the reason; bad `size`/`n`/`response_format`: 400 before any load. The diffusion assembly loads only when an
 image is made. Tests: `OtherEndpointParameterTests` (missing/unsupported model, bad size and count).
-- [ ] Other families (Z-Image, FLUX) through the same route.
+- [x] Other families (Z-Image, FLUX) through the same route. **Built** (found done 2026-12-22): `ServerImageGenerator` runs SDXL, Z-Image Turbo and FLUX.1. Edits are SDXL only.
+- [x] **Recommended chat image model, decided 2026-12-22: SDXL-Turbo** (29 s a picture against 155 s for FLUX.1-schnell, 2026-12-12; the only family that edits). The code default stays off.
+  Its painted look was our fault and is fixed (VAE scale, prompt projection, sampler). A new side by side with FLUX has not been made.
 
 ## J. Client compatibility (2026-12-11, AFK)
 
-- [ ] Live check of both against Qwen4 (needs the PC).
+- [x] Live check of both against Qwen4. **Done 2026-12-22**, one run each: `reasoning_effort` none, low, medium, high and xhigh are accepted; a tool call and its result on `/v1/responses`.
 
 ## K. Left over from the features plan
 
@@ -211,10 +214,11 @@ The [features plan](../done/2026-12-12-qwen4-features-plan.md) is done. These ar
   **Decided 2026-12-22 (AFK): 32,768 for Qwen4**, set in its architecture descriptor; the other families keep 8,192. Qwen4 keeps
   state only for tokens it has read (56,836 bytes a token plus 118 MB fixed), so a full conversation takes about 1.8 GB and a
   short one no more than before. 33k is the longest length measured. Reading 32k tokens takes about 15 minutes at 35 tok/s.
-  - [ ] Live check on the server: `/status` shows 32,768 and a prompt over 8,192 tokens is answered.
+  - [x] Live check on the server. **Done 2026-12-22:** `/status` shows 32,768; a prompt of 10,168 tokens was answered correctly in 200 s.
 - [ ] At the highest effort (`xhigh`) with no thinking limit, a 3,000-token budget can run out before the answer. Goes with the
   thinking-limit default above.
-- [ ] Ask Qwen4 to edit an attached picture without naming the tool: the one try did not call it.
+- [x] Ask Qwen4 to edit an attached picture without naming the tool. **Done 2026-12-22:** 4 of 4 requests called it, and a plain question did not. The pictures were garbled (fixed the same day),
+  and Qwen4 said they had worked; the tool result now tells it that it cannot see them. That wording has not been checked live.
 - [ ] `WanSpatialCoherenceDiagnosticTest` (Tests.Diffusion, heavy) was red on 2026-12-17: the checkpoint lacks a tensor. Correct
   checkpoint or a visible skip.
 - [ ] Smaller chunks for document collections are untested (they need the documents stored again).

@@ -131,10 +131,20 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         float[]? uncondAddEmbeds = null;
         if (guidance > 1f)
         {
-            var uncondTokens = _clipTokenizer.Tokenize(negativePrompt ?? "");
-            var (_, uncondHiddenL, _) = _clipL.Encode(uncondTokens);
-            var (uncondHiddenG, uncondPooledG) = _clipG.Encode(uncondTokens);
-            uncondContext = ConcatContext(uncondHiddenL, uncondHiddenG);
+            float[] uncondPooledG;
+            if (string.IsNullOrEmpty(negativePrompt))
+            {
+                // No negative prompt is all zeros for SDXL, not the encoding of "" (diffusers force_zeros_for_empty_prompt).
+                uncondContext = new float[condContext.Length];
+                uncondPooledG = new float[condPooledG.Length];
+            }
+            else
+            {
+                var uncondTokens = _clipTokenizer.Tokenize(negativePrompt);
+                var (_, uncondHiddenL, _) = _clipL.Encode(uncondTokens);
+                (var uncondHiddenG, uncondPooledG) = _clipG.Encode(uncondTokens);
+                uncondContext = ConcatContext(uncondHiddenL, uncondHiddenG);
+            }
             uncondAddEmbeds = BuildAddEmbeddings(uncondPooledG, height, width, 0, 0, height, width);
             LogStage("Text encode (CLIP-L + CLIP-G, cond + uncond)");
         }
@@ -196,7 +206,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             var condPred = _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
             var uncondPred = _unet.Forward(scaledLatent, timestep, uncondContext!, uncondAddEmbeds!, latH, latW);
             return scheduler.CombineGuidance(condPred, uncondPred, guidance);
-        }, wrappedProgress, startStep: startStep);
+        }, wrappedProgress, startStep: startStep, seed: seed);
 
         // 5. VAE Decode
         stageSw?.Restart();

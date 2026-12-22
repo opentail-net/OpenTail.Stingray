@@ -140,7 +140,7 @@ public sealed class ServerImageGenerator : IDisposable
                                 break;
                             default:
                                 GenerateFlux(pipeline, prompt, width, height, steps > 0 ? steps : distilled ? 4 : 20,
-                                    guidance >= 0f ? guidance : 1.0f, imageSeed, file, progress);
+                                    guidance >= 0f ? guidance : distilled ? 1.0f : 3.5f, imageSeed, file, progress);
                                 break;
                         }
                     }, ct);
@@ -236,6 +236,7 @@ public sealed class ServerImageGenerator : IDisposable
     private static void EditSdxl(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed,
         string file, bool distilled, float[] initRgb, float strength, Action<int, int> progress) =>
         ((SdxlPipeline)pipeline).Generate(prompt, null, width, height, steps, guidance, seed, outputPath: file,
+            schedulerType: distilled ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler,
             timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace,
             initImageRgb: initRgb, strength: strength, progress: progress);
 
@@ -243,6 +244,7 @@ public sealed class ServerImageGenerator : IDisposable
     private static void GenerateSdxl(IDisposable pipeline, string prompt, string? negativePrompt, int width, int height,
         int steps, float guidance, int seed, string file, bool distilled, Action<int, int> progress) =>
         ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps, guidance, seed, outputPath: file,
+            schedulerType: distilled ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler,
             timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace, progress: progress);
 
     [MethodImpl(MethodImplOptions.NoInlining)]

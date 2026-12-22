@@ -244,9 +244,13 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         return n.Contains("flux") || n.Contains("z_image") || n.Contains("z-image");
     }
 
-    private static DiffusionSchedulerType ParseScheduler(string? sampler)
+    /// <summary>
+    /// The sampler asked for. By default the Turbo and LCM checkpoints get the ancestral one, as in stable-diffusion.cpp: in four steps plain Euler
+    /// leaves hard outlines and a painted look (compared on SDXL-Turbo, 2026-12-22).
+    /// </summary>
+    private static DiffusionSchedulerType ParseScheduler(string? sampler, bool distilled)
     {
-        if (string.IsNullOrWhiteSpace(sampler)) return DiffusionSchedulerType.Euler;
+        if (string.IsNullOrWhiteSpace(sampler)) return distilled ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler;
         string s = sampler.Trim().ToLowerInvariant().Replace("_", "").Replace("-", "").Replace("+", "plus");
         return s switch
         {

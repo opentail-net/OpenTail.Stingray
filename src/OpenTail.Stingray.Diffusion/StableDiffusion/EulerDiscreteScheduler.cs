@@ -251,13 +251,15 @@ public sealed class EulerDiscreteScheduler
 
     /// <summary>
     /// Executes the denoising loop.
-    /// predictNoise receives (scaledLatent, timestep) and returns predicted noise.
+    /// predictNoise receives (scaledLatent, timestep) and returns predicted noise. <paramref name="seed"/> drives the noise an ancestral
+    /// sampler adds at each step (-1: random).
     /// </summary>
-    public float[] Denoise(float[] initialLatent, Func<float[], float, float[]> predictNoise, Action<int, int>? progress = null, int startStep = 0)
+    public float[] Denoise(float[] initialLatent, Func<float[], float, float[]> predictNoise, Action<int, int>? progress = null, int startStep = 0, int seed = -1)
     {
         var x = (float[])initialLatent.Clone();
         int steps = NumSteps;
-        var rng = new Random(42);
+        // Not the seed itself: the starting noise uses that sequence, and the added noise must be independent of it.
+        var rng = seed >= 0 ? new Random(seed ^ 0x5DEECE6) : new Random();
         float[]? oldDenoised = null;
 
         for (int i = startStep; i < steps; i++)

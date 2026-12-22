@@ -118,8 +118,7 @@ public sealed class OpenClipGEncoder : IDisposable
 
         if (_st.Contains(projKey))
         {
-            var projW = Wt(projKey);
-            pooled = DiffusionOps.Linear(eosVector, projW, null, 1, Dim, Dim);
+            pooled = DiffusionOps.Linear(eosVector, Projection(projKey), null, 1, Dim, Dim);
         }
         else
         {
@@ -128,6 +127,47 @@ public sealed class OpenClipGEncoder : IDisposable
 
         return (penultimateState ?? x, pooled);
     }
+
+    private float[]? _projection;
+
+    private float[] Projection(string key) =>
+        _projection ??= ToLinearLayout(Wt(key), Dim, transposedByName: !key.EndsWith(".weight", StringComparison.Ordinal));
+
+    /// <summary>
+    /// The pooled projection as rows of output weights, which <see cref="DiffusionOps.Linear"/> takes. OpenCLIP multiplies <c>x @ W</c>, so SDXL's
+    /// single files store the transpose of the diffusers matrix (<c>single_file_utils.py</c> transposes it on load). Until 2026-12-22 it was used as
+    /// stored, which gave SDXL a wrong pooled prompt vector. Some fine-tunes (RealVisXL 5.0) keep the diffusers layout under the OpenCLIP name, so the
+    /// name alone does not decide: eight pairs of values of this encoder do, and the name is used only when they fit neither layout.
+    /// </summary>
+    internal static float[] ToLinearLayout(float[] w, int dim, bool transposedByName)
+    {
+        bool transposed = transposedByName;
+        if (dim == Dim)
+        {
+            float asLinear = 0, asTranspose = 0;
+            foreach (var (i, j, ij, ji) in s_projectionPairs)
+            {
+                float a = w[i * dim + j], b = w[j * dim + i];
+                asLinear += MathF.Abs(a - ij) + MathF.Abs(b - ji);
+                asTranspose += MathF.Abs(a - ji) + MathF.Abs(b - ij);
+            }
+            if (MathF.Min(asLinear, asTranspose) < 0.25f * MathF.Max(asLinear, asTranspose)) transposed = asTranspose < asLinear;
+        }
+        if (!transposed) return w;
+
+        var linear = new float[w.Length];
+        for (int i = 0; i < dim; i++)
+            for (int j = 0; j < dim; j++)
+                linear[j * dim + i] = w[i * dim + j];
+        return linear;
+    }
+
+    /// <summary>Elements (i, j) and (j, i) of OpenCLIP bigG's projection in the diffusers layout, from SD 3.5's <c>text_encoder_2</c>.</summary>
+    internal static readonly (int I, int J, float Ij, float Ji)[] s_projectionPairs =
+    [
+        (433, 401, -0.003f, 0.231f), (1224, 928, 0.164f, -0.038f), (408, 183, 0.042f, -0.141f), (475, 266, 0.007f, -0.16f),
+        (1241, 542, 0.04f, -0.126f), (1141, 654, 0.147f, -0.017f), (1274, 716, 0.159f, 0.002f), (897, 668, 0.069f, -0.086f),
+    ];
 
     private float[] OpenClipLayer(float[] x, float[] mask, int seq, int layerIdx)
     {

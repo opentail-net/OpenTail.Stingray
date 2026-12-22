@@ -48,7 +48,7 @@ public sealed partial class ImageCommand
             AnsiConsole.MarkupLine("[dim]Compute:[/]  [yellow]CPU SIMD[/]");
         }
 
-        var schedulerType = ParseScheduler(s.Sampler);
+        var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
         float[]? initImage = LoadInitImage(s.InitImagePath);
         // SD-Turbo's own scheduler_config.json sets timestep_spacing="trailing" too (same real
         // diffusers config as SDXL-Turbo) -- reuse the existing turbo/schnell/lcm heuristic.
@@ -269,7 +269,7 @@ public sealed partial class ImageCommand
             if (s.UpscalerPath is not null)
                 upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
 
-            var schedulerType = ParseScheduler(s.Sampler);
+            var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
             float[]? initImage = LoadInitImage(s.InitImagePath);
             // SDXL-Turbo's own scheduler_config.json sets timestep_spacing="trailing" (confirmed
             // 2026-09-11 against real diffusers source) -- base SDXL/SD1.5 use "linspace". Reuse

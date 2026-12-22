@@ -180,7 +180,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
                     imageOps.Free(midResGpu);
                 }
             }
-        }, progress, startStep: startStep);
+        }, progress, startStep: startStep, seed: seed);
 
         // 5. Decode latent to RGB pixels via VAE:
         var pixels = _vae.Decode(denoised, latH, latW);
