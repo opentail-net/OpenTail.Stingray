@@ -79,7 +79,7 @@ public static class RerankEndpoints
                 ctx.Response.ContentType = "application/json";
                 await ctx.Response.WriteAsync(JsonSerializer.Serialize(new ErrorResponse("internal_error",
                     $"The rerank model '{Path.GetFileName(modelPath)}' could not run ({ex.GetType().Name}: {ex.Message}). Supported rerankers: " +
-                    "BERT-family and ModernBERT reranker GGUFs, Hugging Face cross-encoder directories, and GGUF decoder embedding models (cosine)."),
+                    "BERT-family, ModernBERT and Qwen3 reranker GGUFs, Hugging Face cross-encoder directories, and GGUF decoder embedding models (cosine)."),
                     OpenTailStingrayJsonContext.Default.ErrorResponse), ctx.RequestAborted);
                 return;
             }

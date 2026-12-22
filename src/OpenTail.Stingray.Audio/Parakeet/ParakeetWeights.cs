@@ -20,6 +20,12 @@ public sealed class ParakeetWeights : IDisposable
     public int ConvKernel { get; } = 9;
     public int VocabSize { get; } = 1024;
     public int BlankTokenId { get; } = 1024;
+
+    /// <summary>
+    /// The encoder input is multiplied by sqrt(HiddenDim) before the first layer (NeMo's <c>encoder.xscaling</c>). When a file does
+    /// not say, "parakeet" is scaled and "canary_ctc" is not, as in CrispASR: v2 says false, v3 leaves the key out and needs it.
+    /// </summary>
+    public bool ScaleInput { get; }
     public int SubsampleFactor { get; } = 8;
     public int SubsampleChannels { get; } = 256;
     public int NMels { get; } = 80;
@@ -73,6 +79,7 @@ public sealed class ParakeetWeights : IDisposable
         ConvKernel = GetInt($"{p}.conv_kernel", ConvKernel);
         VocabSize = GetInt($"{p}.vocab_size", VocabSize);
         BlankTokenId = GetInt($"{p}.blank_id", BlankTokenId);
+        ScaleInput = GetInt($"{p}.xscaling", p == "parakeet" ? 1 : 0) != 0;
         SubsampleFactor = GetInt($"{p}.subsampling_factor", SubsampleFactor);
         SubsampleChannels = GetInt($"{p}.subsampling_channels", SubsampleChannels);
         NMels = GetInt($"{p}.n_mels", NMels);

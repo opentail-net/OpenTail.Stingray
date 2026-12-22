@@ -23,7 +23,7 @@ stingray embed -m <model> -f lines.txt -o vectors.json     # one text per line, 
 ## Reranking
 
 ```bash
-stingray rerank -m models/qwen3-embedding-0.6b/qwen3-embedding-0.6b-q8_0.gguf \
+stingray rerank -m models/qwen3-reranker-0.6b-q8_0.gguf \
                 -q "how do I reset my password" \
                 -d "To reset your password, open Settings and choose Security." \
                 -d "Our office is closed on public holidays."
@@ -38,7 +38,8 @@ Checked against independent references (see [STATUS.md](../STATUS.md)):
 
 - **Embeddings:** BERT, MiniLM, BGE, E5, XLM-R, MPNet and NomicBERT families; BGE-M3 (dense, sparse
   and ColBERT scores); Qwen3-Embedding.
-- **Rerankers:** `ms-marco-MiniLM` and `bge-reranker-v2-m3` cross-encoders.
+- **Rerankers:** `ms-marco-MiniLM`, `bge-reranker-v2-m3` and Qwen3-Reranker 0.6B. Scores are on different scales: Qwen3-Reranker gives 0 to 1,
+  the others raw values, so compare scores only within one model. An embedding model given to `rerank` compares vectors instead.
 - **CLIP:** image and text embeddings in one space, for searching images by text (library API).
 
 The CLI takes a model directory or GGUF as shown in the examples above; the model each command

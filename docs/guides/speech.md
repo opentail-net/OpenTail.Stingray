@@ -42,7 +42,7 @@ or `parakeet`, `voxtral`, `sensevoice`, `paraformer`.
 
 | Pick | When | Speed on the reference CPU |
 |---|---|---|
-| **Parakeet** | Fast English transcription | About 11x faster than real time |
+| **Parakeet** | Fast transcription: English (v2), 25 European languages (v3) | About 11x faster than real time |
 | **SenseVoice / Paraformer** | Chinese and multilingual, very fast | 9x to 21x faster than real time |
 | **Whisper base / small** | General use, 100 languages | About 2x to 3x faster than real time |
 | **Whisper medium / large-v3** | Best Whisper accuracy | 1.3x and 0.7x of real time (large-v3 is slower than the audio) |

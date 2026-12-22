@@ -23,7 +23,10 @@ Limits, from the code (`AudioChatEndpoints.cs`) and that record:
 ## 0. Listening with Parakeet v3
 
 Transcribing took 6.6 of the 10.6 seconds before the first sound, so this is the largest single part of the wait. Parakeet TDT 0.6B v3 covers 25
-European languages and finds the language itself. Whether it is faster than whisper-base on this CPU is **not measured**.
+European languages and finds the language itself.
+
+**Measured 2026-12-22** (13 clips, 6 threads, busy PC): clips of 2 to 4 s, the length of a spoken question, take 0.3 to 0.45 s against 1.4 to 1.5 s
+for whisper-base; clips of 12 to 19 s take about the same. Wrong words: 17 of 415 against 67. This does not explain the 6.6 s above.
 
 **Contracts this must satisfy**
 - `IVoiceEngines.Transcribe(samples, sampleRate)` (`VoiceEngines.cs`): returns the text, and throws `TranscriptionModelUnavailableException` when no
@@ -33,9 +36,9 @@ European languages and finds the language itself. Whether it is faster than whis
 - `/v1/audio/translations` (speech to English text) stays with Whisper: Parakeet does not translate.
 - The memory budget counts the listening model (`companions.Register("transcribe", ...)` in `InferenceEngineLoader.cs`).
 
-- [ ] 0.1 Load `parakeet-tdt-0.6b-v3-q4_k.gguf` with the code that runs v2 (`ParakeetPipeline`, `ParakeetTdtDecoder`) and fix what differs. Expected
-  differences, to verify in the file: a larger vocabulary. Check against CrispASR, or against clips with known text, in English and two other languages.
-- [ ] 0.2 Time it against whisper-base and v2 on the same clips: three runs each, model already loaded.
+- [x] 0.1 Load `parakeet-tdt-0.6b-v3-q4_k.gguf` with the code that runs v2 (`ParakeetPipeline`, `ParakeetTdtDecoder`) and fix what differs. The
+  differences: a larger vocabulary, and the encoder input must be scaled, which our code did not do. Check against CrispASR, or against clips with known text, in English and two other languages.
+- [x] 0.2 Time it against whisper-base on the same clips (v3 three passes, Whisper two; v2 not timed again).
 - [ ] 0.3 Let the voice route and `/v1/audio/transcriptions` use it. Requests naming a Whisper model keep working unchanged.
 - [ ] 0.4 If 0.2 shows it is faster and at least as accurate, make it the default of the voice route when it is installed; otherwise a setting.
 

@@ -12,6 +12,7 @@ namespace OpenTail.Stingray.Engine.Encoders;
 /// <see cref="HfCrossEncoderPipeline"/> (the checkpoint must have a sequence-classification head);</item>
 /// <item>a BERT-family <c>.gguf</c> → <see cref="HfEncoderEmbeddingPipeline"/>, or for rerank <see cref="HfCrossEncoderPipeline"/> (it must have a
 /// classification head, as bge-reranker-v2-m3 has);</item>
+/// <item>a text model made to rank (Qwen3-Reranker <c>.gguf</c>) → <see cref="QwenRerankPipeline"/>;</item>
 /// <item>any other <c>.gguf</c> file → <see cref="EmbeddingEngine"/> (decoder embedder forward pass; its rerank is a
 /// bi-encoder cosine, not a cross-encoder).</item>
 /// </list>
@@ -69,6 +70,14 @@ public static class EncoderPipelineFactory
         return m.Metadata.TryGetValue("general.architecture", out var a) && a as string == "modern-bert";
     }
 
+    /// <summary>True when <paramref name="path"/> is a GGUF text model made to rank (Qwen3-Reranker).</summary>
+    public static bool IsGgufDecoderReranker(string path)
+    {
+        if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+        using var m = OpenTail.Stingray.Core.GgufModel.Open(path);
+        return QwenRerankPipeline.IsRanker(m);
+    }
+
     /// <summary>New embedding pipeline for <paramref name="model"/> (caller disposes).</summary>
     public static IEmbeddingPipeline CreateEmbedding(string model)
     {
@@ -88,6 +97,7 @@ public static class EncoderPipelineFactory
         if (IsHfEncoderDirectory(model)) return HfCrossEncoderPipeline.Load(model);
         if (IsGgufModernBert(model)) return ModernBertRerankPipeline.Load(model);
         if (IsGgufBertEncoder(model)) return HfCrossEncoderPipeline.LoadGguf(model); // without a head it is an embedder, and this says so
+        if (IsGgufDecoderReranker(model)) return QwenRerankPipeline.Load(model);
         if (model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && File.Exists(model)) return new EmbeddingEngine(model);
         throw new FileNotFoundException(
             $"Reranker model '{model}' not found. Pass an HF cross-encoder checkpoint directory " +

@@ -21,6 +21,12 @@ public static class ParakeetConformerEncoder
     public static (float[][] Hidden, float[][]? CtcLogits, int TEnc) Forward(ParakeetWeights w, float[] mel, int tMel)
     {
         var (sub, tEnc) = Subsample(w, mel, tMel);
+        if (w.ScaleInput)
+        {
+            float scale = MathF.Sqrt(w.HiddenDim);
+            foreach (var row in sub)
+                System.Numerics.Tensors.TensorPrimitives.Multiply(row, scale, row);
+        }
 
         var posEnc = SinusoidalRelPosTable(tEnc, w.HiddenDim);
 
