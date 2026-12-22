@@ -33,7 +33,7 @@ public sealed record CatalogFile(string Repo, string Revision, string RepoPath, 
 /// <param name="RunTemplate">Command that uses the bundle; <c>{0}</c> is replaced by the main file's local path.</param>
 /// <param name="FamilyId">Entries sharing a family id are the same model line at different sizes or quantisations; a fallback never leaves the family.</param>
 /// <param name="Qualifications">What was actually checked, structured so code can read it (the free-text <paramref name="Evidence"/> stays for humans).</param>
-/// <param name="Engine">For speak entries: which synthesis engine reads the files (<c>piper</c>, <c>kokoro</c>); null for other tasks.</param>
+/// <param name="Engine">For speak entries: which synthesis engine reads the files (<c>piper</c>, <c>kokoro</c>). For transcribe entries: <c>parakeet</c>, or null for Whisper. Null for chat.</param>
 public sealed record CatalogEntry(
     string Id,
     string Task,
@@ -206,6 +206,24 @@ public static class ModelCatalog
             Speed: "a 2.9 s clip in 1.0-1.5 s on a Ryzen 7 5700G CPU (2026-09-28)",
             Evidence: "README 'Speak and listen' (word-exact round trip of the Piper sample)",
             RunTemplate: "stingray transcribe <audio.wav>"),
+
+        // The revision is the repo head on 2026-12-22; the sha256 is that of the file the figures below were measured with.
+        new(
+            Id: "parakeet-v3",
+            Task: "transcribe",
+            Why: "Quicker on short clips and more accurate than whisper-base, in 25 European languages. It does not translate.",
+            Files:
+            [
+                new("cstr/parakeet-tdt-0.6b-v3-GGUF", "dff69b0e675921ffd5a6133f5fbe2aac690d3ec3", "parakeet-tdt-0.6b-v3-q4_k.gguf",
+                    "addef407ab841eef45739e78920fd8c00e63f78eaa823c490e600e0ab58080a1", 417_894_912),
+            ],
+            Licence: "CC-BY-4.0 (credit NVIDIA when you pass the model on)",
+            LicenceNeedsConsent: true,
+            Hardware: "about 1.2 GB RAM, CPU only (measured peak 1,190 MB, one run on a 2.4 s clip, 2026-12-22)",
+            Speed: "clips of 2 to 4 s in 0.3-0.45 s, a 14 s clip in 1.6-1.8 s on a Ryzen 7 5700G CPU, 6 threads (2026-12-22)",
+            Evidence: "docs/STATUS.md, Parakeet TDT 0.6B v3: 13 clips in four languages against their published text",
+            RunTemplate: "stingray transcribe <audio.wav> -m parakeet-v3",
+            Engine: "parakeet"),
     ];
 
     private static CatalogQualification Cpu(string golden, string result) => new("cpu", "chat",

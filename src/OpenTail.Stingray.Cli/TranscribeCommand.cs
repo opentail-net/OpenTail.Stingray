@@ -20,11 +20,11 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         public string? OutputPath { get; init; }
 
         [CommandOption("-m|--model <ID>")]
-        [Description("Model catalog id (default: whisper-base).")]
+        [Description("Model catalog id: whisper-base (default) or parakeet-v3.")]
         public string? Model { get; init; }
 
         [CommandOption("--model-file <PATH>")]
-        [Description("Direct path to a Whisper checkpoint (.bin / GGML).")]
+        [Description("Direct path to a Whisper checkpoint (.bin / GGML) or a parakeet-*.gguf.")]
         public string? ModelFile { get; init; }
 
         [CommandOption("-l|--language <LANG>")]
@@ -68,7 +68,7 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         var sttSettings = new SttCommand.Settings
         {
             InputPath = s.InputPath,
-            Model = "base",
+            Model = Path.GetFileName(resolved!.ModelPath).StartsWith("parakeet", StringComparison.OrdinalIgnoreCase) ? "parakeet" : "base",
             ModelFile = resolved!.ModelPath,
             OutputPath = s.OutputPath,
             Language = s.Language,

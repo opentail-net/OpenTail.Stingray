@@ -12,8 +12,8 @@ using OpenTail.Stingray.Audio.Whisper;
 namespace OpenTail.Stingray.Server.Endpoints;
 
 /// <summary>
-/// <c>POST /v1/audio/chat</c> (plan 3.2): one round trip for a voice client. A WAV upload is transcribed by the Whisper provider
-/// (the catalog's default transcription model), the transcript is answered by the same chat path as <c>/v1/chat/completions</c>
+/// <c>POST /v1/audio/chat</c> (plan 3.2): one round trip for a voice client. A WAV upload is transcribed by Parakeet v3
+/// when it is installed, else by the catalog's default transcription model, the transcript is answered by the same chat path as <c>/v1/chat/completions</c>
 /// (thinking off, short answers), and the answer is spoken with Kokoro's default voice. The response is JSON with the transcript,
 /// the reply and the speech as base64 WAV. The clients that chain the routes themselves keep using them.
 /// </summary>

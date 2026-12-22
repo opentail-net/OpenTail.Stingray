@@ -51,12 +51,12 @@ internal static class KokoroSpeech
     }
 }
 
-/// <summary>The default engines: the installed catalog transcription model (Whisper) and Kokoro for speech.</summary>
+/// <summary>The default engines: an installed catalog transcription model (Parakeet v3, else Whisper) and Kokoro for speech.</summary>
 internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper) : IVoiceEngines
 {
     public string Transcribe(float[] samples, int sampleRate)
     {
-        using var asr = whisper.Create(null);
+        using var asr = whisper.Create(whisper.VoiceModel);
         return asr.Transcribe(new SpeechToTextRequest
         {
             AudioSamples = samples,

@@ -102,6 +102,8 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         else if (variant == "parakeet")
         {
             string? gguf = s.ModelFile
+                ?? FindModelsFile(Path.Combine("parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v3-q4_k.gguf"))
+                ?? FindModelsFile("parakeet-tdt-0.6b-v3-q4_k.gguf")
                 ?? FindModelsFile(Path.Combine("parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2-q4_k.gguf"))
                 ?? FindModelsFile("parakeet-tdt-0.6b-v2-q4_k.gguf");
             if (gguf is null || !File.Exists(gguf))

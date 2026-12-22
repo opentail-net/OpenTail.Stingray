@@ -29,7 +29,7 @@ public sealed class TranscriptionModelFieldTests
     private sealed class RecordingProvider : IWhisperPipelineProvider
     {
         public List<string?> Requested { get; } = [];
-        public WhisperPipeline Create(string? model) { Requested.Add(model); return new WhisperPipeline(); }
+        public OpenTail.Stingray.Audio.ISpeechToTextPipeline Create(string? model) { Requested.Add(model); return new WhisperPipeline(); }
     }
 
     private static async Task<HttpResponseMessage> PostAsync(string route, string? model, IWhisperPipelineProvider provider)
@@ -140,5 +140,35 @@ public sealed class TranscriptionModelFieldTests
         Assert.Null(OpenAiAudioEndpoints.ValidateTranscriptionModel("transcribe"));
         Assert.Null(OpenAiAudioEndpoints.ValidateTranscriptionModel(""));
         Assert.NotNull(OpenAiAudioEndpoints.ValidateTranscriptionModel("qwen2.5-0.5b"));   // a chat entry is not a transcribe entry
+    }
+
+    [Fact]
+    public async Task Parakeet_Transcribes_ButATranslationNamingIt_IsA400()
+    {
+        var provider = new RecordingProvider();
+        using (var ok = await PostAsync("/v1/audio/transcriptions", "parakeet-v3", provider)) Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal(["parakeet-v3"], provider.Requested);
+
+        using var response = await PostAsync("/v1/audio/translations", "parakeet-v3", provider);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("whisper-base", body);
+        Assert.Single(provider.Requested);
+    }
+
+    [Fact]
+    public void VoiceRoute_PrefersParakeet_OnlyWhenItIsInstalled()
+    {
+        string home = EmptyModelHome();
+        try
+        {
+            IWhisperPipelineProvider provider = new InstalledWhisperPipelineProvider(() => new ModelHome(home));
+            Assert.Null(provider.VoiceModel);
+            var entry = ModelCatalog.Find("parakeet-v3")!;
+            using (var file = File.Create(Path.Combine(home, entry.MainFile.FileName))) file.SetLength(entry.MainFile.Size);
+            Assert.Equal("parakeet-v3", provider.VoiceModel);
+            Assert.Equal(entry.MainFile.Size, InstalledWhisperPipelineProvider.ResidentBytes(new ModelHome(home)));
+        }
+        finally { Directory.Delete(home, recursive: true); }
     }
 }

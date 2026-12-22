@@ -30,7 +30,9 @@ public sealed class TranscriptionRealWeightsTests
     {
         foreach (string candidate in OpenTail.Stingray.Engine.Verification.ModelLocator.FindAll(file.FileName))
             if (new FileInfo(candidate).Length == file.Size) return Path.GetDirectoryName(candidate);
-        return null;
+        // A model kept in a folder of its own.
+        return OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(file.FileName) is { } deep && new FileInfo(deep).Length == file.Size
+            ? Path.GetDirectoryName(deep) : null;
     }
 
     [Fact]
@@ -83,5 +85,57 @@ public sealed class TranscriptionRealWeightsTests
         Assert.Equal(first, both[0]);   // same audio, same weights, greedy: the same words, concurrent or not
         Assert.Equal(first, both[1]);
         Console.Error.WriteLine($"[TranscriptionRealWeightsTests] first request {firstTook.TotalSeconds:F1} s (load included); two concurrent {clock.Elapsed.TotalSeconds:F1} s; text: {first}");
+    }
+
+    /// <summary>Parakeet v3 through the voice route's engine and the HTTP route: plain, streamed, and twice at once over one loaded copy.</summary>
+    [Fact]
+    public async Task RealParakeetV3_ListensForTheVoiceRoute_AndTranscribesOverHttp()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_HEAVY_TESTS") == "1",
+            "real-weight test: set STINGRAY_RUN_HEAVY_TESTS=1");
+        var entry = ModelCatalog.Find("parakeet-v3")!;
+        string? folder = FindModelFolder(entry.MainFile);
+        string? sample = FindUpward(Path.Combine("docs", "audio-samples", "piper-lessac-sample.wav"));
+        Assert.SkipUnless(folder is not null && sample is not null, $"{entry.MainFile.FileName} or the sample is not here");
+
+        var provider = new InstalledWhisperPipelineProvider(() => new ModelHome(folder!));
+        var (samples, rate, _) = OpenTail.Stingray.Audio.WavReader.ReadWav(sample!);
+        var voice = new CatalogVoiceEngines(provider);
+        var clock = Stopwatch.StartNew();
+        string heard = voice.Transcribe(samples, rate);
+        double first = clock.Elapsed.TotalSeconds;
+        clock.Restart();
+        Assert.Equal(heard, voice.Transcribe(samples, rate));
+        Console.Error.WriteLine($"[Parakeet v3] {samples.Length / (double)rate:F1} s clip: first {first:F2} s (load included), again {clock.Elapsed.TotalSeconds:F2} s; '{heard}'");
+        Assert.Contains("hello from piper", heard.ToLowerInvariant().Replace(",", ""));
+
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+            b.ConfigureServices(s =>
+            {
+                s.AddSingleton<IInferenceEngine>(new FakeInferenceEngine("test-model"));
+                s.AddSingleton<IWhisperPipelineProvider>(provider);
+            }));
+        using var client = factory.CreateClient();
+        byte[] wav = await File.ReadAllBytesAsync(sample!);
+        async Task<string> PostAsync(string stream)
+        {
+            using var form = new MultipartFormDataContent
+            {
+                { new ByteArrayContent(wav), "file", "sample.wav" }, { new StringContent("parakeet-v3"), "model" }, { new StringContent(stream), "stream" },
+            };
+            using var response = await client.PostAsync("/v1/audio/transcriptions", form);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return await response.Content.ReadAsStringAsync();
+        }
+        string[] both = await Task.WhenAll(PostAsync("false"), PostAsync("false"));
+        foreach (string body in both)
+        {
+            using var doc = JsonDocument.Parse(body);
+            Assert.Equal(heard, doc.RootElement.GetProperty("text").GetString()!.Trim());
+        }
+        string streamed = await PostAsync("true");
+        Console.Error.WriteLine($"[Parakeet v3] streamed: {streamed}");
+        Assert.EndsWith("data: [DONE]\n\n", streamed);
+        Assert.Contains("Piper", streamed);
     }
 }

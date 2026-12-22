@@ -39,8 +39,11 @@ for whisper-base; clips of 12 to 19 s take about the same. Wrong words: 17 of 41
 - [x] 0.1 Load `parakeet-tdt-0.6b-v3-q4_k.gguf` with the code that runs v2 (`ParakeetPipeline`, `ParakeetTdtDecoder`) and fix what differs. The
   differences: a larger vocabulary, and the encoder input must be scaled, which our code did not do. Check against CrispASR, or against clips with known text, in English and two other languages.
 - [x] 0.2 Time it against whisper-base on the same clips (v3 three passes, Whisper two; v2 not timed again).
-- [ ] 0.3 Let the voice route and `/v1/audio/transcriptions` use it. Requests naming a Whisper model keep working unchanged.
-- [ ] 0.4 If 0.2 shows it is faster and at least as accurate, make it the default of the voice route when it is installed; otherwise a setting.
+- [x] 0.3 Let the voice route and `/v1/audio/transcriptions` use it. Requests naming a Whisper model keep working unchanged.
+- [x] 0.4 The voice route uses it when it is installed (`stingray setup parakeet-v3`), else whisper-base. Through the route's own engine a 2.4 s clip
+  took 0.40 s once loaded. Not yet timed in a whole spoken question with Qwen4.
+- [ ] 0.5 Long recordings: Parakeet reads a file in one piece, so memory grows with the square of its length. Measure at 5 and 20 minutes, and split at
+  silences if needed. Whisper already works in 30 s pieces.
 
 ## 1. Heard sooner
 

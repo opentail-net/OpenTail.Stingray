@@ -57,6 +57,9 @@ public sealed class ParakeetWeights : IDisposable
     public ParakeetLinear? Ctc { get; }
     public bool HasCtc => Ctc is not null;
 
+    /// <summary>The v3 vocabulary of 8,192 pieces covers 25 languages; the English checkpoints have 1,024.</summary>
+    public bool Multilingual => VocabSize > 1024;
+
     // --- TDT transducer head (null for a CTC checkpoint). CrispASR GGUF layout (convert-parakeet-to-gguf.py). ---
     public ParakeetTdtWeights? Tdt { get; }
 

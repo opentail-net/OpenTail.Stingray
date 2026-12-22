@@ -66,7 +66,7 @@ public sealed class ServerTelemetryAttributeSetTests
 
     private sealed class ThrowingProvider : IWhisperPipelineProvider
     {
-        public WhisperPipeline Create(string? model) => throw new InvalidOperationException("secret provider failure");
+        public OpenTail.Stingray.Audio.ISpeechToTextPipeline Create(string? model) => throw new InvalidOperationException("secret provider failure");
     }
 
     private static byte[] SilentWav()

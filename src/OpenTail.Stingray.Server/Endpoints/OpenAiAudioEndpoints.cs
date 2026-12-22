@@ -189,12 +189,13 @@ public static class OpenAiAudioEndpoints
 
     /// <summary>
     /// Null when <paramref name="model"/> is omitted (the route keeps its default pipeline), is an alias, or names a catalog entry of the
-    /// transcribe task; otherwise a message that names the field and lists the valid ids.
+    /// transcribe task (for a translation, a Whisper one: Parakeet does not translate); otherwise a message that names the field and lists the valid ids.
     /// </summary>
-    internal static string? ValidateTranscriptionModel(string? model)
+    internal static string? ValidateTranscriptionModel(string? model, SpeechTask task = SpeechTask.Transcribe)
     {
         if (string.IsNullOrWhiteSpace(model)) return null;
-        var ids = ModelCatalog.Entries.Where(e => e.Task.Equals("transcribe", StringComparison.OrdinalIgnoreCase)).Select(e => e.Id).ToList();
+        var ids = ModelCatalog.Entries.Where(e => e.Task.Equals("transcribe", StringComparison.OrdinalIgnoreCase)
+            && (task == SpeechTask.Transcribe || e.Engine is null)).Select(e => e.Id).ToList();
         ids.AddRange(s_transcriptionAliases);
         if (ids.Contains(model, StringComparer.OrdinalIgnoreCase)) return null;
         return $"model must be one of {string.Join(", ", ids)} (got '{model}')";
@@ -297,7 +298,7 @@ public static class OpenAiAudioEndpoints
         }
 
         invalid ??= RequestParameterValidation.ValidateLanguageCode(language);
-        invalid ??= ValidateTranscriptionModel(model);
+        invalid ??= ValidateTranscriptionModel(model, task);
         if (invalid is null && !s_speechToTextFormats.Contains(responseFormat))
             invalid = $"response_format must be one of json, text, srt, verbose_json, vtt (got '{responseFormat}')";
         if (invalid is not null)
@@ -320,7 +321,7 @@ public static class OpenAiAudioEndpoints
         ctx.Items[OperationMetricsFilterExtensions.AudioSecondsItem] = (double)samples.Length / sampleRate; // input audio, for opentail.audio.* metrics
         // Real weights, as `stingray transcribe` uses. A valid model that is not installed is a 503 that says how to install it; it used to be a
         // weightless placeholder pipeline whose "transcript" bore no relation to the audio.
-        WhisperPipeline created;
+        ISpeechToTextPipeline created;
         try
         {
             created = ctx.RequestServices.GetRequiredService<IWhisperPipelineProvider>().Create(model);
@@ -364,7 +365,11 @@ public static class OpenAiAudioEndpoints
                 }
             }
 
-            await foreach (var seg in pipeline.TranscribeStreamAsync(AudioChunkGenerator(), req, ctx.RequestAborted))
+            // Parakeet reads each chunk on its own and would cut words at the two-second marks, so it gets the whole recording.
+            var segments = pipeline is WhisperPipeline
+                ? pipeline.TranscribeStreamAsync(AudioChunkGenerator(), req, ctx.RequestAborted)
+                : pipeline.Transcribe(req).Segments.ToAsyncEnumerable();
+            await foreach (var seg in segments)
             {
                 var segDto = new SegmentResponse
                 {

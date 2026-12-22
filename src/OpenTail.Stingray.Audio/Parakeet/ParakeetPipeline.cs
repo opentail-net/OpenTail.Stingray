@@ -13,6 +13,10 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
     private readonly ParakeetTokenizer _tokenizer;
     private readonly ParakeetCtcDecoder _decoder;
     private readonly ParakeetWeights? _weights;
+    private readonly bool _ownsWeights = true;
+
+    /// <summary>The language when the request names none: English, except for the multilingual v3, which finds it but does not report it.</summary>
+    private string UnstatedLanguage => _weights is { Multilingual: true } ? "" : "en";
 
     public ParakeetPipeline(
         ParakeetMelExtractor? melExtractor = null,
@@ -34,13 +38,14 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
         if (string.IsNullOrWhiteSpace(ggufPath) || !File.Exists(ggufPath))
             throw new FileNotFoundException($"Parakeet GGUF model not found: {ggufPath}");
 
-        var weights = new ParakeetWeights(ggufPath);
-        var tokenizer = ParakeetTokenizer.FromGguf(weights.Model);
-        var melExtractor = ParakeetMelExtractor.FromWeights(weights);
-        var decoder = new ParakeetCtcDecoder(tokenizer, weights);
-
-        return new ParakeetPipeline(melExtractor, tokenizer, decoder, weights);
+        return new ParakeetPipeline(new ParakeetWeights(ggufPath), ownsWeights: true);
     }
+
+    /// <summary>A pipeline over weights that others use too; disposing it leaves them loaded. Nothing in them changes, so requests can run side by side.</summary>
+    public static ParakeetPipeline FromSharedWeights(ParakeetWeights weights) => new(weights, ownsWeights: false);
+
+    private ParakeetPipeline(ParakeetWeights weights, bool ownsWeights)
+        : this(ParakeetMelExtractor.FromWeights(weights), ParakeetTokenizer.FromGguf(weights.Model), null, weights) => _ownsWeights = ownsWeights;
 
     /// <summary>
     /// Transcribes 16kHz audio samples into text with timestamps and speech segments.
@@ -49,7 +54,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
     {
         if (request.AudioSamples == null || request.AudioSamples.Length == 0)
         {
-            return new SpeechToTextResult(string.Empty, request.Language ?? "en", TimeSpan.Zero, []);
+            return new SpeechToTextResult(string.Empty, request.Language ?? UnstatedLanguage, TimeSpan.Zero, []);
         }
 
         // Resample to 16kHz if needed
@@ -67,7 +72,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
 
         if (inMelFrames == 0)
         {
-            return new SpeechToTextResult(string.Empty, request.Language ?? "en", totalDuration, []);
+            return new SpeechToTextResult(string.Empty, request.Language ?? UnstatedLanguage, totalDuration, []);
         }
 
         if (_weights == null)
@@ -86,7 +91,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
 
         return new SpeechToTextResult(
             text: fullText,
-            language: request.Language ?? "en",
+            language: request.Language ?? UnstatedLanguage,
             duration: totalDuration,
             segments: segments);
     }
@@ -138,6 +143,6 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
 
     public void Dispose()
     {
-        _weights?.Dispose();
+        if (_ownsWeights) _weights?.Dispose();
     }
 }
