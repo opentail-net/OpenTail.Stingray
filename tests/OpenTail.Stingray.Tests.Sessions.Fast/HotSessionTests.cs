@@ -452,7 +452,7 @@ public sealed class HotSessionTests
         // exercised. (An earlier version of this test disposed inside an `await using` and was
         // vacuous for exactly that reason; the non-vacuity guard below caught it on every run.)
         //
-        // A asks for 4000 tokens, just under the engine's non-blocking output limit (4092). At the 2 ms step delay that is at least 8 s of
+        // A asks for 4000 tokens, well under the engine's output limit. At the 2 ms step delay that is at least 8 s of
         // decode even on Linux, against the milliseconds B needs, so A outlasts B by a wide margin however slow a loaded runner makes B's
         // cold first turn. (With 64 tokens A needed about a second on Windows and lost that race to B on a 2-CPU machine in 6 runs of 40.)
         fwd.DecodeDelay = TimeSpan.FromMilliseconds(2);

@@ -56,8 +56,8 @@ public sealed class ClientDisconnectTests : IDisposable
     {
         model = Model,
         messages = new[] { new { role = "user", content = "hi" } },
-        // Long enough that the disconnect lands mid-stream. The engine refuses more than MaxNewTokensLimit (4092), and the
-        // validator now answers such a request with 400, so this stays under it.
+        // Long enough that the disconnect lands mid-stream. The validator answers 400 above
+        // ContinuousBatchingEngine.MaxNewTokensLimit, so this stays under it.
         max_tokens = 4000,
         stream,
     };

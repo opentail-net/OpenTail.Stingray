@@ -32,8 +32,9 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
 {
     // A request may emit at most one chunk per generated token plus usage, stop and two UTF-8
     // decoder flush chunks. The transport remains non-blocking for the batcher, while this bound
-    // prevents an abandoned reader from accumulating an unbounded response in its channel.
-    private const int MaxBufferedOutputChunks = 4_096;
+    // prevents an abandoned reader from accumulating an unbounded response in its channel. 32,768 chunks are a few
+    // megabytes, and match Qwen4's default context: a thinking model needs more than the 4,096 this was until 2026-12-22.
+    private const int MaxBufferedOutputChunks = 32_768;
 
     /// <summary>The most new tokens one request may ask for: the output buffer less a margin. A larger request is refused by the
     /// engine with an exception, so the HTTP layer checks this first and answers 400 instead of 500.</summary>
