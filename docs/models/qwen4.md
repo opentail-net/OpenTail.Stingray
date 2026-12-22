@@ -67,7 +67,7 @@ Useful settings:
 | `STINGRAY_IMAGE_MODEL=<SDXL checkpoint>` | `POST /v1/images/generations` draws images |
 | `STINGRAY_STREAM_TOOL_ARGUMENTS=1` | stream tool-call arguments as they are written |
 | `OpenTail.Stingray__EnableSessions=true`, `OpenTail.Stingray__SessionStorageDirectory=<dir>` | sessions API, saved to disk after each turn |
-| `STINGRAY_Q4E_QSA_COMPACT=1` | experimental: faster long-context attention (+14% prompt reading at 33k), perplexity +0.09% |
+| `STINGRAY_Q4E_QSA_COMPACT=0` | turns off the faster long-context attention (on by default since 2026-12-22; perplexity over 33k tokens 2.0845 on, 2.0903 off) |
 | `STINGRAY_Q4E_Q4K_Q8K=1` | experimental: ggml's Q8_K activations for Q4_K weights; no measured prompt-speed gain |
 
 Sampling presets from the model card: thinking temperature 1.0, top_p 0.95, top_k 20; non-thinking temperature 0.7,
@@ -142,7 +142,8 @@ that do not say: `*`, or a comma list of server names. It is off by default.
 How a request runs: each server's tools reach the model as `<server>__<tool>`. When a model turn calls only server
 tools, the server runs them, gives the results back to the model and asks again, for at most
 `STINGRAY_TOOL_MAX_STEPS` turns (default 8). The client receives the final answer, as JSON or as SSE with
-`stream: true`. A failed tool call, a call past `STINGRAY_TOOL_TIMEOUT_SECONDS` (default 120), or a result longer than
+`stream: true`. If the model is still calling tools at that limit, the client receives its last tool call instead, which only
+the server could have run. A failed tool call, a call past `STINGRAY_TOOL_TIMEOUT_SECONDS` (default 120), or a result longer than
 `STINGRAY_TOOL_RESULT_MAX_CHARS` (default 16000, cut and marked `[truncated]`) reaches the model as an `Error:` or a
 truncated result, not as an HTTP error. The response carries `stingray_tool_trace`, one entry per server call (name,
 arguments, result size, seconds, and an error when there was one). A turn that mixes a server call with a client tool

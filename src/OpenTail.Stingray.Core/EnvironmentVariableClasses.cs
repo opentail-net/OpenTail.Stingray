@@ -30,7 +30,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_Q4E_MTP_DRAFT_VOCAB"] = "expert",
         ["STINGRAY_Q4E_MTP_PREFILL_CHUNK"] = "expert",
         ["STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS"] = "expert",
-        ["STINGRAY_Q4E_QSA_COMPACT"] = "experimental",
+        ["STINGRAY_Q4E_QSA_COMPACT"] = "expert",
         ["STINGRAY_Q4E_MOE_GROUPED"] = "expert",
         ["STINGRAY_Q4E_MOE_GROUPS"] = "expert",
         ["STINGRAY_Q4E_QSA_CHUNK"] = "expert",

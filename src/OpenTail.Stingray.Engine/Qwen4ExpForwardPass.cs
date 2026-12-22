@@ -1000,10 +1000,10 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// chunk both call this, so they compute the same thing. The value sum multiplies then adds per element (no FMA), as
     /// the scalar loop it replaced did.
     /// </summary>
-    private static void QsaAttendHead(ReadOnlySpan<float> qh, List<float[]> keys, List<float[]> vals, int kvOffset, int headDim,
-        int numTokens, bool[]? selected, float invSqrtD, Span<float> scores, Span<float> outHead)
+    internal static void QsaAttendHead(ReadOnlySpan<float> qh, List<float[]> keys, List<float[]> vals, int kvOffset, int headDim,
+        int numTokens, bool[]? selected, float invSqrtD, Span<float> scores, Span<float> outHead, bool? compact = null)
     {
-        if (QsaCompact && selected != null)
+        if ((compact ?? QsaCompact) && selected != null)
         {
             QsaAttendHeadCompact(qh, keys, vals, kvOffset, headDim, numTokens, selected, invSqrtD, scores, outHead);
             return;
@@ -1025,12 +1025,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     }
 
     /// <summary>
-    /// Opt-in (<c>STINGRAY_Q4E_QSA_COMPACT=1</c>): the attention over the selected tokens only, in ascending order, instead
-    /// of a softmax over every cached token with the unselected ones at minus infinity. Same scores and the same value
-    /// order, but the vectorised softmax sums a shorter row, so the last bits can differ from the default. At 33k context
-    /// it skips about 31k exponentials per head, layer and token.
+    /// On by default (<c>STINGRAY_Q4E_QSA_COMPACT=0</c> turns it off): the attention over the selected tokens only, in ascending
+    /// order, instead of a softmax over every cached token with the unselected ones at minus infinity. Same scores and the same
+    /// value order, but the vectorised softmax sums a shorter row, so the last bits can differ from the full row's. At 33k
+    /// context it skips about 31k exponentials per head, layer and token. Default since 2026-12-22: perplexity over 32,767
+    /// tokens 2.0845 with it and 2.0903 without.
     /// </summary>
-    private static readonly bool QsaCompact = Environment.GetEnvironmentVariable("STINGRAY_Q4E_QSA_COMPACT") == "1";
+    private static readonly bool QsaCompact = Environment.GetEnvironmentVariable("STINGRAY_Q4E_QSA_COMPACT") != "0";
 
     private static void QsaAttendHeadCompact(ReadOnlySpan<float> qh, List<float[]> keys, List<float[]> vals, int kvOffset, int headDim,
         int numTokens, bool[] selected, float invSqrtD, Span<float> scores, Span<float> outHead)
@@ -1080,10 +1081,10 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// of them. Every head makes the same Dot calls, softmax and accumulation in the same order as QsaAttendHead, so the
     /// results are identical; only the loops are interchanged. Scores: <paramref name="groupHeads"/> rows of numTokens.
     /// </summary>
-    private static void QsaAttendKvGroup(float[] q, int qOffset, int groupHeads, List<float[]> keys, List<float[]> vals, int kvOffset,
-        int headDim, int numTokens, bool[]? selected, float invSqrtD, float[] scores, float[] output, int outOffset)
+    internal static void QsaAttendKvGroup(float[] q, int qOffset, int groupHeads, List<float[]> keys, List<float[]> vals, int kvOffset,
+        int headDim, int numTokens, bool[]? selected, float invSqrtD, float[] scores, float[] output, int outOffset, bool? compact = null)
     {
-        if (QsaCompact && selected != null)
+        if ((compact ?? QsaCompact) && selected != null)
         {
             // As QsaAttendHeadCompact for each head, with each selected key and value read once for the whole group.
             int[] idx = System.Buffers.ArrayPool<int>.Shared.Rent(numTokens);
