@@ -28,7 +28,7 @@ Each item says what the item's first step is, and when it is done.
 ### A2. DeepSeek-V2-Lite Q8_0 prefill at 0.49x
 
 - **Why:** prefill is 28.0 tok/s against llama.cpp's 56.9 (0.49x). Decode is 13.6 against 14.8 (0.92x). The prefill-only gap suggests a batched-prefill problem.
-- **Checkpoint:** `K:\_other_models\DeepSeek-V2-Lite-Chat.Q8_0.gguf`.
+- **Checkpoint:** `K:\_models\llm\DeepSeek-V2-Lite-Chat.Q8_0.gguf`.
 - **First step:** find the path that prefill takes that decode does not. Note that this checkpoint's greedy output is already known to be wrong, so compare token for token against a run from before the change, not by reading the transcript.
 - [ ] **Done when:** the prefill ratio is re-measured after the change, the output is equal to the pre-change run, and the result is recorded.
 

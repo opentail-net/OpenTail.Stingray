@@ -9,7 +9,7 @@
     buffers and activations, so they are an upper bound on weights: compare the ratio between models, not one absolute number.
     Windows only (the counters are a Windows feature). A run that finishes before the sample prints nothing: raise -Tokens.
 .EXAMPLE
-    pwsh scripts/gpu-process-memory.ps1 -Model E:\_models\llm\qwen35-0.8b\Qwen3.5-0.8B-Q8_0.gguf -Exe src\OpenTail.Stingray.Cli\bin\Release\net10.0\stingray.exe
+    pwsh scripts/gpu-process-memory.ps1 -Model E:\_models\llm\qwen\qwen35-0.8b\Qwen3.5-0.8B-Q8_0.gguf -Exe src\OpenTail.Stingray.Cli\bin\Release\net10.0\stingray.exe
 #>
 param(
     [Parameter(Mandatory)][string]$Model,

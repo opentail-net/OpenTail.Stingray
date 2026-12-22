@@ -8,7 +8,7 @@ Owner direction (2026-12-10): performance is the next hill; run the tests in chu
 ## How it is measured
 
 - Machine: Ryzen 7 5700G (8 cores, 16 threads), 64 GB RAM, no discrete GPU. Model on K:
-  (`K:\_other_models\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`, 30.6 GiB; deleted 2026-12-22, use `E:\_models\llm\qwen4-bartowski`).
+  (`K:\_other_models\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`, 30.6 GiB; deleted 2026-12-22, use `E:\_models\llm\qwen\qwen4-bartowski`).
 - Stingray: `stingray -m <gguf> -f prompt.txt -n 128 --temp 0 --repeat-penalty 1.0 -g 0 -t 8 --single-turn`.
   The prompt is a 141-token "write a long essay" request. The figures come from the CLI's `Prefill: ... | Decode: ...` line.
 - llama.cpp de96f03 (`example\llama.cpp\build\bin`, CPU build): `llama-bench -m <gguf> -p 142 -n 128 -t 8 -r 3 -ngl 0`.
