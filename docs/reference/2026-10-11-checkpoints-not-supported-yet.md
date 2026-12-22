@@ -54,6 +54,8 @@ These checkpoints are 30 GB or larger. Their first attempt used the harness defa
 | Llama-4-Scout-17B-16E-Instruct-Q3_K_M-00001-of-00002 | 46.28 | llama4 | cpu | the CLI memory preflight refused the run (estimated about 57 GiB against 63 GiB with 8 GiB kept free) | ran once by hand on 2026-10-11 with `--ignore-preflight`: **prefill 4.2 tok/s, decode 4.4 tok/s** at 468 tokens |
 | Llama-4-Scout-17B-16E-Instruct-Q3_K_M-00001-of-00002 | 46.28 | llama4 | vulkan | full Vulkan offload (`-g -1`) ran out of host memory while uploading layers | not re-run |
 
+The Llama-4-Scout checkpoint was deleted on 2026-12-22 (owner); download it again to re-run.
+
 ## What to do with this list
 
 - Section 2 is the cheapest to shrink: each cause above is one tensor-naming or layer-layout assumption in the Vulkan full-offload pass (`GpuForwardPass`) or a missing hybrid GPU path, not a missing architecture. `stingray scout` (rule 15) is the first step for any of them.

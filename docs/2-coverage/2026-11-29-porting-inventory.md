@@ -39,9 +39,9 @@ Descriptor status is the source for "NotAdmitted". The family plans are the sour
 
 | Family | Status | Local state | Next step |
 |---|---|---|---|
-| `deepseek4` | NotAdmitted | `E:\_models\deepseek-v4-flash` (three shards, about 77 GB) | larger than the 63 GB host RAM; run scout with `--budget` to get the gate's verdict |
-| `glm-dsa` | NotAdmitted | `E:\_models\glm53-flash` (IQ1_S, about 87 GB) | same as deepseek4 |
-| `glm5next`, `deepseek41`, `deepseek32` | NotAdmitted | none found for `deepseek41` or `deepseek32`. For `glm5next`: the first shard of `E:\_models\glm53-flash` (the IQ1_S checkpoint above, about 87 GB) reads `general.architecture` = `glm5-next` (checked 2026-11-29, iteration 32). The registry id `glm5next` does not match that reference name `glm5-next`, so this checkpoint is not routed to any descriptor | fix the id to the reference name `glm5-next` first; the checkpoint is above the 63 GB host RAM this inventory records, so scout's gate must decide before any run |
+| `deepseek4` | NotAdmitted | none: checkpoint deleted 2026-12-22 (owner); download again to resume (was `E:\_models\deepseek-v4-flash`, three shards, about 77 GB) | larger than the 63 GB host RAM; run scout with `--budget` to get the gate's verdict |
+| `glm-dsa` | NotAdmitted | none: checkpoint deleted 2026-12-22 (owner); download again to resume (was `E:\_models\glm53-flash`, IQ1_S, about 87 GB) | same as deepseek4 |
+| `glm5next`, `deepseek41`, `deepseek32` | NotAdmitted | none found for `deepseek41` or `deepseek32`. For `glm5next`: the first shard of `E:\_models\glm53-flash` (the IQ1_S checkpoint above, about 87 GB, deleted 2026-12-22) read `general.architecture` = `glm5-next` (checked 2026-11-29, iteration 32). The registry id `glm5next` does not match that reference name `glm5-next`, so this checkpoint is not routed to any descriptor | fix the id to the reference name `glm5-next` first; the checkpoint is above the 63 GB host RAM this inventory records, so scout's gate must decide before any run |
 
 ### A3. Admitted despite the bottom group's comment (no admission work)
 
