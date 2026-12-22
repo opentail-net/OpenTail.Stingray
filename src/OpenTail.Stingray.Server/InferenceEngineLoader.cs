@@ -92,7 +92,26 @@ public static class InferenceEngineLoader
 
         string targetArch = plan.Provenance?.TargetArchitecture ?? model.Architecture;
 
-        if (!string.IsNullOrWhiteSpace(plan.Modality?.MmprojPath) && instance.Engine is InferenceEngine ieVision)
+        if (!string.IsNullOrWhiteSpace(plan.Modality?.MmprojPath) && instance.Engine is ContinuousBatchingEngine batching)
+        {
+            if (ArchitectureRegistry.Find(targetArch)?.ImageProjector != ImageProjectorKind.QwenVl)
+                throw new InvalidOperationException(
+                    $"Image input (STINGRAY_MMPROJ) in batching mode (STINGRAY_MAX_BATCH > 1) works with qwen4exp only; this model is '{targetArch}'. " +
+                    "Set STINGRAY_MAX_BATCH to 1 for images.");
+            if (!instance.Tokenizer.SpecialTokens.TryGetValue("<|image_pad|>", out int padId))
+                throw new InvalidOperationException("The tokenizer does not define <|image_pad|>; image input cannot be placed.");
+            var batchVision = QwenVlVisionModel.Open(ResolvePath(plan.Modality.MmprojPath, "mmproj projector", "STINGRAY_MMPROJ", "MmprojPath"));
+            try
+            {
+                batching.EnableQwenImageInput(batchVision, padId);
+            }
+            catch
+            {
+                batchVision.Dispose();
+                throw;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(plan.Modality?.MmprojPath) && instance.Engine is InferenceEngine ieVision)
         {
             var imageDescriptor = ArchitectureRegistry.Find(targetArch);
             var projector = imageDescriptor?.ImageProjector ?? ImageProjectorKind.None;
@@ -106,10 +125,6 @@ public static class InferenceEngineLoader
                     "MmprojPath / STINGRAY_MMPROJ is set but image input requires a forward pass that accepts " +
                     "precomputed-embedding input: CPU (NGpuLayers=0) or full CUDA offload of a Gemma 4 model " +
                     $"(NGpuLayers=-1 when the planner fits every layer in VRAM). The configured pass ({instance.ForwardPass.GetType().Name}) does not support it.");
-            if (plan.Batching?.MaxBatchSize > 1 && instance.Engine is ContinuousBatchingEngine)
-                throw new InvalidOperationException(
-                    "Image input (STINGRAY_MMPROJ) cannot run in batching mode (STINGRAY_MAX_BATCH > 1), which saved document caches need. " +
-                    "Choose one: unset STINGRAY_MMPROJ to keep caches, or set STINGRAY_MAX_BATCH to 1 for images.");
 
             var mmprojPath = ResolvePath(plan.Modality.MmprojPath, "mmproj projector", "STINGRAY_MMPROJ", "MmprojPath");
             if (qwenVision)
@@ -486,6 +501,16 @@ internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInsta
     public IAsyncEnumerable<GenerateChunk> GenerateChunksAsync(
         string prompt, SamplingParams sp, CancellationToken ct = default, string? canonicalHistoryPrefix = null)
         => inner.GenerateChunksAsync(prompt, sp, ct, canonicalHistoryPrefix);
+
+    public bool SupportsImageInput => inner.SupportsImageInput;
+
+    public IAsyncEnumerable<GenerateChunk> GenerateImageChunksAsync(
+        string prompt, IReadOnlyList<byte[]> imageBytes, SamplingParams sp, CancellationToken ct = default)
+        => inner.GenerateImageChunksAsync(prompt, imageBytes, sp, ct);
+
+    public IAsyncEnumerable<GenerateChunk> GenerateVideoChunksAsync(
+        string prompt, IReadOnlyList<QwenVideoInput> videos, SamplingParams sp, CancellationToken ct = default)
+        => inner.GenerateVideoChunksAsync(prompt, videos, sp, ct);
 
     // Forwarded, not defaulted: the interface's no-op default would silently skip the context check for every loaded model.
     public void CheckPromptFitsContext(string prompt) => inner.CheckPromptFitsContext(prompt);

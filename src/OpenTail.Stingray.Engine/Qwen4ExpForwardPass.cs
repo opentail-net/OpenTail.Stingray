@@ -1265,6 +1265,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private void ExecuteQsaMixer(int layerIdx, Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, int position, Span<float> output)
     {
+        position += _seq.RopeDelta; // from here on it only sets rotary angles
         output.Clear();
         if (layer.AttnQ == null || layer.AttnK == null || layer.AttnV == null) return;
         long qt = Prof.Now();

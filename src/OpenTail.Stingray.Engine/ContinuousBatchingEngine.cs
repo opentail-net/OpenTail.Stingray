@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using OpenTail.Stingray.Core.Grammar;
+using OpenTail.Stingray.Vision;
 
 namespace OpenTail.Stingray.Engine;
 
@@ -109,6 +110,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         public readonly int TurnStartPosition = turnStartPosition;
         public readonly Func<int, bool>? ReservationRenewer = reservationRenewer;
         public int[]? Tokens; // memoized tokenization (admission may retry under backpressure)
+        /// <summary>Pictures in <see cref="Tokens"/>, in order. Empty for text.</summary>
+        public PromptPicture[] Pictures = [];
         /// <summary>Timestamps and counts for telemetry; written by the batcher thread, read once by the consumer at the end.</summary>
         public readonly RequestTelemetry Telemetry = new();
     }
@@ -173,6 +176,15 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         /// <summary>Positions, ascending, whose state is also retained on the way: starts this prompt shares with others (exact-state adapters only).</summary>
         public Queue<int> SharedStarts = new();
         public Func<int, bool>? ReservationRenewer;
+        /// <summary>The first picture not read yet, or null.</summary>
+        public PromptPicture? NextPicture
+        {
+            get
+            {
+                foreach (var picture in Req.Pictures) if (picture.Start >= Consumed) return picture;
+                return null;
+            }
+        }
     }
 
     private sealed class ActiveSeq
@@ -528,11 +540,74 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
     }
 
     /// <inheritdoc/>
-    public async IAsyncEnumerable<GenerateChunk> GenerateChunksAsync(
+    public IAsyncEnumerable<GenerateChunk> GenerateChunksAsync(
         string prompt,
         SamplingParams sp,
-        [EnumeratorCancellation] CancellationToken ct = default,
-        string? canonicalHistoryPrefix = null)
+        CancellationToken ct = default,
+        string? canonicalHistoryPrefix = null) => RunRequestAsync(prompt, sp, canonicalHistoryPrefix, null, [], ct);
+
+    private Func<byte[], EncodedPicture>? _encodePicture;
+    private int _picturePadId;
+    private QwenVlVisionModel? _visionModel;
+    private readonly SemaphoreSlim _visionGate = new(1, 1); // one picture at a time; also guards the model's disposal
+
+    /// <summary>
+    /// Enables picture input for qwen4exp. Call once at load, before any request. Takes ownership of <paramref name="model"/>.
+    /// <paramref name="padId"/> is the <c>&lt;|image_pad|&gt;</c> token id.
+    /// </summary>
+    public void EnableQwenImageInput(QwenVlVisionModel model, int padId)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var encoder = new QwenVlVisionEncoder(model);
+        EnablePictureInput(bytes => QwenPicturePrompt.Encode(encoder, bytes), padId);
+        _visionModel = model;
+    }
+
+    internal void EnablePictureInput(Func<byte[], EncodedPicture> encode, int padId)
+    {
+        if (_fwd is not IPicturePrefillPass)
+            throw new InvalidOperationException($"Image input in batching mode needs the qwen4exp forward pass, not {_fwd.GetType().Name}.");
+        if (!_chunkingEnabled)
+            throw new InvalidOperationException("Image input in batching mode needs chunked prefill (prefill chunk size above 0).");
+        _picturePadId = padId;
+        _encodePicture = encode;
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsImageInput => _encodePicture is not null;
+
+    /// <summary>
+    /// As <see cref="GenerateChunksAsync"/>, with one <c>&lt;|image|&gt;</c> marker in the prompt per picture. The text before the first picture uses
+    /// the prefix cache and saved caches; nothing after it is retained, because two pictures give the same tokens.
+    /// </summary>
+    public async IAsyncEnumerable<GenerateChunk> GenerateImageChunksAsync(string prompt, IReadOnlyList<byte[]> imageBytes, SamplingParams sp,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(imageBytes);
+        var encode = _encodePicture ?? throw new NotSupportedException("This engine is not configured for image input. Load the model's mmproj (STINGRAY_MMPROJ).");
+        ValidateOutputBound(sp);
+        prompt = prompt.Replace(QwenPicturePrompt.GenericMarker, QwenPicturePrompt.Markers, StringComparison.Ordinal);
+        var tokens = _tokenizer.Encode(prompt);
+        QwenPicturePrompt.CheckCount(tokens, _picturePadId, imageBytes.Count);
+        var encoded = new EncodedPicture[imageBytes.Count];
+        for (int i = 0; i < encoded.Length; i++)
+        {
+            await _visionGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                byte[] bytes = imageBytes[i];
+                encoded[i] = await Task.Run(() => encode(bytes), CancellationToken.None).ConfigureAwait(false);
+            }
+            finally { _visionGate.Release(); }
+        }
+        var (expanded, pictures) = QwenPicturePrompt.Expand(tokens, _picturePadId, encoded);
+        await foreach (var chunk in RunRequestAsync(prompt, sp, null, expanded, pictures, ct).ConfigureAwait(false))
+            yield return chunk;
+    }
+
+    private async IAsyncEnumerable<GenerateChunk> RunRequestAsync(string prompt, SamplingParams sp, string? canonicalHistoryPrefix,
+        int[]? tokens, PromptPicture[] pictures, [EnumeratorCancellation] CancellationToken ct)
     {
         ValidateOutputBound(sp);
         // Grammar-constrained decoding (issue #374) is wired into the batched sampler (issue #377):
@@ -542,7 +617,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         var channel = Channel.CreateUnbounded<GenerateChunk>(
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
 
-        var request = new PendingRequest(prompt, sp, ct, channel, canonicalHistoryPrefix);
+        var request = new PendingRequest(prompt, sp, ct, channel, canonicalHistoryPrefix) { Tokens = tokens, Pictures = pictures };
         // Telemetry is recorded once, here, whatever path ends the request. The caller's span context is captured
         // on the consumer's context and the span is emitted afterwards with its true start time, so Activity.Current
         // is never changed while the iterator is suspended between chunks.
@@ -1300,7 +1375,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
                 continue;
             }
 
-            if (_fwd is Qwen4ExpBatchedForwardPass qwen && req.RetainedState is null && req.ReservationRenewer is null)
+            // The draft head has no hidden rows for picture tokens, so a request with pictures decodes plainly.
+            if (_fwd is Qwen4ExpBatchedForwardPass qwen && req.RetainedState is null && req.ReservationRenewer is null && req.Pictures.Length == 0)
                 qwen.PrepareDrafts(cache!, req.Sp, tokens.Length - reused);
             _committedTokens += projected;
             // Surface the prompt-token count out-of-band so endpoints can report
@@ -1448,6 +1524,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         // Keep at least one uncached prompt token: prefill's final-token logits seed the first
         // sampled output, and a snapshot intentionally stores KV pages rather than a vocab row.
         candidate = Math.Min(candidate, tokens.Length - 1);
+        // Different pictures give the same pad tokens, so a match may not reach into one.
+        if (req.Pictures.Length > 0) candidate = Math.Min(candidate, req.Pictures[0].Start);
         return candidate / _prefixFwd.PrefixCacheBlockSize * _prefixFwd.PrefixCacheBlockSize;
     }
 
@@ -1660,6 +1738,24 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             return;
         }
 
+        // A prompt standing at a picture reads it whole, as this iteration's step.
+        for (int i = 0; i < prefilling.Count; i++)
+        {
+            var p = prefilling[i];
+            if (p.NextPicture is not { } next || next.Start != p.Consumed) continue;
+            try
+            {
+                ((IPicturePrefillPass)_fwd).PrefillPicture(p.Cache, p.StartPosition + p.Consumed, next.Picture, _picturePadId);
+                p.Consumed += next.Picture.Count;
+            }
+            catch (Exception ex)
+            {
+                p.Req.Output.Writer.TryComplete(ex);
+                DropPrefilling(prefilling, i);
+            }
+            return;
+        }
+
         // Split this iteration's chunk budget across all prefilling prompts (≥1 token
         // each). The budget bounds the decode stall per iteration regardless of how
         // many prompts are prefilling, because the packed pass amortizes weights.
@@ -1678,6 +1774,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             if (_prefixFwd is { RequiresExactPrefixBoundary: true } && p.CacheablePrefixLength > p.Consumed)
                 take = Math.Min(take, p.CacheablePrefixLength - p.Consumed);
             if (p.SharedStarts.TryPeek(out int nextShared)) take = Math.Min(take, nextShared - p.Consumed);
+            if (p.NextPicture is { } picture) take = Math.Min(take, picture.Start - p.Consumed);
             chunks[s] = p.Tokens.AsMemory(p.Consumed, take);
             startPos[s] = p.StartPosition + p.Consumed;
             caches[s] = p.Cache;
@@ -1952,7 +2049,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             RetainedState = p.RetainedState,
             TurnStartPosition = p.TurnStartPosition,
             GeneratedTokenIds = p.RetainedState is null ? null : [firstToken],
-            RetainPrompt = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? p.Tokens : null,
+            RetainPrompt = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 && req.Pictures.Length == 0 ? p.Tokens : null,
             RetainSampled = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? [firstToken] : null,
             BoundaryEntry = p.RetainedEntry,
             Constraint = constraint,
@@ -2034,6 +2131,12 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         if (_disposed) return;
         _disposed = true;
         _queue.Writer.TryComplete();
+        // A picture being encoded reads the projector's mapped file: wait for it, or leave the file mapped.
+        if (_visionModel is { } vision && _visionGate.Wait(BatcherDrainTimeout))
+        {
+            vision.Dispose();
+            _visionGate.Release();
+        }
         _lifetime.Cancel();   // a batcher queued for a turn at a shared gate would otherwise wait for the other models to finish
 
         // Wait for the batcher to leave the loop before touching anything it uses. Completing the

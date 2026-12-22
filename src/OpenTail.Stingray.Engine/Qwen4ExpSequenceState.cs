@@ -28,6 +28,12 @@ public sealed class Qwen4ExpSequenceState : IDisposable
     /// <summary>Absolute position after the last forwarded token (0 for a fresh sequence).</summary>
     public int TokensProcessed { get; set; }
 
+    /// <summary>
+    /// Rotary position minus token index, for tokens read from here on. 0 unless a picture was read by index: it takes nx*ny tokens but moves the
+    /// text position by max(nx, ny) only.
+    /// </summary>
+    public int RopeDelta { get; set; }
+
     /// <summary>PLE n-gram token history (null when the model has no PLE table).</summary>
     public Qwen4ExpPleHasher? PleHasher { get; private set; }
 
@@ -77,6 +83,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         PleConvHistory = (float[])source.PleConvHistory.Clone();
         PleTokensSeen = source.PleTokensSeen;
         TokensProcessed = source.TokensProcessed;
+        RopeDelta = source.RopeDelta;
         PleHasher = source.PleHasher?.Clone();
         QsaKeyCache = CopyLists(source.QsaKeyCache);
         QsaValCache = CopyLists(source.QsaValCache);
@@ -157,6 +164,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         PleConvHistory = copy.PleConvHistory;
         PleTokensSeen = copy.PleTokensSeen;
         TokensProcessed = copy.TokensProcessed;
+        RopeDelta = copy.RopeDelta;
         PleHasher = copy.PleHasher;
         QsaKeyCache = copy.QsaKeyCache;
         QsaValCache = copy.QsaValCache;
@@ -213,6 +221,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         get
         {
             ThrowIfDisposed();
+            if (RopeDelta != 0) throw new NotSupportedException("A qwen4exp state that has read a picture cannot be saved.");
             long size = 4 + 4 + 4 + 4 + 4;
             for (int l = 0; l < GdnState.Length; l++) size += 8 + 4L * (GdnConvState[l].Length + GdnState[l].Length);
             size += 4 + 4L * PleConvHistory.Length;
@@ -319,6 +328,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
             foreach (var list in new[] { QsaKeyCache[l], QsaValCache[l], QsaRawIndexKCache[l], QsaPooledKeys[l] })
                 r.RowsInto(list);
         TokensProcessed = tokensProcessed;
+        RopeDelta = 0;
         PleTokensSeen = pleSeen;
     }
 
@@ -436,6 +446,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         ThrowIfDisposed();
         PleTokensSeen = 0;
         TokensProcessed = 0;
+        RopeDelta = 0;
         PleHasher?.Reset();
         Array.Clear(PleConvHistory);
         for (int l = 0; l < GdnConvState.Length; l++)

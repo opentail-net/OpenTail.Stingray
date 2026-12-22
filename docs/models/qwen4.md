@@ -31,7 +31,7 @@ No audio.
 | Text, thinking on/off | ✓ | `reasoning_effort` xhigh/high/low/off; OpenAI values medium/minimal/none are mapped to the nearest one the template accepts |
 | Tool calling (OpenAI chat, Anthropic, Responses API) | ✓ | `tool_choice` required/named/none honoured; arguments typed by the schema; invalid calls refused with `invalid_tool_call` |
 | Streamed tool arguments | opt-in | `STINGRAY_STREAM_TOOL_ARGUMENTS=1` (an invalid call then shows as a started call plus the error) |
-| Image input | ✓ | `STINGRAY_MMPROJ` = the mmproj file |
+| Image input | ✓ | `STINGRAY_MMPROJ` = the mmproj file; works with `STINGRAY_MAX_BATCH` above 1 too (2026-12-22, [checked](../3-product-and-runtime/2026-12-22-qwen4-images-with-batching-plan.md)) |
 | Video input | ✓ | needs ffmpeg on PATH |
 | MTP draft head (faster decode, identical output) | on by default (Auto, since 2026-12-19) | 10.3 against 9.9 tok/s plain on a short prose prompt |
 | Prefix reuse across turns | ✓ | the next agent turn resumes after the previous reply |
@@ -164,6 +164,7 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
 - Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
-- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; only SDXL can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64. Image input cannot be combined with `STINGRAY_MAX_BATCH` above 1, which saved document caches need.
+- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; only SDXL can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64.
+- Video input needs `STINGRAY_MAX_BATCH` at 1. With several requests at once, a text request waits while pictures sent with it are read.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).

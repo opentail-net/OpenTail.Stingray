@@ -366,7 +366,9 @@ public static class ForwardPassSelection
         {
             if (!request.SupportsEmbeddingInput)
                 return ForwardPassDecision.Refuse("Image input requires a forward pass that accepts precomputed-embedding input.");
-            if (request.HasImageBatching || request.MaxBatchSizeGreaterThanOne && request.BatchingSupported)
+            // The batching engine reads pictures for qwen4exp only (ContinuousBatchingEngine.EnableQwenImageInput).
+            if ((request.HasImageBatching || request.MaxBatchSizeGreaterThanOne && request.BatchingSupported)
+                && ArchitectureRegistry.Find(request.Architecture)?.ImageProjector != ImageProjectorKind.QwenVl)
                 return ForwardPassDecision.Refuse("Image input (STINGRAY_MMPROJ) cannot run in batching mode (STINGRAY_MAX_BATCH > 1), which saved document caches need. Choose one: unset STINGRAY_MMPROJ to keep caches, or set STINGRAY_MAX_BATCH to 1 for images.");
         }
 

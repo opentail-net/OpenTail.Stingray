@@ -78,10 +78,6 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     private IDSparkDraft? _dspark;
     private VisionModel? _visionModel;
     private int _imgOpenId, _imgCloseId, _imgPlaceholderId;
-    /// <summary>The image marker the server writes into a prompt (the Gemma token text).</summary>
-    private const string GenericImageMarker = "<|image|>";
-    /// <summary>What a Qwen projector gets in its place: the image pad between the vision markers.</summary>
-    private const string QwenImageMarkers = "<|vision_start|><|image_pad|><|vision_end|>";
     /// <summary>The one placeholder a prompt carries per video (see <see cref="SpliceQwenVideos"/>).</summary>
     private const string QwenVideoPadMarker = "<|video_pad|>";
 
@@ -464,7 +460,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     throw new InvalidOperationException($"Qwen video chunk has {nTok} soft tokens, expected {grid * grid}.");
 
                 logits = pass.Forward(visionStartId, pos++);
-                ForwardQwenChunk(pass, soft, grid, grid, nTok, ref pos, _imgPlaceholderId);
+                pos = QwenPicturePrompt.Forward(pass, new EncodedPicture(soft, grid, grid), pos, _imgPlaceholderId, pass.DefaultSequence);
                 logits = pass.Forward(visionEndId, pos++);
             }
             lastWasVideo = true;
@@ -473,28 +469,6 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
             throw new InvalidOperationException("The prompt must have text after the last video.");
         endPos = pos;
         return logits;
-    }
-
-    /// <summary>
-    /// One Qwen media chunk (an image, or a video frame pair): M-RoPE positions for its tokens (time = the start position, rows and
-    /// columns from the grid), one <see cref="Qwen4ExpForwardPass.ForwardImageChunk"/> call, and the text position advanced by
-    /// max(nx, ny).
-    /// </summary>
-    private static void ForwardQwenChunk(Qwen4ExpForwardPass pass, float[] soft, int nx, int ny, int nTok, ref int pos, int padId)
-    {
-        var placeholderIds = new int[nTok];
-        var posT = new int[nTok];
-        var posY = new int[nTok];
-        var posX = new int[nTok];
-        for (int k = 0; k < nTok; k++)
-        {
-            placeholderIds[k] = padId;
-            posT[k] = pos;
-            posY[k] = pos + k / nx;
-            posX[k] = pos + k % nx;
-        }
-        pass.ForwardImageChunk(soft, placeholderIds, posT, posY, posX, pass.DefaultSequence);
-        pos += Math.Max(nx, ny);
     }
 
     /// <summary>
@@ -542,30 +516,15 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
         var encoder = _qwenEncoder!;
-        var blocks = new (float[] Soft, int Nx, int Ny, int NTok)[imageBytes.Count];
+        QwenPicturePrompt.CheckCount(tokens, _imgPlaceholderId, imageBytes.Count);
+        var blocks = new EncodedPicture[imageBytes.Count];
         for (int i = 0; i < imageBytes.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
-            byte[] rgb;
-            int w, h;
-            using (var ms = new MemoryStream(imageBytes[i], writable: false))
-                rgb = ImageIO.LoadRgb(ms, out w, out h);
-            var pre = QwenImagePreprocessor.Preprocess(rgb, w, h);
-            float[] soft = encoder.Forward(pre.Chw, pre.Width, pre.Height, out int nTok);
-            int nx = pre.Width / QwenImagePreprocessor.Align, ny = pre.Height / QwenImagePreprocessor.Align;
-            if (nx * ny != nTok)
-                throw new InvalidOperationException($"Qwen image grid {nx}x{ny} does not match {nTok} soft tokens.");
-            blocks[i] = (soft, nx, ny, nTok);
+            blocks[i] = QwenPicturePrompt.Encode(encoder, imageBytes[i]);
         }
 
-        int placeholders = CountTokens(tokens, _imgPlaceholderId);
-        if (placeholders != imageBytes.Count)
-            throw new InvalidOperationException(
-                $"Image count mismatch: the rendered prompt has {placeholders} <|image_pad|> placeholder(s) " +
-                $"but {imageBytes.Count} image(s) were supplied.");
-
         int pos = 0, imgIdx = 0;
-        bool lastWasImage = false;
         ReadOnlySpan<float> logits = default;
         foreach (int id in tokens)
         {
@@ -574,15 +533,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
             {
                 logits = pass.Forward(id, pos);
                 pos++;
-                lastWasImage = false;
                 continue;
             }
-            var (soft, nx, ny, nTok) = blocks[imgIdx++];
-            ForwardQwenChunk(pass, soft, nx, ny, nTok, ref pos, _imgPlaceholderId);
-            lastWasImage = true;
+            pos = QwenPicturePrompt.Forward(pass, blocks[imgIdx++], pos, _imgPlaceholderId, pass.DefaultSequence);
         }
-        if (lastWasImage)
-            throw new InvalidOperationException("The prompt must have text after the last image.");
         endPos = pos;
         return logits;
     }
@@ -924,7 +878,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     {
         // The server writes the generic image marker; a Qwen projector needs its own marker sequence around the image pad.
         if (imageBytes is { Count: > 0 } && _qwenEncoder is not null)
-            prompt = prompt.Replace(GenericImageMarker, QwenImageMarkers, StringComparison.Ordinal);
+            prompt = prompt.Replace(QwenPicturePrompt.GenericMarker, QwenPicturePrompt.Markers, StringComparison.Ordinal);
 
         // Link the caller's token with the engine-shutdown token so Dispose can stop this
         // generation's background worker (issue #132). Everything below uses `ct` — the

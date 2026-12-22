@@ -8,7 +8,7 @@ namespace OpenTail.Stingray.Engine;
 /// sampled ones (temperature above 0) by distribution-exact speculative sampling
 /// (<see cref="MtpDecoder.DecodeSampledBlock"/>), so their output follows plain sampling.
 /// </summary>
-public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCacheableBatchedForwardPass
+public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCacheableBatchedForwardPass, IPicturePrefillPass
 {
     private readonly Qwen4ExpForwardPass _pass;
     private readonly int _kvBytesPerToken;
@@ -143,6 +143,20 @@ public sealed class Qwen4ExpBatchedForwardPass : IBatchedForwardPass, IPrefixCac
             });
         }
         return last;
+    }
+
+    /// <inheritdoc/>
+    void IPicturePrefillPass.PrefillPicture(ISequenceKvCache cache, int start, EncodedPicture picture, int padId)
+    {
+        var c = ToCache(cache);
+        if (c.State.TokensProcessed != start)
+            throw new InvalidOperationException($"Picture at {start}, but the sequence holds {c.State.TokensProcessed} tokens.");
+        if (c.Draft) throw new InvalidOperationException("The draft head cannot follow a picture.");
+        int position = start + c.State.RopeDelta;
+        int after = QwenPicturePrompt.Forward(_pass, picture, position, padId, c.State);
+        c.State.RopeDelta += after - position - picture.Count;
+        c.LastPrefillEnd = start + picture.Count;
+        c.LastHidden = null;
     }
 
     /// <summary>Draft blocks run so far, for all requests.</summary>
