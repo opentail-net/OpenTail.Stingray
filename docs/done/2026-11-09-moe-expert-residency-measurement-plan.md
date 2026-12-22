@@ -1,5 +1,7 @@
 # CPU MoE expert residency: measurement plan (pre-registered)
 
+> **Completed; moved from `docs/4-performance/2026-11-09-moe-expert-residency-measurement-plan.md` on 2026-12-22.** Measured, and decided by the owner on 2026-11-09: no copy-based expert residency.
+
 Status 2026-11-09. Written before any run. The thresholds in section 5 are fixed here and are not to be changed after the numbers are in. Owner: the SharpMind review, item R2 ("investigate, don't immediately implement"). Measurement rules: [performance-measurement-rules](../reference/performance-measurement-rules.md).
 
 ## 1. Question

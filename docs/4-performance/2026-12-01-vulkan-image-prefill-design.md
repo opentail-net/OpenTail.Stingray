@@ -37,6 +37,14 @@ About 8.2 times. Each backend gives the same text in its three runs. The two bac
    This avoids a mixed-row call in `PrefillCore`, which does not exist: that core replaces all lookups when rows are given.
 3. **Entry:** `RunCommand.Image.cs` calls the new handoff for a Vulkan full-GPU pass, with the same `CpuPrefillEnabled`, minimum-token, KV-budget and family gates as the token handoff.
 
+### Steps
+
+- [x] CPU wrapper `PrefillEmbeddingsWithCache` with its eligibility guard (2026-12-01)
+- [ ] `TryPrefillSegmentsViaCpuHandoff` for a mixed text and image prompt
+- [ ] The call from `RunCommand.Image.cs`, behind the same gates as the token handoff
+- [ ] The parity test below, with its mutation checks
+- [ ] Three interleaved timing runs per arm
+
 ## Risks and blockers
 
 - **The batched-eligibility guard (closed on the CPU side, 2026-12-01).** `PrefillEmbeddings` and `PrefillEmbeddingsWithCache` now share `CanPrefillEmbeddingsWithCache`, the same expression as before. The wrapper throws when it is false, so the handoff must check it first and refuse to the per-token GPU path. Tested: the refusal test (one row), and mutant B (guard removed) fails it. Each other condition (TurboQuant, per-layer head dims, unweighted norm, per-token trunk, per-layer token embedding, MoE without batched support) still needs its own refusal case when the GPU handoff is written; only the one-row case is covered now.

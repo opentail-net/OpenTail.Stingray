@@ -54,8 +54,8 @@ A change affects only future versions.
 
 ## Open
 
-- Contributor agreement: under PolyForm Noncommercial, outside contributions arrive noncommercial-only unless the
+- [ ] Contributor agreement: under PolyForm Noncommercial, outside contributions arrive noncommercial-only unless the
   contributor also grants OpenTail broader rights. A short contributor licence agreement would cover commercial
   licensing of their parts; its wording is for the owner (or a lawyer) to approve. Deferrable until the first outside
   contribution.
-- A written commercial licence template for companies that ask.
+- [ ] A written commercial licence template for companies that ask.

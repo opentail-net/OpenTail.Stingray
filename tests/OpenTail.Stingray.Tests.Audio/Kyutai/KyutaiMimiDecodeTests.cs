@@ -5,7 +5,7 @@ using Xunit;
 namespace OpenTail.Stingray.Tests.Audio.Kyutai;
 
 /// <summary>
-/// Kyutai TTS stage S1 (docs/3-product-and-runtime/2026-12-18-kyutai-tts-plan.md): the standalone Mimi checkpoint that
+/// Kyutai TTS stage S1 (docs/done/2026-12-18-kyutai-tts-plan.md): the standalone Mimi checkpoint that
 /// Kyutai ships (32 codebooks, no tensor prefix) decodes through the Mimi decoder. Skips visibly unless the file is
 /// present (or <c>STINGRAY_TEST_KYUTAI_MIMI</c> points at it).
 /// </summary>

@@ -1,6 +1,6 @@
 # Completed items split from 2026-10-08-golden-parity-and-admission-tooling-plan.md (2026-10-30)
 
-Finished items moved verbatim out of [../2-coverage/2026-10-08-golden-parity-and-admission-tooling-plan.md](../2-coverage/2026-10-08-golden-parity-and-admission-tooling-plan.md). Open items stay there. Each block notes the section it came from.
+Finished items moved verbatim out of [../2-coverage/2026-10-08-golden-parity-and-admission-tooling-plan.md](2026-10-08-golden-parity-and-admission-tooling-plan.md). Open items stay there. Each block notes the section it came from.
 
 > from: ## Phases (each ends: build clean with warnings as errors, Fast suites pass, one commit)
   - [x] 1.1 Implement `ModelLocator` with roots and the diagnostic text. Unit-test with temp directories (Fast suite).

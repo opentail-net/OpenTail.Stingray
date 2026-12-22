@@ -2,7 +2,7 @@ namespace OpenTail.Stingray.Tests.Core;
 
 /// <summary>
 /// Behaviour of <see cref="TensorShape"/>: immutability, validation, checked element counts,
-/// value equality and formatting. See docs/3-product-and-runtime/2026-11-09-tensorshape-hardening-plan.md.
+/// value equality and formatting. See docs/done/2026-11-09-tensorshape-hardening-plan.md.
 /// </summary>
 public sealed class TensorShapeTests
 {

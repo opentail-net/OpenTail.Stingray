@@ -159,19 +159,21 @@ Branches of Stingray's `HandleChatCompletion` seen so far. Each needs a row in t
 
 ## 8. Phases
 
-**Phase 0: prerequisite, no Ollama route yet**
+- [ ] **Phase 0: prerequisite, no Ollama route yet**
+
 1. Complete the section 6 table. Read `OpenAiEndpoints.cs` lines 73-790, `ServerCompatibilitySnapshot`, `SamplingParams`, `GenerationStats`, and Stingray's default `max_tokens`. If it is not 20000, record the difference.
 2. Extract the protocol-neutral generation core from `HandleChatCompletion`, with no behaviour change. The existing OpenAI tests must pass unchanged.
 3. Replace the untyped `JsonSerializer` in `/api/embed` (`OpenAiEmbeddingEndpoints.cs:74`) with a typed context, no output change.
 
-**Phase 1: `POST /api/chat` (first cut)**
+- [ ] **Phase 1: `POST /api/chat` (first cut)**
+
 4. `OllamaEndpoints.cs` (routes only), an Ollama request translator, and an Ollama response factory. Source-generated JSON throughout.
 5. Implement section 2 (chat), with fixes F1-F4 and the divergences the owner confirms.
 6. Tests (section 9). Update `docs/STATUS.md` (rule 10) only after a real client is verified against a real model.
 
-**Phase 2: `POST /api/generate`**, reusing the Phase 1 core. Section 2 (generate).
+- [ ] **Phase 2: `POST /api/generate`**, reusing the Phase 1 core. Section 2 (generate).
 
-**Phase 3: `GET /api/tags`, `POST /api/show`, `GET /api/version`.** Section 2 (tags, show, version). Read-only routes, cheap.
+- [ ] **Phase 3: `GET /api/tags`, `POST /api/show`, `GET /api/version`.** Section 2 (tags, show, version). Read-only routes, cheap.
 
 Not planned, matching TensorSharp: `/api/ps`, `/api/embeddings`, model management.
 

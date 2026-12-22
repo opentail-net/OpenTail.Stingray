@@ -14,7 +14,7 @@ namespace OpenTail.Stingray.Engine;
 // - newer: attn_qkv_gate = [qkv ; gate] rows, ssm_beta_alpha = [beta ; alpha] rows,
 //          hc_*_down_inject = [down ; inject] rows, indexer.{q,k}_{proj,norm}
 // The newer name wins when present. A merged tensor is split into zero-copy row views.
-// See docs/plans/qwen4exp-layout-diff.md for the name-by-name comparison.
+// See docs/done/qwen4exp-layout-diff.md for the name-by-name comparison.
 // ============================================================================================
 
 /// <summary>

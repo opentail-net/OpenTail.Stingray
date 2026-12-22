@@ -1,5 +1,7 @@
 # Model coverage plan
 
+> Finished items moved to [../done/2026-11-08-coverage-plan-completed-items-2026-12.md](../done/2026-11-08-coverage-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
+
 Status 2026-11-08. This is the one plan for model coverage: what to do next for each family, and what is blocked. Family detail stays in each family's owner doc, linked below. Verification levels and the status ladder are in [ported-families-todo.md](ported-families-todo.md). Qwen 3.8 has its own plan: [2026-11-08-qwen38-remaining-work-plan.md](2026-11-08-qwen38-remaining-work-plan.md).
 
 **Rules that apply to every family:** rule 14: a family ported before a real checkpoint could be checked is **not admitted and not advertised** until it has a real checkpoint, an independent reference, timed runs, and then a STATUS row. The admission path is in [adding-an-architecture](../reference/adding-an-architecture.md). A parity claim names its reference and its revision. A checkpoint may only be downloaded if the item says so, to a drive with space (never F: for files over 3 GB).
@@ -12,30 +14,22 @@ Status 2026-11-08. This is the one plan for model coverage: what to do next for 
 
 - **Why:** the port is structurally written, with 15 unit tests. The CSA and HCA attention completion and the real-weight verification are open. The one synthetic test uses `compress_ratios = [0, 0]`, so the non-zero case (the first real CSA test) has never run. The checkpoint is 86 GB, paged.
 - **Next step:** (1) add the synthetic specification test with non-zero `compress_ratios`, against the reference's attention. (2) Only then the paged real-weight run, correctness only, on the checkpoint on disk.
-- **Done when:** the synthetic test passes against the reference, and the paged run either matches a recorded reference output or names the first divergent step.
+- [ ] **Done when:** the synthetic test passes against the reference, and the paged run either matches a recorded reference output or names the first divergent step.
 - **Owner doc:** [2026-10-03-deepseek-v4-review-plan.md](2026-10-03-deepseek-v4-review-plan.md). Rule 14 applies until verified.
 - **Status 2026-11-08 (step 1 done, step 2 partly done):** the synthetic test with non-zero ratios is in (`DeepSeek4SyntheticTests`, 5 tests, all passing). It checks CSA and HCA block counts and that the compressed key changes the logits. It also found a real gap: a CSA layer without its compressor tensors crashed on the first token. The constructor now refuses that with the tensor's name. Reference check: the pinned llama.cpp source (`examples/llama.cpp/llama.cpp`, `bed0a8566`) was read against our CSA and HCA code. Everything matched except the RoPE position of a compressed block (block index `k`, reference `ratio * k`). That is fixed. Still open: a numeric comparison. Attempted 2026-11-08 and blocked: the pinned loader accepts a scratch GGUF once the keys listed in the DS4 plan are added, then exits on ratio-0 layers or asserts in `ggml_reshape_2d` on compressed layers. Details in the DS4 plan, Phase 2. The paged real-weight run is not started.
-
-### A2. DiffusionGemma: the enc_layer_output_scale question
-
-- **Why:** the parity ladder cannot be finished until it is known what `enc_layer_output_scale` and `layer_output_scale` mean, either in the prefill or the canvas pass. The Hugging Face `config.json` does not have these keys. The GGUF metadata does.
-- **Next step:** read the HF or vLLM source for those names, and write down the answer with its source. If it is not there, record that and ask the owner.
-- **Done when:** the meaning is recorded with its source, and the parity ladder step that depends on it is unblocked or documented as blocked.
-- **Owner doc:** [2026-10-03-diffusiongemma-port-plan.md](2026-10-03-diffusiongemma-port-plan.md).
-- **Status 2026-11-08: done.** Both are the same per-layer scalar. The upstream safetensors index, vLLM, and the GGUF tensor values (30 of 30 layers equal) agree, read by range request with no download. The GGUF has the scale as tensors, not metadata. The port should fail on a missing scale, not default it to 1.0. The parity ladder step is unblocked. Details, revisions, and the consequence are in the owner doc. The Q4_K_M download and the parity ladder itself are still open.
 
 ### A3. Muse-Glimmer: independent synthetic comparison (level 3)
 
 - **Why:** the synthetic-GGUF comparison against llama.cpp was never run. It is level 3 of the ladder.
 - **Next step:** build the synthetic GGUF, run the comparison against the pinned llama.cpp revision recorded in the plan, and record the result.
-- **Done when:** the comparison is recorded with the revision, and the family's status row reflects it.
+- [ ] **Done when:** the comparison is recorded with the revision, and the family's status row reflects it.
 - **Owner doc:** [2026-10-03-muse-glimmer-port-plan.md](2026-10-03-muse-glimmer-port-plan.md).
 
 ### A4. Architecture semantics: final real-checkpoint verification
 
 - **Why:** the user asked for a final real-checkpoint verification on 2026-10-08. It is the only open box of the semantics plan.
 - **Next step:** list the checkpoints the plan names that are on disk. Run the verification on each one that is present, and record the missing ones as missing.
-- **Done when:** each named checkpoint has a verification record or a "not on disk" note.
+- [ ] **Done when:** each named checkpoint has a verification record or a "not on disk" note.
 - **Owner doc:** [2026-10-08-architecture-semantics-admission-plan.md](2026-10-08-architecture-semantics-admission-plan.md).
 
 ### A5. Architecture follow-ups that are still code work
@@ -63,14 +57,14 @@ These were the open items of the admission follow-ups, now collected here:
 
 - **Why:** the K-pool indexer builds and stores its pooled keys, but selection does not yet drive attention. The full-attention shortcut stays until it does.
 - **Next step:** make selection gate the attention reads, remove the full-attention shortcut, then add the isolated numerical tests (KDA recurrence, Sinkhorn mHC, pool construction and selection, sequence isolation).
-- **Done when:** the isolated tests pass against the reference, and the shortcut is gone.
+- [ ] **Done when:** the isolated tests pass against the reference, and the shortcut is gone.
 - **Owner doc:** [2026-10-03-glm5-port-plan.md](2026-10-03-glm5-port-plan.md) (item 2d). The full checkpoint (236 GiB) is blocked (Part C).
 
 ### A7. Research facts that are still unchecked
 
 - **Why:** the coverage-facts file has nine open checks. Each one was recorded from a source and not yet confirmed against it.
 - **Next step:** check each against its source, or delete the line with a note.
-- **Done when:** no unchecked line remains in the file.
+- [ ] **Done when:** no unchecked line remains in the file.
 - **Doc:** [research/2026-10-31-coverage-facts.md](research/2026-10-31-coverage-facts.md).
 - **Status 2026-11-08:** 8 of 9 checks closed, each with its source (HF tree listings, licence texts, the Llama 4 mirror config). One stays open: the llama-server logprob field names, which need the pinned `bed0a8566` source or a real build. The local `llama-server.exe` is a 9 KB stub, so that item is blocked on the source, not on work here.
 

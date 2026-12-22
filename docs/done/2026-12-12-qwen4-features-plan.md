@@ -1,5 +1,7 @@
 # Qwen4 features beyond llama.cpp (plan, 2026-12-12)
 
+> **Completed; moved from `docs/3-product-and-runtime/2026-12-12-qwen4-features-plan.md` on 2026-12-22.** Everything planned here is built. The few leftovers are in section K of the [remaining-levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md).
+
 Owner request (2026-12-12): "Can we plan all of these to work for us please?" for six features built around
 Qwen4-35B-A3B in one Stingray server. Model page: [qwen4.md](../models/qwen4.md). Earlier work and measurements:
 [remaining-levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md).
@@ -356,7 +358,7 @@ drives and inboxes into normalised documents, and its Memory packages do governe
 a `Microsoft.Extensions.VectorData` backend that takes the caller's embedding model, `HybridRetriever` with rank fusion
 and optional re-ranking). **OpenTail.Orca** is an MCP server that exposes modules (files, SQL, web, email, calendar ...)
 with a per-call run / wait-for-a-person / deny policy. Both are under a proprietary commercial licence, so Stingray
-must not take a package dependency on them ([licensing notes](2026-12-12-licensing-notes.md)); the integration is over protocols: Stingray's `/v1/embeddings` and
+must not take a package dependency on them ([licensing notes](../3-product-and-runtime/2026-12-12-licensing-notes.md)); the integration is over protocols: Stingray's `/v1/embeddings` and
 `/v1/rerank` serve as Dolphin's embedding and re-ranking model, and Stingray's tool runtime (1.0) can call Orca's tools
 as an MCP client. Item 5.2 (an in-server index) stays the small built-in option for users without Dolphin.
 

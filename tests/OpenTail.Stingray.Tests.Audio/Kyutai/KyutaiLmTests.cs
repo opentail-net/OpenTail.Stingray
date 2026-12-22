@@ -5,7 +5,7 @@ using Xunit;
 namespace OpenTail.Stingray.Tests.Audio.Kyutai;
 
 /// <summary>
-/// Kyutai TTS stage S3 (docs/3-product-and-runtime/2026-12-18-kyutai-tts-plan.md): the maths helpers, checked by hand, and
+/// Kyutai TTS stage S3 (docs/done/2026-12-18-kyutai-tts-plan.md): the maths helpers, checked by hand, and
 /// the main model on the real checkpoint (shapes and finiteness only; no reference values exist on this machine).
 /// </summary>
 public sealed class KyutaiLmTests

@@ -1,5 +1,7 @@
 # Nanbeige (`nanbeige`) port plan (2026-11-28)
 
+> Finished items moved to [../done/2026-11-28-nanbeige-port-plan-completed-items-2026-12.md](../done/2026-11-28-nanbeige-port-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
+
 Status: **NotAdmitted** (CLAUDE.md rule 14) until a llama.cpp 36d818e16 golden passes on the checkpoint below.
 Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/nanbeige.cpp` (175 lines).
 
@@ -25,9 +27,6 @@ Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/nanbe
 
 ## Steps
 
-- [x] 1. Read `nanbeige.cpp` (2026-11-28).
-- [x] 2. Scout (remote) of `Tdamre/Nanbeige4.2-3B-GGUF`; revision and Q8_0 size recorded.
-- [x] 3. Q8_0 download (4.43 GB, C: drive), SHA-256 verified (`32b60cd0fb3d...`, 2026-11-28). Metadata: `block_count` 44, `nanbeige.loop_count` 2, no `num_loops`; 48 heads, 8 KV heads, `key_length` 128, embedding 3072, FFN 10752, RoPE dimension 128, freq base 7e7, vocab 166144, tokenizer `llama` with pre `default`. Tensors: **22 block sets only** (blk.0 to blk.21, 201 tensors), no bias tensors, no `rope_freqs`, output separate. The file stores 22 physical blocks that run twice.
 - [ ] 4. Descriptor `NanbeigeArchitecture` (NotAdmitted), registered; facts baseline regenerated. Only if `num_loops` is 1 or absent; otherwise the plan records the looping blocker.
 - [ ] 5. Bypass forward pass, then the golden (llama-server 36d818e16): "The capital of France is" (16 tokens) and the Harwick passage (32 tokens); `admit-arch --golden`.
 - [ ] 6. Mutants on the golden, each must change the verdict: RoPE off; SiLU replaced by a different gate.

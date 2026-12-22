@@ -6,7 +6,7 @@ namespace OpenTail.Stingray.Audio.Kyutai;
 /// <summary>
 /// Kyutai TTS end to end (stages S1 to S6): text to entries, the generation loop, and Mimi decoding with the same frame
 /// cropping as <c>TTSModel.simple_generate</c>. Registered as the speech engine <c>kyutai</c> (CLI <c>-e kyutai</c>, server
-/// <c>STINGRAY_TTS_KYUTAI</c>). Evidence: docs/3-product-and-runtime/2026-12-18-kyutai-tts-plan.md.
+/// <c>STINGRAY_TTS_KYUTAI</c>). Evidence: docs/done/2026-12-18-kyutai-tts-plan.md.
 /// </summary>
 public sealed class KyutaiTtsPipeline : ITextToSpeechPipeline
 {

@@ -1,10 +1,12 @@
 # Golden parity harness, automatic reference capture and hash-pinned receipts (plan)
-> Ticked items moved to [done/2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-11.md](../done/2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-11.md) on 2026-11-08.
 
-> Completed items moved to [done/2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-10.md](../done/2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-10.md) on 2026-10-30. This file keeps only open work.
+> **Completed; moved from `docs/2-coverage/2026-10-08-golden-parity-and-admission-tooling-plan.md` on 2026-12-22.** All seven phases are done; the status line below is the original one. The one optional leftover (1.b, other model finders) is item A3 of [00-current-work.md](../00-current-work.md).
+> Ticked items moved to [done/2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-11.md](2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-11.md) on 2026-11-08.
+
+> Completed items moved to [done/2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-10.md](2026-10-08-golden-parity-and-admission-tooling-plan-completed-items-2026-10.md) on 2026-10-30. This file keeps only open work.
 
 **Date:** 2026-10-08. **Status:** proposed, not started.
-**Origin:** a review of `examples/TensorSharp/TensorSharp` (its `ParityHarness`, `.parity` goldens, release catalog and `TestMatrix`) for anything that helps *admit and verify* models. This plan adopts the three ideas that are worth it and adapts them to what Stingray already has. It does not touch the descriptor work (see [2026-10-08-architecture-capabilities-plan.md](../done/2026-10-08-architecture-capabilities-plan.md)); the two meet only in `docs/reference/adding-an-architecture.md` step 4.
+**Origin:** a review of `examples/TensorSharp/TensorSharp` (its `ParityHarness`, `.parity` goldens, release catalog and `TestMatrix`) for anything that helps *admit and verify* models. This plan adopts the three ideas that are worth it and adapts them to what Stingray already has. It does not touch the descriptor work (see [2026-10-08-architecture-capabilities-plan.md](2026-10-08-architecture-capabilities-plan.md)); the two meet only in `docs/reference/adding-an-architecture.md` step 4.
 
 **What this does not change:** the expensive part of admission is still a real checkpoint plus an independent reference plus a STATUS row (CLAUDE.md rules 10, 12, 14). This plan removes the *mechanical* cost around it (hand-pasted token arrays, 25 copies of a model finder, silent skips, a manual capture step, unpinned files) and makes the evidence stronger. Nothing here replaces judgement about a divergence (see [numerics-investigation-method.md](../reference/numerics-investigation-method.md): reproducible is not accurate).
 
@@ -222,7 +224,7 @@ Audit of existing invariants across the codebase confirmed that the desired batc
 
 ## Research findings (2026-10-31)
 
-Facts are in [research/2026-10-31-coverage-facts.md](research/2026-10-31-coverage-facts.md).
+Facts are in [research/2026-10-31-coverage-facts.md](../2-coverage/research/2026-10-31-coverage-facts.md).
 
 - **Margins and `post_sampling_probs`:** the golden margins come from `n_probs`. Per llama.cpp PR #10783, the default fields are `logprob` and `top_logprobs`, but with `post_sampling_probs` true they are `prob` and `top_probs`, which are probabilities. The capture must keep the flag off, and the golden should record that setting. (Corrected in place above, 2026-10-31.)
 - **Licence of golden fixtures:** goldens hold token ids and text, not weights, so the licence question in the moe-handoff plan does not change golden files.

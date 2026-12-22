@@ -1,5 +1,7 @@
 # TensorShape hardening, and follow-ups from the SharpMind review — plan
 
+> **Completed; moved from `docs/3-product-and-runtime/2026-11-09-tensorshape-hardening-plan.md` on 2026-12-22.** R1 (the `TensorShape` change) is in the code with its tests. R2 was measured and closed by its own plan. R3 (tensor views, low priority) is listed in [00-current-work.md](../00-current-work.md).
+
 Status 2026-11-09. Source of the review: the comparison with SharpMind (`examples/SharpMind/SharpMind`) supplied by the owner. This plan covers one system: the `TensorShape` descriptor in `OpenTail.Stingray.Core`.
 
 ## 1. Scope from the review

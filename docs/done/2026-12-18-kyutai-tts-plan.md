@@ -1,5 +1,7 @@
 # Kyutai TTS (kyutai/tts-1.6b-en_fr) port plan
 
+> **Completed; moved from `docs/3-product-and-runtime/2026-12-18-kyutai-tts-plan.md` on 2026-12-22.** The engine is ported, registered, timed and checked live.
+
 Status: started 2026-12-18. Owner asked for the models to be added one at a time (2026-12-18). AFK: decisions below are
 mine and are recorded here and in the commit messages.
 

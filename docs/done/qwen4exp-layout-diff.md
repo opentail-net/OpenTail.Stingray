@@ -1,5 +1,7 @@
 # qwen4exp: older vs newer GGUF layout (name by name)
 
+> **Completed; moved from `docs/plans/qwen4exp-layout-diff.md` on 2026-12-22.** The layout work is in the code and the model runs. Its open list was overtaken by the later goldens, perplexity comparison and live runs. The loader refuses a file that carries `per_layer_token_embd.scale`.
+
 Date: 2026-12-08. Plan: `C:\Git-Public\example\scratch\plans\accuracy-layer-compare-and-qwen4-layout.md` (Part B, B1).
 
 Sources:

@@ -1210,7 +1210,7 @@ This section reads across the ratio tables above; it does not replace them.
 
 ## MoE expert residency under memory pressure, CPU (2026-11-09)
 
-Question (SharpMind review, item R2): how much does CPU MoE decode depend on the OS keeping the memory-mapped expert pages resident? Protocol and fixed thresholds: [2026-11-09-moe-expert-residency-measurement-plan.md](docs/4-performance/2026-11-09-moe-expert-residency-measurement-plan.md). Binary: `stingray` NativeAOT from commit `5d6e2044`. Model: `Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf` (17.28 GB, `qwen3moe`, 48 layers, 128 experts, 8 used). Command: `stingray -f <~181-token prompt> -n 128 --temp 0 --repeat-penalty 1.0 -t 8 -g 0 --single-turn`. Hardware: Ryzen 7 5700G, 64 GB RAM, model on a Samsung 870 QVO SATA SSD (F:). Session 2026-11-09, one run at a time, order A B A B A B.
+Question (SharpMind review, item R2): how much does CPU MoE decode depend on the OS keeping the memory-mapped expert pages resident? Protocol and fixed thresholds: [2026-11-09-moe-expert-residency-measurement-plan.md](docs/done/2026-11-09-moe-expert-residency-measurement-plan.md). Binary: `stingray` NativeAOT from commit `5d6e2044`. Model: `Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf` (17.28 GB, `qwen3moe`, 48 layers, 128 experts, 8 used). Command: `stingray -f <~181-token prompt> -n 128 --temp 0 --repeat-penalty 1.0 -t 8 -g 0 --single-turn`. Hardware: Ryzen 7 5700G, 64 GB RAM, model on a Samsung 870 QVO SATA SSD (F:). Session 2026-11-09, one run at a time, order A B A B A B.
 
 | Condition | Runs | Free RAM during run | Decode t/s: median (runs) | Prefill t/s (median) | Wall s (median) | Hard-fault reads per run | Output |
 |---|---|---:|---|---:|---:|---|---|
@@ -1225,7 +1225,7 @@ What this does show: when the mapped expert working set does not fit in availabl
 
 ## MoE decode with a co-tenant model, CPU (2026-11-09)
 
-Test M in [the measurement plan](docs/4-performance/2026-11-09-moe-expert-residency-measurement-plan.md), section 6a.1. Qwen3-Coder-30B-A3B Q4_K_M decodes 128 tokens (8 threads) while a second model decodes in another process (4 threads). Session 2026-11-09, one run at a time, order S B S B S B, 64 GB machine.
+Test M in [the measurement plan](docs/done/2026-11-09-moe-expert-residency-measurement-plan.md), section 6a.1. Qwen3-Coder-30B-A3B Q4_K_M decodes 128 tokens (8 threads) while a second model decodes in another process (4 threads). Session 2026-11-09, one run at a time, order S B S B S B, 64 GB machine.
 
 | Co-tenant | Runs | MoE decode t/s: median (runs) | MoE prefill t/s (median) | Hard-fault reads (GiB) | Output |
 |---|---:|---|---:|---|---|

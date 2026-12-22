@@ -1,5 +1,7 @@
 # Gemma 4 26B-A4B: TensorSharp-assisted reference comparison (WP1)
 
+> **Completed; moved from `docs/1-correctness/2026-11-07-gemma4-tensorsharp-reference-comparison.md` on 2026-12-22.** The cause was found and fixed (router weights are now renormalised). The five-prompt comparison was not rerun in that pass.
+
 **2026-11-07.** Prior state: the five-prompt greedy comparison against llama.cpp (recorded in
 `docs/00-current-work.md` item 2 and `docs/STATUS.md`'s Gemma 4 26B-A4B row) diverged on 5/5 prompts,
 earliest at word 3, with Stingray's own top-2 margin at that position a confident 2.32-logit gap —
