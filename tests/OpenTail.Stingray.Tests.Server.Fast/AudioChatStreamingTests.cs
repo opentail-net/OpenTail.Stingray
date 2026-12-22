@@ -54,6 +54,25 @@ public sealed class AudioChatStreamingTests : IDisposable
         return form;
     }
 
+    [Theory]
+    // The first piece may end at a pause once it has five words; later sentences stay whole.
+    [InlineData("Once upon a time, a fox, thin and hungry, saw a crow. She, of course, sang.", "Once upon a time, a fox,|thin and hungry, saw a crow.|She, of course, sang.")]
+    [InlineData("There are three good reasons: price, speed and size.", "There are three good reasons:|price, speed and size.")]
+    [InlineData("Yes, of course. It is, as far as I know, Paris.", "Yes, of course.|It is, as far as I know, Paris.")]
+    [InlineData("It has about 2,100,000 people in it.", "It has about 2,100,000 people in it.")]
+    public void FirstPiece_MayEndAtAPause(string reply, string pieces)
+    {
+        var channel = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        using var tap = new OpenTail.Stingray.Server.Endpoints.SentenceTap(channel.Writer);
+        foreach (char c in reply)
+            tap.Write(Encoding.UTF8.GetBytes($$$"""data: {"choices":[{"delta":{"content":"{{{c}}}"}}]}""" + "\n\n"));
+        tap.Complete();
+        var spoken = new List<string>();
+        while (channel.Reader.TryRead(out string? piece)) spoken.Add(piece);
+        Assert.Equal(pieces.Split('|'), spoken);
+        Assert.Equal(reply, tap.Reply);
+    }
+
     /// <summary>The events of an SSE body, in order: (name, JSON data).</summary>
     private static List<(string Name, JsonElement Data)> Events(string body)
     {

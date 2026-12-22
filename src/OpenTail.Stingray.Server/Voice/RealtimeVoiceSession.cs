@@ -297,16 +297,17 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                 await foreach (string sentence in SentencesAsync(question, stop.Token))
                 {
                     var clip = _voices.Speak(sentence, voice);
+                    float[] speech = WithoutPauses(Sound(clip.Wav), spoken.Sentences.Count == 0, sentence[^1] is ',' or ';' or ':');
                     stop.Token.ThrowIfCancellationRequested(); // the voice cannot stop inside a sentence, so one that is no longer wanted is dropped here
                     lock (_lock)
                     {
                         spoken.Sentences.Add((sentence, spoken.Ms));
-                        spoken.Ms += clip.Seconds * 1000;
+                        spoken.Ms += speech.Length * 1000.0 / SpeechTurnDetector.Rate;
                     }
                     var words = Where();
                     words["delta"] = spoken.Sentences.Count == 1 ? sentence : " " + sentence;
                     await SendAsync("response.output_audio_transcript.delta", words);
-                    foreach (string piece in Pcm(clip.Wav))
+                    foreach (string piece in Pcm(speech))
                     {
                         stop.Token.ThrowIfCancellationRequested();
                         var sound = Where();
@@ -532,12 +533,32 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
         return samples;
     }
 
-    /// <summary>A spoken WAV as base64 PCM at 24 kHz, in pieces of half a second so an interruption takes effect quickly.</summary>
-    private static IEnumerable<string> Pcm(byte[] wav)
+    /// <summary>A spoken WAV as samples at 24 kHz.</summary>
+    private static float[] Sound(byte[] wav)
     {
         using var stream = new MemoryStream(wav);
         var (samples, rate, _) = WavReader.ReadWav(stream);
         if (rate != SpeechTurnDetector.Rate) samples = AudioResampler.Resample(samples, rate, SpeechTurnDetector.Rate);
+        return samples;
+    }
+
+    /// <summary>
+    /// Voices leave a third to half a second of quiet at both ends of a clip. At the start of an answer that only delays it (<paramref name="start"/>), and
+    /// after a piece that ends inside its sentence it doubles the pause (<paramref name="end"/>). All but 50 ms of it is taken off there.
+    /// </summary>
+    internal static float[] WithoutPauses(float[] samples, bool start, bool end)
+    {
+        const int keep = SpeechTurnDetector.Rate / 20;
+        float quiet = samples.Length == 0 ? 0 : 0.01f * Math.Abs(System.Numerics.Tensors.TensorPrimitives.MaxMagnitude(samples));
+        int first = Array.FindIndex(samples, x => Math.Abs(x) > quiet), last = Array.FindLastIndex(samples, x => Math.Abs(x) > quiet);
+        if (first < 0) return samples; // no sound at all
+        int from = start ? Math.Max(0, first - keep) : 0, to = end ? Math.Min(samples.Length, last + 1 + keep) : samples.Length;
+        return samples[from..to];
+    }
+
+    /// <summary>Samples as base64 PCM, in pieces of half a second so an interruption takes effect quickly.</summary>
+    private static IEnumerable<string> Pcm(float[] samples)
+    {
         foreach (float[] piece in samples.Chunk(SpeechTurnDetector.Rate / 2))
         {
             var pcm = new short[piece.Length];

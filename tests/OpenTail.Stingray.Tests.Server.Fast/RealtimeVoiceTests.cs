@@ -61,6 +61,19 @@ public sealed class RealtimeVoiceTests
         public override Func<float[], float>? Open() => installed ? Loudness : null;
     }
 
+    [Theory]
+    [InlineData(false, false, 24000)]
+    [InlineData(true, false, 24000 - 7200 + 1200)]
+    [InlineData(true, true, 7200 + 2 * 1200)]
+    public void QuietEnds_AreCutOnlyWhereAsked(bool start, bool end, int length)
+    {
+        float[] clip = [.. new float[7200], .. Enumerable.Repeat(0.5f, 7200), .. new float[9600]];
+        float[] cut = RealtimeVoiceSession.WithoutPauses(clip, start, end);
+        Assert.Equal(length, cut.Length);
+        Assert.Equal(7200, cut.Count(x => x != 0));
+        Assert.Equal(300, RealtimeVoiceSession.WithoutPauses(new float[300], true, true).Length); // silence stays as it is
+    }
+
     private sealed class Voices : IVoiceEngines
     {
         public string? HoldAt { get; init; }

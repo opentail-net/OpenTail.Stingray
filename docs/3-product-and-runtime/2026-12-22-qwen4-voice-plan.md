@@ -77,7 +77,13 @@ The figure that matters is the time from the end of the question to the first so
   | 11.3 s | 1.05 | 0.42 |
 
   The factor of four itself was not reproduced; it was measured with Qwen4 running beside it (section 2).
-- [ ] Try a shorter first piece (end at a comma or a set number of words) and check by ear that it still sounds natural.
+- [ ] Try a shorter first piece (end at a comma or a set number of words) and check by ear that it still sounds natural. Built 2026-12-22, **not yet
+  listened to**: the first piece, and only that one, may end at a comma, semicolon or colon once it has five words. On `/v1/realtime` the quiet that
+  Kokoro leaves before the first word (0.3 s) is cut, and the quiet at that join, which had made the pause 0.8 s where the whole sentence has 0.34 s.
+  Browser run with SmolLM2 1.7B, one run: first sound 3.9 s after a question with a long first sentence (5.8 s before) and 3.2 s with a short one
+  (3.4 s); playback did not run dry between pieces. With Qwen4 this is open.
+- [x] Keep the voice loaded between sentences? No: opening Kokoro takes 0.10 to 0.17 s of about 1.3 s per sentence, and it would hold about 436 MB
+  (2026-12-22, six loads).
 - [x] Speak the answer to a typed question too: send `text` in place of `file` (2026-12-22).
 
 ## 2. Sharing the processor

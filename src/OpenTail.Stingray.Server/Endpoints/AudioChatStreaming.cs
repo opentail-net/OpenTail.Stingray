@@ -16,7 +16,10 @@ internal sealed class SentenceTap(ChannelWriter<string> sentences) : Stream
     private readonly StringBuilder _line = new();
     private readonly StringBuilder _sentence = new();
     private readonly StringBuilder _reply = new();
-    private bool _completed;
+    private bool _completed, _begun;
+
+    /// <summary>The fewest words of a first piece that ends inside a sentence; fewer would be over before the next piece is spoken.</summary>
+    private const int FirstPieceWords = 5;
 
     /// <summary>The whole reply text so far.</summary>
     public string Reply => _reply.ToString();
@@ -94,6 +97,9 @@ internal sealed class SentenceTap(ChannelWriter<string> sentences) : Stream
                 EmitSentence();
             else if (char.IsWhiteSpace(c) && EndsWithTerminator(_sentence))
                 EmitSentence();
+            // The listener waits for the first piece only, so that one may end at a pause inside its sentence.
+            else if (!_begun && char.IsWhiteSpace(c) && EndsWithPause(_sentence))
+                EmitSentence();
         }
     }
 
@@ -105,13 +111,20 @@ internal sealed class SentenceTap(ChannelWriter<string> sentences) : Stream
         return i >= 0 && IsTerminator(text[i]);
     }
 
+    /// <summary>True when the text before its final whitespace ends with a comma, semicolon or colon and is long enough to be spoken alone.</summary>
+    private static bool EndsWithPause(StringBuilder text) =>
+        text.Length > 1 && text[^2] is (',' or ';' or ':')
+        && text.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length >= FirstPieceWords;
+
     private static bool IsClosing(char c) => c is '"' or '\'' or '*' or ')' or ']' or '”' or '’';
 
     private void EmitSentence()
     {
         string sentence = _sentence.ToString().Trim();
         _sentence.Clear();
-        if (sentence.Length > 0) sentences.TryWrite(sentence);
+        if (sentence.Length == 0) return;
+        _begun = true;
+        sentences.TryWrite(sentence);
     }
 
     private static bool IsTerminator(char c) => c is '.' or '!' or '?';
