@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace OpenTail.Stingray.Diffusion.TextEncoders;
@@ -14,7 +15,7 @@ namespace OpenTail.Stingray.Diffusion.TextEncoders;
 public sealed class ClipTokenizer
 {
     private readonly Dictionary<string, int> _vocab;
-    private readonly List<(string first, string second)> _merges;
+    private readonly Dictionary<(string first, string second), int> _mergeRanks;
     public const int BosToken = 49406;
     public const int EosToken = 49407;
     public const int MaxLen   = 77;
@@ -22,7 +23,8 @@ public sealed class ClipTokenizer
     private ClipTokenizer(Dictionary<string, int> vocab, List<(string, string)> merges)
     {
         _vocab  = vocab;
-        _merges = merges;
+        _mergeRanks = new Dictionary<(string, string), int>(merges.Count);
+        for (int i = 0; i < merges.Count; i++) _mergeRanks.TryAdd(merges[i], i);
     }
 
     /// <summary>Load from a HuggingFace tokenizer.json file.</summary>
@@ -78,7 +80,7 @@ public sealed class ClipTokenizer
     {
         var ids = new List<int> { BosToken };
 
-        var words = SplitWords(text.ToLowerInvariant());
+        var words = SplitWords(text.Normalize(NormalizationForm.FormC).ToLowerInvariant());
         foreach (var word in words)
         {
             var bpeTokens = Bpe(word);
@@ -100,10 +102,26 @@ public sealed class ClipTokenizer
     private static List<string> SplitWords(string text)
     {
         var result = new List<string>();
-        // Match word characters (with apostrophes) or punctuation
-        foreach (Match m in Regex.Matches(text, @"\w+|[^\w\s]"))
-            result.Add(m.Value + "</w>");
+        // The Split pattern of CLIP's own tokenizer.json: contractions, runs of letters, single digits, runs of anything else.
+        foreach (Match m in Regex.Matches(text, @"'s|'t|'re|'ve|'m|'ll|'d|\p{L}+|\p{N}|[^\s\p{L}\p{N}]+"))
+        {
+            var word = new StringBuilder();
+            foreach (byte b in Encoding.UTF8.GetBytes(m.Value)) word.Append(s_byteChars[b]);
+            result.Add(word.Append("</w>").ToString());
+        }
         return result;
+    }
+
+    /// <summary>GPT-2's byte alphabet: the vocabulary spells every UTF-8 byte as one printable character.</summary>
+    private static readonly char[] s_byteChars = BuildByteChars();
+
+    private static char[] BuildByteChars()
+    {
+        var map = new char[256];
+        int next = 256;
+        for (int b = 0; b < 256; b++)
+            map[b] = b is (>= '!' and <= '~') or (>= 0xA1 and <= 0xAC) or (>= 0xAE and <= 0xFF) ? (char)b : (char)next++;
+        return map;
     }
 
     private List<string> Bpe(string token)
@@ -139,8 +157,7 @@ public sealed class ClipTokenizer
             for (int i = 0; i < word.Count - 1; i++)
             {
                 var pair = (word[i], word[i + 1]);
-                int idx = _merges.IndexOf(pair);
-                if (idx >= 0 && idx < bestMergeIdx)
+                if (_mergeRanks.TryGetValue(pair, out int idx) && idx < bestMergeIdx)
                 {
                     bestMergeIdx = idx;
                     bestPos = i;

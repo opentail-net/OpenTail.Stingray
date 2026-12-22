@@ -46,6 +46,42 @@ public sealed class SchedulerTests
     }
 
     [Fact]
+    public void Karras_TellsTheModelTheTimestepOfEachSigma()
+    {
+        var scheduler = new EulerDiscreteScheduler(20, DiffusionSchedulerType.DpmPlusPlus2MKarras);
+        for (int i = 0; i < scheduler.NumSteps; i++)
+        {
+            int low = (int)scheduler.Timesteps[i];
+            float LogSigma(int t) => 0.5f * MathF.Log((1f - scheduler.AlphasCumprod[t]) / scheduler.AlphasCumprod[t]);
+            float expected = LogSigma(low) + (scheduler.Timesteps[i] - low) * (LogSigma(Math.Min(low + 1, 999)) - LogSigma(low));
+            Assert.Equal(expected, MathF.Log(scheduler.Sigmas[i]), 3);
+        }
+        // Karras spends more steps on low noise than even spacing does.
+        Assert.True(scheduler.Timesteps[10] < 400f, $"timestep 10 = {scheduler.Timesteps[10]}");
+        Assert.All(new EulerDiscreteScheduler(1, DiffusionSchedulerType.DpmPlusPlus2MKarras).Sigmas, s => Assert.True(float.IsFinite(s)));
+    }
+
+    [Fact]
+    public void Lcm_LandsOnTheCleanEstimate_AndRenoisesBetweenSteps()
+    {
+        var scheduler = new EulerDiscreteScheduler(4, DiffusionSchedulerType.Lcm, timestepSpacing: TimestepSpacing.Trailing);
+        const float clean = 0.7f;
+        int step = 0;
+        var result = scheduler.Denoise(scheduler.SampleNoise(4096, seed: 5), (xIn, _) =>
+        {
+            float sigma = scheduler.Sigmas[step];
+            float scale = MathF.Sqrt(sigma * sigma + 1f);
+            var x = xIn.Select(v => v * scale).ToArray();
+            if (step > 0) // the input is the clean value plus fresh noise at this level
+                Assert.InRange(MathF.Sqrt(x.Average(v => (v - clean) * (v - clean))) / sigma, 0.95f, 1.05f);
+            step++;
+            return x.Select(v => (v - clean) / sigma).ToArray();
+        }, seed: 5);
+        Assert.Equal(4, step);
+        Assert.All(result, v => Assert.Equal(clean, v, 3));
+    }
+
+    [Fact]
     public void EulerDiscreteScheduler_DpmPlusPlus2M_DenoisesAnalyticTrajectory()
     {
         var scheduler = new EulerDiscreteScheduler(numInferenceSteps: 10, DiffusionSchedulerType.DpmPlusPlus2M);

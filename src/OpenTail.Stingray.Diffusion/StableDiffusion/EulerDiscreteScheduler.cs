@@ -142,6 +142,9 @@ public sealed class EulerDiscreteScheduler
         if (schedulerType == DiffusionSchedulerType.DpmPlusPlus2MKarras)
         {
             Sigmas = BuildKarrasSigmas(numInferenceSteps, Sigmas[0], Sigmas[^2]);
+            // The model must be told the timestep that belongs to each new sigma, not the evenly spaced one.
+            for (int i = 0; i < numInferenceSteps; i++)
+                Timesteps[i] = SigmaToTimestep(Sigmas[i], allSigmas);
         }
     }
 
@@ -156,6 +159,16 @@ public sealed class EulerDiscreteScheduler
         sigma = sigmaLow + weight * (sigmaHigh - sigmaLow);
     }
 
+    /// <summary>The fractional timestep of a noise level, interpolated in log sigma (diffusers' <c>_sigma_to_t</c>).</summary>
+    private static float SigmaToTimestep(float sigma, float[] allSigmas)
+    {
+        int low = Array.BinarySearch(allSigmas, sigma);
+        if (low >= 0) return low;
+        low = Math.Clamp(~low - 1, 0, allSigmas.Length - 2);
+        float logLow = MathF.Log(allSigmas[low]), logHigh = MathF.Log(allSigmas[low + 1]);
+        return low + Math.Clamp((MathF.Log(sigma) - logLow) / (logHigh - logLow), 0f, 1f);
+    }
+
     private static float[] BuildKarrasSigmas(int numSteps, float sigmaMax, float sigmaMin, float rho = 7.0f)
     {
         var sigmas = new float[numSteps + 1];
@@ -165,7 +178,7 @@ public sealed class EulerDiscreteScheduler
 
         for (int i = 0; i < numSteps; i++)
         {
-            float ramp = (float)i / (numSteps - 1);
+            float ramp = numSteps > 1 ? (float)i / (numSteps - 1) : 0f;
             sigmas[i] = MathF.Pow(maxInv + ramp * (minInv - maxInv), rho);
         }
         sigmas[numSteps] = 0f;
@@ -247,6 +260,13 @@ public sealed class EulerDiscreteScheduler
         for (int i = 0; i < noise.Length; i++)
             noise[i] *= inverseSigmaMax;
         return noise;
+    }
+
+    private static float NextGaussian(Random rng)
+    {
+        double u1 = 1.0 - rng.NextDouble();
+        double u2 = 1.0 - rng.NextDouble();
+        return (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
     }
 
     /// <summary>
@@ -335,10 +355,7 @@ public sealed class EulerDiscreteScheduler
                     x[j] += modelOut[j] * dt;
                     if (sigmaUp > 0f)
                     {
-                        double u1 = 1.0 - rng.NextDouble();
-                        double u2 = 1.0 - rng.NextDouble();
-                        float z = (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
-                        x[j] += z * sigmaUp;
+                        x[j] += NextGaussian(rng) * sigmaUp;
                     }
                 }
             }
@@ -351,15 +368,12 @@ public sealed class EulerDiscreteScheduler
             }
             else if (_schedulerType == DiffusionSchedulerType.Lcm)
             {
-                // LCM Step: x0 = c_skip * x + c_out * modelOut
-                float sigmaData = 0.5f;
-                float scaledT = timestep * 0.01f;
-                float denom = scaledT * scaledT + sigmaData * sigmaData;
-                float cSkip = (sigmaData * sigmaData) / denom;
-                float cOut = scaledT / MathF.Sqrt(denom);
-
+                // LCM: jump to the clean estimate, then add fresh noise for the next level (stable-diffusion.cpp sample_lcm).
                 for (int j = 0; j < x.Length; j++)
-                    x[j] = cSkip * x[j] + cOut * modelOut[j];
+                {
+                    x[j] -= sigma * modelOut[j];
+                    if (sigmaNext > 0f) x[j] += NextGaussian(rng) * sigmaNext;
+                }
             }
             else
             {
