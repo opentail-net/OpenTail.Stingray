@@ -44,7 +44,7 @@ public sealed class BatchedEmbeddingBiasTests
     [Fact]
     public void Qwen3_BatchedEmbeddingsMatchOneAtATime()
     {
-        string? gguf = FindGguf("STINGRAY_QWEN3_06B_GGUF", @"F:\_models\llm\Qwen3-0.6B-Q8_0.gguf");
+        string? gguf = FindGguf("STINGRAY_QWEN3_06B_GGUF", @"F:\_models\llm\qwen\Qwen3-0.6B-Q8_0.gguf");
         Assert.SkipUnless(gguf != null, "Qwen3-0.6B Q8_0 GGUF not found (set STINGRAY_QWEN3_06B_GGUF)");
 
         using var pipeline = EncoderPipelineFactory.CreateEmbedding(gguf!);

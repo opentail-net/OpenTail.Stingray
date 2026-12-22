@@ -26,8 +26,8 @@ $ErrorActionPreference = "Stop"
 
 # Fixed set: catalog id, model file, prompt, decode tokens.
 $models = @(
-  @{ id = "qwen2.5-0.5b"; file = "F:\_models\llm\qwen2.5-0.5b-instruct-q4_k_m.gguf" },
-  @{ id = "qwen2.5-1.5b"; file = "F:\_models\llm\qwen2.5-1.5b-instruct-q4_k_m.gguf" }
+  @{ id = "qwen2.5-0.5b"; file = "F:\_models\llm\qwen\qwen2.5-0.5b-instruct-q4_k_m.gguf" },
+  @{ id = "qwen2.5-1.5b"; file = "F:\_models\llm\qwen\qwen2.5-1.5b-instruct-q4_k_m.gguf" }
 )
 $prompt = '"Write a short story about the sea."'
 $decodeTokens = 256

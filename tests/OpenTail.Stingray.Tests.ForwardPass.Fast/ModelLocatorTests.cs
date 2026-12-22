@@ -96,6 +96,13 @@ public sealed class ModelLocatorTests : IDisposable
         Assert.Equal(Path.Combine(nested, "ancestor.gguf"), ModelLocator.Find(roots, ["ancestor.gguf"]));
     }
 
+    [Fact]
+    public void ConventionalFolders_FindsAQwenModelDirectly_InItsFolderInsideLlm()
+    {
+        string qwen = Make(Path.Combine("drive", "_models", "llm", "qwen"), "q.gguf");
+        Assert.Equal(Path.Combine(qwen, "q.gguf"), ModelLocator.Find(ModelLocator.ConventionalFolders(Path.Combine(_root, "drive")), ["q.gguf"]));
+    }
+
     [Theory]
     [InlineData("llm")]
     [InlineData("vision")]

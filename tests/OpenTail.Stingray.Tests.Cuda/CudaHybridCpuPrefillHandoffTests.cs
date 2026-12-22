@@ -27,22 +27,8 @@ public sealed unsafe class CudaHybridCpuPrefillHandoffTests
         "language models trained on vast text collections can summarise, translate and reason about problems that no " +
         "single programmer anticipated, running on hardware whose memory bandwidth matters more than its clock speed.";
 
-    private static string? FindModel()
-    {
-        foreach (var file in new[] { "OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf" })
-        {
-            foreach (var p in new[] { Path.Combine(@"F:\_models", file), Path.Combine(@"E:\_models", file) })
-                if (File.Exists(p)) return p;
-            var dir = new DirectoryInfo(AppContext.BaseDirectory);
-            while (dir is not null)
-            {
-                foreach (var p in new[] { Path.Combine(dir.FullName, "models", file), Path.Combine(dir.FullName, "models", "_models", file) })
-                    if (File.Exists(p)) return p;
-                dir = dir.Parent;
-            }
-        }
-        return null;
-    }
+    private static string? FindModel() => OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(
+        "OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf");
 
     private static int Argmax(ReadOnlySpan<float> v)
     {
