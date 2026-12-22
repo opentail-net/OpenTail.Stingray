@@ -4,27 +4,10 @@ using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Engine;
 
-// ============================================================================================
-// ALPHA / UNTESTED -- Qwen 3.8 Flash Next ("qwen4exp" GGUF architecture) implementation.
-//
-// Status as of 2026-10-03: ported directly from llama.cpp reference
-// (examples/llama.cpp/llama.cpp/src/models/qwen4exp.cpp, 1478 lines, upstream commit bed0a8566)
-// and TensorSharp Models/Qwen4Exp/.
-//
-// "qwen4exp" is NOT admitted in ModelCompatibility.cs per CLAUDE.md rule 14. Real checkpoints
-// (~72.5 GB minimum for UD-IQ1_S, ~180B total params) do not fit in this machine's 64 GB RAM.
-// Verification is gated on synthetic component and full-stack parity tests.
-//
-// Architecture:
-// - 48 layers in strict 3:1 pattern (full_attention_interval = 4):
-//   - (il + 1) % 4 != 0 (36 layers): GatedDeltaNet (GDN) linear attention + MoE
-//   - (il + 1) % 4 == 0 (12 layers: 3, 7, 11, ..., 47): Qwen Sparse Attention (QSA) + MoE
-// - 4-stream GatedResidual hyper-connections (low-rank bottleneck 320, 2*sigmoid injection combine).
-// - PLE n-gram embedding block at layer 2 with signed-sqrt gate and dilated depthwise causal 1D conv.
-// - QSA indexer with key pooling over compress_ratio blocks, top-k block selection, and gated Q.
-// - 512 routed experts (top-10) + 1 shared expert (intermediate width 640).
-// - GDN state recurrence in FP32 (mamba_ssm_dtype = float32).
-// ============================================================================================
+// Hyperparameters and CPU kernels of the "qwen4exp" architecture (Qwen 3.8 Flash Next and Qwen4-35B-A3B): gated
+// residual, PLE n-gram block, Qwen Sparse Attention and M-RoPE. Ported from llama.cpp (src/models/qwen4exp.cpp, commit
+// bed0a8566) and TensorSharp's Models/Qwen4Exp. The "Alpha" in the file name is historical: the architecture is
+// admitted (Qwen4ExpArchitecture.cs; docs/models/qwen4.md). Layer and expert counts come from the GGUF metadata.
 
 /// <summary>
 /// Qwen4Exp-specific hyperparameters read from GGUF metadata, mirroring

@@ -13,13 +13,13 @@ internal static class Qwen4ExpArchitecture
         ThinkingLeavesAnswerRoom = true,
         DefaultContextTokens = 32_768, // state grows with use, about 57 KB a token (1.8 GB when full); the longest length measured
         PrefillChunkTokens = Qwen4ExpForwardPass.PrefillChunk, // a long prompt's scratch is one chunk (scout's estimate)
-        ImageProjector = ImageProjectorKind.QwenVl, // the loader accepts an mmproj; SupportsImageInput stays false until verified
-        // Admitted 2026-11-09 for text generation and tool calls on the UD-IQ1_S checkpoint. Image input, video,
-        // MTP speculation and the per-step MTP oracle are not admitted (waivers in the plan's admission entry).
+        ImageProjector = ImageProjectorKind.QwenVl, // the server takes an mmproj through this; SupportsImageInput is not used for Qwen
+        // Admitted 2026-11-09 for text and tool calls (Qwen 3.8 Flash Next, UD-IQ1_S). Images, video and MTP came after;
+        // docs/models/qwen4.md has what works on Qwen4-35B-A3B.
         CreateForwardPass = BuildForwardPass,
     };
 
-    /// <summary>Loads the qwen4exp trunk for the server. Local investigation only until admission (CLAUDE.md rule 14).</summary>
+    /// <summary>Loads the qwen4exp trunk, and the MTP head when the file holds one.</summary>
     private static OpenTail.Stingray.Core.IForwardPass BuildForwardPass(ArchitectureLoadContext ctx)
     {
         var model = ctx.Probe.Gguf ?? throw new InvalidOperationException("qwen4exp needs a GGUF model.");
