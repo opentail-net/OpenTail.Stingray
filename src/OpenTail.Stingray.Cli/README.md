@@ -157,4 +157,4 @@ Interoperates with **[llama.cpp](https://github.com/ggml-org/llama.cpp)**'s GGUF
 
 ## License
 
-MIT. Copyright © 2026 OpenTail.
+Proprietary and commercial. All rights reserved. Any use needs a signed commercial licence agreement with OpenTail; see [LICENSE](https://github.com/opentail-net/OpenTail.Stingray/blob/main/LICENSE).
