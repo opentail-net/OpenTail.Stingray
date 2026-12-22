@@ -346,7 +346,8 @@ public static class OpenAiAudioEndpoints
             Task = task,
             Temperature = temperature,
             UseVad = useVad,
-            EnableTimestamps = true
+            EnableTimestamps = true,
+            Cancellation = ctx.RequestAborted
         };
 
         if (stream)

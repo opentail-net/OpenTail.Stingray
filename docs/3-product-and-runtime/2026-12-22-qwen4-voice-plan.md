@@ -41,8 +41,24 @@ for whisper-base; clips of 12 to 19 s take about the same. Wrong words: 17 of 41
 - [x] 0.3 Let the voice route and `/v1/audio/transcriptions` use it. Requests naming a Whisper model keep working unchanged.
 - [x] 0.4 The voice route uses it when it is installed (`stingray setup parakeet-v3`), else whisper-base. Through the route's own engine a 2.4 s clip
   took 0.40 s once loaded. Not yet timed in a whole spoken question with Qwen4.
-- [ ] 0.5 Long recordings: Parakeet reads a file in one piece, so memory grows with the square of its length. Measure at 5 and 20 minutes, and split at
-  silences if needed. Whisper already works in 30 s pieces.
+- [x] 0.5 Long recordings (2026-12-22): a recording over 30 s is cut at the quietest 200 ms in the last 10 s of each piece (`ParakeetSplitter`, no
+  extra model). Up to 30 s nothing changes. Whisper already works in 30 s pieces.
+
+  Why it was needed: read whole, encoder time grows with the square of the length (memory grows in line with it), and v3 leaves out whole stretches
+  of speech. CrispASR on the same file does the same with its gap repair off (`CRISPASR_GAP_FILL=0`), and uses 30 s as its reliable window.
+
+  Measured with v3 q4_k, `DOTNET_PROCESSOR_COUNT=4`, one run each, on four LibriSpeech clips repeated with 0.3 s between them. Peak is the process's
+  peak working set. Word errors are against the clips' published text; "before" also counts "I'm" for "I am" (2 per repeat), "after" does not.
+
+  | Length | Before: time, peak, word errors | After: time, peak, word errors |
+  |---|---|---|
+  | 65 s | 9 to 14 s, 1.74 GB, 71 of 189 | 8.1 s, 1.47 GB, 0 of 189 |
+  | 3 min | 55 s, 2.43 GB, 349 of 534 | 29 s, 1.49 GB, 0 of 534 |
+  | 5 min | 124 s, 3.21 GB, 585 of 879 | 42 s, 1.63 GB, 0 of 879 |
+  | 20 min | not run | 145 s, 1.74 GB, 0 of 3519 |
+
+  5 minutes with no added gaps also gave 0 errors (948 words). Not checked: recordings with no pauses or loud background noise, other languages
+  over 30 s, and the CTC and v2 checkpoints over 30 s.
 
 ## 1. Heard sooner
 

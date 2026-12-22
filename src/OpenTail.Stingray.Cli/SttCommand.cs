@@ -202,8 +202,11 @@ public sealed class SttCommand : Command<SttCommand.Settings>
             Temperature = s.Temperature,
             Progress = (done, total) =>
             {
-                Console.Write($"\rTranscribing: token {done} (max {total})...");
-            }
+                Console.Write(pipeline is OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline
+                    ? $"\rTranscribing: piece {done} of {total}..."
+                    : $"\rTranscribing: token {done} (max {total})...");
+            },
+            Cancellation = cancellation
         };
 
         var sw = Stopwatch.StartNew();
