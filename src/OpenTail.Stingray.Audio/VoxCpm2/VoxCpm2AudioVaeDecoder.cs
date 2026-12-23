@@ -64,25 +64,8 @@ public static class VoxCpm2AudioVaeDecoder
 
         if (w.Depthwise)
         {
-            // out[c][ti] = bias[c] + sum_k weight[c][k] * x[c][ti - leftPad + k*dilation]
             var output = new float[outCh * t];
-            Parallel.For(0, outCh, c =>
-            {
-                float b = w.Bias[c];
-                int xBase = c * t;
-                int wBase = c * kernel;
-                int outBase = c * t;
-                for (int ti = 0; ti < t; ti++)
-                {
-                    float sum = b;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int src = ti - leftPad + k * dilation;
-                        if ((uint)src < (uint)t) sum += w.Weight[wBase + k] * x[xBase + src];
-                    }
-                    output[outBase + ti] = sum;
-                }
-            });
+            HifiGanKernels.DepthwiseConv1dPadded(x, outCh, t, w.Weight, w.Bias, kernel, dilation, leftPad, output);
             return output;
         }
 
@@ -92,47 +75,8 @@ public static class VoxCpm2AudioVaeDecoder
     /// <summary>Real causal ConvTranspose1d: computes the full (unclamped) transpose-conv output
     /// of length `(t-1)*stride+kernel`, then keeps only the first `t*stride` samples (the causal
     /// prefix) -- matches `causal_conv_transpose1d`'s `ggml_view_3d` truncation exactly.</summary>
-    private static float[] CausalConvTranspose1d(float[] x, int t, VoxCpm2ConvTranspose1dWeights w, int stride)
-    {
-        int inCh = w.InChannels;
-        int outCh = w.OutChannels;
-        int kernel = w.Kernel;
-        int fullT = (t - 1) * stride + kernel;
-        int keepT = t * stride;
-
-        var full = new float[outCh * fullT];
-        Parallel.For(0, outCh, oc =>
-        {
-            float b = w.Bias[oc];
-            int dstBase = oc * fullT;
-            for (int ti = 0; ti < fullT; ti++) full[dstBase + ti] = b;
-
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int srcBase = ic * t;
-                int wBase = (ic * outCh + oc) * kernel;
-                for (int ti = 0; ti < t; ti++)
-                {
-                    float v = x[srcBase + ti];
-                    int outStart = ti * stride; // padding=0 in the reference's transpose-conv call
-
-                    int kStart = 0;
-                    int kEnd = outStart + kernel > fullT ? fullT - outStart : kernel;
-                    if (kStart >= kEnd) continue;
-
-                    var wSpan = w.Weight.AsSpan(wBase + kStart, kEnd - kStart);
-                    var dstSpan = full.AsSpan(dstBase + outStart + kStart, kEnd - kStart);
-                    TensorPrimitives.MultiplyAdd(wSpan, v, dstSpan, dstSpan);
-                }
-            }
-        });
-
-        if (keepT == fullT) return full;
-        var output = new float[outCh * keepT];
-        for (int c = 0; c < outCh; c++)
-            Array.Copy(full, c * fullT, output, c * keepT, keepT);
-        return output;
-    }
+    private static float[] CausalConvTranspose1d(float[] x, int t, VoxCpm2ConvTranspose1dWeights w, int stride) =>
+        HifiGanKernels.ConvTranspose1dWindow(x, w.InChannels, t, w.Weight, w.Bias, w.OutChannels, w.Kernel, stride, skip: 0, outT: t * stride);
 
     private static float[] ResidualUnit(float[] x, int channels, int t, VoxCpm2ResidualUnitWeights w, int dilation)
     {
@@ -141,9 +85,8 @@ public static class VoxCpm2AudioVaeDecoder
         h = Snake(h, channels, t, w.Snake2Alpha);
         h = CausalConv1d(h, t, w.Conv2, dilation: 1);
 
-        var output = new float[h.Length];
-        for (int i = 0; i < h.Length; i++) output[i] = x[i] + h[i];
-        return output;
+        TensorPrimitives.Add(x, h, h);
+        return h;
     }
 
     /// <summary>Real general causal conv1d WITH stride/output_padding support, ported from

@@ -232,75 +232,124 @@ public static class HifiGanKernels
     /// PyTorch ConvTranspose1d with padding and output padding: <c>outT = (t-1)*stride - 2*padding + kernel + outputPadding</c>.
     /// Input [inCh, t], weight [inCh, outCh, kernel], output [outCh, outT].
     /// </summary>
-    public static float[] ConvTranspose1dCropped(float[] x, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding, int outputPadding = 0)
-    {
-        int outT = (t - 1) * stride - 2 * padding + kernel + outputPadding;
-        var output = new float[outCh * outT];
-        Parallel.For(0, outCh, oc =>
-        {
-            int dstBase = oc * outT;
-            output.AsSpan(dstBase, outT).Fill(bias[oc]);
-
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int srcBase = ic * t;
-                int wBase = (ic * outCh + oc) * kernel;
-                for (int ti = 0; ti < t; ti++)
-                {
-                    float v = x[srcBase + ti];
-                    int outStart = ti * stride - padding;
-
-                    int kStart = outStart < 0 ? -outStart : 0;
-                    int kEnd = outStart + kernel > outT ? outT - outStart : kernel;
-                    if (kStart >= kEnd) continue;
-
-                    var wSpan = weight.AsSpan(wBase + kStart, kEnd - kStart);
-                    var dstSpan = output.AsSpan(dstBase + outStart + kStart, kEnd - kStart);
-                    TensorPrimitives.MultiplyAdd(wSpan, v, dstSpan, dstSpan);
-                }
-            }
-        });
-        return output;
-    }
+    public static float[] ConvTranspose1dCropped(float[] x, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding, int outputPadding = 0) =>
+        ConvTranspose1dWindow(x, inCh, t, weight, bias, outCh, kernel, stride, padding, (t - 1) * stride - 2 * padding + kernel + outputPadding);
 
     /// <summary>weight shape [inCh, outCh, kernel] (ConvTranspose convention). pad = (kernel-stride)/2
     /// (matches HiFi-GAN's ONNX-exported explicit pads, symmetric for every checkpoint seen so far).</summary>
-    public static float[] ConvTranspose1d(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, int stride)
+    public static float[] ConvTranspose1d(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, int kernel, int stride) =>
+        ConvTranspose1dWindow(input, inCh, t, weight, bias, outCh, kernel, stride, (kernel - stride) / 2, t * stride);
+
+    /// <summary>
+    /// ConvTranspose1d, keeping <paramref name="outT"/> samples from <paramref name="skip"/> on; <paramref name="skip"/> 0 and
+    /// <c>outT = t*stride</c> is the causal form. Input [inCh, t], weight [inCh, outCh, kernel], output [outCh, outT].
+    /// </summary>
+    public static float[] ConvTranspose1dWindow(float[] x, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int stride, int skip, int outT)
     {
-        int pad = (kernel - stride) / 2;
-        int outT = t * stride;
         var output = new float[outCh * outT];
+        ConvTranspose1dWindow(x, inCh, t, weight, bias, outCh, kernel, stride, skip, outT, output);
+        return output;
+    }
+
+    /// <summary>As the allocating overload, into the first <c>outCh * outT</c> floats of <paramref name="output"/>.</summary>
+    public static void ConvTranspose1dWindow(float[] x, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int stride, int skip, int outT, float[] output)
+    {
+        if (PackedSgemmF32.IsSupported && t >= 8 && inCh >= 16)
+        {
+            ConvTranspose1dGemm(x, inCh, t, weight, bias, outCh, kernel, stride, skip, outT, output);
+            return;
+        }
         Parallel.For(0, outCh, oc =>
         {
-            output.AsSpan(oc * outT, outT).Fill(bias[oc]);
-
+            var row = output.AsSpan(oc * outT, outT);
+            row.Fill(bias is null ? 0f : bias[oc]);
             for (int ic = 0; ic < inCh; ic++)
             {
-                int srcBase = ic * t;
-                int wBase = ic * outCh * kernel + oc * kernel;
-                var wSpan = weight.AsSpan(wBase, kernel);
+                var taps = weight.AsSpan((ic * outCh + oc) * kernel, kernel);
+                for (int ti = 0; ti < t; ti++) AddTaps(row, taps, x[ic * t + ti], ti * stride - skip);
+            }
+        });
+    }
 
-                for (int si = 0; si < t; si++)
+    /// <summary>
+    /// Stride-1 Conv1d with one filter per channel, zeros beyond both ends and the first tap <paramref name="pad"/> before its own time.
+    /// Input and output [channels, t], weight [channels, kernel]. <paramref name="output"/> must not be <paramref name="x"/>.
+    /// </summary>
+    public static void DepthwiseConv1dPadded(float[] x, int channels, int t, float[] weight, float[] bias, int kernel, int dilation, int pad, float[] output)
+    {
+        const int block = 4096; // one pass per tap, over a stretch that stays in the first-level cache
+        Parallel.For(0, channels, c =>
+        {
+            var row = x.AsSpan(c * t, t);
+            for (int from = 0; from < t; from += block)
+            {
+                int to = Math.Min(t, from + block);
+                var target = output.AsSpan(c * t + from, to - from);
+                target.Fill(bias[c]);
+                for (int k = 0; k < kernel; k++)
                 {
-                    float inputVal = input[srcBase + si];
-                    if (inputVal == 0f) continue;
-                    int outStart = si * stride - pad;
-                    if (outStart >= 0 && outStart + kernel <= outT)
-                    {
-                        var dst = output.AsSpan(oc * outT + outStart, kernel);
-                        TensorPrimitives.MultiplyAdd(wSpan, inputVal, dst, dst);
-                    }
-                    else
-                    {
-                        for (int k = 0; k < kernel; k++)
-                        {
-                            int oti = outStart + k;
-                            if ((uint)oti < (uint)outT) output[oc * outT + oti] += weight[wBase + k] * inputVal;
-                        }
-                    }
+                    int shift = k * dilation - pad, first = Math.Max(from, -shift), end = Math.Min(to, t - shift);
+                    if (first >= end) continue;
+                    var part = target[(first - from)..(end - from)];
+                    TensorPrimitives.MultiplyAdd(row[(first + shift)..(end + shift)], weight[c * kernel + k], part, part);
                 }
             }
         });
-        return output;
+    }
+
+    /// <summary>
+    /// One matrix product gives every input time its <c>kernel</c> output samples in every output channel; a second pass adds the overlapping
+    /// pieces into place. The loop above does the same multiplications a handful of samples at a time, once per pair of channels.
+    /// </summary>
+    private static unsafe void ConvTranspose1dGemm(float[] x, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int stride, int skip, int outT, float[] output)
+    {
+        const int nr = PackedSgemmF32.Nr;
+        int cols = outCh * kernel;
+        int rows = Math.Clamp(65536 / cols, 6, 48); // a block's results stay in the cache
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        nint packed = (nint)NativeMemory.AlignedAlloc((nuint)(PackedSgemmF32.PackedFloats(cols, inCh) * sizeof(float)), 64);
+        float[] pieces = pool.Rent(checked(t * cols));
+        try
+        {
+            Parallel.For(0, (cols + nr - 1) / nr, p =>
+            {
+                var panel = new Span<float>((float*)packed + (long)p * inCh * nr, inCh * nr);
+                int valid = Math.Min(nr, cols - p * nr);
+                if (valid < nr) panel.Clear();
+                for (int ic = 0; ic < inCh; ic++)
+                    weight.AsSpan(ic * cols + p * nr, valid).CopyTo(panel[(ic * nr)..]);
+            });
+            Parallel.For(0, (t + rows - 1) / rows, b =>
+            {
+                int t0 = b * rows, m = Math.Min(t, t0 + rows) - t0;
+                float[] byTime = pool.Rent(m * inCh);
+                for (int ic = 0; ic < inCh; ic++)
+                    for (int r = 0, src = ic * t + t0; r < m; r++) byTime[r * inCh + ic] = x[src + r];
+                fixed (float* pY = &pieces[t0 * cols], pX = byTime)
+                    PackedSgemmF32.GemmSerial(pY, pX, (float*)packed, null, m, cols, inCh);
+                pool.Return(byTime);
+            });
+            Parallel.For(0, outCh, oc =>
+            {
+                var row = output.AsSpan(oc * outT, outT);
+                row.Fill(bias is null ? 0f : bias[oc]);
+                for (int ti = 0; ti < t; ti++) AddTaps(row, pieces.AsSpan(ti * cols + oc * kernel, kernel), 1f, ti * stride - skip);
+            });
+        }
+        finally
+        {
+            NativeMemory.AlignedFree((void*)packed);
+            pool.Return(pieces);
+        }
+    }
+
+    /// <summary>row[at + k] += taps[k] * scale, for the taps that land inside the row.</summary>
+    private static void AddTaps(Span<float> row, ReadOnlySpan<float> taps, float scale, int at)
+    {
+        int from = Math.Max(0, -at), to = Math.Min(taps.Length, row.Length - at);
+        if (from >= to) return;
+        var target = row.Slice(at + from, to - from);
+        if (scale == 1f) TensorPrimitives.Add(target, taps[from..to], target);
+        else TensorPrimitives.MultiplyAdd(taps[from..to], scale, target, target);
     }
 }

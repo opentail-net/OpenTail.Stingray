@@ -494,43 +494,6 @@ public static class RvcSynthesizerEncoder
         return output;
     }
 
-    /// <summary>Real PyTorch ConvTranspose1d(stride,kernel,pad=0) followed by trimming `padding`
-    /// samples off each end -- matches the reference's `conv_transpose1d_pytorch_padding` exactly
-    /// (compute the untrimmed transpose-conv, then slice `[padding, padding+trimmedLen)`).</summary>
-    private static (float[] Output, int OutLen) ConvTranspose1dPyTorch(float[] x, int inCh, int inLen, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding)
-    {
-        // GEMM + overlap-add (2026-09-25; was a scalar loop per output channel): Y[t, oc*K + k] = sum_ic x[ic, t] *
-        // W[ic, oc, k] as one packed GEMM over all input frames, then raw[oc][stride*t + k] += Y[t, oc*K + k].
-        int rawLen = (inLen - 1) * stride + kernel;
-        int trimmedLen = rawLen - 2 * padding;
-        int cols = outCh * kernel;
-        var wT = s_convTWeights.GetValue(weight, w =>
-        {
-            var t = new float[cols * inCh];
-            for (int ic = 0; ic < inCh; ic++)
-                for (int j = 0; j < cols; j++) t[j * inCh + ic] = w[ic * cols + j];
-            return t;
-        });
-        var xT = new float[inLen * inCh];
-        Parallel.For(0, inLen, it => { for (int ic = 0; ic < inCh; ic++) xT[it * inCh + ic] = x[ic * inLen + it]; });
-        var y = new float[(long)inLen * cols];
-        DenseKernels.LinearBatchedNoBias(xT, wT, y, inLen, inCh, cols);
-
-        var output = new float[outCh * trimmedLen];
-        Parallel.For(0, outCh, () => new float[rawLen], (oc, _, raw) =>
-        {
-            Array.Fill(raw, bias[oc]);
-            for (int it = 0; it < inLen; it++)
-            {
-                var src = y.AsSpan(it * cols + oc * kernel, kernel);
-                var dst = raw.AsSpan(stride * it, kernel);
-                System.Numerics.Tensors.TensorPrimitives.Add(dst, src, dst);
-            }
-            Array.Copy(raw, padding, output, oc * trimmedLen, trimmedLen);
-            return raw;
-        }, static _ => { });
-        return (output, trimmedLen);
-    }
-
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<float[], float[]> s_convTWeights = new();
+    private static (float[] Output, int OutLen) ConvTranspose1dPyTorch(float[] x, int inCh, int inLen, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding) =>
+        (HifiGanKernels.ConvTranspose1dCropped(x, inCh, inLen, weight, bias, outCh, kernel, stride, padding), (inLen - 1) * stride + kernel - 2 * padding);
 }

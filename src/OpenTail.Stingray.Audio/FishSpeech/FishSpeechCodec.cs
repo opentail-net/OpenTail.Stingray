@@ -96,22 +96,7 @@ public static class FishSpeechCodec
     private static float[] DepthwiseConv1d(float[] x, int channels, int t, float[] weight, float[] bias, int kernel, int causalPadLeft)
     {
         var output = new float[x.Length];
-        Parallel.For(0, channels, c =>
-        {
-            float b = bias[c];
-            int wBase = c * kernel;
-            int xBase = c * t;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float sum = b;
-                for (int k = 0; k < kernel; k++)
-                {
-                    int src = ti - causalPadLeft + k;
-                    if ((uint)src < (uint)t) sum += x[xBase + src] * weight[wBase + k];
-                }
-                output[xBase + ti] = sum;
-            }
-        });
+        HifiGanKernels.DepthwiseConv1dPadded(x, channels, t, weight, bias, kernel, dilation: 1, causalPadLeft, output);
         return output;
     }
 
@@ -131,123 +116,8 @@ public static class FishSpeechCodec
     /// oracle producing an unexpectedly short PCM length (1024 instead of the expected 4096 for
     /// a 2-timestep input) before any cosine-similarity check was even needed.</para>
     /// </summary>
-    private static unsafe float[] CausalConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride)
-    {
-        int rawT = (t - 1) * stride + kernel; // padding=0 in the underlying nn.ConvTranspose1d
-        float[] raw = ArrayPool<float>.Shared.Rent(outCh * rawT);
-        try
-        {
-            Array.Clear(raw, 0, outCh * rawT);
-
-            fixed (float* rawPtr = raw, weightPtr = weight, xPtr = x, biasPtr = bias)
-            {
-                var rawPtrLocal = rawPtr;
-                var weightPtrLocal = weightPtr;
-                var xPtrLocal = xPtr;
-                var biasPtrLocal = biasPtr;
-
-                Parallel.For(0, outCh, oc =>
-                {
-                    float b = biasPtrLocal[oc];
-                    int dstBase = oc * rawT;
-                    float* dst = rawPtrLocal + dstBase;
-                    for (int i = 0; i < rawT; i++) dst[i] = b;
-
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        float* srcRow = xPtrLocal + ic * t;
-                        float* w = weightPtrLocal + (ic * outCh + oc) * kernel;
-
-                        switch (kernel)
-                        {
-                            case 2:
-                                float w0 = w[0], w1 = w[1];
-                                for (int ti = 0; ti < t; ti++)
-                                {
-                                    float v = srcRow[ti];
-                                    if (v == 0f) continue;
-                                    float* r = dst + ti * stride;
-                                    r[0] += v * w0;
-                                    r[1] += v * w1;
-                                }
-                                break;
-                            case 4:
-                                float k0 = w[0], k1 = w[1], k2 = w[2], k3 = w[3];
-                                for (int ti = 0; ti < t; ti++)
-                                {
-                                    float v = srcRow[ti];
-                                    if (v == 0f) continue;
-                                    float* r = dst + ti * stride;
-                                    r[0] += v * k0;
-                                    r[1] += v * k1;
-                                    r[2] += v * k2;
-                                    r[3] += v * k3;
-                                }
-                                break;
-                            case 8:
-                                var wVec8 = *(System.Runtime.Intrinsics.Vector256<float>*)w;
-                                for (int ti = 0; ti < t; ti++)
-                                {
-                                    float v = srcRow[ti];
-                                    if (v == 0f) continue;
-                                    float* r = dst + ti * stride;
-                                    var rVec = *(System.Runtime.Intrinsics.Vector256<float>*)r;
-                                    var vVec = System.Runtime.Intrinsics.Vector256.Create(v);
-                                    *(System.Runtime.Intrinsics.Vector256<float>*)r = System.Runtime.Intrinsics.X86.Fma.IsSupported
-                                        ? System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(vVec, wVec8, rVec)
-                                        : (vVec * wVec8 + rVec);
-                                }
-                                break;
-                            case 16:
-                                var w0_8 = *(System.Runtime.Intrinsics.Vector256<float>*)w;
-                                var w1_8 = *(System.Runtime.Intrinsics.Vector256<float>*)(w + 8);
-                                for (int ti = 0; ti < t; ti++)
-                                {
-                                    float v = srcRow[ti];
-                                    if (v == 0f) continue;
-                                    float* r = dst + ti * stride;
-                                    var vVec = System.Runtime.Intrinsics.Vector256.Create(v);
-                                    var r0 = *(System.Runtime.Intrinsics.Vector256<float>*)r;
-                                    var r1 = *(System.Runtime.Intrinsics.Vector256<float>*)(r + 8);
-                                    if (System.Runtime.Intrinsics.X86.Fma.IsSupported)
-                                    {
-                                        *(System.Runtime.Intrinsics.Vector256<float>*)r = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(vVec, w0_8, r0);
-                                        *(System.Runtime.Intrinsics.Vector256<float>*)(r + 8) = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(vVec, w1_8, r1);
-                                    }
-                                    else
-                                    {
-                                        *(System.Runtime.Intrinsics.Vector256<float>*)r = vVec * w0_8 + r0;
-                                        *(System.Runtime.Intrinsics.Vector256<float>*)(r + 8) = vVec * w1_8 + r1;
-                                    }
-                                }
-                                break;
-                            default:
-                                for (int ti = 0; ti < t; ti++)
-                                {
-                                    float v = srcRow[ti];
-                                    if (v == 0f) continue;
-                                    float* r = dst + ti * stride;
-                                    for (int k = 0; k < kernel; k++)
-                                        r[k] += v * w[k];
-                                }
-                                break;
-                        }
-                    }
-                });
-            }
-
-            int cropRight = kernel - stride; // real `pad = kernel_size - stride`, padding_left=0
-            int outT = rawT - cropRight;
-            var output = new float[outCh * outT];
-            for (int oc = 0; oc < outCh; oc++)
-                Array.Copy(raw, oc * rawT, output, oc * outT, outT);
-            return output;
-        }
-        finally
-        {
-            ArrayPool<float>.Shared.Return(raw);
-        }
-    }
+    private static float[] CausalConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride) =>
+        HifiGanKernels.ConvTranspose1dWindow(x, inCh, t, weight, bias, outCh, kernel, stride, skip: 0, outT: t * stride);
 
     /// <summary>
     /// Real Snake activation, ported verbatim from `examples/s2.cpp/src/s2_codec.cpp`'s

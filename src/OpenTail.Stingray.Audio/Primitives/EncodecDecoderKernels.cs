@@ -179,43 +179,8 @@ public static class EncodecDecoderKernels
     }
 
     /// <summary>Real EnCodec `SConvTranspose1d`: raw (unpadded) ConvTranspose1d, then trim `kernel - stride` samples off the RIGHT only (`trim_right_ratio=1.0`) -- which always yields exactly `outT = t * stride`.</summary>
-    private static (float[] Data, int T) TrimmedConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride)
-    {
-        var raw = ConvTranspose1dNoPad(x, inCh, outCh, t, weight, bias, kernel, stride);
-        int outT = t * stride;
-        var trimmed = new float[outCh * outT];
-        for (int oc = 0; oc < outCh; oc++)
-            Array.Copy(raw, oc * ((t - 1) * stride + kernel), trimmed, oc * outT, outT);
-        return (trimmed, outT);
-    }
-
-    /// <summary>Real ConvTranspose1d with padding=0/output_padding=0 (PyTorch default), weight layout `[inCh, outCh, kernel]` flat row-major.</summary>
-    private static float[] ConvTranspose1dNoPad(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride)
-    {
-        int outT = (t - 1) * stride + kernel;
-        var output = new float[outCh * outT];
-        Parallel.For(0, outCh, oc =>
-        {
-            float b = bias[oc];
-            int dstBase = oc * outT;
-            for (int ti = 0; ti < outT; ti++) output[dstBase + ti] = b;
-
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int srcBase = ic * t;
-                int wBase = (ic * outCh + oc) * kernel;
-                for (int ti = 0; ti < t; ti++)
-                {
-                    float v = x[srcBase + ti];
-                    int outStart = ti * stride;
-                    var wSpan = weight.AsSpan(wBase, kernel);
-                    var dstSpan = output.AsSpan(dstBase + outStart, kernel);
-                    TensorPrimitives.MultiplyAdd(wSpan, v, dstSpan, dstSpan);
-                }
-            }
-        });
-        return output;
-    }
+    private static (float[] Data, int T) TrimmedConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride) =>
+        (HifiGanKernels.ConvTranspose1dWindow(x, inCh, t, weight, bias, outCh, kernel, stride, skip: 0, outT: t * stride), t * stride);
 
     /// <summary>
     /// Real FULL (non-depthwise) Conv1d through the shared kernel, symmetric padding or, when <paramref name="causal"/>, all of it on the left.

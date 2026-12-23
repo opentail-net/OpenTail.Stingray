@@ -571,34 +571,8 @@ public static class HiFTVocoderKernels
         return output;
     }
 
-    private static float[] ConvTranspose1d(float[] input, float[] weight, float[] bias, int inCh, int outCh, int inT, int kernel, int stride, int padding)
-    {
-        int outT = (inT - 1) * stride - 2 * padding + kernel;
-        var output = new float[outCh * outT];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-        {
-            float b = bias[oc];
-            int dstBase = oc * outT;
-            for (int ti = 0; ti < outT; ti++) output[dstBase + ti] = b;
-
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                int srcBase = ic * inT;
-                int wBase0 = (ic * outCh + oc) * kernel;
-                for (int ti = 0; ti < inT; ti++)
-                {
-                    float v = input[srcBase + ti];
-                    int outStart = ti * stride - padding;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int to = outStart + k;
-                        if ((uint)to < (uint)outT) output[dstBase + to] += v * weight[wBase0 + k];
-                    }
-                }
-            }
-        });
-        return output;
-    }
+    private static float[] ConvTranspose1d(float[] input, float[] weight, float[] bias, int inCh, int outCh, int inT, int kernel, int stride, int padding) =>
+        HifiGanKernels.ConvTranspose1dCropped(input, inCh, inT, weight, bias, outCh, kernel, stride, padding);
 
     private static float[] ReflectionPadLeft1(float[] input, int ch, int t)
     {
