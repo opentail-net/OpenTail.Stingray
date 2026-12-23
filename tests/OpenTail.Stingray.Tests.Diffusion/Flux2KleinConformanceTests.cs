@@ -29,6 +29,27 @@ public sealed class Flux2KleinConformanceTests
     }
 
     [Fact]
+    public void Klein9B_IsToldFromThe4BByItsBlocks()
+    {
+        Assert.Same(Flux2Params.Klein4B, Flux2Params.KleinOf(new NamesOnly("single_blocks.19.linear1.weight")));
+        var p = Flux2Params.KleinOf(new NamesOnly("single_blocks.20.linear1.weight"));
+        Assert.Same(Flux2Params.Klein9B, p);
+        Assert.Equal(128, p.HeadDim);
+        Assert.Equal(3 * 4096, p.ContextInDim);
+        Assert.Equal((8, 24), (p.DepthDoubleBlocks, p.DepthSingleBlocks));
+        Assert.False(p.GuidanceEmbed);
+    }
+
+    private sealed class NamesOnly(string name) : OpenTail.Stingray.Core.IWeightLoader
+    {
+        public bool Contains(string n) => n == name;
+        public float[] ReadF32(string n) => throw new NotSupportedException();
+        public bool TryGetRaw(string n, out nint data, out long bytes, out OpenTail.Stingray.Core.DType type, out int rows, out int cols) =>
+            throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    [Fact]
     public void Klein4B_IsNotTheDevLayout()
     {
         // The dev preset is 6144 wide with 48 heads and guidance on; Klein must differ in each of those.

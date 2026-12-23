@@ -155,20 +155,62 @@ public sealed class Flux2Pipeline : IDisposable
     }
 
     /// <summary>
-    /// Loads a real FLUX.2 Klein 4B pipeline: the DiT from the root single-file checkpoint (BFL tensor names, BF16,
-    /// read by <see cref="Flux2DiT"/> with <see cref="Flux2Params.Klein4B"/>), the Qwen3-4B text encoder from the
-    /// repository's <c>text_encoder/</c> and <c>tokenizer/</c> folders, and the VAE (same tensor names and shapes as
-    /// the FLUX.2 VAE, stored as BF16). Klein is step-distilled, so Generate runs one transformer pass per step.
+    /// Loads a FLUX.2 Klein pipeline, 4B or 9B by what the weights are: the DiT from a single file with BFL tensor names
+    /// (safetensors or GGUF), the Qwen3 text encoder (see <see cref="Flux2KleinTextEncoder"/>), and the FLUX.2 VAE.
+    /// Klein is step-distilled, so Generate runs one transformer pass per step. <see cref="KleinParts"/> finds the other files.
     /// </summary>
     public static Flux2Pipeline LoadKlein(
-        string ditSafetensorsPath, string textEncoderDir, string tokenizerDir, string vaePath,
+        string ditPath, string textEncoder, string tokenizerDir, string vaePath,
         IComputeBackend? ditBackend = null)
     {
-        var ditWeights = SafetensorsLoader.Open(ditSafetensorsPath);
-        var transformer = new Flux2DiT(ditWeights, Flux2Params.Klein4B);
-        var vaeWeights = SafetensorsLoader.Open(vaePath);
-        var encoder = new Flux2KleinTextEncoder(textEncoderDir, tokenizerDir);
-        return new Flux2Pipeline(transformer, ditWeights, vaeWeights, ditBackend, encoder);
+        IWeightLoader ditWeights = IsGguf(ditPath) ? GgufWeightLoader.Open(ditPath) : SafetensorsLoader.Open(ditPath);
+        Flux2KleinTextEncoder? encoder = null;
+        try
+        {
+            var transformer = new Flux2DiT(ditWeights, Flux2Params.KleinOf(ditWeights));
+            encoder = new Flux2KleinTextEncoder(textEncoder, tokenizerDir);
+            if (encoder.OutDim != transformer.Params.ContextInDim)
+                throw new ArgumentException($"This FLUX.2 Klein reads its prompt with a Qwen3 of width {transformer.Params.ContextInDim / 3} " +
+                    $"(2560 is Qwen3-4B, 4096 is Qwen3-8B), and {Path.GetFileName(textEncoder)} has {encoder.Hidden}.", nameof(textEncoder));
+            return new Flux2Pipeline(transformer, ditWeights, SafetensorsLoader.Open(vaePath), ditBackend, encoder);
+        }
+        catch
+        {
+            encoder?.Dispose();
+            ditWeights.Dispose();
+            throw;
+        }
+    }
+
+    private static bool IsGguf(string path) => path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a file name says Klein 9B. Loading goes by the weights; this is for messages and for finding the other files.</summary>
+    public static bool IsKlein9B(string modelPath) => Path.GetFileName(modelPath).Contains("9b", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The text encoder, tokenizer and VAE of a Klein checkpoint: the folders of its repository beside it, or a Qwen3 GGUF and
+    /// <c>flux2-vae.safetensors</c> beside it or one folder up. A null path is missing; an empty one is not needed.
+    /// </summary>
+    public static (string Needed, string? Path)[] KleinParts(string modelPath)
+    {
+        string dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(modelPath)) ?? ".";
+        string[] places = [dir, System.IO.Path.GetDirectoryName(dir) ?? dir];
+        string qwen = IsKlein9B(modelPath) ? "Qwen3-8B" : "Qwen3-4B";
+        string? Folder(string name, string holds)
+        {
+            string folder = System.IO.Path.Combine(dir, name);
+            return Directory.Exists(folder) && Directory.EnumerateFiles(folder, holds).Any() ? folder : null;
+        }
+        string? First(string pattern) => places.SelectMany(p => Directory.EnumerateFiles(p, pattern).Order(StringComparer.Ordinal)).FirstOrDefault();
+
+        string? encoder = Folder("text_encoder", "*.safetensors") ?? First(qwen + "*.gguf");
+        string vae = System.IO.Path.Combine(dir, "vae", "diffusion_pytorch_model.safetensors");
+        return
+        [
+            ($"text_encoder/ or {qwen}*.gguf", encoder),
+            ("tokenizer/", encoder is not null && IsGguf(encoder) ? "" : Folder("tokenizer", "*.json")),
+            ("vae/diffusion_pytorch_model.safetensors or flux2-vae.safetensors", File.Exists(vae) ? vae : First("flux2-vae.safetensors")),
+        ];
     }
 
     /// <summary>
@@ -247,7 +289,7 @@ public sealed class Flux2Pipeline : IDisposable
         float[] txtEmbeds;
         if (_kleinEncoder is not null)
         {
-            // FLUX.2 Klein: Qwen3-4B hidden states at layers 9, 18 and 27, all 512 positions (padding included),
+            // FLUX.2 Klein: Qwen3 hidden states at layers 9, 18 and 27, all 512 positions (padding included),
             // as the DiT consumes them (see Flux2KleinTextEncoder).
             // The last prompt's rows are kept: another seed of the same prompt then skips the encoder.
             if (_kleinPrompt != request.Prompt)

@@ -1,6 +1,6 @@
 namespace OpenTail.Stingray.Tests.Server.Fast;
 
-/// <summary>Which FLUX.2 files the server's image route takes: the distilled Klein 4B with its folders beside it, nothing else.</summary>
+/// <summary>Which FLUX.2 files the server's image route takes: the distilled Klein 4B and 9B with their folders or files beside them, nothing else.</summary>
 public sealed class ServerImageFlux2KleinTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("stingray-klein-test-").FullName;
@@ -84,15 +84,29 @@ public sealed class ServerImageFlux2KleinTests : IDisposable
         Assert.DoesNotContain("tokenizer/,", why);
     }
 
+    [Fact]
+    public void Klein9B_TakesAQwen3GgufAndTheVae_FromItsFolderOrOneUp()
+    {
+        string model = Write(100, "klein-9b", "flux-2-klein-9b-Q4_K_M.gguf");
+        Write(9, "Qwen3-4B-Q4_K_M.gguf");      // the 4B's text encoder is not the 9B's
+        using var generator = new ServerImageGenerator(model);
+        Assert.Equal("FLUX.2 Klein 9B", generator.FamilyName);
+        Assert.Contains("Qwen3-8B*.gguf", generator.Unsupported());
+
+        Write(40, "klein-9b", "Qwen3-8B-Q4_K_M.gguf");
+        Write(5, "flux2-vae.safetensors");
+        Assert.Null(generator.Unsupported());
+        Assert.Equal(145L, ServerImageGenerator.FootprintBytes(model));
+    }
+
     [Theory]
     [InlineData("flux2-dev-Q4_K_S.gguf")]
-    [InlineData("flux-2-klein-9b.safetensors")]
     [InlineData("flux-2-klein-base-4b.safetensors")]
-    [InlineData("flux-2-klein-4b-Q4_K_S.gguf")]
+    [InlineData("flux-2-klein-base-9b-Q4_K_M.gguf")]
     public void OtherFlux2Files_AreRefused(string name)
     {
         using var generator = new ServerImageGenerator(Write(1, name));
         Assert.Null(generator.FamilyName);
-        Assert.Contains("FLUX.2 Klein 4B", generator.Unsupported());
+        Assert.Contains("FLUX.2 Klein (4B and 9B)", generator.Unsupported());
     }
 }

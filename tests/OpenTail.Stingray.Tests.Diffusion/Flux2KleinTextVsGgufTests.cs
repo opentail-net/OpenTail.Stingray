@@ -72,6 +72,60 @@ public sealed class Flux2KleinTextVsGgufTests : HeavyTestBase
             Log($"[KleinVsGguf] tap {ti} (hidden_states {tapLayers[ti] + 1}): cosine {dot / (Math.Sqrt(nk) * Math.Sqrt(ng)):F6}, max abs diff {maxAbs:G4}, klein rms {Math.Sqrt(nk / (ids.Length * (double)Hidden)):F4}, gguf rms {Math.Sqrt(ng / (ids.Length * (double)Hidden)):F4}");
         }
     }
+
+    /// <summary>The same encoder reading a Qwen3-4B GGUF: same tokens, and all 512 rows of the three taps close to the safetensors ones.</summary>
+    [Theory]
+    [InlineData("Qwen3-4B-Q8_0.gguf", 0.999)]
+    [InlineData("Qwen3-4B-Q4_K_M.gguf", 0.98)]
+    public void Klein_TextEncoder_ReadsAGguf(string file, double least)
+    {
+        string? root = ModelLocator.FindDeep("flux-2-klein-4b.safetensors");
+        string? gguf = ModelLocator.FindDeep(file);
+        Assert.SkipUnless(root is not null && gguf is not null, $"FLUX.2 Klein folder or {file} not found in any _models folder");
+
+        string dir = Path.GetDirectoryName(root!)!;
+        using var full = new Flux2KleinTextEncoder(Path.Combine(dir, "text_encoder"), Path.Combine(dir, "tokenizer"));
+        using var packed = new Flux2KleinTextEncoder(gguf!, "");
+        Assert.Equal(full.Tokenize(Prompt), packed.Tokenize(Prompt));
+        Assert.Equal((full.Hidden, full.Layers, full.Intermediate, full.KvHeads), (packed.Hidden, packed.Layers, packed.Intermediate, packed.KvHeads));
+
+        float[] a = full.Encode(Prompt), b = packed.Encode(Prompt);
+        int real = full.Tokenize(Prompt).Length;
+        for (int tap = 0; tap < 3; tap++)
+        {
+            double worst = 1, sum = 0;
+            for (int t = 0; t < Flux2KleinTextEncoder.MaxSequenceLength; t++)
+            {
+                int at = (3 * t + tap) * full.Hidden;
+                double cosine = System.Numerics.Tensors.TensorPrimitives.CosineSimilarity(a.AsSpan(at, full.Hidden), b.AsSpan(at, full.Hidden));
+                sum += cosine;
+                if (t < real) worst = Math.Min(worst, cosine);
+            }
+            double mean = sum / Flux2KleinTextEncoder.MaxSequenceLength;
+            Log($"[KleinGguf] {file} tap {tap}: mean cosine {mean:F5}, worst prompt row {worst:F5}");
+            Assert.True(mean > least, $"tap {tap}: mean cosine {mean:F5}");
+        }
+    }
+
+    /// <summary>Klein 9B's encoder, Qwen3-8B from a GGUF, against the chat engine: the same most likely next token.</summary>
+    [Fact]
+    public void Klein9B_TextEncoder_NextTokenMatchesTheEngine()
+    {
+        string? gguf = ModelLocator.FindDeep("Qwen3-8B-Q4_K_M.gguf");
+        Assert.SkipUnless(gguf is not null, "Qwen3-8B-Q4_K_M.gguf not found in any _models folder");
+        using var enc = new Flux2KleinTextEncoder(gguf!, "");
+        Assert.Equal(Flux2Params.Klein9B.ContextInDim, enc.OutDim);
+        var ours = enc.PredictNextTokens(Prompt, 5);
+
+        using var model = GgufModel.Open(gguf!);
+        using var cpu = new CpuBackend();
+        using var fwd = new ForwardPass(model, cpu, ArchitectureModelResolver.ResolveHyperparams(model));
+        float[] logits = fwd.Prefill(enc.Tokenize(Prompt)).ToArray();
+        var engine = Enumerable.Range(0, logits.Length).OrderByDescending(v => logits[v]).Take(5).ToArray();
+        foreach (var k in ours) Log($"[Klein9BNext] encoder {k.Id} '{k.Text}' {k.Logit:F2}, engine {logits[k.Id]:F2}");
+        Assert.Equal(engine[0], ours[0].Id);
+    }
+
     // Full-depth check: the next-token logits after the prompt from the GGUF forward and from the Klein encoder's own forward.
     [Fact]
     public void Klein_TextEncoder_NextTokensMatchQwen3Gguf()

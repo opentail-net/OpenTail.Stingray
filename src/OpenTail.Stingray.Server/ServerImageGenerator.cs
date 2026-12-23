@@ -23,8 +23,9 @@ namespace OpenTail.Stingray.Server;
 /// <item><b>FLUX.1</b> (e.g. <c>flux1-schnell-Q4_K_S.gguf</c>): beside it <c>ae.safetensors</c>, <c>clip_l.safetensors</c>,
 /// <c>clip_tokenizer.json</c>, <c>t5xxl*.safetensors</c> and <c>tokenizer_2/tokenizer.json</c> (T5). Schnell 4 steps,
 /// dev 20 at guidance 3.5.</item>
-/// <item><b>FLUX.2 Klein 4B</b> (<c>flux-2-klein-4b.safetensors</c>, the distilled one): beside it the repository's <c>text_encoder/</c>,
-/// <c>tokenizer/</c> and <c>vae/</c> folders. 4 steps, no guidance.</item>
+/// <item><b>FLUX.2 Klein</b>, 4B or 9B (the distilled ones, safetensors or GGUF): beside it the repository's <c>text_encoder/</c>,
+/// <c>tokenizer/</c> and <c>vae/</c> folders, or a <c>Qwen3-4B*.gguf</c> (<c>Qwen3-8B*.gguf</c> for the 9B) and <c>flux2-vae.safetensors</c>,
+/// which may also be one folder up. 4 steps, no guidance.</item>
 /// <item><b>Stable Diffusion 3.5</b> (e.g. <c>sd3.5_medium-Q4_K_M.gguf</c>): <c>clip_tokenizer.json</c> beside it, and the repository's
 /// <c>text_encoder/</c>, <c>text_encoder_2/</c> and <c>vae/</c> folders beside it or in <c>sd35-medium-aux/</c>. T5 is used when
 /// <c>t5xxl*.safetensors</c> and <c>tokenizer_2/tokenizer.json</c> are there too. 20 steps at guidance 4.5; turbo 4 steps, no guidance.</item>
@@ -104,7 +105,7 @@ public sealed class ServerImageGenerator : IDisposable
     }
 
     /// <summary>The checkpoint's family name, or null when none is configured or it is not recognised.</summary>
-    public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", Family.Flux2Klein => "FLUX.2 Klein 4B", Family.Sd3 => "Stable Diffusion 3.5", _ => null };
+    public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", Family.Flux2Klein => Flux2Pipeline.IsKlein9B(_modelPath!) ? "FLUX.2 Klein 9B" : "FLUX.2 Klein 4B", Family.Sd3 => "Stable Diffusion 3.5", _ => null };
 
     /// <summary>Null when the configured checkpoint, and every file it needs beside it, are present; otherwise why not.</summary>
     public string? Unsupported()
@@ -114,7 +115,7 @@ public sealed class ServerImageGenerator : IDisposable
         if (!File.Exists(_modelPath)) return $"The image model '{_modelPath}' does not exist.";
         var family = FamilyOf(_modelPath);
         if (family == Family.None)
-            return "The server's image route runs SDXL-family, Stable Diffusion 3.5, Z-Image Turbo, FLUX.1 and FLUX.2 Klein 4B checkpoints (FLUX.2 dev, Qwen-Image and "
+            return "The server's image route runs SDXL-family, Stable Diffusion 3.5, Z-Image Turbo, FLUX.1 and FLUX.2 Klein (4B and 9B) checkpoints (FLUX.2 dev, Qwen-Image and "
                    + "video models run with `stingray image`).";
         var missing = Components(family, _modelPath).Where(c => c.Path is null).Select(c => c.Needed).ToList();
         return missing.Count == 0 ? null
@@ -235,7 +236,7 @@ public sealed class ServerImageGenerator : IDisposable
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
         var family = FamilyOf(_modelPath!);
         if (family is not (Family.Sdxl or Family.Flux2Klein))
-            throw new NotSupportedException("Image editing runs on SDXL-family and FLUX.2 Klein 4B checkpoints; the other families are not wired for it yet.");
+            throw new NotSupportedException("Image editing runs on SDXL-family and FLUX.2 Klein checkpoints; the other families are not wired for it yet.");
         if (rgb.Length != checked(width * height * 3))
             throw new ArgumentException($"The image bytes do not match {width}x{height} RGB.");
         float[] planar = ToPlanarRgb(rgb, width, height);
@@ -336,9 +337,8 @@ public sealed class ServerImageGenerator : IDisposable
         if (IsSdxlFamily(path)) return Family.Sdxl;
         if ((n.Contains("z_image") || n.Contains("z-image") || n.Contains("zimage")) && !n.Contains("abliterated")) return Family.ZImage;
         if (n.Contains("flux") && !n.Contains("flux2") && !n.Contains("flux.2") && !n.Contains("flux-2")) return Family.Flux1;
-        // The distilled 4B only: the 9B has other sizes, and the undistilled "base" needs guidance passes the pipeline does not run.
-        if (n.Contains("klein") && !n.Contains("9b") && !n.Contains("base") && path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase))
-            return Family.Flux2Klein;
+        // The undistilled "base" ones need guidance passes the pipeline does not run.
+        if (n.Contains("klein") && !n.Contains("base")) return Family.Flux2Klein;
         if (n.Contains("sd3") || n.Contains("sd-3") || n.Contains("sd_3")) return Family.Sd3;
         return Family.None;
     }
@@ -360,11 +360,6 @@ public sealed class ServerImageGenerator : IDisposable
             }
             return null;
         }
-        string? Folder(string name, string holds)
-        {
-            string folder = Path.Combine(dir, name);
-            return Directory.Exists(folder) && Directory.EnumerateFiles(folder, holds).Any() ? folder : null;
-        }
         string? Sd3Part(string folder, params string[] names) =>
             First([.. names.Select(n => Path.Combine(folder, n)), .. names.Select(n => Path.Combine("sd35-medium-aux", folder, n))]);
         return family switch
@@ -384,12 +379,7 @@ public sealed class ServerImageGenerator : IDisposable
                 ("t5xxl*.safetensors", First("t5xxl*.safetensors")),
                 ("tokenizer_2/tokenizer.json (T5)", First(Path.Combine("tokenizer_2", "tokenizer.json"))),
             ],
-            Family.Flux2Klein =>
-            [
-                ("text_encoder/ (Qwen3-4B)", Folder("text_encoder", "*.safetensors")),
-                ("tokenizer/", Folder("tokenizer", "*.json")),
-                ("vae/diffusion_pytorch_model.safetensors", First(Path.Combine("vae", "diffusion_pytorch_model.safetensors"))),
-            ],
+            Family.Flux2Klein => [.. Flux2Pipeline.KleinParts(modelPath)],
             Family.Sd3 =>
             [
                 ("text_encoder/model.safetensors (CLIP-L)", Sd3Part("text_encoder", "model.fp16.safetensors", "model.safetensors")),

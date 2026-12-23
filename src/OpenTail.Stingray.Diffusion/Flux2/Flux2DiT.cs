@@ -35,6 +35,8 @@ public sealed class Flux2DiT : IDisposable
     private float[]? _cachedTxt;
     private (float[] cos, float[] sin)? _cachedTxtRope;
 
+    private readonly bool _packedKlein;
+
     public Flux2Params Params => _p;
     public QuantizedWeightCache? WeightCache => _cache;
 
@@ -57,7 +59,9 @@ public sealed class Flux2DiT : IDisposable
         _weights = weights ?? throw new ArgumentNullException(nameof(weights));
         _p = @params ?? throw new ArgumentNullException(nameof(@params));
         _prefix = prefix;
-        _cache = new QuantizedWeightCache(weights, prefix);
+        // Klein from a GGUF multiplies the file's packed weights by FP32 activations and keeps no copies.
+        _packedKlein = !_p.GuidanceEmbed && weights.TryGetRaw(prefix + "single_blocks.0.linear1.weight", out _, out _, out _, out _, out _);
+        _cache = new QuantizedWeightCache(weights, prefix, _packedKlein ? 0 : null);
     }
 
     public void Dispose()
@@ -151,12 +155,12 @@ public sealed class Flux2DiT : IDisposable
         {
             if (!PerfTrace.Enabled)
             {
-                _cache.Linear(weightName, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim);
+                _cache.Linear(weightName, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim, allowQ8: !_packedKlein);
                 return result;
             }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            _cache.Linear(weightName, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim);
+            _cache.Linear(weightName, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim, allowQ8: !_packedKlein);
             sw.Stop();
             PerfTrace.MatmulTicks += sw.ElapsedTicks;
             return result;

@@ -68,5 +68,21 @@ public sealed record Flux2Params
         MlpRatio = 3.0f,
         GuidanceEmbed = false,
     };
+
+    /// <summary>FLUX.2 Klein 9B (distilled). Sizes from the tensors of flux-2-klein-9b (8 double and 24 single blocks, width 4096,
+    /// context 12288: three Qwen3-8B hidden layers of 4096). The rest is as in the 4B, and the tensor names are the same.</summary>
+    public static Flux2Params Klein9B { get; } = new()
+    {
+        HiddenSize = 4096,
+        NumHeads = 32,
+        DepthDoubleBlocks = 8,
+        DepthSingleBlocks = 24,
+        ContextInDim = 12288,
+        MlpRatio = 3.0f,
+        GuidanceEmbed = false,
+    };
+
+    /// <summary>Which Klein these weights are: the 4B stops at single block 19.</summary>
+    public static Flux2Params KleinOf(IWeightLoader weights) => weights.Contains("single_blocks.20.linear1.weight") ? Klein9B : Klein4B;
     public int HeadDim => HiddenSize / Math.Max(1, NumHeads);
 }
