@@ -154,22 +154,22 @@ Asked for by the owner on 2026-12-23: go with Q4_K_M, keep testing it with trick
 **How.** Our code on the graphics chip, 512x512, 8 steps, seed 42, the Q8_0 prompt reader. Each picture is looked at and gets a pass, a doubt or a fail; the owner's eye decides. Only the file size changes when a
 prompt is drawn again. Pictures that show something go to `docs/diffusion-samples/compare/`.
 
-| Name | Prompt | What must be right | Q4_K_M | Q5_K_S | Q8_0 |
+| Name | Prompt | What must be right | Q4_K_M | Q5_K_S | Larger |
 |---|---|---|---|---|---|
 | menu | a cafe chalkboard menu that reads TOMATO SOUP 4.50, FRESH BREAD 2.00, CLOSED ON MONDAY, neat white chalk handwriting | every letter and number | [pass](../../diffusion-samples/compare/hard-menu-qwen-image-2.1-q4_k_m.jpg) | | |
 | palm | an open left hand held up to the camera, palm facing the viewer, five fingers spread wide, plain grey background | five fingers, thumb on the correct side | [doubt](../../diffusion-samples/compare/hard-palm-qwen-image-2.1-q4_k_m.jpg): five good fingers, but it is a right hand | | |
 | scarves | a woman with a green hat and a red scarf shaking hands with a man with a blue hat and a yellow scarf, snowy street | four colours in the right places, two separate hands | [doubt](../../diffusion-samples/compare/hard-scarves-qwen-image-2.1-q4_k_m.jpg): all four colours right; they hold hands, and hers is mostly hidden | | |
 | chair | a white cat under a wooden chair, a black dog lying to the right of the chair, a yellow ball on the seat of the chair, empty room | three things, three places | [fail](../../diffusion-samples/compare/hard-chair-qwen-image-2.1-q4_k_m.jpg): the cat is on the chair, not under it; dog and ball are right | | |
-| apples | seven apples in a row on a white shelf, six red apples and one green apple in the middle | seven, the fourth one green | | | |
-| cartwheel | a gymnast in a tracksuit doing a cartwheel on a beach, full body, side view, arms and legs straight | two arms, two legs, a possible pose | | | |
-| bicycle | a man riding a bicycle, exact side view, both hands on the handlebar, both feet on the pedals, wheels with thin spokes | round wheels, a whole frame, hands and feet in place | | | |
-| friends | six friends laughing around a dinner table, all six faces clearly visible, candles, evening | six people, no melted faces | | | |
+| apples | seven apples in a row on a white shelf, six red apples and one green apple in the middle | seven, the fourth one green | [pass](../../diffusion-samples/compare/hard-apples-qwen-image-2.1-q4_k_m.jpg) | | |
+| cartwheel | a gymnast in a tracksuit doing a cartwheel on a beach, full body, side view, arms and legs straight | two arms, two legs, a possible pose | [fail](../../diffusion-samples/compare/hard-cartwheel-qwen-image-2.1-q4_k_m.jpg): she stands on her toes; no cartwheel | | |
+| bicycle | a man riding a bicycle, exact side view, both hands on the handlebar, both feet on the pedals, wheels with thin spokes | round wheels, a whole frame, hands and feet in place | [doubt](../../diffusion-samples/compare/hard-bicycle-qwen-image-2.1-q4_k_m.jpg): the bicycle is right, but it came as an ink drawing in black and white, and the far foot is almost hidden | | |
+| friends | six friends laughing around a dinner table, all six faces clearly visible, candles, evening | six people, no melted faces | [fail](../../diffusion-samples/compare/hard-friends-qwen-image-2.1-q4_k_m.jpg): six people, but the eyes of the woman on the right are smeared, and loose hair beside one man belongs to nobody | | |
 
-- [ ] H1. All eight with Q4_K_M; marks in the table.
-- [ ] H2. Each doubt or fail again with Q8_0, same seed. Right there: the smaller file is the likely cause. Wrong there too: it is probably the model, and a larger file does not help.
-- [ ] H3. Where Q8_0 was right: seed 43 with both files, because one picture can be luck. Then Q5_K_S and after it Q5_K_M, to find the smallest file that is right. (Q5_K_M needs more memory in our code: over a third of it is
-  unpacked.)
-- [ ] H3a. All prompts and the fisherman with Q5_K_S (asked for by the owner).
+- [x] H1. All eight with Q4_K_M, 2026-12-23: 2 pass, 3 doubts, 3 fails. About 160 s each with loading (156 to 163 s, one run each, PC in use), peak memory 8.3 GB.
+- [ ] H2. **One size up at a time (owner's rule, 2026-12-23):** a doubt or fail is drawn again by the next larger file, same prompt and seed, until it is right: Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q6_K_XL, Q8_0, F16. Wrong at every
+  size means it is the model, not the file. (Q5_K_M and larger need more memory in our code: Q6 and Q8 weights are unpacked.)
+- [ ] H3. Where a larger file was right: seed 43 with it and with the size below, because one picture can be luck.
+- [ ] H3a. All eight prompts, the fisherman and the pianist with Q5_K_S, to compare it with Q4_K_M side by side (owner).
 - [ ] H3b. Nails and other small detail, **in ordinary pictures: the prompt never asks for them, and should not have to (owner)**. The owner sees nails in the F16 fisherman and hardly in the Q4 one.
   [Enlarged](../../diffusion-samples/compare/hands-enlarged-qwen-image-2.1.jpg): F16 and Q8_0 by C++ show them faintly, Q4_K_M by C++ a little softer, Q4_K_M by our code hardly at all. The hands are posed differently, so this may
   be chance, or our code may lose fine detail. To tell: the fisherman and the pianist with Q8_0 and Q5_K_S by our code, and the pianist with Q4_K_M and Q8_0 by C++. Then the fisherman at 1024x1024, because at 512 a nail
