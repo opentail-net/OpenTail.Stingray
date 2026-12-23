@@ -270,7 +270,7 @@ public sealed unsafe class Granite4VisionEncoder
                 VisionOps.Attention(qBuf, kBuf, vBuf, numPatches, _heads, _headDim, normed);
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 VisionOps.LayerNorm(normed, numPatches, _embd, ln2W, ln2B, _eps);
@@ -280,7 +280,7 @@ public sealed unsafe class Granite4VisionEncoder
                 VisionOps.Gelu(ffnMid.AsSpan(0, numPatches * intermediate));
                 VisionOps.MatVecAny(ffnMid, blk.FfnDownW, ffnDownB, numPatches, intermediate, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
 
             // Real reference saves EVERY layer's residual-stream output (post attn+FFN,
@@ -460,7 +460,7 @@ public sealed unsafe class Granite4VisionEncoder
         fixed (float* ub = blk.FfnUpB, db = blk.FfnDownB)
         {
             VisionOps.MatVecAny(caOut, blk.FfnUpW, ub, nq, nEmbd, ffnDim, ffnMid);
-            for (int i = 0; i < ffnMid.Length; i++) ffnMid[i] = GeluErf(ffnMid[i]);
+            ErfGelu.InPlace(ffnMid);
             VisionOps.MatVecAny(ffnMid, blk.FfnDownW, db, nq, ffnDim, nEmbd, ffnOut);
         }
         for (int i = 0; i < ffnOut.Length; i++) ffnOut[i] += caOut[i];
@@ -541,59 +541,10 @@ public sealed unsafe class Granite4VisionEncoder
         return idx;
     }
 
-    /// <summary>Real erf-based GELU: 0.5*x*(1+erf(x/sqrt(2))), matching the reference's ggml_gelu_erf.</summary>
-    private static float GeluErf(float x) => 0.5f * x * (1.0f + Erf(x * 0.7071067811865476f));
-
-    // Abramowitz-Stegun 7.1.26 approximation, max error ~1.5e-7.
-    private static float Erf(float x)
-    {
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f;
-        const float a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float t = 1.0f / (1.0f + p * x);
-        float y = 1.0f - ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
-    }
-
     private void ExtractPatches(float* chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output);
     }
 }

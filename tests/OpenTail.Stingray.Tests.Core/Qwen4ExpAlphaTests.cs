@@ -829,6 +829,26 @@ public class Qwen4ExpAlphaTests
                     Assert.False(float.IsInfinity(logits[i]), $"Infinity at step {step} logit {i}");
                 }
             }
+
+            // A 3 x 2 picture between two texts: the whole picture at once gives what token by token gives.
+            float[] together = ReadPicture(tokenByToken: false), oneByOne = ReadPicture(tokenByToken: true);
+            Assert.Contains(together, v => v != 0f);
+            Assert.Equal(oneByOne, together);
+
+            float[] ReadPicture(bool tokenByToken)
+            {
+                forwardPass.ReadPicturesTokenByToken = tokenByToken;
+                var state = forwardPass.CreateSequenceState();
+                for (int i = 0; i < 3; i++) forwardPass.Forward(3 + i, i, state);
+                var soft = new float[6 * embedDim];
+                for (int i = 0; i < soft.Length; i++) soft[i] = MathF.Sin(i * 1.7f);
+                forwardPass.ForwardImageChunk(soft, [9, 9, 9, 9, 9, 9], [3, 3, 3, 3, 3, 3], [3, 3, 3, 4, 4, 4], [3, 4, 5, 3, 4, 5], state);
+                Assert.Equal(9, state.TokensProcessed);
+                // The next picture would pass the indexer's top-k, where a token no longer sees the whole picture. It is refused untouched.
+                Assert.Throws<NotSupportedException>(() =>
+                    forwardPass.ForwardImageChunk(soft, [9, 9, 9, 9, 9, 9], [7, 7, 7, 7, 7, 7], [7, 7, 7, 8, 8, 8], [7, 8, 9, 7, 8, 9], state));
+                return forwardPass.Forward(7, 6, state).ToArray();
+            }
         }
         finally
         {

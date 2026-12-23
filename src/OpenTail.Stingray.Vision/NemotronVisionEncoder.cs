@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -172,7 +171,7 @@ public sealed unsafe class NemotronVisionEncoder
                 VisionOps.Attention(qBuf, kBuf, vBuf, totalTokensIn, _heads, _headDim, normed);
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, totalTokensIn, _embd, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 VisionOps.LayerNorm(normed, totalTokensIn, _embd, ln2W, ln2B, _eps);
@@ -182,7 +181,7 @@ public sealed unsafe class NemotronVisionEncoder
                 VisionOps.QuickGelu(ffnMid.AsSpan(0, totalTokensIn * intermediate));
                 VisionOps.MatVecAny(ffnMid, blk.FfnDownW, ffnDownB, totalTokensIn, intermediate, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
@@ -243,8 +242,6 @@ public sealed unsafe class NemotronVisionEncoder
     private void ExtractPatchesWithRegisters(float* chw, int width, int height, int patchesX, int patchesY, int nRegisters, float[] output)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
         // Populate register tokens at the beginning
         if (_clsEmbdF32.Length > 0)
@@ -255,53 +252,7 @@ public sealed unsafe class NemotronVisionEncoder
             }
         }
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int tokenIdx = nRegisters + patchIdx;
-                int outOffset = tokenIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        // Real reference adds position embeddings ONLY to the patch tokens, BEFORE
-                        // concatenating the register tokens (nemotron-v2-vl.cpp: `inp = ggml_add(
-                        // ctx0, inp, model.position_embeddings)` runs while `inp` still holds only
-                        // the n_patches patch embeddings; `ggml_concat` with class_embedding happens
-                        // on the NEXT line). v.position_embd.weight's real shape [1280,1024,1] is
-                        // sized for exactly n_patches (1024 = 32x32 @ patch16/512px) with no room
-                        // for registers at all -- indexing by tokenIdx (which includes the register
-                        // offset) instead of patchIdx alone was the second half of the same
-                        // off-by-nRegisters bug that the nRegisters fix above didn't fully cover.
-                        if (_posEmbdF32.Length > 0)
-                        {
-                            sum += _posEmbdF32[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        // The positions cover the patches only: nemotron-v2-vl.cpp adds them before it puts the registers in front.
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, firstToken: nRegisters, positions: _posEmbdF32);
     }
 }

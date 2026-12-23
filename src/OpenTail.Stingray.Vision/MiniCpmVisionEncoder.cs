@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -199,7 +198,7 @@ public sealed unsafe class MiniCpmVisionEncoder
             {
                 // LayerNorm 1
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
-                ApplyLayerNorm(normed, numPatches, _embd, ln1W, ln1B);
+                VisionOps.LayerNorm(normed, numPatches, _embd, ln1W, ln1B, _eps);
 
                 // Self-Attention Q, K, V
                 if (blk.AttnQkvW.IsValid)
@@ -223,34 +222,30 @@ public sealed unsafe class MiniCpmVisionEncoder
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
                 // Residual 1
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 // LayerNorm 2 & FFN
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
-                ApplyLayerNorm(normed, numPatches, _embd, ln2W, ln2B);
+                VisionOps.LayerNorm(normed, numPatches, _embd, ln2W, ln2B, _eps);
 
                 int intermediate = blk.FfnIntermediate;
                 VisionOps.MatVecAny(normed, blk.FfnUpW, ffnUpB, numPatches, _embd, intermediate, ffnMid);
 
                 // GELU
                 int ffnLen = numPatches * intermediate;
-                for (int i = 0; i < ffnLen; i++)
-                {
-                    float x = ffnMid[i];
-                    ffnMid[i] = 0.5f * x * (1.0f + MathF.Tanh(MathF.Sqrt(2.0f / MathF.PI) * (x + 0.044715f * x * x * x)));
-                }
+                VisionOps.Gelu(ffnMid.AsSpan(0, ffnLen));
 
                 VisionOps.MatVecAny(ffnMid, blk.FfnDownW, ffnDownB, numPatches, intermediate, _embd, attnOut);
 
                 // Residual 2
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
         // Post-LN
         fixed (float* postLnW = _postLnW, postLnB = _postLnB)
         {
-            ApplyLayerNorm(hiddenStates, numPatches, _embd, postLnW, postLnB);
+            VisionOps.LayerNorm(hiddenStates, numPatches, _embd, postLnW, postLnB, _eps);
         }
 
         // 3. Resampler Projector: 2D Sinusoidal Cross-Attention
@@ -271,7 +266,7 @@ public sealed unsafe class MiniCpmVisionEncoder
             // V = KV_proj(vitEmbeddings)
             var vProj = new float[numPatches * resamplerDim];
             VisionOps.MatVecAny(vitEmbeddings, _resamplerKvProjW, null, numPatches, _embd, resamplerDim, vProj);
-            ApplyLayerNorm(vProj, numPatches, resamplerDim, resamplerLnKvW, resamplerLnKvB);
+            VisionOps.LayerNorm(vProj, numPatches, resamplerDim, resamplerLnKvW, resamplerLnKvB, _eps);
 
             // Learned Q
             var qLearned = new float[_queryCount * resamplerDim];
@@ -279,7 +274,7 @@ public sealed unsafe class MiniCpmVisionEncoder
             {
                 for (int i = 0; i < qLearned.Length; i++) qLearned[i] = _resamplerQuery[i];
             }
-            ApplyLayerNorm(qLearned, _queryCount, resamplerDim, resamplerLnQW, resamplerLnQB);
+            VisionOps.LayerNorm(qLearned, _queryCount, resamplerDim, resamplerLnQW, resamplerLnQB, _eps);
 
             // 2D Sinusoidal Position Embeddings added to K: K = V + pos_embed
             var kPos = new float[numPatches * resamplerDim];
@@ -300,7 +295,7 @@ public sealed unsafe class MiniCpmVisionEncoder
             int resHeadDim = resamplerDim / resHeads;
 
             var crossAttnOut = new float[_queryCount * resamplerDim];
-            ComputeCrossAttention(resamplerQ, resamplerK, resamplerV, _queryCount, numPatches, resHeads, resHeadDim, crossAttnOut);
+            PackedAttention.Run(resamplerQ, resamplerK, resamplerV, crossAttnOut, _queryCount, numPatches, resHeads, resHeadDim);
 
             var finalTokens = new float[_queryCount * _projDim];
             VisionOps.MatVecAny(crossAttnOut, _resamplerAttnOutW, resamplerAttnOutB, _queryCount, resamplerDim, resamplerDim, finalTokens);
@@ -320,127 +315,8 @@ public sealed unsafe class MiniCpmVisionEncoder
     private void ExtractPatches(ReadOnlySpan<float> chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize; // 14
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
-        for (int py = 0; py < patchesY; py++)
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        if (_posEmbdF32.Length > 0)
-                        {
-                            sum += _posEmbdF32[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        }
-    }
-
-    private void ApplyLayerNorm(float[] states, int nTokens, int dim, float* weights, float* bias)
-    {
-        for (int t = 0; t < nTokens; t++)
-        {
-            int off = t * dim;
-            float mean = 0f;
-            for (int d = 0; d < dim; d++) mean += states[off + d];
-            mean /= dim;
-
-            float var = 0f;
-            for (int d = 0; d < dim; d++)
-            {
-                float diff = states[off + d] - mean;
-                var += diff * diff;
-            }
-            float std = MathF.Sqrt(var / dim + _eps);
-
-            for (int d = 0; d < dim; d++)
-            {
-                float w = weights != null ? weights[d] : 1f;
-                float b = bias != null ? bias[d] : 0f;
-                states[off + d] = ((states[off + d] - mean) / std) * w + b;
-            }
-        }
-    }
-
-    // Real scaled dot-product cross-attention: nQueries learned queries attend over nKeys
-    // image-patch keys/values. FIXED (was a stub that only copied q*scale, never reading k or v
-    // at all -- meaning the resampler's output was a fixed function of the checkpoint's learned
-    // query alone, identical regardless of image content; this exactly explains the real
-    // "two distinct images produce identical embeddings" failure this fix addresses).
-    private static void ComputeCrossAttention(float[] q, float[] k, float[] v, int nQueries, int nKeys, int heads, int headDim, float[] output)
-    {
-        float scale = 1.0f / MathF.Sqrt(headDim);
-        int embd = heads * headDim;
-
-        Parallel.For(0, heads, h =>
-        {
-            int headOff = h * headDim;
-            var scores = new float[nKeys];
-
-            for (int qi = 0; qi < nQueries; qi++)
-            {
-                int qOff = qi * embd + headOff;
-                var qSpan = new ReadOnlySpan<float>(q, qOff, headDim);
-
-                float maxScore = float.NegativeInfinity;
-                for (int ki = 0; ki < nKeys; ki++)
-                {
-                    int kOff = ki * embd + headOff;
-                    var kSpan = new ReadOnlySpan<float>(k, kOff, headDim);
-                    float s = 0f;
-                    for (int d = 0; d < headDim; d++) s += qSpan[d] * kSpan[d];
-                    s *= scale;
-                    scores[ki] = s;
-                    if (s > maxScore) maxScore = s;
-                }
-
-                float expSum = 0f;
-                for (int ki = 0; ki < nKeys; ki++)
-                {
-                    float e = MathF.Exp(scores[ki] - maxScore);
-                    scores[ki] = e;
-                    expSum += e;
-                }
-                float invSum = expSum > 0f ? 1.0f / expSum : 0f;
-
-                int outOff = qi * embd + headOff;
-                for (int d = 0; d < headDim; d++) output[outOff + d] = 0f;
-                for (int ki = 0; ki < nKeys; ki++)
-                {
-                    float p = scores[ki] * invSum;
-                    if (p == 0f) continue;
-                    int vOff = ki * embd + headOff;
-                    for (int d = 0; d < headDim; d++) output[outOff + d] += v[vOff + d] * p;
-                }
-            }
-        });
+        VisionOps.PatchEmbed(chw, width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, positions: _posEmbdF32);
     }
 
     private static void Add2dSinusoidalPositionEmbedding(float[] kPos, int patchesX, int patchesY, int dim)

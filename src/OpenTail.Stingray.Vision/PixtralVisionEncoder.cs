@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -146,7 +145,7 @@ public sealed unsafe class PixtralVisionEncoder
                 VisionOps.Attention(qBuf, kBuf, vBuf, tokenCount, _heads, _headDim, normed);
                 VisionOps.MatVecAny(normed, blk.AttnOutW, null, tokenCount, _embd, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 VisionOps.RmsNorm(normed, tokenCount, _embd, ln2W);
@@ -157,16 +156,11 @@ public sealed unsafe class PixtralVisionEncoder
 
                 // SwiGLU: silu(gate) * up
                 int ffnLen = tokenCount * ffnDim;
-                for (int i = 0; i < ffnLen; i++)
-                {
-                    float g = gateBuf[i];
-                    float silu = g / (1.0f + MathF.Exp(-g));
-                    gateBuf[i] = silu * upBuf[i];
-                }
+                VisionOps.SiluGate(gateBuf.AsSpan(0, ffnLen), upBuf, gateBuf);
 
                 VisionOps.MatVecAny(gateBuf, blk.FfnDownW, ffnDownB, tokenCount, ffnDim, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
@@ -201,40 +195,7 @@ public sealed unsafe class PixtralVisionEncoder
     private void ExtractPatches(float* chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output);
     }
 }

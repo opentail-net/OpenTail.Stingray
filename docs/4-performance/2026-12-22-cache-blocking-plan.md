@@ -74,6 +74,7 @@ products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now chec
   - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25, before the faster audio stages.
   - [x] RVC: 9.2-9.7 s to 7.5 s, level with audio.cpp (7.7 s); it was 19.8 s in September, and shared changes since then had already halved it.
   - [x] VITS voices (Piper, MeloTTS, MMS-TTS, RVC): their relative attention is on the shared one (2026-12-23): 1,400 frames 850-990 → 7-9 ms a call. Time small kernels with `DOTNET_TieredCompilation=0`: before .NET has optimised them, vector calls looked 10 times slower than they are.
+  - [x] Pictures for Qwen4 (2026-12-23): the model reads a picture's tokens together instead of one at a time (23.9 → 6.0 s for 256), the encoder takes 2.5 s instead of 7.0, and a picture already read is not read again (first word after 0.3 s instead of 30.2). Prompts with pictures now count the picture's tokens on the default engine too.
     Its Conv1d is now the shared one, and its 3x3 is that same Conv1d with the rows laid end to end. The sound differs by at most 0.00008.
   - [x] Whisper (2026-12-23): the encoder now takes 200 ms (tiny) to 6.0 s (large-v3), whisper.cpp 205 ms to 8.6 s. Writing a word is level, except on tiny (8 against 3 ms).
   - [ ] Voxtral: writing is 18-19 of its 30 s, one row at a time; about 1.2 times audio.cpp's time (2026-10-02).

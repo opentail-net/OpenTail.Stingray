@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -169,7 +168,7 @@ public sealed unsafe class PaddleOcrVisionEncoder
                 VisionOps.Attention(qBuf, kBuf, vBuf, numPatches, _heads, _headDim, normed);
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 VisionOps.LayerNorm(normed, numPatches, _embd, ln2W, ln2B, _eps);
@@ -179,7 +178,7 @@ public sealed unsafe class PaddleOcrVisionEncoder
                 VisionOps.Gelu(ffnMid.AsSpan(0, numPatches * intermediate));
                 VisionOps.MatVecAny(ffnMid, blk.FfnDownW, ffnDownB, numPatches, intermediate, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
@@ -232,49 +231,10 @@ public sealed unsafe class PaddleOcrVisionEncoder
     private void ExtractPatches(float* chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
         // llama.cpp paddleocr.cpp: the 27x27 learned table is resized to the patch grid
         // (resize_position_embeddings); it was indexed raw (and cut off at 729 patches) until 2026-09-27.
         float[] posEmbd = VisionOps.ResizePositionEmbeddings(_posEmbdF32, _embd, patchesX, patchesY);
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        if (posEmbd.Length > 0)
-                        {
-                            sum += posEmbd[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, positions: posEmbd);
     }
 }

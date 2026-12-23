@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -182,7 +181,7 @@ public sealed unsafe class CogVlmVisionEncoder
 
                 // Post-LN1
                 VisionOps.LayerNorm(attnOut, totalTokens, _embd, ln1W, ln1B, _eps);
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 // 2. FFN
                 int intermediate = blk.FfnIntermediate;
@@ -204,7 +203,7 @@ public sealed unsafe class CogVlmVisionEncoder
 
                 // Post-LN2
                 VisionOps.LayerNorm(attnOut, totalTokens, _embd, ln2W, ln2B, _eps);
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
@@ -255,41 +254,7 @@ public sealed unsafe class CogVlmVisionEncoder
     private void ExtractPatches(float* chw, int width, int height, int patchesX, int patchesY, float[] output, int tokenOffset)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = (tokenOffset + patchIdx) * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, firstToken: tokenOffset);
     }
 }

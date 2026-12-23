@@ -903,12 +903,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         int totalVDim = _numHeadsKv * _headDim;
 
         Span<float> qFull = _qFullScratch.AsSpan(0, totalQDim);
-        MatVec(layer.AttnQ!.Value, input, qFull);
+        Proj(layer.AttnQ!.Value, input, qFull);
         Qwen4ExpQsa.SplitAndNormQGated(qFull, AsFloatSpan(layer.AttnQNorm), qOut, gateOut, _numHeads, _headDim, _eps);
         Qwen4ExpRope.ApplyImRope(qOut, posT, posY, posX, _numHeads, _headDim, _hp.RopeDimensionSections, _ropeDim, _ropeTheta);
 
         Span<float> k = _kScratch.AsSpan(0, totalKDim);
-        MatVec(layer.AttnK!.Value, input, k);
+        Proj(layer.AttnK!.Value, input, k);
         var kNorm = AsFloatSpan(layer.AttnKNorm);
         if (!kNorm.IsEmpty)
         {
@@ -924,14 +924,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         Qwen4ExpRope.ApplyImRope(k, posT, posY, posX, _numHeadsKv, _headDim, _hp.RopeDimensionSections, _ropeDim, _ropeTheta);
 
         Span<float> v = _vScratch.AsSpan(0, totalVDim);
-        MatVec(layer.AttnV!.Value, input, v);
+        Proj(layer.AttnV!.Value, input, v);
         _seq.QsaKeyCache[layerIdx].Add(k.ToArray());
         _seq.QsaValCache[layerIdx].Add(v.ToArray());
 
         if (layer.IndexKProj != null)
         {
             Span<float> rawIdxK = stackalloc float[_indexerKeyLength];
-            MatVec(layer.IndexKProj.Value, input, rawIdxK);
+            Proj(layer.IndexKProj.Value, input, rawIdxK);
             _seq.QsaRawIndexKCache[layerIdx].Add(rawIdxK.ToArray());
 
             int rawCount = _seq.QsaRawIndexKCache[layerIdx].Count;
@@ -958,10 +958,6 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private void QsaAttendAll(int layerIdx, Qwen4ExpLayerTensors layer, ReadOnlySpan<float> q, ReadOnlySpan<float> gate, Span<float> output)
     {
         int numTokens = _seq.QsaKeyCache[layerIdx].Count;
-        if (layer.IndexQProj != null && _indexerTopK > 0 &&
-            _seq.QsaPooledKeys[layerIdx].Count > Math.Max(1, _indexerTopK / _indexerKPool))
-            throw new NotSupportedException(
-                "qwen4exp image chunk: the cache is longer than the indexer top-k, so the sparse selection is not supported on this path.");
 
         float invSqrtD = 1.0f / MathF.Sqrt(_headDim);
         Span<float> attnOut = _attnOutScratch;
@@ -2142,20 +2138,23 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         public (int Index, float Value)[]? Winners;         // only each row's greedy choice
     }
 
+    /// <summary>A chunk that is one picture: its embeddings and M-RoPE positions, a row per token.</summary>
+    private sealed record PictureInput(float[] Embeddings, int[] PosT, int[] PosY, int[] PosX);
+
     /// <summary>
     /// The trunk over <paramref name="n"/> tokens, one layer at a time, for one or more sequences. Weights are read once for all
     /// tokens; recurrence, attention, PLE and rollback copies belong to a segment's own sequence, so each sequence gets exactly what
     /// a chunk of its own would give it. The residuals after the last layer are left in <see cref="_lmRes"/>. The MTP history is the
     /// caller's job.
     /// </summary>
-    private void RunChunk(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments)
+    private void RunChunk(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments, PictureInput? picture = null)
     {
         var bound = _seq;
-        try { RunChunkCore(tokens, offset, n, segments); }
+        try { RunChunkCore(tokens, offset, n, segments, picture); }
         finally { _seq = bound; }
     }
 
-    private void RunChunkCore(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments)
+    private void RunChunkCore(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments, PictureInput? picture)
     {
         int E = _embedDim, H = _hcDim;
         EnsureLm(ref _lmRes, n * H); EnsureLm(ref _lmEmb, n * E); EnsureLm(ref _lmMixed, n * E); EnsureLm(ref _lmInj, n * _hc);
@@ -2170,7 +2169,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         for (int t = 0; t < n; t++)
         {
             var e = emb.AsSpan(t * E, E);
-            EmbedToken(tokens[offset + t], e);
+            if (picture is null) EmbedToken(tokens[offset + t], e);
+            else picture.Embeddings.AsSpan(t * E, E).CopyTo(e);
             for (int c = 0; c < _hc; c++) e.CopyTo(res.AsSpan(t * H + c * E, E));
         }
 
@@ -2247,7 +2247,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             }
             else if (layer.AttnQ != null && layer.AttnK != null && layer.AttnV != null)
             {
-                Pre(layer.AttnQ); Pre(layer.AttnK); Pre(layer.AttnV); Pre(layer.IndexKProj); Pre(layer.IndexQProj);
+                Pre(layer.AttnQ); Pre(layer.AttnK); Pre(layer.AttnV); Pre(layer.IndexKProj);
+                if (picture is null) Pre(layer.IndexQProj);
             }
 
             Prof.Add(Prof.LmProj, ref st);
@@ -2261,7 +2262,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             _preProj = pre;
             _deferIn = new Dictionary<nint, float[]>();
             _deferUsed = new bool[n];
-            var qsaDefer = QsaChunk ? new QsaDeferred(n) : null;
+            var qsaDefer = QsaChunk || picture != null ? new QsaDeferred(n) : null;
             _qsaDefer = qsaDefer;
             try
             {
@@ -2271,6 +2272,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     for (int i = 0; i < segment.Count; i++)
                     {
                         int t = _preT = segment.Row + i;
+                        if (picture != null)
+                        {
+                            qsaDefer!.Q[t] = new float[_numHeads * _headDim];
+                            qsaDefer.Gate[t] = new float[_numHeads * _headDim];
+                            QsaAppend(il, layer, mixed.AsSpan(t * E, E), picture.PosT[t], picture.PosY[t], picture.PosX[t], qsaDefer.Q[t], qsaDefer.Gate[t]);
+                            continue;
+                        }
                         ExecuteQsaMixer(il, layer, mixed.AsSpan(t * E, E), segment.Position + i, block.AsSpan(t * E, E));
                     }
                 }
@@ -2279,6 +2287,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             {
                 _preProj = null;
                 _qsaDefer = null;
+            }
+            if (picture != null)
+            {
+                // Every token of a picture attends to all of it, and to everything before it.
+                Array.Fill(qsaDefer!.Count, _seq.QsaKeyCache[il].Count);
             }
             if (qsaDefer != null && layer.AttnOut is { } aOut && qsaDefer.Q[0] != null)
             {
@@ -3420,6 +3433,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         public static float* Ptr(float[] pinned) => (float*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(pinned));
     }
 
+    /// <summary>Tests only: reads pictures one token at a time, the route the chunk is compared with.</summary>
+    internal bool ReadPicturesTokenByToken { get; set; }
+
     private void TruncateHistory(int position)
     {
         int count = position - _historyStart;
@@ -3439,7 +3455,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// layer, so the attention inside the image is non-causal. <paramref name="placeholderTokens"/> are the image placeholder
     /// ids (used by the PLE token path); (<paramref name="posT"/>, <paramref name="posY"/>, <paramref name="posX"/>) are the M-RoPE
     /// positions per token. Afterwards the sequence holds the image and <see cref="Forward(int, int, Qwen4ExpSequenceState)"/>
-    /// continues the text.
+    /// continues the text. All tokens go through a layer together, as a text chunk's do (<see cref="RunChunk"/>); the
+    /// token-by-token route below is for the debug switches, and is what the tests compare with.
     /// </summary>
     public void ForwardImageChunk(
         ReadOnlySpan<float> embeddings, ReadOnlySpan<int> placeholderTokens,
@@ -3452,8 +3469,17 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (embeddings.Length != n * _embedDim || posT.Length != n || posY.Length != n || posX.Length != n)
             throw new ArgumentException("image chunk: embeddings and positions must have one entry per token.");
 
+        // Checked before anything is read, so that a refused picture leaves the sequence as it was.
         int pleLayers = 0;
-        for (int il = 0; il < _numLayers; il++) if (_tensors.Layers[il].IsPle) pleLayers++;
+        for (int il = 0; il < _numLayers; il++)
+        {
+            var layer = _tensors.Layers[il];
+            if (layer.IsPle) pleLayers++;
+            if (!layer.IsRecurrent && layer.IndexQProj != null && layer.IndexKProj != null && _indexerTopK > 0
+                && (sequence.QsaRawIndexKCache[il].Count + n) / _indexerKPool > Math.Max(1, _indexerTopK / _indexerKPool))
+                throw new NotSupportedException(
+                    "qwen4exp image chunk: the cache is longer than the indexer top-k, so the sparse selection is not supported on this path.");
+        }
         if (pleLayers > 1)
             throw new NotSupportedException("qwen4exp image chunk: more than one PLE layer needs token-major ordering (not implemented).");
 
@@ -3461,6 +3487,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         _seq = sequence;
         try
         {
+            if (!ReadPicturesTokenByToken && CanPrefillLayerMajor(n))
+            {
+                RunChunk(placeholderTokens.ToArray(), 0, n, [new ChunkSegment { State = sequence, Position = posT[0], Count = n }],
+                    new PictureInput(embeddings.ToArray(), posT.ToArray(), posY.ToArray(), posX.ToArray()));
+                _lmRes.AsSpan((n - 1) * _hcDim, _hcDim).CopyTo(_resHc);
+                return;
+            }
+
             int hcDim = _hcDim;
             int embd = _embedDim;
             int qDim = _numHeads * _headDim;

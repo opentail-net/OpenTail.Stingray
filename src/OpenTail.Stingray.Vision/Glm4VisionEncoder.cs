@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -162,16 +161,13 @@ public sealed unsafe class Glm4VisionEncoder
 
         if (_normEmbdW != null)
         {
-            fixed (float* normEmbdW = _normEmbdW) ApplyRmsNorm(hiddenStates, numPatches, _embd, normEmbdW);
+            fixed (float* normEmbdW = _normEmbdW) VisionOps.RmsNorm(hiddenStates, numPatches, _embd, normEmbdW, _eps);
         }
 
         if (_posEmbdF32.Length > 0)
         {
-            for (int p = 0; p < numPatches; p++)
-            {
-                int off = p * _embd;
-                for (int d = 0; d < _embd; d++) hiddenStates[off + d] += _posEmbdF32[off + d];
-            }
+            // Until 2026-12-23 the table was added by raw index: wrong for every grid but the stored one, and past its end for larger ones.
+            TensorPrimitives.Add(hiddenStates, VisionOps.ResizePositionEmbeddingsBicubic(_posEmbdF32, _embd, patchesX, patchesY), hiddenStates);
         }
 
         // 2. ViT Transformer Blocks
@@ -200,7 +196,7 @@ public sealed unsafe class Glm4VisionEncoder
             {
                 // RMSNorm 1
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
-                ApplyRmsNorm(normed, numPatches, _embd, ln1W);
+                VisionOps.RmsNorm(normed, numPatches, _embd, ln1W, _eps);
 
                 // Fused QKV Linear Projection (real tensor: v.blk.N.attn_qkv.weight, out=3*embd),
                 // then split into per-head-contiguous Q/K/V exactly as ggml_view_4d's three offset
@@ -223,34 +219,29 @@ public sealed unsafe class Glm4VisionEncoder
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
                 // Residual 1
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 // RMSNorm 2 & SwiGLU FFN
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
-                ApplyRmsNorm(normed, numPatches, _embd, ln2W);
+                VisionOps.RmsNorm(normed, numPatches, _embd, ln2W, _eps);
 
                 int ffnDim = blk.FfnIntermediate;
                 VisionOps.MatVecAny(normed, blk.FfnGateW, ffnGateB, numPatches, _embd, ffnDim, gateBuf);
                 VisionOps.MatVecAny(normed, blk.FfnUpW, ffnUpB, numPatches, _embd, ffnDim, upBuf);
 
                 int ffnLen = numPatches * ffnDim;
-                for (int i = 0; i < ffnLen; i++)
-                {
-                    float g = gateBuf[i];
-                    float silu = g / (1.0f + MathF.Exp(-g));
-                    gateBuf[i] = silu * upBuf[i];
-                }
+                VisionOps.SiluGate(gateBuf.AsSpan(0, ffnLen), upBuf, gateBuf);
 
                 VisionOps.MatVecAny(gateBuf, blk.FfnDownW, ffnDownB, numPatches, ffnDim, _embd, attnOut);
 
                 // Residual 2
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
         if (_postLnW != null)
         {
-            fixed (float* postLnW = _postLnW) ApplyRmsNorm(hiddenStates, numPatches, _embd, postLnW);
+            fixed (float* postLnW = _postLnW) VisionOps.RmsNorm(hiddenStates, numPatches, _embd, postLnW, _eps);
         }
 
         // 3. Patch Merger: real strided Conv2D (kernel=stride=mergeFactor, embd -> mm.patch_merger's
@@ -291,10 +282,10 @@ public sealed unsafe class Glm4VisionEncoder
         {
             fixed (float* w = _mmPostNormW, b = _mmPostNormB)
             {
-                ApplyLayerNorm(afterFc, tokenCount, _projDim, w, b, 1e-5f);
+                VisionOps.LayerNorm(afterFc, tokenCount, _projDim, w, b, 1e-5f);
             }
         }
-        for (int i = 0; i < afterFc.Length; i++) afterFc[i] = GeluErfScalar(afterFc[i]);
+        ErfGelu.InPlace(afterFc);
 
         if (!_mmGateW.IsValid || !_mmUpW.IsValid || !_mmDownW.IsValid || _mmFfnDim == 0)
         {
@@ -308,61 +299,11 @@ public sealed unsafe class Glm4VisionEncoder
         {
             VisionOps.MatVecAny(afterFc, _mmGateW, gateB, tokenCount, _projDim, _mmFfnDim, gate);
             VisionOps.MatVecAny(afterFc, _mmUpW, upB, tokenCount, _projDim, _mmFfnDim, up);
-            for (int i = 0; i < gate.Length; i++)
-            {
-                float g = gate[i];
-                gate[i] = (g / (1.0f + MathF.Exp(-g))) * up[i];
-            }
+            VisionOps.SiluGate(gate.AsSpan(0, gate.Length), up, gate);
             VisionOps.MatVecAny(gate, _mmDownW, downB, tokenCount, _mmFfnDim, _projDim, visualTokens);
         }
 
         return visualTokens;
-    }
-
-    /// <summary>Real erf-based GELU: 0.5*x*(1+erf(x/sqrt(2))), matching ggml_gelu_erf.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static float GeluErfScalar(float x)
-    {
-        return 0.5f * x * (1.0f + Erf(x * 0.7071067811865476f));
-    }
-
-    // Abramowitz-Stegun 7.1.26 approximation, max error ~1.5e-7 -- ample for this test's thresholds.
-    private static float Erf(float x)
-    {
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f;
-        const float a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float t = 1.0f / (1.0f + p * x);
-        float y = 1.0f - ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
-    }
-
-    private static void ApplyLayerNorm(float[] states, int nTokens, int dim, float* weights, float* bias, float eps)
-    {
-        for (int t = 0; t < nTokens; t++)
-        {
-            int off = t * dim;
-            float mean = 0f;
-            for (int d = 0; d < dim; d++) mean += states[off + d];
-            mean /= dim;
-
-            float varSum = 0f;
-            for (int d = 0; d < dim; d++)
-            {
-                float diff = states[off + d] - mean;
-                varSum += diff * diff;
-            }
-            float invStd = 1.0f / MathF.Sqrt(varSum / dim + eps);
-
-            for (int d = 0; d < dim; d++)
-            {
-                float norm = (states[off + d] - mean) * invStd;
-                float w = weights != null ? weights[d] : 1f;
-                float b = bias != null ? bias[d] : 0f;
-                states[off + d] = norm * w + b;
-            }
-        }
     }
 
     /// <summary>
@@ -411,66 +352,10 @@ public sealed unsafe class Glm4VisionEncoder
     private void ExtractPatches(ReadOnlySpan<float> chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize; // 14
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
-        for (int py = 0; py < patchesY; py++)
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbd0WF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchBias != null ? _patchBias[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbd0WF32[weightIdx];
-                                    // Real glm4v.cpp sums a SECOND conv2d (patch_embeddings_1) into
-                                    // the same output -- previously fetched but never applied.
-                                    if (_patchEmbd1WF32.Length > 0)
-                                        sum += pixel * _patchEmbd1WF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        }
-    }
-
-    private void ApplyRmsNorm(float[] states, int nTokens, int dim, float* weights)
-    {
-        for (int t = 0; t < nTokens; t++)
-        {
-            int off = t * dim;
-            float sumSq = 0f;
-            for (int d = 0; d < dim; d++) sumSq += states[off + d] * states[off + d];
-            float rms = MathF.Sqrt(sumSq / dim + _eps);
-
-            if (weights != null)
-            {
-                for (int d = 0; d < dim; d++) states[off + d] = (states[off + d] / rms) * weights[d];
-            }
-            else
-            {
-                for (int d = 0; d < dim; d++) states[off + d] /= rms;
-            }
-        }
+        VisionOps.PatchEmbed(chw, width, height, patchSize, _patchEmbd0WF32, _patchBias, _embd, output);
+        // glm4v.cpp adds a second conv2d (patch_embeddings_1) over the same pixels.
+        VisionOps.PatchEmbed(chw, width, height, patchSize, _patchEmbd1WF32, null, _embd, output, add: true);
     }
 
     /// <summary>

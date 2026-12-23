@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -166,7 +165,7 @@ public sealed unsafe class KimiVisionEncoder
             {
                 // LayerNorm 1
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
-                ApplyLayerNorm(normed, numPatches, _embd, ln1W, ln1B);
+                VisionOps.LayerNorm(normed, numPatches, _embd, ln1W, ln1B, _eps);
 
                 // Self-Attention Q, K, V
                 if (blk.AttnQkvW.IsValid)
@@ -194,33 +193,29 @@ public sealed unsafe class KimiVisionEncoder
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
                 // Residual 1
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 // LayerNorm 2 & FFN
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
-                ApplyLayerNorm(normed, numPatches, _embd, ln2W, ln2B);
+                VisionOps.LayerNorm(normed, numPatches, _embd, ln2W, ln2B, _eps);
 
                 int intermediate = blk.FfnIntermediate;
                 VisionOps.MatVecAny(normed, blk.FfnUpW, ffnUpB, numPatches, _embd, intermediate, ffnMid);
 
                 // GELU
                 int ffnLen = numPatches * intermediate;
-                for (int i = 0; i < ffnLen; i++)
-                {
-                    float x = ffnMid[i];
-                    ffnMid[i] = 0.5f * x * (1.0f + MathF.Tanh(MathF.Sqrt(2.0f / MathF.PI) * (x + 0.044715f * x * x * x)));
-                }
+                VisionOps.Gelu(ffnMid.AsSpan(0, ffnLen));
 
                 VisionOps.MatVecAny(ffnMid, blk.FfnDownW, ffnDownB, numPatches, intermediate, _embd, attnOut);
 
                 // Residual 2
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
         if (_postLnW != null)
         {
-            fixed (float* postLnW = _postLnW, postLnB = _postLnB) ApplyLayerNorm(hiddenStates, numPatches, _embd, postLnW, postLnB);
+            fixed (float* postLnW = _postLnW, postLnB = _postLnB) VisionOps.LayerNorm(hiddenStates, numPatches, _embd, postLnW, postLnB, _eps);
         }
 
         // 3. Patch Merger (2x2 spatial downsample -> 4 * embd)
@@ -239,7 +234,7 @@ public sealed unsafe class KimiVisionEncoder
         {
             fixed (float* mmInputNormW = _mmInputNormW, mmInputNormB = _mmInputNormB)
             {
-                ApplyLayerNorm(hiddenStates, numPatches, _embd, mmInputNormW, mmInputNormB);
+                VisionOps.LayerNorm(hiddenStates, numPatches, _embd, mmInputNormW, mmInputNormB, _eps);
             }
         }
 
@@ -255,11 +250,7 @@ public sealed unsafe class KimiVisionEncoder
                 VisionOps.MatVecAny(merged, _mm1W, mm1B, tokenCount, mergedDim, _mm1OutDim, midBuf);
 
                 // GELU
-                for (int i = 0; i < midBuf.Length; i++)
-                {
-                    float x = midBuf[i];
-                    midBuf[i] = 0.5f * x * (1.0f + MathF.Tanh(MathF.Sqrt(2.0f / MathF.PI) * (x + 0.044715f * x * x * x)));
-                }
+                VisionOps.Gelu(midBuf);
 
                 VisionOps.MatVecAny(midBuf, _mm2W, mm2B, tokenCount, _mm1OutDim, _projDim, visualTokens);
             }
@@ -279,48 +270,9 @@ public sealed unsafe class KimiVisionEncoder
     private void ExtractPatches(ReadOnlySpan<float> chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize; // 14
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
         float[] posEmbd = ResizedPositionEmbeddings(patchesX, patchesY);
 
-        for (int py = 0; py < patchesY; py++)
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        if (posEmbd.Length > 0)
-                        {
-                            sum += posEmbd[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        }
+        VisionOps.PatchEmbed(chw, width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, positions: posEmbd);
     }
 
     private void ApplyPixelMerge(float[] src, int patchesX, int patchesY, int scale, float[] dst)
@@ -349,32 +301,6 @@ public sealed unsafe class KimiVisionEncoder
                         subIdx++;
                     }
                 }
-            }
-        }
-    }
-
-    private void ApplyLayerNorm(float[] states, int nTokens, int dim, float* weights, float* bias)
-    {
-        for (int t = 0; t < nTokens; t++)
-        {
-            int off = t * dim;
-            float mean = 0f;
-            for (int d = 0; d < dim; d++) mean += states[off + d];
-            mean /= dim;
-
-            float var = 0f;
-            for (int d = 0; d < dim; d++)
-            {
-                float diff = states[off + d] - mean;
-                var += diff * diff;
-            }
-            float std = MathF.Sqrt(var / dim + _eps);
-
-            for (int d = 0; d < dim; d++)
-            {
-                float w = weights != null ? weights[d] : 1f;
-                float b = bias != null ? bias[d] : 0f;
-                states[off + d] = ((states[off + d] - mean) / std) * w + b;
             }
         }
     }

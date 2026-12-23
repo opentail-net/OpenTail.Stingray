@@ -202,9 +202,13 @@ public static unsafe class PackedSgemmF32
     public static bool CanGemmStreaming(DType dtype, int k) =>
         CanGemmQuant(dtype, k) || (IsSupported && (dtype is DType.Float16 or DType.BFloat16));
 
+    /// <summary>
+    /// output[m, n] = input[m, k] * weights[n, k]^T for the types of <see cref="CanGemmStreaming"/>, and for plain FP32 weights that are
+    /// not worth keeping packed.
+    /// </summary>
     public static void GemmQuant(float* output, float* input, byte* weights, DType dtype, int m, int n, int k)
     {
-        if (!CanGemmStreaming(dtype, k)) throw new NotSupportedException($"GemmQuant: {dtype} with k={k}");
+        if (!CanGemmStreaming(dtype, k) && !(IsSupported && dtype == DType.Float32)) throw new NotSupportedException($"GemmQuant: {dtype} with k={k}");
         if (m <= 0 || n <= 0) return;
 
         int bs = DTypeInfo.BlockSize(dtype);

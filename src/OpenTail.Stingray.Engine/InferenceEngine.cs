@@ -73,6 +73,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     // Qwen-VL projector for the qwen4exp pass (engine-owned); null unless EnableQwenImageInput ran.
     private QwenVlVisionModel? _qwenVision;
     private QwenVlVisionEncoder? _qwenEncoder;
+    private PictureReader? _qwenPictures;
     // DSpark draft head (PR #413 Phase 6) — attached post-construction by the loader;
     // engine-owned (disposed in DisposeCore before the forward pass it drafts against).
     private IDSparkDraft? _dspark;
@@ -366,9 +367,15 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
             throw new InvalidOperationException(
                 $"Qwen image input needs the qwen4exp forward pass, not {_fwd.GetType().Name}.");
         _qwenVision = model;
-        _qwenEncoder = new QwenVlVisionEncoder(model);
+        var encoder = _qwenEncoder = new QwenVlVisionEncoder(model);
+        EnableQwenPictures(bytes => QwenPicturePrompt.Encode(encoder, bytes), placeholderId);
         _imgOpenId = openId;
         _imgCloseId = closeId;
+    }
+
+    internal void EnableQwenPictures(Func<byte[], EncodedPicture> encode, int placeholderId)
+    {
+        _qwenPictures = new PictureReader(encode);
         _imgPlaceholderId = placeholderId;
     }
 
@@ -407,7 +414,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     }
 
     /// <inheritdoc/>
-    public bool SupportsImageInput => (_visionEmbedder is not null && _fwd.SupportsEmbeddingInput) || _qwenEncoder is not null;
+    public bool SupportsImageInput => (_visionEmbedder is not null && _fwd.SupportsEmbeddingInput) || _qwenPictures is not null;
 
     /// <summary>
     /// qwen4exp video prefill (Phase 5.3): one <c>&lt;|video_pad|&gt;</c> per video stands for the layout of its frames
@@ -506,36 +513,64 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     }
 
     /// <summary>
-    /// qwen4exp image prefill (Phase 5, server path): one <c>&lt;|image_pad|&gt;</c> per image stands for the image's soft tokens.
-    /// Each image is one <see cref="Qwen4ExpForwardPass.ForwardImageChunk"/> call with M-RoPE positions (time = start position,
-    /// rows and columns from the grid), and the text after it resumes at start + max(nx, ny). The vision start and end markers
-    /// are ordinary text tokens. Returns the logits of the last token; <paramref name="endPos"/> is the next position.
+    /// qwen4exp image prefill: <paramref name="sequence"/> is the prompt with every picture's tokens in place (<see cref="QwenPicturePrompt.Expand"/>).
+    /// Each picture is one <see cref="Qwen4ExpForwardPass.ForwardImageChunk"/> call with M-RoPE positions (time = start position, rows and
+    /// columns from the grid), and the text after it resumes at start + max(nx, ny). Starts from the longest saved conversation that begins
+    /// this one; the same picture has the same tokens, so a further question about it does not read it again. Returns the logits of the last
+    /// token; <paramref name="endPos"/> is the next position.
     /// </summary>
-    private ReadOnlySpan<float> SpliceQwenImages(int[] tokens, IReadOnlyList<byte[]> imageBytes,
-        CancellationToken ct, out int endPos)
+    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
-        var encoder = _qwenEncoder!;
-        QwenPicturePrompt.CheckCount(tokens, _imgPlaceholderId, imageBytes.Count);
-        var blocks = new EncodedPicture[imageBytes.Count];
-        for (int i = 0; i < imageBytes.Count; i++)
+        var stops = new Queue<int>();
+        int at = 0;
+        if (_bank is { } bank)
         {
-            ct.ThrowIfCancellationRequested();
-            blocks[i] = QwenPicturePrompt.Encode(encoder, imageBytes[i]);
-        }
-
-        int pos = 0, imgIdx = 0;
-        ReadOnlySpan<float> logits = default;
-        foreach (int id in tokens)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (id != _imgPlaceholderId)
+            if (bank.TakeLongest(sequence) is { } saved)
             {
-                logits = pass.Forward(id, pos);
-                pos++;
-                continue;
+                pass.RestoreConversation(saved);
+                _contTokens = null;
+                at = saved.Length;
             }
-            pos = QwenPicturePrompt.Forward(pass, blocks[imgIdx++], pos, _imgPlaceholderId, pass.DefaultSequence);
+            // Save what other prompts are likely to share: the system part, what a held conversation has in common, and all up to the last picture.
+            int[] starts = [ConversationBank.SystemPartEnd(sequence), bank.LongestCommonStart(sequence), pictures[^1].Start + pictures[^1].Picture.Count];
+            Array.Sort(starts);
+            int from = at;
+            foreach (int start in starts)
+            {
+                if (start < from + ConversationBank.MinSharedTokens || start >= sequence.Length || bank.Holds(sequence.AsSpan(0, start))) continue;
+                stops.Enqueue(from = start);
+            }
+        }
+        reused = at;
+
+        int next = 0, pos = at;
+        for (; next < pictures.Length && pictures[next].Start < at; next++) pos += QwenPicturePrompt.PositionStep(pictures[next].Picture) - pictures[next].Picture.Count;
+        ReadOnlySpan<float> logits = default;
+        while (at < sequence.Length)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (next < pictures.Length && pictures[next].Start == at)
+            {
+                var picture = pictures[next++].Picture;
+                pos = QwenPicturePrompt.Forward(pass, picture, pos, _imgPlaceholderId, pass.DefaultSequence);
+                at += picture.Count;
+            }
+            else
+            {
+                // The text up to the next picture or saved position, a chunk at a time.
+                int end = next < pictures.Length ? pictures[next].Start : sequence.Length;
+                if (stops.TryPeek(out int stop)) end = Math.Min(end, stop);
+                int n = Math.Min(end - at, Qwen4ExpForwardPass.PrefillChunk);
+                logits = pass.Prefill(new ArraySegment<int>(sequence, at, n), pos);
+                pos += n;
+                at += n;
+            }
+            if (stops.TryPeek(out int reached) && reached == at)
+            {
+                stops.Dequeue();
+                _bank!.Add(sequence[..at], pass.SaveConversation(), shared: true);
+            }
         }
         endPos = pos;
         return logits;
@@ -552,7 +587,6 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     private ReadOnlySpan<float> SplicePrefillImages(int[] tokens, IReadOnlyList<byte[]> imageBytes,
         CancellationToken ct, out int endPos)
     {
-        if (_qwenEncoder is not null) return SpliceQwenImages(tokens, imageBytes, ct, out endPos);
         var vision = _visionModel!;
         var embedder = _visionEmbedder!;
         int embDim = vision.EmbeddingLength;
@@ -877,7 +911,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
         IReadOnlyList<QwenVideoInput>? videos = null)
     {
         // The server writes the generic image marker; a Qwen projector needs its own marker sequence around the image pad.
-        if (imageBytes is { Count: > 0 } && _qwenEncoder is not null)
+        if (imageBytes is { Count: > 0 } && _qwenPictures is not null)
             prompt = prompt.Replace(QwenPicturePrompt.GenericMarker, QwenPicturePrompt.Markers, StringComparison.Ordinal);
 
         // Link the caller's token with the engine-shutdown token so Dispose can stop this
@@ -979,13 +1013,27 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     // surfaces through this request's channel instead of hanging the consumer.
                     _fwd.BindToCurrentThread();
                     var tokens = _tokenizer.Encode(prompt).ToArray();
-                    promptTokenCount = tokens.Length;
+                    // A Qwen picture is known by its content from here on: its tokens count, and a saved conversation can hold it.
+                    int[]? withPictures = null;
+                    PromptPicture[] pictures = [];
+                    if (imageBytes is { Count: > 0 } && _qwenPictures is { } reader)
+                    {
+                        QwenPicturePrompt.CheckCount(tokens, _imgPlaceholderId, imageBytes.Count);
+                        var encoded = new EncodedPicture[imageBytes.Count];
+                        for (int i = 0; i < encoded.Length; i++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            encoded[i] = reader.Read(imageBytes[i]);
+                        }
+                        (withPictures, pictures) = QwenPicturePrompt.Expand(tokens, _imgPlaceholderId, encoded);
+                    }
+                    promptTokenCount = (withPictures ?? tokens).Length;
                     encodeMs = swReq.ElapsedMilliseconds;
                     // A28/A29: a prompt longer than the window is refused before any prefill. Without this, prefill throws on
                     // the first position past MaxSeqLen, which reached the client as a 500. A prompt of exactly MaxSeqLen is
                     // admitted; the decode budget below is then zero, so it ends at the window with no output tokens.
-                    if (tokens.Length > _fwd.MaxSeqLen)
-                        throw new ContextLimitExceededException(0, tokens.Length, _fwd.MaxSeqLen);
+                    if (promptTokenCount > _fwd.MaxSeqLen)
+                        throw new ContextLimitExceededException(0, promptTokenCount, _fwd.MaxSeqLen);
                     // Surface the prompt-token count out-of-band so endpoints can report
                     // usage.prompt_tokens / input_tokens without re-tokenizing (issue #150).
                     // Emitted before any text/thinking chunk; consumers that only read text
@@ -1031,8 +1079,8 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     // up front: prompt + MaxNewTokens is a safe upper bound. List<int> is
                     // cheap (vs. native alloc) and just shadows the tokens we'd lose to
                     // the channel writer.
-                    var fullSeq = new List<int>(tokens.Length + Math.Max(1, sp.MaxNewTokens));
-                    fullSeq.AddRange(tokens);
+                    var fullSeq = new List<int>(promptTokenCount + Math.Max(1, sp.MaxNewTokens));
+                    fullSeq.AddRange(withPictures ?? tokens);
 
                     // MTP self-speculative decoding (issue #25): when the forward pass
                     // ships an MTP head AND we're in greedy, non-reasoning mode AND
@@ -1164,7 +1212,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
 
                     if (imageBytes is { Count: > 0 } || videos is { Count: > 0 })
                     {
-                        // Image input (#253): no prefix reuse — project each image and splice its
+                        // Image input (#253): no prefix reuse but for a Qwen picture (PrefillWithPictures) — project each image and splice its
                         // soft tokens in place of its placeholder during a fresh prefill.
                         // Invalidate _prevTokens BEFORE prefilling: the image cache holds soft-token
                         // KV at expanded positions that don't correspond to plain token positions, so
@@ -1180,7 +1228,12 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         if (_slotTokens is not null) _slotTokens[0] = null;
                         _fwd.ResetCache();
                         suffixTokens = tokens;
-                        logits = videos is { Count: > 0 }
+                        if (withPictures is not null)
+                        {
+                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens);
+                            Interlocked.Add(ref _prefillTokensReused, reusedTokens);
+                        }
+                        else logits = videos is { Count: > 0 }
                             ? SpliceQwenVideos(tokens, videos, ct, out startPos)
                             : SplicePrefillImages(tokens, imageBytes!, ct, out startPos);
                     }
@@ -1841,7 +1894,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         int contLen = _fwd.ContinuationSnapshotLength;
                         _contTokens = contLen > 0 && contLen <= fullSeq.Count ? fullSeq.GetRange(0, contLen).ToArray() : null;
                     }
-                    if (!ct.IsCancellationRequested && imageBytes is null && videos is null) BankConversation(fullSeq, supersede: false);
+                    if (!ct.IsCancellationRequested && (withPictures is not null || (imageBytes is null && videos is null))) BankConversation(fullSeq, supersede: false);
 
                     channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: hitMaxTokens, Stats: Snapshot()));
                     channel.Writer.TryComplete();

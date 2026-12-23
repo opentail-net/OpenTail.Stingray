@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -182,7 +181,7 @@ public sealed unsafe class DotsOcrVisionEncoder
                 VisionOps.Attention(qBuf, kBuf, vBuf, numPatches, _heads, _headDim, normed);
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 VisionOps.RmsNorm(normed, numPatches, _embd, ln2W, _eps);
@@ -194,11 +193,7 @@ public sealed unsafe class DotsOcrVisionEncoder
                     // SwiGLU: silu(gate) * up
                     VisionOps.MatVecAny(normed, blk.FfnGateW, null, numPatches, _embd, intermediate, ffnGate);
                     int n = numPatches * intermediate;
-                    for (int i = 0; i < n; i++)
-                    {
-                        float g = ffnGate[i];
-                        ffnMid[i] *= g / (1f + MathF.Exp(-g));
-                    }
+                    VisionOps.SiluGate(ffnGate.AsSpan(0, n), ffnMid, ffnMid);
                 }
                 else
                 {
@@ -206,7 +201,7 @@ public sealed unsafe class DotsOcrVisionEncoder
                 }
                 VisionOps.MatVecAny(ffnMid, blk.FfnDownW, ffnDownB, numPatches, intermediate, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
@@ -242,8 +237,7 @@ public sealed unsafe class DotsOcrVisionEncoder
                 var midBuf = new float[tokenCount * mergedDim];
                 VisionOps.MatVecAny(merged, _mlp0W, mlp0B, tokenCount, mergedDim, mergedDim, midBuf);
                 // nn.GELU() default: exact erf GELU (dotsocr.cpp FFN_GELU_ERF), not the tanh form.
-                for (int i = 0; i < midBuf.Length; i++)
-                    midBuf[i] = 0.5f * midBuf[i] * (1f + Erf(midBuf[i] * 0.70710678f));
+                ErfGelu.InPlace(midBuf);
                 VisionOps.MatVecAny(midBuf, _mlp2W, mlp2B, tokenCount, mergedDim, _projDim, visualTokens);
             }
         }
@@ -259,58 +253,10 @@ public sealed unsafe class DotsOcrVisionEncoder
         return visualTokens;
     }
 
-    // Abramowitz-Stegun 7.1.26 is only ~1e-7 absolute; use the double-precision form for parity.
-    private static float Erf(float x)
-    {
-        double t = 1.0 / (1.0 + 0.5 * Math.Abs(x));
-        double y = 1.0 - t * Math.Exp(-x * (double)x - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418
-            + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
-        return (float)(x >= 0 ? y : -y);
-    }
-
     private void ExtractPatches(float* chw, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        if (_posEmbdF32.Length > 0 && patchIdx < 729)
-                        {
-                            sum += _posEmbdF32[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, positions: _posEmbdF32, positionLimit: 729);
     }
 }

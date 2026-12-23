@@ -60,6 +60,11 @@ public static unsafe class VisionOps
         float[] output)
     {
         if (weights == null) return;
+        if (s_gemm && nTokens >= MinTokensForGemm && PackedSgemmF32.IsSupported)
+        {
+            fixed (float* w = weights) MatVecAny(input, (byte*)w, DType.Float32, bias, nTokens, inDim, outDim, output);
+            return;
+        }
 
         Parallel.For(0, nTokens, t =>
         {
@@ -176,7 +181,8 @@ public static unsafe class VisionOps
         // Many tokens: one cache-blocked GEMM that dequantizes each weight panel once (PackedSgemmF32),
         // instead of a full weight pass per token. Measured 2026-09-27 on Step3-VL (47 layers, F16,
         // 4 x 1296 + 2704 patches): see docs/102 #8. Activations stay FP32 here.
-        if (s_gemm && nTokens >= MinTokensForGemm && PackedSgemmF32.CanGemmStreaming(dtype, inDim))
+        if (s_gemm && nTokens >= MinTokensForGemm
+            && (PackedSgemmF32.CanGemmStreaming(dtype, inDim) || (dtype == DType.Float32 && PackedSgemmF32.IsSupported)))
         {
             float[] act = RoundActivationsLikeGgml(input, nTokens, inDim, dtype);
             fixed (float* pIn = act)
@@ -271,6 +277,38 @@ public static unsafe class VisionOps
     }
 
     /// <summary>
+    /// Patch embedding, a convolution whose stride is its size: each patch of the planar picture times <paramref name="weight"/>
+    /// ([embd, 3, patch, patch]) plus <paramref name="bias"/>, one row of <paramref name="output"/> per patch from <paramref name="firstToken"/> on.
+    /// <paramref name="positions"/> is added row by row from <paramref name="firstPosition"/>, for the first <paramref name="positionLimit"/> patches.
+    /// With <paramref name="add"/> the result is added to what the output holds. Does nothing for an empty weight.
+    /// </summary>
+    public static void PatchEmbed(ReadOnlySpan<float> chw, int width, int height, int patch, float[] weight, float[]? bias, int embd, float[] output,
+        int firstToken = 0, float[]? positions = null, int firstPosition = 0, int positionLimit = int.MaxValue, bool add = false)
+    {
+        if (weight.Length == 0) return;
+        int across = width / patch, plane = width * height, inDim = 3 * patch * patch;
+        fixed (float* p = chw[..(3 * plane)])
+        {
+            float* picture = p;
+            Parallel.For(0, across * (height / patch), () => new float[inDim + embd], (i, _, scratch) =>
+            {
+                Span<float> pixels = scratch.AsSpan(0, inDim), sums = scratch.AsSpan(inDim, embd);
+                int corner = i / across * patch * width + i % across * patch;
+                for (int r = 0; r < 3 * patch; r++)
+                    new ReadOnlySpan<float>(picture + r / patch * plane + corner + r % patch * width, patch).CopyTo(pixels[(r * patch)..]);
+                for (int d = 0; d < embd; d++) sums[d] = TensorPrimitives.Dot(pixels, weight.AsSpan(d * inDim, inDim));
+                if (bias != null) TensorPrimitives.Add(sums, bias.AsSpan(0, embd), sums);
+                if (positions is { Length: > 0 } && i < positionLimit)
+                    TensorPrimitives.Add(sums, positions.AsSpan((firstPosition + i) * embd, embd), sums);
+                var row = output.AsSpan((firstToken + i) * embd, embd);
+                if (add) TensorPrimitives.Add(row, sums, row);
+                else sums.CopyTo(row);
+                return scratch;
+            }, _ => { });
+        }
+    }
+
+    /// <summary>
     /// Parallelized Layer Normalization over the last dimension: (x - mean) / sqrt(var + eps) * weight + bias.
     /// </summary>
     public static void LayerNorm(
@@ -283,25 +321,11 @@ public static unsafe class VisionOps
     {
         Parallel.For(0, nTokens, t =>
         {
-            int off = t * dim;
-            float mean = 0f;
-            for (int d = 0; d < dim; d++) mean += states[off + d];
-            mean /= dim;
-
-            float var = 0f;
-            for (int d = 0; d < dim; d++)
-            {
-                float diff = states[off + d] - mean;
-                var += diff * diff;
-            }
-            float std = MathF.Sqrt(var / dim + eps);
-
-            for (int d = 0; d < dim; d++)
-            {
-                float w = weights != null ? weights[d] : 1f;
-                float b = bias != null ? bias[d] : 0f;
-                states[off + d] = ((states[off + d] - mean) / std) * w + b;
-            }
+            var row = states.AsSpan(t * dim, dim);
+            TensorPrimitives.Add(row, -TensorPrimitives.Sum(row) / dim, row);
+            TensorPrimitives.Multiply(row, 1f / MathF.Sqrt(TensorPrimitives.SumOfSquares(row) / dim + eps), row);
+            if (weights != null) TensorPrimitives.Multiply(row, new ReadOnlySpan<float>(weights, dim), row);
+            if (bias != null) TensorPrimitives.Add(row, new ReadOnlySpan<float>(bias, dim), row);
         });
     }
 
@@ -317,20 +341,9 @@ public static unsafe class VisionOps
     {
         Parallel.For(0, nTokens, t =>
         {
-            int off = t * dim;
-            float sumSq = 0f;
-            for (int d = 0; d < dim; d++)
-            {
-                float val = states[off + d];
-                sumSq += val * val;
-            }
-            float rms = MathF.Sqrt(sumSq / dim + eps);
-
-            for (int d = 0; d < dim; d++)
-            {
-                float w = weights != null ? weights[d] : 1f;
-                states[off + d] = (states[off + d] / rms) * w;
-            }
+            var row = states.AsSpan(t * dim, dim);
+            TensorPrimitives.Multiply(row, 1f / MathF.Sqrt(TensorPrimitives.SumOfSquares(row) / dim + eps), row);
+            if (weights != null) TensorPrimitives.Multiply(row, new ReadOnlySpan<float>(weights, dim), row);
         });
     }
 
@@ -431,17 +444,8 @@ public static unsafe class VisionOps
     }
 
     /// <summary>
-    /// Windowed/local variant of <see cref="AttentionGqa"/>: identical scaled dot-product GQA
-    /// softmax attention, except a query token at index i may only attend to a key token at index
-    /// j when <c>windowId[i] == windowId[j]</c> (all other scores are masked to -infinity before
-    /// softmax). Matches the real llama.cpp reference's window_mask semantics
-    /// (tools/mtmd/clip.cpp's PROJECTOR_TYPE_QWEN25VL/EXAONE4_5 case): the real C++ builds a
-    /// full [n_tok,n_tok] additive mask and reorders tokens into window-contiguous blocks purely
-    /// as an implementation/perf detail for a dense matmul-based attention kernel; computing
-    /// window membership directly from each token's real spatial window id (as done here) is
-    /// mathematically identical and needs no token reordering, matching this project's own
-    /// GLM-4.6V finding that a real spatial-index-based approach is a legitimate substitute for
-    /// reindex-based real reference code as long as membership is derived from real coordinates.
+    /// <see cref="AttentionGqa"/> in windows: a token attends to the tokens with its <paramref name="windowId"/> only (llama.cpp's
+    /// window_mask in clip.cpp for Qwen2.5-VL and EXAONE 4.5). The rows are put in window order for the shared attention, and back.
     /// </summary>
     public static void AttentionGqaWindowed(
         float[] q,
@@ -454,59 +458,25 @@ public static unsafe class VisionOps
         float[] output,
         int[] windowId)
     {
-        float scale = 1.0f / MathF.Sqrt(headDim);
-        int groupSize = qHeads / kvHeads;
-        int qEmbd = qHeads * headDim;
-        int kvEmbd = kvHeads * headDim;
-
-        Parallel.For(0, qHeads, qh =>
+        int[] order = Enumerable.Range(0, nTokens).OrderBy(i => windowId[i]).ToArray();
+        var windows = new (int From, int To)[nTokens];
+        for (int from = 0, to; from < nTokens; from = to)
         {
-            int kvHead = qh / groupSize;
-            int qOffHead = qh * headDim;
-            int kvOffHead = kvHead * headDim;
+            for (to = from + 1; to < nTokens && windowId[order[to]] == windowId[order[from]]; to++) { }
+            windows.AsSpan(from..to).Fill((from, to));
+        }
 
-            var scores = new float[nTokens];
-
-            for (int i = 0; i < nTokens; i++)
-            {
-                int wi = windowId[i];
-                int qOff = i * qEmbd + qOffHead;
-                var qi = new ReadOnlySpan<float>(q, qOff, headDim);
-
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < nTokens; j++)
-                {
-                    if (windowId[j] != wi) { scores[j] = float.NegativeInfinity; continue; }
-                    int kOff = j * kvEmbd + kvOffHead;
-                    var kj = new ReadOnlySpan<float>(k, kOff, headDim);
-                    float s = TensorPrimitives.Dot(qi, kj) * scale;
-                    scores[j] = s;
-                    if (s > maxScore) maxScore = s;
-                }
-
-                float expSum = 0f;
-                for (int j = 0; j < nTokens; j++)
-                {
-                    float exp = scores[j] == float.NegativeInfinity ? 0f : MathF.Exp(scores[j] - maxScore);
-                    scores[j] = exp;
-                    expSum += exp;
-                }
-                float invSum = expSum > 0f ? 1.0f / expSum : 0f;
-                var scoresSpan = new Span<float>(scores);
-                TensorPrimitives.Multiply(scoresSpan, invSum, scoresSpan);
-
-                int outOff = i * qEmbd + qOffHead;
-                var outSpan = new Span<float>(output, outOff, headDim);
-                outSpan.Clear();
-                for (int j = 0; j < nTokens; j++)
-                {
-                    if (scores[j] == 0f) continue;
-                    int vOff = j * kvEmbd + kvOffHead;
-                    var vj = new ReadOnlySpan<float>(v, vOff, headDim);
-                    TensorPrimitives.MultiplyAdd(vj, scores[j], outSpan, outSpan);
-                }
-            }
-        });
+        int qDim = qHeads * headDim, kvDim = kvHeads * headDim;
+        float[] Ordered(float[] rows, int dim)
+        {
+            var sorted = new float[nTokens * dim];
+            GatherRows(rows, order, dim, sorted);
+            return sorted;
+        }
+        var result = new float[nTokens * qDim];
+        PackedAttention.Run(Ordered(q, qDim), Ordered(k, kvDim), Ordered(v, kvDim), result, nTokens, nTokens, qHeads, headDim, kvHeads,
+            range: i => windows[i]);
+        for (int i = 0; i < nTokens; i++) Array.Copy(result, i * qDim, output, order[i] * qDim, qDim);
     }
 
     /// <summary>
@@ -533,59 +503,9 @@ public static unsafe class VisionOps
         int kvLen,
         int heads,
         int headDim,
-        float[] output)
-    {
-        float scale = 1.0f / MathF.Sqrt(headDim);
-        int embd = heads * headDim;
-
-        Parallel.For(0, nWindows * heads, wh =>
-        {
-            int w = wh / heads;
-            int h = wh % heads;
-            int headOff = h * headDim;
-            int qBase = w * qLen;
-            int kvBase = w * kvLen;
-
-            var scores = new float[kvLen];
-
-            for (int i = 0; i < qLen; i++)
-            {
-                int qOff = (qBase + i) * embd + headOff;
-                var qi = new ReadOnlySpan<float>(q, qOff, headDim);
-
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < kvLen; j++)
-                {
-                    int kOff = (kvBase + j) * embd + headOff;
-                    var kj = new ReadOnlySpan<float>(k, kOff, headDim);
-                    float s = TensorPrimitives.Dot(qi, kj) * scale;
-                    scores[j] = s;
-                    if (s > maxScore) maxScore = s;
-                }
-
-                float expSum = 0f;
-                for (int j = 0; j < kvLen; j++)
-                {
-                    float exp = MathF.Exp(scores[j] - maxScore);
-                    scores[j] = exp;
-                    expSum += exp;
-                }
-                float invSum = expSum > 0f ? 1.0f / expSum : 0f;
-                var scoresSpan = new Span<float>(scores);
-                TensorPrimitives.Multiply(scoresSpan, invSum, scoresSpan);
-
-                int outOff = (qBase + i) * embd + headOff;
-                var outSpan = new Span<float>(output, outOff, headDim);
-                outSpan.Clear();
-                for (int j = 0; j < kvLen; j++)
-                {
-                    int vOff = (kvBase + j) * embd + headOff;
-                    var vj = new ReadOnlySpan<float>(v, vOff, headDim);
-                    TensorPrimitives.MultiplyAdd(vj, scores[j], outSpan, outSpan);
-                }
-            }
-        });
-    }
+        float[] output) =>
+        PackedAttention.Run(q, k, v, output, nWindows * qLen, nWindows * kvLen, heads, headDim,
+            range: i => (i / qLen * kvLen, (i / qLen + 1) * kvLen));
 
     /// <summary>
     /// 2D average-pool spatial downsampling from a (side x side) raster grid of tokens to a
@@ -658,13 +578,35 @@ public static unsafe class VisionOps
     /// <summary>
     /// Applies GELU elementwise across a span in-place.
     /// </summary>
-    public static void Gelu(Span<float> data)
+    public static void Gelu(Span<float> data) => InBlocks(data, static (x, _) =>
     {
-        for (int i = 0; i < data.Length; i++)
+        Span<float> t = stackalloc float[x.Length];
+        TensorPrimitives.Multiply(x, x, t);
+        TensorPrimitives.Multiply(t, 0.044715f, t);
+        TensorPrimitives.Add(t, 1f, t);
+        TensorPrimitives.Multiply(t, x, t);
+        TensorPrimitives.Multiply(t, MathF.Sqrt(2.0f / MathF.PI), t);
+        TensorPrimitives.Tanh(t, t);
+        TensorPrimitives.Add(t, 1f, t);
+        TensorPrimitives.Multiply(x, 0.5f, x);
+        TensorPrimitives.Multiply(x, t, x);
+    });
+
+    /// <summary>Runs <paramref name="body"/> over blocks of <paramref name="data"/> (a block and its start), in parallel when there are several.</summary>
+    private static void InBlocks(Span<float> data, BlockBody body)
+    {
+        const int block = 4096;
+        int length = data.Length, blocks = (length + block - 1) / block;
+        fixed (float* p = data)
         {
-            data[i] = GeluScalar(data[i]);
+            float* x = p;
+            void Run(int i) => body(new Span<float>(x + (long)i * block, Math.Min(block, length - i * block)), i * block);
+            if (blocks > 4) Parallel.For(0, blocks, Run);
+            else for (int i = 0; i < blocks; i++) Run(i);
         }
     }
+
+    private delegate void BlockBody(Span<float> x, int start);
 
     /// <summary>
     /// Applies QuickGELU activation function: x * sigmoid(1.702 * x).
@@ -678,12 +620,15 @@ public static unsafe class VisionOps
     /// <summary>
     /// Applies QuickGELU elementwise across a span in-place.
     /// </summary>
-    public static void QuickGelu(Span<float> data)
+    public static void QuickGelu(Span<float> data) => InBlocks(data, static (x, _) => TimesSigmoid(x, 1.702f));
+
+    /// <summary>x * sigmoid(scale * x), in place.</summary>
+    private static void TimesSigmoid(Span<float> x, float scale)
     {
-        for (int i = 0; i < data.Length; i++)
-        {
-            data[i] = QuickGeluScalar(data[i]);
-        }
+        Span<float> t = stackalloc float[x.Length];
+        TensorPrimitives.Multiply(x, scale, t);
+        TensorPrimitives.Sigmoid(t, t);
+        TensorPrimitives.Multiply(x, t, x);
     }
 
     /// <summary>
@@ -698,13 +643,14 @@ public static unsafe class VisionOps
     /// <summary>
     /// Applies SiLU elementwise across a span in-place.
     /// </summary>
-    public static void Silu(Span<float> data)
+    public static void Silu(Span<float> data) => InBlocks(data, static (x, _) => TimesSigmoid(x, 1f));
+
+    /// <summary>The gated feed-forward's middle: <paramref name="output"/> = SiLU(<paramref name="gate"/>) * <paramref name="up"/>. Overwrites the gate.</summary>
+    public static void SiluGate(Span<float> gate, float[] up, float[] output) => InBlocks(gate, (x, start) =>
     {
-        for (int i = 0; i < data.Length; i++)
-        {
-            data[i] = SiluScalar(data[i]);
-        }
-    }
+        TimesSigmoid(x, 1f);
+        TensorPrimitives.Multiply(x, up.AsSpan(start, x.Length), output.AsSpan(start, x.Length));
+    });
 
     /// <summary>
     /// Applies Squared ReLU activation: (max(0, x))^2.
@@ -1073,6 +1019,51 @@ public static unsafe class VisionOps
                 int dOff = (i1 * width + i0) * embd;
                 float inv = total > 0f ? 1f / total : 1f;
                 for (int d = 0; d < embd; d++) dst[dOff + d] = acc[d] * inv;
+            }
+        });
+        return dst;
+    }
+
+    /// <summary>
+    /// A learned square position table resized to a <paramref name="width"/> x <paramref name="height"/> patch grid as llama.cpp's
+    /// <c>resize_position_embeddings(GGML_SCALE_MODE_BICUBIC)</c>: a = -0.75, half-pixel centres, clamped borders. Returns the table itself
+    /// when the grid already matches. Used by GLM-4V and DeepSeek-OCR 2.
+    /// </summary>
+    public static float[] ResizePositionEmbeddingsBicubic(float[] table, int embd, int width, int height)
+    {
+        if (table.Length == 0) return [];
+        int side = (int)Math.Round(Math.Sqrt(table.Length / embd));
+        if (width == side && height == side) return table;
+
+        const float a = -0.75f;
+        static float Near(float x) => ((a + 2) * x - (a + 3)) * x * x + 1;
+        static float Far(float x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
+        static (int First, float[] Weights) At(int i, float scale)
+        {
+            float x = (i + 0.5f) / scale - 0.5f;
+            int x0 = (int)MathF.Floor(x);
+            float d = x - x0;
+            return (x0 - 1, [Far(d + 1), Near(d), Near(1 - d), Far(2 - d)]);
+        }
+
+        var dst = new float[width * height * embd];
+        float scaleX = (float)width / side, scaleY = (float)height / side;
+        Parallel.For(0, height, y =>
+        {
+            var (firstY, wy) = At(y, scaleY);
+            for (int x = 0; x < width; x++)
+            {
+                var (firstX, wx) = At(x, scaleX);
+                var to = dst.AsSpan((y * width + x) * embd, embd);
+                for (int r = 0; r < 4; r++)
+                {
+                    int sy = Math.Clamp(firstY + r, 0, side - 1);
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int sx = Math.Clamp(firstX + c, 0, side - 1);
+                        TensorPrimitives.MultiplyAdd(table.AsSpan((sy * side + sx) * embd, embd), wy[r] * wx[c], to, to);
+                    }
+                }
             }
         });
         return dst;

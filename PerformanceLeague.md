@@ -655,6 +655,9 @@ These runs feed a real image through `--image`/`--mmproj` and generate an image-
 | Gemma 3 4B picture encoder (mmproj F16) on the packed products | one 896x896 picture; old and new build in turn, 2 rounds of 3 runs, best of each round, 16 threads | CPU | **15.2, 15.0 s** (old: 163.5, 141.1 s) | 2026-12-23 |
 | Llama 4 Scout picture encoder (mmproj F16) | one tile of the model's own size, same method | CPU | **2.53, 2.55 s** (old: 16.1, 15.9 s) | 2026-12-23 |
 | Gemma 4 E4B picture encoder | 224x224, same method | CPU | **0.21, 0.22 s** (old: 0.32, 0.32 s) | 2026-12-23 |
+| Picture encoders of 14 families on shared kernels, best of 3 calls, old and new build in turn (one round), output within rounding | one 512x512 picture | CPU | Exaone 4.5 **7.1 s** (old 50.0), HunyuanOCR **2.8** (10.0), Qwen2.5-VL 7B **4.4** (10.1), Qwen3-VL 2B **2.0** (5.3), InternVL3 2B **2.0** (4.0), Granite 4 vision **8.1** (14.5), Granite 3.2 **9.5** (12.6), DeepSeek-OCR 2 **12.4** (16.9), Pixtral 12B **2.9** (3.9), dots.ocr **9.1** (10.5), Youtu-VL **8.4-9.0** (10.4-10.8, before its linear layers changed too) | 2026-12-23 |
+| Qwen4-35B-A3B Q4_K_M in chat with a picture (mmproj F16), server, default engine | 512x512, 256 picture tokens; time to the first word; new build one run, old build one run | CPU | first question **8.0 s**, another question about it **0.3 s**, a third **0.4 s** (old: 31.5 and 30.2 s); with `STINGRAY_MAX_BATCH=2` 9.4, 0.5, 0.5 s | 2026-12-23 |
+| The same, by part | best of 3 and of 2, in turn | CPU | encoder **2.5 s** (old 7.0), model reads the picture **6.0 s** (old 23.9), logits identical to the bit | 2026-12-23 |
 
 > The scalar reference stays in `VisionOpsBenchmarkTests.cs` as a regression baseline.
 

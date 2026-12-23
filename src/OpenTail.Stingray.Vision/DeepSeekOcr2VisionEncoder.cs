@@ -154,8 +154,7 @@ public sealed unsafe class DeepSeekOcr2VisionEncoder
     private readonly Dictionary<int, float[]> _posCache = [];
     private readonly Dictionary<(int Layer, int Len, bool H), float[]> _relCache = [];
 
-    /// <summary>SAM position table for a g x g grid: ggml_interpolate GGML_SCALE_MODE_BICUBIC (a = -0.75,
-    /// half-pixel centres, clamped borders) from the stored 64 x 64.</summary>
+    /// <summary>SAM position table for a g x g grid, from the stored 64 x 64.</summary>
     private float[] PositionTable(int g)
     {
         int src = (int)Math.Round(Math.Sqrt(_posEmbd.Length / SamEmbd));
@@ -163,42 +162,11 @@ public sealed unsafe class DeepSeekOcr2VisionEncoder
         lock (_posCache)
         {
             if (_posCache.TryGetValue(g, out var cached)) return cached;
-            var dst = new float[g * g * SamEmbd];
-            float sf = (float)g / src;
-            Parallel.For(0, g, i1 =>
-            {
-                float y = (i1 + 0.5f) / sf - 0.5f;
-                int y0 = (int)MathF.Floor(y);
-                float dy = y - y0;
-                Span<float> wy = [CubicFar(dy + 1), CubicNear(dy), CubicNear(1 - dy), CubicFar(2 - dy)];
-                Span<float> wx = stackalloc float[4];
-                for (int i0 = 0; i0 < g; i0++)
-                {
-                    float x = (i0 + 0.5f) / sf - 0.5f;
-                    int x0 = (int)MathF.Floor(x);
-                    float dx = x - x0;
-                    wx[0] = CubicFar(dx + 1); wx[1] = CubicNear(dx); wx[2] = CubicNear(1 - dx); wx[3] = CubicFar(2 - dx);
-                    int o = (i1 * g + i0) * SamEmbd;
-                    for (int r = 0; r < 4; r++)
-                    {
-                        int sy = Math.Clamp(y0 - 1 + r, 0, src - 1);
-                        for (int c4 = 0; c4 < 4; c4++)
-                        {
-                            int sx = Math.Clamp(x0 - 1 + c4, 0, src - 1);
-                            TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>(_posEmbd, (sy * src + sx) * SamEmbd, SamEmbd), wy[r] * wx[c4],
-                                new ReadOnlySpan<float>(dst, o, SamEmbd), new Span<float>(dst, o, SamEmbd));
-                        }
-                    }
-                }
-            });
+            var dst = VisionOps.ResizePositionEmbeddingsBicubic(_posEmbd, SamEmbd, g, g);
             _posCache[g] = dst;
             return dst;
         }
     }
-
-    private const float CubicA = -0.75f;
-    private static float CubicNear(float x) => ((CubicA + 2) * x - (CubicA + 3)) * x * x + 1;
-    private static float CubicFar(float x) => ((CubicA * x - 5 * CubicA) * x + 8 * CubicA) * x - 4 * CubicA;
 
     /// <summary>Relative-position table [len x 64] for a layer: the stored table when its length already is
     /// 2*size-1, else ggml_interpolate BILINEAR along the length axis (get_rel_pos).</summary>

@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -240,7 +239,7 @@ public sealed unsafe class LlavaVisionEncoder
                 VisionOps.Attention(qBuf, kBuf, vBuf, totalTokensIn, _heads, _headDim, normed);
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, totalTokensIn, _embd, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 VisionOps.LayerNorm(normed, totalTokensIn, _embd, ln2W, ln2B, _eps);
@@ -250,7 +249,7 @@ public sealed unsafe class LlavaVisionEncoder
                 VisionOps.QuickGelu(ffnMid.AsSpan(0, totalTokensIn * intermediate));
                 VisionOps.MatVecAny(ffnMid, blk.FfnSecondW, ffnSecondB, totalTokensIn, intermediate, _embd, attnOut);
 
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
         }
 
@@ -304,48 +303,9 @@ public sealed unsafe class LlavaVisionEncoder
     private void ExtractPatchesWithCls(float* chw, int width, int height, int patchesX, int patchesY, bool hasCls, float[] output)
     {
         int patchSize = _m.PatchSize;
-        int patchArea = patchSize * patchSize;
-        int planeSize = width * height;
         int numPatches = patchesX * patchesY;
 
-        Parallel.For(0, patchesY, py =>
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                if (_patchEmbdWF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchEmbdB != null ? _patchEmbdB[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    float pixel = chw[c * planeSize + (y * width + x)];
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += pixel * _patchEmbdWF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        if (_posEmbdF32.Length > 0)
-                        {
-                            sum += _posEmbdF32[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        });
+        VisionOps.PatchEmbed(new ReadOnlySpan<float>(chw, 3 * width * height), width, height, patchSize, _patchEmbdWF32, _patchEmbdB, _embd, output, positions: _posEmbdF32);
 
         // In llama.cpp llava.cpp (clip_graph_llava::build), inp = ggml_concat(ctx0, inp, model.class_embedding, 1).
         // The patch embeddings occupy indices 0..numPatches-1 with position embeddings 0..numPatches-1,

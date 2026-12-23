@@ -570,15 +570,15 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         if (!_chunkingEnabled)
             throw new InvalidOperationException("Image input in batching mode needs chunked prefill (prefill chunk size above 0).");
         _picturePadId = padId;
-        _encodePicture = encode;
+        _encodePicture = new PictureReader(encode).Read;
     }
 
     /// <inheritdoc/>
     public bool SupportsImageInput => _encodePicture is not null;
 
     /// <summary>
-    /// As <see cref="GenerateChunksAsync"/>, with one <c>&lt;|image|&gt;</c> marker in the prompt per picture. The text before the first picture uses
-    /// the prefix cache and saved caches; nothing after it is retained, because two pictures give the same tokens.
+    /// As <see cref="GenerateChunksAsync"/>, with one <c>&lt;|image|&gt;</c> marker in the prompt per picture. It uses the prefix cache
+    /// as text does: a picture is matched by its content, so another question about the same one does not read it again.
     /// </summary>
     public async IAsyncEnumerable<GenerateChunk> GenerateImageChunksAsync(string prompt, IReadOnlyList<byte[]> imageBytes, SamplingParams sp,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -1388,7 +1388,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             req.Telemetry.PrefillStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             prefilling.Add(new PrefillingSeq
             {
-                SharedStarts = FindSharedStarts(tokens, reused, cacheablePrefixLength),
+                SharedStarts = FindSharedStarts(tokens, req.Pictures, reused, cacheablePrefixLength),
                 Req = req,
                 Tokens = tokens,
                 Cache = cache!,
@@ -1524,8 +1524,6 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         // Keep at least one uncached prompt token: prefill's final-token logits seed the first
         // sampled output, and a snapshot intentionally stores KV pages rather than a vocab row.
         candidate = Math.Min(candidate, tokens.Length - 1);
-        // Different pictures give the same pad tokens, so a match may not reach into one.
-        if (req.Pictures.Length > 0) candidate = Math.Min(candidate, req.Pictures[0].Start);
         return candidate / _prefixFwd.PrefixCacheBlockSize * _prefixFwd.PrefixCacheBlockSize;
     }
 
@@ -1596,19 +1594,23 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
 
     /// <summary>
     /// Positions inside this prompt that other conversations are likely to share, so their state is worth keeping on its own: the
-    /// end of the system part (system prompt and tools), and the end of what the prompt has in common with a retained entry. Only
+    /// end of the system part (system prompt and tools), the end of what the prompt has in common with a retained entry, and the
+    /// end of its last picture, which is slow to read and is often asked about again. Only
     /// for adapters whose prefixes are exact deep-copied states (qwen4exp): an entry there serves only prompts that contain all
     /// of it, so a whole prompt or a finished conversation never helps a different one.
     /// </summary>
-    private Queue<int> FindSharedStarts(int[] tokens, int reused, int cacheableLength)
+    private Queue<int> FindSharedStarts(int[] tokens, PromptPicture[] pictures, int reused, int cacheableLength)
     {
         var starts = new Queue<int>();
         if (!RetainsFinalState || cacheableLength <= 0) return starts;
         int system = ConversationBank.SystemPartEnd(tokens), common = 0;
         foreach (var e in _prefixCache) common = Math.Max(common, tokens.AsSpan().CommonPrefixLength(e.Tokens));
+        int[] candidates = [system, common, pictures.Length > 0 ? pictures[^1].Start + pictures[^1].Picture.Count : 0];
+        Array.Sort(candidates);
         int from = reused;
-        foreach (int at in new[] { Math.Min(system, common), Math.Max(system, common) })
+        foreach (int at in candidates)
         {
+            if (pictures.Any(p => at > p.Start && at < p.Start + p.Picture.Count)) continue; // a picture is read whole
             if (at < from + ConversationBank.MinSharedTokens || at >= cacheableLength) continue;
             starts.Enqueue(at);
             from = at;
@@ -1747,6 +1749,8 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             {
                 ((IPicturePrefillPass)_fwd).PrefillPicture(p.Cache, p.StartPosition + p.Consumed, next.Picture, _picturePadId);
                 p.Consumed += next.Picture.Count;
+                RetainSharedStart(p);
+                if (p.Consumed == p.CacheablePrefixLength) RetainPrefix(p);
             }
             catch (Exception ex)
             {
@@ -2049,7 +2053,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
             RetainedState = p.RetainedState,
             TurnStartPosition = p.TurnStartPosition,
             GeneratedTokenIds = p.RetainedState is null ? null : [firstToken],
-            RetainPrompt = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 && req.Pictures.Length == 0 ? p.Tokens : null,
+            RetainPrompt = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? p.Tokens : null,
             RetainSampled = RetainsFinalState && p.RetainedState is null && p.StartPosition == 0 ? [firstToken] : null,
             BoundaryEntry = p.RetainedEntry,
             Constraint = constraint,

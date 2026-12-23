@@ -182,7 +182,9 @@ public sealed class LlamaMtmdVisionParityTests : HeavyTestBase
         Console.WriteLine($"[qwen3vl rainbow448] projector sum={main:F4} deepstack sum={deep:F4}");
         AssertMatches(tokens, 5698.779, 90.0, [-0.0491f, 0.1608f, 0.0508f], 0.05f);
         Assert.InRange(main, 4603.576 - 90, 4603.576 + 90);
-        Assert.InRange(deep, 1095.209 - 20, 1095.209 + 20);
+        // The Q8_0 rounding of the activations makes the sums scatter: inputs changed by one part in a million gave 1083 to 1119 with the
+        // encoder of 2026-12-22 and 1073 to 1119 with the one after it (8 runs each, 2026-12-23), so 20 was inside the noise.
+        Assert.InRange(deep, 1095.209 - 40, 1095.209 + 40);
     }
 
     [Fact]

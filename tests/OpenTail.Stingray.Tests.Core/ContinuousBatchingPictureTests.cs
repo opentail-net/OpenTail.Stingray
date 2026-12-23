@@ -52,19 +52,50 @@ public sealed class ContinuousBatchingPictureTests
     }
 
     [Fact]
-    public async Task OnlyTheTextBeforeThePicture_IsReused()
+    public async Task ASecondQuestionAboutAPicture_DoesNotReadItAgain_AndAnotherPictureIsRead()
     {
         var pass = new RecordingPass();
         using var engine = Engine(pass);
         var ct = TestContext.Current.CancellationToken;
-        await RunAsync(engine.GenerateImageChunksAsync("abcdef<|image|>gh", [[2, 2]], s_sp, ct));
-        Assert.Equal(6, Assert.Single(pass.Captured));
+        async Task<string[]> Steps(string prompt, params byte[][] pictures)
+        {
+            pass.Steps.Clear();
+            await RunAsync(engine.GenerateImageChunksAsync(prompt, pictures, s_sp, ct));
+            return pass.Steps.Where(s => s[0] != 'D').ToArray();
+        }
 
-        pass.Steps.Clear();
-        // The same tokens with another picture: it must be read, not taken from the cache.
-        await RunAsync(engine.GenerateImageChunksAsync("abcdef<|image|>gh", [[4, 1]], s_sp, ct));
-        Assert.Equal(["P6+4", "T10+2"], pass.Steps.Where(s => s[0] != 'D'));
-        Assert.Equal(6, engine.PrefillTokensReused);
+        Assert.Equal(["T0+4", "T4+2", "P6+144", "T150+1", "T151+1"], await Steps("abcdef<|image|>gh", [12, 12]));
+        Assert.Equal([150, 151], pass.Captured); // after the picture, and the prompt but for its last token
+
+        Assert.Equal(["T150+1", "T151+1"], await Steps("abcdef<|image|>xy", [12, 12]));
+        Assert.Equal(["T151+3", "T154+1"], await Steps("abcdef<|image|>ghzzk", [12, 12])); // the next turn
+
+        // As many tokens in the same place, but another picture.
+        Assert.Equal(["T0+4", "T4+2", "P6+144", "T150+1", "T151+1"], await Steps("abcdef<|image|>gh", [9, 16]));
+
+        // Two pictures: the first is known, the second is new.
+        Assert.Equal(["T150+1", "P151+144", "T295+1", "T296+1"], await Steps("abcdef<|image|>k<|image|>lm", [12, 12], [16, 9]));
+    }
+
+    [Fact]
+    public void ThePicturesOfAConversation_AreEncodedOnce()
+    {
+        var encoded = new List<byte>();
+        var reader = new PictureReader(b => { encoded.Add(b[0]); return new EncodedPicture([b[0]], 1, 1); });
+
+        for (byte turn = 1; turn <= 3; turn++)
+            for (byte p = 1; p <= turn; p++)
+                Assert.Equal(p, reader.Read([p]).Soft[0]); // a new array each time: only the content counts
+        Assert.Equal([1, 2, 3], encoded);
+
+        // Past the limit the one unused for longest goes: 2, because 1 was read again.
+        reader.Read([1]);
+        for (byte p = 10; p < 10 + PictureReader.Kept - 2; p++) reader.Read([p]);
+        encoded.Clear();
+        reader.Read([1]);
+        reader.Read([3]);
+        reader.Read([2]);
+        Assert.Equal([2], encoded);
     }
 
     [Fact]

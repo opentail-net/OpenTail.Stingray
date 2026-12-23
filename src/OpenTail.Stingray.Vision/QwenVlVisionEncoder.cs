@@ -1,4 +1,3 @@
-
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
@@ -258,38 +257,32 @@ public sealed unsafe class QwenVlVisionEncoder
                 VisionOps.MatVecAny(normed, blk.AttnOutW, attnOutB, numPatches, _embd, _embd, attnOut);
 
                 // Residual 1
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
 
                 // Norm 2
                 Array.Copy(hiddenStates, normed, hiddenStates.Length);
                 ApplyNorm(normed, numPatches, _embd, ln2W, ln2B);
 
                 int ffnDim = blk.FfnIntermediate;
-                int ffnLen = numPatches * ffnDim;
                 if (blk.FfnGateW.IsValid)
                 {
                     // SwiGLU FFN: SiLU(gate) * up
                     VisionOps.MatVecAny(normed, blk.FfnGateW, ffnGateB, numPatches, _embd, ffnDim, gateBuf);
                     VisionOps.MatVecAny(normed, blk.FfnUpW, ffnUpB, numPatches, _embd, ffnDim, upBuf);
-                    for (int i = 0; i < ffnLen; i++)
-                    {
-                        float g = gateBuf[i];
-                        float silu = g / (1.0f + MathF.Exp(-g));
-                        gateBuf[i] = silu * upBuf[i];
-                    }
+                    VisionOps.SiluGate(gateBuf.AsSpan(0, numPatches * ffnDim), upBuf, gateBuf);
                 }
                 else
                 {
                     // Qwen3-VL: GELU(up), no gate (clip.use_gelu, FFN_GELU)
                     VisionOps.MatVecAny(normed, blk.FfnUpW, ffnUpB, numPatches, _embd, ffnDim, gateBuf);
-                    for (int i = 0; i < ffnLen; i++) gateBuf[i] = Gelu(gateBuf[i]);
+                    VisionOps.Gelu(gateBuf.AsSpan(0, numPatches * ffnDim));
                 }
 
                 // Down Projection
                 VisionOps.MatVecAny(gateBuf, blk.FfnDownW, ffnDownB, numPatches, ffnDim, _embd, attnOut);
 
                 // Residual 2
-                for (int i = 0; i < hiddenStates.Length; i++) hiddenStates[i] += attnOut[i];
+                TensorPrimitives.Add(hiddenStates, attnOut, hiddenStates);
             }
 
             for (int d = 0; d < _deepstack.Length; d++)
@@ -301,8 +294,7 @@ public sealed unsafe class QwenVlVisionEncoder
         fixed (float* postLnW = _postLnW, postLnB = _postLnB) ApplyNorm(hiddenStates, numPatches, _embd, postLnW, postLnB);
 
         // 4. 2x2 Spatial Merge & Multimodal MLP Projection (5120 -> 5120 -> 3584)
-        var visualTokens = new float[tokenCount * _projDim];
-        ApplySpatialMergeAndMlp(hiddenStates, patchesX, patchesY, visualTokens);
+        var visualTokens = ApplySpatialMergeAndMlp(hiddenStates, patchesX, patchesY);
         if (_deepstack.Length == 0) return visualTokens;
 
         // Qwen3-VL: each token is [projection | deepstack 0 | deepstack 1 | ...] (ggml_concat on the feature dim).
@@ -317,9 +309,6 @@ public sealed unsafe class QwenVlVisionEncoder
         return wide;
     }
 
-    /// <summary>ggml_gelu (tanh approximation), as the projector below uses.</summary>
-    private static float Gelu(float x) => 0.5f * x * (1.0f + MathF.Tanh(MathF.Sqrt(2.0f / MathF.PI) * (x + 0.044715f * x * x * x)));
-
     /// <summary>
     /// One Qwen3-VL deepstack branch on a layer's output: 2x2 merge to 4*embd per token, LayerNorm, fc1, GELU, fc2
     /// (llama.cpp qwen3vl.cpp, layer.has_deepstack()). Tokens come out in merge-tile raster order, like the main
@@ -327,43 +316,17 @@ public sealed unsafe class QwenVlVisionEncoder
     /// </summary>
     private float[] Deepstack(DeepstackWeights w, float[] hidden, int patchesX, int patchesY)
     {
-        int merge = _m.SpatialMergeFactor, mergedX = patchesX / merge, mergedY = patchesY / merge;
-        int n = mergedX * mergedY, dim = merge * merge * _embd;
-        var merged = new float[n * dim];
-        for (int my = 0; my < mergedY; my++)
-            for (int mx = 0; mx < mergedX; mx++)
-            {
-                int sub = 0, off = (my * mergedX + mx) * dim;
-                for (int dy = 0; dy < merge; dy++)
-                    for (int dx = 0; dx < merge; dx++)
-                        Array.Copy(hidden, ((my * merge + dy) * patchesX + mx * merge + dx) * _embd, merged, off + _embd * sub++, _embd);
-            }
+        var merged = MergePatches(hidden, patchesX, patchesY, out int n, out int dim);
         var mid = new float[n * dim];
         var output = new float[n * _projDim];
         fixed (float* nw = w.NormW, nb = w.NormB, b1 = w.Fc1B, b2 = w.Fc2B)
         {
-            LayerNorm(merged, n, dim, nw, nb);
+            VisionOps.LayerNorm(merged, n, dim, nw, nb, _eps);
             VisionOps.MatVecAny(merged, w.Fc1W, b1, n, dim, dim, mid);
-            for (int i = 0; i < mid.Length; i++) mid[i] = Gelu(mid[i]);
+            VisionOps.Gelu(mid);
             VisionOps.MatVecAny(mid, w.Fc2W, b2, n, dim, _projDim, output);
         }
         return output;
-    }
-
-    private void LayerNorm(float[] states, int rows, int dim, float* weights, float* bias)
-    {
-        for (int p = 0; p < rows; p++)
-        {
-            int off = p * dim;
-            float mean = 0f;
-            for (int d = 0; d < dim; d++) mean += states[off + d];
-            mean /= dim;
-            float var = 0f;
-            for (int d = 0; d < dim; d++) { float diff = states[off + d] - mean; var += diff * diff; }
-            float inv = 1f / MathF.Sqrt(var / dim + _eps);
-            for (int d = 0; d < dim; d++)
-                states[off + d] = (states[off + d] - mean) * inv * (weights != null ? weights[d] : 1f) + (bias != null ? bias[d] : 0f);
-        }
     }
 
     /// <summary>
@@ -400,93 +363,16 @@ public sealed unsafe class QwenVlVisionEncoder
     private void ExtractPatchEmbeddings(ReadOnlySpan<float> chw, ReadOnlySpan<float> chw1, int width, int height, int patchesX, int patchesY, float[] output)
     {
         int patchSize = _m.PatchSize; // clip.vision.patch_size (16 in the Qwen 3.8 mmproj)
-        int patchArea = patchSize * patchSize;
-        int totalPixels = width * height;
         var positionEmbd = _m.IsQwen3Vl ? ResizedPositionEmbedding(patchesX, patchesY) : _positionEmbdF32;
 
-        for (int py = 0; py < patchesY; py++)
-        {
-            for (int px = 0; px < patchesX; px++)
-            {
-                int patchIdx = py * patchesX + px;
-                int outOffset = patchIdx * _embd;
-
-                // Conv2D patch linear projection
-                if (_patchEmbd0WF32.Length > 0)
-                {
-                    for (int d = 0; d < _embd; d++)
-                    {
-                        float sum = _patchBias != null ? _patchBias[d] : 0f;
-                        int wOffset = d * (3 * patchArea);
-                        for (int c = 0; c < 3; c++)
-                        {
-                            for (int dy = 0; dy < patchSize; dy++)
-                            {
-                                int y = py * patchSize + dy;
-                                for (int dx = 0; dx < patchSize; dx++)
-                                {
-                                    int x = px * patchSize + dx;
-                                    int pixelIdx = c * totalPixels + (y * width + x);
-                                    int weightIdx = wOffset + c * patchArea + (dy * patchSize + dx);
-                                    sum += chw[pixelIdx] * _patchEmbd0WF32[weightIdx];
-                                    if (_patchEmbd1WF32.Length > 0)
-                                        sum += chw1[pixelIdx] * _patchEmbd1WF32[weightIdx];
-                                }
-                            }
-                        }
-
-                        if (positionEmbd.Length > 0)
-                        {
-                            sum += positionEmbd[patchIdx * _embd + d];
-                        }
-
-                        output[outOffset + d] = sum;
-                    }
-                }
-            }
-        }
+        VisionOps.PatchEmbed(chw, width, height, patchSize, _patchEmbd0WF32, _patchBias, _embd, output, positions: positionEmbd);
+        VisionOps.PatchEmbed(chw1, width, height, patchSize, _patchEmbd1WF32, null, _embd, output, add: true);
     }
 
-    private void ApplyNorm(float[] states, int nPatches, int dim, float* weights, float* bias)
+    private void ApplyNorm(float[] states, int rows, int dim, float* weights, float* bias)
     {
-        for (int p = 0; p < nPatches; p++)
-        {
-            int off = p * dim;
-            if (_useRmsNorm)
-            {
-                float sumSq = 0f;
-                for (int d = 0; d < dim; d++) sumSq += states[off + d] * states[off + d];
-                float rms = MathF.Sqrt(sumSq / dim + _eps);
-
-                if (weights != null)
-                {
-                    for (int d = 0; d < dim; d++) states[off + d] = (states[off + d] / rms) * weights[d];
-                }
-                else
-                {
-                    for (int d = 0; d < dim; d++) states[off + d] /= rms;
-                }
-            }
-            else
-            {
-                float mean = 0f;
-                for (int d = 0; d < dim; d++) mean += states[off + d];
-                mean /= dim;
-                float var = 0f;
-                for (int d = 0; d < dim; d++)
-                {
-                    float diff = states[off + d] - mean;
-                    var += diff * diff;
-                }
-                float std = MathF.Sqrt(var / dim + _eps);
-                for (int d = 0; d < dim; d++)
-                {
-                    float w = weights != null ? weights[d] : 1f;
-                    float b = bias != null ? bias[d] : 0f;
-                    states[off + d] = ((states[off + d] - mean) / std) * w + b;
-                }
-            }
-        }
+        if (_useRmsNorm) VisionOps.RmsNorm(states, rows, dim, weights, _eps);
+        else VisionOps.LayerNorm(states, rows, dim, weights, bias, _eps);
     }
 
     /// <summary>
@@ -506,62 +392,39 @@ public sealed unsafe class QwenVlVisionEncoder
     private void ApplyMrope(float[] q, float[] k, int patchesX, int patchesY) =>
         VisionOps.ApplyMRoPE(q, k, patchesX, patchesY, _heads, _heads, _headDim, theta: 10000.0f, independentSections: true);
 
-    private void ApplySpatialMergeAndMlp(float[] hiddenStates, int patchesX, int patchesY, float[] visualTokens)
+    /// <summary>The main projector: the merged patches through mm.0, GELU and mm.2, all tokens together.</summary>
+    private float[] ApplySpatialMergeAndMlp(float[] hidden, int patchesX, int patchesY)
     {
-        int merge = _m.SpatialMergeFactor; // 2
-        int mergedX = patchesX / merge;
-        int mergedY = patchesY / merge;
-        int inMlpDim = 4 * _embd; // 5120
-        var mergedVec = new float[inMlpDim];
-        var midVec = new float[inMlpDim];
-
-        fixed (float* mm0B = _mm0B, mm2B = _mm2B)
+        var mid = MergePatches(hidden, patchesX, patchesY, out int n, out int dim);
+        var output = new float[n * _projDim];
+        fixed (float* b0 = _mm0B, b2 = _mm2B)
         {
-            for (int my = 0; my < mergedY; my++)
+            if (_mm0W.IsValid)
             {
-                for (int mx = 0; mx < mergedX; mx++)
-                {
-                    int tokenIdx = my * mergedX + mx;
-                    int outOffset = tokenIdx * _projDim;
-
-                    // Pack 2x2 = 4 adjacent patches into 5120-dim input vector
-                    int subIdx = 0;
-                    for (int dy = 0; dy < merge; dy++)
-                    {
-                        int py = my * merge + dy;
-                        for (int dx = 0; dx < merge; dx++)
-                        {
-                            int px = mx * merge + dx;
-                            int patchIdx = py * patchesX + px;
-                            Array.Copy(hiddenStates, patchIdx * _embd, mergedVec, subIdx * _embd, _embd);
-                            subIdx++;
-                        }
-                    }
-
-                    // 1. Layer mm.0 (5120 -> 5120) + GELU
-                    if (_mm0W.IsValid)
-                    {
-                        VisionOps.MatVecAny(mergedVec, _mm0W, mm0B, 1, inMlpDim, inMlpDim, midVec);
-                        for (int o = 0; o < inMlpDim; o++)
-                        {
-                            float sum = midVec[o];
-                            midVec[o] = 0.5f * sum * (1.0f + MathF.Tanh(MathF.Sqrt(2.0f / MathF.PI) * (sum + 0.044715f * sum * sum * sum)));
-                        }
-                    }
-                    else
-                    {
-                        Array.Copy(mergedVec, midVec, inMlpDim);
-                    }
-
-                    // 2. Layer mm.2 (5120 -> 3584)
-                    if (_mm2W.IsValid)
-                    {
-                        var outVec = new float[_projDim];
-                        VisionOps.MatVecAny(midVec, _mm2W, mm2B, 1, inMlpDim, _projDim, outVec);
-                        Array.Copy(outVec, 0, visualTokens, outOffset, _projDim);
-                    }
-                }
+                var merged = mid;
+                VisionOps.MatVecAny(merged, _mm0W, b0, n, dim, dim, mid = new float[n * dim]);
+                VisionOps.Gelu(mid);
             }
+            VisionOps.MatVecAny(mid, _mm2W, b2, n, dim, _projDim, output);
         }
+        return output;
+    }
+
+    /// <summary>The patches of each merge tile side by side, one row per tile, tiles in raster order.</summary>
+    private float[] MergePatches(float[] hidden, int patchesX, int patchesY, out int n, out int dim)
+    {
+        int merge = _m.SpatialMergeFactor, mergedX = patchesX / merge, mergedY = patchesY / merge;
+        n = mergedX * mergedY;
+        dim = merge * merge * _embd;
+        var merged = new float[n * dim];
+        for (int my = 0; my < mergedY; my++)
+            for (int mx = 0; mx < mergedX; mx++)
+            {
+                int sub = 0, off = (my * mergedX + mx) * dim;
+                for (int dy = 0; dy < merge; dy++)
+                    for (int dx = 0; dx < merge; dx++)
+                        Array.Copy(hidden, ((my * merge + dy) * patchesX + mx * merge + dx) * _embd, merged, off + _embd * sub++, _embd);
+            }
+        return merged;
     }
 }

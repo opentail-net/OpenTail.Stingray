@@ -64,6 +64,65 @@ public sealed class Qwen4ExpConversationBankTests
         }
     }
 
+    [Fact]
+    public async Task AnotherQuestionAboutAPicture_DoesNotReadItAgain_AndMatchesAColdRun()
+    {
+        string? trunkPath = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
+        Assert.SkipUnless(trunkPath is not null, Qwen4ExpTestSupport.RequiredMessage);
+
+        using var trunk = GgufModel.Open(trunkPath!);
+        int totalLayers = (int)Convert.ToInt64(trunk.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(trunk.Metadata, totalLayers);
+        var tok = GgufTokenizer.FromGgufModel(trunk);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(new Qwen4ExpForwardPass(trunk, hp, Qwen4ExpTensorSet.Load(trunk, hp, totalLayers)), tok, "qwen4exp", thinkId, endThinkId);
+        // Stands in for the projector: a 14 x 10 picture whose tokens depend on its bytes.
+        engine.EnableQwenPictures(bytes =>
+        {
+            var soft = new float[14 * 10 * hp.EmbedDim];
+            for (int i = 0; i < soft.Length; i++) soft[i] = 0.02f * MathF.Sin(i * (1.3f + bytes[0]));
+            return new EncodedPicture(soft, 14, 10);
+        }, tok.Encode("<|image_pad|>").Single());
+
+        string Ask(string text) => User("<|image|>" + text);
+        string first = Ask("What is this?"), other = Ask("Name its main colour."), before = "<|im_start|>user\n<|vision_start|>";
+        int throughPicture = tok.Encode(before).Count + 140;
+
+        engine.ConversationCacheBytes = 4L << 30;
+        var a = await Look(engine, first, 1);
+        var b = await Look(engine, other, 1);
+        string turn2 = first + Open + a.Text + "<|im_end|>\n" + User("Are you sure?");
+        var a2 = await Look(engine, turn2, 1);
+        var c = await Look(engine, first, 2);
+        Console.WriteLine($"[PICTURE BANK] through picture={throughPicture} reused: A={a.Reused} B={b.Reused} A2={a2.Reused} C={c.Reused}");
+        Assert.Equal(0, a.Reused);
+        Assert.Equal(throughPicture, b.Reused);
+        Assert.True(a2.Reused > a.Prompt, $"the second turn reused {a2.Reused} of the {a.Prompt} tokens before it");
+        Assert.Equal(0, c.Reused); // as many tokens, but another picture
+        Assert.True(a.Prompt > 140); // the picture's tokens are counted
+
+        engine.ConversationCacheBytes = 0;
+        foreach (var (prompt, picture, warm) in new[] { (first, 1, a), (other, 1, b), (turn2, 1, a2), (first, 2, c) })
+        {
+            engine.Reset();
+            var cold = await Look(engine, prompt, (byte)picture);
+            Assert.Equal(0, cold.Reused);
+            Assert.Equal(cold.Text, warm.Text);
+        }
+    }
+
+    private static async Task<(string Text, long Reused, int Prompt)> Look(InferenceEngine engine, string history, byte picture)
+    {
+        long before = engine.PrefillTokensReused;
+        var text = new StringBuilder();
+        int prompt = 0;
+        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 12, RepetitionPenalty = 1f, ThinkingDisabled = true };
+        await foreach (var chunk in engine.GenerateImageChunksAsync(history + Open, [[picture]], sp))
+            if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+            else if (chunk.Kind == GenerateChunkKind.Usage) prompt = chunk.PromptTokens;
+        return (text.ToString(), engine.PrefillTokensReused - before, prompt);
+    }
+
     private static async Task<(string Text, long Reused)> Run(InferenceEngine engine, string history)
     {
         long before = engine.PrefillTokensReused;
