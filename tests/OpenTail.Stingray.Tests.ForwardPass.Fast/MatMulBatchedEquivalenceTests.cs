@@ -115,6 +115,21 @@ public sealed unsafe class MatMulBatchedEquivalenceTests : IDisposable
                     WriteHalf(bytes, off + 208, 0.012f);
                 break;
 
+            case DType.Q2_K:
+                // 256 elements per 84-byte block, fp16 scale and minimum in the final four bytes.
+                for (int off = 0; off + 84 <= bytes.Length; off += 84)
+                {
+                    WriteHalf(bytes, off + 80, 0.015f);
+                    WriteHalf(bytes, off + 82, 0.004f);
+                }
+                break;
+
+            case DType.Q3_K:
+                // 256 elements per 110-byte block, fp16 scale in the final two bytes.
+                for (int off = 0; off + 110 <= bytes.Length; off += 110)
+                    WriteHalf(bytes, off + 108, 0.012f);
+                break;
+
             case DType.Q8_0:
                 // 32 elements per 34-byte block: [0..1] d, then 32 int8 values.
                 for (int off = 0; off + 34 <= bytes.Length; off += 34)
@@ -243,5 +258,38 @@ public sealed unsafe class MatMulBatchedEquivalenceTests : IDisposable
             anyRowDiffers = !batched.AsSpan(n * 32, 32).SequenceEqual(first);
 
         Assert.True(anyRowDiffers, "all batch rows identical — inputs are not independent");
+    }
+
+    /// <summary>With <c>floatActivations</c> the inputs are not rounded: a single large input, as in the modulation of a picture model, must not blur the small ones.</summary>
+    [Theory]
+    [InlineData(DType.Q2_K)]
+    [InlineData(DType.Q3_K)]
+    [InlineData(DType.Q4_K)]
+    [InlineData(DType.Q6_K)]
+    [InlineData(DType.Q8_0)]
+    public void FloatActivations_GiveTheProductOfTheUnpackedWeights(DType dtype)
+    {
+        const int batch = 7, rows = 40, cols = 512;
+        byte[] weights = MakeWeights(rows, cols, dtype, seed: 5);
+        var unpacked = new float[rows * cols];
+        Dequantize.ToFloat32(weights, unpacked, dtype, unpacked.Length);
+        float[] input = PseudoRandomFloats(batch * cols, seed: 6), output = new float[batch * rows];
+        for (int t = 0; t < batch; t++) input[t * cols + 3] = 60;
+
+        fixed (byte* w = weights)
+        fixed (float* x = input, y = output)
+            SimdKernels.MatMulBatched(y, w, x, batch, rows, cols, dtype, floatActivations: true);
+
+        for (int t = 0; t < batch; t++)
+            for (int r = 0; r < rows; r++)
+            {
+                double exact = 0, size = 0;
+                for (int i = 0; i < cols; i++)
+                {
+                    double term = (double)unpacked[r * cols + i] * input[t * cols + i];
+                    (exact, size) = (exact + term, size + Math.Abs(term));
+                }
+                Assert.InRange(output[t * rows + r], exact - 1e-5 * size, exact + 1e-5 * size);
+            }
     }
 }

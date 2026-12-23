@@ -71,8 +71,9 @@ public class QuantizedWeightCacheInPlaceTests
 
             float[] expected = DiffusionOps.Linear(x, weights.ReadF32("m.weight"), default, n, cols, rows);
             float[] actual = cache.Linear("m.weight", x, default, n, cols, rows, allowQ8: false);
-            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 0.05f);
-            Assert.Contains(expected, v => Math.Abs(v) > 1f);
+            double error = 0, size = 0;
+            for (int i = 0; i < expected.Length; i++) (error, size) = (error + Math.Pow(actual[i] - expected[i], 2), size + Math.Pow(expected[i], 2));
+            Assert.InRange(Math.Sqrt(error / size), 0, 0.0065); // 8-bit weights alone give 0.0056; with rounded inputs it was 0.0072
             Assert.Equal(rows * cols / 32 * 34, cache.UsedBytes);
         }
         finally { File.Delete(path); }

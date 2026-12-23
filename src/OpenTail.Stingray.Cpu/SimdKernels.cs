@@ -200,8 +200,8 @@ public static unsafe class SimdKernels
     /// real-model concurrency stress test, docs/031-concurrent-decode-batch-tier-divergence-bug.md).
     /// </param>
     /// <param name="floatActivations">
-    /// Keep activations in F32 on the per-token MatVec paths (Q4_K otherwise quantizes each input
-    /// row to int8, exactly like single-token decode). Separate from <paramref name="allowQ8"/> on
+    /// Keep activations in F32 on the per-token MatVec paths (Q2_K, Q3_K, Q4_K, Q6_K and Q8_0 otherwise
+    /// quantize each input row to int8, exactly like single-token decode). Separate from <paramref name="allowQ8"/> on
     /// purpose: batched LLM decode passes <c>allowQ8: false</c> (no Q8 prefill GEMM tier) but must
     /// stay bit-identical to single-token <see cref="MatVec"/> — 8195547 conflated the two and
     /// broke that. Diffusion callers that need F32-exact linears (SD3.5) set this instead.
@@ -305,6 +305,12 @@ public static unsafe class SimdKernels
             if (dtype == DType.Float32 && batchSize > 1)
             {
                 MatMulBatchedF32(output, (float*)weights, input, batchSize, rows, cols);
+                return;
+            }
+
+            if (floatActivations && dtype is (DType.Q2_K or DType.Q3_K or DType.Q6_K or DType.Q8_0))
+            {
+                MatMulFloatInputs(output, weights, input, batchSize, rows, cols, dtype);
                 return;
             }
 
@@ -1031,6 +1037,25 @@ public static unsafe class SimdKernels
                 outT[r] = DotF32(inT, weightsF32 + (long)r * cols, cols) + b;
             }
         }
+    }
+
+    /// <summary>A few tokens through weights whose <see cref="MatVec"/> rounds the input to int8, with the input kept in F32. Each weight row is unpacked once.</summary>
+    private static void MatMulFloatInputs(float* output, byte* weights, float* input, int batchSize, int rows, int cols, DType dtype)
+    {
+        int bytesPerRow = (int)DTypeInfo.ByteSize(cols, dtype);
+        void Row(int r)
+        {
+            float[] rented = System.Buffers.ArrayPool<float>.Shared.Rent(cols);
+            var row = rented.AsSpan(0, cols);
+            Dequantize.ToFloat32(new ReadOnlySpan<byte>(weights + (long)r * bytesPerRow, bytesPerRow), row, dtype, cols);
+            for (int t = 0; t < batchSize; t++)
+                output[(long)t * rows + r] = System.Numerics.Tensors.TensorPrimitives.Dot(row, new ReadOnlySpan<float>(input + (long)t * cols, cols));
+            System.Buffers.ArrayPool<float>.Shared.Return(rented);
+        }
+
+        if (rows >= MinRowsForParallel) KernelFor(0, rows, Row);
+        else
+            for (int r = 0; r < rows; r++) Row(r);
     }
 
     // ================================================================
