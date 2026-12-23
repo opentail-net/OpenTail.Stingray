@@ -102,12 +102,12 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // Batched recording mode: record multiple dispatches, submit once
     private bool _recording;
 
-    // Deferred-free support for image-ops batch recording:
-    // Frees issued while _deferringFrees=true are held until EndBatch() completes the submit.
-    private bool _deferringFrees;
-    private readonly List<Tensor> _deferredFrees = [];
-    // Device-local buffer pool for image-op tensors, keyed by exact byte size. Buffers return here only from
-    // EndBatch's deferred frees, after the batch fence has been waited on, so they are idle when reused.
+    // A buffer freed while an image-ops batch is recorded goes back to the pool at once: every dispatch of a batch is followed by a barrier,
+    // so a later tensor of the same batch can have it. The processor cannot write into one meanwhile: uploads need the command buffer being
+    // recorded, so they happen outside a batch. Destroying one has to wait until the batch has run.
+    private bool _recordingImageBatch;
+    private readonly List<GpuBuffer> _destroyAfterBatch = [];
+    // Buffers freed during image-ops batches, by exact size.
     private readonly Dictionary<ulong, Stack<GpuBuffer>> _devicePool = new();
     private ulong _devicePoolBytes;
     private const ulong DevicePoolCapBytes = 2UL << 30;
@@ -169,14 +169,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
     }
 
-    /// <summary>Insert a compute→compute memory barrier (all writes visible to reads).</summary>
+    /// <summary>Insert a compute→compute memory barrier (all writes visible to later reads and writes).</summary>
     public void RecordBarrier()
     {
         _barrierCounter++;
         VkMemoryBarrier barrier = new()
         {
             srcAccessMask = VkAccessFlags.ShaderWrite,
-            dstAccessMask = VkAccessFlags.ShaderRead,
+            dstAccessMask = VkAccessFlags.ShaderRead | VkAccessFlags.ShaderWrite,
         };
         _vkd.vkCmdPipelineBarrier(_transferCmd,
             VkPipelineStageFlags.ComputeShader, VkPipelineStageFlags.ComputeShader,
@@ -283,11 +283,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>
     /// Begin recording an image-ops batch. All dispatches until <see cref="EndBatch"/> are
     /// recorded into one command buffer and submitted together.
-    /// Free() calls during the batch are deferred until EndBatch() completes the submit.
+    /// A tensor freed during the batch must not be used by a later dispatch of it: its buffer may already belong to another tensor.
     /// </summary>
     public void BeginBatch()
     {
-        _deferringFrees = true;
+        _recordingImageBatch = true;
         BeginRecord();
     }
 
@@ -302,15 +302,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     }
 
     /// <summary>
-    /// End the image-ops batch: submit all recorded dispatches, wait for GPU completion,
-    /// then process all deferred frees.
+    /// End the image-ops batch: submit all recorded dispatches and wait for the device.
     /// </summary>
     public void EndBatch()
     {
         EndRecordAndSubmit();
-        _deferringFrees = false;
-        foreach (var t in _deferredFrees) ReleaseDeferred(t);
-        _deferredFrees.Clear();
+        _recordingImageBatch = false;
+        foreach (var buffer in _destroyAfterBatch) buffer.Dispose();
+        _destroyAfterBatch.Clear();
     }
 
     /// <summary>Submit the transfer command buffer and wait for completion via fence.</summary>
@@ -1227,11 +1226,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
     }
 
-    /// <summary>Batch-deferred free: the batch fence has been waited on, so the buffer is idle and may be pooled.</summary>
-    private void ReleaseDeferred(Tensor tensor)
+    private bool TryReturnToDevicePool(GpuBuffer buf)
     {
-        if (!_buffers.TryRemove(tensor.Handle, out var buf)) return;
-        TrackFree(buf.Size);
         lock (_devicePool)
         {
             if (_devicePoolBytes + buf.Size <= DevicePoolCapBytes)
@@ -1239,20 +1235,18 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 if (!_devicePool.TryGetValue(buf.Size, out var st)) { st = new Stack<GpuBuffer>(); _devicePool[buf.Size] = st; }
                 st.Push(buf);
                 _devicePoolBytes += buf.Size;
-                return;
+                return true;
             }
         }
-        buf.Dispose();
+        return false;
     }
 
     public void Free(Tensor tensor)
     {
-        if (_deferringFrees) { _deferredFrees.Add(tensor); return; }
-        if (_buffers.TryRemove(tensor.Handle, out var buf))
-        {
-            TrackFree(buf.Size);
-            buf.Dispose();
-        }
+        if (!_buffers.TryRemove(tensor.Handle, out var buf)) return;
+        TrackFree(buf.Size);
+        if (!_recordingImageBatch) buf.Dispose();
+        else if (!TryReturnToDevicePool(buf)) _destroyAfterBatch.Add(buf);
     }
 
     /// <summary>
@@ -2168,9 +2162,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         if (_recording)
         {
             pipe.RecordWith(_transferCmd, buffers, groupX, groupY, groupZ, push);
-            // In image-batch mode (_deferringFrees), automatically insert a compute barrier
-            // after every dispatch so dependent ops see the writes without explicit caller code.
-            if (_deferringFrees) RecordBarrier();
+            // In an image-ops batch a barrier follows every dispatch, so dependent ops see the writes without the caller's help.
+            if (_recordingImageBatch) RecordBarrier();
         }
         else
             pipe.DispatchWith(_transferCmd, buffers, groupX, groupY, groupZ, push);

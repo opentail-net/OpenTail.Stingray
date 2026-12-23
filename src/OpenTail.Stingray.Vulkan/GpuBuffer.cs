@@ -49,12 +49,12 @@ public sealed unsafe class GpuBuffer : IDisposable
     {
         try
         {
-            return Create(backend, size, usage | VkBufferUsageFlags.TransferDst,
+            return Create(backend, size, usage | VkBufferUsageFlags.TransferSrc | VkBufferUsageFlags.TransferDst,
                 VkMemoryPropertyFlags.DeviceLocal);
         }
         catch
         {
-            return Create(backend, size, usage | VkBufferUsageFlags.TransferDst,
+            return Create(backend, size, usage | VkBufferUsageFlags.TransferSrc | VkBufferUsageFlags.TransferDst,
                 VkMemoryPropertyFlags.HostVisible | VkMemoryPropertyFlags.HostCoherent);
         }
     }

@@ -22,9 +22,36 @@ public sealed class VulkanTensorLifetimeTests : HeavyTestBase
 
         vk.BeginBatch();
         vk.Allocate(TensorShape.D1(64)).Dispose();
-        Assert.Equal(before + 1, vk.LiveBufferCount); // the recorded work may still read it
         vk.EndBatch();
         Assert.Equal(before, vk.LiveBufferCount);
+    }
+
+    [Fact]
+    public void ABatch_ReusesTheBuffersItHasFreed()
+    {
+        using var vk = Create();
+        const int n = 1 << 20;
+        var data = new float[n];
+        for (int i = 0; i < n; i++) data[i] = i % 97;
+        var current = vk.Upload(data, TensorShape.D1(n));
+        long before = (long)vk.LiveDeviceLocalBytes;
+
+        vk.BeginBatch();
+        for (int step = 0; step < 16; step++)
+        {
+            var next = vk.Allocate(TensorShape.D1(n));
+            vk.RecordComputeCopy(next, current);
+            vk.ScaleInPlace(next, 2f);
+            vk.Free(current);
+            current = next;
+        }
+        long grown = (long)vk.LiveDeviceLocalBytes - before;
+        vk.EndBatch();
+
+        var result = new float[n];
+        vk.Download(current, result);
+        for (int i = 0; i < n; i++) Assert.Equal(data[i] * 65536f, result[i]);
+        Assert.InRange(grown, 0, 2L * n * sizeof(float)); // sixteen tensors, but never more than three at a time
     }
 
     [Fact]
