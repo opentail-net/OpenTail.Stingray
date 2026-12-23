@@ -42,6 +42,18 @@ stingray speak "Hello from Stingray." -o hello.wav
 stingray transcribe hello.wav
 ```
 
+Generate a short music or sound clip with an installed Stable Audio 3 Small safetensors model and the
+matching T5Gemma encoder and tokenizer directory:
+
+```bash
+stingray audio -m models/stable-audio-3-small-music-base/model.safetensors \
+  --encoder-dir models/stable-audio-3-t5gemma -p "a mellow acoustic guitar melody" \
+  --duration 5 --steps 25 --seed 42 -o music.wav
+```
+
+Use the Small SFX checkpoint for sound effects. The command accepts `--backend auto`, `cpu`, or
+`vulkan` and reports denoising steps.
+
 ## Is my machine ready?
 
 ```bash

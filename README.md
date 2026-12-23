@@ -283,7 +283,7 @@ levels of polish:
   decoding. How each family works: [model architecture cards](docs/models/README.md).
 - **Vision**: images in, text out. Gemma, Qwen-VL, LLaVA, Pixtral, InternVL, OCR models such as dots.ocr. How it works: [vision card](docs/models/multimodal-vision.md).
 - **Speech**: text-to-speech engines that ran here: Kokoro, F5-TTS (voice cloning from a reference clip), OmniVoice, Chatterbox, Orpheus and MeloTTS; speech recognition with Whisper, Parakeet and Qwen3-ASR. Which engines are checked, and how: [voices and controls](docs/reference/tts-voices-and-controls.md) and the [audio card](docs/models/audio-pipelines.md).
-- **Music and sound effects**: ACE-Step 1.5, Stable Audio 3 (music and SFX), MiniMax-Music3 (with vocals), MusicGen and AudioGen. From C# today; no command-line entry yet. **Listen to real clips in [docs/audio-samples](docs/audio-samples/README.md).**
+- **Music and sound effects**: ACE-Step 1.5, Stable Audio 3 (music and SFX), MiniMax-Music3 (with vocals), MusicGen and AudioGen. Stable Audio 3 Small is also available through `stingray audio`. **Listen to real clips in [docs/audio-samples](docs/audio-samples/README.md).**
 - **Image and video generation**: FLUX.1 / FLUX.2, Stable Diffusion 1.5 / XL / 3.5, Z-Image-Turbo, Qwen Image, Wan, LTX-Video,
   HunyuanVideo. These need several model files each; a guided setup is on the way. See the [image and video samples](docs/diffusion-samples/README.md); how it works: [diffusion card](docs/models/diffusion-pipelines.md).
 
