@@ -206,170 +206,48 @@ public sealed unsafe class Gemma3VisionEncoder
         var k = new float[nPatches * _embd];
         var v = new float[nPatches * _embd];
         var attnConcat = new float[nPatches * _embd];
+        var normed = new float[nPatches * _embd];
+        var up = new float[nPatches * _ffLen];
 
-        fixed (float* pHidden = hidden, pQ = q, pK = k, pV = v, pAttnConcat = attnConcat)
         {
             for (var layer = 0; layer < _blockCount; layer++)
             {
                 if (s_debug) Console.Error.WriteLine($"[GEMMA3-DBG] block {layer}/{_blockCount} start");
                 var blk = _blocks[layer];
-                fixed (float* ln1w = blk.Ln1W, ln1b = blk.Ln1B, ln2w = blk.Ln2W, ln2b = blk.Ln2B,
-                       qBias = blk.AttnQBias, kBias = blk.AttnKBias, vBias = blk.AttnVBias,
+                fixed (float* qBias = blk.AttnQBias, kBias = blk.AttnKBias, vBias = blk.AttnVBias,
                        oBias = blk.AttnOutBias, upBias = blk.FfnUpBias, downBias = blk.FfnDownBias)
                 {
-                    // ln1 -> Q/K/V (each with a bias-add, no norm, no rotation). Parallelized
-                    // across patches -- measured as the dominant cost (with output-proj/FFN
-                    // below), ~89% of a block's wall-clock time, far more than attention itself.
-                    // 4096 independent patches (each reads/writes its own disjoint slice) is a
-                    // much better parallelization target than the 16 heads above, since it isn't
-                    // capped by this machine's 12 logical processors the way 16-way head
-                    // parallelism nearly is. Same nint round-trip as the attention section
-                    // (pointers can't be captured by a lambda); each task gets its own `normed`
-                    // scratch via stackalloc, eliminating 110,000+ per-block heap allocations.
-                    {
-                        nint hiddenBase = (nint)pHidden, qBase2 = (nint)pQ, kBase2 = (nint)pK, vBase2 = (nint)pV;
-                        nint ln1wBase = (nint)ln1w, ln1bBase = (nint)ln1b;
-                        var attnQL = blk.AttnQ; var attnKL = blk.AttnK; var attnVL = blk.AttnV;
-                        var qBiasArr = blk.AttnQBias; var kBiasArr = blk.AttnKBias; var vBiasArr = blk.AttnVBias;
-                        Parallel.For(0, nPatches, p =>
-                        {
-                            var hiddenL = (float*)hiddenBase;
-                            var qL = (float*)qBase2;
-                            var kL = (float*)kBase2;
-                            var vL = (float*)vBase2;
-                            var ln1wL = (float*)ln1wBase;
-                            var ln1bL = (float*)ln1bBase;
-                            float* pLocalNormed = stackalloc float[_embd];
-
-                            var hp = hiddenL + (long)p * _embd;
-                            SimdKernels.LayerNorm(pLocalNormed, hp, ln1wL, ln1bL, _embd, _eps);
-
-                            var qp = qL + (long)p * _embd;
-                            var kp = kL + (long)p * _embd;
-                            var vp = vL + (long)p * _embd;
-                            SimdKernels.MatVec(qp, attnQL, pLocalNormed, _embd, _embd, DType.Float16);
-                            SimdKernels.MatVec(kp, attnKL, pLocalNormed, _embd, _embd, DType.Float16);
-                            SimdKernels.MatVec(vp, attnVL, pLocalNormed, _embd, _embd, DType.Float16);
-                            var qSpan = new Span<float>(qp, _embd);
-                            var kSpan = new Span<float>(kp, _embd);
-                            var vSpan = new Span<float>(vp, _embd);
-                            TensorPrimitives.Add(qSpan, qBiasArr, qSpan);
-                            TensorPrimitives.Add(kSpan, kBiasArr, kSpan);
-                            TensorPrimitives.Add(vSpan, vBiasArr, vSpan);
-                        });
-                    }
+                    // ln1 -> Q/K/V (each with a bias-add, no norm, no rotation). Each weight matrix meets all patches in one product: read once per
+                    // patch, the projections took 89% of a block.
+                    LayerNormRows(hidden, normed, blk.Ln1W, blk.Ln1B);
+                    VisionOps.MatVecAny(normed, blk.AttnQ, DType.Float16, qBias, nPatches, _embd, _embd, q);
+                    VisionOps.MatVecAny(normed, blk.AttnK, DType.Float16, kBias, nPatches, _embd, _embd, k);
+                    VisionOps.MatVecAny(normed, blk.AttnV, DType.Float16, vBias, nPatches, _embd, _embd, v);
 
                     // Bidirectional multi-head attention, standard scale = 1/sqrt(head_dim).
-                    // Parallelized across heads (fully independent: each head reads/writes a
-                    // disjoint headDim-wide slice of Q/K/V/attnConcat) -- at 4096 patches this is
-                    // ~1 trillion MACs per encoder call, impractically slow single-threaded.
-                    // Fused MultiplyAdd accumulates directly into outSpan.
+                    // At 4096 patches this is ~1 trillion MACs per encoder call.
                     if (s_debug) Console.Error.WriteLine($"[GEMMA3-DBG] block {layer} QKV done, starting attention");
-                    nint qBase = (nint)pQ, kBase = (nint)pK, vBase = (nint)pV, concatBase = (nint)pAttnConcat;
-                    int headDimL = _headDim, embdL = _embd, npL = nPatches, layerL = layer;
-                    float kqScaleL = _kqScale;
-                    Parallel.For(0, _heads, h =>
-                    {
-                        if (s_debug && h % 4 == 0) Console.Error.WriteLine($"[GEMMA3-DBG] block {layerL} attention head {h}/{_heads}");
-                        var qL = (float*)qBase;
-                        var kL = (float*)kBase;
-                        var vL = (float*)vBase;
-                        var concatL = (float*)concatBase;
-                        var localScores = new float[npL];
-                        fixed (float* pLocalScores = localScores)
-                        {
-                            var off = h * headDimL;
-                            for (var i = 0; i < npL; i++)
-                            {
-                                var qi = new ReadOnlySpan<float>(qL + (long)i * embdL + off, headDimL);
-                                for (var j = 0; j < npL; j++)
-                                {
-                                    var kj = new ReadOnlySpan<float>(kL + (long)j * embdL + off, headDimL);
-                                    pLocalScores[j] = TensorPrimitives.Dot(qi, kj) * kqScaleL;
-                                }
-                                SimdKernels.SoftmaxInPlace(pLocalScores, npL);
+                    PackedAttention.Run(q, k, v, attnConcat, nPatches, nPatches, _heads, _headDim, scale: _kqScale);
 
-                                var outSpan = new Span<float>(concatL + (long)i * embdL + off, headDimL);
-                                outSpan.Clear();
-                                for (var j = 0; j < npL; j++)
-                                {
-                                    var vj = new ReadOnlySpan<float>(vL + (long)j * embdL + off, headDimL);
-                                    TensorPrimitives.MultiplyAdd(vj, pLocalScores[j], outSpan, outSpan);
-                                }
-                            }
-                        }
+                    // Output projection (with bias) -> residual (NO post-attn norm for this projector).
+                    VisionOps.MatVecAny(attnConcat, blk.AttnOut, DType.Float16, oBias, nPatches, _embd, _embd, normed);
+                    TensorPrimitives.Add(hidden, normed, hidden);
+
+                    // ln2 -> plain FFN (down(gelu(up(x))), both with bias-adds, no gate) -> residual.
+                    LayerNormRows(hidden, normed, blk.Ln2W, blk.Ln2B);
+                    VisionOps.MatVecAny(normed, blk.FfnUp, DType.Float16, upBias, nPatches, _embd, _ffLen, up);
+                    Parallel.For(0, nPatches, p =>
+                    {
+                        fixed (float* row = &up[p * _ffLen]) SimdKernels.GeluInPlace(row, _ffLen);
                     });
-
-                    // Output projection (with bias) -> residual (NO post-attn norm for this
-                    // projector). Parallelized across patches, same reasoning as the QKV loop
-                    // above -- each patch's output row and residual-add are fully independent.
-                    {
-                        nint concatBase2 = (nint)pAttnConcat, hiddenBase2 = (nint)pHidden;
-                        var attnOutL = blk.AttnOut;
-                        var oBiasArr = blk.AttnOutBias;
-                        Parallel.For(0, nPatches, p =>
-                        {
-                            var concatL2 = (float*)concatBase2;
-                            var hiddenL2 = (float*)hiddenBase2;
-                            float* pLocalProj = stackalloc float[_embd];
-
-                            SimdKernels.MatVec(pLocalProj, attnOutL, concatL2 + (long)p * _embd, _embd, _embd, DType.Float16);
-                            var projSpan = new Span<float>(pLocalProj, _embd);
-                            TensorPrimitives.Add(projSpan, oBiasArr, projSpan);
-                            var hp = hiddenL2 + (long)p * _embd;
-                            for (var c = 0; c < _embd; c++) hp[c] += pLocalProj[c];
-                        });
-                    }
-
-                    // ln2 -> plain FFN (down(gelu(up(x))), both with bias-adds, no gate) ->
-                    // residual. Parallelized across patches -- this is the single largest cost in
-                    // the block (~40B MACs/block from the 1152<->4304 projections alone, more than
-                    // attention's own ~38.7B). Stackalloc eliminates heap allocations.
-                    {
-                        nint hiddenBase3 = (nint)pHidden, ln2wBase = (nint)ln2w, ln2bBase = (nint)ln2b;
-                        var ffnUpL = blk.FfnUp; var ffnDownL = blk.FfnDown;
-                        var upBiasArr = blk.FfnUpBias; var downBiasArr = blk.FfnDownBias;
-                        int ffLenL = _ffLen;
-                        Parallel.For(0, nPatches, p =>
-                        {
-                            var hiddenL3 = (float*)hiddenBase3;
-                            var ln2wL = (float*)ln2wBase;
-                            var ln2bL = (float*)ln2bBase;
-                            float* pLocalFfnIn = stackalloc float[_embd];
-                            float* pLocalUp = stackalloc float[ffLenL];
-                            float* pLocalFfnOut = stackalloc float[_embd];
-
-                            var hp = hiddenL3 + (long)p * _embd;
-                            SimdKernels.LayerNorm(pLocalFfnIn, hp, ln2wL, ln2bL, _embd, _eps);
-
-                            SimdKernels.MatVec(pLocalUp, ffnUpL, pLocalFfnIn, ffLenL, _embd, DType.Float16);
-                            var upSpan = new Span<float>(pLocalUp, ffLenL);
-                            TensorPrimitives.Add(upSpan, upBiasArr, upSpan);
-                            SimdKernels.GeluInPlace(pLocalUp, ffLenL);
-
-                            SimdKernels.MatVec(pLocalFfnOut, ffnDownL, pLocalUp, _embd, ffLenL, DType.Float16);
-                            var downSpan = new Span<float>(pLocalFfnOut, _embd);
-                            TensorPrimitives.Add(downSpan, downBiasArr, downSpan);
-
-                            for (var c = 0; c < _embd; c++) hp[c] += pLocalFfnOut[c];
-                        });
-                    }
+                    VisionOps.MatVecAny(up, blk.FfnDown, DType.Float16, downBias, nPatches, _ffLen, _embd, normed);
+                    TensorPrimitives.Add(hidden, normed, hidden);
                 }
             }
         }
 
         // 3. real post-layernorm.
-        fixed (float* pHidden = hidden, w = _postLnW, b = _postLnB)
-        {
-            nint hiddenBase = (nint)pHidden, wBase = (nint)w, bBase = (nint)b;
-            int embd = _embd;
-            float eps = _eps;
-            Parallel.For(0, nPatches, p =>
-            {
-                float* hp = (float*)hiddenBase + (long)p * embd;
-                SimdKernels.LayerNorm(hp, hp, (float*)wBase, (float*)bBase, embd, eps);
-            });
-        }
+        LayerNormRows(hidden, hidden, _postLnW, _postLnB);
 
         // 4. average-pool token reduction (kernel = stride = NMerge, exact divide -- no dropped
         // patches here, unlike gemma4v's non-divisible 14/3) -> weighted RMSNorm
@@ -415,6 +293,11 @@ public sealed unsafe class Gemma3VisionEncoder
         }
         return result;
     }
+
+    private void LayerNormRows(float[] from, float[] to, float[] weight, float[] bias) => Parallel.For(0, from.Length / _embd, p =>
+    {
+        fixed (float* x = &from[p * _embd], y = &to[p * _embd], w = weight, b = bias) SimdKernels.LayerNorm(y, x, w, b, _embd, _eps);
+    });
 
     /// <summary>
     /// <c>mm.input_projection.weight</c> is stored as [projDim, embd] with projDim contiguous --

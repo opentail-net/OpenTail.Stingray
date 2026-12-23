@@ -95,7 +95,7 @@ verified" Bonsai2 PRISM gate.)
 (2026-09-27: the reference-parity debug hooks from docs/102 #11/#13 — `STINGRAY_SD3_DUMP_LATENT_PATH`,
 `STINGRAY_FLUX2_INJECT_NOISE_PATH` / `_DUMP_LATENT_PATH` / `_DUMP_COND_PATH`,
 `STINGRAY_QWENIMAGE_INJECT_NOISE_PATH` / `_DUMP_LATENT_PATH` / `_DUMP_COND_PATH`, `STINGRAY_HUNYUAN_INJECT_NOISE_PATH` / `_DUMP_COND_PATH` / `_DUMP_VEC_PATH`, `STINGRAY_SA3_NOISE` / `STINGRAY_SA3_DUMP`
-— and `STINGRAY_VISION_GEMM`, the `0|nomm|noattn` A/B switch for the batched vision-encoder GEMM paths.)
+— and `STINGRAY_VISION_GEMM`, the `0|nomm` A/B switch for the batched matmuls of the vision encoders.)
 
 **Reconciled 2026-09-26 — `KnownEnvironmentVariables.All` contained **229** names**
 (2026-09-26: `STINGRAY_Q6K_GEMM`, the A/B toggle for the group-paired Q6_K prefill GEMM;
@@ -709,7 +709,7 @@ dynamically composed names.
 |---|---|---|
 | `STINGRAY_GEMMA3_DEBUG` | diagnostic | `=1` prints `[GEMMA3-DBG]` progress lines (patch counts, stage markers) from the Gemma 3 vision encoder to stderr. |
 | `STINGRAY_LLAMA4_DEBUG` | diagnostic | `=1` prints `[LLAMA4-DBG]` progress lines (patch counts, stage markers) from the Llama 4 vision encoder to stderr. |
-| `STINGRAY_VISION_GEMM` | expert | Selects the batched GEMM paths of the vision ops. `0` disables both the batched matmuls and the batched attention (per-token fallback), `nomm` or `noattn-nomm` disables the batched matmuls, `noattn` or `noattn-nomm` disables the batched attention. Unset keeps both on. For A/B checks. |
+| `STINGRAY_VISION_GEMM` | expert | `0` or `nomm` disables the batched matmuls of the vision ops (per-token fallback). Unset keeps them on. For A/B checks. |
 
 ## OpenTail.Stingray.Core
 

@@ -200,14 +200,7 @@ public sealed unsafe class Llama4VisionEncoder
 
         // pre_ln (present in this checkpoint, unlike gemma4v/gemma3 -- applies once, to all nPos
         // tokens, before the block loop, per build_vit's `if (model.pre_ln_w)` gate).
-        if (_preLnW is not null)
-        {
-            fixed (float* pHidden = hidden, w = _preLnW, b = _preLnB)
-            {
-                for (var p = 0; p < nPos; p++)
-                    SimdKernels.LayerNorm(pHidden + p * _embd, pHidden + p * _embd, w, b, _embd, _eps);
-            }
-        }
+        if (_preLnW is not null) LayerNormRows(hidden, hidden, _preLnW, _preLnB);
 
         // Precompute per-token 2D rope positions once: patches get (col+1, row+1), [CLS] gets
         // (0,0) -- confirmed exactly from clip.cpp's PROJECTOR_TYPE_LLAMA4 pos_h/pos_w fill loop
@@ -226,188 +219,70 @@ public sealed unsafe class Llama4VisionEncoder
         var k = new float[nPos * _embd];
         var v = new float[nPos * _embd];
         var attnConcat = new float[nPos * _embd];
+        var normed = new float[nPos * _embd];
+        var up = new float[nPos * _ffLen];
 
-        fixed (float* pHidden = hidden, pQ = q, pK = k, pV = v, pAttnConcat = attnConcat)
         {
             for (var layer = 0; layer < _blockCount; layer++)
             {
                 if (s_debug) Console.Error.WriteLine($"[LLAMA4-DBG] block {layer}/{_blockCount} start");
                 var blk = _blocks[layer];
-                fixed (float* ln1w = blk.Ln1W, ln1b = blk.Ln1B, ln2w = blk.Ln2W, ln2b = blk.Ln2B)
+                fixed (float* qBias = blk.AttnQBias, kBias = blk.AttnKBias, vBias = blk.AttnVBias, oBias = blk.AttnOutBias,
+                       upBias = blk.FfnUpBias, downBias = blk.FfnDownBias)
                 {
                     // ln1 -> Q/K/V (each with an optional bias-add) -> 2D half-RoPE on Q/K only
                     // (NORM/interleaved pairing -- see ApplyRope2DHalfNorm).
+                    LayerNormRows(hidden, normed, blk.Ln1W, blk.Ln1B);
+                    VisionOps.MatVecAny(normed, blk.AttnQ, DType.Float16, qBias, nPos, _embd, _embd, q);
+                    VisionOps.MatVecAny(normed, blk.AttnK, DType.Float16, kBias, nPos, _embd, _embd, k);
+                    VisionOps.MatVecAny(normed, blk.AttnV, DType.Float16, vBias, nPos, _embd, _embd, v);
+                    Parallel.For(0, nPos, p =>
                     {
-                        nint hiddenBase = (nint)pHidden, qBase2 = (nint)pQ, kBase2 = (nint)pK, vBase2 = (nint)pV;
-                        nint ln1wBase = (nint)ln1w, ln1bBase = (nint)ln1b;
-                        var attnQL = blk.AttnQ; var attnKL = blk.AttnK; var attnVL = blk.AttnV;
-                        var qBiasArr = blk.AttnQBias; var kBiasArr = blk.AttnKBias; var vBiasArr = blk.AttnVBias;
-                        var posWL = posW; var posHL = posH;
-                        int headsL = _heads, headDimL = _headDim;
-                        float ropeTheta = Llama4VisionModel.RopeTheta;
-                        Parallel.For(0, nPos, p =>
-                        {
-                            var hiddenL = (float*)hiddenBase;
-                            var qL = (float*)qBase2;
-                            var kL = (float*)kBase2;
-                            var vL = (float*)vBase2;
-                            var ln1wL = (float*)ln1wBase;
-                            var ln1bL = ln1bBase == 0 ? null : (float*)ln1bBase;
-                            var localNormed = new float[_embd];
-                            fixed (float* pLocalNormed = localNormed)
+                        const float ropeTheta = Llama4VisionModel.RopeTheta;
+                        int quarterDim = _headDim / 4;
+                        fixed (float* qp = &q[p * _embd], kp = &k[p * _embd])
+                            for (var h = 0; h < _heads; h++)
                             {
-                                var hp = hiddenL + p * _embd;
-                                SimdKernels.LayerNorm(pLocalNormed, hp, ln1wL, ln1bL, _embd, _eps);
-
-                                var qp = qL + p * _embd;
-                                var kp = kL + p * _embd;
-                                var vp = vL + p * _embd;
-                                SimdKernels.MatVec(qp, attnQL, pLocalNormed, _embd, _embd, DType.Float16);
-                                SimdKernels.MatVec(kp, attnKL, pLocalNormed, _embd, _embd, DType.Float16);
-                                SimdKernels.MatVec(vp, attnVL, pLocalNormed, _embd, _embd, DType.Float16);
-                                if (qBiasArr is not null) { var s = new Span<float>(qp, _embd); TensorPrimitives.Add(s, qBiasArr, s); }
-                                if (kBiasArr is not null) { var s = new Span<float>(kp, _embd); TensorPrimitives.Add(s, kBiasArr, s); }
-                                if (vBiasArr is not null) { var s = new Span<float>(vp, _embd); TensorPrimitives.Add(s, vBiasArr, s); }
-
-                                var quarterDim = headDimL / 4;
-                                var pw = posWL[p];
-                                var ph = posHL[p];
-                                for (var h = 0; h < headsL; h++)
-                                {
-                                    var qh = qp + h * headDimL;
-                                    var kh = kp + h * headDimL;
-                                    ApplyRope2DHalfNorm(qh, quarterDim, pw, ropeTheta);
-                                    ApplyRope2DHalfNorm(qh + headDimL / 2, quarterDim, ph, ropeTheta);
-                                    ApplyRope2DHalfNorm(kh, quarterDim, pw, ropeTheta);
-                                    ApplyRope2DHalfNorm(kh + headDimL / 2, quarterDim, ph, ropeTheta);
-                                }
+                                float* qh = qp + h * _headDim, kh = kp + h * _headDim;
+                                ApplyRope2DHalfNorm(qh, quarterDim, posW[p], ropeTheta);
+                                ApplyRope2DHalfNorm(qh + _headDim / 2, quarterDim, posH[p], ropeTheta);
+                                ApplyRope2DHalfNorm(kh, quarterDim, posW[p], ropeTheta);
+                                ApplyRope2DHalfNorm(kh + _headDim / 2, quarterDim, posH[p], ropeTheta);
                             }
-                        });
-                    }
-
-                    // Bidirectional multi-head attention over all nPos tokens (including [CLS]),
-                    // standard scale = 1/sqrt(head_dim). Parallelized across heads.
-                    if (s_debug) Console.Error.WriteLine($"[LLAMA4-DBG] block {layer} QKV+rope done, starting attention");
-                    nint qBase = (nint)pQ, kBase = (nint)pK, vBase = (nint)pV, concatBase = (nint)pAttnConcat;
-                    int headDimL2 = _headDim, embdL = _embd, nPosL = nPos;
-                    float kqScaleL = _kqScale;
-                    Parallel.For(0, _heads, h =>
-                    {
-                        var qL = (float*)qBase;
-                        var kL = (float*)kBase;
-                        var vL = (float*)vBase;
-                        var concatL = (float*)concatBase;
-                        var localScores = new float[nPosL];
-                        var localTemp = new float[headDimL2];
-                        fixed (float* pLocalScores = localScores, pLocalTemp = localTemp)
-                        {
-                            var off = h * headDimL2;
-                            for (var i = 0; i < nPosL; i++)
-                            {
-                                var qi = new ReadOnlySpan<float>(qL + i * embdL + off, headDimL2);
-                                for (var j = 0; j < nPosL; j++)
-                                {
-                                    var kj = new ReadOnlySpan<float>(kL + j * embdL + off, headDimL2);
-                                    pLocalScores[j] = TensorPrimitives.Dot(qi, kj) * kqScaleL;
-                                }
-                                SimdKernels.SoftmaxInPlace(pLocalScores, nPosL);
-
-                                var outSpan = new Span<float>(concatL + i * embdL + off, headDimL2);
-                                outSpan.Clear();
-                                var tempSpan = new Span<float>(pLocalTemp, headDimL2);
-                                for (var j = 0; j < nPosL; j++)
-                                {
-                                    var vj = new ReadOnlySpan<float>(vL + j * embdL + off, headDimL2);
-                                    TensorPrimitives.Multiply(vj, pLocalScores[j], tempSpan);
-                                    TensorPrimitives.Add(outSpan, tempSpan, outSpan);
-                                }
-                            }
-                        }
                     });
 
+                    // Bidirectional multi-head attention over all nPos tokens (including [CLS]),
+                    // standard scale = 1/sqrt(head_dim).
+                    if (s_debug) Console.Error.WriteLine($"[LLAMA4-DBG] block {layer} QKV+rope done, starting attention");
+                    PackedAttention.Run(q, k, v, attnConcat, nPos, nPos, _heads, _headDim, scale: _kqScale);
+
                     // Output projection (optional bias) -> residual (no post-attn norm).
-                    {
-                        nint concatBase2 = (nint)pAttnConcat, hiddenBase2 = (nint)pHidden;
-                        var attnOutL = blk.AttnOut;
-                        var oBiasArr = blk.AttnOutBias;
-                        Parallel.For(0, nPos, p =>
-                        {
-                            var concatL2 = (float*)concatBase2;
-                            var hiddenL2 = (float*)hiddenBase2;
-                            var localProj = new float[_embd];
-                            fixed (float* pLocalProj = localProj)
-                            {
-                                SimdKernels.MatVec(pLocalProj, attnOutL, concatL2 + p * _embd, _embd, _embd, DType.Float16);
-                                if (oBiasArr is not null)
-                                {
-                                    var s = new Span<float>(pLocalProj, _embd);
-                                    TensorPrimitives.Add(s, oBiasArr, s);
-                                }
-                                var hp = hiddenL2 + p * _embd;
-                                for (var c = 0; c < _embd; c++) hp[c] += pLocalProj[c];
-                            }
-                        });
-                    }
+                    VisionOps.MatVecAny(attnConcat, blk.AttnOut, DType.Float16, oBias, nPos, _embd, _embd, normed);
+                    TensorPrimitives.Add(hidden, normed, hidden);
 
                     // ln2 -> plain FFN (down(act(up(x))), no gate in this checkpoint) -> residual.
+                    LayerNormRows(hidden, normed, blk.Ln2W, blk.Ln2B);
+                    VisionOps.MatVecAny(normed, blk.FfnUp, DType.Float16, upBias, nPos, _embd, _ffLen, up);
+                    Parallel.For(0, nPos, p =>
                     {
-                        nint hiddenBase3 = (nint)pHidden, ln2wBase = (nint)ln2w, ln2bBase = (nint)ln2b;
-                        var ffnUpL = blk.FfnUp; var ffnDownL = blk.FfnDown;
-                        var upBiasArr = blk.FfnUpBias; var downBiasArr = blk.FfnDownBias;
-                        int ffLenL = _ffLen;
-                        var activation = _ffnActivation;
-                        Parallel.For(0, nPos, p =>
-                        {
-                            var hiddenL3 = (float*)hiddenBase3;
-                            var ln2wL = (float*)ln2wBase;
-                            var ln2bL = ln2bBase == 0 ? null : (float*)ln2bBase;
-                            var localFfnIn = new float[_embd];
-                            var localUp = new float[ffLenL];
-                            var localFfnOut = new float[_embd];
-                            fixed (float* pLocalFfnIn = localFfnIn, pLocalUp = localUp, pLocalFfnOut = localFfnOut)
+                        fixed (float* row = &up[p * _ffLen])
+                            switch (_ffnActivation)
                             {
-                                var hp = hiddenL3 + p * _embd;
-                                SimdKernels.LayerNorm(pLocalFfnIn, hp, ln2wL, ln2bL, _embd, _eps);
-
-                                SimdKernels.MatVec(pLocalUp, ffnUpL, pLocalFfnIn, ffLenL, _embd, DType.Float16);
-                                if (upBiasArr is not null)
-                                {
-                                    var s = new Span<float>(pLocalUp, ffLenL);
-                                    TensorPrimitives.Add(s, upBiasArr, s);
-                                }
-                                switch (activation)
-                                {
-                                    case Llama4FfnActivation.Gelu: SimdKernels.GeluInPlace(pLocalUp, ffLenL); break;
-                                    case Llama4FfnActivation.GeluQuick: SimdKernels.GeluQuickInPlace(pLocalUp, ffLenL); break;
-                                    default: // Silu
-                                        for (var i = 0; i < ffLenL; i++) pLocalUp[i] *= 1f / (1f + MathF.Exp(-pLocalUp[i]));
-                                        break;
-                                }
-
-                                SimdKernels.MatVec(pLocalFfnOut, ffnDownL, pLocalUp, _embd, ffLenL, DType.Float16);
-                                if (downBiasArr is not null)
-                                {
-                                    var s = new Span<float>(pLocalFfnOut, _embd);
-                                    TensorPrimitives.Add(s, downBiasArr, s);
-                                }
-
-                                for (var c = 0; c < _embd; c++) hp[c] += pLocalFfnOut[c];
+                                case Llama4FfnActivation.Gelu: SimdKernels.GeluInPlace(row, _ffLen); break;
+                                case Llama4FfnActivation.GeluQuick: SimdKernels.GeluQuickInPlace(row, _ffLen); break;
+                                default: // Silu
+                                    for (var i = 0; i < _ffLen; i++) row[i] *= 1f / (1f + MathF.Exp(-row[i]));
+                                    break;
                             }
-                        });
-                    }
+                    });
+                    VisionOps.MatVecAny(up, blk.FfnDown, DType.Float16, downBias, nPos, _ffLen, _embd, normed);
+                    TensorPrimitives.Add(hidden, normed, hidden);
                 }
             }
         }
 
         // post_ln (present in this checkpoint), applied once to all nPos tokens.
-        if (_postLnW is not null)
-        {
-            fixed (float* pHidden = hidden, w = _postLnW, b = _postLnB)
-            {
-                for (var p = 0; p < nPos; p++)
-                    SimdKernels.LayerNorm(pHidden + p * _embd, pHidden + p * _embd, w, b, _embd, _eps);
-            }
-        }
+        if (_postLnW is not null) LayerNormRows(hidden, hidden, _postLnW, _postLnB);
 
         // 3. Drop [CLS] (the last token) -- the merger only sees the n_patches grid tokens.
         // Pixel-shuffle merge: for output token (yg,xg) with 0<=dy,dx<NMerge, merged feature
@@ -443,25 +318,19 @@ public sealed unsafe class Llama4VisionEncoder
         //    (validated self-consistently at load time), not hardcoded here.
         var mlp1Out = (int)_m.MmModelMlp1Weight.Dimensions[1];
         var mlp2Out = (int)_m.MmModelMlp2Weight.Dimensions[1];
-        var result = new float[nOut * _projDim];
-        fixed (float* pMerged = merged, pResult = result)
-        {
-            var stage1 = new float[mlp1Out];
-            var stage2 = new float[mlp2Out];
-            fixed (float* pStage1 = stage1, pStage2 = stage2)
-            {
-                for (var t = 0; t < nOut; t++)
-                {
-                    SimdKernels.MatVec(pStage1, _mlp1W, pMerged + t * mergedWidth, mlp1Out, mergedWidth, DType.Float16);
-                    SimdKernels.GeluInPlace(pStage1, mlp1Out);
-                    SimdKernels.MatVec(pStage2, _mlp2W, pStage1, mlp2Out, mlp1Out, DType.Float16);
-                    SimdKernels.GeluInPlace(pStage2, mlp2Out);
-                    SimdKernels.MatVec(pResult + t * _projDim, _projW, pStage2, _projDim, mlp2Out, DType.Float16);
-                }
-            }
-        }
+        float[] stage1 = new float[nOut * mlp1Out], stage2 = new float[nOut * mlp2Out], result = new float[nOut * _projDim];
+        VisionOps.MatVecAny(merged, _mlp1W, DType.Float16, null, nOut, mergedWidth, mlp1Out, stage1);
+        fixed (float* x = stage1) SimdKernels.GeluInPlace(x, stage1.Length);
+        VisionOps.MatVecAny(stage1, _mlp2W, DType.Float16, null, nOut, mlp1Out, mlp2Out, stage2);
+        fixed (float* x = stage2) SimdKernels.GeluInPlace(x, stage2.Length);
+        VisionOps.MatVecAny(stage2, _projW, DType.Float16, null, nOut, mlp2Out, _projDim, result);
         return result;
     }
+
+    private void LayerNormRows(float[] from, float[] to, float[] weight, float[]? bias) => Parallel.For(0, from.Length / _embd, p =>
+    {
+        fixed (float* x = &from[p * _embd], y = &to[p * _embd], w = weight, b = bias) SimdKernels.LayerNorm(y, x, w, b, _embd, _eps);
+    });
 
     /// <summary>
     /// 2D-RoPE half, NORM/interleaved pairing: <c>(2i, 2i+1)</c> for <c>i in [0, quarterDim)</c>,

@@ -114,10 +114,10 @@ public sealed class ClipModel : IDisposable
     /// <summary>Pre-LN encoder over [t, dim] in place; causal masks keys after the query (text tower).</summary>
     private static void Encode(Tower tw, float[] x, int t, bool causal)
     {
-        int d = tw.Dim, heads = tw.Heads, dh = d / heads;
-        float scale = 1f / MathF.Sqrt(dh);
+        int d = tw.Dim, heads = tw.Heads;
         var n = new float[t * d];
         var qkv = new float[t * 3 * d];
+        float[] q = new float[t * d], k = new float[t * d], v = new float[t * d];
         var ctx = new float[t * d];
         var o = new float[t * d];
         var hid = new float[t * tw.Layers[0].Fc1.OutDim];
@@ -125,17 +125,14 @@ public sealed class ClipModel : IDisposable
         {
             LayerNorm(x, t, d, l.Ln1W, l.Ln1B, tw.Eps, n);
             l.Qkv.Forward(n, qkv, t);
-            Array.Clear(ctx);
-            Parallel.For(0, heads * t, hi =>
+            for (int i = 0; i < t; i++)
             {
-                int h = hi / t, i = hi % t, off = h * dh, keys = causal ? i + 1 : t;
-                var scores = new float[keys];
-                var q = qkv.AsSpan(i * 3 * d + off, dh);
-                for (int j = 0; j < keys; j++) scores[j] = TensorPrimitives.Dot(q, qkv.AsSpan(j * 3 * d + d + off, dh)) * scale;
-                RowKernels.SoftmaxInPlace(scores);
-                var c = ctx.AsSpan(i * d + off, dh);
-                for (int j = 0; j < keys; j++) TensorPrimitives.MultiplyAdd(qkv.AsSpan(j * 3 * d + 2 * d + off, dh), scores[j], c, c);
-            });
+                var row = qkv.AsSpan(i * 3 * d, 3 * d);
+                row[..d].CopyTo(q.AsSpan(i * d));
+                row.Slice(d, d).CopyTo(k.AsSpan(i * d));
+                row[(2 * d)..].CopyTo(v.AsSpan(i * d));
+            }
+            PackedAttention.Run(q, k, v, ctx, t, t, heads, d / heads, range: causal ? i => (0, i + 1) : null);
             l.Out.Forward(ctx, o, t);
             TensorPrimitives.Add(x, o, x);
 

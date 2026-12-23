@@ -192,39 +192,35 @@ public sealed unsafe class Gemma4VVisionEncoder
         var k = new float[nPatches * _embd];
         var v = new float[nPatches * _embd];
         var attnConcat = new float[nPatches * _embd];
+        var normed = new float[nPatches * _embd];
+        float[] gate = new float[nPatches * _ffLen], up = new float[nPatches * _ffLen];
 
-        fixed (float* pHidden = hidden, pQ = q, pK = k, pV = v, pAttnConcat = attnConcat)
+        fixed (float* pQ = q, pK = k, pV = v)
         {
             for (var layer = 0; layer < _blockCount; layer++)
             {
                 var blk = _blocks[layer];
-                fixed (float* ln1 = blk.Ln1, ln2 = blk.Ln2, qNorm = blk.AttnQNorm, kNorm = blk.AttnKNorm,
-                       attnPostNorm = blk.AttnPostNorm, ffnPostNorm = blk.FfnPostNorm)
+                fixed (float* qNorm = blk.AttnQNorm, kNorm = blk.AttnKNorm)
                 {
                     // ln1 -> Q/K/V (each independently clamped) -> per-head QK-norm -> 2D RoPE on Q/K
                     // -> unweighted per-head V-norm.
+                    // Each weight matrix meets all patches in one product.
+                    RmsNormRows(hidden, normed, blk.Ln1);
+                    ClampedProduct(normed, blk.AttnQ, blk.AttnQClamp, _embd, q);
+                    ClampedProduct(normed, blk.AttnK, blk.AttnKClamp, _embd, k);
+                    ClampedProduct(normed, blk.AttnV, blk.AttnVClamp, _embd, v);
                     {
-                        nint hiddenBase = (nint)pHidden, qBase = (nint)pQ, kBase = (nint)pK, vBase = (nint)pV;
-                        nint ln1Base = (nint)ln1, qNormBase = (nint)qNorm, kNormBase = (nint)kNorm;
+                        nint qBase = (nint)pQ, kBase = (nint)pK, vBase = (nint)pV;
+                        nint qNormBase = (nint)qNorm, kNormBase = (nint)kNorm;
                         int embd = _embd, gridSize = _gridSize, heads = _heads, headDim = _headDim;
                         int quarterHeadDim = _quarterHeadDim, halfHeadDim = _halfHeadDim;
                         float eps = _eps;
 
                         Parallel.For(0, nPatches, p =>
                         {
-                            float* hp = (float*)hiddenBase + (long)p * embd;
                             float* qp = (float*)qBase + (long)p * embd;
                             float* kp = (float*)kBase + (long)p * embd;
                             float* vp = (float*)vBase + (long)p * embd;
-                            float* pNormed = stackalloc float[embd];
-                            float* pScratch = stackalloc float[embd];
-
-                            SimdKernels.RmsNorm(pNormed, hp, (float*)ln1Base, embd, eps);
-
-                            ClampedMatVec(qp, blk.AttnQ, pNormed, embd, embd, blk.AttnQClamp, pScratch);
-                            ClampedMatVec(kp, blk.AttnK, pNormed, embd, embd, blk.AttnKClamp, pScratch);
-                            ClampedMatVec(vp, blk.AttnV, pNormed, embd, embd, blk.AttnVClamp, pScratch);
-
                             int col = p % gridSize;
                             int row = p / gridSize;
                             for (var h = 0; h < heads; h++)
@@ -247,83 +243,26 @@ public sealed unsafe class Gemma4VVisionEncoder
                     }
 
                     // Bidirectional multi-head attention, unscaled (kq_scale = 1.0 for gemma4v).
-                    {
-                        nint qBase = (nint)pQ, kBase = (nint)pK, vBase = (nint)pV, concatBase = (nint)pAttnConcat;
-                        int headDim = _headDim, embd = _embd;
-                        Parallel.For(0, _heads, h =>
-                        {
-                            var off = (long)h * headDim;
-                            float* qL = (float*)qBase;
-                            float* kL = (float*)kBase;
-                            float* vL = (float*)vBase;
-                            float* concatL = (float*)concatBase;
-                            float* pScores = stackalloc float[nPatches];
-
-                            for (var i = 0; i < nPatches; i++)
-                            {
-                                var qi = new ReadOnlySpan<float>(qL + (long)i * embd + off, headDim);
-                                for (var j = 0; j < nPatches; j++)
-                                {
-                                    var kj = new ReadOnlySpan<float>(kL + (long)j * embd + off, headDim);
-                                    pScores[j] = TensorPrimitives.Dot(qi, kj);
-                                }
-                                SimdKernels.SoftmaxInPlace(pScores, nPatches);
-
-                                var outp = new Span<float>(concatL + (long)i * embd + off, headDim);
-                                outp.Clear();
-                                for (var j = 0; j < nPatches; j++)
-                                {
-                                    var vj = new ReadOnlySpan<float>(vL + (long)j * embd + off, headDim);
-                                    TensorPrimitives.MultiplyAdd(vj, pScores[j], outp, outp);
-                                }
-                            }
-                        });
-                    }
+                    PackedAttention.Run(q, k, v, attnConcat, nPatches, nPatches, _heads, _headDim, scale: 1f);
 
                     // Output projection (clamped) -> attn_post_norm -> residual.
-                    {
-                        nint hiddenBase = (nint)pHidden, concatBase = (nint)pAttnConcat, postNormBase = (nint)attnPostNorm;
-                        int embd = _embd;
-                        float eps = _eps;
-                        Parallel.For(0, nPatches, p =>
-                        {
-                            float* hp = (float*)hiddenBase + (long)p * embd;
-                            float* pAttnProj = stackalloc float[embd];
-                            float* pScratch = stackalloc float[embd];
-
-                            ClampedMatVec(pAttnProj, blk.AttnOut, (float*)concatBase + (long)p * embd, embd, embd, blk.AttnOutClamp, pScratch);
-                            SimdKernels.RmsNorm(pAttnProj, pAttnProj, (float*)postNormBase, embd, eps);
-                            for (var c = 0; c < embd; c++) hp[c] += pAttnProj[c];
-                        });
-                    }
+                    ClampedProduct(attnConcat, blk.AttnOut, blk.AttnOutClamp, _embd, normed);
+                    RmsNormRows(normed, normed, blk.AttnPostNorm);
+                    TensorPrimitives.Add(hidden, normed, hidden);
 
                     // ln2 -> gated FFN (quick-GELU, clamped gate/up/down) -> ffn_post_norm -> residual.
+                    RmsNormRows(hidden, normed, blk.Ln2);
+                    ClampedProduct(normed, blk.FfnGate, blk.FfnGateClamp, _embd, gate);
+                    ClampedProduct(normed, blk.FfnUp, blk.FfnUpClamp, _embd, up);
+                    Parallel.For(0, nPatches, p =>
                     {
-                        nint hiddenBase = (nint)pHidden, ln2Base = (nint)ln2, ffnPostNormBase = (nint)ffnPostNorm;
-                        int embd = _embd, ffLen = _ffLen;
-                        int maxLen = Math.Max(embd, ffLen);
-                        float eps = _eps;
-                        Parallel.For(0, nPatches, p =>
-                        {
-                            float* hp = (float*)hiddenBase + (long)p * embd;
-                            float* pFfnIn = stackalloc float[embd];
-                            float* pGate = stackalloc float[ffLen];
-                            float* pUp = stackalloc float[ffLen];
-                            float* pFfnOut = stackalloc float[embd];
-                            float* pScratch = stackalloc float[maxLen];
-
-                            SimdKernels.RmsNorm(pFfnIn, hp, (float*)ln2Base, embd, eps);
-
-                            ClampedMatVec(pGate, blk.FfnGate, pFfnIn, ffLen, embd, blk.FfnGateClamp, pScratch);
-                            SimdKernels.GeluQuickInPlace(pGate, ffLen);
-                            ClampedMatVec(pUp, blk.FfnUp, pFfnIn, ffLen, embd, blk.FfnUpClamp, pScratch);
-                            for (var i = 0; i < ffLen; i++) pGate[i] *= pUp[i];
-                            ClampedMatVec(pFfnOut, blk.FfnDown, pGate, embd, ffLen, blk.FfnDownClamp, pScratch);
-
-                            SimdKernels.RmsNorm(pFfnOut, pFfnOut, (float*)ffnPostNormBase, embd, eps);
-                            for (var c = 0; c < embd; c++) hp[c] += pFfnOut[c];
-                        });
-                    }
+                        fixed (float* row = &gate[p * _ffLen]) SimdKernels.GeluQuickInPlace(row, _ffLen);
+                        var g = gate.AsSpan(p * _ffLen, _ffLen);
+                        TensorPrimitives.Multiply(g, up.AsSpan(p * _ffLen, _ffLen), g);
+                    });
+                    ClampedProduct(gate, blk.FfnDown, blk.FfnDownClamp, _ffLen, normed);
+                    RmsNormRows(normed, normed, blk.FfnPostNorm);
+                    TensorPrimitives.Add(hidden, normed, hidden);
                 }
             }
         }
@@ -376,18 +315,22 @@ public sealed unsafe class Gemma4VVisionEncoder
     }
 
     /// <summary>
-    /// One <c>build_mm</c> linear: clamp input to [InputMin,InputMax], matvec (BF16 weight),
-    /// clamp output to [OutputMin,OutputMax]. <paramref name="scratch"/> must hold at least
-    /// <paramref name="cols"/> floats and is caller-owned so no per-call allocation is needed.
+    /// One <c>build_mm</c> linear over all patches: input clamped to [InputMin, InputMax], the BF16 product, output clamped to
+    /// [OutputMin, OutputMax].
     /// </summary>
-    private static void ClampedMatVec(float* dst, byte* weights, float* input, int rows, int cols, in Gemma4VClamp clamp, float* scratch)
+    private static void ClampedProduct(float[] input, byte* weights, in Gemma4VClamp clamp, int inDim, float[] output)
     {
-        for (var i = 0; i < cols; i++)
-            scratch[i] = Math.Clamp(input[i], clamp.InputMin, clamp.InputMax);
-        SimdKernels.MatVec(dst, weights, scratch, rows, cols, DType.BFloat16);
-        for (var i = 0; i < rows; i++)
-            dst[i] = Math.Clamp(dst[i], clamp.OutputMin, clamp.OutputMax);
+        int n = input.Length / inDim, outDim = output.Length / n;
+        var clamped = new float[input.Length];
+        TensorPrimitives.Clamp(input, clamp.InputMin, clamp.InputMax, clamped);
+        VisionOps.MatVecAny(clamped, weights, DType.BFloat16, null, n, inDim, outDim, output);
+        TensorPrimitives.Clamp(output, clamp.OutputMin, clamp.OutputMax, output);
     }
+
+    private void RmsNormRows(float[] from, float[] to, float[] weight) => Parallel.For(0, from.Length / _embd, p =>
+    {
+        fixed (float* x = &from[p * _embd], y = &to[p * _embd], w = weight) SimdKernels.RmsNorm(y, x, w, _embd, _eps);
+    });
 
     /// <summary>
     /// 2D-RoPE half: NEOX pairs <c>(j, j+quarterDim)</c> for <c>j in [0, quarterDim)</c>, rotated

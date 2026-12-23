@@ -113,8 +113,7 @@ public static unsafe class VisionOps
     /// </summary>
     /// <summary>STINGRAY_VISION_GEMM=0 disables the batched GEMM paths (per-token fallback) for A/B checks.</summary>
     private static readonly string? s_gemmEnv = Environment.GetEnvironmentVariable("STINGRAY_VISION_GEMM");
-    private static readonly bool s_gemm = s_gemmEnv is not ("0" or "noattn-nomm" or "nomm");
-    private static readonly bool s_gemmAttn = s_gemmEnv is not ("0" or "noattn-nomm" or "noattn");
+    private static readonly bool s_gemm = s_gemmEnv is not ("0" or "nomm");
 
     /// <summary>
     /// Rounds GEMM activations to the precision ggml's CPU dot products use for that weight type
@@ -168,18 +167,22 @@ public static unsafe class VisionOps
         int outDim,
         float[] output)
     {
-        if (!weight.IsValid) return;
+        if (weight.IsValid) MatVecAny(input, weight.Data, weight.Info.DType, bias, nTokens, inDim, outDim, output);
+    }
 
+    /// <summary>As the overload above, for encoders that keep plain pointers to their weights.</summary>
+    public static void MatVecAny(float[] input, byte* data, DType dtype, float* bias, int nTokens, int inDim, int outDim, float[] output)
+    {
         // Many tokens: one cache-blocked GEMM that dequantizes each weight panel once (PackedSgemmF32),
         // instead of a full weight pass per token. Measured 2026-09-27 on Step3-VL (47 layers, F16,
         // 4 x 1296 + 2704 patches): see docs/102 #8. Activations stay FP32 here.
-        if (s_gemm && nTokens >= MinTokensForGemm && PackedSgemmF32.CanGemmStreaming(weight.Info.DType, inDim))
+        if (s_gemm && nTokens >= MinTokensForGemm && PackedSgemmF32.CanGemmStreaming(dtype, inDim))
         {
-            float[] act = RoundActivationsLikeGgml(input, nTokens, inDim, weight.Info.DType);
+            float[] act = RoundActivationsLikeGgml(input, nTokens, inDim, dtype);
             fixed (float* pIn = act)
             fixed (float* pOut = output)
             {
-                PackedSgemmF32.GemmQuant(pOut, pIn, weight.Data, weight.Info.DType, nTokens, outDim, inDim);
+                PackedSgemmF32.GemmQuant(pOut, pIn, data, dtype, nTokens, outDim, inDim);
                 if (bias != null)
                 {
                     var b = new ReadOnlySpan<float>(bias, outDim);
@@ -198,8 +201,6 @@ public static unsafe class VisionOps
         {
             var inPtr = pIn;
             var outPtr = pOut;
-            var data = weight.Data;
-            var dtype = weight.Info.DType;
             var bPtr = bias;
 
             Parallel.For(0, nTokens, t =>
@@ -344,131 +345,14 @@ public static unsafe class VisionOps
         int nTokens,
         int heads,
         int headDim,
-        float[] output)
-    {
-        float scale = 1.0f / MathF.Sqrt(headDim);
-        int embd = heads * headDim;
-
-        if (s_gemmAttn && nTokens >= MinTokensForGemmAttention && PackedSgemmF32.IsSupported)
-        {
-            AttentionGemm(q, k, v, nTokens, heads, headDim, scale, output);
-            return;
-        }
-
-        // Vectorized via TensorPrimitives (Dot/MultiplyAdd) instead of scalar accumulation
-        // loops -- same algorithm as Gemma3VisionEncoder's hand-rolled attention (see that
-        // class's doc comment: at large token counts, scalar loops here were measured as "far
-        // too slow", which is why that encoder never used this shared method). Bringing this
-        // method up to the same technique lets every OTHER caller (Pixtral, and any future
-        // encoder) get that speedup for free, rather than each hand-rolling its own fast path.
-        // See docs/done/vision-attention-vectorization-2026-08-20.md for the measurement.
-        // The V-weighted sum uses a single fused MultiplyAdd (out = v*prob + out) instead of a
-        // separate Multiply-into-temp + Add pass -- one vectorized pass instead of two, no temp
-        // buffer, for the single hottest inner loop here (O(heads*nTokens^2) iterations).
-        Parallel.For(0, heads, h =>
-        {
-            int headOff = h * headDim;
-            var scores = new float[nTokens];
-
-            for (int i = 0; i < nTokens; i++)
-            {
-                int qOff = i * embd + headOff;
-                var qi = new ReadOnlySpan<float>(q, qOff, headDim);
-
-                // Compute Q_i . K_j * scale
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < nTokens; j++)
-                {
-                    int kOff = j * embd + headOff;
-                    var kj = new ReadOnlySpan<float>(k, kOff, headDim);
-                    float s = TensorPrimitives.Dot(qi, kj) * scale;
-                    scores[j] = s;
-                    if (s > maxScore) maxScore = s;
-                }
-
-                // Numerically stable Softmax
-                float expSum = 0f;
-                for (int j = 0; j < nTokens; j++)
-                {
-                    float exp = MathF.Exp(scores[j] - maxScore);
-                    scores[j] = exp;
-                    expSum += exp;
-                }
-                float invSum = expSum > 0f ? 1.0f / expSum : 0f;
-                var scoresSpan = new Span<float>(scores);
-                TensorPrimitives.Multiply(scoresSpan, invSum, scoresSpan);
-
-                // Aggregate V_j * prob
-                int outOff = i * embd + headOff;
-                var outSpan = new Span<float>(output, outOff, headDim);
-                outSpan.Clear();
-                for (int j = 0; j < nTokens; j++)
-                {
-                    int vOff = j * embd + headOff;
-                    var vj = new ReadOnlySpan<float>(v, vOff, headDim);
-                    TensorPrimitives.MultiplyAdd(vj, scores[j], outSpan, outSpan);
-                }
-            }
-        });
-    }
+        float[] output) =>
+        PackedAttention.Run(q, k, v, output, nTokens, nTokens, heads, headDim);
 
     /// <summary>
     /// Parallel multi-head grouped-query attention (GQA) mechanism with softmax and optional sink bias.
     /// Q has shape [nTokens, qHeads * headDim]. K, V have shape [nTokens, kvHeads * headDim].
     /// Output has shape [nTokens, qHeads * headDim].
     /// </summary>
-    /// <summary>Token count from which <see cref="Attention"/> uses <see cref="AttentionGemm"/>.</summary>
-    public const int MinTokensForGemmAttention = 256;
-
-    /// <summary>
-    /// Full (unmasked) multi-head attention as two GEMMs per head: S = Q_h K_h^T (scaled), a row softmax,
-    /// then O_h = P V_h, both through <see cref="PackedSgemmF32"/>. Same math as the per-pair loop in
-    /// <see cref="Attention"/>; used for large token counts, where the loop's n^2 small dot products dominate
-    /// (Step3-VL overview: 2704 patches x 47 layers, measured in docs/102 #8, 2026-09-27).
-    /// </summary>
-    public static void AttentionGemm(float[] q, float[] k, float[] v, int n, int heads, int headDim, float scale, float[] output)
-    {
-        int embd = heads * headDim;
-        var qh = new float[n * headDim];
-        var kh = new float[n * headDim];
-        var vt = new float[headDim * n];
-        var scores = new float[(long)n * n];
-        var oh = new float[n * headDim];
-        for (int h = 0; h < heads; h++)
-        {
-            int off = h * headDim;
-            Parallel.For(0, n, t =>
-            {
-                Array.Copy(q, t * embd + off, qh, t * headDim, headDim);
-                Array.Copy(k, t * embd + off, kh, t * headDim, headDim);
-                for (int d = 0; d < headDim; d++) vt[d * n + t] = v[t * embd + off + d];
-            });
-            fixed (float* pq = qh, pk = kh, pvt = vt, ps = scores, po = oh)
-            {
-                float* packedK = PackedSgemmF32.PackWeights(pk, n, headDim);
-                try { PackedSgemmF32.Gemm(ps, pq, packedK, null, n, n, headDim); }
-                finally { NativeMemory.AlignedFree(packedK); }
-
-                nint sp = (nint)ps;
-                Parallel.For(0, n, i =>
-                {
-                    var row = new Span<float>((float*)sp + (long)i * n, n);
-                    TensorPrimitives.Multiply(row, scale, row);
-                    float max = TensorPrimitives.Max(row);
-                    TensorPrimitives.Subtract(row, max, row);
-                    TensorPrimitives.Exp(row, row);
-                    float sum = TensorPrimitives.Sum(row);
-                    TensorPrimitives.Multiply(row, sum > 0f ? 1f / sum : 0f, row);
-                });
-
-                float* packedV = PackedSgemmF32.PackWeights(pvt, headDim, n);
-                try { PackedSgemmF32.Gemm(po, ps, packedV, null, n, headDim, n); }
-                finally { NativeMemory.AlignedFree(packedV); }
-            }
-            Parallel.For(0, n, t => Array.Copy(oh, t * headDim, output, t * embd + off, headDim));
-        }
-    }
-
     public static void AttentionGqa(
         float[] q,
         float[] k,
@@ -480,6 +364,12 @@ public static unsafe class VisionOps
         float[] output,
         float* attnSinks = null)
     {
+        if (attnSinks == null)
+        {
+            PackedAttention.Run(q, k, v, output, nTokens, nTokens, qHeads, headDim, kvHeads);
+            return;
+        }
+
         float scale = 1.0f / MathF.Sqrt(headDim);
         int groupSize = qHeads / kvHeads;
         int qEmbd = qHeads * headDim;
@@ -490,7 +380,7 @@ public static unsafe class VisionOps
             int kvHead = qh / groupSize;
             int qOffHead = qh * headDim;
             int kvOffHead = kvHead * headDim;
-            float sink = (attnSinks != null) ? attnSinks[qh] : 0f;
+            float sink = attnSinks[qh];
 
             var scores = new float[nTokens];
 
