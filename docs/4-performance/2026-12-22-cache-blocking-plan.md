@@ -21,6 +21,7 @@ Only one job is timed at a time.
 | SD 1.5 512x512, 4 steps | 41.3, 41.7 s | 32.5-32.6 s | 0.03% of values differ, by 1 |
 | Memory of SDXL-Turbo 512x512, 2 steps, integrated graphics: an unpacked copy of every uploaded weight was kept | 22-23 GB, 24.6 s | 13-14 GB, 22.4 s | the same picture, bit for bit |
 | Memory of SD 1.5 512x512, 4 steps, integrated graphics: the same | 10 GB, 24.2 s | 6 GB, 24.8 s | the same picture, bit for bit |
+| Memory of Stable Audio 3 small's transformer on integrated graphics (F16 file, one 64-frame step on made-up input): the same | 2.67 GB added | 1.14 GB | the same numbers, bit for bit; against the processor cosine 0.9999997 |
 | Z-Image-Turbo Q4_0 256x256, 4 steps, CPU, whole picture: its CPU path went around the shared linear layer | 148.2, 138.5 s | 32.2, 33.2 s | mean difference 0.77 of 255, 0.25% of values by more than 10, largest 102: the 8-bit rounding of the inputs is gone |
 | Z-Image-Turbo Q4_0 256x256, 4 steps, integrated graphics, whole picture: weights were unpacked to FP16 and copied again in RAM, and the refiner went layer by layer | 72.0, 78.9 s | 30.7, 29.5 s | mean difference from the CPU picture 0.50 of 255; process peak 4 GB, where the weights alone took 33 GB |
 | ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |

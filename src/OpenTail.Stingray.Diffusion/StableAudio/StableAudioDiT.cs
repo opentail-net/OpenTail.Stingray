@@ -368,7 +368,7 @@ public sealed class StableAudioDiT : IDisposable
 
     public StableAudioGpuWeights EnsureGpuWeights(IComputeBackend backend)
     {
-        return _gpuWeights ??= new StableAudioGpuWeights(backend, ReadWeight, Depth, Dim, IoChannels, HeadDim, FfInner, MemoryTokens);
+        return _gpuWeights ??= new StableAudioGpuWeights(backend, _reader.GetOnce, Depth, Dim, IoChannels, HeadDim, FfInner, MemoryTokens);
     }
 
     /// <summary>
