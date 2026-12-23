@@ -551,15 +551,8 @@ public static class OpenAiEndpoints
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // A residual generation error (e.g. an image-count mismatch from a user-typed
-            // <|image|>, or a projection failure) would otherwise surface as a bare 500 with no
-            // body. The response hasn't started yet on the non-streaming path, so return a
-            // structured error the OpenAI SDK can parse.
-            ctx.Response.StatusCode = 500;
-            ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(
-                JsonSerializer.Serialize(new ErrorResponse("internal_error", ex.Message),
-                    OpenTailStingrayJsonContext.Default.ErrorResponse), ctx.RequestAborted);
+            // For example an image-count mismatch from a user-typed <|image|>, or a full engine queue.
+            await GenerationFailure.WriteAsync(ctx, ex);
             return;
         }
         timing.MarkGenerationComplete();
@@ -666,6 +659,7 @@ public static class OpenAiEndpoints
         int toolCallIndex = 0;       // monotonic index into delta.tool_calls
         bool hasToolCalls = false;
         bool invalidToolCall = false;
+        Exception? failure = null;
         long tokenCount = 0;
         int streamPromptTokens = 0;
 
@@ -861,14 +855,9 @@ public static class OpenAiEndpoints
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The SSE response is already committed (200 + role delta), so the status can't change.
-            // Swallow so the finally + final chunk terminate the stream cleanly instead of the TCP
-            // connection being reset mid-stream. Common image errors are rejected at parse time (400).
-            // Log it — otherwise a genuine mid-stream failure is invisible (the client sees a clean
-            // finish_reason "stop" with truncated text).
-            ctx.RequestServices.GetService<ILoggerFactory>()?
-                .CreateLogger("OpenTail.Stingray.Server.Endpoints")
-                .LogError(ex, "Generation failed after the streaming response was committed; the SSE stream is terminated without an error frame.");
+            // Reported after the finally block, which first sends the text that was held back.
+            failure = ex;
+            GenerationFailure.LogStreamed(ctx, ex);
         }
         finally
         {
@@ -896,6 +885,15 @@ public static class OpenAiEndpoints
         // Excludes the trailing finish-reason chunk and "[DONE]" frame below — those are
         // delivery, not generation. Per-token WriteEvent calls above still happen inline with
         // enumeration, matching what a streaming client actually experiences chunk to chunk.
+        if (failure is not null)
+        {
+            // The status is already 200, so the error is an event, with no finish_reason: a "stop" would say the answer is whole.
+            await WriteEvent(ctx.Response, JsonSerializer.Serialize(
+                new ErrorResponse(GenerationFailure.Describe(failure).Type, failure.Message), OpenTailStingrayJsonContext.Default.ErrorResponse));
+            await ctx.Response.WriteAsync("data: [DONE]\n\n", ctx.RequestAborted);
+            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            return;
+        }
         timing.MarkGenerationComplete();
 
         // Final chunk with finish_reason

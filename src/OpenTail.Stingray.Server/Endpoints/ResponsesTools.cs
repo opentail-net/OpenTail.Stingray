@@ -109,6 +109,11 @@ internal static class ResponsesTools
             await ResponsesEndpoints.WriteContextLimitAsync(ctx, ex);
             return;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await GenerationFailure.WriteAsync(ctx, ex);
+            return;
+        }
         timing.MarkGenerationComplete();
 
         string plain;

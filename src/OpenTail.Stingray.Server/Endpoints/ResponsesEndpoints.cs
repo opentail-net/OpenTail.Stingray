@@ -195,20 +195,35 @@ public static class ResponsesEndpoints
             var sb = new StringBuilder();
             long tokenCount = 0;
             int promptTokens = 0;
-            await foreach (var chunk in engine.GenerateChunksAsync(prompt, sp, ctx.RequestAborted))
+            try
             {
-                // The engine reports the prompt size out of band, as a usage chunk; only text chunks are the answer.
-                if (chunk.Kind == GenerateChunkKind.Usage) { promptTokens = chunk.PromptTokens; continue; }
-                if (chunk.Kind != GenerateChunkKind.Text) continue;
-                string token = chunk.Text;
-                timing.MarkAdmitted();
-                timing.MarkFirstToken();
-                tokenCount++;
-                sb.Append(token);
-                var deltaEvent = new RespOutputTextDeltaEvent("response.output_text.delta",
-                    itemId, 0, 0, token);
-                await WriteEvent(ctx.Response, "response.output_text.delta",
-                    JsonSerializer.Serialize(deltaEvent, OpenTailStingrayJsonContext.Default.RespOutputTextDeltaEvent));
+                await foreach (var chunk in engine.GenerateChunksAsync(prompt, sp, ctx.RequestAborted))
+                {
+                    // The engine reports the prompt size out of band, as a usage chunk; only text chunks are the answer.
+                    if (chunk.Kind == GenerateChunkKind.Usage) { promptTokens = chunk.PromptTokens; continue; }
+                    if (chunk.Kind != GenerateChunkKind.Text) continue;
+                    string token = chunk.Text;
+                    timing.MarkAdmitted();
+                    timing.MarkFirstToken();
+                    tokenCount++;
+                    sb.Append(token);
+                    var deltaEvent = new RespOutputTextDeltaEvent("response.output_text.delta",
+                        itemId, 0, 0, token);
+                    await WriteEvent(ctx.Response, "response.output_text.delta",
+                        JsonSerializer.Serialize(deltaEvent, OpenTailStingrayJsonContext.Default.RespOutputTextDeltaEvent));
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                GenerationFailure.LogStreamed(ctx, ex);
+                var failed = new RespObject(responseId, "response", createdAt, modelId, "failed",
+                    [new RespOutputItem(itemId, "message", "assistant", [new RespContentPart("output_text", sb.ToString())], Status: "incomplete")],
+                    new RespUsage(promptTokens, (int)tokenCount, promptTokens + (int)tokenCount),
+                    Error: new RespError(GenerationFailure.Describe(ex).Type, ex.Message));
+                await WriteEvent(ctx.Response, "response.failed", JsonSerializer.Serialize(
+                    new RespCompletedEvent("response.failed", failed), OpenTailStingrayJsonContext.Default.RespCompletedEvent));
+                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                return;
             }
 
             string fullText = sb.ToString();
@@ -259,6 +274,11 @@ public static class ResponsesEndpoints
             catch (ContextLimitExceededException ex)
             {
                 await WriteContextLimitAsync(ctx, ex);
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await GenerationFailure.WriteAsync(ctx, ex);
                 return;
             }
 
@@ -442,7 +462,11 @@ public sealed record RespObject(
     string Status,
     RespOutputItem[] Output,
     RespUsage Usage,
-    [property: System.Text.Json.Serialization.JsonPropertyName("opentail_timing")] OpenTailResponseTiming? OpenTailTiming = null);
+    [property: System.Text.Json.Serialization.JsonPropertyName("opentail_timing")] OpenTailResponseTiming? OpenTailTiming = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] RespError? Error = null);
+
+/// <summary>Why a response has the status <c>failed</c>.</summary>
+public sealed record RespError(string Code, string Message);
 
 public sealed record RespOutputItem(
     string Id,

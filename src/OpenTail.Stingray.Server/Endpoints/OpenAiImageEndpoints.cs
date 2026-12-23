@@ -141,6 +141,11 @@ public static class OpenAiImageEndpoints
             {
                 return;
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await GenerationFailure.WriteAsync(ctx, ex);
+                return;
+            }
             var response = new ImageApiResponse { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
             foreach (var png in images) response.Data.Add(new ImageResponseItem { B64Json = Convert.ToBase64String(png) });
             ctx.Response.ContentType = "application/json";
@@ -163,7 +168,7 @@ public static class OpenAiImageEndpoints
                 return;
             }
 
-            // Image editing (features plan 6.1): the picture is denoised from `strength` of the schedule, under the prompt. SDXL family only.
+            // Image editing (features plan 6.1): see ServerImageGenerator.EditAsync for what each family does with it.
             var image = form.Files.GetFile("image");
             if (image is null || image.Length == 0)
             {
@@ -244,6 +249,11 @@ public static class OpenAiImageEndpoints
             }
             catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
             {
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await GenerationFailure.WriteAsync(ctx, ex);
                 return;
             }
             var edited = new ImageApiResponse { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };

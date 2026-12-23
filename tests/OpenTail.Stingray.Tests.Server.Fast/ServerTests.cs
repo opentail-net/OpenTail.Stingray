@@ -1643,6 +1643,9 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
     /// </summary>
     public (GenerateChunkKind Kind, string Text)[][]? Steps { get; init; }
 
+    /// <summary>When set, text generation throws this after the scripted output.</summary>
+    public Exception? Failure { get; init; }
+
     /// <summary>Every rendered prompt handed to a generation call, in order.</summary>
     public List<string> Prompts { get; } = new();
 
@@ -1700,6 +1703,7 @@ internal sealed class FakeInferenceEngine : IInferenceEngine
             await Task.Yield();
             yield return new GenerateChunk(kind, text);
         }
+        if (Failure is not null) throw Failure;
         if (TruncatedByMaxTokens || Stats is not null)
             yield return new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: TruncatedByMaxTokens, Stats: Stats);
     }

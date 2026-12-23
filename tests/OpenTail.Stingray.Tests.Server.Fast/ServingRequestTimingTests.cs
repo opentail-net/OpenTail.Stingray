@@ -37,8 +37,9 @@ public sealed class ServingRequestTimingTests
         // Stands in for slow response serialization/delivery to the client; it must NOT be counted as generation time.
         var deliveryWindow = System.Diagnostics.Stopwatch.StartNew();
         Thread.Sleep(200);
-        timing.Dispose();
+        // Read before Dispose records the request: a pause inside Dispose must not make this window longer than the recorded one.
         double deliverySeconds = deliveryWindow.Elapsed.TotalSeconds;
+        timing.Dispose();
 
         var generation = metrics.GenerationDurationSummary;
         Assert.Equal(1, generation.Count);

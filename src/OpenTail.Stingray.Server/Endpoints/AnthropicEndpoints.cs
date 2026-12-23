@@ -380,14 +380,8 @@ public static class AnthropicEndpoints
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Residual generation error (e.g. image-count mismatch from a user-typed <|image|>, or a
-            // projection failure) — return a structured error instead of a bare 500. The response
-            // hasn't started on the non-streaming path. Common image errors are rejected at parse (400).
-            ctx.Response.StatusCode = 500;
-            ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(
-                JsonSerializer.Serialize(new AErrorResponse("internal_error", ex.Message),
-                    OpenTailStingrayJsonContext.Default.AErrorResponse), ctx.RequestAborted);
+            // For example an image-count mismatch from a user-typed <|image|>, or a full engine queue.
+            await GenerationFailure.WriteAsync(ctx, ex);
             return;
         }
         timing.MarkGenerationComplete();
@@ -484,6 +478,7 @@ public static class AnthropicEndpoints
         int promptTokens = 0;
         bool hasToolCalls = false;
         bool invalidToolCall = false;
+        Exception? failure = null;
 
         // Tool-call streaming state machine — adapter-driven so the open/close markers
         // match the loaded model's wire format (Qwen3 <tool_call>, Qwen3-Coder <function=>,
@@ -767,14 +762,9 @@ public static class AnthropicEndpoints
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // SSE response already committed (message_start sent) — status can't change. Swallow so
-            // the finally + message_delta/message_stop terminate the stream cleanly instead of the
-            // TCP connection resetting mid-stream. Common image errors are rejected at parse (400).
-            // Log it — otherwise a genuine mid-stream failure is invisible (the client sees a clean
-            // end_turn with truncated text).
-            ctx.RequestServices.GetService<ILoggerFactory>()?
-                .CreateLogger("OpenTail.Stingray.Server.Endpoints")
-                .LogError(ex, "Generation failed after the streaming response was committed; the SSE stream is terminated without an error frame.");
+            // Reported after the finally block, which first sends the text that was held back and closes the open blocks.
+            failure = ex;
+            GenerationFailure.LogStreamed(ctx, ex);
         }
         finally
         {
@@ -840,6 +830,14 @@ public static class AnthropicEndpoints
         // Excludes the terminal text block, message_delta, and message_stop frames below —
         // those are delivery, not generation. Per-token WriteAnthropicEvent calls above still
         // happen inline with enumeration, matching what a streaming client actually experiences.
+        if (failure is not null)
+        {
+            // The status is already 200, so the error is an event, and it ends the stream: an "end_turn" would say the answer is whole.
+            await WriteAnthropicEvent(ctx.Response, "error", JsonSerializer.Serialize(
+                new AErrorResponse(GenerationFailure.Describe(failure).Type, failure.Message), OpenTailStingrayJsonContext.Default.AErrorResponse));
+            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            return;
+        }
         timing.MarkGenerationComplete();
 
         // Anthropic responses always include a terminal text block, even if empty.

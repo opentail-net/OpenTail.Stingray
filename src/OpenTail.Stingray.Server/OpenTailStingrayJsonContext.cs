@@ -73,6 +73,7 @@ namespace OpenTail.Stingray.Server;
 [JsonSerializable(typeof(OpenTailResponseTiming))]
 [JsonSerializable(typeof(ResponsesRequest))]
 [JsonSerializable(typeof(RespObject))]
+[JsonSerializable(typeof(RespError))]
 [JsonSerializable(typeof(RespOutputItem))]
 [JsonSerializable(typeof(RespFunctionCallArgumentsDeltaEvent))]
 [JsonSerializable(typeof(RespFunctionCallArgumentsDoneEvent))]
