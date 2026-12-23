@@ -106,35 +106,7 @@ public static class VibeVoiceConvNeXtBlock
         int paddedFrames = padded[0].Length;
         int outFrames = (paddedFrames - (kernel - 1) * dilation - 1) / stride + 1;
 
-        var output = new float[outCh][];
-        Parallel.For(0, outCh, oc =>
-        {
-            var row = new float[outFrames];
-            float b = bias?[oc] ?? 0f;
-            var wOc = weight[oc];
-            for (int t = 0; t < outFrames; t++)
-            {
-                float sum = b;
-                int start = t * stride;
-                if (dilation == 1)
-                {
-                    for (int ic = 0; ic < inCh; ic++)
-                        sum += System.Numerics.Tensors.TensorPrimitives.Dot(wOc[ic].AsSpan(0, kernel), padded[ic].AsSpan(start, kernel));
-                }
-                else
-                {
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        var wRow = wOc[ic];
-                        var srcRow = padded[ic];
-                        for (int k = 0; k < kernel; k++)
-                            sum += wRow[k] * srcRow[start + k * dilation];
-                    }
-                }
-                row[t] = sum;
-            }
-            output[oc] = row;
-        });
+        var output = Primitives.PackedConvKernels.Conv1d(padded, weight, bias, stride, dilation, outFrames);
         return (output, outFrames);
     }
 
@@ -151,23 +123,7 @@ public static class VibeVoiceConvNeXtBlock
         int paddedFrames = padded[0].Length;
         int outFrames = paddedFrames - (kernel - 1) * dilation;
 
-        var output = new float[channels][];
-        Parallel.For(0, channels, c =>
-        {
-            var row = new float[outFrames];
-            float b = bias?[c] ?? 0f;
-            var wRow = weight[c];
-            var srcRow = padded[c];
-            for (int t = 0; t < outFrames; t++)
-            {
-                float sum = b;
-                for (int k = 0; k < kernel; k++)
-                    sum += wRow[k] * srcRow[t + k * dilation];
-                row[t] = sum;
-            }
-            output[c] = row;
-        });
-        return output;
+        return Depthwise(padded, weight, bias, stride: 1, dilation, outFrames);
     }
 
     /// <summary>
@@ -190,35 +146,7 @@ public static class VibeVoiceConvNeXtBlock
         int fullLen = full[0].Length;
         int outFrames = (fullLen - (kernel - 1) * dilation - 1) / stride + 1;
 
-        var output = new float[outCh][];
-        Parallel.For(0, outCh, oc =>
-        {
-            var row = new float[outFrames];
-            float b = bias?[oc] ?? 0f;
-            var wOc = weight[oc];
-            for (int t = 0; t < outFrames; t++)
-            {
-                float sum = b;
-                int start = t * stride;
-                if (dilation == 1)
-                {
-                    for (int ic = 0; ic < inCh; ic++)
-                        sum += System.Numerics.Tensors.TensorPrimitives.Dot(wOc[ic].AsSpan(0, kernel), full[ic].AsSpan(start, kernel));
-                }
-                else
-                {
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        var wRow = wOc[ic];
-                        var srcRow = full[ic];
-                        for (int k = 0; k < kernel; k++)
-                            sum += wRow[k] * srcRow[start + k * dilation];
-                    }
-                }
-                row[t] = sum;
-            }
-            output[oc] = row;
-        });
+        var output = Primitives.PackedConvKernels.Conv1d(full, weight, bias, stride, dilation, outFrames);
         cache = LastFrames(full, contextFrames);
         return output;
     }
@@ -234,23 +162,7 @@ public static class VibeVoiceConvNeXtBlock
         int fullLen = full[0].Length;
         int outFrames = (fullLen - (kernel - 1) * dilation - 1) / stride + 1;
 
-        var output = new float[channels][];
-        Parallel.For(0, channels, c =>
-        {
-            var row = new float[outFrames];
-            float b = bias?[c] ?? 0f;
-            var wRow = weight[c];
-            var srcRow = full[c];
-            for (int t = 0; t < outFrames; t++)
-            {
-                float sum = b;
-                int start = t * stride;
-                for (int k = 0; k < kernel; k++)
-                    sum += wRow[k] * srcRow[start + k * dilation];
-                row[t] = sum;
-            }
-            output[c] = row;
-        });
+        var output = Depthwise(full, weight, bias, stride, dilation, outFrames);
         cache = LastFrames(full, contextFrames);
         return output;
     }
@@ -274,47 +186,30 @@ public static class VibeVoiceConvNeXtBlock
         int contextFrames = kernel - 1;
 
         var full = ConcatFrames(cache ??= ZeroCache(inChannels, contextFrames), input);
-        int fullInLen = full[0].Length;
-        int rawLen = (fullInLen - 1) * stride + kernel;
-
-        // Parallel over output channels (each owns raw[oc]); was a fully serial scatter and the
-        // largest cost in VibeVoice TTS's per-frame acoustic decode (2026-09-25 perf pass).
-        var raw = new float[outChannels][];
-        Parallel.For(0, outChannels, oc =>
-        {
-            var outRow = new float[rawLen];
-            Array.Fill(outRow, bias[oc]);
-            for (int ic = 0; ic < inChannels; ic++)
-            {
-                var inRow = full[ic];
-                var wRow = weight[ic][oc];
-                for (int i = 0; i < fullInLen; i++)
-                {
-                    float v = inRow[i];
-                    if (v == 0f) continue;
-                    int baseOut = i * stride;
-                    for (int k = 0; k < kernel; k++) outRow[baseOut + k] += wRow[k] * v;
-                }
-            }
-            raw[oc] = outRow;
-        });
-
-        int paddingTotal = kernel - stride;
-        if (paddingTotal < 0) throw new InvalidOperationException("VibeVoice streaming tokenizer ConvTranspose1d padding_total is negative.");
-        // Real kTokenizerConvTransposeTrimRightRatio=1.0 -> paddingRight=paddingTotal, paddingLeft=0.
-        int unpaddedFrames = rawLen - paddingTotal;
-        if (unpaddedFrames <= 0) throw new InvalidOperationException("VibeVoice streaming tokenizer ConvTranspose1d unpad removed all frames.");
-
-        int outputFrames = inFrames * stride;
-        var output = new float[outChannels][];
-        for (int oc = 0; oc < outChannels; oc++)
-        {
-            var unpadded = raw[oc]; // paddingLeft=0, so unpadded is just raw[0..unpaddedFrames)
-            var row = new float[outputFrames];
-            Array.Copy(unpadded, unpaddedFrames - outputFrames, row, 0, outputFrames);
-            output[oc] = row;
-        }
+        if (kernel < stride) throw new InvalidOperationException("VibeVoice streaming tokenizer ConvTranspose1d padding_total is negative.");
+        // Real kTokenizerConvTransposeTrimRightRatio=1.0: the right edge loses kernel-stride, and of the rest only the new frames' samples are kept.
+        var output = Primitives.PackedConvKernels.ConvTranspose1d(full, weight, bias, stride, firstFrame: full[0].Length - inFrames);
         cache = LastFrames(full, contextFrames);
+        return output;
+    }
+
+    /// <summary><c>out[c][t] = bias[c] + sum weight[c][k] * input[c][t*stride + k*dilation]</c>, a tap over the whole row at a time.</summary>
+    private static float[][] Depthwise(float[][] input, float[][] weight, float[]? bias, int stride, int dilation, int outFrames)
+    {
+        var output = new float[input.Length][];
+        Parallel.For(0, input.Length, c =>
+        {
+            var row = new float[outFrames];
+            row.AsSpan().Fill(bias?[c] ?? 0f);
+            var wRow = weight[c];
+            var srcRow = input[c];
+            for (int k = 0; k < wRow.Length; k++)
+            {
+                if (stride == 1) System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(srcRow.AsSpan(k * dilation, outFrames), wRow[k], row, row);
+                else for (int t = 0; t < outFrames; t++) row[t] += wRow[k] * srcRow[t * stride + k * dilation];
+            }
+            output[c] = row;
+        });
         return output;
     }
 
@@ -386,25 +281,34 @@ public static class VibeVoiceConvNeXtBlock
         var output = new float[channels][];
         for (int c = 0; c < channels; c++) output[c] = new float[frames];
 
-        for (int t = 0; t < frames; t++)
+        // A block of times at once, channel by channel: the same sums in the same order as one time at a go, without hopping between rows.
+        const int block = 1024;
+        Parallel.For(0, (frames + block - 1) / block, b =>
         {
-            double sumSq = 0;
-            for (int c = 0; c < channels; c++) { float v = channelsMajor[c][t]; sumSq += (double)v * v; }
-            float invRms = (float)(1.0 / Math.Sqrt(sumSq / channels + eps));
+            int t0 = b * block, n = Math.Min(block, frames - t0);
+            Span<double> sumSq = stackalloc double[block];
+            Span<float> invRms = stackalloc float[block];
+            sumSq[..n].Clear();
             for (int c = 0; c < channels; c++)
-                output[c][t] = channelsMajor[c][t] * invRms * weight[c];
-        }
+            {
+                var row = channelsMajor[c].AsSpan(t0, n);
+                for (int t = 0; t < row.Length; t++) sumSq[t] += (double)row[t] * row[t];
+            }
+            for (int t = 0; t < n; t++) invRms[t] = (float)(1.0 / Math.Sqrt(sumSq[t] / channels + eps));
+            for (int c = 0; c < channels; c++)
+            {
+                var dst = output[c].AsSpan(t0, n);
+                System.Numerics.Tensors.TensorPrimitives.Multiply(channelsMajor[c].AsSpan(t0, n), invRms[..n], dst);
+                System.Numerics.Tensors.TensorPrimitives.Multiply(dst, weight[c], dst);
+            }
+        });
         return output;
     }
 
     private static void ScaleChannelsInPlace(float[][] channelsMajor, float[] gamma)
     {
         for (int c = 0; c < channelsMajor.Length; c++)
-        {
-            var row = channelsMajor[c];
-            float g = gamma[c];
-            for (int t = 0; t < row.Length; t++) row[t] *= g;
-        }
+            System.Numerics.Tensors.TensorPrimitives.Multiply(channelsMajor[c], gamma[c], channelsMajor[c]);
     }
 
     private static float[][] AddChannelsMajor(float[][] a, float[][] b)
@@ -413,7 +317,7 @@ public static class VibeVoiceConvNeXtBlock
         for (int c = 0; c < a.Length; c++)
         {
             var row = new float[a[c].Length];
-            for (int t = 0; t < row.Length; t++) row[t] = a[c][t] + b[c][t];
+            System.Numerics.Tensors.TensorPrimitives.Add(a[c], b[c].AsSpan(0, row.Length), row);
             output[c] = row;
         }
         return output;
