@@ -48,7 +48,7 @@ public sealed class VoxCpm2GenerateWavDebugTest : HeavyTestBase
         using var backend = new CpuBackend();
         using var fwd = new ForwardPass(llm, backend, hp);
 
-        var residualLm = VoxCpm2ResidualLm.Load(source.GetTensor);
+        var residualLm = VoxCpm2ResidualLm.Load(source);
         var projWeights = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
         var ditWeights = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source.GetTensor);
         var encoderWeights = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source.GetTensor);
@@ -77,7 +77,9 @@ public sealed class VoxCpm2GenerateWavDebugTest : HeavyTestBase
         }
 
         var vaeWeights = VoxCpm2AudioVaeDecoderWeights.Load(vaeConfig, name => source.GetTensor($"audiovae_weights/{name}"));
+        sw.Restart();
         var waveform = VoxCpm2AudioVaeDecoder.Decode(vaeConfig, vaeWeights, latentChannelMajor, totalFrames);
+        Console.WriteLine($"[Timing] Decode() = {sw.Elapsed.TotalSeconds:F2}s");
         Assert.True(waveform.Length > 0);
 
         var wavResult = new OpenTail.Stingray.Audio.AudioGenerationResult(waveform, vaeConfig.OutputSampleRate);

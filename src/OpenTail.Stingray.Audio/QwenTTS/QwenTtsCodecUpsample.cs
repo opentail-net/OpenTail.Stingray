@@ -1,3 +1,5 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.QwenTTS;
 
@@ -84,55 +86,11 @@ public static class QwenTtsCodecUpsample
     }
 
     /// <summary>Real causal ConvTranspose1d(kernel=stride=2): crop = kernel-stride = 0 (no crop needed) -- same real formula already proven for Fish Speech's codec upsample stages (also kernel=stride).</summary>
-    private static unsafe float[][] CausalConvTranspose1d(float[][] input, float[] weightT, float[] bias)
-    {
-        int t = input.Length;
-        int ch = QwenTtsCodecUpsampleWeights.Channels;
-        int kernel = QwenTtsCodecUpsampleWeights.ConvKernel;
-        int stride = QwenTtsCodecUpsampleWeights.ConvStride;
-        int outT = t * stride; // crop = kernel - stride = 0
+    private static float[][] CausalConvTranspose1d(float[][] input, float[] weightT, float[] bias) =>
+        QwenTtsCodecConv.Transposed(input, weightT, bias, QwenTtsCodecUpsampleWeights.Channels, QwenTtsCodecUpsampleWeights.Channels,
+            QwenTtsCodecUpsampleWeights.ConvKernel, QwenTtsCodecUpsampleWeights.ConvStride);
 
-        var output = new float[outT][];
-        for (int i = 0; i < outT; i++) output[i] = (float[])bias.Clone();
-
-        fixed (float* wPtr = weightT)
-        {
-            for (int ti = 0; ti < t; ti++)
-            {
-                var src = input[ti];
-                int outStart = ti * stride;
-                for (int ic = 0; ic < ch; ic++)
-                {
-                    float v = src[ic];
-                    if (v == 0f) continue;
-                    int wtIcBase = ic * kernel * ch;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        var dstRow = output[outStart + k];
-                        float* wSlice = wPtr + wtIcBase + k * ch;
-                        fixed (float* dstPtr = dstRow)
-                        {
-                            int i = 0;
-                            int vecSize = System.Numerics.Vector<float>.Count;
-                            var vAlpha = new System.Numerics.Vector<float>(v);
-                            for (; i <= ch - vecSize; i += vecSize)
-                            {
-                                var vd = new System.Numerics.Vector<float>(new ReadOnlySpan<float>(dstPtr + i, vecSize));
-                                var vs = new System.Numerics.Vector<float>(new ReadOnlySpan<float>(wSlice + i, vecSize));
-                                var vr = vd + vs * vAlpha;
-                                vr.CopyTo(new Span<float>(dstPtr + i, vecSize));
-                            }
-                            for (; i < ch; i++) dstPtr[i] += wSlice[i] * v;
-                        }
-                    }
-                }
-            }
-        }
-        return output;
-    }
-
-    /// <summary>Real ConvNeXtBlock: causal depthwise conv (k=7, left-pad=6) -&gt; channels-last LayerNorm -&gt; Linear expand 4x -&gt; GELU -&gt; Linear project -&gt; per-channel gamma (LEARNED LayerScale) -&gt; residual.</summary>
-    private static unsafe float[][] ConvNeXtBlock(float[][] x, QwenTtsCodecUpsampleWeights w)
+    private static float[][] ConvNeXtBlock(float[][] x, QwenTtsCodecUpsampleWeights w)
     {
         int t = x.Length;
         int ch = QwenTtsCodecUpsampleWeights.Channels;
@@ -140,64 +98,56 @@ public static class QwenTtsCodecUpsample
         int dwKernel = QwenTtsCodecUpsampleWeights.DwKernel;
         int padLeft = dwKernel - 1;
 
+        // Depthwise convolution a tap at a time: the weights of one tap, then all channels of the row it reads.
+        var taps = new float[dwKernel][];
+        for (int k = 0; k < dwKernel; k++)
+        {
+            taps[k] = new float[ch];
+            for (int c = 0; c < ch; c++) taps[k][c] = w.DwConvWeight[c * dwKernel + k]; // depthwise [channels,1,kernel] flat
+        }
         var dw = new float[t][];
         Parallel.For(0, t, ti =>
         {
-            var row = new float[ch];
-            for (int c = 0; c < ch; c++)
-            {
-                float sum = w.DwConvBias[c];
-                int wBase = c * dwKernel; // depthwise [channels,1,kernel] flat
-                for (int k = 0; k < dwKernel; k++)
-                {
-                    int srcT = ti - padLeft + k;
-                    if (srcT < 0) continue;
-                    sum += x[srcT][c] * w.DwConvWeight[wBase + k];
-                }
-                row[c] = sum;
-            }
+            var row = w.DwConvBias.AsSpan(0, ch).ToArray();
+            for (int k = Math.Max(0, padLeft - ti); k < dwKernel; k++)
+                TensorPrimitives.MultiplyAdd(x[ti - padLeft + k].AsSpan(0, ch), taps[k], row, row);
             dw[ti] = row;
         });
 
-        var output = new float[t][];
-        fixed (float* pw1Ptr = w.PwConv1Weight, pw2Ptr = w.PwConv2Weight)
+        // Each row normalised, then both pointwise layers as one product over all rows.
+        var normed = new float[t * ch];
+        Parallel.For(0, t, ti =>
         {
-            float* pw1Local = pw1Ptr;
-            float* pw2Local = pw2Ptr;
+            var row = dw[ti];
+            float mean = 0f;
+            for (int c = 0; c < ch; c++) mean += row[c];
+            mean /= ch;
+            float variance = 0f;
+            for (int c = 0; c < ch; c++) { float d = row[c] - mean; variance += d * d; }
+            variance /= ch;
+            float invStd = 1f / MathF.Sqrt(variance + 1e-6f);
 
-            Parallel.For(0, t, ti =>
-            {
-                var row = dw[ti];
-                float mean = 0f;
-                for (int c = 0; c < ch; c++) mean += row[c];
-                mean /= ch;
-                float variance = 0f;
-                for (int c = 0; c < ch; c++) { float d = row[c] - mean; variance += d * d; }
-                variance /= ch;
-                float invStd = 1f / MathF.Sqrt(variance + 1e-6f);
+            for (int c = 0; c < ch; c++) normed[ti * ch + c] = (row[c] - mean) * invStd * w.NormWeight[c] + w.NormBias[c];
+        });
 
-                var normed = new float[ch];
-                for (int c = 0; c < ch; c++) normed[c] = (row[c] - mean) * invStd * w.NormWeight[c] + w.NormBias[c];
+        var expanded = new float[t * hidden];
+        DenseKernels.LinearBatchedNoBias(normed, w.PwConv1Weight, expanded, t, ch, hidden);
+        Parallel.For(0, t, ti =>
+        {
+            var e = expanded.AsSpan(ti * hidden, hidden);
+            TensorPrimitives.Add(e, w.PwConv1Bias, e);
+            for (int o = 0; o < e.Length; o++) e[o] = Gelu(e[o]);
+        });
 
-                var expanded = new float[hidden];
-                fixed (float* normPtr = normed, expPtr = expanded)
-                {
-                    for (int o = 0; o < hidden; o++)
-                    {
-                        float sum = w.PwConv1Bias[o] + SimdKernels.DotF32(pw1Local + o * ch, normPtr, ch);
-                        expanded[o] = Gelu(sum);
-                    }
-
-                    var outRow = new float[ch];
-                    for (int c = 0; c < ch; c++)
-                    {
-                        float sum = w.PwConv2Bias[c] + SimdKernels.DotF32(pw2Local + c * hidden, expPtr, hidden);
-                        outRow[c] = x[ti][c] + sum * w.Gamma[c];
-                    }
-                    output[ti] = outRow;
-                }
-            });
-        }
+        var projected = new float[t * ch];
+        DenseKernels.LinearBatchedNoBias(expanded, w.PwConv2Weight, projected, t, hidden, ch);
+        var output = new float[t][];
+        Parallel.For(0, t, ti =>
+        {
+            var outRow = new float[ch];
+            for (int c = 0; c < ch; c++) outRow[c] = x[ti][c] + (w.PwConv2Bias[c] + projected[ti * ch + c]) * w.Gamma[c];
+            output[ti] = outRow;
+        });
         return output;
     }
 

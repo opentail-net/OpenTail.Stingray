@@ -34,6 +34,7 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     private readonly RvcPackedTensorSource _source;
     private readonly Dictionary<string, GgufTensorInfo> _byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _sourceNameByCanonical = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _zeroCopy = new(StringComparer.Ordinal);
     private readonly List<nint> _ownedPointers = [];
     private readonly Dictionary<string, nint> _resolvedPointers = new(StringComparer.Ordinal);
     private readonly List<GgufTensorInfo> _tensors;
@@ -113,7 +114,9 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     private void MapIfPresent2D(string sourceName, string canonicalName, int outDim, int inDim)
     {
         if (!_source.HasTensor(sourceName)) return;
-        _byName[canonicalName] = new GgufTensorInfo(canonicalName, 2, [inDim, outDim], DType.Float32, DataOffset: 0);
+        var type = _source.InPlaceMatrixType(sourceName, inDim);
+        if (type != DType.Float32) _zeroCopy.Add(canonicalName);
+        _byName[canonicalName] = new GgufTensorInfo(canonicalName, 2, [inDim, outDim], type, DataOffset: 0);
         _sourceNameByCanonical[canonicalName] = sourceName;
     }
 
@@ -132,12 +135,15 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     public ReadOnlySpan<byte> GetTensorData(GgufTensorInfo tensor)
     {
         byte* pointer = GetTensorDataPtr(tensor);
-        return new ReadOnlySpan<byte>(pointer, checked((int)(tensor.ElementCount * sizeof(float))));
+        long byteSize = tensor.DType == DType.Float32 ? tensor.ElementCount * sizeof(float) : DTypeInfo.ByteSize(tensor.ElementCount, tensor.DType);
+        return new ReadOnlySpan<byte>(pointer, checked((int)byteSize));
     }
 
     public byte* GetTensorDataPtr(GgufTensorInfo tensor)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_zeroCopy.Contains(tensor.Name))
+            return _source.GetRawDataPtr(_sourceNameByCanonical[tensor.Name]);
         if (_resolvedPointers.TryGetValue(tensor.Name, out nint cached))
             return (byte*)cached;
 

@@ -39,7 +39,7 @@ public sealed class VoxCpm2PrefillCompareDebugTest : HeavyTestBase
         using var backend = new CpuBackend();
         using var fwd = new ForwardPass(llm, backend, hp);
 
-        var residualLm = VoxCpm2ResidualLm.Load(source.GetTensor);
+        var residualLm = VoxCpm2ResidualLm.Load(source);
         var projWeights = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
 
         // Replicate VoxCpm2Generator.Generate's own real text-only prefill loop exactly.

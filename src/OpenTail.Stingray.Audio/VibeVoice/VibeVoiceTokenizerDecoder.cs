@@ -75,48 +75,7 @@ public static class VibeVoiceTokenizerDecoder
     /// Weight layout `[inChannels][outChannels][kernel]`.</summary>
     private static float[][] CausalConvTranspose1d(float[][] input, float[][][] weight, float[] bias, int stride)
     {
-        int inChannels = input.Length;
-        int outChannels = weight[0].Length;
-        int kernel = weight[0][0].Length;
-        int inLen = input[0].Length;
-        int fullLen = (inLen - 1) * stride + kernel;
-
-        var full = new float[outChannels][];
-        for (int oc = 0; oc < outChannels; oc++)
-        {
-            full[oc] = new float[fullLen];
-            float b = bias[oc];
-            for (int o = 0; o < fullLen; o++) full[oc][o] = b;
-        }
-
-        for (int ic = 0; ic < inChannels; ic++)
-        {
-            var inRow = input[ic];
-            for (int i = 0; i < inLen; i++)
-            {
-                float v = inRow[i];
-                if (v == 0f) continue;
-                int baseOut = i * stride;
-                for (int oc = 0; oc < outChannels; oc++)
-                {
-                    var wRow = weight[ic][oc];
-                    var outRow = full[oc];
-                    for (int k = 0; k < kernel; k++) outRow[baseOut + k] += wRow[k] * v;
-                }
-            }
-        }
-
-        int paddingTotal = kernel - stride;
-        if (paddingTotal < 0) throw new InvalidOperationException("VibeVoice tokenizer ConvTranspose1d padding_total is negative.");
-        int outLen = fullLen - paddingTotal;
-        if (outLen <= 0) throw new InvalidOperationException("VibeVoice tokenizer ConvTranspose1d unpad removed all frames.");
-
-        var output = new float[outChannels][];
-        for (int oc = 0; oc < outChannels; oc++)
-        {
-            output[oc] = new float[outLen];
-            Array.Copy(full[oc], 0, output[oc], 0, outLen);
-        }
-        return output;
+        if (weight[0][0].Length < stride) throw new InvalidOperationException("VibeVoice tokenizer ConvTranspose1d padding_total is negative.");
+        return Primitives.PackedConvKernels.ConvTranspose1d(input, weight, bias, stride, firstFrame: 0);
     }
 }

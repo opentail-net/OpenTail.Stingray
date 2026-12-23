@@ -27,8 +27,14 @@ public static class VoxCpm2MiniCpmBidirectionalStack
     public const float RopeTheta = 10000f;
     public const float RmsNormEps = 1e-5f;
 
+    /// <summary>
+    /// Runs one or more sequences of <paramref name="seqLen"/> rows, laid one after another in <paramref name="hidden"/>. They do not see each
+    /// other; running them together reads the weights from memory once instead of once per sequence, which is most of the cost of so few rows.
+    /// </summary>
     public static unsafe float[][] Run(float[][] hidden, VoxCpm2MiniCpmLayerWeights[] layers, float[] finalNorm, int seqLen)
     {
+        int rows = hidden.Length;
+        if (rows % seqLen != 0) throw new ArgumentException($"{rows} rows are not whole sequences of {seqLen}.", nameof(hidden));
         int halfDim = HeadDim / 2;
         var cos = new float[seqLen * halfDim];
         var sin = new float[seqLen * halfDim];
@@ -40,20 +46,20 @@ public static class VoxCpm2MiniCpmBidirectionalStack
         int kvRepeats = NumHeads / NumKvHeads;
         float scale = 1f / MathF.Sqrt(HeadDim);
 
-        var current = new float[seqLen * HiddenDim];
-        for (int t = 0; t < seqLen; t++)
+        var current = new float[rows * HiddenDim];
+        for (int t = 0; t < rows; t++)
             Array.Copy(hidden[t], 0, current, t * HiddenDim, HiddenDim);
 
-        var normed = new float[seqLen * HiddenDim];
-        var q = new float[seqLen * qOut];
-        var k = new float[seqLen * kvOut];
-        var v = new float[seqLen * kvOut];
-        var context = new float[seqLen * qOut];
-        var attnOut = new float[seqLen * HiddenDim];
-        var ffnNormed = new float[seqLen * HiddenDim];
-        var gate = new float[seqLen * FfnDim];
-        var up = new float[seqLen * FfnDim];
-        var down = new float[seqLen * HiddenDim];
+        var normed = new float[rows * HiddenDim];
+        var q = new float[rows * qOut];
+        var k = new float[rows * kvOut];
+        var v = new float[rows * kvOut];
+        var context = new float[rows * qOut];
+        var attnOut = new float[rows * HiddenDim];
+        var ffnNormed = new float[rows * HiddenDim];
+        var gate = new float[rows * FfnDim];
+        var up = new float[rows * FfnDim];
+        var down = new float[rows * HiddenDim];
         float* scores = stackalloc float[seqLen];
 
         fixed (float* cosPtr = cos, sinPtr = sin,
@@ -71,24 +77,25 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                        gateWPtr = layer.GateProjWeight, upWPtr = layer.UpProjWeight, downWPtr = layer.DownProjWeight)
                 {
                     // 1. Input Norm
-                    for (int t = 0; t < seqLen; t++)
+                    for (int t = 0; t < rows; t++)
                         SimdKernels.RmsNorm(normedPtr + t * HiddenDim, currentPtr + t * HiddenDim, inNormPtr, HiddenDim, RmsNormEps);
 
                     // 2. Q, K, V Projections (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(qPtr, qWPtr, normedPtr, seqLen, qOut, HiddenDim);
-                    SimdKernels.MatMulBatchedF32(kPtr, kWPtr, normedPtr, seqLen, kvOut, HiddenDim);
-                    SimdKernels.MatMulBatchedF32(vPtr, vWPtr, normedPtr, seqLen, kvOut, HiddenDim);
+                    SimdKernels.MatMulBatchedF32(qPtr, qWPtr, normedPtr, rows, qOut, HiddenDim);
+                    SimdKernels.MatMulBatchedF32(kPtr, kWPtr, normedPtr, rows, kvOut, HiddenDim);
+                    SimdKernels.MatMulBatchedF32(vPtr, vWPtr, normedPtr, rows, kvOut, HiddenDim);
 
                     // 3. RoPE
-                    for (int t = 0; t < seqLen; t++)
+                    for (int t = 0; t < rows; t++)
                     {
-                        ApplyRopeNeox(qPtr + t * qOut, NumHeads, HeadDim, cosPtr, sinPtr, t, halfDim);
-                        ApplyRopeNeox(kPtr + t * kvOut, NumKvHeads, HeadDim, cosPtr, sinPtr, t, halfDim);
+                        ApplyRopeNeox(qPtr + t * qOut, NumHeads, HeadDim, cosPtr, sinPtr, t % seqLen, halfDim);
+                        ApplyRopeNeox(kPtr + t * kvOut, NumKvHeads, HeadDim, cosPtr, sinPtr, t % seqLen, halfDim);
                     }
 
                     // 4. Attention
-                    for (int ti = 0; ti < seqLen; ti++)
+                    for (int ti = 0; ti < rows; ti++)
                     {
+                        int first = ti - ti % seqLen; // a row attends to its own sequence only
                         float* ctxTi = contextPtr + ti * qOut;
                         new Span<float>(ctxTi, qOut).Clear();
                         for (int h = 0; h < NumHeads; h++)
@@ -98,7 +105,7 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                             float* qHead = qPtr + ti * qOut + hOff;
                             for (int tj = 0; tj < seqLen; tj++)
                             {
-                                float* kHead = kPtr + tj * kvOut + kvHOff;
+                                float* kHead = kPtr + (first + tj) * kvOut + kvHOff;
                                 scores[tj] = SimdKernels.DotF32(qHead, kHead, HeadDim) * scale;
                             }
                             DenseKernels.SoftmaxInPlace(new Span<float>(scores, seqLen));
@@ -107,7 +114,7 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                             for (int tj = 0; tj < seqLen; tj++)
                             {
                                 float p = scores[tj];
-                                float* vHead = vPtr + tj * kvOut + kvHOff;
+                                float* vHead = vPtr + (first + tj) * kvOut + kvHOff;
                                 if (Avx2.IsSupported && Fma.IsSupported)
                                 {
                                     var vp = Vector256.Create(p);
@@ -129,41 +136,41 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                     }
 
                     // 5. O Projection (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(attnOutPtr, oWPtr, contextPtr, seqLen, HiddenDim, qOut);
+                    SimdKernels.MatMulBatchedF32(attnOutPtr, oWPtr, contextPtr, rows, HiddenDim, qOut);
 
                     // 6. Residual Add
-                    TensorPrimitives.Add(new ReadOnlySpan<float>(currentPtr, seqLen * HiddenDim),
-                                         new ReadOnlySpan<float>(attnOutPtr, seqLen * HiddenDim),
-                                         new Span<float>(currentPtr, seqLen * HiddenDim));
+                    TensorPrimitives.Add(new ReadOnlySpan<float>(currentPtr, rows * HiddenDim),
+                                         new ReadOnlySpan<float>(attnOutPtr, rows * HiddenDim),
+                                         new Span<float>(currentPtr, rows * HiddenDim));
 
                     // 7. Post Norm
-                    for (int t = 0; t < seqLen; t++)
+                    for (int t = 0; t < rows; t++)
                         SimdKernels.RmsNorm(ffnNormedPtr + t * HiddenDim, currentPtr + t * HiddenDim, postNormPtr, HiddenDim, RmsNormEps);
 
                     // 8. Gate & Up Projections (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(gatePtr, gateWPtr, ffnNormedPtr, seqLen, FfnDim, HiddenDim);
-                    SimdKernels.MatMulBatchedF32(upPtr, upWPtr, ffnNormedPtr, seqLen, FfnDim, HiddenDim);
+                    SimdKernels.MatMulBatchedF32(gatePtr, gateWPtr, ffnNormedPtr, rows, FfnDim, HiddenDim);
+                    SimdKernels.MatMulBatchedF32(upPtr, upWPtr, ffnNormedPtr, rows, FfnDim, HiddenDim);
 
                     // 9. Fused SiLU(gate) * up
-                    SimdKernels.SiLuMul(gatePtr, upPtr, seqLen * FfnDim);
+                    SimdKernels.SiLuMul(gatePtr, upPtr, rows * FfnDim);
 
                     // 10. Down Projection (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(downPtr, downWPtr, gatePtr, seqLen, HiddenDim, FfnDim);
+                    SimdKernels.MatMulBatchedF32(downPtr, downWPtr, gatePtr, rows, HiddenDim, FfnDim);
 
                     // 11. Residual Add
-                    TensorPrimitives.Add(new ReadOnlySpan<float>(currentPtr, seqLen * HiddenDim),
-                                         new ReadOnlySpan<float>(downPtr, seqLen * HiddenDim),
-                                         new Span<float>(currentPtr, seqLen * HiddenDim));
+                    TensorPrimitives.Add(new ReadOnlySpan<float>(currentPtr, rows * HiddenDim),
+                                         new ReadOnlySpan<float>(downPtr, rows * HiddenDim),
+                                         new Span<float>(currentPtr, rows * HiddenDim));
                 }
             }
 
             // Final RmsNorm
-            for (int t = 0; t < seqLen; t++)
+            for (int t = 0; t < rows; t++)
                 SimdKernels.RmsNorm(normedPtr + t * HiddenDim, currentPtr + t * HiddenDim, finalNormPtr, HiddenDim, RmsNormEps);
         }
 
-        var output = new float[seqLen][];
-        for (int t = 0; t < seqLen; t++)
+        var output = new float[rows][];
+        for (int t = 0; t < rows; t++)
         {
             output[t] = new float[HiddenDim];
             Array.Copy(normed, t * HiddenDim, output[t], 0, HiddenDim);

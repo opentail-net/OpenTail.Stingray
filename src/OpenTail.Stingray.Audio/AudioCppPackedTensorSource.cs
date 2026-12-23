@@ -45,6 +45,18 @@ public class AudioCppPackedTensorSource
         return info;
     }
 
+    /// <summary>
+    /// The type a language model should read a matrix with <paramref name="columns"/> columns in: its own when it is block-quantised, so that it
+    /// is used in place through <see cref="GetRawDataPtr"/>, as in any GGUF model; otherwise FP32, a copy. A FP32 copy of a Q8_0 matrix is four
+    /// times the size, and every token then streams all of it from memory.
+    /// </summary>
+    public DType InPlaceMatrixType(string realName, int columns)
+    {
+        var type = GetRawInfo(realName).DType;
+        int block = DTypeInfo.BlockSize(type);
+        return block > 1 && columns % block == 0 ? type : DType.Float32;
+    }
+
     public unsafe byte* GetRawDataPtr(string realName)
     {
         if (!_byRealName.TryGetValue(realName, out var info))

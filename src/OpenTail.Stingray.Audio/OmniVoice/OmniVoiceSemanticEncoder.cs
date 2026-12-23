@@ -174,24 +174,27 @@ public static class OmniVoiceSemanticEncoder
         int tIn = input.Length;
         int tOut = (tIn - kernel) / stride + 1;
         var output = new float[tOut][];
-        System.Threading.Tasks.Parallel.For(0, tOut, to =>
+
+        // A block of output times at once as a matrix product: a patch row is [ic][k], the order of the weight's [outCh, inCh, kernel].
+        int cols = cin * kernel;
+        int block = Math.Clamp((1 << 19) / cols, 1, Math.Max(1, tOut));
+        var patches = new float[block * cols];
+        var y = new float[block * outCh];
+        for (int first = 0; first < tOut; first += block)
         {
-            var row = new float[outCh];
-            int srcBase = to * stride;
-            for (int oc = 0; oc < outCh; oc++)
+            int count = Math.Min(block, tOut - first);
+            System.Threading.Tasks.Parallel.For(0, count, r =>
             {
-                float sum = 0f;
-                int wBase = oc * cin * kernel;
-                for (int ic = 0; ic < cin; ic++)
+                int srcBase = (first + r) * stride;
+                for (int k = 0; k < kernel; k++)
                 {
-                    int wOff = wBase + ic * kernel;
-                    for (int k = 0; k < kernel; k++)
-                        sum += weight[wOff + k] * input[srcBase + k][ic];
+                    var src = input[srcBase + k];
+                    for (int ic = 0; ic < cin; ic++) patches[r * cols + ic * kernel + k] = src[ic];
                 }
-                row[oc] = sum;
-            }
-            output[to] = row;
-        });
+            });
+            OpenTail.Stingray.Audio.Primitives.DenseKernels.LinearBatchedNoBias(patches, weight, y, count, cols, outCh);
+            for (int r = 0; r < count; r++) output[first + r] = y.AsSpan(r * outCh, outCh).ToArray();
+        }
         return output;
     }
 
@@ -216,9 +219,12 @@ public static class OmniVoiceSemanticEncoder
 
     private static void GeluErfInPlaceRows(float[][] x)
     {
-        foreach (var row in x)
+        System.Threading.Tasks.Parallel.For(0, x.Length, t =>
+        {
+            var row = x[t];
             for (int i = 0; i < row.Length; i++)
                 row[i] = GeluErf(row[i]);
+        });
     }
 
     private static float GeluErf(float x) => (float)(0.5 * x * (1.0 + Erf(x / Math.Sqrt(2.0))));
@@ -243,27 +249,20 @@ public static class OmniVoiceSemanticEncoder
         System.Threading.Tasks.Parallel.For(0, tConv, to =>
         {
             var row = new float[channels];
+            int cols = chPerGroup * kernel;
+            var patch = new float[cols];
             for (int g = 0; g < groups; g++)
             {
                 int chBase = g * chPerGroup;
-                for (int ocLocal = 0; ocLocal < chPerGroup; ocLocal++)
+                // The group's inputs under the kernel once, [ic][k] as the weight rows are; zeros beyond both ends.
+                Array.Clear(patch);
+                for (int k = Math.Max(0, pad - to); k < Math.Min(kernel, t + pad - to); k++)
                 {
-                    int oc = chBase + ocLocal;
-                    float sum = bias[oc];
-                    int wBase = oc * chPerGroup * kernel;
-                    for (int icLocal = 0; icLocal < chPerGroup; icLocal++)
-                    {
-                        int ic = chBase + icLocal;
-                        int wOff = wBase + icLocal * kernel;
-                        for (int k = 0; k < kernel; k++)
-                        {
-                            int srcT = to - pad + k;
-                            if ((uint)srcT < (uint)t)
-                                sum += weight[wOff + k] * input[srcT][ic];
-                        }
-                    }
-                    row[oc] = sum;
+                    var src = input[to - pad + k];
+                    for (int icLocal = 0; icLocal < chPerGroup; icLocal++) patch[icLocal * kernel + k] = src[chBase + icLocal];
                 }
+                for (int oc = chBase; oc < chBase + chPerGroup; oc++)
+                    row[oc] = bias[oc] + TensorPrimitives.Dot(weight.AsSpan(oc * cols, cols), patch);
             }
             conv[to] = row;
         });

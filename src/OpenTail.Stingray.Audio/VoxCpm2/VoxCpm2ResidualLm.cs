@@ -2,6 +2,7 @@ using System.Numerics.Tensors;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.VoxCpm2;
@@ -34,15 +35,29 @@ public sealed class VoxCpm2ResidualLm
     public const int NumLayers = 8;
     public const float RmsNormEps = 1e-5f;
 
-    private readonly VoxCpm2MiniCpmLayerWeights[] _layers;
+    /// <summary>A weight matrix: Q8_0 where it lies in the mapped checkpoint, or a FP32 copy of any other type.</summary>
+    private readonly unsafe struct Matrix(AudioCppPackedTensorSource source, string name, int rows, int columns)
+    {
+        private readonly bool _inPlace = source.GetRawInfo(name).DType == DType.Q8_0 && columns % 32 == 0;
+        private readonly float[]? _copy = source.GetRawInfo(name).DType == DType.Q8_0 && columns % 32 == 0 ? null : source.GetTensor(name);
+
+        public void Multiply(float* output, float* input)
+        {
+            if (_inPlace) { SimdKernels.MatVecQ8_0(output, source.GetRawDataPtr(name), input, rows, columns); return; }
+            fixed (float* weight = _copy) SimdKernels.MatVecF32(output, weight, null, input, rows, columns);
+        }
+    }
+
+    private sealed record Layer(float[] InputNorm, Matrix Q, Matrix K, Matrix V, Matrix O, float[] PostNorm, Matrix Gate, Matrix Up, Matrix Down);
+
+    private readonly Layer[] _layers;
     private readonly float[] _finalNorm;
     private readonly List<float[]>[] _keyCache;
     private readonly List<float[]>[] _valueCache;
     private float[] _scoresBuf = new float[128];
 
-    public VoxCpm2ResidualLm(VoxCpm2MiniCpmLayerWeights[] layers, float[] finalNorm)
+    private VoxCpm2ResidualLm(Layer[] layers, float[] finalNorm)
     {
-        if (layers.Length != NumLayers) throw new ArgumentException($"Expected {NumLayers} layers.", nameof(layers));
         _layers = layers;
         _finalNorm = finalNorm;
         _keyCache = new List<float[]>[NumLayers];
@@ -50,26 +65,23 @@ public sealed class VoxCpm2ResidualLm
         Reset();
     }
 
-    public static VoxCpm2ResidualLm Load(Func<string, float[]> get)
+    /// <summary>The model reads its weights from <paramref name="source"/> while it runs, so the checkpoint must stay open.</summary>
+    public static VoxCpm2ResidualLm Load(AudioCppPackedTensorSource source)
     {
-        var layers = new VoxCpm2MiniCpmLayerWeights[NumLayers];
+        const int qOut = NumHeads * HeadDim, kvOut = NumKvHeads * HeadDim;
+        var layers = new Layer[NumLayers];
         for (int i = 0; i < NumLayers; i++)
         {
             string p = $"weights/residual_lm.layers.{i}.";
-            layers[i] = new VoxCpm2MiniCpmLayerWeights
-            {
-                InputNorm = get(p + "input_layernorm.weight"),
-                QProjWeight = get(p + "self_attn.q_proj.weight"),
-                KProjWeight = get(p + "self_attn.k_proj.weight"),
-                VProjWeight = get(p + "self_attn.v_proj.weight"),
-                OProjWeight = get(p + "self_attn.o_proj.weight"),
-                PostNorm = get(p + "post_attention_layernorm.weight"),
-                GateProjWeight = get(p + "mlp.gate_proj.weight"),
-                UpProjWeight = get(p + "mlp.up_proj.weight"),
-                DownProjWeight = get(p + "mlp.down_proj.weight"),
-            };
+            Matrix Weight(string name, int rows, int columns) => new(source, p + name + ".weight", rows, columns);
+            layers[i] = new Layer(
+                source.GetTensor(p + "input_layernorm.weight"),
+                Weight("self_attn.q_proj", qOut, HiddenDim), Weight("self_attn.k_proj", kvOut, HiddenDim),
+                Weight("self_attn.v_proj", kvOut, HiddenDim), Weight("self_attn.o_proj", HiddenDim, qOut),
+                source.GetTensor(p + "post_attention_layernorm.weight"),
+                Weight("mlp.gate_proj", FfnDim, HiddenDim), Weight("mlp.up_proj", FfnDim, HiddenDim), Weight("mlp.down_proj", HiddenDim, FfnDim));
         }
-        var finalNorm = get("weights/residual_lm.norm.weight");
+        var finalNorm = source.GetTensor("weights/residual_lm.norm.weight");
         return new VoxCpm2ResidualLm(layers, finalNorm);
     }
 
@@ -118,19 +130,15 @@ public sealed class VoxCpm2ResidualLm
                 var k = new float[kvOut];
                 var v = new float[kvOut];
 
-                fixed (float* inNormPtr = layer.InputNorm,
-                       qWPtr = layer.QProjWeight, kWPtr = layer.KProjWeight, vWPtr = layer.VProjWeight,
-                       oWPtr = layer.OProjWeight, postNormPtr = layer.PostNorm,
-                       gateWPtr = layer.GateProjWeight, upWPtr = layer.UpProjWeight, downWPtr = layer.DownProjWeight,
-                       kPtr = k, vPtr = v)
+                fixed (float* inNormPtr = layer.InputNorm, postNormPtr = layer.PostNorm, kPtr = k, vPtr = v)
                 {
                     // 1. Input Norm
                     SimdKernels.RmsNorm(normedPtr, hiddenPtr, inNormPtr, HiddenDim, RmsNormEps);
 
                     // 2. Q, K, V Projections
-                    SimdKernels.MatVecF32(qPtr, qWPtr, null, normedPtr, qOut, HiddenDim);
-                    SimdKernels.MatVecF32(kPtr, kWPtr, null, normedPtr, kvOut, HiddenDim);
-                    SimdKernels.MatVecF32(vPtr, vWPtr, null, normedPtr, kvOut, HiddenDim);
+                    layer.Q.Multiply(qPtr, normedPtr);
+                    layer.K.Multiply(kPtr, normedPtr);
+                    layer.V.Multiply(vPtr, normedPtr);
 
                     _keyCache[l].Add(k);
                     _valueCache[l].Add(v);
@@ -186,7 +194,7 @@ public sealed class VoxCpm2ResidualLm
                     }
 
                     // 4. O Projection
-                    SimdKernels.MatVecF32(attnOutPtr, oWPtr, null, contextPtr, HiddenDim, qOut);
+                    layer.O.Multiply(attnOutPtr, contextPtr);
 
                     // 5. Residual Add
                     TensorPrimitives.Add(new ReadOnlySpan<float>(hiddenPtr, HiddenDim),
@@ -197,14 +205,14 @@ public sealed class VoxCpm2ResidualLm
                     SimdKernels.RmsNorm(ffnNormedPtr, xPtr, postNormPtr, HiddenDim, RmsNormEps);
 
                     // 7. Gate & Up Projections
-                    SimdKernels.MatVecF32(gatePtr, gateWPtr, null, ffnNormedPtr, FfnDim, HiddenDim);
-                    SimdKernels.MatVecF32(upPtr, upWPtr, null, ffnNormedPtr, FfnDim, HiddenDim);
+                    layer.Gate.Multiply(gatePtr, ffnNormedPtr);
+                    layer.Up.Multiply(upPtr, ffnNormedPtr);
 
                     // 8. Fused SiLU(gate) * up
                     SimdKernels.SiLuMul(gatePtr, upPtr, FfnDim);
 
                     // 9. Down Projection
-                    SimdKernels.MatVecF32(downPtr, downWPtr, null, gatePtr, HiddenDim, FfnDim);
+                    layer.Down.Multiply(downPtr, gatePtr);
 
                     // 10. Residual Add
                     TensorPrimitives.Add(new ReadOnlySpan<float>(xPtr, HiddenDim),
