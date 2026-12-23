@@ -137,6 +137,28 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         catch when (deviceIndex < 0 && choice != "vulkan") { return null; }
     }
 
+    /// <summary>
+    /// For the families that stay on the processor unless a card is asked for with <c>--backend vulkan</c> or <c>--device</c>: FLUX.2 dev, Qwen-Image,
+    /// Wan and HunyuanVideo. They used to look at <c>--device</c> alone, so <c>--backend vulkan</c> drew on the processor without a word (2026-12-23).
+    /// <paramref name="byDefault"/> is for FLUX.2 Klein, which takes the card unasked.
+    /// </summary>
+    private static VulkanBackend? VulkanIfAsked(Settings s, int deviceIndex, bool deviceNone, bool byDefault = false)
+    {
+        string choice = (s.Backend ?? "auto").ToLowerInvariant();
+        if (choice == "cuda" || deviceNone && choice == "vulkan")
+            AnsiConsole.MarkupLine(choice == "cuda" ? "[yellow]Note:[/] This model runs on a graphics card through Vulkan only (--backend vulkan); running on CPU."
+                : "[yellow]Note:[/] --device none overrides --backend; running on CPU.");
+        bool asked = choice == "vulkan" || deviceIndex >= 0;
+        if (deviceNone || s.NGpuLayers == 0 || choice is "cpu" or "cuda" || !asked && !byDefault) return null;
+        try
+        {
+            var vulkan = new VulkanBackend(deviceIndex);
+            vulkan.PrintDeviceInfo();
+            return vulkan;
+        }
+        catch when (!asked) { return null; }
+    }
+
     private static bool RequireFile(string? path, string flag, string example)
     {
         if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) return true;

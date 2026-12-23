@@ -10,12 +10,7 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : 20;
         float guidance = s.CfgScale >= 0 ? s.CfgScale : 2.5f;
 
-        IComputeBackend? gpu = null;
-        if (!deviceNone && deviceIndex >= 0)
-        {
-            try { gpu = new VulkanBackend(deviceIndex); }
-            catch (Exception ex) { AnsiConsole.MarkupLine($"[yellow]Note:[/] Vulkan GPU init failed ({Markup.Escape(ex.Message)}); falling back to CPU."); }
-        }
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]Qwen Image (60-layer MM-DiT + Qwen2.5-VL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");

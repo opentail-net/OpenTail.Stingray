@@ -32,11 +32,83 @@ The main README gets the best single picture and a link, nothing more.
 
 ## Steps
 
-- [ ] 1. Finish the speed changes that alter the times: shared half-precision product (in test), Z-Image's modulation, FLUX's text encoder.
+- [ ] 1. Finish the changes that alter the times and the memory:
+  - [x] One half-precision product for all plain weights (`c026069d`).
+  - [x] Memory leaks on the graphics chip, found and fixed 2026-12-23 (SD 1.5 now stays at 4.2 GB at 4, 20 and 40 steps): SD 1.5 grew by 0.2 GB per step (4.2 to 6.7 GB over 12 steps), because each layer's input was never freed. SDXL and ControlNet
+    had the same fault (SDXL base at 1024x1024 with 20 steps grew from 14 to 28.7 GB). Behind it, `Tensor.Dispose` did nothing, so some 23 `using var x = backend.Upload(...)` in the picture and voice models freed nothing either.
+  - [x] `--backend vulkan` was ignored for FLUX.2, Qwen-Image, Wan and HunyuanVideo: only `--device 0` was read, and they drew on the processor without a word. Found 2026-12-23,
+    when a Klein picture "on the chip" came out byte for byte the same as the one before. **All Klein pictures up to then are processor pictures** (151 and 134 s, 17.4 GB, disks busy).
+  - [x] FLUX.2 Klein wholly on the chip: 67 s and 10 GB against 134 to 151 s and 17.5 GB on the processor (disks busy), the same picture. It is the default now. With `--device 0` only its 5 double blocks ran there, one small submission at a time, and the 20 single blocks on the processor. That was
+    decided for FLUX.2 dev, whose weights do not fit (63 GB); Klein's are 7.4 GB.
+  - [ ] On the processor Klein uses 15 GB for 7.4 GB of weights: it keeps them unpacked to 32 bits.
+  - [ ] LTX-Video ignores `--backend` and `--device` altogether, although its pipeline takes a backend.
+  - [ ] The chat's picture tools (`generate_image`, `edit_image`) draw on the processor, where Qwen4 also runs: a Klein edit beside Qwen4 took four and a half minutes. Klein on the
+    chip and Qwen4 on the processor would not compete for the same cores. The owner asked about this pair on 2026-12-23.
+  - [ ] Z-Image's modulation once per step; FLUX's text encoder.
 - [ ] 2. Quality pictures: SD 1.5, SDXL-Turbo, SDXL base, RealVisXL, SD 3.5 medium, FLUX.1 schnell and dev, FLUX.2 Klein, Qwen-Image, Z-Image.
   Qwen-Image 2.1 Turbo joins when it works in our code ([the popular models plan](../../2-coverage/2026-11-30-popular-diffusion-models-plan.md), phase 4).
   FLUX.2 dev took 54 minutes for one picture in October: one prompt only.
 - [ ] 3. Look at every picture and mark it. A broken picture is a bug to look into, not a low mark.
+  - [ ] SDXL base again with 40 steps and with guidance 5. The owner, 2026-12-23: "oopen stands out, and slight computer graphics feel to it. Is it possible to get it to do more
+    passes?" We draw with 20 steps and guidance 7.5. To see which of the two, if either, takes the artificial look away.
+  - [x] SD 1.5 likewise with 40 steps and guidance 5 (the owner's choice, 2026-12-23): 40 steps only sharpen the hat and hands a little; guidance 5 makes the bigger difference.
+    The sign still says OPEN REDM and the boat is missing. The owner: "it's the lowest model". No more quality work on it.
 - [ ] 4. Edits, before and after.
 - [ ] 5. Times and memory for the four routes. A model that stable-diffusion.cpp cannot load is written down as that.
-- [ ] 6. Ranking, the owner's order, the page, the README teaser. Remove or move the old development pictures (`zz_*`, `flux2_*smoke*`) only with the owner's yes.
+- [ ] 6. Ranking, the owner's order (FLUX.2 Klein first so far, "better fingers", 2026-12-23), the page, the README teaser with Klein's fisherman. Remove or move the old development pictures (`zz_*`, `flux2_*smoke*`) only with the owner's yes.
+
+## New models, chosen by the owner (2026-12-23)
+
+From a list of the most downloaded picture models: **FLUX.2 Klein 9B yes, Krea-2 Turbo yes, Animagine XL no.** MiniMax-H3-Image and P-Image-OSS stay as they are in the popular models plan.
+
+- [ ] N1. Download Klein 9B Q4_K_M (5.7 GB; its prompt reader Qwen3-8B is on `E:`) and Krea-2 Turbo Q4_K_M with Qwen3-VL-4B (9.7 GB) to `F:\_models\diffusion`. Running.
+- [ ] N2. The fisherman and the pianist with each in the newer stable-diffusion.cpp, before any code is written. Neither better than Klein 4B: stop there.
+- [ ] N3. Klein 9B in our code: sizes, GGUF names, the 8B prompt reader. The command line refuses it today.
+- [ ] N4. Krea-2 Turbo in our code: 28 layers of 6144, 12 taps of Qwen3-VL-4B, the Qwen-Image decoder we have.
+
+## Z-Image-Turbo, examined
+
+The most downloaded picture model we found (`Comfy-Org/Z-Image-Turbo`, 18.5 million a month on 2026-12-23). The owner: "at least having it examined and working well is key".
+
+- [ ] Z1. Steps: we default to 4, the stable-diffusion.cpp guide uses 8. Same prompt and seed with both.
+- [ ] Z2. Prompt reader: we name an altered Qwen3-4B (`Z-Image-AbliteratedV1.Q5_K_M.gguf`) in our guides. Compare with the original Qwen3-4B (Q8).
+- [ ] Z3. The popular file at half precision (12.3 GB) against our Q4_0 (3.7 GB): does it load, and is it visibly better?
+- [ ] Z4. 1024x1024, wide and tall, a long prompt, hands, writing.
+- [ ] Z5. In chat with Qwen4, on the graphics chip.
+- [ ] Z6. Defaults, guide and status page set by what Z1 to Z5 show.
+
+## Which Qwen-Image 2.1 file do we keep?
+
+Asked for by the owner on 2026-12-23: there are 12 sizes of Qwen-Image 2.1 and 12 of its Turbo version on the disks, 2.5 to 14.2 GB each, and only the best choice stays.
+
+**How.** The largest file (F16) is the nearest to the original, so it is the yardstick. Every other size draws the same prompt from the same seed, and we look at what it loses.
+
+- Drawn by the newer stable-diffusion.cpp (`addada67`) on the graphics chip, because our own code for this model is still being written. The loss belongs to the file, not
+  to the program; a few sizes are drawn again with ours when it works.
+- 512x512 like the other fishermen, Turbo with 8 steps and no guidance, the full version with 20 steps and guidance 6 (five times the work). The model works in blocks of 16
+  pixels, so 1024x1024 is four times as much: it took 113 to 132 s per step here, 15 minutes per picture (disks busy). Only the chosen size and its neighbours are drawn that large.
+- For each file: marks as for the other models, the difference from the F16 picture, size on disk, peak memory, time per picture (once the disks are quiet), and whether our
+  graphics-chip code can use the weights as they are stored (Q3, Q4 and Q5 today; Q2, Q6 and Q8 would be unpacked to 14 GB).
+
+What is inside each Turbo file, by share of its bytes (read from the file headers, 2026-12-23). The names say little: "Q3_K_S" is mostly Q2.
+
+| File | GB | Main weight types | Share our graphics-chip code uses as stored (Q3, Q4, Q5) |
+|---|---|---|---|
+| Q2_K | 2.47 | Q2 94% | 0% |
+| Q3_K_S | 2.72 | Q2 59%, Q3 29%, Q4 6% | 35% |
+| Q3_K_M | 3.17 | Q3 63%, Q2 15%, Q4 15% | 80% |
+| Q3_K_XL | 3.61 | Q3 47%, Q4 36%, Q5 11% | 94% |
+| Q4_K_S | 3.91 | Q4 56%, Q3 26%, Q5 14% | 96% |
+| Q4_K_M | 4.20 | Q4 87%, Q5 9% | 96% |
+| Q5_K_S | 4.50 | Q4 57%, Q5 34%, Q8 5% | 91% |
+| Q5_K_M | 5.39 | Q5 59%, Q6 32%, Q8 6% | 59% |
+| Q6_K | 6.27 | Q6 74%, Q8 24% | 0% |
+| Q6_K_XL | 6.72 | Q8 51%, Q6 47% | 0% |
+| Q8_0 | 7.64 | Q8 98% | 0% |
+| F16 | 14.23 | half precision | 0% (half precision has its own route) |
+
+- [ ] Q1. Turbo, all 12 sizes, the fisherman.
+- [ ] Q2. Look for the smallest file whose picture is as good as F16's. Its neighbours also draw the pianist's hands and seed 43, because one picture is not enough to delete by.
+- [ ] Q3. Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
+- [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?
+- [ ] Q5. A table with a recommendation: keep, maybe, not needed. The owner decides what is deleted.

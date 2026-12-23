@@ -46,7 +46,6 @@ public sealed class Flux2Pipeline : IDisposable
     private float[]? _kleinEmbeds;
     private bool _disposed;
 
-    private static float[]? s_diagPrevVelocity;
 
     public bool IsDisposed => _disposed;
     public Flux2Params Params => _params;
@@ -315,139 +314,43 @@ public sealed class Flux2Pipeline : IDisposable
         {
             using (var ditWeights = GgufWeightLoader.Open(_ditPath))
             using (var transformer = new Flux2DiT(ditWeights, _params))
-            {
-                if (_ditBackend is VulkanBackend vb && vb is IVisionOpsBackend visionOps
-                    && refLatents is null // the all-GPU pass takes no reference tokens
-                    && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_SINGLE_BLOCKS") == "1")
-                {
-                    using var targetLatentGpu = vb.Upload(targetLatent, TensorShape.D2(nTargetTokens, inChannels));
-
-                    for (int step = 0; step < steps; step++)
-                    {
-                        float t = timesteps[step];
-                        float nextT = timesteps[step + 1];
-                        float dt = nextT - t;
-
-                        var velGpu = transformer.ForwardGpu(
-                            targetLatentGpu, targetPositions,
-                            txtEmbeds, txtPositions,
-                            t * 1000.0f, request.Guidance,
-                            vb);
-
-                        visionOps.FluxEulerStep(targetLatentGpu, velGpu, dt, nTargetTokens * inChannels);
-
-                        request.Progress?.Invoke(step + 1, steps);
-                    }
-
-                    vb.Download(targetLatentGpu, targetLatent);
-                }
-                else
-                {
-                    for (int step = 0; step < steps; step++)
-                    {
-                        float t = timesteps[step];
-                        float nextT = timesteps[step + 1];
-                        float dt = nextT - t;
-
-                        var v = transformer.Forward(
-                            targetLatent, targetPositions,
-                            refLatents, refPositions,
-                            txtEmbeds, txtPositions,
-                            pooledEmbed,
-                            t * 1000.0f, request.Guidance,
-                            _ditBackend);
-
-                        if (Environment.GetEnvironmentVariable("STINGRAY_FLUX2_STEP_LOG") == "1")
-                        {
-                            // Diagnostic (opt-in): per-step scalars for locating where a multi-step run leaves the expected range.
-                            double lr = 0, vr = 0, vm = 0;
-                            foreach (float x in targetLatent) lr += (double)x * x;
-                            foreach (float x in v) { vr += (double)x * x; vm += x; }
-                            vm /= v.Length;
-                            double vs = 0;
-                            foreach (float x in v) vs += (x - vm) * (x - vm);
-                            double dotPrev = 0, nPrev = 0, nCur = 0;
-                            if (s_diagPrevVelocity is not null && s_diagPrevVelocity.Length == v.Length)
-                            {
-                                for (int q = 0; q < v.Length; q++) { dotPrev += (double)v[q] * s_diagPrevVelocity[q]; nPrev += (double)s_diagPrevVelocity[q] * s_diagPrevVelocity[q]; nCur += (double)v[q] * v[q]; }
-                            }
-                            double cosPrev = nPrev > 0 ? dotPrev / (Math.Sqrt(nPrev) * Math.Sqrt(nCur)) : double.NaN;
-                            s_diagPrevVelocity = (float[])v.Clone();
-                            Console.WriteLine($"[Flux2Step] step {step} t={t:F4} next={nextT:F4} dt={dt:F4} latentRms={Math.Sqrt(lr / targetLatent.Length):F4} velRms={Math.Sqrt(vr / v.Length):F4} velMean={vm:F5} velStd={Math.Sqrt(vs / v.Length):F4} cosToPrevVel={cosPrev:F4}");
-                        }
-                        for (int i = 0; i < targetLatent.Length; i++)
-                        {
-                            targetLatent[i] += dt * v[i];
-                        }
-
-                        request.Progress?.Invoke(step + 1, steps);
-                    }
-                }
-            }
+                Denoise(transformer);
             GC.Collect();
         }
         else
         {
-            if (_ditBackend is VulkanBackend vb && vb is IVisionOpsBackend visionOps
-                && refLatents is null // the all-GPU pass takes no reference tokens
-                && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_SINGLE_BLOCKS") == "1")
+            Denoise(_transformer!);
+        }
+
+        void Denoise(Flux2DiT transformer)
+        {
+            // Without reference pictures the latent stays on the device from the first step to the last.
+            bool onDevice = refLatents is null && transformer.RunsWhollyOn(_ditBackend);
+            using var latentGpu = onDevice ? _ditBackend!.Upload(targetLatent, TensorShape.D2(nTargetTokens, inChannels)) : null;
+            float[]? previous = null;
+            for (int step = 0; step < steps; step++)
             {
-                using var targetLatentGpu = vb.Upload(targetLatent, TensorShape.D2(nTargetTokens, inChannels));
-
-                for (int step = 0; step < steps; step++)
+                float t = timesteps[step];
+                float dt = timesteps[step + 1] - t;
+                if (latentGpu is not null)
                 {
-                    float t = timesteps[step];
-                    float nextT = timesteps[step + 1];
-                    float dt = nextT - t;
-
-                    var velGpu = _transformer!.ForwardGpu(
-                        targetLatentGpu, targetPositions,
-                        txtEmbeds, txtPositions,
-                        t * 1000.0f, request.Guidance,
-                        vb);
-
-                    visionOps.FluxEulerStep(targetLatentGpu, velGpu, dt, nTargetTokens * inChannels);
-
-                    request.Progress?.Invoke(step + 1, steps);
+                    var velocity = transformer.ForwardGpu(latentGpu, targetPositions, txtEmbeds, txtPositions, t * 1000.0f, request.Guidance, _ditBackend!);
+                    ((IVisionOpsBackend)_ditBackend!).FluxEulerStep(latentGpu, velocity, dt, nTargetTokens * inChannels);
                 }
-
-                vb.Download(targetLatentGpu, targetLatent);
-            }
-            else
-            {
-                for (int step = 0; step < steps; step++)
+                else
                 {
-                    float t = timesteps[step];
-                    float nextT = timesteps[step + 1];
-                    float dt = nextT - t;
-
-                    var v = _transformer!.Forward(
-                        targetLatent, targetPositions,
-                        refLatents, refPositions,
-                        txtEmbeds, txtPositions,
-                        pooledEmbed,
-                        t * 1000.0f, request.Guidance,
-                        _ditBackend);
-
+                    var v = transformer.Forward(targetLatent, targetPositions, refLatents, refPositions, txtEmbeds, txtPositions,
+                        pooledEmbed, t * 1000.0f, request.Guidance, _ditBackend);
                     if (Environment.GetEnvironmentVariable("STINGRAY_FLUX2_STEP_LOG") == "1")
                     {
-                        // Diagnostic (opt-in): per-step scalars for locating where a multi-step run leaves the expected range.
-                        double lr = 0, vr = 0, vm = 0;
-                        foreach (float x in targetLatent) lr += (double)x * x;
-                        foreach (float x in v) { vr += (double)x * x; vm += x; }
-                        vm /= v.Length;
-                        double vs = 0;
-                        foreach (float x in v) vs += (x - vm) * (x - vm);
-                        Console.WriteLine($"[Flux2Step] step {step} t={t:F4} next={nextT:F4} dt={dt:F4} latentRms={Math.Sqrt(lr / targetLatent.Length):F4} velRms={Math.Sqrt(vr / v.Length):F4} velMean={vm:F5} velStd={Math.Sqrt(vs / v.Length):F4}");
+                        LogStep(step, t, dt, targetLatent, v, previous);
+                        previous = v;
                     }
-                    for (int i = 0; i < targetLatent.Length; i++)
-                    {
-                        targetLatent[i] += dt * v[i];
-                    }
-
-                    request.Progress?.Invoke(step + 1, steps);
+                    for (int i = 0; i < targetLatent.Length; i++) targetLatent[i] += dt * v[i];
                 }
+                request.Progress?.Invoke(step + 1, steps);
             }
+            if (latentGpu is not null) _ditBackend!.Download(latentGpu, targetLatent);
         }
 
         // 6. Decode Latent to RGB -- real VAE (Flux2Vae + VaeDecoder, docs/087) when real weights
@@ -509,6 +412,16 @@ public sealed class Flux2Pipeline : IDisposable
         }
 
         return rgb;
+    }
+
+    /// <summary>STINGRAY_FLUX2_STEP_LOG=1: a step's figures, to find where a run of several steps leaves the expected range.</summary>
+    private static void LogStep(int step, float t, float dt, float[] latent, float[] velocity, float[]? previous)
+    {
+        double latentRms = Math.Sqrt(TensorPrimitives.SumOfSquares<float>(latent) / latent.Length);
+        double velocityRms = Math.Sqrt(TensorPrimitives.SumOfSquares<float>(velocity) / velocity.Length);
+        double mean = TensorPrimitives.Sum<float>(velocity) / velocity.Length;
+        double toPrevious = previous is null ? double.NaN : TensorPrimitives.CosineSimilarity<float>(velocity, previous);
+        Console.WriteLine($"[Flux2Step] step {step} t={t:F4} dt={dt:F4} latentRms={latentRms:F4} velRms={velocityRms:F4} velMean={mean:F5} velStd={Math.Sqrt(velocityRms * velocityRms - mean * mean):F4} cosToPrevVel={toPrevious:F4}");
     }
 
     /// <summary>The request's reference pictures as the transformer's tokens, or null when there are none.</summary>

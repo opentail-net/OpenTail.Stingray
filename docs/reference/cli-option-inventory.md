@@ -186,7 +186,7 @@ hoc at each read site rather than in one place.
 
 | Option | Class | Description |
 |---|---|---|
-| `--backend` | stable | (Z-Image) Force compute backend: auto (default), cuda, vulkan, cpu |
+| `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan |
 | `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto) |
 | `--clip-g` |  | (SD3/3.5) Path to OpenCLIP-bigG encoder safetensors -- when given together with --clip-l and --vae, -m is read as the standalone MMDiT transformer safetensors (the standard diffusers multi-file layout) instead of a single combined checkpoint |
 | `--clip-l` | stable | (FLUX) Path to CLIP-L encoder safetensors |

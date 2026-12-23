@@ -24,13 +24,8 @@ namespace OpenTail.Stingray.Diffusion.Flux2;
 /// with the already-gated MLP activation), not FLUX.1's `[d + 4*d]`/`[d, d+4*d]` shapes.</item>
 /// </list>
 ///
-/// <para><b>Scope, 2026-09-19 (docs/088 Pass 2 §2d)</b>: by default this only uploads the 8
-/// double-stream blocks (≈15.7GB) -- NOT the 48 single-stream blocks (≈47.1GB), which would push
-/// total GPU-resident memory to ≈63GB, this machine's entire RAM budget (see the constructor's own
-/// doc comment for the real numbers). The 48 single blocks stay on the existing, already-fast CPU
-/// `QuantizedWeightCache` path. This is a deliberate, real, measured scoping decision, not an
-/// oversight -- do not "complete" this by flipping `includeSingleBlocks` to `true` without first
-/// re-deriving whether the target machine actually has the headroom.</para>
+/// <para>The single-stream blocks are uploaded with the rest where the whole transformer fits (<see cref="Flux2DiT.RunsWhollyOn"/>: Klein's
+/// 7.4 GB do); FLUX.2 dev's do not fit on a 64 GB PC beside everything else and are loaded one by one.</para>
 /// </summary>
 public sealed class Flux2GpuWeights : IDisposable
 {
@@ -156,18 +151,8 @@ public sealed class SingleBlockGpuWeights : IDisposable
 }
 
 /// <summary>
-/// <c>includeSingleBlocks</c> defaults to <c>false</c> -- REAL, MEASURED FINDING (2026-09-19,
-/// docs/088 Pass 2 §2d, docs/091): FLUX.2 has 48 single-stream blocks at
-/// <c>HiddenSize=6144</c>/<c>MlpRatio=3.0</c>, each with a <c>[55296,6144]</c> `linear1` (340M
-/// params) and `[24576,6144]` `linear2` (151M params) -- uploading all 48 at FP16 needs
-/// ≈47.1GB, plus ≈15.7GB for the 8 double blocks, ≈63GB total. This machine has 63GB of TOTAL
-/// system RAM (an integrated Radeon iGPU, not a discrete GPU with its own VRAM -- see
-/// CLAUDE.md rule 13), leaving nothing for the OS, the Mistral-24B text encoder, or host
-/// buffers. Uploading all single blocks by default WILL exhaust this machine's memory.
-/// Pass <c>includeSingleBlocks: true</c> only on a machine with real headroom to spare
-/// (discrete GPU with its own VRAM, or a host with substantially more than 63GB RAM), and even
-/// then, measure before assuming it's safe -- do not flip this default without re-deriving the
-/// real numbers for whatever checkpoint/hardware is in front of you.
+/// With <paramref name="includeSingleBlocks"/> the single-stream blocks are uploaded once as well; otherwise <see cref="LoadSingleBlock"/>
+/// uploads each one when it is needed.
 /// </summary>
 public Flux2GpuWeights(IComputeBackend backend, Func<string, float[]> getWeight, Flux2Params p, IWeightLoader? loader = null, bool includeSingleBlocks = false)
 {
@@ -199,9 +184,6 @@ public Flux2GpuWeights(IComputeBackend backend, Func<string, float[]> getWeight,
     for (int i = 0; i < p.DepthDoubleBlocks; i++)
         DoubleBlocks[i] = new DoubleBlockGpuWeights(backend, loader, getWeight, i, d, mlpHidden);
 
-    // See this constructor's own doc comment -- uploading all 48 single blocks by default
-    // would need ≈47.1GB on top of the double blocks' ≈15.7GB, exhausting this machine's 63GB
-    // total RAM. Empty array (not null) when skipped, so callers can safely check .Length.
     SingleBlocks = includeSingleBlocks ? new SingleBlockGpuWeights[p.DepthSingleBlocks] : [];
     for (int i = 0; i < SingleBlocks.Length; i++)
         SingleBlocks[i] = new SingleBlockGpuWeights(backend, loader, getWeight, i, d, mlpHidden);
@@ -212,17 +194,13 @@ public Flux2GpuWeights(IComputeBackend backend, Func<string, float[]> getWeight,
     GC.Collect();
 }
 
-/// <summary>
-/// Loads a single block's GPU weights on demand (for dynamic streaming mode, avoiding 47GB VRAM residency).
-/// If static residency was configured (includeSingleBlocks: true), returns the resident instance.
-/// </summary>
-public SingleBlockGpuWeights LoadSingleBlock(int layerIdx)
+/// <summary>The weights of one single-stream block. They are resident, or uploaded now, and then <paramref name="temporary"/> says that the caller disposes them.</summary>
+public SingleBlockGpuWeights LoadSingleBlock(int layer, out bool temporary)
 {
-    if (layerIdx < SingleBlocks.Length && SingleBlocks[layerIdx] != null)
-        return SingleBlocks[layerIdx];
-    int d = _p.HiddenSize;
-    int mlpHidden = (int)(d * _p.MlpRatio);
-    return new SingleBlockGpuWeights(_backend, _loader, _getWeight, layerIdx, d, mlpHidden);
+    temporary = SingleBlocks.Length == 0;
+    return temporary
+        ? new SingleBlockGpuWeights(_backend, _loader, _getWeight, layer, _p.HiddenSize, (int)(_p.HiddenSize * _p.MlpRatio))
+        : SingleBlocks[layer];
 }
 
 private static unsafe CoreTensor UploadWeight(
@@ -232,18 +210,16 @@ private static unsafe CoreTensor UploadWeight(
     Func<string, float[]> fallbackGetWeight,
     TensorShape shape)
 {
+    // As stored in the file where the device's product can read that: block-quantized (about 4.5 bits per weight) or BF16.
+    if ((loader is null ? null : QuantizedGpuUpload.TryUpload(backend, loader.TryGetRaw, name, shape, "STINGRAY_FLUX2_GPU_FP16")
+            ?? QuantizedGpuUpload.TryUploadBf16(backend, loader, name, shape)) is { } stored)
+        return stored;
+
     if (loader != null
-        && loader.TryGetRaw(name, out nint dataPtr, out long byteLen, out DType dtype, out _, out int cols)
+        && loader.TryGetRaw(name, out nint dataPtr, out long byteLen, out DType dtype, out _, out _)
         && dtype == DType.Q4_K)
     {
         var span = new ReadOnlySpan<byte>((void*)dataPtr, (int)byteLen);
-
-        // Keep it quantized when the backend's Sgemm/SgemmSiluGate can consume raw Q4_K
-        // (Vulkan SgemmQ4K / SgemmSiluGateQ4K / MatVecDqQ4K): ~4.5 bits per weight instead of 16.
-        if (backend.SupportsQuantizedSgemm && cols % 256 == 0
-            && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_FP16") != "1")
-            return backend.UploadRaw(span, shape, DType.Q4_K);
-
         var rawGpu = backend.UploadRaw(span, TensorShape.D1(span.Length / 4), DType.Float32);
         try
         {

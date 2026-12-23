@@ -1,3 +1,5 @@
+using OpenTail.Stingray.Vulkan;
+
 
 namespace OpenTail.Stingray.Diffusion.Flux2;
 
@@ -12,15 +14,12 @@ public sealed class Flux2DiT : IDisposable
     private readonly string _prefix;
     private readonly QuantizedWeightCache? _cache;
 
-    // GPU double-block residency (docs/091, wired 2026-09-19). Weights upload once and are
-    // reused for the lifetime of this instance; the workspace is (re)created if the token shape
-    // changes (a different resolution/prompt-length). Real, measured finding on this project's own
-    // dev iGPU: CPU currently wins here (see docs/091/PerformanceLeague.md) -- wired anyway per
-    // explicit operator instruction, since there is nothing to optimize further without a real,
-    // exercised GPU code path in the actual generation pipeline to measure and improve.
+    // On the device: the weights stay for the lifetime of this instance, the working buffers and the position table until another
+    // picture shape or prompt length comes along.
     private Flux2GpuWeights? _gpuWeights;
     private Flux2GpuWorkspace? _gpuWorkspace;
-    private int _gpuWsNImg = -1, _gpuWsNTxt = -1;
+    private int[] _gpuWsPositions = [];
+    private float[]? _gpuTextEmbeds;
 
     // Text-conditioning cache (docs/094 FLUX.2 GPU optimization wave, 2026-09-20): txt_in's
     // projection and the text-position RoPE tables depend ONLY on textEmbeds/textPositions --
@@ -69,6 +68,25 @@ public sealed class Flux2DiT : IDisposable
     }
 
     private string Resolve(string name) => _prefix + name;
+
+    /// <summary>
+    /// Whether every block runs on this device: when the weights and 2 GB for the working buffers fit in its memory. Otherwise only the
+    /// double-stream blocks do. <c>STINGRAY_FLUX2_GPU_SINGLE_BLOCKS=1</c> forces it, and weights that do not fit are then uploaded
+    /// block by block in every step; <c>0</c> forbids it.
+    /// </summary>
+    public bool RunsWhollyOn(IComputeBackend? backend)
+        => _weights is not null && backend is IVisionOpsBackend and IImageOpsBackend
+            && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_SINGLE_BLOCKS") switch { "1" => true, "0" => false, _ => FitsOn(backend) };
+
+    private bool FitsOn(IComputeBackend backend)
+    {
+        long d = _p.HiddenSize, mlp = (long)(d * _p.MlpRatio);
+        long linear1 = d * (3 * d + 2 * mlp);
+        long weights = _p.DepthSingleBlocks * (linear1 + d * (d + mlp)) + _p.DepthDoubleBlocks * 2 * (4 * d * d + 3 * mlp * d);
+        double bytesPerWeight = _weights!.TryGetRaw(Resolve("single_blocks.0.linear1.weight"), out _, out long bytes, out DType type, out _, out _)
+            && QuantizedGpuUpload.IsSupported(type) ? (double)bytes / linear1 : 2;
+        return backend is VulkanBackend device && weights * bytesPerWeight + 2e9 <= device.VramBytes;
+    }
 
     /// <summary>
     /// Perf instrumentation (docs/088's FLUX.2 speed investigation, 2026-09-19): opt-in via
@@ -223,20 +241,19 @@ public sealed class Flux2DiT : IDisposable
 
         var (imgCos, imgSin) = Flux2RoPE.BuildContextFreqs(targetPositions, nTarget, _p.AxesDim, _p.Theta);
 
-        bool useGpuDoubleBlocks = _weights != null && gpuBackend is not null
-            && gpuBackend is not CpuBackend
-            && gpuBackend is IVisionOpsBackend && gpuBackend is IImageOpsBackend;
-
-        bool useGpuSingleBlocks = useGpuDoubleBlocks
-            && (Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_SINGLE_BLOCKS") == "1");
+        bool useGpuDoubleBlocks = _weights is not null && gpuBackend is IVisionOpsBackend and IImageOpsBackend;
+        bool useGpuSingleBlocks = RunsWhollyOn(gpuBackend);
 
         // Shared modulation -- computed ONCE from vec, reused identically by every double/single
         // block of that type (real finding, docs/087 -- NOT per-block AdaLN like FLUX.1).
         float[][]? modImg = null, modTxt = null, modSingle = null;
         if (_weights != null)
         {
-            modImg = ComputeModulation("double_stream_modulation_img.lin.weight", vec, d, 6);
-            modTxt = ComputeModulation("double_stream_modulation_txt.lin.weight", vec, d, 6);
+            if (!useGpuDoubleBlocks)
+            {
+                modImg = ComputeModulation("double_stream_modulation_img.lin.weight", vec, d, 6);
+                modTxt = ComputeModulation("double_stream_modulation_txt.lin.weight", vec, d, 6);
+            }
             if (!useGpuSingleBlocks)
                 modSingle = ComputeModulation("single_stream_modulation.lin.weight", vec, d, 3);
         }
@@ -246,8 +263,7 @@ public sealed class Flux2DiT : IDisposable
 
         if (useGpuDoubleBlocks)
         {
-            RunDoubleBlocksGpu(gpuBackend!, img, txt, vec, targetPositions, textPositions, nTarget, nTxt,
-                unified: unified, runSingleBlocks: useGpuSingleBlocks);
+            RunBlocksGpu(gpuBackend!, img, txt, vec, targetPositions, textPositions, useGpuSingleBlocks ? unified : null);
         }
         else
         {
@@ -676,199 +692,110 @@ public sealed class Flux2DiT : IDisposable
         var visionOps = (IVisionOpsBackend)gpuBackend;
         var imageOps = (IImageOpsBackend)gpuBackend;
         int d = _p.HiddenSize;
-        int mlpHidden = (int)(d * _p.MlpRatio);
         int nTarget = targetPositions.Length / 4;
         int nTxt = textPositions.Length / 4;
-        int nSeq = nTxt + nTarget;
 
-        float[] vec = ComputeModulationVec(timestep, Array.Empty<float>(), guidance);
-        var siluVec = (float[])vec.Clone();
-        DiffusionOps.SiluInPlace(siluVec);
-        var siluVecGpu = gpuBackend.Upload(siluVec, TensorShape.D1(d));
+        using var siluVecGpu = UploadSiluVec(gpuBackend, ComputeModulationVec(timestep, [], guidance));
+        var weights = GpuWeightsOn(gpuBackend);
+        var ws = GpuWorkspaceFor(gpuBackend, targetPositions, textPositions);
 
-        _gpuWeights ??= new Flux2GpuWeights(gpuBackend, GetWeight, _p, _weights, includeSingleBlocks: false);
-
-        if (_gpuWorkspace is null || _gpuWsNImg != nTarget || _gpuWsNTxt != nTxt)
+        // The text's projection stays the same during a picture.
+        if (!ReferenceEquals(_gpuTextEmbeds, textEmbeds))
         {
-            _gpuWorkspace?.Dispose();
-
-            var combinedPositions = new int[(nTxt + nTarget) * 4];
-            Array.Copy(textPositions, 0, combinedPositions, 0, textPositions.Length);
-            Array.Copy(targetPositions, 0, combinedPositions, textPositions.Length, targetPositions.Length);
-            var (ropeCosCompact, ropeSinCompact) = Flux2RoPE.BuildContextFreqsCompact(combinedPositions, nSeq, _p.AxesDim, _p.Theta);
-
-            _gpuWorkspace = new Flux2GpuWorkspace(gpuBackend, nTarget, nTxt, d, mlpHidden, _p.HeadDim, ropeCosCompact, ropeSinCompact,
-                outChannels: _p.OutChannels, contextInDim: _p.ContextInDim);
-            _gpuWsNImg = nTarget;
-            _gpuWsNTxt = nTxt;
-            _cachedTextEmbedsKey = null;
+            using var txtEmbedsGpu = gpuBackend.Upload(textEmbeds, TensorShape.D2(nTxt, _p.ContextInDim), exact: true);
+            visionOps.Sgemm(ws.CachedTxtInitial, txtEmbedsGpu, weights.TxtInWeight, nTxt, _p.ContextInDim, d);
+            _gpuTextEmbeds = textEmbeds;
         }
+        visionOps.RecordComputeCopy(ws.TxtHidden, ws.CachedTxtInitial);
+        visionOps.Sgemm(ws.ImgHidden, targetLatentGpu, weights.ImgInWeight, nTarget, _p.InChannels, d);
 
-        var ws = _gpuWorkspace;
+        RunDoubleBlocks(ws, weights, siluVecGpu, visionOps, imageOps);
+        RunSingleBlocks(ws, weights, siluVecGpu, visionOps, imageOps);
 
-        try
+        // Final layer, on the picture's tokens only.
+        visionOps.FluxSliceImg(ws.Unified, ws.ImgHidden, nTxt, nTarget, d);
+        visionOps.Sgemm(ws.FinalMod, siluVecGpu, weights.FinalModWeight, 1, d, d * 2);
+        visionOps.AdaLNModulate(ws.NormedImg, ws.ImgHidden, ws.FinalMod, nTarget, d, shiftOffset: 0, scaleOffset: d, isRmsNorm: false, eps: 1e-6f);
+        visionOps.Sgemm(ws.Velocity, ws.NormedImg, weights.FinalLinearWeight, nTarget, d, _p.OutChannels);
+
+        gpuBackend.Synchronize();
+        return ws.Velocity;
+    }
+
+    /// <summary>The blocks on the device, for <see cref="Forward"/>: the double-stream ones, whose result replaces <paramref name="img"/> and
+    /// <paramref name="txt"/>, and with <paramref name="unified"/> the single-stream ones as well, whose result it receives.</summary>
+    private void RunBlocksGpu(IComputeBackend backend, float[] img, float[] txt, float[] vec, int[] imgPositions, int[] txtPositions, float[]? unified)
+    {
+        var visionOps = (IVisionOpsBackend)backend;
+        var imageOps = (IImageOpsBackend)backend;
+        using var siluVecGpu = UploadSiluVec(backend, vec);
+        var weights = GpuWeightsOn(backend);
+        var ws = GpuWorkspaceFor(backend, imgPositions, txtPositions);
+        ws.RefreshHidden(backend, img, txt);
+
+        RunDoubleBlocks(ws, weights, siluVecGpu, visionOps, imageOps);
+        if (unified is not null)
         {
-            // 1. GPU Text Input Projection (cached across steps of same prompt)
-            if (!ReferenceEquals(_cachedTextEmbedsKey, textEmbeds))
-            {
-                var txtEmbedsGpu = gpuBackend.Upload(textEmbeds, TensorShape.D2(nTxt, _p.ContextInDim), exact: true);
-                visionOps.Sgemm(ws.CachedTxtInitial, txtEmbedsGpu, _gpuWeights.TxtInWeight, nTxt, _p.ContextInDim, d);
-                gpuBackend.Free(txtEmbedsGpu);
-                _cachedTextEmbedsKey = textEmbeds;
-            }
-            visionOps.RecordComputeCopy(ws.TxtHidden, ws.CachedTxtInitial);
-
-            // 2. GPU Image Input Projection: [nTarget, inChannels] -> [nTarget, d] via Sgemm
-            visionOps.Sgemm(ws.ImgHidden, targetLatentGpu, _gpuWeights.ImgInWeight, nTarget, _p.InChannels, d);
-
-            // 3. Shared Double-Stream Modulation
-            ComputeSharedDoubleModulationGpu(visionOps, ws, _gpuWeights, siluVecGpu);
-
-            // 4. Double-Stream Blocks
-            for (int layer = 0; layer < _p.DepthDoubleBlocks; layer++)
-            {
-                DoubleBlockGpu(ws, _gpuWeights.DoubleBlocks[layer], visionOps, imageOps);
-            }
-
-            // 5. Concat txt + img into unified sequence on GPU
-            visionOps.FluxConcatTxtImg(ws.TxtHidden, ws.ImgHidden, ws.Unified, nTxt, nTarget, d);
-
-            // 6. Shared Single-Stream Modulation
-            ComputeSharedSingleModulationGpu(visionOps, ws, _gpuWeights, siluVecGpu);
-
-            // 7. Single-Stream Blocks (streaming weights from GGUF)
-            for (int layer = 0; layer < _p.DepthSingleBlocks; layer++)
-            {
-                using var bw = _gpuWeights.LoadSingleBlock(layer);
-                SingleBlockGpu(ws, bw, visionOps, imageOps);
-            }
-
-            // 8. GPU Final Layer:
-            // Slice img [nTarget, d] from ws.Unified [nSeq, d]
-            visionOps.FluxSliceImg(ws.Unified, ws.ImgHidden, nTxt, nTarget, d);
-
-            // Compute final AdaLN modulation vector: [2 * d]
-            visionOps.Sgemm(ws.FinalMod, siluVecGpu, _gpuWeights.FinalModWeight, 1, d, d * 2);
-
-            // Modulate img tokens (Affine-free LayerNorm with shift & scale)
-            visionOps.AdaLNModulate(ws.NormedImg, ws.ImgHidden, ws.FinalMod, nTarget, d, shiftOffset: 0, scaleOffset: d, isRmsNorm: false, eps: 1e-6f);
-
-            // Final linear projection to velocity: [nTarget, d] -> [nTarget, outChannels]
-            visionOps.Sgemm(ws.Velocity, ws.NormedImg, _gpuWeights.FinalLinearWeight, nTarget, d, _p.OutChannels);
-
-            gpuBackend.Synchronize();
-            return ws.Velocity;
+            RunSingleBlocks(ws, weights, siluVecGpu, visionOps, imageOps);
+            backend.Synchronize();
+            backend.Download(ws.Unified, unified);
+            return;
         }
-        finally
+        backend.Synchronize();
+        backend.Download(ws.ImgHidden, img);
+        backend.Download(ws.TxtHidden, txt);
+    }
+
+    private OpenTail.Stingray.Core.Tensor UploadSiluVec(IComputeBackend backend, float[] vec)
+    {
+        var silu = (float[])vec.Clone();
+        DiffusionOps.SiluInPlace(silu);
+        return backend.Upload(silu, TensorShape.D1(_p.HiddenSize));
+    }
+
+    private Flux2GpuWeights GpuWeightsOn(IComputeBackend backend)
+        => _gpuWeights ??= new Flux2GpuWeights(backend, GetWeight, _p, _weights, includeSingleBlocks: RunsWhollyOn(backend) && FitsOn(backend));
+
+    /// <summary>The working buffers for these positions. Equally many tokens are not enough: an edit at 512x512 has as many as a new picture at 1024x512.</summary>
+    private Flux2GpuWorkspace GpuWorkspaceFor(IComputeBackend backend, int[] imgPositions, int[] txtPositions)
+    {
+        int nImg = imgPositions.Length / 4, nTxt = txtPositions.Length / 4, d = _p.HiddenSize;
+        int[] positions = [.. txtPositions, .. imgPositions];
+        if (_gpuWorkspace is { } kept && kept.NumTxt == nTxt && positions.AsSpan().SequenceEqual(_gpuWsPositions)) return kept;
+
+        _gpuWorkspace?.Dispose();
+        var (cos, sin) = Flux2RoPE.BuildContextFreqsCompact(positions, nTxt + nImg, _p.AxesDim, _p.Theta);
+        _gpuWorkspace = new Flux2GpuWorkspace(backend, nImg, nTxt, d, (int)(d * _p.MlpRatio), _p.HeadDim, cos, sin, outChannels: _p.OutChannels);
+        _gpuWsPositions = positions;
+        _gpuTextEmbeds = null;
+        return _gpuWorkspace;
+    }
+
+    // One submission per block: long enough to keep the device busy, short enough for a desktop that shares it.
+    private void RunDoubleBlocks(Flux2GpuWorkspace ws, Flux2GpuWeights weights, OpenTail.Stingray.Core.Tensor siluVecGpu,
+        IVisionOpsBackend visionOps, IImageOpsBackend imageOps)
+    {
+        ComputeSharedDoubleModulationGpu(visionOps, ws, weights, siluVecGpu);
+        foreach (var block in weights.DoubleBlocks)
         {
-            gpuBackend.Free(siluVecGpu);
+            imageOps.BeginBatch();
+            DoubleBlockGpu(ws, block, visionOps, imageOps);
+            imageOps.EndBatch();
         }
     }
 
-    /// <summary>
-    /// Runs the 8 double-stream blocks on GPU (docs/091, wired 2026-09-19), mutating
-    /// <paramref name="img"/>/<paramref name="txt"/> in place with the result -- everything before
-    /// and after this call (img_in/txt_in projection, the 48 single-stream blocks, final layer)
-    /// stays on the existing CPU path unchanged. GPU weights upload once and are cached for this
-    /// instance's lifetime (<see cref="_gpuWeights"/>); the workspace is recreated only if the
-    /// token shape changes. Real, measured finding on this project's own dev iGPU: CPU currently
-    /// wins here (docs/091) -- this path exists so GPU is a real, selectable, exercised option to
-    /// optimize further, not a dead code path nobody can measure or improve.
-    /// </summary>
-    private void RunDoubleBlocksGpu(
-        IComputeBackend backend,
-        float[] img, float[] txt,
-        float[] vec,
-        int[] targetPositions, int[] textPositions,
-        int nImg, int nTxt,
-        float[]? unified = null,
-        bool runSingleBlocks = false)
+    private void RunSingleBlocks(Flux2GpuWorkspace ws, Flux2GpuWeights weights, OpenTail.Stingray.Core.Tensor siluVecGpu,
+        IVisionOpsBackend visionOps, IImageOpsBackend imageOps)
     {
-        var visionOps = (IVisionOpsBackend)backend;
-        int d = _p.HiddenSize;
-        int mlpHidden = (int)(d * _p.MlpRatio);
-
-        _gpuWeights ??= new Flux2GpuWeights(backend, GetWeight, _p, _weights, includeSingleBlocks: false);
-
-        if (_gpuWorkspace is null || _gpuWsNImg != nImg || _gpuWsNTxt != nTxt)
+        visionOps.FluxConcatTxtImg(ws.TxtHidden, ws.ImgHidden, ws.Unified, ws.NumTxt, ws.NumImg, _p.HiddenSize);
+        ComputeSharedSingleModulationGpu(visionOps, ws, weights, siluVecGpu);
+        for (int layer = 0; layer < _p.DepthSingleBlocks; layer++)
         {
-            _gpuWorkspace?.Dispose();
-
-            var combinedPositions = new int[(nTxt + nImg) * 4];
-            Array.Copy(textPositions, 0, combinedPositions, 0, textPositions.Length);
-            Array.Copy(targetPositions, 0, combinedPositions, textPositions.Length, targetPositions.Length);
-            var (ropeCosCompact, ropeSinCompact) = Flux2RoPE.BuildContextFreqsCompact(combinedPositions, nTxt + nImg, _p.AxesDim, _p.Theta);
-
-            _gpuWorkspace = new Flux2GpuWorkspace(backend, nImg, nTxt, d, mlpHidden, _p.HeadDim, ropeCosCompact, ropeSinCompact,
-                initialImgHidden: img, initialTxtHidden: txt, outChannels: _p.OutChannels, contextInDim: _p.ContextInDim);
-            _gpuWsNImg = nImg;
-            _gpuWsNTxt = nTxt;
-        }
-        else
-        {
-            // Same shape as last step (fixed resolution/prompt length across a denoising loop) --
-            // just re-upload this step's hidden state, keeping the RoPE table and scratch buffers.
-            _gpuWorkspace.RefreshHidden(backend, img, txt);
-        }
-
-        var ws = _gpuWorkspace;
-        var siluVec = (float[])vec.Clone();
-        DiffusionOps.SiluInPlace(siluVec);
-        var siluVecGpu = backend.Upload(siluVec, TensorShape.D1(d));
-
-        try
-        {
-            var imageOps = (IImageOpsBackend)backend;
-            ComputeSharedDoubleModulationGpu(visionOps, ws, _gpuWeights, siluVecGpu);
-
-            // Batch-size sweep experiment (docs/093, Phase 0): STINGRAY_FLUX2_GPU_BATCH_SIZE
-            // groups this many blocks per BeginBatch/EndBatch (one command buffer + one
-            // submit+fence-wait per group) instead of the default 1 (every dispatch inside
-            // DoubleBlockGpu submits+waits individually -- the current, un-optimized baseline).
-            // This project's own history has BOTH a large real win (FLUX.1, 2-block chunking) and
-            // a near-null result (Wan, ~2.5%) from batching -- measure for this workload, don't
-            // assume either outcome (docs/093).
-            int batchSize = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_BATCH_SIZE"), out var bs) && bs > 0
-                ? bs : 1;
-
-            for (int i = 0; i < _p.DepthDoubleBlocks; i += batchSize)
-            {
-                int end = Math.Min(i + batchSize, _p.DepthDoubleBlocks);
-                if (batchSize > 1) imageOps.BeginBatch();
-                for (int layer = i; layer < end; layer++)
-                    DoubleBlockGpu(ws, _gpuWeights.DoubleBlocks[layer], visionOps, imageOps);
-                if (batchSize > 1) imageOps.EndBatch();
-            }
-
-            if (runSingleBlocks && unified != null)
-            {
-                // GPU-resident single-stream blocks (docs/094, 2026-09-23):
-                // 1. Concat txt [nTxt, d] + img [nImg, d] into unified [nSeq, d] on GPU.
-                visionOps.FluxConcatTxtImg(ws.TxtHidden, ws.ImgHidden, ws.Unified, nTxt, nImg, d);
-
-                // 2. Compute shared single modulation vector on GPU.
-                ComputeSharedSingleModulationGpu(visionOps, ws, _gpuWeights, siluVecGpu);
-
-                // 3. Dispatch all single blocks with dynamic per-block streaming weights (~981MB VRAM per block).
-                for (int layer = 0; layer < _p.DepthSingleBlocks; layer++)
-                {
-                    using var bw = _gpuWeights.LoadSingleBlock(layer);
-                    SingleBlockGpu(ws, bw, visionOps, imageOps);
-                }
-
-                backend.Synchronize();
-                backend.Download(ws.Unified, unified);
-            }
-            else
-            {
-                backend.Synchronize();
-                backend.Download(ws.ImgHidden, img);
-                backend.Download(ws.TxtHidden, txt);
-            }
-        }
-        finally
-        {
-            backend.Free(siluVecGpu);
+            var block = weights.LoadSingleBlock(layer, out bool temporary);
+            imageOps.BeginBatch();
+            SingleBlockGpu(ws, block, visionOps, imageOps);
+            imageOps.EndBatch();
+            if (temporary) block.Dispose();
         }
     }
 
@@ -926,7 +853,7 @@ public sealed class Flux2DiT : IDisposable
             nTokens: nSeq, streamSplit: nTxt, dim: d, isRmsNorm: false, eps: 1e-6f);
 
         // 10. SiLU-gated FFN: up-project to 2*mlpHidden, then fused down-GEMM with on-the-fly SiLU activation.
-        //     Eliminates 2 SiluGateMul dispatches and the intermediate ws.MlpGatedBuf round-trip.
+        //     Eliminates 2 SiluGateMul dispatches and the intermediate buffer.
         visionOps.Sgemm(ws.MlpUpBuf, ws.NormedTxt, bw.TxtMlp0Weight, nTxt, d, 2 * mlpHidden);
         visionOps.SgemmSiluGate(ws.OutTxt, ws.MlpUpBuf, bw.TxtMlp2Weight, nTxt, mlpHidden, d);
 

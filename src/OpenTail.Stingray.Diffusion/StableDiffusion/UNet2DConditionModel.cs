@@ -434,17 +434,24 @@ public sealed class UNet2DConditionModel : IDisposable
             imageOps.Free(xGpu);
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.1.0", cur, tEmbGpu, 320, h, w, 320);
+            // The layer before is no longer needed, unless a skip connection still has to read it.
+            void Next(CoreTensor output)
+            {
+                if (!savedInputs.Contains(cur)) imageOps.Free(cur);
+                cur = output;
+            }
+
+            Next(ResBlockGpu(imageOps, "input_blocks.1.0", cur, tEmbGpu, 320, h, w, 320));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.1.0");
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.1.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.1.1", cur, contextGpu, textTokens, 320, h, w));
             DiffusionOps.TsMark(imageOps,"input_blocks.1.1");
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.2.0", cur, tEmbGpu, 320, h, w, 320);
+            Next(ResBlockGpu(imageOps, "input_blocks.2.0", cur, tEmbGpu, 320, h, w, 320));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.2.0");
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.2.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.2.1", cur, contextGpu, textTokens, 320, h, w));
             DiffusionOps.TsMark(imageOps,"input_blocks.2.1");
             savedInputs.Add(cur);
 
@@ -453,17 +460,17 @@ public sealed class UNet2DConditionModel : IDisposable
             h /= 2; w /= 2;
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.4.0", cur, tEmbGpu, 320, h, w, 640);
+            Next(ResBlockGpu(imageOps, "input_blocks.4.0", cur, tEmbGpu, 320, h, w, 640));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.4.0");
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, textTokens, 640, h, w));
             DiffusionOps.TsMark(imageOps,"input_blocks.4.1");
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.5.0", cur, tEmbGpu, 640, h, w, 640);
+            Next(ResBlockGpu(imageOps, "input_blocks.5.0", cur, tEmbGpu, 640, h, w, 640));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.5.0");
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, textTokens, 640, h, w));
             DiffusionOps.TsMark(imageOps,"input_blocks.5.1");
             savedInputs.Add(cur);
 
@@ -472,17 +479,17 @@ public sealed class UNet2DConditionModel : IDisposable
             h /= 2; w /= 2;
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.7.0", cur, tEmbGpu, 640, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "input_blocks.7.0", cur, tEmbGpu, 640, h, w, 1280));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.7.0");
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, textTokens, 1280, h, w));
             DiffusionOps.TsMark(imageOps,"input_blocks.7.1");
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.8.0", cur, tEmbGpu, 1280, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "input_blocks.8.0", cur, tEmbGpu, 1280, h, w, 1280));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.8.0");
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, textTokens, 1280, h, w));
             DiffusionOps.TsMark(imageOps,"input_blocks.8.1");
             savedInputs.Add(cur);
 
@@ -491,12 +498,12 @@ public sealed class UNet2DConditionModel : IDisposable
             h /= 2; w /= 2;
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.10.0", cur, tEmbGpu, 1280, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "input_blocks.10.0", cur, tEmbGpu, 1280, h, w, 1280));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.10.0");
             savedInputs.Add(cur);
 
-            cur = ResBlockGpu(imageOps, "input_blocks.11.0", cur, tEmbGpu, 1280, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "input_blocks.11.0", cur, tEmbGpu, 1280, h, w, 1280));
 
             DiffusionOps.TsMark(imageOps,"input_blocks.11.0");
             savedInputs.Add(cur);
@@ -516,11 +523,11 @@ public sealed class UNet2DConditionModel : IDisposable
             }
 
             // ── Middle Block ────────────────────────────────────────────────────────
-            cur = ResBlockGpu(imageOps, "middle_block.0", cur, tEmbGpu, 1280, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "middle_block.0", cur, tEmbGpu, 1280, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"middle_block.0");
-            cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, textTokens, 1280, h, w));
             DiffusionOps.TsMark(imageOps,"middle_block.1");
-            cur = ResBlockGpu(imageOps, "middle_block.2", cur, tEmbGpu, 1280, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "middle_block.2", cur, tEmbGpu, 1280, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"middle_block.2");
 
             if (controlMidGpu is not null)
@@ -542,17 +549,17 @@ public sealed class UNet2DConditionModel : IDisposable
 
             // Block 0: ResBlock(1280 + 1280 -> 1280)
             cur = CatAndFreeSkip(cur, 11, 1280, 1280);
-            cur = ResBlockGpu(imageOps, "output_blocks.0.0", cur, tEmbGpu, 2560, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "output_blocks.0.0", cur, tEmbGpu, 2560, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"output_blocks.0.0");
 
             // Block 1: ResBlock(1280 + 1280 -> 1280)
             cur = CatAndFreeSkip(cur, 10, 1280, 1280);
-            cur = ResBlockGpu(imageOps, "output_blocks.1.0", cur, tEmbGpu, 2560, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "output_blocks.1.0", cur, tEmbGpu, 2560, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"output_blocks.1.0");
 
             // Block 2: ResBlock(1280 + 1280 -> 1280) + Upsample(1280 -> 1280) + Conv
             cur = CatAndFreeSkip(cur, 9, 1280, 1280);
-            cur = ResBlockGpu(imageOps, "output_blocks.2.0", cur, tEmbGpu, 2560, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "output_blocks.2.0", cur, tEmbGpu, 2560, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"output_blocks.2.0");
             var upsampled2 = imageOps.Upsample2xGpu(cur, 1280, h, w);
             imageOps.Free(cur);
@@ -562,23 +569,23 @@ public sealed class UNet2DConditionModel : IDisposable
 
             // Block 3: ResBlock(1280 + 1280 -> 1280) + SpatialTransformer(1280)
             cur = CatAndFreeSkip(cur, 8, 1280, 1280);
-            cur = ResBlockGpu(imageOps, "output_blocks.3.0", cur, tEmbGpu, 2560, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "output_blocks.3.0", cur, tEmbGpu, 2560, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"output_blocks.3.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.3.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.3.1", cur, contextGpu, textTokens, 1280, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.3.1");
 
             // Block 4: ResBlock(1280 + 1280 -> 1280) + SpatialTransformer(1280)
             cur = CatAndFreeSkip(cur, 7, 1280, 1280);
-            cur = ResBlockGpu(imageOps, "output_blocks.4.0", cur, tEmbGpu, 2560, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "output_blocks.4.0", cur, tEmbGpu, 2560, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"output_blocks.4.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.4.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.4.1", cur, contextGpu, textTokens, 1280, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.4.1");
 
             // Block 5: ResBlock(1280 + 640 -> 1280) + SpatialTransformer(1280) + Upsample + Conv
             cur = CatAndFreeSkip(cur, 6, 1280, 640);
-            cur = ResBlockGpu(imageOps, "output_blocks.5.0", cur, tEmbGpu, 1920, h, w, 1280);
+            Next(ResBlockGpu(imageOps, "output_blocks.5.0", cur, tEmbGpu, 1920, h, w, 1280));
             DiffusionOps.TsMark(imageOps,"output_blocks.5.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.5.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.5.1", cur, contextGpu, textTokens, 1280, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.5.1");
             var upsampled5 = imageOps.Upsample2xGpu(cur, 1280, h, w);
             imageOps.Free(cur);
@@ -588,23 +595,23 @@ public sealed class UNet2DConditionModel : IDisposable
 
             // Block 6: ResBlock(1280 + 640 -> 640) + SpatialTransformer(640)
             cur = CatAndFreeSkip(cur, 5, 1280, 640);
-            cur = ResBlockGpu(imageOps, "output_blocks.6.0", cur, tEmbGpu, 1920, h, w, 640);
+            Next(ResBlockGpu(imageOps, "output_blocks.6.0", cur, tEmbGpu, 1920, h, w, 640));
             DiffusionOps.TsMark(imageOps,"output_blocks.6.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.6.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.6.1", cur, contextGpu, textTokens, 640, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.6.1");
 
             // Block 7: ResBlock(640 + 640 -> 640) + SpatialTransformer(640)
             cur = CatAndFreeSkip(cur, 4, 640, 640);
-            cur = ResBlockGpu(imageOps, "output_blocks.7.0", cur, tEmbGpu, 1280, h, w, 640);
+            Next(ResBlockGpu(imageOps, "output_blocks.7.0", cur, tEmbGpu, 1280, h, w, 640));
             DiffusionOps.TsMark(imageOps,"output_blocks.7.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.7.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.7.1", cur, contextGpu, textTokens, 640, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.7.1");
 
             // Block 8: ResBlock(640 + 320 -> 640) + SpatialTransformer(640) + Upsample + Conv
             cur = CatAndFreeSkip(cur, 3, 640, 320);
-            cur = ResBlockGpu(imageOps, "output_blocks.8.0", cur, tEmbGpu, 960, h, w, 640);
+            Next(ResBlockGpu(imageOps, "output_blocks.8.0", cur, tEmbGpu, 960, h, w, 640));
             DiffusionOps.TsMark(imageOps,"output_blocks.8.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.8.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.8.1", cur, contextGpu, textTokens, 640, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.8.1");
             var upsampled8 = imageOps.Upsample2xGpu(cur, 640, h, w);
             imageOps.Free(cur);
@@ -614,23 +621,23 @@ public sealed class UNet2DConditionModel : IDisposable
 
             // Block 9: ResBlock(640 + 320 -> 320) + SpatialTransformer(320)
             cur = CatAndFreeSkip(cur, 2, 640, 320);
-            cur = ResBlockGpu(imageOps, "output_blocks.9.0", cur, tEmbGpu, 960, h, w, 320);
+            Next(ResBlockGpu(imageOps, "output_blocks.9.0", cur, tEmbGpu, 960, h, w, 320));
             DiffusionOps.TsMark(imageOps,"output_blocks.9.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.9.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.9.1", cur, contextGpu, textTokens, 320, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.9.1");
 
             // Block 10: ResBlock(320 + 320 -> 320) + SpatialTransformer(320)
             cur = CatAndFreeSkip(cur, 1, 320, 320);
-            cur = ResBlockGpu(imageOps, "output_blocks.10.0", cur, tEmbGpu, 640, h, w, 320);
+            Next(ResBlockGpu(imageOps, "output_blocks.10.0", cur, tEmbGpu, 640, h, w, 320));
             DiffusionOps.TsMark(imageOps,"output_blocks.10.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.10.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.10.1", cur, contextGpu, textTokens, 320, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.10.1");
 
             // Block 11: ResBlock(320 + 320 -> 320) + SpatialTransformer(320)
             cur = CatAndFreeSkip(cur, 0, 320, 320);
-            cur = ResBlockGpu(imageOps, "output_blocks.11.0", cur, tEmbGpu, 640, h, w, 320);
+            Next(ResBlockGpu(imageOps, "output_blocks.11.0", cur, tEmbGpu, 640, h, w, 320));
             DiffusionOps.TsMark(imageOps,"output_blocks.11.0");
-            cur = SpatialTransformerGpu(imageOps, "output_blocks.11.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "output_blocks.11.1", cur, contextGpu, textTokens, 320, h, w));
             DiffusionOps.TsMark(imageOps,"output_blocks.11.1");
 
             // ── Final Output ────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **379** names** (added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
+**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **378** names** (removed `STINGRAY_FLUX2_GPU_BATCH_SIZE`: FLUX.2 blocks are now one submission each, so nothing reads it; added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
 
 **Reconciled again 2026-12-19 (Qwen4 GDN sharing) — `KnownEnvironmentVariables.All` now contains **377** names** (added `STINGRAY_Q4E_SHARE_GDN` (expert).)
 
@@ -639,9 +639,8 @@ dynamically composed names.
 | `STINGRAY_ACESTEP_NOISE` | diagnostic | Path to a raw float32 file that replaces the sampled initial noise in the ACE-Step flow scheduler (parity hook, `DiffusionParityHooks.TryLoadNoise`). The file must hold exactly the latent's number of floats, otherwise the run throws. |
 | `STINGRAY_FLUX2_DUMP_COND_PATH` | diagnostic | Path. The FLUX.2 pipeline writes its text-conditioning embeddings there as raw float32 (parity debugging). |
 | `STINGRAY_FLUX2_DUMP_LATENT_PATH` | diagnostic | Path. The FLUX.2 pipeline writes the final latent there as raw float32 (parity debugging). |
-| `STINGRAY_FLUX2_GPU_BATCH_SIZE` | experimental | Positive integer (default 1). How many FLUX.2 double blocks the GPU path processes per batch; kept at 1 until measured for this workload. |
 | `STINGRAY_FLUX2_GPU_FP16` | expert | `=1` stops the FLUX.2 Q4_K weights from being kept as raw quantized blocks on the GPU: they are uploaded in the normal FP16 or FP32 form instead (A/B comparison and fallback). Unset keeps them quantized when the backend can multiply them directly and the column count is a multiple of 256. |
-| `STINGRAY_FLUX2_GPU_SINGLE_BLOCKS` | experimental | `=1` also runs the FLUX.2 single blocks on the GPU (the double blocks already run there when the backend supports it). Off by default. |
+| `STINGRAY_FLUX2_GPU_SINGLE_BLOCKS` | experimental | FLUX.2 single blocks on the GPU (the double blocks always run there when the backend supports it). Unset: when the weights plus 2 GB fit the device's memory. `1` forces it, `0` keeps them on the CPU. |
 | `STINGRAY_FLUX2_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces the FLUX.2 initial noise (parity hook, `DiffusionParityHooks.TryLoadNoise`); a size mismatch throws. |
 | `STINGRAY_FLUX2_PERF_TRACE` | diagnostic | `=1` accumulates and prints FLUX.2 DiT timing counters (dequantization and matmul time, among others). |
 | `STINGRAY_FLUX_GPU_FP16` | expert | `=1` stops FLUX weights from being kept as raw Q3_K, Q4_K or Q5_K blocks on the GPU: they are uploaded in the normal FP16, BF16 or FP32 form instead (A/B comparison and fallback). Unset keeps them quantized when the backend can multiply them directly. |

@@ -259,10 +259,8 @@ public sealed partial class HunyuanVideoModel
                 && sl.TryGetMappedPointer(wName, out byte* ptr, out long bytes, out string dt)
                 && dt == "F8_E4M3" && bytes == elems && _backend.SupportsFp8WeightSgemm)
                 w = _backend.UploadFp8(new ReadOnlySpan<byte>(ptr, (int)elems), shape);
-            else if (m._weights is SafetensorsLoader sl2
-                && sl2.TryGetMappedPointer(wName, out byte* ptr2, out long bytes2, out string dt2)
-                && dt2 == "BF16" && bytes2 == elems * 2 && _backend.SupportsBf16WeightSgemm)
-                w = _backend.UploadBf16(new ReadOnlySpan<ushort>(ptr2, (int)elems), shape);
+            else if (QuantizedGpuUpload.TryUploadBf16(_backend, m._weights, wName, shape) is { } bf16)
+                w = bf16;
             else
             {
                 var f = m._weights.ReadF32(wName);

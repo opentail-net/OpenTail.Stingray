@@ -30,4 +30,12 @@ internal static class QuantizedGpuUpload
             return null;
         return backend.UploadRaw(new ReadOnlySpan<byte>((void*)data, checked((int)len)), shape, dt);
     }
+
+    /// <summary>Returns a BF16 matrix of a mapped safetensors file as it is stored, or null when the file or the device has no such thing.</summary>
+    public static unsafe CoreTensor? TryUploadBf16(IComputeBackend backend, IWeightLoader? weights, string name, TensorShape shape)
+        => backend.SupportsBf16WeightSgemm && weights is SafetensorsLoader file
+            && file.TryGetMappedPointer(name, out byte* data, out long bytes, out string type)
+            && type == "BF16" && bytes == shape.ElementCount * 2 && shape.ElementCount <= int.MaxValue
+            ? backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape)
+            : null;
 }

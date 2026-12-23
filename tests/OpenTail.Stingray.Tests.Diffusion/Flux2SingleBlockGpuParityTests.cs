@@ -103,7 +103,7 @@ public sealed class Flux2SingleBlockGpuParityTests : HeavyTestBase
         dit.ComputeSharedSingleModulationGpu(visionOps, ws, gpuWeights, siluVecGpu);
 
         // Load single block 0 on demand (streaming path)
-        using var bw = gpuWeights.LoadSingleBlock(0);
+        using var bw = gpuWeights.LoadSingleBlock(0, out _);
 
         // Upload unified state into ws.Unified
         ws.SetUnified(backend, unifiedCpu);

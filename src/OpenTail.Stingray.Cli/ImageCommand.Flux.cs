@@ -238,12 +238,7 @@ public sealed partial class ImageCommand
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? picture)) return 1;
 
-        IComputeBackend? gpu = null;
-        if (!deviceNone && deviceIndex >= 0)
-        {
-            try { gpu = new VulkanBackend(deviceIndex); }
-            catch (Exception ex) { AnsiConsole.MarkupLine($"[yellow]Note:[/] Vulkan GPU init failed ({Markup.Escape(ex.Message)}); falling back to CPU."); }
-        }
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: klein);
 
         AnsiConsole.MarkupLine(klein ? "[bold]FLUX.2 Klein 4B (MM-DiT + Qwen3-4B conditioning)[/]" : "[bold]FLUX.2 (MM-DiT + Mistral-Small conditioning)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");

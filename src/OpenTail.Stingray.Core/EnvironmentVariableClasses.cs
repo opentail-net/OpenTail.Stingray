@@ -330,7 +330,6 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_ACESTEP_NOISE"] = "diagnostic",
         ["STINGRAY_FLUX2_DUMP_COND_PATH"] = "diagnostic",
         ["STINGRAY_FLUX2_DUMP_LATENT_PATH"] = "diagnostic",
-        ["STINGRAY_FLUX2_GPU_BATCH_SIZE"] = "experimental",
         ["STINGRAY_FLUX2_GPU_FP16"] = "expert",
         ["STINGRAY_FLUX2_GPU_SINGLE_BLOCKS"] = "experimental",
         ["STINGRAY_FLUX2_INJECT_NOISE_PATH"] = "diagnostic",

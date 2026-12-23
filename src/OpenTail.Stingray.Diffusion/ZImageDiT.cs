@@ -1,3 +1,4 @@
+using CoreTensor = OpenTail.Stingray.Core.Tensor;
 
 namespace OpenTail.Stingray.Diffusion;
 
@@ -45,9 +46,7 @@ public sealed class ZImageDiT : IDisposable
     // add, so a divergence can be localized to modulation vs. attention vs. FFN within a single
     // block rather than only "somewhere in the whole block".
     public Action<float[], float[], float[], float[]>? OnModulationCpu { get; set; }
-    public Action<float[], float[], float[], float[]>? OnModulationGpu { get; set; }
     public Action<float[]>? OnAfterAttnCpu { get; set; }
-    public Action<float[]>? OnAfterAttnGpu { get; set; }
 
     /// <summary>Test-only entry point running the GPU-resident 30-block loop directly, for a
     /// real-scale bisection against <see cref="RunMainLayersCpuForTest"/>.</summary>
@@ -192,6 +191,58 @@ public sealed class ZImageDiT : IDisposable
 
     private GpuBlocks? _mainOnGpu, _refinerOnGpu;
 
+    /// <summary>
+    /// The blocks' modulation vectors on the device: adaLN_modulation.0(adaln) -> [4*dim] -> scaleMsa/gateMsa/scaleMlp/gateMlp, with
+    /// tanh(gate) and 1+scale. No GPU op does tanh, so this small piece goes through the CPU, all blocks in one round trip.
+    /// </summary>
+    private sealed class GpuModulation : IDisposable
+    {
+        private readonly (CoreTensor ScaleMsa, CoreTensor GateMsa, CoreTensor ScaleMlp, CoreTensor GateMlp)[] _layers;
+
+        public GpuModulation(IImageOpsBackend ops, ReadOnlySpan<ZImageGpuWeights.BlockWeights> blocks, CoreTensor adaln, int dim)
+        {
+            var raw = new CoreTensor[blocks.Length];
+            ops.BeginBatch();
+            try
+            {
+                for (int l = 0; l < raw.Length; l++)
+                {
+                    raw[l] = ops.Allocate(TensorShape.D2(1, 4 * dim));
+                    ops.Sgemm(raw[l], adaln, blocks[l].AdaLnModW, 1, (int)adaln.ElementCount, 4 * dim);
+                    ops.AddRowBroadcastInPlace(raw[l], blocks[l].AdaLnModB, 1, 4 * dim);
+                }
+            }
+            finally { ops.EndBatch(); }
+
+            _layers = new (CoreTensor, CoreTensor, CoreTensor, CoreTensor)[raw.Length];
+            var host = new float[4 * dim];
+            for (int l = 0; l < raw.Length; l++)
+            {
+                ops.Download(raw[l], host);
+                raw[l].Dispose();
+                // The CPU block computes RmsNorm(x) * norm1.weight * (1 + rawScale). AdaLNModulate has no learned gamma and computes
+                // norm * (1 + s) + shift, so s must be norm1.weight * (1 + rawScale) - 1. Passing 1 + rawScale drops the weight and
+                // counts the 1 twice, which a test with all-ones weights does not show.
+                Scale(host.AsSpan(0, dim), blocks[l].AttnNorm1WHost);
+                Gate(host.AsSpan(dim, dim));
+                Scale(host.AsSpan(2 * dim, dim), blocks[l].FfnNorm1WHost);
+                Gate(host.AsSpan(3 * dim, dim));
+                _layers[l] = (Up(0), Up(1), Up(2), Up(3));
+            }
+
+            CoreTensor Up(int part) => ops.Upload(host.AsSpan(part * dim, dim), TensorShape.D1(dim), exact: true);
+            static void Scale(Span<float> v, float[] gamma) { for (int i = 0; i < v.Length; i++) v[i] = gamma[i] * (v[i] + 1f) - 1f; }
+            static void Gate(Span<float> v) { for (int i = 0; i < v.Length; i++) v[i] = MathF.Tanh(v[i]); }
+        }
+
+        public (CoreTensor ScaleMsa, CoreTensor GateMsa, CoreTensor ScaleMlp, CoreTensor GateMlp) this[int layer] => _layers[layer];
+
+        public void Dispose()
+        {
+            foreach (var (a, b, c, d) in _layers) { a.Dispose(); b.Dispose(); c.Dispose(); d.Dispose(); }
+        }
+    }
+
     /// <summary>Runs modulated blocks in place, on the GPU when there is one and on the CPU otherwise or when the GPU fails.</summary>
     private void RunBlocks(string group, int count, ref GpuBlocks? onGpu, float[] x, int nTok, float[] freqs, float[] adaln)
     {
@@ -238,9 +289,11 @@ public sealed class ZImageDiT : IDisposable
         _backend.AddInPlace(ws.X, xGpu);
         using var adalnGpu = _backend.Upload(adaln, TensorShape.D2(1, _p.AdalnEmbedDim), exact: true);
 
+        // Every block's modulation comes from the same vector, so one submission covers them all: per block it cost three waits on the device.
+        using var modulation = new GpuModulation(imageOps, blocks.Weights.Layers, adalnGpu, dim);
         for (int l = 0; l < blocks.Weights.Layers.Length; l++)
         {
-            ApplyBlockGpu(blocks.Weights.Layers[l], ws, nTok, adalnGpu, imageOps);
+            ApplyBlockGpu(blocks.Weights.Layers[l], ws, nTok, modulation, l, imageOps);
             if (OnMainBlockOutputGpu != null && blocks == _mainOnGpu)
             {
                 var hostX = new float[nTok * dim];
@@ -388,55 +441,22 @@ public sealed class ZImageDiT : IDisposable
     /// convention) — see this method's own step comments for exactly how each piece is composed
     /// from existing, already-proven GPU kernels (no new shaders needed except `SiLuMul`, already
     /// existed on `VulkanBackend` but was newly exposed on the interface for this work).
-    /// Everything after the modulation read-back goes to the GPU as one submission.
+    /// The whole block goes to the GPU as one submission.
     /// </summary>
     public void ApplyBlockGpu(ZImageGpuWeights.BlockWeights bw, ZImageGpuWorkspace ws, int nTok, Core.Tensor adalnGpu, Core.IImageOpsBackend imageOps)
     {
+        using var modulation = new GpuModulation(imageOps, [bw], adalnGpu, _p.Dim);
+        ApplyBlockGpu(bw, ws, nTok, modulation, 0, imageOps);
+    }
+
+    private void ApplyBlockGpu(ZImageGpuWeights.BlockWeights bw, ZImageGpuWorkspace ws, int nTok, GpuModulation modulation, int layer, Core.IImageOpsBackend imageOps)
+    {
+        var (scaleMsaGpu, gateMsaGpu, scaleMlpGpu, gateMlpGpu) = modulation[layer];
         var visionOps = (Core.IVisionOpsBackend)imageOps;
         int dim = _p.Dim;
         int nHeads = _p.NHeads;
         int headDim = _p.HeadDim;
         int ffnHidden = _p.FfnHidden;
-
-        // 0. Real per-block modulation: adaLN_modulation.0(adaln) -> [4*dim] -> chunk into
-        // scaleMsa/gateMsa/scaleMlp/gateMlp, tanh(gate), 1+scale. No existing GPU op does tanh,
-        // so this one small (4*dim-float) piece round-trips through the CPU once per block --
-        // same accepted tradeoff F5's own ForwardGpu made for its own per-block modulation.
-        using var modGpu = imageOps.Allocate(Core.TensorShape.D2(1, 4 * dim));
-        imageOps.Sgemm(modGpu, adalnGpu, bw.AdaLnModW, 1, 256, 4 * dim);
-        imageOps.AddRowBroadcastInPlace(modGpu, bw.AdaLnModB, 1, 4 * dim);
-        var modHost = new float[4 * dim];
-        imageOps.Download(modGpu, modHost);
-
-        // CPU's real formula (ApplyBlock): DiffusionOps.RmsNorm(x, ..., normW1, ...) applies the
-        // LEARNED per-channel gamma (attention_norm1.weight/ffn_norm1.weight) as part of the
-        // RMSNorm itself, THEN a separate elementwise multiply by scaleMsa/scaleMlp (=1+rawScale
-        // from the adaLN modulation projection). `AdaLNModulate`'s shader has no learned-gamma
-        // input at all (unweighted RMSNorm) and internally computes norm*(1.0+s)+shift -- so to
-        // reproduce CPU's norm*normW1*(1+rawScale) exactly, the value passed as `s` must be
-        // (normW1*(1+rawScale) - 1), NOT (1+rawScale) directly. Passing (1+rawScale) as `s`
-        // silently (a) drops normW1 entirely and (b) double-counts the "+1" baked into the
-        // shader's own "1.0+s" -- this was the real root cause of Z-Image GPU residency's
-        // real-scale block-0 divergence (docs/094 Phase 7): invisible in the small-scale parity
-        // test because it used synthetic all-ones norm weights (masking (a)) with a loose enough
-        // tolerance to pass despite (b).
-        var scaleMsa = new float[dim];
-        var gateMsa = new float[dim];
-        var scaleMlp = new float[dim];
-        var gateMlp = new float[dim];
-        for (int i = 0; i < dim; i++)
-        {
-            float rawScalePlus1Msa = modHost[i] + 1f;
-            scaleMsa[i] = bw.AttnNorm1WHost[i] * rawScalePlus1Msa - 1f;
-            gateMsa[i] = MathF.Tanh(modHost[dim + i]);
-            float rawScalePlus1Mlp = modHost[2 * dim + i] + 1f;
-            scaleMlp[i] = bw.FfnNorm1WHost[i] * rawScalePlus1Mlp - 1f;
-            gateMlp[i] = MathF.Tanh(modHost[3 * dim + i]);
-        }
-        using var scaleMsaGpu = imageOps.Upload(scaleMsa, Core.TensorShape.D1(dim), exact: true);
-        using var gateMsaGpu = imageOps.Upload(gateMsa, Core.TensorShape.D1(dim), exact: true);
-        using var scaleMlpGpu = imageOps.Upload(scaleMlp, Core.TensorShape.D1(dim), exact: true);
-        using var gateMlpGpu = imageOps.Upload(gateMlp, Core.TensorShape.D1(dim), exact: true);
 
         // 1. Attention sub-block: pre-norm+scale (RMSNorm, zero shift -- Z-Image has none) ->
         // fused QKV -> per-HEAD QK-norm (reusing RmsNormBatched by reinterpreting the [t,dim]

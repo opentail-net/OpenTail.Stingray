@@ -78,16 +78,9 @@ public sealed class UMT5GpuWeights : IDisposable
         FinalLayerNormWeight = backend.Upload(getWeight("norm.weight"), TensorShape.D1(dim), exact: true);
     }
 
-    private static unsafe CoreTensor UploadWeight(IComputeBackend backend, Func<string, float[]> getWeight,
+    private static CoreTensor UploadWeight(IComputeBackend backend, Func<string, float[]> getWeight,
         SafetensorsLoader? mapped, string name, TensorShape shape)
-    {
-        long elems = shape.ElementCount;
-        if (mapped is not null && backend.SupportsBf16WeightSgemm
-            && mapped.TryGetMappedPointer(name, out byte* ptr, out long bytes, out string dt)
-            && dt == "BF16" && bytes == elems * 2 && elems <= int.MaxValue)
-            return backend.UploadBf16(new ReadOnlySpan<ushort>(ptr, (int)elems), shape);
-        return UploadWeight(backend, getWeight(name), shape);
-    }
+        => QuantizedGpuUpload.TryUploadBf16(backend, mapped, name, shape) ?? UploadWeight(backend, getWeight(name), shape);
 
     private static CoreTensor UploadWeight(IComputeBackend backend, float[] f32Data, TensorShape shape)
     {

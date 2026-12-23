@@ -72,37 +72,21 @@ public sealed class QwenImageGpuParityTests : HeavyTestBase
         var textContext = ReadFloats(Path.Combine(golden!, "cond.f32"));
         Assert.Equal(latC * latH * latW, latent.Length);
 
-        _output.WriteLine("[QwenImageParity] Running GPU forward pass...");
-        var swGpu = Stopwatch.StartNew();
-        var gpuOut = gpuModel.Forward(latent, 1000f, textContext, latH, latW);
-        swGpu.Stop();
-        string msgGpu = $"[QwenImageParity] GPU forward took {swGpu.ElapsedMilliseconds} ms ({swGpu.Elapsed.TotalSeconds:F2}s)";
-        _output.WriteLine(msgGpu);
-        Console.WriteLine(msgGpu);
-
-        _output.WriteLine("[QwenImageParity] Running CPU forward pass...");
-        var swCpu = Stopwatch.StartNew();
-        var cpuOut = cpuModel.Forward(latent, 1000f, textContext, latH, latW);
-        swCpu.Stop();
-        string msgCpu = $"[QwenImageParity] CPU forward took {swCpu.ElapsedMilliseconds} ms ({swCpu.Elapsed.TotalSeconds:F2}s)";
-        _output.WriteLine(msgCpu);
-        Console.WriteLine(msgCpu);
-
-        double dot = 0, normA = 0, normB = 0;
-        float maxDiff = 0;
-        for (int i = 0; i < gpuOut.Length; i++)
+        // The second shape has equally many tokens in other places: the position table on the device must follow.
+        foreach (var (h, w) in new[] { (latH, latW), (latH / 2, latW * 2) })
         {
-            float diff = MathF.Abs(gpuOut[i] - cpuOut[i]);
-            if (diff > maxDiff) maxDiff = diff;
-            dot += gpuOut[i] * cpuOut[i];
-            normA += gpuOut[i] * gpuOut[i];
-            normB += cpuOut[i] * cpuOut[i];
-        }
-        double cosSim = dot / (Math.Sqrt(normA) * Math.Sqrt(normB));
-        string msgResult = $"[QwenImageParity] Cosine: {cosSim:F6}, MaxDiff: {maxDiff:F6}";
-        _output.WriteLine(msgResult);
-        Console.WriteLine(msgResult);
+            var swGpu = Stopwatch.StartNew();
+            var gpuOut = gpuModel.Forward(latent, 1000f, textContext, h, w);
+            swGpu.Stop();
+            var swCpu = Stopwatch.StartNew();
+            var cpuOut = cpuModel.Forward(latent, 1000f, textContext, h, w);
+            swCpu.Stop();
 
-        Assert.True(cosSim > 0.99, $"Expected cosine similarity > 0.99, got {cosSim:F6}");
+            float cosSim = System.Numerics.Tensors.TensorPrimitives.CosineSimilarity<float>(gpuOut, cpuOut);
+            string msg = $"[QwenImageParity] {h}x{w}: GPU {swGpu.Elapsed.TotalSeconds:F2} s, CPU {swCpu.Elapsed.TotalSeconds:F2} s, cosine {cosSim:F6}";
+            _output.WriteLine(msg);
+            Console.WriteLine(msg);
+            Assert.True(cosSim > 0.99, $"{h}x{w}: expected cosine similarity > 0.99, got {cosSim:F6}");
+        }
     }
 }

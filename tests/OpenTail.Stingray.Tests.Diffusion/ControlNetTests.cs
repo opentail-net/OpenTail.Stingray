@@ -83,8 +83,8 @@ public sealed class ControlNetTests : HeavyTestBase
     [Fact]
     public void ControlNet_RealWeights_LoadAndForward()
     {
-        string path = Path.Combine(AppContext.BaseDirectory, "../../../../../models/controlnet-sd15-canny/diffusion_pytorch_model.safetensors");
-        Assert.SkipUnless(File.Exists(path), "ControlNet checkpoint not found");
+        string? path = OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindRepoPathOrModel("models/controlnet-sd15-canny/diffusion_pytorch_model.safetensors");
+        Assert.SkipUnless(path is not null, "ControlNet checkpoint not found");
 
         using var cnCpu = ControlNetModel.Load(path, backend: null);
         int latH = 8, latW = 8;

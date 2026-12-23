@@ -16,10 +16,7 @@ namespace OpenTail.Stingray.Diffusion.Flux2;
 /// <item>Modulation is SHARED across all 8 double blocks (one <see cref="ImgMod"/>/
 /// <see cref="TxtMod"/> pair computed ONCE from <c>vec</c> before the block loop starts, not
 /// recomputed per-block like FLUX.1's own per-block AdaLN).</item>
-/// <item><see cref="MlpUpBuf"/> is <c>2*mlpHidden</c> wide (the SiLU-gated up-projection's full
-/// output, before gating) and <see cref="MlpGatedBuf"/> is <c>mlpHidden</c> wide (the gated
-/// activation, after <c>SiluGateMul</c>) -- two buffers, unlike FLUX.1's single <c>4*d</c>-wide
-/// GELU buffer, because the gate-then-project shape needs an intermediate width change.</item>
+/// <item><see cref="MlpUpBuf"/> is <c>2*mlpHidden</c> wide: the up-projection's whole output, before the gate.</item>
 /// <item>RoPE cos/sin are a SINGLE table covering the full concatenated [txt, img] sequence
 /// (<see cref="RopeCos"/>/<see cref="RopeSin"/>) -- unlike HunyuanVideo, FLUX.2's real reference
 /// RoPEs both text AND image tokens (confirmed 2026-09-19 against `model.py`'s `_prepare_qkv`),
@@ -72,9 +69,6 @@ public sealed class Flux2GpuWorkspace : IDisposable
     /// wide enough to hold either stream's up-projection.</summary>
     public CoreTensor MlpUpBuf { get; }
 
-    /// <summary>SiLU-gated FFN activation after gating, `[n, mlpHidden]`.</summary>
-    public CoreTensor MlpGatedBuf { get; }
-
     /// <summary>Shared modulation vectors, computed ONCE from `vec` before the double-block loop
     /// (real finding, docs/087/091 -- NOT per-block like FLUX.1).</summary>
     public CoreTensor ImgMod { get; }
@@ -94,9 +88,6 @@ public sealed class Flux2GpuWorkspace : IDisposable
     /// <summary>Precomputed text projection: [nTxt, d], invariant across steps.</summary>
     public CoreTensor CachedTxtInitial { get; }
 
-    /// <summary>Text embeddings uploaded on GPU: [nTxt, contextInDim].</summary>
-    public CoreTensor TxtEmbedsGpu { get; }
-
     public Flux2GpuWorkspace(
         IComputeBackend backend,
         int nImg,
@@ -108,8 +99,7 @@ public sealed class Flux2GpuWorkspace : IDisposable
         ReadOnlySpan<float> ropeSinCompact,
         ReadOnlySpan<float> initialImgHidden = default,
         ReadOnlySpan<float> initialTxtHidden = default,
-        int outChannels = 128,
-        int contextInDim = 15360)
+        int outChannels = 128)
     {
         _backend = backend;
         int nSeq = nImg + nTxt;
@@ -143,7 +133,6 @@ public sealed class Flux2GpuWorkspace : IDisposable
         OutImg = backend.Allocate(TensorShape.D2(nImg, d));
         OutTxt = backend.Allocate(TensorShape.D2(nTxt, d));
         MlpUpBuf = backend.Allocate(TensorShape.D2(maxStream, 2 * mlpHidden));
-        MlpGatedBuf = backend.Allocate(TensorShape.D2(maxStream, mlpHidden));
 
         ImgMod = backend.Allocate(TensorShape.D1(d * 6));
         TxtMod = backend.Allocate(TensorShape.D1(d * 6));
@@ -158,7 +147,6 @@ public sealed class Flux2GpuWorkspace : IDisposable
         FinalMod = backend.Allocate(TensorShape.D1(d * 2));
         Velocity = backend.Allocate(TensorShape.D2(nImg, outChannels));
         CachedTxtInitial = backend.Allocate(TensorShape.D2(nTxt, d));
-        TxtEmbedsGpu = backend.Allocate(TensorShape.D2(nTxt, contextInDim));
 
         RopeCos = backend.Upload(ropeCosCompact, TensorShape.D2(nSeq, nPairs), exact: true);
         RopeSin = backend.Upload(ropeSinCompact, TensorShape.D2(nSeq, nPairs), exact: true);
@@ -206,7 +194,6 @@ public sealed class Flux2GpuWorkspace : IDisposable
         _backend.Free(Lin2In);
         _backend.Free(OutSeq);
         _backend.Free(MlpUpBuf);
-        _backend.Free(MlpGatedBuf);
         _backend.Free(ImgMod);
         _backend.Free(TxtMod);
         _backend.Free(RopeCos);
@@ -214,6 +201,5 @@ public sealed class Flux2GpuWorkspace : IDisposable
         _backend.Free(FinalMod);
         _backend.Free(Velocity);
         _backend.Free(CachedTxtInitial);
-        _backend.Free(TxtEmbedsGpu);
     }
 }

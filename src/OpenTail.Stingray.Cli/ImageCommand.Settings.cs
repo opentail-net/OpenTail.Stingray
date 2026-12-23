@@ -50,7 +50,7 @@ public sealed partial class ImageCommand
         public string? Device { get; init; }
 
         [CommandOption("--backend")]
-        [Description("(Z-Image) Force compute backend: auto (default), cuda, vulkan, cpu")]
+        [Description("Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan")]
         public string? Backend { get; init; }
 
         // ── FLUX options ──────────────────────────────────────────────────

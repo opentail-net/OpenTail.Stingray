@@ -42,13 +42,15 @@ public sealed class VulkanRawWeightSgemmTests : HeavyTestBase
     }
 
     [Theory]
-    [InlineData(37, 256, 300)]
-    [InlineData(70, 67, 19)]
-    public void SiluGate_IsCloseToTheReference(int m, int k, int n)
+    [InlineData(Weights.Fp16, 37, 256, 300)]
+    [InlineData(Weights.Fp16, 70, 67, 19)]
+    [InlineData(Weights.Bf16, 37, 256, 300)]
+    [InlineData(Weights.Bf16, 70, 67, 19)]
+    public void SiluGate_IsCloseToTheReference(Weights kind, int m, int k, int n)
     {
         using var vk = Create();
         Assert.SkipUnless(vk.HasShaderFloat16Int8, "no shaderFloat16 on this device");
-        Assert.InRange(Error(vk, Weights.Fp16, m, k, n, 1f, siluGate: true), 0, 2e-3);
+        Assert.InRange(Error(vk, kind, m, k, n, 1f, siluGate: true), 0, 2e-3);
     }
 
     /// <summary>AMD's driver rounds fp16 toward zero unless asked, which made every product 0.03% too small (SpirvFloat16Rounding).</summary>

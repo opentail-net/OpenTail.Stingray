@@ -46,6 +46,7 @@ public sealed class QwenImageModel : IDisposable
     private readonly object _ropeCacheLock = new();
     private (int numTxtTokens, int patchH, int patchW, int headDim)? _cachedRopeKey;
     private (float[] cos, float[] sin)? _cachedRope;
+    private float[]? _residentRope;
 
     private (float[] cos, float[] sin) GetOrComputeRope(int numTxtTokens, int patchH, int patchW)
     {
@@ -148,12 +149,15 @@ public sealed class QwenImageModel : IDisposable
     {
         // Workspace first so the weight upload (which fills the heap as far as it goes) can't
         // starve it.
+        // The workspace holds the position table: a portrait and a landscape picture can have equally many tokens but not the same positions.
         if (_residentGpuWorkspace is null
+            || !ReferenceEquals(_residentRope, ropeCos)
             || _residentGpuWorkspace.NumImgTokens != numImgTokens
             || _residentGpuWorkspace.NumTxtTokens != numTxtTokens)
         {
             _residentGpuWorkspace?.Dispose();
             QwenImageProfile.WorkspaceCreations++;
+            _residentRope = ropeCos;
             _residentGpuWorkspace = new QwenImageGpuWorkspace(_backend!, numImgTokens, numTxtTokens, HiddenDim, InChannels, ropeCos, ropeSin, HeadDim);
         }
 

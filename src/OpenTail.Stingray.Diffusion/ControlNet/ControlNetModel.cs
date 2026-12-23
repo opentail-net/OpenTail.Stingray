@@ -505,48 +505,55 @@ public sealed class ControlNetModel : IDisposable
 
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.0.0", cur, 320, h, w, conditioningScale));
 
+            // ResBlockGpu frees its input itself; the other layers do not.
+            void Next(CoreTensor output)
+            {
+                imageOps.Free(cur);
+                cur = output;
+            }
+
             // Block 1
             cur = ResBlockGpu(imageOps, "input_blocks.1.0", cur, tEmbGpu, 320, h, w, 320);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.1.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.1.1", cur, contextGpu, textTokens, 320, h, w));
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.1.0", cur, 320, h, w, conditioningScale));
 
             // Block 2
             cur = ResBlockGpu(imageOps, "input_blocks.2.0", cur, tEmbGpu, 320, h, w, 320);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.2.1", cur, contextGpu, textTokens, 320, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.2.1", cur, contextGpu, textTokens, 320, h, w));
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.2.0", cur, 320, h, w, conditioningScale));
 
             // Block 3: Downsample (Conv2D 320 -> 320, stride 2)
-            cur = ConvGpuTensor(imageOps, "input_blocks.3.0.op", cur, 320, h, w, 320, 3, padding: 1, stride: 2);
+            Next(ConvGpuTensor(imageOps, "input_blocks.3.0.op", cur, 320, h, w, 320, 3, padding: 1, stride: 2));
             h /= 2; w /= 2;
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.3.0", cur, 320, h, w, conditioningScale));
 
             // Block 4
             cur = ResBlockGpu(imageOps, "input_blocks.4.0", cur, tEmbGpu, 320, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.4.1", cur, contextGpu, textTokens, 640, h, w));
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.4.0", cur, 640, h, w, conditioningScale));
 
             // Block 5
             cur = ResBlockGpu(imageOps, "input_blocks.5.0", cur, tEmbGpu, 640, h, w, 640);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, textTokens, 640, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.5.1", cur, contextGpu, textTokens, 640, h, w));
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.5.0", cur, 640, h, w, conditioningScale));
 
             // Block 6: Downsample (Conv2D 640 -> 640, stride 2)
-            cur = ConvGpuTensor(imageOps, "input_blocks.6.0.op", cur, 640, h, w, 640, 3, padding: 1, stride: 2);
+            Next(ConvGpuTensor(imageOps, "input_blocks.6.0.op", cur, 640, h, w, 640, 3, padding: 1, stride: 2));
             h /= 2; w /= 2;
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.6.0", cur, 640, h, w, conditioningScale));
 
             // Block 7
             cur = ResBlockGpu(imageOps, "input_blocks.7.0", cur, tEmbGpu, 640, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.7.1", cur, contextGpu, textTokens, 1280, h, w));
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.7.0", cur, 1280, h, w, conditioningScale));
 
             // Block 8
             cur = ResBlockGpu(imageOps, "input_blocks.8.0", cur, tEmbGpu, 1280, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "input_blocks.8.1", cur, contextGpu, textTokens, 1280, h, w));
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.8.0", cur, 1280, h, w, conditioningScale));
 
             // Block 9: Downsample (Conv2D 1280 -> 1280, stride 2)
-            cur = ConvGpuTensor(imageOps, "input_blocks.9.0.op", cur, 1280, h, w, 1280, 3, padding: 1, stride: 2);
+            Next(ConvGpuTensor(imageOps, "input_blocks.9.0.op", cur, 1280, h, w, 1280, 3, padding: 1, stride: 2));
             h /= 2; w /= 2;
             downResidualsGpu.Add(ZeroConvGpu(imageOps, "zero_convs.9.0", cur, 1280, h, w, conditioningScale));
 
@@ -560,7 +567,7 @@ public sealed class ControlNetModel : IDisposable
 
             // Middle Block
             cur = ResBlockGpu(imageOps, "middle_block.0", cur, tEmbGpu, 1280, h, w, 1280);
-            cur = SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, textTokens, 1280, h, w);
+            Next(SpatialTransformerGpu(imageOps, "middle_block.1", cur, contextGpu, textTokens, 1280, h, w));
             cur = ResBlockGpu(imageOps, "middle_block.2", cur, tEmbGpu, 1280, h, w, 1280);
 
             var midResidualGpu = ZeroConvGpu(imageOps, "middle_block_out.0", cur, 1280, h, w, conditioningScale);

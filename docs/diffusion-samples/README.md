@@ -3,8 +3,7 @@
 Which model should you use, and what does it cost in time and memory? Every picture here was drawn by the program named above it, on one modest PC: a Ryzen 5700G
 with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
 
-**In progress, started 2026-12-23.** So far there are four models, two prompts and one kind of edit. Still to come: hands close up, counting and placing, seven more
-models, and a ranking. What will be measured and how is in the
+**In progress, started 2026-12-23.** So far there are seven models, two prompts and three edits. Still to come: four more models, the missing times, and a ranking. What will be measured and how is in the
 [plan](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
 
 ## A face, hands, writing and a place for everything
@@ -16,13 +15,23 @@ models, and a ranking. What will be measured and how is in the
 | ![Fisherman by FLUX.1-schnell](compare/fisherman-flux1-schnell.jpg) | ![Fisherman by Z-Image](compare/fisherman-z-image.jpg) |
 | **SDXL-Turbo, 4 steps, 27.1 s** | **Stable Diffusion 1.5, 20 steps, 77.1 s** |
 | ![Fisherman by SDXL-Turbo](compare/fisherman-sdxl-turbo.jpg) | ![Fisherman by SD 1.5](compare/fisherman-sd15.jpg) |
+| **FLUX.2 Klein 4B, 4 steps, not timed yet** | **Stable Diffusion 3.5 Medium, 20 steps, not timed yet** |
+| ![Fisherman by FLUX.2 Klein](compare/fisherman-flux2-klein.jpg) | ![Fisherman by SD 3.5 Medium](compare/fisherman-sd35-medium.jpg) |
+| **SDXL base 1.0, 20 steps, 1024x1024, not timed yet** | |
+| ![Fisherman by SDXL base](compare/fisherman-sdxl-base.jpg) | |
 
-Marks from 0 to 5, given by eye by Claude, the AI that works on this code. The owner's own order will be added.
+**The owner's order so far (2026-12-23, seven models drawn): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
+More steps do not save it: with 40 steps it drew almost the same picture as with 20. Guidance 5 instead of 7.5 gives calmer skin and colours.
+
+Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 
 | | Face | Hands | The word OPEN | Red boat behind him | What is wrong |
 |---|---|---|---|---|---|
+| FLUX.2 Klein 4B | 5 | 5 | 5 | 5 | Nothing that stands out |
 | FLUX.1-schnell | 5 | 5 | 5 | 5 | Nothing that stands out |
+| Stable Diffusion 3.5 Medium | 5 | 4 | 5 | 5 | The fingers run together a little; the best light of all |
 | Z-Image-Turbo | 5 | 4 | 5 | 5 | One hand is raised for no reason |
+| SDXL base 1.0 | 4 | 4 | 3 | 0 | The sign says "OOPEN"; the jumper and the pier are red, the boats are not |
 | SDXL-Turbo | 5 | 2 | 4 | 4 | The sign runs out of the picture, one hand is misshapen |
 | Stable Diffusion 1.5 | 4 | 3 | 2 | 0 | The sign says "OPEN REDM", and there is no boat |
 
@@ -66,7 +75,16 @@ will get the same table.
 
 ## Changing a picture with words
 
-FLUX.2 Klein 4B, 4 steps, 512x512. The rest of the picture stays as it was: the table, the stem, the light on the wall.
+FLUX.2 Klein 4B, 4 steps, 512x512, seed 42, first try. The picture on the left is FLUX.1-schnell's from above. Nothing was masked or painted by hand; the instruction is all
+it got: "Paint the boat blue and change the sign to CLOSED".
+
+| Before | After |
+|---|---|
+| ![Fisherman before](compare/fisherman-flux1-schnell.jpg) | ![Fisherman after the edit](compare/fisherman-edited.jpg) |
+
+The man, his hands, the plank and the light are the same. The other boat behind him turned blue as well.
+
+And a simpler one. The rest of the picture stays as it was: the table, the stem, the light on the wall.
 
 | Before | "Change the red apple to a green apple and keep everything else the same" | The same, C++ | "Make it night, with the scene lit by a single candle" |
 |---|---|---|---|

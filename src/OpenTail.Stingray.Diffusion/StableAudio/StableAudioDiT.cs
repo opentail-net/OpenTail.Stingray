@@ -569,8 +569,6 @@ public sealed class StableAudioDiT : IDisposable
         using var ws = new StableAudio3GpuWorkspace(backend, maxSeqLen: Math.Max(seqLen, 16), memoryTokens: MemoryTokens, dim: Dim, ioChannels: IoChannels, ffInner: FfInner, nCondMax: Math.Max(nCond, 32));
         PrepareLocalAdds(ws);
 
-        backend.Upload(latent, ws.Latent.Shape, exact: false); // Upload latent into ws
-        // Copy to ws.Latent via staging upload
         using (var hostLatentTensor = backend.Upload(latent, ws.Latent.Shape, exact: true))
         {
             backend.AddInPlace(ws.Latent, hostLatentTensor);

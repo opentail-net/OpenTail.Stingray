@@ -13,12 +13,7 @@ public sealed partial class ImageCommand
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
 
-        IComputeBackend? gpu = null;
-        if (!deviceNone && deviceIndex >= 0)
-        {
-            try { gpu = new VulkanBackend(deviceIndex); }
-            catch (Exception ex) { AnsiConsole.MarkupLine($"[yellow]Note:[/] Vulkan GPU init failed ({Markup.Escape(ex.Message)}); falling back to CPU."); }
-        }
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]HunyuanVideo Video Diffusion (DiT + Dual Text Conditioning)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
@@ -91,12 +86,7 @@ public sealed partial class ImageCommand
         if (vaePath is null)
             AnsiConsole.MarkupLine("[yellow]Note:[/] No real Wan VAE found (--vae) -- decode will fail with a missing-tensor error once denoising completes.");
 
-        IComputeBackend? gpu = null;
-        if (!deviceNone && deviceIndex >= 0)
-        {
-            try { gpu = new VulkanBackend(deviceIndex); }
-            catch (Exception ex) { AnsiConsole.MarkupLine($"[yellow]Note:[/] Vulkan GPU init failed ({Markup.Escape(ex.Message)}); falling back to CPU."); }
-        }
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]Wan 2.1 / 2.2 Video Diffusion (DiT + UMT5)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");

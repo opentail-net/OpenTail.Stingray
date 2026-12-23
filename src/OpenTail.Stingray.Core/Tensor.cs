@@ -12,16 +12,25 @@ public sealed class Tensor : IDisposable
     /// <summary>Opaque handle owned by the backend that allocated this tensor.</summary>
     public nint Handle { get; }
 
-    public Tensor(TensorShape shape, DType dtype, nint handle)
+    private readonly IComputeBackend? _owner;
+    private int _freed;
+
+    /// <param name="owner">The backend that allocated the memory; null for a view of another tensor's memory, which is never freed through the view.</param>
+    public Tensor(TensorShape shape, DType dtype, nint handle, IComputeBackend? owner = null)
     {
         Shape = shape;
         DType = dtype;
         Handle = handle;
+        _owner = owner;
     }
 
     public long ElementCount => Shape.ElementCount;
 
-    public void Dispose() { /* backend-owned; disposed via backend */ }
+    /// <summary>For backends: true the first time only, so that freeing the same tensor twice is harmless.</summary>
+    public bool TryMarkFreed() => Interlocked.Exchange(ref _freed, 1) == 0;
+
+    /// <summary>Gives the memory back to the backend, as <see cref="IComputeBackend.Free"/> does. Nothing happens for a view, or the second time.</summary>
+    public void Dispose() => _owner?.Free(this);
 }
 
 /// <summary>

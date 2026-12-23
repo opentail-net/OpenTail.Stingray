@@ -96,7 +96,9 @@ public sealed class Sd15GpuParityTests : HeavyTestBase
 
         Console.WriteLine("[Sd15GpuParityTests] Running GPU UNet forward pass (warm pass 2)...");
         var swWarm = Stopwatch.StartNew();
+        int live = backend.LiveBufferCount;
         gpuOut = unetGpu.Forward(x, timestep, context, latH, latW);
+        Assert.Equal(live, backend.LiveBufferCount); // a pass must not leave tensors on the device
         swWarm.Stop();
         Console.WriteLine($"[Sd15GpuParityTests] GPU warm completed in {swWarm.Elapsed.TotalSeconds:F2}s");
 

@@ -8434,6 +8434,7 @@ internal static class Shaders
     internal const string SgemmSiluGateQ5KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ5KDecode + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmSiluGateF16 = SgemmTileHalf + SgemmTileHead + SgemmTileF16 + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmBf16W = SgemmTileHalf + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmSiluGateBf16W = SgemmTileHalf + SgemmTileHead + SgemmTileBf16 + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmBf16WFull = SgemmTileFull + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmFp8W = SgemmTileHalf + SgemmTileHead + SgemmTileFp8 + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmFp8WFull = SgemmTileFull + SgemmTileHead + SgemmTileFp8 + SgemmQLoadPlain + SgemmTileBody;

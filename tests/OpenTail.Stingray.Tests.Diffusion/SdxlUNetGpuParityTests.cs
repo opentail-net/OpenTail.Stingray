@@ -60,9 +60,11 @@ public sealed class SdxlUNetGpuParityTests : HeavyTestBase
         swGpu.Stop();
         Log($"[SdxlUNetGpuParity {size}] GPU cold forward {swGpu.Elapsed.TotalSeconds:F2} s");
 
+        int live = backend.LiveBufferCount;
         var swWarm = Stopwatch.StartNew();
         var gpuWarm = unetGpu.Forward(x, timestep, context, addEmbeds, latH, latW);
         swWarm.Stop();
+        Assert.Equal(live, backend.LiveBufferCount); // a pass must not leave tensors on the device
         Log($"[SdxlUNetGpuParity {size}] GPU warm forward {swWarm.Elapsed.TotalSeconds:F2} s");
 
         var swCpu = Stopwatch.StartNew();

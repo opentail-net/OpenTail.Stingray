@@ -24,12 +24,12 @@ public sealed unsafe class CpuBackend : IComputeBackend
 
         var count = shape.ElementCount;
         var ptr = NativeMemory.AllocZeroed((nuint)(count * sizeof(float)));
-        return new Tensor(shape, dtype, (nint)ptr);
+        return new Tensor(shape, dtype, (nint)ptr, this);
     }
 
     public void Free(Tensor tensor)
     {
-        if (tensor.Handle != 0)
+        if (tensor.Handle != 0 && tensor.TryMarkFreed())
             NativeMemory.Free((void*)tensor.Handle);
     }
 

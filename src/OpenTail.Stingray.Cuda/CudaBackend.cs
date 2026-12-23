@@ -848,7 +848,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (devPtr, allocSize);
         if (exact) _exactHandles[handle] = 0;
-        return new Tensor(shape, dtype, handle);
+        return new Tensor(shape, dtype, handle, this);
     }
 
     /// <summary>
@@ -877,7 +877,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (pe.devPtr + (nint)byteOffset, (nuint)byteCount);
         _viewHandles[handle] = 0;
-        return new Tensor(TensorShape.D1(elemCount), dtype, handle);
+        return new Tensor(TensorShape.D1(elemCount), dtype, handle, this);
     }
 
     /// <summary>
@@ -901,11 +901,13 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         _devPtrs[handle] = (pe.devPtr + (nint)byteOffset, (nuint)byteLength);
         _viewHandles[handle] = 0;
         _tensorDTypes[handle] = dtype;
-        return new Tensor(shape, dtype, handle);
+        return new Tensor(shape, dtype, handle, this);
     }
 
     public void Free(Tensor tensor)
     {
+        if (!tensor.TryMarkFreed()) return;
+
         // #149: drop any SoA-layout mark (harmless no-op for non-repacked handles) so
         // the set doesn't grow across model load/free cycles.
         _soaHandles.TryRemove(tensor.Handle, out _);
@@ -959,7 +961,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (devPtr, allocSize);
         if (exact) _exactHandles[handle] = 0;
-        return new Tensor(shape, DType.Float32, handle);
+        return new Tensor(shape, DType.Float32, handle, this);
     }
 
     public void Download(Tensor src, Span<float> dst)
@@ -1557,7 +1559,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         _devPtrs[handle] = (hostPtr, byteSize);
         _pinnedAllocs[handle] = (hostPtr, byteSize);
         _tensorDTypes[handle] = dtype;
-        return new Tensor(shape, dtype, handle);
+        return new Tensor(shape, dtype, handle, this);
     }
 
     public float* MapPinned(Tensor tensor)
@@ -1588,7 +1590,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
             UploadViaStaging(devPtr, src, byteSize);
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (devPtr, allocSize);
-        return new Tensor(shape, DType.Float16, handle);
+        return new Tensor(shape, DType.Float16, handle, this);
     }
 
     public void DownloadHalf(Tensor src, Span<Half> dst)
@@ -1613,7 +1615,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
             UploadViaStaging(devPtr, src, byteSize);
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (devPtr, allocSize);
-        return new Tensor(shape, DType.BFloat16, handle);
+        return new Tensor(shape, DType.BFloat16, handle, this);
     }
 
     public void DownloadBf16(Tensor src, Span<ushort> dst)
@@ -1638,7 +1640,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
             UploadViaStaging(devPtr, src, byteSize);
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (devPtr, allocSize);
-        return new Tensor(shape, DType.Float8E4M3, handle);
+        return new Tensor(shape, DType.Float8E4M3, handle, this);
     }
 
     public void DownloadFp8(Tensor src, Span<byte> dst)
@@ -1664,7 +1666,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handle] = (devPtr, allocSize);
         if (exact) _exactHandles[handle] = 0;
-        var tensor = new Tensor(shape, dtype, handle);
+        var tensor = new Tensor(shape, dtype, handle, this);
         _tensorDTypes[handle] = dtype;
         return tensor;
     }
@@ -1687,7 +1689,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         _devPtrs[handle] = (devPtr, allocSize);
         if (exact) _exactHandles[handle] = 0;
         _tensorDTypes[handle] = dtype;
-        return new Tensor(TensorShape.D1(bytes), dtype, handle);
+        return new Tensor(TensorShape.D1(bytes), dtype, handle, this);
     }
 
     // ── Async background upload path (issue #78) ──────────────────────────
@@ -1961,7 +1963,7 @@ public sealed unsafe class CudaBackend : IComputeBackend, IImageOpsBackend, IVis
         var handleId = (nint)Interlocked.Increment(ref _nextHandle);
         _devPtrs[handleId] = (devPtr, allocSize);
         if (exact) _exactHandles[handleId] = 0;
-        var tensor = new Tensor(shape, dtype, handleId);
+        var tensor = new Tensor(shape, dtype, handleId, this);
         return (tensor, ev);
     }
 

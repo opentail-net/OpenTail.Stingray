@@ -1207,7 +1207,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
         TrackAlloc(byteSize);
-        return new Tensor(shape, dtype, handle);
+        return new Tensor(shape, dtype, handle, this);
     }
 
     private GpuBuffer? TakeFromDevicePool(ulong byteSize)
@@ -1261,7 +1261,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
-        return new Tensor(shape, dtype, handle);
+        return new Tensor(shape, dtype, handle, this);
     }
 
     /// <summary>Unmap a previously mapped pinned tensor.</summary>
@@ -1369,7 +1369,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
         TrackAlloc(byteSize);
-        return new Tensor(shape, DType.Float32, handle);
+        return new Tensor(shape, DType.Float32, handle, this);
     }
 
     /// <summary>
@@ -1407,7 +1407,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
-        return new Tensor(shape, DType.Float32, handle);
+        return new Tensor(shape, DType.Float32, handle, this);
     }
 
     /// <summary>
@@ -1611,7 +1611,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
         TrackAlloc(byteSize);
-        return new Tensor(shape, DType.Float16, handle);
+        return new Tensor(shape, DType.Float16, handle, this);
     }
 
     public unsafe void DownloadHalf(Tensor src, Span<Half> dst)
@@ -1655,7 +1655,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
-        return new Tensor(shape, DType.BFloat16, handle);
+        return new Tensor(shape, DType.BFloat16, handle, this);
     }
 
     public unsafe void DownloadBf16(Tensor src, Span<ushort> dst)
@@ -1699,7 +1699,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
-        return new Tensor(shape, DType.Float8E4M3, handle);
+        return new Tensor(shape, DType.Float8E4M3, handle, this);
     }
 
     public unsafe void DownloadFp8(Tensor src, Span<byte> dst)
@@ -1748,7 +1748,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
-        return new Tensor(shape, dtype, handle);
+        return new Tensor(shape, dtype, handle, this);
     }
 
     public VkFence Fence => _fence;
@@ -1861,6 +1861,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _sgemmBf16WPipeline;
     private ComputePipeline? _sgemmFp8WPipeline;
     private ComputePipeline? _sgemmSiluGateF16Pipeline;
+    private ComputePipeline? _sgemmSiluGateBf16WPipeline;
     private ComputePipeline? _sgemmBf16Pipeline;
     private ComputePipeline? _sgemmFp8Pipeline;
     private ComputePipeline? _matMulTiledQ4KPipeline;   // Path 2 tiled GEMM
@@ -5060,23 +5061,18 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             return;
         }
 
-        // Fallback: unfused SiluGateMul + Sgemm. NOTE: `Tensor.Dispose()` is a documented no-op
-        // ("backend-owned; disposed via backend", see Core/Tensor.cs) -- a `using var` here would
-        // silently leak this [M,K] buffer on every call that takes this fallback path (a real,
-        // confirmed bug found 2026-09-19: this method's fast-path condition can be false on a
-        // backend/driver combination that lacks fp16 storage support, routing every SgemmSiluGate
-        // call through here and leaking ~75MB+ per call, unbounded, across a denoising loop).
-        // Must call Free() explicitly.
-        var gated = Allocate(TensorShape.D2(M, K));
-        try
+        if (A.DType == DType.Float32 && B.DType == DType.BFloat16 && HasShaderFloat16Int8)
         {
-            SiluGateMul(gated, A, M, K);
-            Sgemm(C, gated, B, M, K, N, inputRowOffsetElements);
+            var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
+            _sgemmSiluGateBf16WPipeline ??= new ComputePipeline(this, Shaders.SgemmSiluGateBf16W, 3, pushConstantSize: sizeof(SgemmParams));
+            DispatchTiled(_sgemmSiluGateBf16WPipeline, C, A, B, p);
+            return;
         }
-        finally
-        {
-            Free(gated);
-        }
+
+        // Without half precision: the gate and the product one after the other.
+        using var gated = Allocate(TensorShape.D2(M, K));
+        SiluGateMul(gated, A, M, K);
+        Sgemm(C, gated, B, M, K, N, inputRowOffsetElements);
     }
 
     public void QKNorm(Tensor q, Tensor k, Tensor qScale, Tensor kScale, int nTokens, int numHeads, int headDim, float eps = 1e-5f)
@@ -5612,6 +5608,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         foreach (var qp in _quantGemmPipelines.Values) qp.Dispose();
         _quantGemmPipelines.Clear();
         _sgemmSiluGateF16Pipeline?.Dispose();
+        _sgemmSiluGateBf16WPipeline?.Dispose();
         _sgemmBf16Pipeline?.Dispose();
         _sgemmFp8Pipeline?.Dispose();
         _dequantQ5KMPipeline?.Dispose();
