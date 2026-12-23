@@ -40,6 +40,10 @@ public sealed class SafetensorsLoader : IWeightLoader
     private readonly object _mapGate = new();
     private bool _disposed;
 
+    // Weights packed by ComfyUI's tools, filled when first asked for. Empty for every other file.
+    private readonly bool _hasPacked;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PackedMatrix> _packed = new(StringComparer.Ordinal);
+
     private SafetensorsLoader(List<(FileStream, long)> shards, Dictionary<string, TensorInfo> tensors)
     {
         _shards  = shards;
@@ -47,6 +51,27 @@ public sealed class SafetensorsLoader : IWeightLoader
         _maps    = new MemoryMappedFile?[shards.Count];
         _views   = new MemoryMappedViewAccessor?[shards.Count];
         _mapBases = new nint[shards.Count];
+        _hasPacked = tensors.Keys.Any(name => name.EndsWith(PackedMatrix.Marker, StringComparison.Ordinal));
+    }
+
+    private bool TryGetPacked(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PackedMatrix? packed)
+    {
+        packed = null;
+        if (!_hasPacked || !name.EndsWith(".weight", StringComparison.Ordinal) || !_tensors.TryGetValue(name, out var info)) return false;
+        string marker = name[..^".weight".Length] + PackedMatrix.Marker;
+        if (!_tensors.ContainsKey(marker)) return false;
+        packed = _packed.GetOrAdd(name, _ => PackedMatrix.Parse(name, ReadRaw(marker, out string _), info.Dtype, info.Shape));
+        return true;
+    }
+
+    /// <summary>Whether the file holds this weight as whole numbers of 4 or 8 bits (int8, W4A8 or NVFP4 of ComfyUI). <see cref="ReadF32"/> unpacks it.</summary>
+    public bool IsPacked(string name) => TryGetPacked(name, out var packed) && packed.IsInteger;
+
+    private bool IsCompanion(string name)
+    {
+        foreach (string ending in PackedMatrix.Companions)
+            if (name.EndsWith(ending, StringComparison.Ordinal) && _tensors.ContainsKey(name[..^ending.Length] + PackedMatrix.Marker)) return true;
+        return false;
     }
 
     /// <summary>
@@ -78,7 +103,7 @@ public sealed class SafetensorsLoader : IWeightLoader
         var (_, dataOffset) = _shards[info.ShardIndex];
         pointer = (byte*)basePtr + dataOffset + info.Start;
         byteLength = info.End - info.Start;
-        dtype = info.Dtype;
+        dtype = TryGetPacked(name, out var packed) ? packed.Format : info.Dtype;
         return true;
     }
 
@@ -244,22 +269,20 @@ public sealed class SafetensorsLoader : IWeightLoader
 
     public bool Contains(string name) => _tensors.ContainsKey(name);
 
-    public IEnumerable<string> TensorNames => _tensors.Keys;
+    /// <summary>The names of the tensors, without those that only serve to unpack a weight beside them.</summary>
+    public IEnumerable<string> TensorNames => _hasPacked ? _tensors.Keys.Where(name => !IsCompanion(name)) : _tensors.Keys;
 
     /// <summary>Number of tensors across all opened shards.</summary>
     public int TensorCount => _tensors.Count;
 
-    /// <summary>Returns the storage dtype declared for a tensor without reading its data.</summary>
-
-
+    /// <summary>Returns the storage dtype declared for a tensor without reading its data; for a packed weight the name of the packing, such as "nvfp4".</summary>
     public string GetDtype(string name)
     {
         if (!_tensors.TryGetValue(name, out var info))
             throw new KeyNotFoundException($"Safetensors tensor not found: '{name}'");
-        return info.Dtype;
+        return TryGetPacked(name, out var packed) ? packed.Format : info.Dtype;
     }
 
-    /// <summary>Read a tensor as float32. Handles F32, F16, BF16, F8_E4M3, F8_E5M2.</summary>
     // Real, permanent, env-var-gated profiling (2026-09-12, docs/068 Stage A1) -- splits ReadF32
     // into its 3 real phases instead of treating "cold weight read" as one opaque cost. Answers
     // the real question the CPU-side overhead plan needs before choosing a fix: is the SDXL-Turbo
@@ -285,7 +308,12 @@ public sealed class SafetensorsLoader : IWeightLoader
             $"({(totalMs > 0 ? gb / (totalMs / 1000.0) : 0):F2}GB/s disk-equiv, {(totalMs > 0 ? s_profFloatsProduced / (totalMs / 1000.0) / 1e6 : 0):F1}M floats/s)");
     }
 
-    public float[] ReadF32(string name)
+    /// <summary>Read a tensor as float32. Handles F32, F16, BF16, F8_E4M3, F8_E5M2, and weights packed by ComfyUI's tools.</summary>
+    public float[] ReadF32(string name) => TryGetPacked(name, out var packed)
+        ? packed.Unpack(name, () => ReadRaw(name, out _), ending => ReadStored(name + ending))
+        : ReadStored(name);
+
+    private float[] ReadStored(string name)
     {
         var swLookup = s_profWeightRead ? System.Diagnostics.Stopwatch.StartNew() : null;
         if (!_tensors.TryGetValue(name, out var info))
@@ -376,12 +404,12 @@ public sealed class SafetensorsLoader : IWeightLoader
         return raw;
     }
 
-    /// <summary>Read tensor shape without loading data.</summary>
+    /// <summary>Read tensor shape without loading data. For a packed weight: its shape once unpacked.</summary>
     public int[] GetShape(string name)
     {
         if (!_tensors.TryGetValue(name, out var info))
             throw new KeyNotFoundException($"Safetensors tensor not found: '{name}'");
-        return (int[])info.Shape.Clone();
+        return (int[])(TryGetPacked(name, out var packed) ? packed.Shape : info.Shape).Clone();
     }
 
     // ── Internal parsing ──────────────────────────────────────────────────
@@ -484,7 +512,7 @@ public sealed class SafetensorsLoader : IWeightLoader
     {
         "F32" => 4,
         "F16" or "BF16" => 2,
-        "F8_E4M3" or "F8_E5M2" => 1,
+        "F8_E4M3" or "F8_E5M2" or "I8" or "U8" => 1,
         _ => 0,
     };
 

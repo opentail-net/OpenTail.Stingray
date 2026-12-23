@@ -43,4 +43,38 @@ public class QuantizedWeightCacheInPlaceTests
         }
         finally { File.Delete(path); }
     }
+
+    /// <summary>A weight that ComfyUI packed into 8 bits stays at 8 bits in memory, and multiplies as its unpacked numbers do.</summary>
+    [Theory]
+    [InlineData(50)]
+    [InlineData(3)]
+    public void AWeightPackedInTheFile_StaysAtEightBits(int n)
+    {
+        const int rows = 40, cols = 1024;
+        var random = new Random(2);
+        var data = new byte[rows * cols + rows * 4];
+        random.NextBytes(data.AsSpan(0, rows * cols));
+        for (int r = 0; r < rows; r++) BitConverter.TryWriteBytes(data.AsSpan(rows * cols + r * 4), 0.004f);
+        byte[] settings = Encoding.UTF8.GetBytes("{\"format\":\"int8_tensorwise\",\"convrot\":true}");
+        byte[] header = Encoding.UTF8.GetBytes($"{{\"m.weight\":{{\"dtype\":\"I8\",\"shape\":[{rows},{cols}],\"data_offsets\":[0,{rows * cols}]}},"
+            + $"\"m.weight_scale\":{{\"dtype\":\"F32\",\"shape\":[{rows},1],\"data_offsets\":[{rows * cols},{data.Length}]}},"
+            + $"\"m.comfy_quant\":{{\"dtype\":\"U8\",\"shape\":[{settings.Length}],\"data_offsets\":[{data.Length},{data.Length + settings.Length}]}}}}");
+        var x = new float[n * cols];
+        for (int i = 0; i < x.Length; i++) x[i] = random.NextSingle() - 0.5f;
+
+        string path = Path.Combine(Path.GetTempPath(), $"stingray-{Guid.NewGuid():N}.safetensors");
+        try
+        {
+            File.WriteAllBytes(path, [.. BitConverter.GetBytes((long)header.Length), .. header, .. data, .. settings]);
+            using var weights = SafetensorsLoader.Open(path);
+            using var cache = new QuantizedWeightCache(weights, budgetBytes: 1 << 30);
+
+            float[] expected = DiffusionOps.Linear(x, weights.ReadF32("m.weight"), default, n, cols, rows);
+            float[] actual = cache.Linear("m.weight", x, default, n, cols, rows, allowQ8: false);
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 0.05f);
+            Assert.Contains(expected, v => Math.Abs(v) > 1f);
+            Assert.Equal(rows * cols / 32 * 34, cache.UsedBytes);
+        }
+        finally { File.Delete(path); }
+    }
 }

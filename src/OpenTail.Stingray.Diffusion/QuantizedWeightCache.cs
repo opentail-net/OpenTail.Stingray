@@ -13,7 +13,7 @@ namespace OpenTail.Stingray.Diffusion;
 /// raw mmap bytes without allocating FP32 weight buffers. FP32 weights used with a real token batch
 /// (raw FP32 tensors, or any tensor from a loader without raw access such as safetensors, via
 /// <see cref="IWeightLoader.ReadF32"/>) are packed once into <see cref="PackedSgemmF32"/> panels
-/// under the same byte budget; half-precision safetensors are multiplied in the mapped file instead when memory is short. Anything left over falls back to
+/// under the same byte budget; half-precision safetensors are multiplied in the mapped file instead when memory is short, and weights that a safetensors file holds in 4 or 8 bits are kept as Q8_0. Anything left over falls back to
 /// <see cref="IWeightLoader.ReadF32"/> + <see cref="DiffusionOps.Linear"/>.
 /// </summary>
 public sealed class QuantizedWeightCache : IDisposable
@@ -22,7 +22,7 @@ public sealed class QuantizedWeightCache : IDisposable
     private readonly string _prefix;
     private readonly long _budgetBytes;
     private long _usedBytes;
-    private readonly Dictionary<string, nint> _repackedQ4Kx8 = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, nint> _quantized = new(StringComparer.Ordinal);
     private readonly Dictionary<string, nint> _packedF32 = new(StringComparer.Ordinal);
     private bool _disposed;
 
@@ -32,7 +32,7 @@ public sealed class QuantizedWeightCache : IDisposable
     {
         get
         {
-            lock (_repackedQ4Kx8) return _repackedQ4Kx8.Count + _packedF32.Count;
+            lock (_quantized) return _quantized.Count + _packedF32.Count;
         }
     }
 
@@ -79,7 +79,9 @@ public sealed class QuantizedWeightCache : IDisposable
     {
         string resolved = Resolve(weightName);
 
-        if (_weights.TryGetRaw(resolved, out nint dataPtr, out _, out DType dtype, out int rows, out int cols))
+        bool compact = false;
+        if (_weights.TryGetRaw(resolved, out nint dataPtr, out _, out DType dtype, out int rows, out int cols)
+            || (compact = TryGetCompact(resolved, outDim, inDim, out dataPtr, out dtype, out rows, out cols)))
         {
             if (rows == outDim && cols == inDim)
             {
@@ -102,7 +104,7 @@ public sealed class QuantizedWeightCache : IDisposable
                     // SGEMM (1.5-2x the dot-product kernel on DiT shapes, see PackedSgemmF32).
                     // Quantized weights are dequantized once via ReadF32 -- the alternative for them
                     // is re-dequantizing every weight row for every group of 4 tokens.
-                    if ((dtype == DType.Float32 || !allowQ8) && n >= MinBatchForPackedF32 && PackedSgemmF32.IsSupported)
+                    if ((dtype == DType.Float32 || !allowQ8 && !compact) && n >= MinBatchForPackedF32 && PackedSgemmF32.IsSupported)
                     {
                         float* packedF32 = dtype == DType.Float32
                             ? GetOrCreatePackedF32(resolved, (float*)dataPtr, rows, cols)
@@ -167,6 +169,31 @@ public sealed class QuantizedWeightCache : IDisposable
         DiffusionOps.Linear(x, w, bias, output, n, inDim, outDim);
     }
 
+    /// <summary>
+    /// A matrix that its safetensors file holds in 4 or 8 bits, unpacked once and kept as Q8_0: a quarter of the memory of 32-bit numbers, and every
+    /// product for GGUF files takes it. False when the file or the budget has no such thing.
+    /// </summary>
+    private unsafe bool TryGetCompact(string name, int outDim, int inDim, out nint data, out DType dtype, out int rows, out int cols)
+    {
+        (data, dtype, rows, cols) = (0, DType.Q8_0, outDim, inDim);
+        if (inDim % 32 != 0 || _weights is not SafetensorsLoader file || !file.Contains(name) || !file.IsPacked(name)
+            || !file.GetShape(name).AsSpan().SequenceEqual([outDim, inDim])) return false;
+        lock (_quantized)
+        {
+            if (_quantized.TryGetValue(name, out data)) return true;
+            int rowBytes = inDim / 32 * 34;
+            long bytes = (long)outDim * rowBytes;
+            if (_usedBytes + bytes > _budgetBytes) return false;
+
+            float[] weights = file.ReadF32(name);
+            var blocks = (byte*)NativeMemory.Alloc((nuint)bytes);
+            Parallel.For(0, outDim, r => FastVectorTypeConverter.ConvertF32ToQ8_0(weights.AsSpan(r * inDim, inDim), new Span<byte>(blocks + (long)r * rowBytes, rowBytes)));
+            _quantized[name] = data = (nint)blocks;
+            _usedBytes += bytes;
+            return true;
+        }
+    }
+
     /// <summary>A half-precision matrix [rows, cols] of a safetensors file, where the file is mapped.</summary>
     private unsafe bool TryGetMappedHalf(string name, int rows, int cols, out byte* data, out DType dtype)
     {
@@ -187,7 +214,7 @@ public sealed class QuantizedWeightCache : IDisposable
 
     private unsafe float* GetOrCreatePackedF32(string name, int rows, int cols, bool onlyWithRoom = false)
     {
-        lock (_repackedQ4Kx8)
+        lock (_quantized)
         {
             if (_packedF32.TryGetValue(name, out var cached))
                 return (float*)cached;
@@ -229,7 +256,7 @@ public sealed class QuantizedWeightCache : IDisposable
 
     private unsafe float* GetOrCreatePackedF32(string name, float* src, int rows, int cols)
     {
-        lock (_repackedQ4Kx8) // one lock for both caches: they share _usedBytes
+        lock (_quantized) // one lock for both caches: they share _usedBytes
         {
             if (_packedF32.TryGetValue(name, out var cached))
                 return (float*)cached;
@@ -248,9 +275,9 @@ public sealed class QuantizedWeightCache : IDisposable
 
     private unsafe byte* GetOrCreateRepackedQ4Kx8(string name, byte* src, int rows, int cols)
     {
-        lock (_repackedQ4Kx8)
+        lock (_quantized)
         {
-            if (_repackedQ4Kx8.TryGetValue(name, out var cached))
+            if (_quantized.TryGetValue(name, out var cached))
                 return (byte*)cached;
 
             long bytes = SimdKernels.Q4Kx8PackedBytes(rows, cols);
@@ -269,7 +296,7 @@ public sealed class QuantizedWeightCache : IDisposable
             }
 
             ReleaseSource(name);
-            _repackedQ4Kx8[name] = (nint)buf;
+            _quantized[name] = (nint)buf;
             _usedBytes += bytes;
             return buf;
         }
@@ -285,13 +312,13 @@ public sealed class QuantizedWeightCache : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        lock (_repackedQ4Kx8)
+        lock (_quantized)
         {
-            foreach (var ptr in _repackedQ4Kx8.Values)
+            foreach (var ptr in _quantized.Values)
             {
                 if (ptr != 0) NativeMemory.Free((void*)ptr);
             }
-            _repackedQ4Kx8.Clear();
+            _quantized.Clear();
             foreach (var ptr in _packedF32.Values)
             {
                 if (ptr != 0) NativeMemory.AlignedFree((void*)ptr);
