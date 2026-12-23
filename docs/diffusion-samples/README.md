@@ -86,6 +86,16 @@ the other models are still to come.
 | ![Bottles by Qwen-Image 2.1](compare/bottles-qwen-image-2.1.jpg) | ![Bottles by Krea-2](compare/bottles-krea-2.jpg) | ![Bottles by FLUX.2 Klein 9B](compare/bottles-flux2-klein-9b.jpg) |
 | Everything as asked | Everything as asked | **Two bottles instead of three**; the rest is right |
 
+## Hands
+
+"close-up of a pianist's two hands playing a grand piano, all fingers visible, warm light", seed 42, 512x512, our own code on the graphics chip. One picture each.
+
+| Krea-2 Turbo, 365.0 s (busy PC) | Qwen-Image 2.1 Turbo, 226.1 s (busy PC) | FLUX.2 Klein 4B, 95.5 s (busy PC) | FLUX.2 Klein 9B, 222.3 s (busy PC) |
+|---|---|---|---|
+| ![Hands by Krea-2](compare/hands-krea-2.jpg) | ![Hands by Qwen-Image 2.1](compare/hands-qwen-image-2.1.jpg) | ![Hands by FLUX.2 Klein 4B](compare/hands-flux2-klein-4b.jpg) | ![Hands by FLUX.2 Klein 9B](compare/hands-flux2-klein-9b.jpg) |
+
+All four draw natural hands, with no finger too many. None shows all ten fingers, which the prompt asks for: some stay hidden behind the hand. Krea-2 has the clearest keyboard.
+
 ## One easy subject
 
 "a red apple on a wooden table, soft window light", seed 42, 512x512. The same seed does not give the same scene in the two programs.
