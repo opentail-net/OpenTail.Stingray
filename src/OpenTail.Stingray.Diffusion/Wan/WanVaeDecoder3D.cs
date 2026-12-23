@@ -361,9 +361,12 @@ public sealed class WanVaeDecoder3D : IDisposable
     /// <summary>Real `WanRMS_norm`: `L2normalize(x, dim=channel) * sqrt(channels) * gamma`
     /// (mathematically the standard `x / rms(x) * gamma`, no bias -- confirmed no bias tensor in
     /// the real checkpoint), real key is `.gamma`, not `.weight`. eps=1e-12 (real default).</summary>
-    private float[] RmsNorm3D(float[] x, string prefix, int c, int t, int h, int w, float eps = 1e-12f)
+    private float[] RmsNorm3D(float[] x, string prefix, int c, int t, int h, int w, float eps = 1e-12f) =>
+        ChannelRmsNorm(x, GetWeight($"{prefix}.gamma", c), c, t, h, w, eps);
+
+    /// <summary>The same norm with a given gamma, over [c, t, h, w]; the Qwen-Image 2.1 decoder uses it too.</summary>
+    internal static float[] ChannelRmsNorm(float[] x, float[] gamma, int c, int t, int h, int w, float eps)
     {
-        var gamma = GetWeight($"{prefix}.gamma", c);
         var output = new float[x.Length];
         int spatial = h * w;
 

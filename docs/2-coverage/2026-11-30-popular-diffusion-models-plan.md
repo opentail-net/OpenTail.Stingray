@@ -121,10 +121,12 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
   (`src/model/diffusion/qwen_image_2_1.hpp`, MIT). Target: **Turbo**, 8 steps, no guidance, with the noise levels its own `model_index.json` lists.
   - Settled by reading both: the text encoder's hidden states are taken after the last layer and **before** its final norm (the older Qwen-Image takes them after), the
     prompt template is new, its system part is dropped, and text tokens are modulated as at time 0, so their keys and values are computed once and reused at every step.
-  - [ ] 4.4.1 Transformer on the processor, in a new folder `src/OpenTail.Stingray.Diffusion/QwenImage21/`, with small tests on made-up weights.
-  - [ ] 4.4.2 Decoder (64 channels, 16 times smaller each way, picture with transparency). `qwen_image_2.1_vae_bf16.safetensors` goes in `F:\_models\diffusion\qwen-image-2.1-aux`.
-  - [ ] 4.4.3 Text conditioning, pipeline, command line.
+  - [x] 4.4.1 Transformer on the processor, in a new folder `src/OpenTail.Stingray.Diffusion/QwenImage21/`, with small tests on made-up weights.
+  - [x] 4.4.2 Decoder (64 channels, 16 times smaller each way, picture with transparency). `qwen_image_2.1_vae_bf16.safetensors` goes in `F:\_models\diffusion\qwen-image-2.1-aux`.
+  - [x] 4.4.3 Text conditioning, pipeline, command line.
   - [ ] 4.4.4 Real weights: stage by stage against the C++ program, then whole pictures looked at. Heavy, so done by the main session.
+    **2026-12-23:** the first whole picture is good (the fisherman at 512x512, Q4_K_M, on the processor): right letters, good hands, the red boat, 3.7 GB of private memory at the peak. The stage
+    comparison with numbers is still to do.
   - [ ] 4.4.5 Graphics chip route, after the half-precision change of 2026-12-23 is in.
   - [ ] 4.4.6 Editing a picture (needs the vision part of Qwen3-VL and the encoder half of the VAE).
 - [ ] 4.5 STATUS row only after 4.4.4. Performance pass and DRY pass (C4). Then it joins the [picture model comparison](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
@@ -132,7 +134,7 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 ### FLUX.2 Klein 9B (owner: yes, 2026-12-23)
 
 - [ ] 9B.1 Download the Q4_K_M GGUF (5.7 GB) to `F:\_models\diffusion\flux2-klein-9b`; the prompt reader Qwen3-8B is already on `E:`. Running.
-- [ ] 9B.2 The comparison's prompts in stable-diffusion.cpp first. Not clearly better than Klein 4B: stop here.
+- [ ] 9B.2 The comparison's prompts in stable-diffusion.cpp as the yardstick. (It was going to decide whether to build at all; the owner asked for the build on 2026-12-23, so 9B.3 no longer waits for it.)
 - [ ] 9B.3 Our code: a `Klein9B` parameter set from its config, GGUF tensor names, the Qwen3-8B prompt reader, the command line (it refuses "9b" today).
 
 ### Phase 5: Krea-2 Turbo (owner: yes, 2026-12-23)
@@ -143,6 +145,20 @@ apply only if Raw is ever wanted.
 
 - [ ] 5.0.1 The comparison's prompts in stable-diffusion.cpp. Not clearly better than what we have: stop here.
 - [ ] 5.0.2 Our code, stage by stage against the C++ program, then pictures looked at.
+
+**Build plan for Turbo (2026-12-23; the owner asked for the new models to be built now).** Read from `krea2.hpp`, `llm_conditioner.cpp` and `krea2.cpp` at `addada67`:
+
+- Prompt: Qwen3-VL 4B with its own system turn, whose first 34 tokens are dropped; the outputs after layers 2, 5, 8 ... 35 (twelve), side by side for each token, before the final norm. No padding.
+- Text fusion: two small transformer blocks look across the twelve layers of one token, a 12 to 1 projection joins them, two more blocks look across the tokens, then norm, linear, GELU, linear to 6144.
+- 28 equal blocks on text followed by picture tokens: RMS norm with 1 + scale, one shared time modulation plus a stored offset for each block, 48 query and 12 key/value heads, a sigmoid gate on the attention
+  output, a SiLU-gated MLP of 16384. Positions on three axes (32, 48, 48), base 1000, text at zero.
+- Eight Euler steps without guidance, flow shift 1.15; picture decoder: the Wan 2.1 one that Qwen-Image already uses, on 16 channels and 2x2 patches.
+
+- [ ] 5.T1 Transformer on the processor in `src/OpenTail.Stingray.Diffusion/Krea2/`, with small tests on made-up weights. Written by a subagent in its own worktree.
+- [ ] 5.T2 Prompt reading, pipeline, command line.
+- [ ] 5.T3 Real weights: whole pictures looked at, then stages against the C++ program.
+- [ ] 5.T4 Graphics chip route.
+- [ ] 5.T5 The comparison page and a STATUS row.
 
 **Checked 2026-11-30 (Hub listings, nothing downloaded).** The token is not needed for the Comfy-Org repack: `Comfy-Org/Krea-2` is not gated (bf16 24.5 GB; mxfp8 12.6 GB; int8_convrot 12.6 GB). There is also a third-party GGUF set, `realrebelai/KREA-2_GGUFs` (Q8_0 12.8 GB, Q6_K 9.9 GB), which is not the canonical repo and would need a source check before use. Still blocked, for two reasons: the engine has no Krea-2 code, and the smallest useful file (12.6 GB) does not fit any drive with the 10 GB margin (about 12 GB free on each of G:, H:, I: and J:).
 
