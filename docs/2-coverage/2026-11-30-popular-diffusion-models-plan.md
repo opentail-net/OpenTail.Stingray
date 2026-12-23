@@ -168,7 +168,7 @@ apply only if Raw is ever wanted.
 
 ### Phase 6: MiniMax-H3-Image and P-Image-OSS (blocked on size)
 
-**2026-12-23:** our safetensors loader now has code for int8_convrot, W4A8 and NVFP4 (written, not tested yet): `2026-12-23-packed-safetensors-plan.md`. The smallest H3-Image file is then 12.5 GB; the model code is still missing.
+**2026-12-23:** our safetensors loader now has code for int8_convrot, W4A8 and NVFP4 (tested on real rows, no model run yet): `2026-12-23-packed-safetensors-plan.md`. The smallest H3-Image file is then 12.5 GB; the model code is still missing.
 
 **Checked 2026-11-30 (Hub listings, nothing downloaded).** Owner decision D1 asks for a smaller variant if one exists. Found: `PrunaAI/P-Image-OSS-Comfy` (not gated) has bf16 37.7 GB and an int8_convrot repack of 19.8 GB, and the int8_convrot scheme is not supported by our loaders. `H3-Tiny/MiniMax-H3-Tiny-ComfyUI` (not gated) is still 26 to 32 GB per bf16 checkpoint, which is about 17B parameters, so 'tiny' is not small enough for the drives. `PrunaAI/P-Q-Image-2.1` (1.9 GB) is a few-step adapter for Qwen-Image-2.1, not a base model. So neither item has a variant we can run now: each needs model code, and the smaller files need disk or a quantisation scheme we do not load.
 

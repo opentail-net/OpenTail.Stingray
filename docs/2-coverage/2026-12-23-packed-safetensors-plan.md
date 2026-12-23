@@ -1,6 +1,6 @@
 # Safetensors packed by ComfyUI's tools: int8 convrot, W4A8, NVFP4
 
-**State, 2026-12-23: written and compiled, tests not run yet** (the owner asked to leave testing until the PC is free). No model has been run from such a file.
+**State, 2026-12-23: written and tested on made-up matrices and on real rows. No model has been run from such a file yet.**
 
 Comfy-Org publishes many picture models in these three packings. Safetensors is only the container; the numbers inside need unpacking first.
 
@@ -27,8 +27,11 @@ int8 convrot 0.99992 and 0.99996, W4A8 0.99731 and 0.99739, NVFP4 0.99540 and 0.
 - [x] 1. `PackedMatrix` (Core): settings, unpacking, rotation; a packing we do not know is named in the error.
 - [x] 2. `SafetensorsLoader` uses it, so every model that reads safetensors gets it. ComfyUI's scaled 8-bit floating point (`float8_*` with `weight_scale`) is multiplied by its scale.
 - [x] 3. `QuantizedWeightCache` (processor route of the picture models) keeps such a weight as Q8_0 instead of 32-bit numbers: a quarter of the memory.
-- [ ] 4. Run the tests: `PackedSafetensorsTests` (Core), `QuantizedWeightCacheInPlaceTests` (Diffusion), then the whole Core and Diffusion projects.
-- [ ] 5. The real rows above through our own loader.
+- [x] 4. `PackedSafetensorsTests` (Core, 13) and `QuantizedWeightCacheInPlaceTests` (Diffusion, 5) pass.
+- [x] 5. The real rows above through our own loader: the same six cosines, to the last digit but one.
+  Found on the way: `MatMulBatched` with `floatActivations` still rounded its inputs to 8 bits for Q2_K, Q3_K, Q6_K and Q8_0 weights, below 32 rows
+  (Q2_K and Q3_K: 128). Only the picture models ask for it (SD 3.5, Krea-2, Qwen-Image 2.1 on the processor, and the T5, UMT5 and Klein text readers). Now exact;
+  it costs about 5 ms for a matrix of 4096x4096 (one busy PC). No picture has been compared before and after.
 - [ ] 6. A first picture from a real file of a model we already run, beside its GGUF picture. The names inside Comfy-Org's files must be compared with the ones our model reads.
 - [ ] 7. Graphics chip: these weights go up at half precision (16 bits) today. Keeping them at 8 or 4 bits there needs a product that rotates the input; worth it only if step 6 shows a file worth using. GGUF Q4_K_M already stays small on the chip.
 - [ ] 8. Chat models: `SafetensorsTensorSource` refuses these packings by name. Not planned; GGUF covers them.

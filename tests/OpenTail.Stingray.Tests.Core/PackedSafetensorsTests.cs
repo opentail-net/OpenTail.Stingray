@@ -35,7 +35,7 @@ public sealed class PackedSafetensorsTests
             ("m.weight", "I8", [rows, cols], codes), ("m.weight_scale", "F32", [rows, 1], Bytes(scales)));
 
         Assert.Equal([rows, cols], file.Loader.GetShape("m.weight"));
-        AssertClose(weights, file.Loader.ReadF32("m.weight"), rotated ? 0.03f : 0.005f);
+        AssertClose(weights, file.Loader.ReadF32("m.weight"), rotated ? 0.03f : scales.Max() * 0.501f); // without a rotation at most half a step
     }
 
     [Fact]
