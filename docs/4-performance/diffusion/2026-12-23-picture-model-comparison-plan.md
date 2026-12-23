@@ -49,11 +49,11 @@ The main README gets the best single picture and a link, nothing more.
   Qwen-Image 2.1 Turbo joins when it works in our code ([the popular models plan](../../2-coverage/2026-11-30-popular-diffusion-models-plan.md), phase 4).
   FLUX.2 dev took 54 minutes for one picture in October: one prompt only.
 - [ ] 3. Look at every picture and mark it. A broken picture is a bug to look into, not a low mark.
-  - [ ] SDXL base again with 40 steps and with guidance 5. The owner, 2026-12-23: "oopen stands out, and slight computer graphics feel to it. Is it possible to get it to do more
+  - [x] SDXL base again with 40 steps and with guidance 5. The owner, 2026-12-23: "oopen stands out, and slight computer graphics feel to it. Is it possible to get it to do more
     passes?" We draw with 20 steps and guidance 7.5. To see which of the two, if either, takes the artificial look away.
     - [x] 20 steps, guidance 5: the computer graphics look is gone, it reads as a photograph, and the sign says OPEN, but with a scrawl under it; one hand is in the wrong place and there is no red boat. 622.9 s,
       memory level at 16 GB (it grew to 28.7 GB before the leak was fixed).
-    - [ ] 40 steps, guidance 5. Queued.
+    - [x] 40 steps, guidance 5: two good hands where 20 steps drew a third, and sharper writing. The made-up second line and the missing red boat stay. 1,167.5 s (busy PC).
   - [x] SD 1.5 likewise with 40 steps and guidance 5 (the owner's choice, 2026-12-23): 40 steps only sharpen the hat and hands a little; guidance 5 makes the bigger difference.
     The sign still says OPEN REDM and the boat is missing. The owner: "it's the lowest model". No more quality work on it.
 - [ ] 4. Edits, before and after.

@@ -37,6 +37,15 @@ RealVisXL 5.0 have not been judged yet.
 **The owner's order so far (2026-12-23, seven models drawn): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
 More steps do not save it: with 40 steps it drew almost the same picture as with 20. Guidance 5 instead of 7.5 gives calmer skin and colours.
 
+SDXL base does gain from more steps. These use guidance 5, which is also calmer than the 7.5 above:
+
+| SDXL base 1.0, 20 steps, guidance 5, 622.9 s (busy PC) | 40 steps, guidance 5, 1,167.5 s (busy PC) |
+|---|---|
+| ![Fisherman by SDXL base, 20 steps](compare/fisherman-sdxl-base-20-g5.jpg) | ![Fisherman by SDXL base, 40 steps](compare/fisherman-sdxl-base-40-g5.jpg) |
+
+With 20 steps there is a third hand on the edge of the sign; with 40 there are two, and the writing is sharper. The made-up second line stays, and no boat is red. At 10 to
+20 minutes a picture it does not change the order.
+
 Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 
 | | Face | Hands | The word OPEN | Red boat behind him | What is wrong |
@@ -47,6 +56,7 @@ Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 | The same with T5 | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Z-Image-Turbo | 5 | 4 | 5 | 5 | One hand is raised for no reason |
 | SDXL base 1.0 | 4 | 4 | 3 | 0 | The sign says "OOPEN"; the jumper and the pier are red, the boats are not |
+| The same, 40 steps, guidance 5 | 5 | 4 | 4 | 0 | OPEN is right, with a line of made-up letters under it |
 | SDXL-Turbo | 5 | 2 | 4 | 4 | The sign runs out of the picture, one hand is misshapen |
 | Stable Diffusion 1.5 | 4 | 3 | 2 | 0 | The sign says "OPEN REDM", and there is no boat |
 
