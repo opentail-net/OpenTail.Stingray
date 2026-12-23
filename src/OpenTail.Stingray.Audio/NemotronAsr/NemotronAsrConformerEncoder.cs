@@ -34,36 +34,28 @@ public static class NemotronAsrConformerEncoder
         int hidden = w.HiddenDim;
 
         var posEmb = RelativePositionalEncoding(t, hidden);
-        var mask = ChunkedAttentionMask(t, w.SubsampleFactor > 0 ? t : t, leftContext: ComputeSlidingWindow(w) - 1, rightContext: lookaheadTokens);
+        var keys = VisibleKeys(t, leftContext: SlidingWindow - 1, rightContext: lookaheadTokens);
 
         var x = hiddenIn;
         foreach (var layer in w.Layers)
-            x = ConformerLayer(w, layer, x, posEmb, mask, t);
+            x = ConformerLayer(w, layer, x, posEmb, keys, t);
 
         // Prompt conditioning: concat one-hot(num_prompts) -> Linear(hidden+128->2048) -> ReLU -> Linear(2048->hidden)
         var promptOneHot = new float[128];
         promptOneHot[promptId] = 1f;
-        var afterPrompt = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var concat = new float[hidden + 128];
-            Array.Copy(x[i], concat, hidden);
-            Array.Copy(promptOneHot, 0, concat, hidden, 128);
-            var h1 = Linear(concat, w.PromptKernel0Weight, w.PromptKernel0Bias, hidden + 128, w.PromptIntermediateSize);
-            ReluInPlace(h1);
-            afterPrompt[i] = Linear(h1, w.PromptKernel2Weight, w.PromptKernel2Bias, w.PromptIntermediateSize, hidden);
-        }
+        var withPrompt = new float[t][];
+        for (int i = 0; i < t; i++) withPrompt[i] = [.. x[i].AsSpan(0, hidden), .. promptOneHot];
+        var h1 = DenseKernels.LinearBatchedRows(withPrompt, w.PromptKernel0Weight, w.PromptKernel0Bias, hidden + 128, w.PromptIntermediateSize);
+        foreach (var row in h1) TensorPrimitives.Max(row, 0f, row);
+        var afterPrompt = DenseKernels.LinearBatchedRows(h1, w.PromptKernel2Weight, w.PromptKernel2Bias, w.PromptIntermediateSize, hidden);
 
         // Final projection to decoder_hidden_size -- see class doc comment re: joint.enc assumption.
-        var output = new float[t][];
-        for (int i = 0; i < t; i++)
-            output[i] = Linear(afterPrompt[i], w.JointEncWeight, w.JointEncBias, hidden, w.JointDim);
-        return output;
+        return DenseKernels.LinearBatchedRows(afterPrompt, w.JointEncWeight, w.JointEncBias, hidden, w.JointDim);
     }
 
-    private static int ComputeSlidingWindow(NemotronAsrWeights w) => 57; // asr.encoder.sliding_window, real checkpoint metadata constant
+    private const int SlidingWindow = 57; // asr.encoder.sliding_window, real checkpoint metadata constant
 
-    private static float[][] ConformerLayer(NemotronAsrWeights w, NemotronAsrConformerLayer l, float[][] x, float[][] posEmbProjectedInput, float[,] mask, int t)
+    private static float[][] ConformerLayer(NemotronAsrWeights w, NemotronAsrConformerLayer l, float[][] x, float[][] posEmbProjectedInput, Func<int, (int From, int To)> keys, int t)
     {
         int hidden = w.HiddenDim;
 
@@ -74,7 +66,7 @@ public static class NemotronAsrConformerEncoder
 
         // Self-attention (Transformer-XL rel-pos, chunked mask)
         var attnNorm = LayerNormRows(afterFf1, hidden, l.NormAttnWeight, l.NormAttnBias);
-        var attn = RelPosSelfAttention(w, l, attnNorm, posEmbProjectedInput, mask, t);
+        var attn = RelPosSelfAttention(w, l, attnNorm, posEmbProjectedInput, keys, t);
         var afterAttn = Add(afterFf1, attn);
 
         // Conv module
@@ -92,153 +84,44 @@ public static class NemotronAsrConformerEncoder
 
     private static float[][] FeedForward(float[][] xRows, float[] w1, float[]? b1, float[] w2, float[]? b2, int hidden, int ffDim)
     {
-        int t = xRows.Length;
-        var output = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var h = Linear(xRows[i], w1, b1, hidden, ffDim);
-            SiluInPlace(h);
-            output[i] = Linear(h, w2, b2, ffDim, hidden);
-        }
-        return output;
+        var h = DenseKernels.LinearBatchedRows(xRows, w1, b1, hidden, ffDim);
+        Parallel.ForEach(h, SiluInPlace);
+        return DenseKernels.LinearBatchedRows(h, w2, b2, ffDim, hidden);
     }
 
-    private static float[][] RelPosSelfAttention(NemotronAsrWeights w, NemotronAsrConformerLayer l, float[][] xRows, float[][] posEmbRaw, float[,] mask, int t)
+    private static float[][] RelPosSelfAttention(NemotronAsrWeights w, NemotronAsrConformerLayer l, float[][] xRows, float[][] posEmbRaw, Func<int, (int From, int To)> keys, int t)
     {
         int hidden = w.HiddenDim;
         int heads = w.NumHeads;
         int headDim = w.HeadDim;
-        float scale = 1f / MathF.Sqrt(headDim);
-
-        var q = new float[t][];
-        var k = new float[t][];
-        var v = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            q[i] = Linear(xRows[i], l.AttnQWeight, null, hidden, hidden);
-            k[i] = Linear(xRows[i], l.AttnKWeight, null, hidden, hidden);
-            v[i] = Linear(xRows[i], l.AttnVWeight, null, hidden, hidden);
-        }
-
-        int posLen = posEmbRaw.Length; // 2t-1
-        var pProj = new float[posLen][];
-        for (int p = 0; p < posLen; p++)
-            pProj[p] = Linear(posEmbRaw[p], l.AttnPosWeight, null, hidden, hidden);
-
-        var context = new float[t][];
-        for (int i = 0; i < t; i++) context[i] = new float[hidden];
-
-        var scoresRow = new float[t];
-        for (int h = 0; h < heads; h++)
-        {
-            int hBase = h * headDim;
-            for (int i = 0; i < t; i++)
-            {
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < t; j++)
-                {
-                    if (mask[i, j] < 0f) { scoresRow[j] = float.NegativeInfinity; continue; }
-                    float ac = 0f;
-                    for (int d = 0; d < headDim; d++)
-                        ac += (q[i][hBase + d] + l.AttnPosBiasU[d + h * headDim]) * k[j][hBase + d];
-
-                    int pIdx = (t - 1) - i + j; // relative_shift, direct index form
-                    float bd = 0f;
-                    for (int d = 0; d < headDim; d++)
-                        bd += (q[i][hBase + d] + l.AttnPosBiasV[d + h * headDim]) * pProj[pIdx][hBase + d];
-
-                    float s = (ac + bd) * scale;
-                    scoresRow[j] = s;
-                    if (s > maxScore) maxScore = s;
-                }
-                float sum = 0f;
-                for (int j = 0; j < t; j++)
-                {
-                    if (float.IsNegativeInfinity(scoresRow[j])) { scoresRow[j] = 0f; continue; }
-                    scoresRow[j] = MathF.Exp(scoresRow[j] - maxScore);
-                    sum += scoresRow[j];
-                }
-                float invSum = sum > 0f ? 1f / sum : 0f;
-                for (int d = 0; d < headDim; d++)
-                {
-                    float acc = 0f;
-                    for (int j = 0; j < t; j++) acc += scoresRow[j] * invSum * v[j][hBase + d];
-                    context[i][hBase + d] = acc;
-                }
-            }
-        }
-
-        var output = new float[t][];
-        for (int i = 0; i < t; i++)
-            output[i] = Linear(context[i], l.AttnOutWeight, null, hidden, hidden);
-        return output;
+        var q = DenseKernels.LinearBatchedRows(xRows, l.AttnQWeight, null, hidden, hidden);
+        var k = DenseKernels.LinearBatchedRows(xRows, l.AttnKWeight, null, hidden, hidden);
+        var v = DenseKernels.LinearBatchedRows(xRows, l.AttnVWeight, null, hidden, hidden);
+        var positions = DenseKernels.LinearBatchedRows(posEmbRaw, l.AttnPosWeight, null, hidden, hidden);
+        var context = ConformerKernels.RelPosAttention(q, k, v, positions, l.AttnPosBiasU, l.AttnPosBiasV, heads, headDim, keys);
+        return DenseKernels.LinearBatchedRows(context, l.AttnOutWeight, null, hidden, hidden);
     }
 
     private static float[][] ConvModule(NemotronAsrWeights w, NemotronAsrConformerLayer l, float[][] xRows, int t)
     {
         int hidden = w.HiddenDim;
-        var glu = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var pw1 = Linear(xRows[i], l.ConvPw1Weight, null, hidden, 2 * hidden);
-            var g = new float[hidden];
-            for (int c = 0; c < hidden; c++)
-                g[c] = pw1[c] * Sigmoid(pw1[hidden + c]);
-            glu[i] = g;
-        }
-
-        // Causal depthwise conv1d over time, kernel=w.ConvKernel, left-pad only (kernel-1).
-        int k = w.ConvKernel;
-        var conv = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var row = new float[hidden];
-            for (int c = 0; c < hidden; c++)
-            {
-                float sum = l.ConvDwBias?[c] ?? 0f;
-                for (int kk = 0; kk < k; kk++)
-                {
-                    int srcT = i - (k - 1) + kk;
-                    if (srcT < 0) continue;
-                    sum += l.ConvDwWeight[c * k + kk] * glu[srcT][c];
-                }
-                row[c] = sum;
-            }
-            conv[i] = row;
-        }
+        var glu = ConformerKernels.Glu(DenseKernels.LinearBatchedRows(xRows, l.ConvPw1Weight, null, hidden, 2 * hidden));
+        // Causal: all the padding is on the left.
+        var conv = ConformerKernels.DepthwiseRows(glu, l.ConvDwWeight, l.ConvDwBias, w.ConvKernel, pad: w.ConvKernel - 1);
 
         var normed = LayerNormRows(conv, hidden, l.ConvNormWeight, l.ConvNormBias);
-        for (int i = 0; i < t; i++) SiluInPlace(normed[i]);
-
-        var output = new float[t][];
-        for (int i = 0; i < t; i++)
-            output[i] = Linear(normed[i], l.ConvPw2Weight, null, hidden, hidden);
-        return output;
+        Parallel.ForEach(normed, SiluInPlace);
+        return DenseKernels.LinearBatchedRows(normed, l.ConvPw2Weight, null, hidden, hidden);
     }
 
-    /// <summary>Real chunked attention mask, transcribed directly from
-    /// `asr_helpers.cpp`'s `fill_asr_chunked_attention_bias`: chunks of size
-    /// `rightContext+1`; query chunk may attend to key chunk iff
-    /// `0 &lt;= qChunk-kChunk &lt;= leftContext/chunk`. Returns 0f (allowed) or -1 (masked) per
-    /// [query,key] pair (sentinel, not the reference's literal -1e9 -- consumed as a hard mask
-    /// here rather than an additive softmax bias).</summary>
-    private static float[,] ChunkedAttentionMask(int frames, int validFrames, int leftContext, int rightContext)
+    /// <summary>
+    /// The keys a query may attend to, as in `asr_helpers.cpp`'s `fill_asr_chunked_attention_bias`: chunks of `rightContext + 1` frames; a query
+    /// sees its own chunk and `leftContext / chunk` chunks before it.
+    /// </summary>
+    private static Func<int, (int From, int To)> VisibleKeys(int frames, int leftContext, int rightContext)
     {
-        var mask = new float[frames, frames];
-        int chunk = rightContext + 1;
-        int leftChunks = leftContext >= 0 ? leftContext / chunk : int.MaxValue;
-        for (int q = 0; q < frames; q++)
-        {
-            for (int kk = 0; kk < frames; kk++) mask[q, kk] = -1f;
-            int qChunk = q / chunk;
-            for (int kk = 0; kk < validFrames; kk++)
-            {
-                int kChunk = kk / chunk;
-                int diff = qChunk - kChunk;
-                if (diff >= 0 && diff <= leftChunks) mask[q, kk] = 0f;
-            }
-        }
-        return mask;
+        int chunk = rightContext + 1, leftChunks = leftContext / chunk;
+        return query => (Math.Max(0, query / chunk - leftChunks) * chunk, Math.Min(frames, (query / chunk + 1) * chunk));
     }
 
     /// <summary>Real relative positional encoding table, matching `make_relative_positional_encoding`
@@ -267,20 +150,7 @@ public static class NemotronAsrConformerEncoder
     private static float[][] LayerNormRows(float[][] xRows, int dim, float[] weight, float[] bias)
     {
         var output = new float[xRows.Length][];
-        for (int i = 0; i < xRows.Length; i++)
-        {
-            var row = xRows[i];
-            double mean = 0;
-            for (int c = 0; c < dim; c++) mean += row[c];
-            mean /= dim;
-            double variance = 0;
-            for (int c = 0; c < dim; c++) { double d = row[c] - mean; variance += d * d; }
-            variance /= dim;
-            float invStd = (float)(1.0 / Math.Sqrt(variance + NemotronAsrWeights.LayerNormEps));
-            var outRow = new float[dim];
-            for (int c = 0; c < dim; c++) outRow[c] = (float)((row[c] - mean) * invStd) * weight[c] + bias[c];
-            output[i] = outRow;
-        }
+        Parallel.For(0, xRows.Length, i => output[i] = DenseKernels.LayerNorm(xRows[i], weight, bias, NemotronAsrWeights.LayerNormEps));
         return output;
     }
 
@@ -308,21 +178,5 @@ public static class NemotronAsrConformerEncoder
         return output;
     }
 
-    private static void SiluInPlace(float[] x)
-    {
-        for (int i = 0; i < x.Length; i++) x[i] = x[i] / (1f + MathF.Exp(-x[i]));
-    }
-
-    private static float Sigmoid(float x) => 1f / (1f + MathF.Exp(-x));
-
-    private static void ReluInPlace(float[] x)
-    {
-        for (int i = 0; i < x.Length; i++) if (x[i] < 0f) x[i] = 0f;
-    }
-
-    // Perf-sweep horizontal pass (docs/4-performance/perf-sweep-plan.md): was a naive O(outDim*inDim) scalar
-    // loop, same anti-pattern found and fixed in Voxtral -- delegates to the shared SIMD/parallel
-    // helper (OpenTail.Stingray.Audio.Primitives.DenseKernels).
-    private static float[] Linear(float[] input, float[] weight, float[]? bias, int inDim, int outDim) =>
-        OpenTail.Stingray.Audio.Primitives.DenseKernels.Linear(input, weight, bias, inDim, outDim);
+    private static void SiluInPlace(float[] x) => DenseKernels.SiluInPlace(x);
 }

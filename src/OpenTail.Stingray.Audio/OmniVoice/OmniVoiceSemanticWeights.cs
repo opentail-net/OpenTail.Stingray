@@ -128,7 +128,7 @@ public sealed class OmniVoiceSemanticWeights
 
 /// <summary>One post-LayerNorm HuBERT/Wav2Vec2 transformer block -- identical shape to
 /// <see cref="Rvc.RvcHubertLayerWeights"/>.</summary>
-public sealed class OmniVoiceSemanticLayerWeights
+public sealed class OmniVoiceSemanticLayerWeights : Primitives.IHubertLayerWeights
 {
     public float[] AttnQWeight { get; }
     public float[] AttnQBias { get; }

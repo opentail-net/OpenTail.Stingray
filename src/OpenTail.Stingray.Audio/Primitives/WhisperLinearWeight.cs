@@ -48,6 +48,16 @@ public sealed class WhisperLinearWeight
     /// </summary>
     public unsafe void MatVecBatched(ReadOnlySpan<float> input, int seqLen, Span<float> output)
     {
+        // The encoder's 1,500 rows are worth unpacking the weights for, a block at a time.
+        if (seqLen >= 24 && PackedSgemmF32.IsSupported)
+        {
+            if (_f32 is not null) { DenseKernels.LinearBatchedNoBias(input, _f32, output, seqLen, _inDim, _outDim); return; }
+            fixed (float* pIn = input, pOut = output)
+            fixed (short* pW = _f16Bits)
+                PackedSgemmF32.GemmQuant(pOut, pIn, (byte*)pW, DType.Float16, seqLen, _outDim, _inDim);
+            return;
+        }
+
         if (_f16Bits is { } f16)
         {
             fixed (float* pIn = input, pOut = output)

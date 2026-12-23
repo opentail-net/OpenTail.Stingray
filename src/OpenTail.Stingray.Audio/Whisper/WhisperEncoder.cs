@@ -169,89 +169,30 @@ public sealed class WhisperEncoder
     /// </summary>
     private void ApplyConv1DReal(ReadOnlySpan<float> input, int inChannels, int outFrames, Span<float> output, int stride, float[] weight, float[] bias)
     {
-        float[] inCopy = input.ToArray();
-        float[] outCopy = new float[_dModel * outFrames];
-        int inFrames = inChannels > 0 ? inCopy.Length / inChannels : outFrames;
-
+        int inFrames = input.Length / inChannels;
+        float[] result;
         if (stride == 1)
         {
-            // Scale-and-shift-add vectorization (same as ChatterboxCfmDecoder.cs/
-            // ChatterboxVocoder.cs/KokoroDecoder.cs -- see those for the full rationale): for a
-            // fixed (oc,ic,k), `out[t] += w*input[t+shift]` over the valid t range is a single
-            // TensorPrimitives.MultiplyAdd over a contiguous span. Only valid when stride==1
-            // (output position t maps directly to a shifted input position); the stride==2 conv
-            // below maps output t to input 2t+k, a strided gather that doesn't reduce to a
-            // contiguous-span op the same way, so it keeps the original per-element loop --
-            // called only once per transcription each, so this is a smaller win than Kokoro/
-            // Chatterbox's per-layer resblock convs, but still real for longer audio.
-            Parallel.For(0, _dModel, oc =>
-            {
-                var outRow = outCopy.AsSpan(oc * outFrames, outFrames);
-                outRow.Fill(bias[oc]);
-                int wOcOff = oc * inChannels * 3;
-                for (int ic = 0; ic < inChannels; ic++)
-                {
-                    var inRow = inCopy.AsSpan(ic * inFrames, inFrames);
-                    int wIcOff = wOcOff + ic * 3;
-                    for (int k = -1; k <= 1; k++)
-                        AxpyShifted(inRow, weight[wIcOff + (k + 1)], outRow, k, outFrames);
-                }
-                for (int t = 0; t < outFrames; t++) outRow[t] = Gelu(outRow[t]);
-            });
+            result = HifiGanKernels.Conv1dPadded(input[..(inChannels * inFrames)].ToArray(), inChannels, inFrames, weight, bias, _dModel, kernel: 3, dilation: 1, pad: 1);
         }
         else
         {
-            // Strided case (output t maps to input t*stride+k, a strided gather rather than a
-            // contiguous shift): the per-element branch is replaced by an analytically-computed
-            // valid-t range (same idea as AxpyShifted), then the strided read is gathered into a
-            // small contiguous scratch buffer so the actual weight-multiply-accumulate can still
-            // be a single vectorized TensorPrimitives.MultiplyAdd instead of one branchy multiply
-            // per element. The gather itself is still a scalar strided copy (no SIMD gather
-            Parallel.For(0, _dModel, oc =>
+            // Output t reads inputs t * stride - 1, + 0 and + 1. Laid out as three channels of their own, they make this a convolution of one tap,
+            // and the weight's order [out, in, 3] is already the order of those channels.
+            var taps = new float[inChannels * 3 * outFrames];
+            for (int row = 0; row < inChannels * 3; row++)
             {
-                var outRow = outCopy.AsSpan(oc * outFrames, outFrames);
-                outRow.Fill(bias[oc]);
-                int wOcOff = oc * inChannels * 3;
-                Span<float> gathered = outFrames <= 2048 ? stackalloc float[outFrames] : new float[outFrames];
-                for (int ic = 0; ic < inChannels; ic++)
-                {
-                    var inRow = inCopy.AsSpan(ic * inFrames, inFrames);
-                    int wIcOff = wOcOff + ic * 3;
-                    for (int k = -1; k <= 1; k++)
-                    {
-                        // Valid t range for src = t*stride+k in [0, inFrames):
-                        //   t >= ceil(-k/stride), t <= floor((inFrames-1-k)/stride)
-                        int tStart = Math.Max(0, (int)Math.Ceiling(-k / (double)stride));
-                        int tEndExclusive = Math.Min(outFrames, (int)Math.Floor((inFrames - 1 - k) / (double)stride) + 1);
-                        int count = tEndExclusive - tStart;
-                        if (count <= 0) continue;
-
-                        for (int i = 0; i < count; i++)
-                            gathered[i] = inRow[(tStart + i) * stride + k];
-
-                        var gatheredSlice = gathered.Slice(0, count);
-                        var outSlice = outRow.Slice(tStart, count);
-                        TensorPrimitives.MultiplyAdd(gatheredSlice, weight[wIcOff + (k + 1)], outSlice, outSlice);
-                    }
-                }
-                for (int t = 0; t < outFrames; t++) outRow[t] = Gelu(outRow[t]);
-            });
+                var from = input.Slice(row / 3 * inFrames, inFrames);
+                for (int t = 0, src = row % 3 - 1; t < outFrames; t++, src += stride)
+                    if ((uint)src < (uint)inFrames) taps[row * outFrames + t] = from[src];
+            }
+            result = HifiGanKernels.Conv1dPadded(taps, inChannels * 3, outFrames, weight, bias, _dModel, kernel: 1, dilation: 1, pad: 0);
         }
-
-        outCopy.CopyTo(output);
-    }
-
-    /// <summary>output[t] += scale * input[t + shift] for every t where t+shift is in [0, input.Length).</summary>
-    private static void AxpyShifted(ReadOnlySpan<float> input, float scale, Span<float> output, int shift, int outLen)
-    {
-        int inLen = input.Length;
-        int start = Math.Max(0, -shift);
-        int end = Math.Min(outLen, inLen - shift);
-        int len = end - start;
-        if (len <= 0) return;
-        var inSlice = input.Slice(start + shift, len);
-        var outSlice = output.Slice(start, len);
-        TensorPrimitives.MultiplyAdd(inSlice, scale, outSlice, outSlice);
+        unsafe
+        {
+            fixed (float* p = result) SimdKernels.GeluInPlace(p, _dModel * outFrames);
+        }
+        result.AsSpan(0, _dModel * outFrames).CopyTo(output);
     }
 
     /// <summary>
@@ -277,7 +218,6 @@ public sealed class WhisperEncoder
     private void ComputeMultiHeadSelfAttentionReal(ReadOnlySpan<float> input, int seqLen, int dModel, int nHeads, WhisperEncoderLayerWeights lw, Span<float> output)
     {
         int headDim = dModel / nHeads;
-        float scale = 1.0f / MathF.Sqrt(headDim);
 
         Span<float> q = (seqLen * dModel <= _workQ.Length) ? _workQ.AsSpan(0, seqLen * dModel) : new float[seqLen * dModel];
         Span<float> k = (seqLen * dModel <= _workK.Length) ? _workK.AsSpan(0, seqLen * dModel) : new float[seqLen * dModel];
@@ -288,92 +228,7 @@ public sealed class WhisperEncoder
         LinearReal(input, seqLen, lw.KeyWeight, null, dModel, k);
         LinearReal(input, seqLen, lw.ValueWeight, lw.ValueBias, dModel, v);
 
-        int chunksPerHead = 4;
-        int chunkSize = (seqLen + chunksPerHead - 1) / chunksPerHead;
-        int actualChunksPerHead = (seqLen + chunkSize - 1) / chunkSize;
-        int totalWorkItems = nHeads * actualChunksPerHead;
-
-        float[] qArr = _workQ;
-        float[] kArr = _workK;
-        float[] vArr = _workV;
-        float[] attnArr = _workAttnRaw;
-
-        Parallel.For(0, totalWorkItems, w =>
-        {
-            int h = w / actualChunksPerHead;
-            int chunk = w % actualChunksPerHead;
-            int headOff = h * headDim;
-            int qStart = chunk * chunkSize;
-            int qEnd = Math.Min(qStart + chunkSize, seqLen);
-
-            Span<float> scores0 = seqLen <= 2048 ? stackalloc float[seqLen] : new float[seqLen];
-            Span<float> scores1 = seqLen <= 2048 ? stackalloc float[seqLen] : new float[seqLen];
-            Span<float> scores2 = seqLen <= 2048 ? stackalloc float[seqLen] : new float[seqLen];
-            Span<float> scores3 = seqLen <= 2048 ? stackalloc float[seqLen] : new float[seqLen];
-
-            int i = qStart;
-            for (; i <= qEnd - 4; i += 4)
-            {
-                var q0 = qArr.AsSpan((i + 0) * dModel + headOff, headDim);
-                var q1 = qArr.AsSpan((i + 1) * dModel + headOff, headDim);
-                var q2 = qArr.AsSpan((i + 2) * dModel + headOff, headDim);
-                var q3 = qArr.AsSpan((i + 3) * dModel + headOff, headDim);
-
-                for (int j = 0; j < seqLen; j++)
-                {
-                    var keySpan = kArr.AsSpan(j * dModel + headOff, headDim);
-                    scores0[j] = TensorPrimitives.Dot(q0, keySpan) * scale;
-                    scores1[j] = TensorPrimitives.Dot(q1, keySpan) * scale;
-                    scores2[j] = TensorPrimitives.Dot(q2, keySpan) * scale;
-                    scores3[j] = TensorPrimitives.Dot(q3, keySpan) * scale;
-                }
-
-                TensorPrimitives.SoftMax(scores0.Slice(0, seqLen), scores0.Slice(0, seqLen));
-                TensorPrimitives.SoftMax(scores1.Slice(0, seqLen), scores1.Slice(0, seqLen));
-                TensorPrimitives.SoftMax(scores2.Slice(0, seqLen), scores2.Slice(0, seqLen));
-                TensorPrimitives.SoftMax(scores3.Slice(0, seqLen), scores3.Slice(0, seqLen));
-
-                var weighted0 = attnArr.AsSpan((i + 0) * dModel + headOff, headDim);
-                var weighted1 = attnArr.AsSpan((i + 1) * dModel + headOff, headDim);
-                var weighted2 = attnArr.AsSpan((i + 2) * dModel + headOff, headDim);
-                var weighted3 = attnArr.AsSpan((i + 3) * dModel + headOff, headDim);
-                weighted0.Clear();
-                weighted1.Clear();
-                weighted2.Clear();
-                weighted3.Clear();
-
-                for (int j = 0; j < seqLen; j++)
-                {
-                    var vRow = vArr.AsSpan(j * dModel + headOff, headDim);
-                    float s0 = scores0[j], s1 = scores1[j], s2 = scores2[j], s3 = scores3[j];
-                    TensorPrimitives.MultiplyAdd(vRow, s0, weighted0, weighted0);
-                    TensorPrimitives.MultiplyAdd(vRow, s1, weighted1, weighted1);
-                    TensorPrimitives.MultiplyAdd(vRow, s2, weighted2, weighted2);
-                    TensorPrimitives.MultiplyAdd(vRow, s3, weighted3, weighted3);
-                }
-            }
-
-            for (; i < qEnd; i++)
-            {
-                var querySpan = qArr.AsSpan(i * dModel + headOff, headDim);
-                for (int j = 0; j < seqLen; j++)
-                {
-                    var keySpan = kArr.AsSpan(j * dModel + headOff, headDim);
-                    scores0[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
-                }
-
-                TensorPrimitives.SoftMax(scores0.Slice(0, seqLen), scores0.Slice(0, seqLen));
-
-                var weighted = attnArr.AsSpan(i * dModel + headOff, headDim);
-                weighted.Clear();
-                for (int j = 0; j < seqLen; j++)
-                {
-                    var vRow = vArr.AsSpan(j * dModel + headOff, headDim);
-                    TensorPrimitives.MultiplyAdd(vRow, scores0[j], weighted, weighted);
-                }
-            }
-        });
-
+        PackedAttention.Run(q, k, v, attnRaw, seqLen, seqLen, nHeads, headDim);
         LinearReal(attnRaw, seqLen, lw.OutWeight, lw.OutBias, dModel, output);
     }
 

@@ -53,15 +53,15 @@ public static class ParakeetConformerEncoder
 
         // mel input as a 1-channel image: IDX(0,h=t,w=f) = t*nMels + f -- already matches mel's
         // frame-major [T,NMels] layout directly (cin=1 collapses the channel term to zero).
-        var stage0 = Conv2dFull(mel, cin: 1, hin: tMel, win: nMels, w.PreConv0Weight, w.PreConv0Bias, c, k: 3, stride: 2, pad: 1, out int h1, out int w1);
+        var stage0 = ConformerKernels.Conv2d(mel, 1, tMel, nMels, w.PreConv0Weight, w.PreConv0Bias, c, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int h1, out int w1);
         ReluInPlace(stage0);
 
-        var stage1dw = Conv2dDepthwise(stage0, c, h1, w1, w.PreConv2Weight, w.PreConv2Bias, k: 3, stride: 2, pad: 1, out int h2, out int w2);
-        var stage1 = Conv2dPointwise(stage1dw, c, h2, w2, w.PreConv3Weight, w.PreConv3Bias, c);
+        var stage1dw = ConformerKernels.DepthwiseConv2d(stage0, c, h1, w1, w.PreConv2Weight, w.PreConv2Bias, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int h2, out int w2);
+        var stage1 = Pointwise(stage1dw, c, h2 * w2, w.PreConv3Weight, w.PreConv3Bias);
         ReluInPlace(stage1);
 
-        var stage2dw = Conv2dDepthwise(stage1, c, h2, w2, w.PreConv5Weight, w.PreConv5Bias, k: 3, stride: 2, pad: 1, out int h3, out int w3);
-        var stage2 = Conv2dPointwise(stage2dw, c, h3, w3, w.PreConv6Weight, w.PreConv6Bias, c);
+        var stage2dw = ConformerKernels.DepthwiseConv2d(stage1, c, h2, w2, w.PreConv5Weight, w.PreConv5Bias, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int h3, out int w3);
+        var stage2 = Pointwise(stage2dw, c, h3 * w3, w.PreConv6Weight, w.PreConv6Bias);
         ReluInPlace(stage2);
 
         // permute(0,2,1,3) + flatten: feature[k] = channel*W3 + freq_w (channel-major).
@@ -81,95 +81,9 @@ public static class ParakeetConformerEncoder
         return (output, h3);
     }
 
-    private static float[] Conv2dFull(float[] input, int cin, int hin, int win, float[] weight, float[] bias, int cout, int k, int stride, int pad, out int hout, out int wout)
-    {
-        hout = (hin + 2 * pad - k) / stride + 1;
-        wout = (win + 2 * pad - k) / stride + 1;
-        var output = new float[cout * hout * wout];
-        for (int co = 0; co < cout; co++)
-        {
-            for (int ho = 0; ho < hout; ho++)
-            {
-                for (int wo = 0; wo < wout; wo++)
-                {
-                    float sum = bias[co];
-                    for (int ci = 0; ci < cin; ci++)
-                    {
-                        for (int kh = 0; kh < k; kh++)
-                        {
-                            int hi = ho * stride - pad + kh;
-                            if (hi < 0 || hi >= hin) continue;
-                            for (int kw = 0; kw < k; kw++)
-                            {
-                                int wi = wo * stride - pad + kw;
-                                if (wi < 0 || wi >= win) continue;
-                                float wt = weight[kw + kh * k + ci * k * k + co * k * k * cin];
-                                sum += wt * input[ci * hin * win + hi * win + wi];
-                            }
-                        }
-                    }
-                    output[co * hout * wout + ho * wout + wo] = sum;
-                }
-            }
-        }
-        return output;
-    }
-
-    /// <summary>Depthwise conv2d: groups == channels, each output channel uses only its matching input channel.</summary>
-    private static float[] Conv2dDepthwise(float[] input, int channels, int hin, int win, float[] weight, float[] bias, int k, int stride, int pad, out int hout, out int wout)
-    {
-        int houtLocal = (hin + 2 * pad - k) / stride + 1;
-        int woutLocal = (win + 2 * pad - k) / stride + 1;
-        hout = houtLocal;
-        wout = woutLocal;
-        var output = new float[channels * houtLocal * woutLocal];
-        Parallel.For(0, channels, c =>
-        {
-            for (int ho = 0; ho < houtLocal; ho++)
-            {
-                for (int wo = 0; wo < woutLocal; wo++)
-                {
-                    float sum = bias[c];
-                    for (int kh = 0; kh < k; kh++)
-                    {
-                        int hi = ho * stride - pad + kh;
-                        if (hi < 0 || hi >= hin) continue;
-                        for (int kw = 0; kw < k; kw++)
-                        {
-                            int wi = wo * stride - pad + kw;
-                            if (wi < 0 || wi >= win) continue;
-                            float wt = weight[kw + kh * k + c * k * k];
-                            sum += wt * input[c * hin * win + hi * win + wi];
-                        }
-                    }
-                    output[c * houtLocal * woutLocal + ho * woutLocal + wo] = sum;
-                }
-            }
-        });
-        return output;
-    }
-
-    /// <summary>Pointwise (1x1, stride 1, no padding) full conv2d, i.e. a per-pixel Linear across channels.</summary>
-    private static float[] Conv2dPointwise(float[] input, int cin, int h, int w, float[] weight, float[] bias, int cout)
-    {
-        var output = new float[cout * h * w];
-        Parallel.For(0, cout, co =>
-        {
-            float b = bias[co];
-            int wBase = co * cin;
-            for (int hp = 0; hp < h; hp++)
-            {
-                for (int wp = 0; wp < w; wp++)
-                {
-                    float sum = b;
-                    for (int ci = 0; ci < cin; ci++)
-                        sum += weight[wBase + ci] * input[ci * h * w + hp * w + wp];
-                    output[co * h * w + hp * w + wp] = sum;
-                }
-            }
-        });
-        return output;
-    }
+    /// <summary>1x1 convolution: every place of the image is one time step.</summary>
+    private static float[] Pointwise(float[] x, int channels, int size, float[] weight, float[] bias) =>
+        HifiGanKernels.Conv1dPadded(x, channels, size, weight, bias, channels, kernel: 1, dilation: 1, pad: 0);
 
     private static void ReluInPlace(float[] x)
     {
@@ -263,7 +177,6 @@ public static class ParakeetConformerEncoder
         int dim = w.HiddenDim;
         int heads = w.NumHeads;
         int headDim = w.HeadDim;
-        float scale = 1f / MathF.Sqrt(headDim);
 
         // Q/K/V projection: T independent dim x dim matmuls -- parallelize across frames.
         var normed = new float[t][];
@@ -274,62 +187,9 @@ public static class ParakeetConformerEncoder
 
         // Rel-pos projection: 2T-1 independent dim x dim matmuls, same per-layer cost class as
         // Q/K/V above -- also worth parallelizing rather than leaving serial.
-        int posLen = posEnc.Length; // 2T-1
         var r = Batched(posEnc, l.AttnPos);
 
-        var output = new float[t][];
-        for (int i = 0; i < t; i++) output[i] = new float[dim];
-
-        for (int h = 0; h < heads; h++)
-        {
-            int off = h * headDim;
-            var qu = new float[t][];
-            var qv = new float[t][];
-            for (int i = 0; i < t; i++)
-            {
-                var u = new float[headDim];
-                var vv = new float[headDim];
-                for (int d = 0; d < headDim; d++)
-                {
-                    u[d] = q[i][off + d] + l.AttnPosBiasU[h * headDim + d];
-                    vv[d] = q[i][off + d] + l.AttnPosBiasV[h * headDim + d];
-                }
-                qu[i] = u;
-                qv[i] = vv;
-            }
-
-            System.Threading.Tasks.Parallel.For(0, t, qi =>
-            {
-                var scores = new float[t];
-                unsafe
-                {
-                    fixed (float* up = qu[qi], vp = qv[qi])
-                    {
-                        for (int ki = 0; ki < t; ki++)
-                        {
-                            fixed (float* kp = k[ki])
-                            {
-                                float ac = SimdKernels.DotF32(up, kp + off, headDim);
-                                int relIdx = (t - 1) + ki - qi;
-                                fixed (float* rp = r[relIdx])
-                                {
-                                    float bd = SimdKernels.DotF32(vp, rp + off, headDim);
-                                    scores[ki] = (ac + bd) * scale;
-                                }
-                            }
-                        }
-                    }
-                }
-                SoftmaxInPlace(scores);
-                var outSpan = output[qi].AsSpan(off, headDim);
-                for (int ki = 0; ki < t; ki++)
-                {
-                    var vRow = v[ki].AsSpan(off, headDim);
-                    System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(vRow, scores[ki], outSpan, outSpan);
-                }
-            });
-        }
-
+        var output = ConformerKernels.RelPosAttention(q, k, v, r, l.AttnPosBiasU, l.AttnPosBiasV, heads, headDim);
         return Batched(output, l.AttnOut);
     }
 
@@ -344,39 +204,8 @@ public static class ParakeetConformerEncoder
         var normedConv = new float[t][];
         System.Threading.Tasks.Parallel.For(0, t, i => normedConv[i] = LayerNorm(x[i], l.NormConvWeight, l.NormConvBias));
         var pw1All = Batched(normedConv, l.ConvPw1);
-        var glu = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
-        {
-            var pw1 = pw1All[i];
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++)
-            {
-                float a = pw1[d];
-                float b = pw1[dim + d];
-                row[d] = a * (1f / (1f + MathF.Exp(-b)));
-            }
-            glu[i] = row;
-        });
-
-        // Depthwise conv1d: O(t*dim*kernel), no matmul -- cheap per frame, but still
-        // embarrassingly parallel across output frames.
-        var dwOut = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, ti =>
-        {
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++)
-            {
-                float sum = l.ConvDwBias[d];
-                for (int kk = 0; kk < kernel; kk++)
-                {
-                    int srcT = ti - pad + kk;
-                    if (srcT < 0 || srcT >= t) continue;
-                    sum += l.ConvDwWeight[d * kernel + kk] * glu[srcT][d];
-                }
-                row[d] = sum;
-            }
-            dwOut[ti] = row;
-        });
+        var glu = ConformerKernels.Glu(pw1All);
+        var dwOut = ConformerKernels.DepthwiseRows(glu, l.ConvDwWeight, l.ConvDwBias, kernel, pad);
 
         // pw2 (dim -> dim matmul, T independent frames).
         System.Threading.Tasks.Parallel.For(0, t, i => SiluInPlace(dwOut[i]));
@@ -384,11 +213,6 @@ public static class ParakeetConformerEncoder
     }
 
     private static void SiluInPlace(float[] x) => DenseKernels.SiluInPlace(x);
-
-    private static void SoftmaxInPlace(float[] scores) => DenseKernels.SoftmaxInPlace(scores);
-
-    private static float[] Linear(float[] input, float[] weight, float[]? bias, int inDim, int outDim) =>
-        DenseKernels.Linear(input, weight, bias, inDim, outDim);
 
     /// <summary>All frames through one packed linear as a single batched SGEMM.</summary>
     private static float[][] Batched(float[][] rows, ParakeetLinear linear)
@@ -402,9 +226,6 @@ public static class ParakeetConformerEncoder
         for (int r = 0; r < m; r++) output[r] = y.AsSpan(r * outDim, outDim).ToArray();
         return output;
     }
-
-    private static float[] LinearNoBias(float[] input, float[] weight, int inDim, int outDim) =>
-        DenseKernels.LinearNoBias(input, weight, inDim, outDim);
 
     private static float[] LayerNorm(float[] x, float[] weight, float[] bias) =>
         DenseKernels.LayerNorm(x, weight, bias, ParakeetWeights.LayerNormEps);

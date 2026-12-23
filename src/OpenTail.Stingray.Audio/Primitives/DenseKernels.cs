@@ -93,6 +93,43 @@ public static class DenseKernels
         return output;
     }
 
+    /// <summary>LayerNorm of every row, into new rows.</summary>
+    public static float[][] LayerNormRows(float[][] rows, float[] weight, float[] bias, float eps = 1e-5f)
+    {
+        var output = new float[rows.Length][];
+        Parallel.For(0, rows.Length, r => output[r] = LayerNorm(rows[r], weight, bias, eps));
+        return output;
+    }
+
+    /// <summary>Full multi-head attention over rows of heads * headDim values (<see cref="PackedAttention"/>), before the output projection.</summary>
+    public static float[][] AttentionRows(float[][] q, float[][] k, float[][] v, int heads)
+    {
+        int t = q.Length, keys = k.Length, dim = q[0].Length;
+        var output = new float[t * dim];
+        PackedAttention.Run(Flat(q), Flat(k), Flat(v), output, t, keys, heads, dim / heads);
+        var rows = new float[t][];
+        for (int r = 0; r < t; r++) rows[r] = output.AsSpan(r * dim, dim).ToArray();
+        return rows;
+
+        float[] Flat(float[][] source)
+        {
+            var flat = new float[source.Length * dim];
+            for (int r = 0; r < source.Length; r++) source[r].AsSpan(0, dim).CopyTo(flat.AsSpan(r * dim));
+            return flat;
+        }
+    }
+
+    /// <summary>The transformer feed-forward step on rows: x + second(relu(first(normed))).</summary>
+    public static float[][] ReluFeedForwardRows(float[][] x, float[][] normed, float[] weight1, float[] bias1, float[] weight2, float[] bias2)
+    {
+        int dim = x[0].Length, wide = bias1.Length;
+        var h = LinearBatchedRows(normed, weight1, bias1, dim, wide);
+        foreach (var row in h) TensorPrimitives.Max(row, 0f, row);
+        var output = LinearBatchedRows(h, weight2, bias2, wide, dim);
+        for (int r = 0; r < output.Length; r++) TensorPrimitives.Add(output[r], x[r], output[r]);
+        return output;
+    }
+
     // Packed panel copy of each weight array (shape fixed by its first use), freed with the array.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<float[], PackedLinearF32> s_packedWeights = new();
 

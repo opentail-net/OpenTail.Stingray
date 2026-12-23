@@ -2,18 +2,18 @@
 namespace OpenTail.Stingray.Audio.OmniVoice;
 
 /// <summary>
-/// Real HuBERT-base (Wav2Vec2-family) semantic encoder forward pass for OmniVoice --
-/// architecturally IDENTICAL to <see cref="Rvc.RvcHubertEncoder"/> (confirmed via a real
-/// hyperparameter and tensor-name match, see <see cref="OmniVoiceSemanticWeights"/>'s doc
-/// comment), duplicated rather than shared because the two live in different weight-source
-/// classes (packed GGUF vs safetensors) -- a candidate for consolidation in a later DRY pass once
-/// this port is complete, per this project's standard porting sequence, not before.
+/// Real HuBERT-base (Wav2Vec2-family) semantic encoder forward pass for OmniVoice, the same network as <see cref="Rvc.RvcHubertEncoder"/>
+/// with weights from another source; the transformer is shared (<see cref="HubertKernels"/>).
 /// </summary>
 public static class OmniVoiceSemanticEncoder
 {
     /// <summary>Runs the encoder on a 16kHz mono waveform. Returns frame-major [numFrames, 768]
     /// hidden states after all 12 layers.</summary>
-    public static float[][] Forward(OmniVoiceSemanticWeights w, ReadOnlySpan<float> waveform16k)
+    public static float[][] Forward(OmniVoiceSemanticWeights w, ReadOnlySpan<float> waveform16k) =>
+        HubertKernels.Transformer(Embed(w, waveform16k), w.Layers, OmniVoiceSemanticWeights.HiddenDim, OmniVoiceSemanticWeights.NumHeads);
+
+    /// <summary>The convolutions, the projection and the positional convolution: what the first layer reads.</summary>
+    private static float[][] Embed(OmniVoiceSemanticWeights w, ReadOnlySpan<float> waveform16k)
     {
         float[][] x = ToFrames1Channel(waveform16k);
         int channels = 1;
@@ -27,11 +27,8 @@ public static class OmniVoiceSemanticEncoder
         }
 
         int t = x.Length;
-        for (int i = 0; i < t; i++)
-            x[i] = LayerNorm(x[i], w.FeatureProjLayerNormWeight, w.FeatureProjLayerNormBias);
-        var hidden = new float[t][];
-        for (int i = 0; i < t; i++)
-            hidden[i] = LinearBias(x[i], w.FeatureProjWeight, w.FeatureProjBias, inDim: 512, outDim: OmniVoiceSemanticWeights.HiddenDim);
+        Parallel.For(0, t, i => x[i] = DenseKernels.LayerNorm(x[i], w.FeatureProjLayerNormWeight, w.FeatureProjLayerNormBias));
+        var hidden = DenseKernels.LinearBatchedRows(x, w.FeatureProjWeight, w.FeatureProjBias, inDim: 512, outDim: OmniVoiceSemanticWeights.HiddenDim);
 
         var pos = GroupedConv1dSamePad(hidden, OmniVoiceSemanticWeights.HiddenDim, w.PosConvWeight, w.PosConvBias,
             groups: OmniVoiceSemanticWeights.ConvPosGroups, kernel: OmniVoiceSemanticWeights.ConvPosKernel);
@@ -40,30 +37,7 @@ public static class OmniVoiceSemanticEncoder
             for (int d = 0; d < OmniVoiceSemanticWeights.HiddenDim; d++)
                 hidden[i][d] += pos[i][d];
 
-        for (int i = 0; i < t; i++)
-            hidden[i] = LayerNorm(hidden[i], w.EncoderLayerNormWeight, w.EncoderLayerNormBias);
-
-        int rawTokens = t;
-        bool padded = t % 2 != 0;
-        if (padded)
-        {
-            var withPad = new float[t + 1][];
-            Array.Copy(hidden, withPad, t);
-            withPad[t] = new float[OmniVoiceSemanticWeights.HiddenDim];
-            hidden = withPad;
-            t++;
-        }
-
-        foreach (var layer in w.Layers)
-            hidden = EncoderBlock(hidden, layer, t, OmniVoiceSemanticWeights.HiddenDim, OmniVoiceSemanticWeights.NumHeads, maskLastKey: padded);
-
-        if (padded)
-        {
-            var trimmed = new float[rawTokens][];
-            Array.Copy(hidden, trimmed, rawTokens);
-            hidden = trimmed;
-        }
-
+        Parallel.For(0, t, i => hidden[i] = DenseKernels.LayerNorm(hidden[i], w.EncoderLayerNormWeight, w.EncoderLayerNormBias));
         return hidden;
     }
 
@@ -90,75 +64,19 @@ public static class OmniVoiceSemanticEncoder
     /// </summary>
     public static float[][] ForwardHiddenStateMean(OmniVoiceSemanticWeights w, ReadOnlySpan<float> waveform16k, int targetFrames, int downsampleStride = 2)
     {
-        float[][] x = ToFrames1Channel(waveform16k);
-        int channels = 1;
-        for (int layerIdx = 0; layerIdx < 7; layerIdx++)
-        {
-            x = Conv1dValid(x, channels, w.ConvWeights[layerIdx], outCh: OmniVoiceSemanticWeights.ConvDim[layerIdx], kernel: OmniVoiceSemanticWeights.ConvKernel[layerIdx], stride: OmniVoiceSemanticWeights.ConvStride[layerIdx]);
-            channels = OmniVoiceSemanticWeights.ConvDim[layerIdx];
-            if (layerIdx == 0)
-                x = GroupNorm(x, w.ConvLayer0GroupNormWeight, w.ConvLayer0GroupNormBias);
-            GeluErfInPlaceRows(x);
-        }
-
-        int t = x.Length;
-        for (int i = 0; i < t; i++)
-            x[i] = LayerNorm(x[i], w.FeatureProjLayerNormWeight, w.FeatureProjLayerNormBias);
-        var hidden = new float[t][];
-        for (int i = 0; i < t; i++)
-            hidden[i] = LinearBias(x[i], w.FeatureProjWeight, w.FeatureProjBias, inDim: 512, outDim: OmniVoiceSemanticWeights.HiddenDim);
-
-        var pos = GroupedConv1dSamePad(hidden, OmniVoiceSemanticWeights.HiddenDim, w.PosConvWeight, w.PosConvBias,
-            groups: OmniVoiceSemanticWeights.ConvPosGroups, kernel: OmniVoiceSemanticWeights.ConvPosKernel);
-        GeluErfInPlaceRows(pos);
-        for (int i = 0; i < t; i++)
-            for (int d = 0; d < OmniVoiceSemanticWeights.HiddenDim; d++)
-                hidden[i][d] += pos[i][d];
-
-        for (int i = 0; i < t; i++)
-            hidden[i] = LayerNorm(hidden[i], w.EncoderLayerNormWeight, w.EncoderLayerNormBias);
-
-        int rawTokens = t;
-        bool padded = t % 2 != 0;
-        if (padded)
-        {
-            var withPad = new float[t + 1][];
-            Array.Copy(hidden, withPad, t);
-            withPad[t] = new float[OmniVoiceSemanticWeights.HiddenDim];
-            hidden = withPad;
-            t++;
-        }
-
+        int dim = OmniVoiceSemanticWeights.HiddenDim;
         // Real running sum, starting from the post-pos-conv/layer-norm state (BEFORE layer 0).
-        var sum = new float[t][];
-        for (int i = 0; i < t; i++) sum[i] = (float[])hidden[i].Clone();
-
-        foreach (var layer in w.Layers)
-        {
-            hidden = EncoderBlock(hidden, layer, t, OmniVoiceSemanticWeights.HiddenDim, OmniVoiceSemanticWeights.NumHeads, maskLastKey: padded);
-            for (int i = 0; i < t; i++)
-                for (int d = 0; d < OmniVoiceSemanticWeights.HiddenDim; d++)
-                    sum[i][d] += hidden[i][d];
-        }
-
-        if (padded)
-        {
-            var trimmed = new float[rawTokens][];
-            Array.Copy(sum, trimmed, rawTokens);
-            sum = trimmed;
-            t = rawTokens;
-        }
-
-        float invCount = 1f / (OmniVoiceSemanticWeights.NumLayers + 1);
-        for (int i = 0; i < t; i++)
-            for (int d = 0; d < OmniVoiceSemanticWeights.HiddenDim; d++)
-                sum[i][d] *= invCount;
+        var embedded = Embed(w, waveform16k);
+        var sum = new float[embedded.Length * dim];
+        for (int i = 0; i < embedded.Length; i++) embedded[i].CopyTo(sum, i * dim);
+        HubertKernels.Transformer(embedded, w.Layers, dim, OmniVoiceSemanticWeights.NumHeads, hidden => TensorPrimitives.Add(sum, hidden, sum));
+        TensorPrimitives.Multiply(sum, 1f / (OmniVoiceSemanticWeights.NumLayers + 1), sum);
 
         // Real `downsample_time_by_2`: keep only even-indexed frames, up to targetFrames -- NOT
         // pair-averaging.
         var output = new float[targetFrames][];
         for (int f = 0; f < targetFrames; f++)
-            output[f] = sum[f * downsampleStride];
+            output[f] = sum.AsSpan(f * downsampleStride * dim, dim).ToArray();
         return output;
     }
 
@@ -217,27 +135,7 @@ public static class OmniVoiceSemanticEncoder
         return output;
     }
 
-    private static void GeluErfInPlaceRows(float[][] x)
-    {
-        System.Threading.Tasks.Parallel.For(0, x.Length, t =>
-        {
-            var row = x[t];
-            for (int i = 0; i < row.Length; i++)
-                row[i] = GeluErf(row[i]);
-        });
-    }
-
-    private static float GeluErf(float x) => (float)(0.5 * x * (1.0 + Erf(x / Math.Sqrt(2.0))));
-
-    private static double Erf(double x)
-    {
-        double sign = x < 0 ? -1 : 1;
-        x = Math.Abs(x);
-        const double a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
-        double t = 1.0 / (1.0 + p * x);
-        double y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.Exp(-x * x);
-        return sign * y;
-    }
+    private static void GeluErfInPlaceRows(float[][] x) => Parallel.For(0, x.Length, i => ErfGelu.InPlace(x[i]));
 
     private static float[][] GroupedConv1dSamePad(float[][] input, int channels, float[] weight, float[] bias, int groups, int kernel)
     {
@@ -268,93 +166,6 @@ public static class OmniVoiceSemanticEncoder
         });
         var output = new float[t][];
         Array.Copy(conv, output, t);
-        return output;
-    }
-
-    private static float[][] EncoderBlock(float[][] x, OmniVoiceSemanticLayerWeights l, int t, int dim, int heads, bool maskLastKey)
-    {
-        var attnOut = SelfAttention(x, l, t, dim, heads, maskLastKey);
-        var afterAttn = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++) row[d] = x[i][d] + attnOut[i][d];
-            afterAttn[i] = LayerNorm(row, l.SelfAttnLayerNormWeight, l.SelfAttnLayerNormBias);
-        }
-
-        var output = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
-        {
-            var h = LinearBias(afterAttn[i], l.Fc1Weight, l.Fc1Bias, inDim: dim, outDim: l.Fc1Bias.Length);
-            for (int d = 0; d < h.Length; d++) h[d] = GeluErf(h[d]);
-            var down = LinearBias(h, l.Fc2Weight, l.Fc2Bias, inDim: h.Length, outDim: dim);
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++) row[d] = afterAttn[i][d] + down[d];
-            output[i] = LayerNorm(row, l.FinalLayerNormWeight, l.FinalLayerNormBias);
-        });
-        return output;
-    }
-
-    private static float[][] SelfAttention(float[][] x, OmniVoiceSemanticLayerWeights l, int t, int dim, int heads, bool maskLastKey)
-    {
-        int headDim = dim / heads;
-        float scale = 1f / MathF.Sqrt(headDim);
-
-        var q = new float[t][];
-        var k = new float[t][];
-        var v = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
-        {
-            q[i] = LinearBias(x[i], l.AttnQWeight, l.AttnQBias, dim, dim);
-            k[i] = LinearBias(x[i], l.AttnKWeight, l.AttnKBias, dim, dim);
-            v[i] = LinearBias(x[i], l.AttnVWeight, l.AttnVBias, dim, dim);
-        });
-
-        var context = new float[t][];
-        for (int i = 0; i < t; i++) context[i] = new float[dim];
-
-        for (int h = 0; h < heads; h++)
-        {
-            int off = h * headDim;
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                var scores = new float[t];
-                var qi = q[i].AsSpan(off, headDim);
-                for (int j = 0; j < t; j++)
-                    scores[j] = TensorPrimitives.Dot(qi, k[j].AsSpan(off, headDim)) * scale;
-                if (maskLastKey) scores[t - 1] += -1.0e4f;
-                OpenTail.Stingray.Audio.Primitives.DenseKernels.SoftmaxInPlace(scores);
-
-                var weighted = context[i].AsSpan(off, headDim);
-                for (int j = 0; j < t; j++)
-                    TensorPrimitives.MultiplyAdd(v[j].AsSpan(off, headDim), scores[j], weighted, weighted);
-            });
-        }
-
-        var output = new float[t][];
-        for (int i = 0; i < t; i++)
-            output[i] = LinearBias(context[i], l.AttnOutWeight, l.AttnOutBias, dim, dim);
-        return output;
-    }
-
-    // Perf-sweep horizontal pass (docs/4-performance/perf-sweep-plan.md): was a naive O(outDim*inDim) scalar
-    // loop, same anti-pattern found and fixed in Voxtral -- delegates to the shared SIMD/parallel
-    // helper (OpenTail.Stingray.Audio.Primitives.DenseKernels).
-    private static float[] LinearBias(float[] input, float[] weight, float[] bias, int inDim, int outDim) =>
-        OpenTail.Stingray.Audio.Primitives.DenseKernels.Linear(input, weight, bias, inDim, outDim);
-
-    private static float[] LayerNorm(float[] x, float[] weight, float[] bias, float eps = 1e-5f)
-    {
-        int n = x.Length;
-        double sum = 0;
-        for (int i = 0; i < n; i++) sum += x[i];
-        double mean = sum / n;
-        double sumSq = 0;
-        for (int i = 0; i < n; i++) { double d = x[i] - mean; sumSq += d * d; }
-        double invStd = 1.0 / Math.Sqrt(sumSq / n + eps);
-        var output = new float[n];
-        for (int i = 0; i < n; i++)
-            output[i] = (float)(((x[i] - mean) * invStd) * weight[i] + bias[i]);
         return output;
     }
 }

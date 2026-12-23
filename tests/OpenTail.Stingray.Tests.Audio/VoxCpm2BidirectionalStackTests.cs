@@ -20,13 +20,13 @@ public sealed class VoxCpm2BidirectionalStackTests
             return values;
         }
 
-        var layer = new VoxCpm2MiniCpmLayerWeights
+        var layer = new VoxCpm2MiniCpmLayerWeights(name => name switch
         {
-            InputNorm = Values(Hidden, 1), PostNorm = Values(Hidden, 1),
-            QProjWeight = Values(Heads * Hidden, 0.05f), OProjWeight = Values(Hidden * Heads, 0.05f),
-            KProjWeight = Values(KeyValue * Hidden, 0.05f), VProjWeight = Values(KeyValue * Hidden, 0.05f),
-            GateProjWeight = Values(Ffn * Hidden, 0.05f), UpProjWeight = Values(Ffn * Hidden, 0.05f), DownProjWeight = Values(Hidden * Ffn, 0.05f),
-        };
+            _ when name.Contains("layernorm") => Values(Hidden, 1),
+            _ when name.Contains("q_proj") || name.Contains("o_proj") => Values(Heads * Hidden, 0.05f),
+            _ when name.Contains("self_attn") => Values(KeyValue * Hidden, 0.05f),
+            _ => Values(Ffn * Hidden, 0.05f),
+        });
         var norm = Values(Hidden, 1);
         const int seqLen = 11; // odd, as in the estimator
         float[][] Sequence() => [.. Enumerable.Range(0, seqLen).Select(_ => Values(Hidden, 1))];

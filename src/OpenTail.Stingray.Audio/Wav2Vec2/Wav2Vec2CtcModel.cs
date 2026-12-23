@@ -220,20 +220,17 @@ public sealed class Wav2Vec2CtcModel : IDisposable
 
     private void Attention(Layer layer, float[] x, int t, float[] qkv, float[] ctx)
     {
-        int h = _hidden, dh = h / _heads, stride = 3 * h;
+        int h = _hidden, stride = 3 * h;
         layer.Qkv.Forward(x, qkv, t);
-        float scale = 1f / MathF.Sqrt(dh);
-        Array.Clear(ctx);
-        Parallel.For(0, _heads * t, hi =>
+        float[] q = new float[t * h], k = new float[t * h], v = new float[t * h];
+        Parallel.For(0, t, i =>
         {
-            int head = hi / t, i = hi % t, off = head * dh;
-            var scores = new float[t];
-            var q = qkv.AsSpan(i * stride + off, dh);
-            for (int j = 0; j < t; j++) scores[j] = TensorPrimitives.Dot(q, qkv.AsSpan(j * stride + h + off, dh)) * scale;
-            RowKernels.SoftmaxInPlace(scores);
-            var o = ctx.AsSpan(i * h + off, dh);
-            for (int j = 0; j < t; j++) TensorPrimitives.MultiplyAdd(qkv.AsSpan(j * stride + 2 * h + off, dh), scores[j], o, o);
+            var row = qkv.AsSpan(i * stride, stride);
+            row[..h].CopyTo(q.AsSpan(i * h));
+            row.Slice(h, h).CopyTo(k.AsSpan(i * h));
+            row[(2 * h)..].CopyTo(v.AsSpan(i * h));
         });
+        PackedAttention.Run(q, k, v, ctx, t, t, _heads, h / _heads);
     }
 
     private static void FeedForward(Layer layer, float[] x, int t, float[] ffn, float[] output)

@@ -482,36 +482,9 @@ public static class F5Kernels
         float* qBase, float* kBase, float* vBase, float* ctxBase,
         int t, int heads, int headDim)
     {
-        int dim = heads * headDim;
-        float scale = 1f / MathF.Sqrt(headDim);
-
-        Parallel.For(0, heads * t, idx =>
-        {
-            int h = idx / t;
-            int i = idx - h * t;
-            int hOff = h * headDim;
-            float* qRow = qBase + i * dim + hOff;
-
-            Span<float> scores = t <= 2048 ? stackalloc float[t] : new float[t];
-            for (int j = 0; j < t; j++)
-            {
-                scores[j] = Cpu.SimdKernels.DotF32(qRow, kBase + j * dim + hOff, headDim) * scale;
-            }
-
-            SoftmaxInPlace(scores);
-
-            float* cRow = ctxBase + i * dim + hOff;
-            var cSpan = new Span<float>(cRow, headDim);
-            cSpan.Clear();
-
-            for (int j = 0; j < t; j++)
-            {
-                float p = scores[j];
-                if (p == 0f) continue;
-                var vSpan = new ReadOnlySpan<float>(vBase + j * dim + hOff, headDim);
-                System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(vSpan, p, cSpan, cSpan);
-            }
-        });
+        int count = t * heads * headDim;
+        PackedAttention.Run(new ReadOnlySpan<float>(qBase, count), new ReadOnlySpan<float>(kBase, count), new ReadOnlySpan<float>(vBase, count),
+            new Span<float>(ctxBase, count), t, t, heads, headDim);
     }
 
     /// <summary>

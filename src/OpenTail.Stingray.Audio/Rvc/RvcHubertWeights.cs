@@ -135,7 +135,7 @@ public sealed class RvcHubertWeights
 }
 
 /// <summary>One post-LayerNorm HuBERT/Wav2Vec2 transformer block: standard self-attn (with bias) + 2-layer FFN, both LayerNorm-after (PostNorm), matching `rvc_hubert_config().encoder_layer_norm_order = PostNorm`.</summary>
-public sealed class RvcHubertLayerWeights
+public sealed class RvcHubertLayerWeights : Primitives.IHubertLayerWeights
 {
     public float[] AttnQWeight { get; }
     public float[] AttnQBias { get; }

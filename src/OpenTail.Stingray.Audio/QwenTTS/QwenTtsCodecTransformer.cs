@@ -1,3 +1,7 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
+
 
 namespace OpenTail.Stingray.Audio.QwenTTS;
 
@@ -21,169 +25,104 @@ public static class QwenTtsCodecTransformer
     /// <summary>Real forward: latent[T][1024] (post RVQ decode + pre-conv) -&gt; latent[T][1024] (pre-ConvNeXt-upsample), via `input_proj` -&gt; 8 layers -&gt; final RMSNorm -&gt; `output_proj`.</summary>
     public static float[][] Forward(QwenTtsCodecTransformerWeights w, float[][] latentIn)
     {
-        int t = latentIn.Length;
-        var h = new float[t][];
-        for (int i = 0; i < t; i++) h[i] = LinearWithBias(latentIn[i], w.InputProjWeight, w.InputProjBias, w.LatentDim, w.HiddenSize);
+        int t = latentIn.Length, dim = w.HiddenSize;
+        var latent = new float[t * w.LatentDim];
+        for (int i = 0; i < t; i++) latentIn[i].AsSpan(0, w.LatentDim).CopyTo(latent.AsSpan(i * w.LatentDim));
 
-        foreach (var layer in w.Layers)
-            h = Layer(h, layer, w);
+        var x = Linear(latent, w.InputProjWeight, t, w.LatentDim, dim);
+        AddRows(x, w.InputProjBias, t);
+        var (cos, sin) = RopeTable(t, w.HeadDim, w.RopeTheta);
+        foreach (var layer in w.Layers) Layer(x, t, layer, w, cos, sin);
 
-        var normed = new float[t][];
-        Parallel.For(0, t, i => normed[i] = RmsNorm(h[i], w.NormWeight, w.RmsNormEps));
+        var normed = new float[t * dim];
+        RowKernels.RmsNormRows(x, normed, t, dim, w.NormWeight, w.RmsNormEps);
+        var y = Linear(normed, w.OutputProjWeight, t, dim, w.LatentDim);
+        AddRows(y, w.OutputProjBias, t);
 
         var output = new float[t][];
-        Parallel.For(0, t, i => output[i] = LinearWithBias(normed[i], w.OutputProjWeight, w.OutputProjBias, w.HiddenSize, w.LatentDim));
+        for (int i = 0; i < t; i++) output[i] = y.AsSpan(i * w.LatentDim, w.LatentDim).ToArray();
         return output;
     }
 
-    private static unsafe float[][] Layer(float[][] x, QwenTtsCodecTransformerLayerWeights lw, QwenTtsCodecTransformerWeights w)
+    /// <summary>One layer over <paramref name="x"/> [t, hidden], in place.</summary>
+    private static void Layer(float[] x, int t, QwenTtsCodecTransformerLayerWeights lw, QwenTtsCodecTransformerWeights w, float[] cos, float[] sin)
     {
-        int t = x.Length;
-        int dim = w.HiddenSize;
-        int nHeads = w.NumHeads;
-        int headDim = w.HeadDim;
-        int qkvDim = nHeads * headDim; // full MHA: q/k/v all this width
+        int dim = w.HiddenSize, heads = w.NumHeads, headDim = w.HeadDim, window = w.SlidingWindow;
+        int qkvDim = heads * headDim; // full MHA: q/k/v all this width
 
-        var normed1 = new float[t][];
-        Parallel.For(0, t, i => normed1[i] = RmsNorm(x[i], lw.AttnNormWeight, w.RmsNormEps));
+        var normed = new float[t * dim];
+        RowKernels.RmsNormRows(x, normed, t, dim, lw.AttnNormWeight, w.RmsNormEps);
+        var q = Linear(normed, lw.QWeight, t, dim, qkvDim);
+        var k = Linear(normed, lw.KWeight, t, dim, qkvDim);
+        var v = Linear(normed, lw.VWeight, t, dim, qkvDim);
+        ApplyRopeNeox(q, t, heads, headDim, cos, sin);
+        ApplyRopeNeox(k, t, heads, headDim, cos, sin);
 
-        var q = new float[t][];
-        var k = new float[t][];
-        var v = new float[t][];
-        Parallel.For(0, t, i =>
+        var context = new float[t * qkvDim];
+        PackedAttention.Run(q, k, v, context, t, t, heads, headDim, range: i => (Math.Max(0, i - window + 1), i + 1));
+        AddScaledRows(x, Linear(context, lw.OWeight, t, qkvDim, dim), lw.AttnScale, t);
+
+        RowKernels.RmsNormRows(x, normed, t, dim, lw.FfnNormWeight, w.RmsNormEps);
+        var gate = Linear(normed, lw.GateWeight, t, dim, w.IntermediateSize);
+        var up = Linear(normed, lw.UpWeight, t, dim, w.IntermediateSize);
+        TensorPrimitives.Multiply(up, gate, up);
+        TensorPrimitives.Sigmoid(gate, gate); // SiLU(gate) * up = sigmoid(gate) * gate * up
+        TensorPrimitives.Multiply(up, gate, up);
+        AddScaledRows(x, Linear(up, lw.DownWeight, t, w.IntermediateSize, dim), lw.FfnScale, t);
+    }
+
+    private static float[] Linear(float[] x, float[] weight, int rows, int inDim, int outDim)
+    {
+        var y = new float[rows * outDim];
+        DenseKernels.LinearBatchedNoBias(x, weight, y, rows, inDim, outDim);
+        return y;
+    }
+
+    private static void AddRows(float[] x, float[] bias, int rows)
+    {
+        for (int i = 0; i < rows; i++)
         {
-            q[i] = LinearNoBias(normed1[i], lw.QWeight, dim, qkvDim);
-            k[i] = LinearNoBias(normed1[i], lw.KWeight, dim, qkvDim);
-            v[i] = LinearNoBias(normed1[i], lw.VWeight, dim, qkvDim);
-        });
+            var row = x.AsSpan(i * bias.Length, bias.Length);
+            TensorPrimitives.Add(row, bias, row);
+        }
+    }
 
-        Parallel.For(0, t, i =>
+    /// <summary>x += y * scale, with one scale per channel (LayerScale).</summary>
+    private static void AddScaledRows(float[] x, float[] y, float[] scale, int rows)
+    {
+        for (int i = 0; i < rows; i++)
         {
-            ApplyRopeNeox(q[i], nHeads, headDim, i, w.RopeTheta);
-            ApplyRopeNeox(k[i], nHeads, headDim, i, w.RopeTheta);
-        });
+            var row = x.AsSpan(i * scale.Length, scale.Length);
+            TensorPrimitives.MultiplyAdd(y.AsSpan(i * scale.Length, scale.Length), scale, row, row);
+        }
+    }
 
-        var context = new float[t][];
-        for (int i = 0; i < t; i++) context[i] = new float[qkvDim];
-
-        float scale = 1f / MathF.Sqrt(headDim);
-        int window = w.SlidingWindow;
-        Parallel.For(0, nHeads, h =>
+    private static (float[] Cos, float[] Sin) RopeTable(int t, int headDim, float freqBase)
+    {
+        int half = headDim / 2;
+        float[] cos = new float[t * half], sin = new float[t * half];
+        for (int i = 0; i < half; i++)
         {
-            int off = h * headDim;
-            var scores = new float[t];
-            for (int i = 0; i < t; i++)
-            {
-                int kMin = Math.Max(0, i - window + 1);
-                for (int j = kMin; j <= i; j++)
-                    scores[j] = Dot(q[i], k[j], off, headDim) * scale;
-                SoftmaxRange(scores, kMin, i);
-
-                var ctxSpan = context[i].AsSpan(off, headDim);
-                for (int j = kMin; j <= i; j++)
-                {
-                    float s = scores[j];
-                    if (s == 0f) continue;
-                    System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(v[j].AsSpan(off, headDim), s, ctxSpan, ctxSpan);
-                }
-            }
-        });
-
-        var attnOut = new float[t][];
-        Parallel.For(0, t, i => attnOut[i] = LinearNoBias(context[i], lw.OWeight, qkvDim, dim));
-
-        var afterAttn = new float[t][];
-        Parallel.For(0, t, i =>
-        {
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++) row[d] = x[i][d] + attnOut[i][d] * lw.AttnScale[d];
-            afterAttn[i] = row;
-        });
-
-        var normed2 = new float[t][];
-        Parallel.For(0, t, i => normed2[i] = RmsNorm(afterAttn[i], lw.FfnNormWeight, w.RmsNormEps));
-
-        var output = new float[t][];
-        Parallel.For(0, t, i =>
-        {
-            var gate = LinearNoBias(normed2[i], lw.GateWeight, dim, w.IntermediateSize);
-            var up = LinearNoBias(normed2[i], lw.UpWeight, dim, w.IntermediateSize);
-            for (int d = 0; d < w.IntermediateSize; d++) gate[d] = Silu(gate[d]) * up[d];
-            var ffnOut = LinearNoBias(gate, lw.DownWeight, w.IntermediateSize, dim);
-
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++) row[d] = afterAttn[i][d] + ffnOut[d] * lw.FfnScale[d];
-            output[i] = row;
-        });
-        return output;
+            float freq = 1f / MathF.Pow(freqBase, 2f * i / headDim);
+            for (int p = 0; p < t; p++) (sin[p * half + i], cos[p * half + i]) = MathF.SinCos(p * freq);
+        }
+        return (cos, sin);
     }
 
     /// <summary>Real NEOX RoPE (half-split rotation), matching the real `ggml_rope_ext(..., GGML_ROPE_TYPE_NEOX, ...)` call.</summary>
-    private static void ApplyRopeNeox(float[] vec, int nHeads, int headDim, int position, float freqBase)
+    private static void ApplyRopeNeox(float[] x, int t, int heads, int headDim, float[] cos, float[] sin)
     {
         int half = headDim / 2;
-        for (int h = 0; h < nHeads; h++)
-        {
-            int off = h * headDim;
-            for (int i = 0; i < half; i++)
+        for (int p = 0; p < t; p++)
+            for (int h = 0; h < heads; h++)
             {
-                float freq = 1f / MathF.Pow(freqBase, 2f * i / headDim);
-                float angle = position * freq;
-                float cos = MathF.Cos(angle), sin = MathF.Sin(angle);
-                int idx0 = off + i;
-                int idx1 = off + i + half;
-                float a = vec[idx0], b = vec[idx1];
-                vec[idx0] = a * cos - b * sin;
-                vec[idx1] = a * sin + b * cos;
+                var head = x.AsSpan((p * heads + h) * headDim, headDim);
+                for (int i = 0; i < half; i++)
+                {
+                    float a = head[i], b = head[i + half], c = cos[p * half + i], s = sin[p * half + i];
+                    head[i] = a * c - b * s;
+                    head[i + half] = a * s + b * c;
+                }
             }
-        }
-    }
-
-    private static float Silu(float x) => x / (1f + MathF.Exp(-x));
-
-    private static unsafe float Dot(float[] a, float[] b, int offset, int len)
-    {
-        fixed (float* ap = a, bp = b)
-        {
-            return SimdKernels.DotF32(ap + offset, bp + offset, len);
-        }
-    }
-
-    private static unsafe float[] LinearNoBias(float[] input, float[] weight, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        fixed (float* wp = weight, xp = input, op = output)
-        {
-            SimdKernels.MatVecF32(op, wp, xp, outDim, inDim);
-        }
-        return output;
-    }
-
-    private static float[] LinearWithBias(float[] input, float[] weight, float[] bias, int inDim, int outDim)
-    {
-        var output = LinearNoBias(input, weight, inDim, outDim);
-        for (int d = 0; d < outDim; d++) output[d] += bias[d];
-        return output;
-    }
-
-    private static unsafe float[] RmsNorm(float[] x, float[] weight, float eps)
-    {
-        int n = x.Length;
-        float sumSq;
-        fixed (float* xp = x)
-        {
-            sumSq = SimdKernels.DotF32(xp, xp, n);
-        }
-        float invRms = 1f / MathF.Sqrt(sumSq / n + eps);
-        var output = new float[n];
-        for (int i = 0; i < n; i++) output[i] = x[i] * invRms * weight[i];
-        return output;
-    }
-
-    private static void SoftmaxRange(float[] scores, int start, int end)
-    {
-        int count = end - start + 1;
-        var slice = scores.AsSpan(start, count);
-        System.Numerics.Tensors.TensorPrimitives.SoftMax(slice, slice);
     }
 }

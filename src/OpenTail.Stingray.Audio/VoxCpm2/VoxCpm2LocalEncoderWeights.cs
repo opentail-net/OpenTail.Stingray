@@ -1,16 +1,39 @@
 namespace OpenTail.Stingray.Audio.VoxCpm2;
 
+/// <summary>
+/// One layer of <see cref="VoxCpm2MiniCpmBidirectionalStack"/>. The matrices are packed for the blocked product; the stack multiplies some 20 rows
+/// at a time, and streaming the plain matrices took up to twice as long.
+/// </summary>
 public sealed class VoxCpm2MiniCpmLayerWeights
 {
-    public required float[] InputNorm { get; init; }
-    public required float[] QProjWeight { get; init; } // [numHeads*headDim, hiddenDim]
-    public required float[] KProjWeight { get; init; } // [numKvHeads*headDim, hiddenDim]
-    public required float[] VProjWeight { get; init; } // [numKvHeads*headDim, hiddenDim]
-    public required float[] OProjWeight { get; init; } // [hiddenDim, numHeads*headDim]
-    public required float[] PostNorm { get; init; }
-    public required float[] GateProjWeight { get; init; } // [ffnDim, hiddenDim]
-    public required float[] UpProjWeight { get; init; } // [ffnDim, hiddenDim]
-    public required float[] DownProjWeight { get; init; } // [hiddenDim, ffnDim]
+    private const int Hidden = VoxCpm2MiniCpmBidirectionalStack.HiddenDim, Ffn = VoxCpm2MiniCpmBidirectionalStack.FfnDim;
+    private const int Query = VoxCpm2MiniCpmBidirectionalStack.NumHeads * VoxCpm2MiniCpmBidirectionalStack.HeadDim;
+    private const int KeyValue = VoxCpm2MiniCpmBidirectionalStack.NumKvHeads * VoxCpm2MiniCpmBidirectionalStack.HeadDim;
+
+    public float[] InputNorm { get; }
+    public float[] PostNorm { get; }
+    public PackedLinearF32 Q { get; }
+    public PackedLinearF32 K { get; }
+    public PackedLinearF32 V { get; }
+    public PackedLinearF32 O { get; }
+    public PackedLinearF32 Gate { get; }
+    public PackedLinearF32 Up { get; }
+    public PackedLinearF32 Down { get; }
+
+    /// <summary>Reads the layer's tensors by their names inside it, such as <c>self_attn.q_proj.weight</c>.</summary>
+    public VoxCpm2MiniCpmLayerWeights(Func<string, float[]> get)
+    {
+        PackedLinearF32 Matrix(string name, int outDim, int inDim) => new(get(name), null, outDim, inDim);
+        InputNorm = get("input_layernorm.weight");
+        Q = Matrix("self_attn.q_proj.weight", Query, Hidden);
+        K = Matrix("self_attn.k_proj.weight", KeyValue, Hidden);
+        V = Matrix("self_attn.v_proj.weight", KeyValue, Hidden);
+        O = Matrix("self_attn.o_proj.weight", Hidden, Query);
+        PostNorm = get("post_attention_layernorm.weight");
+        Gate = Matrix("mlp.gate_proj.weight", Ffn, Hidden);
+        Up = Matrix("mlp.up_proj.weight", Ffn, Hidden);
+        Down = Matrix("mlp.down_proj.weight", Hidden, Ffn);
+    }
 }
 
 /// <summary>
@@ -37,18 +60,7 @@ public sealed class VoxCpm2LocalEncoderWeights
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_encoder.encoder.layers.{i}.";
-            layers[i] = new VoxCpm2MiniCpmLayerWeights
-            {
-                InputNorm = get(p + "input_layernorm.weight"),
-                QProjWeight = get(p + "self_attn.q_proj.weight"),
-                KProjWeight = get(p + "self_attn.k_proj.weight"),
-                VProjWeight = get(p + "self_attn.v_proj.weight"),
-                OProjWeight = get(p + "self_attn.o_proj.weight"),
-                PostNorm = get(p + "post_attention_layernorm.weight"),
-                GateProjWeight = get(p + "mlp.gate_proj.weight"),
-                UpProjWeight = get(p + "mlp.up_proj.weight"),
-                DownProjWeight = get(p + "mlp.down_proj.weight"),
-            };
+            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name));
         }
 
         return new VoxCpm2LocalEncoderWeights

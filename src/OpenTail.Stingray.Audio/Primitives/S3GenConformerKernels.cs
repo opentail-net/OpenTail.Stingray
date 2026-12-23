@@ -38,12 +38,8 @@ public static class S3GenConformerKernels
         foreach (var layer in w.UpEncLayers)
             x2 = ConformerLayer(x2, posEmb2, layer, w.NumHeads, w.HeadDim, w.FfnDim);
 
-        for (int i = 0; i < t2; i++)
-            x2[i] = DenseKernels.LayerNorm(x2[i], w.AfterNormWeight, w.AfterNormBias);
-
-        var muRowMajor = new float[t2][];
-        for (int i = 0; i < t2; i++)
-            muRowMajor[i] = DenseKernels.Linear(x2[i], w.EncoderProjWeight, w.EncoderProjBias, dim, w.MelChannels);
+        Parallel.For(0, t2, i => x2[i] = DenseKernels.LayerNorm(x2[i], w.AfterNormWeight, w.AfterNormBias));
+        var muRowMajor = DenseKernels.LinearBatchedRows(x2, w.EncoderProjWeight, w.EncoderProjBias, dim, w.MelChannels);
 
         var mu = new float[w.MelChannels * t2];
         for (int c = 0; c < w.MelChannels; c++)
@@ -75,14 +71,12 @@ public static class S3GenConformerKernels
     {
         int t = input.Length;
         float xscale = MathF.Sqrt(dim);
-        var x = new float[t][];
-        for (int i = 0; i < t; i++)
+        var x = DenseKernels.LinearBatchedRows(input, linW, linB, dim, dim);
+        Parallel.For(0, t, i =>
         {
-            var h = DenseKernels.Linear(input[i], linW, linB, dim, dim);
-            h = DenseKernels.LayerNorm(h, lnW, lnB);
-            for (int d = 0; d < dim; d++) h[d] *= xscale;
-            x[i] = h;
-        }
+            x[i] = DenseKernels.LayerNorm(x[i], lnW, lnB);
+            TensorPrimitives.Multiply(x[i], xscale, x[i]);
+        });
 
         var posEmb = new float[t][];
         for (int pos = 0; pos < t; pos++)
@@ -106,21 +100,17 @@ public static class S3GenConformerKernels
     {
         int t = x.Length;
 
-        var padded1 = new float[dim * (t + 3)];
+        var input = new float[dim * t];
         for (int c = 0; c < dim; c++)
             for (int ti = 0; ti < t; ti++)
-                padded1[c * (t + 3) + ti] = x[ti][c];
+                input[c * t + ti] = x[ti][c];
 
-        var afterConv1 = Conv1dValid(padded1, dim, t + 3, conv1W, conv1B, dim, kernel: 4);
+        // Four taps that look three frames ahead, then three causal ones.
+        var afterConv1 = HifiGanKernels.Conv1dPadded(input, dim, t, conv1W, conv1B, dim, kernel: 4, dilation: 1, pad: 0);
         for (int i = 0; i < afterConv1.Length; i++)
             if (afterConv1[i] < 0f) afterConv1[i] *= 0.01f; // leaky_relu
 
-        var padded2 = new float[dim * (t + 2)];
-        for (int c = 0; c < dim; c++)
-            for (int ti = 0; ti < t; ti++)
-                padded2[c * (t + 2) + (ti + 2)] = afterConv1[c * t + ti];
-
-        var afterConv2 = Conv1dValid(padded2, dim, t + 2, conv2W, conv2B, dim, kernel: 3);
+        var afterConv2 = HifiGanKernels.Conv1dPadded(afterConv1, dim, t, conv2W, conv2B, dim, kernel: 3, dilation: 1, pad: 2);
 
         var output = new float[t][];
         for (int ti = 0; ti < t; ti++)
@@ -137,17 +127,12 @@ public static class S3GenConformerKernels
         int t = x.Length;
         int t2 = t * 2;
 
-        var upsampled = new float[dim * (t2 + 4)];
+        var upsampled = new float[dim * t2];
         for (int c = 0; c < dim; c++)
-        {
             for (int ti = 0; ti < t2; ti++)
-            {
-                int srcT = ti / 2;
-                upsampled[c * (t2 + 4) + 4 + ti] = x[srcT][c];
-            }
-        }
+                upsampled[c * t2 + ti] = x[ti / 2][c];
 
-        var afterConv = Conv1dValid(upsampled, dim, t2 + 4, convW, convB, dim, kernel: 5);
+        var afterConv = HifiGanKernels.Conv1dPadded(upsampled, dim, t2, convW, convB, dim, kernel: 5, dilation: 1, pad: 4); // causal
 
         var output = new float[t2][];
         for (int ti = 0; ti < t2; ti++)
@@ -156,58 +141,6 @@ public static class S3GenConformerKernels
             for (int c = 0; c < dim; c++) row[c] = afterConv[c * t2 + ti];
             output[ti] = row;
         }
-        return output;
-    }
-
-    private static unsafe float[] Conv1dValid(float[] input, int inCh, int inT, float[] weight, float[] bias, int outCh, int kernel)
-    {
-        int outT = inT - kernel + 1;
-        int rowLen = inCh * kernel;
-        var col = ArrayPool<float>.Shared.Rent(outT * rowLen);
-        var output = new float[outCh * outT];
-
-        try
-        {
-            // Build im2col buffer in parallel across output time frames
-            System.Threading.Tasks.Parallel.For(0, outT, ot =>
-            {
-                int rowBase = ot * rowLen;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int srcBase = ic * inT + ot;
-                    int dstBase = rowBase + ic * kernel;
-                    for (int k = 0; k < kernel; k++)
-                        col[dstBase + k] = input[srcBase + k];
-                }
-            });
-
-            // Parallel GEMM with AVX2 SIMD dot products: out[oc, ot] = bias[oc] + Dot(weight[oc], col[ot])
-            fixed (float* colPtr = col, weightPtr = weight, outPtr = output, biasPtr = bias)
-            {
-                nint colAddr = (nint)colPtr;
-                nint wAddr = (nint)weightPtr;
-                nint outAddr = (nint)outPtr;
-                nint bAddr = (nint)biasPtr;
-
-                System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-                {
-                    float b = ((float*)bAddr)[oc];
-                    float* wRow = (float*)wAddr + (nuint)oc * (nuint)rowLen;
-                    float* outRow = (float*)outAddr + (nuint)oc * (nuint)outT;
-
-                    for (int ot = 0; ot < outT; ot++)
-                    {
-                        float* colRow = (float*)colAddr + (nuint)ot * (nuint)rowLen;
-                        outRow[ot] = b + SimdKernels.DotF32(wRow, colRow, rowLen);
-                    }
-                });
-            }
-        }
-        finally
-        {
-            ArrayPool<float>.Shared.Return(col);
-        }
-
         return output;
     }
 
@@ -233,82 +166,24 @@ public static class S3GenConformerKernels
         }
 
         var output = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
-        {
-            var ffnNormed = DenseKernels.LayerNorm(afterAttn[i], lw.NormFfWeight, lw.NormFfBias);
-            var h1 = DenseKernels.Linear(ffnNormed, lw.Ff1Weight, lw.Ff1Bias, dim, ffnDim);
-            DenseKernels.SiluInPlace(h1);
-            var h2 = DenseKernels.Linear(h1, lw.Ff2Weight, lw.Ff2Bias, ffnDim, dim);
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++) row[d] = afterAttn[i][d] + h2[d];
-            output[i] = row;
-        });
+        Parallel.For(0, t, i => output[i] = DenseKernels.LayerNorm(afterAttn[i], lw.NormFfWeight, lw.NormFfBias));
+        output = DenseKernels.LinearBatchedRows(output, lw.Ff1Weight, lw.Ff1Bias, dim, ffnDim);
+        Parallel.For(0, t, i => DenseKernels.SiluInPlace(output[i]));
+        output = DenseKernels.LinearBatchedRows(output, lw.Ff2Weight, lw.Ff2Bias, ffnDim, dim);
+        for (int i = 0; i < t; i++) TensorPrimitives.Add(output[i], afterAttn[i], output[i]);
         return output;
     }
 
     /// <summary>RelPositionMultiHeadedAttention, specialized for pos_emb length == key length (the case this encoder always hits, in both pipelines), so `rel_shift` is skipped.</summary>
-    private static unsafe float[][] RelPositionSelfAttention(float[][] x, float[][] posEmb, IS3GenConformerLayerWeights lw, int heads, int headDim)
+    private static float[][] RelPositionSelfAttention(float[][] x, float[][] posEmb, IS3GenConformerLayerWeights lw, int heads, int headDim)
     {
-        int t = x.Length;
         int dim = heads * headDim;
-        float scale = 1f / MathF.Sqrt(headDim);
-
-        var q = new float[t][];
-        var k = new float[t][];
-        var v = new float[t][];
-        var p = new float[t][];
-
-        System.Threading.Tasks.Parallel.For(0, t, i =>
-        {
-            q[i] = DenseKernels.Linear(x[i], lw.QWeight, lw.QBias, dim, dim);
-            k[i] = DenseKernels.Linear(x[i], lw.KWeight, lw.KBias, dim, dim);
-            v[i] = DenseKernels.Linear(x[i], lw.VWeight, lw.VBias, dim, dim);
-            p[i] = DenseKernels.LinearNoBias(posEmb[i], lw.PosWeight, dim, dim);
-        });
-
-        var output = new float[t][];
-        for (int i = 0; i < t; i++) output[i] = new float[dim];
-
-        System.Threading.Tasks.Parallel.For(0, heads * t, ht =>
-        {
-            int h = ht / t;
-            int i = ht % t;
-            int hOff = h * headDim;
-
-            var u = stackalloc float[headDim];
-            var vv = stackalloc float[headDim];
-            for (int d = 0; d < headDim; d++)
-            {
-                u[d] = q[i][hOff + d] + lw.PosBiasU[hOff + d];
-                vv[d] = q[i][hOff + d] + lw.PosBiasV[hOff + d];
-            }
-
-            var scores = new float[t];
-            for (int j = 0; j < t; j++)
-            {
-                fixed (float* kp = k[j], pp = p[j])
-                {
-                    float ac = SimdKernels.DotF32(u, kp + hOff, headDim);
-                    float bd = SimdKernels.DotF32(vv, pp + hOff, headDim);
-                    scores[j] = (ac + bd) * scale;
-                }
-            }
-
-            DenseKernels.SoftmaxInPlace(scores);
-            var outSpan = output[i].AsSpan(hOff, headDim);
-            for (int j = 0; j < t; j++)
-            {
-                var vRow = v[j].AsSpan(hOff, headDim);
-                TensorPrimitives.MultiplyAdd(vRow, scores[j], outSpan, outSpan);
-            }
-        });
-
-        var projected = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
-        {
-            projected[i] = DenseKernels.Linear(output[i], lw.OutWeight, lw.OutBias, dim, dim);
-        });
-        return projected;
+        var q = DenseKernels.LinearBatchedRows(x, lw.QWeight, lw.QBias, dim, dim);
+        var k = DenseKernels.LinearBatchedRows(x, lw.KWeight, lw.KBias, dim, dim);
+        var v = DenseKernels.LinearBatchedRows(x, lw.VWeight, lw.VBias, dim, dim);
+        var p = DenseKernels.LinearBatchedRows(posEmb, lw.PosWeight, null, dim, dim);
+        var context = ConformerKernels.RelPosAttention(q, k, v, p, lw.PosBiasU, lw.PosBiasV, heads, headDim);
+        return DenseKernels.LinearBatchedRows(context, lw.OutWeight, lw.OutBias, dim, dim);
     }
 }
 

@@ -96,14 +96,9 @@ public static class FunAsrNanoAdaptor
     /// sequence.</summary>
     public static float[][] Forward(FunAsrNanoAdaptorWeights w, float[][] encoderOutput)
     {
-        int t = encoderOutput.Length;
-        var hidden = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var h1 = LinearRow(encoderOutput[i], w.Projector1Weight, w.Projector1Bias, FunAsrNanoAdaptorWeights.EncoderDim, FunAsrNanoAdaptorWeights.ProjectorHiddenSize);
-            for (int c = 0; c < h1.Length; c++) if (h1[c] < 0f) h1[c] = 0f;
-            hidden[i] = LinearRow(h1, w.Projector2Weight, w.Projector2Bias, FunAsrNanoAdaptorWeights.ProjectorHiddenSize, FunAsrNanoAdaptorWeights.DModel);
-        }
+        var h = DenseKernels.LinearBatchedRows(encoderOutput, w.Projector1Weight, w.Projector1Bias, FunAsrNanoAdaptorWeights.EncoderDim, FunAsrNanoAdaptorWeights.ProjectorHiddenSize);
+        foreach (var row in h) TensorPrimitives.Max(row, 0f, row);
+        var hidden = DenseKernels.LinearBatchedRows(h, w.Projector2Weight, w.Projector2Bias, FunAsrNanoAdaptorWeights.ProjectorHiddenSize, FunAsrNanoAdaptorWeights.DModel);
 
         foreach (var layer in w.Layers1)
             hidden = Block(hidden, layer);
@@ -112,108 +107,15 @@ public static class FunAsrNanoAdaptor
 
     private static float[][] Block(float[][] input, FunAsrNanoAdaptorLayerWeights w)
     {
-        int t = input.Length;
-        int dModel = FunAsrNanoAdaptorWeights.DModel;
-        int heads = FunAsrNanoAdaptorWeights.AttentionHeads;
-        int headDim = dModel / heads;
+        const int dModel = FunAsrNanoAdaptorWeights.DModel;
+        var normed = DenseKernels.LayerNormRows(input, w.AttnNormWeight, w.AttnNormBias, FunAsrNanoAdaptorWeights.LayerNormEps);
+        var q = DenseKernels.LinearBatchedRows(normed, w.QWeight, w.QBias, dModel, dModel);
+        var k = DenseKernels.LinearBatchedRows(normed, w.KWeight, w.KBias, dModel, dModel);
+        var v = DenseKernels.LinearBatchedRows(normed, w.VWeight, w.VBias, dModel, dModel);
+        var residual = DenseKernels.LinearBatchedRows(DenseKernels.AttentionRows(q, k, v, FunAsrNanoAdaptorWeights.AttentionHeads), w.OutWeight, w.OutBias, dModel, dModel);
+        for (int i = 0; i < residual.Length; i++) TensorPrimitives.Add(residual[i], input[i], residual[i]);
 
-        var normed = LayerNormRows(input, dModel, w.AttnNormWeight, w.AttnNormBias);
-        var q = LinearRows(normed, w.QWeight, w.QBias, dModel, dModel);
-        var k = LinearRows(normed, w.KWeight, w.KBias, dModel, dModel);
-        var v = LinearRows(normed, w.VWeight, w.VBias, dModel, dModel);
-
-        var attn = SelfAttention(q, k, v, heads, headDim);
-        var attnOut = LinearRows(attn, w.OutWeight, w.OutBias, dModel, dModel);
-
-        var afterAttn = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var row = new float[dModel];
-            for (int c = 0; c < dModel; c++) row[c] = input[i][c] + attnOut[i][c];
-            afterAttn[i] = row;
-        }
-
-        var ffnNorm = LayerNormRows(afterAttn, dModel, w.FinalNormWeight, w.FinalNormBias);
-        var output = new float[t][];
-        for (int i = 0; i < t; i++)
-        {
-            var h = LinearRow(ffnNorm[i], w.Fc1Weight, w.Fc1Bias, dModel, FunAsrNanoAdaptorWeights.FfnDim);
-            for (int c = 0; c < h.Length; c++) if (h[c] < 0f) h[c] = 0f;
-            var ffnOut = LinearRow(h, w.Fc2Weight, w.Fc2Bias, FunAsrNanoAdaptorWeights.FfnDim, dModel);
-            var row = new float[dModel];
-            for (int c = 0; c < dModel; c++) row[c] = afterAttn[i][c] + ffnOut[c];
-            output[i] = row;
-        }
-        return output;
+        var ffnNorm = DenseKernels.LayerNormRows(residual, w.FinalNormWeight, w.FinalNormBias, FunAsrNanoAdaptorWeights.LayerNormEps);
+        return DenseKernels.ReluFeedForwardRows(residual, ffnNorm, w.Fc1Weight, w.Fc1Bias, w.Fc2Weight, w.Fc2Bias);
     }
-
-    private static float[][] SelfAttention(float[][] q, float[][] k, float[][] v, int numHeads, int headDim)
-    {
-        int t = q.Length;
-        int modelSize = numHeads * headDim;
-        float scale = 1f / MathF.Sqrt(headDim);
-        var output = new float[t][];
-        for (int i = 0; i < t; i++) output[i] = new float[modelSize];
-
-        var scores = new float[t];
-        for (int h = 0; h < numHeads; h++)
-        {
-            int hBase = h * headDim;
-            for (int i = 0; i < t; i++)
-            {
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < t; j++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < headDim; d++) dot += q[i][hBase + d] * k[j][hBase + d];
-                    dot *= scale;
-                    scores[j] = dot;
-                    if (dot > maxScore) maxScore = dot;
-                }
-                float sum = 0f;
-                for (int j = 0; j < t; j++) { scores[j] = MathF.Exp(scores[j] - maxScore); sum += scores[j]; }
-                float invSum = 1f / sum;
-                for (int d = 0; d < headDim; d++)
-                {
-                    float acc = 0f;
-                    for (int j = 0; j < t; j++) acc += scores[j] * invSum * v[j][hBase + d];
-                    output[i][hBase + d] = acc;
-                }
-            }
-        }
-        return output;
-    }
-
-    private static float[][] LayerNormRows(float[][] xRows, int dim, float[] weight, float[] bias)
-    {
-        var output = new float[xRows.Length][];
-        for (int i = 0; i < xRows.Length; i++)
-        {
-            var row = xRows[i];
-            double mean = 0;
-            for (int c = 0; c < dim; c++) mean += row[c];
-            mean /= dim;
-            double variance = 0;
-            for (int c = 0; c < dim; c++) { double d = row[c] - mean; variance += d * d; }
-            variance /= dim;
-            float invStd = (float)(1.0 / Math.Sqrt(variance + FunAsrNanoAdaptorWeights.LayerNormEps));
-            var outRow = new float[dim];
-            for (int c = 0; c < dim; c++) outRow[c] = (float)((row[c] - mean) * invStd) * weight[c] + bias[c];
-            output[i] = outRow;
-        }
-        return output;
-    }
-
-    private static float[][] LinearRows(float[][] xRows, float[] weight, float[] bias, int inDim, int outDim)
-    {
-        var output = new float[xRows.Length][];
-        for (int i = 0; i < xRows.Length; i++) output[i] = LinearRow(xRows[i], weight, bias, inDim, outDim);
-        return output;
-    }
-
-    // Perf-sweep horizontal pass (docs/4-performance/perf-sweep-plan.md): was a naive O(outDim*inDim) scalar
-    // loop, same anti-pattern found and fixed in Voxtral -- delegates to the shared SIMD/parallel
-    // helper (OpenTail.Stingray.Audio.Primitives.DenseKernels).
-    private static float[] LinearRow(float[] input, float[] weight, float[] bias, int inDim, int outDim) =>
-        OpenTail.Stingray.Audio.Primitives.DenseKernels.Linear(input, weight, bias, inDim, outDim);
 }

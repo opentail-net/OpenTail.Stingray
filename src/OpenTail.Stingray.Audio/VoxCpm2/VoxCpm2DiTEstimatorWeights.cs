@@ -30,18 +30,7 @@ public sealed class VoxCpm2DiTEstimatorWeights
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_decoder.estimator.decoder.layers.{i}.";
-            layers[i] = new VoxCpm2MiniCpmLayerWeights
-            {
-                InputNorm = get(p + "input_layernorm.weight"),
-                QProjWeight = get(p + "self_attn.q_proj.weight"),
-                KProjWeight = get(p + "self_attn.k_proj.weight"),
-                VProjWeight = get(p + "self_attn.v_proj.weight"),
-                OProjWeight = get(p + "self_attn.o_proj.weight"),
-                PostNorm = get(p + "post_attention_layernorm.weight"),
-                GateProjWeight = get(p + "mlp.gate_proj.weight"),
-                UpProjWeight = get(p + "mlp.up_proj.weight"),
-                DownProjWeight = get(p + "mlp.down_proj.weight"),
-            };
+            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name));
         }
 
         return new VoxCpm2DiTEstimatorWeights

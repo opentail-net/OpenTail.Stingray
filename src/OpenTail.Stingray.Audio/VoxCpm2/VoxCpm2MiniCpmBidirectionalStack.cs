@@ -71,19 +71,16 @@ public static class VoxCpm2MiniCpmBidirectionalStack
         {
             foreach (var layer in layers)
             {
-                fixed (float* inNormPtr = layer.InputNorm,
-                       qWPtr = layer.QProjWeight, kWPtr = layer.KProjWeight, vWPtr = layer.VProjWeight,
-                       oWPtr = layer.OProjWeight, postNormPtr = layer.PostNorm,
-                       gateWPtr = layer.GateProjWeight, upWPtr = layer.UpProjWeight, downWPtr = layer.DownProjWeight)
+                fixed (float* inNormPtr = layer.InputNorm, postNormPtr = layer.PostNorm)
                 {
                     // 1. Input Norm
                     for (int t = 0; t < rows; t++)
                         SimdKernels.RmsNorm(normedPtr + t * HiddenDim, currentPtr + t * HiddenDim, inNormPtr, HiddenDim, RmsNormEps);
 
                     // 2. Q, K, V Projections (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(qPtr, qWPtr, normedPtr, rows, qOut, HiddenDim);
-                    SimdKernels.MatMulBatchedF32(kPtr, kWPtr, normedPtr, rows, kvOut, HiddenDim);
-                    SimdKernels.MatMulBatchedF32(vPtr, vWPtr, normedPtr, rows, kvOut, HiddenDim);
+                    layer.Q.Forward(normed, q, rows);
+                    layer.K.Forward(normed, k, rows);
+                    layer.V.Forward(normed, v, rows);
 
                     // 3. RoPE
                     for (int t = 0; t < rows; t++)
@@ -136,7 +133,7 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                     }
 
                     // 5. O Projection (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(attnOutPtr, oWPtr, contextPtr, rows, HiddenDim, qOut);
+                    layer.O.Forward(context, attnOut, rows);
 
                     // 6. Residual Add
                     TensorPrimitives.Add(new ReadOnlySpan<float>(currentPtr, rows * HiddenDim),
@@ -148,14 +145,14 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                         SimdKernels.RmsNorm(ffnNormedPtr + t * HiddenDim, currentPtr + t * HiddenDim, postNormPtr, HiddenDim, RmsNormEps);
 
                     // 8. Gate & Up Projections (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(gatePtr, gateWPtr, ffnNormedPtr, rows, FfnDim, HiddenDim);
-                    SimdKernels.MatMulBatchedF32(upPtr, upWPtr, ffnNormedPtr, rows, FfnDim, HiddenDim);
+                    layer.Gate.Forward(ffnNormed, gate, rows);
+                    layer.Up.Forward(ffnNormed, up, rows);
 
                     // 9. Fused SiLU(gate) * up
                     SimdKernels.SiLuMul(gatePtr, upPtr, rows * FfnDim);
 
                     // 10. Down Projection (Batched GEMM)
-                    SimdKernels.MatMulBatchedF32(downPtr, downWPtr, gatePtr, rows, HiddenDim, FfnDim);
+                    layer.Down.Forward(gate, down, rows);
 
                     // 11. Residual Add
                     TensorPrimitives.Add(new ReadOnlySpan<float>(currentPtr, rows * HiddenDim),

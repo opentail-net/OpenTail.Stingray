@@ -352,36 +352,34 @@ public sealed class WhisperDecoder
         }
     }
 
-    private static void ComputeAttentionStepFromProjected(ReadOnlySpan<float> query, int totalKeys, float[] keyCache, float[] valueCache, int dModel, int nHeads, Span<float> output)
+    /// <summary>
+    /// Attention of one new token over the cached keys and values. The 1,500 keys of the audio are some 10 MB per layer in the large model,
+    /// so the heads share them out over the threads; the few keys of the text so far are not worth it.
+    /// </summary>
+    private static unsafe void ComputeAttentionStepFromProjected(ReadOnlySpan<float> query, int totalKeys, float[] keyCache, float[] valueCache, int dModel, int nHeads, Span<float> output)
     {
         int headDim = dModel / nHeads;
         float scale = 1.0f / MathF.Sqrt(headDim);
-        Span<float> scores = totalKeys <= 4096 ? stackalloc float[totalKeys] : new float[totalKeys];
-
-        for (int h = 0; h < nHeads; h++)
+        fixed (float* pQuery = query, pOutput = output)
         {
-            int headOff = h * headDim;
-            var querySpan = query.Slice(headOff, headDim);
-
-            for (int j = 0; j < totalKeys; j++)
+            nint q = (nint)pQuery, o = (nint)pOutput;
+            void Head(int h)
             {
-                var keySpan = keyCache.AsSpan(j * dModel + headOff, headDim);
-                scores[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
+                int headOff = h * headDim;
+                var querySpan = new ReadOnlySpan<float>((float*)q + headOff, headDim);
+                Span<float> scores = totalKeys <= 4096 ? stackalloc float[totalKeys] : new float[totalKeys];
+                for (int j = 0; j < totalKeys; j++)
+                    scores[j] = TensorPrimitives.Dot(querySpan, keyCache.AsSpan(j * dModel + headOff, headDim)) * scale;
+                TensorPrimitives.SoftMax(scores, scores);
+
+                var weighted = new Span<float>((float*)o + headOff, headDim);
+                weighted.Clear();
+                for (int j = 0; j < totalKeys; j++)
+                    TensorPrimitives.MultiplyAdd(valueCache.AsSpan(j * dModel + headOff, headDim), scores[j], weighted, weighted);
             }
 
-            TensorPrimitives.SoftMax(scores, scores);
-
-            // j-outer/d-inner (contiguous valueCache row + TensorPrimitives.MultiplyAdd) instead
-            // of d-outer/j-inner (dModel-strided scalar reads) -- see WhisperEncoder.cs's real
-            // attention path for the full rationale. This is the incremental decode-step path,
-            // called once per generated token, so it's the hottest of the attention variants.
-            var weighted = output.Slice(headOff, headDim);
-            weighted.Clear();
-            for (int j = 0; j < totalKeys; j++)
-            {
-                var vRow = valueCache.AsSpan(j * dModel + headOff, headDim);
-                TensorPrimitives.MultiplyAdd(vRow, scores[j], weighted, weighted);
-            }
+            if ((long)totalKeys * dModel >= 200_000) Parallel.For(0, nHeads, Head);
+            else for (int h = 0; h < nHeads; h++) Head(h);
         }
     }
 

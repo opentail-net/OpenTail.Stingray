@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Kokoro;
 
@@ -70,7 +71,6 @@ public static class KokoroBertEncoder
         var attnProj = new float[t * hidden];
         var ffnMid = new float[t * ffDim];
         var ffnOut = new float[t * hidden];
-        float scale = 1.0f / MathF.Sqrt(headDim);
 
         for (int layer = 0; layer < weights.BertNumHiddenLayers; layer++)
         {
@@ -88,7 +88,7 @@ public static class KokoroBertEncoder
             AddBiasInPlace(k, bert.AttnKBias, t, hidden);
             AddBiasInPlace(v, bert.AttnVBias, t, hidden);
 
-            MultiHeadAttention(q, k, v, attnCtx, t, heads, headDim, scale);
+            PackedAttention.Run(q, k, v, attnCtx, t, t, heads, headDim);
 
             unsafe
             {
@@ -110,7 +110,7 @@ public static class KokoroBertEncoder
                 }
             }
 
-            // FFN: hidden -> ffDim -> hidden, GELU (tanh approx, ALBERT's "gelu_new") in between.
+            // FFN: hidden -> ffDim -> hidden, GELU (tanh approximation, ALBERT's "gelu_new") in between.
             unsafe
             {
                 fixed (float* outp = ffnMid, wgt = bert.FfnUpWeight, inp = hiddenStates)
@@ -119,8 +119,10 @@ public static class KokoroBertEncoder
                 }
             }
             AddBiasInPlace(ffnMid, bert.FfnUpBias, t, ffDim);
-            for (int i = 0; i < t * ffDim; i++)
-                ffnMid[i] = GeluNew(ffnMid[i]);
+            unsafe
+            {
+                fixed (float* mid = ffnMid) SimdKernels.GeluInPlace(mid, t * ffDim);
+            }
 
             unsafe
             {
@@ -169,44 +171,6 @@ public static class KokoroBertEncoder
         return channelFirst;
     }
 
-    private static void MultiHeadAttention(float[] q, float[] k, float[] v, float[] output, int t, int heads, int headDim, float scale)
-    {
-        int hidden = heads * headDim;
-        Array.Clear(output);
-        var scores = new float[t];
-
-        for (int h = 0; h < heads; h++)
-        {
-            int off = h * headDim;
-            for (int i = 0; i < t; i++)
-            {
-                int qOff = i * hidden + off;
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < t; j++)
-                {
-                    int kOff = j * hidden + off;
-                    float dot = System.Numerics.Tensors.TensorPrimitives.Dot(q.AsSpan(qOff, headDim), k.AsSpan(kOff, headDim)) * scale;
-                    scores[j] = dot;
-                    if (dot > maxScore) maxScore = dot;
-                }
-                float sum = 0f;
-                for (int j = 0; j < t; j++)
-                {
-                    scores[j] = MathF.Exp(scores[j] - maxScore);
-                    sum += scores[j];
-                }
-                float invSum = 1f / sum;
-                for (int d = 0; d < headDim; d++)
-                {
-                    float acc = 0f;
-                    for (int j = 0; j < t; j++)
-                        acc += scores[j] * v[j * hidden + off + d];
-                    output[i * hidden + off + d] = acc * invSum;
-                }
-            }
-        }
-    }
-
     private static void AddBiasInPlace(float[] data, float[] bias, int rows, int cols)
     {
         for (int i = 0; i < rows; i++)
@@ -215,8 +179,4 @@ public static class KokoroBertEncoder
             System.Numerics.Tensors.TensorPrimitives.Add(row, bias, row);
         }
     }
-
-    /// <summary>ALBERT's default hidden_act "gelu_new": tanh-approximation GELU (matches GPT-2/BERT-new, not the erf-exact variant).</summary>
-    private static float GeluNew(float x) =>
-        0.5f * x * (1.0f + MathF.Tanh(MathF.Sqrt(2.0f / MathF.PI) * (x + 0.044715f * x * x * x)));
 }

@@ -343,50 +343,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
 
             // 3. Multi-head self-attention
             int headDim = dim / heads;
-            float scale = 1f / MathF.Sqrt(headDim);
-
-            System.Threading.Tasks.Parallel.For(0, t * heads, taskIdx =>
-            {
-                int i = taskIdx / heads;
-                int h = taskIdx % heads;
-                int off = h * headDim;
-
-                Span<float> scores = stackalloc float[t];
-                Span<float> probs = stackalloc float[t];
-
-                float* qi = (float*)qAddr + (long)i * dim + off;
-                for (int j = 0; j < t; j++)
-                {
-                    float* kj = (float*)kAddr + (long)j * dim + off;
-                    scores[j] = OpenTail.Stingray.Cpu.SimdKernels.DotF32(qi, kj, headDim) * scale;
-                }
-                scores.CopyTo(probs);
-                OpenTail.Stingray.Audio.Primitives.DenseKernels.SoftmaxInPlace(probs);
-
-                float* weighted = (float*)attnRawAddr + (long)i * dim + off;
-                int d = 0;
-                for (; d + 8 <= headDim; d += 8)
-                    Avx.Store(weighted + d, Vector256<float>.Zero);
-                for (; d < headDim; d++)
-                    weighted[d] = 0f;
-
-                for (int j = 0; j < t; j++)
-                {
-                    var vPj = Vector256.Create(probs[j]);
-                    float* vj = (float*)vAddr + (long)j * dim + off;
-                    d = 0;
-                    for (; d + 8 <= headDim; d += 8)
-                    {
-                        var acc = Avx.LoadVector256(weighted + d);
-                        var vVal = Avx.LoadVector256(vj + d);
-                        acc = Fma.MultiplyAdd(vPj, vVal, acc);
-                        Avx.Store(weighted + d, acc);
-                    }
-                    float pj = probs[j];
-                    for (; d < headDim; d++)
-                        weighted[d] += pj * vj[d];
-                }
-            });
+            PackedAttention.Run(q, k, v, attnRaw, t, t, heads, headDim);
 
             // 4. Output projection
             fixed (float* pOutW = l.AttnOutWeightF32)
@@ -497,50 +454,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
             // 3. Multi-head self-attention
             sw.Restart();
             int headDim = dim / heads;
-            float scale = 1f / MathF.Sqrt(headDim);
-
-            System.Threading.Tasks.Parallel.For(0, t * heads, taskIdx =>
-            {
-                int i = taskIdx / heads;
-                int h = taskIdx % heads;
-                int off = h * headDim;
-
-                Span<float> scores = stackalloc float[t];
-                Span<float> probs = stackalloc float[t];
-
-                float* qi = (float*)qAddr + (long)i * dim + off;
-                for (int j = 0; j < t; j++)
-                {
-                    float* kj = (float*)kAddr + (long)j * dim + off;
-                    scores[j] = OpenTail.Stingray.Cpu.SimdKernels.DotF32(qi, kj, headDim) * scale;
-                }
-                scores.CopyTo(probs);
-                OpenTail.Stingray.Audio.Primitives.DenseKernels.SoftmaxInPlace(probs);
-
-                float* weighted = (float*)attnRawAddr + (long)i * dim + off;
-                int d = 0;
-                for (; d + 8 <= headDim; d += 8)
-                    Avx.Store(weighted + d, Vector256<float>.Zero);
-                for (; d < headDim; d++)
-                    weighted[d] = 0f;
-
-                for (int j = 0; j < t; j++)
-                {
-                    var vPj = Vector256.Create(probs[j]);
-                    float* vj = (float*)vAddr + (long)j * dim + off;
-                    d = 0;
-                    for (; d + 8 <= headDim; d += 8)
-                    {
-                        var acc = Avx.LoadVector256(weighted + d);
-                        var vVal = Avx.LoadVector256(vj + d);
-                        acc = Fma.MultiplyAdd(vPj, vVal, acc);
-                        Avx.Store(weighted + d, acc);
-                    }
-                    float pj = probs[j];
-                    for (; d < headDim; d++)
-                        weighted[d] += pj * vj[d];
-                }
-            });
+            PackedAttention.Run(q, k, v, attnRaw, t, t, heads, headDim);
             tAttn += sw.ElapsedMilliseconds;
 
             // 4. Output projection

@@ -28,6 +28,9 @@ public static unsafe class PackedSgemmF32
     public const int Mr = 6;
     /// <summary>K-block: a 256×16 panel slice is 16 KB (L1-resident across a row block).</summary>
     public const int Kc = 256;
+
+    /// <summary>Fewest rows for which <see cref="GemmQuant"/> makes another task.</summary>
+    private const int QuantRows = 384;
     /// <summary>Rows per work item: 96×256×4 = 96 KB activation slice (L2-resident across panels).</summary>
     public const int Mc = 96;
     /// <summary>Panels per work item (64 output columns).</summary>
@@ -192,12 +195,12 @@ public static unsafe class PackedSgemmF32
     }
 
     /// <summary>
-    /// <see cref="CanGemmQuant"/> plus F16 weights (block size 1: the same per-panel dequantize path works
+    /// <see cref="CanGemmQuant"/> plus F16 and BF16 weights (block size 1: the same per-panel dequantize path works
     /// unchanged). Separate so existing <see cref="CanGemmQuant"/> callers keep their F16 routing; used by the
     /// vision encoders' batched linears (2026-09-27), whose F16 mmproj weights are too large to keep an FP32 copy of.
     /// </summary>
     public static bool CanGemmStreaming(DType dtype, int k) =>
-        CanGemmQuant(dtype, k) || (IsSupported && dtype == DType.Float16);
+        CanGemmQuant(dtype, k) || (IsSupported && (dtype is DType.Float16 or DType.BFloat16));
 
     public static void GemmQuant(float* output, float* input, byte* weights, DType dtype, int m, int n, int k)
     {
@@ -209,12 +212,18 @@ public static unsafe class PackedSgemmF32
         int panels = (n + Nr - 1) / Nr;
         int nBlocks = (panels + NcPanels - 1) / NcPanels;
 
+        // Many rows are cut as well: a task's rows of one K-block then stay in L2, and there are enough tasks to share out evenly.
+        // Each task unpacks its weights again, which costs little against so many rows. Measured: 1500 rows of 5120 inputs 20-25% faster, of 1280
+        // the same, of 512 25% slower, so short rows stay whole. The bits do not change.
+        int rowTasks = k < 1024 ? 1 : Math.Max(1, m / QuantRows), taskRows = (m / rowTasks + Mr - 1) / Mr * Mr;
+
         nint o = (nint)output, x = (nint)input, w = (nint)weights;
-        Parallel.For(0, nBlocks,
+        Parallel.For(0, nBlocks * rowTasks,
             () => (Buf: (nint)NativeMemory.AlignedAlloc((nuint)(NcPanels * Kc * Nr * sizeof(float)), 64),
                    Row: new float[8 * Kc]),
-            (nb, _, local) =>
+            (task, _, local) =>
             {
+                int nb = task / rowTasks, r0 = task % rowTasks * taskRows, r1 = Math.Min(m, r0 + taskRows);
                 float* bufBase = (float*)local.Buf;
                 int p0 = nb * NcPanels, p1 = Math.Min(panels, p0 + NcPanels);
                 int c0 = p0 * Nr, c1 = Math.Min(n, p1 * Nr);
@@ -244,17 +253,17 @@ public static unsafe class PackedSgemmF32
                         int cc = p * Nr;
                         int valid = Math.Min(Nr, n - cc);
                         float* bp = bufBase + (long)(p - p0) * Kc * Nr;
-                        int r = 0;
+                        int r = r0;
                         if (valid == Nr)
                         {
-                            for (; r + Mr <= m; r += Mr)
+                            for (; r + Mr <= r1; r += Mr)
                                 Kernel6x16((float*)x + (long)r * k + k0, k, bp, kc, (float*)o + (long)r * n + cc, n, acc);
-                            for (; r < m; r++)
+                            for (; r < r1; r++)
                                 Kernel1x16((float*)x + (long)r * k + k0, bp, kc, (float*)o + (long)r * n + cc, acc);
                         }
                         else
                         {
-                            for (; r < m; r++)
+                            for (; r < r1; r++)
                             {
                                 float* orow = (float*)o + (long)r * n + cc;
                                 if (acc) { for (int j = 0; j < valid; j++) tmp[j] = orow[j]; }

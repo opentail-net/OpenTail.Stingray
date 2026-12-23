@@ -58,8 +58,6 @@ public static class OmniVoiceMaskGitForward
     /// <summary>One decoder layer, updating <paramref name="x"/> ([seqLen, Hidden]) in place.</summary>
     private static void Layer(OmniVoiceMaskGitLayerWeights w, float[] x, int seqLen, Workspace ws)
     {
-        const int kvRepeats = NumHeads / NumKvHeads;
-
         RmsNormRows(x, ws.XNorm, w.InputNorm, seqLen, Hidden);
         DenseKernels.LinearBatchedNoBias(ws.XNorm, w.QProj, ws.Q, seqLen, Hidden, QDim);
         DenseKernels.LinearBatchedNoBias(ws.XNorm, w.KProj, ws.K, seqLen, Hidden, KvDim);
@@ -75,45 +73,8 @@ public static class OmniVoiceMaskGitForward
                 NormRopeHead(ws.K.AsSpan(t * KvDim + h * HeadDim, HeadDim), w.KNorm, cos, sin, t);
         });
 
-        // Real full (non-causal) scaled-dot-product attention, GQA-repeated kv, parallel over
-        // (head, query-chunk) so all cores stay busy even with few heads.
-        float scale = 1f / MathF.Sqrt(HeadDim);
-        const int chunk = 16;
-        int qChunks = (seqLen + chunk - 1) / chunk;
-        var q = ws.Q; var k = ws.K; var v = ws.V; var context = ws.Context;
-        Parallel.For(0, NumHeads * qChunks, () => new float[seqLen], (item, _, scores) =>
-        {
-            int h = item / qChunks, t0 = item % qChunks * chunk, t1 = Math.Min(seqLen, t0 + chunk);
-            int kvOff = h / kvRepeats * HeadDim;
-            for (int tq = t0; tq < t1; tq++)
-            {
-                var qv = new ReadOnlySpan<float>(q, tq * QDim + h * HeadDim, HeadDim);
-                float maxScore = float.NegativeInfinity;
-                for (int tk = 0; tk < seqLen; tk++)
-                {
-                    float dot = TensorPrimitives.Dot(qv, new ReadOnlySpan<float>(k, tk * KvDim + kvOff, HeadDim)) * scale;
-                    scores[tk] = dot;
-                    if (dot > maxScore) maxScore = dot;
-                }
-                double sum = 0;
-                for (int tk = 0; tk < seqLen; tk++)
-                {
-                    float e = MathF.Exp(scores[tk] - maxScore);
-                    scores[tk] = e;
-                    sum += e;
-                }
-                var outHead = context.AsSpan(tq * QDim + h * HeadDim, HeadDim);
-                outHead.Clear();
-                for (int tk = 0; tk < seqLen; tk++)
-                {
-                    float p = (float)(scores[tk] / sum);
-                    if (p == 0f) continue;
-                    TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>(v, tk * KvDim + kvOff, HeadDim), p, outHead, outHead);
-                }
-            }
-            return scores;
-        }, static _ => { });
-
+        // Every token attends to every token; two heads share one key-value head.
+        PackedAttention.Run(ws.Q, ws.K, ws.V, ws.Context, seqLen, seqLen, NumHeads, HeadDim, NumKvHeads);
         DenseKernels.LinearBatchedNoBias(ws.Context, w.OProj, ws.Proj, seqLen, QDim, Hidden);
         TensorPrimitives.Add(x, ws.Proj, x);
 
