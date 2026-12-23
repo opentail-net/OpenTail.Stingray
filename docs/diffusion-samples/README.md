@@ -15,7 +15,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 67.2 s (one run, busy disks) | 10 GB |
 | ✅ **Z-Image-Turbo** | Nearly the same quality with the least memory | 63.7, 67.2 s | 6 GB |
 | ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 26.8, 28.7 s | 14 GB |
-| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | not timed at this size yet | - |
+| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |
 
 FLUX.1-schnell, SDXL base 1.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. Qwen-Image 2.1 Turbo, FLUX.2 Klein 9B, Krea-2 Turbo, FLUX.1-dev and
 RealVisXL 5.0 have not been judged yet.
@@ -31,8 +31,8 @@ RealVisXL 5.0 have not been judged yet.
 | ![Fisherman by SDXL-Turbo](compare/fisherman-sdxl-turbo.jpg) | ![Fisherman by SD 1.5](compare/fisherman-sd15.jpg) |
 | **FLUX.2 Klein 4B, 4 steps, 67.2 s (busy disks)** | **Stable Diffusion 3.5 Medium, 20 steps, not timed yet** |
 | ![Fisherman by FLUX.2 Klein](compare/fisherman-flux2-klein.jpg) | ![Fisherman by SD 3.5 Medium](compare/fisherman-sd35-medium.jpg) |
-| **SDXL base 1.0, 20 steps, 1024x1024, not timed yet** | |
-| ![Fisherman by SDXL base](compare/fisherman-sdxl-base.jpg) | |
+| **SDXL base 1.0, 20 steps, 1024x1024, not timed yet** | **Stable Diffusion 3.5 Medium with T5, its optional third prompt reader** |
+| ![Fisherman by SDXL base](compare/fisherman-sdxl-base.jpg) | ![Fisherman by SD 3.5 Medium with T5](compare/fisherman-sd35-medium-t5.jpg) |
 
 **The owner's order so far (2026-12-23, seven models drawn): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
 More steps do not save it: with 40 steps it drew almost the same picture as with 20. Guidance 5 instead of 7.5 gives calmer skin and colours.
@@ -44,6 +44,7 @@ Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 | FLUX.2 Klein 4B | 5 | 5 | 5 | 5 | Nothing that stands out |
 | FLUX.1-schnell | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Stable Diffusion 3.5 Medium | 5 | 4 | 5 | 5 | The fingers run together a little; the best light of all |
+| The same with T5 | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Z-Image-Turbo | 5 | 4 | 5 | 5 | One hand is raised for no reason |
 | SDXL base 1.0 | 4 | 4 | 3 | 0 | The sign says "OOPEN"; the jumper and the pier are red, the boats are not |
 | SDXL-Turbo | 5 | 2 | 4 | 4 | The sign runs out of the picture, one hand is misshapen |

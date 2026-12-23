@@ -66,9 +66,10 @@ The main README gets the best single picture and a link, nothing more.
 The models not judged yet can still join. What follows from it:
 
 - [ ] A1. Speed and memory work goes to the approved four first. FLUX.1 per stage (T5 on the processor) moves to the end of the list.
-- [ ] A2. SD 3.5 Medium in the chat server: `ServerImageGenerator` knows SDXL, Z-Image, FLUX.1 and Klein, not SD 3.5.
+- [x] A2. SD 3.5 Medium in the chat server (2026-12-23): drawn live through `POST /v1/images/generations` on the chip, the same picture as `stingray image`, byte for byte.
 - [ ] A3. SD 3.5 Medium timed at 512x512 on the chip and the processor, with memory.
-- [ ] A5. SD 3.5 with T5: the approved fisherman was drawn without its third prompt reader (T5, 4.9 GB). Draw one with it, look, and choose.
+- [x] A5. SD 3.5 with T5: the approved fisherman was drawn without its third prompt reader (T5, 4.9 GB). With it the fingers are separate and the hands hold the sign properly; face, writing and boat are as good.
+  Worth having: 9.8 GB at the peak, 192.6 s with loading (disks busy, one run). The server uses T5 when it is there.
 - [ ] A4. The approved list in the main README and the picture guides, with Klein as the first suggestion for chat.
 
 ## New models, chosen by the owner (2026-12-23)
@@ -121,7 +122,8 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 | Q8_0 | 7.64 | Q8 98% | 0% |
 | F16 | 14.23 | half precision | 0% (half precision has its own route) |
 
-- [ ] Q1. Turbo, all 12 sizes, the fisherman.
+- [ ] Q1. Turbo, all 12 sizes, the fisherman. **So far:** F16 and Q4_K_M are equally good: right letters, good hands, a red boat (Q4_K_M's is even the more convincing one). Peak memory in the C++ program 16.0 and
+  8.8 GB, 248.4 and 182.9 s with loading (disks busy).
 - [ ] Q2. Look for the smallest file whose picture is as good as F16's. Its neighbours also draw the pianist's hands and seed 43, because one picture is not enough to delete by.
 - [ ] Q3. Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
 - [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?
