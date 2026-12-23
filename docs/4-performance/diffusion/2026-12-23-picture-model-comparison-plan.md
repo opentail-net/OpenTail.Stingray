@@ -62,10 +62,10 @@ The main README gets the best single picture and a link, nothing more.
 
 ## OpenTail Approved (owner, 2026-12-23)
 
-**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium.** Not approved: FLUX.1-schnell, SDXL base, SD 1.5. They stay supported; nothing is deleted without the owner's yes.
-The models not judged yet can still join. What follows from it:
+**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). Not approved: FLUX.1-schnell, SDXL base, SD 1.5. They stay supported; nothing is deleted without the owner's yes.
+FLUX.1-dev and RealVisXL can still join. What follows from it:
 
-- [ ] A1. Speed and memory work goes to the approved four first. FLUX.1 per stage (T5 on the processor) moves to the end of the list.
+- [ ] A1. Speed and memory work goes to the approved models first. FLUX.1 per stage (T5 on the processor) moves to the end of the list.
 - [x] A2. SD 3.5 Medium in the chat server (2026-12-23): drawn live through `POST /v1/images/generations` on the chip, the same picture as `stingray image`, byte for byte.
 - [ ] A3. SD 3.5 Medium timed at 512x512 on the chip and the processor, with memory.
 - [x] A5. SD 3.5 with T5: the approved fisherman was drawn without its third prompt reader (T5, 4.9 GB). With it the fingers are separate and the hands hold the sign properly; face, writing and boat are as good.
@@ -76,10 +76,10 @@ The models not judged yet can still join. What follows from it:
 
 From a list of the most downloaded picture models: **FLUX.2 Klein 9B yes, Krea-2 Turbo yes, Animagine XL no.** MiniMax-H3-Image and P-Image-OSS stay as they are in the popular models plan.
 
-- [ ] N1. Download Klein 9B Q4_K_M (5.7 GB; its prompt reader Qwen3-8B is on `E:`) and Krea-2 Turbo Q4_K_M with Qwen3-VL-4B (9.7 GB) to `F:\_models\diffusion`. Running.
-- [ ] N2. The fisherman and the pianist with each in the newer stable-diffusion.cpp, before any code is written. Neither better than Klein 4B: stop there.
-- [ ] N3. Klein 9B in our code: sizes, GGUF names, the 8B prompt reader. The command line refuses it today.
-- [ ] N4. Krea-2 Turbo in our code: 28 layers of 6144, 12 taps of Qwen3-VL-4B, the Qwen-Image decoder we have.
+- [x] N1. Download Klein 9B Q4_K_M (5.7 GB; its prompt reader Qwen3-8B is on `E:`) and Krea-2 Turbo Q4_K_M with Qwen3-VL-4B (9.7 GB) to `F:\_models\diffusion`. Done 2026-12-23.
+- [x] N2. Left out: the owner asked for the new models to be built, so our own code drew first. The pianist and the bottles with all three are being drawn.
+- [x] N3. Klein 9B in our code: sizes, GGUF names, the 8B prompt reader; command line and chat server. First picture 2026-12-23: 166.5 s and 8.1 GB on the chip, nothing wrong with it. Its reader gives the same next words as the chat engine on the same file.
+- [x] N4. Krea-2 Turbo in our code, first picture on the real weights 2026-12-23, 346.1 s and 8.2 GB on the chip, nothing wrong with it (why it takes twice as long as Klein 9B is not looked into yet; not in the chat server yet): 28 layers of 6144, 12 taps of Qwen3-VL-4B, the Qwen-Image decoder we have.
 
 ## Z-Image-Turbo, examined
 

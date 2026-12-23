@@ -4,8 +4,9 @@
 
 Related: [z-image-turbo](z-image-turbo.md), [stable-diffusion](stable-diffusion.md).
 
-**Real weights have not been run yet.** The code is written from stable-diffusion.cpp's Krea-2 source and tested on small made-up weights only. No picture,
-speed or memory figure exists, and no stage has been compared with the reference.
+**First picture on the real weights: 2026-12-23**, 512x512, 8 steps, on the integrated graphics of a Ryzen 5700G: 346.1 s with loading and 8.2 GB at the peak (one run on a
+busy PC). Face, hands, writing and scene follow the prompt; see the [comparison](../diffusion-samples/README.md). On small made-up weights the graphics route agrees with
+the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-2 source this follows.
 
 | Property | Value |
 |---|---|
@@ -13,9 +14,9 @@ speed or memory figure exists, and no stage has been compared with the reference
 | **Model Formats** | GGUF with the original tensor names (`Krea-2-Turbo-Q4_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
 | **Steps** | 8 Euler steps, no guidance, flow shift 1.15 |
-| **Backends** | Processor only |
+| **Backends** | Processor; the transformer's blocks also on a graphics device through Vulkan (`--backend vulkan`) |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
-| **Status** | Ported, not verified |
+| **Status** | Draws well by eye on the real weights; stages not compared with a reference |
 
 ---
 

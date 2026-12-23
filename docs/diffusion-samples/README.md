@@ -3,7 +3,7 @@
 Which model should you use, and what does it cost in time and memory? Every picture here was drawn by the program named above it, on one modest PC: a Ryzen 5700G
 with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
 
-**In progress, started 2026-12-23.** So far there are seven models, two prompts and three edits. Still to come: four more models, the missing times, and a ranking. What will be measured and how is in the
+**In progress, started 2026-12-23.** So far there are ten models, two prompts and three edits. Still to come: two more models, the missing times, and a ranking. What will be measured and how is in the
 [plan](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
 
 ## OpenTail Approved
@@ -16,8 +16,11 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Z-Image-Turbo** | Nearly the same quality with the least memory | 63.7, 67.2 s | 6 GB |
 | ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 26.8, 28.7 s | 14 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |
+| ✅ **FLUX.2 Klein 9B** | As good as the 4B on the fisherman; harder pictures are being drawn | 166.5 s (one run, busy PC) | 8 GB |
+| ✅ **Qwen-Image 2.1 Turbo** | Natural light, and the least memory of the new three | 178.8 s (one run, busy PC) | 5 GB |
+| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood | 346.1 s (one run, busy PC) | 8 GB |
 
-FLUX.1-schnell, SDXL base 1.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. Qwen-Image 2.1 Turbo, FLUX.2 Klein 9B, Krea-2 Turbo, FLUX.1-dev and
+FLUX.1-schnell, SDXL base 1.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. FLUX.1-dev and
 RealVisXL 5.0 have not been judged yet.
 
 ## A face, hands, writing and a place for everything
@@ -34,7 +37,15 @@ RealVisXL 5.0 have not been judged yet.
 | **SDXL base 1.0, 20 steps, 1024x1024, not timed yet** | **Stable Diffusion 3.5 Medium with T5, its optional third prompt reader** |
 | ![Fisherman by SDXL base](compare/fisherman-sdxl-base.jpg) | ![Fisherman by SD 3.5 Medium with T5](compare/fisherman-sd35-medium-t5.jpg) |
 
-**The owner's order so far (2026-12-23, seven models drawn): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
+Three newer models, all with our own code on the graphics chip:
+
+| FLUX.2 Klein 9B (Q4_K_M), 4 steps, 166.5 s (busy PC) | Qwen-Image 2.1 Turbo (Q4_K_M), 8 steps, 178.8 s (busy PC) | Krea-2 Turbo (Q4_K_M), 8 steps, 346.1 s (busy PC) |
+|---|---|---|
+| ![Fisherman by FLUX.2 Klein 9B](compare/fisherman-flux2-klein-9b.jpg) | ![Fisherman by Qwen-Image 2.1](compare/fisherman-qwen-image-2.1.jpg) | ![Fisherman by Krea-2](compare/fisherman-krea-2.jpg) |
+
+The owner approved all three from these pictures; both Klein sizes "looked great".
+
+**The owner's order of the first seven (2026-12-23): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
 More steps do not save it: with 40 steps it drew almost the same picture as with 20. Guidance 5 instead of 7.5 gives calmer skin and colours.
 
 SDXL base does gain from more steps. These use guidance 5, which is also calmer than the 7.5 above:
@@ -51,6 +62,9 @@ Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 | | Face | Hands | The word OPEN | Red boat behind him | What is wrong |
 |---|---|---|---|---|---|
 | FLUX.2 Klein 4B | 5 | 5 | 5 | 5 | Nothing that stands out |
+| FLUX.2 Klein 9B | 5 | 5 | 5 | 5 | Nothing that stands out |
+| Qwen-Image 2.1 Turbo | 5 | 5 | 5 | 5 | Nothing that stands out |
+| Krea-2 Turbo | 5 | 5 | 5 | 5 | Nothing that stands out |
 | FLUX.1-schnell | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Stable Diffusion 3.5 Medium | 5 | 4 | 5 | 5 | The fingers run together a little; the best light of all |
 | The same with T5 | 5 | 5 | 5 | 5 | Nothing that stands out |
