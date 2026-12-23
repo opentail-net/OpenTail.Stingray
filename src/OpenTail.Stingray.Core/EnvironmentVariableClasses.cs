@@ -383,6 +383,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_WAN_PROFILE"] = "diagnostic",
         ["STINGRAY_WAN_SIGN"] = "experimental",
         ["STINGRAY_ZIMAGE_DUMP_LATENT"] = "diagnostic",
+        ["STINGRAY_ZIMAGE_GPU_FP16"] = "expert",
         ["STINGRAY_EMBEDDING_MODEL"] = "stable",
         ["STINGRAY_ENABLE_RESOURCE_ADMISSION"] = "expert",
         ["STINGRAY_ENCODER_REQUEST_PATHS"] = "expert",

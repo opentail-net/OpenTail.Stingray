@@ -461,8 +461,8 @@ public sealed class MMDiTModel : IDisposable
         {
             _residentGpuWeights = new MMDiTGpuWeights(
                 _backend,
-                GetWeight,
-                TryGetWeight,
+                _weightReader.GetOnce,
+                _weightReader.TryGetOnce,
                 HiddenSize,
                 Depth,
                 HeadDim,

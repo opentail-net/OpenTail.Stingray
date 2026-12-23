@@ -195,6 +195,15 @@ public sealed class LtxVideoModel : IDisposable
         return null;
     }
 
+    /// <summary>For the upload to the GPU: nothing reads these weights again, so the unpacked copy is not kept.</summary>
+    private float[] GetWeightOnce(string name)
+    {
+        string fullName = Resolve(name);
+        return _weightCache.TryGetValue(fullName, out var cached) ? cached : _weights.ReadF32(fullName);
+    }
+
+    private float[]? TryGetWeightOnce(string name) => _weights.Contains(Resolve(name)) ? GetWeightOnce(name) : null;
+
     /// <summary>
     /// Executes one forward denoising-velocity step of the LTX-Video DiT.
     /// </summary>
@@ -492,7 +501,7 @@ public sealed class LtxVideoModel : IDisposable
     {
         if (_gpuWeights is null && _backend is not null)
         {
-            _gpuWeights = new LtxVideoGpuWeights(_backend, GetWeight, TryGetWeight, InChannels, HiddenSize, CaptionChannels, NumLayers);
+            _gpuWeights = new LtxVideoGpuWeights(_backend, GetWeightOnce, TryGetWeightOnce, InChannels, HiddenSize, CaptionChannels, NumLayers);
         }
         if (_gpuWorkspace is null || _gpuWorkspace.NumTokens != numTokens || _gpuWorkspace.NumTxt != numTxt)
         {

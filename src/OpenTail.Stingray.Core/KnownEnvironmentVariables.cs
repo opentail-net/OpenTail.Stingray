@@ -419,6 +419,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_XTTS_LAYER_TRACE",
         "STINGRAY_XTTS_TRACE",
         "STINGRAY_ZIMAGE_DUMP_LATENT",
+        "STINGRAY_ZIMAGE_GPU_FP16",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>

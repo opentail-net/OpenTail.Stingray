@@ -10,12 +10,7 @@ public sealed class UNet2DConditionModel : IDisposable
 {
     private readonly CachedWeightReader _weightReader;
     private readonly IComputeBackend? _backend;
-    private readonly Dictionary<string, CoreTensor>? _gpuWeights;
-
-    // Separate cache for the native implicit-GEMM Conv2d shader path (see ConvNative below) --
-    // its weight buffer must be plain Float32, unlike _gpuWeights above. Same rationale as the
-    // identical fields in SdxlUNet2DConditionModel/VaeDecoder.
-    private readonly Dictionary<string, CoreTensor>? _gpuWeightsNative;
+    private readonly UNetGpuWeights? _gpu;
     private readonly IImageOpsBackend? _imageOps;
     private readonly Dictionary<float[], CoreTensor> _cachedContextGpu = new(ReferenceEqualityComparer.Instance);
 
@@ -43,8 +38,7 @@ public sealed class UNet2DConditionModel : IDisposable
         _backend = backend;
         if (_backend is not null)
         {
-            _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
-            _gpuWeightsNative = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
+            _gpu = new UNetGpuWeights(_weightReader, _backend, convAlwaysHalf: true);
             _imageOps = backend as IImageOpsBackend;
         }
     }
@@ -55,57 +49,11 @@ public sealed class UNet2DConditionModel : IDisposable
 
     private float[]? TryGetWeight(string name) => _weightReader.TryGet(name);
 
-    private CoreTensor GetGpuWeight(string name, float[] cpuWeight)
-    {
-        string fullName = _weightReader.Prefix + name;
-        if (_gpuWeights!.TryGetValue(fullName, out var wGpu)) return wGpu;
-
-        // Perf (2026-09-11): same fix as SdxlUNet2DConditionModel.GetGpuWeight -- upload weights
-        // as Half when the backend prefers fp16 Sgemm, instead of always forcing the slowest
-        // full-fp32 path. This SD1.5 UNet had gotten the later implicit-GEMM Conv() fix but had
-        // been missed for this earlier one; applying it now for consistency and the same real win.
-        if (_backend!.BestSgemmPrecision == SgemmPrecision.Fp16)
-        {
-            var half = new Half[cpuWeight.Length];
-            TensorPrimitives.ConvertToHalf(cpuWeight, half);
-            wGpu = _backend.UploadHalf(half, TensorShape.D1(cpuWeight.Length));
-        }
-        else
-        {
-            wGpu = _backend.Upload(cpuWeight.AsSpan(), TensorShape.D1(cpuWeight.Length));
-        }
-        _gpuWeights[fullName] = wGpu;
-        return wGpu;
-    }
-
-    /// <summary>Uploads a conv weight as fp16. The implicit-GEMM kernel is chosen by the weight's dtype
-    /// (Conv2dImplicitGemmF16 for Float16). Measured on the iGPU 2026-11-29 against the fp32-weight kernel:
-    /// 1.2x at 320@64x64, 2.5x at 640@32x32 and 1280@16x16, max abs output difference about 2e-4.</summary>
-    private static CoreTensor UploadConvWeight(IImageOpsBackend imageOps, float[] wF)
-    {
-        var half = new Half[wF.Length];
-        TensorPrimitives.ConvertToHalf(wF, half);
-        return imageOps.UploadHalf(half, TensorShape.D1(wF.Length));
-    }
-
     /// <summary>Conv2D via the native GPU implicit-GEMM shader -- see the identical method in
     /// SdxlUNet2DConditionModel for the full rationale. Requires stride=1 (guarded by caller).</summary>
-    private float[] ConvNative(IImageOpsBackend imageOps, string name, float[] wF, float[]? bF, float[] x, int inCh, int h, int w, int outCh, int k, int padding = -1)
+    private float[] ConvNative(IImageOpsBackend imageOps, string name, float[] x, int inCh, int h, int w, int outCh, int k, int padding = -1)
     {
-        string wKey = $"{name}.weight";
-        if (!_gpuWeightsNative!.TryGetValue(wKey, out var wGpu))
-        {
-            wGpu = UploadConvWeight(imageOps, wF);
-            _gpuWeightsNative[wKey] = wGpu;
-        }
-
-        string bKey = $"{name}.bias";
-        if (!_gpuWeightsNative.TryGetValue(bKey, out var bGpu))
-        {
-            var bf = bF ?? new float[outCh];
-            bGpu = imageOps.Upload(bf.AsSpan(), TensorShape.D1(bf.Length));
-            _gpuWeightsNative[bKey] = bGpu;
-        }
+        var (wGpu, bGpu) = _gpu!.Conv(name, outCh);
 
         var xGpu = imageOps.Upload(x.AsSpan(0, inCh * h * w), TensorShape.D1(inCh * h * w));
         var yGpu = imageOps.Conv2dImplicitGemm(xGpu, wGpu, bGpu, inCh, outCh, h, w, k, padding);
@@ -122,7 +70,6 @@ public sealed class UNet2DConditionModel : IDisposable
         return result;
     }
 
-    private readonly Dictionary<string, CoreTensor> _gpuBiasCache = new(StringComparer.Ordinal);
     private bool? _unetForwardResidencySupported;
     private bool? _residentGpuAttentionSupported;
     private bool _gpuWeightsWarm;
@@ -134,187 +81,131 @@ public sealed class UNet2DConditionModel : IDisposable
     public void EnsureGpuResident()
     {
         if (_imageOps is null || _gpuWeightsWarm) return;
-        EnsureGpuResidentCore(_imageOps);
+        EnsureGpuResidentCore();
         _gpuWeightsWarm = true;
     }
 
-    private void EnsureConvGpuResident(IImageOpsBackend imageOps, string name, int outCh)
-    {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
-
-        string wKey = $"{name}.weight";
-        if (!_gpuWeightsNative!.ContainsKey(wKey))
-        {
-            var wGpu = UploadConvWeight(imageOps, wF);
-            _gpuWeightsNative[wKey] = wGpu;
-        }
-
-        string bKey = $"{name}.bias";
-        if (!_gpuWeightsNative.ContainsKey(bKey))
-        {
-            var bf = bF ?? new float[outCh];
-            var bGpu = imageOps.Upload(bf.AsSpan(), TensorShape.D1(bf.Length));
-            _gpuWeightsNative[bKey] = bGpu;
-        }
-    }
+    private void EnsureConvGpuResident(string name, int outCh) => _gpu!.Conv(name, outCh);
 
     private void EnsureLinGpuResident(string name)
     {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
-        GetGpuWeight($"{name}.weight", wF);
-        if (bF is not null)
-        {
-            GetGpuBias(_backend!, $"{name}.bias", bF);
-        }
+        _gpu!.Matrix(name);
+        _gpu.Bias(name);
     }
 
-    private void EnsureGroupNormGpuResident(IImageOpsBackend imageOps, string prefix)
-    {
-        GetGpuBias(imageOps, $"{prefix}.weight", GetWeight($"{prefix}.weight"));
-        GetGpuBias(imageOps, $"{prefix}.bias", GetWeight($"{prefix}.bias"));
-    }
+    private void EnsureGroupNormGpuResident(string prefix) => _gpu!.Norm(prefix);
 
-    private void EnsureResBlockGpuResident(IImageOpsBackend imageOps, string prefix, int outCh)
+    private void EnsureResBlockGpuResident(string prefix, int outCh)
     {
-        EnsureGroupNormGpuResident(imageOps, $"{prefix}.in_layers.0");
-        EnsureConvGpuResident(imageOps, $"{prefix}.in_layers.2", outCh);
+        EnsureGroupNormGpuResident($"{prefix}.in_layers.0");
+        EnsureConvGpuResident($"{prefix}.in_layers.2", outCh);
         EnsureLinGpuResident($"{prefix}.emb_layers.1");
-        EnsureGroupNormGpuResident(imageOps, $"{prefix}.out_layers.0");
-        EnsureConvGpuResident(imageOps, $"{prefix}.out_layers.3", outCh);
-        if (TryGetWeight($"{prefix}.skip_connection.weight") is not null)
+        EnsureGroupNormGpuResident($"{prefix}.out_layers.0");
+        EnsureConvGpuResident($"{prefix}.out_layers.3", outCh);
+        if (_weightReader.Contains($"{prefix}.skip_connection.weight"))
         {
-            EnsureConvGpuResident(imageOps, $"{prefix}.skip_connection", outCh);
+            EnsureConvGpuResident($"{prefix}.skip_connection", outCh);
         }
     }
 
-    private void EnsureSpatialTransformerGpuResident(IImageOpsBackend imageOps, string prefix, int c)
+    private void EnsureSpatialTransformerGpuResident(string prefix, int c)
     {
-        EnsureGroupNormGpuResident(imageOps, $"{prefix}.norm");
+        EnsureGroupNormGpuResident($"{prefix}.norm");
         EnsureLinGpuResident($"{prefix}.proj_in");
 
         string tb = $"{prefix}.transformer_blocks.0";
-        EnsureGroupNormGpuResident(imageOps, $"{tb}.norm1");
+        EnsureGroupNormGpuResident($"{tb}.norm1");
         EnsureLinGpuResident($"{tb}.attn1.to_q");
         EnsureLinGpuResident($"{tb}.attn1.to_k");
         EnsureLinGpuResident($"{tb}.attn1.to_v");
         EnsureLinGpuResident($"{tb}.attn1.to_out.0");
 
-        EnsureGroupNormGpuResident(imageOps, $"{tb}.norm2");
+        EnsureGroupNormGpuResident($"{tb}.norm2");
         EnsureLinGpuResident($"{tb}.attn2.to_q");
         EnsureLinGpuResident($"{tb}.attn2.to_k");
         EnsureLinGpuResident($"{tb}.attn2.to_v");
         EnsureLinGpuResident($"{tb}.attn2.to_out.0");
 
-        EnsureGroupNormGpuResident(imageOps, $"{tb}.norm3");
+        EnsureGroupNormGpuResident($"{tb}.norm3");
         EnsureLinGpuResident($"{tb}.ff.net.0.proj");
         EnsureLinGpuResident($"{tb}.ff.net.2");
 
         EnsureLinGpuResident($"{prefix}.proj_out");
     }
 
-    private void EnsureGpuResidentCore(IImageOpsBackend imageOps)
+    private void EnsureGpuResidentCore()
     {
         // Input blocks
-        EnsureConvGpuResident(imageOps, "input_blocks.0.0", 320);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.1.0", 320);
-        EnsureSpatialTransformerGpuResident(imageOps, "input_blocks.1.1", 320);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.2.0", 320);
-        EnsureSpatialTransformerGpuResident(imageOps, "input_blocks.2.1", 320);
-        EnsureConvGpuResident(imageOps, "input_blocks.3.0.op", 320);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.4.0", 640);
-        EnsureSpatialTransformerGpuResident(imageOps, "input_blocks.4.1", 640);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.5.0", 640);
-        EnsureSpatialTransformerGpuResident(imageOps, "input_blocks.5.1", 640);
-        EnsureConvGpuResident(imageOps, "input_blocks.6.0.op", 640);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.7.0", 1280);
-        EnsureSpatialTransformerGpuResident(imageOps, "input_blocks.7.1", 1280);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.8.0", 1280);
-        EnsureSpatialTransformerGpuResident(imageOps, "input_blocks.8.1", 1280);
-        EnsureConvGpuResident(imageOps, "input_blocks.9.0.op", 1280);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.10.0", 1280);
-        EnsureResBlockGpuResident(imageOps, "input_blocks.11.0", 1280);
+        EnsureConvGpuResident("input_blocks.0.0", 320);
+        EnsureResBlockGpuResident("input_blocks.1.0", 320);
+        EnsureSpatialTransformerGpuResident("input_blocks.1.1", 320);
+        EnsureResBlockGpuResident("input_blocks.2.0", 320);
+        EnsureSpatialTransformerGpuResident("input_blocks.2.1", 320);
+        EnsureConvGpuResident("input_blocks.3.0.op", 320);
+        EnsureResBlockGpuResident("input_blocks.4.0", 640);
+        EnsureSpatialTransformerGpuResident("input_blocks.4.1", 640);
+        EnsureResBlockGpuResident("input_blocks.5.0", 640);
+        EnsureSpatialTransformerGpuResident("input_blocks.5.1", 640);
+        EnsureConvGpuResident("input_blocks.6.0.op", 640);
+        EnsureResBlockGpuResident("input_blocks.7.0", 1280);
+        EnsureSpatialTransformerGpuResident("input_blocks.7.1", 1280);
+        EnsureResBlockGpuResident("input_blocks.8.0", 1280);
+        EnsureSpatialTransformerGpuResident("input_blocks.8.1", 1280);
+        EnsureConvGpuResident("input_blocks.9.0.op", 1280);
+        EnsureResBlockGpuResident("input_blocks.10.0", 1280);
+        EnsureResBlockGpuResident("input_blocks.11.0", 1280);
 
         // Middle block
-        EnsureResBlockGpuResident(imageOps, "middle_block.0", 1280);
-        EnsureSpatialTransformerGpuResident(imageOps, "middle_block.1", 1280);
-        EnsureResBlockGpuResident(imageOps, "middle_block.2", 1280);
+        EnsureResBlockGpuResident("middle_block.0", 1280);
+        EnsureSpatialTransformerGpuResident("middle_block.1", 1280);
+        EnsureResBlockGpuResident("middle_block.2", 1280);
 
         // Output blocks
-        EnsureResBlockGpuResident(imageOps, "output_blocks.0.0", 1280);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.1.0", 1280);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.2.0", 1280);
-        EnsureConvGpuResident(imageOps, "output_blocks.2.1.conv", 1280);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.3.0", 1280);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.3.1", 1280);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.4.0", 1280);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.4.1", 1280);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.5.0", 1280);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.5.1", 1280);
-        EnsureConvGpuResident(imageOps, "output_blocks.5.2.conv", 1280);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.6.0", 640);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.6.1", 640);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.7.0", 640);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.7.1", 640);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.8.0", 640);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.8.1", 640);
-        EnsureConvGpuResident(imageOps, "output_blocks.8.2.conv", 640);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.9.0", 320);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.9.1", 320);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.10.0", 320);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.10.1", 320);
-        EnsureResBlockGpuResident(imageOps, "output_blocks.11.0", 320);
-        EnsureSpatialTransformerGpuResident(imageOps, "output_blocks.11.1", 320);
+        EnsureResBlockGpuResident("output_blocks.0.0", 1280);
+        EnsureResBlockGpuResident("output_blocks.1.0", 1280);
+        EnsureResBlockGpuResident("output_blocks.2.0", 1280);
+        EnsureConvGpuResident("output_blocks.2.1.conv", 1280);
+        EnsureResBlockGpuResident("output_blocks.3.0", 1280);
+        EnsureSpatialTransformerGpuResident("output_blocks.3.1", 1280);
+        EnsureResBlockGpuResident("output_blocks.4.0", 1280);
+        EnsureSpatialTransformerGpuResident("output_blocks.4.1", 1280);
+        EnsureResBlockGpuResident("output_blocks.5.0", 1280);
+        EnsureSpatialTransformerGpuResident("output_blocks.5.1", 1280);
+        EnsureConvGpuResident("output_blocks.5.2.conv", 1280);
+        EnsureResBlockGpuResident("output_blocks.6.0", 640);
+        EnsureSpatialTransformerGpuResident("output_blocks.6.1", 640);
+        EnsureResBlockGpuResident("output_blocks.7.0", 640);
+        EnsureSpatialTransformerGpuResident("output_blocks.7.1", 640);
+        EnsureResBlockGpuResident("output_blocks.8.0", 640);
+        EnsureSpatialTransformerGpuResident("output_blocks.8.1", 640);
+        EnsureConvGpuResident("output_blocks.8.2.conv", 640);
+        EnsureResBlockGpuResident("output_blocks.9.0", 320);
+        EnsureSpatialTransformerGpuResident("output_blocks.9.1", 320);
+        EnsureResBlockGpuResident("output_blocks.10.0", 320);
+        EnsureSpatialTransformerGpuResident("output_blocks.10.1", 320);
+        EnsureResBlockGpuResident("output_blocks.11.0", 320);
+        EnsureSpatialTransformerGpuResident("output_blocks.11.1", 320);
 
         // Final out
-        EnsureGroupNormGpuResident(imageOps, "out.0");
-        EnsureConvGpuResident(imageOps, "out.2", 4);
-    }
-
-    private CoreTensor GetGpuBias(IComputeBackend backend, string name, float[] bF)
-    {
-        string fullName = _weightReader.Prefix + name;
-        if (_gpuBiasCache.TryGetValue(fullName, out var bGpu)) return bGpu;
-        bGpu = backend.Upload(bF.AsSpan(), TensorShape.D1(bF.Length));
-        _gpuBiasCache[fullName] = bGpu;
-        return bGpu;
+        EnsureGroupNormGpuResident("out.0");
+        EnsureConvGpuResident("out.2", 4);
     }
 
     /// <summary>Tensor-in/Tensor-out counterpart of <see cref="ConvNative"/>.</summary>
     private CoreTensor ConvGpuTensor(IImageOpsBackend imageOps, string name, CoreTensor xGpu, int inCh, int h, int w, int outCh, int k, int padding = -1, int stride = 1)
     {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
-
-        string wKey = $"{name}.weight";
-        if (!_gpuWeightsNative!.TryGetValue(wKey, out var wGpu))
-        {
-            wGpu = UploadConvWeight(imageOps, wF);
-            _gpuWeightsNative[wKey] = wGpu;
-        }
-        string bKey = $"{name}.bias";
-        if (!_gpuWeightsNative.TryGetValue(bKey, out var bGpu))
-        {
-            var bf = bF ?? new float[outCh];
-            bGpu = imageOps.Upload(bf.AsSpan(), TensorShape.D1(bf.Length));
-            _gpuWeightsNative[bKey] = bGpu;
-        }
-
+        var (wGpu, bGpu) = _gpu!.Conv(name, outCh);
         return imageOps.Conv2dImplicitGemm(xGpu, wGpu, bGpu, inCh, outCh, h, w, k, padding, stride);
     }
 
     /// <summary>Tensor-in/Tensor-out counterpart of <see cref="Lin"/> -- Sgemm + row-broadcast bias.</summary>
     private CoreTensor LinGpuTensor(string name, CoreTensor xGpu, int n, int inDim, int outDim)
     {
-        var wF = GetWeight($"{name}.weight");
-        var bF = TryGetWeight($"{name}.bias");
-        var wGpu = GetGpuWeight($"{name}.weight", wF);
+        var wGpu = _gpu!.Matrix(name);
         var cGpu = _backend!.Allocate(TensorShape.D1(n * outDim));
         _backend.Sgemm(cGpu, xGpu, wGpu, n, inDim, outDim);
-        if (bF is not null)
+        if (_gpu.Bias(name) is { } bGpu)
         {
-            var bGpu = GetGpuBias(_backend, $"{name}.bias", bF);
             ((IImageOpsBackend)_backend).AddRowBroadcastInPlace(cGpu, bGpu, n, outDim);
         }
         return cGpu;
@@ -323,8 +214,7 @@ public sealed class UNet2DConditionModel : IDisposable
     /// <summary>Tensor-in/Tensor-out GroupNorm+SiLU with cached weights.</summary>
     private CoreTensor GroupNormSiluGpuTensor(IImageOpsBackend imageOps, string prefix, CoreTensor xGpu, int c, int hw)
     {
-        var gnW = GetGpuBias(imageOps, $"{prefix}.weight", GetWeight($"{prefix}.weight"));
-        var gnB = GetGpuBias(imageOps, $"{prefix}.bias", GetWeight($"{prefix}.bias"));
+        var (gnW, gnB) = _gpu!.Norm($"{prefix}");
         return imageOps.GroupNormSilu(xGpu, gnW, gnB, c, hw, groups: 32);
     }
 
@@ -354,7 +244,7 @@ public sealed class UNet2DConditionModel : IDisposable
 
         CoreTensor skip = xGpu;
         bool freeSkip = false;
-        if (TryGetWeight($"{prefix}.skip_connection.weight") is not null)
+        if (_weightReader.Contains($"{prefix}.skip_connection.weight"))
         {
             skip = ConvGpuTensor(imageOps, $"{prefix}.skip_connection", xGpu, inCh, h, w, outCh, 1, padding: 0);
             freeSkip = true;
@@ -404,8 +294,7 @@ public sealed class UNet2DConditionModel : IDisposable
     {
         int hw = h * w;
 
-        var normW = GetGpuBias(imageOps, $"{prefix}.norm.weight", GetWeight($"{prefix}.norm.weight"));
-        var normB = GetGpuBias(imageOps, $"{prefix}.norm.bias", GetWeight($"{prefix}.norm.bias"));
+        var (normW, normB) = _gpu!.Norm($"{prefix}.norm");
         var xNorm = imageOps.GroupNormGpu(xGpu, normW, normB, c, hw);
 
         // Perf: 1x1 conv is a pure linear projection. Permuting [C, HW] -> [HW, C] first allows
@@ -419,8 +308,7 @@ public sealed class UNet2DConditionModel : IDisposable
         string tb = $"{prefix}.transformer_blocks.0";
 
         // 1. Self-attention
-        var saNormW = GetGpuBias(imageOps, $"{tb}.norm1.weight", GetWeight($"{tb}.norm1.weight"));
-        var saNormB = GetGpuBias(imageOps, $"{tb}.norm1.bias", GetWeight($"{tb}.norm1.bias"));
+        var (saNormW, saNormB) = _gpu!.Norm($"{tb}.norm1");
         var saNorm = imageOps.LayerNormGpu(xSeq, saNormW, saNormB, hw, c);
 
         var saQ = LinGpuTensor($"{tb}.attn1.to_q", saNorm, hw, c, c);
@@ -438,8 +326,7 @@ public sealed class UNet2DConditionModel : IDisposable
         DiffusionOps.TsMark(imageOps,$"{prefix}.sa");
 
         // 2. Cross-attention
-        var caNormW = GetGpuBias(imageOps, $"{tb}.norm2.weight", GetWeight($"{tb}.norm2.weight"));
-        var caNormB = GetGpuBias(imageOps, $"{tb}.norm2.bias", GetWeight($"{tb}.norm2.bias"));
+        var (caNormW, caNormB) = _gpu!.Norm($"{tb}.norm2");
         var caNorm = imageOps.LayerNormGpu(xSeq, caNormW, caNormB, hw, c);
 
         var caQ = LinGpuTensor($"{tb}.attn2.to_q", caNorm, hw, c, c);
@@ -457,8 +344,7 @@ public sealed class UNet2DConditionModel : IDisposable
         DiffusionOps.TsMark(imageOps,$"{prefix}.ca");
 
         // 3. GEGLU FeedForward
-        var ffNormW = GetGpuBias(imageOps, $"{tb}.norm3.weight", GetWeight($"{tb}.norm3.weight"));
-        var ffNormB = GetGpuBias(imageOps, $"{tb}.norm3.bias", GetWeight($"{tb}.norm3.bias"));
+        var (ffNormW, ffNormB) = _gpu!.Norm($"{tb}.norm3");
         var ffNorm = imageOps.LayerNormGpu(xSeq, ffNormW, ffNormB, hw, c);
 
         int mlpDim = c * 4;
@@ -782,19 +668,18 @@ public sealed class UNet2DConditionModel : IDisposable
 
     public float[] Conv(string name, float[] x, int inC, int h, int w, int outC, int ksize, int stride = 1, int padding = -1)
     {
-        var wF = GetWeight($"{name}.weight");
         var bF = TryGetWeight($"{name}.bias");
 
         if (_backend is null)
         {
-            return DiffusionOps.Conv2D(x, wF, bF, 1, inC, h, w, outC, ksize, ksize, stride, padding);
+            return DiffusionOps.Conv2D(x, GetWeight($"{name}.weight"), bF, 1, inC, h, w, outC, ksize, ksize, stride, padding);
         }
 
         // Perf: see the identical comment in SdxlUNet2DConditionModel.Conv -- the implicit-GEMM
         // shader only supports stride=1; this UNet's 3 downsample convs (input_blocks.{3,6,9}.0.op)
         // fall through to the CPU-im2col+Sgemm path below unchanged.
         if (stride == 1 && _imageOps is not null)
-            return ConvNative(_imageOps, name, wF, bF, x, inC, h, w, outC, ksize, padding);
+            return ConvNative(_imageOps, name, x, inC, h, w, outC, ksize, padding);
 
         if (padding < 0) padding = (ksize - 1) / 2;
         int outH = (h + 2 * padding - ksize) / stride + 1;
@@ -802,7 +687,7 @@ public sealed class UNet2DConditionModel : IDisposable
         int hw = outH * outW;
         int kPts = inC * ksize * ksize;
 
-        var wGpu = GetGpuWeight($"{name}.weight", wF);
+        var wGpu = _gpu!.Matrix(name);
 
         int chunkRows = kPts > 0 ? Math.Max(1, Math.Min(outH, MaxColChunkFloats / (outW * kPts))) : outH;
         var output = new float[outC * hw];
@@ -893,15 +778,14 @@ public sealed class UNet2DConditionModel : IDisposable
 
     public float[] Lin(string name, float[] x, int n, int inDim, int outDim)
     {
-        var wF = GetWeight($"{name}.weight");
         var bF = TryGetWeight($"{name}.bias");
 
         if (_backend is null)
         {
-            return DiffusionOps.Linear(x, wF, bF, n, inDim, outDim);
+            return DiffusionOps.Linear(x, GetWeight($"{name}.weight"), bF, n, inDim, outDim);
         }
 
-        var wGpu = GetGpuWeight($"{name}.weight", wF);
+        var wGpu = _gpu!.Matrix(name);
         var xGpu = _backend.Upload(x.AsSpan(0, n * inDim), TensorShape.D1(n * inDim));
         var cGpu = _backend.Allocate(TensorShape.D1(n * outDim));
         var result = new float[n * outDim];
@@ -998,7 +882,7 @@ public sealed class UNet2DConditionModel : IDisposable
 
         // 4. Skip connection (nin_shortcut if inC != outC)
         float[] xRes;
-        if (TryGetWeight($"{prefix}.skip_connection.weight") is not null)
+        if (_weightReader.Contains($"{prefix}.skip_connection.weight"))
         {
             xRes = Conv($"{prefix}.skip_connection", x, inC, h, w, outC, 1, stride: 1, padding: 0);
         }
@@ -1328,21 +1212,7 @@ public sealed class UNet2DConditionModel : IDisposable
     public void Dispose()
     {
         ClearContextCache();
-        if (_gpuWeights is not null)
-        {
-            foreach (var t in _gpuWeights.Values) _backend!.Free(t);
-            _gpuWeights.Clear();
-        }
-        if (_gpuWeightsNative is not null)
-        {
-            foreach (var t in _gpuWeightsNative.Values) _backend!.Free(t);
-            _gpuWeightsNative.Clear();
-        }
-        if (_backend is not null)
-        {
-            foreach (var t in _gpuBiasCache.Values) _backend.Free(t);
-            _gpuBiasCache.Clear();
-        }
+        _gpu?.Dispose();
         _weightReader.Clear();
     }
 }

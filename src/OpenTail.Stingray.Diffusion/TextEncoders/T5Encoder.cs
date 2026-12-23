@@ -83,7 +83,7 @@ public sealed class T5Encoder : IDisposable
     {
         if (_gpuWeights is null)
         {
-            _gpuWeights = new T5GpuWeights(backend, Wt, Layers, Dim, FfDim);
+            _gpuWeights = new T5GpuWeights(backend, _st.ReadF32, Layers, Dim, FfDim);   // not Wt: it would keep an unpacked copy of every weight
         }
 
         if (_gpuWorkspace is null || _gpuWorkspace.SeqLen != maxSeqLen || _gpuValidLen != validLen)

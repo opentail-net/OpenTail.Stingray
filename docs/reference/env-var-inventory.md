@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-22 — `KnownEnvironmentVariables.All` now contains **378** names** (added `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
+**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **379** names** (added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
 
 **Reconciled again 2026-12-19 (Qwen4 GDN sharing) — `KnownEnvironmentVariables.All` now contains **377** names** (added `STINGRAY_Q4E_SHARE_GDN` (expert).)
 
@@ -679,6 +679,7 @@ dynamically composed names.
 | `STINGRAY_SD3_DUMP_LATENT_PATH` | diagnostic | Path. SD3 writes the final latent there as raw float32 (parity debugging). |
 | `STINGRAY_SD3_FORCE_GPU_WEIGHTS_F32` | expert | `=1` uploads SD3 weights to the GPU as exact FP32 instead of the backend's preferred FP16 form (precision A/B and fallback; uses more GPU memory). |
 | `STINGRAY_SD3_GPU_FP16` | expert | `=1` stops SD3 weights from being kept as raw quantized blocks on the GPU: they are uploaded in the normal FP16, BF16 or FP32 form instead (A/B comparison and fallback). |
+| `STINGRAY_ZIMAGE_GPU_FP16` | expert | `=1` stops Z-Image weights from being kept as raw quantized blocks on the GPU: they are uploaded in the normal FP16, BF16 or FP32 form instead (A/B comparison and fallback). |
 | `STINGRAY_SD3_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces the SD3 initial noise (parity hook). Used only if the file exists; a byte-length mismatch throws. |
 | `STINGRAY_SD3_POSEMBED_LEFT` | diagnostic | Integer. Overrides the left origin of the SD3 positional-embedding crop, used to investigate a left-shift in generated images. No effect unless set. |
 | `STINGRAY_SD3_POSEMBED_TOP` | diagnostic | Integer. Overrides the top origin of the SD3 positional-embedding crop, used to investigate a left-shift in generated images. No effect unless set. |

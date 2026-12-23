@@ -27,6 +27,8 @@ internal sealed class CachedWeightReader
     public bool TryGetRaw(string name, out nint data, out long byteLen, out DType dtype, out int rows, out int cols)
         => _weights.TryGetRaw(_prefix + name, out data, out byteLen, out dtype, out rows, out cols);
 
+    public bool Contains(string name) => _weights.Contains(_prefix + name);
+
     public float[] Get(string name)
     {
         string fullName = _prefix + name;
@@ -55,6 +57,18 @@ internal sealed class CachedWeightReader
             }
             return null;
         }
+    }
+
+    /// <summary>For weights that are uploaded to a GPU and not read again: does not keep the unpacked copy.</summary>
+    public float[] GetOnce(string name) => TryGetOnce(name) ?? _weights.ReadF32(_prefix + name);
+
+    /// <inheritdoc cref="GetOnce"/>
+    public float[]? TryGetOnce(string name)
+    {
+        string fullName = _prefix + name;
+        lock (_cache)
+            if (_cache.TryGetValue(fullName, out var w)) return w;
+        return _weights.Contains(fullName) ? _weights.ReadF32(fullName) : null;
     }
 
     public void Clear()
