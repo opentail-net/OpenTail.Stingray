@@ -4,8 +4,8 @@
 
 Related: [z-image-turbo](z-image-turbo.md), [stable-diffusion](stable-diffusion.md).
 
-**First picture on the real weights: 2026-12-23**, 512x512, 8 steps, on the integrated graphics of a Ryzen 5700G: 346.1 s with loading and 8.2 GB at the peak (one run on a
-busy PC). Face, hands, writing and scene follow the prompt; see the [comparison](../diffusion-samples/README.md). On small made-up weights the graphics route agrees with
+**First picture on the real weights: 2026-12-23**, 512x512, 8 steps, on the integrated graphics of a Ryzen 5700G: 288.0 and 346.1 s with loading and 8.2 GB at the peak (two runs on a
+busy PC; stable-diffusion.cpp 306.3 s, one run). Face, hands, writing and scene follow the prompt; see the [comparison](../diffusion-samples/README.md). On small made-up weights the graphics route agrees with
 the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-2 source this follows.
 
 | Property | Value |

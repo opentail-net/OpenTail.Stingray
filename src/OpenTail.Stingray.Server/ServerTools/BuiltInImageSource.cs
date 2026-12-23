@@ -39,7 +39,7 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
 
     public string Name => SourceName;
 
-    /// <summary>A picture takes minutes on a processor (a FLUX.2 Klein edit beside Qwen4: four and a half), more behind other pictures.</summary>
+    /// <summary>A picture takes one to two minutes on integrated graphics and longer on a processor (a FLUX.2 Klein edit beside Qwen4: four and a half), more behind other pictures.</summary>
     public TimeSpan LongestCall => TimeSpan.FromMinutes(30);
 
     /// <summary>The tool that changes a picture the user attached (features plan 6.2).</summary>

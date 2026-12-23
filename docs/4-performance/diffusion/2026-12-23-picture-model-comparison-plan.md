@@ -79,7 +79,7 @@ From a list of the most downloaded picture models: **FLUX.2 Klein 9B yes, Krea-2
 - [x] N1. Download Klein 9B Q4_K_M (5.7 GB; its prompt reader Qwen3-8B is on `E:`) and Krea-2 Turbo Q4_K_M with Qwen3-VL-4B (9.7 GB) to `F:\_models\diffusion`. Done 2026-12-23.
 - [x] N2. Left out: the owner asked for the new models to be built, so our own code drew first. The pianist and the bottles with all three are being drawn.
 - [x] N3. Klein 9B in our code: sizes, GGUF names, the 8B prompt reader; command line and chat server. First picture 2026-12-23: 166.5 s and 8.1 GB on the chip, nothing wrong with it. Its reader gives the same next words as the chat engine on the same file.
-- [x] N4. Krea-2 Turbo in our code, first picture on the real weights 2026-12-23, 346.1 s and 8.2 GB on the chip, nothing wrong with it (why it takes twice as long as Klein 9B is not looked into yet; not in the chat server yet): 28 layers of 6144, 12 taps of Qwen3-VL-4B, the Qwen-Image decoder we have.
+- [x] N4. Krea-2 Turbo in our code, first picture on the real weights 2026-12-23, 346.1 s and 8.2 GB on the chip, nothing wrong with it (level with C++: 288.0 and 346.1 s against 306.3 s; not in the chat server yet): 28 layers of 6144, 12 taps of Qwen3-VL-4B, the Qwen-Image decoder we have.
 
 ## Z-Image-Turbo, examined
 
