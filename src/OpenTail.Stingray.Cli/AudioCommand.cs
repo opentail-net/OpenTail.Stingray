@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Diffusion.StableAudio;
 
 namespace OpenTail.Stingray.Cli;
@@ -40,8 +41,8 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
         {
             if (string.IsNullOrWhiteSpace(Prompt)) return "An audio prompt is required.";
             if (string.IsNullOrWhiteSpace(Model) || !File.Exists(Model) ||
-                !Model.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase))
-                return "--model requires a Stable Audio 3 Small model.safetensors file.";
+                !(Model.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase) || Model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)))
+                return "--model requires Stable Audio 3 Small safetensors or audio.cpp-packed GGUF.";
             if (string.IsNullOrWhiteSpace(EncoderDirectory) ||
                 !File.Exists(Path.Combine(EncoderDirectory, "model.safetensors")) ||
                 !File.Exists(Path.Combine(EncoderDirectory, "tokenizer.json")))
@@ -65,7 +66,8 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
         {
             if (settings.Backend == "cpu") Environment.SetEnvironmentVariable("STINGRAY_BACKEND", "cpu");
             using var gpu = settings.Backend == "vulkan" ? new VulkanBackend() : null;
-            using var weights = SafetensorsLoader.Open(settings.Model!);
+            using IWeightLoader weights = settings.Model!.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
+                ? PackedAudioWeights.Open(settings.Model) : SafetensorsLoader.Open(settings.Model);
             using var encoder = SafetensorsLoader.OpenDirectory(settings.EncoderDirectory!);
             using var pipeline = new StableAudioPipeline(weights, encoder, settings.EncoderDirectory, backend: gpu);
             cancellation.ThrowIfCancellationRequested();
@@ -92,5 +94,47 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
             return 1;
         }
         finally { Environment.SetEnvironmentVariable("STINGRAY_BACKEND", oldBackend); }
+    }
+
+    /// <summary>Audio.cpp packs the native diffusion tensor names into a metadata array.</summary>
+    internal sealed class PackedAudioWeights(GgufModel model, AudioCppPackedTensorSource source) : IWeightLoader
+    {
+        private const string Prefix = "model_weights/";
+        private bool _disposed;
+
+        public static PackedAudioWeights Open(string path)
+        {
+            var model = GgufModel.Open(path);
+            try { return new PackedAudioWeights(model, new AudioCppPackedTensorSource(model)); }
+            catch { model.Dispose(); throw; }
+        }
+
+        public bool Contains(string name) => source.HasTensor(Prefix + name);
+        public float[] ReadF32(string name) => source.GetTensor(Prefix + name);
+
+        public unsafe bool TryGetRaw(string name, out nint dataPtr, out long byteLen, out DType dtype, out int rows, out int cols)
+        {
+            string packedName = Prefix + name;
+            if (!source.HasTensor(packedName) || source.GetRawInfo(packedName).NDimensions < 2)
+            {
+                dataPtr = 0; byteLen = 0; dtype = default; rows = 0; cols = 0;
+                return false;
+            }
+
+            var info = source.GetRawInfo(packedName);
+            dataPtr = (nint)source.GetRawDataPtr(packedName);
+            byteLen = info.ByteSize;
+            dtype = info.DType;
+            rows = (int)info.Dimensions[1];
+            cols = (int)info.Dimensions[0];
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            model.Dispose();
+        }
     }
 }

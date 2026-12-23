@@ -22,10 +22,46 @@ public sealed class AudioCommandTests
         File.WriteAllText(Path.Combine(folder.Path, "model.safetensors"), "");
         File.WriteAllText(Path.Combine(folder.Path, "tokenizer.json"), "");
         Assert.Null(new AudioCommand.Settings { Prompt = "music", Model = model, EncoderDirectory = folder.Path }.Validate());
+        string packed = Path.Combine(folder.Path, "audio.gguf");
+        File.WriteAllText(packed, "");
+        Assert.Null(new AudioCommand.Settings { Prompt = "sound", Model = packed, EncoderDirectory = folder.Path }.Validate());
         Assert.NotNull(new AudioCommand.Settings
             { Prompt = "music", Model = model, EncoderDirectory = folder.Path, Duration = float.NaN }.Validate());
         Assert.NotNull(new AudioCommand.Settings
             { Prompt = "music", Model = model, EncoderDirectory = folder.Path, Steps = 0 }.Validate());
+    }
+
+    [Fact]
+    public void PackedWeightsResolveTheNativeNameAndMatrixShape()
+    {
+        using var folder = new TempAudioFolder();
+        string path = Path.Combine(folder.Path, "tiny.gguf");
+        const string name = "model.model.to_cond_embed.0.weight";
+        using (var writer = new BinaryWriter(File.Create(path)))
+        {
+            void Str(string text)
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                writer.Write((ulong)bytes.Length);
+                writer.Write(bytes);
+            }
+            writer.Write(0x46554747u); writer.Write(3u); writer.Write(1ul); writer.Write(1ul);
+            Str("audiocpp.tensor_names"); writer.Write(9u); writer.Write(8u); writer.Write(1ul);
+            Str("model_weights/" + name);
+            Str("_audiocpp.0"); writer.Write(2u); writer.Write(2ul); writer.Write(2ul); writer.Write(0u); writer.Write(0ul);
+            while (writer.BaseStream.Position % 32 != 0) writer.Write((byte)0);
+            foreach (float value in new[] { 1f, 2f, 3f, 4f }) writer.Write(value);
+        }
+
+        using var weights = AudioCommand.PackedAudioWeights.Open(path);
+        Assert.True(weights.Contains(name));
+        Assert.False(weights.Contains("unknown"));
+        Assert.Equal(new[] { 1f, 2f, 3f, 4f }, weights.ReadF32(name));
+        Assert.True(weights.TryGetRaw(name, out var pointer, out var bytes, out var dtype, out var rows, out var columns));
+        Assert.NotEqual(0, pointer);
+        Assert.Equal(16, bytes);
+        Assert.Equal(2, rows);
+        Assert.Equal(2, columns);
     }
 
     private sealed class TempAudioFolder : IDisposable
