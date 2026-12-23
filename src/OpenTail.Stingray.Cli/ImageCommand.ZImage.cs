@@ -44,45 +44,8 @@ public sealed partial class ImageCommand
                     RRDBNet? upscaler = null;
                     try
                     {
-                        // Resolve which backend to use:
-                        //   --backend cuda|vulkan|cpu  → forced
-                        //   -g 0                       → CPU only
-                        //   default (-1)               → CUDA → Vulkan → CPU fallback
-                        string backendChoice = (s.Backend ?? "auto").ToLowerInvariant();
-                        if (deviceNone && (backendChoice is "cuda" or "vulkan"))
-                            AnsiConsole.MarkupLine("[yellow]Note:[/] --device none overrides --backend; running on CPU.");
-                        bool forceCpu    = s.NGpuLayers == 0 || backendChoice == "cpu" || deviceNone;
-                        bool forceCuda   = backendChoice == "cuda";
-                        bool forceVulkan = backendChoice == "vulkan";
-
-                        if (!forceCpu)
-                        {
-                            if (forceCuda || (!forceVulkan && CudaBackend.IsAvailable()))
-                            {
-                                gpu = CudaBackend.Create();
-                                AnsiConsole.MarkupLine("[dim]Backend:[/]  GPU (CUDA cuBLAS)");
-                            }
-                            else
-                            {
-                                try
-                                {
-                                    var vulkan = new VulkanBackend(deviceIndex);
-                                    gpu = vulkan;
-                                    vulkan.PrintDeviceInfo();
-                                    AnsiConsole.MarkupLine("[dim]Backend:[/]  GPU (Vulkan SGEMM)");
-                                }
-                                // Only auto-select (deviceIndex < 0) silently falls back to CPU.
-                                // An explicit --device must surface its error, not vanish into a CPU run.
-                                catch when (deviceIndex < 0)
-                                {
-                                    AnsiConsole.MarkupLine("[dim]Backend:[/]  CPU (no GPU detected)");
-                                }
-                            }
-                        }
-                        else
-                        {
-                            AnsiConsole.MarkupLine("[dim]Backend:[/]  CPU");
-                        }
+                        gpu = PickBackend(s, deviceIndex, deviceNone, slowOnIntegrated: true);
+                        AnsiConsole.MarkupLine($"[dim]Backend:[/]  {(gpu is null ? "CPU" : Markup.Escape(gpu.Name))}");
 
                         if (s.UpscalerPath is not null)
                         {

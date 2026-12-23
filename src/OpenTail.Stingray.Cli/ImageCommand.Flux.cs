@@ -22,34 +22,7 @@ public sealed partial class ImageCommand
         int steps     = s.Steps > 0 ? s.Steps : IsDistilled(modelPath) ? 4 : 20;
         float cfg     = s.CfgScale >= 0f ? s.CfgScale : IsDistilled(modelPath) ? 1.0f : 3.5f; // dev reads it as an input; 3.5 is its published default
 
-        string backendChoice = (s.Backend ?? "auto").ToLowerInvariant();
-        if (deviceNone && (backendChoice is "cuda" or "vulkan"))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] --device none overrides --backend; running on CPU.");
-        bool forceCpu    = s.NGpuLayers == 0 || backendChoice == "cpu" || deviceNone;
-        bool forceCuda   = backendChoice == "cuda";
-        bool forceVulkan = backendChoice == "vulkan";
-
-        IComputeBackend? gpu = null;
-        if (!forceCpu)
-        {
-            if (forceCuda || (!forceVulkan && CudaBackend.IsAvailable()))
-            {
-                gpu = CudaBackend.Create();
-            }
-            else
-            {
-                try
-                {
-                    var vulkan = new VulkanBackend(deviceIndex);
-                    gpu = vulkan;
-                    vulkan.PrintDeviceInfo();
-                }
-                catch when (deviceIndex < 0)
-                {
-                    gpu = null;
-                }
-            }
-        }
+        IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]FLUX.1[/] (MM-DiT + CLIP-L + T5-XXL)");
         AnsiConsole.MarkupLine($"[dim]DiT:[/]     {Markup.Escape(modelPath)}");

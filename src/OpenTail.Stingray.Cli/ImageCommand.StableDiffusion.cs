@@ -13,43 +13,11 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : 20;
         float guidance = s.CfgScale >= 0f ? s.CfgScale : 7.5f;
 
-        string backendChoice = (s.Backend ?? "auto").ToLowerInvariant();
-        if (deviceNone && (backendChoice is "cuda" or "vulkan"))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] --device none overrides --backend; running on CPU.");
-        bool forceCpu = s.NGpuLayers == 0 || backendChoice == "cpu" || deviceNone;
-        bool forceCuda = backendChoice == "cuda";
-        bool forceVulkan = backendChoice == "vulkan";
-
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
 
-        IComputeBackend? gpu = null;
-        if (!forceCpu)
-        {
-            if (forceCuda || (!forceVulkan && CudaBackend.IsAvailable()))
-            {
-                gpu = CudaBackend.Create();
-                AnsiConsole.MarkupLine("[dim]Compute:[/]  [green]CUDA GPU[/]");
-            }
-            else
-            {
-                try
-                {
-                    var vulkan = new VulkanBackend(deviceIndex);
-                    gpu = vulkan;
-                    vulkan.PrintDeviceInfo();
-                    AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]Vulkan GPU[/] ({vulkan.Name})");
-                }
-                catch when (deviceIndex < 0)
-                {
-                    AnsiConsole.MarkupLine("[dim]Compute:[/]  [yellow]CPU (no Vulkan GPU detected)[/]");
-                }
-            }
-        }
-        else
-        {
-            AnsiConsole.MarkupLine("[dim]Compute:[/]  [yellow]CPU SIMD[/]");
-        }
+        IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
+        AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{(gpu is null ? "CPU SIMD" : Markup.Escape(gpu.Name))}[/]");
 
         var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
         // SD-Turbo's own scheduler_config.json sets timestep_spacing="trailing" too (same real
@@ -120,31 +88,7 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : 20;
         float guidance = s.CfgScale >= 0f ? s.CfgScale : 4.5f;
 
-        string backendChoice = (s.Backend ?? "auto").ToLowerInvariant();
-        if (deviceNone && (backendChoice is "cuda" or "vulkan"))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] --device none overrides --backend; running on CPU.");
-        bool forceCpu = s.NGpuLayers == 0 || backendChoice == "cpu" || deviceNone;
-        bool forceCuda = backendChoice == "cuda";
-        bool forceVulkan = backendChoice == "vulkan";
-
-        IComputeBackend? gpu = null;
-        if (!forceCpu)
-        {
-            if (forceCuda || (!forceVulkan && CudaBackend.IsAvailable()))
-            {
-                gpu = CudaBackend.Create();
-            }
-            else
-            {
-                try
-                {
-                    var vulkan = new VulkanBackend(deviceIndex);
-                    gpu = vulkan;
-                    vulkan.PrintDeviceInfo();
-                }
-                catch when (deviceIndex < 0) { }
-            }
-        }
+        IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
@@ -223,35 +167,11 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : distilled ? 4 : 20;
         float guidance = s.CfgScale >= 0f ? s.CfgScale : distilled ? 0f : 7.5f;
 
-        string backendChoice = (s.Backend ?? "auto").ToLowerInvariant();
-        if (deviceNone && (backendChoice is "cuda" or "vulkan"))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] --device none overrides --backend; running on CPU.");
-        bool forceCpu = s.NGpuLayers == 0 || backendChoice == "cpu" || deviceNone;
-        bool forceCuda = backendChoice == "cuda";
-        bool forceVulkan = backendChoice == "vulkan";
-
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
 
-        IComputeBackend? gpu = null;
-        if (!forceCpu)
-        {
-            if (forceCuda || (!forceVulkan && CudaBackend.IsAvailable()))
-            {
-                gpu = CudaBackend.Create();
-            }
-            else
-            {
-                try
-                {
-                    var vulkan = new VulkanBackend(deviceIndex);
-                    gpu = vulkan;
-                    vulkan.PrintDeviceInfo();
-                }
-                catch when (deviceIndex < 0) { }
-            }
-        }
+        IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion XL (SDXL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");

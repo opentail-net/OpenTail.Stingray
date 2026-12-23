@@ -54,3 +54,6 @@ stingray image \
   -p "A serene mountain lake at sunrise, crystal clear water, highly detailed" \
   -W 512 -H 512 --steps 4 -o out.png   # --steps 8 is a little sharper and takes nearly twice as long
 ```
+
+On a PC with only an integrated graphics chip the command uses the processor: measured 2026-12-23 on a Ryzen 5700G (256x256, 4 steps),
+33 s against 72 to 79 s on the chip. `--backend vulkan` uses the chip anyway.

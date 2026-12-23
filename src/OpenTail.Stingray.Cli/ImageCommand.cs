@@ -109,6 +109,34 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// The graphics card a picture runs on, or null for the processor: what <c>--backend</c>, <c>--device</c> or <c>-g 0</c> says, else CUDA,
+    /// else Vulkan, else none. An integrated chip shares the processor's memory and can be the slower of the two;
+    /// <paramref name="slowOnIntegrated"/> says that it was measured so for this family, and then only an explicit choice uses it.
+    /// </summary>
+    private static IComputeBackend? PickBackend(Settings s, int deviceIndex, bool deviceNone, bool slowOnIntegrated = false)
+    {
+        string choice = (s.Backend ?? "auto").ToLowerInvariant();
+        if (deviceNone && (choice is "cuda" or "vulkan"))
+            AnsiConsole.MarkupLine("[yellow]Note:[/] --device none overrides --backend; running on CPU.");
+        if (deviceNone || s.NGpuLayers == 0 || choice == "cpu") return null;
+        if (choice == "cuda" || choice != "vulkan" && CudaBackend.IsAvailable()) return CudaBackend.Create();
+        try
+        {
+            var vulkan = new VulkanBackend(deviceIndex);
+            if (slowOnIntegrated && vulkan.IsIntegratedGpu && choice != "vulkan" && deviceIndex < 0)
+            {
+                AnsiConsole.MarkupLine($"[dim]{Markup.Escape(vulkan.Name)} is slower than the processor for this model; --backend vulkan uses it anyway.[/]");
+                vulkan.Dispose();
+                return null;
+            }
+            vulkan.PrintDeviceInfo();
+            return vulkan;
+        }
+        // Only the automatic choice falls back to the processor: a device that was asked for reports its error.
+        catch when (deviceIndex < 0 && choice != "vulkan") { return null; }
+    }
+
     private static bool RequireFile(string? path, string flag, string example)
     {
         if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) return true;
