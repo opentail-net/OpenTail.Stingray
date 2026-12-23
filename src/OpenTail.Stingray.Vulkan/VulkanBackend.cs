@@ -1855,7 +1855,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // Dequant-in-shader GEMM family for GGUF K-quant weights (Shaders.SgemmQ*K, MatVecDqQ*K,
     // SgemmSiluGateQ*K), keyed by (kind, weight dtype).
     private readonly Dictionary<(QuantGemmKind, DType), ComputePipeline> _quantGemmPipelines = new();
-    private enum QuantGemmKind { Sgemm, MatVec, SiluGate, SgemmSmall }
+    private enum QuantGemmKind { Sgemm, MatVec, SiluGate, SgemmSmall, SgemmHalf, SiluGateHalf }
 
     /// <summary>STINGRAY_VK_MATVEC_V2=0 restores the original one-byte-per-lane Q8_0/Q4_0 mat-vec kernels (rollback switch).</summary>
     private static readonly bool MatVecV2Disabled = Environment.GetEnvironmentVariable("STINGRAY_VK_MATVEC_V2") == "0";
@@ -1888,6 +1888,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             (QuantGemmKind.SiluGate, DType.Q3_K) => Shaders.SgemmSiluGateQ3K,
             (QuantGemmKind.SiluGate, DType.Q4_K) => Shaders.SgemmSiluGateQ4K,
             (QuantGemmKind.SiluGate, DType.Q5_K) => Shaders.SgemmSiluGateQ5K,
+            (QuantGemmKind.SgemmHalf, DType.Q4_0) => Shaders.SgemmQ40Half,
+            (QuantGemmKind.SgemmHalf, DType.Q3_K) => Shaders.SgemmQ3KHalf,
+            (QuantGemmKind.SgemmHalf, DType.Q4_K) => Shaders.SgemmQ4KHalf,
+            (QuantGemmKind.SgemmHalf, DType.Q5_K) => Shaders.SgemmQ5KHalf,
+            (QuantGemmKind.SiluGateHalf, DType.Q4_0) => Shaders.SgemmSiluGateQ40Half,
+            (QuantGemmKind.SiluGateHalf, DType.Q3_K) => Shaders.SgemmSiluGateQ3KHalf,
+            (QuantGemmKind.SiluGateHalf, DType.Q4_K) => Shaders.SgemmSiluGateQ4KHalf,
+            (QuantGemmKind.SiluGateHalf, DType.Q5_K) => Shaders.SgemmSiluGateQ5KHalf,
             _ => throw new NotSupportedException($"No dequant GEMM for {kind}/{dt}"),
         };
         p = new ComputePipeline(this, src, 3, pushConstantSize: sizeof(SgemmParams));
@@ -2148,6 +2156,15 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         else
             pipe.DispatchWith(_transferCmd, buffers, groupX, groupY, groupZ, push);
     }
+
+    // Vulkan guarantees 65535 groups per axis, so row-indexed dispatches wrap to the next axis every 32768 rows (the shaders do too).
+    private const uint RowsPerGroupAxis = 32768;
+
+    // One invocation per element of a [rows, dim] buffer. One invocation per ROW, walking dim elements, left most of the device idle
+    // and read memory in strides: 7 to 19 times slower on a Radeon 5700G (2026-12-23).
+    private void DispatchPerElement(ComputePipeline pipe, ReadOnlySpan<GpuBuffer> buffers, void* push, int rows, int dim)
+        => DispatchOrRecord(pipe, buffers, ((uint)dim + 255u) / 256u, push, Math.Min((uint)rows, RowsPerGroupAxis),
+            ((uint)rows + RowsPerGroupAxis - 1u) / RowsPerGroupAxis);
 
     public void RmsNorm(Tensor output, Tensor x, Tensor weight, float eps = 1e-5f)
     {
@@ -4199,6 +4216,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], ((uint)M + 127u) / 128u, &p, ((uint)N + 255u) / 256u);
     }
 
+    // Picture-model products: fp16 tiles of 64x128 where the device has shaderFloat16, else the fp32 kernel's 128x256.
+    private unsafe void DispatchQuantGemm(QuantGemmKind full, QuantGemmKind half, Tensor C, Tensor A, Tensor B, SgemmParams p)
+    {
+        (uint rows, uint cols) = HasShaderFloat16Int8 ? (64u, 128u) : (128u, 256u);
+        DispatchOrRecord(QuantGemmPipeline(HasShaderFloat16Int8 ? half : full, B.DType), [GetBuffer(A), GetBuffer(B), GetBuffer(C)],
+            (p.M + rows - 1u) / rows, &p, (p.N + cols - 1u) / cols);
+    }
+
     public unsafe void Sgemm(Tensor C, Tensor A, Tensor B, int M, int K, int N)
         => Sgemm(C, A, B, M, K, N, 0);
 
@@ -4252,15 +4277,15 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 DispatchOrRecord(mv, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], ((uint)N + 7u) / 8u, &p);
                 return;
             }
-            if (M <= QuantGemmSmallMMax)
+            // The half-precision kernel beats the small-M one from 17 rows up.
+            if (M <= (HasShaderFloat16Int8 ? Math.Min(QuantGemmSmallMMax, 16) : QuantGemmSmallMMax))
             {
                 // Small-M (e.g. a 5-12 token text stream): 16-row x 64-weight-row tiles instead of a 128-row tile.
                 ComputePipeline small = QuantGemmPipeline(QuantGemmKind.SgemmSmall, B.DType);
                 DispatchOrRecord(small, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], ((uint)M + 15u) / 16u, &p, ((uint)N + 63u) / 64u);
                 return;
             }
-            ComputePipeline pipe = QuantGemmPipeline(QuantGemmKind.Sgemm, B.DType);
-            DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], ((uint)M + 127u) / 128u, &p, ((uint)N + 255u) / 256u);
+            DispatchQuantGemm(QuantGemmKind.Sgemm, QuantGemmKind.SgemmHalf, C, A, B, p);
             return;
         }
 
@@ -4932,8 +4957,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             shiftOffset = shiftOffset,
             scaleOffset = scaleOffset
         };
-        uint groups = ((uint)nTokens + 255u) / 256u;
-        DispatchOrRecord(_adalnModulatePipeline, [GetBuffer(input), GetBuffer(shift), GetBuffer(scale), GetBuffer(output)], groups, &p);
+        DispatchOrRecord(_adalnModulatePipeline, [GetBuffer(input), GetBuffer(shift), GetBuffer(scale), GetBuffer(output)], Math.Min((uint)nTokens, RowsPerGroupAxis), &p, ((uint)nTokens + RowsPerGroupAxis - 1u) / RowsPerGroupAxis);
     }
 
     /// <summary>
@@ -4981,16 +5005,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         _scaleGateAddDualPipeline ??= new ComputePipeline(this, Shaders.ScaleGateAddDual, 6, pushConstantSize: sizeof(ScaleGateAddDualParams));
         var p = new ScaleGateAddDualParams { nTokens = (uint)nTokens, dim = (uint)dim, streamSplit = (uint)streamSplit, gateOffsetA = (uint)gateOffsetA, gateOffsetB = (uint)gateOffsetB };
-        uint groups = ((uint)nTokens + 255u) / 256u;
-        DispatchOrRecord(_scaleGateAddDualPipeline, [GetBuffer(xA), GetBuffer(projA), GetBuffer(gateA), GetBuffer(xB), GetBuffer(projB), GetBuffer(gateB)], groups, &p);
+        DispatchPerElement(_scaleGateAddDualPipeline, [GetBuffer(xA), GetBuffer(projA), GetBuffer(gateA), GetBuffer(xB), GetBuffer(projB), GetBuffer(gateB)], &p, nTokens, dim);
     }
 
     public void ScaleGateAdd(Tensor x, Tensor proj, Tensor gate, int nTokens, int dim, int gateOffset)
     {
         _scaleGateAddPipeline ??= new ComputePipeline(this, Shaders.ScaleGateAdd, 3, pushConstantSize: sizeof(ScaleGateAddParams));
         var p = new ScaleGateAddParams { nTokens = (uint)nTokens, dim = (uint)dim, gateOffset = (uint)gateOffset };
-        uint groups = ((uint)nTokens + 255u) / 256u;
-        DispatchOrRecord(_scaleGateAddPipeline, [GetBuffer(x), GetBuffer(proj), GetBuffer(gate)], groups, &p);
+        DispatchPerElement(_scaleGateAddPipeline, [GetBuffer(x), GetBuffer(proj), GetBuffer(gate)], &p, nTokens, dim);
     }
 
     /// <summary>FLUX.2's SiLU-gated FFN activation (docs/091): <c>input</c> is
@@ -5002,8 +5024,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         _siluGateMulPipeline ??= new ComputePipeline(this, Shaders.SiluGateMul, 2, pushConstantSize: sizeof(SiluGateMulParams));
         var p = new SiluGateMulParams { nTokens = (uint)nTokens, mlpHidden = (uint)mlpHidden };
-        uint groups = ((uint)nTokens + 255u) / 256u;
-        DispatchOrRecord(_siluGateMulPipeline, [GetBuffer(input), GetBuffer(output)], groups, &p);
+        DispatchPerElement(_siluGateMulPipeline, [GetBuffer(input), GetBuffer(output)], &p, nTokens, mlpHidden);
     }
 
     /// <summary>
@@ -5017,8 +5038,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         if (A.DType == DType.Float32 && IsQuantGemmDType(B.DType) && K % 256 == 0)
         {
             var pq = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
-            ComputePipeline pipe = QuantGemmPipeline(QuantGemmKind.SiluGate, B.DType);
-            DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], ((uint)M + 127u) / 128u, &pq, ((uint)N + 255u) / 256u);
+            DispatchQuantGemm(QuantGemmKind.SiluGate, QuantGemmKind.SiluGateHalf, C, A, B, pq);
             return;
         }
 

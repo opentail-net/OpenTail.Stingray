@@ -24,6 +24,9 @@ Only one job is timed at a time.
 | Memory of Stable Audio 3 small's transformer on integrated graphics (F16 file, one 64-frame step on made-up input): the same | 2.67 GB added | 1.14 GB | the same numbers, bit for bit; against the processor cosine 0.9999997 |
 | Z-Image-Turbo Q4_0 256x256, 4 steps, CPU, whole picture: its CPU path went around the shared linear layer | 148.2, 138.5 s | 32.2, 33.2 s | mean difference 0.77 of 255, 0.25% of values by more than 10, largest 102: the 8-bit rounding of the inputs is gone |
 | Z-Image-Turbo Q4_0 256x256, 4 steps, integrated graphics, whole picture: weights were unpacked to FP16 and copied again in RAM, and the refiner went layer by layer | 72.0, 78.9 s | 30.7, 29.5 s | mean difference from the CPU picture 0.50 of 255; process peak 4 GB, where the weights alone took 33 GB |
+| Matrix product of the picture models on a graphics chip, 288 rows of 3840x10240 (Q4_0 / Q4_K / Q3_K): half precision, tiles of 64x128 | 27.1 / 26.8 / 31.4 ms | 18.6 / 20.8 / 22.8 ms | differs by about 1e-3; `SgemmQuant` (chat models) is unchanged |
+| Normalise, scale and add between the products, 4096 rows of 3072: one worker per row before, one per value now | 51-54 ms | 3.3-3.9 ms | bit-identical, the normalisers within 6e-7 |
+| Both, whole pictures at 512x512, 4 steps, both orders: Z-Image / FLUX.1-schnell (stable-diffusion.cpp: 62.6, 65.2 / 100.0, 102.1 s) | 79.8, 96.2 / 123.2, 143.6 s | 63.7, 67.2 / 109.3, 111.8 s | mean difference 0.21 / 0.66 of 255 |
 | ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |
 | Gemma 3 vision, its real-picture test, start to finish | 147.1 s | 23.8 s | test passes |
 | Snake, the wave activation of most vocoders, 25.6 million values: nine copies are now one | 21.9, 22.2 ms | 10.7, 9.4 ms | within 1e-6 of the exact value |
@@ -41,6 +44,10 @@ groups of eight rows is still faster (39 ms) and stays first.
 **A bug on the way (2026-12-23, `966bbbb1`, fixed the same night).** `GemmQuant` also cuts wide products by rows, from 768 rows on, and rounded the rows
 per task down: one size in seven (769 and 2,560 among them) lost its last rows, for about two hours on `main`. Found because a benchmark compared two
 products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now checks 86 sizes, with the output filled with NaN first.
+
+**Half precision needs the real numbers (2026-12-23, found before the commit).** The first half-precision product passed its tests on random data and drew
+Z-Image completely black: inside its gated layers values reach 270,000 and results a million, where half precision ends at 65,504. The inputs are now divided by
+128 on the way in and the sums multiplied back. `HugeActivations_StayFiniteAndAccurate` checks that range. A speed is only reported once the picture was looked at.
 
 ## Steps
 

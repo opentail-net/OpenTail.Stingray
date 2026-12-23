@@ -4,12 +4,10 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Tests.Diffusion;
 
 /// <summary>
-/// The small-M quantized GEMM (16 activation rows x 64 weight rows per workgroup, used for M up to
-/// <c>STINGRAY_VK_QGEMM_SMALLM</c>, default 32) must give exactly the same result as the large-tile kernel, because
-/// both accumulate every output element over K in the same order. Synthetic data, no model files needed:
-/// the same activation rows are run once at their real M (small kernel) and once zero-padded to M=128 (large kernel),
-/// and the first M rows are compared bit for bit. Skips when no Vulkan device is present, or when the small-M path
-/// has been switched off by the environment (then both runs use the large kernel and the comparison is vacuous).
+/// The picture models' quantized GEMM against the full-precision tiled kernel (<c>SgemmQuant</c>, same rows zero-padded to 128).
+/// Up to 16 rows the small-M kernel runs, which accumulates in the same order and must agree bit for bit; above that the
+/// half-precision kernel runs where the device has it, and must stay within 2e-3 (relative rms). Nothing may be written past
+/// the last row. Synthetic data, no model files; skips without a Vulkan device.
 /// </summary>
 public sealed class VulkanSgemmQuantSmallMTests
 {
@@ -35,7 +33,7 @@ public sealed class VulkanSgemmQuantSmallMTests
     [InlineData(DType.Q3_K, 12288, 768)]   // long K, as the Qwen MLP-down projection
     [InlineData(DType.Q4_K, 3072, 1000)]   // N not a multiple of the 64-row tile
     [InlineData(DType.Q5_K, 1024, 512)]
-    public void SmallMKernel_MatchesLargeKernelExactly(DType dtype, int k, int n)
+    public void EveryRowCount_MatchesTheFullPrecisionKernel(DType dtype, int k, int n)
     {
         using var vk = TryCreateVulkan();
         Assert.SkipUnless(vk != null, "no Vulkan device");
@@ -52,7 +50,7 @@ public sealed class VulkanSgemmQuantSmallMTests
             foreach (int off in halfOffsets) { raw[b + off] = 0x00; raw[b + off + 1] = 0x3C; }   // fp16 1.0
         var weights = vk.UploadRaw(raw, TensorShape.D2(n, k), dtype);
 
-        foreach (int m in new[] { 2, 5, 12, 16, 17, 32, 33 })
+        foreach (int m in new[] { 2, 5, 12, 16, 17, 32, 33, 64, 65, 128 })
         {
             var act = new float[128 * k];                                   // rows >= m stay zero
             for (int i = 0; i < m * k; i++) act[i] = (float)(rnd.NextDouble() - 0.5);
@@ -60,17 +58,22 @@ public sealed class VulkanSgemmQuantSmallMTests
             var cSmall = vk.Upload(new float[128 * n], TensorShape.D2(128, n), exact: true);
             var cLarge = vk.Upload(new float[128 * n], TensorShape.D2(128, n), exact: true);
 
-            vk.Sgemm(cSmall, a, weights, m, k, n);          // routed to the small-M kernel when m <= 32
-            vk.Sgemm(cLarge, a, weights, 128, k, n);        // M=128 always takes the large-tile kernel
+            vk.Sgemm(cSmall, a, weights, m, k, n);               // small-M kernel (fp32) up to 16 rows, the fp16 kernel above
+            vk.SgemmQuant(cLarge, a, weights, 128, k, n, dtype); // always fp32
             vk.Synchronize();
 
             var small = new float[128 * n]; var large = new float[128 * n];
             vk.Download(cSmall, small); vk.Download(cLarge, large);
+            bool exact = m <= (vk.HasShaderFloat16Int8 ? 16 : 32);
+            double error = 0, total = 0;
             for (int i = 0; i < m * n; i++)
             {
+                error += Math.Pow((double)small[i] - large[i], 2); total += (double)large[i] * large[i];
                 Assert.False(float.IsNaN(small[i]) || float.IsInfinity(small[i]), $"{dtype} M={m}: non-finite at {i}");
-                Assert.True(small[i] == large[i], $"{dtype} K={k} N={n} M={m}: element {i} differs ({small[i]} vs {large[i]})");
+                if (exact) Assert.True(small[i] == large[i], $"{dtype} K={k} N={n} M={m}: element {i} differs ({small[i]} vs {large[i]})");
             }
+            Assert.True(Math.Sqrt(error / total) < 2e-3, $"{dtype} K={k} N={n} M={m}: relative error {Math.Sqrt(error / total):E2}");
+            for (int i = m * n; i < small.Length; i++) Assert.True(small[i] == 0f, $"{dtype} M={m}: wrote past the last row at {i}");
             vk.Free(a); vk.Free(cSmall); vk.Free(cLarge);
         }
         vk.Free(weights);

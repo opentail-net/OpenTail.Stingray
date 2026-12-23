@@ -8637,6 +8637,127 @@ internal static class Shaders
     internal const string SgemmQ6K = SgemmQHead + SgemmQ6KDecode + SgemmQLoadPlain + SgemmQBody;
     internal const string SgemmQ6KSmall = SgemmQSmallHead + SgemmQ6KDecode + SgemmQLoadPlain + SgemmQSmallBody;
 
+    // Half-precision GEMM over the same block-quantized weights, for the picture models. Two differences from SgemmQBody:
+    //  - tiles and products are fp16 (two products per lane on hardware with packed fp16 math); each 32-weight step is summed in
+    //    fp16 and added to an fp32 total, so the rounding error stays near 1e-3 of the output instead of 1e-2 for an fp16 total.
+    //  - 64x128 output tiles (4x8 per thread): 288 rows cost 5 tiles of 64 instead of 3 of 128, and shared memory is 12 KB (the fp32
+    //    kernel's 48 KB is over the 32 KB some drivers report as their limit).
+    // Radeon 5700G, 288 x 3840 x 10240: Q4_0 27.1 -> 18.6 ms, Q4_K 26.8 -> 20.8, Q3_K 31.4 -> 22.8 (2026-12-23). In fp32 this tile
+    // shape is no faster than SgemmQBody, which therefore stays for language models and for devices without shaderFloat16.
+    // Range: Z-Image's gated MLP reaches activations of 2.7e5 and outputs of 1e6, past fp16's 65504 (its picture came out black), so
+    // activations are stored divided by 128, which leaves room for 8.4e6 in each 32-weight sum (stable-diffusion.cpp divides by 128
+    // for the same reason). Relative error with fp32 as the reference: under 1e-3 on Z-Image's own MLP products (input rms 0.05 to
+    // 1500), 1.4e-3 at input rms 0.1, 1.2e-2 at 0.01; products of smaller activations fall into fp16's subnormal range.
+    private const string SgemmQHalfHead = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+        layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+        layout(push_constant) uniform PC { uint M; uint N; uint K; uint aOffset; } pc;
+
+        layout(binding = 0) readonly  buffer BufA { float a_data[]; };
+        layout(binding = 1) readonly  buffer BufB { uint  b_u32[]; };
+        layout(binding = 2) writeonly buffer BufC { float c_data[]; };
+        layout(binding = 0) readonly  buffer BufAVec { vec4 a_vec4[]; };
+
+        shared f16vec4 tileA4[32][16];
+        shared f16vec4 tileB4[32][32];
+
+        uint rb(uint off) { return (b_u32[off >> 2] >> ((off & 3u) * 8u)) & 0xFFu; }
+        float rh(uint off) { return unpackHalf2x16(rb(off) | (rb(off + 1u) << 8)).x; }
+        // 4 bytes at an arbitrary (possibly unaligned: Q3_K blocks are 110 bytes) offset.
+        uint rw(uint off)
+        {
+            uint lo = b_u32[off >> 2];
+            uint sh = (off & 3u) * 8u;
+            return sh == 0u ? lo : (lo >> sh) | (b_u32[(off >> 2) + 1u] << (32u - sh));
+        }
+
+        """;
+
+    private const string SgemmQHalfBody = """
+        void main() {
+            uint tx = gl_LocalInvocationID.x;   // 0..15: group of 4 activation rows
+            uint ty = gl_LocalInvocationID.y;   // 0..15: group of 8 weight rows
+            uint tid = ty * 16u + tx;
+            uint row_base = gl_WorkGroupID.x * 64u;
+            uint col_base = gl_WorkGroupID.y * 128u;
+
+            vec4 acc[4][2];
+            [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
+
+            uint numTiles = pc.K / 32u;
+            vec4 stash[4];
+            bool vecOk = (pc.aOffset & 3u) == 0u;
+
+            for (uint t = 0u; t < numTiles; t++) {
+                uint k_base = t * 32u;
+                // 64 activation rows x 32 K = 512 vec4: two per thread.
+                [[unroll]] for (uint p = 0u; p < 2u; p++) {
+                    uint idx = tid + p * 256u;
+                    uint r = idx >> 3;
+                    uint c4 = (idx & 7u) << 2;
+                    uint gm = row_base + r;
+                    f16vec4 v = gm < pc.M ? f16vec4(clamp(loadA(gm, k_base + c4, vecOk) * (1.0 / 128.0), -65504.0, 65504.0)) : f16vec4(0.0);
+                    tileA4[c4 + 0u][r >> 2u][r & 3u] = v.x;
+                    tileA4[c4 + 1u][r >> 2u][r & 3u] = v.y;
+                    tileA4[c4 + 2u][r >> 2u][r & 3u] = v.z;
+                    tileA4[c4 + 3u][r >> 2u][r & 3u] = v.w;
+                }
+                {
+                    // 128 weight rows x 2 halves: each thread decodes 16 consecutive weights of one row with a single scale decode.
+                    uint r = tid >> 1;
+                    uint half16 = (tid & 1u) * 16u;
+                    uint gn = col_base + r;
+                    vec4 v[4];
+                    if (gn < pc.N) dq16s(gn, k_base + half16, v, stash, (t & 1u) == 1u);
+                    else { v[0] = vec4(0.0); v[1] = vec4(0.0); v[2] = vec4(0.0); v[3] = vec4(0.0); }
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                        uint kc = half16 + i * 4u;
+                        f16vec4 w = f16vec4(v[i]);
+                        tileB4[kc + 0u][r >> 2u][r & 3u] = w.x;
+                        tileB4[kc + 1u][r >> 2u][r & 3u] = w.y;
+                        tileB4[kc + 2u][r >> 2u][r & 3u] = w.z;
+                        tileB4[kc + 3u][r >> 2u][r & 3u] = w.w;
+                    }
+                }
+                barrier();
+
+                f16vec4 h[4][2];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = f16vec4(0.0); h[i][1] = f16vec4(0.0); }
+                [[dont_unroll]] for (uint k0 = 0u; k0 < 32u; k0 += 8u)
+                [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
+                    f16vec4 a = tileA4[k0 + kk][tx];
+                    f16vec4 b0 = tileB4[k0 + kk][ty * 2u];
+                    f16vec4 b1 = tileB4[k0 + kk][ty * 2u + 1u];
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] += a[i] * b0; h[i][1] += a[i] * b1; }
+                }
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += vec4(h[i][0]) * 128.0; acc[i][1] += vec4(h[i][1]) * 128.0; }
+                barrier();
+            }
+
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                uint out_r = row_base + tx * 4u + i;
+                if (out_r >= pc.M) continue;
+                [[unroll]] for (uint j = 0u; j < 8u; j++) {
+                    uint out_c = col_base + ty * 8u + j;
+                    if (out_c < pc.N) c_data[out_r * pc.N + out_c] = acc[i][j >> 2][j & 3u];
+                }
+            }
+        }
+        """;
+
+    internal const string SgemmQ40Half = SgemmQHalfHead + SgemmQ40Decode + SgemmQLoadPlain + SgemmQHalfBody;
+    internal const string SgemmQ3KHalf = SgemmQHalfHead + SgemmQ3KDecode + SgemmQLoadPlain + SgemmQHalfBody;
+    internal const string SgemmQ4KHalf = SgemmQHalfHead + SgemmQ4KDecode + SgemmQLoadPlain + SgemmQHalfBody;
+    internal const string SgemmQ5KHalf = SgemmQHalfHead + SgemmQ5KDecode + SgemmQLoadPlain + SgemmQHalfBody;
+    internal const string SgemmSiluGateQ40Half = SgemmQHalfHead + SgemmQ40Decode + SgemmQLoadSiluGate + SgemmQHalfBody;
+    internal const string SgemmSiluGateQ3KHalf = SgemmQHalfHead + SgemmQ3KDecode + SgemmQLoadSiluGate + SgemmQHalfBody;
+    internal const string SgemmSiluGateQ4KHalf = SgemmQHalfHead + SgemmQ4KDecode + SgemmQLoadSiluGate + SgemmQHalfBody;
+    internal const string SgemmSiluGateQ5KHalf = SgemmQHalfHead + SgemmQ5KDecode + SgemmQLoadSiluGate + SgemmQHalfBody;
+
 
     /// <summary>
     /// M == 1 companion to SgemmQ3K/SgemmQ4K (a 128-row tile wastes 127/128 of its work on a single
@@ -14225,6 +14346,7 @@ internal static class Shaders
 
     internal const string AdaLNModulate = """
         #version 450
+        #extension GL_EXT_control_flow_attributes : enable
         layout(local_size_x = 256) in;
 
         layout(binding = 0) readonly buffer InputBuf { float inData[]; };
@@ -14241,55 +14363,47 @@ internal static class Shaders
             uint scaleOffset;
         };
 
-        void main() {
-            uint t = gl_GlobalInvocationID.x;
-            if (t >= nTokens) return;
+        shared vec2 sums[256];
 
+        vec2 reduceSums(uint tid, vec2 mine) {
+            sums[tid] = mine;
+            barrier();
+            [[unroll]] for (uint s = 128u; s > 0u; s >>= 1u) {
+                if (tid < s) sums[tid] += sums[tid + s];
+                barrier();
+            }
+            return sums[0];
+        }
+
+        // One workgroup per row (y counts blocks of 32768 rows).
+        void main() {
+            uint tid = gl_LocalInvocationID.x;
+            uint t = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+            if (t >= nTokens) return;
             uint off = t * dim;
+            float n = float(dim), mean = 0.0, correction = 0.0, variance;
             if (isRmsNorm != 0u) {
-                float sumSq = 0.0;
-                for (uint i = 0u; i < dim; i++) {
-                    float v = inData[off + i];
-                    sumSq += v * v;
-                }
-                float invStd = inversesqrt(sumSq / float(dim) + eps);
-                for (uint i = 0u; i < dim; i++) {
-                    float norm = inData[off + i] * invStd;
-                    float s = scaleData[scaleOffset + i];
-                    float sh = shiftData[shiftOffset + i];
-                    outData[off + i] = norm * (1.0 + s) + sh;
-                }
+                float sq = 0.0;
+                for (uint i = tid; i < dim; i += 256u) { float v = inData[off + i]; sq += v * v; }
+                variance = reduceSums(tid, vec2(sq, 0.0)).x / n;
             } else {
-                // Welford's online mean/variance algorithm, NOT a naive running-sum-then-divide
-                // reduction (docs/094 Phase 2 follow-up, 2026-09-20): a plain `sum += x[i]` allows
-                // the accumulator to grow to the row's raw magnitude (this model's real residual
-                // stream reaches 1e7-1e9), so on the next affine-free-LayerNorm call each new
-                // addend's low-order bits get rounded away against that huge accumulator --
-                // catastrophic cancellation once subtracted back out in `x - mean`. A real,
-                // decisive precision test (QwenImageAdaLnPrecisionTests, dim=3072, huge-magnitude/
-                // tiny-relative-variance rows matching this model's own measured activations) found
-                // this branch's output diverged from a float64 reference by maxDiff~1.25 (vs a
-                // float32-SIMD CPU reduction's ~0.015-0.019) -- confirming the GPU side, not the
-                // CPU side, was the wrong one. Welford's algorithm keeps `mean` close to the true
-                // running mean and `m2` proportional to the actual variance at every step,
-                // regardless of the row's absolute offset, so it never builds the huge intermediate
-                // sum that causes the cancellation.
-                float mean = 0.0;
-                float m2 = 0.0;
-                for (uint i = 0u; i < dim; i++) {
-                    float x = inData[off + i];
-                    float delta = x - mean;
-                    mean += delta / float(i + 1u);
-                    float delta2 = x - mean;
-                    m2 += delta * delta2;
-                }
-                float invStd = inversesqrt(m2 / float(dim) + eps);
-                for (uint i = 0u; i < dim; i++) {
-                    float norm = (inData[off + i] - mean) * invStd;
-                    float s = scaleData[scaleOffset + i];
-                    float sh = shiftData[shiftOffset + i];
-                    outData[off + i] = norm * (1.0 + s) + sh;
-                }
+                // Never E[x^2] - mean^2: residual streams reach 1e9 with a tiny relative variance, and that difference cancels
+                // (docs/094 Phase 2 follow-up, QwenImageAdaLnPrecisionTests). Sum the deviations from a first mean, and use their own
+                // mean to correct both the rounding error of that first mean and the variance.
+                float sum = 0.0;
+                for (uint i = tid; i < dim; i += 256u) sum += inData[off + i];
+                mean = reduceSums(tid, vec2(sum, 0.0)).x / n;
+                barrier();
+                vec2 dev = vec2(0.0);
+                for (uint i = tid; i < dim; i += 256u) { float d = inData[off + i] - mean; dev += vec2(d, d * d); }
+                dev = reduceSums(tid, dev) / n;
+                variance = max(dev.y - dev.x * dev.x, 0.0);
+                correction = dev.x;
+            }
+            float invStd = inversesqrt(variance + eps);
+            for (uint i = tid; i < dim; i += 256u) {
+                float norm = ((inData[off + i] - mean) - correction) * invStd;
+                outData[off + i] = norm * (1.0 + scaleData[scaleOffset + i]) + shiftData[shiftOffset + i];
             }
         }
         """;
@@ -14308,14 +14422,13 @@ internal static class Shaders
             uint gateOffset;
         };
 
+        // One element per invocation: x = element, y (and z above 32768 rows) = row.
         void main() {
-            uint t = gl_GlobalInvocationID.x;
-            if (t >= nTokens) return;
-
-            uint off = t * dim;
-            for (uint i = 0u; i < dim; i++) {
-                xData[off + i] += projData[off + i] * gateData[gateOffset + i];
-            }
+            uint i = gl_GlobalInvocationID.x;
+            uint t = gl_WorkGroupID.z * 32768u + gl_WorkGroupID.y;
+            if (i >= dim || t >= nTokens) return;
+            uint at = t * dim + i;
+            xData[at] += projData[at] * gateData[gateOffset + i];
         }
         """;
 
@@ -14336,18 +14449,14 @@ internal static class Shaders
             uint mlpHidden;
         };
 
+        // One element per invocation: x = element, y (and z above 32768 rows) = row.
         void main() {
-            uint t = gl_GlobalInvocationID.x;
-            if (t >= nTokens) return;
-
-            uint inOff = t * mlpHidden * 2u;
-            uint outOff = t * mlpHidden;
-            for (uint i = 0u; i < mlpHidden; i++) {
-                float gate = inData[inOff + i];
-                float value = inData[inOff + mlpHidden + i];
-                float silu = gate / (1.0 + exp(-gate));
-                outData[outOff + i] = silu * value;
-            }
+            uint i = gl_GlobalInvocationID.x;
+            uint t = gl_WorkGroupID.z * 32768u + gl_WorkGroupID.y;
+            if (i >= mlpHidden || t >= nTokens) return;
+            uint inOff = t * mlpHidden * 2u + i;
+            float gate = inData[inOff];
+            outData[t * mlpHidden + i] = gate / (1.0 + exp(-gate)) * inData[inOff + mlpHidden];
         }
         """;
 
@@ -15507,7 +15616,7 @@ internal static class Shaders
     /// Bindings: 0=xA (txt residual, RW), 1=projA (txt attn/FFN output),
     ///           2=gateA (txt mod vector), 3=xB (img residual, RW),
     ///           4=projB (img attn/FFN output), 5=gateB (img mod vector).
-    /// Dispatch: ceil((nTokens) / 256) workgroups.
+    /// Dispatch: (ceil(dim / 256), nTokens) workgroups, rows past 32768 on the z axis.
     /// </summary>
     internal const string ScaleGateAddDual = """
         #version 450
@@ -15528,20 +15637,17 @@ internal static class Shaders
             uint gateOffsetB;
         };
 
+        // One element per invocation: x = element, y (and z above 32768 rows) = row.
         void main() {
-            uint t = gl_GlobalInvocationID.x;
-            if (t >= nTokens) return;
-
-            bool isTxt = (t < streamSplit);
-            uint localT = isTxt ? t : (t - streamSplit);
-            uint off    = localT * dim;
-
-            for (uint i = 0u; i < dim; i++) {
-                if (isTxt) {
-                    xDataA[off + i] += projDataA[off + i] * gateDataA[gateOffsetA + i];
-                } else {
-                    xDataB[off + i] += projDataB[off + i] * gateDataB[gateOffsetB + i];
-                }
+            uint i = gl_GlobalInvocationID.x;
+            uint t = gl_WorkGroupID.z * 32768u + gl_WorkGroupID.y;
+            if (i >= dim || t >= nTokens) return;
+            if (t < streamSplit) {
+                uint at = t * dim + i;
+                xDataA[at] += projDataA[at] * gateDataA[gateOffsetA + i];
+            } else {
+                uint at = (t - streamSplit) * dim + i;
+                xDataB[at] += projDataB[at] * gateDataB[gateOffsetB + i];
             }
         }
         """;

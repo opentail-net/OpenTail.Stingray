@@ -14,7 +14,23 @@ public sealed unsafe class VulkanSgemmQuantParityTests
     private readonly ITestOutputHelper _out;
     public VulkanSgemmQuantParityTests(ITestOutputHelper o) => _out = o;
 
-    private const string ModelPath = @"C:\Git-Public\OpenTail.Stingray\models\_models\qwen-image-Q3_K_S.gguf";
+    private static string RequireModel(string name)
+    {
+        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.Find(name);
+        Assert.SkipUnless(path != null, $"{name} not found");
+        return path!;
+    }
+
+    // Picture-model products above 16 rows run in half precision where the device has it (about 1e-3), everything else in fp32.
+    private static void AssertClose(VulkanBackend vk, int m, double rel)
+        => Assert.True(rel < (m > 16 && vk.HasShaderFloat16Int8 ? 2e-3 : 1e-4), $"relErr {rel:E2}");
+
+    private static double RelErr(float[] cpu, float[] gpu)
+    {
+        double num = 0, den = 0;
+        for (int i = 0; i < cpu.Length; i++) { double d = gpu[i] - cpu[i]; num += d * d; den += (double)cpu[i] * cpu[i]; }
+        return Math.Sqrt(num / den);
+    }
 
     [Theory]
     [InlineData("transformer_blocks.10.img_mlp.net.0.proj.weight", 271)] // Q3_K [12288 x 3072]
@@ -23,8 +39,7 @@ public sealed unsafe class VulkanSgemmQuantParityTests
     [InlineData("transformer_blocks.10.img_mod.1.weight", 1)]            // M=1 modulation shape
     public void SgemmQuant_MatchesCpuExactDequant(string tensor, int m)
     {
-        Assert.SkipUnless(File.Exists(ModelPath), "qwen-image-Q3_K_S.gguf not found");
-        using var w = GgufWeightLoader.Open(ModelPath);
+        using var w = GgufWeightLoader.Open(RequireModel("qwen-image-Q3_K_S.gguf"));
         Assert.True(w.TryGetRaw(tensor, out nint data, out long byteLen, out var dt, out int n, out int k));
 
         var rng = new Random(9);
@@ -52,9 +67,10 @@ public sealed unsafe class VulkanSgemmQuantParityTests
             best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
         }
 
-        double num = 0, den = 0;
-        for (int i = 0; i < cpu.Length; i++) { double d = gpu[i] - cpu[i]; num += d * d; den += (double)cpu[i] * cpu[i]; }
-        double rel = Math.Sqrt(num / den);
+        double rel = RelErr(cpu, gpu);
+        vk.SgemmQuant(c, a, bq, m, k, n);
+        vk.Download(c, gpu);
+        double relFull = RelErr(cpu, gpu);
 
         // Same weights as FP16 through SgemmF16, for timing context.
         var f32 = w.ReadF32(tensor);
@@ -72,23 +88,23 @@ public sealed unsafe class VulkanSgemmQuantParityTests
             bestF16 = Math.Min(bestF16, sw.Elapsed.TotalMilliseconds);
         }
 
-        string msg = $"{tensor} {dt} [{n}x{k}] m={m}: relErr vs CPU {rel:E2}; quant {best:F1}ms ({byteLen / 1048576.0:F1} MiB) vs F16 {bestF16:F1}ms ({half.Length * 2 / 1048576.0:F1} MiB)";
+        string msg = $"{tensor} {dt} [{n}x{k}] m={m}: relErr vs CPU {rel:E2} (SgemmQuant {relFull:E2}); quant {best:F1}ms ({byteLen / 1048576.0:F1} MiB) vs F16 {bestF16:F1}ms ({half.Length * 2 / 1048576.0:F1} MiB)";
         _out.WriteLine(msg);
         Console.WriteLine(msg);
         vk.Free(bq); vk.Free(bh); vk.Free(a); vk.Free(c);
 
-        Assert.True(rel < 1e-4, $"relErr {rel:E2}");
+        AssertClose(vk, m, rel);
+        Assert.True(relFull < 1e-4, $"SgemmQuant relErr {relFull:E2}");
     }
 
     // Q5_K coverage from the two checkpoints that use it (SD3.5 medium, Wan2.2-A14B).
     [Theory]
-    [InlineData(@"C:\Git-Public\OpenTail.Stingray\models\sd3.5_medium-Q4_K_M.gguf", "joint_blocks.0.x_block.attn.qkv.weight", 1100)]
-    [InlineData(@"C:\Git-Public\OpenTail.Stingray\models\sd3.5_medium-Q4_K_M.gguf", "joint_blocks.0.x_block.attn.qkv.weight", 1)]
-    [InlineData(@"C:\Git-Public\OpenTail.Stingray\models\_models\wan2.2_t2v_low_noise_14B_Q4_K_S.gguf", "blocks.0.ffn.2.weight", 300)]
-    public void Q5K_SgemmAndMatVec_MatchCpu(string path, string tensor, int m)
+    [InlineData("sd3.5_medium-Q4_K_M.gguf", "joint_blocks.0.x_block.attn.qkv.weight", 1100)]
+    [InlineData("sd3.5_medium-Q4_K_M.gguf", "joint_blocks.0.x_block.attn.qkv.weight", 1)]
+    [InlineData("wan2.2_t2v_low_noise_14B_Q4_K_S.gguf", "blocks.0.ffn.2.weight", 300)]
+    public void Q5K_SgemmAndMatVec_MatchCpu(string model, string tensor, int m)
     {
-        Assert.SkipUnless(File.Exists(path), $"{Path.GetFileName(path)} not found");
-        using var w = GgufWeightLoader.Open(path);
+        using var w = GgufWeightLoader.Open(RequireModel(model));
         Assert.True(w.TryGetRaw(tensor, out nint data, out long byteLen, out var dt, out int n, out int k));
         Assert.Equal(DType.Q5_K, dt);
         var rng = new Random(6);
@@ -105,17 +121,13 @@ public sealed unsafe class VulkanSgemmQuantParityTests
         vk.Sgemm(c, a, bq, m, k, n);
         var gpu = new float[m * n];
         vk.Download(c, gpu);
-        double num = 0, den = 0;
-        for (int i = 0; i < cpu.Length; i++) { double d = gpu[i] - cpu[i]; num += d * d; den += (double)cpu[i] * cpu[i]; }
-        double rel = Math.Sqrt(num / den);
+        double rel = RelErr(cpu, gpu);
         string msg = $"Q5_K {tensor} [{n}x{k}] m={m}: relErr vs CPU {rel:E2}";
         _out.WriteLine(msg);
         Console.WriteLine(msg);
         vk.Free(bq); vk.Free(a); vk.Free(c);
-        Assert.True(rel < 1e-4, $"relErr {rel:E2}");
+        AssertClose(vk, m, rel);
     }
-
-    private const string Flux2Path =@"C:\Git-Public\OpenTail.Stingray\models\_models\flux2-dev-Q4_K_S.gguf";
 
     // FLUX.2's MLP down-projection runs through the fused SgemmSiluGate: A is [M, 2K] (gate | value)
     // and the GEMM input is silu(gate) * value.
@@ -124,8 +136,7 @@ public sealed unsafe class VulkanSgemmQuantParityTests
     [InlineData(true)]
     public void Flux2Q4K_SgemmAndSiluGate_MatchCpu(bool siluGate)
     {
-        Assert.SkipUnless(File.Exists(Flux2Path), "flux2-dev-Q4_K_S.gguf not found");
-        using var w = GgufWeightLoader.Open(Flux2Path);
+        using var w = GgufWeightLoader.Open(RequireModel("flux2-dev-Q4_K_S.gguf"));
         string tensor = siluGate ? "double_blocks.0.img_mlp.2.weight" : "double_blocks.0.img_attn.qkv.weight";
         Assert.True(w.TryGetRaw(tensor, out nint data, out long byteLen, out var dt, out int n, out int k));
         Assert.Equal(DType.Q4_K, dt);
@@ -156,13 +167,11 @@ public sealed unsafe class VulkanSgemmQuantParityTests
         if (siluGate) vk.SgemmSiluGate(c, ag, bq, m, k, n); else vk.Sgemm(c, ag, bq, m, k, n);
         var gpu = new float[m * n];
         vk.Download(c, gpu);
-        double num = 0, den = 0;
-        for (int i = 0; i < cpu.Length; i++) { double d = gpu[i] - cpu[i]; num += d * d; den += (double)cpu[i] * cpu[i]; }
-        double rel = Math.Sqrt(num / den);
+        double rel = RelErr(cpu, gpu);
         string msg = $"FLUX.2 {tensor} [{n}x{k}] m={m} siluGate={siluGate}: relErr vs CPU {rel:E2}";
         _out.WriteLine(msg);
         Console.WriteLine(msg);
         vk.Free(bq); vk.Free(ag); vk.Free(c);
-        Assert.True(rel < 1e-4, $"relErr {rel:E2}");
+        AssertClose(vk, m, rel);
     }
 }

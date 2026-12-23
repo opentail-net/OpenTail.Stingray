@@ -82,7 +82,58 @@ public sealed class VulkanSgemmQuantEntryTests
         vk.Free(weights);
     }
 
-    /// <summary>The single-row kernel and the SiLU-gated kernel against the tiled product on the same weights.</summary>
+    /// <summary>Activations far past the fp16 range, as a gated MLP produces, must neither overflow nor lose the small ones.
+    /// Z-Image reaches activations of 2.7e5 and outputs of 1e6; its picture came out black while either overflowed (2026-12-23).</summary>
+    [Theory]
+    [InlineData(DType.Q4_0, 1e5f)]
+    [InlineData(DType.Q4_0, 1e6f)]
+    [InlineData(DType.Q3_K, 1e6f)]
+    [InlineData(DType.Q4_K, 1e6f)]
+    [InlineData(DType.Q5_K, 1e6f)]
+    public void HugeActivations_StayFiniteAndAccurate(DType dtype, float outlier)
+    {
+        using var vk = TryCreateVulkan();
+        Assert.SkipUnless(vk != null, "no Vulkan device");
+        const int n = 130, k = 3840, m = 70;
+        var (bytes, halves) = Layout(dtype);
+        var rnd = new Random(23);
+        var raw = new byte[n * (k / 256) * bytes];
+        rnd.NextBytes(raw);
+        // Block scales of 2^-2 (Q4_0) and 2^-9 (K-quants, whose sub-scales go up to 63): weights up to 2 to 4, so that single products reach 1e6.
+        for (int b = 0; b < raw.Length; b += bytes)
+            foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = dtype == DType.Q4_0 ? (byte)0x34 : (byte)0x18; }
+        using var weights = vk!.UploadRaw(raw, TensorShape.D2(n, k), dtype);
+        var act = new float[m * k];
+        for (int i = 0; i < act.Length; i++) act[i] = i % k % 480 == 7 ? outlier : rnd.NextSingle() - 0.5f;
+        // The gated form: silu(gate) * value with a large gate is gate * value.
+        var gate = new float[m * 2 * k];
+        for (int i = 0; i < m; i++)
+            for (int j = 0; j < k; j++) { gate[(i * 2 * k) + j] = 100f; gate[(i * 2 * k) + k + j] = act[(i * k) + j] / 100f; }
+        using var a = vk.Upload(act, TensorShape.D2(m, k), exact: true);
+        using var g = vk.Upload(gate, TensorShape.D2(m, 2 * k), exact: true);
+        using var expected = vk.Allocate(TensorShape.D2(m, n));
+        using var plain = vk.Allocate(TensorShape.D2(m, n));
+        using var gated = vk.Allocate(TensorShape.D2(m, n));
+        vk.SgemmQuant(expected, a, weights, m, k, n);
+        vk.Sgemm(plain, a, weights, m, k, n);
+        vk.SgemmSiluGate(gated, g, weights, m, k, n);
+        vk.Synchronize();
+        float[] e = new float[m * n], p = new float[m * n], s = new float[m * n];
+        vk.Download(expected, e); vk.Download(plain, p); vk.Download(gated, s);
+        foreach (var (name, got) in new[] { ("plain", p), ("gated", s) })
+        {
+            double error = 0, total = 0;
+            for (int i = 0; i < e.Length; i++)
+            {
+                Assert.True(float.IsFinite(got[i]), $"{dtype} {name}: {got[i]} at {i}, expected {e[i]}");
+                error += Math.Pow((double)got[i] - e[i], 2); total += (double)e[i] * e[i];
+            }
+            Assert.True(Math.Sqrt(error / total) < 2e-3, $"{dtype} {name}: relative error {Math.Sqrt(error / total):E2}");
+        }
+    }
+
+    /// <summary>The SiLU-gated kernel against the tiled product of the same precision, and the single-row kernel (fp32) and the tiled
+    /// product (fp16 tiles where the device has them) against the full-precision product.</summary>
     [Theory]
     [InlineData(DType.Q4_0)]
     [InlineData(DType.Q4_K)]
@@ -102,17 +153,22 @@ public sealed class VulkanSgemmQuantEntryTests
         using var plain = vk.Allocate(TensorShape.D2(m, k));
         using var expected = vk.Allocate(TensorShape.D2(m, n));
         using var fused = vk.Allocate(TensorShape.D2(m, n));
+        using var full = vk.Allocate(TensorShape.D2(m, n));
         using var single = vk.Allocate(TensorShape.D2(1, n));
         vk.SiluGateMul(plain, gated, m, k);
         vk.Sgemm(expected, plain, weights, m, k, n);
         vk.SgemmSiluGate(fused, gated, weights, m, k, n);
+        vk.SgemmQuant(full, plain, weights, m, k, n);
         vk.Sgemm(single, plain, weights, 1, k, n);
         vk.Synchronize();
-        float[] e = new float[m * n], f = new float[m * n], one = new float[n];
-        vk.Download(expected, e); vk.Download(fused, f); vk.Download(single, one);
+        float[] e = new float[m * n], f = new float[m * n], reference = new float[m * n], one = new float[n];
+        vk.Download(expected, e); vk.Download(fused, f); vk.Download(single, one); vk.Download(full, reference);
         float size = e.Max(MathF.Abs);
         Assert.True(size > 0.1f);
         for (int i = 0; i < e.Length; i++) Assert.Equal(e[i], f[i], size * 1e-5f);
-        for (int i = 0; i < n; i++) Assert.Equal(e[i], one[i], size * 1e-5f);
+        for (int i = 0; i < n; i++) Assert.Equal(reference[i], one[i], size * 1e-5f);
+        double error = 0, total = 0;
+        for (int i = 0; i < e.Length; i++) { error += Math.Pow((double)e[i] - reference[i], 2); total += (double)reference[i] * reference[i]; }
+        Assert.True(Math.Sqrt(error / total) < 2e-3, $"{dtype}: tiled product is {Math.Sqrt(error / total):E2} from full precision");
     }
 }

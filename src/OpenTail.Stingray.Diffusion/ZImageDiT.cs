@@ -448,8 +448,10 @@ public sealed class ZImageDiT : IDisposable
         imageOps.BeginBatch();
         try
         {
+            DiffusionOps.TsMark(imageOps, "start");
             visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMsaGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
             imageOps.Sgemm(ws.Qkv, ws.Normed, bw.QkvW, nTok, dim, 3 * dim);
+            DiffusionOps.TsMark(imageOps, "qkv");
 
             // Split fused QKV into separate Q/K/V buffers -- reuse FLUX's own existing kernel
             // (real, already-proven op, exactly this shape: [nTok,3*dim] -> three [nTok,dim]).
@@ -462,9 +464,12 @@ public sealed class ZImageDiT : IDisposable
             visionOps.RmsNormBatched(ws.K, ws.K, bw.KNormW, headDim, nTok * nHeads, eps: _p.NormEps);
 
             visionOps.Flux2DRoPE(ws.Q, ws.K, ws.RopeCos, ws.RopeSin, startToken: 0, tokenCount: nTok, numHeads: nHeads, headDim: headDim);
+            DiffusionOps.TsMark(imageOps, "split+norm+rope");
 
             imageOps.MultiHeadAttentionTiled(ws.AttnOut, ws.Q, ws.K, ws.V, nTok, nTok, nHeads, headDim);
+            DiffusionOps.TsMark(imageOps, "attention");
             imageOps.Sgemm(ws.AttnProj, ws.AttnOut, bw.OutW, nTok, dim, dim);
+            DiffusionOps.TsMark(imageOps, "out");
 
             visionOps.RmsNormBatched(ws.AttnProj, ws.AttnProj, bw.AttnNorm2W, dim, nTok, eps: _p.NormEps);
             visionOps.ScaleGateAdd(ws.X, ws.AttnProj, gateMsaGpu, nTok, dim);
@@ -474,11 +479,14 @@ public sealed class ZImageDiT : IDisposable
             visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMlpGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
             imageOps.Sgemm(ws.FfnGate, ws.Normed, bw.W1, nTok, dim, ffnHidden);
             imageOps.Sgemm(ws.FfnUp, ws.Normed, bw.W3, nTok, dim, ffnHidden);
+            DiffusionOps.TsMark(imageOps, "w1+w3");
             imageOps.SiLuMul(ws.FfnGate, ws.FfnUp);
             imageOps.Sgemm(ws.FfnOut, ws.FfnGate, bw.W2, nTok, ffnHidden, dim);
+            DiffusionOps.TsMark(imageOps, "silu+w2");
 
             visionOps.RmsNormBatched(ws.FfnOut, ws.FfnOut, bw.FfnNorm2W, dim, nTok, eps: _p.NormEps);
             visionOps.ScaleGateAdd(ws.X, ws.FfnOut, gateMlpGpu, nTok, dim);
+            DiffusionOps.TsMark(imageOps, "norm+add");
         }
         finally { imageOps.EndBatch(); }
     }
