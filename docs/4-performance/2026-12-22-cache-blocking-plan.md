@@ -82,4 +82,5 @@ products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now chec
     threads once there are enough of them. Parler 3.1 → 1.9 s per second of sound, Bark 87 → 40 s for 10.6 s (its fine stage and prompts also moved to `PackedAttention`).
     Dia 55 → 47 ms a step. MusicGen and AudioGen gain 5 to 9% on made-up weights; no checkpoint here to hear them with. VoxCPM2's second language
     model moved too, for less code: its speed is unchanged.
+    Whisper writes a word in 11.0 instead of 12.6 ms (small). Its old softmax could overflow: with tiny, made-up sound gave NaN scores by word 200.
   - [ ] Voxtral: writing is 18-19 of its 30 s, one row at a time; about 1.2 times audio.cpp's time (2026-10-02).

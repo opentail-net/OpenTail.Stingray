@@ -64,4 +64,16 @@ public sealed class HeadKvCacheTests
         Assert.Equal(Mix(2, 100, 200), output[3], 1e-3f);
         Assert.Equal(Mix(4, 100, 200), output[4], 1e-3f);
     }
+
+    [Fact]
+    public void Truncate_ForgetsLaterPositions()
+    {
+        var cache = new HeadKvCache(1, 1);
+        cache.Append([1f], [5f]);
+        cache.Append([1f], [100f]);
+        cache.Truncate(1);
+        cache.Append([1f], [7f]);
+        Assert.Equal(6f, cache.Attend([1f])[0], 1e-5f);
+        Assert.Throws<ArgumentOutOfRangeException>(() => cache.Truncate(3));
+    }
 }

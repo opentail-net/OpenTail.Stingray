@@ -37,6 +37,13 @@ public sealed class HeadKvCache(int heads, int headDim, int capacity = 256, int 
         return rows;
     }
 
+    /// <summary>Forgets every position from <paramref name="count"/> on.</summary>
+    public void Truncate(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, Count);
+        Count = count;
+    }
+
     /// <summary>Adds the keys and values of the next position, each [heads * headDim].</summary>
     public void Append(ReadOnlySpan<float> key, ReadOnlySpan<float> value)
     {

@@ -42,19 +42,20 @@ public sealed class WhisperDecoder
         if (_weights is null) return;
 
         int frames = Math.Min(audioFrames, 1500);
-        var crossKeys = new float[_nLayers][];
-        var crossValues = new float[_nLayers][];
+        var cross = new HeadKvCache[_nLayers];
+        var keys = new float[frames * _dModel];
+        var values = new float[frames * _dModel];
 
         for (int l = 0; l < _nLayers; l++)
         {
             var lw = _weights.Layers[l];
-            crossKeys[l] = new float[frames * _dModel];
-            crossValues[l] = new float[frames * _dModel];
-            LinearReal(encoderOutput[..(frames * _dModel)], frames, lw.CrossKeyWeight, null, _dModel, crossKeys[l]);
-            LinearReal(encoderOutput[..(frames * _dModel)], frames, lw.CrossValueWeight, lw.CrossValueBias, _dModel, crossValues[l]);
+            LinearReal(encoderOutput[..(frames * _dModel)], frames, lw.CrossKeyWeight, null, _dModel, keys);
+            LinearReal(encoderOutput[..(frames * _dModel)], frames, lw.CrossValueWeight, lw.CrossValueBias, _dModel, values);
+            cross[l] = new HeadKvCache(_nHeads, _dModel / _nHeads, frames);
+            for (int t = 0; t < frames; t++) cross[l].Append(keys.AsSpan(t * _dModel, _dModel), values.AsSpan(t * _dModel, _dModel));
         }
 
-        cache.SetCrossAttentionCache(crossKeys, crossValues, frames);
+        cache.SetCrossAttentionCache(cross, frames);
     }
 
     /// <summary>
@@ -141,8 +142,10 @@ public sealed class WhisperDecoder
         }
 
         Span<float> normTemp = stackalloc float[_dModel];
-        Span<float> q = stackalloc float[_dModel];
-        Span<float> attnRaw = stackalloc float[_dModel];
+        var q = new float[_dModel];
+        var k = new float[_dModel];
+        var v = new float[_dModel];
+        var attnRaw = new float[_dModel];
         Span<float> attnOut = stackalloc float[_dModel];
 
         for (int l = 0; l < _nLayers; l++)
@@ -152,17 +155,20 @@ public sealed class WhisperDecoder
             // A. Self-Attention with KV Cache (project Q/K/V, store K/V into cache at this position)
             LayerNormAffine(x, lw.AttnLnWeight, lw.AttnLnBias, normTemp, _config.LayerNormEps);
             LinearReal(normTemp, 1, lw.QueryWeight, lw.QueryBias, _dModel, q);
-            LinearReal(normTemp, 1, lw.KeyWeight, null, _dModel, cache.Keys[l].AsSpan(position * _dModel, _dModel));
-            LinearReal(normTemp, 1, lw.ValueWeight, lw.ValueBias, _dModel, cache.Values[l].AsSpan(position * _dModel, _dModel));
+            LinearReal(normTemp, 1, lw.KeyWeight, null, _dModel, k);
+            LinearReal(normTemp, 1, lw.ValueWeight, lw.ValueBias, _dModel, v);
 
-            ComputeAttentionStepFromProjected(q, position + 1, cache.Keys[l], cache.Values[l], _dModel, _nHeads, attnRaw);
+            var self = cache.Self[l] ??= new HeadKvCache(_nHeads, _dModel / _nHeads);
+            self.Truncate(position);
+            self.Append(k, v);
+            self.Attend(q, attnRaw, 0);
             LinearReal(attnRaw, 1, lw.OutWeight, lw.OutBias, _dModel, attnOut);
             TensorPrimitives.Add(x, attnOut, x);
 
             // B. Cross-Attention over precomputed audio Keys/Values
             LayerNormAffine(x, lw.CrossAttnLnWeight, lw.CrossAttnLnBias, normTemp, _config.LayerNormEps);
             LinearReal(normTemp, 1, lw.CrossQueryWeight, lw.CrossQueryBias, _dModel, q);
-            ComputeAttentionStepFromProjected(q, cache.CrossFrames, cache.CrossKeys![l], cache.CrossValues![l], _dModel, _nHeads, attnRaw);
+            cache.Cross![l].Attend(q, attnRaw, 0);
             LinearReal(attnRaw, 1, lw.CrossOutWeight, lw.CrossOutBias, _dModel, attnOut);
             TensorPrimitives.Add(x, attnOut, x);
 
@@ -352,37 +358,6 @@ public sealed class WhisperDecoder
         }
     }
 
-    /// <summary>
-    /// Attention of one new token over the cached keys and values. The 1,500 keys of the audio are some 10 MB per layer in the large model,
-    /// so the heads share them out over the threads; the few keys of the text so far are not worth it.
-    /// </summary>
-    private static unsafe void ComputeAttentionStepFromProjected(ReadOnlySpan<float> query, int totalKeys, float[] keyCache, float[] valueCache, int dModel, int nHeads, Span<float> output)
-    {
-        int headDim = dModel / nHeads;
-        float scale = 1.0f / MathF.Sqrt(headDim);
-        fixed (float* pQuery = query, pOutput = output)
-        {
-            nint q = (nint)pQuery, o = (nint)pOutput;
-            void Head(int h)
-            {
-                int headOff = h * headDim;
-                var querySpan = new ReadOnlySpan<float>((float*)q + headOff, headDim);
-                Span<float> scores = totalKeys <= 4096 ? stackalloc float[totalKeys] : new float[totalKeys];
-                for (int j = 0; j < totalKeys; j++)
-                    scores[j] = TensorPrimitives.Dot(querySpan, keyCache.AsSpan(j * dModel + headOff, headDim)) * scale;
-                TensorPrimitives.SoftMax(scores, scores);
-
-                var weighted = new Span<float>((float*)o + headOff, headDim);
-                weighted.Clear();
-                for (int j = 0; j < totalKeys; j++)
-                    TensorPrimitives.MultiplyAdd(valueCache.AsSpan(j * dModel + headOff, headDim), scores[j], weighted, weighted);
-            }
-
-            if ((long)totalKeys * dModel >= 200_000) Parallel.For(0, nHeads, Head);
-            else for (int h = 0; h < nHeads; h++) Head(h);
-        }
-    }
-
     private static void ComputeCausalSelfAttentionFromProjected(float[] q, float[] k, float[] v, int seqLen, int dModel, int nHeads, float[] output)
     {
         int headDim = dModel / nHeads;
@@ -403,7 +378,7 @@ public sealed class WhisperDecoder
                     scores[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
                 }
 
-                TensorPrimitives.SoftMax(scores.AsSpan(0, i + 1), scores.AsSpan(0, i + 1));
+                DenseKernels.SoftmaxInPlace(scores.AsSpan(0, i + 1));
 
                 var weighted = output.AsSpan(i * dModel + headOff, headDim);
                 weighted.Clear();
@@ -436,7 +411,7 @@ public sealed class WhisperDecoder
                     scores[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
                 }
 
-                TensorPrimitives.SoftMax(scores.AsSpan(0, audioLen), scores.AsSpan(0, audioLen));
+                DenseKernels.SoftmaxInPlace(scores.AsSpan(0, audioLen));
 
                 var weighted = output.AsSpan(i * dModel + headOff, headDim);
                 weighted.Clear();
@@ -519,7 +494,7 @@ public sealed class WhisperDecoder
                 scores[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
             }
 
-            TensorPrimitives.SoftMax(scores, scores);
+            DenseKernels.SoftmaxInPlace(scores);
 
             var weighted = output.Slice(headOff, headDim);
             weighted.Clear();
@@ -556,7 +531,7 @@ public sealed class WhisperDecoder
                 scores[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
             }
 
-            TensorPrimitives.SoftMax(scores, scores);
+            DenseKernels.SoftmaxInPlace(scores);
 
             var weighted = output.Slice(headOff, headDim);
             weighted.Clear();
@@ -593,7 +568,7 @@ public sealed class WhisperDecoder
                 }
 
                 // Causal SoftMax over [0..i]
-                TensorPrimitives.SoftMax(scores.AsSpan(0, i + 1), scores.AsSpan(0, i + 1));
+                DenseKernels.SoftmaxInPlace(scores.AsSpan(0, i + 1));
 
                 var weighted = outCopy.AsSpan(i * dModel + headOff, headDim);
                 weighted.Clear();
@@ -641,7 +616,7 @@ public sealed class WhisperDecoder
                     scores[j] = TensorPrimitives.Dot(querySpan, keySpan) * scale;
                 }
 
-                TensorPrimitives.SoftMax(scores.AsSpan(0, clampedAudio), scores.AsSpan(0, clampedAudio));
+                DenseKernels.SoftmaxInPlace(scores.AsSpan(0, clampedAudio));
 
                 var weighted = outCopy.AsSpan(i * dModel + headOff, headDim);
                 weighted.Clear();

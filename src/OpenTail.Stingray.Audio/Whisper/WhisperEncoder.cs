@@ -319,7 +319,7 @@ public sealed class WhisperEncoder
                 }
 
                 // SoftMax
-                TensorPrimitives.SoftMax(scores.AsSpan(0, seqLen), scores.AsSpan(0, seqLen));
+                DenseKernels.SoftmaxInPlace(scores.AsSpan(0, seqLen));
 
                 // Weighted sum over Values (see the real-weights path above for why j-outer/
                 // d-inner with TensorPrimitives.MultiplyAdd beats the reverse loop order).

@@ -56,14 +56,9 @@ public static class FunAsrKernels
         return output;
     }
 
-    public static void SoftmaxInPlace(float[] scores)
-    {
-        // Max-subtracted: TensorPrimitives.SoftMax overflows to inf/inf = NaN on the large
-        // attention scores real Paraformer speech produces (|q.k| in the thousands, deep encoder layers).
-        float max = TensorPrimitives.Max(scores);
-        TensorPrimitives.Subtract(scores, max, scores);
-        TensorPrimitives.SoftMax(scores, scores);
-    }
+    // Max-subtracted: TensorPrimitives.SoftMax overflows to inf/inf = NaN on the large
+    // attention scores real Paraformer speech produces (|q.k| in the thousands, deep encoder layers).
+    public static void SoftmaxInPlace(float[] scores) => DenseKernels.SoftmaxInPlace(scores);
 
     /// <summary>Real FSMN depthwise (per-channel) Conv1d memory term: symmetric pad, residual add of the conv's OWN input (not a caller-supplied different residual) -- shared verbatim by the encoder's `forward_fsmn` self-attention branch and the decoder's FSMN-only self-attention. Parallelized over channels.</summary>
     public static float[][] FsmnDepthwiseConv(float[][] x, float[] fsmnWeight, int kernel)

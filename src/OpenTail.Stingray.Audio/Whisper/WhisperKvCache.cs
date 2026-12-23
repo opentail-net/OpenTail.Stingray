@@ -6,8 +6,9 @@ namespace OpenTail.Stingray.Audio.Whisper;
 /// </summary>
 public sealed class WhisperKvCache
 {
-    public float[][] Keys { get; }
-    public float[][] Values { get; }
+    /// <summary>[layer][MaxCtx * DModel], used only by a decoder without weights; made when first asked for.</summary>
+    public float[][] Keys => _keys ??= NewRows();
+    public float[][] Values => _values ??= NewRows();
     public int MaxCtx { get; }
     public int DModel { get; }
     public int Position { get; set; }
@@ -18,23 +19,19 @@ public sealed class WhisperKvCache
     /// (see <see cref="WhisperDecoder.PrimeCrossAttention"/>) and reused across every decode step,
     /// instead of re-projecting all audio frames on every generated token.
     /// </summary>
-    public float[][]? CrossKeys { get; private set; }
-    public float[][]? CrossValues { get; private set; }
+    internal HeadKvCache[]? Cross { get; private set; }
     public int CrossFrames { get; private set; }
+
+    /// <summary>The self-attention of a decoder with weights, one per layer.</summary>
+    internal HeadKvCache?[] Self { get; }
+
+    private float[][]? _keys, _values;
 
     public WhisperKvCache(int nLayers, int maxCtx, int dModel)
     {
         MaxCtx = maxCtx;
         DModel = dModel;
-        Keys = new float[nLayers][];
-        Values = new float[nLayers][];
-
-        for (int l = 0; l < nLayers; l++)
-        {
-            Keys[l] = new float[maxCtx * dModel];
-            Values[l] = new float[maxCtx * dModel];
-        }
-
+        Self = new HeadKvCache?[nLayers];
         Position = 0;
     }
 
@@ -47,10 +44,16 @@ public sealed class WhisperKvCache
         Position = 0;
     }
 
-    public void SetCrossAttentionCache(float[][] crossKeys, float[][] crossValues, int audioFrames)
+    internal void SetCrossAttentionCache(HeadKvCache[] cross, int audioFrames)
     {
-        CrossKeys = crossKeys;
-        CrossValues = crossValues;
+        Cross = cross;
         CrossFrames = audioFrames;
+    }
+
+    private float[][] NewRows()
+    {
+        var rows = new float[Self.Length][];
+        for (int l = 0; l < rows.Length; l++) rows[l] = new float[MaxCtx * DModel];
+        return rows;
     }
 }
