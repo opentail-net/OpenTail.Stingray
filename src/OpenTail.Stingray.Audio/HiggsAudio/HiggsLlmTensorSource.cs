@@ -114,13 +114,9 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     private void MapIfPresent2D(string sourceName, string canonicalName, int outDim, int inDim)
     {
         if (!_source.HasTensor(sourceName)) return;
-        // Block-quantized 2D weights are read in place from the mapped checkpoint under their own type, as for any GGUF model (and as
-        // PersonaPlexLmTensorSource does): a FP32 copy is four times the size, and every token then streams all of it from memory.
-        var rawType = _source.GetRawInfo(sourceName).DType;
-        int blockSize = DTypeInfo.BlockSize(rawType);
-        bool inPlace = rawType != DType.Float32 && blockSize > 1 && inDim % blockSize == 0;
-        if (inPlace) _zeroCopy.Add(canonicalName);
-        _byName[canonicalName] = new GgufTensorInfo(canonicalName, 2, [inDim, outDim], inPlace ? rawType : DType.Float32, DataOffset: 0);
+        var type = _source.InPlaceMatrixType(sourceName, inDim);
+        if (type != DType.Float32) _zeroCopy.Add(canonicalName);
+        _byName[canonicalName] = new GgufTensorInfo(canonicalName, 2, [inDim, outDim], type, DataOffset: 0);
         _sourceNameByCanonical[canonicalName] = sourceName;
     }
 
