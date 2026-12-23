@@ -147,6 +147,20 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 - [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?
 - [ ] Q5. A table with a recommendation: keep, maybe, not needed. The owner decides what is deleted.
 
+## Qwen-Image 2.1 Turbo Q5_K_M: everything checked
+
+**Owner, 2026-12-23: "best all round quality for me", check everything about it.** `qwen-image-2.1-turbo-Q5_K_M.gguf`, 5.39 GB, from [unsloth](https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF). It takes the place of Q4_K_M as the file to
+judge by; Q4_K_M stays for comparison. Every picture is by our code on the chip, 512x512, 8 steps, unless a line says otherwise.
+
+- [x] K1. The file is whole: its sha256 is the published one.
+- [ ] K2. All eight hard prompts, the fisherman, the bottles and the pianist, seed 42, each looked at beside Q4_K_M. Small things count, such as nails and eyes, and the prompts do not ask for them.
+- [ ] K3. Luck or not: friends and scarves with a second seed, beside Q4_K_M and Q6_K.
+- [ ] K4. Against stable-diffusion.cpp with the same file: friends, scarves and the fisherman. Are our small details as good?
+- [ ] K5. 1024x1024: the scarves. Time, memory, and whether hands and faces are better than at 512.
+- [ ] K6. Fair times on a quiet PC: Q4_K_M, Q5_K_M and Q6_K in turn, twice each. So far one run in a PC in use: 183.9 s, the first run of the file.
+- [ ] K7. Memory: 11.6 GB, because its Q6 and Q8 weights (38% of the file) are unpacked on the chip. The chat engine has Vulkan shaders that multiply Q6_K as stored; can the picture code use them, and is it then faster too?
+- [ ] K8. If K2 to K5 hold: name it as the recommended file on the model pages and in the guides, and ask the owner which larger and smaller files may go.
+
 ## Hard prompts for Qwen-Image 2.1 Turbo Q4_K_M
 
 Asked for by the owner on 2026-12-23: go with Q4_K_M, keep testing it with tricky prompts, and where something fails or does not feel right, try the higher-quality file.
