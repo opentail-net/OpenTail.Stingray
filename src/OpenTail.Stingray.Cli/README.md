@@ -2,7 +2,7 @@
 
 `stingray` is the command-line front door to OpenTail.Stingray: install a recommended model for a task and run it without typing a path (`setup`, `chat`, `speak`, `transcribe`), or point it at any GGUF and tune the run yourself. It also generates images, computes embeddings, and carries the tools for checking and admitting new models (`scout`, `pull`, `inspect`, `admit-arch`). Runs on CPU (AVX2/AVX-512) or GPU (Vulkan / CUDA). No Python, no llama.cpp, no sidecar process.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Licence: proprietary and commercial](https://img.shields.io/badge/Licence-proprietary%20and%20commercial-red.svg)](https://github.com/opentail-net/OpenTail.Stingray/blob/main/LICENSE)
 [![.NET 10 and 11](https://img.shields.io/badge/.NET-10%20%7C%2011-blue)]()
 
 > **Built by [opentail.net](https://opentail.net)**
@@ -157,4 +157,4 @@ Interoperates with **[llama.cpp](https://github.com/ggml-org/llama.cpp)**'s GGUF
 
 ## License
 
-MIT. Copyright © 2026 OpenTail.
+Proprietary and commercial. All rights reserved. Any use needs a signed commercial licence agreement with OpenTail; see [LICENSE](https://github.com/opentail-net/OpenTail.Stingray/blob/main/LICENSE).

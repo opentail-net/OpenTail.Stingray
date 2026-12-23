@@ -134,6 +134,7 @@ Ratio = C# ÷ llama.cpp. Each row is the newest C# measurement for its key. **Sa
 | DeepSeek-V2-Lite-Chat Q8_0 | decode, 502 tok prompt, 24 tok gen | 13.6 | 2026-09-11 | 14.83 | 2026-09-11 | **0.92x** |
 | DeepSeek-V2-Lite-Chat Q8_0 | decode, 502 tok prompt (2026-10-11 recheck) | 11.7 | 2026-10-11 | 14.83 | 2026-09-11 | 0.79x (cross-date) |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 620 tok (final run, quiet machine; was 47.4-47.7 before the QSA selection fix) | 52.4-53.3 | 2026-12-11 | 59.45 ± 0.21 (pp620, same session) | 2026-12-11 | 0.88-0.90x |
+| Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`) | prefill, 492 tok, Q4_K product for four inputs (3 alternating rounds; 48.6-49.7 before, same day) | 51.6-52.1 | 2026-12-22 | not measured in this session | | |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 141 tok (final run) | 42.1-42.6 | 2026-12-11 | 58.88 ± 0.67 (pp141, same session) | 2026-12-11 | 0.72x |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | decode, short prompt, 128-200 tok (final run); MTP 1 draft (`--spec-type mtp`, chunk-path verify): 10.3, identical text | 9.7-10.0 | 2026-12-11 | 10.82 ± 0.03 (tg128, same session) | 2026-12-11 | 0.90-0.92x (MTP 0.95x) |
 | Qwen4-35B-A3B Q4_K_M (bartowski, `qwen4exp`, -t 12) | prefill, 8,200 tok needle prompt (final run) | 51.0 | 2026-12-11 | 52.6 (llama-server, same session) | 2026-12-11 | 0.97x |
@@ -568,6 +569,8 @@ Comparative benchmark against `llama-bench -embd 1 -n 0 -t 6 -r 3` (single promp
 | Qwen3-Embedding-0.6B Q8_0 | batch4 (4×128 tok) | 45.5 | 304.09 (pp512) | 0.15x | 2026-09-17 |
 | Qwen3-Embedding-0.6B Q8_0 | batch8 (8×64 tok) | 46.6 | 299.78 (pp64) | 0.16x | 2026-09-17 |
 | Qwen3-Embedding-0.6B Q8_0 | embed, 605 tok, after the fused Q8_0 4-input dot (3 runs, 3.39-3.57 s) | **~175** | 349.64 (`-t 16`; 229.13 at 6 thr) | **~0.50x** | 2026-10-01 |
+| Qwen3-Embedding-0.6B Q8_0 | pp128, float product (2 rounds) | **408-422** | 354-362 (fastest of 3 CPU builds, `-embd 1 -t 16`) | **~1.16x** | 2026-12-22 |
+| Qwen3-Embedding-0.6B Q8_0 | pp512 (ours 524 tok), float product (2 rounds) | **385-399** | 377-382 (same) | **~1.03x** | 2026-12-22 |
 | Qwen3-0.6B Q8_0 | prefill, 623 tok, after the fused Q8_0 dot (158-184) | 174 | 443.15 (pp512, `-t 16`) | **0.39x** | 2026-10-01 |
 | Qwen2.5-0.5B-Instruct Q4_K_M | prefill, 633 tok, int8 prefill tier off (default since 7791e3c9) | 142 (141-143) | 524.22 (pp512, `-t 16`) | 0.27x | 2026-10-01 |
 | Qwen2.5-0.5B-Instruct Q4_K_M | prefill, 633 tok, int8 prefill tier on | 284 (260-308) | 524.22 (pp512, `-t 16`) | 0.54x | 2026-10-01 |
@@ -796,6 +799,30 @@ Out of this file's LLM/TTS/ASR focus (pipeline `OpenTail.Stingray.Diffusion`). S
 | SD 1.5 (v1-5-pruned-emaonly) | ✅ | ✅ Vulkan | **197.0 s**, 512² 20-step, CFG 7.5, white-table prompt (2026-11-29, one run; the 2789.9 s figure from 2026-09-15 is stale) | **82.4 s** generate (mean of three runs: 82.8, 82.1, 82.3), plus 3.0 s pipeline load with GPU residency, same config (2026-11-29, fp16 conv weights, head-dim-40 attention with query registers, a 2 GiB device buffer pool and a 64-tile convolution for outputs of 1024+ pixels; 172.5 s at the start of the day). sd.cpp `generate_image` excludes load: 79.7 s. | **207.7 s**, sd-cli CPU, same prompt (2026-11-29) | **79.7 s**, sd-cli Vulkan, same prompt (2026-11-29); 80.36 s (2026-09-15) |
 | HunyuanVideo (720p cfgdistill fp8) | ✅ colours fixed 2026-09-25 | ✅ blocks match CPU (2026-11-29, parity only) | **185.7 s** generate, 256² 1 frame 8-step (~19 s per step, 2026-09-25); ~55 s per step at 512² | N/A | N/M (vendored sd-cli is HunyuanVideo 1.5 only) | N/M |
 | Z-Image-Turbo | ✅ | ✅ Vulkan | **87.8-97.8 s**, 256² 4-step (2026-09-24); **131.1 s** (2026-11-29, one run) | **52.8-57.6 s**, same config (2026-09-24); **63.9 s** (2026-11-29, one run) | N/M | N/M |
+
+### Linear layers, attention and GEGLU, old build against new (2026-12-22)
+
+Ryzen 7 5700G, CPU, 16 threads, old and new alternating on a quiet PC, `stingray image` 512x512, seed 42. Old = main at 1fe91488. The picture totals include loading the model.
+
+| What | Old | New | Output |
+|---|---|---|---|
+| SDXL-Turbo, 4 steps, whole picture (runs 2 and 3; run 1 of the old build read the file cold, 49.6 s) | 33.9, 33.5 s | 29.1-30.3 s (3 runs) | 0.060% of 8-bit values differ, by 1 |
+| SDXL-Turbo, steps 2 to 4 | 5.5-5.9 s | 4.5-4.9 s | |
+| SDXL-Turbo, VAE decode | 5.6, 5.6, 6.2 s | 5.3, 5.3, 5.5 s | |
+| SD 1.5, 4 steps, CFG 7.5, whole picture (old run 1 cold: 51.0 s) | 41.3, 41.7 s | 32.5, 32.6, 32.6 s | 0.034% of 8-bit values differ, by 1 |
+
+Where a UNet step goes (one instrumented run each, milliseconds, one UNet call):
+
+| Kind of work | SDXL old | SDXL new | SD 1.5 old | SD 1.5 new |
+|---|---:|---:|---:|---:|
+| Linear layers | 3200 | 2700 | 790 | 550 |
+| 3x3 convolution | 1220 | 1250 | 1700 | 1660 |
+| Self- and cross-attention | 660 | 250 | 1420 | 450 |
+| GEGLU | 220 | 75 | 70 | 30-75 |
+| Everything else | 350 | 300 | 340 | 330 |
+| Whole call | 5650 | 4570-4850 | 4300-4480 | 3070-3160 |
+
+The first step or call also reads the weights (about 3 s extra for SDXL-Turbo, 7.5 s for SD 1.5); that is unchanged.
 
 ### Current timings by configuration (newest measurement per key)
 

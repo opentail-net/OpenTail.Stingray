@@ -470,6 +470,14 @@ public static unsafe class SimdKernels
     public static bool Q8PrefillFastGemm { get; set; } =
         Environment.GetEnvironmentVariable("STINGRAY_CPU_PREFILL_FAST_GEMM") == "1";
 
+    /// <summary>
+    /// Opt-in (<c>STINGRAY_CPU_PREFILL_FLOAT=1</c>): dense chat models read prompts with weights unpacked to float a block at a
+    /// time and inputs left in float. Not bit-identical to decode. Where <see cref="Q8PrefillFastGemm"/> also covers a format, that
+    /// one is used. Embedding and reranking models always read this way.
+    /// </summary>
+    public static bool FloatPrefillEnabled { get; set; } =
+        Environment.GetEnvironmentVariable("STINGRAY_CPU_PREFILL_FLOAT") == "1";
+
     /// <summary>Anything but an explicit <c>0</c> turns the exact int8 prefill on.</summary>
     internal static bool ResolveQ8PrefillDefault(string? setting) => setting != "0";
 
@@ -10011,7 +10019,7 @@ public static unsafe class SimdKernels
 
         var m0F = Vector256.Create((byte)0x0F);
         var one16 = Vector256.Create((short)1);
-        // Vector accumulator + scalar min term, matching AccumQ4KInput exactly so this single-input
+        // Vector accumulator + scalar min term, in the order of AddQ4KSubBlock, so this single-input
         // kernel stays BIT-IDENTICAL to the _4In/_8In batched kernels — that equality is the
         // contract MatMulBatchedQ8EquivalenceTests pins, and it is worth more than the few lines
         // saved by leaving this one scalar. It is also the same latency win: no per-sub-block
@@ -10199,7 +10207,7 @@ public static unsafe class SimdKernels
 
         var m0F = Vector256.Create((byte)0x0F);
         var one16 = Vector256.Create((short)1);
-        // Vector accumulators, matching DotQ4K_Q8KS_Avx2 term-for-term (see AccumQ4KInput).
+        // Vector accumulators, matching DotQ4K_Q8KS_Avx2 term-for-term (see AddQ4KSubBlock).
         var facc1 = Vector256<float>.Zero; float min1 = 0f;
         var facc2 = Vector256<float>.Zero; float min2 = 0f;
 
@@ -10277,198 +10285,85 @@ public static unsafe class SimdKernels
         sum3 = DotQ4K_Q8KS_Scalar(row, scratch3, numBlocks);
     }
 
+    /// <summary>
+    /// One Q4_K row against four inputs. All eight sub-block scales are multiplied at once, the four closing sums share their additions,
+    /// and the inputs are addressed from one offset, so nothing of the inner loop is spilled to the stack (2026-12-22: 31 -> 50 GMAC/s on
+    /// one Zen 3 core against the eight-input form it replaced). Every operation keeps the order of <see cref="DotQ4K_Q8KS"/>: same bits.
+    /// </summary>
     private static void DotQ4K_Q8KS_4In_Avx2(byte* row,
-        byte* scratch0, byte* scratch1, byte* scratch2, byte* scratch3, int numBlocks,
+        byte* s0, byte* s1, byte* s2, byte* s3, int numBlocks,
         out float sum0, out float sum1, out float sum2, out float sum3)
     {
-        float* dArr0 = (float*)scratch0;
-        sbyte* qsArr0 = (sbyte*)(scratch0 + numBlocks * 32);
-        short* bsumsArr0 = (short*)(scratch0 + numBlocks * 32 + numBlocks * 256);
-        float* dArr1 = (float*)scratch1;
-        sbyte* qsArr1 = (sbyte*)(scratch1 + numBlocks * 32);
-        short* bsumsArr1 = (short*)(scratch1 + numBlocks * 32 + numBlocks * 256);
-        float* dArr2 = (float*)scratch2;
-        sbyte* qsArr2 = (sbyte*)(scratch2 + numBlocks * 32);
-        short* bsumsArr2 = (short*)(scratch2 + numBlocks * 32 + numBlocks * 256);
-        float* dArr3 = (float*)scratch3;
-        sbyte* qsArr3 = (sbyte*)(scratch3 + numBlocks * 32);
-        short* bsumsArr3 = (short*)(scratch3 + numBlocks * 32 + numBlocks * 256);
-
-        var m0F = Vector256.Create((byte)0x0F);
-        var one16 = Vector256.Create((short)1);
-        // Vector accumulators (one horizontal reduction per row at the end, not per sub-block);
-        // the min-correction terms accumulate separately as scalars.
-        var facc0 = Vector256<float>.Zero; float min0 = 0f;
-        var facc1 = Vector256<float>.Zero; float min1 = 0f;
-        var facc2 = Vector256<float>.Zero; float min2 = 0f;
-        var facc3 = Vector256<float>.Zero; float min3 = 0f;
-
-        for (int b = 0; b < numBlocks; b++)
+        var one = Vector256.Create((short)1);
+        var low = Vector256.Create((byte)0x0F);
+        var f0 = Vector256<float>.Zero; var f1 = f0; var f2 = f0; var f3 = f0;
+        var min = Vector128<float>.Zero;
+        float* scale = stackalloc float[32]; // [input][sub-block]
+        nint d = 0, q = (nint)numBlocks * 32, sums = (nint)numBlocks * 288; // byte offsets of the scratch's three parts
+        for (int b = 0; b < numBlocks; b++, row += 144, d += 32, sums += 32)
         {
-            byte* x = row + b * 144;
-            float d = HalfConv.ToFloat(x);
-            float dmin = HalfConv.ToFloat(x + 2);
-            byte* sc = x + 4;
-            byte* qs = x + 16;
+            LoadQ4KScalesMins(row + 4, out var weightScales, out var mins);
+            var two = HalfConv.TwoToFloats(row); // the scale of the scales, the scale of the minimums
+            weightScales *= Avx2.BroadcastScalarToVector256(two);
+            var d0 = Avx.LoadVector256((float*)(s0 + d)); var d1 = Avx.LoadVector256((float*)(s1 + d));
+            var d2 = Avx.LoadVector256((float*)(s2 + d)); var d3 = Avx.LoadVector256((float*)(s3 + d));
+            min += Avx.Permute(two, 0b01_01_01_01) * Sum4(
+                d0 * mins * Avx.ConvertToVector256Single(Avx2.MultiplyAddAdjacent(Avx.LoadVector256((short*)(s0 + sums)), one)),
+                d1 * mins * Avx.ConvertToVector256Single(Avx2.MultiplyAddAdjacent(Avx.LoadVector256((short*)(s1 + sums)), one)),
+                d2 * mins * Avx.ConvertToVector256Single(Avx2.MultiplyAddAdjacent(Avx.LoadVector256((short*)(s2 + sums)), one)),
+                d3 * mins * Avx.ConvertToVector256Single(Avx2.MultiplyAddAdjacent(Avx.LoadVector256((short*)(s3 + sums)), one)));
+            Avx.Store(scale, d0 * weightScales); Avx.Store(scale + 8, d1 * weightScales);
+            Avx.Store(scale + 16, d2 * weightScales); Avx.Store(scale + 24, d3 * weightScales);
 
-            float* dSub0 = dArr0 + b * 8;
-            sbyte* q8_0 = qsArr0 + b * 256;
-            short* bsums0 = bsumsArr0 + b * 16;
-            float* dSub1 = dArr1 + b * 8;
-            sbyte* q8_1 = qsArr1 + b * 256;
-            short* bsums1 = bsumsArr1 + b * 16;
-            float* dSub2 = dArr2 + b * 8;
-            sbyte* q8_2 = qsArr2 + b * 256;
-            short* bsums2 = bsumsArr2 + b * 16;
-            float* dSub3 = dArr3 + b * 8;
-            sbyte* q8_3 = qsArr3 + b * 256;
-            short* bsums3 = bsumsArr3 + b * 16;
-
-            var mins = LoadQ4KMins(sc);
-            min0 += MinCorrectionQ4K(bsums0, dSub0, mins, dmin, one16);
-            min1 += MinCorrectionQ4K(bsums1, dSub1, mins, dmin, one16);
-            min2 += MinCorrectionQ4K(bsums2, dSub2, mins, dmin, one16);
-            min3 += MinCorrectionQ4K(bsums3, dSub3, mins, dmin, one16);
-
-            for (int chunk = 0; chunk < 4; chunk++)
+            byte* nibbles = row + 16;
+            float* e = scale;
+            for (int chunk = 0; chunk < 4; chunk++, nibbles += 32, q += 64, e += 2)
             {
-                GetScaleMinK4(2 * chunk, sc, out byte sc1, out _);
-                GetScaleMinK4(2 * chunk + 1, sc, out byte sc2, out _);
-
-                var qbytes = Vector256.LoadUnsafe(ref *(qs + chunk * 32));   // shared weight nibbles
-                var lo = Avx2.And(qbytes, m0F);
-                var hi = Avx2.And(Avx2.ShiftRightLogical(qbytes.AsInt16(), 4).AsByte(), m0F);
-
-                int s0 = 2 * chunk;
-                int s1 = 2 * chunk + 1;
-                float dsc1 = d * sc1;
-                float dsc2 = d * sc2;
-
-                AccumQ4KInput(lo, hi, one16, q8_0, dSub0, chunk, s0, s1, dsc1, dsc2, ref facc0);
-                AccumQ4KInput(lo, hi, one16, q8_1, dSub1, chunk, s0, s1, dsc1, dsc2, ref facc1);
-                AccumQ4KInput(lo, hi, one16, q8_2, dSub2, chunk, s0, s1, dsc1, dsc2, ref facc2);
-                AccumQ4KInput(lo, hi, one16, q8_3, dSub3, chunk, s0, s1, dsc1, dsc2, ref facc3);
+                var both = Avx.LoadVector256(nibbles);
+                var lo = Avx2.And(both, low);
+                var hi = Avx2.And(Avx2.ShiftRightLogical(both.AsUInt16(), 4).AsByte(), low);
+                f0 = AddQ4KSubBlock(f0, lo, s0 + q, e, one);
+                f1 = AddQ4KSubBlock(f1, lo, s1 + q, e + 8, one);
+                f2 = AddQ4KSubBlock(f2, lo, s2 + q, e + 16, one);
+                f3 = AddQ4KSubBlock(f3, lo, s3 + q, e + 24, one);
+                f0 = AddQ4KSubBlock(f0, hi, s0 + q + 32, e + 1, one);
+                f1 = AddQ4KSubBlock(f1, hi, s1 + q + 32, e + 9, one);
+                f2 = AddQ4KSubBlock(f2, hi, s2 + q + 32, e + 17, one);
+                f3 = AddQ4KSubBlock(f3, hi, s3 + q + 32, e + 25, one);
             }
         }
-        sum0 = Vector256.Sum(facc0) - min0;
-        sum1 = Vector256.Sum(facc1) - min1;
-        sum2 = Vector256.Sum(facc2) - min2;
-        sum3 = Vector256.Sum(facc3) - min3;
+        var sum = Sum4(f0, f1, f2, f3) - min;
+        sum0 = sum.GetElement(0); sum1 = sum.GetElement(1); sum2 = sum.GetElement(2); sum3 = sum.GetElement(3);
     }
 
+    /// <summary>
+    /// Adds one sub-block of one input. The float multiplication per sub-block cannot be folded into the integers as in llama.cpp's
+    /// <c>ggml_gemm_q4_K_8x8_q8_K</c>: Q8_K has one input scale per 256 values, Q8_KS has eight.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> AddQ4KSubBlock(Vector256<float> acc, Vector256<byte> weights, byte* input, float* scale, Vector256<short> one)
+        => Fma.MultiplyAdd(Avx.ConvertToVector256Single(DotU8I8ToI32(weights, Avx.LoadVector256((sbyte*)input), one)),
+            Avx.BroadcastScalarToVector256(scale), acc);
+
+    /// <summary><c>Vector256.Sum</c> of four vectors at once, adding each vector's lanes in the same order.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> Sum4(Vector256<float> a, Vector256<float> b, Vector256<float> c, Vector256<float> d)
+    {
+        var pairs = Avx.HorizontalAdd(Avx.HorizontalAdd(a, b), Avx.HorizontalAdd(c, d));
+        return pairs.GetLower() + pairs.GetUpper();
+    }
+
+    /// <summary>Eight inputs, as two passes of four: sixteen registers do not hold eight sums and the values they need.</summary>
     public static void DotQ4K_Q8KS_8In(byte* row,
         byte* scratch0, byte* scratch1, byte* scratch2, byte* scratch3,
         byte* scratch4, byte* scratch5, byte* scratch6, byte* scratch7, int cols,
         out float sum0, out float sum1, out float sum2, out float sum3,
         out float sum4, out float sum5, out float sum6, out float sum7)
     {
-        int numBlocks = cols / 256;
-        if (Avx2.IsSupported && Fma.IsSupported)
-        {
-            DotQ4K_Q8KS_8In_Avx2(row, scratch0, scratch1, scratch2, scratch3,
-                scratch4, scratch5, scratch6, scratch7, numBlocks,
-                out sum0, out sum1, out sum2, out sum3,
-                out sum4, out sum5, out sum6, out sum7);
-            return;
-        }
-        sum0 = DotQ4K_Q8KS_Scalar(row, scratch0, numBlocks);
-        sum1 = DotQ4K_Q8KS_Scalar(row, scratch1, numBlocks);
-        sum2 = DotQ4K_Q8KS_Scalar(row, scratch2, numBlocks);
-        sum3 = DotQ4K_Q8KS_Scalar(row, scratch3, numBlocks);
-        sum4 = DotQ4K_Q8KS_Scalar(row, scratch4, numBlocks);
-        sum5 = DotQ4K_Q8KS_Scalar(row, scratch5, numBlocks);
-        sum6 = DotQ4K_Q8KS_Scalar(row, scratch6, numBlocks);
-        sum7 = DotQ4K_Q8KS_Scalar(row, scratch7, numBlocks);
+        DotQ4K_Q8KS_4In(row, scratch0, scratch1, scratch2, scratch3, cols, out sum0, out sum1, out sum2, out sum3);
+        DotQ4K_Q8KS_4In(row, scratch4, scratch5, scratch6, scratch7, cols, out sum4, out sum5, out sum6, out sum7);
     }
 
-    private static void DotQ4K_Q8KS_8In_Avx2(byte* row,
-        byte* scratch0, byte* scratch1, byte* scratch2, byte* scratch3,
-        byte* scratch4, byte* scratch5, byte* scratch6, byte* scratch7, int numBlocks,
-        out float sum0, out float sum1, out float sum2, out float sum3,
-        out float sum4, out float sum5, out float sum6, out float sum7)
-    {
-        float* dArr0 = (float*)scratch0; sbyte* qsArr0 = (sbyte*)(scratch0 + numBlocks * 32); short* bsumsArr0 = (short*)(scratch0 + numBlocks * 32 + numBlocks * 256);
-        float* dArr1 = (float*)scratch1; sbyte* qsArr1 = (sbyte*)(scratch1 + numBlocks * 32); short* bsumsArr1 = (short*)(scratch1 + numBlocks * 32 + numBlocks * 256);
-        float* dArr2 = (float*)scratch2; sbyte* qsArr2 = (sbyte*)(scratch2 + numBlocks * 32); short* bsumsArr2 = (short*)(scratch2 + numBlocks * 32 + numBlocks * 256);
-        float* dArr3 = (float*)scratch3; sbyte* qsArr3 = (sbyte*)(scratch3 + numBlocks * 32); short* bsumsArr3 = (short*)(scratch3 + numBlocks * 32 + numBlocks * 256);
-        float* dArr4 = (float*)scratch4; sbyte* qsArr4 = (sbyte*)(scratch4 + numBlocks * 32); short* bsumsArr4 = (short*)(scratch4 + numBlocks * 32 + numBlocks * 256);
-        float* dArr5 = (float*)scratch5; sbyte* qsArr5 = (sbyte*)(scratch5 + numBlocks * 32); short* bsumsArr5 = (short*)(scratch5 + numBlocks * 32 + numBlocks * 256);
-        float* dArr6 = (float*)scratch6; sbyte* qsArr6 = (sbyte*)(scratch6 + numBlocks * 32); short* bsumsArr6 = (short*)(scratch6 + numBlocks * 32 + numBlocks * 256);
-        float* dArr7 = (float*)scratch7; sbyte* qsArr7 = (sbyte*)(scratch7 + numBlocks * 32); short* bsumsArr7 = (short*)(scratch7 + numBlocks * 32 + numBlocks * 256);
-
-        var m0F = Vector256.Create((byte)0x0F);
-        var one16 = Vector256.Create((short)1);
-        // See AccumQ4KInput: vector accumulators, one horizontal reduction per row at the end.
-        var facc0 = Vector256<float>.Zero; var facc1 = Vector256<float>.Zero;
-        var facc2 = Vector256<float>.Zero; var facc3 = Vector256<float>.Zero;
-        var facc4 = Vector256<float>.Zero; var facc5 = Vector256<float>.Zero;
-        var facc6 = Vector256<float>.Zero; var facc7 = Vector256<float>.Zero;
-        float min0 = 0f, min1 = 0f, min2 = 0f, min3 = 0f;
-        float min4 = 0f, min5 = 0f, min6 = 0f, min7 = 0f;
-
-        for (int b = 0; b < numBlocks; b++)
-        {
-            byte* x = row + b * 144;
-            float d = HalfConv.ToFloat(x);
-            float dmin = HalfConv.ToFloat(x + 2);
-            byte* sc = x + 4;
-            byte* qs = x + 16;
-
-            float* dSub0 = dArr0 + b * 8; sbyte* q8_0 = qsArr0 + b * 256; short* bsums0 = bsumsArr0 + b * 16;
-            float* dSub1 = dArr1 + b * 8; sbyte* q8_1 = qsArr1 + b * 256; short* bsums1 = bsumsArr1 + b * 16;
-            float* dSub2 = dArr2 + b * 8; sbyte* q8_2 = qsArr2 + b * 256; short* bsums2 = bsumsArr2 + b * 16;
-            float* dSub3 = dArr3 + b * 8; sbyte* q8_3 = qsArr3 + b * 256; short* bsums3 = bsumsArr3 + b * 16;
-            float* dSub4 = dArr4 + b * 8; sbyte* q8_4 = qsArr4 + b * 256; short* bsums4 = bsumsArr4 + b * 16;
-            float* dSub5 = dArr5 + b * 8; sbyte* q8_5 = qsArr5 + b * 256; short* bsums5 = bsumsArr5 + b * 16;
-            float* dSub6 = dArr6 + b * 8; sbyte* q8_6 = qsArr6 + b * 256; short* bsums6 = bsumsArr6 + b * 16;
-            float* dSub7 = dArr7 + b * 8; sbyte* q8_7 = qsArr7 + b * 256; short* bsums7 = bsumsArr7 + b * 16;
-
-            var mins = LoadQ4KMins(sc);
-            min0 += MinCorrectionQ4K(bsums0, dSub0, mins, dmin, one16);
-            min1 += MinCorrectionQ4K(bsums1, dSub1, mins, dmin, one16);
-            min2 += MinCorrectionQ4K(bsums2, dSub2, mins, dmin, one16);
-            min3 += MinCorrectionQ4K(bsums3, dSub3, mins, dmin, one16);
-            min4 += MinCorrectionQ4K(bsums4, dSub4, mins, dmin, one16);
-            min5 += MinCorrectionQ4K(bsums5, dSub5, mins, dmin, one16);
-            min6 += MinCorrectionQ4K(bsums6, dSub6, mins, dmin, one16);
-            min7 += MinCorrectionQ4K(bsums7, dSub7, mins, dmin, one16);
-
-            for (int chunk = 0; chunk < 4; chunk++)
-            {
-                GetScaleMinK4(2 * chunk, sc, out byte sc1, out _);
-                GetScaleMinK4(2 * chunk + 1, sc, out byte sc2, out _);
-
-                var qbytes = Vector256.LoadUnsafe(ref *(qs + chunk * 32));
-                var lo = Avx2.And(qbytes, m0F);
-                var hi = Avx2.And(Avx2.ShiftRightLogical(qbytes.AsInt16(), 4).AsByte(), m0F);
-
-                int s0 = 2 * chunk;
-                int s1 = 2 * chunk + 1;
-                float dsc1 = d * sc1;
-                float dsc2 = d * sc2;
-
-                AccumQ4KInput(lo, hi, one16, q8_0, dSub0, chunk, s0, s1, dsc1, dsc2, ref facc0);
-                AccumQ4KInput(lo, hi, one16, q8_1, dSub1, chunk, s0, s1, dsc1, dsc2, ref facc1);
-                AccumQ4KInput(lo, hi, one16, q8_2, dSub2, chunk, s0, s1, dsc1, dsc2, ref facc2);
-                AccumQ4KInput(lo, hi, one16, q8_3, dSub3, chunk, s0, s1, dsc1, dsc2, ref facc3);
-                AccumQ4KInput(lo, hi, one16, q8_4, dSub4, chunk, s0, s1, dsc1, dsc2, ref facc4);
-                AccumQ4KInput(lo, hi, one16, q8_5, dSub5, chunk, s0, s1, dsc1, dsc2, ref facc5);
-                AccumQ4KInput(lo, hi, one16, q8_6, dSub6, chunk, s0, s1, dsc1, dsc2, ref facc6);
-                AccumQ4KInput(lo, hi, one16, q8_7, dSub7, chunk, s0, s1, dsc1, dsc2, ref facc7);
-            }
-        }
-        sum0 = Vector256.Sum(facc0) - min0; sum1 = Vector256.Sum(facc1) - min1;
-        sum2 = Vector256.Sum(facc2) - min2; sum3 = Vector256.Sum(facc3) - min3;
-        sum4 = Vector256.Sum(facc4) - min4; sum5 = Vector256.Sum(facc5) - min5;
-        sum6 = Vector256.Sum(facc6) - min6; sum7 = Vector256.Sum(facc7) - min7;
-    }
-
-    // One input's per-chunk accumulation for the Q4_K_Q8KS quad kernel. The two
-    // sub-block terms (s0 then s1) are added to the running `acc` left-to-right,
-    // identical to the single-input kernel's `acc += s0term; acc += s1term;`
-    // ordering — so each input is bit-identical (not just FP-close) to a single
-    // <see cref="DotQ4K_Q8KS"/> dot, the per-token k-independence the routed-MoE
-    // byte-parity oracle relies on.
     /// <summary>
     /// Q4_K's per-super-block minimum-correction term, vectorised (perf-loop iterations 58/59).
     ///
@@ -10542,25 +10437,6 @@ public static unsafe class SimdKernels
         return Vector256.Create((float)m0, m1, m2, m3, m4, m5, m6, m7);
     }
 
-    /// <summary>
-    /// Accumulate one 64-element chunk (two Q4_K sub-blocks) of one token.
-    ///
-    /// <para>The int32 lane vector is scaled and accumulated IN VECTOR FORM rather than horizontally
-    /// reduced here. The previous shape called <c>HSumI32_256</c> twice per chunk — a six-instruction
-    /// serial chain ending in a vector-to-GPR move — and then did scalar float math, i.e. EIGHT
-    /// horizontal reductions per 256-element super-block per token. Now each sub-block costs one
-    /// <c>cvtepi32_ps</c> plus one FMA into an independent accumulator, and the caller does a single
-    /// horizontal sum per row. Same arithmetic, but the per-sub-block latency chain disappears.</para>
-    ///
-    /// <para>Note we cannot go further and keep the whole super-block in integers the way
-    /// llama.cpp's <c>ggml_gemm_q4_K_8x8_q8_K</c> does (folding the 6-bit scale in with
-    /// <c>madd_epi16</c>): that works because Q8_K carries ONE activation scale per 256-element
-    /// super-block, whereas our Q8_KS carries eight — one per sub-block — so a float multiply per
-    /// sub-block is unavoidable without changing the activation format. See perf-loop iteration 37.</para>
-    ///
-    /// <para>The min-correction term is NOT here — it is hoisted to one vectorised pass per
-    /// super-block in <see cref="MinCorrectionQ4K"/> (perf-loop iteration 63b).</para>
-    /// </summary>
     /// <summary>
     /// The inner integer product every Q4_K kernel here needs: one int32 lane per four adjacent
     /// u8×i8 products. Three implementations, chosen widest-availability-last, and <b>bit-identical
@@ -10670,25 +10546,6 @@ public static unsafe class SimdKernels
                 return AvxVnni.MultiplyWideningAndAdd(Vector256<int>.Zero, weights, activations);
         }
         return Avx2.MultiplyAddAdjacent(Avx2.MultiplyAddAdjacent(weights, activations), one16);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AccumQ4KInput(Vector256<byte> lo, Vector256<byte> hi, Vector256<short> one16,
-        sbyte* q8, float* dSub, int chunk, int s0, int s1,
-        float dsc1, float dsc2,
-        ref Vector256<float> facc)
-    {
-        var qlo = Vector256.LoadUnsafe(ref *(q8 + chunk * 64)).AsSByte();
-        var qhi = Vector256.LoadUnsafe(ref *(q8 + chunk * 64 + 32)).AsSByte();
-        Vector256<int> i0 = DotU8I8ToI32(lo, qlo, one16);
-        Vector256<int> i1 = DotU8I8ToI32(hi, qhi, one16);
-
-        facc = Fma.MultiplyAdd(Avx.ConvertToVector256Single(i0), Vector256.Create(dSub[s0] * dsc1), facc);
-        facc = Fma.MultiplyAdd(Avx.ConvertToVector256Single(i1), Vector256.Create(dSub[s1] * dsc2), facc);
-
-        // The min-correction term used to live here, as scalar work per sub-block. It is now a
-        // single vectorised pass per super-block — see MinCorrectionQ4K, which every Q4_K kernel
-        // shares so they stay parity-equal with each other.
     }
 
     // ================================================================

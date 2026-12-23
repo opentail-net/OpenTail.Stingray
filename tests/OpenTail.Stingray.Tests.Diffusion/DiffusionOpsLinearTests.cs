@@ -32,4 +32,22 @@ public sealed class DiffusionOpsLinearTests
             Assert.True(maxDiff <= 1e-4f * MathF.Max(1f, maxRef), $"n={n} {inD}->{outD}: maxDiff={maxDiff:E2}");
         }
     }
+
+    [Fact]
+    public void Geglu_MatchesScalarReference()
+    {
+        const int Rows = 7, Dim = 1280;
+        var rng = new Random(5);
+        var x = new float[Rows * Dim * 2];
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(rng.NextDouble() * 8 - 4);
+
+        var got = DiffusionOps.Geglu(x, Rows, Dim);
+
+        for (int r = 0; r < Rows; r++)
+            for (int d = 0; d < Dim; d++)
+            {
+                float expected = x[r * Dim * 2 + d] * DiffusionOps.Gelu(x[r * Dim * 2 + Dim + d]);
+                Assert.True(MathF.Abs(expected - got[r * Dim + d]) <= 1e-5f * MathF.Max(1f, MathF.Abs(expected)), $"row {r}, {d}: {got[r * Dim + d]} against {expected}");
+            }
+    }
 }

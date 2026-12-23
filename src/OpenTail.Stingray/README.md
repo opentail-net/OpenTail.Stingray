@@ -6,7 +6,7 @@
 
 **One library. Multiple AI modalities. Native .NET deployment.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Licence: proprietary and commercial](https://img.shields.io/badge/Licence-proprietary%20and%20commercial-red.svg)](https://github.com/opentail-net/OpenTail.Stingray/blob/main/LICENSE)
 [![.NET 10 and 11](https://img.shields.io/badge/.NET-10%20%7C%2011-blue)]()
 [![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-green)]()
 [![NuGet](https://img.shields.io/nuget/v/OpenTail.Stingray.svg)](https://www.nuget.org/packages/OpenTail.Stingray)
@@ -226,4 +226,4 @@ Language models are compared with llama.cpp token by token wherever a reference 
 
 ## License
 
-MIT License. Copyright (c) 2026 OpenTail. Model files have their own licences; check each model's page.
+Proprietary and commercial. All rights reserved. Any use needs a signed commercial licence agreement with OpenTail; see [LICENSE](https://github.com/opentail-net/OpenTail.Stingray/blob/main/LICENSE). Model files have their own licences; check each model's page.

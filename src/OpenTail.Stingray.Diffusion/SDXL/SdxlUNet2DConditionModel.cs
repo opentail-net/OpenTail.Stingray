@@ -854,19 +854,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 
             int mlpDim = c * 4;
             var ffH = Lin($"{tb}.ff.net.0.proj", ffNorm, hw, c, mlpDim * 2);
-            var ffGated = new float[hw * mlpDim];
-            DiffusionParallel.For(0, hw, s =>
-            {
-                int srcOff = s * mlpDim * 2;
-                int dstOff = s * mlpDim;
-                for (int m = 0; m < mlpDim; m++)
-                {
-                    float val = ffH[srcOff + m];
-                    float gate = ffH[srcOff + mlpDim + m];
-                    float geluGate = 0.5f * gate * (1.0f + MathF.Tanh(0.79788456f * (gate + 0.044715f * gate * gate * gate)));
-                    ffGated[dstOff + m] = val * geluGate;
-                }
-            });
+            var ffGated = DiffusionOps.Geglu(ffH, hw, mlpDim);
 
             var ffOut = Lin($"{tb}.ff.net.2", ffGated, hw, mlpDim, c);
             TensorPrimitives.Add(xSeq, ffOut, xSeq);

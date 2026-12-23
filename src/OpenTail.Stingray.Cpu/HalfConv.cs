@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 
 namespace OpenTail.Stingray.Cpu;
 
@@ -33,4 +34,18 @@ internal static unsafe class HalfConv
     /// <summary>The little-endian half stored at <paramref name="p"/> (one 16-bit load).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float ToFloat(byte* p) => ToFloat(*(ushort*)p);
+
+    /// <summary>
+    /// The two little-endian halves at <paramref name="p"/> in lanes 0 and 1, without a branch: <see cref="ToFloat(byte*)"/> twice, bit for bit
+    /// except that a signalling NaN stays one.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<float> TwoToFloats(byte* p)
+    {
+        var h = Vector128.WidenLower(Vector128.CreateScalarUnsafe(*(uint*)p).AsUInt16());
+        var exponent = Vector128.Create(0x7C00u);
+        var special = Vector128.Equals(h & exponent, exponent) & Vector128.Create(0x7F800000u);
+        var value = (Vector128.ShiftLeft(h & Vector128.Create(0x7FFFu), 13).AsSingle() * Vector128.Create(Rescale)).AsUInt32();
+        return (value | special | Vector128.ShiftLeft(h & Vector128.Create(0x8000u), 16)).AsSingle();
+    }
 }

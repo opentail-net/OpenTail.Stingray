@@ -1725,6 +1725,12 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                 return;
         }
 
+        if (UsesFloatGemm(in w, N, cols, allowBlas))
+        {
+            PackedSgemmF32.GemmQuant(output, input, w.DataPtr, w.DType, N, rows, cols);
+            return;
+        }
+
         if (UseDequantCache(in w, N, rows, cols, allowBlas))
         {
             float* wf32 = GetDequantWeightF32(in w, rows, cols);
@@ -1771,9 +1777,34 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         return true;
     }
 
+    /// <summary>
+    /// True for a model that only reads text (embedding, reranking). No token is ever decoded, so there is no
+    /// step-by-step result the prompt must match bit for bit, and prompts can use the float product.
+    /// </summary>
+    internal bool ReadsOnly { get; init; }
+
+    /// <summary>From this many tokens on, the float product was faster than int8 for Q8_0, Q4_K and Q6_K alike or level with it
+    /// (docs/4-performance/2026-12-22-cache-blocking-plan.md, step 4).</summary>
+    private const int MinBatchForFloatGemm = 24;
+
+    /// <summary>
+    /// Whether to multiply with weights unpacked to float a block at a time (<see cref="PackedSgemmF32.GemmQuant"/>) in place of
+    /// int8 inputs. <paramref name="oneText"/> is false where the rows belong to separate sessions: the choice depends on the
+    /// number of rows, and one session's result must not depend on how many others share the batch.
+    /// </summary>
+    private bool UsesFloatGemm(in TensorRef w, int N, int cols, bool oneText) =>
+        oneText && N >= MinBatchForFloatGemm && (ReadsOnly || SimdKernels.FloatPrefillEnabled)
+        && PackedSgemmF32.CanGemmQuant(w.DType, cols);
+
     private void MatMulBatchedDualCached(float* output1, in TensorRef w1, float* output2, in TensorRef w2,
         float* input, int N, int rows, int cols, bool allowBlas = true)
     {
+        if (UsesFloatGemm(in w1, N, cols, allowBlas) && UsesFloatGemm(in w2, N, cols, allowBlas))
+        {
+            MatMulBatchedCached(output1, in w1, input, N, rows, cols, allowBlas);
+            MatMulBatchedCached(output2, in w2, input, N, rows, cols, allowBlas);
+            return;
+        }
         bool useCache1 = UseDequantCache(in w1, N, rows, cols, allowBlas);
         bool useCache2 = UseDequantCache(in w2, N, rows, cols, allowBlas);
 

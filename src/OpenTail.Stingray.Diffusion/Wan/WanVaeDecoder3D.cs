@@ -173,8 +173,9 @@ public sealed class WanVaeDecoder3D : IDisposable
     // ── 3D Causal Convolution & Residual/Attention/Resample Blocks ─────────────────────────
 
     /// <summary>
-    /// 3D Causal Convolution: pads (kt-1) frames on the left (causal, zero for the first/only
-    /// frame -- see class doc comment), symmetric (kh/2, kw/2) spatial padding.
+    /// Causal 3D convolution as a sum of 2D convolutions: output frame t adds up, over the temporal taps that fall inside the clip
+    /// (the padding before the first frame is zero), the tap's 2D convolution of its source frame, so it runs on the blocked
+    /// <see cref="DiffusionOps.Conv2D"/>. Until 2026-12-22 it built one patch matrix of inCh*27 columns per 2048 pixels.
     /// </summary>
     private float[] CausalConv3D(float[] x, string weightPrefix, int inCh, int outCh, int t, int h, int w,
         int kt = 3, int kh = 3, int kw = 3)
@@ -182,206 +183,51 @@ public sealed class WanVaeDecoder3D : IDisposable
         var weight = GetWeight($"{weightPrefix}.weight", outCh * inCh * kt * kh * kw);
         var bias = GetWeight($"{weightPrefix}.bias", outCh);
 
-        if (PackedSgemmF32.IsSupported)
-            return CausalConv3DGemm(x, weight, bias, weightPrefix, inCh, outCh, t, h, w, kt, kh, kw);
-
-        var output = new float[outCh * t * h * w];
-        int padT = kt - 1;
-        int padH = kh / 2;
-        int padW = kw / 2;
         int spatial = h * w;
-
-        // 1x1 Pointwise fast path (GEMM / inner product)
-        if (kt == 1 && kh == 1 && kw == 1)
-        {
-            DiffusionParallel.For(0, outCh, oc =>
-            {
-                float b = bias[oc];
-                int wBase = oc * inCh;
-
-                for (int ti = 0; ti < t; ti++)
-                {
-                    int outOffset = (oc * t + ti) * spatial;
-                    var outSpan = output.AsSpan(outOffset, spatial);
-                    outSpan.Fill(b);
-
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        float wVal = weight[wBase + ic];
-                        if (wVal == 0f) continue;
-                        int inOffset = (ic * t + ti) * spatial;
-                        var inSpan = x.AsSpan(inOffset, spatial);
-
-                        TensorPrimitives.MultiplyAdd(inSpan, wVal, outSpan, outSpan);
-                    }
-                }
-            });
-            return output;
-        }
-
-        DiffusionParallel.For(0, outCh, oc =>
-        {
-            float b = bias[oc];
-            for (int outT = 0; outT < t; outT++)
-            {
-                int outOffset = (oc * t + outT) * spatial;
-                var outSpan = output.AsSpan(outOffset, spatial);
-                outSpan.Fill(b);
-
-                for (int ic = 0; ic < inCh; ic++)
-                for (int dt = 0; dt < kt; dt++)
-                {
-                    int inT = outT - padT + dt;
-                    if (inT < 0 || inT >= t) continue;
-
-                    int inFrameOff = (ic * t + inT) * spatial;
-                    int weightSliceOff = (((oc * inCh + ic) * kt + dt) * kh) * kw;
-
-                    for (int dh = 0; dh < kh; dh++)
-                    for (int dw = 0; dw < kw; dw++)
-                    {
-                        float wVal = weight[weightSliceOff + dh * kw + dw];
-                        if (wVal == 0f) continue;
-
-                        int hShift = dh - padH;
-                        int wShift = dw - padW;
-
-                        int ohStart = Math.Max(0, -hShift);
-                        int ohEnd = Math.Min(h, h - hShift);
-                        int owStart = Math.Max(0, -wShift);
-                        int owEnd = Math.Min(w, w - wShift);
-                        int width = owEnd - owStart;
-                        if (width <= 0) continue;
-
-                        for (int oh = ohStart; oh < ohEnd; oh++)
-                        {
-                            int inH = oh + hShift;
-                            int inRowOff = inFrameOff + inH * w + owStart + wShift;
-                            int outRowOff = oh * w + owStart;
-
-                            var inSlice = x.AsSpan(inRowOff, width);
-                            var outSlice = outSpan.Slice(outRowOff, width);
-                            TensorPrimitives.MultiplyAdd(inSlice, wVal, outSlice, outSlice);
-                        }
-                    }
-                }
-            }
-        });
-
-        return output;
-    }
-
-    // Packed conv weights for PackedSgemmF32, per (conv, temporal-tap variant). Native memory,
-    // freed in Dispose.
-    private readonly Dictionary<string, nint> _packedConv = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Causal 3D conv as im2col + packed GEMM: <c>out[s, oc] = col[s, K] . W[oc, K]^T + b</c>, then
-    /// transposed back to channel-major. Replaces a per-(oc, ic, tap) broadcast-multiply-add loop
-    /// that never reused a weight across more than one row. For a single frame (t = 1) only the
-    /// last temporal tap sees non-padding input (inT = outT - (kt-1) + dt), so K shrinks to
-    /// inCh*kh*kw; otherwise the full inCh*kt*kh*kw with the causal zeros written into the columns.
-    /// The spatial dimension is processed in chunks so the column buffer stays small.
-    /// </summary>
-    private unsafe float[] CausalConv3DGemm(float[] x, float[] weight, float[] bias, string prefix,
-        int inCh, int outCh, int t, int h, int w, int kt, int kh, int kw)
-    {
-        int padT = kt - 1, padH = kh / 2, padW = kw / 2;
-        int spatial = h * w;
-        bool lastTapOnly = t == 1;
-        // Single frame: only the last causal tap sees real input, so this is a plain 2D conv —
-        // use the shared DiffusionOps.Conv2D (im2col + GEMM; measured equal to a dedicated path).
-        if (lastTapOnly)
-        {
-            string k2 = prefix + "#k2d";
-            if (!_weightCache.TryGetValue(k2, out var w2))
-            {
-                int khw2 = kh * kw;
-                w2 = new float[outCh * inCh * khw2];
-                for (int oc = 0; oc < outCh; oc++)
-                    for (int ic = 0; ic < inCh; ic++)
-                        Array.Copy(weight, ((oc * inCh + ic) * kt + (kt - 1)) * khw2, w2, (oc * inCh + ic) * khw2, khw2);
-                _weightCache[k2] = w2;
-            }
-            return DiffusionOps.Conv2D(x, w2, bias, 1, inCh, h, w, outCh, kh, kw, 1, kh / 2);
-        }
-        int taps = lastTapOnly ? 1 : kt;
-        int k = inCh * taps * kh * kw;
-
-        string key = lastTapOnly ? prefix + "#t1" : prefix;
-        if (!_packedConv.TryGetValue(key, out nint packedPtr))
-        {
-            float[] wMat;
-            if (lastTapOnly && kt > 1)
-            {
-                wMat = new float[outCh * k];
-                int khw = kh * kw;
-                for (int oc = 0; oc < outCh; oc++)
-                    for (int ic = 0; ic < inCh; ic++)
-                        Array.Copy(weight, ((oc * inCh + ic) * kt + (kt - 1)) * khw, wMat, (oc * inCh + ic) * khw, khw);
-            }
-            else
-            {
-                wMat = weight; // already [oc][ic][dt][dh][dw] = [outCh, k] row-major
-            }
-            fixed (float* wp = wMat)
-                packedPtr = (nint)PackedSgemmF32.PackWeights(wp, outCh, k);
-            _packedConv[key] = packedPtr;
-        }
-
         var output = new float[outCh * t * spatial];
-        const int ChunkRows = 2048;
-        var col = new float[(long)Math.Min(ChunkRows, spatial) * k];
-        var outT_s = new float[(long)Math.Min(ChunkRows, spatial) * outCh];
-
-        fixed (float* xp = x, colp = col, op = outT_s, bp = bias, outp = output)
+        var frame = t == 1 ? x : new float[inCh * spatial];
+        for (int outT = 0; outT < t; outT++)
         {
-            float* xpl = xp, colpl = colp, opl = op, outpl = outp;
-            for (int outT = 0; outT < t; outT++)
+            bool first = true;
+            for (int dt = Math.Max(0, kt - 1 - outT); dt < kt; dt++)
             {
-                for (int s0 = 0; s0 < spatial; s0 += ChunkRows)
+                int inT = outT - (kt - 1) + dt;
+                if (t > 1)
+                    for (int ic = 0; ic < inCh; ic++)
+                        Array.Copy(x, (ic * t + inT) * spatial, frame, ic * spatial, spatial);
+
+                var y = DiffusionOps.Conv2D(frame, TemporalTap(weightPrefix, weight, outCh * inCh, kt, kh * kw, dt),
+                    first ? bias : null, 1, inCh, h, w, outCh, kh, kw, 1, kh / 2);
+                for (int oc = 0; oc < outCh; oc++)
                 {
-                    int m = Math.Min(ChunkRows, spatial - s0);
-                    // im2col: row = output position, column = (ic, dt, dh, dw)
-                    DiffusionParallel.For(0, m, i =>
-                    {
-                        int s = s0 + i;
-                        int oh = s / w, ow = s % w;
-                        float* crow = colpl + (long)i * k;
-                        int c = 0;
-                        for (int ic = 0; ic < inCh; ic++)
-                            for (int ti = 0; ti < taps; ti++)
-                            {
-                                int dt = lastTapOnly ? kt - 1 : ti;
-                                int inT = outT - padT + dt;
-                                bool tOk = inT >= 0 && inT < t;
-                                float* frame = xpl + (long)(ic * t + (tOk ? inT : 0)) * spatial;
-                                for (int dh = 0; dh < kh; dh++)
-                                {
-                                    int ih = oh + dh - padH;
-                                    bool hOk = tOk && ih >= 0 && ih < h;
-                                    for (int dw = 0; dw < kw; dw++)
-                                    {
-                                        int iw = ow + dw - padW;
-                                        crow[c++] = hOk && iw >= 0 && iw < w ? frame[ih * w + iw] : 0f;
-                                    }
-                                }
-                            }
-                    });
-
-                    PackedSgemmF32.Gemm(opl, colpl, (float*)packedPtr, bp, m, outCh, k);
-
-                    // [m, outCh] -> output[oc, outT, s]
-                    DiffusionParallel.For(0, outCh, oc =>
-                    {
-                        float* dst = outpl + (long)(oc * t + outT) * spatial + s0;
-                        for (int i = 0; i < m; i++) dst[i] = opl[(long)i * outCh + oc];
-                    });
+                    var dst = output.AsSpan((oc * t + outT) * spatial, spatial);
+                    var part = y.AsSpan(oc * spatial, spatial);
+                    if (first) part.CopyTo(dst); else TensorPrimitives.Add(dst, part, dst);
                 }
+                first = false;
             }
         }
         return output;
     }
+
+    /// <summary>The 2D weight [outCh, inCh, kh, kw] of temporal tap <paramref name="dt"/> of a 3D weight, kept for the next call.</summary>
+    private float[] TemporalTap(string prefix, float[] weight, int pairs, int kt, int khw, int dt)
+    {
+        if (kt == 1) return weight;
+        string key = $"{prefix}#tap{dt}";
+        lock (_weightCache)
+        {
+            if (!_weightCache.TryGetValue(key, out var tap))
+            {
+                tap = new float[pairs * khw];
+                for (int i = 0; i < pairs; i++)
+                    Array.Copy(weight, (i * kt + dt) * khw, tap, i * khw, khw);
+                _weightCache[key] = tap;
+            }
+            return tap;
+        }
+    }
+
 
     /// <summary>Real `WanResidualBlock`: shortcut(x) + [norm1->silu->conv1(3x3x3)->norm2->silu->conv2(3x3x3)].</summary>
     private float[] ResidualBlock(float[] x, string prefix, int inCh, int outCh, int t, int h, int w)
@@ -496,77 +342,20 @@ public sealed class WanVaeDecoder3D : IDisposable
     {
         int outC = c / 2;
         int outH = h * 2, outW = w * 2;
-        if (PackedSgemmF32.IsSupported)
+        // Nearest x2 upsample, then the 3x3 convolution (zero padding 1).
+        var up = new float[(long)c * t * outH * outW];
+        int inSpatial = h * w;
+        DiffusionParallel.For(0, c * t, ct =>
         {
-            // Nearest x2 upsample, then the 3x3 conv (zero pad 1) through the im2col GEMM path —
-            // identical to the fused loop below, which reads input (oh + dh - 1) / 2 per tap.
-            var up = new float[(long)c * t * outH * outW];
-            int inSpatial = h * w;
-            DiffusionParallel.For(0, c * t, ct =>
+            int src = ct * inSpatial, dst = ct * outH * outW;
+            for (int oh = 0; oh < outH; oh++)
             {
-                int src = ct * inSpatial, dst = ct * outH * outW;
-                for (int oh = 0; oh < outH; oh++)
-                {
-                    int inRow = src + (oh >> 1) * w, outRow = dst + oh * outW;
-                    for (int ow = 0; ow < outW; ow++) up[outRow + ow] = x[inRow + (ow >> 1)];
-                }
-            });
-            var convOut = CausalConv3D(up, $"{prefix}.resample.1", c, outC, t, outH, outW, kt: 1, kh: 3, kw: 3);
-            return (convOut, outC, outH, outW);
-        }
-
-        var weight = GetWeight($"{prefix}.resample.1.weight", outC * c * 3 * 3);
-        var bias = GetWeight($"{prefix}.resample.1.bias", outC);
-
-        var output = new float[outC * t * outH * outW];
-        int spatialOut = outH * outW;
-
-        DiffusionParallel.For(0, outC, oc =>
-        {
-            float b = bias[oc];
-            for (int ti = 0; ti < t; ti++)
-            {
-                int outOff = (oc * t + ti) * spatialOut;
-                var outSpan = output.AsSpan(outOff, spatialOut);
-                outSpan.Fill(b);
-
-                for (int ic = 0; ic < c; ic++)
-                {
-                    int inFrameOff = (ic * t + ti) * (h * w);
-                    int weightOff = (oc * c + ic) * 9;
-
-                    for (int dh = 0; dh < 3; dh++)
-                    for (int dw = 0; dw < 3; dw++)
-                    {
-                        float wVal = weight[weightOff + dh * 3 + dw];
-                        if (wVal == 0f) continue;
-
-                        int hShift = dh - 1;
-                        int wShift = dw - 1;
-
-                        int ohStart = Math.Max(0, -hShift);
-                        int ohEnd = Math.Min(outH, outH - hShift);
-                        int owStart = Math.Max(0, -wShift);
-                        int owEnd = Math.Min(outW, outW - wShift);
-
-                        for (int oh = ohStart; oh < ohEnd; oh++)
-                        {
-                            int inH = (oh + hShift) / 2;
-                            int inRowOff = inFrameOff + inH * w;
-                            int outRowOff = oh * outW;
-
-                            for (int ow = owStart; ow < owEnd; ow++)
-                            {
-                                int inW = (ow + wShift) / 2;
-                                outSpan[outRowOff + ow] += x[inRowOff + inW] * wVal;
-                            }
-                        }
-                    }
-                }
+                int inRow = src + (oh >> 1) * w, outRow = dst + oh * outW;
+                for (int ow = 0; ow < outW; ow++) up[outRow + ow] = x[inRow + (ow >> 1)];
             }
         });
-
-        return (output, outC, outH, outW);
+        var convOut = CausalConv3D(up, $"{prefix}.resample.1", c, outC, t, outH, outW, kt: 1, kh: 3, kw: 3);
+        return (convOut, outC, outH, outW);
     }
 
     /// <summary>Real `WanRMS_norm`: `L2normalize(x, dim=channel) * sqrt(channels) * gamma`
@@ -600,7 +389,14 @@ public sealed class WanVaeDecoder3D : IDisposable
         return output;
     }
 
+    /// <summary>The frames are decoded in parallel: one lock covers the cache and the loader behind it.</summary>
     private float[] GetWeight(string name, int expectedLength)
+    {
+        lock (_weightCache)
+            return ReadWeight(name, expectedLength);
+    }
+
+    private float[] ReadWeight(string name, int expectedLength)
     {
         if (_weightCache.TryGetValue(name, out var cached)) return cached;
 
@@ -621,9 +417,6 @@ public sealed class WanVaeDecoder3D : IDisposable
         {
             _disposed = true;
             _weightCache.Clear();
-            foreach (var p in _packedConv.Values)
-                unsafe { System.Runtime.InteropServices.NativeMemory.AlignedFree((void*)p); }
-            _packedConv.Clear();
         }
     }
 }

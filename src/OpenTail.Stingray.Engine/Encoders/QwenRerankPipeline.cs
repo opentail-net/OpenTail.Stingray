@@ -56,7 +56,7 @@ public sealed class QwenRerankPipeline : IRerankerPipeline
         _model = model;
         _tokenizer = GgufTokenizer.FromGgufModel(model);
         _backend = new CpuBackend();
-        _forward = new ForwardPass(model, _backend, hp, MaxSequenceLength);
+        _forward = new ForwardPass(model, _backend, hp, MaxSequenceLength) { ReadsOnly = true };
     }
 
     /// <summary>True for a decoder GGUF made to rank: by its pooling type, its head, or its name. One that lacks the head is still a reranker,

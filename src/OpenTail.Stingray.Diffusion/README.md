@@ -6,7 +6,7 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 
 [![.NET 10](https://img.shields.io/badge/.NET-10-blue)]()
 [![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-green)]()
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Licence: proprietary and commercial](https://img.shields.io/badge/Licence-proprietary%20and%20commercial-red.svg)](https://github.com/opentail-net/OpenTail.Stingray/blob/main/LICENSE)
 
 > **Part of the [OpenTail.Stingray](https://github.com/opentail-net/OpenTail.Stingray) ecosystem by [opentail.net](https://opentail.net)**
 
