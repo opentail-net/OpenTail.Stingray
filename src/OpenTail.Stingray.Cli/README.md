@@ -51,7 +51,9 @@ stingray audio -m models/stable-audio-3-small-music-base/model.safetensors \
   --duration 5 --steps 25 --seed 42 -o music.wav
 ```
 
-Use the Small SFX checkpoint for sound effects. The command accepts `--backend auto`, `cpu`, or
+Use the Small SFX checkpoint for sound effects. Audio.cpp-packed Small Music and Small SFX GGUF
+checkpoints with native tensor-name metadata are also accepted (using the external T5Gemma directory).
+The command accepts `--backend auto`, `cpu`, or
 `vulkan` and reports denoising steps.
 
 ## Is my machine ready?
