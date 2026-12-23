@@ -1,5 +1,4 @@
 using OpenTail.Stingray.Core;
-using OpenTail.Stingray.Vulkan;
 using CoreTensor = OpenTail.Stingray.Core.Tensor;
 
 namespace OpenTail.Stingray.Diffusion.QwenImage21;
@@ -11,8 +10,6 @@ namespace OpenTail.Stingray.Diffusion.QwenImage21;
 /// </summary>
 internal sealed class QwenImage21GpuBlocks : IDisposable
 {
-    private const long WorkingMemory = 2_000_000_000;
-
     /// <summary>One block's weights, as the file stores them where the device can multiply that.</summary>
     internal sealed record BlockWeights(CoreTensor Q, CoreTensor K, CoreTensor V, CoreTensor Out, CoreTensor GateUp, CoreTensor Down, CoreTensor NormQ, CoreTensor NormK)
     {
@@ -28,17 +25,8 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
     private readonly CoreTensor[] _promptKeys, _promptValues;
     private readonly CoreTensor _cos, _sin, _normed, _q, _k, _v, _attention, _gateUp, _out;
 
-    /// <summary>Whether the blocks' weights and the working buffers have room on this device.</summary>
-    public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, QwenImage21Params p)
-    {
-        if (device is not (IVisionOpsBackend and IImageOpsBackend)) return false;
-        if (device is not VulkanBackend vulkan) return true;
-        double bytes = WorkingMemory;
-        for (int layer = 0; layer < p.NumLayers; layer++)
-            foreach (var (name, rows, cols) in Matrices(layer, p))
-                bytes += weights.TryGetRaw(name, out _, out long stored, out DType type, out _, out _) && QuantizedGpuUpload.IsSupported(type) ? stored : 2.0 * rows * cols;
-        return bytes <= vulkan.VramBytes;
-    }
+    public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, QwenImage21Params p) =>
+        QuantizedGpuUpload.BlocksFitOn(device, weights, Enumerable.Range(0, p.NumLayers).SelectMany(layer => Matrices(layer, p)));
 
     private static (string Name, int Rows, int Cols)[] Matrices(int layer, QwenImage21Params p)
     {

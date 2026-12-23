@@ -58,4 +58,31 @@ internal static class QuantizedGpuUpload
                 return backend.Upload(values, shape, exact: true);
         }
     }
+
+    /// <summary>Two matrices of equal width as one, the second below the first, for products whose results are used together.</summary>
+    public static unsafe CoreTensor UploadStacked(IComputeBackend backend, IWeightLoader weights, string upper, string lower, int rowsEach, int cols)
+    {
+        var shape = TensorShape.D2(2 * rowsEach, cols);
+        if (backend.SupportsQuantizedSgemm && cols % 256 == 0
+            && weights.TryGetRaw(upper, out nint a, out long bytes, out DType type, out int rows, out int width) && IsSupported(type) && (rows, width) == (rowsEach, cols)
+            && weights.TryGetRaw(lower, out nint b, out long lowerBytes, out DType lowerType, out _, out _) && (lowerType, lowerBytes) == (type, bytes))
+        {
+            var stacked = new byte[checked((int)(2 * bytes))];
+            new ReadOnlySpan<byte>((void*)a, (int)bytes).CopyTo(stacked);
+            new ReadOnlySpan<byte>((void*)b, (int)bytes).CopyTo(stacked.AsSpan((int)bytes));
+            return backend.UploadRaw(stacked, shape, type);
+        }
+        return UploadFloats(backend, [.. weights.ReadF32(upper), .. weights.ReadF32(lower)], shape);
+    }
+
+    private const long WorkingMemory = 2_000_000_000;
+
+    /// <summary>Whether a transformer whose blocks have these matrices runs on the device with room for its working buffers.</summary>
+    public static bool BlocksFitOn(IComputeBackend? device, IWeightLoader weights, IEnumerable<(string Name, int Rows, int Cols)> matrices)
+    {
+        if (device is not (IVisionOpsBackend and IImageOpsBackend)) return false;
+        if (device is not Vulkan.VulkanBackend vulkan) return true;
+        double bytes = matrices.Sum(m => weights.TryGetRaw(m.Name, out _, out long stored, out DType type, out _, out _) && IsSupported(type) ? stored : 2.0 * m.Rows * m.Cols);
+        return bytes + WorkingMemory <= vulkan.VramBytes;
+    }
 }

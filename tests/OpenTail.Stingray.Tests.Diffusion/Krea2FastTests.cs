@@ -17,7 +17,9 @@ public sealed class Krea2FastTests
 
         private readonly Random _random = new(7);
 
-        public void Add(string name, int length, float spread = 0.3f) => Tensors[name] = Floats(length, spread);
+        public float Spread { get; init; } = 0.3f;
+
+        public void Add(string name, int length) => Tensors[name] = Floats(length, Spread);
 
         public float[] Floats(int length, float spread = 1f) =>
             [.. Enumerable.Range(0, length).Select(_ => (float)(_random.NextDouble() * 2 - 1) * spread)];
@@ -39,9 +41,9 @@ public sealed class Krea2FastTests
     private const int Channels = 2, Hidden = 32, Mlp = 24, TextDim = 16, TextLayers = 3, TextMlp = 20, TimeDim = 8;
 
     // Two query heads over one key-value head in the blocks, one over one in the text fusion; heads of 32 / 2 and 16.
-    private static FakeWeights TinyWeights(int layers = 1)
+    private static FakeWeights TinyWeights(int layers = 1, int hidden = Hidden, int headDim = 16, int mlpHidden = Mlp, float spread = 0.3f)
     {
-        var w = new FakeWeights();
+        var w = new FakeWeights { Spread = spread };
         void Affine(string name, int inDim, int outDim)
         {
             w.Add(name + ".weight", inDim * outDim);
@@ -66,10 +68,10 @@ public sealed class Krea2FastTests
             w.Add(name + "mlp.up.weight", dim * mlp);
             w.Add(name + "mlp.down.weight", mlp * dim);
         }
-        Affine("first", Channels * 4, Hidden);
-        Affine("tmlp.0", TimeDim, Hidden);
-        Affine("tmlp.2", Hidden, Hidden);
-        Affine("tproj.1", Hidden, 6 * Hidden);
+        Affine("first", Channels * 4, hidden);
+        Affine("tmlp.0", TimeDim, hidden);
+        Affine("tmlp.2", hidden, hidden);
+        Affine("tproj.1", hidden, 6 * hidden);
         for (int i = 0; i < 2; i++)
         {
             Block($"txtfusion.layerwise_blocks.{i}.", TextDim, 16, TextDim, TextMlp);
@@ -77,16 +79,16 @@ public sealed class Krea2FastTests
         }
         w.Add("txtfusion.projector.weight", TextLayers);
         w.Add("txtmlp.0.scale", TextDim);
-        Affine("txtmlp.1", TextDim, Hidden);
-        Affine("txtmlp.3", Hidden, Hidden);
+        Affine("txtmlp.1", TextDim, hidden);
+        Affine("txtmlp.3", hidden, hidden);
         for (int i = 0; i < layers; i++)
         {
-            Block($"blocks.{i}.", Hidden, 16, 16, Mlp);
-            w.Add($"blocks.{i}.mod.lin", 6 * Hidden);
+            Block($"blocks.{i}.", hidden, headDim, headDim, mlpHidden);
+            w.Add($"blocks.{i}.mod.lin", 6 * hidden);
         }
-        w.Add("last.norm.scale", Hidden);
-        w.Add("last.modulation.lin", 2 * Hidden);
-        Affine("last.linear", Hidden, Channels * 4);
+        w.Add("last.norm.scale", hidden);
+        w.Add("last.modulation.lin", 2 * hidden);
+        Affine("last.linear", hidden, Channels * 4);
         return w;
     }
 
@@ -346,4 +348,30 @@ public sealed class Krea2FastTests
     [InlineData(0, 512, false)]
     public void Sizes_MustDivideBySixteen(int width, int height, bool accepted) =>
         Assert.Equal(accepted, Krea2Pipeline.SizeError(width, height) is null);
+
+    /// <summary>The chip against the processor, with sizes its shaders take: heads of 128 and rows of 256.</summary>
+    [Fact]
+    public void BlocksOnTheDevice_GiveTheProcessorsVelocity()
+    {
+        OpenTail.Stingray.Vulkan.VulkanBackend device;
+        try { device = new OpenTail.Stingray.Vulkan.VulkanBackend(); }
+        catch (Exception e) { Assert.Skip($"no Vulkan device: {e.Message}"); return; }
+        using var _ = device;
+        var weights = TinyWeights(layers: 2, hidden: 512, headDim: 128, mlpHidden: 768, spread: 0.05f);
+        using var here = new Krea2Model(weights);
+        using var there = new Krea2Model(weights, device: device);
+        Assert.True(there.RunsOnDevice);
+        Assert.Equal((4, 1), (there.Params.NumHeads, there.Params.NumKvHeads));
+
+        // Two prompt lengths and two shapes of equally many tokens, so that the working buffers are made anew while the weights stay.
+        foreach (var (tokens, h, w, t) in new[] { (5, 4, 12, 1f), (5, 4, 12, 0.5f), (5, 6, 8, 0.7f), (3, 6, 8, 0.2f) })
+        {
+            var latent = weights.Floats(Channels * h * w);
+            var context = here.ProjectText(weights.Floats(tokens * TextLayers * TextDim));
+            var expected = here.Forward(latent, h, w, t, context);
+            var actual = there.Forward(latent, h, w, t, context);
+            float size = expected.Max(MathF.Abs);
+            Assert.True(Difference(expected, actual) < 2e-3f * size, $"difference {Difference(expected, actual)} at size {size}");
+        }
+    }
 }

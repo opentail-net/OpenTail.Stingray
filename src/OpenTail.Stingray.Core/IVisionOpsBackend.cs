@@ -286,6 +286,10 @@ public interface IVisionOpsBackend : IComputeBackend
     void RecordComputeCopy(Tensor dst, Tensor src)
         => throw new NotSupportedException();
 
+    /// <summary>x = x * sigmoid(gate), element by element.</summary>
+    void SigmoidMulInPlace(Tensor x, Tensor gate)
+        => throw new NotSupportedException();
+
     /// <summary>Copies a part of one device-local tensor into another. Offsets and size are in bytes, multiples of 4.</summary>
     void RecordComputeCopyRegion(Tensor dst, long dstOffsetBytes, Tensor src, long srcOffsetBytes, long sizeBytes)
         => throw new NotSupportedException();

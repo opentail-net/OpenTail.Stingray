@@ -6,7 +6,7 @@ using OpenTail.Stingray.Diffusion.QwenImage21;
 namespace OpenTail.Stingray.Diffusion.Krea2;
 
 /// <summary>
-/// Krea-2 transformer on the processor, text to picture: a small text fusion transformer over several layers of the text encoder,
+/// Krea-2 transformer, text to picture, on the processor or with its blocks on a graphics device: a small text fusion transformer over several layers of the text encoder,
 /// then equal blocks on the text tokens followed by the picture tokens. Weights stay as the file stores them.
 /// Reference: stable-diffusion.cpp src/model/diffusion/krea2.hpp.
 /// </summary>
@@ -15,20 +15,27 @@ public sealed class Krea2Model : IDisposable
     private readonly Krea2Params _p;
     private readonly CachedWeightReader _reader;
     private readonly QuantizedWeightCache _linear;
+    private readonly IWeightLoader _weights;
+    private readonly IComputeBackend? _device;
+    private Krea2GpuBlocks? _gpuBlocks;
 
-    /// <summary>Sees the hidden states [tokens, hidden] after each block, to compare with a reference.</summary>
+    /// <summary>Sees the hidden states [tokens, hidden] after each block on the processor, to compare with a reference.</summary>
     public Action<int, float[]>? BlockOutput { get; set; }
 
-    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null)
+    /// <param name="device">Runs the blocks of every step there when their weights fit.</param>
+    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null, IComputeBackend? device = null)
     {
         _p = parameters ?? Krea2Params.FromWeights(weights);
         _p.Validate();
+        _weights = weights;
+        _device = Krea2GpuBlocks.FitsOn(device, weights, _p) ? device : null;
         _reader = new CachedWeightReader(weights, "");
         // Budget 0: no unpacked or repacked copy of any matrix is kept.
         _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
     }
 
     public Krea2Params Params => _p;
+    public bool RunsOnDevice => _device is not null;
 
     /// <summary>One velocity prediction.</summary>
     /// <param name="latent">Noisy latent [channels, latentHeight, latentWidth]; both sides even.</param>
@@ -54,24 +61,29 @@ public sealed class Krea2Model : IDisposable
         DiffusionOps.GeluInPlace(gelu);
         float[] shared = Affine("tproj.1", gelu, 1, d, 6 * d);
 
-        var (cos, sin) = QwenImage21RoPE.Build(Positions(nText, h, w), _p.AxesDim, _p.RopeTheta);
-
-        for (int layer = 0; layer < _p.NumLayers; layer++)
+        if (_device is not null)
         {
-            string block = $"blocks.{layer}.";
-            // scale1, shift1, gate1, scale2, shift2, gate2: the shared time modulation plus this block's offset.
-            var mod = (float[])_reader.Get(block + "mod.lin").Clone();
-            TensorPrimitives.Add(mod, shared, mod);
+            _gpuBlocks ??= new Krea2GpuBlocks(_device, _weights, _p);
+            _gpuBlocks.Run(x, nText, h, w, layer => BlockModulation(layer, shared));
+        }
+        else
+        {
+            var rope = QwenImage21RoPE.Build(Positions(nText, h, w), _p.AxesDim, _p.RopeTheta);
+            for (int layer = 0; layer < _p.NumLayers; layer++)
+            {
+                string block = $"blocks.{layer}.";
+                var mod = BlockModulation(layer, shared);
 
-            var input = DiffusionOps.ModulateRows(Norm(x, block + "prenorm.scale", d), rows, d, mod.AsSpan(d, d), mod.AsSpan(0, d));
-            var attention = Attention(block + "attn.", input, rows, d, _p.NumHeads, _p.NumKvHeads, _p.HeadDim, (cos, sin));
-            DiffusionOps.ApplyGatedResidualRows(x, attention, rows, d, mod.AsSpan(2 * d, d));
+                var input = DiffusionOps.ModulateRows(Norm(x, block + "prenorm.scale", d), rows, d, mod.AsSpan(d, d), mod.AsSpan(0, d));
+                var attention = Attention(block + "attn.", input, rows, d, _p.NumHeads, _p.NumKvHeads, _p.HeadDim, rope);
+                DiffusionOps.ApplyGatedResidualRows(x, attention, rows, d, mod.AsSpan(2 * d, d));
 
-            input = DiffusionOps.ModulateRows(Norm(x, block + "postnorm.scale", d), rows, d, mod.AsSpan(4 * d, d), mod.AsSpan(3 * d, d));
-            var mlp = Mlp(block + "mlp.", input, rows, d, _p.MlpHidden);
-            DiffusionOps.ApplyGatedResidualRows(x, mlp, rows, d, mod.AsSpan(5 * d, d));
+                input = DiffusionOps.ModulateRows(Norm(x, block + "postnorm.scale", d), rows, d, mod.AsSpan(4 * d, d), mod.AsSpan(3 * d, d));
+                var mlp = Mlp(block + "mlp.", input, rows, d, _p.MlpHidden);
+                DiffusionOps.ApplyGatedResidualRows(x, mlp, rows, d, mod.AsSpan(5 * d, d));
 
-            BlockOutput?.Invoke(layer, x);
+                BlockOutput?.Invoke(layer, x);
+            }
         }
 
         // The last layer is modulated from the time embedding itself, not from the shared modulation.
@@ -81,6 +93,14 @@ public sealed class Krea2Model : IDisposable
         var picture = x.AsSpan(nText * d).ToArray();
         picture = DiffusionOps.ModulateRows(Norm(picture, "last.norm.scale", d), nImg, d, final.AsSpan(d, d), final.AsSpan(0, d));
         return Unpatchify(Affine("last.linear", picture, nImg, d, c * patch * patch), c, latentHeight, latentWidth);
+    }
+
+    /// <summary>scale1, shift1, gate1, scale2, shift2, gate2: the shared time modulation plus this block's offset.</summary>
+    private float[] BlockModulation(int layer, float[] shared)
+    {
+        var mod = (float[])_reader.Get($"blocks.{layer}.mod.lin").Clone();
+        TensorPrimitives.Add(mod, shared, mod);
+        return mod;
     }
 
     /// <summary>
@@ -240,6 +260,7 @@ public sealed class Krea2Model : IDisposable
 
     public void Dispose()
     {
+        _gpuBlocks?.Dispose();
         _linear.Dispose();
         _reader.Clear();
     }

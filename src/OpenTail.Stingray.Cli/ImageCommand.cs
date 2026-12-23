@@ -76,7 +76,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsFlux2(modelPath))
             return RunFlux2(s, modelPath, deviceIndex, deviceNone);
         if (IsKrea2(modelPath))
-            return RunKrea2(s, modelPath, deviceIndex);
+            return RunKrea2(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage21(modelPath))
             return RunQwenImage21(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage(modelPath))

@@ -1,0 +1,129 @@
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Diffusion.QwenImage21;
+using CoreTensor = OpenTail.Stingray.Core.Tensor;
+
+namespace OpenTail.Stingray.Diffusion.Krea2;
+
+/// <summary>
+/// The blocks of <see cref="Krea2Model"/> on a graphics device: text and picture tokens go up once in a step and come back after the
+/// last block. The working buffers belong to one number of tokens and one picture shape, and are made anew when those change.
+/// </summary>
+internal sealed class Krea2GpuBlocks : IDisposable
+{
+    /// <summary>One block's weights. The MLP's gate and up matrices are one, as their results are multiplied together.</summary>
+    private sealed record BlockWeights(CoreTensor Q, CoreTensor K, CoreTensor V, CoreTensor Gate, CoreTensor Out, CoreTensor GateUp, CoreTensor Down,
+        CoreTensor NormQ, CoreTensor NormK, float[] PreNorm, float[] PostNorm)
+    {
+        public CoreTensor[] Tensors => [Q, K, V, Gate, Out, GateUp, Down, NormQ, NormK];
+    }
+
+    private sealed record Buffers(int Text, int Height, int Width, CoreTensor Cos, CoreTensor Sin, CoreTensor Normed, CoreTensor Q, CoreTensor K, CoreTensor V,
+        CoreTensor NarrowK, CoreTensor NarrowV, CoreTensor Attention, CoreTensor Gate, CoreTensor GateUp, CoreTensor Out)
+    {
+        public CoreTensor[] Tensors => [Cos, Sin, Normed, Q, K, V, NarrowK, NarrowV, Attention, Gate, GateUp, Out];
+    }
+
+    private readonly IVisionOpsBackend _ops;
+    private readonly IImageOpsBackend _images;
+    private readonly Krea2Params _p;
+    private readonly BlockWeights[] _blocks;
+    private Buffers? _buffers;
+
+    public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, Krea2Params p)
+    {
+        int d = p.HiddenSize, kv = p.NumKvHeads * p.HeadDim, mlp = p.MlpHidden;
+        return QuantizedGpuUpload.BlocksFitOn(device, weights, Enumerable.Range(0, p.NumLayers).SelectMany(layer => new[]
+        {
+            ("attn.wq", d, d), ("attn.wk", kv, d), ("attn.wv", kv, d), ("attn.gate", d, d), ("attn.wo", d, d), ("mlp.gate", mlp, d), ("mlp.up", mlp, d), ("mlp.down", d, mlp),
+        }.Select(m => ($"blocks.{layer}.{m.Item1}.weight", m.Item2, m.Item3))));
+    }
+
+    public Krea2GpuBlocks(IComputeBackend device, IWeightLoader file, Krea2Params p)
+    {
+        (_ops, _images, _p) = ((IVisionOpsBackend)device, (IImageOpsBackend)device, p);
+        int d = p.HiddenSize, kv = p.NumKvHeads * p.HeadDim;
+        // Norm weights are stored as scale - 1.
+        float[] Scale(string name) => Array.ConvertAll(file.ReadF32(name), v => v + 1f);
+        _blocks = [.. Enumerable.Range(0, p.NumLayers).Select(layer =>
+        {
+            string b = $"blocks.{layer}.";
+            CoreTensor Matrix(string name, int rows, int cols) => QuantizedGpuUpload.UploadMatrix(device, file, b + name + ".weight", TensorShape.D2(rows, cols));
+            CoreTensor HeadScale(string name) => device.Upload(Scale(b + name), TensorShape.D1(p.HeadDim), exact: true);
+            return new BlockWeights(Matrix("attn.wq", d, d), Matrix("attn.wk", kv, d), Matrix("attn.wv", kv, d), Matrix("attn.gate", d, d), Matrix("attn.wo", d, d),
+                QuantizedGpuUpload.UploadStacked(device, file, b + "mlp.gate.weight", b + "mlp.up.weight", p.MlpHidden, d), Matrix("mlp.down", d, p.MlpHidden),
+                HeadScale("attn.qknorm.qnorm.scale"), HeadScale("attn.qknorm.knorm.scale"), Scale(b + "prenorm.scale"), Scale(b + "postnorm.scale"));
+        })];
+    }
+
+    /// <summary>All tokens [text + picture, hidden] through all blocks, in place.</summary>
+    /// <param name="modulation">A block's scale, shift, gate, scale, shift, gate at this time.</param>
+    public void Run(float[] x, int text, int height, int width, Func<int, float[]> modulation)
+    {
+        int d = _p.HiddenSize, rows = x.Length / d, heads = _p.NumHeads, kvHeads = _p.NumKvHeads, headDim = _p.HeadDim, kv = kvHeads * headDim, mlp = _p.MlpHidden;
+        var b = BuffersFor(text, height, width);
+        const int scale1 = 0;
+        int shift1 = d, gate1 = 2 * d, scale2 = 3 * d, shift2 = 4 * d, gate2 = 5 * d;
+
+        using var hidden = _ops.Upload(x, TensorShape.D2(rows, d), exact: true);
+        for (int layer = 0; layer < _p.NumLayers; layer++)
+        {
+            var w = _blocks[layer];
+            // The device's operation is norm * (1 + scale) + shift; this model's norms also have a weight of their own.
+            float[] values = modulation(layer);
+            for (int i = 0; i < d; i++)
+            {
+                values[scale1 + i] = w.PreNorm[i] * (1f + values[scale1 + i]) - 1f;
+                values[scale2 + i] = w.PostNorm[i] * (1f + values[scale2 + i]) - 1f;
+            }
+            using var mod = _ops.Upload(values, TensorShape.D1(values.Length), exact: true);
+
+            // One submission per block: long enough to keep the device busy, short enough for a desktop that shares it.
+            _images.BeginBatch();
+            _ops.AdaLNModulate(b.Normed, hidden, mod, rows, d, shift1, scale1, isRmsNorm: true, _p.Eps);
+            _ops.Sgemm(b.Q, b.Normed, w.Q, rows, d, d);
+            _ops.Sgemm(b.NarrowK, b.Normed, w.K, rows, d, kv);
+            _ops.Sgemm(b.NarrowV, b.Normed, w.V, rows, d, kv);
+            _ops.Sgemm(b.Gate, b.Normed, w.Gate, rows, d, d);
+            _ops.RepeatInterleaveHeads(b.K, b.NarrowK, rows, kvHeads, heads / kvHeads, headDim);
+            _ops.RepeatInterleaveHeads(b.V, b.NarrowV, rows, kvHeads, heads / kvHeads, headDim);
+            _ops.QKNorm(b.Q, b.K, w.NormQ, w.NormK, rows, heads, headDim, _p.Eps);
+            _ops.Flux2DRoPE(b.Q, b.K, b.Cos, b.Sin, 0, rows, heads, headDim);
+            _images.MultiHeadAttentionTiled(b.Attention, b.Q, b.K, b.V, rows, rows, heads, headDim);
+            _ops.SigmoidMulInPlace(b.Attention, b.Gate);
+            _ops.Sgemm(b.Out, b.Attention, w.Out, rows, d, d);
+            _ops.ScaleGateAdd(hidden, b.Out, mod, rows, d, gate1);
+
+            _ops.AdaLNModulate(b.Normed, hidden, mod, rows, d, shift2, scale2, isRmsNorm: true, _p.Eps);
+            _ops.Sgemm(b.GateUp, b.Normed, w.GateUp, rows, d, 2 * mlp);
+            _ops.SgemmSiluGate(b.Out, b.GateUp, w.Down, rows, mlp, d);
+            _ops.ScaleGateAdd(hidden, b.Out, mod, rows, d, gate2);
+            _images.EndBatch();
+        }
+        _ops.Synchronize();
+        _ops.Download(hidden, x);
+    }
+
+    private Buffers BuffersFor(int text, int height, int width)
+    {
+        if (_buffers is { } kept && (kept.Text, kept.Height, kept.Width) == (text, height, width)) return kept;
+        Free(_buffers?.Tensors);
+        int d = _p.HiddenSize, kv = _p.NumKvHeads * _p.HeadDim, rows = text + height * width;
+        var (cos, sin) = QwenImage21RoPE.Build(Krea2Model.Positions(text, height, width), _p.AxesDim, _p.RopeTheta);
+        CoreTensor Table(float[] values) => _ops.Upload(values, TensorShape.D2(rows, _p.HeadDim / 2), exact: true);
+        CoreTensor Buffer(int size) => _ops.Allocate(TensorShape.D2(rows, size));
+        return _buffers = new Buffers(text, height, width, Table(cos), Table(sin), Buffer(d), Buffer(d), Buffer(d), Buffer(d), Buffer(kv), Buffer(kv),
+            Buffer(d), Buffer(d), Buffer(2 * _p.MlpHidden), Buffer(d));
+    }
+
+    private void Free(CoreTensor[]? tensors)
+    {
+        foreach (var tensor in tensors ?? []) _ops.Free(tensor);
+    }
+
+    public void Dispose()
+    {
+        Free(_buffers?.Tensors);
+        _buffers = null;
+        foreach (var block in _blocks) Free(block.Tensors);
+    }
+}

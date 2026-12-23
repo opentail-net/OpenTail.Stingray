@@ -1,7 +1,7 @@
 namespace OpenTail.Stingray.Diffusion.Krea2;
 
 /// <summary>
-/// Krea-2 Turbo, text to picture, on the processor: eight Euler steps without guidance, and the Qwen-Image (Wan 2.1) decoder.
+/// Krea-2 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: eight Euler steps without guidance, and the Qwen-Image (Wan 2.1) decoder.
 /// The three models are loaded one after another, so the text encoder is gone before the transformer is read.
 /// </summary>
 public sealed class Krea2Pipeline : IDiffusionPipeline
@@ -12,15 +12,16 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
     private const int PixelsPerToken = 16;
 
     private readonly string _transformerPath, _encoderPath, _vaePath;
+    private readonly IComputeBackend? _device;
 
-    private Krea2Pipeline(string transformerPath, string encoderPath, string vaePath) =>
-        (_transformerPath, _encoderPath, _vaePath) = (transformerPath, encoderPath, vaePath);
+    private Krea2Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device) =>
+        (_transformerPath, _encoderPath, _vaePath, _device) = (transformerPath, encoderPath, vaePath, device);
 
-    public static Krea2Pipeline Load(string transformerPath, string encoderPath, string vaePath)
+    public static Krea2Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null)
     {
         foreach (var path in new[] { transformerPath, encoderPath, vaePath })
             if (!File.Exists(path)) throw new FileNotFoundException($"Krea-2: file not found: {path}", path);
-        return new Krea2Pipeline(transformerPath, encoderPath, vaePath);
+        return new Krea2Pipeline(transformerPath, encoderPath, vaePath, device);
     }
 
     /// <summary>Why a picture size is refused, or null.</summary>
@@ -59,14 +60,15 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
         float[] latent;
         status?.Invoke("Loading the transformer");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new Krea2Model(weights))
+        using (var model = new Krea2Model(weights, device: _device))
         {
             latent = EulerFlowScheduler.SampleNoise(model.Params.LatentChannels * h * w, seed);
             DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
 
             var context = model.ProjectText(states);
             var sigmas = Sigmas();
-            status?.Invoke("Denoising");
+            status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
+                : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
             for (int step = 0; step < Steps; step++)
             {
                 var velocity = model.Forward(latent, h, w, sigmas[step], context);
