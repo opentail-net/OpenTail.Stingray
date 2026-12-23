@@ -13,7 +13,7 @@ the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-
 | **Provider** | Krea |
 | **Model Formats** | GGUF with the original tensor names (`Krea-2-Turbo-Q4_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
-| **Steps** | 8 Euler steps, no guidance, flow shift 1.15 |
+| **Steps** | 8 Euler steps unless `--steps` says otherwise, no guidance, flow shift 1.15 |
 | **Backends** | Processor; the transformer's blocks also on a graphics device through Vulkan (`--backend vulkan`) |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
 | **Status** | Draws well by eye on the real weights; stages not compared with a reference |
@@ -47,6 +47,9 @@ The encoder and the decoder are looked for in the model's folder, then in the fo
 ```bash
 stingray image -m models/krea-2-turbo/Krea-2-Turbo-Q4_K_M.gguf -p "a red fox in snow" -W 512 -H 512 --seed 1 -o out.png
 ```
+
+The noise levels are those of Krea's own code and of diffusers: `--steps` of them evenly spaced from 1, shifted by e^1.15, then 0. stable-diffusion.cpp spreads its levels down to 1/1000, so the last
+of its 8 steps removes 0.3% of the noise: `--steps 7` here comes close to its picture with 8. Pictures made here before 2026-12-23 evening used its levels.
 
 Width and height must divide by 16. A file whose name contains `raw` is refused: Krea-2 Raw needs guidance and more steps, which are not implemented.
 

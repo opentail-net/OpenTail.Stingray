@@ -17,22 +17,14 @@ public sealed class VulkanSgemmQuantSmallMTests
         catch { return null; }
     }
 
-    // Block bytes and the offset of the two fp16 scale fields that must stay finite for random payload bytes.
-    private static (int blockBytes, int[] halfOffsets) Layout(DType dt) => dt switch
-    {
-        DType.Q4_0 => (144, [.. Enumerable.Range(0, 8).Select(i => i * 18)]),   // 8 blocks of 32
-        DType.Q3_K => (110, [108]),
-        DType.Q4_K => (144, [0, 2]),
-        DType.Q5_K => (176, [0, 2]),
-        _ => throw new ArgumentOutOfRangeException(nameof(dt)),
-    };
-
     [Theory]
     [InlineData(DType.Q4_0, 3840, 1000)]
     [InlineData(DType.Q3_K, 3072, 3072)]
     [InlineData(DType.Q3_K, 12288, 768)]   // long K, as the Qwen MLP-down projection
     [InlineData(DType.Q4_K, 3072, 1000)]   // N not a multiple of the 64-row tile
     [InlineData(DType.Q5_K, 1024, 512)]
+    [InlineData(DType.Q6_K, 3072, 1000)]
+    [InlineData(DType.Q8_0, 3072, 1000)]
     public void EveryRowCount_MatchesTheFullPrecisionKernel(DType dtype, int k, int n)
     {
         using var vk = TryCreateVulkan();
@@ -41,7 +33,7 @@ public sealed class VulkanSgemmQuantSmallMTests
             "small-M path disabled by STINGRAY_VK_QGEMM_SMALLM=0");
         Assert.SkipUnless(vk!.SupportsQuantizedSgemm, "backend has no quantized Sgemm");
 
-        var (blockBytes, halfOffsets) = Layout(dtype);
+        var (blockBytes, halfOffsets) = VulkanSgemmQuantEntryTests.Layout(dtype);
         var rnd = new Random(1234);
         long bytes = (long)n * (k / 256) * blockBytes;
         var raw = new byte[bytes];

@@ -904,7 +904,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
     }
 
-    /// <summary>Sgemm consumes raw Q3_K/Q4_K B operands (Shaders.SgemmQ3K/Q4K, MatVecDqQ3K/Q4K).</summary>
+    /// <summary>Sgemm consumes raw Q4_0, Q3_K, Q4_K, Q5_K, Q6_K and Q8_0 B operands (IsQuantGemmDType).</summary>
     public bool SupportsQuantizedSgemm => true;
 
     /// <summary>fp32 x raw-bf16 GEMM via Shaders.SgemmBf16W, or SgemmBf16WFull without shaderFloat16.</summary>
@@ -1730,7 +1730,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // Dequant-in-shader GEMM family for GGUF K-quant weights (Shaders.SgemmQ*K, MatVecDqQ*K,
     // SgemmSiluGateQ*K), keyed by (kind, weight dtype).
     private readonly Dictionary<(QuantGemmKind, DType), ComputePipeline> _quantGemmPipelines = new();
-    private enum QuantGemmKind { Sgemm, MatVec, SiluGate, SgemmSmall, SgemmHalf, SiluGateHalf }
+    private enum QuantGemmKind { Sgemm, MatVec, SiluGate, SgemmSmall, SgemmHalf, SiluGateHalf, Unpack }
 
     /// <summary>STINGRAY_VK_MATVEC_V2=0 restores the original one-byte-per-lane Q8_0/Q4_0 mat-vec kernels (rollback switch).</summary>
     private static readonly bool MatVecV2Disabled = Environment.GetEnvironmentVariable("STINGRAY_VK_MATVEC_V2") == "0";
@@ -1738,7 +1738,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>Largest M routed to the small-M quantized GEMM (16-row x 64-weight-row tiles). 0 disables it. STINGRAY_VK_QGEMM_SMALLM overrides.</summary>
     private static readonly int QuantGemmSmallMMax = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_VK_QGEMM_SMALLM"), out int smallM) ? smallM : 32;
 
-    private static bool IsQuantGemmDType(DType dt) => dt is DType.Q4_0 or DType.Q3_K or DType.Q4_K or DType.Q5_K;
+    private static bool IsQuantGemmDType(DType dt) => dt is DType.Q4_0 or DType.Q3_K or DType.Q4_K or DType.Q5_K or DType.Q6_K or DType.Q8_0;
 
     private unsafe ComputePipeline QuantGemmPipeline(QuantGemmKind kind, DType dt)
     {
@@ -1757,23 +1757,39 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             (QuantGemmKind.SgemmSmall, DType.Q5_K) => Shaders.SgemmQ5KSmall,
             (QuantGemmKind.Sgemm, DType.Q6_K) => Shaders.SgemmQ6K,
             (QuantGemmKind.SgemmSmall, DType.Q6_K) => Shaders.SgemmQ6KSmall,
+            (QuantGemmKind.Sgemm, DType.Q8_0) => Shaders.SgemmQ80,
+            (QuantGemmKind.SgemmSmall, DType.Q8_0) => Shaders.SgemmQ80Small,
             (QuantGemmKind.MatVec, DType.Q3_K) => Shaders.MatVecDqQ3K,
             (QuantGemmKind.MatVec, DType.Q4_K) => Shaders.MatVecDqQ4K,
             (QuantGemmKind.MatVec, DType.Q5_K) => Shaders.MatVecDqQ5K,
+            (QuantGemmKind.MatVec, DType.Q6_K) => Shaders.MatVecDqQ6K,
+            (QuantGemmKind.MatVec, DType.Q8_0) => Shaders.MatVecDqQ80,
             (QuantGemmKind.SiluGate, DType.Q3_K) => Shaders.SgemmSiluGateQ3K,
             (QuantGemmKind.SiluGate, DType.Q4_K) => Shaders.SgemmSiluGateQ4K,
             (QuantGemmKind.SiluGate, DType.Q5_K) => Shaders.SgemmSiluGateQ5K,
+            (QuantGemmKind.SiluGate, DType.Q6_K) => Shaders.SgemmSiluGateQ6K,
+            (QuantGemmKind.SiluGate, DType.Q8_0) => Shaders.SgemmSiluGateQ80,
             (QuantGemmKind.SgemmHalf, DType.Q4_0) => Shaders.SgemmQ40Half,
             (QuantGemmKind.SgemmHalf, DType.Q3_K) => Shaders.SgemmQ3KHalf,
             (QuantGemmKind.SgemmHalf, DType.Q4_K) => Shaders.SgemmQ4KHalf,
             (QuantGemmKind.SgemmHalf, DType.Q5_K) => Shaders.SgemmQ5KHalf,
+            (QuantGemmKind.SgemmHalf, DType.Q6_K) => Shaders.SgemmQ6KHalf,
+            (QuantGemmKind.SgemmHalf, DType.Q8_0) => Shaders.SgemmQ80Half,
             (QuantGemmKind.SiluGateHalf, DType.Q4_0) => Shaders.SgemmSiluGateQ40Half,
             (QuantGemmKind.SiluGateHalf, DType.Q3_K) => Shaders.SgemmSiluGateQ3KHalf,
             (QuantGemmKind.SiluGateHalf, DType.Q4_K) => Shaders.SgemmSiluGateQ4KHalf,
             (QuantGemmKind.SiluGateHalf, DType.Q5_K) => Shaders.SgemmSiluGateQ5KHalf,
+            (QuantGemmKind.SiluGateHalf, DType.Q6_K) => Shaders.SgemmSiluGateQ6KHalf,
+            (QuantGemmKind.SiluGateHalf, DType.Q8_0) => Shaders.SgemmSiluGateQ80Half,
+            (QuantGemmKind.Unpack, DType.Q4_0) => Shaders.UnpackHalfQ40,
+            (QuantGemmKind.Unpack, DType.Q3_K) => Shaders.UnpackHalfQ3K,
+            (QuantGemmKind.Unpack, DType.Q4_K) => Shaders.UnpackHalfQ4K,
+            (QuantGemmKind.Unpack, DType.Q5_K) => Shaders.UnpackHalfQ5K,
+            (QuantGemmKind.Unpack, DType.Q6_K) => Shaders.UnpackHalfQ6K,
+            (QuantGemmKind.Unpack, DType.Q8_0) => Shaders.UnpackHalfQ80,
             _ => throw new NotSupportedException($"No dequant GEMM for {kind}/{dt}"),
         };
-        p = new ComputePipeline(this, src, 3, pushConstantSize: sizeof(SgemmParams));
+        p = new ComputePipeline(this, src, kind == QuantGemmKind.Unpack ? 2 : 3, pushConstantSize: sizeof(SgemmParams));
         _quantGemmPipelines[(kind, dt)] = p;
         return p;
     }
@@ -4062,7 +4078,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// A, B, C must already be GPU-resident tensors.
     /// </summary>
     /// <summary>
-    /// C[M,N] = A[M,K] x B[N,K]^T with B raw block-quantized (Q4_0, Q3_K, Q4_K, Q5_K or Q6_K; K must be a multiple of 256), A and C float32.
+    /// C[M,N] = A[M,K] x B[N,K]^T with B raw block-quantized (Q4_0, Q3_K, Q4_K, Q5_K, Q6_K or Q8_0; K must be a multiple of 256), A and C float32.
     /// Dequantizes inside the tile loader (no FP16/FP32 copy of the weights ever exists): the 128-row-tile kernel for M above
     /// <c>STINGRAY_VK_QGEMM_SMALLM</c> (default 32), the 16-row-tile kernel at or below it. This is the prefill-sized quantized GEMM
     /// (about 1 TFLOP/s at M >= 128 on the Vega 8 iGPU, against about 0.3 TFLOP/s for the multi-token mat-vec).
@@ -4071,7 +4087,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         if (K % 256 != 0) throw new ArgumentException($"K ({K}) must be a multiple of 256 for a K-quant weight.", nameof(K));
         DType wdt = weightDType ?? B.DType;   // LLM weights are generic raw tensors whose quantization type is passed alongside
-        if (wdt is not (DType.Q4_0 or DType.Q3_K or DType.Q4_K or DType.Q5_K or DType.Q6_K))
+        if (!IsQuantGemmDType(wdt))
             throw new NotSupportedException($"SgemmQuant does not support {wdt} weights.");
         var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = 0 };
         if (M <= QuantGemmSmallMMax)
@@ -4088,12 +4104,38 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private unsafe void DispatchTiled(ComputePipeline pipe, Tensor C, Tensor A, Tensor B, SgemmParams p)
         => DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 63u) / 64u, &p, (p.N + 127u) / 128u);
 
+    /// <summary>
+    /// The number of 64-row tiles from which it is faster to unpack the weights once into a half-precision buffer than again for every tile.
+    /// Measured on Vega 8 with rows of 4096 and 12288 weights (2026-12-23). Unpacking once costs the same for every type; per tile, Q6_K costs the most
+    /// and long rows cost more than short ones, Q3_K's four times as much.
+    /// </summary>
+    private static uint UnpackOnceFrom(DType weights, uint rowLength) => (weights, rowLength > 8192) switch
+    {
+        (DType.Q6_K, _) or (DType.Q3_K, true) => 5,
+        (DType.Q5_K or DType.Q3_K, _) or (DType.Q4_K or DType.Q4_0, true) => 12,
+        _ => 20,
+    };
+
+    // Free keeps a buffer alive until the device is done with it, except in a plain recording.
+    private bool CanFreeScratch => !_recording || _recordingImageBatch;
+
     // Block-quantized weights: half precision where the device has shaderFloat16, else the fp32 kernel with its 128x256 tiles.
     private unsafe void DispatchQuantGemm(QuantGemmKind full, QuantGemmKind half, Tensor C, Tensor A, Tensor B, SgemmParams p)
     {
-        if (HasShaderFloat16Int8) DispatchTiled(QuantGemmPipeline(half, B.DType), C, A, B, p);
+        bool unpackOnce = (p.M + 63u) / 64u >= UnpackOnceFrom(B.DType, p.K) && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch;
+        if (unpackOnce)
+        {
+            var weights = Allocate(TensorShape.D2((int)p.N, (int)p.K), DType.Float16);
+            DispatchOrRecord(QuantGemmPipeline(QuantGemmKind.Unpack, B.DType), [GetBuffer(weights), GetBuffer(B)], (p.K + 2047u) / 2048u, &p, p.N);
+            DispatchTiled(half == QuantGemmKind.SgemmHalf ? SgemmF16Pipeline : SgemmSiluGateF16Pipeline, C, A, weights, p);
+            Free(weights);
+        }
+        else if (HasShaderFloat16Int8) DispatchTiled(QuantGemmPipeline(half, B.DType), C, A, B, p);
         else DispatchOrRecord(QuantGemmPipeline(full, B.DType), [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 127u) / 128u, &p, (p.N + 255u) / 256u);
     }
+
+    private unsafe ComputePipeline SgemmF16Pipeline => _sgemmF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmF16, 3, pushConstantSize: sizeof(SgemmParams));
+    private unsafe ComputePipeline SgemmSiluGateF16Pipeline => _sgemmSiluGateF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmSiluGateF16, 3, pushConstantSize: sizeof(SgemmParams));
 
     public unsafe void Sgemm(Tensor C, Tensor A, Tensor B, int M, int K, int N)
         => Sgemm(C, A, B, M, K, N, 0);
@@ -4187,8 +4229,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 DispatchOrRecord(_matVecF16Pipeline, [GetBuffer(B), GetBuffer(A), GetBuffer(C)], ((uint)N + 7u) / 8u, &mvp);
                 return;
             }
-            _sgemmF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmF16, 3, pushConstantSize: sizeof(SgemmParams));
-            DispatchTiled(_sgemmF16Pipeline, C, A, B, p);
+            DispatchTiled(SgemmF16Pipeline, C, A, B, p);
             return;
         }
 
@@ -4887,6 +4928,17 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// </summary>
     public unsafe void SgemmSiluGate(Tensor C, Tensor A, Tensor B, int M, int K, int N, int inputRowOffsetElements = 0)
     {
+        // The combined product works the gate out again for every tile of outputs. Once beforehand is a single pass: 1052 rows of [6144x16384] take
+        // 228 ms instead of 307 on a Radeon 5700G (2026-12-23).
+        if (A.DType == DType.Float32 && M >= 64 && N >= 512 && inputRowOffsetElements == 0 && CanFreeScratch)
+        {
+            var once = Allocate(TensorShape.D2(M, K));
+            SiluGateMul(once, A, M, K);
+            Sgemm(C, once, B, M, K, N);
+            Free(once);
+            return;
+        }
+
         if (A.DType == DType.Float32 && IsQuantGemmDType(B.DType) && K % 256 == 0)
         {
             var pq = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
@@ -4897,8 +4949,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         if (A.DType == DType.Float32 && B.DType == DType.Float16 && HasShaderFloat16Int8 && Has16BitStorage)
         {
             var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
-            _sgemmSiluGateF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmSiluGateF16, 3, pushConstantSize: sizeof(SgemmParams));
-            DispatchTiled(_sgemmSiluGateF16Pipeline, C, A, B, p);
+            DispatchTiled(SgemmSiluGateF16Pipeline, C, A, B, p);
             return;
         }
 
@@ -4930,7 +4981,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             eps = eps,
             startToken = (uint)startToken
         };
-        uint groups = ((uint)(nTokens * numHeads) + 255u) / 256u;
+        uint groups = (uint)(nTokens * numHeads);
         DispatchOrRecord(_qkNormPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(qScale), GetBuffer(kScale)], groups, &p);
     }
 
@@ -4961,8 +5012,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             numHeads = (uint)numHeads,
             headDim = (uint)headDim
         };
-        uint total = (uint)(tokenCount * numHeads);
-        uint groups = (total + 255u) / 256u;
+        uint groups = ((uint)(tokenCount * numHeads * (headDim / 2)) + 255u) / 256u;
         DispatchOrRecord(_flux2DRoPEPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(cos), GetBuffer(sin)], groups, &p);
     }
 

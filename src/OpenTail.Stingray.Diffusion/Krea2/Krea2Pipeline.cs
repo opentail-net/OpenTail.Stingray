@@ -1,12 +1,13 @@
 namespace OpenTail.Stingray.Diffusion.Krea2;
 
 /// <summary>
-/// Krea-2 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: eight Euler steps without guidance, and the Qwen-Image (Wan 2.1) decoder.
+/// Krea-2 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: Euler steps without guidance (eight unless asked otherwise), and the Qwen-Image (Wan 2.1) decoder.
 /// The three models are loaded one after another, so the text encoder is gone before the transformer is read.
 /// </summary>
 public sealed class Krea2Pipeline : IDiffusionPipeline
 {
-    public const int Steps = 8;
+    /// <summary>What the model was distilled for. Fewer are faster and lose some detail.</summary>
+    public const int DefaultSteps = 8;
 
     /// <summary>Image pixels per latent cell (8) times the patch (2).</summary>
     private const int PixelsPerToken = 16;
@@ -31,24 +32,22 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
             : $"Krea-2 needs a width and height divisible by {PixelsPerToken} (got {width}x{height}).";
 
     /// <summary>
-    /// The noise levels of the reference's discrete scheduler with flow shift 1.15: eight of the 1000 training times spread evenly
-    /// from the last to the first, each shifted, then 0. Reference: stable-diffusion.cpp denoiser.hpp (DiscreteScheduler,
-    /// FluxFlowDenoiser). The transformer is given the level itself as its time.
+    /// The noise levels, as Krea's own code and diffusers' Krea2Pipeline make them: <paramref name="steps"/> levels evenly spaced from 1 down to
+    /// 1/steps, each shifted by e^1.15, then 0. The transformer is given the level itself as its time.
+    /// stable-diffusion.cpp spreads its levels down to 1/1000 instead, so its last step removes 0.3% of the noise: its 8 steps are the 7 here and one that does next to nothing.
     /// </summary>
-    public static float[] Sigmas()
+    public static float[] Sigmas(int steps = DefaultSteps)
     {
-        var sigmas = new float[Steps + 1];
+        ArgumentOutOfRangeException.ThrowIfLessThan(steps, 1);
+        var sigmas = new float[steps + 1];
         float shift = MathF.Exp(1.15f);
-        for (int i = 0; i < Steps; i++)
-        {
-            float u = (999f - 999f / (Steps - 1) * i + 1f) / 1000f;
-            sigmas[i] = shift / (shift + (1f / u - 1f));
-        }
+        for (int i = 0; i < steps; i++)
+            sigmas[i] = shift / (shift + (1f / (1f - (float)i / steps) - 1f));
         return sigmas;
     }
 
     public void Generate(string prompt, int width, int height, int seed, string outputPath,
-        Action<int, int>? progress = null, RRDBNet? upscaler = null, float upscaleBlend = 1f, Action<string>? status = null)
+        Action<int, int>? progress = null, RRDBNet? upscaler = null, float upscaleBlend = 1f, Action<string>? status = null, int steps = DefaultSteps)
     {
         if (SizeError(width, height) is { } error) throw new ArgumentException(error);
         int h = height / 8, w = width / 8;
@@ -66,15 +65,15 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
             DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
 
             var context = model.ProjectText(states);
-            var sigmas = Sigmas();
+            var sigmas = Sigmas(steps);
             status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
                 : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
-            for (int step = 0; step < Steps; step++)
+            for (int step = 0; step < steps; step++)
             {
                 var velocity = model.Forward(latent, h, w, sigmas[step], context);
                 float delta = sigmas[step + 1] - sigmas[step];
                 for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
-                progress?.Invoke(step + 1, Steps);
+                progress?.Invoke(step + 1, steps);
             }
         }
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_LATENT_PATH", latent);
@@ -98,7 +97,7 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
 
     public void Generate(ImageGenerationRequest request) =>
         Generate(request.Prompt, request.Width, request.Height, request.Seed, request.OutputPath, request.Progress,
-            request.Upscaler, request.UpscaleBlend, request.StatusCallback);
+            request.Upscaler, request.UpscaleBlend, request.StatusCallback, request.Steps > 0 ? request.Steps : DefaultSteps);
 
     public void Dispose() { }
 }

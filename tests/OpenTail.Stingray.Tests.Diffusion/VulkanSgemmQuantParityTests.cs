@@ -6,7 +6,7 @@ using OpenTail.Stingray.Vulkan;
 
 namespace OpenTail.Stingray.Tests.Diffusion;
 
-// Vulkan dequant-in-shader GEMM (Shaders.SgemmQ3K / SgemmQ4K) vs the CPU's exact
+// Vulkan dequant-in-shader GEMM (Shaders.SgemmQ3K to SgemmQ80) vs the CPU's exact
 // PackedSgemmF32.GemmQuant, on REAL Qwen Image block-quantized tensors. Also times the kernel
 // against SgemmF16 on the same weights (FP16 upload), for the record.
 public sealed unsafe class VulkanSgemmQuantParityTests
@@ -16,7 +16,7 @@ public sealed unsafe class VulkanSgemmQuantParityTests
 
     private static string RequireModel(string name)
     {
-        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.Find(name);
+        string? path = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(name);
         Assert.SkipUnless(path != null, $"{name} not found");
         return path!;
     }
@@ -33,13 +33,17 @@ public sealed unsafe class VulkanSgemmQuantParityTests
     }
 
     [Theory]
-    [InlineData("transformer_blocks.10.img_mlp.net.0.proj.weight", 271)] // Q3_K [12288 x 3072]
-    [InlineData("transformer_blocks.10.img_mlp.net.2.weight", 271)]      // Q3_K [3072 x 12288]
-    [InlineData("transformer_blocks.0.attn.to_q.weight", 271)]           // Q4_K [3072 x 3072]
-    [InlineData("transformer_blocks.10.img_mod.1.weight", 1)]            // M=1 modulation shape
-    public void SgemmQuant_MatchesCpuExactDequant(string tensor, int m)
+    [InlineData("qwen-image-Q3_K_S.gguf", "transformer_blocks.10.img_mlp.net.0.proj.weight", 271)] // Q3_K [12288 x 3072]
+    [InlineData("qwen-image-Q3_K_S.gguf", "transformer_blocks.10.img_mlp.net.2.weight", 271)]      // Q3_K [3072 x 12288]
+    [InlineData("qwen-image-Q3_K_S.gguf", "transformer_blocks.0.attn.to_q.weight", 271)]           // Q4_K [3072 x 3072]
+    [InlineData("qwen-image-Q3_K_S.gguf", "transformer_blocks.10.img_mod.1.weight", 1)]            // M=1 modulation shape
+    [InlineData("qwen-image-2.1-turbo-Q5_K_M.gguf", "transformer_blocks.0.attn.to_k.weight", 1024)]         // Q6_K [4096 x 4096]
+    [InlineData("qwen-image-2.1-turbo-Q5_K_M.gguf", "transformer_blocks.1.img_mlp.out.weight", 1024)]       // Q6_K [4096 x 12288]
+    [InlineData("qwen-image-2.1-turbo-Q5_K_M.gguf", "transformer_blocks.6.img_mlp.gate_up.weight", 1024)]   // Q6_K [24576 x 4096]
+    [InlineData("qwen-image-2.1-turbo-Q5_K_M.gguf", "transformer_blocks.9.attn.to_v.weight", 1024)]         // Q8_0 [4096 x 4096]
+    public void SgemmQuant_MatchesCpuExactDequant(string model, string tensor, int m)
     {
-        using var w = GgufWeightLoader.Open(RequireModel("qwen-image-Q3_K_S.gguf"));
+        using var w = GgufWeightLoader.Open(RequireModel(model));
         Assert.True(w.TryGetRaw(tensor, out nint data, out long byteLen, out var dt, out int n, out int k));
 
         var rng = new Random(9);

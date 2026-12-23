@@ -5,7 +5,7 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Tests.Diffusion;
 
 /// <summary>
-/// <c>VulkanBackend.SgemmQuant</c> (the prefill-sized tiled quantized GEMM: Q3_K, Q4_K, Q5_K, Q6_K) against the CPU dequantizer with a
+/// <c>VulkanBackend.SgemmQuant</c> (the prefill-sized tiled quantized GEMM: Q4_0, Q3_K, Q4_K, Q5_K, Q6_K, Q8_0) against the CPU dequantizer with a
 /// double-precision accumulation. Synthetic blocks, no model file. M values straddle the small-tile / large-tile cutoff (32) and N is not
 /// a multiple of either tile width (64 / 256).
 /// </summary>
@@ -17,13 +17,15 @@ public sealed class VulkanSgemmQuantEntryTests
         catch { return null; }
     }
 
-    private static (int bytes, int[] halves) Layout(DType dt) => dt switch
+    /// <summary>Bytes of 256 weights and the offsets of the fp16 scales in them, which must stay finite when the rest is random.</summary>
+    internal static (int bytes, int[] halves) Layout(DType dt) => dt switch
     {
         DType.Q4_0 => (144, [.. Enumerable.Range(0, 8).Select(i => i * 18)]),   // 8 blocks of 32
         DType.Q3_K => (110, [108]),
         DType.Q4_K => (144, [0, 2]),
         DType.Q5_K => (176, [0, 2]),
         DType.Q6_K => (210, [208]),
+        DType.Q8_0 => (272, [.. Enumerable.Range(0, 8).Select(i => i * 34)]),
         _ => throw new ArgumentOutOfRangeException(nameof(dt)),
     };
 
@@ -35,6 +37,8 @@ public sealed class VulkanSgemmQuantEntryTests
     [InlineData(DType.Q5_K, 768)]
     [InlineData(DType.Q6_K, 768)]
     [InlineData(DType.Q6_K, 2560)]
+    [InlineData(DType.Q8_0, 768)]
+    [InlineData(DType.Q8_0, 2560)]
     [InlineData(DType.Q4_K, 3072)]
     public void SgemmQuant_MatchesCpuDequant(DType dtype, int k)
     {
@@ -90,6 +94,8 @@ public sealed class VulkanSgemmQuantEntryTests
     [InlineData(DType.Q3_K, 1e6f)]
     [InlineData(DType.Q4_K, 1e6f)]
     [InlineData(DType.Q5_K, 1e6f)]
+    [InlineData(DType.Q6_K, 1e6f)]
+    [InlineData(DType.Q8_0, 1e6f)]
     public void HugeActivations_StayFiniteAndAccurate(DType dtype, float outlier)
     {
         using var vk = TryCreateVulkan();
@@ -99,9 +105,10 @@ public sealed class VulkanSgemmQuantEntryTests
         var rnd = new Random(23);
         var raw = new byte[n * (k / 256) * bytes];
         rnd.NextBytes(raw);
-        // Block scales of 2^-2 (Q4_0) and 2^-9 (K-quants, whose sub-scales go up to 63): weights up to 2 to 4, so that single products reach 1e6.
+        // Weights up to 2 to 4, so that single products reach 1e6: sub-scales go up to 63 (Q3_K to Q5_K) and 128 (Q6_K).
+        byte scale = dtype switch { DType.Q4_0 => 0x34, DType.Q8_0 => 0x28, DType.Q6_K => 0x14, _ => 0x18 };   // fp16 2^-2, 2^-5, 2^-10, 2^-9
         for (int b = 0; b < raw.Length; b += bytes)
-            foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = dtype == DType.Q4_0 ? (byte)0x34 : (byte)0x18; }
+            foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = scale; }
         using var weights = vk!.UploadRaw(raw, TensorShape.D2(n, k), dtype);
         var act = new float[m * k];
         for (int i = 0; i < act.Length; i++) act[i] = i % k % 480 == 7 ? outlier : rnd.NextSingle() - 0.5f;
@@ -132,11 +139,66 @@ public sealed class VulkanSgemmQuantEntryTests
         }
     }
 
+    /// <summary>With many rows the weights are unpacked once into a scratch buffer. In a batch, several such products of different sizes must neither
+    /// read a neighbour's weights nor each other's buffer. With 512 outputs or more the gate is worked out once as well, into a second buffer.</summary>
+    [Theory]
+    [InlineData(DType.Q4_0)]
+    [InlineData(DType.Q3_K)]
+    [InlineData(DType.Q4_K)]
+    [InlineData(DType.Q5_K)]
+    [InlineData(DType.Q6_K)]
+    [InlineData(DType.Q8_0)]
+    public void ManyRowsInABatch_MatchFullPrecision(DType dtype)
+    {
+        using var vk = TryCreateVulkan();
+        Assert.SkipUnless(vk != null, "no Vulkan device");
+        const int m = 1600;
+        var (bytes, halves) = Layout(dtype);
+        var rnd = new Random(37);
+        var products = new[] { (n: 130, k: 768), (n: 70, k: 2304), (n: 520, k: 768), (n: 130, k: 768) }.Select(size =>
+        {
+            var raw = new byte[size.n * (size.k / 256) * bytes];
+            rnd.NextBytes(raw);
+            for (int b = 0; b < raw.Length; b += bytes)
+                foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = 0x3C; }   // fp16 1.0
+            var gated = vk!.Upload([.. Enumerable.Range(0, m * 2 * size.k).Select(_ => rnd.NextSingle() - 0.5f)], TensorShape.D2(m, 2 * size.k), exact: true);
+            Tensor Output() => vk.Allocate(TensorShape.D2(m, size.n));
+            return (size.n, size.k, gated, weights: vk.UploadRaw(raw, TensorShape.D2(size.n, size.k), dtype), plain: vk.Allocate(TensorShape.D2(m, size.k)),
+                full: Output(), product: Output(), fused: Output());
+        }).ToArray();
+        foreach (var x in products)
+        {
+            vk!.SiluGateMul(x.plain, x.gated, m, x.k);
+            vk.SgemmQuant(x.full, x.plain, x.weights, m, x.k, x.n);
+        }
+        vk!.BeginBatch();
+        foreach (var x in products)
+        {
+            vk.Sgemm(x.product, x.plain, x.weights, m, x.k, x.n);
+            vk.SgemmSiluGate(x.fused, x.gated, x.weights, m, x.k, x.n);
+        }
+        vk.EndBatch();
+        foreach (var x in products)
+        {
+            float[] expected = new float[m * x.n], got = new float[m * x.n];
+            vk.Download(x.full, expected);
+            foreach (var (name, output) in new[] { ("plain", x.product), ("gated", x.fused) })
+            {
+                vk.Download(output, got);
+                double error = 0, total = 0;
+                for (int i = 0; i < got.Length; i++) { error += Math.Pow((double)got[i] - expected[i], 2); total += (double)expected[i] * expected[i]; }
+                Assert.True(total > 0 && Math.Sqrt(error / total) < 2e-3, $"{dtype} {name} [{x.n} x {x.k}]: {Math.Sqrt(error / total):E2} from full precision");
+            }
+        }
+    }
+
     /// <summary>The SiLU-gated kernel against the tiled product of the same precision, and the single-row kernel (fp32) and the tiled
     /// product (fp16 tiles where the device has them) against the full-precision product.</summary>
     [Theory]
     [InlineData(DType.Q4_0)]
     [InlineData(DType.Q4_K)]
+    [InlineData(DType.Q6_K)]
+    [InlineData(DType.Q8_0)]
     public void SingleRowAndSiluGate_MatchTheTiledProduct(DType dtype)
     {
         using var vk = TryCreateVulkan();

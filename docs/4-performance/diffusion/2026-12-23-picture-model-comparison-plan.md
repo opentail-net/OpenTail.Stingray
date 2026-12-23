@@ -208,9 +208,132 @@ The owner wants it to break ties, "maybe even to retire an option that is not qu
 
 - [ ] P1. Seeds 42 and 43 by all seven: FLUX.2 Klein 4B and 9B, Z-Image-Turbo, SDXL-Turbo, SD 3.5 Medium with T5, Krea-2 Turbo, Qwen-Image 2.1 Turbo.
 - [ ] P2. Mark them from enlarged faces. One sheet per seed.
+
+  Times are with loading from the disk, one run each.
+
+  | Model | Seed 42: people, good faces | Seed 43 | What is seen | Time | Memory |
+  |---|---|---|---|---|---|
+  | Krea-2 Turbo | 6, 6 of 6. **"The quality winner here" (owner)** | | the most believable table; hands right but soft | 297.0 s | 8.1 GB |
+  | FLUX.2 Klein 9B | 6, 6 of 6 | 5 people, 5 of 5 | the best hands; one friend missing with seed 43 | 145.5, 147.1 s | 8.3 GB |
+  | FLUX.2 Klein 4B | 6, 6 of 6, a little soft | 6, 6 of 6. "Almost there" (owner): a candle turns into a rod, one is a glass's stem | seed 42 looks like a flash photograph, seed 43 has warm light | 85.8, 96.1 s | 9.6 GB |
+  | Qwen-Image 2.1 Turbo Q5_K_M | 6, 5 of 6 | | smudged eyelids (seen by the owner) | 182.6 s (PC in use) | 11.5 GB |
+  | Z-Image-Turbo, 4 steps | 5, 3 of 5 | | skin breaks up into coloured patches (seen by the owner); no 8 or 16 pixel grid in it. The fisherman with 8 steps does not have it, so 8 steps are being tried | 83.5, 83.7 s | 5.6 GB |
+  | SDXL-Turbo | 5, 1 or 2 of 5. "Creepy" (owner) | 5, 1 of 5 | twisted mouths, fused hands, a spare pair of hands | 47.6 s (beside a build), 42.8 s | 10.9 GB |
+  | SD 3.5 Medium with T5 | 5, 1 of 5. "Showing limitations" (owner) | | broken teeth, one face hidden | 175.4 s | 10.2 GB |
+
+- [x] SD 3.5's weakness is the model's own: stable-diffusion.cpp also draws five people with broken teeth, and a see-through man (169.1 s, 13.0 GB). 40 steps instead of 20 help a little and still fail (311.5 s).
+- [x] SDXL-Turbo's weakness is the model's own: with seed 42 stable-diffusion.cpp draws six faces and all are distorted, worse than ours (4 steps, guidance 1, 34.7 s, 6.2 GB).
+- [ ] P2a. Before a weak model is blamed: SDXL-Turbo and SD 3.5 by stable-diffusion.cpp, SD 3.5 with 40 steps, Z-Image with 8 steps and by stable-diffusion.cpp with 4 and 8. Same prompt and seed.
 - [ ] P3. Where two models are close or one seed contradicts the other, a third seed (44). One picture alone does not move a model.
-- [ ] P4. The new order, proposed to the owner, who decides; then the table "OpenTail Approved" on the [samples page](../../diffusion-samples/README.md).
+- [ ] P4. The best model for each kind of picture (see the next section), proposed to the owner, who decides; then the table "OpenTail Approved" on the [samples page](../../diffusion-samples/README.md).
 - [ ] P5. A model is proposed for retirement only if it fails with both seeds and nothing else speaks for it: speed (SDXL-Turbo takes 27 s), memory (Z-Image-Turbo needs 6 GB), or changing pictures with words (Klein). Its files stay until the owner says otherwise.
+
+## The best model for each kind of picture
+
+**Owner, 2026-12-23: "what we will try to pick is the best model for the type of picture".** This replaces one ranking for everything (P4). A model is only proposed for retirement if it is the best, or the best for its speed, at no kind of picture (P5).
+
+| Kind of picture | Judged on | Best so far | Quick choice |
+|---|---|---|---|
+| People, groups, faces | friends, seeds 42 and 43 | Krea-2 Turbo ("the quality winner here", owner) | FLUX.2 Klein 4B |
+| Watercolour, places | harbour, all seven drawn | Krea-2 Turbo for light and composition; FLUX.2 Klein 9B and 4B close | SDXL-Turbo, 29 s; FLUX.2 Klein 4B, 102 s |
+| Watercolour, animals | hare and tortoise | open (Krea-2 and Qwen still to come); FLUX.2 Klein 9B, then 4B: "did a very nice job" (owner) | FLUX.2 Klein 4B, 69 s |
+| Watercolour, people | portrait | open | open |
+| Anime | bus stop | open | open |
+| Writing in the picture | the fisherman's sign, menu | open | open |
+| Hands doing something | scarves, hands | open | open |
+| Counting and placing things | bottles, apples | open | open |
+
+- [ ] B1. Fill the table from the pictures there are. The Qwen prompts (menu, bottles, hands) go to the other models only where a row would otherwise be empty.
+- [ ] B2. The table, once the owner agrees, on the [samples page](../../diffusion-samples/README.md) with one picture for each row.
+
+## Watercolour by every approved model
+
+**Owner, 2026-12-23: "see if the models are any good at doing watercolour style".** 512x512, seed 42, our code on the graphics chip. The prompts name the style and nothing about how it looks, so a model has to know it.
+Z-Image draws with 8 steps here, because 4 leave coloured patches.
+
+| Name | Prompt |
+|---|---|
+| harbour | a watercolour painting of a small fishing harbour at sunrise |
+| portrait | a watercolour portrait of an old woman in her garden, smiling |
+| hare (the owner's challenge) | a watercolour painting of a hare and a tortoise, with a painterly surround fading to white paper |
+
+What counts, written down before the first picture: **paint** (washes, soft edges that run into each other, white paper left showing; not a photograph with a filter, not an oil or a digital painting), **drawing** (boats,
+face and hands make sense), **pleasing** (would one hang it up?), and **nothing extra** (made-up signatures, brushes and pencils lying on the picture, frames).
+
+- [ ] S1. All three prompts by all seven. One sheet per prompt.
+
+  | Model | Harbour | Portrait | Hare and tortoise | Time (busy PC) |
+  |---|---|---|---|---|
+  | Krea-2 Turbo | **Excellent**: the best light and composition so far, sound boats; made-up letters on the bow | | | 298.1 s (old build) |
+  | FLUX.2 Klein 9B | **Excellent**: washes, paper grain, white edges, sound boats | | **Excellent**, the best so far: a true hare with long legs, a wash fading to white paper | 152.3, 147.1 s |
+  | FLUX.2 Klein 4B | **Excellent**, the same style; a made-up signature | | **Excellent**: a wash fading to white paper, both animals sound; more a rabbit than a hare | 102.1, 68.7 s |
+  | SDXL-Turbo | Good: loose washes and drips, a real painter's harbour; paper toned, no white left | **Very good**: warm, truly painted, one large face is no trouble | A true hare, beautifully painted; the tortoise small at the edge, half of a second one, a made-up signature, no fading to white | 29.1, 47.6, 26.7 s |
+  | SD 3.5 Medium | **Very good** (the owner agrees): wet washes, light on the water; the masts are a little odd | | Mixed: fades to white well, but the tortoise has a pale head with a bulging eye and the hare is half hidden | 189.4, 175.7 s |
+  | Qwen-Image 2.1 Turbo Q5_K_M | Good and full of mood, nearer to pastel than to watercolour | | | 213.8 s |
+  | Z-Image-Turbo, 8 steps | Weak: almost a photograph with a little grain; made-up letters on the bow. "Does not understand watercolour" (owner) | | | 133.8 s |
+- [ ] S2. Marks, and which model to use for it; on the samples page.
+- [ ] S3. The full Qwen-Image 2.1 on the better of the two prompts, if it is still in the running (F5).
+
+## Anime by every approved model
+
+**Owner, 2026-12-23: "we could also try anime style. Think of something specific, that could split the field".** 512x512, seed 42, our code on the graphics chip, one prompt (`bus stop`):
+
+> a 1990s hand-drawn anime film still, a woman with short silver hair in a red raincoat holding a transparent umbrella at a rainy night bus stop, a giant black cat asleep beside her, neon signs reflected in the puddles
+
+What counts, written down before the first picture: **the era** (flat painted colours, ink lines and a painted background; not a 3D render, not glossy digital art, not a photograph), **the umbrella** (one can see her through it, and a sound hand holds it),
+**the colours** (silver hair, red raincoat, black cat), **the cat** (giant and asleep), and **the puddles** (they reflect the signs that are there).
+
+- [ ] A1. All seven, one sheet.
+
+  | Model | Era | Umbrella | Colours | Cat | Puddles | Time (busy PC) |
+  |---|---|---|---|---|---|---|
+  | FLUX.2 Klein 4B | ink lines and flat colour, but a modern manga look | see-through, sound hand | all right | large, not giant; lying down, one eye half open | good | 65.0 s |
+- [ ] A2. Marks, and the row "Anime" in the table above. Where two are close, a second seed (43).
+
+## Krea-2 Turbo faster
+
+**Owner, 2026-12-23: "Krea-2 Turbo is great. Are there any levers to improve its performance?"** 297.0 s for 512x512, the slowest of the good ones. No loss of quality is accepted without the owner's eye.
+
+- [x] T1. Where the time goes, stage by stage (512x512, friends, seed 42, one run of each build, `--verbose`):
+
+  | Stage | Build before (ran first) | New build (ran second) |
+  |---|---|---|
+  | Reading the prompt | 6.4 s | 2.3 s |
+  | Opening the drawing model | 1.0 s | 0.5 s |
+  | First step, with loading the weights | 56.1 s | 38.1 s |
+  | Each later step (mean of 7) | 32.3 s | 31.8 s |
+  | Last layer, decoder, file | about 8 s | about 7.5 s |
+  | **Whole picture** | **298.8 s** | **271.3 s** |
+
+  - The new build is only 0.5 s a step faster (under 2%). The rest of the 27 s is most likely the files being in memory already for the second run, so it is **not** counted as a gain.
+  - The drawing steps are about 94% of the time. The guess of 65 to 115 s outside them was wrong: it is about 16 s, so T2 can save little.
+  - The two pictures differ by 0.80 of 255 on average (largest 121, 1.3% of the values by more than 10): to be looked at by eye before the change is pushed.
+- [ ] T1a. Every operation of one block on its own (32 s a step = 1.13 s a block): what is not a weight product, and what a product costs beside the F16 one.
+  Old build, 1052 rows, one block 1246 ms (the new build's run was disturbed by a compile and does not count):
+
+  | Part | ms | What stands out |
+  |---|---|---|
+  | `gate`+`up` [32768x6144] | 468 | 2.3 ms per million weights, like the other products |
+  | `down` with the gate built in [6144x16384] | 371 | 3.7 ms per million: the gate is worked out again for each of the 96 tiles of outputs |
+  | `q`, `gate`, `out` | 251 | |
+  | `k`, `v` | 39 | |
+  | attention | 52 | |
+  | q/k norm and positions | 87 | far too much for so few numbers: 64 threads read 64 places 512 bytes apart |
+  | everything else | 22 | |
+  | One block, all operations in one batch | 512 (1052 rows) | 1024 (4124 rows) |
+  |---|---|---|
+  | Build of this afternoon | 1113 ms | 4962 ms |
+  | With T1b | 1059 ms | 4749 ms |
+  | With T1b and T1c | see below | not measured as a whole; about 4470 ms from the parts |
+
+  Whole block at 512, old and new in turn, median of 12 each: **1134, 1133 ms before; 1011, 1028 ms after: 10% less.** Single operations wobble by up to 20 ms from run to run, so only the whole block counts.
+- [x] T1b. The norm (`QKNorm`) and the positions (`Flux2DRoPE`) with neighbouring threads on neighbouring values. Same inputs, outputs and formulas; also used by FLUX.1, Qwen-Image, SD 3.5, HunyuanVideo, Z-Image and LTX-Video. Norm 39.2 to 2.8 ms, positions 21.2 to 2.5 ms at 512; 152 to 16 and 95 to 10 ms at 1024. Agrees with plain C# within 2e-5 for five head sizes (`VulkanHeadNormRopeTests`, 5 of 5).
+- [x] T1c. The gate worked out once before the `down` product (from 64 rows and 512 outputs): 307 to 228 ms at 512, 1097 to 821 ms at 1024. Also used by Klein and Qwen-Image 2.1. 141 tests run, 0 failed (6 more skipped: only for chips without half precision).
+- [x] T1d. The noise levels are Krea's own now (`torch.linspace(1, 0, steps + 1)`, shifted by e^1.15, in Krea's `sampling.py`, and the same in diffusers' `Krea2Pipeline`). Ours were copied from stable-diffusion.cpp,
+  whose eighth step goes from 0.003 to 0: 32 s for 0.3% of the noise. `--steps` is accepted. To be judged by eye: 8 of Krea's steps against the old 8, and 7, 6 and 5.
+- [ ] T2. What runs on the processor today (reading the prompt, the first and last layers, the decoder). At most about 10 s of 271, so after T1a and T3. `WanVaeDecoder3D` accepts a device and never uses it.
+- [ ] T3. 6 steps instead of 8, judged on the friends, the fisherman and the hands.
+- [ ] T4. Only then: reusing work between steps. Risky with so few steps.
 
 ## The full Qwen-Image 2.1 (not Turbo) in our own code
 

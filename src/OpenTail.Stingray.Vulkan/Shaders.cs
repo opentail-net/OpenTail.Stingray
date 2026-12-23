@@ -7887,34 +7887,51 @@ internal static class Shaders
         """;
 
     private const string SgemmQ6KDecode = """
-        #define QBLOCK_BYTES 210u
         // Q6_K (210 bytes / 256 elements): uint8 ql[128] (low 4 bits), uint8 qh[64] (high 2 bits), int8 scales[16], half d at byte 208.
         // Element e = 128 n + 32 g + l (n = half 0..1, g = group 0..3, l = 0..31): q = ((g < 2 ? ql[64 n + l + 32 (g & 1)] & 0xF
         // : ql[64 n + l + 32 (g & 1)] >> 4) | (((qh[32 n + l] >> 2 g) & 3) << 4)) - 32; value = d * scales[8 n + l / 16 + 2 g] * q
         // (ggml's dequantize_row_q6_K). 16 consecutive elements starting at k % 16 == 0 share one (n, g) and one scale.
+        void q6params(uint row, uint k, out uint low, out uint high, out uint g, out float d) {
+            uint base = (row * (pc.K >> 8) + (k >> 8)) * 210u;
+            uint n = (k & 255u) >> 7, l = k & 31u;
+            g = (k >> 5) & 3u;
+            low = base + 64u * n + l + 32u * (g & 1u);
+            high = base + 128u + 32u * n + l;
+            d = rh(base + 208u) * float(int(rb(base + 192u + 8u * n + (l >> 4) + 2u * g) << 24) >> 24);
+        }
+        vec4 q6vec(uint low, uint high, uint g, float d) {
+            uint q = ((rw(low) >> (g < 2u ? 0u : 4u)) & 0x0F0F0F0Fu) | (((rw(high) >> (2u * g)) & 0x03030303u) << 4);
+            return d * (vec4(q & 0xFFu, (q >> 8) & 0xFFu, (q >> 16) & 0xFFu, q >> 24) - 32.0);
+        }
+        vec4 dq4(uint row, uint k) {
+            uint low, high, g; float d;
+            q6params(row, k, low, high, g, d);
+            return q6vec(low, high, g, d);
+        }
         void dq16(uint row, uint k, out vec4 v[4]) {
-            uint base = row * ((pc.K >> 8) * QBLOCK_BYTES) + (k >> 8) * QBLOCK_BYTES;
-            uint e = k & 255u;
-            uint n = e >> 7;
-            uint g = (e >> 5) & 3u;
-            uint l0 = e & 31u;
-            int sc = int(rb(base + 192u + 8u * n + (l0 >> 4) + 2u * g));
-            sc = sc >= 128 ? sc - 256 : sc;
-            float d = unpackHalf2x16(rw(base + 208u) & 0xFFFFu).x * float(sc);
-            uint qlOff = base + 64u * n + l0 + 32u * (g & 1u);
-            uint qhOff = base + 128u + 32u * n + l0;
-            uint lowShift = g < 2u ? 0u : 4u;
-            [[unroll]] for (uint i = 0u; i < 4u; i++) {
-                uint ql = (rw(qlOff + 4u * i) >> lowShift) & 0x0F0F0F0Fu;
-                uint qh = ((rw(qhOff + 4u * i) >> (2u * g)) & 0x03030303u) << 4;
-                uint q = ql | qh;
-                v[i] = d * (vec4(float(q & 0xFFu), float((q >> 8) & 0xFFu), float((q >> 16) & 0xFFu), float(q >> 24)) - 32.0);
-            }
+            uint low, high, g; float d;
+            q6params(row, k, low, high, g, d);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) v[i] = q6vec(low + 4u * i, high + 4u * i, g, d);
         }
         // Same contract as the Q4_K/Q5_K decoders' stash variant; Q6_K just decodes directly every call.
-        void dq16s(uint row, uint k, out vec4 v[4], inout vec4 stash[4], bool odd) {
-            dq16(row, k, v);
+        void dq16s(uint row, uint k, out vec4 v[4], inout vec4 stash[4], bool odd) { dq16(row, k, v); }
+
+        """;
+
+    private const string SgemmQ80Decode = """
+        // Q8_0: 34 bytes per 32 elements: half d, int8 qs[32]; value = d * q (ggml's dequantize_row_q8_0).
+        uint q80base(uint row, uint k) { return (row * (pc.K >> 5) + (k >> 5)) * 34u; }
+        vec4 q80vec(uint off, float d) { uint q = rw(off); return d * vec4(ivec4(int(q << 24), int(q << 16), int(q << 8), int(q)) >> 24); }
+        vec4 dq4(uint row, uint k) {
+            uint base = q80base(row, k);
+            return q80vec(base + 2u + (k & 31u), rh(base));
         }
+        void dq16(uint row, uint k, out vec4 v[4]) {
+            uint base = q80base(row, k);
+            float d = rh(base);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) v[i] = q80vec(base + 2u + (k & 31u) + 4u * i, d);
+        }
+        void dq16s(uint row, uint k, out vec4 v[4], inout vec4 stash[4], bool odd) { dq16(row, k, v); }
 
         """;
 
@@ -8122,6 +8139,8 @@ internal static class Shaders
     internal const string SgemmSiluGateQ3K = SgemmQHead + SgemmQ3KDecode + SgemmQLoadSiluGate + SgemmQBody;
     internal const string SgemmQ5K = SgemmQHead + SgemmQ5KDecode + SgemmQLoadPlain + SgemmQBody;
     internal const string SgemmSiluGateQ5K = SgemmQHead + SgemmQ5KDecode + SgemmQLoadSiluGate + SgemmQBody;
+    internal const string SgemmSiluGateQ6K = SgemmQHead + SgemmQ6KDecode + SgemmQLoadSiluGate + SgemmQBody;
+    internal const string SgemmSiluGateQ80 = SgemmQHead + SgemmQ80Decode + SgemmQLoadSiluGate + SgemmQBody;
     // Small-M quantized GEMM (M up to a few dozen rows, e.g. a text stream of 5-12 tokens next to a 1024-token image
     // stream). Same decode and K loop as SgemmQ*, but the workgroup tile is
     // 16 activation rows x 64 weight rows (8x16 = 128 threads, a 2x4 register tile per thread) instead of 128 x 256 (512 threads, 8x8), so a 12-row product
@@ -8235,6 +8254,8 @@ internal static class Shaders
     internal const string SgemmQ5KSmall = SgemmQSmallHead + SgemmQ5KDecode + SgemmQLoadPlain + SgemmQSmallBody;
     internal const string SgemmQ6K = SgemmQHead + SgemmQ6KDecode + SgemmQLoadPlain + SgemmQBody;
     internal const string SgemmQ6KSmall = SgemmQSmallHead + SgemmQ6KDecode + SgemmQLoadPlain + SgemmQSmallBody;
+    internal const string SgemmQ80 = SgemmQHead + SgemmQ80Decode + SgemmQLoadPlain + SgemmQBody;
+    internal const string SgemmQ80Small = SgemmQSmallHead + SgemmQ80Decode + SgemmQLoadPlain + SgemmQSmallBody;
 
     // One tiled GEMM for the picture, video and audio networks: C[M,N] = A[M,K] x B[N,K]^T, A and C fp32, B in any stored form.
     // A shader is <precision> + SgemmTileHead + <weight decoder> + <activation loader> + SgemmTileBody.
@@ -8427,12 +8448,42 @@ internal static class Shaders
     internal const string SgemmQ3KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ3KDecode + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmQ4KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ4KDecode + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmQ5KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ5KDecode + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmQ6KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ6KDecode + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmQ80Half = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ80Decode + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmF16 = SgemmTileHalf + SgemmTileHead + SgemmTileF16 + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmSiluGateQ40Half = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ40Decode + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmSiluGateQ3KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ3KDecode + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmSiluGateQ4KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ4KDecode + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmSiluGateQ5KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ5KDecode + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmSiluGateQ6KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ6KDecode + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmSiluGateQ80Half = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ80Decode + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmSiluGateF16 = SgemmTileHalf + SgemmTileHead + SgemmTileF16 + SgemmQLoadSiluGate + SgemmTileBody;
+    // Packed weights [N, K] to half precision, once per product, for SgemmF16 and SgemmSiluGateF16: the kernels above decode them again for every
+    // 64 activation rows. The 64 threads write a block's 256 weights side by side, up to eight blocks of one row. Dispatch (ceil(K / 2048), N).
+    private const string UnpackHalfHead = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+        layout(push_constant) uniform PC { uint M; uint N; uint K; uint aOffset; } pc;
+        layout(binding = 0) writeonly buffer BufOut { f16vec4 o_vec4[]; };
+
+        """ + SgemmTileBlocks;
+
+    private const string UnpackHalfBody = """
+        void main() {
+            uint row = gl_WorkGroupID.y, first = gl_WorkGroupID.x * 2048u + gl_LocalInvocationID.x * 4u;
+            for (uint k = first; k < min(first + 2048u, pc.K); k += 256u) o_vec4[(row * pc.K + k) >> 2] = f16vec4(dq4(row, k));
+        }
+        """;
+
+    internal const string UnpackHalfQ40 = UnpackHalfHead + SgemmQ40Decode + UnpackHalfBody;
+    internal const string UnpackHalfQ3K = UnpackHalfHead + SgemmQ3KDecode + UnpackHalfBody;
+    internal const string UnpackHalfQ4K = UnpackHalfHead + SgemmQ4KDecode + UnpackHalfBody;
+    internal const string UnpackHalfQ5K = UnpackHalfHead + SgemmQ5KDecode + UnpackHalfBody;
+    internal const string UnpackHalfQ6K = UnpackHalfHead + SgemmQ6KDecode + UnpackHalfBody;
+    internal const string UnpackHalfQ80 = UnpackHalfHead + SgemmQ80Decode + UnpackHalfBody;
     internal const string SgemmBf16W = SgemmTileHalf + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmSiluGateBf16W = SgemmTileHalf + SgemmTileHead + SgemmTileBf16 + SgemmQLoadSiluGate + SgemmTileBody;
     internal const string SgemmBf16WFull = SgemmTileFull + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
@@ -8492,6 +8543,8 @@ internal static class Shaders
     internal const string MatVecDqQ40 = MatVecQHead + SgemmQ40Decode + MatVecQBody;
     internal const string MatVecDqQ3K = MatVecQHead + SgemmQ3KDecode + MatVecQBody;
     internal const string MatVecDqQ5K = MatVecQHead + SgemmQ5KDecode + MatVecQBody;
+    internal const string MatVecDqQ6K = MatVecQHead + SgemmQ6KDecode + MatVecQBody;
+    internal const string MatVecDqQ80 = MatVecQHead + SgemmQ80Decode + MatVecQBody;
 
 
 
@@ -14006,7 +14059,7 @@ internal static class Shaders
 
     internal const string QKNorm = """
         #version 450
-        layout(local_size_x = 256) in;
+        layout(local_size_x = 64) in;
 
         layout(binding = 0) buffer QBuf { float qData[]; };
         layout(binding = 1) buffer KBuf { float kData[]; };
@@ -14021,36 +14074,30 @@ internal static class Shaders
             uint startToken;
         };
 
+        shared vec2 sums[64];
+
+        // One workgroup per token and head; its threads take neighbouring values, so a read is one stretch of memory instead of 64 places headDim apart.
         void main() {
-            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
-            uint totalHeads = nTokens * numHeads;
-            if (idx >= totalHeads) return;
+            uint idx = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+            if (idx >= nTokens * numHeads) return;
+            uint tid = gl_LocalInvocationID.x, off = (startToken * numHeads + idx) * headDim;
 
-            uint t = idx / numHeads;
-            uint h = idx % numHeads;
-            uint globalToken = startToken + t;
-            uint off = (globalToken * numHeads + h) * headDim;
+            vec2 sum = vec2(0.0);
+            for (uint i = tid; i < headDim; i += 64u) {
+                vec2 v = vec2(qData[off + i], kData[off + i]);
+                sum += v * v;
+            }
+            sums[tid] = sum;
+            barrier();
+            for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+                if (tid < stride) sums[tid] += sums[tid + stride];
+                barrier();
+            }
+            vec2 inv = inversesqrt(sums[0] / float(headDim) + eps);
 
-            // RMSNorm Q
-            float sumSqQ = 0.0;
-            for (uint i = 0u; i < headDim; i++) {
-                float v = qData[off + i];
-                sumSqQ += v * v;
-            }
-            float invStdQ = inversesqrt(sumSqQ / float(headDim) + eps);
-            for (uint i = 0u; i < headDim; i++) {
-                qData[off + i] = (qData[off + i] * invStdQ) * qScaleData[i];
-            }
-
-            // RMSNorm K
-            float sumSqK = 0.0;
-            for (uint i = 0u; i < headDim; i++) {
-                float v = kData[off + i];
-                sumSqK += v * v;
-            }
-            float invStdK = inversesqrt(sumSqK / float(headDim) + eps);
-            for (uint i = 0u; i < headDim; i++) {
-                kData[off + i] = (kData[off + i] * invStdK) * kScaleData[i];
+            for (uint i = tid; i < headDim; i += 64u) {
+                qData[off + i] = (qData[off + i] * inv.x) * qScaleData[i];
+                kData[off + i] = (kData[off + i] * inv.y) * kScaleData[i];
             }
         }
         """;
@@ -14161,32 +14208,22 @@ internal static class Shaders
             uint headDim;
         };
 
+        // One pair per thread, so neighbouring threads read neighbouring values.
         void main() {
-            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
-            uint total = tokenCount * numHeads;
-            if (idx >= total) return;
-
-            uint t = idx / numHeads;
-            uint h = idx % numHeads;
-            uint globalToken = startToken + t;
-            uint xOff = (globalToken * numHeads + h) * headDim;
             uint nPairs = headDim / 2u;
-            uint freqOff = t * nPairs;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+            if (idx >= tokenCount * numHeads * nPairs) return;
 
-            for (uint i = 0u; i < nPairs; i++) {
-                uint j = xOff + i * 2u;
-                float q0 = qData[j];
-                float q1 = qData[j + 1u];
-                float k0 = kData[j];
-                float k1 = kData[j + 1u];
-                float c = cosData[freqOff + i];
-                float s = sinData[freqOff + i];
-
-                qData[j]        = q0 * c - q1 * s;
-                qData[j + 1u]   = q0 * s + q1 * c;
-                kData[j]        = k0 * c - k1 * s;
-                kData[j + 1u]   = k0 * s + k1 * c;
-            }
+            uint head = idx / nPairs, i = idx % nPairs;
+            uint j = (startToken * numHeads + head) * headDim + i * 2u;
+            uint freq = head / numHeads * nPairs + i;
+            float c = cosData[freq], s = sinData[freq];
+            float q0 = qData[j], q1 = qData[j + 1u];
+            float k0 = kData[j], k1 = kData[j + 1u];
+            qData[j]      = q0 * c - q1 * s;
+            qData[j + 1u] = q0 * s + q1 * c;
+            kData[j]      = k0 * c - k1 * s;
+            kData[j + 1u] = k0 * s + k1 * c;
         }
         """;
 

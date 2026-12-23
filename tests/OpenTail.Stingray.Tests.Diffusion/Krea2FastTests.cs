@@ -316,11 +316,15 @@ public sealed class Krea2FastTests
     }
 
     [Fact]
-    public void Schedule_IsTheShiftedDiscreteOne()
+    public void Schedule_IsKreasOwn()
     {
-        // e^1.15 / (e^1.15 + 1/u - 1) at u = (1000 - 999 i / 7) / 1000, then 0.
-        Close([1f, 0.949928f, 0.887723f, 0.808367f, 0.703631f, 0.559025f, 0.346428f, 0.003151f, 0f], Krea2Pipeline.Sigmas(), 2e-6f);
+        // e^1.15 / (e^1.15 + 1/u - 1) at u = 1, 7/8, ... 1/8, then 0.
+        Close([1f, 0.956724f, 0.904531f, 0.840349f, 0.759511f, 0.654567f, 0.512844f, 0.310901f, 0f], Krea2Pipeline.Sigmas(), 2e-6f);
     }
+
+    [Fact]
+    public void SevenSteps_AreStableDiffusionCppsEightWithoutTheOneThatDoesNothing() =>
+        Close([1f, 0.949928f, 0.887723f, 0.808367f, 0.703631f, 0.559025f, 0.346428f, 0f], Krea2Pipeline.Sigmas(7), 2e-3f);
 
     [Fact]
     public void Template_IsTheReferences_AndDropsTheSystemTurn()

@@ -40,14 +40,13 @@ public sealed partial class ImageCommand
         if (!RequireFile(encoder, "--qwen-encoder", encoderName) || !RequireFile(vae, "--vae", vaeName))
             return 1;
 
-        if (s.Steps > 0 && s.Steps != Krea2Pipeline.Steps)
-            AnsiConsole.MarkupLine($"[yellow]Note:[/] Turbo has a fixed schedule of {Krea2Pipeline.Steps} steps; --steps is not used.");
+        int steps = s.Steps > 0 ? s.Steps : Krea2Pipeline.DefaultSteps;
         if (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt))
             AnsiConsole.MarkupLine("[yellow]Note:[/] Turbo runs without guidance; --cfg-scale and --negative-prompt are not used.");
 
         AnsiConsole.MarkupLine("[bold]Krea-2 Turbo (DiT + Qwen3-VL 4B)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={Krea2Pipeline.Steps}  seed={s.Seed}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}  seed={s.Seed}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
         AnsiConsole.WriteLine();
 
@@ -70,7 +69,7 @@ public sealed partial class ImageCommand
                     {
                         ctx.Status($"{Markup.Escape(text)}…");
                         if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    }));
+                    }, steps: steps));
             AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
             return 0;
         }

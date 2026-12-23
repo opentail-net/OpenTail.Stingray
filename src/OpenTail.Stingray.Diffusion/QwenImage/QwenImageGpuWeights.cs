@@ -256,14 +256,6 @@ public sealed class QwenImageGpuWeights : IDisposable
     /// <summary>STINGRAY_QWEN_MLP_CHUNKS=0 keeps the original single 12288-wide MLP (rollback switch).</summary>
     private static readonly bool ChunkedMlpEnabled = Environment.GetEnvironmentVariable("STINGRAY_QWEN_MLP_CHUNKS") != "0";
 
-    private static int QuantBlockBytes(DType t) => t switch
-    {
-        DType.Q3_K => 110,
-        DType.Q4_K => 144,
-        DType.Q5_K => 176,
-        _ => throw new ArgumentOutOfRangeException(nameof(t)),
-    };
-
     /// <summary>
     /// Uploads one image-stream MLP as <see cref="MlpChunkCount"/> up-projection row slices (contiguous in the GGUF) and
     /// <see cref="MlpChunkCount"/> down-projection K slices (re-gathered per row, because a K slice is not contiguous), all as raw
@@ -281,9 +273,9 @@ public sealed class QwenImageGpuWeights : IDisposable
         if (!QuantizedGpuUpload.IsSupported(upType) || !QuantizedGpuUpload.IsSupported(downType)) return false;
         if (upRows != ffDim || upCols != d || downRows != d || downCols != ffDim) return false;
 
-        long upRowBytes = (long)(d / 256) * QuantBlockBytes(upType);
-        long downRowBytes = (long)(ffDim / 256) * QuantBlockBytes(downType);
-        long downChunkRowBytes = (long)(d / 256) * QuantBlockBytes(downType);
+        long upRowBytes = DTypeInfo.ByteSize(d, upType);
+        long downRowBytes = DTypeInfo.ByteSize(ffDim, downType);
+        long downChunkRowBytes = DTypeInfo.ByteSize(d, downType);
         if (upLen != upRowBytes * ffDim || downLen != downRowBytes * d) return false;
 
         var ups = new List<CoreTensor>(MlpChunkCount);
