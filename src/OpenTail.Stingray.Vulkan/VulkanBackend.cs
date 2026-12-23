@@ -1863,13 +1863,17 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>Largest M routed to the small-M quantized GEMM (16-row x 64-weight-row tiles). 0 disables it. STINGRAY_VK_QGEMM_SMALLM overrides.</summary>
     private static readonly int QuantGemmSmallMMax = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_VK_QGEMM_SMALLM"), out int smallM) ? smallM : 32;
 
-    private static bool IsQuantGemmDType(DType dt) => dt is DType.Q3_K or DType.Q4_K or DType.Q5_K;
+    private static bool IsQuantGemmDType(DType dt) => dt is DType.Q4_0 or DType.Q3_K or DType.Q4_K or DType.Q5_K;
 
     private unsafe ComputePipeline QuantGemmPipeline(QuantGemmKind kind, DType dt)
     {
         if (_quantGemmPipelines.TryGetValue((kind, dt), out var p)) return p;
         string src = (kind, dt) switch
         {
+            (QuantGemmKind.Sgemm, DType.Q4_0) => Shaders.SgemmQ40,
+            (QuantGemmKind.SgemmSmall, DType.Q4_0) => Shaders.SgemmQ40Small,
+            (QuantGemmKind.MatVec, DType.Q4_0) => Shaders.MatVecDqQ40,
+            (QuantGemmKind.SiluGate, DType.Q4_0) => Shaders.SgemmSiluGateQ40,
             (QuantGemmKind.Sgemm, DType.Q3_K) => Shaders.SgemmQ3K,
             (QuantGemmKind.Sgemm, DType.Q4_K) => Shaders.SgemmQ4K,
             (QuantGemmKind.Sgemm, DType.Q5_K) => Shaders.SgemmQ5K,
@@ -4173,7 +4177,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// A, B, C must already be GPU-resident tensors.
     /// </summary>
     /// <summary>
-    /// C[M,N] = A[M,K] x B[N,K]^T with B raw block-quantized (Q3_K, Q4_K, Q5_K or Q6_K; K must be a multiple of 256), A and C float32.
+    /// C[M,N] = A[M,K] x B[N,K]^T with B raw block-quantized (Q4_0, Q3_K, Q4_K, Q5_K or Q6_K; K must be a multiple of 256), A and C float32.
     /// Dequantizes inside the tile loader (no FP16/FP32 copy of the weights ever exists): the 128-row-tile kernel for M above
     /// <c>STINGRAY_VK_QGEMM_SMALLM</c> (default 32), the 16-row-tile kernel at or below it. This is the prefill-sized quantized GEMM
     /// (about 1 TFLOP/s at M >= 128 on the Vega 8 iGPU, against about 0.3 TFLOP/s for the multi-token mat-vec).
@@ -4182,7 +4186,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         if (K % 256 != 0) throw new ArgumentException($"K ({K}) must be a multiple of 256 for a K-quant weight.", nameof(K));
         DType wdt = weightDType ?? B.DType;   // LLM weights are generic raw tensors whose quantization type is passed alongside
-        if (wdt is not (DType.Q3_K or DType.Q4_K or DType.Q5_K or DType.Q6_K))
+        if (wdt is not (DType.Q4_0 or DType.Q3_K or DType.Q4_K or DType.Q5_K or DType.Q6_K))
             throw new NotSupportedException($"SgemmQuant does not support {wdt} weights.");
         var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = 0 };
         if (M <= QuantGemmSmallMMax)

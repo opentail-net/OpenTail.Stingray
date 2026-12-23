@@ -44,7 +44,7 @@ public sealed partial class ImageCommand
                     RRDBNet? upscaler = null;
                     try
                     {
-                        gpu = PickBackend(s, deviceIndex, deviceNone, slowOnIntegrated: true);
+                        gpu = PickBackend(s, deviceIndex, deviceNone);
                         AnsiConsole.MarkupLine($"[dim]Backend:[/]  {(gpu is null ? "CPU" : Markup.Escape(gpu.Name))}");
 
                         if (s.UpscalerPath is not null)

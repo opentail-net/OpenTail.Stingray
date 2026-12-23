@@ -9,12 +9,12 @@ public delegate bool RawWeightSource(string name, out nint data, out long byteLe
 /// <summary>
 /// Shared "upload this weight still quantized" step for the diffusion GPU weight uploaders.
 /// When the backend's Sgemm consumes raw K-quant blocks (Vulkan: dequant-in-shader
-/// SgemmQ*K / MatVecDqQ*K / SgemmSiluGateQ*K), a Q3_K/Q4_K/Q5_K tensor is uploaded as its GGUF
+/// SgemmQ*K / MatVecDqQ*K / SgemmSiluGateQ*K), a Q4_0/Q3_K/Q4_K/Q5_K tensor is uploaded as its GGUF
 /// bytes (3.4-5.5 bits per weight instead of 16) and never dequantized on the host.
 /// </summary>
 internal static class QuantizedGpuUpload
 {
-    public static bool IsSupported(DType dtype) => dtype is DType.Q3_K or DType.Q4_K or DType.Q5_K;
+    public static bool IsSupported(DType dtype) => dtype is DType.Q4_0 or DType.Q3_K or DType.Q4_K or DType.Q5_K;
 
     /// <summary>Returns the raw-quantized tensor, or null when the caller should take its normal
     /// FP16/BF16/FP32 path (unsupported dtype or shape, backend without quantized Sgemm, or

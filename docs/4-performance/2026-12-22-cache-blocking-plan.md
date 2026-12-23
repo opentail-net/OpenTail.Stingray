@@ -20,6 +20,7 @@ Only one job is timed at a time.
 | SDXL-Turbo 512x512, 4 steps, with the linear layers and GEGLU too | 33.5, 33.9 s | 29.1-30.3 s | 0.06% of values differ, by 1 |
 | SD 1.5 512x512, 4 steps | 41.3, 41.7 s | 32.5-32.6 s | 0.03% of values differ, by 1 |
 | Z-Image-Turbo Q4_0 256x256, 4 steps, CPU, whole picture: its CPU path went around the shared linear layer | 148.2, 138.5 s | 32.2, 33.2 s | mean difference 0.77 of 255, 0.25% of values by more than 10, largest 102: the 8-bit rounding of the inputs is gone |
+| Z-Image-Turbo Q4_0 256x256, 4 steps, integrated graphics, whole picture: weights were unpacked to FP16 and copied again in RAM, and the refiner went layer by layer | 72.0, 78.9 s | 30.7, 29.5 s | mean difference from the CPU picture 0.50 of 255; process peak 4 GB, where the weights alone took 33 GB |
 | ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |
 | Gemma 3 vision, its real-picture test, start to finish | 147.1 s | 23.8 s | test passes |
 | Snake, the wave activation of most vocoders, 25.6 million values: nine copies are now one | 21.9, 22.2 ms | 10.7, 9.4 ms | within 1e-6 of the exact value |

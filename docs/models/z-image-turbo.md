@@ -9,7 +9,7 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 | **Provider** | Community / Distilled DiT Foundation |
 | **Model Formats** | GGUF (`z_image_turbo-Q5_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.ZImagePipeline` |
-| **Synthesis Speed** | **4 Steps** to high-detail 512×512 synthesis. **Backends:** CPU and Vulkan GPU (`--device none` forces CPU). Measured 2026-10-10 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): 512×512, 4 steps, Vulkan: 129s. Not a discrete-GPU figure. |
+| **Synthesis Speed** | **4 Steps** to high-detail 512×512 synthesis. **Backends:** CPU and Vulkan GPU (`--device none` forces CPU). Measured 2026-12-23 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): 512×512, 4 steps, Vulkan: 77 s; CPU: 117 s. Not a discrete-GPU figure. |
 | **Text Conditioning** | Qwen-based text encoder (`Z-Image-AbliteratedV1.Q5_K_M.gguf`) |
 | **Status & Confidence** | 🟢 **Admitted & Golden-Verified** (Tested with real checkpoints, documented in CLI README) |
 
@@ -55,5 +55,5 @@ stingray image \
   -W 512 -H 512 --steps 4 -o out.png   # --steps 8 is a little sharper and takes nearly twice as long
 ```
 
-On a PC with only an integrated graphics chip the command uses the processor: measured 2026-12-23 on a Ryzen 5700G (256x256, 4 steps),
-33 s against 72 to 79 s on the chip. `--backend vulkan` uses the chip anyway.
+The command uses the graphics chip when there is one, integrated ones included: measured 2026-12-23 on a Ryzen 5700G with the Q4_0 file, 4 steps,
+30 s against 31 s on the processor at 256x256, and 77 s against 117 s at 512x512. `--backend cpu` uses the processor.

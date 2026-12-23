@@ -19,6 +19,7 @@ public sealed class VulkanSgemmQuantEntryTests
 
     private static (int bytes, int[] halves) Layout(DType dt) => dt switch
     {
+        DType.Q4_0 => (144, [.. Enumerable.Range(0, 8).Select(i => i * 18)]),   // 8 blocks of 32
         DType.Q3_K => (110, [108]),
         DType.Q4_K => (144, [0, 2]),
         DType.Q5_K => (176, [0, 2]),
@@ -27,6 +28,8 @@ public sealed class VulkanSgemmQuantEntryTests
     };
 
     [Theory]
+    [InlineData(DType.Q4_0, 768)]
+    [InlineData(DType.Q4_0, 3840)]
     [InlineData(DType.Q3_K, 768)]
     [InlineData(DType.Q4_K, 768)]
     [InlineData(DType.Q5_K, 768)]
@@ -77,5 +80,39 @@ public sealed class VulkanSgemmQuantEntryTests
             vk.Free(a); vk.Free(c);
         }
         vk.Free(weights);
+    }
+
+    /// <summary>The single-row kernel and the SiLU-gated kernel against the tiled product on the same weights.</summary>
+    [Theory]
+    [InlineData(DType.Q4_0)]
+    [InlineData(DType.Q4_K)]
+    public void SingleRowAndSiluGate_MatchTheTiledProduct(DType dtype)
+    {
+        using var vk = TryCreateVulkan();
+        Assert.SkipUnless(vk != null, "no Vulkan device");
+        const int n = 130, k = 768, m = 40;
+        var (bytes, halves) = Layout(dtype);
+        var rnd = new Random(11);
+        var raw = new byte[n * (k / 256) * bytes];
+        rnd.NextBytes(raw);
+        for (int b = 0; b < raw.Length; b += bytes)
+            foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = 0x3C; }   // fp16 1.0
+        using var weights = vk!.UploadRaw(raw, TensorShape.D2(n, k), dtype);
+        using var gated = vk.Upload([.. Enumerable.Range(0, m * 2 * k).Select(_ => rnd.NextSingle() - 0.5f)], TensorShape.D2(m, 2 * k), exact: true);
+        using var plain = vk.Allocate(TensorShape.D2(m, k));
+        using var expected = vk.Allocate(TensorShape.D2(m, n));
+        using var fused = vk.Allocate(TensorShape.D2(m, n));
+        using var single = vk.Allocate(TensorShape.D2(1, n));
+        vk.SiluGateMul(plain, gated, m, k);
+        vk.Sgemm(expected, plain, weights, m, k, n);
+        vk.SgemmSiluGate(fused, gated, weights, m, k, n);
+        vk.Sgemm(single, plain, weights, 1, k, n);
+        vk.Synchronize();
+        float[] e = new float[m * n], f = new float[m * n], one = new float[n];
+        vk.Download(expected, e); vk.Download(fused, f); vk.Download(single, one);
+        float size = e.Max(MathF.Abs);
+        Assert.True(size > 0.1f);
+        for (int i = 0; i < e.Length; i++) Assert.Equal(e[i], f[i], size * 1e-5f);
+        for (int i = 0; i < n; i++) Assert.Equal(e[i], one[i], size * 1e-5f);
     }
 }

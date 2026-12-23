@@ -133,7 +133,7 @@ public sealed class ZImageGpuRealScaleBisectTests : HeavyTestBase
 
         var gpuX = (float[])x.Clone();
         _output.WriteLine("[Bisect] Running GPU main-block loop..."); Console.WriteLine("[Bisect] Running GPU main-block loop...");
-        gpuDit.RunMainLayersGpuForTest(vulkan, gpuX, nTok, freqs, adaln);
+        gpuDit.RunMainLayersGpuForTest(gpuX, nTok, freqs, adaln);
 
         Assert.True(cpuBlocks.Count > 0, "CPU per-block hook never fired");
         Assert.True(gpuBlocks.Count > 0, "GPU per-block hook never fired");

@@ -8321,6 +8321,27 @@ internal static class Shaders
 
         """;
 
+    private const string SgemmQ40Decode = """
+        // Q4_0: 18 bytes per 32 elements: half d, uint8 qs[16]. Element j < 16 is the low 4 bits of qs[j], element j + 16 the high 4;
+        // value = d * (q - 8) (ggml's dequantize_row_q4_0).
+        uint q40base(uint row, uint k) { return (row * (pc.K >> 5) + (k >> 5)) * 18u; }
+        vec4 q40vec(uint q, bool hi, float d) {
+            uvec4 b = uvec4(q & 0xFFu, (q >> 8) & 0xFFu, (q >> 16) & 0xFFu, q >> 24);
+            return d * (vec4(hi ? (b >> 4) : (b & 0xFu)) - 8.0);
+        }
+        vec4 dq4(uint row, uint k) {
+            uint base = q40base(row, k);
+            return q40vec(rw(base + 2u + (k & 15u)), (k & 16u) != 0u, unpackHalf2x16(rw(base)).x);
+        }
+        void dq16(uint row, uint k, out vec4 v[4]) {
+            uint base = q40base(row, k);
+            float d = unpackHalf2x16(rw(base)).x;
+            [[unroll]] for (uint i = 0u; i < 4u; i++) v[i] = q40vec(rw(base + 2u + 4u * i), (k & 16u) != 0u, d);
+        }
+        void dq16s(uint row, uint k, out vec4 v[4], inout vec4 stash[4], bool odd) { dq16(row, k, v); }
+
+        """;
+
     private const string SgemmQ3KDecode = """
         #define QBLOCK_BYTES 110u
         // Q3_K: uint8 hmask[32], uint8 qs[64], uint8 scales[12] (16 packed 6-bit), half d.
@@ -8495,6 +8516,8 @@ internal static class Shaders
         """;
 
     internal const string SgemmQ4K = SgemmQHead + SgemmQ4KDecode + SgemmQLoadPlain + SgemmQBody;
+    internal const string SgemmQ40 = SgemmQHead + SgemmQ40Decode + SgemmQLoadPlain + SgemmQBody;
+    internal const string SgemmSiluGateQ40 = SgemmQHead + SgemmQ40Decode + SgemmQLoadSiluGate + SgemmQBody;
     internal const string SgemmQ3K = SgemmQHead + SgemmQ3KDecode + SgemmQLoadPlain + SgemmQBody;
     internal const string SgemmSiluGateQ4K = SgemmQHead + SgemmQ4KDecode + SgemmQLoadSiluGate + SgemmQBody;
     internal const string SgemmSiluGateQ3K = SgemmQHead + SgemmQ3KDecode + SgemmQLoadSiluGate + SgemmQBody;
@@ -8607,6 +8630,7 @@ internal static class Shaders
         }
         """;
 
+    internal const string SgemmQ40Small = SgemmQSmallHead + SgemmQ40Decode + SgemmQLoadPlain + SgemmQSmallBody;
     internal const string SgemmQ3KSmall = SgemmQSmallHead + SgemmQ3KDecode + SgemmQLoadPlain + SgemmQSmallBody;
     internal const string SgemmQ4KSmall = SgemmQSmallHead + SgemmQ4KDecode + SgemmQLoadPlain + SgemmQSmallBody;
     internal const string SgemmQ5KSmall = SgemmQSmallHead + SgemmQ5KDecode + SgemmQLoadPlain + SgemmQSmallBody;
@@ -8663,6 +8687,7 @@ internal static class Shaders
         """;
 
     internal const string MatVecDqQ4K = MatVecQHead + SgemmQ4KDecode + MatVecQBody;
+    internal const string MatVecDqQ40 = MatVecQHead + SgemmQ40Decode + MatVecQBody;
     internal const string MatVecDqQ3K = MatVecQHead + SgemmQ3KDecode + MatVecQBody;
     internal const string MatVecDqQ5K = MatVecQHead + SgemmQ5KDecode + MatVecQBody;
 

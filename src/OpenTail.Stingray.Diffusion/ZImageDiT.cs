@@ -23,14 +23,6 @@ public sealed class ZImageDiT : IDisposable
     private readonly ZImageRoPE _rope;
     private readonly IComputeBackend? _backend;
     private readonly Dictionary<string, float[]> _cache = new(StringComparer.Ordinal);
-    /// <summary>Raw quantized weight buffers cached on the GPU (lazy-populated by GPU dequant path).</summary>
-    private readonly Dictionary<string, Core.Tensor>? _gpuWeights;
-    /// <summary>bf16 dequantized weights cached on GPU — uploaded once on first use, reused every step.</summary>
-    private readonly Dictionary<string, Core.Tensor>? _gpuWeightsBf16;
-    /// <summary>fp16 dequantized weights cached on GPU — uploaded once on first use, reused every step.</summary>
-    private readonly Dictionary<string, Core.Tensor>? _gpuWeightsFp16;
-    /// <summary>fp8 E4M3 weights cached on GPU — uploaded once on first use, reused every step (sm_89+).</summary>
-    private readonly Dictionary<string, Core.Tensor>? _gpuWeightsFp8;
     private bool _disposed;
 
     // ── RoPE freq cache (position IDs are constant across denoising steps) ──
@@ -43,18 +35,6 @@ public sealed class ZImageDiT : IDisposable
 
     // Cached unit-scale / unit-gate arrays (unmodulated blocks use scale=1, gate=1)
     private float[]? _onesCache;
-
-    // GPU residency for the 30 main `layers.N` blocks: weights uploaded once (ZImageGpuWeights),
-    // activations kept on-device across blocks (ZImageGpuWorkspace), one ApplyBlockGpu per block.
-    private ZImageGpuWeights? _residentGpuWeights;
-    private ZImageGpuWorkspace? _residentGpuWorkspace;
-    private int _residentGpuNTok = -1;
-
-    /// <summary>Routes the main blocks through the GPU-resident chain when the backend supports it.
-    /// Verified 2026-09-24 against the CPU path (256x256/4 steps: same clean apple, latent std 1.4486
-    /// on both), about 2x faster than the per-op Vulkan path. Not a `const` so the per-op fallback
-    /// branch stays reachable (avoids CS0162).</summary>
-    private static readonly bool UseGpuResidency = true;
 
     // Per-block diagnostic hooks for CPU-vs-GPU bisection (docs/094 Phase 7).
     public Action<int, float[]>? OnMainBlockOutputCpu { get; set; }
@@ -71,8 +51,8 @@ public sealed class ZImageDiT : IDisposable
 
     /// <summary>Test-only entry point running the GPU-resident 30-block loop directly, for a
     /// real-scale bisection against <see cref="RunMainLayersCpuForTest"/>.</summary>
-    public void RunMainLayersGpuForTest(IImageOpsBackend imageOps, float[] x, int nTok, float[] freqs, float[] adaln)
-        => RunMainLayersGpu(imageOps, x, nTok, freqs, adaln);
+    public void RunMainLayersGpuForTest(float[] x, int nTok, float[] freqs, float[] adaln)
+        => RunBlocks("layers", _p.NLayers, ref _mainOnGpu, x, nTok, freqs, adaln);
 
     /// <summary>Test-only entry point running the real CPU 30-block loop directly, with per-block
     /// capture, for a real-scale bisection against <see cref="RunMainLayersGpuForTest"/>.</summary>
@@ -85,8 +65,6 @@ public sealed class ZImageDiT : IDisposable
         }
     }
 
-    /// <summary>Minimum batch size to route a MatQ call through the GPU backend.</summary>
-    private const int MinGpuBatch = 16;
     private readonly QuantizedWeightCache _quantizedCache;
     private readonly Dictionary<string, float[]?> _biasCache = new(StringComparer.Ordinal);
 
@@ -97,17 +75,6 @@ public sealed class ZImageDiT : IDisposable
         _rope    = new ZImageRoPE(p);
         _backend = backend;
         _quantizedCache = new QuantizedWeightCache(st);
-        if (backend?.SupportsGpuDequant == true)
-            _gpuWeights = new Dictionary<string, Core.Tensor>(StringComparer.Ordinal);
-        // Cache bf16 weights on GPU so each weight is uploaded only once across all denoising steps.
-        if (backend?.BestSgemmPrecision == SgemmPrecision.Bf16)
-            _gpuWeightsBf16 = new Dictionary<string, Core.Tensor>(StringComparer.Ordinal);
-        // Cache fp16 weights on GPU — avoids re-dequantising + re-uploading every GEMM call.
-        if (backend?.BestSgemmPrecision == SgemmPrecision.Fp16)
-            _gpuWeightsFp16 = new Dictionary<string, Core.Tensor>(StringComparer.Ordinal);
-        // Cache fp8 weights on GPU (sm_89+, 2× smaller than bf16, use fp8 tensor cores).
-        if (backend?.BestSgemmPrecision == SgemmPrecision.Fp8E4M3)
-            _gpuWeightsFp8 = new Dictionary<string, Core.Tensor>(StringComparer.Ordinal);
     }
 
     // ── Main forward pass ─────────────────────────────────────────────────
@@ -154,14 +121,18 @@ public sealed class ZImageDiT : IDisposable
         var txtFreqs = _cachedTxtFreqs!;
 
         // ── 3. Refine separately ──────────────────────────────────────────
-        // Context refiner: 2 unmodulated blocks on text tokens with text RoPE
-        var txtHid = PadTokens(EmbedCap(txtEmbeds, nTxtReal), nTxtReal, nTxt, "cap_pad_token");
-        for (int r = 0; r < _p.NRefinerLayers; r++)
-            ApplyBlock($"context_refiner.{r}", txtHid, nTxt, txtFreqs, null, false);
+        // Context refiner: 2 unmodulated blocks on text tokens with text RoPE. They see neither the picture nor the step, so once per prompt is enough.
+        if (!ReferenceEquals(txtEmbeds, _refinedFor) || !ReferenceEquals(txtPosIds, _refinedPosIds))
+        {
+            _refinedText = PadTokens(EmbedCap(txtEmbeds, nTxtReal), nTxtReal, nTxt, "cap_pad_token");
+            for (int r = 0; r < _p.NRefinerLayers; r++)
+                ApplyBlock($"context_refiner.{r}", _refinedText, nTxt, txtFreqs, null, false);
+            (_refinedFor, _refinedPosIds) = (txtEmbeds, txtPosIds);
+        }
+        var txtHid = _refinedText!;
 
         // Noise refiner: 2 modulated blocks on image tokens with image RoPE
-        for (int r = 0; r < _p.NRefinerLayers; r++)
-            ApplyBlock($"noise_refiner.{r}", imgHid, nImg, imgFreqs, adaln, true);
+        RunBlocks("noise_refiner", _p.NRefinerLayers, ref _refinerOnGpu, imgHid, nImg, imgFreqs, adaln);
 
         // ── 4. Concatenate + combined RoPE ────────────────────────────────
         // Reference order: [img, txt] — image tokens first, text tokens after.
@@ -181,26 +152,7 @@ public sealed class ZImageDiT : IDisposable
         var freqs = _cachedCombinedFreqs;
 
         // ── 4. 30 main transformer blocks ─────────────────────────────────
-        // GPU-resident chain (see UseGpuResidency). Falls
-        // back to the per-op path on CPU-only backends.
-        if (UseGpuResidency && _backend is IImageOpsBackend imageOpsMain)
-        {
-            try
-            {
-                RunMainLayersGpu(imageOpsMain, x, nTotal, freqs, adaln);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                Console.WriteLine($"[ZImage GPU Exception] {ex}");
-                for (int l = 0; l < _p.NLayers; l++)
-                    ApplyBlock($"layers.{l}", x, nTotal, freqs, adaln, true);
-            }
-        }
-        else
-        {
-            for (int l = 0; l < _p.NLayers; l++)
-                ApplyBlock($"layers.{l}", x, nTotal, freqs, adaln, true);
-        }
+        RunBlocks("layers", _p.NLayers, ref _mainOnGpu, x, nTotal, freqs, adaln);
 
         // ── 5. Extract the real image tokens (they come first) and apply final layer
         var imgOut = new float[nImgReal * dim];
@@ -220,27 +172,53 @@ public sealed class ZImageDiT : IDisposable
         return hidden;
     }
 
-    // GPU-resident dispatch for the 30 main `layers.N` blocks (docs/094 Phase 7). Mutates `x` in
-    // place, matching ApplyBlock's own CPU calling convention exactly so the caller's fallback
-    // path is a drop-in swap. Weights upload once (first call) and are reused for this instance's
-    // lifetime; the workspace is rebuilt only if the token count changes (a different
-    // resolution/prompt length).
-    private float[]? _cachedGpuRopeCos, _cachedGpuRopeSin;
-    private float[]? _cachedGpuRopeFreqsKey;
+    // Refined text of the last prompt.
+    private float[]? _refinedText, _refinedFor;
+    private int[]? _refinedPosIds;
 
-    private void RunMainLayersGpu(IImageOpsBackend imageOps, float[] x, int nTok, float[] freqs, float[] adaln)
+    /// <summary>One group of modulated blocks on the GPU: weights uploaded once, and buffers for one token count and RoPE table.</summary>
+    private sealed class GpuBlocks(ZImageGpuWeights weights) : IDisposable
     {
-        int dim = _p.Dim;
-        int headDim = _p.HeadDim;
-        int halfHead = headDim / 2;
+        public readonly ZImageGpuWeights Weights = weights;
+        public ZImageGpuWorkspace? Workspace;
+        public float[]? Freqs;   // the table the workspace holds
 
-        _residentGpuWeights ??= new ZImageGpuWeights(_backend!, W, _p.NLayers, dim, headDim, _p.FfnHidden, _p.AdalnEmbedDim);
+        public void Dispose()
+        {
+            Workspace?.Dispose();
+            Weights.Dispose();
+        }
+    }
 
-        // De-interleave freqs (real format: (cos,sin) pairs per token) into the compact GPU
-        // layout, cached by reference since freqs is the same array object across denoising steps
-        // (Forward's own _cachedCombinedFreqs) -- avoids redoing this O(nTok*halfHead) split every
-        // single step.
-        if (!ReferenceEquals(_cachedGpuRopeFreqsKey, freqs))
+    private GpuBlocks? _mainOnGpu, _refinerOnGpu;
+
+    /// <summary>Runs modulated blocks in place, on the GPU when there is one and on the CPU otherwise or when the GPU fails.</summary>
+    private void RunBlocks(string group, int count, ref GpuBlocks? onGpu, float[] x, int nTok, float[] freqs, float[] adaln)
+    {
+        if (_backend is IImageOpsBackend imageOps)
+        {
+            try
+            {
+                // Not through W: its cache would keep 22 GB of FP32 copies that nothing reads again.
+                onGpu ??= new GpuBlocks(new ZImageGpuWeights(_backend, _st.ReadF32, count, _p.Dim, _p.HeadDim, _p.FfnHidden, _p.AdalnEmbedDim, _st.TryGetRaw, group));
+                RunBlocksGpu(imageOps, onGpu, x, nTok, freqs, adaln);
+                return;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Console.WriteLine($"[ZImage GPU Exception] {ex}");
+            }
+        }
+        for (int l = 0; l < count; l++)
+            ApplyBlock($"{group}.{l}", x, nTok, freqs, adaln, true);
+    }
+
+    private void RunBlocksGpu(IImageOpsBackend imageOps, GpuBlocks blocks, float[] x, int nTok, float[] freqs, float[] adaln)
+    {
+        int dim = _p.Dim, headDim = _p.HeadDim, halfHead = headDim / 2;
+
+        // The caller keeps one table per picture size and prompt, so the same array means the same size and positions.
+        if (!ReferenceEquals(blocks.Freqs, freqs))
         {
             var ropeCos = new float[nTok * halfHead];
             var ropeSin = new float[nTok * halfHead];
@@ -249,38 +227,21 @@ public sealed class ZImageDiT : IDisposable
                 ropeCos[i] = freqs[i * 2];
                 ropeSin[i] = freqs[i * 2 + 1];
             }
-            _cachedGpuRopeCos = ropeCos;
-            _cachedGpuRopeSin = ropeSin;
-            _cachedGpuRopeFreqsKey = freqs;
-            _residentGpuNTok = -1; // the workspace holds the old table
+            blocks.Workspace?.Dispose();
+            blocks.Workspace = new ZImageGpuWorkspace(_backend!, nTok, dim, _p.FfnHidden, ropeCos, ropeSin, headDim);
+            blocks.Freqs = freqs;
         }
 
-        if (_residentGpuWorkspace is null || _residentGpuNTok != nTok)
-        {
-            _residentGpuWorkspace?.Dispose();
-            _residentGpuWorkspace = new ZImageGpuWorkspace(_backend!, nTok, dim, _p.FfnHidden, _cachedGpuRopeCos!, _cachedGpuRopeSin!, headDim);
-            _residentGpuNTok = nTok;
-        }
-
-        var ws = _residentGpuWorkspace;
+        var ws = blocks.Workspace!;
         using var xGpu = _backend!.Upload(x, TensorShape.D2(nTok, dim), exact: true);
         imageOps.ScaleInPlace(ws.X, 0f);
         _backend.AddInPlace(ws.X, xGpu);
         using var adalnGpu = _backend.Upload(adaln, TensorShape.D2(1, _p.AdalnEmbedDim), exact: true);
 
-        // NOT wrapped in BeginBatch()/EndBatch() per block: ApplyBlockGpu does a real mid-block
-        // Download() (the tanh-gate modulation round-trip, see its own doc comment) which requires
-        // an immediate submit+fence-wait -- invalid while a batch recording session is open (the
-        // exact same class of driver rejection already documented in this codebase for SDXL's own
-        // Stage 5 attempt). The already-existing, already-verified-correct ZImageGpuParityTests
-        // exercises ApplyBlockGpu completely unbatched too -- matching that, not inventing a new
-        // untested combination. The real residency win here comes from ws.X staying GPU-resident
-        // across blocks (no per-block activation Upload/Download), not from command-buffer
-        // batching, which is a separate, independent optimization this pass doesn't attempt.
-        for (int l = 0; l < _p.NLayers; l++)
+        for (int l = 0; l < blocks.Weights.Layers.Length; l++)
         {
-            ApplyBlockGpu(_residentGpuWeights.Layers[l], ws, nTok, adalnGpu, imageOps);
-            if (OnMainBlockOutputGpu != null)
+            ApplyBlockGpu(blocks.Weights.Layers[l], ws, nTok, adalnGpu, imageOps);
+            if (OnMainBlockOutputGpu != null && blocks == _mainOnGpu)
             {
                 var hostX = new float[nTok * dim];
                 _backend.Download(ws.X, hostX);
@@ -427,7 +388,7 @@ public sealed class ZImageDiT : IDisposable
     /// convention) — see this method's own step comments for exactly how each piece is composed
     /// from existing, already-proven GPU kernels (no new shaders needed except `SiLuMul`, already
     /// existed on `VulkanBackend` but was newly exposed on the interface for this work).
-    /// Caller wraps this in <c>imageOps.BeginBatch()</c>/<c>EndBatch()</c> per block.
+    /// Everything after the modulation read-back goes to the GPU as one submission.
     /// </summary>
     public void ApplyBlockGpu(ZImageGpuWeights.BlockWeights bw, ZImageGpuWorkspace ws, int nTok, Core.Tensor adalnGpu, Core.IImageOpsBackend imageOps)
     {
@@ -484,37 +445,42 @@ public sealed class ZImageDiT : IDisposable
         // -> RoPE (Flux2DRoPE, applies to ALL heads uniformly, matching Z-Image's own convention,
         // no partial-head quirk like F5) -> attention -> O-proj -> POST-norm (RMSNorm on the raw
         // branch output) -> gated residual.
-        visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMsaGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
-        imageOps.Sgemm(ws.Qkv, ws.Normed, bw.QkvW, nTok, dim, 3 * dim);
+        imageOps.BeginBatch();
+        try
+        {
+            visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMsaGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
+            imageOps.Sgemm(ws.Qkv, ws.Normed, bw.QkvW, nTok, dim, 3 * dim);
 
-        // Split fused QKV into separate Q/K/V buffers -- reuse FLUX's own existing kernel
-        // (real, already-proven op, exactly this shape: [nTok,3*dim] -> three [nTok,dim]).
-        visionOps.FluxUnpackQkv(ws.Qkv, ws.Q, ws.K, ws.V, nTok, dim, dstTokenOffset: 0);
+            // Split fused QKV into separate Q/K/V buffers -- reuse FLUX's own existing kernel
+            // (real, already-proven op, exactly this shape: [nTok,3*dim] -> three [nTok,dim]).
+            visionOps.FluxUnpackQkv(ws.Qkv, ws.Q, ws.K, ws.V, nTok, dim, dstTokenOffset: 0);
 
-        // Per-head QK-norm: reinterpret [nTok,dim] as [nTok*nHeads,headDim] rows -- the SAME
-        // real gamma[headDim] is shared across all heads/tokens (matches ApplyPerHeadRmsNorm's
-        // own single [headDim]-wide weight, not a per-head-distinct one).
-        visionOps.RmsNormBatched(ws.Q, ws.Q, bw.QNormW, headDim, nTok * nHeads, eps: _p.NormEps);
-        visionOps.RmsNormBatched(ws.K, ws.K, bw.KNormW, headDim, nTok * nHeads, eps: _p.NormEps);
+            // Per-head QK-norm: reinterpret [nTok,dim] as [nTok*nHeads,headDim] rows -- the SAME
+            // real gamma[headDim] is shared across all heads/tokens (matches ApplyPerHeadRmsNorm's
+            // own single [headDim]-wide weight, not a per-head-distinct one).
+            visionOps.RmsNormBatched(ws.Q, ws.Q, bw.QNormW, headDim, nTok * nHeads, eps: _p.NormEps);
+            visionOps.RmsNormBatched(ws.K, ws.K, bw.KNormW, headDim, nTok * nHeads, eps: _p.NormEps);
 
-        visionOps.Flux2DRoPE(ws.Q, ws.K, ws.RopeCos, ws.RopeSin, startToken: 0, tokenCount: nTok, numHeads: nHeads, headDim: headDim);
+            visionOps.Flux2DRoPE(ws.Q, ws.K, ws.RopeCos, ws.RopeSin, startToken: 0, tokenCount: nTok, numHeads: nHeads, headDim: headDim);
 
-        imageOps.MultiHeadAttentionTiled(ws.AttnOut, ws.Q, ws.K, ws.V, nTok, nTok, nHeads, headDim);
-        imageOps.Sgemm(ws.AttnProj, ws.AttnOut, bw.OutW, nTok, dim, dim);
+            imageOps.MultiHeadAttentionTiled(ws.AttnOut, ws.Q, ws.K, ws.V, nTok, nTok, nHeads, headDim);
+            imageOps.Sgemm(ws.AttnProj, ws.AttnOut, bw.OutW, nTok, dim, dim);
 
-        visionOps.RmsNormBatched(ws.AttnProj, ws.AttnProj, bw.AttnNorm2W, dim, nTok, eps: _p.NormEps);
-        visionOps.ScaleGateAdd(ws.X, ws.AttnProj, gateMsaGpu, nTok, dim);
+            visionOps.RmsNormBatched(ws.AttnProj, ws.AttnProj, bw.AttnNorm2W, dim, nTok, eps: _p.NormEps);
+            visionOps.ScaleGateAdd(ws.X, ws.AttnProj, gateMsaGpu, nTok, dim);
 
-        // 2. FFN sub-block: same sandwich pattern. w2(silu(w1(x)) * w3(x)) -- SiLU-gated, NOT
-        // GELU-gated (F5/CosyVoice3's own convention does not apply here).
-        visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMlpGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
-        imageOps.Sgemm(ws.FfnGate, ws.Normed, bw.W1, nTok, dim, ffnHidden);
-        imageOps.Sgemm(ws.FfnUp, ws.Normed, bw.W3, nTok, dim, ffnHidden);
-        imageOps.SiLuMul(ws.FfnGate, ws.FfnUp);
-        imageOps.Sgemm(ws.FfnOut, ws.FfnGate, bw.W2, nTok, ffnHidden, dim);
+            // 2. FFN sub-block: same sandwich pattern. w2(silu(w1(x)) * w3(x)) -- SiLU-gated, NOT
+            // GELU-gated (F5/CosyVoice3's own convention does not apply here).
+            visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMlpGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
+            imageOps.Sgemm(ws.FfnGate, ws.Normed, bw.W1, nTok, dim, ffnHidden);
+            imageOps.Sgemm(ws.FfnUp, ws.Normed, bw.W3, nTok, dim, ffnHidden);
+            imageOps.SiLuMul(ws.FfnGate, ws.FfnUp);
+            imageOps.Sgemm(ws.FfnOut, ws.FfnGate, bw.W2, nTok, ffnHidden, dim);
 
-        visionOps.RmsNormBatched(ws.FfnOut, ws.FfnOut, bw.FfnNorm2W, dim, nTok, eps: _p.NormEps);
-        visionOps.ScaleGateAdd(ws.X, ws.FfnOut, gateMlpGpu, nTok, dim);
+            visionOps.RmsNormBatched(ws.FfnOut, ws.FfnOut, bw.FfnNorm2W, dim, nTok, eps: _p.NormEps);
+            visionOps.ScaleGateAdd(ws.X, ws.FfnOut, gateMlpGpu, nTok, dim);
+        }
+        finally { imageOps.EndBatch(); }
     }
 
     // ── Self-attention ────────────────────────────────────────────────────
@@ -616,307 +582,14 @@ public sealed class ZImageDiT : IDisposable
     // ── Weight and matmul helpers ─────────────────────────────────────────
 
     /// <summary>
-    /// Quantized matrix multiply using zero-copy mmap pointer from GGUF.
-    /// When a GPU backend is provided and the batch is large enough, dequantizes
-    /// the weight to float32 and uses the backend's batched SGEMM.
-    /// Falls back to DiffusionOps.Linear for float32 safetensors backends.
+    /// Product with a named weight on the CPU. With a GPU only the small layers around the blocks and the prompt's own blocks come here:
+    /// sending one layer at a time there and back costs more than it saves.
     /// </summary>
-    private unsafe float[] MatQ(float[] x, int n, int inDim, string wName, int outDim,
-                                 string? bName = null)
+    private float[] MatQ(float[] x, int n, int inDim, string wName, int outDim, string? bName = null)
     {
-        var result = new float[n * outDim];
-
-        if (_st.TryGetRaw(wName, out nint ptr, out long byteLen, out DType dtype, out int rows, out int cols))
-        {
-            if (_backend != null && n >= MinGpuBatch)
-            {
-                if (_backend.BestSgemmPrecision == SgemmPrecision.Fp8E4M3)
-                {
-                    // fp8 E4M3 GPU path (sm_89+): weights stored as fp8 (1 byte/element, 2× smaller than fp16).
-                    // Both A (activations) and B (weights) must be fp8 for cublasGemmEx.
-                    // cuBLAS requires bf16 output when inputs are fp8 — fp32 output is not supported.
-                    // Weights are uploaded once on first call and cached; reused on subsequent steps.
-                    int wCount = rows * cols;
-                    byte[] xFp8 = ArrayPool<byte>.Shared.Rent(n * cols);
-                    ushort[] cBf16Buf = ArrayPool<ushort>.Shared.Rent(n * rows);
-                    try
-                    {
-                        // Convert activations to fp8
-                        int xCount = n * cols;
-                        for (int i = 0; i < xCount; i++)
-                            xFp8[i] = Fp8Converter.FloatToFp8E4M3(x[i]);
-
-                        // Get or upload the fp8 weight (cached after first call)
-                        Core.Tensor wGpu;
-                        if (_gpuWeightsFp8 != null && (dtype == DType.Q5_K || dtype == DType.Q4_K) &&
-                            _gpuWeightsFp8.TryGetValue(wName, out var cachedW))
-                        {
-                            wGpu = cachedW;
-                        }
-                        else
-                        {
-                            float[] wBuf32 = ArrayPool<float>.Shared.Rent(wCount);
-                            byte[] wFp8 = ArrayPool<byte>.Shared.Rent(wCount);
-                            try
-                            {
-                                Dequantize.ToFloat32(
-                                    new ReadOnlySpan<byte>((byte*)ptr, (int)byteLen),
-                                    wBuf32.AsSpan(0, wCount), dtype, wCount);
-                                for (int i = 0; i < wCount; i++)
-                                    wFp8[i] = Fp8Converter.FloatToFp8E4M3(wBuf32[i]);
-                                wGpu = _backend.UploadFp8(wFp8.AsSpan(0, wCount), TensorShape.D1(wCount));
-                            }
-                            finally
-                            {
-                                ArrayPool<float>.Shared.Return(wBuf32);
-                                ArrayPool<byte>.Shared.Return(wFp8);
-                            }
-                            if (_gpuWeightsFp8 != null && (dtype == DType.Q5_K || dtype == DType.Q4_K))
-                                _gpuWeightsFp8[wName] = wGpu;
-                        }
-
-                        bool ownW = _gpuWeightsFp8 == null || !_gpuWeightsFp8.ContainsKey(wName);
-                        var xGpu = _backend.UploadFp8(xFp8.AsSpan(0, xCount), TensorShape.D1(xCount));
-                        // fp8 GEMM output must be bf16 (cuBLAS restriction); convert to fp32 on download
-                        var cGpu = _backend.Allocate(TensorShape.D1(n * rows), DType.BFloat16);
-                        try
-                        {
-                            _backend.Sgemm(cGpu, xGpu, wGpu, n, cols, rows);
-                            _backend.DownloadBf16(cGpu, cBf16Buf.AsSpan(0, n * rows));
-                            int cCount = n * rows;
-                            for (int i = 0; i < cCount; i++)
-                            {
-                                uint bits = (uint)cBf16Buf[i] << 16;
-                                result[i] = BitConverter.UInt32BitsToSingle(bits);
-                            }
-                        }
-                        finally
-                        {
-                            _backend.Free(xGpu);
-                            if (ownW) _backend.Free(wGpu);
-                            _backend.Free(cGpu);
-                        }
-                    }
-                    finally
-                    {
-                        ArrayPool<byte>.Shared.Return(xFp8);
-                        ArrayPool<ushort>.Shared.Return(cBf16Buf);
-                    }
-                }
-                else if (_backend.BestSgemmPrecision == SgemmPrecision.Bf16)
-                {
-                    // bf16 GPU path: dequant weight to bf16, upload once and cache on GPU.
-                    // Each weight matrix is uploaded only on first call; reused every subsequent step.
-                    int wCount = rows * cols;
-                    ushort[] xBf16 = ArrayPool<ushort>.Shared.Rent(n * cols);
-                    ushort[] cBf16 = ArrayPool<ushort>.Shared.Rent(n * rows);
-                    try
-                    {
-                        // Convert activations to bf16
-                        int xCount = n * cols;
-                        for (int i = 0; i < xCount; i++)
-                        {
-                            uint bits = BitConverter.SingleToUInt32Bits(x[i]);
-                            xBf16[i] = (ushort)(bits >> 16);
-                        }
-
-                        // Get or upload the bf16 weight (cached after first call)
-                        Core.Tensor wGpu;
-                        if (_gpuWeightsBf16 != null && (dtype == DType.Q5_K || dtype == DType.Q4_K) &&
-                            _gpuWeightsBf16.TryGetValue(wName, out var cachedW))
-                        {
-                            wGpu = cachedW;
-                        }
-                        else
-                        {
-                            float[] wBuf32 = ArrayPool<float>.Shared.Rent(wCount);
-                            ushort[] wBf16 = ArrayPool<ushort>.Shared.Rent(wCount);
-                            try
-                            {
-                                Dequantize.ToFloat32(
-                                    new ReadOnlySpan<byte>((byte*)ptr, (int)byteLen),
-                                    wBuf32.AsSpan(0, wCount), dtype, wCount);
-                                for (int i = 0; i < wCount; i++)
-                                {
-                                    uint bits = BitConverter.SingleToUInt32Bits(wBuf32[i]);
-                                    wBf16[i] = (ushort)(bits >> 16);
-                                }
-                                wGpu = _backend.UploadBf16(wBf16.AsSpan(0, wCount), TensorShape.D1(wCount));
-                            }
-                            finally
-                            {
-                                ArrayPool<float>.Shared.Return(wBuf32);
-                                ArrayPool<ushort>.Shared.Return(wBf16);
-                            }
-                            if (_gpuWeightsBf16 != null && (dtype == DType.Q5_K || dtype == DType.Q4_K))
-                                _gpuWeightsBf16[wName] = wGpu;
-                        }
-
-                        bool ownW = _gpuWeightsBf16 == null || !_gpuWeightsBf16.ContainsKey(wName);
-                        var xGpu = _backend.UploadBf16(xBf16.AsSpan(0, xCount), TensorShape.D1(xCount));
-                        var cGpu = _backend.Allocate(TensorShape.D1(n * rows), DType.BFloat16);
-                        try
-                        {
-                            _backend.Sgemm(cGpu, xGpu, wGpu, n, cols, rows);
-                            _backend.DownloadBf16(cGpu, cBf16.AsSpan(0, n * rows));
-                        }
-                        finally
-                        {
-                            _backend.Free(xGpu);
-                            if (ownW) _backend.Free(wGpu);
-                            _backend.Free(cGpu);
-                        }
-
-                        int cCount = n * rows;
-                        for (int i = 0; i < cCount; i++)
-                        {
-                            uint bits = (uint)cBf16[i] << 16;
-                            result[i] = BitConverter.UInt32BitsToSingle(bits);
-                        }
-                    }
-                    finally
-                    {
-                        ArrayPool<ushort>.Shared.Return(xBf16);
-                        ArrayPool<ushort>.Shared.Return(cBf16);
-                    }
-                }
-                else if (_backend.BestSgemmPrecision == SgemmPrecision.Fp16 &&
-                         _gpuWeights != null &&
-                         (dtype == DType.Q5_K || dtype == DType.Q4_K))
-                {
-                    // GPU dequant path: upload raw quantized bytes once, dequant on GPU each call.
-                    // SgemmF16: A=fp32 activations, B=fp16 weights, C=fp32 output (no fp16 overflow).
-                    if (!_gpuWeights.TryGetValue(wName, out var rawGpu))
-                    {
-                        rawGpu = _backend.UploadRaw(
-                            new ReadOnlySpan<byte>((byte*)ptr, (int)byteLen),
-                            TensorShape.D1((long)byteLen), dtype);
-                        _gpuWeights[wName] = rawGpu;
-                    }
-
-                    int numBlocks = rows * cols / 256;
-                    int xCount   = n * cols;
-                    int cCount   = n * rows;
-                    var wGpu = _backend.Allocate(TensorShape.D1(rows * cols), DType.Float16);
-                    try
-                    {
-                        if (dtype == DType.Q5_K)
-                            _backend.DequantQ5KM(rawGpu, wGpu, numBlocks);
-                        else
-                            _backend.DequantQ4KM(rawGpu, wGpu, numBlocks);
-
-                        // Upload activations as fp32 (not fp16) — avoids overflow for large intermediate values
-                        // (e.g. SiLU(w1) * w3 can exceed fp16 range of 65504).
-                        // SgemmF16 reads A as fp32, B as fp16 — weights get fp16 bandwidth savings only.
-                        var xGpu = _backend.Upload(x.AsSpan(0, xCount), TensorShape.D1(xCount));
-                        var cGpu = _backend.Allocate(TensorShape.D1(cCount), DType.Float32);
-                        try
-                        {
-                            _backend.Sgemm(cGpu, xGpu, wGpu, n, cols, rows);
-                            _backend.Download(cGpu, result.AsSpan());
-                        }
-                        finally
-                        {
-                            _backend.Free(xGpu);
-                            _backend.Free(cGpu);
-                        }
-                    }
-                    finally
-                    {
-                        _backend.Free(wGpu);
-                    }
-                }
-                else if (_backend.BestSgemmPrecision == SgemmPrecision.Fp16)
-                {
-                    // fp16-weight GPU path: A=fp32 activations (no overflow), B=fp16 weights (bandwidth), C=fp32.
-                    // Weights are dequantised once and cached on GPU, reused every denoising step.
-                    int wCount = rows * cols;
-
-                    Core.Tensor wGpu;
-                    if (_gpuWeightsFp16 != null && (dtype == DType.Q5_K || dtype == DType.Q4_K) &&
-                        _gpuWeightsFp16.TryGetValue(wName, out var cachedW16))
-                    {
-                        wGpu = cachedW16;
-                    }
-                    else
-                    {
-                        float[] wBuf32 = ArrayPool<float>.Shared.Rent(wCount);
-                        Half[]  wHalf  = ArrayPool<Half>.Shared.Rent(wCount);
-                        try
-                        {
-                            Dequantize.ToFloat32(
-                                new ReadOnlySpan<byte>((byte*)ptr, (int)byteLen),
-                                wBuf32.AsSpan(0, wCount), dtype, wCount);
-                            for (int i = 0; i < wCount; i++) wHalf[i] = (Half)wBuf32[i];
-                            wGpu = _backend.UploadHalf(wHalf.AsSpan(0, wCount), TensorShape.D1(wCount));
-                        }
-                        finally
-                        {
-                            ArrayPool<float>.Shared.Return(wBuf32);
-                            ArrayPool<Half>.Shared.Return(wHalf);
-                        }
-                        if (_gpuWeightsFp16 != null && (dtype == DType.Q5_K || dtype == DType.Q4_K))
-                            _gpuWeightsFp16[wName] = wGpu;
-                    }
-
-                    bool ownW16 = _gpuWeightsFp16 == null || !_gpuWeightsFp16.ContainsKey(wName);
-                    int xCount16 = n * cols;
-                    var xGpu16 = _backend.Upload(x.AsSpan(0, xCount16), TensorShape.D1(xCount16));
-                    var cGpu16 = _backend.Allocate(TensorShape.D1(n * rows), DType.Float32);
-                    try
-                    {
-                        _backend.Sgemm(cGpu16, xGpu16, wGpu, n, cols, rows);
-                        _backend.Download(cGpu16, result.AsSpan());
-                    }
-                    finally
-                    {
-                        _backend.Free(xGpu16);
-                        _backend.Free(cGpu16);
-                        if (ownW16) _backend.Free(wGpu);
-                    }
-                }
-                else
-                {
-                    // fp32 GPU path: dequantize weight on CPU, upload A + B, run SGEMM, download C
-                    int wCount = rows * cols;
-                    float[] wBuf = ArrayPool<float>.Shared.Rent(wCount);
-                    try
-                    {
-                        Dequantize.ToFloat32(
-                            new ReadOnlySpan<byte>((byte*)ptr, (int)byteLen),
-                            wBuf.AsSpan(0, wCount), dtype, wCount);
-
-                        var xGpu = _backend.Upload(x.AsSpan(0, n * cols), TensorShape.D1(n * cols));
-                        var wGpu = _backend.Upload(wBuf.AsSpan(0, wCount), TensorShape.D1(wCount));
-                        var cGpu = _backend.Allocate(TensorShape.D1(n * rows));
-                        try
-                        {
-                            _backend.Sgemm(cGpu, xGpu, wGpu, n, cols, rows);
-                            _backend.Download(cGpu, result.AsSpan());
-                        }
-                        finally
-                        {
-                            _backend.Free(xGpu);
-                            _backend.Free(wGpu);
-                            _backend.Free(cGpu);
-                        }
-                    }
-                    finally { ArrayPool<float>.Shared.Return(wBuf); }
-                }
-            }
-            else
-            {
-                // CPU path: the shared choice of product. Measured 2026-12-23 on this model's tensors, 1056 tokens: Q4_0 315 -> 67 ms,
-                // Q5_K 415 -> 44 ms, Q8_0 107 -> 77 ms against the int8 product used until then, and exact.
-                _quantizedCache.Linear(wName, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim);
-            }
-        }
-        else
-        {
-            // Safetensors float32 path (VAE decoder, test mocks)
-            DiffusionOps.Linear(x, _st.ReadF32(wName), null, n, inDim, outDim)
-                        .AsSpan().CopyTo(result);
-        }
+        // Measured 2026-12-23 on this model's tensors, 1056 tokens: Q4_0 315 -> 67 ms, Q5_K 415 -> 44 ms, Q8_0 107 -> 77 ms against the
+        // int8 product used until then, and exact.
+        var result = _quantizedCache.Linear(wName, x, ReadOnlySpan<float>.Empty, n, inDim, outDim);
 
         if (bName is not null)
         {
@@ -964,32 +637,8 @@ public sealed class ZImageDiT : IDisposable
         if (!_disposed)
         {
             _disposed = true;
-            _residentGpuWorkspace?.Dispose();
-            _residentGpuWeights?.Dispose();
-            if (_gpuWeights != null && _backend != null)
-            {
-                foreach (var t in _gpuWeights.Values)
-                    _backend.Free(t);
-                _gpuWeights.Clear();
-            }
-            if (_gpuWeightsBf16 != null && _backend != null)
-            {
-                foreach (var t in _gpuWeightsBf16.Values)
-                    _backend.Free(t);
-                _gpuWeightsBf16.Clear();
-            }
-            if (_gpuWeightsFp16 != null && _backend != null)
-            {
-                foreach (var t in _gpuWeightsFp16.Values)
-                    _backend.Free(t);
-                _gpuWeightsFp16.Clear();
-            }
-            if (_gpuWeightsFp8 != null && _backend != null)
-            {
-                foreach (var t in _gpuWeightsFp8.Values)
-                    _backend.Free(t);
-                _gpuWeightsFp8.Clear();
-            }
+            _mainOnGpu?.Dispose();
+            _refinerOnGpu?.Dispose();
             _cache.Clear();
             lock (_biasCache) _biasCache.Clear();
             _quantizedCache.Dispose();

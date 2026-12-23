@@ -29,14 +29,15 @@ public static class ShaderCompiler
     internal static bool BypassPrecompiled;
 
     /// <summary>
-    /// Deterministic FNV-1a 64-bit hash over the UTF-8 bytes of the source. Unlike
+    /// Deterministic FNV-1a 64-bit hash over the UTF-8 bytes of the source, without carriage returns: a raw string has the line endings its
+    /// file was checked out with, and a table keyed on one kind is missed completely by a build from the other. Unlike
     /// <see cref="string.GetHashCode()"/> (per-process randomized) this is stable across
     /// processes/builds, so the build-time precompiled table can be keyed by it.
     /// </summary>
     internal static ulong StableHash(string s)
     {
         ulong h = 14695981039346656037UL;
-        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(s)) { h ^= b; h *= 1099511628211UL; }
+        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(s)) if (b != '\r') { h ^= b; h *= 1099511628211UL; }
         return h;
     }
 
