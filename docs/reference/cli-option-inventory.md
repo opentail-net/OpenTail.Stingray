@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**305 option declarations** across 31 command files — the same count the
+**313 option declarations** across 32 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -82,6 +82,19 @@ hoc at each read site rather than in one place.
 | `--prompt <TEXT>` |  | Raw prompt to tokenize and greedy-decode (no chat template applied) |
 | `--reference-tokens <IDS>` |  | Comma-separated reference token ids (from llama.cpp or another oracle) to compare against, e.g. from `llama-server .../completion` with return_tokens:true |
 | `--tokens <N>` |  | Number of greedy tokens to generate |
+
+## AudioCommand
+
+| Option | Class | Description |
+|---|---|---|
+| `--backend <NAME>` |  |  |
+| `--duration <SECONDS>` |  |  |
+| `--encoder-dir <PATH>` |  |  |
+| `--model <PATH>` |  |  |
+| `--output <PATH>` |  |  |
+| `--prompt <TEXT>` |  |  |
+| `--seed <N>` |  |  |
+| `--steps <N>` |  |  |
 
 ## CalibrateCommand
 
