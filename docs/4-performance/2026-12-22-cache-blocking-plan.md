@@ -51,6 +51,7 @@ Only one job is timed at a time.
   - [ ] VoxCPM2: its Q8_0 language model was copied to FP32, as Higgs's was. Changed on the branch `speed-voices`, not yet run. Its second language model
     (`VoxCpm2ResidualLm`) also uses FP32 copies.
   - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25, before the faster audio stages.
-  - [ ] RVC: its own filter loops, three stages of 5 to 8 s each; 19.8 s against 8.2 s for audio.cpp (2026-09-25).
+  - [x] RVC: 9.2-9.7 s to 7.5 s, level with audio.cpp (7.7 s); it was 19.8 s in September, and shared changes since then had already halved it.
+    Its Conv1d is now the shared one, and its 3x3 is that same Conv1d with the rows laid end to end. The sound differs by at most 0.00008.
   - [ ] Whisper: one dot product per value in places. Tiny takes about twice as long as whisper.cpp, the larger ones 5 to 17% longer (2026-09).
   - [ ] Voxtral: writing is 18-19 of its 30 s, one row at a time; about 1.2 times audio.cpp's time (2026-10-02).

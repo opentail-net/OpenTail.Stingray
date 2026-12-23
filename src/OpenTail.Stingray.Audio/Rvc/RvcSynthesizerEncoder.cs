@@ -466,73 +466,8 @@ public static class RvcSynthesizerEncoder
     private static float[] Conv1dDilatedSamePad(float[] x, int inCh, int frames, float[] weight, float[] bias, int outCh, int kernel, int dilation, int padding)
         => Conv1dStride1(x, inCh, frames, weight, bias, outCh, kernel, dilation, padding);
 
-    /// <summary>Stride-1 Conv1d with zero padding `padding` on each side and output length == input length.</summary>
     private static float[] Conv1dStride1(float[] x, int inCh, int frames, float[] weight, float[]? bias, int outCh, int kernel, int dilation, int padding)
-    {
-        if (OpenTail.Stingray.Cpu.PackedSgemmF32.IsSupported && inCh * kernel >= 16 && frames >= 64)
-            return Conv1dStride1Gemm(x, inCh, frames, weight, bias, outCh, kernel, dilation, padding);
-        var output = new float[outCh * frames];
-        Parallel.For(0, outCh, oc =>
-        {
-            var o = output.AsSpan(oc * frames, frames);
-            if (bias is not null) o.Fill(bias[oc]);
-            int wBase = oc * inCh * kernel;
-            for (int ic = 0; ic < inCh; ic++)
-            {
-                var xi = new ReadOnlySpan<float>(x, ic * frames, frames);
-                for (int k = 0; k < kernel; k++)
-                {
-                    float wv = weight[wBase + ic * kernel + k];
-                    if (wv == 0f) continue;
-                    int shift = k * dilation - padding;             // out[t] reads x[t + shift]
-                    int t0 = Math.Max(0, -shift), t1 = Math.Min(frames, frames - shift);
-                    if (t0 >= t1) continue;
-                    var dst = o.Slice(t0, t1 - t0);
-                    TensorPrimitives.MultiplyAdd(xi.Slice(t0 + shift, t1 - t0), wv, dst, dst);
-                }
-            }
-        });
-        return output;
-    }
-
-    /// <summary>im2col + packed GEMM form of <see cref="Conv1dStride1"/>: for a block of output
-    /// times, patches <c>P[t, ic*K+k] = x[ic, t + k*dil - pad]</c> (zero outside), then
-    /// <c>Y = P · Wᵀ</c> with the PyTorch weight <c>[outCh, inCh*K]</c> used as-is (packed once and
-    /// cached by <see cref="DenseKernels.LinearBatchedNoBias"/>), then transposed back to [C][T].</summary>
-    private static float[] Conv1dStride1Gemm(float[] x, int inCh, int frames, float[] weight, float[]? bias, int outCh, int kernel, int dilation, int padding)
-    {
-        const int block = 2048;
-        int patch = inCh * kernel;
-        var output = new float[outCh * frames];
-        var patches = new float[block * patch];
-        var y = new float[block * outCh];
-        for (int t0 = 0; t0 < frames; t0 += block)
-        {
-            int m = Math.Min(block, frames - t0);
-            Parallel.For(0, m, r =>
-            {
-                int t = t0 + r;
-                var p = patches.AsSpan(r * patch, patch);
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int xBase = ic * frames, pBase = ic * kernel;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int it = t + k * dilation - padding;
-                        p[pBase + k] = (uint)it < (uint)frames ? x[xBase + it] : 0f;
-                    }
-                }
-            });
-            DenseKernels.LinearBatchedNoBias(patches.AsSpan(0, m * patch), weight, y.AsSpan(0, m * outCh), m, patch, outCh);
-            Parallel.For(0, outCh, oc =>
-            {
-                float b = bias is null ? 0f : bias[oc];
-                int oBase = oc * frames + t0;
-                for (int r = 0; r < m; r++) output[oBase + r] = y[r * outCh + oc] + b;
-            });
-        }
-        return output;
-    }
+        => HifiGanKernels.Conv1dPadded(x, inCh, frames, weight, bias, outCh, kernel, dilation, padding);
 
     private static float[] Conv1dStrided(float[] x, int inCh, int inLen, float[] weight, float[] bias, int outCh, int kernel, int stride, int padding)
     {

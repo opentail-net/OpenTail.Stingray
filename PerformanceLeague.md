@@ -775,7 +775,7 @@ Time-to-first-audio is the latency from prompt ingestion to the first playable c
 
 | Component | Scenario | Backend | C# wall | Ratio | Performance Check |
 |---|---|---|---:|---:|---|
-| RVC v2 (`default` voice, 40 kHz), after perf pass | `a.wav` 5.95 s → 5.94 s; convert (rmvpe 7.7 s, hubert 5.1 s, synthesizer 7.0 s) | CPU | **19.9 / 19.7 s** (was 482.6 s) | ~3.3x (C++ audio.cpp: 8.2 s, ~2.4x behind) | 2026-09-25 |
+| RVC v2 (`default` voice, 40 kHz), on the shared convolution (9.2-9.7 s just before; 19.9 s on 2026-09-25) | `a.wav` 5.95 s → 5.94 s; convert (rmvpe 1.3 s, hubert 1.4 s, synthesizer 4.8 s) | CPU | **7.5 s** (2 runs, without loading) | 1.26x (C++ audio.cpp, same evening: 7.7 s with 8 threads, 7.9-8.3 s with 16; level) | 2026-12-23 |
 | RVC (RMVPE + Hubert + synthesizer), after Horizontal Pass A | 3 real tests combined (pitch + content + synthesis) | CPU | 105.355 s combined | - | 2026-09-12 |
 
 ## Image & Video Diffusion (CPU and Vulkan iGPU)

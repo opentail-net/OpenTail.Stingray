@@ -1,3 +1,5 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Rvc;
 
@@ -216,114 +218,52 @@ public static class RvcRmvpeEncoder
         return output;
     }
 
-    /// <summary>Real "same" padding (pad=1) 3x3 conv2d, no bias unless provided. Weight real PyTorch layout [outCh, inCh, 3, 3].</summary>
+    /// <summary>
+    /// 3x3 convolution with zeros around the image; weight [outCh, inCh, 3, 3]. The rows are laid end to end with one zero between them, and
+    /// each row's upper and lower neighbours become channels beside it. That is a Conv1d over inCh * 3 channels whose weight has the same layout.
+    /// </summary>
     private static float[][,] Conv2dSamePad3x3(float[][,] x, int inCh, float[] weight, float[]? bias, int outCh)
     {
-        int height = x[0].GetLength(0), width = x[0].GetLength(1);
-        if (OpenTail.Stingray.Cpu.PackedSgemmF32.IsSupported && inCh * 9 >= 16 && height * width >= 64)
-            return Conv2dSamePad3x3Gemm(x, inCh, weight, bias, outCh, height, width);
-        var output = new float[outCh][,];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
+        int height = x[0].GetLength(0), width = x[0].GetLength(1), stride = width + 1, t = height * stride;
+        // These are tens of megabytes at the outer levels; new ones for every layer cost the next stage a noticeable garbage collection.
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        float[] rows = pool.Rent(inCh * 3 * t), output = pool.Rent(outCh * t);
+        Parallel.For(0, inCh, ic =>
         {
-            var plane = new float[height, width];
-            float b = bias is null ? 0f : bias[oc];
-            int wBase = oc * inCh * 9;
-            for (int i = 0; i < height; i++)
-            {
-                for (int j = 0; j < width; j++)
-                {
-                    float sum = b;
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        int wIcBase = wBase + ic * 9;
-                        for (int kh = 0; kh < 3; kh++)
-                        {
-                            int ih = i - 1 + kh;
-                            if ((uint)ih >= (uint)height) continue;
-                            for (int kw = 0; kw < 3; kw++)
-                            {
-                                int iw = j - 1 + kw;
-                                if ((uint)iw >= (uint)width) continue;
-                                sum += weight[wIcBase + kh * 3 + kw] * x[ic][ih, iw];
-                            }
-                        }
-                    }
-                    plane[i, j] = sum;
-                }
-            }
-            output[oc] = plane;
+            rows.AsSpan(ic * 3 * t, 3 * t).Clear();
+            for (int kh = 0; kh < 3; kh++)
+                for (int i = Math.Max(0, 1 - kh); i < Math.Min(height, height + 1 - kh); i++)
+                    Row(x[ic], i - 1 + kh).CopyTo(rows.AsSpan((ic * 3 + kh) * t + i * stride));
         });
-        return output;
-    }
-
-    /// <summary>im2col + packed GEMM form of the 3x3 same-pad conv: per block of pixels, patches
-    /// <c>P[p, ic*9 + kh*3 + kw]</c> (zero outside), <c>Y = P · Wᵀ</c> with the PyTorch weight
-    /// <c>[outCh, inCh*9]</c> as-is (packed once, cached by DenseKernels), scattered back to planes.
-    /// Same math as the scalar loop, summation order aside (2026-09-25 perf pass).</summary>
-    private static float[][,] Conv2dSamePad3x3Gemm(float[][,] x, int inCh, float[] weight, float[]? bias, int outCh, int height, int width)
-    {
-        const int block = 2048;
-        int patch = inCh * 9, pixels = height * width;
-        var output = new float[outCh][,];
-        for (int oc = 0; oc < outCh; oc++) output[oc] = new float[height, width];
-        var patches = new float[Math.Min(block, pixels) * patch];
-        var y = new float[Math.Min(block, pixels) * outCh];
-        for (int p0 = 0; p0 < pixels; p0 += block)
-        {
-            int m = Math.Min(block, pixels - p0);
-            System.Threading.Tasks.Parallel.For(0, m, r =>
-            {
-                int i = (p0 + r) / width, j = (p0 + r) % width;
-                var pr = patches.AsSpan(r * patch, patch);
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    var xi = x[ic];
-                    int b = ic * 9;
-                    for (int kh = 0; kh < 3; kh++)
-                    {
-                        int ih = i - 1 + kh;
-                        for (int kw = 0; kw < 3; kw++)
-                        {
-                            int iw = j - 1 + kw;
-                            pr[b + kh * 3 + kw] = (uint)ih < (uint)height && (uint)iw < (uint)width ? xi[ih, iw] : 0f;
-                        }
-                    }
-                }
-            });
-            OpenTail.Stingray.Audio.Primitives.DenseKernels.LinearBatchedNoBias(patches.AsSpan(0, m * patch), weight, y.AsSpan(0, m * outCh), m, patch, outCh);
-            System.Threading.Tasks.Parallel.For(0, outCh, oc =>
-            {
-                var plane = output[oc];
-                float bv = bias is null ? 0f : bias[oc];
-                for (int r = 0; r < m; r++)
-                {
-                    int p = p0 + r;
-                    plane[p / width, p % width] = y[r * outCh + oc] + bv;
-                }
-            });
-        }
-        return output;
+        HifiGanKernels.Conv1dDilated(rows, inCh * 3, t, weight, bias, outCh, kernel: 3, dilation: 1, output);
+        var planes = Planes(output, outCh, height, width, stride);
+        pool.Return(rows);
+        pool.Return(output);
+        return planes;
     }
 
     private static float[][,] Conv2d1x1(float[][,] x, int inCh, float[] weight, float[] bias, int outCh)
     {
-        int height = x[0].GetLength(0), width = x[0].GetLength(1);
-        var output = new float[outCh][,];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
+        int height = x[0].GetLength(0), width = x[0].GetLength(1), t = height * width;
+        var pixels = new float[inCh * t];
+        Parallel.For(0, inCh, ic => Flat(x[ic]).CopyTo(pixels.AsSpan(ic * t)));
+        return Planes(HifiGanKernels.Conv1dSamePad(pixels, inCh, t, weight, bias, outCh, kernel: 1), outCh, height, width, width);
+    }
+
+    private static Span<float> Flat(float[,] plane) => System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref plane[0, 0], plane.Length);
+
+    private static Span<float> Row(float[,] plane, int row) => Flat(plane).Slice(row * plane.GetLength(1), plane.GetLength(1));
+
+    private static float[][,] Planes(float[] data, int channels, int height, int width, int stride)
+    {
+        var planes = new float[channels][,];
+        Parallel.For(0, channels, c =>
         {
             var plane = new float[height, width];
-            int wBase = oc * inCh;
-            for (int i = 0; i < height; i++)
-                for (int j = 0; j < width; j++)
-                {
-                    float sum = bias[oc];
-                    for (int ic = 0; ic < inCh; ic++)
-                        sum += weight[wBase + ic] * x[ic][i, j];
-                    plane[i, j] = sum;
-                }
-            output[oc] = plane;
+            for (int i = 0; i < height; i++) data.AsSpan(c * height * stride + i * stride, width).CopyTo(Row(plane, i));
+            planes[c] = plane;
         });
-        return output;
+        return planes;
     }
 
     private static float[][,] AvgPool2x2(float[][,] x, int channels)
@@ -356,39 +296,53 @@ public static class RvcRmvpeEncoder
         int outH = height * 2, outW = width * 2;
         if (weight.Length != inCh * outCh * k * k)
             throw new ArgumentException($"RMVPE ConvTranspose2d weight has {weight.Length} elements, expected [{inCh},{outCh},3,3].");
-        var output = new float[outCh][,];
-        for (int oc = 0; oc < outCh; oc++) output[oc] = new float[outH, outW];
-
-        Parallel.For(0, outCh, oc =>
+        // One product gives each input pixel its 3x3 patch in every output channel; the patches are then added into place.
+        int cols = outCh * k * k, pixels = height * width;
+        var byOutput = s_upsampleWeights.GetValue(weight, w =>
         {
-            var o = output[oc];
+            var turned = new float[w.Length];
+            for (int ic = 0; ic < inCh; ic++)
+                for (int col = 0; col < cols; col++) turned[col * inCh + ic] = w[ic * cols + col];
+            return turned;
+        });
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        float[] byPixel = pool.Rent(pixels * inCh), patches = pool.Rent(pixels * cols);
+        Parallel.For(0, height, i =>
+        {
             for (int ic = 0; ic < inCh; ic++)
             {
-                var xi = x[ic];
-                int wBase = (ic * outCh + oc) * k * k;
-                for (int i = 0; i < height; i++)
-                {
-                    for (int j = 0; j < width; j++)
-                    {
-                        float v = xi[i, j];
-                        if (v == 0f) continue;
-                        for (int kh = 0; kh < k; kh++)
-                        {
-                            int oh = 2 * i + kh - 1;
-                            if ((uint)oh >= (uint)outH) continue;
-                            for (int kw = 0; kw < k; kw++)
-                            {
-                                int ow = 2 * j + kw - 1;
-                                if ((uint)ow >= (uint)outW) continue;
-                                o[oh, ow] += v * weight[wBase + kh * k + kw];
-                            }
-                        }
-                    }
-                }
+                var row = Row(x[ic], i);
+                for (int j = 0; j < width; j++) byPixel[(i * width + j) * inCh + ic] = row[j];
             }
         });
+        DenseKernels.LinearBatchedNoBias(byPixel, byOutput, patches, pixels, inCh, cols);
+
+        var output = new float[outCh][,];
+        Parallel.For(0, outCh, oc =>
+        {
+            var o = new float[outH, outW];
+            for (int i = 0; i < height; i++)
+                for (int kh = 0; kh < k; kh++)
+                {
+                    int oh = 2 * i + kh - 1;
+                    if ((uint)oh >= (uint)outH) continue;
+                    var row = Row(o, oh);
+                    for (int j = 0; j < width; j++)
+                    {
+                        int from = (i * width + j) * cols + (oc * k + kh) * k, at = 2 * j - 1;
+                        if (at >= 0) row[at] += patches[from];
+                        row[at + 1] += patches[from + 1];
+                        row[at + 2] += patches[from + 2]; // at most 2 * width - 1
+                    }
+                }
+            output[oc] = o;
+        });
+        pool.Return(byPixel);
+        pool.Return(patches);
         return output;
     }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<float[], float[]> s_upsampleWeights = new();
 
     private static float[][,] ConcatChannels(float[][,] a, int aChannels, float[][,] b, int bChannels)
     {
@@ -400,33 +354,27 @@ public static class RvcRmvpeEncoder
 
     private static float[][,] BatchNorm2d(float[][,] x, RvcBatchNorm2d bn, float eps = 1e-5f)
     {
-        int channels = x.Length;
         int height = x[0].GetLength(0), width = x[0].GetLength(1);
-        var output = new float[channels][,];
-        for (int c = 0; c < channels; c++)
+        var output = new float[x.Length][,];
+        Parallel.For(0, x.Length, c =>
         {
             var plane = new float[height, width];
             float invStd = 1f / MathF.Sqrt(bn.RunningVar[c] + eps);
             float scale = bn.Weight[c] * invStd;
             float shift = bn.Bias[c] - bn.RunningMean[c] * scale;
-            for (int i = 0; i < height; i++)
-                for (int j = 0; j < width; j++)
-                    plane[i, j] = x[c][i, j] * scale + shift;
+            var values = Flat(plane);
+            TensorPrimitives.Multiply(Flat(x[c]), scale, values);
+            TensorPrimitives.Add(values, shift, values);
             output[c] = plane;
-        }
+        });
         return output;
     }
 
-    private static void ReluInPlace(float[][,] x)
+    private static void ReluInPlace(float[][,] x) => Parallel.ForEach(x, plane =>
     {
-        foreach (var plane in x)
-        {
-            int h = plane.GetLength(0), w = plane.GetLength(1);
-            for (int i = 0; i < h; i++)
-                for (int j = 0; j < w; j++)
-                    if (plane[i, j] < 0f) plane[i, j] = 0f;
-        }
-    }
+        var values = Flat(plane);
+        TensorPrimitives.Max(values, 0f, values);
+    });
 
     /// <summary>Real, manually-unrolled PyTorch GRU cell (matching the reference exactly, not a black-box RNN op): standard r/z/n gate equations, run forward or in reverse time order.</summary>
     private static (float[][] Sequence, float[] FinalHidden) GruUnroll(float[][] input, RvcGruWeights gw, bool reverse)
