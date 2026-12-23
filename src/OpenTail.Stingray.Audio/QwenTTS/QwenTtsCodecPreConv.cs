@@ -54,41 +54,11 @@ public sealed class QwenTtsCodecPreConvWeights
 public static class QwenTtsCodecPreConv
 {
     /// <summary>Real causal Conv1d: input[T][512] -&gt; output[T][1024], left-zero-pad by (kernel-1)=2, pre-transposed [out,kernel,in].</summary>
-    public static unsafe float[][] Forward(QwenTtsCodecPreConvWeights w, float[][] input)
+    public static float[][] Forward(QwenTtsCodecPreConvWeights w, float[][] input)
     {
-        int t = input.Length;
         int inCh = QwenTtsCodecPreConvWeights.InChannels;
         int outCh = QwenTtsCodecPreConvWeights.OutChannels;
         int kernel = QwenTtsCodecPreConvWeights.Kernel;
-        int padLeft = kernel - 1;
-        int rowLen = kernel * inCh;
-
-        var output = new float[t][];
-        fixed (float* wPtr = w.WeightT)
-        {
-            float* wLocal = wPtr;
-            Parallel.For(0, t, ti =>
-            {
-                var row = new float[outCh];
-                for (int oc = 0; oc < outCh; oc++)
-                {
-                    float sum = w.Bias[oc];
-                    float* wOcBase = wLocal + oc * rowLen;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int srcT = ti - padLeft + k;
-                        if (srcT < 0) continue;
-                        var srcRow = input[srcT];
-                        fixed (float* srcPtr = srcRow)
-                        {
-                            sum += SimdKernels.DotF32(srcPtr, wOcBase + k * inCh, inCh);
-                        }
-                    }
-                    row[oc] = sum;
-                }
-                output[ti] = row;
-            });
-        }
-        return output;
+        return QwenTtsCodecConv.Causal(input, w.WeightT, w.Bias, inCh, outCh, kernel, dilation: 1);
     }
 }

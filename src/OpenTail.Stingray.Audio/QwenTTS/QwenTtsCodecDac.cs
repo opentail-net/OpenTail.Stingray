@@ -57,7 +57,7 @@ public static class QwenTtsCodecDac
         for (int t = 0; t < x.Length; t++)
         {
             var row = new float[ch];
-            for (int c = 0; c < ch; c++) row[c] = x[t][c] + y[t][c];
+            System.Numerics.Tensors.TensorPrimitives.Add(x[t].AsSpan(0, ch), y[t].AsSpan(0, ch), row);
             output[t] = row;
         }
         return output;
@@ -77,105 +77,21 @@ public static class QwenTtsCodecDac
         }
 
         var output = new float[t][];
-        for (int ti = 0; ti < t; ti++)
-        {
-            var src = x[ti];
-            var row = new float[ch];
-            for (int c = 0; c < ch; c++)
-            {
-                float s = MathF.Sin(alphaExp[c] * src[c]);
-                row[c] = src[c] + (1f / (betaExp[c] + 1e-9f)) * s * s;
-            }
-            output[ti] = row;
-        }
-        return output;
-    }
-
-    /// <summary>
-    /// Real causal Conv1d: left-zero-pad by (kernel-1)*dilation. Weight layout [out,kernel,in] flat row-major (pre-transposed).
-    /// </summary>
-    private static unsafe float[][] CausalConv1d(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int dilation)
-    {
-        int t = input.Length;
-        int padLeft = (kernel - 1) * dilation;
-        int rowLen = kernel * inCh;
-
-        var col = new float[t * rowLen]; // [ti][k][ic]
         Parallel.For(0, t, ti =>
         {
-            int rowBase = ti * rowLen;
-            for (int k = 0; k < kernel; k++)
-            {
-                int srcT = ti - padLeft + k * dilation;
-                if (srcT < 0) continue;
-                Array.Copy(input[srcT], 0, col, rowBase + k * inCh, inCh);
-            }
+            var row = new float[ch];
+            System.Numerics.Tensors.TensorPrimitives.Multiply(x[ti].AsSpan(0, ch), alphaExp, row);
+            System.Numerics.Tensors.TensorPrimitives.Sin(row, row);
+            System.Numerics.Tensors.TensorPrimitives.Multiply(row, row, row);
+            for (int c = 0; c < ch; c++) row[c] = x[ti][c] + (1f / (betaExp[c] + 1e-9f)) * row[c];
+            output[ti] = row;
         });
-
-        var output = new float[t][];
-        for (int ti = 0; ti < t; ti++) output[ti] = new float[outCh];
-        fixed (float* colPtr = col, weightPtr = weightT)
-        {
-            var colLocal = colPtr;
-            var weightLocal = weightPtr;
-            Parallel.For(0, outCh, oc =>
-            {
-                float b = bias[oc];
-                float* wOc = weightLocal + oc * rowLen;
-                for (int ti = 0; ti < t; ti++)
-                    output[ti][oc] = b + SimdKernels.DotF32(wOc, colLocal + ti * rowLen, rowLen);
-            });
-        }
         return output;
     }
 
-    /// <summary>Real causal ConvTranspose1d: kernel=2*rate, stride=rate, crop=kernel-stride=rate (real DAC convention). Weight layout [in,kernel,out] (pre-transposed).</summary>
-    private static unsafe float[][] CausalConvTranspose1d(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int stride)
-    {
-        int t = input.Length;
-        int fullT = (t - 1) * stride + kernel;
-        int crop = kernel - stride;
+    private static float[][] CausalConv1d(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int dilation) =>
+        QwenTtsCodecConv.Causal(input, weightT, bias, inCh, outCh, kernel, dilation);
 
-        var full = new float[fullT][];
-        for (int i = 0; i < fullT; i++) full[i] = (float[])bias.Clone();
-
-        fixed (float* wPtr = weightT)
-        {
-            for (int ti = 0; ti < t; ti++)
-            {
-                var src = input[ti];
-                int outStart = ti * stride;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    float v = src[ic];
-                    if (v == 0f) continue;
-                    int wtIcBase = ic * kernel * outCh;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        var dstRow = full[outStart + k];
-                        float* wSlice = wPtr + wtIcBase + k * outCh;
-                        fixed (float* dstPtr = dstRow)
-                        {
-                            int i = 0;
-                            int vecSize = System.Numerics.Vector<float>.Count;
-                            var vAlpha = new System.Numerics.Vector<float>(v);
-                            for (; i <= outCh - vecSize; i += vecSize)
-                            {
-                                var vd = new System.Numerics.Vector<float>(new ReadOnlySpan<float>(dstPtr + i, vecSize));
-                                var vs = new System.Numerics.Vector<float>(new ReadOnlySpan<float>(wSlice + i, vecSize));
-                                var vr = vd + vs * vAlpha;
-                                vr.CopyTo(new Span<float>(dstPtr + i, vecSize));
-                            }
-                            for (; i < outCh; i++) dstPtr[i] += wSlice[i] * v;
-                        }
-                    }
-                }
-            }
-        }
-
-        int outT = fullT - crop;
-        var output = new float[outT][];
-        Array.Copy(full, output, outT);
-        return output;
-    }
+    private static float[][] CausalConvTranspose1d(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int stride) =>
+        QwenTtsCodecConv.Transposed(input, weightT, bias, inCh, outCh, kernel, stride);
 }
