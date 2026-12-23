@@ -18,7 +18,7 @@ namespace OpenTail.Stingray.Core;
 public sealed class SafetensorsLoader : IWeightLoader
 {
     // One entry per tensor, points to its shard
-    private sealed record TensorInfo(string Dtype, int[] Shape, long Start, long End, int ShardIndex)
+    private sealed record TensorInfo(string Dtype, int[] Shape, long Start, long End, int ShardIndex, byte[]? Packing = null)
     {
         public long ElementCount
         {
@@ -51,7 +51,7 @@ public sealed class SafetensorsLoader : IWeightLoader
         _maps    = new MemoryMappedFile?[shards.Count];
         _views   = new MemoryMappedViewAccessor?[shards.Count];
         _mapBases = new nint[shards.Count];
-        _hasPacked = tensors.Keys.Any(name => name.EndsWith(PackedMatrix.Marker, StringComparison.Ordinal));
+        _hasPacked = tensors.Any(t => t.Value.Packing is not null || t.Key.EndsWith(PackedMatrix.Marker, StringComparison.Ordinal));
     }
 
     private bool TryGetPacked(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PackedMatrix? packed)
@@ -59,8 +59,8 @@ public sealed class SafetensorsLoader : IWeightLoader
         packed = null;
         if (!_hasPacked || !name.EndsWith(".weight", StringComparison.Ordinal) || !_tensors.TryGetValue(name, out var info)) return false;
         string marker = name[..^".weight".Length] + PackedMatrix.Marker;
-        if (!_tensors.ContainsKey(marker)) return false;
-        packed = _packed.GetOrAdd(name, _ => PackedMatrix.Parse(name, ReadRaw(marker, out string _), info.Dtype, info.Shape));
+        if (info.Packing is null && !_tensors.ContainsKey(marker)) return false;
+        packed = _packed.GetOrAdd(name, _ => PackedMatrix.Parse(name, info.Packing ?? ReadRaw(marker, out string _), info.Dtype, info.Shape));
         return true;
     }
 
@@ -70,7 +70,11 @@ public sealed class SafetensorsLoader : IWeightLoader
     private bool IsCompanion(string name)
     {
         foreach (string ending in PackedMatrix.Companions)
-            if (name.EndsWith(ending, StringComparison.Ordinal) && _tensors.ContainsKey(name[..^ending.Length] + PackedMatrix.Marker)) return true;
+        {
+            if (!name.EndsWith(ending, StringComparison.Ordinal)) continue;
+            string module = name[..^ending.Length];
+            if (_tensors.ContainsKey(module + PackedMatrix.Marker) || _tensors.TryGetValue(module + ".weight", out var weight) && weight.Packing is not null) return true;
+        }
         return false;
     }
 
@@ -477,6 +481,9 @@ public sealed class SafetensorsLoader : IWeightLoader
                     throw new InvalidDataException($"Safetensors header contains duplicate tensor '{prop.Name}'.");
                 ranges.Add((start, end, prop.Name));
             }
+
+            foreach (var (module, settings) in PackedMatrix.FromHeader(doc.RootElement))
+                if (tensors.TryGetValue(module + ".weight", out var weight)) tensors[module + ".weight"] = weight with { Packing = settings };
 
             long priorEnd = 0;
             foreach (var range in ranges.OrderBy(x => x.Start))

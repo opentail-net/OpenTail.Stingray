@@ -32,7 +32,10 @@ int8 convrot 0.99992 and 0.99996, W4A8 0.99731 and 0.99739, NVFP4 0.99540 and 0.
   Found on the way: `MatMulBatched` with `floatActivations` still rounded its inputs to 8 bits for Q2_K, Q3_K, Q6_K and Q8_0 weights, below 32 rows
   (Q2_K and Q3_K: 128). Only the picture models ask for it (SD 3.5, Krea-2, Qwen-Image 2.1 on the processor, and the T5, UMT5 and Klein text readers). Now exact;
   it costs about 5 ms for a matrix of 4096x4096 (one busy PC). No picture has been compared before and after.
-- [ ] 6. A first picture from a real file of a model we already run, beside its GGUF picture. The names inside Comfy-Org's files must be compared with the ones our model reads.
+- [x] 5a. The packing named in the file's header (`__metadata__`, `_quantization_metadata`) instead of beside each weight. Comfy-Org's NVFP4 file of Z-Image Turbo
+  has only this form. Four more tests in `PackedSafetensorsTests` (17 in all).
+- [ ] 6. The first real picture from a packed file: Z-Image Turbo from `Comfy-Org/z_image_turbo`, NVFP4 (4.5 GB) and int8 (6.2 GB), against its bf16 file (12.3 GB) and
+  our Q4_0 (3.7 GB). The files are being downloaded.
 - [ ] 7. Graphics chip: these weights go up at half precision (16 bits) today. Keeping them at 8 or 4 bits there needs a product that rotates the input; worth it only if step 6 shows a file worth using. GGUF Q4_K_M already stays small on the chip.
 - [ ] 8. Chat models: `SafetensorsTensorSource` refuses these packings by name. Not planned; GGUF covers them.
 

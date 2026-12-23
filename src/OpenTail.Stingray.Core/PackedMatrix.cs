@@ -4,7 +4,7 @@ namespace OpenTail.Stingray.Core;
 
 /// <summary>
 /// A weight that ComfyUI's tools packed inside a safetensors file. The tensor "module.comfy_quant" beside "module.weight" names the method in JSON,
-/// and further tensors beside it hold the scales. Reading gives the weights as they were before packing, so that a model needs to know nothing of it.
+/// or the file's header does for all of them (<see cref="FromHeader"/>), and further tensors beside it hold the scales. Reading gives the weights as they were before packing, so that a model needs to know nothing of it.
 /// Layouts after comfy-kitchen (Apache-2.0) and stable-diffusion.cpp (MIT).
 /// </summary>
 /// <param name="Shape">The shape of the weight itself: two 4-bit numbers share a byte of the file.</param>
@@ -21,6 +21,22 @@ internal sealed record PackedMatrix(string Format, int[] Shape, int RotationGrou
 
     private int Rows => Shape[0];
     private int Cols => Shape.Skip(1).Aggregate(1, (a, b) => checked(a * b));
+
+    /// <summary>The settings that a file keeps in its header instead of beside each weight: by module, as the same JSON.</summary>
+    public static IEnumerable<(string Module, byte[] Settings)> FromHeader(JsonElement header)
+    {
+        if (!header.TryGetProperty("__metadata__", out var metadata) || metadata.ValueKind != JsonValueKind.Object
+            || !metadata.TryGetProperty("_quantization_metadata", out var text)) return [];
+        try
+        {
+            using var json = JsonDocument.Parse(text.GetString() ?? "");
+            return [.. json.RootElement.GetProperty("layers").EnumerateObject().Select(layer => (layer.Name, Encoding.UTF8.GetBytes(layer.Value.GetRawText())))];
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new InvalidDataException("The packing settings in the safetensors header cannot be read.", ex);
+        }
+    }
 
     /// <summary>Reads the settings of a weight that is stored as <paramref name="type"/> with the shape <paramref name="stored"/>.</summary>
     public static PackedMatrix Parse(string name, byte[] settings, string type, int[] stored)

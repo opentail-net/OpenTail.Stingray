@@ -129,6 +129,27 @@ public sealed class PackedSafetensorsTests
     }
 
     [Fact]
+    public void SettingsInTheHeader_CountLikeThoseBesideTheWeight()
+    {
+        (string, string, int[], byte[])[] tensors = [("m.weight", "I8", [1, 256], [.. Enumerable.Range(0, 256).Select(i => (byte)i)]), ("m.weight_scale", "F32", [1, 1], Bytes([0.5f])),
+            ("m.input_scale", "F32", [], Bytes([7])), ("other.weight", "F32", [1], Bytes([2])), ("other.weight_scale", "F32", [1], Bytes([2]))];
+        using var beside = new PackedFile(Rotated, tensors);
+        using var header = new PackedFile("""{"format_version": "1.0", "layers": {"m": """ + Rotated + """, "absent": {"format": "nvfp4"}}}""", inHeader: true, tensors);
+
+        Assert.Equal(["m.weight", "other.weight", "other.weight_scale"], header.Loader.TensorNames.Order(StringComparer.Ordinal));
+        Assert.True(header.Loader.IsPacked("m.weight"));
+        Assert.False(header.Loader.IsPacked("other.weight"));
+        Assert.Equal(beside.Loader.ReadF32("m.weight"), header.Loader.ReadF32("m.weight"));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{}")]
+    [InlineData("""{"layers": 3}""")]
+    public void BrokenSettingsInTheHeader_AreRefused(string settings) =>
+        Assert.Throws<InvalidDataException>(() => new PackedFile(settings, inHeader: true, ("m.weight", "F32", [1], Bytes([1]))));
+
+    [Fact]
     public void AnUnknownPacking_IsNamedAndNotRead()
     {
         using var file = new PackedFile("""{"format": "future_w2"}""", ("m.weight", "U8", [1, 4], new byte[4]));
@@ -195,19 +216,28 @@ public sealed class PackedSafetensorsTests
 
         public SafetensorsLoader Loader { get; }
 
-        public PackedFile(string settings, params (string Name, string Type, int[] Shape, byte[] Data)[] tensors)
+        public PackedFile(string settings, params (string Name, string Type, int[] Shape, byte[] Data)[] tensors) : this(settings, inHeader: false, tensors) { }
+
+        public PackedFile(string settings, bool inHeader, params (string Name, string Type, int[] Shape, byte[] Data)[] tensors)
         {
             byte[] config = Encoding.UTF8.GetBytes(settings);
             var entries = new List<string>();
             var data = new List<byte>();
-            foreach (var (name, type, shape, bytes) in tensors.Append(("m.comfy_quant", "U8", [config.Length], config)))
+            if (inHeader) entries.Add($"\"__metadata__\":{{\"_quantization_metadata\":\"{System.Text.Json.JsonEncodedText.Encode(settings)}\"}}");
+            else tensors = [.. tensors, ("m.comfy_quant", "U8", [config.Length], config)];
+            foreach (var (name, type, shape, bytes) in tensors)
             {
                 entries.Add($"\"{name}\":{{\"dtype\":\"{type}\",\"shape\":[{string.Join(',', shape)}],\"data_offsets\":[{data.Count},{data.Count + bytes.Length}]}}");
                 data.AddRange(bytes);
             }
             byte[] header = Encoding.UTF8.GetBytes($"{{{string.Join(',', entries)}}}");
             File.WriteAllBytes(_path, [.. BitConverter.GetBytes((long)header.Length), .. header, .. data]);
-            Loader = SafetensorsLoader.Open(_path);
+            try { Loader = SafetensorsLoader.Open(_path); }
+            catch
+            {
+                File.Delete(_path);
+                throw;
+            }
         }
 
         public void Dispose()
