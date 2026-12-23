@@ -201,7 +201,7 @@ public static class MimiCodecDecoder
             Parallel.For(0, frames, t =>
             {
                 var h1 = DenseKernels.LinearNoBias(ffnNormed[t], layer.Linear1Weight, hidden, intermediate);
-                GeluErfInPlace(h1);
+                Cpu.ErfGelu.InPlace(h1);
                 var h2 = DenseKernels.LinearNoBias(h1, layer.Linear2Weight, intermediate, hidden);
                 TensorPrimitives.Multiply((ReadOnlySpan<float>)h2, layer.LayerScale2, h2);
                 TensorPrimitives.Add((ReadOnlySpan<float>)x[t], h2, x[t]);
@@ -425,25 +425,5 @@ public static class MimiCodecDecoder
                 row[t] = v > 0f ? v : MathF.Exp(v) - 1f;
             }
         });
-    }
-
-    internal static void GeluErfInPlace(float[] x)
-    {
-        for (int i = 0; i < x.Length; i++)
-        {
-            float v = x[i];
-            x[i] = 0.5f * v * (1f + Erf(v * 0.70710678f));
-        }
-    }
-
-    private static float Erf(float x)
-    {
-        // Abramowitz-Stegun approximation, same formula used elsewhere in this codebase for exact-erf GELU.
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float t = 1f / (1f + p * x);
-        float y = 1f - ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
     }
 }

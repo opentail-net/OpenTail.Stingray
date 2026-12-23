@@ -129,32 +129,9 @@ public static class ParlerDecoder
     private static float[] SelfAttentionStep(float[] xNormed, ParlerDecoderLayerWeights lw, ParlerDecoderKvCache cache, int layerIdx)
     {
         int dim = ParlerDecoderWeights.HiddenDim;
-        int heads = ParlerDecoderWeights.NumHeads;
-
-        var qNew = LinearQ8_0(xNormed, lw.SelfAttnQWeight, dim, dim);
-        var kNew = LinearQ8_0(xNormed, lw.SelfAttnKWeight, dim, dim);
-        var vNew = LinearQ8_0(xNormed, lw.SelfAttnVWeight, dim, dim);
-
-        cache.SelfK[layerIdx].Add(kNew);
-        cache.SelfV[layerIdx].Add(vNew);
-        var kCache = cache.SelfK[layerIdx];
-        var vCache = cache.SelfV[layerIdx];
-        int t = kCache.Count;
-
-        var context = new float[dim];
-        float scale = 1f / MathF.Sqrt(HeadDim);
-        Span<float> scores = t <= 1024 ? stackalloc float[t] : new float[t];
-        for (int h = 0; h < heads; h++)
-        {
-            int off = h * HeadDim;
-            for (int j = 0; j < t; j++) scores[j] = Dot(qNew, kCache[j], off, HeadDim) * scale;
-            SoftmaxInPlace(scores);
-
-            var ctxSpan = context.AsSpan(off, HeadDim);
-            for (int j = 0; j < t; j++)
-                TensorPrimitives.MultiplyAdd(vCache[j].AsSpan(off, HeadDim), scores[j], ctxSpan, ctxSpan);
-        }
-
+        var q = LinearQ8_0(xNormed, lw.SelfAttnQWeight, dim, dim);
+        cache.Self[layerIdx].Append(LinearQ8_0(xNormed, lw.SelfAttnKWeight, dim, dim), LinearQ8_0(xNormed, lw.SelfAttnVWeight, dim, dim));
+        var context = cache.Self[layerIdx].Attend(q);
         return LinearQ8_0(context, lw.SelfAttnOutWeight, dim, dim);
     }
 
@@ -162,47 +139,22 @@ public static class ParlerDecoder
     private static float[] CrossAttentionStep(float[] xNormed, float[][] encoderHidden, ParlerDecoderLayerWeights lw, ParlerDecoderKvCache cache, int layerIdx)
     {
         int dim = ParlerDecoderWeights.HiddenDim;
-        int heads = ParlerDecoderWeights.NumHeads;
-        int tk = encoderHidden.Length;
-
-        var q = LinearQ8_0(xNormed, lw.CrossAttnQWeight, dim, dim);
-
-        if (cache.CrossK[layerIdx] is null)
+        var cross = cache.Cross[layerIdx];
+        if (cross is null)
         {
-            var kCross = new float[tk][];
-            var vCross = new float[tk][];
-            for (int j = 0; j < tk; j++)
-            {
-                kCross[j] = LinearQ8_0(encoderHidden[j], lw.CrossAttnKWeight, dim, dim);
-                vCross[j] = LinearQ8_0(encoderHidden[j], lw.CrossAttnVWeight, dim, dim);
-            }
-            cache.CrossK[layerIdx] = kCross;
-            cache.CrossV[layerIdx] = vCross;
+            cross = new HeadKvCache(ParlerDecoderWeights.NumHeads, HeadDim, encoderHidden.Length);
+            foreach (var row in encoderHidden)
+                cross.Append(LinearQ8_0(row, lw.CrossAttnKWeight, dim, dim), LinearQ8_0(row, lw.CrossAttnVWeight, dim, dim));
+            cache.Cross[layerIdx] = cross;
         }
-        var k = cache.CrossK[layerIdx]!;
-        var v = cache.CrossV[layerIdx]!;
-
-        var context = new float[dim];
-        float scale = 1f / MathF.Sqrt(HeadDim);
-        Span<float> scoresCross = tk <= 1024 ? stackalloc float[tk] : new float[tk];
-        for (int h = 0; h < heads; h++)
-        {
-            int off = h * HeadDim;
-            for (int j = 0; j < tk; j++) scoresCross[j] = Dot(q, k[j], off, HeadDim) * scale;
-            SoftmaxInPlace(scoresCross);
-
-            var ctxSpan = context.AsSpan(off, HeadDim);
-            for (int j = 0; j < tk; j++)
-                TensorPrimitives.MultiplyAdd(v[j].AsSpan(off, HeadDim), scoresCross[j], ctxSpan, ctxSpan);
-        }
-
+        var context = cross.Attend(LinearQ8_0(xNormed, lw.CrossAttnQWeight, dim, dim));
         return LinearQ8_0(context, lw.CrossAttnOutWeight, dim, dim);
     }
 
     private static float[] FfnStep(float[] x, ParlerDecoderLayerWeights lw)
     {
         var h = LinearQ8_0(x, lw.Fc1Weight, ParlerDecoderWeights.HiddenDim, ParlerDecoderWeights.FfnDim);
-        for (int d = 0; d < h.Length; d++) h[d] = Gelu(h[d]);
+        Cpu.ErfGelu.InPlace(h);
         return LinearQ8_0(h, lw.Fc2Weight, ParlerDecoderWeights.FfnDim, ParlerDecoderWeights.HiddenDim);
     }
 
@@ -377,7 +329,7 @@ public static class ParlerDecoder
         {
             var h = LinearQ8_0(x[i], lw.Fc1Weight, ParlerDecoderWeights.HiddenDim, ParlerDecoderWeights.FfnDim);
             if (diagnoseFiniteStages) EnsureFinite(h, "FFN fc1", layerIndex, i);
-            for (int d = 0; d < h.Length; d++) h[d] = Gelu(h[d]);
+            Cpu.ErfGelu.InPlace(h);
             if (diagnoseFiniteStages) EnsureFinite(h, "FFN GELU", layerIndex, i);
             output[i] = LinearQ8_0(h, lw.Fc2Weight, ParlerDecoderWeights.FfnDim, ParlerDecoderWeights.HiddenDim);
             if (diagnoseFiniteStages) EnsureFinite(output[i], "FFN fc2", layerIndex, i);
@@ -408,20 +360,6 @@ public static class ParlerDecoder
             throw new InvalidOperationException(
                 $"Parler non-finite value at layer {layerIndex}, stage {stage}, token {token}, index {i}: {values[i]}");
         }
-    }
-
-    /// <summary>Real (exact, erf-based) GELU -- HF's default "gelu" activation, NOT the tanh approximation ("gelu_new") T5 uses.</summary>
-    private static float Gelu(float x) => 0.5f * x * (1f + Erf(x / 1.4142135f));
-
-    private static float Erf(float x)
-    {
-        // Abramowitz-Stegun 7.1.26 approximation, max error ~1.5e-7 -- sufficient for F32 activations.
-        float sign = MathF.Sign(x);
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float tt = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * tt + a4) * tt) + a3) * tt + a2) * tt + a1) * tt * MathF.Exp(-x * x);
-        return sign * y;
     }
 
     private static float Dot(float[] a, float[] b, int offset, int len) =>

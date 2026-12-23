@@ -92,8 +92,7 @@ public sealed class DiaNetwork
     public sealed class CrossCache
     {
         public required int Length;
-        public required float[][][] K;   // [layer][branch] -> [Length, 2048]
-        public required float[][][] V;
+        internal HeadKvCache[][] Layers = [];   // [layer][branch], Length positions each
     }
 
     /// <summary>Self-attention KV caches and the cross cache for one generation.</summary>
@@ -101,8 +100,7 @@ public sealed class DiaNetwork
     {
         public required int Capacity;
         public required CrossCache Cross;
-        public required float[][][] SelfK;   // [layer][branch] -> [Capacity, 512]
-        public required float[][][] SelfV;
+        internal HeadKvCache[][] Self = [];   // [layer][branch]
     }
 
     /// <summary>
@@ -196,34 +194,30 @@ public sealed class DiaNetwork
     /// <summary>Precomputes the cross-attention keys and values for both branches. <paramref name="encoded"/> is the output of <see cref="EncodeText"/>.</summary>
     public CrossCache PrecomputeCross(float[][] encoded, int s)
     {
-        var k = new float[DiaArchitecture.DecoderLayers][][];
-        var v = new float[DiaArchitecture.DecoderLayers][][];
-        for (int l = 0; l < DiaArchitecture.DecoderLayers; l++)
+        var layers = new HeadKvCache[DiaArchitecture.DecoderLayers][];
+        var k = new float[s * QDim];
+        var v = new float[s * QDim];
+        for (int l = 0; l < layers.Length; l++)
         {
-            k[l] = new float[2][];
-            v[l] = new float[2][];
+            layers[l] = new HeadKvCache[2];
             for (int b = 0; b < 2; b++)
             {
-                k[l][b] = new float[s * QDim];
-                v[l][b] = new float[s * QDim];
-                DenseKernels.LinearBatchedNoBias(encoded[b], _dec[l].CaK, k[l][b], s, EncD, QDim);
-                DenseKernels.LinearBatchedNoBias(encoded[b], _dec[l].CaV, v[l][b], s, EncD, QDim);
+                DenseKernels.LinearBatchedNoBias(encoded[b], _dec[l].CaK, k, s, EncD, QDim);
+                DenseKernels.LinearBatchedNoBias(encoded[b], _dec[l].CaV, v, s, EncD, QDim);
+                var cache = layers[l][b] = new HeadKvCache(DiaArchitecture.CrossHeads, Hd, s, scale: 1f);
+                for (int i = 0; i < s; i++) cache.Append(k.AsSpan(i * QDim, QDim), v.AsSpan(i * QDim, QDim));
             }
         }
-        return new CrossCache { Length = s, K = k, V = v };
+        return new CrossCache { Length = s, Layers = layers };
     }
 
     /// <summary>Allocates the self-attention caches for up to <paramref name="capacity"/> audio steps.</summary>
     public DecodeState NewDecodeState(int capacity, CrossCache cross)
     {
-        var sk = new float[DiaArchitecture.DecoderLayers][][];
-        var sv = new float[DiaArchitecture.DecoderLayers][][];
-        for (int l = 0; l < DiaArchitecture.DecoderLayers; l++)
-        {
-            sk[l] = [new float[capacity * KvDim], new float[capacity * KvDim]];
-            sv[l] = [new float[capacity * KvDim], new float[capacity * KvDim]];
-        }
-        return new DecodeState { Capacity = capacity, Cross = cross, SelfK = sk, SelfV = sv };
+        static HeadKvCache New() => new(DiaArchitecture.KvHeads, Hd, queryHeads: DiaArchitecture.QueryHeads, scale: 1f);
+        var self = new HeadKvCache[DiaArchitecture.DecoderLayers][];
+        for (int l = 0; l < self.Length; l++) self[l] = [New(), New()];
+        return new DecodeState { Capacity = capacity, Cross = cross, Self = self };
     }
 
     /// <summary>
@@ -239,6 +233,8 @@ public sealed class DiaNetwork
             throw new ArgumentException($"Expected {Channels} channel tokens.", nameof(tokens));
         if (position < 0 || position >= st.Capacity)
             throw new ArgumentOutOfRangeException(nameof(position), position, "Position is past the decode capacity.");
+        if (position != st.Self[0][0].Count)
+            throw new ArgumentOutOfRangeException(nameof(position), position, $"Steps go one at a time; the next position is {st.Self[0][0].Count}.");
 
         const int Rows = 2;
         var x = new float[Rows * DecD];
@@ -274,11 +270,9 @@ public sealed class DiaNetwork
             {
                 Rope(q, b * QDim, DiaArchitecture.QueryHeads, position);
                 Rope(kNew, b * KvDim, DiaArchitecture.KvHeads, position);
-                Array.Copy(kNew, b * KvDim, st.SelfK[l][b], position * KvDim, KvDim);
-                Array.Copy(vNew, b * KvDim, st.SelfV[l][b], position * KvDim, KvDim);
+                st.Self[l][b].Append(kNew.AsSpan(b * KvDim, KvDim), vNew.AsSpan(b * KvDim, KvDim));
+                st.Self[l][b].Attend(q, attn, b * QDim);
             }
-            for (int b = 0; b < Rows; b++)
-                SelfAttention(q, b * QDim, st.SelfK[l][b], st.SelfV[l][b], position, attn, b * QDim);
             w.SaO.ApplyRows(attn, proj, Rows);
             AddInPlace(x, proj);
 
@@ -286,7 +280,7 @@ public sealed class DiaNetwork
             xn = RmsNorm(x, Rows, DecD, w.PreCaNorm);
             w.CaQ.ApplyRows(xn, q, Rows);
             for (int b = 0; b < Rows; b++)
-                CrossAttention(q, b * QDim, st.Cross.K[l][b], st.Cross.V[l][b], st.Cross.Length, attn, b * QDim);
+                st.Cross.Layers[l][b].Attend(q, attn, b * QDim);
             w.CaO.ApplyRows(attn, proj, Rows);
             AddInPlace(x, proj);
 
@@ -332,8 +326,7 @@ public sealed class DiaNetwork
                 Rope(k, i * QDim, DiaArchitecture.EncoderHeads, i);
             }
             // Bidirectional, every key valid (the text holds no zero bytes).
-            for (int i = 0; i < s; i++)
-                FullAttention(q, i * QDim, k, v, s, att, i * QDim);
+            PackedAttention.Run(q, k, v, att, s, s, DiaArchitecture.EncoderHeads, Hd, scale: 1f);
             DenseKernels.LinearBatchedNoBias(att, w.O, proj, s, QDim, EncD);
             AddInPlace(x, proj);
 
@@ -361,60 +354,6 @@ public sealed class DiaNetwork
                 buf[b + i] = x1 * c - x2 * s;
                 buf[b + half + i] = x2 * c + x1 * s;
             }
-        }
-    }
-
-    /// <summary>Causal grouped-query attention for one query row over cache positions 0..position (scores unscaled).</summary>
-    private static void SelfAttention(float[] q, int qOff, float[] keys, float[] values, int position, float[] outBuf, int outOff)
-    {
-        const int Group = DiaArchitecture.QueryHeads / DiaArchitecture.KvHeads;
-        int n = position + 1;
-        Span<float> scores = stackalloc float[n];
-        for (int h = 0; h < DiaArchitecture.QueryHeads; h++)
-        {
-            int g = h / Group;
-            var qh = q.AsSpan(qOff + h * Hd, Hd);
-            for (int j = 0; j < n; j++)
-                scores[j] = TensorPrimitives.Dot(qh, keys.AsSpan(j * KvDim + g * Hd, Hd));
-            Softmax(scores);
-            var o = outBuf.AsSpan(outOff + h * Hd, Hd);
-            o.Clear();
-            for (int j = 0; j < n; j++)
-                TensorPrimitives.MultiplyAdd(values.AsSpan(j * KvDim + g * Hd, Hd), scores[j], o, o);
-        }
-    }
-
-    /// <summary>Cross-attention over all encoder positions (no RoPE, scores unscaled).</summary>
-    private static void CrossAttention(float[] q, int qOff, float[] keys, float[] values, int s, float[] outBuf, int outOff)
-    {
-        Span<float> scores = stackalloc float[s];
-        for (int h = 0; h < DiaArchitecture.CrossHeads; h++)
-        {
-            var qh = q.AsSpan(qOff + h * Hd, Hd);
-            for (int j = 0; j < s; j++)
-                scores[j] = TensorPrimitives.Dot(qh, keys.AsSpan(j * QDim + h * Hd, Hd));
-            Softmax(scores);
-            var o = outBuf.AsSpan(outOff + h * Hd, Hd);
-            o.Clear();
-            for (int j = 0; j < s; j++)
-                TensorPrimitives.MultiplyAdd(values.AsSpan(j * QDim + h * Hd, Hd), scores[j], o, o);
-        }
-    }
-
-    /// <summary>Bidirectional encoder attention for one query row over all <paramref name="s"/> positions (scores unscaled).</summary>
-    private static void FullAttention(float[] q, int qOff, float[] k, float[] v, int s, float[] outBuf, int outOff)
-    {
-        Span<float> scores = stackalloc float[s];
-        for (int h = 0; h < DiaArchitecture.EncoderHeads; h++)
-        {
-            var qh = q.AsSpan(qOff + h * Hd, Hd);
-            for (int j = 0; j < s; j++)
-                scores[j] = TensorPrimitives.Dot(qh, k.AsSpan(j * QDim + h * Hd, Hd));
-            Softmax(scores);
-            var o = outBuf.AsSpan(outOff + h * Hd, Hd);
-            o.Clear();
-            for (int j = 0; j < s; j++)
-                TensorPrimitives.MultiplyAdd(v.AsSpan(j * QDim + h * Hd, Hd), scores[j], o, o);
         }
     }
 

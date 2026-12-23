@@ -71,7 +71,7 @@ public sealed class BarkPerfBenchmarkTests
             double fineS = t.Elapsed.TotalSeconds; t.Restart();
             float[] gelu = new float[887 * 3072];
             for (int i = 0; i < gelu.Length; i++) gelu[i] = (i % 7) * 0.3f - 1f;
-            OpenTail.Stingray.Audio.PersonaPlex.MimiCodecDecoder.GeluErfInPlace(gelu);
+            OpenTail.Stingray.Cpu.ErfGelu.InPlace(gelu);
             double geluS = t.Elapsed.TotalSeconds;
             Console.WriteLine($"bark-micro {rep}: prefill 887 tokens {prefillS * 1000:F0} ms; 60 decode steps {stepsS * 1000:F0} ms ({stepsS * 1000 / 60:F1} ms each); " +
                 $"fine window 1024 frames {fineS * 1000:F0} ms; GELU 887x3072 {geluS * 1000:F0} ms");

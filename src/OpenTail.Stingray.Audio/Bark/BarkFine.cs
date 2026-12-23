@@ -130,7 +130,7 @@ public sealed class BarkFineModel
             BarkCausalGpt.LayerNormRows(x, t, b.Norm2W, h2, b.Norm2B);
             var mlp = new float[t * BarkArchitecture.MlpHidden];
             DenseKernels.LinearBatchedNoBias(h2, b.MlpIn, mlp, t, D, BarkArchitecture.MlpHidden);
-            MimiCodecDecoder.GeluErfInPlace(mlp);
+            BarkCausalGpt.GeluRows(mlp);
             var mlpOut = new float[t * D];
             DenseKernels.LinearBatchedNoBias(mlp, b.MlpOut, mlpOut, t, BarkArchitecture.MlpHidden, D);
             for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];

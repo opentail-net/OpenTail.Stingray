@@ -25,7 +25,7 @@ public sealed class BarkGptTests
     {
         // GELU(0) = 0; GELU(1) = 0.5 * (1 + erf(1 / sqrt 2)) = 0.8413447.
         float[] v = [0f, 1f, -1f];
-        OpenTail.Stingray.Audio.PersonaPlex.MimiCodecDecoder.GeluErfInPlace(v);
+        OpenTail.Stingray.Cpu.ErfGelu.InPlace(v);
         Assert.Equal(0f, v[0], 5);
         Assert.Equal(0.8413447f, v[1], 4);
         Assert.Equal(-0.1586553f, v[2], 4);
@@ -129,9 +129,10 @@ public sealed class BarkGptTests
         float[] prefillLast = gpt.Prefill(gpt.TokenEmbeddings(tokens), prefilled);
         Assert.Equal(tokens.Length, prefilled.Position);
 
-        int n = tokens.Length * BarkArchitecture.Hidden;
-        Assert.True(stepped.K[0].AsSpan(0, n).SequenceEqual(prefilled.K[0].AsSpan(0, n)), "layer 0 keys differ between prefill and the step loop");
-        Assert.True(stepped.V[0].AsSpan(0, n).SequenceEqual(prefilled.V[0].AsSpan(0, n)), "layer 0 values differ between prefill and the step loop");
+        for (int h = 0; h < BarkArchitecture.Heads; h++)
+            Assert.True(stepped.Layers[0].Keys(h).SequenceEqual(prefilled.Layers[0].Keys(h)), "layer 0 keys differ between prefill and the step loop");
+        for (int h = 0; h < BarkArchitecture.Heads; h++)
+            Assert.True(stepped.Layers[0].Values(h).SequenceEqual(prefilled.Layers[0].Values(h)), "layer 0 values differ between prefill and the step loop");
 
         double sqDiff = 0, sqRef = 0;
         for (int v = 0; v < last.Length; v++)

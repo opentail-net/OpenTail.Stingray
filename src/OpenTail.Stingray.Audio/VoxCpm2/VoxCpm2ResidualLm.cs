@@ -1,6 +1,4 @@
 using System.Numerics.Tensors;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
@@ -52,16 +50,12 @@ public sealed class VoxCpm2ResidualLm
 
     private readonly Layer[] _layers;
     private readonly float[] _finalNorm;
-    private readonly List<float[]>[] _keyCache;
-    private readonly List<float[]>[] _valueCache;
-    private float[] _scoresBuf = new float[128];
+    private readonly HeadKvCache[] _cache = new HeadKvCache[NumLayers];
 
     private VoxCpm2ResidualLm(Layer[] layers, float[] finalNorm)
     {
         _layers = layers;
         _finalNorm = finalNorm;
-        _keyCache = new List<float[]>[NumLayers];
-        _valueCache = new List<float[]>[NumLayers];
         Reset();
     }
 
@@ -90,8 +84,7 @@ public sealed class VoxCpm2ResidualLm
     {
         for (int l = 0; l < NumLayers; l++)
         {
-            _keyCache[l] = [];
-            _valueCache[l] = [];
+            _cache[l] = new HeadKvCache(NumKvHeads, HeadDim, queryHeads: NumHeads);
         }
     }
 
@@ -102,8 +95,6 @@ public sealed class VoxCpm2ResidualLm
     {
         if (embedding.Length != HiddenDim) throw new ArgumentException($"Expected length {HiddenDim}.", nameof(embedding));
 
-        int kvRepeats = NumHeads / NumKvHeads;
-        float scale = 1f / MathF.Sqrt(HeadDim);
         int qOut = NumHeads * HeadDim;
         int kvOut = NumKvHeads * HeadDim;
 
@@ -140,58 +131,9 @@ public sealed class VoxCpm2ResidualLm
                     layer.K.Multiply(kPtr, normedPtr);
                     layer.V.Multiply(vPtr, normedPtr);
 
-                    _keyCache[l].Add(k);
-                    _valueCache[l].Add(v);
-                    int availableKeys = _keyCache[l].Count;
-
-                    if (_scoresBuf.Length < availableKeys)
-                        _scoresBuf = new float[Math.Max(availableKeys, _scoresBuf.Length * 2)];
-                    var scores = _scoresBuf.AsSpan(0, availableKeys);
-
                     // 3. Attention
-                    new Span<float>(contextPtr, qOut).Clear();
-                    for (int h = 0; h < NumHeads; h++)
-                    {
-                        int hOff = h * HeadDim;
-                        int kvHOff = (h / kvRepeats) * HeadDim;
-                        float* qHead = qPtr + hOff;
-
-                        for (int t = 0; t < availableKeys; t++)
-                        {
-                            fixed (float* ktPtr = _keyCache[l][t])
-                            {
-                                scores[t] = SimdKernels.DotF32(qHead, ktPtr + kvHOff, HeadDim) * scale;
-                            }
-                        }
-
-                        DenseKernels.SoftmaxInPlace(scores);
-
-                        float* ctxHead = contextPtr + hOff;
-                        for (int t = 0; t < availableKeys; t++)
-                        {
-                            float p = scores[t];
-                            fixed (float* vtPtr = _valueCache[l][t])
-                            {
-                                float* vHead = vtPtr + kvHOff;
-                                if (Avx2.IsSupported && Fma.IsSupported)
-                                {
-                                    var vp = Vector256.Create(p);
-                                    for (int d = 0; d < HeadDim; d += 8)
-                                    {
-                                        var vc = Avx.LoadVector256(ctxHead + d);
-                                        var vv = Avx.LoadVector256(vHead + d);
-                                        vc = Fma.MultiplyAdd(vp, vv, vc);
-                                        Avx.Store(ctxHead + d, vc);
-                                    }
-                                }
-                                else
-                                {
-                                    for (int d = 0; d < HeadDim; d++)
-                                        ctxHead[d] += p * vHead[d];
-                                }
-                            }
-                        }
-                    }
+                    _cache[l].Append(k, v);
+                    _cache[l].Attend(q, context, 0);
 
                     // 4. O Projection
                     layer.O.Multiply(attnOutPtr, contextPtr);

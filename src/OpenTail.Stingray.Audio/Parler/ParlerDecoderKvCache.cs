@@ -14,24 +14,16 @@ namespace OpenTail.Stingray.Audio.Parler;
 /// </summary>
 public sealed class ParlerDecoderKvCache
 {
-    public readonly List<float[]>[] SelfK;
-    public readonly List<float[]>[] SelfV;
-    public readonly float[][]?[] CrossK;
-    public readonly float[][]?[] CrossV;
+    internal readonly HeadKvCache[] Self;
+    internal readonly HeadKvCache?[] Cross;
 
     public ParlerDecoderKvCache(int numLayers)
     {
-        SelfK = new List<float[]>[numLayers];
-        SelfV = new List<float[]>[numLayers];
-        CrossK = new float[][]?[numLayers];
-        CrossV = new float[][]?[numLayers];
-        for (int i = 0; i < numLayers; i++)
-        {
-            SelfK[i] = [];
-            SelfV[i] = [];
-        }
+        Self = new HeadKvCache[numLayers];
+        Cross = new HeadKvCache?[numLayers];
+        for (int i = 0; i < numLayers; i++) Self[i] = new HeadKvCache(ParlerDecoderWeights.NumHeads, ParlerDecoderWeights.HiddenDim / ParlerDecoderWeights.NumHeads);
     }
 
-    public int SelfLength(int layer) => SelfK[layer].Count;
-    public bool CrossBuilt(int layer) => CrossK[layer] is not null;
+    public int SelfLength(int layer) => Self[layer].Count;
+    public bool CrossBuilt(int layer) => Cross[layer] is not null;
 }

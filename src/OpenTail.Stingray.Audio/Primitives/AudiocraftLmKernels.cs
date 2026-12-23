@@ -50,22 +50,14 @@ internal sealed class AudiocraftLmModel
 /// once from the text encoder, and the next position.</summary>
 public class AudiocraftLmKvCache
 {
-    public List<float[]>[] SelfK { get; }
-    public List<float[]>[] SelfV { get; }
-    public float[][]? CrossK { get; set; } // [layer][crossLen * hidden]
-    public float[][]? CrossV { get; set; }
+    internal HeadKvCache?[] Self { get; }
+    internal HeadKvCache[]? Cross { get; set; }
     public int CrossLen { get; set; }
     public int Position { get; set; } // next absolute position to embed (== number of self-attn steps so far)
 
     public AudiocraftLmKvCache(int numLayers)
     {
-        SelfK = new List<float[]>[numLayers];
-        SelfV = new List<float[]>[numLayers];
-        for (int i = 0; i < numLayers; i++)
-        {
-            SelfK[i] = [];
-            SelfV[i] = [];
-        }
+        Self = new HeadKvCache?[numLayers];
     }
 }
 
@@ -91,8 +83,7 @@ internal static class AudiocraftLmKernels
         fixed (float* rp = rawFlat, fp = flat, bp = m.TextProjBias)
             m.TextProj.MatMul(rp, crossLen, fp, bp);
 
-        cache.CrossK = new float[m.Layers.Length][];
-        cache.CrossV = new float[m.Layers.Length][];
+        cache.Cross = new HeadKvCache[m.Layers.Length];
         cache.CrossLen = crossLen;
         fixed (float* fp = flat)
         {
@@ -105,8 +96,8 @@ internal static class AudiocraftLmKernels
                     m.Layers[l].CrossK.MatMul(fp, crossLen, kp);
                     m.Layers[l].CrossV.MatMul(fp, crossLen, vp);
                 }
-                cache.CrossK[l] = k;
-                cache.CrossV[l] = v;
+                var cross = cache.Cross[l] = new HeadKvCache(m.NumHeads, m.HeadDim, crossLen);
+                for (int i = 0; i < crossLen; i++) cross.Append(k.AsSpan(i * hidden, hidden), v.AsSpan(i * hidden, hidden));
             }
         }
     }
@@ -176,8 +167,7 @@ internal static class AudiocraftLmKernels
 
     private static unsafe float[] SelfAttention(AudiocraftLmModel m, float[] x, int b, AudiocraftLmLayer lw, int layerIndex, AudiocraftLmKvCache[] caches)
     {
-        int hidden = m.Hidden, nHeads = m.NumHeads, headDim = m.HeadDim;
-        float scale = 1f / MathF.Sqrt(headDim);
+        int hidden = m.Hidden;
 
         var q = new float[b * hidden];
         var k = new float[b * hidden];
@@ -188,35 +178,13 @@ internal static class AudiocraftLmKernels
             lw.SelfK.MatMul(xp, b, kp);
             lw.SelfV.MatMul(xp, b, vp);
         }
+        var context = new float[b * hidden];
         for (int i = 0; i < b; i++)
         {
-            caches[i].SelfK[layerIndex].Add(k.AsSpan(i * hidden, hidden).ToArray());
-            caches[i].SelfV[layerIndex].Add(v.AsSpan(i * hidden, hidden).ToArray());
+            var self = caches[i].Self[layerIndex] ??= new HeadKvCache(m.NumHeads, m.HeadDim);
+            self.Append(k.AsSpan(i * hidden, hidden), v.AsSpan(i * hidden, hidden));
+            self.Attend(q, context, i * hidden);
         }
-
-        var context = new float[b * hidden];
-        Parallel.For(0, b * nHeads, job =>
-        {
-            int i = job / nHeads, h = job % nHeads;
-            var cache = caches[i];
-            int histLen = cache.SelfK[layerIndex].Count;
-            int qOff = i * hidden + h * headDim, off = h * headDim;
-            var scores = new float[histLen];
-            for (int j = 0; j < histLen; j++)
-            {
-                var kj = cache.SelfK[layerIndex][j];
-                scores[j] = TensorPrimitives.Dot<float>(q.AsSpan(qOff, headDim), kj.AsSpan(off, headDim)) * scale;
-            }
-            DenseKernels.SoftmaxInPlace(scores); // max-subtracted (TensorPrimitives.SoftMax can overflow to NaN)
-
-            var ctxSpan = context.AsSpan(qOff, headDim);
-            for (int j = 0; j < histLen; j++)
-            {
-                float s = scores[j];
-                var vj = cache.SelfV[layerIndex][j];
-                TensorPrimitives.MultiplyAdd(vj.AsSpan(off, headDim), s, ctxSpan, ctxSpan);
-            }
-        });
 
         var output = new float[b * hidden];
         fixed (float* cp = context, op = output)
@@ -226,37 +194,14 @@ internal static class AudiocraftLmKernels
 
     private static unsafe float[] CrossAttention(AudiocraftLmModel m, float[] x, int b, AudiocraftLmLayer lw, int layerIndex, AudiocraftLmKvCache[] caches)
     {
-        int hidden = m.Hidden, nHeads = m.NumHeads, headDim = m.HeadDim;
-        float scale = 1f / MathF.Sqrt(headDim);
+        int hidden = m.Hidden;
 
         var q = new float[b * hidden];
         fixed (float* xp = x, qp = q)
             lw.CrossQ.MatMul(xp, b, qp);
 
         var context = new float[b * hidden];
-        Parallel.For(0, b * nHeads, job =>
-        {
-            int i = job / nHeads, h = job % nHeads;
-            var cache = caches[i];
-            var crossK = cache.CrossK![layerIndex];
-            var crossV = cache.CrossV![layerIndex];
-            int crossLen = cache.CrossLen;
-            int qOff = i * hidden + h * headDim, off = h * headDim;
-            var scores = new float[crossLen];
-            for (int j = 0; j < crossLen; j++)
-            {
-                scores[j] = TensorPrimitives.Dot<float>(q.AsSpan(qOff, headDim), crossK.AsSpan(j * hidden + off, headDim)) * scale;
-            }
-            DenseKernels.SoftmaxInPlace(scores); // max-subtracted (TensorPrimitives.SoftMax can overflow to NaN)
-
-            var ctxSpan = context.AsSpan(qOff, headDim);
-            for (int j = 0; j < crossLen; j++)
-            {
-                float s = scores[j];
-                int vBase = j * hidden + off;
-                TensorPrimitives.MultiplyAdd(crossV.AsSpan(vBase, headDim), s, ctxSpan, ctxSpan);
-            }
-        });
+        for (int i = 0; i < b; i++) caches[i].Cross![layerIndex].Attend(q, context, i * hidden);
 
         var output = new float[b * hidden];
         fixed (float* cp = context, op = output)
@@ -270,25 +215,12 @@ internal static class AudiocraftLmKernels
         var mid = new float[b * m.FfnDim];
         fixed (float* xp = x, mp = mid)
             lw.Fc1.MatMul(xp, b, mp);
-        for (int i = 0; i < mid.Length; i++) mid[i] = Gelu(mid[i]);
+        Cpu.ErfGelu.InPlace(mid);
 
         var output = new float[b * m.Hidden];
         fixed (float* mp = mid, op = output)
             lw.Fc2.MatMul(mp, b, op);
         return output;
-    }
-
-    private static float Gelu(float x) => 0.5f * x * (1f + Erf(x / 1.4142135f));
-
-    // Abramowitz-Stegun 7.1.26 approximation, max error ~1.5e-7.
-    private static float Erf(float x)
-    {
-        float sign = MathF.Sign(x);
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float t = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
     }
 
     private static unsafe void LayerNorm(ReadOnlySpan<float> x, float[] weight, float[] bias, Span<float> output, float eps = 1e-5f)

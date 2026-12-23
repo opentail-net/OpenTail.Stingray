@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Audio.Kyutai;
-using OpenTail.Stingray.Audio.PersonaPlex;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Bark;
 
@@ -61,12 +61,11 @@ public sealed class BarkCausalGpt
         public required DenseMatrix MlpOut;             // [768 * 3072]
     }
 
-    /// <summary>The KV cache of one sequence.</summary>
+    /// <summary>One sequence: how far it is, and each layer's keys and values.</summary>
     public sealed class State
     {
         public int Position;
-        public required float[][] K;   // [layer][1024 * 768]
-        public required float[][] V;
+        public required HeadKvCache[] Layers;
     }
 
     private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, Block[] blocks, float[] finalNorm, DenseMatrix head, int vocabIn, int vocabOut)
@@ -133,14 +132,9 @@ public sealed class BarkCausalGpt
     /// <summary>A fresh cache for one sequence.</summary>
     public State NewState()
     {
-        var k = new float[BarkArchitecture.Layers][];
-        var v = new float[BarkArchitecture.Layers][];
-        for (int l = 0; l < k.Length; l++)
-        {
-            k[l] = new float[BarkArchitecture.BlockSize * BarkArchitecture.Hidden];
-            v[l] = new float[BarkArchitecture.BlockSize * BarkArchitecture.Hidden];
-        }
-        return new State { Position = 0, K = k, V = v };
+        var layers = new HeadKvCache[BarkArchitecture.Layers];
+        for (int l = 0; l < layers.Length; l++) layers[l] = new HeadKvCache(BarkArchitecture.Heads, BarkArchitecture.HeadDim, BarkArchitecture.BlockSize);
+        return new State { Position = 0, Layers = layers };
     }
 
     /// <summary>
@@ -175,15 +169,14 @@ public sealed class BarkCausalGpt
             Block b = _blocks[l];
             var h = LayerNorm(x, b.Norm1);
             var qkv = b.AttProj.Apply(h);
-            Array.Copy(qkv, D, st.K[l], pos * D, D);
-            Array.Copy(qkv, 2 * D, st.V[l], pos * D, D);
-            var merged = Attend(qkv.AsSpan(0, D), st.K[l], st.V[l], pos);
+            st.Layers[l].Append(qkv.AsSpan(D, D), qkv.AsSpan(2 * D, D));
+            var merged = st.Layers[l].Attend(qkv);
             var attnOut = b.OutProj.Apply(merged);
             for (int i = 0; i < D; i++) x[i] += attnOut[i];
 
             var h2 = LayerNorm(x, b.Norm2);
             var mlp = b.MlpIn.Apply(h2);
-            MimiCodecDecoder.GeluErfInPlace(mlp);
+            ErfGelu.InPlace(mlp);
             var mlpOut = b.MlpOut.Apply(mlp);
             for (int i = 0; i < D; i++) x[i] += mlpOut[i];
         }
@@ -239,17 +232,14 @@ public sealed class BarkCausalGpt
             LayerNormRows(x, len, b.Norm1, h);
             b.AttProj.ApplyRows(h, qkv, len);
             for (int i = 0; i < len; i++)
-            {
-                qkv.AsSpan(i * 3 * D + D, D).CopyTo(st.K[l].AsSpan(i * D, D));
-                qkv.AsSpan(i * 3 * D + 2 * D, D).CopyTo(st.V[l].AsSpan(i * D, D));
-            }
+                st.Layers[l].Append(qkv.AsSpan(i * 3 * D + D, D), qkv.AsSpan(i * 3 * D + 2 * D, D));
             BarkAttention.Multihead(qkv, len, merged, causal: true);
             b.OutProj.ApplyRows(merged, attn, len);
             for (int i = 0; i < x.Length; i++) x[i] += attn[i];
 
             LayerNormRows(x, len, b.Norm2, h);
             b.MlpIn.ApplyRows(h, mlp, len);
-            MimiCodecDecoder.GeluErfInPlace(mlp);
+            GeluRows(mlp);
             b.MlpOut.ApplyRows(mlp, mlpOut, len);
             for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
         }
@@ -263,8 +253,7 @@ public sealed class BarkCausalGpt
     internal static void LayerNormRows(float[] x, int rows, float[] weight, float[] output, float[]? bias = null)
     {
         const int D = BarkArchitecture.Hidden;
-        for (int i = 0; i < rows; i++)
-            LayerNorm(x.AsSpan(i * D, D), weight, bias).CopyTo(output.AsSpan(i * D, D));
+        Parallel.For(0, rows, i => LayerNorm(x.AsSpan(i * D, D), weight, bias).CopyTo(output.AsSpan(i * D, D)));
     }
 
     /// <summary>LayerNorm over one vector, weight only (Bark's causal stages have no LayerNorm bias), eps 1e-5.</summary>
@@ -291,32 +280,7 @@ public sealed class BarkCausalGpt
         return y;
     }
 
-    /// <summary>Causal multi-head attention of one query over cache positions 0..pos (scale 1/sqrt(head dim)).</summary>
-    private static float[] Attend(ReadOnlySpan<float> q, float[] keys, float[] values, int pos)
-    {
-        const int D = BarkArchitecture.Hidden;
-        const int H = BarkArchitecture.HeadDim;
-        var outBuf = new float[D];
-        int n = pos + 1;
-        float scale = 1f / MathF.Sqrt(H);
-        var scores = new float[n];
-        for (int h = 0; h < BarkArchitecture.Heads; h++)
-        {
-            int qo = h * H;
-            ReadOnlySpan<float> qh = q.Slice(qo, H);
-            float max = float.NegativeInfinity;
-            for (int j = 0; j < n; j++)
-            {
-                float s = System.Numerics.Tensors.TensorPrimitives.Dot(qh, keys.AsSpan(j * D + qo, H)) * scale;
-                scores[j] = s;
-                if (s > max) max = s;
-            }
-            float sum = 0f;
-            for (int j = 0; j < n; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
-            Span<float> oh = outBuf.AsSpan(qo, H);
-            for (int j = 0; j < n; j++)
-                System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(values.AsSpan(j * D + qo, H), scores[j] / sum, oh, oh);
-        }
-        return outBuf;
-    }
+    /// <summary>Exact GELU over a [rows, 3072] block.</summary>
+    internal static void GeluRows(float[] x) =>
+        Parallel.For(0, x.Length / BarkArchitecture.MlpHidden, r => ErfGelu.InPlace(x.AsSpan(r * BarkArchitecture.MlpHidden, BarkArchitecture.MlpHidden)));
 }

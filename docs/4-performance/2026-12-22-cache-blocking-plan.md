@@ -78,4 +78,8 @@ products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now chec
   - [x] Pictures for Qwen4 (2026-12-23): the model reads a picture's tokens together instead of one at a time (23.9 → 6.0 s for 256), the encoder takes 2.5 s instead of 7.0, and a picture already read is not read again (first word after 0.3 s instead of 30.2). Prompts with pictures now count the picture's tokens on the default engine too.
     Its Conv1d is now the shared one, and its 3x3 is that same Conv1d with the rows laid end to end. The sound differs by at most 0.00008.
   - [x] Whisper (2026-12-23): the encoder now takes 200 ms (tiny) to 6.0 s (large-v3), whisper.cpp 205 ms to 8.6 s. Writing a word is level, except on tiny (8 against 3 ms).
+  - [x] Voices that generate one step at a time (2026-12-23): `HeadKvCache` keeps each head's keys and values together and shares the heads between
+    threads once there are enough of them. Parler 3.1 → 1.9 s per second of sound, Bark 87 → 40 s for 10.6 s (its fine stage and prompts also moved to `PackedAttention`).
+    Dia 55 → 47 ms a step. MusicGen and AudioGen gain 5 to 9% on made-up weights; no checkpoint here to hear them with. VoxCPM2's second language
+    model moved too, for less code: its speed is unchanged.
   - [ ] Voxtral: writing is 18-19 of its 30 s, one row at a time; about 1.2 times audio.cpp's time (2026-10-02).
