@@ -37,7 +37,7 @@ State 2026-12-22: steps 1 to 6 are built and pass their model-free tests (`Conti
   Four of them sent together (three with a picture) also gave the same words. A text request waits for pictures sent with it: 59 s for 89 tokens
   beside three pictures, against 9 s alone (PC in use).
 - [ ] 7b. Not checked: text speed against the build before this change; a picture after a document cache loaded from disk.
-- [ ] 8. STATUS, `docs/models/qwen4.md`, RUNNING.
+- [x] 8. STATUS and `docs/models/qwen4.md` (2026-12-23). RUNNING has no Qwen4 row to change.
 
 ## Not in this plan
 

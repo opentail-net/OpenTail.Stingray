@@ -37,7 +37,7 @@ No audio.
 | Prefix reuse across turns | ✓ | the next agent turn resumes after the previous reply |
 | Several conversations at once | ✓ | `STINGRAY_MAX_BATCH=2` or more; each conversation's state is kept (about 100 MB each) |
 | Save a conversation to disk, restore after a restart | ✓ | sessions API with `EnableSessions` and a `SessionStorageDirectory` |
-| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast, and the only family here that can edit pictures), another SDXL checkpoint, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B |
+| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast), another SDXL checkpoint, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B. SDXL and Klein can also edit a picture; Klein follows an instruction ("make the apple green") but takes minutes on a CPU |
 | Long context | ✓ | measured to 33k tokens |
 
 ## Running it
