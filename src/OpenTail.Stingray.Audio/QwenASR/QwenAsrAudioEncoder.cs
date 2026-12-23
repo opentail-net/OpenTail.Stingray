@@ -1,3 +1,5 @@
+using OpenTail.Stingray.Cpu;
+using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -194,13 +196,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         }
 
         var x = new float[t * encDim];
-        fixed (float* pAllRows = allChunkRows, px = x, pConvOutW = w.ConvOutWeightF32)
-        {
-            if (pConvOutW != null)
-                MatMulF32(pAllRows, t, flatDimConv, pConvOutW, null, encDim, px);
-            else
-                w.ConvOutWeight.MatMul(pAllRows, t, px);
-        }
+        w.ConvOut.Forward(allChunkRows, x, t);
 
         long tMatMulMs = swEnc.ElapsedMilliseconds - tStagesMs;
 
@@ -231,7 +227,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         }
 
         swEnc.Restart();
-        int ffnDim = w.AudioLayerWeights[0].FfnUpBias.Length;
+        int ffnDim = w.AudioLayerWeights[0].FfnUp.OutDim;
         var normed = new float[t * encDim];
         var q = new float[t * encDim];
         var k = new float[t * encDim];
@@ -242,7 +238,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
 
         long tLn = 0, tQkv = 0, tAttn = 0, tAttnOut = 0, tFfnUp = 0, tGelu = 0, tFfnDown = 0;
         foreach (var layer in w.AudioLayerWeights)
-            EncoderBlockTimed(x, layer, t, encDim, Config.NumHeads, normed, q, k, v, attnRaw, attnOut, ffnUp,
+            EncoderBlock(x, layer, t, encDim, Config.NumHeads, normed, q, k, v, attnRaw, attnOut, ffnUp,
                 ref tLn, ref tQkv, ref tAttn, ref tAttnOut, ref tFfnUp, ref tGelu, ref tFfnDown);
         long tLayersMs = swEnc.ElapsedMilliseconds;
         if (Environment.GetEnvironmentVariable("STINGRAY_FORCEDALIGNER_PERF") == "1")
@@ -256,34 +252,14 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         }
 
         swEnc.Restart();
-        fixed (float* px = x, pLnW = w.LnPostWeight, pLnB = w.LnPostBias)
-        {
-            nint xAddr = (nint)px, lnWAddr = (nint)pLnW, lnBAddr = (nint)pLnB;
-            System.Threading.Tasks.Parallel.For(0, t, ti =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.LayerNorm((float*)xAddr + (long)ti * encDim, (float*)xAddr + (long)ti * encDim, (float*)lnWAddr, (float*)lnBAddr, encDim, 1e-5f);
-            });
-        }
+        LayerNormRows(x, x, w.LnPostWeight, w.LnPostBias, t, encDim);
 
         // Adapter: proj1 (encDim -> encDim) + GELU -> proj2 (encDim -> QwenHiddenDim).
         int qwenDim = Config.QwenHiddenDim;
         var projected = new float[t * qwenDim];
-        fixed (float* px = x, pProj1 = normed, pProj = projected, pP1B = w.Proj1Bias, pP2B = w.Proj2Bias,
-                      pP1W = w.Proj1WeightF32, pP2W = w.Proj2WeightF32)
-        {
-            if (pP1W != null && pP2W != null)
-            {
-                MatMulF32(px, t, encDim, pP1W, pP1B, encDim, pProj1);
-                GeluInPlace(normed);
-                MatMulF32(pProj1, t, encDim, pP2W, pP2B, qwenDim, pProj);
-            }
-            else
-            {
-                w.Proj1Weight.MatMul(px, t, pProj1, pP1B);
-                GeluInPlace(normed);
-                w.Proj2Weight.MatMul(pProj1, t, pProj, pP2B);
-            }
-        }
+        w.Proj1.Forward(x, normed, t);
+        GeluInPlace(normed);
+        w.Proj2.Forward(normed, projected, t);
         long tAdapterMs = swEnc.ElapsedMilliseconds;
         if (Environment.GetEnvironmentVariable("STINGRAY_FORCEDALIGNER_PERF") == "1" || Environment.GetEnvironmentVariable("STINGRAY_FORCEDALIGNER_TRACE") == "1")
             Console.Error.WriteLine($"[Enc-Perf] Conv={tConvMs}ms Layers={tLayersMs}ms Adapter={tAdapterMs}ms (t={t})");
@@ -292,246 +268,44 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
     }
 
     private static void EncoderBlock(
-        float[] x,
-        QwenAsrAudioLayerWeights l,
-        int t,
-        int dim,
-        int heads,
-        float[] normed,
-        float[] q,
-        float[] k,
-        float[] v,
-        float[] attnRaw,
-        float[] attnOut,
-        float[] ffnUp)
-    {
-        fixed (float* px = x, pNormed = normed, pQ = q, pK = k, pV = v,
-                      pAttnRaw = attnRaw, pAttnOut = attnOut, pFfnUp = ffnUp)
-        fixed (float* pAttnNormW = l.AttnNormWeight, pAttnNormB = l.AttnNormBias,
-                      pQBias = l.AttnQBias, pKBias = l.AttnKBias, pVBias = l.AttnVBias,
-                      pAttnOutBias = l.AttnOutBias,
-                      pFfnNormW = l.FfnNormWeight, pFfnNormB = l.FfnNormBias,
-                      pFfnUpBias = l.FfnUpBias, pFfnDownBias = l.FfnDownBias)
-        {
-            nint xAddr = (nint)px, normedAddr = (nint)pNormed, qAddr = (nint)pQ, kAddr = (nint)pK, vAddr = (nint)pV;
-            nint attnRawAddr = (nint)pAttnRaw, attnOutAddr = (nint)pAttnOut;
-            nint anWAddr = (nint)pAttnNormW, anBAddr = (nint)pAttnNormB;
-            nint fnWAddr = (nint)pFfnNormW, fnBAddr = (nint)pFfnNormB;
-
-            // 1. Pre-attention LayerNorm
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.LayerNorm((float*)normedAddr + (long)i * dim, (float*)xAddr + (long)i * dim, (float*)anWAddr, (float*)anBAddr, dim, 1e-5f);
-            });
-
-            // 2. Q, K, V Projections
-            fixed (float* pQW = l.AttnQWeightF32, pKW = l.AttnKWeightF32, pVW = l.AttnVWeightF32)
-            {
-                if (pQW != null && pKW != null && pVW != null)
-                {
-                    MatMulF32((float*)normedAddr, t, dim, pQW, pQBias, dim, (float*)qAddr);
-                    MatMulF32((float*)normedAddr, t, dim, pKW, pKBias, dim, (float*)kAddr);
-                    MatMulF32((float*)normedAddr, t, dim, pVW, pVBias, dim, (float*)vAddr);
-                }
-                else
-                {
-                    l.AttnQWeight.MatMul(pNormed, t, pQ, pQBias);
-                    l.AttnKWeight.MatMul(pNormed, t, pK, pKBias);
-                    l.AttnVWeight.MatMul(pNormed, t, pV, pVBias);
-                }
-            }
-
-            // 3. Multi-head self-attention
-            int headDim = dim / heads;
-            PackedAttention.Run(q, k, v, attnRaw, t, t, heads, headDim);
-
-            // 4. Output projection
-            fixed (float* pOutW = l.AttnOutWeightF32)
-            {
-                if (pOutW != null)
-                    MatMulF32((float*)attnRawAddr, t, dim, pOutW, pAttnOutBias, dim, (float*)attnOutAddr);
-                else
-                    l.AttnOutWeight.MatMul(pAttnRaw, t, pAttnOut, pAttnOutBias);
-            }
-
-            // 5. Residual 1: x += attnOut
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.AddInPlace((float*)xAddr + (long)i * dim, (float*)attnOutAddr + (long)i * dim, dim);
-            });
-
-            // 6. Post-attention LayerNorm (before FFN)
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.LayerNorm((float*)normedAddr + (long)i * dim, (float*)xAddr + (long)i * dim, (float*)fnWAddr, (float*)fnBAddr, dim, 1e-5f);
-            });
-
-            // 7. FFN Up projection
-            fixed (float* pUpW = l.FfnUpWeightF32)
-            {
-                if (pUpW != null)
-                    MatMulF32((float*)normedAddr, t, dim, pUpW, pFfnUpBias, l.FfnUpBias.Length, pFfnUp);
-                else
-                    l.FfnUpWeight.MatMul(pNormed, t, pFfnUp, pFfnUpBias);
-            }
-
-            // 8. FFN GELU
-            GeluInPlace(ffnUp);
-
-            // 9. FFN Down projection (reuse pAttnOut buffer for down output)
-            fixed (float* pDownW = l.FfnDownWeightF32)
-            {
-                if (pDownW != null)
-                    MatMulF32(pFfnUp, t, l.FfnUpBias.Length, pDownW, pFfnDownBias, dim, (float*)attnOutAddr);
-                else
-                    l.FfnDownWeight.MatMul(pFfnUp, t, pAttnOut, pFfnDownBias);
-            }
-
-            // 10. Residual 2: x += ffnDown
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.AddInPlace((float*)xAddr + (long)i * dim, (float*)attnOutAddr + (long)i * dim, dim);
-            });
-        }
-    }
-
-    private static unsafe void EncoderBlockTimed(
-        float[] x,
-        QwenAsrAudioLayerWeights l,
-        int t,
-        int dim,
-        int heads,
-        float[] normed,
-        float[] q,
-        float[] k,
-        float[] v,
-        float[] attnRaw,
-        float[] attnOut,
-        float[] ffnUp,
+        float[] x, QwenAsrAudioLayerWeights l, int t, int dim, int heads,
+        float[] normed, float[] q, float[] k, float[] v, float[] attnRaw, float[] attnOut, float[] ffnUp,
         ref long tLn, ref long tQkv, ref long tAttn, ref long tAttnOut, ref long tFfnUp, ref long tGelu, ref long tFfnDown)
     {
-        var sw = new System.Diagnostics.Stopwatch();
-        fixed (float* px = x, pNormed = normed, pQ = q, pK = k, pV = v,
-                      pAttnRaw = attnRaw, pAttnOut = attnOut, pFfnUp = ffnUp,
-                      pAttnNormW = l.AttnNormWeight, pAttnNormB = l.AttnNormBias,
-                      pQBias = l.AttnQBias, pKBias = l.AttnKBias, pVBias = l.AttnVBias,
-                      pAttnOutBias = l.AttnOutBias,
-                      pFfnNormW = l.FfnNormWeight, pFfnNormB = l.FfnNormBias,
-                      pFfnUpBias = l.FfnUpBias, pFfnDownBias = l.FfnDownBias)
-        {
-            nint xAddr = (nint)px, normedAddr = (nint)pNormed, qAddr = (nint)pQ, kAddr = (nint)pK, vAddr = (nint)pV;
-            nint attnRawAddr = (nint)pAttnRaw, attnOutAddr = (nint)pAttnOut;
-            nint anWAddr = (nint)pAttnNormW, anBAddr = (nint)pAttnNormB;
-            nint fnWAddr = (nint)pFfnNormW, fnBAddr = (nint)pFfnNormB;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        void Lap(ref long total) { total += sw.ElapsedMilliseconds; sw.Restart(); }
 
-            // 1. Pre-attention LayerNorm
-            sw.Restart();
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.LayerNorm((float*)normedAddr + (long)i * dim, (float*)xAddr + (long)i * dim, (float*)anWAddr, (float*)anBAddr, dim, 1e-5f);
-            });
-            tLn += sw.ElapsedMilliseconds;
+        LayerNormRows(x, normed, l.AttnNormWeight, l.AttnNormBias, t, dim);
+        Lap(ref tLn);
+        l.AttnQ.Forward(normed, q, t);
+        l.AttnK.Forward(normed, k, t);
+        l.AttnV.Forward(normed, v, t);
+        Lap(ref tQkv);
+        PackedAttention.Run(q, k, v, attnRaw, t, t, heads, dim / heads);
+        Lap(ref tAttn);
+        l.AttnOut.Forward(attnRaw, attnOut, t);
+        Lap(ref tAttnOut);
+        TensorPrimitives.Add(x, attnOut, x);
 
-            // 2. Q, K, V Projections
-            sw.Restart();
-            fixed (float* pQW = l.AttnQWeightF32, pKW = l.AttnKWeightF32, pVW = l.AttnVWeightF32)
-            {
-                if (pQW != null && pKW != null && pVW != null)
-                {
-                    MatMulF32((float*)normedAddr, t, dim, pQW, pQBias, dim, (float*)qAddr);
-                    MatMulF32((float*)normedAddr, t, dim, pKW, pKBias, dim, (float*)kAddr);
-                    MatMulF32((float*)normedAddr, t, dim, pVW, pVBias, dim, (float*)vAddr);
-                }
-                else
-                {
-                    l.AttnQWeight.MatMul(pNormed, t, pQ, pQBias);
-                    l.AttnKWeight.MatMul(pNormed, t, pK, pKBias);
-                    l.AttnVWeight.MatMul(pNormed, t, pV, pVBias);
-                }
-            }
-            tQkv += sw.ElapsedMilliseconds;
-
-            // 3. Multi-head self-attention
-            sw.Restart();
-            int headDim = dim / heads;
-            PackedAttention.Run(q, k, v, attnRaw, t, t, heads, headDim);
-            tAttn += sw.ElapsedMilliseconds;
-
-            // 4. Output projection
-            sw.Restart();
-            fixed (float* pOutW = l.AttnOutWeightF32)
-            {
-                if (pOutW != null)
-                    MatMulF32((float*)attnRawAddr, t, dim, pOutW, pAttnOutBias, dim, (float*)attnOutAddr);
-                else
-                    l.AttnOutWeight.MatMul(pAttnRaw, t, pAttnOut, pAttnOutBias);
-            }
-            tAttnOut += sw.ElapsedMilliseconds;
-
-            // 5. Residual 1: x += attnOut
-            sw.Restart();
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.AddInPlace((float*)xAddr + (long)i * dim, (float*)attnOutAddr + (long)i * dim, dim);
-            });
-            tLn += sw.ElapsedMilliseconds;
-
-            // 6. Post-attention LayerNorm (before FFN)
-            sw.Restart();
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.LayerNorm((float*)normedAddr + (long)i * dim, (float*)xAddr + (long)i * dim, (float*)fnWAddr, (float*)fnBAddr, dim, 1e-5f);
-            });
-            tLn += sw.ElapsedMilliseconds;
-
-            // 7. FFN Up projection
-            sw.Restart();
-            fixed (float* pUpW = l.FfnUpWeightF32)
-            {
-                if (pUpW != null)
-                    MatMulF32((float*)normedAddr, t, dim, pUpW, pFfnUpBias, l.FfnUpBias.Length, pFfnUp);
-                else
-                    l.FfnUpWeight.MatMul(pNormed, t, pFfnUp, pFfnUpBias);
-            }
-            tFfnUp += sw.ElapsedMilliseconds;
-
-            // 8. FFN GELU
-            sw.Restart();
-            GeluInPlace(ffnUp);
-            tGelu += sw.ElapsedMilliseconds;
-
-            // 9. FFN Down projection (reuse pAttnOut buffer for down output)
-            sw.Restart();
-            fixed (float* pDownW = l.FfnDownWeightF32)
-            {
-                if (pDownW != null)
-                    MatMulF32(pFfnUp, t, l.FfnUpBias.Length, pDownW, pFfnDownBias, dim, (float*)attnOutAddr);
-                else
-                    l.FfnDownWeight.MatMul(pFfnUp, t, pAttnOut, pFfnDownBias);
-            }
-            tFfnDown += sw.ElapsedMilliseconds;
-
-            // 10. Residual 2: x += ffnDown
-            sw.Restart();
-            System.Threading.Tasks.Parallel.For(0, t, i =>
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.AddInPlace((float*)xAddr + (long)i * dim, (float*)attnOutAddr + (long)i * dim, dim);
-            });
-            tLn += sw.ElapsedMilliseconds;
-        }
+        LayerNormRows(x, normed, l.FfnNormWeight, l.FfnNormBias, t, dim);
+        Lap(ref tLn);
+        l.FfnUp.Forward(normed, ffnUp, t);
+        Lap(ref tFfnUp);
+        GeluInPlace(ffnUp);
+        Lap(ref tGelu);
+        l.FfnDown.Forward(ffnUp, attnOut, t);
+        Lap(ref tFfnDown);
+        TensorPrimitives.Add(x, attnOut, x);
+        Lap(ref tLn);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe void MatMulF32(
-        float* input,
-        int t,
-        int inDim,
-        float* weight,
-        float* bias,
-        int outDim,
-        float* output)
+    private static void LayerNormRows(float[] x, float[] output, float[] weight, float[] bias, int t, int dim)
     {
-        OpenTail.Stingray.Cpu.SimdKernels.MatMulBatchedF32(output, weight, input, t, outDim, inDim, bias);
+        fixed (float* px = x, pOut = output, pW = weight, pB = bias)
+        {
+            nint xAddr = (nint)px, outAddr = (nint)pOut, wAddr = (nint)pW, bAddr = (nint)pB;
+            Parallel.For(0, t, i => SimdKernels.LayerNorm((float*)outAddr + (long)i * dim, (float*)xAddr + (long)i * dim, (float*)wAddr, (float*)bAddr, dim, 1e-5f));
+        }
     }
 
     // -----------------------------------------------------------------

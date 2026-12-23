@@ -54,14 +54,7 @@ public static class KokoroBertEncoder
 
         // 2. Project embSize (128) -> hidden (768).
         var hiddenStates = new float[t * hidden];
-        unsafe
-        {
-            fixed (float* outp = hiddenStates, wgt = bert.EmbdProjWeight, inp = embNormed)
-            {
-                SimdKernels.MatMulBatchedF32(outp, wgt, inp, t, hidden, embSize);
-            }
-        }
-        AddBiasInPlace(hiddenStates, bert.EmbdProjBias, t, hidden);
+        bert.EmbdProj.Forward(embNormed, hiddenStates, t);
 
         // 3. Shared transformer layer, applied BertNumHiddenLayers times.
         var q = new float[t * hidden];
@@ -74,30 +67,12 @@ public static class KokoroBertEncoder
 
         for (int layer = 0; layer < weights.BertNumHiddenLayers; layer++)
         {
-            unsafe
-            {
-                fixed (float* qp = q, kp = k, vp = v, hp = hiddenStates,
-                       qw = bert.AttnQWeight, kw = bert.AttnKWeight, vw = bert.AttnVWeight)
-                {
-                    SimdKernels.MatMulBatchedF32(qp, qw, hp, t, hidden, hidden);
-                    SimdKernels.MatMulBatchedF32(kp, kw, hp, t, hidden, hidden);
-                    SimdKernels.MatMulBatchedF32(vp, vw, hp, t, hidden, hidden);
-                }
-            }
-            AddBiasInPlace(q, bert.AttnQBias, t, hidden);
-            AddBiasInPlace(k, bert.AttnKBias, t, hidden);
-            AddBiasInPlace(v, bert.AttnVBias, t, hidden);
-
+            bert.AttnQ.Forward(hiddenStates, q, t);
+            bert.AttnK.Forward(hiddenStates, k, t);
+            bert.AttnV.Forward(hiddenStates, v, t);
             PackedAttention.Run(q, k, v, attnCtx, t, t, heads, headDim);
 
-            unsafe
-            {
-                fixed (float* outp = attnProj, wgt = bert.AttnOWeight, inp = attnCtx)
-                {
-                    SimdKernels.MatMulBatchedF32(outp, wgt, inp, t, hidden, hidden);
-                }
-            }
-            AddBiasInPlace(attnProj, bert.AttnOBias, t, hidden);
+            bert.AttnO.Forward(attnCtx, attnProj, t);
 
             // residual + LN
             System.Numerics.Tensors.TensorPrimitives.Add(attnProj, hiddenStates, attnProj);
@@ -111,27 +86,13 @@ public static class KokoroBertEncoder
             }
 
             // FFN: hidden -> ffDim -> hidden, GELU (tanh approximation, ALBERT's "gelu_new") in between.
-            unsafe
-            {
-                fixed (float* outp = ffnMid, wgt = bert.FfnUpWeight, inp = hiddenStates)
-                {
-                    SimdKernels.MatMulBatchedF32(outp, wgt, inp, t, ffDim, hidden);
-                }
-            }
-            AddBiasInPlace(ffnMid, bert.FfnUpBias, t, ffDim);
+            bert.FfnUp.Forward(hiddenStates, ffnMid, t);
             unsafe
             {
                 fixed (float* mid = ffnMid) SimdKernels.GeluInPlace(mid, t * ffDim);
             }
 
-            unsafe
-            {
-                fixed (float* outp = ffnOut, wgt = bert.FfnDownWeight, inp = ffnMid)
-                {
-                    SimdKernels.MatMulBatchedF32(outp, wgt, inp, t, hidden, ffDim);
-                }
-            }
-            AddBiasInPlace(ffnOut, bert.FfnDownBias, t, hidden);
+            bert.FfnDown.Forward(ffnMid, ffnOut, t);
 
             // residual + LN
             System.Numerics.Tensors.TensorPrimitives.Add(ffnOut, hiddenStates, ffnOut);
@@ -154,14 +115,7 @@ public static class KokoroBertEncoder
         int hidden = weights.BertHiddenSize;
         int outDim = weights.HiddenDim; // 512
         var projected = new float[t * outDim];
-        unsafe
-        {
-            fixed (float* outp = projected, wgt = weights.BertProjWeight, inp = lastHiddenState)
-            {
-                SimdKernels.MatMulBatchedF32(outp, wgt, inp, t, outDim, hidden);
-            }
-        }
-        AddBiasInPlace(projected, weights.BertProjBias, t, outDim);
+        weights.BertProj.Forward(lastHiddenState, projected, t);
 
         // transpose [T, outDim] -> [outDim, T] (channel-first, matches d_en in model.py)
         var channelFirst = new float[outDim * t];
@@ -169,14 +123,5 @@ public static class KokoroBertEncoder
             for (int d = 0; d < outDim; d++)
                 channelFirst[d * t + i] = projected[i * outDim + d];
         return channelFirst;
-    }
-
-    private static void AddBiasInPlace(float[] data, float[] bias, int rows, int cols)
-    {
-        for (int i = 0; i < rows; i++)
-        {
-            var row = data.AsSpan(i * cols, cols);
-            System.Numerics.Tensors.TensorPrimitives.Add(row, bias, row);
-        }
     }
 }

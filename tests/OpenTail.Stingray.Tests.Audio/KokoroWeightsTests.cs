@@ -29,7 +29,7 @@ public sealed class KokoroWeightsTests : HeavyTestBase
         Assert.Equal([10, 6], w.UpsampleRates);
         Assert.Equal([3, 7, 11], w.ResblockKernelSizes);
 
-        Assert.Equal(768 * 768, w.Bert.AttnQWeight.Length);
+        Assert.Equal((768, 768), (w.Bert.AttnQ.OutDim, w.Bert.AttnQ.InDim));
         Assert.Equal(512 * 178, w.TextEncoder.EmbeddingWeight.Length);
         Assert.Equal(3, w.TextEncoder.ConvWeight.Length);
 

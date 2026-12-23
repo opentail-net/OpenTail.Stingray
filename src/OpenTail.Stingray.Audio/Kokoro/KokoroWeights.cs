@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Kokoro;
 
@@ -64,8 +65,7 @@ public sealed class KokoroWeights : IDisposable
 
     // --- BERT (ALBERT-style, one shared layer applied BertNumHiddenLayers times) ---
     public BertWeights Bert { get; }
-    public float[] BertProjWeight { get; } // [768, 512] file-order [outFeatures, inFeatures] -> maps 768 BERT hidden to 512 working dim
-    public float[] BertProjBias { get; }   // [512]
+    public PackedLinearF32 BertProj { get; } // [768, 512] file-order [outFeatures, inFeatures] -> maps 768 BERT hidden to 512 working dim
 
     // --- Text encoder (CNN + BiLSTM over token embeddings) ---
     public TextEncoderWeights TextEncoder { get; }
@@ -108,8 +108,7 @@ public sealed class KokoroWeights : IDisposable
         BertMaxPositionEmbeddings = GetInt("kokoro.plbert.max_position_embeddings", 512);
 
         Bert = new BertWeights(this);
-        BertProjWeight = GetTensor("bert_proj.weight");
-        BertProjBias = GetTensor("bert_proj.bias");
+        BertProj = GetLinear("bert_proj");
 
         TextEncoder = new TextEncoderWeights(this);
         Predictor = new ProsodyPredictorWeights(this);
@@ -138,6 +137,14 @@ public sealed class KokoroWeights : IDisposable
             return list.Count > 0 ? list.ToArray() : fallback;
         }
         return fallback;
+    }
+
+    /// <summary>A linear layer with bias, held as one packed copy.</summary>
+    internal PackedLinearF32 GetLinear(string prefix)
+    {
+        var weight = GetTensor($"{prefix}.weight");
+        var bias = GetTensor($"{prefix}.bias");
+        return new PackedLinearF32(weight, bias, bias.Length, weight.Length / bias.Length);
     }
 
     /// <summary>Loads and dequantizes a required tensor by exact GGUF name to a flat float[] in file storage order.</summary>
@@ -181,24 +188,17 @@ public sealed class BertWeights
     public float[] EmbdTtWeight { get; }    // [128, 2]   -> token-type embedding
     public float[] EmbdLnWeight { get; }
     public float[] EmbdLnBias { get; }
-    public float[] EmbdProjWeight { get; }  // [128, 768] -> projects embedding_size up to hidden_size
-    public float[] EmbdProjBias { get; }
+    public PackedLinearF32 EmbdProj { get; }  // [128, 768] -> projects embedding_size up to hidden_size
 
-    public float[] AttnQWeight { get; }
-    public float[] AttnQBias { get; }
-    public float[] AttnKWeight { get; }
-    public float[] AttnKBias { get; }
-    public float[] AttnVWeight { get; }
-    public float[] AttnVBias { get; }
-    public float[] AttnOWeight { get; }
-    public float[] AttnOBias { get; }
+    public PackedLinearF32 AttnQ { get; }
+    public PackedLinearF32 AttnK { get; }
+    public PackedLinearF32 AttnV { get; }
+    public PackedLinearF32 AttnO { get; }
     public float[] AttnLnWeight { get; }
     public float[] AttnLnBias { get; }
 
-    public float[] FfnUpWeight { get; }
-    public float[] FfnUpBias { get; }
-    public float[] FfnDownWeight { get; }
-    public float[] FfnDownBias { get; }
+    public PackedLinearF32 FfnUp { get; }
+    public PackedLinearF32 FfnDown { get; }
     public float[] FfnLnWeight { get; }
     public float[] FfnLnBias { get; }
 
@@ -212,24 +212,17 @@ public sealed class BertWeights
         EmbdTtWeight = w.GetTensor("bert.embd.tt.weight");
         EmbdLnWeight = w.GetTensor("bert.embd.ln.weight");
         EmbdLnBias = w.GetTensor("bert.embd.ln.bias");
-        EmbdProjWeight = w.GetTensor("bert.embd_proj.weight");
-        EmbdProjBias = w.GetTensor("bert.embd_proj.bias");
+        EmbdProj = w.GetLinear("bert.embd_proj");
 
-        AttnQWeight = w.GetTensor("bert.attn_q.weight");
-        AttnQBias = w.GetTensor("bert.attn_q.bias");
-        AttnKWeight = w.GetTensor("bert.attn_k.weight");
-        AttnKBias = w.GetTensor("bert.attn_k.bias");
-        AttnVWeight = w.GetTensor("bert.attn_v.weight");
-        AttnVBias = w.GetTensor("bert.attn_v.bias");
-        AttnOWeight = w.GetTensor("bert.attn_o.weight");
-        AttnOBias = w.GetTensor("bert.attn_o.bias");
+        AttnQ = w.GetLinear("bert.attn_q");
+        AttnK = w.GetLinear("bert.attn_k");
+        AttnV = w.GetLinear("bert.attn_v");
+        AttnO = w.GetLinear("bert.attn_o");
         AttnLnWeight = w.GetTensor("bert.attn_ln.weight");
         AttnLnBias = w.GetTensor("bert.attn_ln.bias");
 
-        FfnUpWeight = w.GetTensor("bert.ffn_up.weight");
-        FfnUpBias = w.GetTensor("bert.ffn_up.bias");
-        FfnDownWeight = w.GetTensor("bert.ffn_down.weight");
-        FfnDownBias = w.GetTensor("bert.ffn_down.bias");
+        FfnUp = w.GetLinear("bert.ffn_up");
+        FfnDown = w.GetLinear("bert.ffn_down");
         FfnLnWeight = w.GetTensor("bert.ffn_ln.weight");
         FfnLnBias = w.GetTensor("bert.ffn_ln.bias");
 
