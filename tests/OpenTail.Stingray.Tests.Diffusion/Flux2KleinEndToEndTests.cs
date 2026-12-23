@@ -103,6 +103,46 @@ public sealed class Flux2KleinEndToEndTests : HeavyTestBase
     [Fact]
     public void Klein_RealWeights_512_4Steps_Vulkan()
         => Run(size: 512, steps: 4, vulkan: true, outFile: "klein_512_4steps_vulkan.png");
+
+    /// <summary>
+    /// The prompt as an instruction on a picture: the background changes colour and the middle, where the subject is, stays. The picture
+    /// is a plain red disc on white, so both can be measured.
+    /// </summary>
+    [Fact]
+    public void Klein_RealWeights_Edit_KeepsTheSubjectAndChangesWhatTheInstructionNames()
+    {
+        var files = FindKlein();
+        Assert.SkipUnless(files is not null, "FLUX.2 Klein checkpoint folder not found in any _models folder");
+        const int size = 256;
+        var picture = new float[3 * size * size];
+        for (int i = 0; i < size * size; i++)
+        {
+            int dy = i / size - size / 2, dx = i % size - size / 2;
+            bool disc = dx * dx + dy * dy < 70 * 70;
+            picture[i] = disc ? 0.85f : 1f;
+            picture[size * size + i] = picture[2 * size * size + i] = disc ? 0.1f : 1f;
+        }
+
+        string outputPath = Path.Combine(Path.GetTempPath(), "klein_edit_256_cpu.png");
+        using var pipeline = Flux2Pipeline.LoadKlein(files!.Value.Dit, files.Value.TextEncoder, files.Value.Tokenizer, files.Value.Vae);
+        var sw = Stopwatch.StartNew();
+        float[] rgb = pipeline.Generate(new Flux2GenerationRequest
+        {
+            Prompt = "Change the white background to solid blue. Keep the red circle exactly as it is.",
+            Width = size, Height = size, Steps = 4, Guidance = 1f, Seed = 42, OutputPath = outputPath, ReferenceImagesRgb = [picture],
+        });
+        Log($"[KleinE2E edit] {size}x{size}, 4 steps, CPU: {sw.Elapsed.TotalSeconds:F1} s");
+
+        double Channel(int c, int from, int side) =>
+            Enumerable.Range(0, side * side).Average(k => (double)rgb[(c * size + from + k / side) * size + from + k % side]);
+        (double R, double G, double B) Mean(int from, int side) => (Channel(0, from, side), Channel(1, from, side), Channel(2, from, side));
+        var middle = Mean(size / 2 - 20, 40);
+        var corner = Mean(8, 32);
+        Log($"[KleinE2E edit] middle {middle}, corner {corner}");
+        Assert.True(middle.R > 0.6 && middle.G < 0.4 && middle.B < 0.4, $"the red circle changed: {middle}");
+        Assert.True(corner.B > corner.R + 0.25, $"the background is not blue: {corner}");
+    }
+
     // Golden-noise control: the sd.cpp fixture's noise (seed 42, 256 squared), so the result can be compared with sd-cli's
     // four-step Klein image from the same seed. Per-step log enabled.
     [Fact]

@@ -37,7 +37,8 @@ public sealed class InitImageTests : IDisposable
     [InlineData("sd_xl_turbo_1.0.safetensors", true)]
     [InlineData("flux1-schnell-Q4_K_S.gguf", false)]
     [InlineData("z-image-turbo-Q4_K.gguf", false)]
-    [InlineData("flux-2-klein-4b.safetensors", false)]
+    [InlineData("flux-2-klein-4b.safetensors", true)]
+    [InlineData("flux2-dev-Q4_K_S.gguf", false)]
     public void OnlyFamiliesThatStartFromAPicture_TakeTheOption(string file, bool reads)
     {
         string path = Path.Combine(_tmp, file);

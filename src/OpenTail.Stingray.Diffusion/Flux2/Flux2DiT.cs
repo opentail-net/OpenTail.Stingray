@@ -172,11 +172,14 @@ public sealed class Flux2DiT : IDisposable
     {
         if (refLatents != null && refLatents.Count > 0)
         {
-            throw new NotSupportedException(
-                "Flux2DiT.Forward: reference-image conditioning is not yet implemented -- the real " +
-                "reference-token-isolation attention (causal_attn_fn) is a documented gap, see " +
-                "docs/done/087-flux2-implementation-plan.md. Running the plain no-ref data flow on " +
-                "reference-image input would silently produce a wrong result instead of failing loudly.");
+            // The reference pictures' tokens follow the target's, told apart by their position ids; only the target's velocity is kept
+            // (examples/flux2 sampling.py, denoise). The attention that isolates reference tokens (causal_attn_fn) belongs to the
+            // checkpoints made for a reference cache (the 9B "kv" one), not to the models that run here.
+            if (refPositions is null || refPositions.Count != refLatents.Count)
+                throw new ArgumentException("Every reference picture needs its positions.", nameof(refPositions));
+            float[] all = Forward([.. targetLatent, .. refLatents.SelectMany(r => r)], [.. targetPositions, .. refPositions.SelectMany(p => p)],
+                null, null, textEmbeds, textPositions, pooledEmbed, timestep, guidance, gpuBackend);
+            return all[..(targetPositions.Length / 4 * _p.OutChannels)];
         }
 
         int nTarget = targetPositions.Length / 4;

@@ -34,6 +34,26 @@ public sealed class Flux2VaeUnshuffleUnitTests
         Assert.Equal(40f, output[1 * w + 1], precision: 4); // row1,col1
     }
 
+    /// <summary>A reference picture's latent goes to tokens and back: each step is the inverse of the decoder's.</summary>
+    [Fact]
+    public void ShuffleAndNormalize_IsTheInverseOfUnnormalizeAndUnshuffle()
+    {
+        const int h = 4, w = 6, channels = 8;
+        var rng = new Random(1);
+        float[] Values(int n, float from, float to) => Enumerable.Range(0, n).Select(_ => from + rng.NextSingle() * (to - from)).ToArray();
+        float[] latent = Values(channels / 4 * h * w, -3, 3), mean = Values(channels, -1, 1), variance = Values(channels, 0.5f, 4);
+
+        float[] tokens = OpenTail.Stingray.Diffusion.Flux2.Flux2Vae.ShuffleAndNormalize(latent, h, w, mean, variance);
+        int n = h / 2 * (w / 2);
+        var planes = new float[tokens.Length];
+        for (int i = 0; i < n; i++)
+            for (int c = 0; c < channels; c++) planes[c * n + i] = tokens[i * channels + c];
+        var (back, backH, backW) = OpenTail.Stingray.Diffusion.Flux2.Flux2Vae.UnnormalizeAndUnshuffle(planes, h / 2, w / 2, mean, variance);
+
+        Assert.Equal((h, w), (backH, backW));
+        for (int i = 0; i < latent.Length; i++) Assert.Equal(latent[i], back[i], 1e-5f);
+    }
+
     [Fact]
     public void UnnormalizeAndUnshuffle_AppliesPerChannelAffineCorrectly()
     {

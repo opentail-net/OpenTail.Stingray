@@ -55,6 +55,22 @@ public sealed class BuiltInImageSourceTests
             Source().CallAsync("edit_image", Json("{\"prompt\":\"make it night\"}"), CancellationToken.None));
     }
 
+    /// <summary>A request carries every picture of the conversation: "this picture" is the latest one, unless the call names another.</summary>
+    [Fact]
+    public async Task Editing_takes_the_latest_picture_unless_the_call_names_another()
+    {
+        string file = Path.GetTempFileName();
+        OpenTail.Stingray.Diffusion.PngWriter.Write(file, new float[300 * 300 * 3], 300, 300);
+        using var scope = ImageAttachments.Begin([File.ReadAllBytes(file), System.Text.Encoding.ASCII.GetBytes("not an image")]);
+        File.Delete(file);
+        Task<string> Edit(string more) => Source().CallAsync("edit_image", Json("{\"prompt\":\"make it night\"" + more + "}"), CancellationToken.None);
+
+        Assert.Equal("Error: the attached picture could not be read.", await Edit(""));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Edit(",\"picture\":1")); // readable, so it reaches the image model: none here
+        foreach (string wrong in new[] { "0", "3", "1.5", "\"first\"" })
+            Assert.Equal("Error: picture must be a whole number from 1 to 2.", await Edit(",\"picture\":" + wrong));
+    }
+
     [Fact]
     public void Input_pictures_are_the_image_parts_of_the_request_decoded_from_their_data_urls()
     {

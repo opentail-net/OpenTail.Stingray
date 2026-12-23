@@ -71,4 +71,31 @@ public static class Flux2Vae
 
         return (output, outH, outW);
     }
+
+    /// <summary>
+    /// The way back, for a reference picture (<c>AutoEncoder.encode</c>): 2x2 pixels of the encoder's [32, h, w] mean become 128
+    /// channels, normalized with the same running statistics, as tokens [h/2 * w/2, 128] in row order.
+    /// </summary>
+    public static float[] ShuffleAndNormalize(
+        ReadOnlySpan<float> latent, int h, int w, ReadOnlySpan<float> runningMean, ReadOnlySpan<float> runningVar)
+    {
+        int channels = runningMean.Length;
+        if (runningVar.Length != channels || channels % 4 != 0)
+            throw new ArgumentException("runningMean and runningVar need the same length, a multiple of 4.", nameof(runningVar));
+        if (h % 2 != 0 || w % 2 != 0 || latent.Length != channels / 4 * h * w)
+            throw new ArgumentException($"The latent has {latent.Length} values, not {channels / 4}x{h}x{w} with even sides.", nameof(latent));
+
+        int tokensH = h / 2, tokensW = w / 2;
+        var tokens = new float[tokensH * tokensW * channels];
+        for (int k = 0; k < channels; k++)
+        {
+            float scale = 1f / MathF.Sqrt(runningVar[k] + BatchNormEps), mean = runningMean[k];
+            int row = k % 4 / 2, col = k % 2;
+            var plane = latent.Slice(k / 4 * h * w, h * w);
+            for (int i = 0; i < tokensH; i++)
+                for (int j = 0; j < tokensW; j++)
+                    tokens[(i * tokensW + j) * channels + k] = (plane[(i * 2 + row) * w + j * 2 + col] - mean) * scale;
+        }
+        return tokens;
+    }
 }

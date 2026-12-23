@@ -183,16 +183,18 @@ public sealed class ServerImageGenerator : IDisposable
     private static IDisposable LoadFlux2Klein(string dit, string[] p) => Flux2Pipeline.LoadKlein(dit, p[0], p[1], p[2]);
 
     /// <summary>
-    /// One picture made from an input image (features plan 6.1, <c>POST /v1/images/edits</c>): the image is encoded, noised to
-    /// <paramref name="strength"/> of the schedule, and denoised under the prompt. <paramref name="rgb"/> is the image's pixels,
-    /// row-major, three bytes per pixel, and must be <paramref name="width"/> x <paramref name="height"/>. SDXL-family checkpoints only.
+    /// One picture made from an input image (features plan 6.1, <c>POST /v1/images/edits</c>). SDXL-family checkpoints encode the image,
+    /// noise it to <paramref name="strength"/> of the schedule, and denoise it under the prompt. FLUX.2 Klein draws a new picture with
+    /// the image beside it, so the prompt is an instruction and <paramref name="strength"/> has no effect. <paramref name="rgb"/> is the image's pixels,
+    /// row-major, three bytes per pixel, and must be <paramref name="width"/> x <paramref name="height"/>.
     /// </summary>
     public async Task<byte[]> EditAsync(string prompt, byte[] rgb, int width, int height, float strength, int seed, int steps,
         float guidance, CancellationToken ct)
     {
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
-        if (FamilyOf(_modelPath!) != Family.Sdxl)
-            throw new NotSupportedException("Image editing (img2img) runs on SDXL-family checkpoints; the other families are not wired for it yet.");
+        var family = FamilyOf(_modelPath!);
+        if (family is not (Family.Sdxl or Family.Flux2Klein))
+            throw new NotSupportedException("Image editing runs on SDXL-family and FLUX.2 Klein 4B checkpoints; the other families are not wired for it yet.");
         if (rgb.Length != checked(width * height * 3))
             throw new ArgumentException($"The image bytes do not match {width}x{height} RGB.");
         float[] planar = ToPlanarRgb(rgb, width, height);
@@ -203,7 +205,8 @@ public sealed class ServerImageGenerator : IDisposable
         await _gate.WaitAsync(ct);
         try
         {
-            _pipeline ??= LoadOverride is { } load ? load() : LoadSdxl(_modelPath!);
+            _pipeline ??= LoadOverride is { } load ? load() : family == Family.Sdxl ? LoadSdxl(_modelPath!)
+                : LoadFlux2Klein(_modelPath!, Components(family, _modelPath!).Select(c => c.Path!).ToArray());
             var pipeline = _pipeline;
             bool distilled = IsDistilled(_modelPath!);
             int resolvedSteps = steps > 0 ? steps : distilled ? 4 : 20;
@@ -217,7 +220,10 @@ public sealed class ServerImageGenerator : IDisposable
                     if (DrawOverride is { } draw) { draw(file, progress); return; }
                     // Same cap as for a new image, so an edit leaves cores for chat too (plan 7.7).
                     using var degree = DiffusionParallel.CapFor(ImageThreads);
-                    EditSdxl(pipeline, prompt, width, height, resolvedSteps, resolvedGuidance, seed, file, distilled, planar, strength, progress);
+                    if (family == Family.Flux2Klein)
+                        GenerateFlux2Klein(pipeline, prompt, width, height, steps > 0 ? steps : 4, seed, file, progress, planar);
+                    else
+                        EditSdxl(pipeline, prompt, width, height, resolvedSteps, resolvedGuidance, seed, file, distilled, planar, strength, progress);
                 }, ct);
                 return await File.ReadAllBytesAsync(file, ct);
             }
@@ -270,10 +276,12 @@ public sealed class ServerImageGenerator : IDisposable
         ((ImagePipeline)pipeline).Generate(prompt, width, height, steps, guidance, seed, file, progress);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void GenerateFlux2Klein(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file, Action<int, int> progress) =>
+    private static void GenerateFlux2Klein(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file, Action<int, int> progress,
+        float[]? picture = null) =>
         ((Flux2Pipeline)pipeline).Generate(new Flux2GenerationRequest
         {
             Prompt = prompt, Width = width, Height = height, Steps = steps, Guidance = 1f, Seed = seed, OutputPath = file, Progress = progress,
+            ReferenceImagesRgb = picture is null ? null : [picture],
         });
 
     private static Family FamilyOf(string? path)

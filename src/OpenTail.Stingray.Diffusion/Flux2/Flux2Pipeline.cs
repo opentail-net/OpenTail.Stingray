@@ -9,7 +9,10 @@ namespace OpenTail.Stingray.Diffusion.Flux2;
 public sealed record Flux2GenerationRequest
 {
     public required string Prompt { get; init; }
-    /// <summary>Not supported yet: <see cref="Flux2Pipeline.Generate"/> refuses a request that has any.</summary>
+    /// <summary>
+    /// Pictures the prompt refers to, each planar RGB (0..1) of <see cref="Width"/> x <see cref="Height"/>. With one, the prompt is an
+    /// instruction to change it ("make it night"). Checked on Klein 4B.
+    /// </summary>
     public IReadOnlyList<float[]>? ReferenceImagesRgb { get; init; }
     public int Width { get; init; } = 512;
     public int Height { get; init; } = 512;
@@ -176,8 +179,14 @@ public sealed class Flux2Pipeline : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(request);
-        if (request.ReferenceImagesRgb is { Count: > 0 })
-            throw new NotSupportedException("FLUX.2 reference images are not supported yet: this pipeline does not encode a picture to latents.");
+        if (request.ReferenceImagesRgb is { Count: > 0 } references)
+        {
+            if (_vaeWeights is null && _vaePath is null)
+                throw new NotSupportedException("FLUX.2 reference images need the VAE, and this pipeline was made without weights.");
+            foreach (float[] picture in references)
+                if (picture.Length != checked(3 * request.Width * request.Height))
+                    throw new ArgumentException($"A reference image has {picture.Length / 3} pixels, not {request.Width}x{request.Height}.");
+        }
         if (request.Width < 16 || request.Height < 16 || request.Width % 16 != 0 || request.Height % 16 != 0)
             throw new ArgumentException($"FLUX.2 pictures need a width and height that are multiples of 16 (got {request.Width}x{request.Height}).");
 
@@ -204,9 +213,19 @@ public sealed class Flux2Pipeline : IDisposable
             }
         }
 
-        // 2. Reference images: the transformer takes their latents, but nothing here encodes a picture to them yet.
-        List<float[]>? refLatents = null;
+        // 2. Reference images: the target's grid again, at time 10 for the first picture, 20 for the second, and so on.
+        List<float[]>? refLatents = EncodeReferences(request);
         List<int[]>? refPositions = null;
+        if (refLatents is not null)
+        {
+            refPositions = [];
+            for (int r = 0; r < refLatents.Count; r++)
+            {
+                var positions = (int[])targetPositions.Clone();
+                for (int i = 0; i < nTargetTokens; i++) positions[i * 4] = 10 * (r + 1);
+                refPositions.Add(positions);
+            }
+        }
 
         // 3. Initialize Target Gaussian Latents
         var rng = request.Seed >= 0 ? new Random(request.Seed) : new Random();
@@ -298,6 +317,7 @@ public sealed class Flux2Pipeline : IDisposable
             using (var transformer = new Flux2DiT(ditWeights, _params))
             {
                 if (_ditBackend is VulkanBackend vb && vb is IVisionOpsBackend visionOps
+                    && refLatents is null // the all-GPU pass takes no reference tokens
                     && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_SINGLE_BLOCKS") == "1")
                 {
                     using var targetLatentGpu = vb.Upload(targetLatent, TensorShape.D2(nTargetTokens, inChannels));
@@ -369,6 +389,7 @@ public sealed class Flux2Pipeline : IDisposable
         else
         {
             if (_ditBackend is VulkanBackend vb && vb is IVisionOpsBackend visionOps
+                && refLatents is null // the all-GPU pass takes no reference tokens
                 && Environment.GetEnvironmentVariable("STINGRAY_FLUX2_GPU_SINGLE_BLOCKS") == "1")
             {
                 using var targetLatentGpu = vb.Upload(targetLatent, TensorShape.D2(nTargetTokens, inChannels));
@@ -488,6 +509,20 @@ public sealed class Flux2Pipeline : IDisposable
         }
 
         return rgb;
+    }
+
+    /// <summary>The request's reference pictures as the transformer's tokens, or null when there are none.</summary>
+    private List<float[]>? EncodeReferences(Flux2GenerationRequest request)
+    {
+        if (request.ReferenceImagesRgb is not { Count: > 0 } pictures) return null;
+        using var opened = _vaeWeights is null ? SafetensorsLoader.Open(_vaePath!) : null;
+        IWeightLoader weights = _vaeWeights ?? opened!;
+        var mean = weights.ReadF32("bn.running_mean");
+        var variance = weights.ReadF32("bn.running_var");
+        using var encoder = new VaeEncoder(weights);
+        return pictures.Select(rgb => Flux2Vae.ShuffleAndNormalize(
+            encoder.Encode(rgb, request.Height, request.Width, latentChannels: mean.Length / 4, scaleOverride: 1f),
+            request.Height / 8, request.Width / 8, mean, variance)).ToList();
     }
 
     private static float[] SampleGaussian(int count, Random rng)

@@ -9,7 +9,7 @@ public sealed class Flux2PipelineRequestTests
     private static readonly Flux2Params s_tiny = new() { InChannels = 128 };
 
     [Fact]
-    public void ReferenceImages_AreRefused()
+    public void ReferenceImages_WithoutAVae_AreRefused()
     {
         using var pipeline = new Flux2Pipeline(s_tiny);
         Assert.Throws<NotSupportedException>(() => pipeline.Generate(new Flux2GenerationRequest

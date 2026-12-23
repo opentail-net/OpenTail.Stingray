@@ -232,7 +232,7 @@ public sealed partial class ImageCommand
     {
         string output = s.OutputPath ?? "output.png";
         // Klein 4B is distilled: four steps, no guidance, and its own Qwen3-4B text encoder from the model's folder.
-        bool klein = Path.GetFileName(modelPath).Contains("klein", StringComparison.OrdinalIgnoreCase);
+        bool klein = IsKlein(modelPath);
         int steps = s.Steps > 0 ? s.Steps : klein ? 4 : 20;
         float guidance = klein ? 1f : s.CfgScale >= 0 ? s.CfgScale : 3.5f;
 
@@ -262,6 +262,9 @@ public sealed partial class ImageCommand
             return 1;
         }
 
+        int width = s.Width, height = s.Height;
+        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? picture)) return 1;
+
         IComputeBackend? gpu = null;
         if (!deviceNone && deviceIndex >= 0)
         {
@@ -271,7 +274,7 @@ public sealed partial class ImageCommand
 
         AnsiConsole.MarkupLine(klein ? "[bold]FLUX.2 Klein 4B (MM-DiT + Qwen3-4B conditioning)[/]" : "[bold]FLUX.2 (MM-DiT + Mistral-Small conditioning)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}  guidance={guidance}  seed={s.Seed}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  guidance={guidance}  seed={s.Seed}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
         AnsiConsole.WriteLine();
 
@@ -285,8 +288,9 @@ public sealed partial class ImageCommand
             pipeline.Generate(new OpenTail.Stingray.Diffusion.Flux2.Flux2GenerationRequest
             {
                 Prompt = s.Prompt!,
-                Width = s.Width,
-                Height = s.Height,
+                Width = width,
+                Height = height,
+                ReferenceImagesRgb = picture is null ? null : [picture],
                 Steps = steps,
                 Guidance = guidance,
                 Seed = s.Seed,

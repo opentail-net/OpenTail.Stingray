@@ -81,11 +81,8 @@ public sealed class Flux2ConformanceTests
     }
 
     [Fact]
-    public void Flux2DiT_Forward_ThrowsOnReferenceImages_NotYetImplemented()
+    public void Flux2DiT_Forward_WithAReferencePicture_ReturnsTheTargetsTokensOnly()
     {
-        // Reference-image conditioning needs the real causal_attn_fn token-isolation attention,
-        // a documented, not-yet-implemented gap (docs/087) -- must fail loudly, not silently run
-        // the plain no-ref data flow and produce a wrong result.
         var @params = new Flux2Params
         {
             HiddenSize = 16,
@@ -106,12 +103,10 @@ public sealed class Flux2ConformanceTests
         var txtEmbeds = new float[2 * @params.ContextInDim];
         var txtPos = new int[2 * 4];
 
-        Assert.Throws<NotSupportedException>(() => dit.Forward(
-            targetLatent, targetPos,
-            refLatents, refPositions,
-            txtEmbeds, txtPos,
-            Array.Empty<float>(),
-            timestep: 0.5f));
+        float[] velocity = dit.Forward(targetLatent, targetPos, refLatents, refPositions, txtEmbeds, txtPos, [], timestep: 0.5f);
+
+        Assert.Equal(4 * @params.OutChannels, velocity.Length);
+        Assert.Throws<ArgumentException>(() => dit.Forward(targetLatent, targetPos, refLatents, [], txtEmbeds, txtPos, [], timestep: 0.5f));
     }
 
     [Fact]

@@ -66,5 +66,5 @@ To integrate text-to-image generation directly into a .NET application, see the 
 ## Over HTTP
 
 Set `STINGRAY_IMAGE_MODEL` to a checkpoint (SDXL, SDXL-Turbo, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B) and the server draws pictures with
-`POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint only. Without that setting both routes
+`POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way) or FLUX.2 Klein 4B (the prompt is an instruction, such as "make it night"; `strength` has no effect). Without that setting both routes
 answer `501`. There is no `/v1/images/variations` route. Which model suits what: [Qwen4 guide](../models/qwen4.md).

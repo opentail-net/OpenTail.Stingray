@@ -45,7 +45,8 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
     private static readonly JsonElement s_editSchema = JsonDocument.Parse("""
         {"type":"object","properties":{
           "prompt":{"type":"string","description":"What to change in the attached picture, for example: make it night, with the street lamps on."},
-          "strength":{"type":"number","description":"How far the picture may change, from 0 (hardly) to 1 (a new picture). Default 0.75."}},
+          "strength":{"type":"number","description":"How far the picture may change, from 0 (hardly) to 1 (a new picture). Default 0.75."},
+          "picture":{"type":"integer","description":"Which attached picture, counted from 1 in the order the user sent them. Default: the latest one."}},
           "required":["prompt"]}
         """).RootElement.Clone();
 
@@ -81,8 +82,8 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
     }
 
     /// <summary>
-    /// Edits the picture the user attached: the first one in the request, read at its own size, under the prompt. The edited
-    /// picture goes to the answer like a generated one (features plan 6.2).
+    /// Edits a picture the user attached, read at its own size, under the prompt: the one the call names, else the latest, since a request
+    /// carries the pictures of the whole conversation. The edited picture goes to the answer like a generated one (features plan 6.2).
     /// </summary>
     private async Task<string> EditAttachedAsync(JsonElement arguments, CancellationToken ct)
     {
@@ -99,12 +100,17 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         var attached = ImageAttachments.Input;
         if (attached.Count == 0) return "Error: no picture is attached to edit. Ask the user to attach one.";
 
+        int picture = attached.Count;
+        if (arguments.TryGetProperty("picture", out var which)
+            && (which.ValueKind != JsonValueKind.Number || !which.TryGetInt32(out picture) || picture < 1 || picture > attached.Count))
+            return $"Error: picture must be a whole number from 1 to {attached.Count}.";
+
         byte[] rgb;
         int width;
         int height;
         try
         {
-            using var stream = new MemoryStream(attached[0]);
+            using var stream = new MemoryStream(attached[picture - 1]);
             rgb = OpenTail.Stingray.Vision.ImageIO.LoadRgb(stream, out width, out height);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
