@@ -65,7 +65,7 @@ public sealed class QwenImage21StageTests : HeavyTestBase
 
         using var weights = GgufWeightLoader.Open(file);
         using var model = new QwenImage21Model(weights);
-        var velocity = model.Forward(latent, h, w, 1f, text, new QwenImage21PrefixCache());
+        var velocity = model.Forward(latent, h, w, 1f, model.ReadPrompt(text));
 
         DiffusionParityHooks.DumpToFile("STINGRAY_QWENIMAGE21_DUMP_VELOCITY_PATH", velocity);
         Report("velocity", velocity);

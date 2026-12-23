@@ -78,7 +78,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsKrea2(modelPath))
             return RunKrea2(s, modelPath, deviceIndex);
         if (IsQwenImage21(modelPath))
-            return RunQwenImage21(s, modelPath, deviceIndex);
+            return RunQwenImage21(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage(modelPath))
             return RunQwenImage(s, modelPath, deviceIndex, deviceNone);
         if (IsZImage(modelPath))

@@ -34,27 +34,30 @@ public sealed class QwenImage21FastTests
         LatentChannels = 3, HiddenSize = 16, NumHeads = 2, NumLayers = 2, MlpHidden = 12, TextDim = 10, TimeSinusoidDim = 8, AxesDim = [2, 2, 4],
     };
 
-    private static FakeWeights TinyWeights()
+    private static FakeWeights TinyWeights() => WeightsFor(Tiny, 0.3f);
+
+    private static FakeWeights WeightsFor(QwenImage21Params p, float spread)
     {
-        const int d = 16, mlp = 12;
+        int d = p.HiddenSize;
         var w = new FakeWeights();
-        w.Add("img_in.weight", 3 * d);
-        w.Add("txt_in.text_norm.weight", 10);
-        w.Add("txt_in.in_layer.weight", 10 * d);
-        w.Add("txt_in.out_layer.weight", d * d);
-        w.Add("time_text_embed.timestep_embedder.linear_1.weight", 8 * d);
-        w.Add("time_text_embed.timestep_embedder.linear_2.weight", d * d);
-        w.Add("modulation.1.weight", d * 4 * d);
-        w.Add("norm_out.linear.weight", d * d);
-        w.Add("proj_out.weight", d * 3);
-        for (int layer = 0; layer < 2; layer++)
+        void Matrix(string name, int outDim, int inDim) => w.Add(name + ".weight", outDim * inDim, spread);
+        Matrix("img_in", d, p.LatentChannels);
+        w.Add("txt_in.text_norm.weight", p.TextDim, spread);
+        Matrix("txt_in.in_layer", d, p.TextDim);
+        Matrix("txt_in.out_layer", d, d);
+        Matrix("time_text_embed.timestep_embedder.linear_1", d, p.TimeSinusoidDim);
+        Matrix("time_text_embed.timestep_embedder.linear_2", d, d);
+        Matrix("modulation.1", 4 * d, d);
+        Matrix("norm_out.linear", d, d);
+        Matrix("proj_out", p.LatentChannels, d);
+        for (int layer = 0; layer < p.NumLayers; layer++)
         {
             string b = $"transformer_blocks.{layer}.";
-            foreach (var name in new[] { "attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0" }) w.Add(b + name + ".weight", d * d);
-            w.Add(b + "attn.norm_q.weight", 8, 1f);
-            w.Add(b + "attn.norm_k.weight", 8, 1f);
-            w.Add(b + "img_mlp.gate_up.weight", d * 2 * mlp);
-            w.Add(b + "img_mlp.out.weight", mlp * d);
+            foreach (var name in new[] { "attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0" }) Matrix(b + name, d, d);
+            w.Add(b + "attn.norm_q.weight", p.HeadDim, 1f);
+            w.Add(b + "attn.norm_k.weight", p.HeadDim, 1f);
+            Matrix(b + "img_mlp.gate_up", 2 * p.MlpHidden, d);
+            Matrix(b + "img_mlp.out", d, p.MlpHidden);
         }
         return w;
     }
@@ -66,15 +69,6 @@ public sealed class QwenImage21FastTests
     }
 
     private static float Difference(float[] a, float[] b) => a.Zip(b, (x, y) => MathF.Abs(x - y)).Max();
-
-    /// <summary>The joint hidden states after the last block.</summary>
-    private static float[] Hidden(QwenImage21Model model, float[] latent, int h, int w, float sigma, float[] text)
-    {
-        float[] last = [];
-        model.BlockOutput = (_, x) => last = (float[])x.Clone();
-        model.Forward(latent, h, w, sigma, text);
-        return last;
-    }
 
     [Fact]
     public void Positions_OfTwoTextTokensAndATwoByThreePicture()
@@ -88,21 +82,6 @@ public sealed class QwenImage21FastTests
     }
 
     [Fact]
-    public void TextRows_DoNotChangeWithTheTime()
-    {
-        var weights = TinyWeights();
-        using var model = new QwenImage21Model(weights, Tiny);
-        var latent = weights.Floats(3 * 6);
-        var text = weights.Floats(4 * 10);
-
-        var early = Hidden(model, latent, 2, 3, 1f, text);
-        var late = Hidden(model, latent, 2, 3, 0.4f, text);
-
-        Close(early[..(4 * 16)], late[..(4 * 16)]);
-        Assert.True(Difference(early[(4 * 16)..], late[(4 * 16)..]) > 1e-4f, "the picture rows should follow the time");
-    }
-
-    [Fact]
     public void ALaterTextToken_DoesNotChangeAnEarlierOne()
     {
         var weights = TinyWeights();
@@ -112,26 +91,42 @@ public sealed class QwenImage21FastTests
         var changed = (float[])text.Clone();
         for (int i = 3 * 10; i < changed.Length; i++) changed[i] = -changed[i];
 
-        var before = Hidden(model, latent, 2, 2, 0.7f, text);
-        var after = Hidden(model, latent, 2, 2, 0.7f, changed);
+        var before = model.ReadPrompt(text);
+        var after = model.ReadPrompt(changed);
 
-        Close(before[..(3 * 16)], after[..(3 * 16)]);
-        Assert.True(Difference(before[(4 * 16)..], after[(4 * 16)..]) > 1e-4f, "the picture should see the last text token");
+        for (int layer = 0; layer < 2; layer++)
+        {
+            Close(before.Keys[layer][..(3 * 16)], after.Keys[layer][..(3 * 16)]);
+            Close(before.Values[layer][..(3 * 16)], after.Values[layer][..(3 * 16)]);
+        }
+        Assert.True(Difference(model.Forward(latent, 2, 2, 0.7f, before), model.Forward(latent, 2, 2, 0.7f, after)) > 1e-4f,
+            "the picture should see the last text token");
     }
 
+    /// <summary>The chip against the processor, with sizes its shaders take: heads of 128 and rows of 256.</summary>
     [Fact]
-    public void CachedSteps_EqualUncachedOnes()
+    public void BlocksOnTheDevice_GiveTheProcessorsVelocity()
     {
-        var weights = TinyWeights();
-        using var model = new QwenImage21Model(weights, Tiny);
-        var text = weights.Floats(5 * 10);
-        var cache = new QwenImage21PrefixCache();
-        var first = weights.Floats(3 * 20);
-        var second = weights.Floats(3 * 20);
+        OpenTail.Stingray.Vulkan.VulkanBackend device;
+        try { device = new OpenTail.Stingray.Vulkan.VulkanBackend(); }
+        catch (Exception e) { Assert.Skip($"no Vulkan device: {e.Message}"); return; }
+        using var _ = device;
+        var p = new QwenImage21Params { LatentChannels = 4, HiddenSize = 256, NumHeads = 2, NumLayers = 2, MlpHidden = 512, TextDim = 10, TimeSinusoidDim = 8, AxesDim = [16, 56, 56] };
+        var weights = WeightsFor(p, 0.05f);
+        using var here = new QwenImage21Model(weights, p);
+        using var there = new QwenImage21Model(weights, p, device);
+        Assert.True(there.RunsOnDevice);
+        var prompts = new[] { 5, 3 }.Select(tokens => weights.Floats(tokens * 10)).ToArray();
 
-        Close(model.Forward(first, 4, 5, 1f, text), model.Forward(first, 4, 5, 1f, text, cache));
-        Assert.True(cache.Filled);
-        Close(model.Forward(second, 4, 5, 0.5f, text), model.Forward(second, 4, 5, 0.5f, text, cache));
+        // Two prompts and two sizes, so that the working buffers are made anew while the weights stay.
+        foreach (var (text, h, w, sigma) in new[] { (prompts[0], 4, 6, 1f), (prompts[0], 4, 6, 0.5f), (prompts[1], 6, 6, 0.7f) })
+        {
+            var latent = weights.Floats(4 * h * w);
+            var expected = here.Forward(latent, h, w, sigma, here.ReadPrompt(text));
+            var actual = there.Forward(latent, h, w, sigma, there.ReadPrompt(text));
+            float size = expected.Max(MathF.Abs);
+            Assert.True(Difference(expected, actual) < 2e-3f * size, $"difference {Difference(expected, actual)} at size {size}");
+        }
     }
 
     [Fact]

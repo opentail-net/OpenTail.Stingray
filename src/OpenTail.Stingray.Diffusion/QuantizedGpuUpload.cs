@@ -20,10 +20,10 @@ internal static class QuantizedGpuUpload
     /// FP16/BF16/FP32 path (unsupported dtype or shape, backend without quantized Sgemm, or
     /// <paramref name="disableEnvVar"/> set to "1").</summary>
     public static unsafe CoreTensor? TryUpload(IComputeBackend backend, RawWeightSource? raw, string name,
-        TensorShape shape, string disableEnvVar)
+        TensorShape shape, string? disableEnvVar = null)
     {
         if (raw is null || !backend.SupportsQuantizedSgemm
-            || Environment.GetEnvironmentVariable(disableEnvVar) == "1")
+            || disableEnvVar is not null && Environment.GetEnvironmentVariable(disableEnvVar) == "1")
             return null;
         if (!raw(name, out nint data, out long len, out DType dt, out int rows, out int cols)
             || !IsSupported(dt) || rows != shape.Dims[0] || cols != shape.Dims[1] || cols % 256 != 0)
@@ -38,4 +38,24 @@ internal static class QuantizedGpuUpload
             && type == "BF16" && bytes == shape.ElementCount * 2 && shape.ElementCount <= int.MaxValue
             ? backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape)
             : null;
+
+    /// <summary>A weight matrix as the file stores it where the device's product reads that, else at half precision (full where the device has none).</summary>
+    public static CoreTensor UploadMatrix(IComputeBackend backend, IWeightLoader weights, string name, TensorShape shape) =>
+        TryUpload(backend, weights.TryGetRaw, name, shape) ?? TryUploadBf16(backend, weights, name, shape) ?? UploadFloats(backend, weights.ReadF32(name), shape);
+
+    /// <summary>A weight matrix at the precision the device multiplies fastest.</summary>
+    public static CoreTensor UploadFloats(IComputeBackend backend, float[] values, TensorShape shape)
+    {
+        switch (backend.BestSgemmPrecision)
+        {
+            case SgemmPrecision.Fp16:
+                var half = new Half[values.Length];
+                System.Numerics.Tensors.TensorPrimitives.ConvertToHalf(values, half);
+                return backend.UploadHalf(half, shape);
+            case SgemmPrecision.Bf16:
+                return backend.UploadBf16(Array.ConvertAll(values, v => (ushort)(BitConverter.SingleToUInt32Bits(v) >> 16)), shape);
+            default:
+                return backend.Upload(values, shape, exact: true);
+        }
+    }
 }

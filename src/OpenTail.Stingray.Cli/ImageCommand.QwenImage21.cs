@@ -18,7 +18,7 @@ public sealed partial class ImageCommand
         catch { return false; }
     }
 
-    private static int RunQwenImage21(Settings s, string modelPath, int deviceIndex)
+    private static int RunQwenImage21(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
         if (QwenImage21Pipeline.SizeError(s.Width, s.Height) is { } sizeError)
@@ -36,8 +36,6 @@ public sealed partial class ImageCommand
             AnsiConsole.MarkupLine($"[yellow]Note:[/] Turbo has a fixed schedule of {QwenImage21Pipeline.Steps} steps; --steps is not used.");
         if (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt))
             AnsiConsole.MarkupLine("[yellow]Note:[/] Turbo runs without guidance; --cfg-scale and --negative-prompt are not used.");
-        if (deviceIndex >= 0 || s.Backend is "vulkan" or "cuda")
-            AnsiConsole.MarkupLine("[yellow]Note:[/] Qwen-Image 2.1 runs on the processor only.");
 
         AnsiConsole.MarkupLine("[bold]Qwen-Image 2.1 Turbo (32-layer DiT + Qwen3-VL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
@@ -49,7 +47,8 @@ public sealed partial class ImageCommand
         {
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
-            using var pipeline = QwenImage21Pipeline.Load(modelPath, s.QwenEncoderPath!, s.VaePath!);
+            using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+            using var pipeline = QwenImage21Pipeline.Load(modelPath, s.QwenEncoderPath!, s.VaePath!, gpu);
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
                 .SpinnerStyle(Style.Parse("blue"))
@@ -59,7 +58,11 @@ public sealed partial class ImageCommand
                         ctx.Status($"Denoising step {step}/{total}…");
                         if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
                     },
-                    upscaler: upscaler, upscaleBlend: s.UpscaleBlend, status: text => ctx.Status($"{text}…")));
+                    upscaler: upscaler, upscaleBlend: s.UpscaleBlend, status: text =>
+                    {
+                        ctx.Status($"{Markup.Escape(text)}…");
+                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
+                    }));
             AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
             return 0;
         }

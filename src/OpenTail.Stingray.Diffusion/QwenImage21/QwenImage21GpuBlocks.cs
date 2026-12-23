@@ -1,0 +1,135 @@
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Vulkan;
+using CoreTensor = OpenTail.Stingray.Core.Tensor;
+
+namespace OpenTail.Stingray.Diffusion.QwenImage21;
+
+/// <summary>
+/// The blocks of <see cref="QwenImage21Model"/> on a graphics device, for one prompt and picture size: the picture tokens go through all
+/// of them there, and the prompt's keys and values come from the processor once. Attention does not care about the order of its keys,
+/// so the prompt's rows follow the picture's: the device writes the picture's keys and values straight to their place.
+/// </summary>
+internal sealed class QwenImage21GpuBlocks : IDisposable
+{
+    private const long WorkingMemory = 2_000_000_000;
+
+    /// <summary>One block's weights, as the file stores them where the device can multiply that.</summary>
+    internal sealed record BlockWeights(CoreTensor Q, CoreTensor K, CoreTensor V, CoreTensor Out, CoreTensor GateUp, CoreTensor Down, CoreTensor NormQ, CoreTensor NormK)
+    {
+        public CoreTensor[] All => [Q, K, V, Out, GateUp, Down, NormQ, NormK];
+    }
+
+    private readonly IVisionOpsBackend _ops;
+    private readonly IImageOpsBackend _images;
+    private readonly QwenImage21Params _p;
+    private readonly QwenImage21Prompt _prompt;
+    private readonly int _height, _width;
+    private BlockWeights[]? _blocks;
+    private readonly CoreTensor[] _promptKeys, _promptValues;
+    private readonly CoreTensor _cos, _sin, _normed, _q, _k, _v, _attention, _gateUp, _out;
+
+    /// <summary>Whether the blocks' weights and the working buffers have room on this device.</summary>
+    public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, QwenImage21Params p)
+    {
+        if (device is not (IVisionOpsBackend and IImageOpsBackend)) return false;
+        if (device is not VulkanBackend vulkan) return true;
+        double bytes = WorkingMemory;
+        for (int layer = 0; layer < p.NumLayers; layer++)
+            foreach (var (name, rows, cols) in Matrices(layer, p))
+                bytes += weights.TryGetRaw(name, out _, out long stored, out DType type, out _, out _) && QuantizedGpuUpload.IsSupported(type) ? stored : 2.0 * rows * cols;
+        return bytes <= vulkan.VramBytes;
+    }
+
+    private static (string Name, int Rows, int Cols)[] Matrices(int layer, QwenImage21Params p)
+    {
+        string block = $"transformer_blocks.{layer}.";
+        int d = p.HiddenSize;
+        return
+        [
+            (block + "attn.to_q.weight", d, d), (block + "attn.to_k.weight", d, d), (block + "attn.to_v.weight", d, d), (block + "attn.to_out.0.weight", d, d),
+            (block + "img_mlp.gate_up.weight", 2 * p.MlpHidden, d), (block + "img_mlp.out.weight", d, p.MlpHidden),
+        ];
+    }
+
+    /// <param name="weights">The weights of an earlier picture size, see <see cref="TakeWeights"/>; null uploads them.</param>
+    public QwenImage21GpuBlocks(IComputeBackend device, IWeightLoader file, QwenImage21Params p, QwenImage21Prompt prompt, int height, int width,
+        (float[] Cos, float[] Sin) rope, BlockWeights[]? weights)
+    {
+        (_ops, _images, _p, _prompt, _height, _width) = ((IVisionOpsBackend)device, (IImageOpsBackend)device, p, prompt, height, width);
+        _blocks = weights ?? [.. Enumerable.Range(0, p.NumLayers).Select(layer =>
+        {
+            var m = Matrices(layer, p).Select(x => QuantizedGpuUpload.UploadMatrix(device, file, x.Name, TensorShape.D2(x.Rows, x.Cols))).ToArray();
+            CoreTensor Norm(string name) => device.Upload(file.ReadF32($"transformer_blocks.{layer}.attn.{name}.weight"), TensorShape.D1(p.HeadDim), exact: true);
+            return new BlockWeights(m[0], m[1], m[2], m[3], m[4], m[5], Norm("norm_q"), Norm("norm_k"));
+        })];
+
+        int d = p.HiddenSize, rows = height * width, keyRows = rows + prompt.Tokens;
+        CoreTensor Upload(float[] values, int width) => device.Upload(values, TensorShape.D2(values.Length / width, width), exact: true);
+        _promptKeys = [.. prompt.Keys.Select(k => Upload(k, d))];
+        _promptValues = [.. prompt.Values.Select(v => Upload(v, d))];
+        (_cos, _sin) = (Upload(rope.Cos, p.HeadDim / 2), Upload(rope.Sin, p.HeadDim / 2));
+        CoreTensor Buffer(int n, int width) => device.Allocate(TensorShape.D2(n, width));
+        (_normed, _q, _attention, _out) = (Buffer(rows, d), Buffer(rows, d), Buffer(rows, d), Buffer(rows, d));
+        (_k, _v, _gateUp) = (Buffer(keyRows, d), Buffer(keyRows, d), Buffer(rows, 2 * p.MlpHidden));
+    }
+
+    public bool Fits(QwenImage21Prompt prompt, int height, int width) => ReferenceEquals(prompt, _prompt) && (height, width) == (_height, _width);
+
+    /// <summary>Hands the weights on, so that <see cref="Dispose"/> leaves them.</summary>
+    public BlockWeights[]? TakeWeights()
+    {
+        var weights = _blocks;
+        _blocks = null;
+        return weights;
+    }
+
+    /// <summary>The picture tokens [tokens, hidden] through all blocks, in place.</summary>
+    /// <param name="modulation">(1 + scale), gate, (1 + scale), gate, as the processor uses them.</param>
+    public void Run(float[] x, float[][] modulation)
+    {
+        int d = _p.HiddenSize, rows = _height * _width, keyRows = rows + _prompt.Tokens, mlp = _p.MlpHidden;
+        // The device's operation is norm * (1 + scale) + shift; the model has no shift.
+        var values = new float[5 * d];
+        for (int i = 0; i < 4; i++) modulation[i].CopyTo(values, (i + 1) * d);
+        for (int i = 0; i < d; i++) (values[d + i], values[3 * d + i]) = (values[d + i] - 1f, values[3 * d + i] - 1f);
+        const int shift = 0;
+        int scale1 = d, gate1 = 2 * d, scale2 = 3 * d, gate2 = 4 * d;
+
+        using var mod = _ops.Upload(values, TensorShape.D1(values.Length), exact: true);
+        using var hidden = _ops.Upload(x, TensorShape.D2(rows, d), exact: true);
+        long promptAt = (long)rows * d * sizeof(float), promptBytes = (long)_prompt.Tokens * d * sizeof(float);
+        for (int layer = 0; layer < _p.NumLayers; layer++)
+        {
+            var w = _blocks![layer];
+            // One submission per block: long enough to keep the device busy, short enough for a desktop that shares it.
+            _images.BeginBatch();
+            _ops.AdaLNModulate(_normed, hidden, mod, rows, d, shift, scale1, isRmsNorm: false, _p.Eps);
+            _ops.Sgemm(_q, _normed, w.Q, rows, d, d);
+            _ops.Sgemm(_k, _normed, w.K, rows, d, d);
+            _ops.Sgemm(_v, _normed, w.V, rows, d, d);
+            _ops.QKNorm(_q, _k, w.NormQ, w.NormK, rows, _p.NumHeads, _p.HeadDim, _p.Eps);
+            _ops.Flux2DRoPE(_q, _k, _cos, _sin, 0, rows, _p.NumHeads, _p.HeadDim);
+            _ops.RecordComputeCopyRegion(_k, promptAt, _promptKeys[layer], 0, promptBytes);
+            _ops.RecordComputeCopyRegion(_v, promptAt, _promptValues[layer], 0, promptBytes);
+            _images.MultiHeadAttentionTiled(_attention, _q, _k, _v, rows, keyRows, _p.NumHeads, _p.HeadDim);
+            _ops.Sgemm(_out, _attention, w.Out, rows, d, d);
+            _ops.ScaleGateAdd(hidden, _out, mod, rows, d, gate1);
+
+            _ops.AdaLNModulate(_normed, hidden, mod, rows, d, shift, scale2, isRmsNorm: false, _p.Eps);
+            _ops.Sgemm(_gateUp, _normed, w.GateUp, rows, d, 2 * mlp);
+            _ops.SgemmSiluGate(_out, _gateUp, w.Down, rows, mlp, d);
+            _ops.ScaleGateAdd(hidden, _out, mod, rows, d, gate2);
+            _images.EndBatch();
+        }
+        _ops.Synchronize();
+        _ops.Download(hidden, x);
+    }
+
+    public void Dispose()
+    {
+        foreach (var tensor in (_blocks ?? []).SelectMany(b => b.All)
+                     .Concat(_promptKeys).Concat(_promptValues).Concat([_cos, _sin, _normed, _q, _k, _v, _attention, _gateUp, _out]))
+            _ops.Free(tensor);
+        _blocks = null;
+    }
+}

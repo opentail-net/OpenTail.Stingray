@@ -1,7 +1,7 @@
 namespace OpenTail.Stingray.Diffusion.QwenImage21;
 
 /// <summary>
-/// Qwen-Image 2.1 Turbo, text to picture, on the processor: eight plain Euler steps on the authors' noise levels without guidance.
+/// Qwen-Image 2.1 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: eight plain Euler steps on the authors' noise levels without guidance.
 /// The three models are loaded one after another, so the text encoder is gone before the transformer is read.
 /// </summary>
 public sealed class QwenImage21Pipeline : IDiffusionPipeline
@@ -13,15 +13,16 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     private const int PixelsPerLatent = 16;
 
     private readonly string _transformerPath, _encoderPath, _vaePath;
+    private readonly IComputeBackend? _device;
 
-    private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath) =>
-        (_transformerPath, _encoderPath, _vaePath) = (transformerPath, encoderPath, vaePath);
+    private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device) =>
+        (_transformerPath, _encoderPath, _vaePath, _device) = (transformerPath, encoderPath, vaePath, device);
 
-    public static QwenImage21Pipeline Load(string transformerPath, string encoderPath, string vaePath)
+    public static QwenImage21Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null)
     {
         foreach (var path in new[] { transformerPath, encoderPath, vaePath })
             if (!File.Exists(path)) throw new FileNotFoundException($"Qwen-Image 2.1: file not found: {path}", path);
-        return new QwenImage21Pipeline(transformerPath, encoderPath, vaePath);
+        return new QwenImage21Pipeline(transformerPath, encoderPath, vaePath, device);
     }
 
     /// <summary>Why a picture size is refused, or null. The reference needs multiples of 32.</summary>
@@ -43,14 +44,15 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         var latent = EulerFlowScheduler.SampleNoise(new QwenImage21Params().LatentChannels * h * w, seed);
         DiffusionParityHooks.TryLoadNoise("STINGRAY_QWENIMAGE21_INJECT_NOISE_PATH", latent);
 
-        status?.Invoke("Denoising");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new QwenImage21Model(weights))
+        using (var model = new QwenImage21Model(weights, device: _device))
         {
-            var cache = new QwenImage21PrefixCache();
+            status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
+                : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
+            var read = model.ReadPrompt(embeds);
             for (int step = 0; step < Steps; step++)
             {
-                var velocity = model.Forward(latent, h, w, Sigmas[step], embeds, cache);
+                var velocity = model.Forward(latent, h, w, Sigmas[step], read);
                 float delta = Sigmas[step + 1] - Sigmas[step];
                 for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
                 progress?.Invoke(step + 1, Steps);

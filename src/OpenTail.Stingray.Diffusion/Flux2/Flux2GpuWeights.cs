@@ -235,29 +235,7 @@ private static unsafe CoreTensor UploadWeight(
         }
     }
 
-    var f32Data = fallbackGetWeight(name);
-    return UploadWeight(backend, f32Data, shape);
-}
-
-private static CoreTensor UploadWeight(IComputeBackend backend, float[] f32Data, TensorShape shape)
-{
-    if (backend.BestSgemmPrecision == SgemmPrecision.Fp16)
-    {
-        var half = new Half[f32Data.Length];
-        for (int i = 0; i < f32Data.Length; i++) half[i] = (Half)f32Data[i];
-        return backend.UploadHalf(half, shape);
-    }
-    if (backend.BestSgemmPrecision == SgemmPrecision.Bf16)
-    {
-        var bf16 = new ushort[f32Data.Length];
-        for (int i = 0; i < f32Data.Length; i++)
-        {
-            uint bits = BitConverter.SingleToUInt32Bits(f32Data[i]);
-            bf16[i] = (ushort)(bits >> 16);
-        }
-        return backend.UploadBf16(bf16, shape);
-    }
-    return backend.Upload(f32Data, shape, exact: true);
+    return QuantizedGpuUpload.UploadFloats(backend, fallbackGetWeight(name), shape);
 }
 
     public void Dispose()
