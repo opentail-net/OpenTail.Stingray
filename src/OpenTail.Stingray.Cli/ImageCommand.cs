@@ -75,6 +75,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (IsFlux2(modelPath))
             return RunFlux2(s, modelPath, deviceIndex, deviceNone);
+        if (IsQwenImage21(modelPath))
+            return RunQwenImage21(s, modelPath, deviceIndex);
         if (IsQwenImage(modelPath))
             return RunQwenImage(s, modelPath, deviceIndex, deviceNone);
         if (IsZImage(modelPath))
@@ -98,7 +100,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     internal static bool ReadsInitImage(string modelPath)
     {
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
-        if (IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
+        if (IsQwenImage21(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
         if (IsWan(modelPath)) return false;
         if (IsHunyuanVideo(modelPath)) return true;

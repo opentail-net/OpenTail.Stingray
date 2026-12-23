@@ -1,0 +1,70 @@
+using OpenTail.Stingray.Diffusion.Primitives;
+
+namespace OpenTail.Stingray.Diffusion.QwenImage21;
+
+/// <summary>
+/// Three-axis rotary positions of Qwen-Image 2.1 for text followed by the target picture. A text token has the same position on all
+/// three axes. The picture keeps the frame axis at the position after the text and centres rows and columns on zero.
+/// Adjacent pairs of the head are rotated. Reference: diffusers QwenImage21Rope and stable-diffusion.cpp QwenImage21Layout.
+/// </summary>
+public static class QwenImage21RoPE
+{
+    /// <summary>[tokens * 3] of (frame, row, column) positions of the text tokens.</summary>
+    public static int[] TextPositions(int count)
+    {
+        var positions = new int[count * 3];
+        for (int i = 0; i < count; i++) positions.AsSpan(i * 3, 3).Fill(i);
+        return positions;
+    }
+
+    /// <summary>[h * w * 3] positions of the target picture's tokens in row order, after <paramref name="textCount"/> text tokens.</summary>
+    public static int[] ImagePositions(int textCount, int h, int w)
+    {
+        var positions = new int[h * w * 3];
+        for (int r = 0, i = 0; r < h; r++)
+            for (int c = 0; c < w; c++, i += 3)
+            {
+                positions[i] = textCount;
+                positions[i + 1] = r - (h - h / 2);
+                positions[i + 2] = c - (w - w / 2);
+            }
+        return positions;
+    }
+
+    /// <summary>Cosines and sines [tokens * headDim / 2], one value per rotated pair.</summary>
+    public static (float[] Cos, float[] Sin) Build(ReadOnlySpan<int> positions, int[] axesDim, float theta)
+    {
+        int tokens = positions.Length / 3, pairs = axesDim.Sum() / 2;
+        var invFreq = axesDim.Select(d => InterleavedRoPE.ComputeInvFreqs(d, theta)).ToArray();
+        var cos = new float[tokens * pairs];
+        var sin = new float[tokens * pairs];
+        for (int t = 0, at = 0; t < tokens; t++)
+            for (int axis = 0; axis < 3; axis++)
+                foreach (float freq in invFreq[axis])
+                {
+                    float angle = positions[t * 3 + axis] * freq;
+                    cos[at] = MathF.Cos(angle);
+                    sin[at++] = MathF.Sin(angle);
+                }
+        return (cos, sin);
+    }
+
+    /// <summary>Rotates queries or keys [tokens, heads * headDim] in place.</summary>
+    public static void Apply(float[] x, float[] cos, float[] sin, int tokens, int heads, int headDim)
+    {
+        int pairs = headDim / 2;
+        DiffusionParallel.For(0, tokens, t =>
+        {
+            for (int h = 0; h < heads; h++)
+            {
+                var head = x.AsSpan((t * heads + h) * headDim, headDim);
+                for (int p = 0; p < pairs; p++)
+                {
+                    float a = head[2 * p], b = head[2 * p + 1], c = cos[t * pairs + p], s = sin[t * pairs + p];
+                    head[2 * p] = a * c - b * s;
+                    head[2 * p + 1] = a * s + b * c;
+                }
+            }
+        });
+    }
+}
