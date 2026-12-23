@@ -319,7 +319,8 @@ public sealed class Krea2FastTests
     public void Schedule_IsKreasOwn()
     {
         // e^1.15 / (e^1.15 + 1/u - 1) at u = 1, 7/8, ... 1/8, then 0.
-        Close([1f, 0.956724f, 0.904531f, 0.840349f, 0.759511f, 0.654567f, 0.512844f, 0.310901f, 0f], Krea2Pipeline.Sigmas(), 2e-6f);
+        Close([1f, 0.956724f, 0.904531f, 0.840349f, 0.759511f, 0.654567f, 0.512844f, 0.310901f, 0f], Krea2Pipeline.Sigmas(8), 2e-6f);
+        Assert.Equal(Krea2Pipeline.DefaultSteps + 1, Krea2Pipeline.Sigmas().Length);
     }
 
     [Fact]

@@ -230,20 +230,24 @@ The owner wants it to break ties, "maybe even to retire an option that is not qu
 
 ## The best model for each kind of picture
 
-**Owner, 2026-12-23: "what we will try to pick is the best model for the type of picture".** This replaces one ranking for everything (P4). A model is only proposed for retirement if it is the best, or the best for its speed, at no kind of picture (P5).
+**Owner, 2026-12-23: "what we will try to pick is the best model for the type of picture".** This replaces one ranking for everything (P4).
+
+**Owner, later the same night: "Krea-2 is the overall winner, quality is better across the board for me".** So Krea-2 Turbo with 6 steps (about 186 s at 512x512) is the first choice for a good picture; the table says where another model is
+worth a look, and which one is quick. A model is only proposed for retirement if it is the best, or the best for its speed, at no kind of picture (P5).
 
 | Kind of picture | Judged on | Best so far | Quick choice |
 |---|---|---|---|
 | People, groups, faces | friends, seeds 42 and 43 | Krea-2 Turbo ("the quality winner here", owner) | FLUX.2 Klein 4B |
 | Watercolour, places | harbour, all seven drawn | Krea-2 Turbo for light and composition; FLUX.2 Klein 9B and 4B close | SDXL-Turbo, 29 s; FLUX.2 Klein 4B, 102 s |
 | Watercolour, animals | hare and tortoise | Krea-2 Turbo so far (Qwen and Z-Image still to come); then FLUX.2 Klein 9B and 4B: "did a very nice job" (owner) | FLUX.2 Klein 4B, 69 s |
-| Watercolour, people | portrait | open; Z-Image-Turbo excellent, SDXL-Turbo very good, five still to come | SDXL-Turbo, 48 s |
-| Anime | bus stop | Krea-2 Turbo for the look, FLUX.2 Klein 9B for getting everything right (SD 3.5 and Z-Image still to come) | FLUX.2 Klein 4B, 65 s |
+| Watercolour, people | portrait | Krea-2 Turbo for character, FLUX.2 Klein 9B and 4B for the paint; Z-Image-Turbo excellent too (Qwen and SD 3.5 still to come) | FLUX.2 Klein 4B, 98 s; SDXL-Turbo, 48 s |
+| Anime | bus stop | **FLUX.2 Klein 9B, "most interesting" (owner)**, 135 s; Krea-2 Turbo has the truest 1990s look, Z-Image-Turbo the most dramatic one | FLUX.2 Klein 4B, "not bad" (owner), 65 s |
 | Writing in the picture | the fisherman's sign, menu | open | open |
 | Hands doing something | scarves, hands | open | open |
 | Counting and placing things | bottles, apples | open | open |
 
 - [ ] B1. Fill the table from the pictures there are. The Qwen prompts (menu, bottles, hands) go to the other models only where a row would otherwise be empty.
+- [ ] B1a. Krea-2 Turbo in the chat server: today only the command line has it (no use of `Krea2Pipeline` outside the CLI, checked 2026-12-23).
 - [ ] B2. The table, once the owner agrees, on the [samples page](../../diffusion-samples/README.md) with one picture for each row.
 
 ## Watercolour by every approved model
@@ -264,9 +268,9 @@ face and hands make sense), **pleasing** (would one hang it up?), and **nothing 
 
   | Model | Harbour | Portrait | Hare and tortoise | Time (busy PC) |
   |---|---|---|---|---|
-  | Krea-2 Turbo | **Excellent**: the best light and composition so far, sound boats; made-up letters on the bow | | **The best so far**: a true hare, a tortoise that looks up at it, a misty surround that breaks into splashes on white paper | 298.1, 298.3 s (old build) |
-  | FLUX.2 Klein 9B | **Excellent**: washes, paper grain, white edges, sound boats | | **Excellent**: a true hare with long legs, a wash fading to white paper | 152.3, 147.1 s |
-  | FLUX.2 Klein 4B | **Excellent**, the same style; a made-up signature | | **Excellent**: a wash fading to white paper, both animals sound; more a rabbit than a hare | 102.1, 68.7 s |
+  | Krea-2 Turbo | **Excellent**: the best light and composition so far, sound boats; made-up letters on the bow | **Excellent**: the face with the most character | **The best so far**: a true hare, a tortoise that looks up at it, a misty surround that breaks into splashes on white paper | 298.1, 298.3 s (old build), portrait 266.9 s |
+  | FLUX.2 Klein 9B | **Excellent**: washes, paper grain, white edges, sound boats | **Excellent**: warm face, roses, white edges | **Excellent**: a true hare with long legs, a wash fading to white paper | 152.3, 147.1 s; portrait about 139 s without the 51 minutes the PC slept |
+  | FLUX.2 Klein 4B | **Excellent**, the same style; a made-up signature | **Excellent**, hardly to be told from 9B | **Excellent**: a wash fading to white paper, both animals sound; more a rabbit than a hare | 102.1, 98.0, 68.7 s |
   | SDXL-Turbo | Good: loose washes and drips, a real painter's harbour; paper toned, no white left | **Very good**: warm, truly painted, one large face is no trouble | A true hare, beautifully painted; the tortoise small at the edge, half of a second one, a made-up signature, no fading to white | 29.1, 47.6, 26.7 s |
   | SD 3.5 Medium | **Very good** (the owner agrees): wet washes, light on the water; the masts are a little odd | | Mixed: fades to white well, but the tortoise has a pale head with a bulging eye and the hare is half hidden | 189.4, 175.7 s |
   | Qwen-Image 2.1 Turbo Q5_K_M | Good and full of mood, nearer to pastel than to watercolour | | | 213.8 s |
@@ -283,15 +287,18 @@ face and hands make sense), **pleasing** (would one hang it up?), and **nothing 
 What counts, written down before the first picture: **the era** (flat painted colours, ink lines and a painted background; not a 3D render, not glossy digital art, not a photograph), **the umbrella** (one can see her through it, and a sound hand holds it),
 **the colours** (silver hair, red raincoat, black cat), **the cat** (giant and asleep), and **the puddles** (they reflect the signs that are there).
 
-- [ ] A1. All seven, one sheet.
+- [x] A1. All seven, one sheet.
 
   | Model | Era | Umbrella | Colours | Cat | Puddles | Time (busy PC) |
   |---|---|---|---|---|---|---|
   | Krea-2 Turbo, 8 steps | **the best**: flat cel colour, a real film still | tinted, not clearly see-through; sound hand | all right | giant, asleep sitting up | good | 246.1 s |
   | FLUX.2 Klein 9B | ink lines and flat colour, but modern | see-through, sound hands | all right | **the best**: giant, curled up asleep | good | 134.7 s |
   | Qwen-Image 2.1 Turbo Q5_K_M | painterly, partly like 3D | see-through | all right | giant and asleep, but a dark lump | good | 175.0 s |
+  | Z-Image-Turbo, 8 steps | **very good**, dramatic | see-through, sound hand | all right | by far the biggest, but wide awake | good | 113.8 s |
+  | SD 3.5 Medium | very good, fine mood and light | see-through, nobody holds it | all right | small and awake | very good | 170.5 s; her face is a smudge |
   | SDXL-Turbo | surprisingly true to the era | red, nobody holds it: wrong | the cat is brown: wrong | small, awake, misshapen: wrong | some | 45.3 s |
   | FLUX.2 Klein 4B | ink lines and flat colour, but a modern manga look | see-through, sound hand | all right | large, not giant; lying down, one eye half open | good | 65.0 s |
+- The owner on the first five, 2026-12-23: "all are good, 9B is most interesting, 4B not bad, Krea-2 also, turbo is weaker to me personally" (taken to mean SDXL-Turbo).
 - [ ] A2. Marks, and the row "Anime" in the table above. Where two are close, a second seed (43).
 
 ## Krea-2 Turbo faster
@@ -356,7 +363,9 @@ What counts, written down before the first picture: **the era** (flat painted co
     | Anime bus stop | as good as 8 | good; the neon signs melt a little |
     | Friends, seed 43 | six sound faces | six sound faces, softer |
 
-  - So over seven pictures 6 steps show no loss, and 4 steps lose fine texture but no hands, faces or letters. The default stays 8, what the model was distilled for; `--steps 6` is the recommendation. The owner decides about the default.
+  - So over seven pictures 6 steps show no loss, and 4 steps lose fine texture but no hands, faces or letters. The default was left at 8, what the model was distilled for, until the owner decided.
+  - The owner, 2026-12-23: "I cannot tell the difference between 4 steps and 8". Later the same night: "I'll trust that 6 steps on Krea-2 is actually good". **So 6 is the default now**; 8 and 4 through `--steps`.
+- [ ] T3a. Friends at 1024x1024 with 4, 6 and 8 steps, to confirm it there.
 - [ ] T4. Only then: reusing work between steps. Risky with so few steps.
 
 ## The full Qwen-Image 2.1 (not Turbo) in our own code

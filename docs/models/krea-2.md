@@ -8,12 +8,15 @@ Related: [z-image-turbo](z-image-turbo.md), [stable-diffusion](stable-diffusion.
 busy PC; stable-diffusion.cpp 306.3 s, one run). Face, hands, writing and scene follow the prompt; see the [comparison](../diffusion-samples/README.md). On small made-up weights the graphics route agrees with
 the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-2 source this follows.
 
+**6 steps are the default since 2026-12-23**: over seven pictures at 512x512 (two seeds of six friends, a handshake, a fisherman's sign, a pianist's hands, a menu, an anime scene) no loss was seen against 8, in 186 to 189 s
+instead of 242 to 249 s, with loading. `--steps 4` takes 130 to 136 s: hands, faces and letters still hold, fine texture does not.
+
 | Property | Value |
 |---|---|
 | **Provider** | Krea |
 | **Model Formats** | GGUF with the original tensor names (`Krea-2-Turbo-Q4_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
-| **Steps** | 8 Euler steps unless `--steps` says otherwise, no guidance, flow shift 1.15 |
+| **Steps** | 6 Euler steps unless `--steps` says otherwise (Krea uses 8), no guidance, flow shift 1.15 |
 | **Backends** | Processor; the transformer's blocks also on a graphics device through Vulkan (`--backend vulkan`) |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
 | **Status** | Draws well by eye on the real weights; stages not compared with a reference |

@@ -1,13 +1,15 @@
 namespace OpenTail.Stingray.Diffusion.Krea2;
 
 /// <summary>
-/// Krea-2 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: Euler steps without guidance (eight unless asked otherwise), and the Qwen-Image (Wan 2.1) decoder.
+/// Krea-2 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: Euler steps without guidance (six unless asked otherwise), and the Qwen-Image (Wan 2.1) decoder.
 /// The three models are loaded one after another, so the text encoder is gone before the transformer is read.
 /// </summary>
 public sealed class Krea2Pipeline : IDiffusionPipeline
 {
-    /// <summary>What the model was distilled for. Fewer are faster and lose some detail.</summary>
-    public const int DefaultSteps = 8;
+    /// <summary>
+    /// Krea uses 8. Six showed no loss over seven pictures (hands, faces, writing; 512x512, 2026-12-23) and take a quarter less time; four lose fine texture.
+    /// </summary>
+    public const int DefaultSteps = 6;
 
     /// <summary>Image pixels per latent cell (8) times the patch (2).</summary>
     private const int PixelsPerToken = 16;
