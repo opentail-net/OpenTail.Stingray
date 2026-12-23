@@ -71,7 +71,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public int Nfe { get; init; } = 32;
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai) so two runs are comparable. Default: each engine's own default (fishspeech, xtts and mms are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]

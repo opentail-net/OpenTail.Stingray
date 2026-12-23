@@ -54,13 +54,14 @@ public sealed class MeloModel : IDisposable
         float speed = 1.0f,
         float sdpRatio = 0.2f,
         float noiseScale = 0.6f,
-        float noiseScaleW = 0.8f)
+        float noiseScaleW = 0.8f,
+        int? seed = null)
     {
         int numTokens = phones.Length;
         if (numTokens == 0) return [];
 
         if (_weights is not null)
-            return ForwardReal(_weights, phones, tones, speakerId, speed, sdpRatio, noiseScale, noiseScaleW);
+            return ForwardReal(_weights, phones, tones, speakerId, speed, sdpRatio, noiseScale, noiseScaleW, seed);
 
         // 1. Multilingual Prior Text Encoder (Phone + Tone + Lang + BERT Context)
         var mu = new float[numTokens * HiddenDim];
@@ -154,7 +155,7 @@ public sealed class MeloModel : IDisposable
 
     private static float[] ForwardReal(
         MeloOnnxWeights w, ReadOnlySpan<int> tokens, ReadOnlySpan<int> tones, int speakerId,
-        float speed, float sdpRatio, float noiseScale, float noiseScaleW)
+        float speed, float sdpRatio, float noiseScale, float noiseScaleW, int? seed)
     {
         int numTokens = tokens.Length;
         var tokenArray = tokens.ToArray();
@@ -165,7 +166,7 @@ public sealed class MeloModel : IDisposable
         var g = new float[w.GinChannels];
         Array.Copy(w.EmbGWeight, speakerId * w.GinChannels, g, 0, w.GinChannels);
 
-        var rng = new GaussianRandom();
+        var rng = seed.HasValue ? new GaussianRandom(seed.Value) : new GaussianRandom();
         float[] sdpNoise = rng.NextArray(2 * numTokens);
         float[] logw = MeloDurationPredictor.PredictLogDuration(w, encoderHidden, numTokens, g, sdpNoise, noiseScaleW, sdpRatio);
 

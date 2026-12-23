@@ -46,10 +46,11 @@ public sealed class ChatterboxAcousticLm : IDisposable
         ReadOnlySpan<int> textTokens,
         float[] speakerFeatures,
         float temperature = 0.7f,
-        int maxTokens = 512)
+        int maxTokens = 512,
+        Random? rng = null)
     {
         if (_weights is { } w)
-            return GenerateReal(w, textTokens, temperature, maxTokens);
+            return GenerateReal(w, textTokens, temperature, maxTokens, rng ?? _rng);
 
         return GenerateFakePlaceholder(textTokens, speakerFeatures, temperature, maxTokens);
     }
@@ -65,7 +66,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
     {
         if (_weights is { } w)
         {
-            foreach (var tok in GenerateRealStream(w, textTokens, temperature, maxTokens))
+            foreach (var tok in GenerateRealStream(w, textTokens, temperature, maxTokens, _rng))
                 yield return tok;
             yield break;
         }
@@ -116,7 +117,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
     // Real T3 GPT2 inference (inference_turbo)
     // -----------------------------------------------------------------------
 
-    private IEnumerable<int> GenerateRealStream(ChatterboxWeights w, int[] textTokens, float temperature, int maxTokens)
+    private IEnumerable<int> GenerateRealStream(ChatterboxWeights w, int[] textTokens, float temperature, int maxTokens, Random rng)
     {
         int startSpeech = w.StartSpeechToken;
         int stopSpeech = w.StopSpeechToken;
@@ -154,7 +155,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
 
         var speechTokens = new List<int>();
         float[] lastHidden = hidden[^1];
-        int nextToken = SampleNext(w, lastHidden, speechTokens, temperature, workspace);
+        int nextToken = SampleNext(w, lastHidden, speechTokens, temperature, rng, workspace);
         if (nextToken != stopSpeech)
         {
             speechTokens.Add(nextToken);
@@ -168,14 +169,14 @@ public sealed class ChatterboxAcousticLm : IDisposable
             DecodeStep(w, nextToken, pos, kCacheFlat, vCacheFlat, workspace);
             pos++;
 
-            nextToken = SampleNext(w, workspace.FinalHidden, speechTokens, temperature, workspace);
+            nextToken = SampleNext(w, workspace.FinalHidden, speechTokens, temperature, rng, workspace);
             if (nextToken == stopSpeech) break;
             speechTokens.Add(nextToken);
             yield return nextToken;
         }
     }
 
-    private List<int> GenerateReal(ChatterboxWeights w, ReadOnlySpan<int> textTokens, float temperature, int maxTokens)
+    private List<int> GenerateReal(ChatterboxWeights w, ReadOnlySpan<int> textTokens, float temperature, int maxTokens, Random rng)
     {
         int startSpeech = w.StartSpeechToken;
         int stopSpeech = w.StopSpeechToken;
@@ -217,7 +218,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
 
         var speechTokens = new List<int>();
         float[] lastHidden = hidden[^1];
-        int nextToken = SampleNext(w, lastHidden, speechTokens, temperature, workspace);
+        int nextToken = SampleNext(w, lastHidden, speechTokens, temperature, rng, workspace);
         speechTokens.Add(nextToken);
 
         for (int step = 1; step < maxTokens; step++)
@@ -227,7 +228,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
             DecodeStep(w, nextToken, pos, kCacheFlat, vCacheFlat, workspace);
             pos++;
 
-            nextToken = SampleNext(w, workspace.FinalHidden, speechTokens, temperature, workspace);
+            nextToken = SampleNext(w, workspace.FinalHidden, speechTokens, temperature, rng, workspace);
             speechTokens.Add(nextToken);
         }
 
@@ -378,7 +379,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
         Buffer.MemoryCopy(src, dst, (long)count * sizeof(float), (long)count * sizeof(float));
     }
 
-    private int SampleNext(ChatterboxWeights w, float[] hidden, List<int> historySoFar, float temperature, T3Workspace? ws = null)
+    private int SampleNext(ChatterboxWeights w, float[] hidden, List<int> historySoFar, float temperature, Random rng, T3Workspace? ws = null)
     {
         float[] logits = ws?.Logits ?? new float[w.SpeechVocabSize];
         unsafe
@@ -395,7 +396,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
         ApplyTopK(logits, TopK, ws?.TopKIndexBuf);
         ApplyTopP(logits, TopP, ws?.TopKIndexBuf, ws?.ExpVals);
 
-        return SampleFromLogits(logits, ws?.ExpVals);
+        return SampleFromLogits(logits, rng, ws?.ExpVals);
     }
 
     private static void ApplyTemperature(float[] logits, float temperature)
@@ -466,7 +467,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
         }
     }
 
-    private int SampleFromLogits(float[] logits, double[]? expBuffer = null)
+    private static int SampleFromLogits(float[] logits, Random rng, double[]? expBuffer = null)
     {
         float maxLogit = float.NegativeInfinity;
         for (int i = 0; i < logits.Length; i++)
@@ -490,7 +491,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
 
         if (sum <= 0) return 0;
 
-        double r = _rng.NextDouble() * sum;
+        double r = rng.NextDouble() * sum;
         double acc = 0;
         for (int i = 0; i < probs.Length; i++)
         {

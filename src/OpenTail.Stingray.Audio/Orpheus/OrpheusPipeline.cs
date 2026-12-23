@@ -39,6 +39,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
     private readonly GgufModel _model;
     private readonly IDisposable? _backend;
     private readonly IForwardPass _fwd;
+    private readonly int _contextSize;
     private readonly GgufTokenizer _tokenizer;
     private readonly SnacWeights _snacWeights;
 
@@ -63,7 +64,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         string voice = string.IsNullOrWhiteSpace(request.Voice) || request.Voice == "af_heart" ? "tara" : request.Voice;
-        var pcm = Synthesize(request.Text, voice);
+        var pcm = Synthesize(request.Text, voice, Primitives.SpeechLength.MaxSteps(request.Text, 7 * 24000.0 / 2048, 1900), seed: request.Seed ?? 42);
         var result = new AudioGenerationResult(pcm, DefaultSampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
@@ -132,6 +133,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
         }
 
         _backend = backend;
+        _contextSize = ctxSize;
         _fwd = fwd;
         _tokenizer = GgufTokenizer.FromGgufModel(_model);
         _snacWeights = new SnacWeights(snacGgufPath);
@@ -151,9 +153,10 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
     /// Runs the talker autoregressively (reference defaults: temp=0.6, top_p=0.8, repetition_penalty=1.1, stop=128258),
     /// then de-interleaves the generated token ids into 3 SNAC codebook streams.
     /// </summary>
-    public int[][] GenerateCodes(string text, string voice = "tara", int maxTokens = 1200, float temperature = 0.6f, float topP = 0.8f, float repetitionPenalty = 1.1f)
+    public int[][] GenerateCodes(string text, string voice = "tara", int maxTokens = 1200, float temperature = 0.6f, float topP = 0.8f, float repetitionPenalty = 1.1f, int seed = 42)
     {
         var prompt = BuildPrompt(text, voice);
+        maxTokens = Math.Min(maxTokens, _contextSize - prompt.Count - 1);
         _fwd.ResetCache();
         var logits = _fwd.Prefill(prompt);
 
@@ -163,7 +166,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
         var codes1 = new List<int>();
         var codes2 = new List<int>();
         int audioTokenIndex = 0;
-        var rng = new Random(42);
+        var rng = new Random(seed);
 
         int minTokens = 42; // at least 6 superframes (~0.25s) before allowing EOS
         int nextToken = SampleToken(logits, generated, temperature, topP, repetitionPenalty, allowStop: false, rng);
@@ -351,11 +354,11 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
         return candIdx[0] >= 0 ? candIdx[0] : 0;
     }
 
-    public float[] Synthesize(string text, string voice = "tara", int maxTokens = 1200, float temperature = 0.6f, float topP = 0.8f, float repetitionPenalty = 1.1f)
+    public float[] Synthesize(string text, string voice = "tara", int maxTokens = 1200, float temperature = 0.6f, float topP = 0.8f, float repetitionPenalty = 1.1f, int seed = 42)
     {
         var swTotal = System.Diagnostics.Stopwatch.StartNew();
         var swGen = System.Diagnostics.Stopwatch.StartNew();
-        var codes = GenerateCodes(text, voice, maxTokens, temperature, topP, repetitionPenalty);
+        var codes = GenerateCodes(text, voice, maxTokens, temperature, topP, repetitionPenalty, seed);
         swGen.Stop();
         if (codes[0].Length == 0) return [];
 

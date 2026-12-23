@@ -47,24 +47,25 @@ public sealed class PiperModel : IDisposable
         int speakerId = 0,
         float noiseScale = 0.667f,
         float lengthScale = 1.0f,
-        float noiseW = 0.8f)
+        float noiseW = 0.8f,
+        int? seed = null)
     {
         int numTokens = tokens.Length;
         if (numTokens == 0) return [];
 
         return _weights is null
             ? ForwardFake(tokens, speakerId, noiseScale, lengthScale, noiseW)
-            : ForwardReal(_weights, tokens, noiseScale, lengthScale, noiseW);
+            : ForwardReal(_weights, tokens, noiseScale, lengthScale, noiseW, seed);
     }
 
-    private static float[] ForwardReal(PiperOnnxWeights w, ReadOnlySpan<int> tokens, float noiseScale, float lengthScale, float noiseW)
+    private static float[] ForwardReal(PiperOnnxWeights w, ReadOnlySpan<int> tokens, float noiseScale, float lengthScale, float noiseW, int? seed)
     {
         int numTokens = tokens.Length;
         var tokenArray = tokens.ToArray();
 
         var (encoderHidden, mu, logs) = PiperTextEncoder.Forward(w, tokenArray);
 
-        var rng = new GaussianRandom();
+        var rng = seed.HasValue ? new GaussianRandom(seed.Value) : new GaussianRandom();
         float[] sdpNoise = rng.NextArray(2 * numTokens);
         float[] logw = PiperDurationPredictor.Predict(w, encoderHidden, numTokens, sdpNoise, noiseW);
 

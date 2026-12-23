@@ -36,7 +36,7 @@ public record AudioGenerationRequest
     public string? Instructions { get; init; }
     public Action<int, int>? Progress { get; init; }
 
-    /// <summary>RNG seed for engines that sample (Fish Speech, Parler, Qwen-TTS, XTTS, MMS, CosyVoice). Null keeps each engine's own default
+    /// <summary>RNG seed for engines that sample (see <see cref="TtsEngines.HonorsSeed"/>). Null keeps each engine's own default
     /// (some are fixed-seed, others random). Engines without a sampling step ignore it.</summary>
     public int? Seed { get; init; }
 }

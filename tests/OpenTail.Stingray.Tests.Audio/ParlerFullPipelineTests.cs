@@ -19,7 +19,7 @@ public sealed class ParlerFullPipelineTests : HeavyTestBase
     public void Synthesize_RealWeights_ProducesFinitePcm()
     {
         string? modelPath = FindRepoFile("models/parler-tts-mini-v1.safetensors");
-        string? tokenizerPath = FindRepoFile("scratch-llamacpp-ref/parler-tokenizer/tokenizer.json");
+        string? tokenizerPath = FindRepoFile("scratch-llamacpp-ref/parler-tokenizer/tokenizer.json") ?? AudioTestPaths.FindModelFile("parler-tokenizer.json");
         Assert.SkipUnless(modelPath != null && tokenizerPath != null,
             "models/parler-tts-mini-v1.safetensors or the real Parler tokenizer.json not found");
 

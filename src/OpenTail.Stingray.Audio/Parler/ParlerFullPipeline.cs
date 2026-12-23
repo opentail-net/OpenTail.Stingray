@@ -97,10 +97,13 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
         throw new FileNotFoundException("Parler tokenizer.json not found in models/ or scratch-llamacpp-ref/.");
     }
 
+    /// <summary>One step is 512 samples; 2580 is the reference's own limit.</summary>
+    private static int MaxSteps(string text) => Primitives.SpeechLength.MaxSteps(text, 44100.0 / 512, 2580);
+
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         // Parler's voice is its caption (Instructions). Null keeps DefaultDescription. Voice is not read here: its default name would be a caption.
-        var pcm = Synthesize(request.Text, request.Instructions, seed: request.Seed ?? -1);
+        var pcm = Synthesize(request.Text, request.Instructions, MaxSteps(request.Text), seed: request.Seed ?? -1);
         var result = new AudioGenerationResult(pcm, DefaultSampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
@@ -110,7 +113,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
     }
 
     public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, System.Threading.CancellationToken ct = default)
-        => SynthesizeStreamAsync(request.Text, request.Instructions, ct: ct);
+        => SynthesizeStreamAsync(request.Text, request.Instructions, MaxSteps(request.Text), seed: request.Seed ?? -1, ct: ct);
 
     public ParlerFullPipeline(string tokenizerJsonPath, SafetensorsLoader loader, IDisposable? ownedLoader = null, IComputeBackend? backend = null)
     {
@@ -126,7 +129,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
     {
         _tokenizer = UnigramTokenizer.FromTokenizerJson(tokenizerJsonPath);
         _t5Weights = new T5EncoderWeights(loader);
-        _decoderWeights = new ParlerDecoderWeights(decoderAndDacGguf);
+        _decoderWeights = new ParlerDecoderWeights(decoderAndDacGguf, loader);
         _dacWeights = new DacWeights(decoderAndDacGguf);
         _ownedLoader = ownedLoader;
         _backend = backend;
@@ -147,7 +150,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
     {
         _tokenizer = UnigramTokenizer.FromTokenizerJson(tokenizerJsonPath);
         _t5Weights = new T5EncoderWeights(loader);
-        _decoderWeights = new ParlerDecoderWeights(decoderAndDacGguf);
+        _decoderWeights = new ParlerDecoderWeights(decoderAndDacGguf, loader);
         _dacWeights = new DacWeights(decoderAndDacGguf);
     }
 

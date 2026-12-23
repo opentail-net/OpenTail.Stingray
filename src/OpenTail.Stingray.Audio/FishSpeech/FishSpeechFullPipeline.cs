@@ -45,9 +45,12 @@ public sealed class FishSpeechFullPipeline : ITextToSpeechPipeline
         _codecWeights = new FishSpeechCodecWeights(codecGgufPath);
     }
 
+    /// <summary>1024 is the reference's own limit.</summary>
+    private static int MaxTokens(string text) => Primitives.SpeechLength.MaxSteps(text, 44100.0 / SamplesPerFrame, 1024);
+
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
-        var pcm = Synthesize(request.Text, seed: request.Seed);
+        var pcm = Synthesize(request.Text, MaxTokens(request.Text), request.Seed);
         var result = new AudioGenerationResult(pcm, DefaultSampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
@@ -59,7 +62,7 @@ public sealed class FishSpeechFullPipeline : ITextToSpeechPipeline
     public const int SamplesPerFrame = 2048;
 
     public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, System.Threading.CancellationToken ct = default)
-        => GenerateStreamAsync(request.Text, chunkFrames: 1, contextFrames: 8, maxTokens: 200, seed: 42, ct: ct);
+        => GenerateStreamAsync(request.Text, chunkFrames: 1, contextFrames: 8, maxTokens: MaxTokens(request.Text), seed: request.Seed ?? 42, ct: ct);
 
     public async IAsyncEnumerable<float[]> GenerateStreamAsync(string text, int chunkFrames = 1, int contextFrames = 8, int maxTokens = 200, int? seed = null, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
     {

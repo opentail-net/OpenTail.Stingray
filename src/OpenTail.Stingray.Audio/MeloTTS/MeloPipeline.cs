@@ -72,7 +72,8 @@ public sealed class MeloPipeline : ITextToSpeechPipeline
             speed: request.Speed,
             sdpRatio: 0.2f,
             noiseScale: 0.333f,
-            noiseScaleW: 0.6f);
+            noiseScaleW: 0.6f,
+            seed: request.Seed);
 
         // 5. Volume / Peak Normalization (to 0.75 full scale)
         if (samples.Length > 0)

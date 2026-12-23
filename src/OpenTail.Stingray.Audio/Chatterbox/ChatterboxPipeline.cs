@@ -87,18 +87,21 @@ public sealed class ChatterboxPipeline : ITextToSpeechPipeline
         bool diag = Environment.GetEnvironmentVariable("STINGRAY_AUDIO_DIAGNOSTIC_DUMP") == "1";
         var sw = diag ? System.Diagnostics.Stopwatch.StartNew() : null;
 
+        var rng = request.Seed is { } seed ? new Random(seed) : null;
+
         // 3. Autoregressive Acoustic LM -> Speech Tokens
         var speechTokens = _acousticLm.GenerateSpeechTokens(
             textTokens: textTokens,
             speakerFeatures: speakerFeatures ?? [],
             temperature: 0.7f,
-            maxTokens: Math.Clamp(textTokens.Length * 12, 32, 512));
+            maxTokens: Math.Clamp(textTokens.Length * 12, 32, 1000),
+            rng: rng);
 
         if (diag) DiagLog($"T3 speech-token generation: {sw!.ElapsedMilliseconds}ms, {speechTokens.Count} tokens");
         sw?.Restart();
 
         // 4. Conditional Neural Decoder -> 24kHz PCM Audio
-        float[] samples = _decoder.Decode(speechTokens, speakerFeatures ?? []);
+        float[] samples = _decoder.Decode(speechTokens, speakerFeatures ?? [], rng);
 
         if (diag) DiagLog($"S3Gen decode (encoder+CFM+vocoder): {sw!.ElapsedMilliseconds}ms, {samples.Length} samples");
 

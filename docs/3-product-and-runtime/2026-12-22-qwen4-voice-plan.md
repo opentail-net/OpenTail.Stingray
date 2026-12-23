@@ -112,8 +112,10 @@ Each sentence is a separate call to the speech engine, so the speaker must not d
   voices whose file is installed, and `piper-lessac`), on `/v1/audio/chat`, `/v1/realtime` and the page `/voice`
   ([guide](../guides/voice-chat.md#choosing-a-voice)). Tested with stand-ins; Kokoro `af_heart` and Piper each spoke one sentence for real.
   Not tried: a second Kokoro voice (none installed here), the list on the page in a browser.
-- [ ] Check every engine offered here for a stable speaker between sentences, by ear and with a speaker-similarity score. Bark does not
-  pass today: its speaker changes between streamed sentences ([Bark plan](2026-12-18-bark-tts-plan.md)).
+- [ ] Check every engine offered here for a stable speaker between sentences, by ear and with a speaker-similarity score. **Scored 2026-12-23**
+  (CAM++ speaker vectors, four different sentences each, mean likeness between sentences; other engines score at most 0.63 against these):
+  the two offered here pass, Piper 0.90 and Kokoro 0.89. Of the others, Chatterbox 0.85, MeloTTS 0.83 and Orpheus 0.81 are steady too; Bark 0.53,
+  QwenTTS 0.53 and OmniVoice 0.50 are not when no speaker is given. Not yet judged by ear.
 
 ## 4. A conversation
 

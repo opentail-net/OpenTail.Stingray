@@ -69,7 +69,8 @@ public sealed class PiperPipeline : ITextToSpeechPipeline
             speakerId: speakerId,
             noiseScale: _config.Inference.NoiseScale,
             lengthScale: lengthScale,
-            noiseW: _config.Inference.NoiseW);
+            noiseW: _config.Inference.NoiseW,
+            seed: request.Seed);
 
         var result = new AudioGenerationResult(samples, DefaultSampleRate);
 
@@ -103,6 +104,7 @@ public sealed class PiperPipeline : ITextToSpeechPipeline
             noiseScale: _config.Inference.NoiseScale,
             lengthScale: lengthScale,
             noiseW: _config.Inference.NoiseW,
+            seed: request.Seed,
             ct: ct))
         {
             yield return chunk;

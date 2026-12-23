@@ -8,7 +8,7 @@ public sealed class ParlerFullPipelinePerfBenchTests : HeavyTestBase
     public void Bench_Synthesize_ShortText()
     {
         string? modelPath = FindModelPath("parler-tts-mini-v1.safetensors");
-        string? tokenizerPath = FindRepoFile("scratch-llamacpp-ref/parler-tokenizer/tokenizer.json");
+        string? tokenizerPath = FindRepoFile("scratch-llamacpp-ref/parler-tokenizer/tokenizer.json") ?? FindModelPath("parler-tokenizer.json");
         Assert.SkipUnless(modelPath != null && tokenizerPath != null,
             "models/parler-tts-mini-v1.safetensors or the real Parler tokenizer.json not found");
 

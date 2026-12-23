@@ -145,7 +145,7 @@ public sealed class ParlerDecoderWeights
     /// dtype is read directly via <see cref="NativeGgufWeightRef"/>, which dispatches correctly
     /// regardless of which dtype a given tensor actually has.</para>
     /// </summary>
-    public ParlerDecoderWeights(GgufModel model)
+    public ParlerDecoderWeights(GgufModel model, SafetensorsLoader? prompts = null)
     {
         for (int cb = 0; cb < NumCodebooks; cb++)
         {
@@ -154,8 +154,9 @@ public sealed class ParlerDecoderWeights
         }
         EmbedPositions = GetF32(model, "decoder.embed_positions.weights");
         // Real, confirmed absent from this community conversion (same gap as examples/TTS.cpp's
-        // own reference) -- see EmbedPrompts's doc comment. Left null; callers must fall back.
-        EmbedPrompts = model.FindTensor("embed_prompts.weight") is not null ? GetF32(model, "embed_prompts.weight") : null;
+        // own reference). The full checkpoint has it and is open anyway for the text encoder; without it the voice
+        // makes noise instead of words (found 2026-12-23) -- see EmbedPrompts's doc comment.
+        EmbedPrompts = model.FindTensor("embed_prompts.weight") is not null ? GetF32(model, "embed_prompts.weight") : prompts?.ReadF32("embed_prompts.weight");
         FinalLayerNormWeight = GetF32(model, "decoder.layer_norm.weight");
         FinalLayerNormBias = GetF32(model, "decoder.layer_norm.bias");
 

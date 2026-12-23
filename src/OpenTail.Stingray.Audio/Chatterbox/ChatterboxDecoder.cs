@@ -31,7 +31,7 @@ public sealed class ChatterboxDecoder : IDisposable
     /// <summary>
     /// Synthesizes 24kHz audio waveform samples from discrete speech tokens and speaker conditioning.
     /// </summary>
-    public float[] Decode(IReadOnlyList<int> speechTokens, float[] speakerFeatures)
+    public float[] Decode(IReadOnlyList<int> speechTokens, float[] speakerFeatures, Random? rng = null)
     {
         if (speechTokens.Count <= 2) return [];
 
@@ -54,7 +54,7 @@ public sealed class ChatterboxDecoder : IDisposable
             // 2. Pure C# AVX2 S3Gen Neural Decoder fallback
             if (_s3Weights is { } s3w)
             {
-                return DecodeReal(s3w, promptTokens, genEmbedding, promptFeat, speechTokens, _backend);
+                return DecodeReal(s3w, promptTokens, genEmbedding, promptFeat, speechTokens, rng ?? Random.Shared, _backend);
             }
         }
 
@@ -86,7 +86,7 @@ public sealed class ChatterboxDecoder : IDisposable
         return filtered;
     }
 
-    private static float[] DecodeReal(ChatterboxS3GenWeights w, int[] promptTokens, float[] genEmbedding, float[] promptFeat, IReadOnlyList<int> speechTokens, Core.IComputeBackend? backend = null)
+    private static float[] DecodeReal(ChatterboxS3GenWeights w, int[] promptTokens, float[] genEmbedding, float[] promptFeat, IReadOnlyList<int> speechTokens, Random rng, Core.IComputeBackend? backend = null)
     {
         var speechTokenList = FilterAndPadSpeechTokens(speechTokens);
         if (speechTokenList.Count == 0) return [];
@@ -111,7 +111,6 @@ public sealed class ChatterboxDecoder : IDisposable
             }
         }
 
-        var rng = Random.Shared;
         var melOut = ChatterboxCfmDecoder.Generate(w, mu, cond, spkEmbed, totalFrames, rng, nSteps: 2, backend: backend);
         if (diag) ChatterboxPipeline.DiagLog($"  S3Gen CFM decoder: {sw!.ElapsedMilliseconds}ms");
         sw?.Restart();

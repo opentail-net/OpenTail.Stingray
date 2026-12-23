@@ -187,7 +187,7 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--backend` | stable | (Z-Image) Force compute backend: auto (default), cuda, vulkan, cpu |
-| `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell (default: auto) |
+| `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto) |
 | `--clip-g` |  | (SD3/3.5) Path to OpenCLIP-bigG encoder safetensors -- when given together with --clip-l and --vae, -m is read as the standalone MMDiT transformer safetensors (the standard diffusers multi-file layout) instead of a single combined checkpoint |
 | `--clip-l` | stable | (FLUX) Path to CLIP-L encoder safetensors |
 | `--clip-tokenizer` | stable | (FLUX) Path to CLIP tokenizer.json |
@@ -196,7 +196,7 @@ hoc at each read site rather than in one place.
 | `--control-strength` |  | ControlNet conditioning scale/strength (default: 1.0) |
 | `--device` | stable | (Z-Image) GPU to use: auto (default), none/cpu, an index (0, 1), or a named device (CUDA0, Vulkan1) |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
-| `--init-image` |  | Path to initial image for image-to-image (img2img) generation |
+| `--init-image` |  | Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein changes the picture as the prompt asks |
 | `--mask-image` |  | Path to inpainting mask image (white = inpaint region, black = preserve original) |
 | `--model` | stable | Path to diffusion model GGUF or safetensors directory (FLUX.1, Z-Image-Turbo, …) |
 | `--n-gpu-layers` | stable | (Z-Image) GPU acceleration: -1 = auto (CUDA→Vulkan→CPU, default), 0 = CPU only |
@@ -205,7 +205,7 @@ hoc at each read site rather than in one place.
 | `--prompt` | stable | Text prompt describing the image to generate |
 | `--qwen-encoder` | stable | (Z-Image) Path to Qwen3-4B GGUF text encoder (from Qwen/Qwen3-4B-GGUF) |
 | `--qwen-tokenizer` | stable | (Z-Image) Path to Qwen3 tokenizer.json |
-| `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a, ddim, dpm2m, dpm2m-karras, lcm |
+| `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, lcm |
 | `--sd-cli` | expert | Path to sd-cli executable used when --use-sdcpp is set (overrides STINGRAY_SDCPP env var) |
 | `--seed` | stable | RNG seed (-1 = random, default: -1) |
 | `--steps` | stable | Denoising steps (default: 4 for Z-Image-Turbo, 4 for FLUX schnell, 20 for dev) |
@@ -366,7 +366,7 @@ hoc at each read site rather than in one place.
 | `--repeat-penalty` | stable | Repetition penalty (1.0 = disabled, >1.0 penalizes repeated tokens, default: 1.1). Mirrors llama.cpp's --repeat-penalty/--repeat_penalty. |
 | `--seed` | stable | RNG seed (-1 = random, default: -1) |
 | `--single-turn` | stable | Generate one response and exit |
-| `--spec-draft-n-max` | expert | Max draft tokens per MTP step (issue #30 batched verify). Unset resolves via STINGRAY_MTP_DRAFT_N, then defaults to 3, or 1 (a 2-token verify batch, the measured optimum) on the CPU hybrid-GDN pass. Values > 1 also need snapshot-ring slots: set STINGRAY_MTP_BATCH_MAX >= drafts+1 (default 2; each extra slot costs ~150 MiB VRAM on 27B). Mirrors llama.cpp. |
+| `--spec-draft-n-max` | expert | Max draft tokens per MTP step (issue #30 batched verify). Unset resolves via STINGRAY_MTP_DRAFT_N, then defaults to 3, or 1 (a 2-token verify batch, the measured optimum) on the CPU hybrid-GDN and qwen4exp passes. Values > 1 also need snapshot-ring slots: set STINGRAY_MTP_BATCH_MAX >= drafts+1 (default 2; each extra slot costs ~150 MiB VRAM on 27B). Mirrors llama.cpp. |
 | `--spec-draft-n-min` | expert | Min draft tokens per MTP step (default: 0). Mirrors llama.cpp. Currently rejected at parse time when > 0 since N=1 is the only supported draft length; issue #37. |
 | `--spec-draft-p-min` | expert | Min draft probability for MTP probabilistic accept (default: 1.0 = strict argmax-match, byte-identical to no-MTP baseline). 0.75 mirrors llama.cpp; values in (0, 1) accept drafts whose softmax probability under the verifier meets the threshold even when they aren't argmax (issue #38). |
 | `--spec-lookahead` | expert | Number of draft tokens per speculative step with --draft-model (default: 4) |
@@ -494,8 +494,8 @@ hoc at each read site rather than in one place.
 |---|---|---|
 | `--input <PATH>` |  | Input 16kHz WAV audio file path for Speech-to-Text transcription. |
 | `--language <LANG>` |  | Spoken language code (e.g. en, es, fr, de, zh, ja). Default: auto/en. |
-| `--model <ID>` |  | Model catalog id (default: whisper-base). |
-| `--model-file <PATH>` |  | Direct path to a Whisper checkpoint (.bin / GGML). |
+| `--model <ID>` |  | Model catalog id: whisper-base (default) or parakeet-v3. |
+| `--model-file <PATH>` |  | Direct path to a Whisper checkpoint (.bin / GGML) or a parakeet-*.gguf. |
 | `--no-timestamps` |  | Disable timestamp-aligned subtitle segment generation. |
 | `--output <PATH>` |  | Optional output file path to write transcribed text. |
 | `--temperature <TEMP>` |  | Decoding temperature (0.0 for greedy argmax). Default: 0.0. |
@@ -513,7 +513,7 @@ hoc at each read site rather than in one place.
 | `--prompt <TEXT>` | stable | Input text to synthesize into speech audio. |
 | `--ref-audio <PATH>` | stable | Reference audio path (.wav) for Zero-Shot Voice Cloning (F5-TTS). |
 | `--ref-text <TEXT>` | stable | Reference audio transcript text for Zero-Shot Voice Cloning (F5-TTS). |
-| `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai) so two runs are comparable. Default: each engine's own default (fishspeech, xtts and mms are random). Other engines ignore it. |
+| `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |
 | `--tokenizer <PATH>` |  | Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors). |
 | `--vocab <PATH>` | stable | Custom vocabulary / token file path (F5-TTS vocab.txt). |
