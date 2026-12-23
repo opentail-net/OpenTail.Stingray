@@ -13,6 +13,12 @@ public interface IServerToolSource
     /// <summary>The configured server name. Exposed tool names are built from it.</summary>
     string Name { get; }
 
+    /// <summary>
+    /// How long a call may take when that is more than <see cref="OpenTailStingrayServerOptions.ToolTimeoutSeconds"/>: that limit is for a service
+    /// that may never answer, not for work this server does itself.
+    /// </summary>
+    TimeSpan LongestCall => TimeSpan.Zero;
+
     /// <summary>Lists the tools this source offers.</summary>
     Task<IReadOnlyList<ServerToolDefinition>> ListAsync(CancellationToken ct);
 

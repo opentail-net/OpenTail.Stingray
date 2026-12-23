@@ -554,7 +554,7 @@ dynamically composed names.
 | `STINGRAY_MCP_CONFIG` | stable | Mirrors `OpenTailStingrayServerOptions.McpConfigPath`: path to a JSON file in the common MCP client shape (`{"mcpServers": {...}}`) whose servers offer server-side tools to chat requests that opt in. Unset: no servers. |
 | `STINGRAY_SERVER_TOOLS` | stable | Mirrors `OpenTailStingrayServerOptions.ServerToolsDefault`: the server-side tools offered to requests that do not say (`stingray_tools`). Empty or unset: off. `*`: every configured server. Otherwise a comma list of server names. |
 | `STINGRAY_TOOL_MAX_STEPS` | stable | Mirrors `OpenTailStingrayServerOptions.ToolMaxSteps`: most model turns one request may take while server tools are in use. Positive integer, default 8. |
-| `STINGRAY_TOOL_TIMEOUT_SECONDS` | stable | Mirrors `OpenTailStingrayServerOptions.ToolTimeoutSeconds`: time limit for each server-tool call, default 120 seconds. Positive integer. |
+| `STINGRAY_TOOL_TIMEOUT_SECONDS` | stable | Mirrors `OpenTailStingrayServerOptions.ToolTimeoutSeconds`: time limit for each server-tool call, default 120 seconds (the built-in picture tools may take 30 minutes). Positive integer. |
 | `STINGRAY_TOOL_RESULT_MAX_CHARS` | stable | Mirrors `OpenTailStingrayServerOptions.ToolResultMaxChars`: longest server-tool result that goes into the model's context, default 16000 characters; a longer result is cut and marked `[truncated]`. Positive integer. |
 | `STINGRAY_CACHE_MAX_GB` | stable | Mirrors `OpenTailStingrayServerOptions.CacheMaxGb`: the disk budget in GiB for all saved document caches together (default 50). A save over it is refused with 507. |
 | `STINGRAY_KV_BUDGET_MB` | stable | Mirrors `OpenTailStingrayServerOptions.KvBudgetMb`. |

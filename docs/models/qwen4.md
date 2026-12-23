@@ -152,7 +152,7 @@ How a request runs: each server's tools reach the model as `<server>__<tool>`. W
 tools, the server runs them, gives the results back to the model and asks again, for at most
 `STINGRAY_TOOL_MAX_STEPS` turns (default 8). The client receives the final answer, as JSON or as SSE with
 `stream: true`. If the model is still calling tools at that limit, the client receives its last tool call instead, which only
-the server could have run. A failed tool call, a call past `STINGRAY_TOOL_TIMEOUT_SECONDS` (default 120), or a result longer than
+the server could have run. A failed tool call, a call past `STINGRAY_TOOL_TIMEOUT_SECONDS` (default 120; the built-in picture tools may take 30 minutes), or a result longer than
 `STINGRAY_TOOL_RESULT_MAX_CHARS` (default 16000, cut and marked `[truncated]`) reaches the model as an `Error:` or a
 truncated result, not as an HTTP error. The response carries `stingray_tool_trace`, one entry per server call (name,
 arguments, result size, seconds, and an error when there was one). A turn that mixes a server call with a client tool
@@ -164,7 +164,7 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
 - Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
-- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; only SDXL can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64.
+- The server's image route runs SDXL, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; SDXL and Klein can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64.
 - Video input needs `STINGRAY_MAX_BATCH` at 1. With several requests at once, a text request waits while pictures sent with it are read.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).

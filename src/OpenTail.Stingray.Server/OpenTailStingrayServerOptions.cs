@@ -352,7 +352,7 @@ public sealed class OpenTailStingrayServerOptions
 
     /// <summary>
     /// Time limit for each server-tool call, in seconds (a tool such as an approval step may wait for a person). A call that
-    /// exceeds it becomes an <c>Error:</c> result the model can react to. Mirrors <c>STINGRAY_TOOL_TIMEOUT_SECONDS</c>.
+    /// exceeds it becomes an <c>Error:</c> result the model can react to. The built-in picture tools may always take 30 minutes. Mirrors <c>STINGRAY_TOOL_TIMEOUT_SECONDS</c>.
     /// </summary>
     public int ToolTimeoutSeconds { get; set; } = 120;
 

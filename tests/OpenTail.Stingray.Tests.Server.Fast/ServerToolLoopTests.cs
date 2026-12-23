@@ -21,8 +21,9 @@ public sealed class ServerToolLoopTests : IDisposable
     }
 
     /// <summary>A tool source with one tool, <c>lookup</c>. Records each call; <paramref name="call"/> decides the result.</summary>
-    private sealed class FakeToolSource(string name, Func<string, JsonElement, string>? call = null) : IServerToolSource
+    private sealed class FakeToolSource(string name, Func<string, JsonElement, string>? call = null, TimeSpan takes = default, TimeSpan longest = default) : IServerToolSource
     {
+        public TimeSpan LongestCall => longest;
         public string Name { get; } = name;
         public List<(string Tool, string Arguments)> Calls { get; } = new();
 
@@ -38,10 +39,11 @@ public sealed class ServerToolLoopTests : IDisposable
                     })),
             ]);
 
-        public Task<string> CallAsync(string tool, JsonElement arguments, CancellationToken ct)
+        public async Task<string> CallAsync(string tool, JsonElement arguments, CancellationToken ct)
         {
             Calls.Add((tool, arguments.GetRawText()));
-            return Task.FromResult(call is null ? LookupResult : call(tool, arguments));
+            await Task.Delay(takes, ct);
+            return call is null ? LookupResult : call(tool, arguments);
         }
     }
 
@@ -194,6 +196,22 @@ public sealed class ServerToolLoopTests : IDisposable
         Assert.Contains("Error: index is offline", fake.Prompts[1], StringComparison.Ordinal);
         var trace = root.GetProperty("stingray_tool_trace")[0];
         Assert.Equal("index is offline", trace.GetProperty("error").GetString());
+    }
+
+    /// <summary>A Klein edit takes minutes: until 2026-12-23 the 120-second limit ended every one that the chat asked for.</summary>
+    [Theory]
+    [InlineData(0, 60, "did not finish within 1 seconds")]
+    [InlineData(60, 1.5, LookupResult)]
+    public async Task ASlowTool_IsCutOffAtTheLimitUnlessItSaysItTakesLonger(double longest, double takes, string expected)
+    {
+        var fake = LookupThenAnswer("Done.");
+        var source = new FakeToolSource("fake", takes: TimeSpan.FromSeconds(takes), longest: TimeSpan.FromSeconds(longest));
+        var (client, _) = CreateClient(fake, source, o => o.ToolTimeoutSeconds = 1);
+
+        using var response = await client.PostAsJsonAsync("/v1/chat/completions", ChatBody(stingrayTools: ["fake"]), TestContext.Current.CancellationToken);
+
+        response.EnsureSuccessStatusCode();
+        Assert.Contains(expected, fake.Prompts[1], StringComparison.Ordinal);
     }
 
     [Fact]

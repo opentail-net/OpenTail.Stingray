@@ -233,10 +233,11 @@ internal static class ServerToolLoop
         long started = Stopwatch.GetTimestamp();
         string? error = null;
         string text;
+        var limit = TimeSpan.FromSeconds(Math.Max(opts.ToolTimeoutSeconds, source.LongestCall.TotalSeconds));
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-            cts.CancelAfter(TimeSpan.FromSeconds(opts.ToolTimeoutSeconds));
+            cts.CancelAfter(limit);
             using var parsed = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
             text = await source.CallAsync(tool, parsed.RootElement, cts.Token);
         }
@@ -246,7 +247,7 @@ internal static class ServerToolLoop
         }
         catch (OperationCanceledException)
         {
-            error = $"the tool call did not finish within {opts.ToolTimeoutSeconds} seconds";
+            error = $"the tool call did not finish within {limit.TotalSeconds:0} seconds";
             text = "Error: " + error;
         }
         catch (Exception ex)
