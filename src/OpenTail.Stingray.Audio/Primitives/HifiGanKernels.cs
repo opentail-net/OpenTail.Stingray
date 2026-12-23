@@ -208,25 +208,7 @@ public static class HifiGanKernels
     }
 
     /// <summary>Snake activation in place, <c>x + sin(alpha*x)^2 / alpha</c>, with one alpha per channel of [ch, t].</summary>
-    public static void SnakeInPlace(float[] x, float[] alpha, int ch, int t)
-    {
-        Parallel.For(0, ch, c =>
-        {
-            float a = alpha[c];
-            float invA = MathF.Abs(a) > 1e-9f ? 1f / a : 0f;
-            Span<float> sin = stackalloc float[256];
-            var row = x.AsSpan(c * t, t);
-            for (; row.Length > 0; row = row[Math.Min(256, row.Length)..])
-            {
-                var part = row[..Math.Min(256, row.Length)];
-                var sv = sin[..part.Length];
-                TensorPrimitives.Multiply(part, a, sv);
-                TensorPrimitives.Sin(sv, sv);
-                TensorPrimitives.Multiply(sv, sv, sv);
-                TensorPrimitives.MultiplyAdd(sv, invA, part, part);
-            }
-        });
-    }
+    public static void SnakeInPlace(float[] x, float[] alpha, int ch, int t) => SnakeKernels.Channels(x, x, alpha, ch, t);
 
     /// <summary>
     /// PyTorch ConvTranspose1d with padding and output padding: <c>outT = (t-1)*stride - 2*padding + kernel + outputPadding</c>.

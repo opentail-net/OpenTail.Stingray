@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Diffusion.Primitives;
 using System.Runtime.Intrinsics;
 
@@ -204,18 +205,7 @@ public static class MiniMaxMusic3Vocoder
     private static float[] Snake(float[] x, int channels, int t, float[] alpha)
     {
         var output = new float[x.Length];
-        for (int c = 0; c < channels; c++)
-        {
-            float a = alpha[c];
-            float invA = 1f / (a + 1e-9f);
-            int baseIdx = c * t;
-            for (int i = 0; i < t; i++)
-            {
-                float v = x[baseIdx + i];
-                float s = MathF.Sin(a * v);
-                output[baseIdx + i] = v + invA * s * s;
-            }
-        }
+        SnakeKernels.Channels(x, output, alpha, channels, t);
         return output;
     }
 

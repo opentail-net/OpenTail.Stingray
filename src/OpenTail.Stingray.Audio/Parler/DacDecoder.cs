@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 
 using OpenTail.Stingray.Audio.Primitives;
 
@@ -28,8 +29,8 @@ public static class DacDecoder
 {
     private static float[] Snake1d(float[] x, int channels, int t, float[] alpha)
     {
-        var output = (float[])x.Clone();
-        HifiGanKernels.SnakeInPlace(output, alpha, channels, t);
+        var output = new float[x.Length];
+        SnakeKernels.Channels(x, output, alpha, channels, t);
         return output;
     }
 

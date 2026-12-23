@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 using System.Numerics.Tensors;
 using OpenTail.Stingray.Audio.Primitives;
 
@@ -100,25 +101,8 @@ public static class HiggsCodecDecoder
     }
 
     /// <summary>Real Snake activation: `x + sin(alpha*x)^2/(alpha+1e-9)`, per-channel alpha, over rows [channels, length].</summary>
-    private static void Snake(float[] x, float[] output, float[] alpha, int channels, int length)
-    {
-        Parallel.For(0, channels, c =>
-        {
-            float a = alpha[c];
-            float inverse = 1f / (a + 1e-9f);
-            Span<float> sin = stackalloc float[256];
-            for (int from = 0; from < length; from += 256)
-            {
-                int n = Math.Min(256, length - from);
-                var part = x.AsSpan(c * length + from, n);
-                var sv = sin[..n];
-                TensorPrimitives.Multiply(part, a, sv);
-                TensorPrimitives.Sin(sv, sv);
-                TensorPrimitives.Multiply(sv, sv, sv);
-                TensorPrimitives.MultiplyAdd(sv, inverse, part, output.AsSpan(c * length + from, n));
-            }
-        });
-    }
+    private static void Snake(float[] x, float[] output, float[] alpha, int channels, int length) =>
+        SnakeKernels.Channels(x, output, alpha, channels, length);
 
     private static float[] Linear(float[] input, float[] weight, float[] bias, int inDim, int outDim) =>
         DenseKernels.Linear(input, weight, bias, inDim, outDim);

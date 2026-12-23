@@ -130,21 +130,7 @@ public static class FishSpeechCodec
     private static float[] Snake1d(float[] x, int channels, int t, float[] alpha)
     {
         var output = new float[x.Length];
-        Parallel.For(0, channels, c =>
-        {
-            float a = alpha[c];
-            float invA = 1f / a;
-            int baseIdx = c * t;
-
-            var xSpan = x.AsSpan(baseIdx, t);
-            var outSpan = output.AsSpan(baseIdx, t);
-
-            // Vectorized Snake: out = x + (sin(a * x)^2) / a
-            TensorPrimitives.Multiply(xSpan, a, outSpan);
-            TensorPrimitives.Sin(outSpan, outSpan);
-            TensorPrimitives.Multiply(outSpan, outSpan, outSpan);
-            TensorPrimitives.MultiplyAdd(outSpan, invA, xSpan, outSpan);
-        });
+        SnakeKernels.Channels(x, output, alpha, channels, t);
         return output;
     }
 

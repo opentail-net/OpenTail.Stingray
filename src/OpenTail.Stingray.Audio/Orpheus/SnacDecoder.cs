@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Orpheus;
 
@@ -30,38 +31,10 @@ namespace OpenTail.Stingray.Audio.Orpheus;
 public static class SnacDecoder
 {
     /// <summary>Real in-place `snake(x, alpha)`: `x + (1/(alpha+1e-9)) * sin(alpha*x)^2`, per-channel alpha.</summary>
-    private static void Snake1dInPlace(float[] x, int channels, int t, float[] alpha)
-    {
-        Parallel.For(0, channels, c =>
-        {
-            float a = alpha[c];
-            float invA = 1f / (a + 1e-9f);
-            int baseIdx = c * t;
-            for (int i = 0; i < t; i++)
-            {
-                float v = x[baseIdx + i];
-                float s = MathF.Sin(a * v);
-                x[baseIdx + i] = v + invA * s * s;
-            }
-        });
-    }
+    private static void Snake1dInPlace(float[] x, int channels, int t, float[] alpha) => SnakeKernels.Channels(x, x, alpha, channels, t);
 
     /// <summary>Real out-of-place `snake(x, alpha)`: writes `src + (1/(alpha+1e-9)) * sin(alpha*src)^2` into `dst`.</summary>
-    private static void Snake1d(float[] src, float[] dst, int channels, int t, float[] alpha)
-    {
-        Parallel.For(0, channels, c =>
-        {
-            float a = alpha[c];
-            float invA = 1f / (a + 1e-9f);
-            int baseIdx = c * t;
-            for (int i = 0; i < t; i++)
-            {
-                float v = src[baseIdx + i];
-                float s = MathF.Sin(a * v);
-                dst[baseIdx + i] = v + invA * s * s;
-            }
-        });
-    }
+    private static void Snake1d(float[] src, float[] dst, int channels, int t, float[] alpha) => SnakeKernels.Channels(src, dst, alpha, channels, t);
 
     /// <summary>Real depthwise (groups=channels) dilated Conv1d, same-padding (`pad=(kernel-1)*dilation/2`), weight layout [out=channels, inPerGroup=1, kernel] flat row-major (confirmed matches this GGUF's real flat byte layout, see SnacWeights doc comment).</summary>
     private static void DepthwiseConv1d(float[] x, float[] output, int channels, int t, float[] weight, float[] bias, int kernel, int dilation) =>

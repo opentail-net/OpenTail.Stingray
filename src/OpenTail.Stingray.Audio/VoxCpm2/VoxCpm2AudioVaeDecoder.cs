@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.VoxCpm2;
@@ -35,8 +36,8 @@ public static class VoxCpm2AudioVaeDecoder
     /// <summary>Real exact Snake activation: x + (1/(alpha+eps)) * sin(alpha*x)^2, per-channel alpha.</summary>
     private static float[] Snake(float[] x, int channels, int t, float[] alpha)
     {
-        var output = (float[])x.Clone();
-        HifiGanKernels.SnakeInPlace(output, alpha, channels, t);
+        var output = new float[x.Length];
+        SnakeKernels.Channels(x, output, alpha, channels, t);
         return output;
     }
 

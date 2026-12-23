@@ -69,21 +69,18 @@ public static class QwenTtsCodecDac
         int t = x.Length;
         int ch = alpha.Length;
         var alphaExp = new float[ch];
-        var betaExp = new float[ch];
+        var scale = new float[ch];
         for (int c = 0; c < ch; c++)
         {
             alphaExp[c] = MathF.Exp(alpha[c]);
-            betaExp[c] = MathF.Exp(beta[c]);
+            scale[c] = 1f / (MathF.Exp(beta[c]) + 1e-9f);
         }
 
         var output = new float[t][];
         Parallel.For(0, t, ti =>
         {
             var row = new float[ch];
-            System.Numerics.Tensors.TensorPrimitives.Multiply(x[ti].AsSpan(0, ch), alphaExp, row);
-            System.Numerics.Tensors.TensorPrimitives.Sin(row, row);
-            System.Numerics.Tensors.TensorPrimitives.Multiply(row, row, row);
-            for (int c = 0; c < ch; c++) row[c] = x[ti][c] + (1f / (betaExp[c] + 1e-9f)) * row[c];
+            Cpu.SnakeKernels.Run(x[ti].AsSpan(0, ch), row, alphaExp, scale);
             output[ti] = row;
         });
         return output;

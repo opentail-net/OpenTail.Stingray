@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Cpu;
 using System.Numerics.Tensors;
 using OpenTail.Stingray.Diffusion.Primitives;
 
@@ -22,14 +23,7 @@ internal static class AceStepOobleckKernels
         {
             float alpha = MathF.Exp(logAlpha[c]);
             float beta = MathF.Exp(logBeta[c]);
-            float invBeta = 1f / (beta + 1e-9f);
-            int baseIdx = c * t;
-            for (int i = 0; i < t; i++)
-            {
-                float v = x[baseIdx + i];
-                float s = MathF.Sin(alpha * v);
-                output[baseIdx + i] = v + invBeta * s * s;
-            }
+            SnakeKernels.Run(x.AsSpan(c * t, t), output.AsSpan(c * t, t), alpha, 1f / (beta + 1e-9f));
         });
         return output;
     }
