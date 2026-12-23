@@ -5,7 +5,12 @@ namespace OpenTail.Stingray.Cli;
 
 public sealed partial class ImageCommand
 {
-    internal static bool IsKrea2(string path) => Path.GetFileName(path).Contains("krea", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Krea-2 by its file name. FLUX.1 Krea dev (<c>flux1-krea-dev</c>) is a FLUX.1 and goes there.</summary>
+    internal static bool IsKrea2(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name.Contains("krea", StringComparison.OrdinalIgnoreCase) && !name.Contains("flux", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>A file in the model's folder, else in the folder above, else null.</summary>
     private static string? BesideModel(string modelPath, string fileName)

@@ -154,8 +154,8 @@ apply only if Raw is ever wanted.
   output, a SiLU-gated MLP of 16384. Positions on three axes (32, 48, 48), base 1000, text at zero.
 - Eight Euler steps without guidance, flow shift 1.15; picture decoder: the Wan 2.1 one that Qwen-Image already uses, on 16 channels and 2x2 patches.
 
-- [ ] 5.T1 Transformer on the processor in `src/OpenTail.Stingray.Diffusion/Krea2/`, with small tests on made-up weights. Written by a subagent in its own worktree.
-- [ ] 5.T2 Prompt reading, pipeline, command line.
+- [x] 5.T1 Transformer on the processor in `src/OpenTail.Stingray.Diffusion/Krea2/`, with small tests on made-up weights. Written by a subagent in its own worktree.
+- [x] 5.T2 Prompt reading, pipeline, command line.
 - [ ] 5.T3 Real weights: whole pictures looked at, then stages against the C++ program.
 - [ ] 5.T4 Graphics chip route.
 - [ ] 5.T5 The comparison page and a STATUS row.
