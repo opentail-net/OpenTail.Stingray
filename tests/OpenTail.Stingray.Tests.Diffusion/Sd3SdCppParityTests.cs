@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Diffusion.SD3;
+using OpenTail.Stingray.Engine.Verification;
 
 namespace OpenTail.Stingray.Tests.Diffusion;
 
@@ -52,12 +53,11 @@ public sealed class Sd3SdCppParityTests : HeavyTestBase
 
     private static void Run(OpenTail.Stingray.Core.IComputeBackend? backend, double minCosine)
     {
-        string? mmdit = FindRepoPath("models", "_models", "sd3.5_medium-Q4_K_M.gguf");
-        string? aux = FindRepoPath("models", "sd35-medium-aux");
-        string? schnell = FindRepoPath("models", "flux1-schnell");
+        string? mmdit = ModelLocator.FindDeep("sd3.5_medium-Q4_K_M.gguf"), t5 = ModelLocator.FindDeep("t5xxl_fp8_e4m3fn.safetensors"), clipTokenizer = ModelLocator.FindDeep("clip_tokenizer.json");
+        string aux = Path.Combine(Path.GetDirectoryName(mmdit) ?? "", "sd35-medium-aux"), t5Tokenizer = Path.Combine(Path.GetDirectoryName(t5) ?? "", "tokenizer_2", "tokenizer.json");
         string? golden = FindRepoPath("tests", "OpenTail.Stingray.Tests.Diffusion", "TestData", "Sd3SdCppGolden");
-        Assert.SkipUnless(mmdit is not null && aux is not null && schnell is not null && golden is not null,
-            "SD3.5 Medium checkpoint, models/sd35-medium-aux, models/flux1-schnell (T5 + tokenizers) or the sd.cpp fixture not found");
+        Assert.SkipUnless(mmdit is not null && Directory.Exists(aux) && t5 is not null && clipTokenizer is not null && File.Exists(t5Tokenizer) && golden is not null,
+            "sd3.5_medium-Q4_K_M.gguf with sd35-medium-aux beside it, t5xxl_fp8_e4m3fn.safetensors with tokenizer_2 beside it, clip_tokenizer.json or the sd.cpp fixture not found");
 
         string noisePath = Path.Combine(golden!, "noise.f32");
         var noise = ReadFloats(noisePath);
@@ -71,14 +71,14 @@ public sealed class Sd3SdCppParityTests : HeavyTestBase
         try
         {
             using var pipe = Sd3Pipeline.LoadSeparate(
-                Path.Combine(aux!, "text_encoder", "model.fp16.safetensors"),
-                Path.Combine(aux!, "text_encoder_2", "model.fp16.safetensors"),
+                Path.Combine(aux, "text_encoder", "model.fp16.safetensors"),
+                Path.Combine(aux, "text_encoder_2", "model.fp16.safetensors"),
                 mmdit!,
-                Path.Combine(aux!, "vae", "diffusion_pytorch_model.safetensors"),
-                Path.Combine(schnell!, "tokenizer_clip", "tokenizer.json"),
+                Path.Combine(aux, "vae", "diffusion_pytorch_model.safetensors"),
+                clipTokenizer!,
                 backend: backend,
-                t5EncoderPath: Path.Combine(schnell!, "t5xxl_fp8_e4m3fn.safetensors"),
-                t5TokenizerPath: Path.Combine(schnell!, "tokenizer_t5", "tokenizer.json"));
+                t5EncoderPath: t5,
+                t5TokenizerPath: t5Tokenizer);
             pipe.Generate("a red apple on a wooden table", negativePrompt: "", width: 256, height: 256, steps: 1,
                 guidance: 4.5f, seed: 42, outputPath: Path.Combine(tmp, "out.png"));
         }

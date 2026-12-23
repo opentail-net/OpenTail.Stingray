@@ -123,7 +123,7 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 | F16 | 14.23 | half precision | 0% (half precision has its own route) |
 
 - [ ] Q1. Turbo, all 12 sizes, the fisherman. **So far:** F16 and Q4_K_M are equally good: right letters, good hands, a red boat (Q4_K_M's is even the more convincing one). Peak memory in the C++ program 16.0 and
-  8.8 GB, 248.4 and 182.9 s with loading (disks busy).
+  8.8 GB, 248.4 and 182.9 s with loading (disks busy). [First sheet](../../diffusion-samples/compare/sizes-qwen-image-2.1-first.jpg): Q4_K_M, Q8_0 and F16 by C++, Q4_K_M by our code.
 - [ ] Q2. Look for the smallest file whose picture is as good as F16's. Its neighbours also draw the pianist's hands and seed 43, because one picture is not enough to delete by.
 - [ ] Q3. Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
 - [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?
