@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **382** names** (added `STINGRAY_QWENIMAGE21_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Qwen-Image 2.1; added `STINGRAY_IMAGE_BACKEND` (stable): where the server draws pictures; removed `STINGRAY_FLUX2_GPU_BATCH_SIZE`: FLUX.2 blocks are now one submission each, so nothing reads it; added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
+**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **385** names** (added `STINGRAY_KREA2_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Krea-2; added `STINGRAY_QWENIMAGE21_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Qwen-Image 2.1; added `STINGRAY_IMAGE_BACKEND` (stable): where the server draws pictures; removed `STINGRAY_FLUX2_GPU_BATCH_SIZE`: FLUX.2 blocks are now one submission each, so nothing reads it; added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
 
 **Reconciled again 2026-12-19 (Qwen4 GDN sharing) — `KnownEnvironmentVariables.All` now contains **377** names** (added `STINGRAY_Q4E_SHARE_GDN` (expert).)
 
@@ -458,6 +458,9 @@ dynamically composed names.
 | `STINGRAY_GGML_F16_DOT` | experimental | Opt-in: rounds F16-weight matmul activations to fp16 before dotting, matching ggml's `vec_dot_type=F16` pairing, for bit-parity comparisons against llama.cpp (see `docs/1-correctness/bugstofix.md`). Default off — full-F32-precision activation is more accurate. |
 | `STINGRAY_HYBRID_BATCHED_MOE` | experimental | `=0` is the kill-switch for batched CPU MoE prefill in the CUDA hybrid pass. Default on; byte-exact on AVX-512, argmax-stable where the int8 tier auto-enables. |
 | `STINGRAY_HYBRID_PREFILL_COMPUTE` | experimental | `=0` reverts CUDA hybrid prefill to the byte-exact per-token matvec for the q/k/v/o matmuls. Default on (argmax-stable, not byte-exact). |
+| `STINGRAY_KREA2_DUMP_COND_PATH` | diagnostic | Path. Krea-2 writes its text conditioning there as raw float32 (parity debugging). |
+| `STINGRAY_KREA2_DUMP_LATENT_PATH` | diagnostic | Path. Krea-2 writes the final latent there as raw float32 (parity debugging). |
+| `STINGRAY_KREA2_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces the Krea-2 initial noise (parity hook); a size mismatch throws. |
 | `STINGRAY_KVARN_BATCHED_PREFILL` | experimental | `=0` reverts KVarN prompts in `CudaForwardPass` to the per-token prefill loop instead of chunked batched prefill. Default on. |
 | `STINGRAY_KV_BF16_MIN_TOKENS` | expert | Positive integer, default 1024: the context length at which `STINGRAY_KV_STORE=auto` uses BF16 storage. |
 | `STINGRAY_KV_STORE` | expert | KV-cache store layout: `bf16` stores BF16, `auto` switches by length (see `STINGRAY_KV_BF16_MIN_TOKENS`), any other non-empty value means FP32. Unset leaves the backend default (FP32). |

@@ -1,0 +1,52 @@
+# Krea-2 Turbo (8-Step Distilled DiT)
+
+[← Back to Architecture Cards](README.md)
+
+Related: [z-image-turbo](z-image-turbo.md), [stable-diffusion](stable-diffusion.md).
+
+**Real weights have not been run yet.** The code is written from stable-diffusion.cpp's Krea-2 source and tested on small made-up weights only. No picture,
+speed or memory figure exists, and no stage has been compared with the reference.
+
+| Property | Value |
+|---|---|
+| **Provider** | Krea |
+| **Model Formats** | GGUF with the original tensor names (`Krea-2-Turbo-Q4_K_M.gguf`) |
+| **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
+| **Steps** | 8 Euler steps, no guidance, flow shift 1.15 |
+| **Backends** | Processor only |
+| **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
+| **Status** | Ported, not verified |
+
+---
+
+## 1. Architecture
+
+* Text fusion: two transformer blocks look across the twelve encoder layers of one token, a 12 to 1 projection joins them, two more blocks look across the tokens.
+* 28 equal blocks on the text tokens followed by the picture tokens: 48 query heads and 12 key/value heads, a sigmoid gate on the attention output,
+  a SiLU-gated MLP, one time modulation shared by all blocks plus a stored offset for each.
+* Rotary positions on three axes (32, 48, 48), base 1000; all text tokens are at position zero.
+* Picture decoder: the one Qwen-Image uses (16 channels).
+
+---
+
+## 2. Files
+
+| Component | File | Hugging Face repository |
+|---|---|---|
+| **DiT** | `Krea-2-Turbo-Q4_K_M.gguf` | `realrebelai/KREA-2_GGUFs` (third party), folder `TURBO` |
+| **Text encoder** | `Qwen3-VL-4B-Instruct-Q4_K_M.gguf` | `unsloth/Qwen3-VL-4B-Instruct-GGUF` |
+| **Decoder** | `qwen_image_vae.safetensors` | the one used for Qwen-Image |
+
+The encoder and the decoder are looked for in the model's folder, then in the folder above. `--qwen-encoder` and `--vae` override that.
+
+---
+
+## 3. Usage
+
+```bash
+stingray image -m models/krea-2-turbo/Krea-2-Turbo-Q4_K_M.gguf -p "a red fox in snow" -W 512 -H 512 --seed 1 -o out.png
+```
+
+Width and height must divide by 16. A file whose name contains `raw` is refused: Krea-2 Raw needs guidance and more steps, which are not implemented.
+
+Parity hooks: `STINGRAY_KREA2_DUMP_COND_PATH`, `STINGRAY_KREA2_INJECT_NOISE_PATH`, `STINGRAY_KREA2_DUMP_LATENT_PATH`.

@@ -1,0 +1,246 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Cpu;
+using OpenTail.Stingray.Diffusion.QwenImage21;
+
+namespace OpenTail.Stingray.Diffusion.Krea2;
+
+/// <summary>
+/// Krea-2 transformer on the processor, text to picture: a small text fusion transformer over several layers of the text encoder,
+/// then equal blocks on the text tokens followed by the picture tokens. Weights stay as the file stores them.
+/// Reference: stable-diffusion.cpp src/model/diffusion/krea2.hpp.
+/// </summary>
+public sealed class Krea2Model : IDisposable
+{
+    private readonly Krea2Params _p;
+    private readonly CachedWeightReader _reader;
+    private readonly QuantizedWeightCache _linear;
+
+    /// <summary>Sees the hidden states [tokens, hidden] after each block, to compare with a reference.</summary>
+    public Action<int, float[]>? BlockOutput { get; set; }
+
+    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null)
+    {
+        _p = parameters ?? Krea2Params.FromWeights(weights);
+        _p.Validate();
+        _reader = new CachedWeightReader(weights, "");
+        // Budget 0: no unpacked or repacked copy of any matrix is kept.
+        _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
+    }
+
+    public Krea2Params Params => _p;
+
+    /// <summary>One velocity prediction.</summary>
+    /// <param name="latent">Noisy latent [channels, latentHeight, latentWidth]; both sides even.</param>
+    /// <param name="t">Noise level of this step, 0 to 1.</param>
+    /// <param name="context">The prompt as <see cref="ProjectText"/> returns it: it is the same at every step.</param>
+    /// <returns>Velocity [channels, latentHeight, latentWidth].</returns>
+    public float[] Forward(float[] latent, int latentHeight, int latentWidth, float t, float[] context)
+    {
+        const int patch = Krea2Params.PatchSize;
+        int c = _p.LatentChannels, d = _p.HiddenSize;
+        if (latent.Length != c * latentHeight * latentWidth || latentHeight % patch != 0 || latentWidth % patch != 0)
+            throw new ArgumentException($"Latent has {latent.Length} values, expected {c} x {latentHeight} x {latentWidth} with even sides.", nameof(latent));
+        if (context.Length == 0 || context.Length % d != 0)
+            throw new ArgumentException($"The context has {context.Length} values, not a multiple of {d}.", nameof(context));
+        int h = latentHeight / patch, w = latentWidth / patch, nText = context.Length / d, nImg = h * w, rows = nText + nImg;
+
+        var x = new float[rows * d];
+        context.CopyTo(x, 0);
+        Affine("first", Patchify(latent, c, latentHeight, latentWidth), nImg, c * patch * patch, d).CopyTo(x, nText * d);
+
+        float[] time = TimeEmbedding(t);
+        var gelu = (float[])time.Clone();
+        DiffusionOps.GeluInPlace(gelu);
+        float[] shared = Affine("tproj.1", gelu, 1, d, 6 * d);
+
+        var (cos, sin) = QwenImage21RoPE.Build(Positions(nText, h, w), _p.AxesDim, _p.RopeTheta);
+
+        for (int layer = 0; layer < _p.NumLayers; layer++)
+        {
+            string block = $"blocks.{layer}.";
+            // scale1, shift1, gate1, scale2, shift2, gate2: the shared time modulation plus this block's offset.
+            var mod = (float[])_reader.Get(block + "mod.lin").Clone();
+            TensorPrimitives.Add(mod, shared, mod);
+
+            var input = DiffusionOps.ModulateRows(Norm(x, block + "prenorm.scale", d), rows, d, mod.AsSpan(d, d), mod.AsSpan(0, d));
+            var attention = Attention(block + "attn.", input, rows, d, _p.NumHeads, _p.NumKvHeads, _p.HeadDim, (cos, sin));
+            DiffusionOps.ApplyGatedResidualRows(x, attention, rows, d, mod.AsSpan(2 * d, d));
+
+            input = DiffusionOps.ModulateRows(Norm(x, block + "postnorm.scale", d), rows, d, mod.AsSpan(4 * d, d), mod.AsSpan(3 * d, d));
+            var mlp = Mlp(block + "mlp.", input, rows, d, _p.MlpHidden);
+            DiffusionOps.ApplyGatedResidualRows(x, mlp, rows, d, mod.AsSpan(5 * d, d));
+
+            BlockOutput?.Invoke(layer, x);
+        }
+
+        // The last layer is modulated from the time embedding itself, not from the shared modulation.
+        var final = (float[])_reader.Get("last.modulation.lin").Clone();
+        TensorPrimitives.Add(final.AsSpan(0, d), time, final.AsSpan(0, d));
+        TensorPrimitives.Add(final.AsSpan(d, d), time, final.AsSpan(d, d));
+        var picture = x.AsSpan(nText * d).ToArray();
+        picture = DiffusionOps.ModulateRows(Norm(picture, "last.norm.scale", d), nImg, d, final.AsSpan(d, d), final.AsSpan(0, d));
+        return Unpatchify(Affine("last.linear", picture, nImg, d, c * patch * patch), c, latentHeight, latentWidth);
+    }
+
+    /// <summary>
+    /// The prompt's part of the transformer, which depends on neither time nor step: text fusion and text MLP.
+    /// </summary>
+    /// <param name="textStates">[tokens, TextLayers, TextDim] from the text encoder.</param>
+    /// <returns>[tokens, hidden].</returns>
+    public float[] ProjectText(float[] textStates)
+    {
+        int dim = _p.TextDim, d = _p.HiddenSize;
+        var x = FuseLayers(textStates);
+        int tokens = x.Length / dim;
+        for (int i = 0; i < 2; i++) FusionBlock($"txtfusion.refiner_blocks.{i}.", x, tokens, range: null);
+
+        var h = Affine("txtmlp.1", Norm(x, "txtmlp.0.scale", dim), tokens, dim, d);
+        DiffusionOps.GeluInPlace(h);
+        return Affine("txtmlp.3", h, tokens, d, d);
+    }
+
+    /// <summary>Attention across the encoder layers of one token, then the layers joined into one: [tokens, TextDim].</summary>
+    internal float[] FuseLayers(float[] textStates)
+    {
+        int dim = _p.TextDim, layers = _p.TextLayers;
+        if (textStates.Length == 0 || textStates.Length % (layers * dim) != 0)
+            throw new ArgumentException($"Text states have {textStates.Length} values, not a multiple of {layers} x {dim}.", nameof(textStates));
+        int tokens = textStates.Length / (layers * dim);
+
+        // One row per (token, layer); a row sees the rows of its own token only.
+        var x = (float[])textStates.Clone();
+        for (int i = 0; i < 2; i++)
+            FusionBlock($"txtfusion.layerwise_blocks.{i}.", x, tokens * layers, row => (row - row % layers, row - row % layers + layers));
+
+        var weight = _reader.Get("txtfusion.projector.weight");
+        var joined = new float[tokens * dim];
+        DiffusionParallel.For(0, tokens, t =>
+        {
+            for (int l = 0; l < layers; l++)
+                TensorPrimitives.MultiplyAdd(x.AsSpan((t * layers + l) * dim, dim), weight[l], joined.AsSpan(t * dim, dim), joined.AsSpan(t * dim, dim));
+        });
+        return joined;
+    }
+
+    private void FusionBlock(string prefix, float[] x, int rows, Func<int, (int From, int To)>? range)
+    {
+        int dim = _p.TextDim;
+        var attention = Attention(prefix + "attn.", Norm(x, prefix + "prenorm.scale", dim), rows, dim,
+            _p.TextHeads, _p.TextKvHeads, _p.TextHeadDim, rope: null, range);
+        TensorPrimitives.Add(x, attention, x);
+        var mlp = Mlp(prefix + "mlp.", Norm(x, prefix + "postnorm.scale", dim), rows, dim, _p.TextMlpHidden);
+        TensorPrimitives.Add(x, mlp, x);
+    }
+
+    private float[] Attention(string prefix, float[] x, int rows, int dim, int heads, int kvHeads, int headDim,
+        (float[] Cos, float[] Sin)? rope, Func<int, (int From, int To)>? range = null)
+    {
+        var q = Linear(prefix + "wq.weight", x, rows, dim, heads * headDim);
+        var k = Linear(prefix + "wk.weight", x, rows, dim, kvHeads * headDim);
+        var v = Linear(prefix + "wv.weight", x, rows, dim, kvHeads * headDim);
+        DiffusionOps.RmsNorm(q, Scale(prefix + "qknorm.qnorm.scale"), headDim, _p.Eps);
+        DiffusionOps.RmsNorm(k, Scale(prefix + "qknorm.knorm.scale"), headDim, _p.Eps);
+        if (rope is var (cos, sin))
+        {
+            QwenImage21RoPE.Apply(q, cos, sin, rows, heads, headDim);
+            QwenImage21RoPE.Apply(k, cos, sin, rows, kvHeads, headDim);
+        }
+
+        var output = new float[rows * dim];
+        PackedAttention.Run(q, k, v, output, rows, rows, heads, headDim, kvHeads, parallel: DiffusionParallel.Options(), range: range);
+
+        var gate = Linear(prefix + "gate.weight", x, rows, dim, dim);
+        DiffusionParallel.For(0, rows, row =>
+        {
+            var g = gate.AsSpan(row * dim, dim);
+            TensorPrimitives.Sigmoid(g, g);
+            TensorPrimitives.Multiply(output.AsSpan(row * dim, dim), g, output.AsSpan(row * dim, dim));
+        });
+        return Linear(prefix + "wo.weight", output, rows, dim, dim);
+    }
+
+    private float[] Mlp(string prefix, float[] x, int rows, int dim, int hidden)
+    {
+        var gate = Linear(prefix + "gate.weight", x, rows, dim, hidden);
+        var up = Linear(prefix + "up.weight", x, rows, dim, hidden);
+        DiffusionOps.SiluInPlace(gate);
+        DiffusionParallel.For(0, rows, row =>
+            TensorPrimitives.Multiply(up.AsSpan(row * hidden, hidden), gate.AsSpan(row * hidden, hidden), up.AsSpan(row * hidden, hidden)));
+        return Linear(prefix + "down.weight", up, rows, hidden, dim);
+    }
+
+    /// <summary>Sinusoid (cosines first) of 1000 t through the two time layers.</summary>
+    private float[] TimeEmbedding(float t)
+    {
+        var sinusoid = DiffusionOps.SinusoidalTimestepEmbedding(t * 1000f, _p.TimeSinusoidDim, 10000f, flipSinToCos: true);
+        var h = Affine("tmlp.0", sinusoid, 1, _p.TimeSinusoidDim, _p.HiddenSize);
+        DiffusionOps.GeluInPlace(h);
+        return Affine("tmlp.2", h, 1, _p.HiddenSize, _p.HiddenSize);
+    }
+
+    /// <summary>RMS norm of every row of width <paramref name="dim"/>, times 1 + the stored scale.</summary>
+    internal float[] Norm(float[] x, string scaleName, int dim)
+    {
+        var result = new float[x.Length];
+        RowKernels.RmsNormRows(x, result, x.Length / dim, dim, Scale(scaleName), _p.Eps);
+        return result;
+    }
+
+    // Norm weights are stored as scale - 1.
+    private float[] Scale(string name)
+    {
+        var scale = (float[])_reader.Get(name).Clone();
+        TensorPrimitives.Add(scale, 1f, scale);
+        return scale;
+    }
+
+    /// <summary>[tokens * 3] positions: every text token at 0, 0, 0; picture tokens at (0, row, column).</summary>
+    internal static int[] Positions(int textCount, int h, int w)
+    {
+        var positions = new int[(textCount + h * w) * 3];
+        for (int r = 0, i = textCount * 3; r < h; r++)
+            for (int c = 0; c < w; c++, i += 3)
+            {
+                positions[i + 1] = r;
+                positions[i + 2] = c;
+            }
+        return positions;
+    }
+
+    /// <summary>[channels, h, w] to tokens [(h/2)(w/2), channels * 4]; inside a token the channel is outermost, then row, then column.</summary>
+    internal static float[] Patchify(float[] latent, int channels, int h, int w)
+    {
+        const int patch = Krea2Params.PatchSize;
+        int width = channels * patch * patch, count = h / patch * (w / patch);
+        var planes = DiffusionOps.PixelUnshuffle(latent, 1, channels, h, w, patch);
+        var tokens = new float[planes.Length];
+        for (int ch = 0; ch < width; ch++)
+            for (int i = 0; i < count; i++) tokens[i * width + ch] = planes[ch * count + i];
+        return tokens;
+    }
+
+    /// <summary>The inverse of <see cref="Patchify"/>; <paramref name="h"/> and <paramref name="w"/> are the latent's sides.</summary>
+    internal static float[] Unpatchify(float[] tokens, int channels, int h, int w)
+    {
+        const int patch = Krea2Params.PatchSize;
+        int width = channels * patch * patch, count = h / patch * (w / patch);
+        var planes = new float[tokens.Length];
+        for (int ch = 0; ch < width; ch++)
+            for (int i = 0; i < count; i++) planes[ch * count + i] = tokens[i * width + ch];
+        return DiffusionOps.PixelShuffle(planes, 1, width, h / patch, w / patch, patch);
+    }
+
+    // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
+    private float[] Linear(string name, float[] x, int n, int inDim, int outDim) =>
+        _linear.Linear(name, x, default, n, inDim, outDim, allowQ8: false);
+
+    private float[] Affine(string prefix, float[] x, int n, int inDim, int outDim) =>
+        _linear.Linear(prefix + ".weight", x, _reader.Get(prefix + ".bias"), n, inDim, outDim, allowQ8: false);
+
+    public void Dispose()
+    {
+        _linear.Dispose();
+        _reader.Clear();
+    }
+}
