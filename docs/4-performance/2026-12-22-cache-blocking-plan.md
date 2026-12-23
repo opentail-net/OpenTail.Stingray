@@ -27,6 +27,9 @@ Only one job is timed at a time.
 | Matrix product of the picture models on a graphics chip, 288 rows of 3840x10240 (Q4_0 / Q4_K / Q3_K): half precision, tiles of 64x128 | 27.1 / 26.8 / 31.4 ms | 18.6 / 20.8 / 22.8 ms | differs by about 1e-3; `SgemmQuant` (chat models) is unchanged |
 | Normalise, scale and add between the products, 4096 rows of 3072: one worker per row before, one per value now | 51-54 ms | 3.3-3.9 ms | bit-identical, the normalisers within 6e-7 |
 | Both, whole pictures at 512x512, 4 steps, both orders: Z-Image / FLUX.1-schnell (stable-diffusion.cpp: 62.6, 65.2 / 100.0, 102.1 s) | 79.8, 96.2 / 123.2, 143.6 s | 63.7, 67.2 / 109.3, 111.8 s | mean difference 0.21 / 0.66 of 255 |
+| Memory of whole pictures at 512x512 on integrated graphics: weights now go from the file straight to the chip, and the file's pages are given back. FLUX.2 Klein 4B / SD 3.5 with T5 / Z-Image | 22.0 / 11.0 / 8.7 GB | 9.8 / 9.7 / 5.7 GB | the same pictures, bit for bit; speed not settled (single runs on a busy PC) |
+| Memory of a Qwen3-4B chat on integrated graphics: the same | 7.3 GB | 4.8 GB | the same answer |
+| Memory of SDXL-Turbo at 512x512 on integrated graphics: working buffers are used again within a batch | 12.5 GB | 11.3 GB | the same picture, bit for bit |
 | ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |
 | Gemma 3 vision, its real-picture test, start to finish | 147.1 s | 23.8 s | test passes |
 | Snake, the wave activation of most vocoders, 25.6 million values: nine copies are now one | 21.9, 22.2 ms | 10.7, 9.4 ms | within 1e-6 of the exact value |

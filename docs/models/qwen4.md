@@ -37,7 +37,7 @@ No audio.
 | Prefix reuse across turns | ✓ | the next agent turn resumes after the previous reply |
 | Several conversations at once | ✓ | `STINGRAY_MAX_BATCH=2` or more; each conversation's state is kept (about 100 MB each) |
 | Save a conversation to disk, restore after a restart | ✓ | sessions API with `EnableSessions` and a `SessionStorageDirectory` |
-| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast), another SDXL checkpoint, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B. SDXL and Klein can also edit a picture; Klein follows an instruction ("make the apple green") but takes minutes on a CPU |
+| Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast), another SDXL checkpoint, FLUX.1, Z-Image Turbo or FLUX.2 Klein (4B or 9B). SDXL and Klein can also edit a picture; Klein follows an instruction ("make the apple green") but takes minutes on a CPU |
 | Long context | ✓ | measured to 33k tokens |
 
 ## Running it
@@ -164,7 +164,9 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 
 - Prompt reading on short prompts trails llama.cpp (0.72-0.90x); the 4-bit expert kernel is the main gap.
 - Streaming of Responses-API tool calls sends each finished item at the end, not token by token.
-- The server's image route runs SDXL, Stable Diffusion 3.5, FLUX.1, Z-Image Turbo and FLUX.2 Klein 4B; SDXL and Klein can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64.
+- The server's image route runs SDXL, Stable Diffusion 3.5, FLUX.1, Z-Image Turbo and FLUX.2 Klein (4B and 9B); SDXL and Klein can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64.
+- With FLUX.2 Klein 4B on integrated graphics in the same server (Ryzen 5700G, 64 GB, 2026-12-23, one run on a shared PC): the picture route alone takes 54.3 s at 512x512, and 54.1 s while a chat runs; the chat writes 10.8
+  tokens per second alone and 8.5 beside a picture. A picture asked for in the chat took 118.9 s the first time, with loading, and 97.7 s after that. The process peaked at 14.3 GB of its own memory. Qwen4 then read the sign in the picture correctly.
 - Video input needs `STINGRAY_MAX_BATCH` at 1. With several requests at once, a text request waits while pictures sent with it are read.
 - A picture already read is known by its content: a further question about it, or the next turn, starts from the saved state while that state is kept (see `STINGRAY_PREFIX_CACHE_MB`). Such a state cannot be saved to disk.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
