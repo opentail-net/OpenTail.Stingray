@@ -1,3 +1,6 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Cpu;
+
 namespace OpenTail.Stingray.Diffusion.AceStep.Primitives;
 
 /// <summary>
@@ -82,19 +85,23 @@ public static class AceStepAttentionKernels
         for (int i = 0; i < n; i++) output[i] = x[i] * invRms * weight[i];
     }
 
-    public static void SoftmaxRange(float[] scores, int start, int end)
+    /// <summary>
+    /// Attention of [queries, heads * headDim] over [keys, kvHeads * headDim]. With <paramref name="window"/>, a query sees the keys
+    /// at most that far from its own position (queries and keys are then the same sequence).
+    /// </summary>
+    public static float[] Attend(float[] q, float[] k, float[] v, int queries, int keys, int heads, int kvHeads, int headDim, int? window = null)
     {
-        float max = float.NegativeInfinity;
-        for (int i = start; i < end; i++) if (scores[i] > max) max = scores[i];
-        float sum = 0f;
-        for (int i = start; i < end; i++)
-        {
-            float e = MathF.Exp(scores[i] - max);
-            scores[i] = e;
-            sum += e;
-        }
-        float invSum = 1f / sum;
-        for (int i = start; i < end; i++) scores[i] *= invSum;
+        var output = new float[queries * heads * headDim];
+        PackedAttention.Run(q, k, v, output, queries, keys, heads, headDim, kvHeads, parallel: DiffusionParallel.Options(),
+            range: window is { } w && w + 1 < keys ? i => (Math.Max(0, i - w), Math.Min(keys, i + w + 1)) : null);
+        return output;
+    }
+
+    /// <summary>Qwen3's gated unit: <c>silu(gate) * up</c>, into <paramref name="gate"/>.</summary>
+    public static void GateInPlace(float[] gate, float[] up)
+    {
+        DiffusionOps.SiluInPlace(gate);
+        TensorPrimitives.Multiply(gate, up, gate);
     }
 
     public static float Silu(float x) => x / (1f + MathF.Exp(-x));

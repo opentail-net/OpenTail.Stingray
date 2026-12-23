@@ -27,7 +27,8 @@ public static class DiffusionParallel
     /// <summary>Sets <see cref="MaxDegree"/> until the returned scope is disposed, then restores the value it replaced.</summary>
     public static IDisposable CapFor(int maxDegree) => new DegreeScope(maxDegree);
 
-    private static ParallelOptions Options()
+    /// <summary>The cap as options, for loops outside this project.</summary>
+    internal static ParallelOptions Options()
     {
         int cap = MaxDegree;
         return cap > 0 ? new ParallelOptions { MaxDegreeOfParallelism = cap } : new ParallelOptions();

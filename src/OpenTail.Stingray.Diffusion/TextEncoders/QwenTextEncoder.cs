@@ -168,53 +168,10 @@ public sealed class QwenTextEncoder : IDisposable
 
     // ── Causal GQA attention ──────────────────────────────────────────────
 
-    private float[] CausalGqaAttention(float[] q, float[] k, float[] v,
-                                        int seqLen, int nQ, int nKV, int headDim)
+    private static float[] CausalGqaAttention(float[] q, float[] k, float[] v, int seqLen, int nQ, int nKV, int headDim)
     {
-        int groupSize = nQ / nKV;
-        float scale   = 1f / MathF.Sqrt(headDim);
-        var output    = new float[seqLen * nQ * headDim];
-
-        DiffusionParallel.For(0, nQ, h =>
-        {
-            int kvHead    = h / groupSize;
-            var scoresBuf = ArrayPool<float>.Shared.Rent(seqLen);
-            try
-            {
-                for (int i = 0; i < seqLen; i++)
-                {
-                    var qi = q.AsSpan((i * nQ + h) * headDim, headDim);
-
-                    // Compute causal QK scores via TensorPrimitives.Dot (SIMD)
-                    for (int j = 0; j <= i; j++)
-                    {
-                        var kj       = k.AsSpan((j * nKV + kvHead) * headDim, headDim);
-                        scoresBuf[j] = TensorPrimitives.Dot<float>(qi, kj) * scale;
-                    }
-
-                    // Softmax over [0..i]
-                    var sRow = scoresBuf.AsSpan(0, i + 1);
-                    float max = TensorPrimitives.Max(sRow);
-                    TensorPrimitives.Subtract(sRow, max,          sRow);
-                    TensorPrimitives.Exp(sRow,                    sRow);
-                    TensorPrimitives.Divide(sRow, TensorPrimitives.Sum(sRow), sRow);
-
-                    // Weighted sum of V using MultiplyAdd
-                    int outBase = (i * nQ + h) * headDim;
-                    output.AsSpan(outBase, headDim).Clear();
-                    for (int j = 0; j <= i; j++)
-                    {
-                        TensorPrimitives.MultiplyAdd<float>(
-                            v.AsSpan((j * nKV + kvHead) * headDim, headDim),
-                            scoresBuf[j],
-                            output.AsSpan(outBase, headDim),
-                            output.AsSpan(outBase, headDim));
-                    }
-                }
-            }
-            finally { ArrayPool<float>.Shared.Return(scoresBuf); }
-        });
-
+        var output = new float[seqLen * nQ * headDim];
+        PackedAttention.Run(q, k, v, output, seqLen, seqLen, nQ, headDim, nKV, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
         return output;
     }
 
@@ -257,7 +214,7 @@ public sealed class QwenTextEncoder : IDisposable
     /// <summary>
     /// Runs the matrix multiply. When a GPU backend is available, dequantizes the
     /// weight to bf16, uploads to VRAM (cached after first use), and calls cuBLAS.
-    /// Falls back to SimdKernels.MatMulBatched on CPU with a zero-copy mmap pointer.
+    /// On the CPU it reads the weights in place: the packed product for many tokens, SimdKernels.MatMulBatched for few.
     /// </summary>
     private unsafe float[] MatQ(float[] x, int n, int k, string wName, int outDim)
     {
@@ -326,7 +283,10 @@ public sealed class QwenTextEncoder : IDisposable
         // ── CPU path: zero-copy mmap pointer + on-the-fly SIMD dequant ────
         byte* wPtr = _model.GetTensorDataPtr(info);
         fixed (float* xPtr = x, rPtr = result)
-            SimdKernels.MatMulBatched(rPtr, wPtr, xPtr, n, rows, cols, info.DType);
+        {
+            if (QuantizedWeightCache.PackedProductPays(info.DType, n, cols)) PackedSgemmF32.GemmQuant(rPtr, xPtr, wPtr, info.DType, n, rows, cols);
+            else SimdKernels.MatMulBatched(rPtr, wPtr, xPtr, n, rows, cols, info.DType);
+        }
         return result;
     }
 

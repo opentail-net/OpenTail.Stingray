@@ -19,6 +19,14 @@ Only one job is timed at a time.
 | Attention of the picture and video models, two matrix products per head ([PerformanceLeague](../../PerformanceLeague.md)) | 15-330 ms per call | 2-87 ms | differs by 2e-7 |
 | SDXL-Turbo 512x512, 4 steps, with the linear layers and GEGLU too | 33.5, 33.9 s | 29.1-30.3 s | 0.06% of values differ, by 1 |
 | SD 1.5 512x512, 4 steps | 41.3, 41.7 s | 32.5-32.6 s | 0.03% of values differ, by 1 |
+| Z-Image-Turbo Q4_0 256x256, 4 steps, CPU, whole picture: its CPU path went around the shared linear layer | 148.2, 138.5 s | 32.2, 33.2 s | mean difference 0.77 of 255, 0.25% of values by more than 10, largest 102: the 8-bit rounding of the inputs is gone |
+| ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |
+| Gemma 3 vision, its real-picture test, start to finish | 147.1 s | 23.8 s | test passes |
+
+The packed product (`PackedSgemmF32.GemmQuant`) unpacks each weight once per call, a fixed cost that enough rows repay. On real tensors, against the
+product used before, it wins from 8 rows for F16 and Q5_K, from about 32 for Q8_0, Q4_0, Q4_K and BF16, and from 128 for Q2_K and Q3_K
+(`QuantizedWeightCache.PackedProductPays`). At 1,056 rows of 4096x4096, F16 went from 975 to 73 ms and Q5_K from 613 to 67 ms. Q4_K repacked in
+groups of eight rows is still faster (39 ms) and stays first.
 
 ## Steps
 
@@ -27,7 +35,8 @@ Only one job is timed at a time.
   upscaler use the fast 3x3 (Wan's frames crashed on a shared cache, fixed). Open: profile the decoders of FLUX/Z-Image, Qwen-Image, HunyuanVideo and LTX and
   their transformers. Largest shares left: linear layers (59% of an SDXL step), 3x3 (54% of an SD 1.5 step, 77-80% of the VAE decode, near the
   processor's peak already), reading the weights in the first step (3 to 7.5 s).
-- [ ] 3. Voices that still have their own loops: VibeVoice (behind C++), Higgs, QwenTTS, Mimi, the OmniVoice semantic encoder.
+- [x] 3. Voices that still have their own loops: VibeVoice, Higgs, QwenTTS, Mimi, the OmniVoice semantic encoder. All on the shared kernels (2026-12-23);
+  QwenTTS and Fish Speech now share one codec transformer, `CodecTransformerKernels`. Times are in [PerformanceLeague](../../PerformanceLeague.md).
 - [x] 4. Search models. "Little to gain" was wrong: Qwen3-Embedding-0.6B Q8_0 went from 320-350 to 420-495 tokens/s (1.2 to 1.4 times, two
   alternating rounds). Against the fastest of three llama.cpp CPU builds here, in its embedding mode at `-t 16`, two rounds: 408-422 against
   354-362 on 128 tokens (about 1.16 times), 385-399 against 377-382 on 512 (level). Its Vulkan build on this PC's own graphics reaches 500-600.
@@ -46,7 +55,9 @@ Only one job is timed at a time.
   - The first prompt after a start took 49 s, 39 s of it in the experts: the 35 GB file was still being read from its SATA drive.
   - Done: the Q4_K product for four inputs, same bits, 31 to 42 GMAC/s on one core and about 200 to 260 on 16 threads. The experts take 11% less time and
     the prompt goes from 48.6-49.7 to 51.6-52.1 tokens/s (three alternating rounds). The same rewrite of the Q8_0 product gained 1 to 7% and changed bits: dropped.
-- [ ] 6. One kernel in place of the copies in Audio and Diffusion, if it costs no speed.
+- [ ] 6. One kernel in place of the copies in Audio and Diffusion, if it costs no speed. Done 2026-12-23: transposed and depthwise convolution, attention
+  (`PackedAttention`), conformer and HuBERT blocks, codec transformer. FLUX, HunyuanVideo, LTX and Qwen-Image already use the shared linear layer.
+  Not worth changing: MOSS-TTS's prompt (short, and it would need a second copy of the weights), and Parakeet's Q5_K and Q6_K weights (no such file here to check with).
 - [ ] 7. More models, found by reading the code and the records (2026-12-23). Measure each before changing it; the order is by expected gain.
   - [ ] VoxCPM2: its Q8_0 language model was copied to FP32, as Higgs's was. Changed on the branch `speed-voices`, not yet run. Its second language model
     (`VoxCpm2ResidualLm`) also uses FP32 copies.

@@ -115,12 +115,12 @@ public sealed class QuantizedWeightCache : IDisposable
                         }
                     }
 
-                    // 3. Block-quantized weights with a real token batch that were not cached above:
+                    // 3. Block-quantized, F16 and BF16 weights with a real token batch that were not cached above:
                     // dequantize-on-the-fly packed GEMM. Measured on real diffusion tensors (Qwen
                     // Image Q3_K/Q4_K at m=271, Wan2.2 Q5_K at m=1024): 1.1-4x faster than
                     // MatMulBatched, and exact (FP32 activations), where MatMulBatched's int8 paths
                     // carried relErr ~4e-3.
-                    if (n >= MinBatchForGemmQuant && PackedSgemmF32.CanGemmQuant(dtype, cols))
+                    if (PackedProductPays(dtype, n, cols))
                     {
                         PackedSgemmF32.GemmQuant(po, px, (byte*)dataPtr, dtype, n, rows, cols);
                         ApplyBias(output, bias, n, outDim);
@@ -185,10 +185,16 @@ public sealed class QuantizedWeightCache : IDisposable
     /// stream either way, and packing buys nothing.</summary>
     private const int MinBatchForPackedF32 = 16;
 
-    /// <summary>GemmQuant dequantizes every weight once per call (scalar <c>Dequantize.ToFloat32</c>),
-    /// a fixed cost the GEMM only amortizes with enough rows. Measured crossover vs MatMulBatched:
-    /// Q5_K ~48 rows, Q3_K ~128 (2026-09-24). A vectorized per-dtype dequant would lower this.</summary>
-    private const int MinBatchForGemmQuant = 128;
+    /// <summary>
+    /// Whether <see cref="PackedSgemmF32.GemmQuant"/> takes these weights and is the faster product for <paramref name="n"/> tokens. It unpacks
+    /// every weight once per call, a fixed cost that enough rows repay. Measured 2026-12-23 on real tensors against MatMulBatched: Q5_K and
+    /// F16 win from 8 rows (3 to 13 times), Q8_0, Q4_0, Q4_K and BF16 from about 32, Q2_K from 64 to 128. Q3_K: 128 (2026-09-24).
+    /// </summary>
+    internal static bool PackedProductPays(DType dtype, int n, int cols)
+    {
+        int least = dtype switch { DType.Q5_K or DType.Float16 => 8, DType.Q2_K or DType.Q3_K => 128, _ => 32 };
+        return n >= least && PackedSgemmF32.CanGemmStreaming(dtype, cols);
+    }
 
     private unsafe float* GetOrCreatePackedF32(string name, float* src, int rows, int cols)
     {

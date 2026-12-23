@@ -202,9 +202,6 @@ public static class AceStepConditionEncoder
         int headDim = AceStepConfig.HeadDim;
         int qDim = numHeads * headDim;
         int kvDim = numKvHeads * headDim;
-        int groups = numHeads / numKvHeads;
-        int window = AceStepConfig.SlidingWindow;
-        float scale = MathF.Pow(headDim, -0.5f);
 
         var flat = new float[seqLen * hidden];
         for (int t = 0; t < seqLen; t++) Array.Copy(normed[t], 0, flat, t * hidden, hidden);
@@ -223,34 +220,7 @@ public static class AceStepConditionEncoder
         ApplyRope(q, seqLen, numHeads, headDim, cos, sin);
         ApplyRope(k, seqLen, numKvHeads, headDim, cos, sin);
 
-        var context = new float[seqLen * qDim];
-        DiffusionParallel.For(0, numHeads, h =>
-        {
-            int kvHead = h / groups;
-            int qOff = h * headDim;
-            int kvOff = kvHead * headDim;
-            var scores = new float[seqLen];
-            for (int i = 0; i < seqLen; i++)
-            {
-                int jStart = sliding ? Math.Max(0, i - window) : 0;
-                int jEnd = sliding ? Math.Min(seqLen, i + window + 1) : seqLen;
-                for (int j = jStart; j < jEnd; j++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < headDim; d++) dot += q[i * qDim + qOff + d] * k[j * kvDim + kvOff + d];
-                    scores[j] = dot * scale;
-                }
-                SoftmaxRange(scores, jStart, jEnd);
-
-                var ctxSpan = context.AsSpan(i * qDim + qOff, headDim);
-                for (int j = jStart; j < jEnd; j++)
-                {
-                    float s = scores[j];
-                    var vSpan = v.AsSpan(j * kvDim + kvOff, headDim);
-                    for (int d = 0; d < headDim; d++) ctxSpan[d] += s * vSpan[d];
-                }
-            }
-        });
+        var context = Attend(q, k, v, seqLen, seqLen, numHeads, numKvHeads, headDim, sliding ? AceStepConfig.SlidingWindow : null);
 
         var output = new float[seqLen * hidden];
         fixed (float* cp = context, op = output)
@@ -276,7 +246,7 @@ public static class AceStepConditionEncoder
             lw.MlpGateWeight.MatMul(fp, seqLen, gp);
             lw.MlpUpWeight.MatMul(fp, seqLen, up_);
         }
-        for (int i = 0; i < gate.Length; i++) gate[i] = Silu(gate[i]) * up[i];
+        GateInPlace(gate, up);
 
         var output = new float[seqLen * hidden];
         fixed (float* gp = gate, op = output)

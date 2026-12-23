@@ -1,5 +1,5 @@
-using System.Runtime.Intrinsics;
 using System.Numerics.Tensors;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Diffusion.StableAudio;
 
@@ -61,47 +61,8 @@ internal static class StableAudioAttentionKernels
     /// <summary>Real bidirectional (no causal mask) multi-head dot-product attention.</summary>
     public static float[] DotProductAttention(float[] q, float[] k, float[] v, int seqQ, int seqKv, int heads, int dim)
     {
-        float scale = 1f / MathF.Sqrt(HeadDim);
         var outp = new float[seqQ * dim];
-
-        DiffusionParallel.For(0, heads, h =>
-        {
-            var scores = new float[seqQ * seqKv];
-            for (int i = 0; i < seqQ; i++)
-            {
-                int qOff = i * dim + h * HeadDim;
-                var qSpan = new ReadOnlySpan<float>(q, qOff, HeadDim);
-                int scoreRowOff = i * seqKv;
-                for (int j = 0; j < seqKv; j++)
-                {
-                    int kOff = j * dim + h * HeadDim;
-                    var kSpan = new ReadOnlySpan<float>(k, kOff, HeadDim);
-                    scores[scoreRowOff + j] = TensorPrimitives.Dot(qSpan, kSpan) * scale;
-                }
-            }
-
-            DiffusionOps.Softmax(scores, seqKv);
-
-            for (int i = 0; i < seqQ; i++)
-            {
-                int outOff = i * dim + h * HeadDim;
-                var outSpan = outp.AsSpan(outOff, HeadDim);
-                int scoreRowOff = i * seqKv;
-                for (int j = 0; j < seqKv; j++)
-                {
-                    float w = scores[scoreRowOff + j];
-                    if (w == 0f) continue;
-                    int vOff = j * dim + h * HeadDim;
-                    var vSpan = new ReadOnlySpan<float>(v, vOff, HeadDim);
-                    // 8 d's per vector, j still in order: each output element sees the same
-                    // multiply-then-add sequence as the scalar loop (no FMA), so bit-identical.
-                    var wv = Vector256.Create(w);
-                    for (int d = 0; d < HeadDim; d += 8)
-                        (Vector256.Create(outSpan.Slice(d, 8)) + wv * Vector256.Create(vSpan.Slice(d, 8))).CopyTo(outSpan.Slice(d, 8));
-                }
-            }
-        });
-
+        PackedAttention.Run(q, k, v, outp, seqQ, seqKv, heads, HeadDim, parallel: DiffusionParallel.Options());
         return outp;
     }
 
