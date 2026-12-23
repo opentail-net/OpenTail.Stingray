@@ -20,12 +20,8 @@ namespace OpenTail.Stingray.Audio.VoxCpm2;
 /// init" warm-up where `dphi` stays zero (x is carried through unchanged, not denoised) before
 /// the estimator is called at all.</para>
 ///
-/// <para><b>Real simplification, not a shortcut around correctness</b>: the reference batches
-/// the positive/negative CFG branches together as one `[2, ...]`-shaped graph call; this port
-/// calls <see cref="VoxCpm2DiTEstimator.Run"/> twice (once per branch) instead -- mathematically
-/// identical, since the two batch rows never cross-attend inside the estimator (confirmed by
-/// reading `generator.cpp`'s graph construction: each batch item's sequence/attention is fully
-/// independent, the batch dimension is only ever consumed elementwise afterward). Also, like
+/// <para>As in the reference, the positive and negative CFG branches go through the estimator in one pass; their rows never attend to each
+/// other. Also, like
 /// this session's `VibeVoiceAcousticLatentSampler`: the reference's initial noise comes from a
 /// real Torch-CUDA-compatible RNG (`generate_torch_cuda_randn`); this port uses a standard
 /// Box-Muller transform over .NET's own `Random` instead -- same real, documented precision gap,
@@ -82,8 +78,8 @@ public static class VoxCpm2CfmSolver
                 float timeOne = t;
                 float dtValue = meanMode ? dt : 0f;
 
-                var positive = VoxCpm2DiTEstimator.Run(w, x, mu, condPatch, timeOne, dtValue);
-                var negative = VoxCpm2DiTEstimator.Run(w, x, zeroMu, condPatch, timeOne, dtValue);
+                var branches = VoxCpm2DiTEstimator.Run(w, x, [mu, zeroMu], condPatch, timeOne, dtValue);
+                float[][] positive = branches[0], negative = branches[1];
 
                 double dot = 0.0, normSq = 1e-8;
                 for (int p = 0; p < patchSize; p++)

@@ -48,7 +48,7 @@ public sealed class VoxCpm2GenerateWavDebugTest : HeavyTestBase
         using var backend = new CpuBackend();
         using var fwd = new ForwardPass(llm, backend, hp);
 
-        var residualLm = VoxCpm2ResidualLm.Load(source.GetTensor);
+        var residualLm = VoxCpm2ResidualLm.Load(source);
         var projWeights = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
         var ditWeights = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source.GetTensor);
         var encoderWeights = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source.GetTensor);

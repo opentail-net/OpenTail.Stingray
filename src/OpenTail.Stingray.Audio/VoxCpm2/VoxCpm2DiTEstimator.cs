@@ -43,9 +43,14 @@ public static class VoxCpm2DiTEstimator
     /// branch, or a zeroed pair for the negative/unconditional CFG branch, per the caller).
     /// Returns `[PatchSize][FeatDim]` (patch-major), matching `x`'s own layout.
     /// </summary>
-    public static float[][] Run(VoxCpm2DiTEstimatorWeights w, float[][] x, float[][] mu, float[][] cond, float timestep, float deltaTimestep)
+    public static float[][] Run(VoxCpm2DiTEstimatorWeights w, float[][] x, float[][] mu, float[][] cond, float timestep, float deltaTimestep) =>
+        Run(w, x, [mu], cond, timestep, deltaTimestep)[0];
+
+    /// <summary>The same for several conditioning prefixes in one pass, one output each: the two guidance branches differ in nothing else.</summary>
+    public static float[][][] Run(VoxCpm2DiTEstimatorWeights w, float[][] x, float[][][] mus, float[][] cond, float timestep, float deltaTimestep)
     {
-        if (mu.Length != 2) throw new ArgumentException("mu must have exactly 2 rows.", nameof(mu));
+        foreach (var mu in mus)
+            if (mu.Length != 2) throw new ArgumentException("Each mu must have exactly 2 rows.", nameof(mus));
 
         var xProj = new float[PatchSize][];
         var condProj = new float[PatchSize][];
@@ -69,18 +74,26 @@ public static class VoxCpm2DiTEstimator
         for (int i = 0; i < HiddenDim; i++) timeRow[i] = time[i] + dt[i];
 
         int seqLen = 2 + 1 + PatchSize + PatchSize;
-        var hidden = new float[seqLen][];
-        hidden[0] = mu[0];
-        hidden[1] = mu[1];
-        hidden[2] = timeRow;
-        for (int i = 0; i < PatchSize; i++) hidden[3 + i] = condProj[i];
-        for (int i = 0; i < PatchSize; i++) hidden[3 + PatchSize + i] = xProj[i];
+        var hidden = new float[mus.Length * seqLen][];
+        for (int m = 0; m < mus.Length; m++)
+        {
+            int first = m * seqLen;
+            hidden[first] = mus[m][0];
+            hidden[first + 1] = mus[m][1];
+            hidden[first + 2] = timeRow;
+            for (int i = 0; i < PatchSize; i++) hidden[first + 3 + i] = condProj[i];
+            for (int i = 0; i < PatchSize; i++) hidden[first + 3 + PatchSize + i] = xProj[i];
+        }
 
         hidden = VoxCpm2MiniCpmBidirectionalStack.Run(hidden, w.DecoderLayers, w.DecoderNorm, seqLen);
 
-        var output = new float[PatchSize][];
-        for (int i = 0; i < PatchSize; i++)
-            output[i] = VoxCpm2MiniCpmBidirectionalStack.Linear(hidden[3 + PatchSize + i], w.OutProjWeight, w.OutProjBias, HiddenDim, FeatDim);
+        var output = new float[mus.Length][][];
+        for (int m = 0; m < mus.Length; m++)
+        {
+            output[m] = new float[PatchSize][];
+            for (int i = 0; i < PatchSize; i++)
+                output[m][i] = VoxCpm2MiniCpmBidirectionalStack.Linear(hidden[m * seqLen + 3 + PatchSize + i], w.OutProjWeight, w.OutProjBias, HiddenDim, FeatDim);
+        }
         return output;
     }
 }

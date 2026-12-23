@@ -17,7 +17,7 @@ public sealed class VoxCpm2ResidualLmRealWeightsTests : HeavyTestBase
 
         using var model = OpenTail.Stingray.Core.GgufModel.Open(path!);
         var source = new RvcPackedTensorSource(model);
-        var lm = VoxCpm2ResidualLm.Load(source.GetTensor);
+        var lm = VoxCpm2ResidualLm.Load(source);
 
         var rng = new Random(11);
         float[] RandEmbedding() => Enumerable.Range(0, VoxCpm2ResidualLm.HiddenDim)
