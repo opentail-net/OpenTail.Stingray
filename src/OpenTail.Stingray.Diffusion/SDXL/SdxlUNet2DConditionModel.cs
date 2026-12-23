@@ -25,9 +25,9 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     // Keyed by array reference (float[] has no Equals/GetHashCode override, so this Dictionary
     // already does reference-identity lookup) -- a cache hit requires the caller to keep passing
     // the SAME addEmbeds instance, which SdxlPipeline already does by construction.
-    private readonly Dictionary<float[], float[]> _addEmbCache = new();
+    private readonly PromptCache<float[]> _addEmbCache = new();
     private bool _gpuWeightsWarm;
-    private readonly Dictionary<float[], CoreTensor> _cachedContextGpu = new(ReferenceEqualityComparer.Instance);
+    private readonly PromptCache<CoreTensor> _cachedContextGpu = new(t => t.Dispose());
 
     private const int ModelChannels = 320;
     private const int TimeEmbedDim = 1280;
@@ -414,13 +414,12 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         // denoising loop for a fixed addEmbeds instance (see the class-level _addEmbCache comment).
         if (addEmbeds.Length == AdmInChannels)
         {
-            if (!_addEmbCache.TryGetValue(addEmbeds, out var addEmb))
+            var addEmb = _addEmbCache.GetOrAdd(addEmbeds, () =>
             {
-                addEmb = Lin("label_emb.0.0", addEmbeds, 1, AdmInChannels, TimeEmbedDim);
-                DiffusionOps.SiluInPlace(addEmb);
-                addEmb = Lin("label_emb.0.2", addEmb, 1, TimeEmbedDim, TimeEmbedDim);
-                _addEmbCache[addEmbeds] = addEmb;
-            }
+                var hidden = Lin("label_emb.0.0", addEmbeds, 1, AdmInChannels, TimeEmbedDim);
+                DiffusionOps.SiluInPlace(hidden);
+                return Lin("label_emb.0.2", hidden, 1, TimeEmbedDim, TimeEmbedDim);
+            });
 
             TensorPrimitives.Add(tEmb, addEmb, tEmb);
         }
@@ -961,15 +960,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         EnsureGpuResident();
 
         int textTokens = context.Length / ContextDim;
-        CoreTensor contextGpu;
-        lock (_cachedContextGpu)
-        {
-            if (!_cachedContextGpu.TryGetValue(context, out contextGpu!))
-            {
-                contextGpu = imageOps.Upload(context, TensorShape.D1(context.Length));
-                _cachedContextGpu[context] = contextGpu;
-            }
-        }
+        var contextGpu = _cachedContextGpu.GetOrAdd(context, () => imageOps.Upload(context, TensorShape.D1(context.Length)));
         var tEmbGpu = UploadSiluTEmb(imageOps, tEmb);
         int h = latH, w = latW;
         var xGpu = imageOps.Upload(x.AsSpan(0, 4 * h * w), TensorShape.D1(4 * h * w));
@@ -1242,11 +1233,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         _gpu?.Dispose();
         if (_backend is not null)
         {
-            lock (_cachedContextGpu)
-            {
-                foreach (var t in _cachedContextGpu.Values) _backend.Free(t);
-                _cachedContextGpu.Clear();
-            }
+            _cachedContextGpu.Clear();
         }
         _weightReader.Clear();
     }

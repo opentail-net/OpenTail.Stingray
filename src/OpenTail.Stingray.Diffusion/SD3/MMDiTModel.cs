@@ -35,7 +35,7 @@ public sealed class MMDiTModel : IDisposable
     /// in place) -- this cache/copy pattern reproduces that same invariant explicitly, since this
     /// codebase's GPU ops write in-place rather than being purely functional.
     /// </summary>
-    private readonly Dictionary<float[], CoreTensor> _cachedCleanContextGpu = new(ReferenceEqualityComparer.Instance);
+    private readonly PromptCache<CoreTensor> _cachedCleanContextGpu = new(t => t.Dispose());
 
     /// <summary>Cached CLEAN (never mutated) cropped positional-embedding slice, GPU-resident, keyed
     /// by (imgH, imgW) -- same safety pattern as `_cachedCleanContextGpu`. A real generation always
@@ -550,20 +550,15 @@ public sealed class MMDiTModel : IDisposable
         CoreTensor? cleanContextForBatch = null;
         if (isVulkan)
         {
-            lock (_cachedCleanContextGpu)
+            cleanContextForBatch = _cachedCleanContextGpu.GetOrAdd(textContext, () =>
             {
-                if (!_cachedCleanContextGpu.TryGetValue(textContext, out var cleanContext))
-                {
-                    var rawContextGpu = _backend!.Upload(textContext.AsSpan(0, numTextTokens * ContextSize), TensorShape.D2(numTextTokens, ContextSize), exact: true);
-                    cleanContext = _backend.Allocate(TensorShape.D2(numTextTokens, HiddenSize), exact: true);
-                    visionOps.Sgemm(cleanContext, rawContextGpu, gw.ContextEmbedderWeight, numTextTokens, ContextSize, HiddenSize);
-                    if (gw.ContextEmbedderBias is not null)
-                        imageOps.AddRowBroadcastInPlace(cleanContext, gw.ContextEmbedderBias, numTextTokens, HiddenSize);
-                    _backend.Free(rawContextGpu);
-                    _cachedCleanContextGpu[textContext] = cleanContext;
-                }
-                cleanContextForBatch = cleanContext;
-            }
+                using var rawContextGpu = _backend!.Upload(textContext.AsSpan(0, numTextTokens * ContextSize), TensorShape.D2(numTextTokens, ContextSize), exact: true);
+                var cleanContext = _backend.Allocate(TensorShape.D2(numTextTokens, HiddenSize), exact: true);
+                visionOps.Sgemm(cleanContext, rawContextGpu, gw.ContextEmbedderWeight, numTextTokens, ContextSize, HiddenSize);
+                if (gw.ContextEmbedderBias is not null)
+                    imageOps.AddRowBroadcastInPlace(cleanContext, gw.ContextEmbedderBias, numTextTokens, HiddenSize);
+                return cleanContext;
+            });
         }
 
         imageOps.BeginBatch();
@@ -1202,11 +1197,7 @@ public sealed class MMDiTModel : IDisposable
     {
         _residentGpuWeights?.Dispose();
         _residentGpuWorkspace?.Dispose();
-        lock (_cachedCleanContextGpu)
-        {
-            foreach (var t in _cachedCleanContextGpu.Values) _backend?.Free(t);
-            _cachedCleanContextGpu.Clear();
-        }
+        _cachedCleanContextGpu.Clear();
         lock (_cachedCroppedPosEmbedGpu)
         {
             foreach (var t in _cachedCroppedPosEmbedGpu.Values) _backend?.Free(t);

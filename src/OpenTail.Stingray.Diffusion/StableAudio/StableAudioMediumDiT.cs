@@ -49,8 +49,8 @@ public sealed class StableAudioMediumDiT : IDisposable
     private readonly QuantizedWeightCache _quantizedCache;
     private readonly CachedWeightReader _reader;
     private readonly bool _ownsLoader;
-    private readonly Dictionary<float[], float[]> _condEmbedCache = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<float[], float[]> _globalEmbedCache = new(ReferenceEqualityComparer.Instance);
+    private readonly PromptCache<float[]> _condEmbedCache = new();
+    private readonly PromptCache<float[]> _globalEmbedCache = new();
     private StableAudioMediumGpuWeights? _gpuWeights;
 
     public StableAudioMediumDiT(string path)
@@ -91,17 +91,9 @@ public sealed class StableAudioMediumDiT : IDisposable
         float[] secondsTotalRaw,
         float timestep)
     {
-        if (!_condEmbedCache.TryGetValue(condTokens, out var condEmbed))
-        {
-            condEmbed = ToCondEmbed(condTokens, nCond);
-            _condEmbedCache[condTokens] = condEmbed;
-        }
+        var condEmbed = _condEmbedCache.GetOrAdd(condTokens, () => ToCondEmbed(condTokens, nCond));
 
-        if (!_globalEmbedCache.TryGetValue(secondsTotalRaw, out var globalEmbedBase))
-        {
-            globalEmbedBase = ToGlobalEmbed(secondsTotalRaw);
-            _globalEmbedCache[secondsTotalRaw] = globalEmbedBase;
-        }
+        var globalEmbedBase = _globalEmbedCache.GetOrAdd(secondsTotalRaw, () => ToGlobalEmbed(secondsTotalRaw));
 
         var globalEmbed = new float[Dim];
         globalEmbedBase.AsSpan().CopyTo(globalEmbed);
@@ -398,11 +390,7 @@ public sealed class StableAudioMediumDiT : IDisposable
         float[] condTokens, int nCond, bool isCond,
         StableAudioMediumGpuWorkspace ws, StableAudioMediumGpuWeights gpuWeights, IComputeBackend backend)
     {
-        if (!_condEmbedCache.TryGetValue(condTokens, out var condEmbed))
-        {
-            condEmbed = ToCondEmbed(condTokens, nCond);
-            _condEmbedCache[condTokens] = condEmbed;
-        }
+        var condEmbed = _condEmbedCache.GetOrAdd(condTokens, () => ToCondEmbed(condTokens, nCond));
 
         var targetK = isCond ? ws.CondLayerK : ws.UncondLayerK;
         var targetKDiff = isCond ? ws.CondLayerKDiff : ws.UncondLayerKDiff;
@@ -452,11 +440,7 @@ public sealed class StableAudioMediumDiT : IDisposable
         IImageOpsBackend imageOps,
         CoreTensor outputVelocity)
     {
-        if (!_globalEmbedCache.TryGetValue(secondsTotalRaw, out var globalEmbedBase))
-        {
-            globalEmbedBase = ToGlobalEmbed(secondsTotalRaw);
-            _globalEmbedCache[secondsTotalRaw] = globalEmbedBase;
-        }
+        var globalEmbedBase = _globalEmbedCache.GetOrAdd(secondsTotalRaw, () => ToGlobalEmbed(secondsTotalRaw));
 
         var globalEmbed = new float[Dim];
         globalEmbedBase.AsSpan().CopyTo(globalEmbed);

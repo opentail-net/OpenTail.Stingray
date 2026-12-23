@@ -21,7 +21,7 @@ public sealed class ControlNetModel : IDisposable
     private readonly Dictionary<string, CoreTensor>? _gpuWeights;
     private readonly Dictionary<string, CoreTensor>? _gpuWeightsNative;
     private readonly Dictionary<string, CoreTensor> _gpuBiasCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<float[], CoreTensor> _cachedContextGpu = new(ReferenceEqualityComparer.Instance);
+    private readonly PromptCache<CoreTensor> _cachedContextGpu = new(t => t.Dispose());
     private float[]? _cachedHintRgb;
     private float[]? _cachedHintFeatures;
     private bool? _controlNetForwardResidencySupported;
@@ -31,14 +31,7 @@ public sealed class ControlNetModel : IDisposable
 
     public void ClearContextCache()
     {
-        lock (_cachedContextGpu)
-        {
-            if (_imageOps is not null)
-            {
-                foreach (var t in _cachedContextGpu.Values) _imageOps.Free(t);
-            }
-            _cachedContextGpu.Clear();
-        }
+        _cachedContextGpu.Clear();
     }
 
     public ControlNetModel(IWeightLoader weights, string prefix = "", IComputeBackend? backend = null)
@@ -478,15 +471,7 @@ public sealed class ControlNetModel : IDisposable
 
         // Pre-upload all host inputs before BeginBatch() so transfer commands do not interrupt batch recording
         int textTokens = context.Length / 768;
-        CoreTensor contextGpu;
-        lock (_cachedContextGpu)
-        {
-            if (!_cachedContextGpu.TryGetValue(context, out contextGpu!))
-            {
-                contextGpu = imageOps.Upload(context, TensorShape.D1(context.Length));
-                _cachedContextGpu[context] = contextGpu;
-            }
-        }
+        var contextGpu = _cachedContextGpu.GetOrAdd(context, () => imageOps.Upload(context, TensorShape.D1(context.Length)));
         var tEmbGpu = UploadSiluTEmb(imageOps, tEmb);
         var hintGpu = imageOps.Upload(hint.AsSpan(0, 320 * h * w), TensorShape.D1(320 * h * w));
         var xGpu = imageOps.Upload(latent.AsSpan(0, 4 * h * w), TensorShape.D1(4 * h * w));
