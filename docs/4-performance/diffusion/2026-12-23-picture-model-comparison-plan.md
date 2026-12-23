@@ -146,3 +146,27 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 - [ ] Q3. Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
 - [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?
 - [ ] Q5. A table with a recommendation: keep, maybe, not needed. The owner decides what is deleted.
+
+## Hard prompts for Qwen-Image 2.1 Turbo Q4_K_M
+
+Asked for by the owner on 2026-12-23: go with Q4_K_M, keep testing it with tricky prompts, and where something fails or does not feel right, try the higher-quality file.
+
+**How.** Our code on the graphics chip, 512x512, 8 steps, seed 42, the Q8_0 prompt reader. Each picture is looked at and gets a pass, a doubt or a fail; the owner's eye decides. Only the file size changes when a
+prompt is drawn again. Pictures that show something go to `docs/diffusion-samples/compare/`.
+
+| Name | Prompt | What must be right | Q4_K_M | Q8_0 |
+|---|---|---|---|---|
+| menu | a cafe chalkboard menu that reads TOMATO SOUP 4.50, FRESH BREAD 2.00, CLOSED ON MONDAY, neat white chalk handwriting | every letter and number | | |
+| palm | an open left hand held up to the camera, palm facing the viewer, five fingers spread wide, plain grey background | five fingers, thumb on the correct side | | |
+| scarves | a woman with a green hat and a red scarf shaking hands with a man with a blue hat and a yellow scarf, snowy street | four colours in the right places, two separate hands | | |
+| chair | a white cat under a wooden chair, a black dog lying to the right of the chair, a yellow ball on the seat of the chair, empty room | three things, three places | | |
+| apples | seven apples in a row on a white shelf, six red apples and one green apple in the middle | seven, the fourth one green | | |
+| cartwheel | a gymnast in a tracksuit doing a cartwheel on a beach, full body, side view, arms and legs straight | two arms, two legs, a possible pose | | |
+| bicycle | a man riding a bicycle, exact side view, both hands on the handlebar, both feet on the pedals, wheels with thin spokes | round wheels, a whole frame, hands and feet in place | | |
+| friends | six friends laughing around a dinner table, all six faces clearly visible, candles, evening | six people, no melted faces | | |
+
+- [ ] H1. All eight with Q4_K_M; marks in the table.
+- [ ] H2. Each doubt or fail again with Q8_0, same seed. Right there: the smaller file is the likely cause. Wrong there too: it is probably the model, and a larger file does not help.
+- [ ] H3. Where Q8_0 was right: seed 43 with both files, because one picture can be luck. Then Q5_K_M, to find the smallest file that is right.
+- [ ] H4. A second round of prompts, aimed at what failed or felt wrong in the first, and at what the owner names.
+- [ ] H5. Decide: Q4_K_M alone, or a larger file beside it, and which of Q4_K_S, Q5, Q6, Q8_0 and F16 may go. The owner decides what is deleted.
