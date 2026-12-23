@@ -124,6 +124,24 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 
 - [ ] Q1. Turbo, all 12 sizes, the fisherman. **So far:** F16 and Q4_K_M are equally good: right letters, good hands, a red boat (Q4_K_M's is even the more convincing one). Peak memory in the C++ program 16.0 and
   8.8 GB, 248.4 and 182.9 s with loading (disks busy). [First sheet](../../diffusion-samples/compare/sizes-qwen-image-2.1-first.jpg): Q4_K_M, Q8_0 and F16 by C++, Q4_K_M by our code.
+  **Below Q4_K_M, 2026-12-23** ([side by side](../../diffusion-samples/compare/sizes-qwen-image-2.1-below-q4.jpg)), our code on the chip, fisherman, seed 42, 8 steps, 512x512, whole runs with loading. **One run each
+  while the owner was using the PC, so these times do not settle which size is faster.** Memory is the peak in use, with the mapped model file.
+
+  | File | Time | Peak memory | Picture |
+  |---|---|---|---|
+  | Q2_K | 178.0 s | 17.0 GB | Damaged: smeared hair and beard, speckled edges, soft face. OPEN is right |
+  | Q3_K_S | 171.6 s | 14.2 GB | Softer than Q3_K_M |
+  | Q3_K_M | 188.6 s | 8.3 GB | Acceptable; less detail in the boat and the cloth |
+  | Q3_K_XL | 174.6 s | 8.3 GB | Good |
+  | Q4_K_S | 161.9 s | 8.3 GB | Good |
+  | Q4_K_M | 178.8 s | 8.4 GB | The clearest boat, the most detail in the clothes |
+
+  Stable-diffusion.cpp, same prompt and seed, one run each, disks busy: Q4_K_M 182.9 s, Q8_0 204.6 s, F16 248.4 s. Other prompts with Q4_K_M by our code: bottles 233.8 s, hands 226.1 s, so the same work varied by
+  30% on that afternoon.
+
+  **Owner, 2026-12-23:** go with Q4_K_M, keep testing it with hard prompts, and try a larger file where it fails. The Turbo files Q2_K, Q3_K_S, Q3_K_M and Q3_K_XL are deleted with the owner's yes.
+- [ ] Fair times for Q4_K_S against Q4_K_M: in turn, twice each, on a quiet PC.
+- [ ] Peak memory on the samples page: it was private memory, which leaves out a mapped model file. Corrected for the three newest models; check Z-Image, FLUX.1, SD 1.5, SDXL-Turbo, SD 3.5 and Klein 4B.
 - [ ] Q2. Look for the smallest file whose picture is as good as F16's. Its neighbours also draw the pianist's hands and seed 43, because one picture is not enough to delete by.
 - [ ] Q3. Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
 - [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?

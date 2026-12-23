@@ -17,7 +17,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 26.8, 28.7 s | 14 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 139.0, 166.5 s (busy PC) | 8 GB |
-| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly, and the least memory of the new three | 178.8 s (one run, busy PC) | 5 GB |
+| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 178.8 s (one run, busy PC) | 8 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly; the slowest of the new three | 288.0, 346.1 s (busy PC) | 8 GB |
 
 FLUX.1-schnell, SDXL base 1.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. FLUX.1-dev and
@@ -124,9 +124,11 @@ The three newest, with the fisherman prompt on the chip (2026-12-23, whole runs 
 
 | 512x512, Q4_K_M | Ours | C++ (one run each) | Peak memory, ours / C++ |
 |---|---|---|---|
-| FLUX.2 Klein 9B, 4 steps | 139.0, 166.5 s | 163.1 s | 8 / 9 GB |
-| Qwen-Image 2.1 Turbo, 8 steps | 178.8 s (one run) | 182.9 s | 5 / 9 GB |
-| Krea-2 Turbo, 8 steps | 288.0, 346.1 s | 306.3 s | 8 / 9 GB |
+| FLUX.2 Klein 9B, 4 steps | 139.0, 166.5 s | 163.1 s | 8.4 / 8.6 GB |
+| Qwen-Image 2.1 Turbo, 8 steps | 178.8 s (one run) | 182.9 s | 8.4 / 8.6 GB |
+| Krea-2 Turbo, 8 steps | 288.0, 346.1 s | 306.3 s | 8.4 to 8.6 / 8.3 GB |
+
+Memory in this table is the peak in use, with the model file that is read straight from the disk. An earlier version gave 5 GB for Qwen-Image 2.1, which left that file out.
 
 ### Graphics chip or processor?
 
