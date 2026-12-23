@@ -52,6 +52,8 @@ public sealed class PrefixWeightLoader : IWeightLoader
         return _inner.TryGetRaw(name, out dataPtr, out byteLen, out dtype, out rows, out cols);
     }
 
+    public void ReleasePages() => _inner.ReleasePages();
+
     public void Dispose()
     {
         // Inner loader lifecycle is managed externally

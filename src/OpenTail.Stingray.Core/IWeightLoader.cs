@@ -25,4 +25,7 @@ public interface IWeightLoader : IDisposable
     unsafe bool TryGetRaw(string name,
         out nint dataPtr, out long byteLen,
         out DType dtype, out int rows, out int cols);
+
+    /// <summary>Takes the mapped file out of this process's memory until it is read again (see <see cref="MappedPages"/>). For a loader without a mapping: nothing.</summary>
+    void ReleasePages() { }
 }

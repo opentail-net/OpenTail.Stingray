@@ -239,6 +239,7 @@ public sealed class QuantizedWeightCache : IDisposable
                 return null;
 
             float* buf = PackedSgemmF32.PackWeights(src, rows, cols);
+            ReleaseSource(name);
             _packedF32[name] = (nint)buf;
             _usedBytes += bytes;
             return buf;
@@ -267,10 +268,17 @@ public sealed class QuantizedWeightCache : IDisposable
                 throw;
             }
 
+            ReleaseSource(name);
             _repackedQ4Kx8[name] = (nint)buf;
             _usedBytes += bytes;
             return buf;
         }
+    }
+
+    /// <summary>The packed copy is read from now on: the file's own pages need not stay in memory beside it.</summary>
+    private unsafe void ReleaseSource(string name)
+    {
+        if (_weights.TryGetRaw(name, out nint data, out long bytes, out _, out _, out _)) MappedPages.Release((void*)data, bytes);
     }
 
     public unsafe void Dispose()

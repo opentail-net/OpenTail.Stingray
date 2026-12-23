@@ -390,6 +390,7 @@ public sealed class T5Encoder : IDisposable
         _gpuWeights = null;
         _gpuValidLen = -1;
         _weightCache.Clear();
+        _st.ReleasePages();
     }
 
     public void Dispose()

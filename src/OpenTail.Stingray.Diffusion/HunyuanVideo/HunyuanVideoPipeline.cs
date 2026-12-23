@@ -166,6 +166,7 @@ public sealed class HunyuanVideoPipeline : IDiffusionPipeline
         {
             (condContext, _) = HunyuanVideoTextConditioning.Encode(_textEncoderForward, _textEncoderTokenizer, prompt);
             (uncondContext, _) = HunyuanVideoTextConditioning.Encode(_textEncoderForward, _textEncoderTokenizer, negativePrompt ?? "");
+            _textEncoderModel?.ReleasePages();
         }
         else
         {

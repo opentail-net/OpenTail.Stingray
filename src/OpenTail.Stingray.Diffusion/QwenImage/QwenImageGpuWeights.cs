@@ -314,6 +314,8 @@ public sealed class QwenImageGpuWeights : IDisposable
             foreach (var t in downs) backend.Free(t);
             throw;
         }
+        MappedPages.Release((void*)upData, upLen);
+        MappedPages.Release((void*)downData, downLen);
         upChunks = ups.ToArray();
         upBiasChunks = biases.ToArray();
         downChunks = downs.ToArray();

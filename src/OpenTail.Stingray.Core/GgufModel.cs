@@ -233,6 +233,13 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
     public T GetMetadata<T>(string key, T defaultValue = default!) =>
         Metadata.TryGetValue(key, out var value) ? (T)Convert.ChangeType(value, typeof(T)) : defaultValue;
 
+    /// <summary>Takes the mapped file out of this process's memory until it is read again (see <see cref="MappedPages"/>). The model stays usable.</summary>
+    public unsafe void ReleasePages()
+    {
+        if (_disposed) return;
+        for (int s = 0; s < _shardBasePtrs.Length; s++) MappedPages.Release(_shardBasePtrs[s], _shardFileSizes[s]);
+    }
+
     /// <summary>
     /// Releases every shard mapping. Idempotent: a second call is a no-op rather than a second
     /// <c>ReleasePointer</c> on an already-released handle, which unbalances the refcount and can

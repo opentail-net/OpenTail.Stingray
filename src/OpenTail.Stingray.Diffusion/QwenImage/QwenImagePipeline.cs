@@ -146,6 +146,7 @@ public sealed class QwenImagePipeline : IDiffusionPipeline
             var swEncode = System.Diagnostics.Stopwatch.StartNew();
             (condContext, _) = QwenImageTextConditioning.Encode(_textEncoderForward, _textEncoderTokenizer, prompt);
             (uncondContext, _) = QwenImageTextConditioning.Encode(_textEncoderForward, _textEncoderTokenizer, negativePrompt ?? "");
+            _textEncoderModel?.ReleasePages();
             QwenImageProfile.Log($"text encode (cond+uncond) {swEncode.ElapsedMilliseconds} ms; cond tokens {condContext.Length / QwenImageModel.ContextDim}, uncond tokens {uncondContext.Length / QwenImageModel.ContextDim}");
             // Parity: compare with stable-diffusion.cpp's SD_DUMP_COND_PATH (positive prompt, [seqLen, 3584]).
             DiffusionParityHooks.DumpToFile("STINGRAY_QWENIMAGE_DUMP_COND_PATH", condContext);

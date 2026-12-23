@@ -160,7 +160,6 @@ public sealed class ZImagePipeline : IDisposable, IDiffusionPipeline
             _encoder.Dispose();
             _encoder = null;
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            TrimWorkingSet();
         }
         int nTxt = tokenIds.Length;
 
@@ -256,21 +255,5 @@ public sealed class ZImagePipeline : IDisposable, IDiffusionPipeline
             _vae.Dispose();
             _encoder?.Dispose();
         }
-    }
-
-    [System.Runtime.InteropServices.DllImport("psapi.dll")]
-    private static extern bool EmptyWorkingSet(IntPtr hProcess);
-
-    private static void TrimWorkingSet()
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                using var proc = System.Diagnostics.Process.GetCurrentProcess();
-                EmptyWorkingSet(proc.Handle);
-            }
-        }
-        catch { }
     }
 }

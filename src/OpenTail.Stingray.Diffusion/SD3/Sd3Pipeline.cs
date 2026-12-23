@@ -209,6 +209,7 @@ public sealed class Sd3Pipeline : IDisposable, IDiffusionPipeline
         var (_, uncondHiddenL, uncondPooledL) = _clipL.Encode(uncondTokens);
         var (uncondHiddenG, uncondPooledG) = _clipG.Encode(uncondTokens);
         var uncondT5 = EncodeT5(negativePrompt ?? "");
+        _t5?.ReleaseMemory();
 
         var uncondContext = BuildContext(uncondHiddenL, uncondHiddenG, uncondT5);
         var uncondPooledY = BuildPooledY(uncondPooledL, uncondPooledG);

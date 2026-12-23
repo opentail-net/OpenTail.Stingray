@@ -167,6 +167,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
                 Array.Copy(negativeIdsRaw, negativeIds, Math.Min(negativeIdsRaw.Length, T5SeqLen));
                 negativeTextContext = _t5.Encode(negativeIds);
             }
+            _t5.ReleaseMemory();
         }
         else
         {

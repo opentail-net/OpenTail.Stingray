@@ -109,6 +109,14 @@ public sealed class SafetensorsLoader : IWeightLoader
         }
     }
 
+    /// <inheritdoc/>
+    public unsafe void ReleasePages()
+    {
+        lock (_mapGate)
+            for (int i = 0; i < _mapBases.Length; i++)
+                if (_mapBases[i] != 0) MappedPages.Release((void*)_mapBases[i], _shards[i].file.Length);
+    }
+
     // ── Factory methods ───────────────────────────────────────────────────
 
     public static SafetensorsLoader Open(string path)

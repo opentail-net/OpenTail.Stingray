@@ -91,6 +91,9 @@ public sealed class GgufWeightLoader : IWeightLoader
         return true;
     }
 
+    /// <inheritdoc/>
+    public void ReleasePages() => _model.ReleasePages();
+
     // ── Name resolution ───────────────────────────────────────────────────
 
     private string? Resolve(string name)

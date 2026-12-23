@@ -11,6 +11,7 @@ public delegate bool RawWeightSource(string name, out nint data, out long byteLe
 /// When the backend's Sgemm consumes raw K-quant blocks (Vulkan: dequant-in-shader
 /// SgemmQ*K / MatVecDqQ*K / SgemmSiluGateQ*K), a Q4_0/Q3_K/Q4_K/Q5_K tensor is uploaded as its GGUF
 /// bytes (3.4-5.5 bits per weight instead of 16) and never dequantized on the host.
+/// The file's own pages are released after the copy, so that a model does not occupy memory twice.
 /// </summary>
 internal static class QuantizedGpuUpload
 {
@@ -28,16 +29,22 @@ internal static class QuantizedGpuUpload
         if (!raw(name, out nint data, out long len, out DType dt, out int rows, out int cols)
             || !IsSupported(dt) || rows != shape.Dims[0] || cols != shape.Dims[1] || cols % 256 != 0)
             return null;
-        return backend.UploadRaw(new ReadOnlySpan<byte>((void*)data, checked((int)len)), shape, dt);
+        var stored = backend.UploadRaw(new ReadOnlySpan<byte>((void*)data, checked((int)len)), shape, dt);
+        MappedPages.Release((void*)data, len);
+        return stored;
     }
 
     /// <summary>Returns a BF16 matrix of a mapped safetensors file as it is stored, or null when the file or the device has no such thing.</summary>
     public static unsafe CoreTensor? TryUploadBf16(IComputeBackend backend, IWeightLoader? weights, string name, TensorShape shape)
-        => backend.SupportsBf16WeightSgemm && weights is SafetensorsLoader file
-            && file.TryGetMappedPointer(name, out byte* data, out long bytes, out string type)
-            && type == "BF16" && bytes == shape.ElementCount * 2 && shape.ElementCount <= int.MaxValue
-            ? backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape)
-            : null;
+    {
+        if (!backend.SupportsBf16WeightSgemm || weights is not SafetensorsLoader file
+            || !file.TryGetMappedPointer(name, out byte* data, out long bytes, out string type)
+            || type != "BF16" || bytes != shape.ElementCount * 2 || shape.ElementCount > int.MaxValue)
+            return null;
+        var stored = backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape);
+        MappedPages.Release(data, bytes);
+        return stored;
+    }
 
     /// <summary>A weight matrix as the file stores it where the device's product reads that, else at half precision (full where the device has none).</summary>
     public static CoreTensor UploadMatrix(IComputeBackend backend, IWeightLoader weights, string name, TensorShape shape) =>
@@ -70,6 +77,8 @@ internal static class QuantizedGpuUpload
             var stacked = new byte[checked((int)(2 * bytes))];
             new ReadOnlySpan<byte>((void*)a, (int)bytes).CopyTo(stacked);
             new ReadOnlySpan<byte>((void*)b, (int)bytes).CopyTo(stacked.AsSpan((int)bytes));
+            MappedPages.Release((void*)a, bytes);
+            MappedPages.Release((void*)b, bytes);
             return backend.UploadRaw(stacked, shape, type);
         }
         return UploadFloats(backend, [.. weights.ReadF32(upper), .. weights.ReadF32(lower)], shape);
