@@ -30,25 +30,25 @@ public sealed partial class ImageCommand
             || !RequireFile(s.VaePath, "--vae", "qwen_image_2.1_vae_bf16.safetensors"))
             return 1;
 
-        if (!Path.GetFileName(modelPath).Contains("turbo", StringComparison.OrdinalIgnoreCase))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] only the Turbo checkpoint's schedule is implemented; another Qwen-Image 2.1 file will give a poor picture.");
-        if (s.Steps > 0 && s.Steps != QwenImage21Pipeline.Steps)
-            AnsiConsole.MarkupLine($"[yellow]Note:[/] Turbo has a fixed schedule of {QwenImage21Pipeline.Steps} steps; --steps is not used.");
-        if (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] Turbo runs without guidance; --cfg-scale and --negative-prompt are not used.");
-
-        AnsiConsole.MarkupLine("[bold]Qwen-Image 2.1 Turbo (32-layer DiT + Qwen3-VL)[/]");
-        AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={QwenImage21Pipeline.Steps}  seed={s.Seed}");
-        AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
-        AnsiConsole.WriteLine();
-
         try
         {
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
             using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
             using var pipeline = QwenImage21Pipeline.Load(modelPath, s.QwenEncoderPath!, s.VaePath!, gpu);
+            int steps = pipeline.IsTurbo ? QwenImage21Pipeline.TurboSteps : s.Steps > 0 ? s.Steps : QwenImage21Pipeline.DefaultSteps;
+            if (pipeline.IsTurbo && s.Steps > 0 && s.Steps != steps)
+                AnsiConsole.MarkupLine($"[yellow]Note:[/] Turbo has a fixed schedule of {steps} steps; --steps is not used.");
+            if (pipeline.IsTurbo && (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt)))
+                AnsiConsole.MarkupLine("[yellow]Note:[/] Turbo runs without guidance; --cfg-scale and --negative-prompt are not used.");
+            if (!pipeline.IsTurbo && s.CfgScale <= 1 && !string.IsNullOrWhiteSpace(s.NegativePrompt))
+                AnsiConsole.MarkupLine("[yellow]Note:[/] --negative-prompt is only used with a --cfg-scale above 1.");
+
+            AnsiConsole.MarkupLine($"[bold]Qwen-Image 2.1{(pipeline.IsTurbo ? " Turbo" : "")} (32-layer DiT + Qwen3-VL)[/]");
+            AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
+            AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}  guidance={(pipeline.IsTurbo || s.CfgScale <= 1 ? "none" : $"{s.CfgScale:0.0#}")}  seed={s.Seed}");
+            AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
+            AnsiConsole.WriteLine();
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
                 .SpinnerStyle(Style.Parse("blue"))
@@ -62,7 +62,7 @@ public sealed partial class ImageCommand
                     {
                         ctx.Status($"{Markup.Escape(text)}…");
                         if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    }));
+                    }, steps: steps, guidance: s.CfgScale, negativePrompt: s.NegativePrompt));
             AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
             return 0;
         }

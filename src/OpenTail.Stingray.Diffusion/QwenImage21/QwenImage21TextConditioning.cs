@@ -40,14 +40,18 @@ public static class QwenImage21TextConditioning
         return (embeds, count);
     }
 
-    /// <summary>Loads the encoder GGUF, encodes, and releases it again.</summary>
-    public static (float[] Embeds, int Tokens) Encode(string encoderPath, string prompt)
+    /// <summary>Loads the encoder GGUF, encodes each prompt, and releases it again.</summary>
+    /// <returns>For each prompt its states [tokens, width].</returns>
+    public static float[][] Encode(string encoderPath, params string[] prompts)
     {
         using var model = GgufModel.Open(encoderPath);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         using var backend = new Cpu.CpuBackend();
-        using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096);
-        return Encode(forward, tokenizer, hp.NumLayers, prompt);
+        return [.. prompts.Select(prompt =>
+        {
+            using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096);
+            return Encode(forward, tokenizer, hp.NumLayers, prompt).Embeds;
+        })];
     }
 }

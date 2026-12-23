@@ -225,12 +225,24 @@ public sealed class QwenImage21FastTests
     }
 
     [Fact]
-    public void Schedule_HasEightStepsEndingAtZero()
+    public void TurboSchedule_HasEightStepsEndingAtZero()
     {
-        var sigmas = QwenImage21Pipeline.Sigmas.ToArray();
-        Assert.Equal(QwenImage21Pipeline.Steps + 1, sigmas.Length);
+        var sigmas = QwenImage21Pipeline.TurboSigmas.ToArray();
+        Assert.Equal(QwenImage21Pipeline.TurboSteps + 1, sigmas.Length);
         Assert.Equal(1f, sigmas[0]);
         Assert.Equal(0f, sigmas[^1]);
         Assert.Equal(sigmas.OrderByDescending(s => s), sigmas);
+    }
+
+    /// <summary>First four, middle and last four levels from diffusers 0.40.0's FlowMatchEulerDiscreteScheduler with the full model's scheduler_config.json.</summary>
+    [Theory]
+    [InlineData(1024, 40, new[] { 1f, 0.984919f, 0.969517f, 0.953784f, 0.623013f, 0.101753f, 0.061581f, 0.02f, 0f })]
+    [InlineData(1024, 20, new[] { 1f, 0.968167f, 0.93495f, 0.900257f, 0.606309f, 0.179693f, 0.102506f, 0.02f, 0f })]
+    [InlineData(16384, 40, new[] { 1f, 0.992646f, 0.985013f, 0.977085f, 0.772438f, 0.175179f, 0.10223f, 0.02f, 0f })]
+    public void FullSchedule_MatchesDiffusers(int pictureTokens, int steps, float[] expected)
+    {
+        var sigmas = QwenImage21Pipeline.Sigmas(steps, pictureTokens);
+        Assert.Equal(steps + 1, sigmas.Length);
+        Close(expected, [.. sigmas[..4], sigmas[steps / 2], .. sigmas[^4..]], 2e-6f);
     }
 }

@@ -154,12 +154,85 @@ judge by; Q4_K_M stays for comparison. Every picture is by our code on the chip,
 
 - [x] K1. The file is whole: its sha256 is the published one.
 - [ ] K2. All eight hard prompts, the fisherman, the bottles and the pianist, seed 42, each looked at beside Q4_K_M. Small things count, such as nails and eyes, and the prompts do not ask for them.
+
+  | Prompt, seed | Q5_K_M | Beside Q4_K_M | Time (PC in use) |
+  |---|---|---|---|
+  | Fisherman, 42 | pass ([both](../../diffusion-samples/compare/fisherman-qwen-image-2.1-q4_k_m-against-q5_k_m.jpg)) | equal | 177.6 s |
+  | Scarves, 42 | doubt: real hands, no handshake | better | 183.9 s, first run |
+  | Scarves, 43 | **pass**, a real handshake ([Q4_K_M, Q5_K_M, Q6_K](../../diffusion-samples/compare/hard-scarves-qwen-image-2.1-seed43.jpg)) | slightly better: a clear thumb and nail, which Q4_K_M smears. Q6_K the same as Q5_K_M | 170.0 s (Q4_K_M 166.0 s, Q6_K 181.5 s) |
+  | Friends, 42 | fail: the third woman's eyelids are smudged, seen by the owner ([enlarged](../../diffusion-samples/compare/hard-friends-qwen-image-2.1-enlarged.jpg)) | better: Q4_K_M smears three of six faces, Q5_K_S none | 182.6 s |
+
+  Most of the sizes tried fail on some small part, each on another one, Q8_0 included. A likely cause: the model works in blocks of 16 pixels, and at 512x512 an eye in the friends picture is about 10 pixels wide. K5 tests that.
 - [ ] K3. Luck or not: friends and scarves with a second seed, beside Q4_K_M and Q6_K.
 - [ ] K4. Against stable-diffusion.cpp with the same file: friends, scarves and the fisherman. Are our small details as good?
-- [ ] K5. 1024x1024: the scarves. Time, memory, and whether hands and faces are better than at 512.
+- [ ] K5. 1024x1024: the scarves and the friends. Time, memory, and whether hands and faces are better than at 512.
 - [ ] K6. Fair times on a quiet PC: Q4_K_M, Q5_K_M and Q6_K in turn, twice each. So far one run in a PC in use: 183.9 s, the first run of the file.
-- [ ] K7. Memory: 11.6 GB, because its Q6 and Q8 weights (38% of the file) are unpacked on the chip. The chat engine has Vulkan shaders that multiply Q6_K as stored; can the picture code use them, and is it then faster too?
+- [ ] K7. Memory: 11.6 GB, because its Q6 and Q8 weights (38% of the file) are unpacked to half precision on the chip. Multiply them as stored instead, as is done for Q3 to Q5.
+
+  What it must satisfy: `Sgemm`, `SgemmSiluGate` and `SgemmQuant` take a packed weight matrix and give the product of its exact values (full precision up to 16 rows; within 2e-3 above, where activations and weights are
+  half precision, as for Q4_K today). `QuantizedGpuUpload.IsSupported` decides for every picture model, so SD 3.5, FLUX, Z-Image, Krea-2 and Qwen-Image files with Q6 or Q8 parts change too. Only the Vulkan backend reports `SupportsQuantizedSgemm`.
+
+  - [x] Shaders: the Q6_K decoder also for the half-precision tile, the gated and the one-row product; a Q8_0 decoder for all of them. Layouts taken from ggml's `dequantize_row_q6_K` and `dequantize_row_q8_0`.
+  - [ ] Tests with made-up weights against the processor: all row counts, huge activations, gated and one-row, for both types.
+  - [x] Speed of one product, packed against half precision (made-up weights, the shapes of this model). Packed Q6_K was much slower on wide rows, because the product unpacked the weights again for every 64 picture rows.
+    Now the weights are unpacked once into a scratch buffer when there are enough rows (stable-diffusion.cpp's Vulkan code has such a step too, but only for types it cannot multiply directly). Milliseconds at 1024 rows (a 512x512 picture), Vega 8, median of 7:
+
+    | Weights | 4096 x 4096 | 4096 x 12288 | 24576 x 4096 |
+    |---|---|---|---|
+    | Half precision (F16), as before for Q6_K and Q8_0 | 31 | 90 | 181 |
+    | Q3_K, unpacked for every tile / once | 30 / 35 | 179 / 102 | 202 / 205 |
+    | Q4_K | 30 / 35 | 116 / 104 | 198 / 205 |
+    | Q5_K | 32 to 35 / 35 | 124 / 106 | 213 / 206 |
+    | Q6_K | 29 to 41 / 35 | 170 / 105 | 261 to 277 / 206 |
+    | Q8_0 | 33 to 43 / 36 | 108 / 103 | 208 / 204 |
+
+    With 256 rows (a 256x256 picture) unpacking once is slower for all but Q6_K's widest matrix, where the two are level. So `UnpackOnceFrom` decides by type and row length, from 5 tiles for Q6_K to 20 for Q8_0.
+    Tried and dropped: writing the unpacked weights in a different order (no difference).
+  - [ ] The same picture before and after, Q5_K_M and Q6_K: time, memory, and the difference between the pictures.
 - [ ] K8. If K2 to K5 hold: name it as the recommended file on the model pages and in the guides, and ask the owner which larger and smaller files may go.
+
+## The friends prompt for every approved model
+
+**Owner's idea, 2026-12-23: it may rank them anew.** Fisherman, bottles and hands gave nearly all of them full marks, so they no longer tell the models apart. Six small faces do: at 512x512 a face is about 80 pixels wide and an eye about 10.
+
+"six friends laughing around a dinner table, all six faces clearly visible, candles, evening", 512x512, our code on the graphics chip, the same files and steps as in the earlier rounds, and Qwen-Image 2.1 Turbo as Q5_K_M.
+
+The owner wants it to break ties, "maybe even to retire an option that is not quite good enough". How it is marked, written down before the other six models had drawn it (Qwen-Image had, with several sizes and seeds):
+
+| Mark | What counts |
+|---|---|
+| People | six asked for; one more or fewer is a fault, a head merged with another a worse one |
+| Faces | the number without a fault when enlarged (eyes, eyelids, mouth, teeth), out of those drawn and turned to the viewer |
+| Hands | every visible hand: five fingers, belongs to somebody |
+| Looks right | light, six different people, nothing see-through or doubled |
+
+- [ ] P1. Seeds 42 and 43 by all seven: FLUX.2 Klein 4B and 9B, Z-Image-Turbo, SDXL-Turbo, SD 3.5 Medium with T5, Krea-2 Turbo, Qwen-Image 2.1 Turbo.
+- [ ] P2. Mark them from enlarged faces. One sheet per seed.
+- [ ] P3. Where two models are close or one seed contradicts the other, a third seed (44). One picture alone does not move a model.
+- [ ] P4. The new order, proposed to the owner, who decides; then the table "OpenTail Approved" on the [samples page](../../diffusion-samples/README.md).
+- [ ] P5. A model is proposed for retirement only if it fails with both seeds and nothing else speaks for it: speed (SDXL-Turbo takes 27 s), memory (Z-Image-Turbo needs 6 GB), or changing pictures with words (Klein). Its files stay until the owner says otherwise.
+
+## The full Qwen-Image 2.1 (not Turbo) in our own code
+
+**Owner, 2026-12-23: get `F:\_models\diffusion\qwen-image-2.1-gguf` to work.** The network is the same as Turbo's: 265 tensors with equal names and shapes. Only the way of drawing differs, taken from the makers' files
+([scheduler_config.json](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/scheduler/scheduler_config.json) and diffusers' `pipeline_qwenimage21.py`):
+
+- **Steps:** 40. Turbo has 8 fixed ones.
+- **Noise levels:** evenly spaced from 1 to 1/steps, shifted by the picture's size (`exp(mu)`, mu from 0.5 at 256 picture tokens to 0.9 at 8192), stretched to end at 0.02, then 0.
+- **Guidance:** none. The pipeline's own words: "meant to be sampled without guidance". The packager of our files (unsloth) advises 20 steps with guidance 6, which doubles the work of a step. Both can be asked for.
+- **Which is which:** the files do not say, so a file with "turbo" in its name is Turbo and any other is the full model.
+
+Steps:
+
+- [x] F1. Schedule, `--steps`, `--cfg-scale` and `--negative-prompt` for the full model; the levels match diffusers' scheduler to 2e-6 for 1024 tokens with 20 and 40 steps and 16384 tokens with 40.
+- [ ] F2. The fisherman with Q4_K_M, 40 steps, no guidance. Then 20 steps with guidance 6. Time, memory, and which is better.
+  - [x] 40 steps: **it works, first try.** 736.6 s with loading (one run, PC partly in use), 8.3 GB at the peak like Turbo. OPEN right, a red and blue boat, natural hands, skin and light more like a photograph than
+    Turbo's; enlarged, one squinting eye is a little smeared ([beside Turbo](../../diffusion-samples/compare/fisherman-qwen-image-2.1-turbo-against-full.jpg)).
+  - [ ] 20 steps with guidance 6 (the same work: two passes a step).
+- [ ] F3. The same by stable-diffusion.cpp with our noise levels, as a check.
+- [ ] F4. Hard prompts that Turbo fails at every size (chair, cartwheel, the handshake), and the friends: does the full model get them right?
+- [ ] F5. Its worth beside Turbo Q5_K_M: better pictures by enough for five times the steps? The owner decides which files stay.
+- [ ] F6. Not built: transparent pictures (the decoder's fourth channel is laid over white), editing with reference pictures, and the chat server.
 
 ## Hard prompts for Qwen-Image 2.1 Turbo Q4_K_M
 
@@ -183,7 +256,7 @@ prompt is drawn again. Pictures that show something go to `docs/diffusion-sample
 - [ ] H2. **One size up at a time (owner's rule, 2026-12-23):** a doubt or fail is drawn again by the next larger file, same prompt and seed, until it is right: Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q6_K_XL, Q8_0, F16. Wrong at every
   size means it is the model, not the file. (Q5_K_M and larger need more memory in our code: Q6 and Q8 weights are unpacked.)
 - [ ] H3. Where a larger file was right: seed 43 with it and with the size below, because one picture can be luck.
-  - [ ] **Friends, seed 42: Q5_K_S draws clearly better faces than Q4_K_M** ([enlarged](../../diffusion-samples/compare/hard-friends-qwen-image-2.1-enlarged.jpg)). Q4_K_M smeared the eyes of three of the six. Seed 43 did not repeat it: both drew seven people and two merged faces, Q5_K_S a little worse. Seed 44 is to come.
+  - [x] **Friends: Q5_K_S is not steadily better than Q4_K_M.** Seed 42: Q5_K_S clearly better, Q4_K_M smeared the eyes of three of the six ([enlarged](../../diffusion-samples/compare/hard-friends-qwen-image-2.1-enlarged.jpg)). Seed 43: both drew seven people and two merged faces, Q5_K_S a little worse. Seed 44: both right, six good faces ([both seeds](../../diffusion-samples/compare/hard-friends-qwen-image-2.1-seeds.jpg)).
 - [ ] H3c. Small hands and faces: a larger file or a larger picture? The scarves, seed 42, 512x512, our code, one run each, PC in use. The first run of a file may be some 10 s slower than the next (Q5_K_S: 173, then 159 to 163 s).
 
   | File | Time | Peak memory | His hands | His face |
