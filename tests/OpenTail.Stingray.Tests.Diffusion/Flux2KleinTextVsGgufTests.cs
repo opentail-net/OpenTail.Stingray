@@ -73,11 +73,14 @@ public sealed class Flux2KleinTextVsGgufTests : HeavyTestBase
         }
     }
 
-    /// <summary>The same encoder reading a Qwen3-4B GGUF: same tokens, and all 512 rows of the three taps close to the safetensors ones.</summary>
+    /// <summary>
+    /// The same encoder reading a Qwen3-4B GGUF: the safetensors file's tokens and sizes, and at every prompt row the chat engine's hidden states for that GGUF.
+    /// Against the safetensors weights Q4_K_M gives 0.98 on average at worst 0.92, and the engine the same: that is the file's rounding.
+    /// </summary>
     [Theory]
-    [InlineData("Qwen3-4B-Q8_0.gguf", 0.999)]
-    [InlineData("Qwen3-4B-Q4_K_M.gguf", 0.98)]
-    public void Klein_TextEncoder_ReadsAGguf(string file, double least)
+    [InlineData("Qwen3-4B-Q8_0.gguf")]
+    [InlineData("Qwen3-4B-Q4_K_M.gguf")]
+    public void Klein_TextEncoder_ReadsAGguf(string file)
     {
         string? root = ModelLocator.FindDeep("flux-2-klein-4b.safetensors");
         string? gguf = ModelLocator.FindDeep(file);
@@ -86,24 +89,23 @@ public sealed class Flux2KleinTextVsGgufTests : HeavyTestBase
         string dir = Path.GetDirectoryName(root!)!;
         using var full = new Flux2KleinTextEncoder(Path.Combine(dir, "text_encoder"), Path.Combine(dir, "tokenizer"));
         using var packed = new Flux2KleinTextEncoder(gguf!, "");
-        Assert.Equal(full.Tokenize(Prompt), packed.Tokenize(Prompt));
+        int[] ids = full.Tokenize(Prompt);
+        Assert.Equal(ids, packed.Tokenize(Prompt));
         Assert.Equal((full.Hidden, full.Layers, full.Intermediate, full.KvHeads), (packed.Hidden, packed.Layers, packed.Intermediate, packed.KvHeads));
 
-        float[] a = full.Encode(Prompt), b = packed.Encode(Prompt);
-        int real = full.Tokenize(Prompt).Length;
+        float[] taps = packed.Encode(Prompt, ids.Length);
+        using var model = GgufModel.Open(gguf!);
+        using var cpu = new CpuBackend();
+        using var fwd = new ForwardPass(model, cpu, ArchitectureModelResolver.ResolveHyperparams(model) with { NumLayers = 27 }); // the taps stop at layer 27
+        fwd.EnableHiddenTaps([8, 17, 26]);
+        fwd.Prefill(ids);
         for (int tap = 0; tap < 3; tap++)
         {
-            double worst = 1, sum = 0;
-            for (int t = 0; t < Flux2KleinTextEncoder.MaxSequenceLength; t++)
-            {
-                int at = (3 * t + tap) * full.Hidden;
-                double cosine = System.Numerics.Tensors.TensorPrimitives.CosineSimilarity(a.AsSpan(at, full.Hidden), b.AsSpan(at, full.Hidden));
-                sum += cosine;
-                if (t < real) worst = Math.Min(worst, cosine);
-            }
-            double mean = sum / Flux2KleinTextEncoder.MaxSequenceLength;
-            Log($"[KleinGguf] {file} tap {tap}: mean cosine {mean:F5}, worst prompt row {worst:F5}");
-            Assert.True(mean > least, $"tap {tap}: mean cosine {mean:F5}");
+            double worst = 1;
+            for (int t = 0; t < ids.Length; t++)
+                worst = Math.Min(worst, System.Numerics.Tensors.TensorPrimitives.CosineSimilarity(taps.AsSpan((3 * t + tap) * full.Hidden, full.Hidden), fwd.HiddenTapsAt(t).Slice(tap * full.Hidden, full.Hidden)));
+            Log($"[KleinGguf] {file} tap {tap}: worst row {worst:F5}");
+            Assert.True(worst > 0.998, $"tap {tap}: worst row {worst:F5}"); // measured 0.9987 to 0.9998; the engine rounds its inputs to 8 bits
         }
     }
 
