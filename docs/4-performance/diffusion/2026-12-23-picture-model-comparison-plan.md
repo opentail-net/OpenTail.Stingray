@@ -154,19 +154,25 @@ Asked for by the owner on 2026-12-23: go with Q4_K_M, keep testing it with trick
 **How.** Our code on the graphics chip, 512x512, 8 steps, seed 42, the Q8_0 prompt reader. Each picture is looked at and gets a pass, a doubt or a fail; the owner's eye decides. Only the file size changes when a
 prompt is drawn again. Pictures that show something go to `docs/diffusion-samples/compare/`.
 
-| Name | Prompt | What must be right | Q4_K_M | Q8_0 |
-|---|---|---|---|---|
-| menu | a cafe chalkboard menu that reads TOMATO SOUP 4.50, FRESH BREAD 2.00, CLOSED ON MONDAY, neat white chalk handwriting | every letter and number | | |
-| palm | an open left hand held up to the camera, palm facing the viewer, five fingers spread wide, plain grey background | five fingers, thumb on the correct side | | |
-| scarves | a woman with a green hat and a red scarf shaking hands with a man with a blue hat and a yellow scarf, snowy street | four colours in the right places, two separate hands | | |
-| chair | a white cat under a wooden chair, a black dog lying to the right of the chair, a yellow ball on the seat of the chair, empty room | three things, three places | | |
-| apples | seven apples in a row on a white shelf, six red apples and one green apple in the middle | seven, the fourth one green | | |
-| cartwheel | a gymnast in a tracksuit doing a cartwheel on a beach, full body, side view, arms and legs straight | two arms, two legs, a possible pose | | |
-| bicycle | a man riding a bicycle, exact side view, both hands on the handlebar, both feet on the pedals, wheels with thin spokes | round wheels, a whole frame, hands and feet in place | | |
-| friends | six friends laughing around a dinner table, all six faces clearly visible, candles, evening | six people, no melted faces | | |
+| Name | Prompt | What must be right | Q4_K_M | Q5_K_S | Q8_0 |
+|---|---|---|---|---|---|
+| menu | a cafe chalkboard menu that reads TOMATO SOUP 4.50, FRESH BREAD 2.00, CLOSED ON MONDAY, neat white chalk handwriting | every letter and number | [pass](../../diffusion-samples/compare/hard-menu-qwen-image-2.1-q4_k_m.jpg) | | |
+| palm | an open left hand held up to the camera, palm facing the viewer, five fingers spread wide, plain grey background | five fingers, thumb on the correct side | [doubt](../../diffusion-samples/compare/hard-palm-qwen-image-2.1-q4_k_m.jpg): five good fingers, but it is a right hand | | |
+| scarves | a woman with a green hat and a red scarf shaking hands with a man with a blue hat and a yellow scarf, snowy street | four colours in the right places, two separate hands | [doubt](../../diffusion-samples/compare/hard-scarves-qwen-image-2.1-q4_k_m.jpg): all four colours right; they hold hands, and hers is mostly hidden | | |
+| chair | a white cat under a wooden chair, a black dog lying to the right of the chair, a yellow ball on the seat of the chair, empty room | three things, three places | [fail](../../diffusion-samples/compare/hard-chair-qwen-image-2.1-q4_k_m.jpg): the cat is on the chair, not under it; dog and ball are right | | |
+| apples | seven apples in a row on a white shelf, six red apples and one green apple in the middle | seven, the fourth one green | | | |
+| cartwheel | a gymnast in a tracksuit doing a cartwheel on a beach, full body, side view, arms and legs straight | two arms, two legs, a possible pose | | | |
+| bicycle | a man riding a bicycle, exact side view, both hands on the handlebar, both feet on the pedals, wheels with thin spokes | round wheels, a whole frame, hands and feet in place | | | |
+| friends | six friends laughing around a dinner table, all six faces clearly visible, candles, evening | six people, no melted faces | | | |
 
 - [ ] H1. All eight with Q4_K_M; marks in the table.
 - [ ] H2. Each doubt or fail again with Q8_0, same seed. Right there: the smaller file is the likely cause. Wrong there too: it is probably the model, and a larger file does not help.
-- [ ] H3. Where Q8_0 was right: seed 43 with both files, because one picture can be luck. Then Q5_K_M, to find the smallest file that is right.
+- [ ] H3. Where Q8_0 was right: seed 43 with both files, because one picture can be luck. Then Q5_K_S and after it Q5_K_M, to find the smallest file that is right. (Q5_K_M needs more memory in our code: over a third of it is
+  unpacked.)
+- [ ] H3a. All prompts and the fisherman with Q5_K_S (asked for by the owner).
+- [ ] H3b. Nails and other small detail, **in ordinary pictures: the prompt never asks for them, and should not have to (owner)**. The owner sees nails in the F16 fisherman and hardly in the Q4 one.
+  [Enlarged](../../diffusion-samples/compare/hands-enlarged-qwen-image-2.1.jpg): F16 and Q8_0 by C++ show them faintly, Q4_K_M by C++ a little softer, Q4_K_M by our code hardly at all. The hands are posed differently, so this may
+  be chance, or our code may lose fine detail. To tell: the fisherman and the pianist with Q8_0 and Q5_K_S by our code, and the pianist with Q4_K_M and Q8_0 by C++. Then the fisherman at 1024x1024, because at 512 a nail
+  is about 5 pixels wide.
 - [ ] H4. A second round of prompts, aimed at what failed or felt wrong in the first, and at what the owner names.
 - [ ] H5. Decide: Q4_K_M alone, or a larger file beside it, and which of Q4_K_S, Q5, Q6, Q8_0 and F16 may go. The owner decides what is deleted.
