@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using OpenTail.Stingray.Audio.Rvc;
 using OpenTail.Stingray.Audio.VoxCpm2;
 
@@ -49,10 +48,12 @@ public sealed class VoxCpm2LlmTensorSourceRealWeightsTests : HeavyTestBase
         {
             Assert.NotNull(info);
             var data = llm.GetTensorData(info!.Value);
-            var floats = MemoryMarshal.Cast<byte, float>(data);
-            Assert.All(floats.ToArray(), v => Assert.True(float.IsFinite(v)));
+            var floats = new float[info.Value.ElementCount]; // a Q8_0 matrix is handed out as it lies in the file
+            OpenTail.Stingray.Cpu.Dequantize.ToFloat32(data, floats, info.Value.DType, info.Value.ElementCount);
+            Assert.All(floats, v => Assert.True(float.IsFinite(v)));
         }
 
+        Assert.Equal(DType.Q8_0, llm.FindTensor("blk.0.attn_q.weight")!.Value.DType);
         CheckFinite(llm.FindTensor("output_norm.weight"));
         CheckFinite(llm.FindTensor("blk.0.attn_q.weight"));
         CheckFinite(llm.FindTensor("blk.0.attn_k.weight"));

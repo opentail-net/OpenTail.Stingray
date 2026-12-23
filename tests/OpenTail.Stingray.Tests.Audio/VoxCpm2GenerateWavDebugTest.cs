@@ -77,7 +77,9 @@ public sealed class VoxCpm2GenerateWavDebugTest : HeavyTestBase
         }
 
         var vaeWeights = VoxCpm2AudioVaeDecoderWeights.Load(vaeConfig, name => source.GetTensor($"audiovae_weights/{name}"));
+        sw.Restart();
         var waveform = VoxCpm2AudioVaeDecoder.Decode(vaeConfig, vaeWeights, latentChannelMajor, totalFrames);
+        Console.WriteLine($"[Timing] Decode() = {sw.Elapsed.TotalSeconds:F2}s");
         Assert.True(waveform.Length > 0);
 
         var wavResult = new OpenTail.Stingray.Audio.AudioGenerationResult(waveform, vaeConfig.OutputSampleRate);
