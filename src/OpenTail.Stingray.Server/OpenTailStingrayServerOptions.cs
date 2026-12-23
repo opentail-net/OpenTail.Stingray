@@ -100,10 +100,16 @@ public sealed class OpenTailStingrayServerOptions
     public string? MmprojPath { get; set; }
 
     /// <summary>
-    /// Diffusion checkpoint for <c>POST /v1/images/generations</c> (SDXL family so far), loaded on the first image
+    /// Diffusion checkpoint for <c>POST /v1/images/generations</c> (the families are listed at <c>ServerImageGenerator</c>), loaded on the first image
     /// request and served next to the chat model. Unset: the route answers 501. Also <c>STINGRAY_IMAGE_MODEL</c>.
     /// </summary>
     public string? ImageModelPath { get; set; }
+
+    /// <summary>
+    /// Where pictures are drawn: <c>Vulkan</c>, <c>Cpu</c>, or <c>Auto</c> (default): the graphics card when it has room for the checkpoint and the
+    /// chat model runs on the CPU. The two then do not compete for the same cores. Also <c>STINGRAY_IMAGE_BACKEND</c>.
+    /// </summary>
+    public ServerBackend ImageBackend { get; set; } = ServerBackend.Auto;
 
     /// <summary>
     /// The checkpoint of each speech engine the server loads from a path (its checkpoint variable, see <c>ServerEnvironmentOverrides.TtsVariables</c>; features plan 8.x). Kokoro is not

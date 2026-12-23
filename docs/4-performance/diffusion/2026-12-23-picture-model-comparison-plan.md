@@ -51,11 +51,25 @@ The main README gets the best single picture and a link, nothing more.
 - [ ] 3. Look at every picture and mark it. A broken picture is a bug to look into, not a low mark.
   - [ ] SDXL base again with 40 steps and with guidance 5. The owner, 2026-12-23: "oopen stands out, and slight computer graphics feel to it. Is it possible to get it to do more
     passes?" We draw with 20 steps and guidance 7.5. To see which of the two, if either, takes the artificial look away.
+    - [x] 20 steps, guidance 5: the computer graphics look is gone, it reads as a photograph, and the sign says OPEN, but with a scrawl under it; one hand is in the wrong place and there is no red boat. 622.9 s,
+      memory level at 16 GB (it grew to 28.7 GB before the leak was fixed).
+    - [ ] 40 steps, guidance 5. Queued.
   - [x] SD 1.5 likewise with 40 steps and guidance 5 (the owner's choice, 2026-12-23): 40 steps only sharpen the hat and hands a little; guidance 5 makes the bigger difference.
     The sign still says OPEN REDM and the boat is missing. The owner: "it's the lowest model". No more quality work on it.
 - [ ] 4. Edits, before and after.
 - [ ] 5. Times and memory for the four routes. A model that stable-diffusion.cpp cannot load is written down as that.
 - [ ] 6. Ranking, the owner's order (FLUX.2 Klein first so far, "better fingers", 2026-12-23), the page, the README teaser with Klein's fisherman. Remove or move the old development pictures (`zz_*`, `flux2_*smoke*`) only with the owner's yes.
+
+## OpenTail Approved (owner, 2026-12-23)
+
+**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium.** Not approved: FLUX.1-schnell, SDXL base, SD 1.5. They stay supported; nothing is deleted without the owner's yes.
+The models not judged yet can still join. What follows from it:
+
+- [ ] A1. Speed and memory work goes to the approved four first. FLUX.1 per stage (T5 on the processor) moves to the end of the list.
+- [ ] A2. SD 3.5 Medium in the chat server: `ServerImageGenerator` knows SDXL, Z-Image, FLUX.1 and Klein, not SD 3.5.
+- [ ] A3. SD 3.5 Medium timed at 512x512 on the chip and the processor, with memory.
+- [ ] A5. SD 3.5 with T5: the approved fisherman was drawn without its third prompt reader (T5, 4.9 GB). Draw one with it, look, and choose.
+- [ ] A4. The approved list in the main README and the picture guides, with Klein as the first suggestion for chat.
 
 ## New models, chosen by the owner (2026-12-23)
 

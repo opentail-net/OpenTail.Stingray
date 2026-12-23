@@ -297,6 +297,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_TTS_QWENTTS"] = "stable",
         ["STINGRAY_TTS_QWENTTS_AUX"] = "stable",
         ["STINGRAY_MMPROJ"] = "expert",
+        ["STINGRAY_IMAGE_BACKEND"] = "stable",
         ["STINGRAY_IMAGE_MODEL"] = "stable",
         ["STINGRAY_SPLIT_DECODE"] = "experimental",
         ["STINGRAY_VULKAN_SPLIT_DECODE"] = "experimental",

@@ -30,6 +30,45 @@ public sealed class ServerImageFlux2KleinTests : IDisposable
         Assert.Equal(182L, ServerImageGenerator.FootprintBytes(model));
     }
 
+    [Theory]
+    [InlineData(ServerBackend.Auto, ServerBackend.Auto, 0, ServerBackend.Auto)]    // chat on the CPU: the card is free for pictures
+    [InlineData(ServerBackend.Auto, ServerBackend.Auto, -1, ServerBackend.Cpu)]    // chat on the card: pictures stay off it
+    [InlineData(ServerBackend.Auto, ServerBackend.Vulkan, 20, ServerBackend.Cpu)]
+    [InlineData(ServerBackend.Auto, ServerBackend.Cpu, -1, ServerBackend.Auto)]    // Cpu overrides the layer count
+    [InlineData(ServerBackend.Vulkan, ServerBackend.Auto, -1, ServerBackend.Vulkan)]
+    [InlineData(ServerBackend.Cpu, ServerBackend.Auto, 0, ServerBackend.Cpu)]
+    public void PicturesUseTheCard_UnlessTheChatModelDoes(ServerBackend images, ServerBackend chat, int layers, ServerBackend expected) =>
+        Assert.Equal(expected, ServerImageGenerator.BackendFor(new OpenTailStingrayServerOptions { ImageBackend = images, Backend = chat, NGpuLayers = layers }));
+
+    [Fact]
+    public void ImageBackend_IsReadFromTheEnvironment_AndCudaIsRefusedWithAReason()
+    {
+        var options = new OpenTailStingrayServerOptions();
+        ServerEnvironmentOverrides.Apply(options, name => name == "STINGRAY_IMAGE_BACKEND" ? "cuda" : null);
+        Assert.Equal(ServerBackend.Cuda, options.ImageBackend);
+        using var generator = new ServerImageGenerator(Write(1, "flux-2-klein-4b.safetensors"), options.ImageBackend);
+        Assert.Contains("CUDA", generator.Unsupported());
+    }
+
+    [Fact]
+    public void Sd35_FindsItsFilesInItsSubfolder_AndUsesT5OnlyWhenThere()
+    {
+        string model = Write(100, "sd3.5_medium-Q4_K_M.gguf");
+        using var generator = new ServerImageGenerator(model);
+        Assert.Contains("text_encoder_2/", generator.Unsupported());
+
+        Write(20, "sd35-medium-aux", "text_encoder", "model.fp16.safetensors");
+        Write(30, "sd35-medium-aux", "text_encoder_2", "model.fp16.safetensors");
+        Write(5, "sd35-medium-aux", "vae", "diffusion_pytorch_model.safetensors");
+        Write(1, "clip_tokenizer.json");
+        Assert.Null(generator.Unsupported());
+        Assert.Equal("Stable Diffusion 3.5", generator.FamilyName);
+        Assert.Equal(156L, ServerImageGenerator.FootprintBytes(model));
+
+        Write(50, "t5xxl_fp8_e4m3fn.safetensors");
+        Assert.Equal(206L, ServerImageGenerator.FootprintBytes(model));
+    }
+
     [Fact]
     public void Klein4B_NamesTheMissingFolders()
     {

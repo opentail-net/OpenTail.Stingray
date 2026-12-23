@@ -129,7 +129,20 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
   - [ ] 4.4.6 Editing a picture (needs the vision part of Qwen3-VL and the encoder half of the VAE).
 - [ ] 4.5 STATUS row only after 4.4.4. Performance pass and DRY pass (C4). Then it joins the [picture model comparison](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
 
-### Phase 5: Krea-2 (blocked on access)
+### FLUX.2 Klein 9B (owner: yes, 2026-12-23)
+
+- [ ] 9B.1 Download the Q4_K_M GGUF (5.7 GB) to `F:\_models\diffusion\flux2-klein-9b`; the prompt reader Qwen3-8B is already on `E:`. Running.
+- [ ] 9B.2 The comparison's prompts in stable-diffusion.cpp first. Not clearly better than Klein 4B: stop here.
+- [ ] 9B.3 Our code: a `Klein9B` parameter set from its config, GGUF tensor names, the Qwen3-8B prompt reader, the command line (it refuses "9b" today).
+
+### Phase 5: Krea-2 Turbo (owner: yes, 2026-12-23)
+
+**No longer blocked (2026-12-23).** The gated repository is not needed: a GGUF of Turbo (Q4_K_M, 7.2 GB), its prompt reader Qwen3-VL 4B (2.5 GB) and our Qwen-Image decoder are enough, and
+stable-diffusion.cpp has the model (`krea2.hpp`, MIT) as a reference. From its source: 28 layers, hidden 6144, twelve taps of the prompt reader, 8 steps without guidance. Turbo comes first, so 5.1 to 5.3 below
+apply only if Raw is ever wanted.
+
+- [ ] 5.0.1 The comparison's prompts in stable-diffusion.cpp. Not clearly better than what we have: stop here.
+- [ ] 5.0.2 Our code, stage by stage against the C++ program, then pictures looked at.
 
 **Checked 2026-11-30 (Hub listings, nothing downloaded).** The token is not needed for the Comfy-Org repack: `Comfy-Org/Krea-2` is not gated (bf16 24.5 GB; mxfp8 12.6 GB; int8_convrot 12.6 GB). There is also a third-party GGUF set, `realrebelai/KREA-2_GGUFs` (Q8_0 12.8 GB, Q6_K 9.9 GB), which is not the canonical repo and would need a source check before use. Still blocked, for two reasons: the engine has no Krea-2 code, and the smallest useful file (12.6 GB) does not fit any drive with the 10 GB margin (about 12 GB free on each of G:, H:, I: and J:).
 
@@ -157,6 +170,9 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
   - **Answer 2026-11-30: (a).** Use a smaller variant. The variants exist (section 2), but their schemes are not yet supported, so the next step is a format decision, not a download.
 - **D2 (Krea-2):** accept the Krea 2 licence on Hugging Face and provide access (token). Without this, Phase 5 cannot start.
   - **Answer 2026-11-30:** licence accepted. Anonymous requests still return 401, so a Hugging Face token is needed. No token is configured on this PC yet. Pending.
+  - **Superseded 2026-12-23:** the owner wants Krea-2 **Turbo**, which needs no token (Phase 5).
+- **D4 (more models, 2026-12-23):** from a list of the most downloaded ones, the owner chose FLUX.2 Klein 9B and Krea-2 Turbo and refused Animagine XL 4.0. Z-Image-Turbo's repackage tops the list (18.5 million a month),
+  so it is examined on its own in the [picture model comparison](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
 - **D3 (Qwen-Image-2.1 size):** 31 GB as bf16, or a GGUF variant. Recommendation: GGUF if 0.2 finds one at acceptable quality, otherwise bf16 one component at a time.
   - **Answer 2026-11-30: GGUF if good enough.** Candidates: `unsloth/Qwen-Image-2.1-GGUF` and `unsloth/Qwen-Image-2.1-Turbo-GGUF`. Quality check pending (quant levels and a parity comparison).
 

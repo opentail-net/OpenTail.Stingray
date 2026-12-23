@@ -1086,14 +1086,15 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             return chosen;
         }
 
-        // Prefer discrete GPU, fall back to any compute-capable device
+        // Prefer a discrete GPU, fall back to any other. A software device (llvmpipe) is far slower than our own CPU code, so only an
+        // explicit index selects it.
         VkPhysicalDevice fallback = default;
         foreach (var gpu in devices)
         {
             var props = _vki.vkGetPhysicalDeviceProperties(gpu);
             if (props.deviceType == VkPhysicalDeviceType.DiscreteGpu)
                 return gpu;
-            if (fallback.IsNull && HasComputeQueue(gpu))
+            if (fallback.IsNull && props.deviceType != VkPhysicalDeviceType.Cpu && HasComputeQueue(gpu))
                 fallback = gpu;
         }
         return fallback.IsNull

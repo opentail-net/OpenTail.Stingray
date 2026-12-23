@@ -210,8 +210,8 @@ hoc at each read site rather than in one place.
 | `--seed` | stable | RNG seed (-1 = random, default: -1) |
 | `--steps` | stable | Denoising steps (default: 4 for Z-Image-Turbo, 4 for FLUX schnell, 20 for dev) |
 | `--strength` |  | Strength for img2img generation (0.0 to 1.0, default: 0.75). Higher values add more variation from the initial image. |
-| `--t5-tokenizer` | stable | (FLUX) Path to T5 tokenizer.json |
-| `--t5xxl` | stable | (FLUX) Path to T5-XXL encoder safetensors |
+| `--t5-tokenizer` | stable | (FLUX, SD3/3.5) Path to T5 tokenizer.json |
+| `--t5xxl` | stable | (FLUX, SD3/3.5) Path to T5-XXL encoder safetensors; optional for SD3/3.5 |
 | `--text-encoder` | stable | Path to the LLM-style text encoder GGUF (FLUX.2: Mistral-Small; also used by sd-cli mode) |
 | `--umt5-encoder` | stable | (Wan) Path to the real UMT5-XXL text encoder safetensors (converted from Wan-AI/Wan2.1-T2V-1.3B's models_t5_umt5-xxl-enc-bf16.pth) |
 | `--umt5-tokenizer` | stable | (Wan) Path to the real UMT5 tokenizer.json (Wan-AI/Wan2.1-T2V-1.3B's google/umt5-xxl/tokenizer.json) |

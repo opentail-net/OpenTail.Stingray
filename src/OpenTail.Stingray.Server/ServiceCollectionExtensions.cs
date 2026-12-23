@@ -36,7 +36,10 @@ public static class ServiceCollectionExtensions
         // for any of these services. We never overwrite an existing registration here.
         services.TryAddSingleton<ServerMetrics>();
         services.TryAddSingleton<ServerImageGenerator>(sp =>
-            new ServerImageGenerator(sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value.ImageModelPath));
+        {
+            var options = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
+            return new ServerImageGenerator(options.ImageModelPath, ServerImageGenerator.BackendFor(options));
+        });
         services.TryAddSingleton<ServerObservableMetrics>(sp => new ServerObservableMetrics(sp));
         services.AddHostedService<ServerObservableMetricsStarter>();
         services.TryAddSingleton<SessionRuntimeRelay>(sp => new SessionRuntimeRelay(

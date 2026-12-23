@@ -65,6 +65,7 @@ To integrate text-to-image generation directly into a .NET application, see the 
 
 ## Over HTTP
 
-Set `STINGRAY_IMAGE_MODEL` to a checkpoint (SDXL, SDXL-Turbo, FLUX.1, Z-Image Turbo or FLUX.2 Klein 4B) and the server draws pictures with
+Set `STINGRAY_IMAGE_MODEL` to a checkpoint (FLUX.2 Klein 4B, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1) and the server draws pictures with
 `POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way) or FLUX.2 Klein 4B (the prompt is an instruction, such as "make it night"; `strength` has no effect). Without that setting both routes
-answer `501`. There is no `/v1/images/variations` route. Which model suits what: [Qwen4 guide](../models/qwen4.md).
+answer `501`.
+Pictures are drawn on the graphics card when it has room for the checkpoint and the chat model runs on the CPU; `STINGRAY_IMAGE_BACKEND=cpu` or `vulkan` decides it by hand. There is no `/v1/images/variations` route. Which model suits what: [Qwen4 guide](../models/qwen4.md).

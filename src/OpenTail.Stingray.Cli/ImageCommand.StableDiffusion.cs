@@ -100,6 +100,8 @@ public sealed partial class ImageCommand
             AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{Markup.Escape(gpu.Name)}[/]");
         else
             AnsiConsole.MarkupLine("[dim]Compute:[/]  [yellow]CPU SIMD[/]");
+        if (!File.Exists(s.T5XXLPath) || !File.Exists(s.T5TokenizerPath))
+            AnsiConsole.MarkupLine("[yellow]Note:[/] drawing without the T5 prompt reader; --t5xxl and --t5-tokenizer add it.");
         if (s.UpscalerPath is not null)
             AnsiConsole.MarkupLine($"[dim]Upscaler:[/] {Markup.Escape(s.UpscalerPath)}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");

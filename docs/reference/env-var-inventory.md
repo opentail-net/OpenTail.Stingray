@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **378** names** (removed `STINGRAY_FLUX2_GPU_BATCH_SIZE`: FLUX.2 blocks are now one submission each, so nothing reads it; added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
+**Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contains **379** names** (added `STINGRAY_IMAGE_BACKEND` (stable): where the server draws pictures; removed `STINGRAY_FLUX2_GPU_BATCH_SIZE`: FLUX.2 blocks are now one submission each, so nothing reads it; added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
 
 **Reconciled again 2026-12-19 (Qwen4 GDN sharing) — `KnownEnvironmentVariables.All` now contains **377** names** (added `STINGRAY_Q4E_SHARE_GDN` (expert).)
 
@@ -535,6 +535,7 @@ dynamically composed names.
 |---|---|---|
 | `STINGRAY_MAX_BATCH` | stable | Mirrors `OpenTailStingrayServerOptions.MaxBatchSize`. |
 | `STINGRAY_MMPROJ` | expert | Mirrors `OpenTailStingrayServerOptions.MmprojPath`. |
+| `STINGRAY_IMAGE_BACKEND` | stable | Mirrors `OpenTailStingrayServerOptions.ImageBackend`: where the server draws pictures, `vulkan`, `cpu` or `auto` (default: the graphics card when it has room for the checkpoint and the chat model runs on the CPU). |
 | `STINGRAY_IMAGE_MODEL` | stable | Mirrors `OpenTailStingrayServerOptions.ImageModelPath`: the diffusion checkpoint (SDXL family) `POST /v1/images/generations` runs. |
 
 ## OpenTail.Stingray.Engine, OpenTail.Stingray.Vulkan

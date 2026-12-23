@@ -61,14 +61,8 @@ public static class ServerEnvironmentOverrides
         ApplyLong("STINGRAY_PREFIX_CACHE_MB", _ => true, value => options.PrefixCacheMb = value);
         ApplyLong("STINGRAY_PREFILL_DEQUANT_MB", _ => true, value => options.PrefillDequantCacheMb = value);
 
-        string? backend = environment("STINGRAY_BACKEND");
-        if (!string.IsNullOrWhiteSpace(backend)
-            && Enum.TryParse(backend, ignoreCase: true, out ServerBackend selectedBackend)
-            && Enum.IsDefined(selectedBackend))
-        {
-            options.Backend = selectedBackend;
-            applied.Add("STINGRAY_BACKEND");
-        }
+        ApplyBackend("STINGRAY_BACKEND", value => options.Backend = value);
+        ApplyBackend("STINGRAY_IMAGE_BACKEND", value => options.ImageBackend = value);
 
         // -1 = TierPlanner sizes the GPU/CPU split, 0 = CPU only, positive = pin that many layers.
         ApplyInt("STINGRAY_N_GPU_LAYERS", value => value >= -1, value => options.NGpuLayers = value);
@@ -98,6 +92,10 @@ public static class ServerEnvironmentOverrides
         {
             string? value = environment(name);
             if (!string.IsNullOrWhiteSpace(value)) { set(value); applied.Add(name); }
+        }
+        void ApplyBackend(string name, Action<ServerBackend> set)
+        {
+            if (Enum.TryParse(environment(name), ignoreCase: true, out ServerBackend value) && Enum.IsDefined(value)) { set(value); applied.Add(name); }
         }
         void ApplyInt(string name, Func<int, bool> valid, Action<int> set)
         {

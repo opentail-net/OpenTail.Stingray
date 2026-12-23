@@ -204,17 +204,17 @@ public sealed class OtherEndpointParameterTests
         Assert.Contains("does not exist", await missing.Content.ReadAsStringAsync());
 
         // A family the route does not run names the ones it does.
-        string sd3 = Path.Combine(Path.GetTempPath(), $"sd3_medium-{Guid.NewGuid():N}.gguf");
-        await File.WriteAllBytesAsync(sd3, [0]);
+        string qwenImage = Path.Combine(Path.GetTempPath(), $"qwen-image-{Guid.NewGuid():N}.gguf");
+        await File.WriteAllBytesAsync(qwenImage, [0]);
         try
         {
-            var (client2, factory2) = ImageHost(sd3);
+            var (client2, factory2) = ImageHost(qwenImage);
             using var _f2 = factory2; using var _c2 = client2;
             var other = await client2.PostAsJsonAsync("/v1/images/generations", new { prompt = "a red bicycle", size = "512x512" });
             Assert.Equal(HttpStatusCode.NotImplemented, other.StatusCode);
             Assert.Contains("FLUX.1", await other.Content.ReadAsStringAsync());
         }
-        finally { File.Delete(sd3); }
+        finally { File.Delete(qwenImage); }
 
         // A FLUX.1 checkpoint without its companion files says which are missing.
         string dir = Path.Combine(Path.GetTempPath(), $"flux-{Guid.NewGuid():N}");

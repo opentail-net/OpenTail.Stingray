@@ -6,6 +6,20 @@ with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [st
 **In progress, started 2026-12-23.** So far there are seven models, two prompts and three edits. Still to come: four more models, the missing times, and a ranking. What will be measured and how is in the
 [plan](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
 
+## OpenTail Approved
+
+The models the project's owner recommends, chosen from the pictures below (2026-12-23).
+
+| | Good for | Time on the chip, 512x512 | Peak memory |
+|---|---|---|---|
+| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 67.2 s (one run, busy disks) | 10 GB |
+| ✅ **Z-Image-Turbo** | Nearly the same quality with the least memory | 63.7, 67.2 s | 6 GB |
+| ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 26.8, 28.7 s | 14 GB |
+| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | not timed at this size yet | - |
+
+FLUX.1-schnell, SDXL base 1.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. Qwen-Image 2.1 Turbo, FLUX.2 Klein 9B, Krea-2 Turbo, FLUX.1-dev and
+RealVisXL 5.0 have not been judged yet.
+
 ## A face, hands, writing and a place for everything
 
 "an old fisherman with a white beard holding a wooden sign that says OPEN, a red boat behind him, harbour, morning light", seed 42, 512x512, first try.
@@ -15,7 +29,7 @@ with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [st
 | ![Fisherman by FLUX.1-schnell](compare/fisherman-flux1-schnell.jpg) | ![Fisherman by Z-Image](compare/fisherman-z-image.jpg) |
 | **SDXL-Turbo, 4 steps, 27.1 s** | **Stable Diffusion 1.5, 20 steps, 77.1 s** |
 | ![Fisherman by SDXL-Turbo](compare/fisherman-sdxl-turbo.jpg) | ![Fisherman by SD 1.5](compare/fisherman-sd15.jpg) |
-| **FLUX.2 Klein 4B, 4 steps, not timed yet** | **Stable Diffusion 3.5 Medium, 20 steps, not timed yet** |
+| **FLUX.2 Klein 4B, 4 steps, 67.2 s (busy disks)** | **Stable Diffusion 3.5 Medium, 20 steps, not timed yet** |
 | ![Fisherman by FLUX.2 Klein](compare/fisherman-flux2-klein.jpg) | ![Fisherman by SD 3.5 Medium](compare/fisherman-sd35-medium.jpg) |
 | **SDXL base 1.0, 20 steps, 1024x1024, not timed yet** | |
 | ![Fisherman by SDXL base](compare/fisherman-sdxl-base.jpg) | |
