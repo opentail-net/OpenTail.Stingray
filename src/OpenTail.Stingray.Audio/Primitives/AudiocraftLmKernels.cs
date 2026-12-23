@@ -205,9 +205,7 @@ internal static class AudiocraftLmKernels
             for (int j = 0; j < histLen; j++)
             {
                 var kj = cache.SelfK[layerIndex][j];
-                float dot = 0f;
-                for (int d = 0; d < headDim; d++) dot += q[qOff + d] * kj[off + d];
-                scores[j] = dot * scale;
+                scores[j] = TensorPrimitives.Dot<float>(q.AsSpan(qOff, headDim), kj.AsSpan(off, headDim)) * scale;
             }
             DenseKernels.SoftmaxInPlace(scores); // max-subtracted (TensorPrimitives.SoftMax can overflow to NaN)
 
@@ -216,7 +214,7 @@ internal static class AudiocraftLmKernels
             {
                 float s = scores[j];
                 var vj = cache.SelfV[layerIndex][j];
-                for (int d = 0; d < headDim; d++) ctxSpan[d] += s * vj[off + d];
+                TensorPrimitives.MultiplyAdd(vj.AsSpan(off, headDim), s, ctxSpan, ctxSpan);
             }
         });
 
@@ -247,10 +245,7 @@ internal static class AudiocraftLmKernels
             var scores = new float[crossLen];
             for (int j = 0; j < crossLen; j++)
             {
-                float dot = 0f;
-                int kBase = j * hidden + off;
-                for (int d = 0; d < headDim; d++) dot += q[qOff + d] * crossK[kBase + d];
-                scores[j] = dot * scale;
+                scores[j] = TensorPrimitives.Dot<float>(q.AsSpan(qOff, headDim), crossK.AsSpan(j * hidden + off, headDim)) * scale;
             }
             DenseKernels.SoftmaxInPlace(scores); // max-subtracted (TensorPrimitives.SoftMax can overflow to NaN)
 
@@ -259,7 +254,7 @@ internal static class AudiocraftLmKernels
             {
                 float s = scores[j];
                 int vBase = j * hidden + off;
-                for (int d = 0; d < headDim; d++) ctxSpan[d] += s * crossV[vBase + d];
+                TensorPrimitives.MultiplyAdd(crossV.AsSpan(vBase, headDim), s, ctxSpan, ctxSpan);
             }
         });
 

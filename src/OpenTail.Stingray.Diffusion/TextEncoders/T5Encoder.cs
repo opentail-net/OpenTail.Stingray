@@ -33,6 +33,7 @@ public sealed class T5Encoder : IDisposable
     private const int MaxRelPos   = 128;
 
     private readonly IWeightLoader _st;
+    private readonly QuantizedWeightCache _products;
     private readonly bool _ownsLoader;
     private float[]? _relPosBias; // lazy cached
 
@@ -55,12 +56,14 @@ public sealed class T5Encoder : IDisposable
     {
         _st = SafetensorsLoader.Open(path);
         _ownsLoader = true;
+        _products = new QuantizedWeightCache(_st, budgetBytes: 0);
     }
 
     private T5Encoder(IWeightLoader loader, bool ownsLoader)
     {
         _st = loader;
         _ownsLoader = ownsLoader;
+        _products = new QuantizedWeightCache(_st, budgetBytes: 0);
     }
 
     /// <summary>Wraps an already-open loader (e.g. <see cref="SafetensorsLoader.OpenDirectory"/> for
@@ -198,7 +201,7 @@ public sealed class T5Encoder : IDisposable
     public float[] Encode(int[] tokens, int validLen)
     {
         int seq = tokens.Length;
-        var tokEmb = Wt("shared.weight");
+        var tokEmb = _st.ReadF32("shared.weight");
 
         var x = new float[seq * Dim];
         for (int t = 0; t < seq; t++)
@@ -270,77 +273,37 @@ public sealed class T5Encoder : IDisposable
         return x;
     }
 
+    /// <summary>A product with a weight matrix read from the file for this one use: a prompt goes through each matrix once, and full-size copies
+    /// of all of them would take 19 GB.</summary>
+    private float[] Linear(string weight, float[] x, int seq, int inDim, int outDim) => _products.Linear(weight, x, default, seq, inDim, outDim, allowQ8: false);
+
     private float[] SelfAttention(float[] x, float[] relBias, int seq, string p, int blockIdx)
     {
-        var qW = Wt($"{p}.q.weight");
-        var kW = Wt($"{p}.k.weight");
-        var vW = Wt($"{p}.v.weight");
-        var oW = Wt($"{p}.o.weight");
 
-        var q = DiffusionOps.Linear(x, qW, null, seq, Dim, Dim);
-        var k = DiffusionOps.Linear(x, kW, null, seq, Dim, Dim);
-        var v = DiffusionOps.Linear(x, vW, null, seq, Dim, Dim);
+        var q = Linear($"{p}.q.weight", x, seq, Dim, Dim);
+        var k = Linear($"{p}.k.weight", x, seq, Dim, Dim);
+        var v = Linear($"{p}.v.weight", x, seq, Dim, Dim);
 
         var attnOut = new float[seq * Dim];
+        PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, scale: 1f, parallel: DiffusionParallel.Options(),
+            edit: (h, i, scores) => TensorPrimitives.Add(scores, relBias.AsSpan((h * seq + i) * seq, seq), scores));
 
-        DiffusionParallel.For(0, Heads, h =>
-        {
-            var scoresArr = ArrayPool<float>.Shared.Rent(seq * seq);
-            var scores = scoresArr.AsSpan(0, seq * seq);
-            try
-            {
-                for (int i = 0; i < seq; i++)
-                {
-                    int qOff = i * Dim + h * HeadDim;
-                    var qSpan = q.AsSpan(qOff, HeadDim);
-                    int relRowOff = (h * seq + i) * seq;
-
-                    for (int j = 0; j < seq; j++)
-                    {
-                        int kOff = j * Dim + h * HeadDim;
-                        float dot = TensorPrimitives.Dot(qSpan, k.AsSpan(kOff, HeadDim));
-                        scores[i * seq + j] = dot + relBias[relRowOff + j];
-                    }
-                }
-                DiffusionOps.Softmax(scores, seq);
-
-                for (int i = 0; i < seq; i++)
-                {
-                    int outOff = i * Dim + h * HeadDim;
-                    for (int j = 0; j < seq; j++)
-                    {
-                        float w = scores[i * seq + j];
-                        int vOff = j * Dim + h * HeadDim;
-                        for (int d = 0; d < HeadDim; d++)
-                            attnOut[outOff + d] += w * v[vOff + d];
-                    }
-                }
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(scoresArr);
-            }
-        });
-
-        return DiffusionOps.Linear(attnOut, oW, null, seq, Dim, Dim);
+        return Linear($"{p}.o.weight", attnOut, seq, Dim, Dim);
     }
 
     private float[] FeedForward(float[] x, int seq, string p)
     {
         // Flan-T5 gated SiLU FFN: h = silu(wi_0 * x) * (wi_1 * x); out = wo * h
-        var wi0W = Wt($"{p}.wi_0.weight");  // [FfDim, Dim]
-        var wi1W = Wt($"{p}.wi_1.weight");  // [FfDim, Dim]
-        var woW  = Wt($"{p}.wo.weight");    // [Dim, FfDim]
 
-        var gate = DiffusionOps.Linear(x, wi0W, null, seq, Dim, FfDim);
-        var val  = DiffusionOps.Linear(x, wi1W, null, seq, Dim, FfDim);
+        var gate = Linear($"{p}.wi_0.weight", x, seq, Dim, FfDim);
+        var val  = Linear($"{p}.wi_1.weight", x, seq, Dim, FfDim);
 
         // h = gelu_new(gate) * val -- real T5v1.1/UMT5 "gated-gelu" FFN (verified against the
         // real google/t5-v1_1-xxl and google/umt5-xxl configs: dense_act_fn="gelu_new").
         DiffusionOps.GeluInPlace(gate);
         TensorPrimitives.Multiply(gate, val, gate);
 
-        return DiffusionOps.Linear(gate, woW, null, seq, FfDim, Dim);
+        return Linear($"{p}.wo.weight", gate, seq, FfDim, Dim);
     }
 
     /// <summary>Compute T5 relative position bias for a sequence length, with padding keys masked

@@ -758,6 +758,8 @@ Time-to-first-audio is the latency from prompt ingestion to the first playable c
 
 | Model | Scenario | Backend | C# wall | C# RTF | C++ wall | C++ RTF | Ratio | Performance Check |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| Whisper encoder with the cross-attention preparation, tiny / base / small / medium / large-v3 | one 30 s window, 16 threads | CPU | **200 / 279 / 937 / 2,737 / 6,023 ms** (one run each) | - | whisper.cpp `-t 16`, encode time, best of 2 runs: 205 / 387 / 1,355 / 4,286 / 8,600 ms | - | **1.0 / 1.4 / 1.4 / 1.6 / 1.4x** | 2026-12-23 |
+| Whisper decoder, one word, same models | after the prompt | CPU | 8.4 / 4.7 / 11.4 / 32.2 / 62.5 ms (3 to 8 words each, so rough) | - | 2.8 / 4.0 / 27 / 31 / 60 ms | - | 0.3 / 0.9 / 2.4 / 1.0 / 1.0x | 2026-12-23 |
 | Whisper Tiny (39M) | 14.1 s audio | CPU | 1.36 s (mean of 3) | 0.097x | 0.630 s (mean of 3) | 0.045x | **0.46x** | 2026-09-13 |
 | Whisper Base (39M) | 14.1 s audio | CPU | 0.84 s | 0.070x | 0.82 s | 0.058x | **0.83x** | 2026-09-09 |
 | Whisper Small (244M) | 14.1 s audio | CPU | 2.42 s | 0.202x | 2.36 s | 0.168x | **0.83x** | 2026-09-09 |
@@ -773,10 +775,12 @@ Time-to-first-audio is the latency from prompt ingestion to the first playable c
 | Nemotron 3.5 ASR Streaming 0.6B, after Horizontal Pass A | real audio clip, single run | CPU | **7.440 s** | - | - (see LOG: C++ attempt blocked, GGUF tensor-name mismatch) | - | - | 2026-09-12 |
 | NVIDIA Parakeet-CTC 0.6B (q4_k), NativeAOT, after memory pass | LibriSpeech 6930-75918-0001, 14.2 s | CPU | **1.04 s** (mean of 3), peak RAM 1.05 GB | **0.073x** | 1.14 s (CrispASR, 0.60 GB) | 0.080x | **1.10x** | 2026-09-27 |
 | NVIDIA Parakeet-TDT 0.6B v2 (q4_k), NativeAOT, after memory pass | same clip | CPU | **1.43 s** (mean of 3), peak RAM 1.12 GB | **0.100x** | 1.66 s (CrispASR, 0.65 GB) | 0.117x | **1.16x** | 2026-09-27 |
+| Speech encoders, old build against new (best of 2 to 5 passes per run, runs in turn) | 14.2 s of sound, encoder only | CPU | Parakeet-CTC **580 ms**, Parakeet v3 **573 ms**, Nemotron layers **928 ms** (first stage 33 ms), RVC's HuBERT 650 ms, OmniVoice's HuBERT 1,033 ms, Chatterbox S3Gen encoder 297 ms, one FunASR block 10 ms | - | Old build: 1,081; 1,219; 8,010 (534); 1,927; 2,274; 596; 87 ms | - | 1.9 to 16x | 2026-12-23 |
 | FunASR-Nano (Paraformer-based, `paraformer-q8.gguf`), after Horizontal Pass A | synthetic-tone input, 99 tokens (timing only; output is not meaningful on this input) | CPU | **11.953 s** (single run) | - | - | - | - | 2026-09-12 |
 | SenseVoice (ONNX) | ~3.5 s LibriSpeech clip | CPU | 2229 ms (single run) | ~0.64x | - | - | - | 2026-09-11 |
 | FunASR Paraformer (ONNX path) | real Mandarin speech clip | CPU | 2171 ms (single run) | - | - | - | - | 2026-09-11 |
 
+> The whole-file Whisper rows of September predate the packed products of 2026-12-22 and are not re-measured.
 > RTF < 1.0x = faster than real time. Whisper Base runs at 14.3x real time on CPU, Small at 5.0x, Medium at 1.79x and Large-v3 at 1.06x. Voxtral-Mini-4B takes about 1.2 times as long as its C++ reference (2026-10-02); its transcripts are correct.
 > Harness: `scripts/bench-audio.ps1`, `WhisperFullPipelinePerfBenchTests.cs`.
 
@@ -836,7 +840,9 @@ The first step or call also reads the weights (about 3 s extra for SDXL-Turbo, 7
 |---|---|---|---:|---|---|
 | Z-Image-Turbo (S3-DiT + Qwen3-4B) | 256², 4 steps, seed 42, Q4_0 DiT | CPU | 87.8-97.8 s (2 runs) | 2026-09-24 | Q8 activations on the DiT matmul, im2col+GEMM Conv2D. Latent std 1.45, clean apple |
 | Z-Image-Turbo | 256², 4 steps, seed 42, Q4_0 DiT | CPU, shared packed product | **32.2, 33.2 s** (old build in turn: 148.2, 138.5 s) | 2026-12-23 | `stingray image`, with loading. The CPU path used to go around the shared linear layer. Mean difference 0.77 of 255: the 8-bit rounding of the inputs is gone |
+| Z-Image-Turbo Q4_0, against stable-diffusion.cpp | 256², 4 steps, seed 42, same files and prompt | CPU | **32.7, 33.4 s** | 2026-12-23 | With loading, runs in turn. stable-diffusion.cpp on the CPU (`-t 8`): 69.9, 59.4 s. On this PC's integrated graphics it wins: 18.3, 18.2 s against our 72.0, 78.9 s |
 | FLUX.2 Klein 4B, picture edit | 512², 4 steps, seed 42 | CPU | **176.8 s** | 2026-12-23 | One run each, with loading, same instruction and picture. stable-diffusion.cpp: 428 s on the CPU (8 threads, its default), 182 s on the iGPU |
+| FLUX.2 Klein 4B, text encoder, one prompt | 512 positions, BF16 file | CPU | **5.8 s** (first prompt 6.9 s), peak memory **0.8 GB** | 2026-12-23 | Was 11.2 s (first 27.4 s) and 11.4 GB: it ran 36 layers of which 27 are used, unpacked every weight for each prompt and kept the word table at full size. Output differs by 8e-6 (rms) |
 | Z-Image-Turbo | 256², 4 steps | Vulkan iGPU, GPU-resident | 52.8-57.6 s (53.5 / 52.8 / 57.6) | 2026-09-24 | GPU-resident block chain. Latent std 1.4475, clean apple |
 | Z-Image-Turbo | 256², 4 steps, seed 42, real Q4_0 DiT | Vulkan iGPU, GPU-resident | **63.9 s** generate (test 67.3 s), one run | 2026-11-29 | End-to-end test `ZImagePipeline_Gpu_256x256_4Steps_RealApple`, 1 of 1 pass. Latent std 1.4475, same as the 2026-09-24 run, so the output matches it. Slower than that run (52.8-57.6 s); cause not checked |
 | Z-Image-Turbo | 256², 4 steps, seed 42, real Q4_0 DiT | CPU | **131.1 s** generate (test 132.6 s), one run | 2026-11-29 | End-to-end test `ZImagePipeline_Cpu_256x256_4Steps_RealApple`, 1 of 1 pass. Image checked by eye: coherent apple. Slower than the 2026-09-24 CPU run (87.8-97.8 s), as the GPU run was today (63.9 s against 52.8-57.6 s). Cause not checked |
@@ -1239,7 +1245,7 @@ This section reads across the ratio tables above; it does not replace them.
 
 **Where we are genuinely strong**
 - **Dense 7–12B models reach prefill parity** on CPU: Gemma-4-12B (1.02x), Qwen3-8B (1.02x), Mistral-7B-Instruct-v0.3 (1.00x), Ministral-8B (0.99x).
-- **Whisper family (0.83–0.95x across all four sizes)** and the **Qwen3 Forced Aligner (1.01x)** are the most consistently near-parity subsystem.
+- **Whisper family (0.83–0.95x across all four sizes in September; since 2026-12-23 its encoder is 1.0 to 1.6 times as fast as whisper.cpp's)** and the **Qwen3 Forced Aligner (1.01x)** are the most consistently near-parity subsystem.
 - **Short-context decode is close to parity** on most dense LLMs (SmolLM2-1.7B 0.88–0.89x), so the bandwidth-bound decode path is sound.
 - **Audio diffusion GPU residency (2026-09-18):** Stable Audio 3 Small in 27.12 s (4.0 s audio, 16 steps) and ACE-Step Turbo in 28.92 s on the Vulkan iGPU, down from several minutes on CPU.
 - **FLUX.2 double-block loop** on CPU (17.09 s) beats the PyTorch CPU reference (22.23 s) on identical hardware (1.30x).

@@ -41,6 +41,7 @@ public sealed class UMT5Encoder : IDisposable
     private const int MaxRelPos     = 128;
 
     private readonly IWeightLoader _st;
+    private readonly QuantizedWeightCache _products;
     private readonly bool _ownsLoader;
 
     private UMT5GpuWeights? _gpuWeights;
@@ -101,12 +102,14 @@ public sealed class UMT5Encoder : IDisposable
     {
         _st = SafetensorsLoader.Open(path);
         _ownsLoader = true;
+        _products = new QuantizedWeightCache(_st, budgetBytes: 0);
     }
 
     public UMT5Encoder(IWeightLoader loader, bool ownsLoader = false)
     {
         _st = loader;
         _ownsLoader = ownsLoader;
+        _products = new QuantizedWeightCache(_st, budgetBytes: 0);
     }
 
     public static UMT5Encoder FromLoader(IWeightLoader loader) => new(loader, ownsLoader: false);
@@ -359,63 +362,34 @@ public sealed class UMT5Encoder : IDisposable
         return x;
     }
 
+    /// <summary>A product with a weight matrix read from the file for this one use: a prompt goes through each matrix once, and full-size copies
+    /// of all of them would take 22 GB.</summary>
+    private float[] Linear(string weight, float[] x, int seq, int inDim, int outDim) => _products.Linear(weight, x, default, seq, inDim, outDim, allowQ8: false);
+
     private float[] SelfAttention(float[] x, float[] relBias, int seq, string p)
     {
-        var qW = Wt($"{p}.q.weight");
-        var kW = Wt($"{p}.k.weight");
-        var vW = Wt($"{p}.v.weight");
-        var oW = Wt($"{p}.o.weight");
 
-        var q = DiffusionOps.Linear(x, qW, null, seq, Dim, Dim);
-        var k = DiffusionOps.Linear(x, kW, null, seq, Dim, Dim);
-        var v = DiffusionOps.Linear(x, vW, null, seq, Dim, Dim);
+        var q = Linear($"{p}.q.weight", x, seq, Dim, Dim);
+        var k = Linear($"{p}.k.weight", x, seq, Dim, Dim);
+        var v = Linear($"{p}.v.weight", x, seq, Dim, Dim);
 
         var attnOut = new float[seq * Dim];
+        PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, scale: 1f, parallel: DiffusionParallel.Options(),
+            edit: (h, i, scores) => TensorPrimitives.Add(scores, relBias.AsSpan((h * seq + i) * seq, seq), scores));
 
-        for (int h = 0; h < Heads; h++)
-        {
-            var scores = new float[seq * seq];
-            for (int i = 0; i < seq; i++)
-            {
-                for (int j = 0; j < seq; j++)
-                {
-                    float dot = 0f;
-                    int qOff = i * Dim + h * HeadDim;
-                    int kOff = j * Dim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) dot += q[qOff + d] * k[kOff + d];
-                    scores[i * seq + j] = dot + relBias[(h * seq + i) * seq + j];
-                }
-            }
-            DiffusionOps.Softmax(scores, seq);
-
-            for (int i = 0; i < seq; i++)
-            {
-                int outOff = i * Dim + h * HeadDim;
-                for (int j = 0; j < seq; j++)
-                {
-                    float w = scores[i * seq + j];
-                    int vOff = j * Dim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) attnOut[outOff + d] += w * v[vOff + d];
-                }
-            }
-        }
-
-        return DiffusionOps.Linear(attnOut, oW, null, seq, Dim, Dim);
+        return Linear($"{p}.o.weight", attnOut, seq, Dim, Dim);
     }
 
     private float[] FeedForward(float[] x, int seq, string p)
     {
-        var gateW = Wt($"{p}.gate.0.weight");
-        var fc1W  = Wt($"{p}.fc1.weight");
-        var fc2W  = Wt($"{p}.fc2.weight");
 
-        var gate = DiffusionOps.Linear(x, gateW, null, seq, Dim, FfDim);
-        var val  = DiffusionOps.Linear(x, fc1W, null, seq, Dim, FfDim);
+        var gate = Linear($"{p}.gate.0.weight", x, seq, Dim, FfDim);
+        var val  = Linear($"{p}.fc1.weight", x, seq, Dim, FfDim);
 
-        for (int i = 0; i < gate.Length; i++)
-            gate[i] = DiffusionOps.Gelu(gate[i]) * val[i];
+        DiffusionOps.GeluInPlace(gate);
+        TensorPrimitives.Multiply(gate, val, gate);
 
-        return DiffusionOps.Linear(gate, fc2W, null, seq, FfDim, Dim);
+        return Linear($"{p}.fc2.weight", gate, seq, FfDim, Dim);
     }
 
     private static float[] ComputeRelPosBias(float[] biasWeight, int seq, int nHeads)

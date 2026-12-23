@@ -82,13 +82,12 @@ public sealed class OpenClipGEncoder : IDisposable
                 x[xOff + d] = tokEmb[tokOff + d] + posEmb[posOff + d];
         }
 
-        var mask = BuildCausalMask(seq);
         float[]? penultimateState = null;
 
         // 32 encoder layers
         for (int i = 0; i < Layers; i++)
         {
-            x = _isOpenClipFormat ? OpenClipLayer(x, mask, seq, i) : HuggingFaceLayer(x, mask, seq, i);
+            x = _isOpenClipFormat ? OpenClipLayer(x, seq, i) : HuggingFaceLayer(x, seq, i);
             if (i == Layers - 2) // Layer 30 (penultimate)
             {
                 penultimateState = (float[])x.Clone();
@@ -169,7 +168,7 @@ public sealed class OpenClipGEncoder : IDisposable
         (1241, 542, 0.04f, -0.126f), (1141, 654, 0.147f, -0.017f), (1274, 716, 0.159f, 0.002f), (897, 668, 0.069f, -0.086f),
     ];
 
-    private float[] OpenClipLayer(float[] x, float[] mask, int seq, int layerIdx)
+    private float[] OpenClipLayer(float[] x, int seq, int layerIdx)
     {
         string p = $"{_prefix}transformer.resblocks.{layerIdx}";
 
@@ -197,38 +196,9 @@ public sealed class OpenClipGEncoder : IDisposable
             Array.Copy(qkv, tOff + 2 * Dim, v, t * Dim, Dim);
         }
 
-        float scale = 1f / MathF.Sqrt(HeadDim);
+        // CLIP's text model is causal, like GPT.
         var attnOut = new float[seq * Dim];
-
-        DiffusionParallel.For(0, Heads, h =>
-        {
-            int hOff = h * HeadDim;
-            var scores = new float[seq];
-
-            for (int qi = 0; qi < seq; qi++)
-            {
-                int qBase = qi * Dim + hOff;
-                for (int kj = 0; kj < seq; kj++)
-                {
-                    int kBase = kj * Dim + hOff;
-                    float dot = 0f;
-                    for (int d = 0; d < HeadDim; d++)
-                        dot += q[qBase + d] * k[kBase + d];
-                    scores[kj] = dot * scale + mask[qi * seq + kj];
-                }
-
-                DiffusionOps.Softmax(scores, 0, seq);
-
-                int outBase = qi * Dim + hOff;
-                for (int d = 0; d < HeadDim; d++)
-                {
-                    float sum = 0f;
-                    for (int kj = 0; kj < seq; kj++)
-                        sum += scores[kj] * v[kj * Dim + hOff + d];
-                    attnOut[outBase + d] = sum;
-                }
-            }
-        });
+        PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
 
         var attnProj = DiffusionOps.Linear(attnOut, outProjW, outProjB, seq, Dim, Dim);
         for (int i = 0; i < x.Length; i++) x[i] += attnProj[i];
@@ -253,7 +223,7 @@ public sealed class OpenClipGEncoder : IDisposable
         return x;
     }
 
-    private float[] HuggingFaceLayer(float[] x, float[] mask, int seq, int layerIdx)
+    private float[] HuggingFaceLayer(float[] x, int seq, int layerIdx)
     {
         string p = $"{_prefix}encoder.layers.{layerIdx}";
 
@@ -275,38 +245,9 @@ public sealed class OpenClipGEncoder : IDisposable
         var k = DiffusionOps.Linear(xNorm, kW, kB, seq, Dim, Dim);
         var v = DiffusionOps.Linear(xNorm, vW, vB, seq, Dim, Dim);
 
-        float scale = 1f / MathF.Sqrt(HeadDim);
+        // CLIP's text model is causal, like GPT.
         var attnOut = new float[seq * Dim];
-
-        DiffusionParallel.For(0, Heads, h =>
-        {
-            int hOff = h * HeadDim;
-            var scores = new float[seq];
-
-            for (int qi = 0; qi < seq; qi++)
-            {
-                int qBase = qi * Dim + hOff;
-                for (int kj = 0; kj < seq; kj++)
-                {
-                    int kBase = kj * Dim + hOff;
-                    float dot = 0f;
-                    for (int d = 0; d < HeadDim; d++)
-                        dot += q[qBase + d] * k[kBase + d];
-                    scores[kj] = dot * scale + mask[qi * seq + kj];
-                }
-
-                DiffusionOps.Softmax(scores, 0, seq);
-
-                int outBase = qi * Dim + hOff;
-                for (int d = 0; d < HeadDim; d++)
-                {
-                    float sum = 0f;
-                    for (int kj = 0; kj < seq; kj++)
-                        sum += scores[kj] * v[kj * Dim + hOff + d];
-                    attnOut[outBase + d] = sum;
-                }
-            }
-        });
+        PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
 
         var attnProj = DiffusionOps.Linear(attnOut, oW, oB, seq, Dim, Dim);
         for (int i = 0; i < x.Length; i++) x[i] += attnProj[i];
@@ -328,15 +269,6 @@ public sealed class OpenClipGEncoder : IDisposable
         for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
 
         return x;
-    }
-
-    private static float[] BuildCausalMask(int seq)
-    {
-        var mask = new float[seq * seq];
-        for (int i = 0; i < seq; i++)
-        for (int j = 0; j < seq; j++)
-            mask[i * seq + j] = j > i ? float.NegativeInfinity : 0f;
-        return mask;
     }
 
     public void Dispose() => _st.Dispose();

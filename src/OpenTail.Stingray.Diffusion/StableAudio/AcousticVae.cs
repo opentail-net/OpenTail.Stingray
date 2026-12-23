@@ -400,36 +400,8 @@ public sealed class AcousticVae : IDisposable
 
     private static float[] DotProductAttention(float[] q, float[] k, float[] v, int seq)
     {
-        float scale = 1f / MathF.Sqrt(HeadDim);
         var outp = new float[seq * EmbedDim];
-        for (int h = 0; h < NumHeads; h++)
-        {
-            var scores = new float[seq * seq];
-            for (int i = 0; i < seq; i++)
-            {
-                int qOff = i * EmbedDim + h * HeadDim;
-                for (int j = 0; j < seq; j++)
-                {
-                    int kOff = j * EmbedDim + h * HeadDim;
-                    float dot = 0f;
-                    for (int d = 0; d < HeadDim; d++) dot += q[qOff + d] * k[kOff + d];
-                    scores[i * seq + j] = dot * scale;
-                }
-            }
-            DiffusionOps.Softmax(scores, seq);
-
-            for (int i = 0; i < seq; i++)
-            {
-                int outOff = i * EmbedDim + h * HeadDim;
-                for (int j = 0; j < seq; j++)
-                {
-                    float w = scores[i * seq + j];
-                    if (w == 0f) continue;
-                    int vOff = j * EmbedDim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) outp[outOff + d] += w * v[vOff + d];
-                }
-            }
-        }
+        PackedAttention.Run(q, k, v, outp, seq, seq, NumHeads, HeadDim, parallel: DiffusionParallel.Options());
         return outp;
     }
 

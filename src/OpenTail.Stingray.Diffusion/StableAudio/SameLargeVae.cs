@@ -383,40 +383,9 @@ private const int SinusoidalBlocks = 8; // decoder-only real `sinusoidal_blocks:
     /// convention) -- same shape as this project's `AceStepDiT` sliding-window attention.</summary>
     private static float[] BandedDotProductAttention(float[] q, float[] k, float[] v, int seq)
     {
-        float scale = 1f / MathF.Sqrt(HeadDim);
         var outp = new float[seq * EmbedDim];
-        int window = SlidingWindowEachSide;
-
-        // Heads are independent and write disjoint slices of outp: parallel over heads, same
-        // arithmetic per element (bit-identical to the sequential loop).
-        DiffusionParallel.For(0, NumHeads, h =>
-        {
-            var scoreBuf = new float[2 * window + 1];
-            for (int i = 0; i < seq; i++)
-            {
-                int jStart = Math.Max(0, i - window);
-                int jEnd = Math.Min(seq, i + window + 1);
-                var scores = scoreBuf.AsSpan(0, jEnd - jStart);
-                int qOff = i * EmbedDim + h * HeadDim;
-                for (int j = jStart; j < jEnd; j++)
-                {
-                    int kOff = j * EmbedDim + h * HeadDim;
-                    float dot = 0f;
-                    for (int d = 0; d < HeadDim; d++) dot += q[qOff + d] * k[kOff + d];
-                    scores[j - jStart] = dot * scale;
-                }
-                DiffusionOps.Softmax(scores, scores.Length);
-
-                int outOff = i * EmbedDim + h * HeadDim;
-                for (int j = jStart; j < jEnd; j++)
-                {
-                    float w = scores[j - jStart];
-                    if (w == 0f) continue;
-                    int vOff = j * EmbedDim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) outp[outOff + d] += w * v[vOff + d];
-                }
-            }
-        });
+        PackedAttention.Run(q, k, v, outp, seq, seq, NumHeads, HeadDim, parallel: DiffusionParallel.Options(),
+            range: i => (Math.Max(0, i - SlidingWindowEachSide), Math.Min(seq, i + SlidingWindowEachSide + 1)));
         return outp;
     }
 

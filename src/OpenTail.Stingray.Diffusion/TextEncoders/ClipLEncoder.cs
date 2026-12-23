@@ -93,16 +93,13 @@ public sealed class ClipLEncoder : IDisposable
                 x[xOff + d] = tokEmb[tokOff + d] + posEmb[posOff + d];
         }
 
-        // Build causal mask (CLIP uses causal masking like GPT)
-        var mask = BuildCausalMask(seq);
-
         // 12 encoder layers -- capture the PENULTIMATE state (after layer Layers-2, i.e. skipping
         // only the final layer and the final LayerNorm) the same way OpenClipGEncoder already does,
         // matching the real reference's `hidden_states[-2]` convention.
         float[]? penultimateState = null;
         for (int i = 0; i < Layers; i++)
         {
-            x = EncoderLayer(x, mask, seq, i);
+            x = EncoderLayer(x, seq, i);
             if (i == Layers - 2)
                 penultimateState = (float[])x.Clone();
         }
@@ -139,7 +136,7 @@ public sealed class ClipLEncoder : IDisposable
         return (x, penultimateState ?? x, pooled);
     }
 
-    private float[] EncoderLayer(float[] x, float[] mask, int seq, int layerIdx)
+    private float[] EncoderLayer(float[] x, int seq, int layerIdx)
     {
         string p = $"text_model.encoder.layers.{layerIdx}";
 
@@ -149,7 +146,7 @@ public sealed class ClipLEncoder : IDisposable
         var xNorm = x.ToArray();
         DiffusionOps.LayerNorm(xNorm, lnW1, lnB1, Dim);
 
-        var attn = SelfAttention(xNorm, mask, seq, p);
+        var attn = SelfAttention(xNorm, seq, p);
         for (int i = 0; i < x.Length; i++) x[i] += attn[i];
 
         // MLP with residual
@@ -164,7 +161,7 @@ public sealed class ClipLEncoder : IDisposable
         return x;
     }
 
-    private float[] SelfAttention(float[] x, float[] mask, int seq, string p)
+    private float[] SelfAttention(float[] x, int seq, string p)
     {
         var qW = Wt($"{p}.self_attn.q_proj.weight");
         var kW = Wt($"{p}.self_attn.k_proj.weight");
@@ -179,36 +176,9 @@ public sealed class ClipLEncoder : IDisposable
         var k = DiffusionOps.Linear(x, kW, kB, seq, Dim, Dim);
         var v = DiffusionOps.Linear(x, vW, vB, seq, Dim, Dim);
 
-        float scale = 1f / MathF.Sqrt(HeadDim);
+        // CLIP's text model is causal, like GPT.
         var attnOut = new float[seq * Dim];
-
-        for (int h = 0; h < Heads; h++)
-        {
-            var scores = new float[seq * seq];
-            for (int i = 0; i < seq; i++)
-            {
-                for (int j = 0; j < seq; j++)
-                {
-                    float dot = 0f;
-                    int qOff = i * Dim + h * HeadDim;
-                    int kOff = j * Dim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) dot += q[qOff + d] * k[kOff + d];
-                    scores[i * seq + j] = dot * scale + mask[i * seq + j];
-                }
-            }
-            DiffusionOps.Softmax(scores, seq);
-
-            for (int i = 0; i < seq; i++)
-            {
-                int outOff = i * Dim + h * HeadDim;
-                for (int j = 0; j < seq; j++)
-                {
-                    float w = scores[i * seq + j];
-                    int vOff = j * Dim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) attnOut[outOff + d] += w * v[vOff + d];
-                }
-            }
-        }
+        PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
 
         return DiffusionOps.Linear(attnOut, oW, oB, seq, Dim, Dim);
     }
@@ -225,15 +195,6 @@ public sealed class ClipLEncoder : IDisposable
         for (int i = 0; i < h.Length; i++)
             h[i] = h[i] * (1f / (1f + MathF.Exp(-1.702f * h[i])));
         return DiffusionOps.Linear(h, fc2W, fc2B, seq, MlpDim, Dim);
-    }
-
-    private static float[] BuildCausalMask(int seq)
-    {
-        var mask = new float[seq * seq];
-        for (int i = 0; i < seq; i++)
-            for (int j = i + 1; j < seq; j++)
-                mask[i * seq + j] = float.NegativeInfinity;
-        return mask;
     }
 
     public void Dispose() => _st.Dispose();

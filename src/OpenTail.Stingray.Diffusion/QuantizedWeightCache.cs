@@ -13,7 +13,7 @@ namespace OpenTail.Stingray.Diffusion;
 /// raw mmap bytes without allocating FP32 weight buffers. FP32 weights used with a real token batch
 /// (raw FP32 tensors, or any tensor from a loader without raw access such as safetensors, via
 /// <see cref="IWeightLoader.ReadF32"/>) are packed once into <see cref="PackedSgemmF32"/> panels
-/// under the same byte budget. Anything left over falls back to
+/// under the same byte budget; half-precision safetensors are multiplied in the mapped file instead when memory is short. Anything left over falls back to
 /// <see cref="IWeightLoader.ReadF32"/> + <see cref="DiffusionOps.Linear"/>.
 /// </summary>
 public sealed class QuantizedWeightCache : IDisposable
@@ -138,9 +138,13 @@ public sealed class QuantizedWeightCache : IDisposable
         // 5. Loaders without raw access (SafetensorsLoader.TryGetRaw always declines): pack the
         // ReadF32 result once and keep it. Without this every call re-read (copied) the whole
         // weight tensor and ran the dot-product kernel -- ~95% of Wan's CPU DiT time.
+        // F16 and BF16 files can also be multiplied where they are mapped, which gives the same bits, 5 to 45% slower on Klein's
+        // large layers (2026-12-23), and takes no memory of its own: that is the choice when the copy would crowd the PC,
+        // and for a few rows, where the other way is to unpack the whole matrix first.
+        bool inPlace = TryGetMappedHalf(resolved, outDim, inDim, out byte* mapped, out DType half) && PackedSgemmF32.CanGemmStreaming(half, inDim);
         if (n >= MinBatchForPackedF32 && PackedSgemmF32.IsSupported)
         {
-            float* packedF32 = GetOrCreatePackedF32(resolved, outDim, inDim);
+            float* packedF32 = GetOrCreatePackedF32(resolved, outDim, inDim, onlyWithRoom: inPlace);
             if (packedF32 != null)
             {
                 fixed (float* px = x, po = output)
@@ -150,19 +154,46 @@ public sealed class QuantizedWeightCache : IDisposable
             }
         }
 
+        if (inPlace)
+        {
+            fixed (float* px = x, po = output)
+                PackedSgemmF32.GemmQuant(po, px, mapped, half, n, outDim, inDim);
+            ApplyBias(output, bias, n, outDim);
+            return;
+        }
+
         // 6. Fallback: ReadF32 + DiffusionOps.Linear
         float[] w = _weights.ReadF32(resolved);
         DiffusionOps.Linear(x, w, bias, output, n, inDim, outDim);
     }
 
-    private unsafe float* GetOrCreatePackedF32(string name, int rows, int cols)
+    /// <summary>A half-precision matrix [rows, cols] of a safetensors file, where the file is mapped.</summary>
+    private unsafe bool TryGetMappedHalf(string name, int rows, int cols, out byte* data, out DType dtype)
+    {
+        data = null;
+        dtype = default;
+        if (_weights is not SafetensorsLoader file || !file.Contains(name) || file.GetDtype(name) is not ("F16" or "BF16")
+            || !file.GetShape(name).AsSpan().SequenceEqual([rows, cols])) return false;
+        dtype = file.GetDtype(name) == "F16" ? DType.Float16 : DType.BFloat16;
+        return file.TryGetMappedPointer(name, out data, out _, out _);
+    }
+
+    /// <summary>Whether an eighth of the PC's memory stays free after taking this much, by the garbage collector's last look at it.</summary>
+    private static bool HasRoomFor(long bytes)
+    {
+        var memory = GC.GetGCMemoryInfo();
+        return memory.TotalAvailableMemoryBytes - memory.MemoryLoadBytes - bytes > memory.TotalAvailableMemoryBytes / 8;
+    }
+
+    private unsafe float* GetOrCreatePackedF32(string name, int rows, int cols, bool onlyWithRoom = false)
     {
         lock (_repackedQ4Kx8)
         {
             if (_packedF32.TryGetValue(name, out var cached))
                 return (float*)cached;
             // Over budget: decline before reading, so the caller's fallback is the only ReadF32.
-            if (_usedBytes + PackedSgemmF32.PackedFloats(rows, cols) * sizeof(float) > _budgetBytes)
+            long bytes = PackedSgemmF32.PackedFloats(rows, cols) * sizeof(float);
+            if (_usedBytes + bytes > _budgetBytes || onlyWithRoom && !HasRoomFor(bytes))
                 return null;
         }
         float[] w = _weights.ReadF32(name);

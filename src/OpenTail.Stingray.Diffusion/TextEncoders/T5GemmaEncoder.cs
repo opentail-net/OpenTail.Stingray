@@ -152,41 +152,15 @@ public sealed class T5GemmaEncoder : IDisposable
         float scale = 1f / MathF.Sqrt(QueryPreAttnScalar);
         var attnOut = new float[seq * Dim];
 
-        for (int h = 0; h < Heads; h++)
+        PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, scale: scale, parallel: DiffusionParallel.Options(), edit: (_, _, scores) =>
         {
-            var scores = new float[seq * seq];
-            for (int i = 0; i < seq; i++)
-            {
-                int qOff = i * Dim + h * HeadDim;
-                for (int j = 0; j < seq; j++)
-                {
-                    int kOff = j * Dim + h * HeadDim;
-                    float dot = 0f;
-                    for (int d = 0; d < HeadDim; d++) dot += q[qOff + d] * k[kOff + d];
-                    dot *= scale;
-
-                    // Real Gemma2-family attention-logit softcapping: softcap * tanh(scores / softcap).
-                    dot = AttnLogitSoftcap * MathF.Tanh(dot / AttnLogitSoftcap);
-
-                    if (!attentionMask[j]) dot = -1e9f;
-
-                    scores[i * seq + j] = dot;
-                }
-            }
-            DiffusionOps.Softmax(scores, seq);
-
-            for (int i = 0; i < seq; i++)
-            {
-                int outOff = i * Dim + h * HeadDim;
-                for (int j = 0; j < seq; j++)
-                {
-                    float w = scores[i * seq + j];
-                    if (w == 0f) continue;
-                    int vOff = j * Dim + h * HeadDim;
-                    for (int d = 0; d < HeadDim; d++) attnOut[outOff + d] += w * v[vOff + d];
-                }
-            }
-        }
+            // Real Gemma2-family attention-logit softcapping: softcap * tanh(scores / softcap).
+            TensorPrimitives.Divide(scores, AttnLogitSoftcap, scores);
+            TensorPrimitives.Tanh(scores, scores);
+            TensorPrimitives.Multiply(scores, AttnLogitSoftcap, scores);
+            for (int j = 0; j < scores.Length; j++)
+                if (!attentionMask[j]) scores[j] = -1e9f;
+        });
 
         return DiffusionOps.Linear(attnOut, oW, null, seq, Dim, Dim);
     }

@@ -90,10 +90,19 @@ The figure that matters is the time from the end of the question to the first so
 
 Qwen4 and the voice use the same cores, so either can starve the other.
 
-- [ ] Measure Qwen4's tokens per second and the voice's speed, alone and together, for Piper and Kokoro (the two light voices with
-  recorded speeds below real time, 0.19 and 0.89), then MMS-TTS (0.38) if neither fits.
-- [ ] From those numbers choose the default voice engine and a thread cap for it. Done when speech keeps ahead of playback after the
-  first sentence, with the cost to Qwen4 written down. Speech does keep ahead with Kokoro (5.5); the cost to Qwen4 is not measured.
+- [x] Measure Qwen4's tokens per second and the voice's speed, alone and together, for Piper and Kokoro. Done 2026-12-23: Qwen4-35B-A3B Q4_K_M writing
+  160 tokens, the voice speaking sentence after sentence beside it, two rounds per row, PC quiet:
+
+  | Qwen4's threads | Qwen4 alone | with Piper | with Kokoro | Piper alone / with Qwen4 | Kokoro alone / with Qwen4 |
+  |---|---|---|---|---|---|
+  | 16 | 11.6 to 12.7 tok/s | 10.5, 10.6 | 9.5, 9.5 | 0.08, 0.09 / 0.15 | 0.36, 0.37 / 0.49, 0.50 |
+  | 12 | 12.0 to 12.6 | 10.5, 10.5 | 10.0, 9.5 | 0.08, 0.09 / 0.15 | 0.36, 0.38 / 0.49, 0.56 |
+  | 8 | 12.0 to 12.7 | 10.4, 10.6 | 9.5, 9.4 | 0.09, 0.10 / 0.15 | 0.38, 0.40 / 0.49, 0.50 |
+
+  The voice columns are seconds of work per second of speech. MMS-TTS was not needed: both fit.
+- [x] From those numbers choose the default voice engine and a thread cap for it (2026-12-23). **Kokoro stays the default, with no cap.** It needs half of
+  real time beside Qwen4 and costs it about a quarter of its speed while it speaks; fewer threads for Qwen4 changed neither. Piper costs about a sixth
+  and needs a third of the voice time, so it is the choice for a slower PC (`piper-lessac`).
 
 ## 3. A steady voice
 

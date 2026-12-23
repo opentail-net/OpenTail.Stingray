@@ -19,10 +19,12 @@ public static unsafe class PackedAttention
     /// [kvSeq, kvHeads * headDim]. Fewer key-value heads than heads means that each serves the same number of neighbouring heads.
     /// <paramref name="scale"/> multiplies the scores; left out, it is 1 / sqrt(headDim).
     /// <paramref name="range"/> gives the keys a query sees (from, to exclusive; at least one); left out, it sees all.
+    /// <paramref name="edit"/> changes the scaled scores before the softmax, for a position bias or a soft cap.
+    /// <paramref name="addValues"/> sees each query's weights after the softmax and may add to its result, for values that depend on the distance.
     /// </summary>
     public static void Run(ReadOnlySpan<float> q, ReadOnlySpan<float> k, ReadOnlySpan<float> v, Span<float> output,
         int qSeq, int kvSeq, int heads, int headDim, int kvHeads = 0, float? scale = null, ParallelOptions? parallel = null,
-        Func<int, (int From, int To)>? range = null)
+        Func<int, (int From, int To)>? range = null, AttentionScoreEdit? edit = null, AttentionValueEdit? addValues = null)
     {
         if (kvHeads == 0) kvHeads = heads;
         if (heads % kvHeads != 0) throw new ArgumentException($"{heads} heads cannot share {kvHeads} key-value heads evenly.", nameof(kvHeads));
@@ -34,13 +36,13 @@ public static unsafe class PackedAttention
         float factor = scale ?? 1f / MathF.Sqrt(headDim);
         fixed (float* pQ = q, pK = k, pV = v, pO = output)
         {
-            if (PackedSgemmF32.IsSupported) Packed(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, factor, parallel, range);
-            else Plain(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, factor, parallel, range);
+            if (PackedSgemmF32.IsSupported) Packed(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, factor, parallel, range, edit, addValues);
+            else Plain(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, factor, parallel, range, edit, addValues);
         }
     }
 
     private static void Packed(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, float scale,
-        ParallelOptions parallel, Func<int, (int From, int To)>? range)
+        ParallelOptions parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
     {
         const int nr = PackedSgemmF32.Nr;
         // Both products get whole panels: the keys are padded to kp tokens and the head to dp values, with zeros.
@@ -107,8 +109,9 @@ public static unsafe class PackedAttention
                         var all = new Span<float>(pS + (long)r * width, width);
                         (int from, int to) = range?.Invoke(q0 + r) ?? (0, kvSeq);
                         var s = all[(from - lo)..(to - lo)];
-                        TensorPrimitives.Subtract(s, TensorPrimitives.Max<float>(s), s);
                         TensorPrimitives.Multiply(s, scale, s);
+                        edit?.Invoke(h, q0 + r, s);
+                        TensorPrimitives.Subtract(s, TensorPrimitives.Max<float>(s), s);
                         ExpKernels.ExpInPlace(s);
                         TensorPrimitives.Multiply(s, 1f / TensorPrimitives.Sum<float>(s), s);
                         all[..(from - lo)].Clear();
@@ -127,7 +130,13 @@ public static unsafe class PackedAttention
                         }
                     }
                     for (int r = 0; r < rows; r++)
-                        new ReadOnlySpan<float>(pR + r * dp, headDim).CopyTo(new Span<float>((float*)po + (long)(q0 + r) * dim + h * headDim, headDim));
+                    {
+                        var row = new Span<float>((float*)po + (long)(q0 + r) * dim + h * headDim, headDim);
+                        new ReadOnlySpan<float>(pR + r * dp, headDim).CopyTo(row);
+                        if (addValues is null) continue;
+                        (int from, int to) = range?.Invoke(q0 + r) ?? (0, kvSeq);
+                        addValues(h, q0 + r, new ReadOnlySpan<float>(pS + (long)r * width + from - lo, to - from), row);
+                    }
                 }
                 ArrayPool<float>.Shared.Return(query);
                 ArrayPool<float>.Shared.Return(scores);
@@ -142,7 +151,7 @@ public static unsafe class PackedAttention
 
     /// <summary>For processors without AVX2 and FMA.</summary>
     private static void Plain(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, float scale,
-        ParallelOptions parallel, Func<int, (int From, int To)>? range)
+        ParallelOptions parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
     {
         int dim = heads * headDim, kvDim = kvHeads * headDim, share = heads / kvHeads;
         nint pq = (nint)q, pk = (nint)k, pv = (nint)v, po = (nint)o;
@@ -157,6 +166,7 @@ public static unsafe class PackedAttention
                 for (int j = from; j < to; j++)
                     scores[j] = TensorPrimitives.Dot(query, new ReadOnlySpan<float>((float*)pk + (long)j * kvDim + kvOffset, headDim)) * scale;
                 var seen = scores.AsSpan(from..to);
+                edit?.Invoke(h, i, seen);
                 TensorPrimitives.Subtract(seen, TensorPrimitives.Max<float>(seen), seen);
                 TensorPrimitives.Exp(seen, seen);
                 TensorPrimitives.Divide(seen, TensorPrimitives.Sum<float>(seen), seen);
@@ -165,7 +175,14 @@ public static unsafe class PackedAttention
                 row.Clear();
                 for (int j = from; j < to; j++)
                     TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>((float*)pv + (long)j * kvDim + kvOffset, headDim), scores[j], row, row);
+                addValues?.Invoke(h, i, seen, row);
             }
         });
     }
 }
+
+/// <summary>Changes one query's scaled scores in place; <paramref name="scores"/> starts at the first key the query sees.</summary>
+public delegate void AttentionScoreEdit(int head, int query, Span<float> scores);
+
+/// <summary>Adds to one query's result; <paramref name="weights"/> are its attention weights, from the first key the query sees.</summary>
+public delegate void AttentionValueEdit(int head, int query, ReadOnlySpan<float> weights, Span<float> result);

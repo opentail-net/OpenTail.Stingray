@@ -22,6 +22,11 @@ Only one job is timed at a time.
 | Z-Image-Turbo Q4_0 256x256, 4 steps, CPU, whole picture: its CPU path went around the shared linear layer | 148.2, 138.5 s | 32.2, 33.2 s | mean difference 0.77 of 255, 0.25% of values by more than 10, largest 102: the 8-bit rounding of the inputs is gone |
 | ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |
 | Gemma 3 vision, its real-picture test, start to finish | 147.1 s | 23.8 s | test passes |
+| Snake, the wave activation of most vocoders, 25.6 million values: nine copies are now one | 21.9, 22.2 ms | 10.7, 9.4 ms | within 1e-6 of the exact value |
+| Stable Audio's decoder, one attention over 1,024 positions (small / medium model) | 1,112 / 18 ms | 30 / 8 ms | within 4e-7 (rms) |
+| CLIP-L and CLIP-G, one prompt | 150, 353 ms | 95, 310 ms | within 9e-6 (rms) |
+| Memory of the T5 encoders: UMT5, then T5-XXL in the same process | 29.9, 43.6 GB | 4.6, 11.8 GB | within 2e-5 (rms) |
+| FLUX.2 Klein's text encoder, one prompt | 11.2 s, 11.4 GB | 5.8 s, 0.8 GB | differs by 8e-6 (rms) |
 | Llama 4 vision, one picture tile | 15.9-16.1 s | 2.5 s | differs by 1.2% (rms) on a noisy test picture: the shared path rounds its inputs to F16 as llama.cpp does. Without that rounding, 0.001% |
 
 The packed product (`PackedSgemmF32.GemmQuant`) unpacks each weight once per call, a fixed cost that enough rows repay. On real tensors, against the
@@ -69,5 +74,5 @@ products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now chec
   - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25, before the faster audio stages.
   - [x] RVC: 9.2-9.7 s to 7.5 s, level with audio.cpp (7.7 s); it was 19.8 s in September, and shared changes since then had already halved it.
     Its Conv1d is now the shared one, and its 3x3 is that same Conv1d with the rows laid end to end. The sound differs by at most 0.00008.
-  - [ ] Whisper: one dot product per value in places. Tiny takes about twice as long as whisper.cpp, the larger ones 5 to 17% longer (2026-09).
+  - [x] Whisper (2026-12-23): the encoder now takes 200 ms (tiny) to 6.0 s (large-v3), whisper.cpp 205 ms to 8.6 s. Writing a word is level, except on tiny (8 against 3 ms).
   - [ ] Voxtral: writing is 18-19 of its 30 s, one row at a time; about 1.2 times audio.cpp's time (2026-10-02).
