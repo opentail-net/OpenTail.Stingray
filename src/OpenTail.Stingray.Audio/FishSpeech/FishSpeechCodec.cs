@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.FishSpeech;
 
@@ -253,166 +254,22 @@ public static class FishSpeechCodec
         float eps = w.QuantizerTransformerNormEps;
         int windowSize = w.QuantizerTransformerWindowSize;
 
-        // zq is channel-first [dim, t]; transformer math is naturally per-position -- convert to x[t][dim].
-        var x = new float[t][];
+        // zq is channel-first [dim, t]; the transformer works on [t, dim].
+        var x = new float[t * dim];
         for (int ti = 0; ti < t; ti++)
-        {
-            var row = new float[dim];
-            for (int d = 0; d < dim; d++) row[d] = zq[d * t + ti];
-            x[ti] = row;
-        }
+            for (int d = 0; d < dim; d++) x[ti * dim + d] = zq[d * t + ti];
 
-        foreach (var lw in w.PostModuleTransformerLayers)
-            x = QuantizerTransformerLayer(x, lw, t, dim, nHead, headDim, ropeBase, eps, windowSize);
+        var rope = new CodecTransformerKernels.Rope(t, headDim, ropeBase, interleaved: true);
+        foreach (var l in w.PostModuleTransformerLayers)
+            CodecTransformerKernels.Layer(x, t, new(l.AttentionNormWeight, l.WqkvWeight, null, null, l.WoWeight, l.AttentionGamma, l.FfnNormWeight,
+                l.W1Weight, l.W3Weight, l.W2Weight, l.FfnGamma), nHead, headDim, windowSize > 0 ? windowSize : t, eps, rope);
 
-        for (int ti = 0; ti < t; ti++)
-            x[ti] = FishSpeechFastAr.RmsNorm(x[ti], w.PostModuleNormWeight, eps);
-
+        var normed = new float[t * dim];
+        RowKernels.RmsNormRows(x, normed, t, dim, w.PostModuleNormWeight, eps);
         var output = new float[dim * t];
         for (int ti = 0; ti < t; ti++)
             for (int d = 0; d < dim; d++)
-                output[d * t + ti] = x[ti][d];
-        return output;
-    }
-
-    private static unsafe float[][] QuantizerTransformerLayer(float[][] x, FishSpeechCodecTransformerLayerWeights lw, int t, int dim, int nHead, int headDim, float ropeBase, float eps, int windowSize)
-    {
-        int qkvSize = nHead * headDim; // == dim, full MHA (n_local_heads == n_head for this checkpoint)
-
-        var q = new float[t][];
-        var k = new float[t][];
-        var v = new float[t][];
-        fixed (float* wNorm = lw.AttentionNormWeight, wQkv = lw.WqkvWeight)
-        {
-            var wNormLocal = wNorm;
-            var wQkvLocal = wQkv;
-            Parallel.For(0, t, i =>
-            {
-                float* normed = stackalloc float[dim];
-                fixed (float* xi = x[i])
-                {
-                    float sumSq = 0f;
-                    for (int d = 0; d < dim; d++) sumSq += xi[d] * xi[d];
-                    float invRms = 1f / MathF.Sqrt(sumSq / dim + eps);
-                    for (int d = 0; d < dim; d++) normed[d] = xi[d] * invRms * wNormLocal[d];
-                }
-
-                var qRow = new float[qkvSize];
-                var kRow = new float[qkvSize];
-                var vRow = new float[qkvSize];
-                float* qkv = stackalloc float[3 * qkvSize];
-                SimdKernels.MatVecF32(qkv, wQkvLocal, normed, 3 * qkvSize, dim);
-
-                fixed (float* qp = qRow, kp = kRow, vp = vRow)
-                {
-                    Buffer.MemoryCopy(qkv, qp, (long)qkvSize * 4, (long)qkvSize * 4);
-                    Buffer.MemoryCopy(qkv + qkvSize, kp, (long)qkvSize * 4, (long)qkvSize * 4);
-                    Buffer.MemoryCopy(qkv + 2 * qkvSize, vp, (long)qkvSize * 4, (long)qkvSize * 4);
-                }
-                q[i] = qRow;
-                k[i] = kRow;
-                v[i] = vRow;
-            });
-        }
-
-        for (int i = 0; i < t; i++)
-        {
-            FishSpeechFastAr.ApplyRope(q[i], nHead, headDim, i, ropeBase);
-            FishSpeechFastAr.ApplyRope(k[i], nHead, headDim, i, ropeBase);
-        }
-
-        var context = new float[t][];
-        for (int i = 0; i < t; i++) context[i] = new float[qkvSize];
-
-        bool useWindow = windowSize > 0 && windowSize < t;
-        float scale = 1f / MathF.Sqrt(headDim);
-        Parallel.For(0, nHead, h =>
-        {
-            int off = h * headDim;
-            var scores = new float[t];
-            for (int i = 0; i < t; i++)
-            {
-                int minK = useWindow ? Math.Max(0, i - windowSize + 1) : 0;
-                for (int j = minK; j <= i; j++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < headDim; d++) dot += q[i][off + d] * k[j][off + d];
-                    scores[j] = dot * scale;
-                }
-
-                float max = float.NegativeInfinity;
-                for (int j = minK; j <= i; j++) if (scores[j] > max) max = scores[j];
-                float sum = 0f;
-                for (int j = minK; j <= i; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
-                float inv = 1f / sum;
-
-                var ctxSpan = context[i].AsSpan(off, headDim);
-                for (int j = minK; j <= i; j++)
-                {
-                    float p = scores[j] * inv;
-                    for (int d = 0; d < headDim; d++) ctxSpan[d] += p * v[j][off + d];
-                }
-            }
-        });
-
-        var h1 = new float[t][];
-        fixed (float* woPtr = lw.WoWeight, gammaPtr = lw.AttentionGamma)
-        {
-            var woLocal = woPtr;
-            var gammaLocal = gammaPtr;
-            Parallel.For(0, t, i =>
-            {
-                var row = new float[dim];
-                fixed (float* cp = context[i], rp = row, xp = x[i])
-                {
-                    float* o = stackalloc float[dim];
-                    SimdKernels.MatVecF32(o, woLocal, cp, dim, qkvSize);
-                    for (int d = 0; d < dim; d++) rp[d] = xp[d] + o[d] * gammaLocal[d];
-                }
-                h1[i] = row;
-            });
-        }
-
-        int ffnDim = lw.W1Weight.Length / dim;
-        var output = new float[t][];
-        fixed (float* ffnNormW = lw.FfnNormWeight, w1Ptr = lw.W1Weight, w3Ptr = lw.W3Weight, w2Ptr = lw.W2Weight, ffnGammaPtr = lw.FfnGamma)
-        {
-            var ffnNormWLocal = ffnNormW;
-            var w1Local = w1Ptr;
-            var w3Local = w3Ptr;
-            var w2Local = w2Ptr;
-            var ffnGammaLocal = ffnGammaPtr;
-
-            Parallel.For(0, t, i =>
-            {
-                var row = new float[dim];
-                fixed (float* hp = h1[i], rp = row)
-                {
-                    float* ffnNormed = stackalloc float[dim];
-                    float sumSq = 0f;
-                    for (int d = 0; d < dim; d++) sumSq += hp[d] * hp[d];
-                    float invRms = 1f / MathF.Sqrt(sumSq / dim + eps);
-                    for (int d = 0; d < dim; d++) ffnNormed[d] = hp[d] * invRms * ffnNormWLocal[d];
-
-                    float* gate = stackalloc float[ffnDim];
-                    float* up = stackalloc float[ffnDim];
-                    SimdKernels.MatVecF32(gate, w1Local, ffnNormed, ffnDim, dim);
-                    SimdKernels.MatVecF32(up, w3Local, ffnNormed, ffnDim, dim);
-
-                    for (int d = 0; d < ffnDim; d++)
-                    {
-                        float g = gate[d];
-                        gate[d] = (g / (1f + MathF.Exp(-g))) * up[d];
-                    }
-
-                    float* ffnOut = stackalloc float[dim];
-                    SimdKernels.MatVecF32(ffnOut, w2Local, gate, dim, ffnDim);
-
-                    for (int d = 0; d < dim; d++) rp[d] = hp[d] + ffnOut[d] * ffnGammaLocal[d];
-                }
-                output[i] = row;
-            });
-        }
+                output[d * t + ti] = normed[ti * dim + d];
         return output;
     }
 

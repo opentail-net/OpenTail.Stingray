@@ -317,6 +317,23 @@ public sealed class CfmLinearWeight
     public unsafe void MatMul(float* inputMatrix, int t, float* outputMatrix, float* bias = null)
     {
         int inDim = _inDim, outDim = _outDim;
+        // Many rows: a packed, cache-blocked product. The loops below read the whole weight again for every row. The F32 weight is packed
+        // panel by panel in the call, so no second copy of a large model stays in memory.
+        if (t >= 8 && PackedSgemmF32.IsSupported)
+        {
+            if (_f16Bits is not null)
+                fixed (short* pW = _f16Bits) PackedSgemmF32.GemmQuant(outputMatrix, inputMatrix, (byte*)pW, DType.Float16, t, outDim, inDim);
+            else
+                fixed (float* pW = _f32) CpuSgemm.Gemm(t, outDim, inDim, 1f, inputMatrix, inDim, 1, pW, 1, inDim, 0f, outputMatrix, outDim);
+            if (bias != null)
+                for (int row = 0; row < t; row++)
+                {
+                    var line = new Span<float>(outputMatrix + (nint)row * outDim, outDim);
+                    TensorPrimitives.Add(line, new ReadOnlySpan<float>(bias, outDim), line);
+                }
+            return;
+        }
+
         if (_f16Bits is { } f16)
         {
             fixed (short* pW = f16)
