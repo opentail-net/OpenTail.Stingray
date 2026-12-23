@@ -1339,37 +1339,46 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     }
 
     public Tensor Upload(ReadOnlySpan<float> data, TensorShape shape, bool exact = false)
+        => UploadBytes(MemoryMarshal.AsBytes(data), shape, DType.Float32);
+
+    /// <summary>A new buffer on the device with these bytes, whatever they stand for.</summary>
+    private Tensor UploadBytes(ReadOnlySpan<byte> data, TensorShape shape, DType dtype)
     {
-        _ = exact;
-        ulong byteSize = (ulong)(data.Length * sizeof(float));
-
-        // Create device-local destination buffer
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
-            VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
-
-        // Reuse or grow staging buffer
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize,
-                VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
-
-        // Map staging, copy data
-        var stagingSw = s_profGpuSplit ? System.Diagnostics.Stopwatch.StartNew() : null;
-        float* mapped = (float*)_uploadStaging.Map();
-        data.CopyTo(new Span<float>(mapped, data.Length));
-        _uploadStaging.Unmap();
-        if (stagingSw is not null) s_profStagingCopyMs += stagingSw.Elapsed.TotalMilliseconds;
-
-        // Record and submit copy command
-        CopyBuffer(_uploadStaging, gpuBuf, byteSize);
-
+        ulong byteSize = ((ulong)data.Length + 3) & ~3UL;   // the shaders read whole 32-bit words
+        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize, VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
+        WriteThroughStaging(data, gpuBuf);
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
         TrackAlloc(byteSize);
-        return new Tensor(shape, DType.Float32, handle, this);
+        return new Tensor(shape, dtype, handle, this);
+    }
+
+    /// <summary>Copies bytes to the start of a device buffer in pieces, so that the staging buffer stays small however large the weight is.</summary>
+    private void WriteThroughStaging(ReadOnlySpan<byte> data, GpuBuffer target)
+    {
+        for (long at = 0; at < data.Length; at += MaxUploadStaging)
+        {
+            var piece = data.Slice((int)at, (int)Math.Min(MaxUploadStaging, data.Length - at));
+            var staging = EnsureUploadStaging((ulong)piece.Length);
+            var stagingSw = s_profGpuSplit ? System.Diagnostics.Stopwatch.StartNew() : null;
+            piece.CopyTo(new Span<byte>(staging.Map(), piece.Length));
+            staging.Unmap();
+            if (stagingSw is not null) s_profStagingCopyMs += stagingSw.Elapsed.TotalMilliseconds;
+            CopyBuffer(staging, target, (ulong)piece.Length, (ulong)at);
+        }
+    }
+
+    private const long MaxUploadStaging = 64 << 20;
+
+    private GpuBuffer EnsureUploadStaging(ulong byteSize)
+    {
+        if (_uploadStaging == null || _uploadStagingSize < byteSize)
+        {
+            _uploadStaging?.Dispose();
+            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
+            _uploadStagingSize = byteSize;
+        }
+        return _uploadStaging;
     }
 
     /// <summary>
@@ -1572,184 +1581,37 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _vkd.vkWaitForFences(1, &fence, true, ulong.MaxValue).CheckResult();
     }
 
-    public void Download(Tensor src, Span<float> dst)
+    public void Download(Tensor src, Span<float> dst) => DownloadBytes(src, MemoryMarshal.AsBytes(dst));
+
+    private void DownloadBytes(Tensor src, Span<byte> dst)
     {
         var gpuBuf = GetBuffer(src);
-        ulong byteSize = (ulong)(dst.Length * sizeof(float));
-
-        EnsureDownloadStaging(byteSize);
-
-        CopyBuffer(gpuBuf, _downloadStaging!, byteSize);
+        EnsureDownloadStaging((ulong)dst.Length);
+        CopyBuffer(gpuBuf, _downloadStaging!, (ulong)dst.Length);
 
         var stagingSw = s_profGpuSplit ? System.Diagnostics.Stopwatch.StartNew() : null;
-        float* mapped = (float*)_downloadStaging!.Map();
-        new Span<float>(mapped, dst.Length).CopyTo(dst);
+        new Span<byte>(_downloadStaging!.Map(), dst.Length).CopyTo(dst);
         _downloadStaging!.Unmap();
         if (stagingSw is not null) s_profStagingCopyMs += stagingSw.Elapsed.TotalMilliseconds;
     }
 
-    public unsafe Tensor UploadHalf(ReadOnlySpan<Half> data, TensorShape shape)
-    {
-        ulong byteSize = (ulong)(data.Length * sizeof(ushort));
+    public Tensor UploadHalf(ReadOnlySpan<Half> data, TensorShape shape) => UploadBytes(MemoryMarshal.AsBytes(data), shape, DType.Float16);
 
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
-            VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
+    public void DownloadHalf(Tensor src, Span<Half> dst) => DownloadBytes(src, MemoryMarshal.AsBytes(dst));
 
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
+    public Tensor UploadBf16(ReadOnlySpan<ushort> data, TensorShape shape) => UploadBytes(MemoryMarshal.AsBytes(data), shape, DType.BFloat16);
 
-        Half* mapped = (Half*)_uploadStaging.Map();
-        data.CopyTo(new Span<Half>(mapped, data.Length));
-        _uploadStaging.Unmap();
+    public void DownloadBf16(Tensor src, Span<ushort> dst) => DownloadBytes(src, MemoryMarshal.AsBytes(dst));
 
-        CopyBuffer(_uploadStaging, gpuBuf, byteSize);
+    public Tensor UploadFp8(ReadOnlySpan<byte> data, TensorShape shape) => UploadBytes(data, shape, DType.Float8E4M3);
 
-        var handle = (nint)Interlocked.Increment(ref _nextHandle);
-        _buffers[handle] = gpuBuf;
-        TrackAlloc(byteSize);
-        return new Tensor(shape, DType.Float16, handle, this);
-    }
-
-    public unsafe void DownloadHalf(Tensor src, Span<Half> dst)
-    {
-        var gpuBuf = GetBuffer(src);
-        ulong byteSize = (ulong)(dst.Length * sizeof(ushort));
-
-        if (_downloadStaging == null || _downloadStagingSize < byteSize)
-        {
-            _downloadStaging?.Dispose();
-            _downloadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferDst);
-            _downloadStagingSize = byteSize;
-        }
-
-        CopyBuffer(gpuBuf, _downloadStaging, byteSize);
-
-        Half* mapped = (Half*)_downloadStaging!.Map();
-        new ReadOnlySpan<Half>(mapped, dst.Length).CopyTo(dst);
-        _downloadStaging!.Unmap();
-    }
-
-    public unsafe Tensor UploadBf16(ReadOnlySpan<ushort> data, TensorShape shape)
-    {
-        ulong byteSize = (ulong)(data.Length * sizeof(ushort));
-
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
-            VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
-
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
-
-        ushort* mapped = (ushort*)_uploadStaging.Map();
-        data.CopyTo(new Span<ushort>(mapped, data.Length));
-        _uploadStaging.Unmap();
-
-        CopyBuffer(_uploadStaging, gpuBuf, byteSize);
-
-        var handle = (nint)Interlocked.Increment(ref _nextHandle);
-        _buffers[handle] = gpuBuf;
-        return new Tensor(shape, DType.BFloat16, handle, this);
-    }
-
-    public unsafe void DownloadBf16(Tensor src, Span<ushort> dst)
-    {
-        var gpuBuf = GetBuffer(src);
-        ulong byteSize = (ulong)(dst.Length * sizeof(ushort));
-
-        if (_downloadStaging == null || _downloadStagingSize < byteSize)
-        {
-            _downloadStaging?.Dispose();
-            _downloadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferDst);
-            _downloadStagingSize = byteSize;
-        }
-
-        CopyBuffer(gpuBuf, _downloadStaging, byteSize);
-
-        ushort* mapped = (ushort*)_downloadStaging!.Map();
-        new ReadOnlySpan<ushort>(mapped, dst.Length).CopyTo(dst);
-        _downloadStaging!.Unmap();
-    }
-
-    public unsafe Tensor UploadFp8(ReadOnlySpan<byte> data, TensorShape shape)
-    {
-        ulong byteSize = (ulong)data.Length;
-
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
-            VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
-
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
-
-        byte* mapped = (byte*)_uploadStaging.Map();
-        data.CopyTo(new Span<byte>(mapped, data.Length));
-        _uploadStaging.Unmap();
-
-        CopyBuffer(_uploadStaging, gpuBuf, byteSize);
-
-        var handle = (nint)Interlocked.Increment(ref _nextHandle);
-        _buffers[handle] = gpuBuf;
-        return new Tensor(shape, DType.Float8E4M3, handle, this);
-    }
-
-    public unsafe void DownloadFp8(Tensor src, Span<byte> dst)
-    {
-        var gpuBuf = GetBuffer(src);
-        ulong byteSize = (ulong)dst.Length;
-
-        if (_downloadStaging == null || _downloadStagingSize < byteSize)
-        {
-            _downloadStaging?.Dispose();
-            _downloadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferDst);
-            _downloadStagingSize = byteSize;
-        }
-
-        CopyBuffer(gpuBuf, _downloadStaging, byteSize);
-
-        byte* mapped = (byte*)_downloadStaging!.Map();
-        new ReadOnlySpan<byte>(mapped, dst.Length).CopyTo(dst);
-        _downloadStaging!.Unmap();
-    }
+    public void DownloadFp8(Tensor src, Span<byte> dst) => DownloadBytes(src, dst);
 
     /// <summary>
     /// Upload raw quantized bytes to a device-local GPU buffer.
     /// The returned tensor's shape is D1(byteLen) and its DType reflects the quantized format.
     /// </summary>
-    public unsafe Tensor UploadRaw(ReadOnlySpan<byte> data, TensorShape shape, DType dtype, bool exact = false)
-    {
-        _ = exact;
-        ulong byteSize = (ulong)data.Length;
-
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
-            VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
-
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
-
-        byte* mapped = (byte*)_uploadStaging.Map();
-        data.CopyTo(new Span<byte>(mapped, data.Length));
-        _uploadStaging.Unmap();
-
-        CopyBuffer(_uploadStaging, gpuBuf, byteSize);
-
-        var handle = (nint)Interlocked.Increment(ref _nextHandle);
-        _buffers[handle] = gpuBuf;
-        return new Tensor(shape, dtype, handle, this);
-    }
+    public Tensor UploadRaw(ReadOnlySpan<byte> data, TensorShape shape, DType dtype, bool exact = false) => UploadBytes(data, shape, dtype);
 
     public VkFence Fence => _fence;
 
@@ -1762,7 +1624,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     //  Buffer copy via command buffer
     // ================================================================
 
-    private void CopyBuffer(GpuBuffer src, GpuBuffer dst, ulong size)
+    private void CopyBuffer(GpuBuffer src, GpuBuffer dst, ulong size, ulong dstOffset = 0)
     {
         VkCommandBufferBeginInfo beginInfo = new()
         {
@@ -1770,7 +1632,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         };
         _vkd.vkBeginCommandBuffer(_transferCmd, &beginInfo).CheckResult();
 
-        VkBufferCopy copyRegion = new() { size = size };
+        VkBufferCopy copyRegion = new() { dstOffset = dstOffset, size = size };
         _vkd.vkCmdCopyBuffer(_transferCmd, src.Buffer, dst.Buffer, 1, &copyRegion);
 
         _vkd.vkEndCommandBuffer(_transferCmd).CheckResult();
@@ -4118,23 +3980,17 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         ulong byteSize = (ulong)((long)elementCount * sizeof(float));
         ulong dstByteOffset = (ulong)(elementOffset * sizeof(float));
 
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
+        var staging = EnsureUploadStaging(byteSize);
 
         // Zero the staging window then issue a one-region copy.
-        byte* mapped = (byte*)_uploadStaging.Map();
-        new Span<byte>(mapped, (int)byteSize).Clear();
-        _uploadStaging.Unmap();
+        new Span<byte>(staging.Map(), (int)byteSize).Clear();
+        staging.Unmap();
 
         var gpuBuf = GetBuffer(dst);
         VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
         _vkd.vkBeginCommandBuffer(_transferCmd, &beginInfo).CheckResult();
         VkBufferCopy copyRegion = new() { srcOffset = 0, dstOffset = dstByteOffset, size = byteSize };
-        _vkd.vkCmdCopyBuffer(_transferCmd, _uploadStaging!.Buffer, gpuBuf.Buffer, 1, &copyRegion);
+        _vkd.vkCmdCopyBuffer(_transferCmd, staging.Buffer, gpuBuf.Buffer, 1, &copyRegion);
         _vkd.vkEndCommandBuffer(_transferCmd).CheckResult();
         SubmitAndWait();
     }
@@ -4468,21 +4324,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             }
         }
 
-        // Upload result into the pre-allocated output tensor via staging copy
-        ulong byteSize = (ulong)((long)count * sizeof(float));
-        if (_uploadStaging == null || _uploadStagingSize < byteSize)
-        {
-            _uploadStaging?.Dispose();
-            _uploadStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-            _uploadStagingSize = byteSize;
-        }
-        fixed (float* src = oHost)
-        {
-            float* mapped = (float*)_uploadStaging.Map();
-            new System.Span<float>(src, count).CopyTo(new System.Span<float>(mapped, count));
-            _uploadStaging.Unmap();
-        }
-        CopyBuffer(_uploadStaging, GetBuffer(output), byteSize);
+        WriteThroughStaging(MemoryMarshal.AsBytes(oHost.AsSpan(0, count)), GetBuffer(output));
     }
 
     // ================================================================

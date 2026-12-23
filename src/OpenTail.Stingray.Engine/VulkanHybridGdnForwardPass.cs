@@ -2983,6 +2983,7 @@ public sealed unsafe class VulkanHybridGdnForwardPass : IForwardPass
             _gpuWeightDTypes[result.Handle] = DType.Float16;
             _uploadedVramBytes += (long)count * sizeof(ushort);
         }
+        GpuWeightUpload.Release(data);
         return result;
     }
 
@@ -3000,6 +3001,7 @@ public sealed unsafe class VulkanHybridGdnForwardPass : IForwardPass
             _gpuWeightDTypes[result.Handle] = info.DType;
             _uploadedVramBytes += data.Length;
             embDType = info.DType;
+            GpuWeightUpload.Release(data);
             return result;
         }
 
@@ -3013,6 +3015,7 @@ public sealed unsafe class VulkanHybridGdnForwardPass : IForwardPass
         _gpuWeightDTypes[t.Handle] = DType.Float32;
         _uploadedVramBytes += (long)count * sizeof(float);
         embDType = DType.Float32;
+        GpuWeightUpload.Release(data);
         return t;
     }
 

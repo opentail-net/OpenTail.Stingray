@@ -145,12 +145,7 @@ public sealed unsafe class DeepSeek2GpuForwardPass : IForwardPass
     private Tensor Up(string name, out DType dtype)
     {
         var info = _model.FindTensor(name) ?? throw new InvalidOperationException($"Missing tensor: {name}");
-        dtype = info.DType;
-        var bytes = _model.GetTensorData(info);
-        if (dtype == DType.Float32) return Upload(MemoryMarshal.Cast<byte, float>(bytes));
-        var raw = new float[(bytes.Length + 3) / 4];
-        bytes.CopyTo(MemoryMarshal.AsBytes(raw.AsSpan()));
-        return Upload(raw);
+        return GpuWeightUpload.Upload(_gpu, _model.GetTensorData(info), info.DType, info.ElementCount, asStored: true, out dtype);
     }
 
     /// <summary>

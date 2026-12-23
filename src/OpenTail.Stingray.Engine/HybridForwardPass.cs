@@ -1635,62 +1635,21 @@ public sealed unsafe partial class HybridForwardPass : IForwardPass
     {
         var info = _model.FindTensor(name)
             ?? throw new InvalidOperationException($"Missing tensor: {name}");
-        var data = _model.GetTensorData(info);
-
-        Tensor result;
-        if (info.DType == DType.Q4_K)
-        {
-            int floatCount = data.Length / 4;
-            var rawFloats = new float[floatCount];
-            data.CopyTo(MemoryMarshal.AsBytes(rawFloats.AsSpan()));
-            result = _gpu.Upload(rawFloats, TensorShape.D1(floatCount));
-            _gpuWeightDTypes[result.Handle] = DType.Q4_K;
-            isQuantized = true;
-        }
-        else
-        {
-            int count = (int)info.ElementCount;
-            var f32 = new float[count];
-            if (info.DType == DType.Float32)
-                MemoryMarshal.Cast<byte, float>(data).CopyTo(f32);
-            else
-                Dequantize.ToFloat32(data, f32, info.DType, count);
-            result = _gpu.Upload(f32, TensorShape.D1(count));
-            _gpuWeightDTypes[result.Handle] = DType.Float32;
-            isQuantized = false;
-        }
-        return result;
+        isQuantized = info.DType == DType.Q4_K;
+        return UploadWeightData(info, _model.GetTensorData(info), info.ElementCount, isQuantized);
     }
 
     private Tensor UploadWeight(string name)
     {
         var info = _model.FindTensor(name)
             ?? throw new InvalidOperationException($"Missing tensor: {name}");
-        var data = _model.GetTensorData(info);
+        return UploadWeightData(info, _model.GetTensorData(info), info.ElementCount, GpuForwardPass.IsRawGpuQuant(info.DType));
+    }
 
-        Tensor result;
-        if (info.DType == DType.Float32)
-        {
-            var floats = MemoryMarshal.Cast<byte, float>(data);
-            result = _gpu.Upload(floats, TensorShape.D1(floats.Length));
-            _gpuWeightDTypes[result.Handle] = DType.Float32;
-        }
-        else if (GpuForwardPass.IsRawGpuQuant(info.DType))
-        {
-            int floatCount = (data.Length + 3) / 4;
-            var rawFloats = new float[floatCount];
-            data.CopyTo(MemoryMarshal.AsBytes(rawFloats.AsSpan()));
-            result = _gpu.Upload(rawFloats, TensorShape.D1(floatCount));
-            _gpuWeightDTypes[result.Handle] = info.DType;
-        }
-        else
-        {
-            int count = (int)info.ElementCount;
-            var f32 = new float[count];
-            Dequantize.ToFloat32(data, f32, info.DType, count);
-            result = _gpu.Upload(f32, TensorShape.D1(count));
-            _gpuWeightDTypes[result.Handle] = DType.Float32;
-        }
+    private Tensor UploadWeightData(GgufTensorInfo info, ReadOnlySpan<byte> data, long count, bool asStored)
+    {
+        var result = GpuWeightUpload.Upload(_gpu, data, info.DType, count, asStored, out DType stored);
+        _gpuWeightDTypes[result.Handle] = stored;
         return result;
     }
 
@@ -1965,39 +1924,8 @@ public sealed unsafe partial class HybridForwardPass : IForwardPass
     {
         var info = _model.FindTensor(name)
             ?? throw new InvalidOperationException($"Missing tensor: {name}");
-        var data = _model.GetTensorData(info);
-
-        if (info.DType == DType.Float32)
-        {
-            int elemOffset = expertIdx * rows * cols;
-            var floats = MemoryMarshal.Cast<byte, float>(data).Slice(elemOffset, rows * cols);
-            var result = _gpu.Upload(floats, TensorShape.D1(floats.Length));
-            _gpuWeightDTypes[result.Handle] = DType.Float32;
-            return result;
-        }
-
-        int bytesPerRow = (cols / DTypeInfo.BlockSize(info.DType))
-                        * DTypeInfo.BytesPerBlock(info.DType);
-        int expertBytes = rows * bytesPerRow;
-        int byteOffset = expertIdx * expertBytes;
-        var expertData = data.Slice(byteOffset, expertBytes);
-
-        if (GpuForwardPass.IsRawGpuQuant(info.DType))
-        {
-            int floatCount = (expertData.Length + 3) / 4;
-            var rawFloats = new float[floatCount];
-            expertData.CopyTo(MemoryMarshal.AsBytes(rawFloats.AsSpan()));
-            var result = _gpu.Upload(rawFloats, TensorShape.D1(floatCount));
-            _gpuWeightDTypes[result.Handle] = info.DType;
-            return result;
-        }
-
-        int count = rows * cols;
-        var f32 = new float[count];
-        Dequantize.ToFloat32(expertData, f32, info.DType, count);
-        var tensor = _gpu.Upload(f32, TensorShape.D1(count));
-        _gpuWeightDTypes[tensor.Handle] = DType.Float32;
-        return tensor;
+        int expertBytes = rows * (cols / DTypeInfo.BlockSize(info.DType)) * DTypeInfo.BytesPerBlock(info.DType);
+        return UploadWeightData(info, _model.GetTensorData(info).Slice(expertIdx * expertBytes, expertBytes), (long)rows * cols, GpuForwardPass.IsRawGpuQuant(info.DType));
     }
 
     private static void SelectTopK(ReadOnlySpan<float> logits, int k,
