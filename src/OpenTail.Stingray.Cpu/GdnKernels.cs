@@ -622,7 +622,7 @@ public static class GdnKernels
         {
             float* qP = qp, kP = kp, vP = vp, zP = zp, normP = np, statePtr = sp, outPtr = op;
             float* alphaP = ap, betaP = bp, ssmAP = sa, dtBiasP = dtb;
-            Parallel.For(0, hv, h =>
+            Parallel.For(0, hv, SimdKernels.ParallelOpts, h =>
             {
                 double* cum = (double*)NativeMemory.Alloc((nuint)(C * sizeof(double)));
                 float* gP = (float*)NativeMemory.Alloc((nuint)(C * sizeof(float)));
@@ -822,7 +822,7 @@ public static class GdnKernels
         fixed (float* qp = q, kp = k, vp = v, ap = alphaIn, bp = beta, sa = ssmA, dtb = dtBias, nw = normWeight, zp = z, st = state, op = output)
         {
             float* qP = qp, kP = kp, vP = vp, aP = ap, bP = bp, saP = sa, dtP = dtb, nwP = nw, zP = zp, stP = st, oP = op;
-            Parallel.For(0, hv, h => GdnHeadStep(h, d, qP, kP, vP, aP, bP, saP, dtP, nwP, zP, stP, oP, normEps, useSigmoidGate));
+            Parallel.For(0, hv, SimdKernels.ParallelOpts, h => GdnHeadStep(h, d, qP, kP, vP, aP, bP, saP, dtP, nwP, zP, stP, oP, normEps, useSigmoidGate));
         }
     }
 
@@ -847,7 +847,7 @@ public static class GdnKernels
             float* saP = sa, dtP = dtb, nwP = nw, stP = st;
             long tok = (long)hv * d;
             int dd = d * d;
-            Parallel.For(0, hv, h =>
+            Parallel.For(0, hv, SimdKernels.ParallelOpts, h =>
             {
                 for (int t = 0; t < tokens; t++)
                 {

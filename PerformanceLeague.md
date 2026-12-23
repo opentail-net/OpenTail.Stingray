@@ -652,6 +652,9 @@ These runs feed a real image through `--image`/`--mmproj` and generate an image-
 | Component | Scenario | Backend | C# result | Performance Check |
 |---|---|---|---|---|
 | VisionOps.Attention / AttentionGqa | 1024-token, 16-head ViT-L | CPU | >1.2x over scalar | 2026-08-20 |
+| Gemma 3 4B picture encoder (mmproj F16) on the packed products | one 896x896 picture; old and new build in turn, 2 rounds of 3 runs, best of each round, 16 threads | CPU | **15.2, 15.0 s** (old: 163.5, 141.1 s) | 2026-12-23 |
+| Llama 4 Scout picture encoder (mmproj F16) | one tile of the model's own size, same method | CPU | **2.53, 2.55 s** (old: 16.1, 15.9 s) | 2026-12-23 |
+| Gemma 4 E4B picture encoder | 224x224, same method | CPU | **0.21, 0.22 s** (old: 0.32, 0.32 s) | 2026-12-23 |
 
 > The scalar reference stays in `VisionOpsBenchmarkTests.cs` as a regression baseline.
 
