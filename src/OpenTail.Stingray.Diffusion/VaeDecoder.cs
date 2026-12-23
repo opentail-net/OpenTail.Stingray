@@ -37,12 +37,16 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     // note so the same idea isn't retried without re-measuring.
     private const int MaxColChunkFloats = 32 * 1024 * 1024;
 
+    private readonly bool _ownsLoader = true;
+
     public VaeDecoder(string path) => _st = SafetensorsLoader.Open(path);
 
     public VaeDecoder(IWeightLoader st) => _st = st;
 
-    public VaeDecoder(IWeightLoader st, IComputeBackend? backend = null)
+    /// <param name="ownsLoader">False when the caller goes on using <paramref name="st"/> after this decoder is disposed.</param>
+    public VaeDecoder(IWeightLoader st, IComputeBackend? backend = null, bool ownsLoader = true)
     {
+        _ownsLoader = ownsLoader;
         _st      = st;
         _backend = backend;
         if (backend is not null)
@@ -906,6 +910,6 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             _gpuNormWeights.Clear();
         }
         _cpuWeights.Clear();
-        _st.Dispose();
+        if (_ownsLoader) _st.Dispose();
     }
 }

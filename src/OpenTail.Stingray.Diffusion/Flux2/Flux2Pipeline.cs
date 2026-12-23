@@ -464,7 +464,8 @@ public sealed class Flux2Pipeline : IDisposable
             var runningVar = _vaeWeights.ReadF32("bn.running_var");
             var (rawLatent, latH, latW) = Flux2Vae.UnnormalizeAndUnshuffle(chw, patchH, patchW, runningMean, runningVar);
 
-            using var vae = new VaeDecoder(_vaeWeights, _ditBackend);
+            // The pipeline keeps the weights for its next picture.
+            using var vae = new VaeDecoder(_vaeWeights, _ditBackend, ownsLoader: false);
             rgb = vae.Decode(rawLatent, latH, latW, scaleOverride: 1f, shiftOverride: 0f);
         }
         else
