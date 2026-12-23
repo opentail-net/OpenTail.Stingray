@@ -236,9 +236,9 @@ The owner wants it to break ties, "maybe even to retire an option that is not qu
 |---|---|---|---|
 | People, groups, faces | friends, seeds 42 and 43 | Krea-2 Turbo ("the quality winner here", owner) | FLUX.2 Klein 4B |
 | Watercolour, places | harbour, all seven drawn | Krea-2 Turbo for light and composition; FLUX.2 Klein 9B and 4B close | SDXL-Turbo, 29 s; FLUX.2 Klein 4B, 102 s |
-| Watercolour, animals | hare and tortoise | open (Krea-2 and Qwen still to come); FLUX.2 Klein 9B, then 4B: "did a very nice job" (owner) | FLUX.2 Klein 4B, 69 s |
-| Watercolour, people | portrait | open | open |
-| Anime | bus stop | open | open |
+| Watercolour, animals | hare and tortoise | Krea-2 Turbo so far (Qwen and Z-Image still to come); then FLUX.2 Klein 9B and 4B: "did a very nice job" (owner) | FLUX.2 Klein 4B, 69 s |
+| Watercolour, people | portrait | open; Z-Image-Turbo excellent, SDXL-Turbo very good, five still to come | SDXL-Turbo, 48 s |
+| Anime | bus stop | Krea-2 Turbo for the look, FLUX.2 Klein 9B for getting everything right (SD 3.5 and Z-Image still to come) | FLUX.2 Klein 4B, 65 s |
 | Writing in the picture | the fisherman's sign, menu | open | open |
 | Hands doing something | scarves, hands | open | open |
 | Counting and placing things | bottles, apples | open | open |
@@ -264,13 +264,13 @@ face and hands make sense), **pleasing** (would one hang it up?), and **nothing 
 
   | Model | Harbour | Portrait | Hare and tortoise | Time (busy PC) |
   |---|---|---|---|---|
-  | Krea-2 Turbo | **Excellent**: the best light and composition so far, sound boats; made-up letters on the bow | | | 298.1 s (old build) |
-  | FLUX.2 Klein 9B | **Excellent**: washes, paper grain, white edges, sound boats | | **Excellent**, the best so far: a true hare with long legs, a wash fading to white paper | 152.3, 147.1 s |
+  | Krea-2 Turbo | **Excellent**: the best light and composition so far, sound boats; made-up letters on the bow | | **The best so far**: a true hare, a tortoise that looks up at it, a misty surround that breaks into splashes on white paper | 298.1, 298.3 s (old build) |
+  | FLUX.2 Klein 9B | **Excellent**: washes, paper grain, white edges, sound boats | | **Excellent**: a true hare with long legs, a wash fading to white paper | 152.3, 147.1 s |
   | FLUX.2 Klein 4B | **Excellent**, the same style; a made-up signature | | **Excellent**: a wash fading to white paper, both animals sound; more a rabbit than a hare | 102.1, 68.7 s |
   | SDXL-Turbo | Good: loose washes and drips, a real painter's harbour; paper toned, no white left | **Very good**: warm, truly painted, one large face is no trouble | A true hare, beautifully painted; the tortoise small at the edge, half of a second one, a made-up signature, no fading to white | 29.1, 47.6, 26.7 s |
   | SD 3.5 Medium | **Very good** (the owner agrees): wet washes, light on the water; the masts are a little odd | | Mixed: fades to white well, but the tortoise has a pale head with a bulging eye and the hare is half hidden | 189.4, 175.7 s |
   | Qwen-Image 2.1 Turbo Q5_K_M | Good and full of mood, nearer to pastel than to watercolour | | | 213.8 s |
-  | Z-Image-Turbo, 8 steps | Weak: almost a photograph with a little grain; made-up letters on the bow. "Does not understand watercolour" (owner) | | | 133.8 s |
+  | Z-Image-Turbo, 8 steps | Weak: almost a photograph with a little grain; made-up letters on the bow. "Does not understand watercolour" (owner, on the harbour) | **Excellent**, and a real watercolour: loose washes, white paper in the flowers, a warm, sound face | | 133.8 s |
 - [ ] S2. Marks, and which model to use for it; on the samples page.
 - [ ] S3. The full Qwen-Image 2.1 on the better of the two prompts, if it is still in the running (F5).
 
@@ -287,6 +287,10 @@ What counts, written down before the first picture: **the era** (flat painted co
 
   | Model | Era | Umbrella | Colours | Cat | Puddles | Time (busy PC) |
   |---|---|---|---|---|---|---|
+  | Krea-2 Turbo, 8 steps | **the best**: flat cel colour, a real film still | tinted, not clearly see-through; sound hand | all right | giant, asleep sitting up | good | 246.1 s |
+  | FLUX.2 Klein 9B | ink lines and flat colour, but modern | see-through, sound hands | all right | **the best**: giant, curled up asleep | good | 134.7 s |
+  | Qwen-Image 2.1 Turbo Q5_K_M | painterly, partly like 3D | see-through | all right | giant and asleep, but a dark lump | good | 175.0 s |
+  | SDXL-Turbo | surprisingly true to the era | red, nobody holds it: wrong | the cat is brown: wrong | small, awake, misshapen: wrong | some | 45.3 s |
   | FLUX.2 Klein 4B | ink lines and flat colour, but a modern manga look | see-through, sound hand | all right | large, not giant; lying down, one eye half open | good | 65.0 s |
 - [ ] A2. Marks, and the row "Anime" in the table above. Where two are close, a second seed (43).
 
@@ -332,7 +336,27 @@ What counts, written down before the first picture: **the era** (flat painted co
 - [x] T1d. The noise levels are Krea's own now (`torch.linspace(1, 0, steps + 1)`, shifted by e^1.15, in Krea's `sampling.py`, and the same in diffusers' `Krea2Pipeline`). Ours were copied from stable-diffusion.cpp,
   whose eighth step goes from 0.003 to 0: 32 s for 0.3% of the noise. `--steps` is accepted. To be judged by eye: 8 of Krea's steps against the old 8, and 7, 6 and 5.
 - [ ] T2. What runs on the processor today (reading the prompt, the first and last layers, the decoder). At most about 10 s of 271, so after T1a and T3. `WanVaeDecoder3D` accepts a device and never uses it.
-- [ ] T3. 6 steps instead of 8, judged on the friends, the fisherman and the hands.
+- [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
+
+  | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |
+  |---|---|---|---|---|
+  | 8 | 242.0 s | 246.6 s | 243.3 s | six sound faces, a natural handshake, OPEN |
+  | 7 | 213.5 s | 216.8 s | 215.7 s | no loss seen; the woman's glove turns yellow |
+  | 6 | 185.9 s | 187.2 s | 186.5 s | no loss seen |
+  | 5 | 156.6 s | 158.8 s | 159.4 s | very close; the hands at the table a touch softer |
+  | 4 | 135.5 s | 131.3 s | 131.4 s | still six sound faces, a natural handshake, OPEN; knitwear and food streaky, hands at the table softer. Quicker than FLUX.2 Klein 9B (147 s) |
+
+  - Whole pictures with 8 steps: 242 to 247 s now, against 271 s (quiet PC, files in memory) and 288 to 299 s before. 8.4 to 9.0 GB.
+  - Harder prompts with 8, 6 and 4 steps (seed 42, friends 43): 243 to 249, 186 to 189 and 130 to 135 s.
+
+    | Prompt | 6 steps | 4 steps |
+    |---|---|---|
+    | A pianist's hands | as good as 8 | hands still sound, but the shirt cuffs are gone and the shadows fill up |
+    | Menu on a chalkboard | every letter and price right | every letter and price right; less chalk dust |
+    | Anime bus stop | as good as 8 | good; the neon signs melt a little |
+    | Friends, seed 43 | six sound faces | six sound faces, softer |
+
+  - So over seven pictures 6 steps show no loss, and 4 steps lose fine texture but no hands, faces or letters. The default stays 8, what the model was distilled for; `--steps 6` is the recommendation. The owner decides about the default.
 - [ ] T4. Only then: reusing work between steps. Risky with so few steps.
 
 ## The full Qwen-Image 2.1 (not Turbo) in our own code
