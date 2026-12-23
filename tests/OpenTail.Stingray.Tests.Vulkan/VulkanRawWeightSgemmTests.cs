@@ -1,54 +1,164 @@
+using VulkanBackend = OpenTail.Stingray.Vulkan.VulkanBackend;
+
 namespace OpenTail.Stingray.Tests.Vulkan;
 
 /// <summary>
-/// <c>Shaders.SgemmBf16W</c> / <c>Shaders.SgemmFp8W</c> (fp32 activations x raw bf16 / fp8-E4M3 weights) against a double-precision CPU
-/// reference on the same bf16-rounded weights. bf16 widens to fp32 exactly, so the only error is
-/// fp32 accumulation order. Covers the vec4 path (K % 4 == 0) and the scalar/odd-K tail, plus
-/// M/N that are not tile multiples.
+/// The tiled product of the picture, video and audio networks (<c>Shaders.SgemmTileBody</c>) with fp16, raw bf16 and raw fp8-E4M3 weights,
+/// against a double-precision reference on the same weights. In half precision the products round at about 1e-3 of the output; without
+/// shaderFloat16 the bf16 and fp8 forms run in fp32 and only the order of the sums differs. Row lengths that are not a multiple of 4 or
+/// 32 take the element-by-element loaders; M and N are not tile multiples.
 /// </summary>
 public sealed class VulkanRawWeightSgemmTests : HeavyTestBase
 {
+    public enum Weights { Fp16, Bf16, Fp8 }
+
+    public static TheoryData<Weights, int, int, int> Shapes()
+    {
+        var data = new TheoryData<Weights, int, int, int>();
+        foreach (var w in Enum.GetValues<Weights>())
+            foreach (var (m, k, n) in new[] { (37, 256, 300), (130, 1024, 520), (5, 67, 19), (65, 36, 129), (1, 320, 1280), (70, 31, 3) })
+                data.Add(w, m, k, n);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void HalfPrecision_IsCloseToTheReference(Weights kind, int m, int k, int n)
+    {
+        using var vk = Create();
+        Assert.SkipUnless(vk.HasShaderFloat16Int8, "no shaderFloat16 on this device");
+        Assert.InRange(Error(vk, kind, m, k, n, 1f, siluGate: false), 0, 2e-3);
+    }
+
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void FullPrecision_MatchesTheReference(Weights kind, int m, int k, int n)
+    {
+        Assert.SkipWhen(kind == Weights.Fp16, "fp16 weights are only uploaded where shaderFloat16 exists");
+        using var vk = Create();
+        // What a device without shaderFloat16 runs.
+        typeof(VulkanBackend).GetProperty(nameof(VulkanBackend.HasShaderFloat16Int8))!.SetValue(vk, false);
+        Assert.InRange(Error(vk, kind, m, k, n, 1f, siluGate: false), 0, 1e-5);
+    }
+
     [Theory]
     [InlineData(37, 256, 300)]
-    [InlineData(130, 1024, 520)]
-    [InlineData(5, 67, 19)]
-    public void SgemmBf16W_MatchesCpuReference(int M, int K, int N)
+    [InlineData(70, 67, 19)]
+    public void SiluGate_IsCloseToTheReference(int m, int k, int n)
     {
-        global::OpenTail.Stingray.Vulkan.VulkanBackend backend;
-        try { backend = new global::OpenTail.Stingray.Vulkan.VulkanBackend(); }
-        catch (Exception ex) { Assert.Skip($"Vulkan device could not be created: {ex.Message}"); throw; }
-        using var _ = backend;
+        using var vk = Create();
+        Assert.SkipUnless(vk.HasShaderFloat16Int8, "no shaderFloat16 on this device");
+        Assert.InRange(Error(vk, Weights.Fp16, m, k, n, 1f, siluGate: true), 0, 2e-3);
+    }
 
-        var rng = new Random(M * 7 + K * 13 + N);
-        var a = new float[M * K];
-        for (int i = 0; i < a.Length; i++) a[i] = (float)(rng.NextDouble() * 2 - 1);
-        var bBits = new ushort[N * K];
-        var bF = new float[N * K];
-        for (int i = 0; i < bBits.Length; i++)
+    /// <summary>AMD's driver rounds fp16 toward zero unless asked, which made every product 0.03% too small (SpirvFloat16Rounding).</summary>
+    [Theory]
+    [InlineData(Weights.Fp16)]
+    [InlineData(Weights.Bf16)]
+    [InlineData(Weights.Fp8)]
+    public void HalfPrecision_IsNotSmallerOnAverage(Weights kind)
+    {
+        using var vk = Create();
+        Assert.SkipUnless(vk.HasShaderFloat16Int8 && vk.RoundsFloat16ToNearest, "this device cannot round fp16 to nearest");
+        Error(vk, kind, 256, 1024, 512, 1f, siluGate: false, out double bias);
+        Assert.InRange(bias, -5e-5, 5e-5);
+    }
+
+    /// <summary>Z-Image's gated layers reach activations of 2.7e5 and outputs of 1e6, past fp16's 65504.</summary>
+    [Theory]
+    [InlineData(Weights.Fp16)]
+    [InlineData(Weights.Bf16)]
+    [InlineData(Weights.Fp8)]
+    public void HugeActivations_StayFiniteAndAccurate(Weights kind)
+    {
+        using var vk = Create();
+        Assert.InRange(Error(vk, kind, 70, 1024, 130, 3e5f, siluGate: false), 0, 2e-3);
+    }
+
+    private static VulkanBackend Create()
+    {
+        try { return new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip($"Vulkan device could not be created: {ex.Message}"); throw; }
+    }
+
+    /// <summary>Root-mean-square error of the product over that of the output, with activations up to <paramref name="size"/>.</summary>
+    private static double Error(VulkanBackend vk, Weights kind, int m, int k, int n, float size, bool siluGate)
+        => Error(vk, kind, m, k, n, size, siluGate, out _);
+
+    private static double Error(VulkanBackend vk, Weights kind, int m, int k, int n, float size, bool siluGate, out double bias)
+    {
+        var rng = new Random(m * 7 + k * 13 + n);
+        int aCols = siluGate ? 2 * k : k;
+        var a = new float[m * aCols];
+        for (int i = 0; i < a.Length; i++) a[i] = (float)(rng.NextDouble() * 2 - 1) * size;
+
+        var weights = new float[n * k];
+        Tensor b;
+        if (kind == Weights.Fp8)
         {
-            float w = (float)((rng.NextDouble() * 2 - 1) * (i % 101 == 0 ? 300.0 : 0.05));
-            bBits[i] = (ushort)(BitConverter.SingleToUInt32Bits(w) >> 16);
-            bF[i] = BitConverter.UInt32BitsToSingle((uint)bBits[i] << 16);
+            // Every byte except the two NaN encodings: subnormals, zero, signs and the largest exponents.
+            var bytes = new byte[weights.Length];
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                do bytes[i] = (byte)rng.Next(256); while ((bytes[i] & 0x7F) == 0x7F);
+                weights[i] = E4M3(bytes[i]);
+            }
+            // With activations of 3e5 the sums of 32 products would pass 8.4e6, which no network does.
+            if (size > 1f) for (int i = 0; i < bytes.Length; i++) { bytes[i] = (byte)(bytes[i] & 0xBF); weights[i] = E4M3(bytes[i]); }
+            b = vk.UploadFp8(bytes, TensorShape.D2(n, k));
+        }
+        else
+        {
+            for (int i = 0; i < weights.Length; i++) weights[i] = (float)((rng.NextDouble() * 2 - 1) * (i % 101 == 0 ? 3.0 : 0.05));
+            if (kind == Weights.Fp16)
+            {
+                var half = new Half[weights.Length];
+                for (int i = 0; i < half.Length; i++) { half[i] = (Half)weights[i]; weights[i] = (float)half[i]; }
+                b = vk.UploadHalf(half, TensorShape.D2(n, k));
+            }
+            else
+            {
+                var bits = new ushort[weights.Length];
+                for (int i = 0; i < bits.Length; i++)
+                {
+                    bits[i] = (ushort)(BitConverter.SingleToUInt32Bits(weights[i]) >> 16);
+                    weights[i] = BitConverter.UInt32BitsToSingle((uint)bits[i] << 16);
+                }
+                b = vk.UploadBf16(bits, TensorShape.D2(n, k));
+            }
         }
 
-        var ta = backend.Upload(a, TensorShape.D2(M, K));
-        var tb = backend.UploadBf16(bBits, TensorShape.D2(N, K));
-        var tc = backend.Allocate(TensorShape.D2(M, N));
-        backend.Sgemm(tc, ta, tb, M, K, N);
-        var got = new float[M * N];
-        backend.Download(tc, got);
+        using var ta = vk.Upload(a, TensorShape.D2(m, aCols), exact: true);
+        using var tb = b;
+        // One row more than the product writes: a tile must not run past its last row.
+        var canary = new float[(m + 1) * n];
+        Array.Fill(canary, -77f);
+        using var tc = vk.Upload(canary, TensorShape.D2(m + 1, n), exact: true);
+        if (siluGate) vk.SgemmSiluGate(tc, ta, tb, m, k, n); else vk.Sgemm(tc, ta, tb, m, k, n);
+        var got = new float[canary.Length];
+        vk.Download(tc, got);
+        for (int i = 0; i < n; i++) Assert.Equal(-77f, got[m * n + i]);
 
-        double worst = 0, scale = 0;
-        for (int m = 0; m < M; m++)
-            for (int n = 0; n < N; n++)
+        double num = 0, den = 0, growth = 0, total = 0;
+        for (int r = 0; r < m; r++)
+            for (int c = 0; c < n; c++)
             {
-                double r = 0, mag = 0;
-                for (int k = 0; k < K; k++) { double t = (double)a[m * K + k] * bF[n * K + k]; r += t; mag += Math.Abs(t); }
-                worst = Math.Max(worst, Math.Abs(got[m * N + n] - r) / (mag + 1e-30));
-                scale = Math.Max(scale, Math.Abs(r));
+                double sum = 0;
+                for (int i = 0; i < k; i++)
+                {
+                    double x = a[r * aCols + i];
+                    if (siluGate) x = x / (1 + Math.Exp(-x)) * a[r * aCols + k + i];
+                    sum += x * weights[c * k + i];
+                }
+                double e = got[r * n + c] - sum;
+                num += e * e;
+                den += sum * sum;
+                growth += Math.Abs(got[r * n + c]) - Math.Abs(sum);
+                total += Math.Abs(sum);
             }
-        Assert.True(scale > 0);
-        Assert.True(worst < 1e-5, $"worst error relative to sum|a*b|: {worst}");
+        Assert.True(double.IsFinite(num) && den > 0);
+        bias = growth / total;
+        return Math.Sqrt(num / den);
     }
 
     private static float E4M3(byte b)
@@ -56,48 +166,5 @@ public sealed class VulkanRawWeightSgemmTests : HeavyTestBase
         int e = (b >> 3) & 0xF, m = b & 7;
         float v = e == 0 ? m / 512f : (1 + m / 8f) * MathF.Pow(2, e - 7);
         return (b & 0x80) != 0 ? -v : v;
-    }
-
-    [Theory]
-    [InlineData(37, 256, 300)]
-    [InlineData(130, 1024, 520)]
-    [InlineData(5, 67, 19)]
-    public void SgemmFp8W_MatchesCpuReference(int M, int K, int N)
-    {
-        global::OpenTail.Stingray.Vulkan.VulkanBackend backend;
-        try { backend = new global::OpenTail.Stingray.Vulkan.VulkanBackend(); }
-        catch (Exception ex) { Assert.Skip($"Vulkan device could not be created: {ex.Message}"); throw; }
-        using var _ = backend;
-
-        var rng = new Random(M * 5 + K * 11 + N);
-        var a = new float[M * K];
-        for (int i = 0; i < a.Length; i++) a[i] = (float)(rng.NextDouble() * 2 - 1);
-        // Every byte value except the two NaN encodings, so subnormals, zero, signs and the
-        // largest exponents are all exercised.
-        var bBytes = new byte[N * K];
-        var bF = new float[N * K];
-        for (int i = 0; i < bBytes.Length; i++)
-        {
-            byte v;
-            do v = (byte)rng.Next(256); while ((v & 0x7F) == 0x7F);
-            bBytes[i] = v; bF[i] = E4M3(v);
-        }
-
-        var ta = backend.Upload(a, TensorShape.D2(M, K));
-        var tb = backend.UploadFp8(bBytes, TensorShape.D2(N, K));
-        var tc = backend.Allocate(TensorShape.D2(M, N));
-        backend.Sgemm(tc, ta, tb, M, K, N);
-        var got = new float[M * N];
-        backend.Download(tc, got);
-
-        double worst = 0;
-        for (int m = 0; m < M; m++)
-            for (int n = 0; n < N; n++)
-            {
-                double r = 0, mag = 0;
-                for (int k = 0; k < K; k++) { double t = (double)a[m * K + k] * bF[n * K + k]; r += t; mag += Math.Abs(t); }
-                worst = Math.Max(worst, Math.Abs(got[m * N + n] - r) / (mag + 1e-30));
-            }
-        Assert.True(worst < 1e-5, $"worst error relative to sum|a*b|: {worst}");
     }
 }

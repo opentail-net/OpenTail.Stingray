@@ -489,6 +489,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             MinSubgroupSize = sgProps.minSubgroupSize;
             MaxSubgroupSize = sgProps.maxSubgroupSize;
         }
+        if (hasFloat16Int8)
+        {
+            VkPhysicalDeviceFloatControlsProperties floatProps = new();
+            VkPhysicalDeviceProperties2 props2 = new() { pNext = &floatProps };
+            _vki.vkGetPhysicalDeviceProperties2(_physicalDevice, &props2);
+            RoundsFloat16ToNearest = floatProps.shaderRoundingModeRTEFloat16;
+            KeepsFloat16Subnormals = floatProps.shaderDenormPreserveFloat16;
+        }
 
         // 6. Create logical device with one compute queue, enabling detected extensions
         float queuePriority = 1.0f;
@@ -686,6 +694,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     public bool Has8BitStorage { get; private set; }
     public bool Has16BitStorage { get; private set; }
     public bool HasShaderFloat16Int8 { get; private set; }
+
+    /// <summary>The device can round fp16 arithmetic to nearest and keep fp16 subnormals (see <see cref="SpirvFloat16Rounding"/>).</summary>
+    internal bool RoundsFloat16ToNearest { get; private set; }
+    internal bool KeepsFloat16Subnormals { get; private set; }
     public bool HasCooperativeMatrix { get; private set; }
     public bool HasSubgroupSizeControl { get; private set; }
     public bool HasShaderIntegerDotProduct { get; private set; }
@@ -891,10 +903,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>Sgemm consumes raw Q3_K/Q4_K B operands (Shaders.SgemmQ3K/Q4K, MatVecDqQ3K/Q4K).</summary>
     public bool SupportsQuantizedSgemm => true;
 
-    /// <summary>fp32 x raw-bf16 GEMM via Shaders.SgemmBf16W (32-bit loads only, no extension needed).</summary>
+    /// <summary>fp32 x raw-bf16 GEMM via Shaders.SgemmBf16W, or SgemmBf16WFull without shaderFloat16.</summary>
     public bool SupportsBf16WeightSgemm => true;
 
-    /// <summary>fp32 x raw fp8-E4M3 GEMM via Shaders.SgemmFp8W (32-bit loads only).</summary>
+    /// <summary>fp32 x raw fp8-E4M3 GEMM via Shaders.SgemmFp8W, or SgemmFp8WFull without shaderFloat16.</summary>
     public bool SupportsFp8WeightSgemm => true;
 
     public SgemmPrecision BestSgemmPrecision =>
@@ -4216,12 +4228,15 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], ((uint)M + 127u) / 128u, &p, ((uint)N + 255u) / 256u);
     }
 
-    // Picture-model products: fp16 tiles of 64x128 where the device has shaderFloat16, else the fp32 kernel's 128x256.
+    // Shaders.SgemmTileBody: 64x128 output tiles.
+    private unsafe void DispatchTiled(ComputePipeline pipe, Tensor C, Tensor A, Tensor B, SgemmParams p)
+        => DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 63u) / 64u, &p, (p.N + 127u) / 128u);
+
+    // Block-quantized weights: half precision where the device has shaderFloat16, else the fp32 kernel with its 128x256 tiles.
     private unsafe void DispatchQuantGemm(QuantGemmKind full, QuantGemmKind half, Tensor C, Tensor A, Tensor B, SgemmParams p)
     {
-        (uint rows, uint cols) = HasShaderFloat16Int8 ? (64u, 128u) : (128u, 256u);
-        DispatchOrRecord(QuantGemmPipeline(HasShaderFloat16Int8 ? half : full, B.DType), [GetBuffer(A), GetBuffer(B), GetBuffer(C)],
-            (p.M + rows - 1u) / rows, &p, (p.N + cols - 1u) / cols);
+        if (HasShaderFloat16Int8) DispatchTiled(QuantGemmPipeline(half, B.DType), C, A, B, p);
+        else DispatchOrRecord(QuantGemmPipeline(full, B.DType), [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 127u) / 128u, &p, (p.N + 255u) / 256u);
     }
 
     public unsafe void Sgemm(Tensor C, Tensor A, Tensor B, int M, int K, int N)
@@ -4268,7 +4283,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
 
         // Weights kept in GGUF block-quantized form (uploaded via UploadRaw): dequantize-in-shader
-        // GEMM, same tiling as SgemmF16 (see Shaders.SgemmQ4K / SgemmQ3K).
+        // GEMM (see Shaders.SgemmTileBody).
         if (A.DType == DType.Float32 && IsQuantGemmDType(B.DType) && K % 256 == 0)
         {
             if (M == 1 && inputRowOffsetElements % 4 == 0)
@@ -4292,20 +4307,18 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         // fp32 activations x raw fp8 E4M3 weights (see Shaders.SgemmFp8W).
         if (A.DType == DType.Float32 && B.DType == DType.Float8E4M3)
         {
-            _sgemmFp8WPipeline ??= new ComputePipeline(this, Shaders.SgemmFp8W, 3,
+            _sgemmFp8WPipeline ??= new ComputePipeline(this, HasShaderFloat16Int8 ? Shaders.SgemmFp8W : Shaders.SgemmFp8WFull, 3,
                 pushConstantSize: sizeof(SgemmParams));
-            DispatchOrRecord(_sgemmFp8WPipeline, [GetBuffer(A), GetBuffer(B), GetBuffer(C)],
-                ((uint)M + 127u) / 128u, &p, ((uint)N + 255u) / 256u);
+            DispatchTiled(_sgemmFp8WPipeline, C, A, B, p);
             return;
         }
 
         // fp32 activations x raw-bf16 weights (see Shaders.SgemmBf16W).
         if (A.DType == DType.Float32 && B.DType == DType.BFloat16)
         {
-            _sgemmBf16WPipeline ??= new ComputePipeline(this, Shaders.SgemmBf16W, 3,
+            _sgemmBf16WPipeline ??= new ComputePipeline(this, HasShaderFloat16Int8 ? Shaders.SgemmBf16W : Shaders.SgemmBf16WFull, 3,
                 pushConstantSize: sizeof(SgemmParams));
-            DispatchOrRecord(_sgemmBf16WPipeline, [GetBuffer(A), GetBuffer(B), GetBuffer(C)],
-                ((uint)M + 127u) / 128u, &p, ((uint)N + 255u) / 256u);
+            DispatchTiled(_sgemmBf16WPipeline, C, A, B, p);
             return;
         }
 
@@ -4318,11 +4331,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 DispatchOrRecord(_matVecF16Pipeline, [GetBuffer(B), GetBuffer(A), GetBuffer(C)], ((uint)N + 7u) / 8u, &mvp);
                 return;
             }
-            uint gx128 = ((uint)M + 127u) / 128u;
-            uint gy256 = ((uint)N + 255u) / 256u;
-            _sgemmF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmF16, 3,
-                pushConstantSize: sizeof(SgemmParams));
-            DispatchOrRecord(_sgemmF16Pipeline, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], gx128, &p, gy256);
+            _sgemmF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmF16, 3, pushConstantSize: sizeof(SgemmParams));
+            DispatchTiled(_sgemmF16Pipeline, C, A, B, p);
             return;
         }
 
@@ -5045,11 +5055,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         if (A.DType == DType.Float32 && B.DType == DType.Float16 && HasShaderFloat16Int8 && Has16BitStorage)
         {
             var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
-            uint gx128 = ((uint)M + 127u) / 128u;
-            uint gy256 = ((uint)N + 255u) / 256u;
-            _sgemmSiluGateF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmSiluGateF16, 3,
-                pushConstantSize: sizeof(SgemmParams));
-            DispatchOrRecord(_sgemmSiluGateF16Pipeline, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], gx128, &p, gy256);
+            _sgemmSiluGateF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmSiluGateF16, 3, pushConstantSize: sizeof(SgemmParams));
+            DispatchTiled(_sgemmSiluGateF16Pipeline, C, A, B, p);
             return;
         }
 

@@ -86,7 +86,7 @@ public sealed unsafe class ComputePipeline : IDisposable
         var vkd = backend.Vkd;
 
         // 1. Compile GLSL → SPIR-V → VkShaderModule
-        var spirv = ShaderCompiler.Compile(glslSource);
+        var spirv = SpirvFloat16Rounding.Apply(ShaderCompiler.Compile(glslSource), backend.RoundsFloat16ToNearest, backend.KeepsFloat16Subnormals);
         fixed (byte* spirvPtr = spirv)
         {
             VkShaderModuleCreateInfo moduleCI = new()

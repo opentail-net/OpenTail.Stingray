@@ -85,13 +85,15 @@ public sealed class Flux2SgemmOffsetParityTests : HeavyTestBase
         var outCpu = new float[m * n];
         cpu.Download(cCpu, outCpu);
 
-        float maxDiffCpu = 0f;
+        // The fp16-weight product runs in half precision: about 1e-3 of the output (rms).
+        double num = 0, den = 0;
         for (int i = 0; i < outOffset.Length; i++)
         {
-            float diff = Math.Abs(outOffset[i] - outCpu[i]);
-            if (diff > maxDiffCpu) maxDiffCpu = diff;
+            double diff = outOffset[i] - outCpu[i];
+            num += diff * diff;
+            den += (double)outCpu[i] * outCpu[i];
         }
-        Assert.True(maxDiffCpu < 1e-3f, $"Max diff vs CPU {maxDiffCpu} exceeds tolerance");
+        Assert.True(Math.Sqrt(num / den) < 2e-3, $"Relative error vs CPU {Math.Sqrt(num / den):E2} exceeds tolerance");
     }
 
     [Theory]

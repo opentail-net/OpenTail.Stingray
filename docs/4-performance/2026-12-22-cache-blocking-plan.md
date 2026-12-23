@@ -49,6 +49,12 @@ products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now chec
 Z-Image completely black: inside its gated layers values reach 270,000 and results a million, where half precision ends at 65,504. The inputs are now divided by
 128 on the way in and the sums multiplied back. `HugeActivations_StayFiniteAndAccurate` checks that range. A speed is only reported once the picture was looked at.
 
+**One half-precision product for all plain weights too (2026-12-23).** fp16, bf16 and fp8 weights now use the same shader body as the quantized ones, 460 lines
+fewer in `Shaders.cs`. In a race of single products fp16 went from 17.7 to 13.7 ms (4096x640x2560) and from 3.60 to 1.36 ms (16x1536x9216), bf16 from 23.2 to 18.8 ms, fp8
+from 93.4 to 75.9 ms. SD 1.5 at 20 steps: 86.2, 83.6 s before, 78.4, 77.5 s after; SDXL-Turbo level.
+This chip's driver cut half-precision numbers off instead of rounding them, which made fp16 results 0.03% too small. `SpirvFloat16Rounding` asks for
+rounding to the nearest where the driver offers it. The numbers are right now, and the speed did not change much (bf16 4 to 5% slower, still ahead of the old one).
+
 ## Steps
 
 - [ ] 1. Merge the voices' shared kernel; time OmniVoice and Fish Speech from text to finished speech, old against new, then against audio.cpp.

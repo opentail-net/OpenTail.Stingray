@@ -1,4 +1,83 @@
-# Diffusion proof samples
+# Picture models compared
+
+Which model should you use, and what does it cost in time and memory? Every picture here was drawn by the program named above it, on one modest PC: a Ryzen 5700G
+with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
+
+**In progress, started 2026-12-23.** So far there are four models, two prompts and one kind of edit. Still to come: hands close up, counting and placing, seven more
+models, and a ranking. What will be measured and how is in the
+[plan](../4-performance/diffusion/2026-12-23-picture-model-comparison-plan.md).
+
+## A face, hands, writing and a place for everything
+
+"an old fisherman with a white beard holding a wooden sign that says OPEN, a red boat behind him, harbour, morning light", seed 42, 512x512, first try.
+
+| FLUX.1-schnell, 4 steps, 137.6 s | Z-Image-Turbo, 4 steps, 77.3 s |
+|---|---|
+| ![Fisherman by FLUX.1-schnell](compare/fisherman-flux1-schnell.jpg) | ![Fisherman by Z-Image](compare/fisherman-z-image.jpg) |
+| **SDXL-Turbo, 4 steps, 27.1 s** | **Stable Diffusion 1.5, 20 steps, 77.1 s** |
+| ![Fisherman by SDXL-Turbo](compare/fisherman-sdxl-turbo.jpg) | ![Fisherman by SD 1.5](compare/fisherman-sd15.jpg) |
+
+Marks from 0 to 5, given by eye by Claude, the AI that works on this code. The owner's own order will be added.
+
+| | Face | Hands | The word OPEN | Red boat behind him | What is wrong |
+|---|---|---|---|---|---|
+| FLUX.1-schnell | 5 | 5 | 5 | 5 | Nothing that stands out |
+| Z-Image-Turbo | 5 | 4 | 5 | 5 | One hand is raised for no reason |
+| SDXL-Turbo | 5 | 2 | 4 | 4 | The sign runs out of the picture, one hand is misshapen |
+| Stable Diffusion 1.5 | 4 | 3 | 2 | 0 | The sign says "OPEN REDM", and there is no boat |
+
+Times are one run each on the graphics chip, with loading.
+
+## One easy subject
+
+"a red apple on a wooden table, soft window light", seed 42, 512x512. The same seed does not give the same scene in the two programs.
+
+| Model | Ours | C++ |
+|---|---|---|
+| **Z-Image-Turbo** (Q4_0), 4 steps | ![Apple by Z-Image](compare/apple-z-image.jpg) | ![Apple by Z-Image, C++](compare/apple-z-image-cpp.jpg) |
+| **FLUX.1-schnell** (Q4_K_S), 4 steps | ![Apple by FLUX.1-schnell](compare/apple-flux1-schnell.jpg) | ![Apple by FLUX.1-schnell, C++](compare/apple-flux1-schnell-cpp.jpg) |
+| **Stable Diffusion 1.5**, 20 steps | ![Apple by SD 1.5](compare/apple-sd15.jpg) | ![Apple by SD 1.5, C++](compare/apple-sd15-cpp.jpg) |
+| **SDXL-Turbo**, 2 steps | ![Apple by SDXL-Turbo](compare/apple-sdxl-turbo.jpg) | not drawn yet |
+
+### Time and memory
+
+Whole runs of the apple prompt, with loading the model. A dash means not measured yet. "Processor busy" is the share of all 16 threads.
+
+| 512x512 | Ours, chip | C++, chip | Ours, processor | C++, processor | Processor busy (ours, on the chip) | Peak memory, ours / C++ |
+|---|---|---|---|---|---|---|
+| Z-Image-Turbo, 4 steps | 63.7, 67.2 s | 62.6, 65.2 s | 116.6 s (one run) | - | - | 6 / 10 GB |
+| FLUX.1-schnell, 4 steps | 109.3, 111.8 s | 100.0, 102.1 s | 178.8 s (*) | 221.1 s (*) | - | 9 / 18 GB |
+| Stable Diffusion 1.5, 20 steps | 77.5, 78.4 s | 80.5 s (one run) | - | 206.4 s (*) | - | 10 GB / - |
+| SDXL-Turbo, 4 steps | 26.8, 28.7 s | - | 32.0, 36.5 s | - | 4% | 14 GB / - |
+
+(*) Older runs, 2026-09-24 and 2026-11-29, on "a red apple on a wooden table". They will be repeated.
+
+### Graphics chip or processor?
+
+SDXL-Turbo, 4 steps, 512x512, two runs each in turn, with loading (2026-12-23):
+
+| | Time | Processor busy | Peak memory |
+|---|---|---|---|
+| **Graphics chip** | **26.8, 28.7 s** | **4%** | **14 GB** |
+| Processor | 32.0, 36.5 s | 47-50% | 22 GB |
+
+The chip is ahead on all three, and it leaves the processor free for other work. It is the integrated graphics of the Ryzen 5700G, not a graphics card. The other models
+will get the same table.
+
+## Changing a picture with words
+
+FLUX.2 Klein 4B, 4 steps, 512x512. The rest of the picture stays as it was: the table, the stem, the light on the wall.
+
+| Before | "Change the red apple to a green apple and keep everything else the same" | The same, C++ | "Make it night, with the scene lit by a single candle" |
+|---|---|---|---|
+| ![Before](compare/edit-before.jpg) | ![Green apple](compare/edit-green.jpg) | ![Green apple, C++](compare/edit-green-cpp.jpg) | ![Candle light](compare/edit-candle.jpg) |
+
+The green apple took 176.8 s on our processor route; C++ took 182 s on the graphics chip and 428 s on the processor (one run each, 2026-12-23). The candle came out
+standing in the apple, which nobody asked for.
+
+---
+
+# Earlier samples
 
 Real, weight-driven generations from OpenTail Stingray's native C# pipelines. No placeholders, no mock latents, no Python.
 Every image uses the **same prompt and seed** so the models can be compared directly:

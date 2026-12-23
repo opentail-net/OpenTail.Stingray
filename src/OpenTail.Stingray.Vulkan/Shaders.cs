@@ -7662,414 +7662,11 @@ internal static class Shaders
         """;
 
     /// <summary>
-    /// Mixed-precision SGEMM: C[M,N] = A[M,K] × B[N,K]^T
-    /// A (activations) is fp32 — avoids activation overflow (e.g. SiLU*gate &gt; 65504).
-    /// B (weights) is fp16 — bandwidth savings on large weight matrices.
-    /// Accumulation and output C are fp32 — full range, no overflow.
-    ///
-    /// 128×256 output tile per workgroup, 512 threads (local_size=(16,32,1)), 8×8 outputs per thread,
-    /// vec4-packed LDS tiles (tileA4[32][32] + tileB4[32][64] = 48KB). For DiT-sized GEMMs (K in the
-    /// thousands) a K-strip of one tile doesn't fit in L2, so every workgroup streams its A/B strips
-    /// from DRAM; total traffic scales with (4/tileN + 2/tileM), and the old 64×128 tile moved ~2x more
-    /// bytes. Measured 2026-09-24 on FLUX.2 shapes (Radeon Vega 8 iGPU): [1088x6144]x[55296x6144]^T
-    /// 1237 -> 807ms, [1088x30720]x[6144x30720]^T 710 -> 478ms, [96x6144]x[55296x6144]^T 134 -> 83ms,
-    /// identical error vs a double-precision reference.
-    ///
-    /// Requires: VK_KHR_shader_float16_int8 + VK_KHR_16bit_storage
-    ///
-    /// Push constants: { uint M, uint N, uint K, uint aOffset }.
-    /// Bindings: 0=A (readonly fp32 activations), 1=B (readonly fp16 weights), 2=C (writeonly fp32).
-    /// Dispatch: (ceil(M/128), ceil(N/256), 1).
-    /// </summary>
-    internal const string SgemmF16 = """
-        #version 450
-        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-        #extension GL_EXT_shader_16bit_storage : require
-        #extension GL_EXT_control_flow_attributes : enable
-
-        layout(local_size_x = 16, local_size_y = 32, local_size_z = 1) in;
-
-        layout(push_constant) uniform PC {
-            uint M;
-            uint N;
-            uint K;
-            uint aOffset;
-        } pc;
-
-        layout(binding = 0) readonly  buffer BufA { float    a_data[]; };
-        layout(binding = 1) readonly  buffer BufB { float16_t b_data[]; };
-        layout(binding = 2) writeonly buffer BufC { float    c_data[]; };
-
-        layout(binding = 0) readonly  buffer BufAVec { vec4     a_vec4[]; };
-        layout(binding = 1) readonly  buffer BufBVec { f16vec4  b_vec4[]; };
-
-        // vec4-packed LDS tiles: the inner loop reads 1 vec4 of A + 4 vec4 of B per k (5 LDS reads
-        // per 64 FMAs) instead of 20 scalar reads -- the scalar version was LDS-read bound.
-        shared vec4 tileA4[32][32];   // 128 rows
-        shared vec4 tileB4[32][64];   // 256 cols
-
-        void main() {
-            uint tx = gl_LocalInvocationID.x; // 0..15 -> rows tx*8 .. +7
-            uint ty = gl_LocalInvocationID.y; // 0..15 -> cols ty*8 .. +7
-            uint tid = ty * 16u + tx;         // 0..255
-            uint row_base = gl_WorkGroupID.x * 128u;
-            uint col_base = gl_WorkGroupID.y * 256u;
-
-            float acc[8][8];
-            [[unroll]] for (uint i = 0u; i < 8u; i++)
-                [[unroll]] for (uint j = 0u; j < 8u; j++)
-                    acc[i][j] = 0.0;
-
-            uint numTiles = (pc.K + 31u) / 32u;
-            bool vecOk = ((pc.K & 3u) == 0u) && ((pc.aOffset & 3u) == 0u);
-
-            for (uint t = 0u; t < numTiles; t++) {
-                uint k_base = t * 32u;
-                [[unroll]] for (uint p = 0u; p < 2u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..127
-                    uint c4 = (idx & 7u) << 2;
-                    uint gm = row_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gm < pc.M && gk + 3u < pc.K && vecOk) {
-                        v = a_vec4[(gm * pc.K + gk + pc.aOffset) >> 2];
-                    } else {
-                        v = vec4(
-                            (gm < pc.M && gk + 0u < pc.K) ? a_data[gm * pc.K + gk + 0u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 1u < pc.K) ? a_data[gm * pc.K + gk + 1u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 2u < pc.K) ? a_data[gm * pc.K + gk + 2u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 3u < pc.K) ? a_data[gm * pc.K + gk + 3u + pc.aOffset] : 0.0);
-                    }
-                    tileA4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileA4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileA4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileA4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                [[unroll]] for (uint p = 0u; p < 4u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..255
-                    uint c4 = (idx & 7u) << 2;
-                    uint gn = col_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gn < pc.N && gk + 3u < pc.K && ((pc.K & 3u) == 0u)) {
-                        v = vec4(b_vec4[(gn * pc.K + gk) >> 2]);
-                    } else {
-                        v = vec4(
-                            (gn < pc.N && gk + 0u < pc.K) ? float(b_data[gn * pc.K + gk + 0u]) : 0.0,
-                            (gn < pc.N && gk + 1u < pc.K) ? float(b_data[gn * pc.K + gk + 1u]) : 0.0,
-                            (gn < pc.N && gk + 2u < pc.K) ? float(b_data[gn * pc.K + gk + 2u]) : 0.0,
-                            (gn < pc.N && gk + 3u < pc.K) ? float(b_data[gn * pc.K + gk + 3u]) : 0.0);
-                    }
-                    tileB4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileB4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileB4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileB4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                barrier();
-
-                // Partially unrolled (4 x 8 k-steps): full 32-step unrolling ran ~2x faster than none but
-                // made the AMD driver's first-use pipeline compile take ~12s per process.
-                [[dont_unroll]] for (uint k0 = 0u; k0 < 32u; k0 += 8u)
-                [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
-                    uint k = k0 + kk;
-                    vec4 a0 = tileA4[k][tx * 2u + 0u];
-                    vec4 a1 = tileA4[k][tx * 2u + 1u];
-                    vec4 b0 = tileB4[k][ty * 2u + 0u];
-                    vec4 b1 = tileB4[k][ty * 2u + 1u];
-                    float av[8] = float[8](a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w);
-                    float bw[8] = float[8](b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w);
-                    [[unroll]] for (uint i = 0u; i < 8u; i++)
-                        [[unroll]] for (uint j = 0u; j < 8u; j++)
-                            acc[i][j] += av[i] * bw[j];
-                }
-                barrier();
-            }
-
-            [[unroll]] for (uint i = 0u; i < 8u; i++) {
-                uint out_r = row_base + tx * 8u + i;
-                if (out_r >= pc.M) continue;
-                [[unroll]] for (uint j = 0u; j < 8u; j++) {
-                    uint out_c = col_base + ty * 8u + j;
-                    if (out_c < pc.N)
-                        c_data[out_r * pc.N + out_c] = acc[i][j];
-                }
-            }
-        }
-        """;
-
-    /// <summary>
-    /// <see cref="SgemmF16"/> with the weights (B) as raw bf16 bits instead of fp16: C[M,N] =
-    /// A[M,K] x B[N,K]^T, A and C fp32. bf16 widens to fp32 exactly (a 16-bit shift), so bf16
-    /// checkpoints (UMT5-XXL for Wan) upload their safetensors bytes as-is — no host-side
-    /// bf16 -> fp32 -> fp16 conversion pass, and no fp16 range/subnormal loss. Needs no 16-bit
-    /// storage or float16 extension: B is read as 32-bit words. Tiling/dispatch identical to
-    /// SgemmF16: (ceil(M/128), ceil(N/256), 1), push constants { M, N, K, aOffset }.
-    /// </summary>
-    internal const string SgemmBf16W = """
-        #version 450
-        #extension GL_EXT_control_flow_attributes : enable
-
-        layout(local_size_x = 16, local_size_y = 32, local_size_z = 1) in;
-
-        layout(push_constant) uniform PC {
-            uint M;
-            uint N;
-            uint K;
-            uint aOffset;
-        } pc;
-
-        layout(binding = 0) readonly  buffer BufA { float    a_data[]; };
-        layout(binding = 1) readonly  buffer BufB { uint b_data[]; };   // bf16 pairs, element 2i in the low half
-        layout(binding = 2) writeonly buffer BufC { float    c_data[]; };
-
-        layout(binding = 0) readonly  buffer BufAVec { vec4     a_vec4[]; };
-        layout(binding = 1) readonly  buffer BufBVec { uvec2    b_vec4[]; };   // 4 bf16
-
-        // bf16 -> fp32 is exact: the bf16 bits are the high half of the fp32 bits.
-        float bf16At(uint e) {
-            uint w = b_data[e >> 1];
-            return uintBitsToFloat((e & 1u) != 0u ? (w & 0xFFFF0000u) : (w << 16));
-        }
-
-        // vec4-packed LDS tiles: the inner loop reads 1 vec4 of A + 4 vec4 of B per k (5 LDS reads
-        // per 64 FMAs) instead of 20 scalar reads -- the scalar version was LDS-read bound.
-        shared vec4 tileA4[32][32];   // 128 rows
-        shared vec4 tileB4[32][64];   // 256 cols
-
-        void main() {
-            uint tx = gl_LocalInvocationID.x; // 0..15 -> rows tx*8 .. +7
-            uint ty = gl_LocalInvocationID.y; // 0..15 -> cols ty*8 .. +7
-            uint tid = ty * 16u + tx;         // 0..255
-            uint row_base = gl_WorkGroupID.x * 128u;
-            uint col_base = gl_WorkGroupID.y * 256u;
-
-            float acc[8][8];
-            [[unroll]] for (uint i = 0u; i < 8u; i++)
-                [[unroll]] for (uint j = 0u; j < 8u; j++)
-                    acc[i][j] = 0.0;
-
-            uint numTiles = (pc.K + 31u) / 32u;
-            bool vecOk = ((pc.K & 3u) == 0u) && ((pc.aOffset & 3u) == 0u);
-
-            for (uint t = 0u; t < numTiles; t++) {
-                uint k_base = t * 32u;
-                [[unroll]] for (uint p = 0u; p < 2u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..127
-                    uint c4 = (idx & 7u) << 2;
-                    uint gm = row_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gm < pc.M && gk + 3u < pc.K && vecOk) {
-                        v = a_vec4[(gm * pc.K + gk + pc.aOffset) >> 2];
-                    } else {
-                        v = vec4(
-                            (gm < pc.M && gk + 0u < pc.K) ? a_data[gm * pc.K + gk + 0u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 1u < pc.K) ? a_data[gm * pc.K + gk + 1u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 2u < pc.K) ? a_data[gm * pc.K + gk + 2u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 3u < pc.K) ? a_data[gm * pc.K + gk + 3u + pc.aOffset] : 0.0);
-                    }
-                    tileA4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileA4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileA4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileA4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                [[unroll]] for (uint p = 0u; p < 4u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..255
-                    uint c4 = (idx & 7u) << 2;
-                    uint gn = col_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gn < pc.N && gk + 3u < pc.K && ((pc.K & 3u) == 0u)) {
-                        uvec2 w = b_vec4[(gn * pc.K + gk) >> 2];
-                        v = vec4(uintBitsToFloat(w.x << 16), uintBitsToFloat(w.x & 0xFFFF0000u),
-                                 uintBitsToFloat(w.y << 16), uintBitsToFloat(w.y & 0xFFFF0000u));
-                    } else {
-                        v = vec4(
-                            (gn < pc.N && gk + 0u < pc.K) ? bf16At(gn * pc.K + gk + 0u) : 0.0,
-                            (gn < pc.N && gk + 1u < pc.K) ? bf16At(gn * pc.K + gk + 1u) : 0.0,
-                            (gn < pc.N && gk + 2u < pc.K) ? bf16At(gn * pc.K + gk + 2u) : 0.0,
-                            (gn < pc.N && gk + 3u < pc.K) ? bf16At(gn * pc.K + gk + 3u) : 0.0);
-                    }
-                    tileB4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileB4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileB4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileB4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                barrier();
-
-                // Partially unrolled (4 x 8 k-steps): full 32-step unrolling ran ~2x faster than none but
-                // made the AMD driver's first-use pipeline compile take ~12s per process.
-                [[dont_unroll]] for (uint k0 = 0u; k0 < 32u; k0 += 8u)
-                [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
-                    uint k = k0 + kk;
-                    vec4 a0 = tileA4[k][tx * 2u + 0u];
-                    vec4 a1 = tileA4[k][tx * 2u + 1u];
-                    vec4 b0 = tileB4[k][ty * 2u + 0u];
-                    vec4 b1 = tileB4[k][ty * 2u + 1u];
-                    float av[8] = float[8](a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w);
-                    float bw[8] = float[8](b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w);
-                    [[unroll]] for (uint i = 0u; i < 8u; i++)
-                        [[unroll]] for (uint j = 0u; j < 8u; j++)
-                            acc[i][j] += av[i] * bw[j];
-                }
-                barrier();
-            }
-
-            [[unroll]] for (uint i = 0u; i < 8u; i++) {
-                uint out_r = row_base + tx * 8u + i;
-                if (out_r >= pc.M) continue;
-                [[unroll]] for (uint j = 0u; j < 8u; j++) {
-                    uint out_c = col_base + ty * 8u + j;
-                    if (out_c < pc.N)
-                        c_data[out_r * pc.N + out_c] = acc[i][j];
-                }
-            }
-        }
-        """;
-
-    /// <summary>
-    /// <see cref="SgemmBf16W"/> with the weights (B) as raw fp8 E4M3 bytes (one per element, as
-    /// uploaded by <c>UploadFp8</c>): C[M,N] = A[M,K] x B[N,K]^T, A and C fp32, no per-tensor scale.
-    /// Decodes in-shader from 32-bit word loads, so no float8/16-bit-storage extension is needed —
-    /// lets fp8 checkpoints (HunyuanVideo 720p cfg-distilled) stay at 1 byte/weight in VRAM.
-    /// Tiling/dispatch identical to SgemmF16: (ceil(M/128), ceil(N/256), 1).
-    /// </summary>
-    internal const string SgemmFp8W = """
-        #version 450
-        #extension GL_EXT_control_flow_attributes : enable
-
-        layout(local_size_x = 16, local_size_y = 32, local_size_z = 1) in;
-
-        layout(push_constant) uniform PC {
-            uint M;
-            uint N;
-            uint K;
-            uint aOffset;
-        } pc;
-
-        layout(binding = 0) readonly  buffer BufA { float    a_data[]; };
-        layout(binding = 1) readonly  buffer BufB { uint b_data[]; };   // fp8 E4M3 quads, element 4i in the low byte
-        layout(binding = 2) writeonly buffer BufC { float    c_data[]; };
-
-        layout(binding = 0) readonly  buffer BufAVec { vec4     a_vec4[]; };
-        // E4M3 (bias 7, no inf; 0x7F/0xFF = NaN) -> fp32, exact. Matches the CPU safetensors
-        // decode: e == 0 -> m * 2^-9 (subnormal), else (1 + m/8) * 2^(e-7).
-        float fp8ToF32(uint b) {
-            uint e = (b >> 3) & 15u, m = b & 7u;
-            float v = (e == 0u) ? float(m) * (1.0 / 512.0) : uintBitsToFloat(((e + 120u) << 23) | (m << 20));
-            if ((b & 0x7Fu) == 0x7Fu) v = uintBitsToFloat(0x7FC00000u);
-            return (b & 0x80u) != 0u ? -v : v;
-        }
-        float fp8At(uint e) { return fp8ToF32((b_data[e >> 2] >> ((e & 3u) * 8u)) & 0xFFu); }
-
-        // vec4-packed LDS tiles: the inner loop reads 1 vec4 of A + 4 vec4 of B per k (5 LDS reads
-        // per 64 FMAs) instead of 20 scalar reads -- the scalar version was LDS-read bound.
-        shared vec4 tileA4[32][32];   // 128 rows
-        shared vec4 tileB4[32][64];   // 256 cols
-
-        void main() {
-            uint tx = gl_LocalInvocationID.x; // 0..15 -> rows tx*8 .. +7
-            uint ty = gl_LocalInvocationID.y; // 0..15 -> cols ty*8 .. +7
-            uint tid = ty * 16u + tx;         // 0..255
-            uint row_base = gl_WorkGroupID.x * 128u;
-            uint col_base = gl_WorkGroupID.y * 256u;
-
-            float acc[8][8];
-            [[unroll]] for (uint i = 0u; i < 8u; i++)
-                [[unroll]] for (uint j = 0u; j < 8u; j++)
-                    acc[i][j] = 0.0;
-
-            uint numTiles = (pc.K + 31u) / 32u;
-            bool vecOk = ((pc.K & 3u) == 0u) && ((pc.aOffset & 3u) == 0u);
-
-            for (uint t = 0u; t < numTiles; t++) {
-                uint k_base = t * 32u;
-                [[unroll]] for (uint p = 0u; p < 2u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..127
-                    uint c4 = (idx & 7u) << 2;
-                    uint gm = row_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gm < pc.M && gk + 3u < pc.K && vecOk) {
-                        v = a_vec4[(gm * pc.K + gk + pc.aOffset) >> 2];
-                    } else {
-                        v = vec4(
-                            (gm < pc.M && gk + 0u < pc.K) ? a_data[gm * pc.K + gk + 0u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 1u < pc.K) ? a_data[gm * pc.K + gk + 1u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 2u < pc.K) ? a_data[gm * pc.K + gk + 2u + pc.aOffset] : 0.0,
-                            (gm < pc.M && gk + 3u < pc.K) ? a_data[gm * pc.K + gk + 3u + pc.aOffset] : 0.0);
-                    }
-                    tileA4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileA4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileA4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileA4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                [[unroll]] for (uint p = 0u; p < 4u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..255
-                    uint c4 = (idx & 7u) << 2;
-                    uint gn = col_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gn < pc.N && gk + 3u < pc.K && ((pc.K & 3u) == 0u)) {
-                        uint w = b_data[(gn * pc.K + gk) >> 2];
-                        v = vec4(fp8ToF32(w & 0xFFu), fp8ToF32((w >> 8) & 0xFFu),
-                                 fp8ToF32((w >> 16) & 0xFFu), fp8ToF32(w >> 24));
-                    } else {
-                        v = vec4(
-                            (gn < pc.N && gk + 0u < pc.K) ? fp8At(gn * pc.K + gk + 0u) : 0.0,
-                            (gn < pc.N && gk + 1u < pc.K) ? fp8At(gn * pc.K + gk + 1u) : 0.0,
-                            (gn < pc.N && gk + 2u < pc.K) ? fp8At(gn * pc.K + gk + 2u) : 0.0,
-                            (gn < pc.N && gk + 3u < pc.K) ? fp8At(gn * pc.K + gk + 3u) : 0.0);
-                    }
-                    tileB4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileB4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileB4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileB4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                barrier();
-
-                // Partially unrolled (4 x 8 k-steps): full 32-step unrolling ran ~2x faster than none but
-                // made the AMD driver's first-use pipeline compile take ~12s per process.
-                [[dont_unroll]] for (uint k0 = 0u; k0 < 32u; k0 += 8u)
-                [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
-                    uint k = k0 + kk;
-                    vec4 a0 = tileA4[k][tx * 2u + 0u];
-                    vec4 a1 = tileA4[k][tx * 2u + 1u];
-                    vec4 b0 = tileB4[k][ty * 2u + 0u];
-                    vec4 b1 = tileB4[k][ty * 2u + 1u];
-                    float av[8] = float[8](a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w);
-                    float bw[8] = float[8](b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w);
-                    [[unroll]] for (uint i = 0u; i < 8u; i++)
-                        [[unroll]] for (uint j = 0u; j < 8u; j++)
-                            acc[i][j] += av[i] * bw[j];
-                }
-                barrier();
-            }
-
-            [[unroll]] for (uint i = 0u; i < 8u; i++) {
-                uint out_r = row_base + tx * 8u + i;
-                if (out_r >= pc.M) continue;
-                [[unroll]] for (uint j = 0u; j < 8u; j++) {
-                    uint out_c = col_base + ty * 8u + j;
-                    if (out_c < pc.N)
-                        c_data[out_r * pc.N + out_c] = acc[i][j];
-                }
-            }
-        }
-        """;
-
-    /// <summary>
     /// <see cref="SgemmF16"/> with the weights left in GGUF block-quantized form (Q3_K / Q4_K,
     /// 256-element super-blocks, raw bytes bound as <c>uint[]</c>): the weight-tile load decodes each
     /// element straight into the FP32 LDS tile, so each weight is dequantized once per 128 activation
     /// rows and never exists as FP16/FP32 in device memory. Everything else -- 128x256 tile, 512
-    /// threads, 8x8 accumulators, dispatch (ceil(M/128), ceil(N/256)) -- is identical to SgemmF16.
+    /// threads, 8x8 accumulators, dispatch (ceil(M/128), ceil(N/256)) -- is the earlier fp32 one; see SgemmTileBody for the picture models' kernel.
     /// Decoders follow ggml's <c>dequantize_row_q3_K</c>/<c>dequantize_row_q4_K</c>.
     /// Requires K % 256 == 0. Push constants { M, N, K, aOffset }. Bindings: 0=A fp32, 1=B raw, 2=C fp32.
     /// </summary>
@@ -8490,25 +8087,27 @@ internal static class Shaders
         }
         """;
 
-    // Activation-row loaders for the SgemmQ body: plain A[M,K], or the SiLU-gated A[M,2K]
-    // (silu(A[:, :K]) * A[:, K:], same as SgemmSiluGateF16).
+    // Activation-row loaders for the tiled bodies: plain A[M,K], or the SiLU-gated A[M,2K] (silu(A[:, :K]) * A[:, K:]). Zero past K.
     private const string SgemmQLoadPlain = """
+        float a1(uint o, uint k) { return k < pc.K ? a_data[o] : 0.0; }
         vec4 loadA(uint gm, uint gk, bool vecOk) {
             uint o = gm * pc.K + gk + pc.aOffset;
-            if (vecOk) return a_vec4[o >> 2];
-            return vec4(a_data[o], a_data[o + 1u], a_data[o + 2u], a_data[o + 3u]);
+            if (vecOk && gk + 4u <= pc.K) return a_vec4[o >> 2];
+            return vec4(a1(o, gk), a1(o + 1u, gk + 1u), a1(o + 2u, gk + 2u), a1(o + 3u, gk + 3u));
         }
 
         """;
 
     private const string SgemmQLoadSiluGate = """
+        float a1(uint o, uint k) { return k < pc.K ? a_data[o] : 0.0; }
         vec4 loadA(uint gm, uint gk, bool vecOk) {
             uint o = gm * pc.K * 2u + gk + pc.aOffset;
             vec4 g, v;
-            if (vecOk) { g = a_vec4[o >> 2]; v = a_vec4[(o + pc.K) >> 2]; }
+            if (vecOk && gk + 4u <= pc.K) { g = a_vec4[o >> 2]; v = a_vec4[(o + pc.K) >> 2]; }
             else {
-                g = vec4(a_data[o], a_data[o + 1u], a_data[o + 2u], a_data[o + 3u]);
-                v = vec4(a_data[o + pc.K], a_data[o + pc.K + 1u], a_data[o + pc.K + 2u], a_data[o + pc.K + 3u]);
+                g = vec4(a1(o, gk), a1(o + 1u, gk + 1u), a1(o + 2u, gk + 2u), a1(o + 3u, gk + 3u));
+                o += pc.K;
+                v = vec4(a1(o, gk), a1(o + 1u, gk + 1u), a1(o + 2u, gk + 2u), a1(o + 3u, gk + 3u));
             }
             return g / (vec4(1.0) + exp(-g)) * v;
         }
@@ -8637,34 +8236,61 @@ internal static class Shaders
     internal const string SgemmQ6K = SgemmQHead + SgemmQ6KDecode + SgemmQLoadPlain + SgemmQBody;
     internal const string SgemmQ6KSmall = SgemmQSmallHead + SgemmQ6KDecode + SgemmQLoadPlain + SgemmQSmallBody;
 
-    // Half-precision GEMM over the same block-quantized weights, for the picture models. Two differences from SgemmQBody:
-    //  - tiles and products are fp16 (two products per lane on hardware with packed fp16 math); each 32-weight step is summed in
-    //    fp16 and added to an fp32 total, so the rounding error stays near 1e-3 of the output instead of 1e-2 for an fp16 total.
-    //  - 64x128 output tiles (4x8 per thread): 288 rows cost 5 tiles of 64 instead of 3 of 128, and shared memory is 12 KB (the fp32
-    //    kernel's 48 KB is over the 32 KB some drivers report as their limit).
-    // Radeon 5700G, 288 x 3840 x 10240: Q4_0 27.1 -> 18.6 ms, Q4_K 26.8 -> 20.8, Q3_K 31.4 -> 22.8 (2026-12-23). In fp32 this tile
-    // shape is no faster than SgemmQBody, which therefore stays for language models and for devices without shaderFloat16.
+    // One tiled GEMM for the picture, video and audio networks: C[M,N] = A[M,K] x B[N,K]^T, A and C fp32, B in any stored form.
+    // A shader is <precision> + SgemmTileHead + <weight decoder> + <activation loader> + SgemmTileBody.
+    //  - 64x128 output tiles, 256 invocations, 4x8 outputs each: 288 rows cost 5 tiles of 64 instead of 3 of 128, and shared memory is
+    //    12 KB in half precision (the earlier 128x256 kernels used 48 KB, over the 32 KB some drivers report as their limit).
+    //  - Half precision: tiles and products are fp16 (two products per lane where the hardware packs them); each 32-weight step is summed
+    //    in fp16 and added to an fp32 total, which keeps the rounding error near 1e-3 of the output instead of 1e-2 for an fp16 total.
+    // Radeon 5700G against the 128x256 fp32 kernels (2026-12-23): 288x3840x10240 Q4_0 27.1 -> 18.6 ms, Q4_K 26.8 -> 20.8, Q3_K
+    // 31.4 -> 22.8; fp16 4096x640x640 4.8 -> 3.0, 1024x1280x5120 17.3 -> 12.1; bf16 1536x2560x2560 23.2 -> 18.8; fp8
+    // 1088x3072x12288 93.4 -> 75.9.
+    // In fp32 this tile shape is no faster than SgemmQBody, which therefore stays for language models (SgemmQuant) and for
+    // block-quantized weights on devices without shaderFloat16.
     // Range: Z-Image's gated MLP reaches activations of 2.7e5 and outputs of 1e6, past fp16's 65504 (its picture came out black), so
     // activations are stored divided by 128, which leaves room for 8.4e6 in each 32-weight sum (stable-diffusion.cpp divides by 128
     // for the same reason). Relative error with fp32 as the reference: under 1e-3 on Z-Image's own MLP products (input rms 0.05 to
     // 1500), 1.4e-3 at input rms 0.1, 1.2e-2 at 0.01; products of smaller activations fall into fp16's subnormal range.
-    private const string SgemmQHalfHead = """
+    private const string SgemmTileHalf = """
         #version 450
         #extension GL_EXT_control_flow_attributes : enable
         #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        #define TILE4 f16vec4
+        #define ACTIVATION(v) f16vec4(clamp((v) * (1.0 / 128.0), -65504.0, 65504.0))
+        #define TOTAL(v) (vec4(v) * 128.0)
 
+        """;
+
+    private const string SgemmTileFull = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #define TILE4 vec4
+        #define ACTIVATION(v) (v)
+        #define TOTAL(v) (v)
+
+        """;
+
+    private const string SgemmTileHead = """
         layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
         layout(push_constant) uniform PC { uint M; uint N; uint K; uint aOffset; } pc;
 
         layout(binding = 0) readonly  buffer BufA { float a_data[]; };
-        layout(binding = 1) readonly  buffer BufB { uint  b_u32[]; };
         layout(binding = 2) writeonly buffer BufC { float c_data[]; };
         layout(binding = 0) readonly  buffer BufAVec { vec4 a_vec4[]; };
 
-        shared f16vec4 tileA4[32][16];
-        shared f16vec4 tileB4[32][32];
+        shared TILE4 tileA4[32][16];
+        shared TILE4 tileB4[32][32];
 
+        """;
+
+    private const string SgemmTileWords = """
+        layout(binding = 1) readonly  buffer BufB { uint  b_u32[]; };
+
+        """;
+
+    private const string SgemmTileBlocks = SgemmTileWords + """
         uint rb(uint off) { return (b_u32[off >> 2] >> ((off & 3u) * 8u)) & 0xFFu; }
         float rh(uint off) { return unpackHalf2x16(rb(off) | (rb(off + 1u) << 8)).x; }
         // 4 bytes at an arbitrary (possibly unaligned: Q3_K blocks are 110 bytes) offset.
@@ -8677,7 +8303,55 @@ internal static class Shaders
 
         """;
 
-    private const string SgemmQHalfBody = """
+    // Unblocked weights: weight1 reads one element, weight4 four aligned ones. K may be any length.
+    private const string SgemmTileF16 = """
+        layout(binding = 1) readonly  buffer BufB { float16_t b_data[]; };
+        layout(binding = 1) readonly  buffer BufBVec { f16vec4 b_vec4[]; };
+        float weight1(uint e) { return float(b_data[e]); }
+        vec4 weight4(uint e4) { return vec4(b_vec4[e4]); }
+
+        """ + SgemmTileRows;
+
+    // Raw bf16 (safetensors bytes as they are): the high half of the fp32 bits, two per word.
+    private const string SgemmTileBf16 = SgemmTileWords + """
+        float weight1(uint e) { uint w = b_u32[e >> 1]; return uintBitsToFloat((e & 1u) != 0u ? (w & 0xFFFF0000u) : (w << 16)); }
+        vec4 weight4(uint e4) {
+            uvec2 w = uvec2(b_u32[e4 * 2u], b_u32[e4 * 2u + 1u]);
+            return uintBitsToFloat(uvec4(w.x << 16, w.x & 0xFFFF0000u, w.y << 16, w.y & 0xFFFF0000u));
+        }
+
+        """ + SgemmTileRows;
+
+    // Raw fp8 E4M3 (bias 7, no inf; 0x7F/0xFF = NaN), four per word. Matches the CPU safetensors decode: e == 0 -> m * 2^-9, else
+    // (1 + m/8) * 2^(e-7).
+    private const string SgemmTileFp8 = SgemmTileWords + """
+        float fp8ToF32(uint b) {
+            uint e = (b >> 3) & 15u, m = b & 7u;
+            float v = (e == 0u) ? float(m) * (1.0 / 512.0) : uintBitsToFloat(((e + 120u) << 23) | (m << 20));
+            if ((b & 0x7Fu) == 0x7Fu) v = uintBitsToFloat(0x7FC00000u);
+            return (b & 0x80u) != 0u ? -v : v;
+        }
+        float weight1(uint e) { return fp8ToF32((b_u32[e >> 2] >> ((e & 3u) * 8u)) & 0xFFu); }
+        vec4 weight4(uint e4) {
+            uint w = b_u32[e4];
+            return vec4(fp8ToF32(w & 0xFFu), fp8ToF32((w >> 8) & 0xFFu), fp8ToF32((w >> 16) & 0xFFu), fp8ToF32(w >> 24));
+        }
+
+        """ + SgemmTileRows;
+
+    private const string SgemmTileRows = """
+        void dq16s(uint row, uint k, out vec4 v[4], inout vec4 stash[4], bool odd) {
+            uint b = row * pc.K + k;
+            bool whole = (pc.K & 3u) == 0u && k + 16u <= pc.K;
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                if (whole) v[i] = weight4((b >> 2) + i);
+                else [[unroll]] for (uint j = 0u; j < 4u; j++) v[i][j] = k + 4u * i + j < pc.K ? weight1(b + 4u * i + j) : 0.0;
+            }
+        }
+
+        """;
+
+    private const string SgemmTileBody = """
         void main() {
             uint tx = gl_LocalInvocationID.x;   // 0..15: group of 4 activation rows
             uint ty = gl_LocalInvocationID.y;   // 0..15: group of 8 weight rows
@@ -8688,9 +8362,9 @@ internal static class Shaders
             vec4 acc[4][2];
             [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
 
-            uint numTiles = pc.K / 32u;
+            uint numTiles = (pc.K + 31u) / 32u;
             vec4 stash[4];
-            bool vecOk = (pc.aOffset & 3u) == 0u;
+            bool vecOk = ((pc.K | pc.aOffset) & 3u) == 0u;
 
             for (uint t = 0u; t < numTiles; t++) {
                 uint k_base = t * 32u;
@@ -8700,7 +8374,7 @@ internal static class Shaders
                     uint r = idx >> 3;
                     uint c4 = (idx & 7u) << 2;
                     uint gm = row_base + r;
-                    f16vec4 v = gm < pc.M ? f16vec4(clamp(loadA(gm, k_base + c4, vecOk) * (1.0 / 128.0), -65504.0, 65504.0)) : f16vec4(0.0);
+                    TILE4 v = gm < pc.M ? ACTIVATION(loadA(gm, k_base + c4, vecOk)) : TILE4(0.0);
                     tileA4[c4 + 0u][r >> 2u][r & 3u] = v.x;
                     tileA4[c4 + 1u][r >> 2u][r & 3u] = v.y;
                     tileA4[c4 + 2u][r >> 2u][r & 3u] = v.z;
@@ -8716,7 +8390,7 @@ internal static class Shaders
                     else { v[0] = vec4(0.0); v[1] = vec4(0.0); v[2] = vec4(0.0); v[3] = vec4(0.0); }
                     [[unroll]] for (uint i = 0u; i < 4u; i++) {
                         uint kc = half16 + i * 4u;
-                        f16vec4 w = f16vec4(v[i]);
+                        TILE4 w = TILE4(v[i]);
                         tileB4[kc + 0u][r >> 2u][r & 3u] = w.x;
                         tileB4[kc + 1u][r >> 2u][r & 3u] = w.y;
                         tileB4[kc + 2u][r >> 2u][r & 3u] = w.z;
@@ -8725,16 +8399,16 @@ internal static class Shaders
                 }
                 barrier();
 
-                f16vec4 h[4][2];
-                [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = f16vec4(0.0); h[i][1] = f16vec4(0.0); }
+                TILE4 h[4][2];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = TILE4(0.0); h[i][1] = TILE4(0.0); }
                 [[dont_unroll]] for (uint k0 = 0u; k0 < 32u; k0 += 8u)
                 [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
-                    f16vec4 a = tileA4[k0 + kk][tx];
-                    f16vec4 b0 = tileB4[k0 + kk][ty * 2u];
-                    f16vec4 b1 = tileB4[k0 + kk][ty * 2u + 1u];
+                    TILE4 a = tileA4[k0 + kk][tx];
+                    TILE4 b0 = tileB4[k0 + kk][ty * 2u];
+                    TILE4 b1 = tileB4[k0 + kk][ty * 2u + 1u];
                     [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] += a[i] * b0; h[i][1] += a[i] * b1; }
                 }
-                [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += vec4(h[i][0]) * 128.0; acc[i][1] += vec4(h[i][1]) * 128.0; }
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += TOTAL(h[i][0]); acc[i][1] += TOTAL(h[i][1]); }
                 barrier();
             }
 
@@ -8749,14 +8423,20 @@ internal static class Shaders
         }
         """;
 
-    internal const string SgemmQ40Half = SgemmQHalfHead + SgemmQ40Decode + SgemmQLoadPlain + SgemmQHalfBody;
-    internal const string SgemmQ3KHalf = SgemmQHalfHead + SgemmQ3KDecode + SgemmQLoadPlain + SgemmQHalfBody;
-    internal const string SgemmQ4KHalf = SgemmQHalfHead + SgemmQ4KDecode + SgemmQLoadPlain + SgemmQHalfBody;
-    internal const string SgemmQ5KHalf = SgemmQHalfHead + SgemmQ5KDecode + SgemmQLoadPlain + SgemmQHalfBody;
-    internal const string SgemmSiluGateQ40Half = SgemmQHalfHead + SgemmQ40Decode + SgemmQLoadSiluGate + SgemmQHalfBody;
-    internal const string SgemmSiluGateQ3KHalf = SgemmQHalfHead + SgemmQ3KDecode + SgemmQLoadSiluGate + SgemmQHalfBody;
-    internal const string SgemmSiluGateQ4KHalf = SgemmQHalfHead + SgemmQ4KDecode + SgemmQLoadSiluGate + SgemmQHalfBody;
-    internal const string SgemmSiluGateQ5KHalf = SgemmQHalfHead + SgemmQ5KDecode + SgemmQLoadSiluGate + SgemmQHalfBody;
+    internal const string SgemmQ40Half = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ40Decode + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmQ3KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ3KDecode + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmQ4KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ4KDecode + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmQ5KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ5KDecode + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmF16 = SgemmTileHalf + SgemmTileHead + SgemmTileF16 + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmSiluGateQ40Half = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ40Decode + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmSiluGateQ3KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ3KDecode + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmSiluGateQ4KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ4KDecode + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmSiluGateQ5KHalf = SgemmTileHalf + SgemmTileHead + SgemmTileBlocks + SgemmQ5KDecode + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmSiluGateF16 = SgemmTileHalf + SgemmTileHead + SgemmTileF16 + SgemmQLoadSiluGate + SgemmTileBody;
+    internal const string SgemmBf16W = SgemmTileHalf + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmBf16WFull = SgemmTileFull + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmFp8W = SgemmTileHalf + SgemmTileHead + SgemmTileFp8 + SgemmQLoadPlain + SgemmTileBody;
+    internal const string SgemmFp8WFull = SgemmTileFull + SgemmTileHead + SgemmTileFp8 + SgemmQLoadPlain + SgemmTileBody;
 
 
     /// <summary>
@@ -8812,144 +8492,7 @@ internal static class Shaders
     internal const string MatVecDqQ3K = MatVecQHead + SgemmQ3KDecode + MatVecQBody;
     internal const string MatVecDqQ5K = MatVecQHead + SgemmQ5KDecode + MatVecQBody;
 
-    /// <summary>SgemmF16 with vec4-packed LDS tiles (same interface/dispatch/tiling). See SgemmF16.</summary>
 
-
-    /// <summary>
-    /// Fused SiLU-gated down-GEMM: C[M,N] = (silu(A[:, :K]) * A[:, K:2K]) × B[N,K]^T
-    /// A is [M, 2*K] float activations (first K is gate, second K is value).
-    /// B is [N, K] float16 weights.
-    /// C is [M, N] float output.
-    /// Tile: 128x256 output per workgroup (512 threads, 8x8/thread), 32 K per step -- same kernel
-    /// as <see cref="SgemmF16"/>, see there for the tiling rationale.
-    /// Computes silu(gate)*val on the fly during tileA load into shared memory,
-    /// avoiding materialization of the gated intermediate buffer.
-    /// </summary>
-    internal const string SgemmSiluGateF16 = """
-        #version 450
-        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-        #extension GL_EXT_shader_16bit_storage : require
-        #extension GL_EXT_control_flow_attributes : enable
-
-        layout(local_size_x = 16, local_size_y = 32, local_size_z = 1) in;
-
-        layout(push_constant) uniform PC {
-            uint M;
-            uint N;
-            uint K;
-            uint aOffset;
-        } pc;
-
-        layout(binding = 0) readonly  buffer BufA { float    a_data[]; };
-        layout(binding = 1) readonly  buffer BufB { float16_t b_data[]; };
-        layout(binding = 2) writeonly buffer BufC { float    c_data[]; };
-
-        layout(binding = 0) readonly  buffer BufAVec { vec4     a_vec4[]; };
-        layout(binding = 1) readonly  buffer BufBVec { f16vec4  b_vec4[]; };
-
-        // vec4-packed LDS tiles: the inner loop reads 1 vec4 of A + 4 vec4 of B per k (5 LDS reads
-        // per 64 FMAs) instead of 20 scalar reads -- the scalar version was LDS-read bound.
-        shared vec4 tileA4[32][32];   // 128 rows
-        shared vec4 tileB4[32][64];   // 256 cols
-
-        void main() {
-            uint tx = gl_LocalInvocationID.x; // 0..15 -> rows tx*8 .. +7
-            uint ty = gl_LocalInvocationID.y; // 0..15 -> cols ty*8 .. +7
-            uint tid = ty * 16u + tx;         // 0..255
-            uint row_base = gl_WorkGroupID.x * 128u;
-            uint col_base = gl_WorkGroupID.y * 256u;
-
-            float acc[8][8];
-            [[unroll]] for (uint i = 0u; i < 8u; i++)
-                [[unroll]] for (uint j = 0u; j < 8u; j++)
-                    acc[i][j] = 0.0;
-
-            uint numTiles = (pc.K + 31u) / 32u;
-            bool vecOk = ((pc.K & 3u) == 0u) && ((pc.aOffset & 3u) == 0u);
-            uint strideA = pc.K * 2u;
-
-            for (uint t = 0u; t < numTiles; t++) {
-                uint k_base = t * 32u;
-                [[unroll]] for (uint p = 0u; p < 2u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..127
-                    uint c4 = (idx & 7u) << 2;
-                    uint gm = row_base + r;
-                    uint gk = k_base + c4;
-                    // A is [M, 2*K]: gate = A[:, :K], val = A[:, K:]; tile gets silu(gate) * val.
-                    vec4 v;
-                    if (gm < pc.M && gk + 3u < pc.K && vecOk) {
-                        vec4 gate = a_vec4[(gm * strideA + gk + pc.aOffset) >> 2];
-                        vec4 val  = a_vec4[(gm * strideA + pc.K + gk + pc.aOffset) >> 2];
-                        v = gate / (vec4(1.0) + exp(-gate)) * val;
-                    } else {
-                        [[unroll]] for (uint i = 0u; i < 4u; i++) {
-                            float o = 0.0;
-                            if (gm < pc.M && gk + i < pc.K) {
-                                float g = a_data[gm * strideA + gk + i + pc.aOffset];
-                                float vv = a_data[gm * strideA + pc.K + gk + i + pc.aOffset];
-                                o = g / (1.0 + exp(-g)) * vv;
-                            }
-                            v[i] = o;
-                        }
-                    }
-                    tileA4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileA4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileA4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileA4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                [[unroll]] for (uint p = 0u; p < 4u; p++) {
-                    uint idx = tid + p * 512u;
-                    uint r = idx >> 3;          // 0..255
-                    uint c4 = (idx & 7u) << 2;
-                    uint gn = col_base + r;
-                    uint gk = k_base + c4;
-                    vec4 v;
-                    if (gn < pc.N && gk + 3u < pc.K && ((pc.K & 3u) == 0u)) {
-                        v = vec4(b_vec4[(gn * pc.K + gk) >> 2]);
-                    } else {
-                        v = vec4(
-                            (gn < pc.N && gk + 0u < pc.K) ? float(b_data[gn * pc.K + gk + 0u]) : 0.0,
-                            (gn < pc.N && gk + 1u < pc.K) ? float(b_data[gn * pc.K + gk + 1u]) : 0.0,
-                            (gn < pc.N && gk + 2u < pc.K) ? float(b_data[gn * pc.K + gk + 2u]) : 0.0,
-                            (gn < pc.N && gk + 3u < pc.K) ? float(b_data[gn * pc.K + gk + 3u]) : 0.0);
-                    }
-                    tileB4[c4 + 0u][r >> 2u][r & 3u] = v.x;
-                    tileB4[c4 + 1u][r >> 2u][r & 3u] = v.y;
-                    tileB4[c4 + 2u][r >> 2u][r & 3u] = v.z;
-                    tileB4[c4 + 3u][r >> 2u][r & 3u] = v.w;
-                }
-                barrier();
-
-                // Partially unrolled (4 x 8 k-steps): full 32-step unrolling ran ~2x faster than none but
-                // made the AMD driver's first-use pipeline compile take ~12s per process.
-                [[dont_unroll]] for (uint k0 = 0u; k0 < 32u; k0 += 8u)
-                [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
-                    uint k = k0 + kk;
-                    vec4 a0 = tileA4[k][tx * 2u + 0u];
-                    vec4 a1 = tileA4[k][tx * 2u + 1u];
-                    vec4 b0 = tileB4[k][ty * 2u + 0u];
-                    vec4 b1 = tileB4[k][ty * 2u + 1u];
-                    float av[8] = float[8](a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w);
-                    float bw[8] = float[8](b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w);
-                    [[unroll]] for (uint i = 0u; i < 8u; i++)
-                        [[unroll]] for (uint j = 0u; j < 8u; j++)
-                            acc[i][j] += av[i] * bw[j];
-                }
-                barrier();
-            }
-
-            [[unroll]] for (uint i = 0u; i < 8u; i++) {
-                uint out_r = row_base + tx * 8u + i;
-                if (out_r >= pc.M) continue;
-                [[unroll]] for (uint j = 0u; j < 8u; j++) {
-                    uint out_c = col_base + ty * 8u + j;
-                    if (out_c < pc.N)
-                        c_data[out_r * pc.N + out_c] = acc[i][j];
-                }
-            }
-        }
-        """;
 
     /// <summary>
     /// Tiled int8-weight × fp16-activation SGEMM: C[M,N] = A[M,K] × (scale * B)[N,K]^T

@@ -300,10 +300,15 @@ public sealed class FluxGpuParityTests : HeavyTestBase
             var gpuOut = new float[M * N];
             backend.Download(cGpu, gpuOut);
 
-            for (int i = 0; i < cpuOut.Length; i++)
+            // The fp16-weight product runs in half precision: about 1e-3 of the output (rms).
+            double num = 0, den = 0;
+            for (int i = 0; i < gpuOut.Length; i++)
             {
-                Assert.True(MathF.Abs(cpuOut[i] - gpuOut[i]) < 1e-2f, $"Mismatch at {i}: cpu={cpuOut[i]}, gpu={gpuOut[i]}");
+                double diff = gpuOut[i] - cpuOut[i];
+                num += diff * diff;
+                den += (double)cpuOut[i] * cpuOut[i];
             }
+            Assert.True(Math.Sqrt(num / den) < 2e-3, $"Relative error vs CPU {Math.Sqrt(num / den):E2} exceeds tolerance");
         }
         finally
         {
