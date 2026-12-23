@@ -20,6 +20,34 @@ public sealed unsafe class FloatPromptProductTests
             Assert.Equal(BitConverter.SingleToInt32Bits(Value(dtype, weights, i)), BitConverter.SingleToInt32Bits(actual[i]));
     }
 
+    /// <summary>
+    /// From 768 rows on, wide weights are also cut by rows. Every row must be written, whatever the count: until 2026-12-23 one size in seven
+    /// (769 and 2560 among them) lost its last rows. The bits are those of the uncut product.
+    /// </summary>
+    [Fact]
+    public void Product_CutByRows_WritesEveryRow()
+    {
+        const int n = 16, k = 1024, most = 4000;
+        var random = new Random(3);
+        var weights = new Half[n * k];
+        var input = new float[most * k];
+        for (int i = 0; i < weights.Length; i++) weights[i] = (Half)(random.NextSingle() - 0.5f);
+        for (int i = 0; i < input.Length; i++) input[i] = random.NextSingle() - 0.5f;
+        float[] whole = new float[most * n], cut = new float[most * n];
+        fixed (Half* w = weights)
+        fixed (float* x = input, y = whole, z = cut)
+        {
+            for (int from = 0; from < most; from += 96)
+                PackedSgemmF32.GemmQuant(y + from * n, x + from * k, (byte*)w, DType.Float16, Math.Min(96, most - from), n, k);
+            foreach (int m in Enumerable.Range(760, 80).Concat([1151, 1500, 1921, 2560, 3073, most]))
+            {
+                cut.AsSpan().Fill(float.NaN);
+                PackedSgemmF32.GemmQuant(z, x, (byte*)w, DType.Float16, m, n, k);
+                Assert.True(whole.AsSpan(0, m * n).SequenceEqual(cut.AsSpan(0, m * n)), $"{m} rows");
+            }
+        }
+    }
+
     [Theory]
     [InlineData(DType.Q8_0, 24, 70, 512)]
     [InlineData(DType.Q4_K, 31, 64, 768)]

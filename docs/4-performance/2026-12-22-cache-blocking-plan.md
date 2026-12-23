@@ -22,12 +22,16 @@ Only one job is timed at a time.
 | Z-Image-Turbo Q4_0 256x256, 4 steps, CPU, whole picture: its CPU path went around the shared linear layer | 148.2, 138.5 s | 32.2, 33.2 s | mean difference 0.77 of 255, 0.25% of values by more than 10, largest 102: the 8-bit rounding of the inputs is gone |
 | ACE-Step's transformer, one step of 10 s of music, CPU (not a whole song) | 11.3-11.7 s | 0.93-1.12 s | largest difference 5e-6 on synthetic input |
 | Gemma 3 vision, its real-picture test, start to finish | 147.1 s | 23.8 s | test passes |
-| Llama 4 vision, one picture tile | 15.9-16.1 s | 2.5 s | differs by 1.2% (rms) on a noisy test picture; cause being checked |
+| Llama 4 vision, one picture tile | 15.9-16.1 s | 2.5 s | differs by 1.2% (rms) on a noisy test picture: the shared path rounds its inputs to F16 as llama.cpp does. Without that rounding, 0.001% |
 
 The packed product (`PackedSgemmF32.GemmQuant`) unpacks each weight once per call, a fixed cost that enough rows repay. On real tensors, against the
 product used before, it wins from 8 rows for F16 and Q5_K, from about 32 for Q8_0, Q4_0, Q4_K and BF16, and from 128 for Q2_K and Q3_K
 (`QuantizedWeightCache.PackedProductPays`). At 1,056 rows of 4096x4096, F16 went from 975 to 73 ms and Q5_K from 613 to 67 ms. Q4_K repacked in
 groups of eight rows is still faster (39 ms) and stays first.
+
+**A bug on the way (2026-12-23, `966bbbb1`, fixed the same night).** `GemmQuant` also cuts wide products by rows, from 768 rows on, and rounded the rows
+per task down: one size in seven (769 and 2,560 among them) lost its last rows, for about two hours on `main`. Found because a benchmark compared two
+products that must agree to the bit. `Product_CutByRows_WritesEveryRow` now checks 86 sizes, with the output filled with NaN first.
 
 ## Steps
 

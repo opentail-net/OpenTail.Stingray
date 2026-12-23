@@ -215,7 +215,9 @@ public static unsafe class PackedSgemmF32
         // Many rows are cut as well: a task's rows of one K-block then stay in L2, and there are enough tasks to share out evenly.
         // Each task unpacks its weights again, which costs little against so many rows. Measured: 1500 rows of 5120 inputs 20-25% faster, of 1280
         // the same, of 512 25% slower, so short rows stay whole. The bits do not change.
-        int rowTasks = k < 1024 ? 1 : Math.Max(1, m / QuantRows), taskRows = (m / rowTasks + Mr - 1) / Mr * Mr;
+        int rowTasks = k < 1024 ? 1 : Math.Max(1, m / QuantRows);
+        // Rounded up twice, so that the tasks always cover all m rows.
+        int taskRows = ((m + rowTasks - 1) / rowTasks + Mr - 1) / Mr * Mr;
 
         nint o = (nint)output, x = (nint)input, w = (nint)weights;
         Parallel.For(0, nBlocks * rowTasks,
