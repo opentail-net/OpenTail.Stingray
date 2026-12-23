@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Audio.Rvc;
 
@@ -16,7 +17,6 @@ namespace OpenTail.Stingray.Audio.Rvc;
 public static class RvcSynthesizerEncoder
 {
     private const float LReluSlope = 0.1f;
-    private const float LayerNormEps = 1e-5f;
 
     /// <summary>All real intermediate tensors, exposed for golden-verification against the
     /// reference's own `rvc.synth.{m,logs,z_p,z,raw_output}` traces. All channel-major [C*T]
@@ -93,42 +93,33 @@ public static class RvcSynthesizerEncoder
         int featureDim = featuresBtc[0].Length;
 
         // x[t] = emb_phone(features[t]) [+ emb_pitch[pitchIds[t]]], scaled, leaky-relu'd.
-        var xBtc = new float[frames][];
+        var xBtc = DenseKernels.LinearBatchedRows(featuresBtc, w.EmbPhoneWeight, w.EmbPhoneBias, featureDim, hidden);
+        float scale = MathF.Sqrt(hidden);
         for (int t = 0; t < frames; t++)
         {
-            var row = LinearRow(featuresBtc[t], w.EmbPhoneWeight, w.EmbPhoneBias, featureDim, hidden);
-            if (w.HasF0)
-            {
-                var pitchRow = w.EmbPitchWeight!;
-                int baseIdx = pitchIds[t] * hidden;
-                for (int c = 0; c < hidden; c++) row[c] += pitchRow[baseIdx + c];
-            }
-            float scale = MathF.Sqrt(hidden);
-            for (int c = 0; c < hidden; c++) row[c] = LeakyRelu(row[c] * scale);
-            xBtc[t] = row;
+            var row = xBtc[t].AsSpan();
+            if (w.HasF0) TensorPrimitives.Add(row, w.EmbPitchWeight.AsSpan(pitchIds[t] * hidden, hidden), row);
+            TensorPrimitives.Multiply(row, scale, row);
+            HifiGanKernels.LeakyReluInPlace(row, LReluSlope);
         }
 
         var x = ToChannelMajor(xBtc, hidden, frames);
         for (int layer = 0; layer < RvcSynthesizerWeights.TextLayers; layer++)
         {
-            var y = SelfAttention(x, hidden, frames, w.AttnLayers[layer]);
+            var attn = w.AttnLayers[layer];
+            var y = VitsAttentionKernels.RelPositionSelfAttention(x, frames, hidden, RvcSynthesizerWeights.Heads, RvcSynthesizerWeights.RelativeWindowSize,
+                attn.ConvQ.Weight, attn.ConvQ.Bias, attn.ConvK.Weight, attn.ConvK.Bias, attn.ConvV.Weight, attn.ConvV.Bias, attn.ConvO.Weight, attn.ConvO.Bias,
+                attn.EmbRelK, attn.EmbRelV);
             AddInPlace(x, y);
-            x = LayerNormBct(x, hidden, frames, w.NormLayers1[layer]);
+            x = VitsAttentionKernels.LayerNormChannelFirst(x, hidden, frames, w.NormLayers1[layer].Gamma, w.NormLayers1[layer].Beta);
             y = Ffn(x, hidden, frames, w.FfnConv1[layer], w.FfnConv2[layer]);
             AddInPlace(x, y);
-            x = LayerNormBct(x, hidden, frames, w.NormLayers2[layer]);
+            x = VitsAttentionKernels.LayerNormChannelFirst(x, hidden, frames, w.NormLayers2[layer].Gamma, w.NormLayers2[layer].Beta);
         }
 
         // enc_p.proj: Conv1d(hidden -> InterChannels*2, kernel=1), applied as a per-frame Linear.
         int interX2 = RvcSynthesizerWeights.InterChannels * 2;
-        var stats = new float[interX2 * frames];
-        for (int t = 0; t < frames; t++)
-        {
-            var xt = new float[hidden];
-            for (int c = 0; c < hidden; c++) xt[c] = x[c * frames + t];
-            var proj = LinearRow(xt, w.ProjWeight, w.ProjBias, hidden, interX2);
-            for (int c = 0; c < interX2; c++) stats[c * frames + t] = proj[c];
-        }
+        var stats = Conv1dK1Bct(x, hidden, frames, w.ProjWeight, w.ProjBias, interX2);
 
         int inter = RvcSynthesizerWeights.InterChannels;
         var m = new float[inter * frames];
@@ -138,70 +129,11 @@ public static class RvcSynthesizerEncoder
         return (m, logs);
     }
 
-    private static float[] SelfAttention(float[] xBct, int hidden, int frames, RvcTextAttnLayer layer)
-    {
-        int heads = RvcSynthesizerWeights.Heads;
-        int headDim = RvcSynthesizerWeights.HeadDim;
-        int window = RvcSynthesizerWeights.RelativeWindowSize;
-        float invSqrtD = 1f / MathF.Sqrt(headDim);
-
-        var q = Conv1dK1Bct(xBct, hidden, frames, layer.ConvQ.Weight, layer.ConvQ.Bias, hidden);
-        var k = Conv1dK1Bct(xBct, hidden, frames, layer.ConvK.Weight, layer.ConvK.Bias, hidden);
-        var v = Conv1dK1Bct(xBct, hidden, frames, layer.ConvV.Weight, layer.ConvV.Bias, hidden);
-
-        var outBct = new float[hidden * frames];
-        var scores = new float[frames];
-        for (int h = 0; h < heads; h++)
-        {
-            int chBase = h * headDim;
-            for (int i = 0; i < frames; i++)
-            {
-                float maxScore = float.NegativeInfinity;
-                for (int j = 0; j < frames; j++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < headDim; d++) dot += q[(chBase + d) * frames + i] * k[(chBase + d) * frames + j];
-                    dot *= invSqrtD;
-                    int dist = j - i;
-                    if (dist >= -window && dist <= window)
-                    {
-                        int relRow = (dist + window) * headDim;
-                        float relDot = 0f;
-                        for (int d = 0; d < headDim; d++) relDot += q[(chBase + d) * frames + i] * layer.EmbRelK[relRow + d];
-                        dot += relDot * invSqrtD;
-                    }
-                    scores[j] = dot;
-                    if (dot > maxScore) maxScore = dot;
-                }
-                float sum = 0f;
-                for (int j = 0; j < frames; j++) { scores[j] = MathF.Exp(scores[j] - maxScore); sum += scores[j]; }
-                float invSum = 1f / sum;
-
-                for (int d = 0; d < headDim; d++)
-                {
-                    float acc = 0f;
-                    for (int j = 0; j < frames; j++) acc += scores[j] * invSum * v[(chBase + d) * frames + j];
-                    outBct[(chBase + d) * frames + i] = acc;
-                }
-                for (int j = 0; j < frames; j++)
-                {
-                    int dist = j - i;
-                    if (dist < -window || dist > window) continue;
-                    int relRow = (dist + window) * headDim;
-                    float weight = scores[j] * invSum;
-                    for (int d = 0; d < headDim; d++)
-                        outBct[(chBase + d) * frames + i] += weight * layer.EmbRelV[relRow + d];
-                }
-            }
-        }
-        return Conv1dK1Bct(outBct, hidden, frames, layer.ConvO.Weight, layer.ConvO.Bias, hidden);
-    }
-
     private static float[] Ffn(float[] xBct, int hidden, int frames, RvcConv1d conv1, RvcConv1d conv2)
     {
         int filter = RvcSynthesizerWeights.FilterChannels;
         var y = Conv1dSamePad(xBct, hidden, frames, conv1.Weight, conv1.Bias, filter, kernel: 3);
-        for (int i = 0; i < y.Length; i++) y[i] = MathF.Max(0f, y[i]); // real ReluModule (not leaky) in rvc_ffn
+        TensorPrimitives.Max(y, 0f, y); // real ReluModule (not leaky) in rvc_ffn
         return Conv1dSamePad(y, filter, frames, conv2.Weight, conv2.Bias, hidden, kernel: 3);
     }
 
@@ -239,56 +171,17 @@ public static class RvcSynthesizerEncoder
         Array.Copy(x, half * frames, x1, 0, half * frames);
 
         var h = Conv1dK1Bct(x0, half, frames, flow.Pre.Weight, flow.Pre.Bias, RvcSynthesizerWeights.HiddenChannels);
-        h = Wn(h, frames, g, flow);
+        // The speaker is the same at every frame, so its projection is worked out once.
+        int hidden = RvcSynthesizerWeights.HiddenChannels;
+        var condition = LinearRow(g, flow.CondLayer.Weight, flow.CondLayer.Bias, RvcSynthesizerWeights.GinChannels, hidden * 2 * flow.InLayers.Length);
+        h = VitsAttentionKernels.WaveNet(h, hidden, frames, [.. flow.InLayers.Select(l => l.Weight)], [.. flow.InLayers.Select(l => l.Bias)],
+            [.. flow.ResSkipLayers.Select(l => l.Weight)], [.. flow.ResSkipLayers.Select(l => l.Bias)], kernel: 5, condition);
         var mean = Conv1dK1Bct(h, RvcSynthesizerWeights.HiddenChannels, frames, flow.Post.Weight, flow.Post.Bias, half);
-        for (int i = 0; i < x1.Length; i++) x1[i] -= mean[i];
+        TensorPrimitives.Subtract(x1, mean, x1);
 
         var output = new float[channels * frames];
         Array.Copy(x0, 0, output, 0, half * frames);
         Array.Copy(x1, 0, output, half * frames, half * frames);
-        return output;
-    }
-
-    /// <summary>Real WaveNet-style dilated gated-conv stack (3 layers, dilation=1, fixed by this
-    /// architecture -- confirmed against `build_wn`), conditioned on the speaker embedding via a
-    /// single 1x1 "cond" projection sliced per layer.</summary>
-    private static float[] Wn(float[] x, int frames, float[] g, RvcFlow flow)
-    {
-        int hidden = RvcSynthesizerWeights.HiddenChannels;
-        int gin = RvcSynthesizerWeights.GinChannels;
-        var gBct = Repeat(g, frames); // [gin*frames]
-        var cond = Conv1dK1Bct(gBct, gin, frames, flow.CondLayer.Weight, flow.CondLayer.Bias, hidden * 2 * 3);
-
-        var output = new float[hidden * frames];
-        var current = x;
-        for (int layer = 0; layer < 3; layer++)
-        {
-            var xIn = Conv1dSamePad(current, hidden, frames, flow.InLayers[layer].Weight, flow.InLayers[layer].Bias, hidden * 2, kernel: 5);
-            int gOffset = layer * hidden * 2 * frames;
-            var acts = new float[hidden * frames];
-            for (int c = 0; c < hidden; c++)
-            {
-                for (int t = 0; t < frames; t++)
-                {
-                    float xa = xIn[c * frames + t] + cond[gOffset + c * frames + t];
-                    float xb = xIn[(hidden + c) * frames + t] + cond[gOffset + (hidden + c) * frames + t];
-                    acts[c * frames + t] = MathF.Tanh(xa) * Sigmoid(xb);
-                }
-            }
-            int resSkipCh = layer < 2 ? hidden * 2 : hidden;
-            var resSkip = Conv1dK1Bct(acts, hidden, frames, flow.ResSkipLayers[layer].Weight, flow.ResSkipLayers[layer].Bias, resSkipCh);
-            if (layer < 2)
-            {
-                var next = new float[hidden * frames];
-                for (int i = 0; i < hidden * frames; i++) next[i] = current[i] + resSkip[i];
-                for (int i = 0; i < hidden * frames; i++) output[i] += resSkip[hidden * frames + i];
-                current = next;
-            }
-            else
-            {
-                for (int i = 0; i < hidden * frames; i++) output[i] += resSkip[i];
-            }
-        }
         return output;
     }
 
@@ -308,8 +201,12 @@ public static class RvcSynthesizerEncoder
         }
 
         var x = Conv1dSamePad(z, inter, frames, w.DecConvPre.Weight, w.DecConvPre.Bias, 512, kernel: 7);
-        var cond = Conv1dK1Bct(Repeat(g, frames), RvcSynthesizerWeights.GinChannels, frames, w.DecCond.Weight, w.DecCond.Bias, 512);
-        for (int i = 0; i < x.Length; i++) x[i] += cond[i];
+        var cond = LinearRow(g, w.DecCond.Weight, w.DecCond.Bias, RvcSynthesizerWeights.GinChannels, 512);
+        for (int c = 0; c < 512; c++)
+        {
+            var row = x.AsSpan(c * frames, frames);
+            TensorPrimitives.Add(row, cond[c], row);
+        }
 
         int[] channels = [256, 128, 64, 32];
         int[] inChannels = [512, 256, 128, 64];
@@ -321,7 +218,7 @@ public static class RvcSynthesizerEncoder
         {
             int upRate = w.UpsampleRates[up];
             int upKernel = w.UpsampleKernelSizes[up];
-            for (int i = 0; i < x.Length; i++) x[i] = LeakyRelu(x[i]);
+            HifiGanKernels.LeakyReluInPlace(x, LReluSlope);
 
             int padding = (upKernel - upRate) / 2;
             var (upsampled, newT) = ConvTranspose1dPyTorch(x, curCh, t, w.DecUps[up].Weight, w.DecUps[up].Bias, channels[up], upKernel, upRate, padding);
@@ -338,7 +235,7 @@ public static class RvcSynthesizerEncoder
                 int noisePadding = noiseStride / 2;
                 var xSource = Conv1dStrided(sourceBct!, 1, sourceBct!.Length, w.DecNoiseConvs[up]!.Value.Weight, w.DecNoiseConvs[up]!.Value.Bias, curCh, noiseKernel, noiseStride, noisePadding);
                 int n = Math.Min(xSource.Length, x.Length);
-                for (int i = 0; i < n; i++) x[i] += xSource[i];
+                TensorPrimitives.Add(x.AsSpan(0, n), xSource.AsSpan(0, n), x);
             }
 
             Prof($"gen up{up} noise conv");
@@ -347,15 +244,15 @@ public static class RvcSynthesizerEncoder
             {
                 var rb = ResBlock1(x, curCh, t, w.DecResBlocks[up * 3 + kernelIndex], kernels[kernelIndex]);
                 if (sum is null) sum = rb;
-                else for (int i = 0; i < sum.Length; i++) sum[i] += rb[i];
+                else TensorPrimitives.Add(sum, rb, sum);
             }
-            for (int i = 0; i < sum!.Length; i++) x[i] = sum[i] / 3f;
+            TensorPrimitives.Divide(sum!, 3f, x);
             Prof($"gen up{up} resblocks (t={t}, ch={curCh})");
         }
 
-        for (int i = 0; i < x.Length; i++) x[i] = LeakyRelu(x[i]);
+        HifiGanKernels.LeakyReluInPlace(x, LReluSlope);
         var post = Conv1dSamePad(x, curCh, t, w.DecConvPostWeight, bias: null, outCh: 1, kernel: 7);
-        for (int i = 0; i < post.Length; i++) post[i] = MathF.Tanh(post[i]);
+        TensorPrimitives.Tanh(post, post);
         return post;
     }
 
@@ -365,16 +262,15 @@ public static class RvcSynthesizerEncoder
         var current = x;
         for (int layer = 0; layer < 3; layer++)
         {
-            var xt = new float[current.Length];
-            for (int i = 0; i < current.Length; i++) xt[i] = LeakyRelu(current[i]);
+            var xt = (float[])current.Clone();
+            HifiGanKernels.LeakyReluInPlace(xt, LReluSlope);
             int dilation = dilations[layer];
             int padding = (kernel * dilation - dilation) / 2;
             xt = Conv1dDilatedSamePad(xt, channels, t, block.Convs1[layer].Weight, block.Convs1[layer].Bias, channels, kernel, dilation, padding);
-            for (int i = 0; i < xt.Length; i++) xt[i] = LeakyRelu(xt[i]);
+            HifiGanKernels.LeakyReluInPlace(xt, LReluSlope);
             xt = Conv1dSamePad(xt, channels, t, block.Convs2[layer].Weight, block.Convs2[layer].Bias, channels, kernel);
-            var next = new float[current.Length];
-            for (int i = 0; i < current.Length; i++) next[i] = current[i] + xt[i];
-            current = next;
+            TensorPrimitives.Add(xt, current, xt);
+            current = xt;
         }
         return current;
     }
@@ -389,17 +285,6 @@ public static class RvcSynthesizerEncoder
         return g;
     }
 
-    private static float[] Repeat(float[] g, int frames)
-    {
-        var output = new float[g.Length * frames];
-        for (int c = 0; c < g.Length; c++)
-        {
-            float v = g[c];
-            for (int t = 0; t < frames; t++) output[c * frames + t] = v;
-        }
-        return output;
-    }
-
     private static float[] ToChannelMajor(float[][] btc, int channels, int frames)
     {
         var output = new float[channels * frames];
@@ -409,35 +294,7 @@ public static class RvcSynthesizerEncoder
         return output;
     }
 
-    private static void AddInPlace(float[] a, float[] b)
-    {
-        for (int i = 0; i < a.Length; i++) a[i] += b[i];
-    }
-
-    private static float[] LayerNormBct(float[] xBct, int channels, int frames, RvcLayerNorm norm)
-    {
-        var output = new float[xBct.Length];
-        for (int t = 0; t < frames; t++)
-        {
-            double mean = 0;
-            for (int c = 0; c < channels; c++) mean += xBct[c * frames + t];
-            mean /= channels;
-            double variance = 0;
-            for (int c = 0; c < channels; c++)
-            {
-                double d = xBct[c * frames + t] - mean;
-                variance += d * d;
-            }
-            variance /= channels;
-            float invStd = (float)(1.0 / Math.Sqrt(variance + LayerNormEps));
-            for (int c = 0; c < channels; c++)
-            {
-                float normed = (float)((xBct[c * frames + t] - mean) * invStd);
-                output[c * frames + t] = normed * norm.Gamma[c] + norm.Beta[c];
-            }
-        }
-        return output;
-    }
+    private static void AddInPlace(float[] a, float[] b) => TensorPrimitives.Add(a, b, a);
 
     // Perf-sweep horizontal pass (docs/4-performance/perf-sweep-plan.md): was a naive O(outDim*inDim) scalar
     // loop, same anti-pattern found and fixed in Voxtral -- delegates to the shared SIMD/parallel
@@ -445,8 +302,6 @@ public static class RvcSynthesizerEncoder
     private static float[] LinearRow(float[] input, float[] weight, float[] bias, int inDim, int outDim) =>
         OpenTail.Stingray.Audio.Primitives.DenseKernels.Linear(input, weight, bias, inDim, outDim);
 
-    private static float LeakyRelu(float x) => x >= 0f ? x : x * LReluSlope;
-    private static float Sigmoid(float x) => 1f / (1f + MathF.Exp(-x));
 
     // ── Conv helpers ────────────────────────────────────────────────────────
     // All tensors are channel-major [C][T]; weights are PyTorch [outCh, inCh, kernel]. The stride-1

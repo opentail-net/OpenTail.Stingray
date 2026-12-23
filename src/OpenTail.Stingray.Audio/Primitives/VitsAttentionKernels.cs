@@ -1,3 +1,5 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
@@ -29,74 +31,53 @@ public static class VitsAttentionKernels
     {
         int headDim = dim / heads;
         float scale = 1f / MathF.Sqrt(headDim);
+        var rows = Transpose(x, dim, t);
+        var q = LinearRows(rows, dim, t, convQWeight, convQBias, dim);
+        var k = LinearRows(rows, dim, t, convKWeight, convKBias, dim);
+        var v = LinearRows(rows, dim, t, convVWeight, convVBias, dim);
+        var context = new float[t * dim];
 
-        var q = ConvOverTime1x1(x, dim, t, convQWeight, convQBias, dim);
-        var k = ConvOverTime1x1(x, dim, t, convKWeight, convKBias, dim);
-        var v = ConvOverTime1x1(x, dim, t, convVWeight, convVBias, dim);
-
-        var context = new float[dim * t]; // channel-first [dim, t]
-
-        for (int h = 0; h < heads; h++)
-        {
-            int hOff = h * headDim;
-            var scores = new float[t];
-            for (int i = 0; i < t; i++)
+        PackedAttention.Run(q, k, v, context, t, t, heads, headDim,
+            edit: (h, i, scores) =>
             {
-                for (int j = 0; j < t; j++)
-                {
-                    float ac = 0f;
-                    for (int d = 0; d < headDim; d++) ac += q[(hOff + d) * t + i] * k[(hOff + d) * t + j];
-                    ac *= scale;
+                var query = q.AsSpan(i * dim + h * headDim, headDim);
+                for (int j = Math.Max(0, i - window); j <= Math.Min(t - 1, i + window); j++)
+                    scores[j] += scale * TensorPrimitives.Dot(query, embRelK.AsSpan((j - i + window) * headDim, headDim));
+            },
+            addValues: (_, i, weights, result) =>
+            {
+                for (int j = Math.Max(0, i - window); j <= Math.Min(t - 1, i + window); j++)
+                    TensorPrimitives.MultiplyAdd(embRelV.AsSpan((j - i + window) * headDim, headDim), weights[j], result, result);
+            });
 
-                    int offset = j - i;
-                    float bd = 0f;
-                    if (offset >= -window && offset <= window)
-                    {
-                        int relIdx = (offset + window) * headDim;
-                        for (int d = 0; d < headDim; d++)
-                            bd += (q[(hOff + d) * t + i] * scale) * embRelK[relIdx + d];
-                    }
-                    scores[j] = ac + bd;
-                }
-                SoftmaxInPlace(scores);
-
-                for (int j = 0; j < t; j++)
-                {
-                    float p = scores[j];
-                    if (p == 0f) continue;
-                    for (int d = 0; d < headDim; d++) context[(hOff + d) * t + i] += p * v[(hOff + d) * t + j];
-
-                    int offset = j - i;
-                    if (offset >= -window && offset <= window)
-                    {
-                        int relIdx = (offset + window) * headDim;
-                        for (int d = 0; d < headDim; d++)
-                            context[(hOff + d) * t + i] += p * embRelV[relIdx + d];
-                    }
-                }
-            }
-        }
-
-        return ConvOverTime1x1(context, dim, t, convOWeight, convOBias, dim);
+        return Transpose(LinearRows(context, dim, t, convOWeight, convOBias, dim), t, dim);
     }
 
     /// <summary>Per-timestep 1x1 conv (a Linear applied independently at every timestep), input/output channel-first.</summary>
     public static float[] Conv1x1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh) =>
-        ConvOverTime1x1(input, inCh, t, weight, bias, outCh);
+        Transpose(LinearRows(Transpose(input, inCh, t), inCh, t, weight, bias, outCh), t, outCh);
 
-    public static unsafe float[] ConvOverTime1x1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh)
+    /// <summary>[t, inDim] to [t, outDim].</summary>
+    private static float[] LinearRows(float[] rows, int inDim, int t, float[] weight, float[] bias, int outDim)
     {
-        var output = new float[outCh * t];
-        var col = new float[inCh];
-        var outCol = new float[outCh];
-        for (int ti = 0; ti < t; ti++)
+        var output = new float[t * outDim];
+        DenseKernels.LinearBatchedNoBias(rows, weight, output, t, inDim, outDim);
+        for (int i = 0; i < t; i++)
         {
-            for (int c = 0; c < inCh; c++) col[c] = input[c * t + ti];
-            fixed (float* w = weight, x = col, y = outCol)
-            {
-                SimdKernels.MatVecF32(y, w, x, outCh, inCh);
-            }
-            for (int c = 0; c < outCh; c++) output[c * t + ti] = outCol[c] + bias[c];
+            var row = output.AsSpan(i * outDim, outDim);
+            TensorPrimitives.Add(row, bias.AsSpan(0, outDim), row);
+        }
+        return output;
+    }
+
+    /// <summary>[a, b] to [b, a].</summary>
+    private static float[] Transpose(float[] x, int a, int b)
+    {
+        var output = new float[a * b];
+        for (int i = 0; i < a; i++)
+        {
+            var row = x.AsSpan(i * b, b);
+            for (int j = 0; j < row.Length; j++) output[j * a + i] = row[j];
         }
         return output;
     }
@@ -107,18 +88,58 @@ public static class VitsAttentionKernels
 
     public static float[] LayerNormChannelFirst(float[] x, int ch, int t, float[] gamma, float[] beta, float eps = 1e-5f)
     {
-        var output = new float[ch * t];
-        for (int ti = 0; ti < t; ti++)
+        // Whole rows of time steps at once; one step at a time jumps through memory for every channel.
+        float[] mean = new float[t], inverse = new float[t], output = new float[ch * t];
+        for (int c = 0; c < ch; c++) TensorPrimitives.Add(mean, x.AsSpan(c * t, t), mean);
+        TensorPrimitives.Divide(mean, ch, mean);
+        for (int c = 0; c < ch; c++)
         {
-            double mean = 0;
-            for (int c = 0; c < ch; c++) mean += x[c * t + ti];
-            mean /= ch;
-            double var = 0;
-            for (int c = 0; c < ch; c++) { double d = x[c * t + ti] - mean; var += d * d; }
-            var /= ch;
-            float invStd = (float)(1.0 / Math.Sqrt(var + eps));
-            for (int c = 0; c < ch; c++)
-                output[c * t + ti] = (float)((x[c * t + ti] - mean) * invStd) * gamma[c] + beta[c];
+            var row = output.AsSpan(c * t, t);
+            TensorPrimitives.Subtract(x.AsSpan(c * t, t), mean, row);
+            TensorPrimitives.MultiplyAdd(row, row, inverse, inverse);
+        }
+        for (int i = 0; i < t; i++) inverse[i] = 1f / MathF.Sqrt(inverse[i] / ch + eps);
+        for (int c = 0; c < ch; c++)
+        {
+            var row = output.AsSpan(c * t, t);
+            TensorPrimitives.Multiply(row, inverse, row);
+            TensorPrimitives.Multiply(row, gamma[c], row);
+            TensorPrimitives.Add(row, beta[c], row);
+        }
+        return output;
+    }
+
+    /// <summary>
+    /// The WaveNet block of the VITS flows: per layer a "same" convolution to twice the channels, tanh of one half times the sigmoid of the
+    /// other, and a 1x1 convolution to a residual and a skip part (the last layer gives only the skip part). Dilation 1.
+    /// <paramref name="condition"/> is added before the gate: 2 * hidden values per layer, the same at every time step.
+    /// </summary>
+    public static float[] WaveNet(float[] x, int hidden, int t, float[][] inWeight, float[][] inBias, float[][] resSkipWeight, float[][] resSkipBias,
+        int kernel, float[]? condition = null)
+    {
+        int size = hidden * t;
+        float[] output = new float[size], current = x;
+        for (int layer = 0; layer < inWeight.Length; layer++)
+        {
+            var both = HifiGanKernels.Conv1dSamePad(current, hidden, t, inWeight[layer], inBias[layer], 2 * hidden, kernel);
+            for (int c = 0; condition is not null && c < 2 * hidden; c++)
+            {
+                var row = both.AsSpan(c * t, t);
+                TensorPrimitives.Add(row, condition[layer * 2 * hidden + c], row);
+            }
+            var gated = new float[size];
+            var sigmoid = both.AsSpan(size, size);
+            TensorPrimitives.Tanh(both.AsSpan(0, size), gated);
+            TensorPrimitives.Sigmoid(sigmoid, sigmoid);
+            TensorPrimitives.Multiply(gated, sigmoid, gated);
+
+            bool last = layer == inWeight.Length - 1;
+            var resSkip = Conv1x1(gated, hidden, t, resSkipWeight[layer], resSkipBias[layer], last ? hidden : 2 * hidden);
+            TensorPrimitives.Add(output, resSkip.AsSpan(last ? 0 : size, size), output);
+            if (last) break;
+            var next = new float[size];
+            TensorPrimitives.Add(current, resSkip.AsSpan(0, size), next);
+            current = next;
         }
         return output;
     }

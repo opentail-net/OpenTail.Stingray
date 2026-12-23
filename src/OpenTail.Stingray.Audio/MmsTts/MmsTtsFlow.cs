@@ -49,51 +49,13 @@ public static class MmsTtsFlow
         Array.Copy(z, 0, x0, 0, half * t);
 
         var h = VitsAttentionKernels.Conv1x1(x0, half, t, lw.PreWeight, lw.PreBias, half * 2);
-        h = WnForward(h, t, lw.Wavenet, half * 2);
+        h = VitsAttentionKernels.WaveNet(h, half * 2, t, lw.Wavenet.InWeight, lw.Wavenet.InBias, lw.Wavenet.ResSkipWeight, lw.Wavenet.ResSkipBias,
+            MmsTtsWeights.FlowWnKernel);
         var m = VitsAttentionKernels.Conv1x1(h, half * 2, t, lw.PostWeight, lw.PostBias, half);
 
         var output = new float[2 * half * t];
         Array.Copy(x0, 0, output, 0, half * t);
         System.Numerics.Tensors.TensorPrimitives.Subtract(z.AsSpan(half * t, half * t), m, output.AsSpan(half * t, half * t));
-        return output;
-    }
-
-    /// <summary>WN (WaveNet-style dilated conv stack), gin_channels=0. 4 layers, kernel=5, dilation=1 constant (real `wavenet_kernel_size=5`/`wavenet_dilation_rate=1` from config.json).</summary>
-    private static float[] WnForward(float[] x, int t, MmsWnWeights wn, int hidden)
-    {
-        const int kernel = MmsTtsWeights.FlowWnKernel;
-        const int dilation = MmsTtsWeights.FlowWnDilation;
-
-        var output = new float[hidden * t];
-        var cur = x;
-
-        for (int layer = 0; layer < MmsTtsWeights.FlowWnLayers; layer++)
-        {
-            var xIn = HifiGanKernels.Conv1dDilated(cur, hidden, t, wn.InWeight[layer], wn.InBias[layer], 2 * hidden, kernel, dilation);
-
-            var acts = new float[hidden * t];
-            var gateActs = new float[hidden * t];
-            System.Numerics.Tensors.TensorPrimitives.Tanh(xIn.AsSpan(0, hidden * t), acts);
-            System.Numerics.Tensors.TensorPrimitives.Sigmoid(xIn.AsSpan(hidden * t, hidden * t), gateActs);
-            System.Numerics.Tensors.TensorPrimitives.Multiply(acts, gateActs, acts);
-
-            bool isLast = layer == MmsTtsWeights.FlowWnLayers - 1;
-            int resSkipOutCh = isLast ? hidden : 2 * hidden;
-            var resSkip = VitsAttentionKernels.Conv1x1(acts, hidden, t, wn.ResSkipWeight[layer], wn.ResSkipBias[layer], resSkipOutCh);
-
-            if (!isLast)
-            {
-                var next = new float[hidden * t];
-                for (int i = 0; i < hidden * t; i++) next[i] = cur[i] + resSkip[i];
-                for (int i = 0; i < hidden * t; i++) output[i] += resSkip[hidden * t + i];
-                cur = next;
-            }
-            else
-            {
-                for (int i = 0; i < hidden * t; i++) output[i] += resSkip[i];
-            }
-        }
-
         return output;
     }
 }

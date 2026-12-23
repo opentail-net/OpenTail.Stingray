@@ -59,7 +59,8 @@ public static class PiperFlow
         // h = pre(x0), channel-first [half, T] -> [hidden, T].
         var h = VitsAttentionKernels.Conv1x1(x0, half, t, lw.PreWeight, lw.PreBias, PiperOnnxWeights.FlowHalfChannels * 2);
 
-        h = WnForward(h, t, lw.Enc);
+        h = VitsAttentionKernels.WaveNet(h, PiperOnnxWeights.FlowHalfChannels * 2, t, lw.Enc.InWeight, lw.Enc.InBias, lw.Enc.ResSkipWeight, lw.Enc.ResSkipBias,
+            PiperOnnxWeights.FlowWnKernel);
 
         // m = post(h): mean_only, so post outputs [half, T] directly (no logs channel).
         var m = VitsAttentionKernels.Conv1x1(h, PiperOnnxWeights.FlowHalfChannels * 2, t, lw.PostWeight, lw.PostBias, half);
@@ -68,52 +69,6 @@ public static class PiperFlow
         var output = new float[2 * half * t];
         Array.Copy(x0, 0, output, 0, half * t);
         System.Numerics.Tensors.TensorPrimitives.Subtract(z.AsSpan(half * t, half * t), m, output.AsSpan(half * t, half * t));
-        return output;
-    }
-
-    /// <summary>
-    /// WN (WaveNet-style dilated-conv stack), gin_channels=0 (no conditioning). 4 layers, kernel=5,
-    /// dilation=1 constant. Gated activation (tanh*sigmoid) with residual+skip connections; final
-    /// layer contributes only to skip (matches reference's `if i &lt; n_layers-1` residual guard).
-    /// </summary>
-    private static float[] WnForward(float[] x, int t, PiperWnWeights wn)
-    {
-        int hidden = PiperOnnxWeights.FlowHalfChannels * 2; // 192
-        const int kernel = PiperOnnxWeights.FlowWnKernel;
-        const int dilation = PiperOnnxWeights.FlowWnDilation;
-
-        var output = new float[hidden * t];
-        var cur = x;
-
-        for (int layer = 0; layer < PiperOnnxWeights.FlowWnLayers; layer++)
-        {
-            // in_layer: dilated conv, hidden -> 2*hidden (gate+filter).
-            var xIn = HifiGanKernels.Conv1dDilated(cur, hidden, t, wn.InWeight[layer], wn.InBias[layer], 2 * hidden, kernel, dilation);
-
-            var acts = new float[hidden * t];
-            var gateActs = new float[hidden * t];
-            System.Numerics.Tensors.TensorPrimitives.Tanh(xIn.AsSpan(0, hidden * t), acts);
-            System.Numerics.Tensors.TensorPrimitives.Sigmoid(xIn.AsSpan(hidden * t, hidden * t), gateActs);
-            System.Numerics.Tensors.TensorPrimitives.Multiply(acts, gateActs, acts);
-
-            // res_skip_layer: 1x1 conv, hidden -> (last layer: hidden [skip only]; else: 2*hidden [res+skip]).
-            bool isLast = layer == PiperOnnxWeights.FlowWnLayers - 1;
-            int resSkipOutCh = isLast ? hidden : 2 * hidden;
-            var resSkip = VitsAttentionKernels.Conv1x1(acts, hidden, t, wn.ResSkipWeight[layer], wn.ResSkipBias[layer], resSkipOutCh);
-
-            if (!isLast)
-            {
-                var next = new float[hidden * t];
-                for (int i = 0; i < hidden * t; i++) next[i] = cur[i] + resSkip[i];
-                for (int i = 0; i < hidden * t; i++) output[i] += resSkip[hidden * t + i];
-                cur = next;
-            }
-            else
-            {
-                for (int i = 0; i < hidden * t; i++) output[i] += resSkip[i];
-            }
-        }
-
         return output;
     }
 }
