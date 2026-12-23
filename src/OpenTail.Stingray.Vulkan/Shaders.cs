@@ -34,7 +34,7 @@ internal static class Shaders
 
         void main() {
             uint tid = gl_LocalInvocationID.x;
-            uint gid = gl_GlobalInvocationID.x;
+            uint gid = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
 
             // Phase 1: each thread accumulates sum of squares for its stride
             float sum = 0.0;
@@ -93,7 +93,7 @@ internal static class Shaders
 
         void main() {
             uint tid = gl_LocalInvocationID.x;
-            uint row = gl_WorkGroupID.x;
+            uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
             if (row >= num_tokens) return;
 
             uint base_off = row * n;
@@ -138,7 +138,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             float g = gate_data[i];
             gate_data[i] = g / (1.0 + exp(-g)) * up_data[i];
@@ -163,7 +163,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             float g = gate_data[i];
             float inner = 0.7978845608028654 * (g + 0.044715 * g * g * g);
@@ -196,7 +196,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             float x = x_data[i];
             x_data[i] = x / (1.0 + exp(-x));
@@ -218,7 +218,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             dst_data[i] += src_data[i];
         }
@@ -242,7 +242,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             dst_data[i] += scale * src_data[i];
         }
@@ -265,7 +265,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             data[i] *= scale;
         }
@@ -290,7 +290,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             float v = data[i];
             data[i] = v > 0.0
@@ -318,7 +318,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             // Same overflow as GeluTanhMul: a pre-softcap logit above ~44*cap makes the driver's
             // tanh evaluate inf/inf = NaN. Clamping the argument to +/-10 is invisible to the
@@ -348,7 +348,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= count) return;
             dst_data[dst_offset + i] = src_data[src_offset + i];
         }
@@ -368,7 +368,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             dst_data[i] = 0.0;
         }
@@ -400,7 +400,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint c = gl_GlobalInvocationID.x;
+            uint c = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (c >= channels) return;
 
             uint retained = kernel_size - 1u;
@@ -505,7 +505,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = src_heads * repeat * head_dim;
             if (idx >= total) return;
             uint j = idx % head_dim;
@@ -718,7 +718,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint c = gl_GlobalInvocationID.x;
+            uint c = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (c >= channels) return;
 
             int retained = int(kernel_size) - 1;
@@ -1238,7 +1238,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint pair_idx = gl_GlobalInvocationID.x;
+            uint pair_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint rope_half = rope_dim / 2u;
             uint total_pairs = num_heads * rope_half;
             if (pair_idx >= total_pairs) return;
@@ -1341,7 +1341,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = num_heads * head_dim;
             if (idx >= total) return;
 
@@ -1409,7 +1409,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             x_data[i] *= 1.0 / (1.0 + exp(-gate_data[i]));
         }
@@ -1605,7 +1605,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             c_data[i] = a_data[i] * b_data[i];
         }
@@ -1631,7 +1631,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint pair_idx = gl_GlobalInvocationID.x;
+            uint pair_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint half_dim = head_dim / 2;
             uint total_pairs = num_heads * half_dim;
             if (pair_idx >= total_pairs) return;
@@ -1669,7 +1669,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint pair_idx = gl_GlobalInvocationID.x;
+            uint pair_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint half_dim = head_dim / 2;
             uint total_pairs = num_heads * half_dim;
             if (pair_idx >= total_pairs) return;
@@ -1813,7 +1813,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint pair_idx = gl_GlobalInvocationID.x;
+            uint pair_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint half_dim = head_dim / 2;
             uint total_pairs = num_heads * half_dim;
             if (pair_idx >= total_pairs) return;
@@ -1860,7 +1860,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint pair_idx = gl_GlobalInvocationID.x;
+            uint pair_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint half_dim = head_dim / 2;
             uint total_pairs = num_heads * half_dim;
             if (pair_idx >= total_pairs) return;
@@ -2016,7 +2016,7 @@ internal static class Shaders
         layout(push_constant) uniform Params { uint n; };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             x_data[i] = 1.0 / (1.0 + exp(-x_data[i]));
         }
@@ -2040,7 +2040,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= emb_dim) return;
             output_data[i] = emb_table[token_id * emb_dim + i];
         }
@@ -2314,7 +2314,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= kv_dim) return;
             uint offset = position * kv_dim + i;
             k_cache[offset] = k_input[i];
@@ -2919,7 +2919,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             float x = min(gate_data[i], limit);
             float g = clamp(up_data[i], -limit, limit);
@@ -3693,7 +3693,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint w = gl_GlobalInvocationID.x;
+            uint w = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint half_dim = kv_dim >> 1;   // kv_dim is even (numKvHeads*headDim)
             if (w >= half_dim) return;
             uint i = w << 1;
@@ -3898,7 +3898,7 @@ internal static class Shaders
         }
 
         void main() {
-            uint blk = gl_GlobalInvocationID.x;
+            uint blk = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint blocks_per_row = kv_dim >> 5;   // kv_dim % 32 == 0
             if (blk >= blocks_per_row) return;
 
@@ -9564,7 +9564,7 @@ internal static class Shaders
         layout(binding = 1) readonly buffer Bias { float bias[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = c * hw;
             if (idx >= total) return;
             uint ch = idx / hw;
@@ -9598,7 +9598,7 @@ internal static class Shaders
         layout(binding = 1) readonly buffer Bias { float bias[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = n * d;
             if (idx >= total) return;
             uint col = idx % d;
@@ -9697,7 +9697,7 @@ internal static class Shaders
         layout(binding = 1) writeonly buffer Output { float y[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = n * d;
             if (idx >= total) return;
             uint row = idx / d;
@@ -9735,7 +9735,7 @@ internal static class Shaders
         layout(binding = 1) writeonly buffer Output { float y[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = c * hw;
             if (idx >= total) return;
             uint ch = idx / hw;
@@ -9760,7 +9760,7 @@ internal static class Shaders
         layout(binding = 1) writeonly buffer Output { float y[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = c * hw;
             if (idx >= total) return;
             uint ch = idx / hw;
@@ -9816,7 +9816,7 @@ internal static class Shaders
         layout(binding = 3) writeonly buffer OBuf { float o_data[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint totalWork = qSeq * numHeads;
             if (idx >= totalWork) return;
 
@@ -10378,7 +10378,7 @@ internal static class Shaders
         layout(std430, binding = 1) writeonly buffer Dst { f16vec4 dst[]; };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx < count) {
                 dst[idx] = f16vec4(src[idx]);
             }
@@ -12312,7 +12312,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             float x = data[i];
             data[i] = x >= 0.0 ? x : negSlope * x;
@@ -12337,7 +12337,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint i = gl_GlobalInvocationID.x;
+            uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (i >= n) return;
             data[i] = clamp(data[i], minVal, maxVal);
         }
@@ -12364,7 +12364,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx   = gl_GlobalInvocationID.x;
+            uint idx   = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint outCh = aCh + bCh;
             if (idx >= outCh * hw) return;
 
@@ -12402,7 +12402,7 @@ internal static class Shaders
             uint outH  = h * upscale;
             uint outW  = w * upscale;
 
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= outCh * outH * outW) return;
 
             uint outHW = outH * outW;
@@ -12448,7 +12448,7 @@ internal static class Shaders
             uint inH   = h * downscale;
             uint inW   = w * downscale;
 
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= outCh * h * w) return;
 
             uint hw  = h * w;
@@ -12488,7 +12488,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx   = gl_GlobalInvocationID.x;
+            uint idx   = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint outHW = 4u * h * w;   // (2h)*(2w)
             if (idx >= ch * outHW) return;
 
@@ -13599,7 +13599,7 @@ internal static class Shaders
             uint outX = gridX / 2u;
             uint totalTokens = outY * outX;
 
-            uint tokenIdx = gl_GlobalInvocationID.x;
+            uint tokenIdx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (tokenIdx >= totalTokens) return;
 
             uint ty = tokenIdx / outX;
@@ -13640,7 +13640,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint tokenIdx = gl_GlobalInvocationID.x;
+            uint tokenIdx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint totalTokens = patchesX * patchesY;
             if (tokenIdx >= totalTokens) return;
 
@@ -13714,7 +13714,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint tokenIdx = gl_GlobalInvocationID.x;
+            uint tokenIdx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint totalTokens = patchesX * patchesY;
             if (tokenIdx >= totalTokens) return;
 
@@ -13780,7 +13780,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint t = gl_GlobalInvocationID.x;
+            uint t = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (t >= nTokens) return;
 
             uint off = t * embd;
@@ -13819,7 +13819,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= n) return;
             float v = data[idx];
             data[idx] = v / (1.0 + exp(-v));
@@ -13837,7 +13837,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= n) return;
             float v = data[idx];
             // Clamp before tanh: for |inner| > ~44 some Vulkan/driver tanh implementations
@@ -13862,7 +13862,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= n) return;
             float v = data[idx];
             data[idx] = v * (1.0 / (1.0 + exp(-1.702 * v)));
@@ -13880,7 +13880,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= n) return;
             float v = data[idx];
             float r = max(0.0, v);
@@ -14022,7 +14022,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint totalHeads = nTokens * numHeads;
             if (idx >= totalHeads) return;
 
@@ -14073,7 +14073,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint tokenIdx = gl_GlobalInvocationID.x;
+            uint tokenIdx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (tokenIdx >= numTokens) return;
 
             uint hw = hDim * wDim;
@@ -14162,7 +14162,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = tokenCount * numHeads;
             if (idx >= total) return;
 
@@ -14221,7 +14221,7 @@ internal static class Shaders
         shared float s_sq_k[64];
 
         void main() {
-            uint workgroupId = gl_WorkGroupID.x;
+            uint workgroupId = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
             if (workgroupId >= nTokens * numHeads) return;
 
             uint t = workgroupId / numHeads;
@@ -14324,7 +14324,7 @@ internal static class Shaders
         shared float s_sq_k[64];
 
         void main() {
-            uint workgroupId = gl_WorkGroupID.x;
+            uint workgroupId = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
             if (workgroupId >= nTokens * numHeads) return;
 
             uint t = workgroupId / numHeads;
@@ -14423,7 +14423,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint outRowWidth = dim + mlpHidden;
             uint totalVec4 = (nSeq * outRowWidth) >> 2;
             if (idx >= totalVec4) return;
@@ -14469,7 +14469,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nTokens * dim;
             if (idx >= total) return;
 
@@ -14506,7 +14506,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nTokens * dim;
             if (idx >= total) return;
 
@@ -14542,7 +14542,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nTokens * dim;
             if (idx >= total) return;
 
@@ -14576,7 +14576,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nSeq * dim;
             if (idx >= total) return;
 
@@ -14615,7 +14615,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nSeq * dim;
             if (idx >= total) return;
 
@@ -14651,7 +14651,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint rowStride = qDim + 2u * kvDim;
             uint total = nTokens * rowStride;
             if (idx >= total) return;
@@ -14687,7 +14687,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nTokens * ffnDim;
             if (idx >= total) return;
 
@@ -14719,7 +14719,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint txtTotal = nTxt * dim;
             uint imgTotal = nImg * dim;
             uint total = txtTotal + imgTotal;
@@ -14750,7 +14750,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint total = nImg * dim;
             if (idx >= total) return;
 
@@ -14775,7 +14775,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= count) return;
             xData[idx] += signDt * vData[idx];
         }
@@ -14929,7 +14929,7 @@ internal static class Shaders
             uint halfHead = headDim / 2u;
             uint pairsPerToken = numRopeHeads * halfHead;
             uint total = numTokens * pairsPerToken;
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx >= total) return;
 
             uint t = idx / pairsPerToken;
@@ -14968,7 +14968,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint totalElements = nTok * numKvHeads * groups * headDim;
             if (idx >= totalElements) return;
 
@@ -15001,7 +15001,7 @@ internal static class Shaders
         };
 
         void main() {
-            uint idx = gl_GlobalInvocationID.x;
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             uint totalElements = outLen * patchSize * inCh;
             if (idx >= totalElements) return;
 

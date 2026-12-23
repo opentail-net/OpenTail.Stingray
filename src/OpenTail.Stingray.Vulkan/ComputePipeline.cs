@@ -28,6 +28,7 @@ public sealed unsafe class ComputePipeline : IDisposable
     private long _lastSeenRecordingEpoch = -1;
     private int _recordingIdx;
     private readonly int _pushConstantSize;
+    private readonly bool _wrapsGroups;                    // the shader reads its index as x + y * gl_NumWorkGroups.x
     private bool _disposed;
 
     // Public for tests/diagnostics that need to assert per-recording DS isolation.
@@ -83,6 +84,7 @@ public sealed unsafe class ComputePipeline : IDisposable
     {
         _backend = backend;
         _pushConstantSize = pushConstantSize;
+        _wrapsGroups = glslSource.Contains("gl_NumWorkGroups.x", StringComparison.Ordinal);
         var vkd = backend.Vkd;
 
         // 1. Compile GLSL → SPIR-V → VkShaderModule
@@ -326,6 +328,13 @@ public sealed unsafe class ComputePipeline : IDisposable
         if (pushConstants != null && _pushConstantSize > 0)
             vkd.vkCmdPushConstants(cmd, _pipelineLayout, VkShaderStageFlags.Compute,
                 0, (uint)_pushConstantSize, pushConstants);
+        // Vulkan guarantees 65535 groups per axis and NVIDIA offers no more, while an element-wise step over a 1024x1024 picture needs
+        // 165,000: such shaders continue on the y axis. A few invocations past the end return at once.
+        if (_wrapsGroups && groupCountX > _backend.MaxComputeGroupsX && groupCountY == 1)
+        {
+            groupCountY = (uint)(((ulong)groupCountX + _backend.MaxComputeGroupsX - 1) / _backend.MaxComputeGroupsX);
+            groupCountX = _backend.MaxComputeGroupsX;
+        }
         vkd.vkCmdDispatch(cmd, groupCountX, groupCountY, groupCountZ);
     }
 

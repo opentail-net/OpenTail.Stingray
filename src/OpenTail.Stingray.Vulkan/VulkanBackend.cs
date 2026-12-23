@@ -435,6 +435,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         // 0xFFFFFFFF / 4 GiB-1, others less).
         MaxStorageBufferRange = _deviceProperties.limits.maxStorageBufferRange;
         MaxMemoryAllocationCount = _deviceProperties.limits.maxMemoryAllocationCount;
+        MaxComputeGroupsX = _deviceProperties.limits.maxComputeWorkGroupCount[0];
         Console.Error.WriteLine(
             $"[VulkanBackend] Device limits: maxStorageBufferRange={MaxStorageBufferRange:N0} bytes " +
             $"({MaxStorageBufferRange / (1024.0 * 1024 * 1024):F2} GiB), " +
@@ -721,6 +722,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary><c>VkPhysicalDeviceLimits.maxMemoryAllocationCount</c> — informational, logged
     /// at init so a shard count that would blow this budget is visible during triage.</summary>
     public uint MaxMemoryAllocationCount { get; private set; }
+
+    /// <summary>Most work groups on the x axis of one dispatch (<c>maxComputeWorkGroupCount[0]</c>); longer element-wise dispatches wrap
+    /// to the y axis. Settable so that a test can force the wrap on a device with a high limit.</summary>
+    public uint MaxComputeGroupsX { get; set; }
 
     private bool? _dp4aIntrinsicUsable;
 
