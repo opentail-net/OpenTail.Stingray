@@ -18,7 +18,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |
 | ✅ **FLUX.2 Klein 9B** | As good as the 4B on the fisherman; drew two bottles when asked for three | 166.5 s (one run, busy PC) | 8 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly, and the least memory of the new three | 178.8 s (one run, busy PC) | 5 GB |
-| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood | 346.1 s (one run, busy PC) | 8 GB |
+| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly; the slowest of the new three | 346.1 s (one run, busy PC) | 8 GB |
 
 FLUX.1-schnell, SDXL base 1.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. FLUX.1-dev and
 RealVisXL 5.0 have not been judged yet.
@@ -81,10 +81,10 @@ Times are one run each on the graphics chip, with loading.
 "three green glass bottles on the left and two yellow lemons on the right, on a blue table, white wall", seed 42, 512x512, our own code on the graphics chip. One picture each;
 the other models are still to come.
 
-| Qwen-Image 2.1 Turbo (Q4_K_M), 233.8 s (busy PC) | FLUX.2 Klein 9B (Q4_K_M), 191.6 s (busy PC) |
-|---|---|
-| ![Bottles by Qwen-Image 2.1](compare/bottles-qwen-image-2.1.jpg) | ![Bottles by FLUX.2 Klein 9B](compare/bottles-flux2-klein-9b.jpg) |
-| Everything as asked | **Two bottles instead of three**; the rest is right |
+| Qwen-Image 2.1 Turbo (Q4_K_M), 233.8 s (busy PC) | Krea-2 Turbo (Q4_K_M), 364.9 s (busy PC) | FLUX.2 Klein 9B (Q4_K_M), 191.6 s (busy PC) |
+|---|---|---|
+| ![Bottles by Qwen-Image 2.1](compare/bottles-qwen-image-2.1.jpg) | ![Bottles by Krea-2](compare/bottles-krea-2.jpg) | ![Bottles by FLUX.2 Klein 9B](compare/bottles-flux2-klein-9b.jpg) |
+| Everything as asked | Everything as asked | **Two bottles instead of three**; the rest is right |
 
 ## One easy subject
 
