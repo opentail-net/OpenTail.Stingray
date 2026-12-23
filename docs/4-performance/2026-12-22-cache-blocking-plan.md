@@ -47,3 +47,10 @@ Only one job is timed at a time.
   - Done: the Q4_K product for four inputs, same bits, 31 to 42 GMAC/s on one core and about 200 to 260 on 16 threads. The experts take 11% less time and
     the prompt goes from 48.6-49.7 to 51.6-52.1 tokens/s (three alternating rounds). The same rewrite of the Q8_0 product gained 1 to 7% and changed bits: dropped.
 - [ ] 6. One kernel in place of the copies in Audio and Diffusion, if it costs no speed.
+- [ ] 7. More models, found by reading the code and the records (2026-12-23). Measure each before changing it; the order is by expected gain.
+  - [ ] VoxCPM2: its Q8_0 language model was copied to FP32, as Higgs's was. Changed on the branch `speed-voices`, not yet run. Its second language model
+    (`VoxCpm2ResidualLm`) also uses FP32 copies.
+  - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25, before the faster audio stages.
+  - [ ] RVC: its own filter loops, three stages of 5 to 8 s each; 19.8 s against 8.2 s for audio.cpp (2026-09-25).
+  - [ ] Whisper: one dot product per value in places. Tiny takes about twice as long as whisper.cpp, the larger ones 5 to 17% longer (2026-09).
+  - [ ] Voxtral: writing is 18-19 of its 30 s, one row at a time; about 1.2 times audio.cpp's time (2026-10-02).

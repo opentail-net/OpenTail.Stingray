@@ -751,7 +751,7 @@ Time-to-first-audio is the latency from prompt ingestion to the first playable c
 | Whisper Small (244M) | 14.1 s audio | CPU | 2.42 s | 0.202x | 2.36 s | 0.168x | **0.83x** | 2026-09-09 |
 | Whisper Medium (769M) | 14.1 s audio | CPU | 6.71 s | 0.560x | 6.93 s | 0.492x | **0.88x** | 2026-09-09 |
 | Whisper Large-v3 (1.5B) | 14.1 s audio | CPU | 11.32 s | 0.943x | 12.69 s | 0.900x | **0.95x** | 2026-09-09 |
-| Voxtral-Mini-4B-Realtime, after the Q8_0 audio encoder (sweep 4) | 14.1 s audio (mean of 3) | CPU | **108.861 s** | 7.74x | 24.05 s (1.71x) | - | **0.221x** | 2026-09-12 |
+| Voxtral-Mini-4B-Realtime, batched encoder and prefill (108.9 s on 2026-09-12) | 14.1 s audio (2 runs, without loading) | CPU | **30.1 s** | 2.14x | 24.1, 25.0 s | 1.7-1.8x | **~0.81x** | 2026-10-02 |
 | Qwen3-ASR 0.6B (safetensors), prompt template fixed | 14.1 s audio (b.wav) | CPU | **5.16 s** (mean of 3) | **0.367x** | - | - | - | 2026-09-12 |
 | VibeVoice-ASR (7B-class LLM) | 14.1 s audio, after Horizontal Pass A | CPU | **124.841 s** (mean of 3) | 8.872x | - | - | - | 2026-09-12 |
 | VibeVoice ASR (q8_0 GGUF), LibriSpeech 3.5 s | greedy | CPU | 47-56 s (test wall incl. load) | ~13-16x | `audiocpp_cli` CPU: 11.3-12.6 s | ~3.3-4.5x | ~4x behind | 2026-09-25 |
@@ -765,7 +765,7 @@ Time-to-first-audio is the latency from prompt ingestion to the first playable c
 | SenseVoice (ONNX) | ~3.5 s LibriSpeech clip | CPU | 2229 ms (single run) | ~0.64x | - | - | - | 2026-09-11 |
 | FunASR Paraformer (ONNX path) | real Mandarin speech clip | CPU | 2171 ms (single run) | - | - | - | - | 2026-09-11 |
 
-> RTF < 1.0x = faster than real time. Whisper Base runs at 14.3x real time on CPU, Small at 5.0x, Medium at 1.79x and Large-v3 at 1.06x. Voxtral-Mini-4B is far slower than its C++ reference (see the ratio above); its transcripts are correct.
+> RTF < 1.0x = faster than real time. Whisper Base runs at 14.3x real time on CPU, Small at 5.0x, Medium at 1.79x and Large-v3 at 1.06x. Voxtral-Mini-4B takes about 1.2 times as long as its C++ reference (2026-10-02); its transcripts are correct.
 > Harness: `scripts/bench-audio.ps1`, `WhisperFullPipelinePerfBenchTests.cs`.
 
 ## Voice Conversion (RVC)
