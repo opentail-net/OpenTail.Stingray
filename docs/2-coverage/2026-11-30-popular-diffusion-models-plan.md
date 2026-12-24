@@ -182,8 +182,8 @@ Contracts this must satisfy:
 - The device's working buffers are made anew when the number of text tokens changes, so twice a step here. Left so unless a measurement says it matters.
 
 - [x] 5.R1 Pipeline, prompt reading, command line, small tests (2026-12-24: `Krea2FastTests` 29, all passed, none skipped). Turbo at 256x256, 2 steps, seed 42 gives the same file, byte for byte, as the build before.
-- [ ] 5.R2 A real picture from `Krea-2-Base-Q4_K_M.gguf` (`realrebelai/KREA-2_GGUFs`, sha256 `f52b99ec...`), looked at, with its time and peak memory. First one, 256x256 and 14 steps: 226.6 s with loading, 7.8 GB at the peak; the fisherman, his hands and the word OPEN are right. Still to do: 52 steps at 512x512.
-- [ ] 5.R3 Model page, model list, STATUS row.
+- [x] 5.R2 A real picture from `Krea-2-Base-Q4_K_M.gguf` (`realrebelai/KREA-2_GGUFs`, sha256 `f52b99ec...`), looked at, with its time and peak memory. First one, 256x256 and 14 steps: 226.6 s with loading, 7.8 GB at the peak; the fisherman, his hands and the word OPEN are right. **Closed there by the owner, 2026-12-24:** Raw is admitted for the compatibility and not worth more time, so no 52-step picture and no further tests for a month or so. Not checked: any stage against a reference, a real picture with a negative prompt.
+- [x] 5.R3 Model page, model list, STATUS row.
 
 ### Phase 6: MiniMax-H3-Image and P-Image-OSS (blocked on size)
 

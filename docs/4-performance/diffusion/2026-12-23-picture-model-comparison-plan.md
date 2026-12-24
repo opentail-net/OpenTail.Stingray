@@ -65,7 +65,7 @@ The main README gets the best single picture and a link, nothing more.
 **Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5. They stay supported; nothing is deleted without the owner's yes.
 FLUX.1-dev and RealVisXL can still join. What follows from it:
 
-- [ ] A1. Speed and memory work goes to the approved models first. FLUX.1 per stage (T5 on the processor) moves to the end of the list.
+- [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure").** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
 - [x] A2. SD 3.5 Medium in the chat server (2026-12-23): drawn live through `POST /v1/images/generations` on the chip, the same picture as `stingray image`, byte for byte.
 - [ ] A3. SD 3.5 Medium timed at 512x512 on the chip and the processor, with memory.
 - [x] A5. SD 3.5 with T5: the approved fisherman was drawn without its third prompt reader (T5, 4.9 GB). With it the fingers are separate and the hands hold the sign properly; face, writing and boat are as good.
@@ -84,6 +84,7 @@ From a list of the most downloaded picture models: **FLUX.2 Klein 9B yes, Krea-2
 ## Z-Image-Turbo, examined
 
 The most downloaded picture model we found (`Comfy-Org/Z-Image-Turbo`, 18.5 million a month on 2026-12-23). The owner: "at least having it examined and working well is key".
+**Owner, 2026-12-24, on Z1 and Z2: "not sure I care, it's not that great".** They go to the end of the list.
 
 - [ ] Z1. Steps: we default to 4, the stable-diffusion.cpp guide uses 8. Same prompt and seed with both.
 - [ ] Z2. Prompt reader: we name an altered Qwen3-4B (`Z-Image-AbliteratedV1.Q5_K_M.gguf`) in our guides. Compare with the original Qwen3-4B (Q8).
