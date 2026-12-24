@@ -409,6 +409,20 @@ What counts, written down before the first picture: **the era** (flat painted co
 
   Every run without the files in memory had a fresh copy of them. The pictures are the same files; peak memory is the same (the cache is the system's, not the program's). FLUX.3, Qwen-Image 2.1 and SD 1.5 were not timed.
   A file is only read ahead if there is free memory for it twice, once for the cache and once for the copy on the chip. `STINGRAY_PREFAULT=0` turns it off.
+- [x] T1l. The first step waited until every layer was in place (2026-12-24, `DeviceLayers`). On integrated graphics an upload is a write to shared memory, so a thread of its own now places the later layers while the chip computes the first ones:
+  Krea-2, FLUX.3 Klein, FLUX.2 Klein (4B and 9B) and Qwen-Image 2.1. That thread may only upload; anything that computes on the chip is refused there. Separate graphics cards upload everything first, as before.
+- [x] T1m. SDXL-Turbo's file is in half precision, and so is the chip's copy: the weights now go straight from the file to the chip, without the detour through 32 bits (`IWeightLoader.TryGetHalf`). SD 1.5's file is in full precision, so nothing changes there.
+
+  | 512x512, seed 42, files in memory, old and new in turn | Steps | Before | After | Peak memory, before / after |
+  |---|---|---|---|---|
+  | Krea-2 Turbo | 1 | 26.5, 25.6 s | 24.4, 22.4 s | 8.5 / 8.5 GB |
+  | FLUX.2 Klein 4B | 1 | 23.5, 23.1 s | 20.7, 20.3 s | 10.2 / 10.2 GB |
+  | FLUX.2 Klein 9B | 1 | 33.4, 33.2 s | 31.9, 31.8 s | 9.0 / 9.0 GB |
+  | Qwen-Image 2.1 Turbo Q5_K_M | 8 | 88.9, 89.3 s | 87.6, 87.3 s | 8.3 / 8.4 GB |
+  | FLUX.3 Klein, quick | 1 | 13.5, 13.4, 14.0, 13.4, 13.4 s | 14.1, 12.4, 12.7, 12.6, 12.5 s | 3.5 / 3.5 GB |
+  | SDXL-Turbo (T1m) | 1 | 13.7, 13.4 s | 12.2, 10.9 s | **12.4 / 10.6 GB** |
+
+  Saved once per picture, whatever the number of steps. All pictures are the same files, byte for byte. Tests: `DeviceLayersTests`, `HalfPrecisionUploadTests`.
 - [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
   `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:

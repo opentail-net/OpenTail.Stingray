@@ -111,6 +111,14 @@ public sealed class SafetensorsLoader : IWeightLoader
         return true;
     }
 
+    /// <inheritdoc/>
+    public unsafe bool TryGetHalf(string name, out nint data, out long count)
+    {
+        bool half = TryGetMappedPointer(name, out byte* pointer, out long bytes, out string dtype) && dtype == "F16";
+        (data, count) = half ? ((nint)pointer, bytes / sizeof(ushort)) : (0, 0);
+        return half;
+    }
+
     private nint EnsureMapped(int shardIndex)
     {
         lock (_mapGate)

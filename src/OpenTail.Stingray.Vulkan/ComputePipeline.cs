@@ -296,6 +296,7 @@ public sealed unsafe class ComputePipeline : IDisposable
         {
             flags = VkCommandBufferUsageFlags.OneTimeSubmit,
         };
+        VulkanBackend.RefuseBesideUploads();
         vkd.vkBeginCommandBuffer(cmd, &beginInfo).CheckResult();
 
         RecordDispatch(cmd, ds, groupCountX, groupCountY, groupCountZ, pushConstants);

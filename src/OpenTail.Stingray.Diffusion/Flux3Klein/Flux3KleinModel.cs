@@ -163,7 +163,7 @@ public sealed class Flux3KleinModel : IDisposable
         float[] joint;
         if (_device is not null)
         {
-            _gpuBlocks ??= new Flux3KleinGpuBlocks(_device, _weights, _p, _turbo);
+            _gpuBlocks ??= new Flux3KleinGpuBlocks(_device, _weights, _p, _turbo, [.. modes.Select(mode => mode.EarlyStem)]);
             joint = _gpuBlocks.Run(modes, early, single);
         }
         else

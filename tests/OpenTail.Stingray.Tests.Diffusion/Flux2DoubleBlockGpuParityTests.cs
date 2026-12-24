@@ -122,7 +122,7 @@ public sealed class Flux2DoubleBlockGpuParityTests : HeavyTestBase
 
             for (int layer = 0; layer < p.DepthDoubleBlocks; layer++)
             {
-                dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlocks[layer], backend, backend);
+                dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlock(layer), backend, backend);
             }
 
             var imgAfterGpu = new float[nImg * d];

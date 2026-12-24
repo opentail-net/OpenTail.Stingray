@@ -780,8 +780,9 @@ public sealed class Flux2DiT : IDisposable
         IVisionOpsBackend visionOps, IImageOpsBackend imageOps)
     {
         ComputeSharedDoubleModulationGpu(visionOps, ws, weights, siluVecGpu);
-        foreach (var block in weights.DoubleBlocks)
+        for (int layer = 0; layer < _p.DepthDoubleBlocks; layer++)
         {
+            var block = weights.DoubleBlock(layer);
             imageOps.BeginBatch();
             DoubleBlockGpu(ws, block, visionOps, imageOps);
             imageOps.EndBatch();

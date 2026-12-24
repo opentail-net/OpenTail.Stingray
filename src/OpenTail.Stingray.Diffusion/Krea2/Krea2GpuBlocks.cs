@@ -26,7 +26,7 @@ internal sealed class Krea2GpuBlocks : IDisposable
     private readonly IVisionOpsBackend _ops;
     private readonly IImageOpsBackend _images;
     private readonly Krea2Params _p;
-    private readonly BlockWeights[] _blocks;
+    private readonly DeviceLayers<BlockWeights> _blocks;
     private Buffers? _buffers;
 
     public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, Krea2Params p)
@@ -44,7 +44,7 @@ internal sealed class Krea2GpuBlocks : IDisposable
         int d = p.HiddenSize, kv = p.NumKvHeads * p.HeadDim;
         // Norm weights are stored as scale - 1.
         float[] Scale(string name) => Array.ConvertAll(file.ReadF32(name), v => v + 1f);
-        _blocks = [.. Enumerable.Range(0, p.NumLayers).Select(layer =>
+        _blocks = new DeviceLayers<BlockWeights>(device, p.NumLayers, layer =>
         {
             string b = $"blocks.{layer}.";
             CoreTensor Matrix(string name, int rows, int cols) => QuantizedGpuUpload.UploadMatrix(device, file, b + name + ".weight", TensorShape.D2(rows, cols));
@@ -52,7 +52,7 @@ internal sealed class Krea2GpuBlocks : IDisposable
             return new BlockWeights(Matrix("attn.wq", d, d), Matrix("attn.wk", kv, d), Matrix("attn.wv", kv, d), Matrix("attn.gate", d, d), Matrix("attn.wo", d, d),
                 QuantizedGpuUpload.UploadStacked(device, file, b + "mlp.gate.weight", b + "mlp.up.weight", p.MlpHidden, d), Matrix("mlp.down", d, p.MlpHidden),
                 HeadScale("attn.qknorm.qnorm.scale"), HeadScale("attn.qknorm.knorm.scale"), Scale(b + "prenorm.scale"), Scale(b + "postnorm.scale"));
-        })];
+        }, block => Free(block.Tensors));
     }
 
     /// <summary>All tokens [text + picture, hidden] through all blocks, in place.</summary>
@@ -124,6 +124,6 @@ internal sealed class Krea2GpuBlocks : IDisposable
     {
         Free(_buffers?.Tensors);
         _buffers = null;
-        foreach (var block in _blocks) Free(block.Tensors);
+        _blocks.Dispose();
     }
 }

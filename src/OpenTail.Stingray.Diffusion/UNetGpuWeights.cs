@@ -36,9 +36,16 @@ internal sealed class UNetGpuWeights(CachedWeightReader reader, IComputeBackend 
         return (w, b);
     }
 
-    private CoreTensor Get(Dictionary<string, CoreTensor> cache, string name, bool half)
+    private unsafe CoreTensor Get(Dictionary<string, CoreTensor> cache, string name, bool half)
     {
         if (cache.TryGetValue(name, out var gpu)) return gpu;
+        if (half && reader.TryGetHalf(name, out nint data, out long count))
+        {
+            // As the file holds them. The detour through 32 bits gives the same values.
+            gpu = backend.UploadHalf(new ReadOnlySpan<Half>((void*)data, checked((int)count)), TensorShape.D1(count));
+            MappedPages.Release((void*)data, count * sizeof(ushort));
+            return cache[name] = gpu;
+        }
         var w = reader.GetOnce(name);
         var shape = TensorShape.D1(w.Length);
         return cache[name] = half ? QuantizedGpuUpload.UploadAsHalf(backend, w, shape) : backend.Upload(w, shape);

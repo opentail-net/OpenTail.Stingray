@@ -27,6 +27,9 @@ internal sealed class CachedWeightReader
     public bool TryGetRaw(string name, out nint data, out long byteLen, out DType dtype, out int rows, out int cols)
         => _weights.TryGetRaw(_prefix + name, out data, out byteLen, out dtype, out rows, out cols);
 
+    /// <inheritdoc cref="IWeightLoader.TryGetHalf"/>
+    public bool TryGetHalf(string name, out nint data, out long count) => _weights.TryGetHalf(_prefix + name, out data, out count);
+
     public bool Contains(string name) => _weights.Contains(_prefix + name);
 
     public float[] Get(string name)

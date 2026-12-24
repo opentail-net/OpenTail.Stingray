@@ -52,6 +52,9 @@ public sealed class PrefixWeightLoader : IWeightLoader
         return _inner.TryGetRaw(name, out dataPtr, out byteLen, out dtype, out rows, out cols);
     }
 
+    public bool TryGetHalf(string name, out nint data, out long count) =>
+        _inner.TryGetHalf(_aliasMap.TryGetValue(name, out var aliased) ? aliased : _inner.Contains(_prefix + name) ? _prefix + name : name, out data, out count);
+
     public void ReleasePages() => _inner.ReleasePages();
 
     public void Dispose()

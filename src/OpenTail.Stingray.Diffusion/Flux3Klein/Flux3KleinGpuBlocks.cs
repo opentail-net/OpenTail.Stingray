@@ -69,7 +69,9 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
     private readonly IWeightLoader _file;
     private readonly Flux3KleinParams _p;
     private readonly Flux3KleinTurbo? _turbo;
-    private readonly Dictionary<string, BlockWeights> _blocks = new(StringComparer.Ordinal);
+    private readonly string[] _names;
+    private readonly DeviceLayers<BlockWeights> _blocks;
+    private readonly Dictionary<string, BlockWeights> _joinedLater = new(StringComparer.Ordinal);
     private Buffers? _buffers;
 
     /// <summary>Whether every block's matrices fit on the device, as <see cref="Flux3KleinModel"/> needs them there.</summary>
@@ -79,9 +81,14 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
         return QuantizedGpuUpload.BlocksFitOn(device, weights, matrices);
     }
 
-    public Flux3KleinGpuBlocks(IComputeBackend device, IWeightLoader file, Flux3KleinParams p, Flux3KleinTurbo? turbo = null)
+    /// <param name="earlyStems">The kinds of rows <see cref="Run"/> will be given first, by the names of their early blocks, in the same order. The blocks of a kind that
+    /// joins later, such as pictures to follow, are uploaded when they are needed.</param>
+    public Flux3KleinGpuBlocks(IComputeBackend device, IWeightLoader file, Flux3KleinParams p, Flux3KleinTurbo? turbo, IReadOnlyList<string> earlyStems)
     {
         (_device, _ops, _images, _file, _p, _turbo) = (device, (IVisionOpsBackend)device, (IImageOpsBackend)device, file, p, turbo);
+        // In the order of use.
+        _names = [.. Enumerable.Range(0, p.EarlyBlocks).SelectMany(i => earlyStems.Select(stem => stem + i)), .. Enumerable.Range(0, p.SingleBlocks).Select(i => $"single_blocks.{i}")];
+        _blocks = new DeviceLayers<BlockWeights>(device, _names.Length, i => Load(_names[i]), block => Free(block.Tensors));
     }
 
     /// <summary>All joined rows through every block, on the device.</summary>
@@ -124,7 +131,7 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
             // Each kind's early blocks on its own rows, then the rows are copied into the joined tensor.
             for (int i = 0; i < _p.EarlyBlocks; i++)
                 for (int m = 0; m < modes.Count; m++)
-                    Block(WeightsOf(modes[m].EarlyStem + i), hidden[m], modes[m].Rows, cos[m], sin[m], b, [new Stage(0, modes[m].Rows, earlyMod[m])]);
+                    Block(EarlyBlock(modes[m].EarlyStem + i), hidden[m], modes[m].Rows, cos[m], sin[m], b, [new Stage(0, modes[m].Rows, earlyMod[m])]);
             _images.BeginBatch();
             for (int m = 0; m < modes.Count; m++)
                 _ops.RecordComputeCopyRegion(joint, (long)modes[m].Start * d * sizeof(float), hidden[m], 0, (long)modes[m].Rows * d * sizeof(float));
@@ -132,7 +139,7 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
 
             var stages = modes.Select((mode, m) => new Stage(mode.Start, mode.Rows, singleMod[m])).ToArray();
             for (int i = 0; i < _p.SingleBlocks; i++)
-                Block(WeightsOf($"single_blocks.{i}"), joint, total, jointCos, jointSin, b, stages);
+                Block(_blocks[_names.Length - _p.SingleBlocks + i], joint, total, jointCos, jointSin, b, stages);
 
             _ops.Synchronize();
             var result = new float[total * d];
@@ -203,10 +210,16 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
         _device.AddInPlace(dst, change);
     }
 
-    /// <summary>The weights of one block, uploaded the first time it is needed and kept.</summary>
-    private BlockWeights WeightsOf(string block)
+    private BlockWeights EarlyBlock(string name)
     {
-        if (_blocks.TryGetValue(block, out var known)) return known;
+        int at = Array.IndexOf(_names, name);
+        if (at >= 0) return _blocks[at];
+        if (!_joinedLater.TryGetValue(name, out var block)) _joinedLater[name] = block = Load(name);
+        return block;
+    }
+
+    private BlockWeights Load(string block)
+    {
         int d = _p.HiddenSize, mlp = _p.MlpHidden;
         CoreTensor Matrix(string name, int rows, int cols) =>
             QuantizedGpuUpload.UploadMatrix(_device, _file, $"{block}.{name}.weight", TensorShape.D2(rows, cols));
@@ -221,7 +234,7 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
         }
         // The norm scales are used as they are stored.
         CoreTensor Scale(string name) => _device.Upload(_file.ReadF32($"{block}.norm.{name}.scale"), TensorShape.D1(_p.HeadDim), exact: true);
-        return _blocks[block] = new BlockWeights(Matrix("q_proj", d, d), Matrix("k_proj", d, d), Matrix("v_proj", d, d), Matrix("attn_out", d, d),
+        return new BlockWeights(Matrix("q_proj", d, d), Matrix("k_proj", d, d), Matrix("v_proj", d, d), Matrix("attn_out", d, d),
             Matrix("mlp_in", 2 * mlp, d), Matrix("mlp_out", d, mlp), Scale("query_norm"), Scale("key_norm"))
         {
             QLr = Pair("q_proj", d, d),
@@ -258,7 +271,8 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
     {
         if (_buffers is not null) Free(_buffers.Tensors);
         _buffers = null;
-        foreach (var block in _blocks.Values) Free(block.Tensors);
-        _blocks.Clear();
+        _blocks.Dispose();
+        foreach (var block in _joinedLater.Values) Free(block.Tensors);
+        _joinedLater.Clear();
     }
 }

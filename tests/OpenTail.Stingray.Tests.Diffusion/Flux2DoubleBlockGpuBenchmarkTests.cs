@@ -136,7 +136,7 @@ public sealed class Flux2DoubleBlockGpuBenchmarkTests : HeavyTestBase
             // Warm-up call (first dispatch pays one-time pipeline-compile cost).
             dit.ComputeSharedDoubleModulationGpu(backend, ws, gpuWeights, siluVecGpu);
             for (int layer = 0; layer < p.DepthDoubleBlocks; layer++)
-                dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlocks[layer], backend, backend);
+                dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlock(layer), backend, backend);
             backend.Synchronize();
 
             for (int trial = 0; trial < 3; trial++)
@@ -144,7 +144,7 @@ public sealed class Flux2DoubleBlockGpuBenchmarkTests : HeavyTestBase
                 var sw = Stopwatch.StartNew();
                 dit.ComputeSharedDoubleModulationGpu(backend, ws, gpuWeights, siluVecGpu);
                 for (int layer = 0; layer < p.DepthDoubleBlocks; layer++)
-                    dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlocks[layer], backend, backend);
+                    dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlock(layer), backend, backend);
                 backend.Synchronize();
                 sw.Stop();
                 gpuBestMs = Math.Min(gpuBestMs, sw.Elapsed.TotalMilliseconds);
@@ -248,7 +248,7 @@ public sealed class Flux2DoubleBlockGpuBenchmarkTests : HeavyTestBase
                 int end = Math.Min(i + batchSize, p.DepthDoubleBlocks);
                 if (batchSize > 1) backend.BeginBatch();
                 for (int layer = i; layer < end; layer++)
-                    dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlocks[layer], backend, backend);
+                    dit.DoubleBlockGpu(ws, gpuWeights.DoubleBlock(layer), backend, backend);
                 if (batchSize > 1) backend.EndBatch();
             }
             backend.Synchronize();

@@ -73,6 +73,13 @@ public interface IComputeBackend : IDisposable
         return UploadHalf(values, shape);
     }
 
+    /// <summary>Whether one thread may upload, inside <see cref="UploadBeside"/>, while another one computes on this device.</summary>
+    bool CanUploadBeside => false;
+
+    /// <summary>Runs <paramref name="uploads"/> on the calling thread while another thread may be computing on this device. Only where
+    /// <see cref="CanUploadBeside"/>, and only uploads: anything that computes on the device would disturb the other thread.</summary>
+    void UploadBeside(Action uploads) => throw new NotSupportedException();
+
     /// <summary>Copy fp16 data back from a Float16 tensor on the backend device.</summary>
     void DownloadHalf(Tensor src, Span<Half> dst);
 

@@ -12,7 +12,7 @@ namespace OpenTail.Stingray.Diffusion;
 public sealed class GgufWeightLoader : IWeightLoader
 {
     private readonly GgufModel _model;
-    private readonly Dictionary<string, float[]> _cache = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, float[]> _cache = new(StringComparer.Ordinal);   // layers are read beside the network that runs
     private readonly HashSet<string> _knownNames;
     private bool _disposed;
 
@@ -88,6 +88,15 @@ public sealed class GgufWeightLoader : IWeightLoader
         dtype   = info.DType;
         cols    = (int)info.Dimensions[0];
         rows    = (int)info.Dimensions[1];
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public unsafe bool TryGetHalf(string name, out nint data, out long count)
+    {
+        (data, count) = (0, 0);
+        if (Resolve(name) is not { } resolved || _model.FindTensor(resolved) is not { DType: DType.Float16 } info) return false;
+        (data, count) = ((nint)_model.GetTensorDataPtr(info), info.ElementCount);
         return true;
     }
 

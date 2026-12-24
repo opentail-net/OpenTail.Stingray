@@ -126,6 +126,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     public void BeginRecord()
     {
         VkCommandBufferBeginInfo begin = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
+        RefuseBesideUploads();
         _vkd.vkBeginCommandBuffer(_transferCmd, &begin).CheckResult();
         _recording = true;
         _recordingEpoch++;
@@ -1389,7 +1390,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private GpuBuffer CreateForUpload(long bytes)
     {
         // The staging copy would use the command buffer that is being recorded. Refused where no copy is needed too, so that such a fault shows on every device.
-        if (_recording) throw new InvalidOperationException("Upload before the batch is recorded, not during it.");
+        if (_recording && !t_uploadsBeside) throw new InvalidOperationException("Upload before the batch is recorded, not during it.");
         return GpuBuffer.CreateForUpload(this, ((ulong)bytes + 3) & ~3UL, VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);   // the shaders read whole 32-bit words
     }
 
@@ -1402,8 +1403,33 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     }
 
     /// <summary>Copies bytes to the start of a device buffer in pieces, so that the staging buffer stays small however large the weight is.</summary>
+    [ThreadStatic] private static bool t_uploadsBeside;
+
+    /// <summary>The command buffers of the device's work belong to the thread that computes.</summary>
+    internal static void RefuseBesideUploads()
+    {
+        if (t_uploadsBeside) throw new InvalidOperationException("Only uploads run beside the device's work.");
+    }
+
+    /// <summary>Integrated graphics only: there an upload is a write to shared memory, which needs nothing of the device's queue. The rare copy, when shared memory has
+    /// run out, uses a command buffer of its own.</summary>
+    public bool CanUploadBeside => IsIntegratedGpu;
+
+    public void UploadBeside(Action uploads)
+    {
+        if (!CanUploadBeside) throw new NotSupportedException("Only integrated graphics take uploads while computing.");
+        t_uploadsBeside = true;
+        try { uploads(); }
+        finally { t_uploadsBeside = false; }
+    }
+
     private void WriteThroughStaging(ReadOnlySpan<byte> data, GpuBuffer target)
     {
+        if (t_uploadsBeside)
+        {
+            WriteThroughAsyncStaging(data, target);
+            return;
+        }
         for (long at = 0; at < data.Length; at += MaxUploadStaging)
         {
             var piece = data.Slice((int)at, (int)Math.Min(MaxUploadStaging, data.Length - at));
@@ -1441,30 +1467,38 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize,
             VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
 
-        lock (_asyncCmdLock)
-        {
-            if (_asyncStaging == null || _asyncStagingSize < byteSize)
-            {
-                _asyncStaging?.Dispose();
-                _asyncStaging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-                _asyncStagingSize = byteSize;
-            }
-
-            float* mapped = (float*)_asyncStaging.Map();
-            data.CopyTo(new Span<float>(mapped, data.Length));
-            _asyncStaging.Unmap();
-
-            VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
-            _vkd.vkBeginCommandBuffer(_asyncCmd, &beginInfo).CheckResult();
-            VkBufferCopy region = new() { size = byteSize };
-            _vkd.vkCmdCopyBuffer(_asyncCmd, _asyncStaging.Buffer, gpuBuf.Buffer, 1, &region);
-            _vkd.vkEndCommandBuffer(_asyncCmd).CheckResult();
-            SubmitAndWaitAsync();
-        }
-
+        WriteThroughAsyncStaging(MemoryMarshal.AsBytes(data), gpuBuf);
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
         _buffers[handle] = gpuBuf;
         return new Tensor(shape, DType.Float32, handle, this);
+    }
+
+    private void WriteThroughAsyncStaging(ReadOnlySpan<byte> data, GpuBuffer target)
+    {
+        lock (_asyncCmdLock)
+        {
+            ulong size = (ulong)Math.Min(MaxUploadStaging, data.Length);
+            if (_asyncStaging == null || _asyncStagingSize < size)
+            {
+                _asyncStaging?.Dispose();
+                _asyncStaging = GpuBuffer.CreateStaging(this, size, VkBufferUsageFlags.TransferSrc);
+                _asyncStagingSize = size;
+            }
+
+            for (long at = 0; at < data.Length; at += MaxUploadStaging)
+            {
+                var piece = data.Slice((int)at, (int)Math.Min(MaxUploadStaging, data.Length - at));
+                piece.CopyTo(new Span<byte>(_asyncStaging.Map(), piece.Length));
+                _asyncStaging.Unmap();
+
+                VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
+                _vkd.vkBeginCommandBuffer(_asyncCmd, &beginInfo).CheckResult();
+                VkBufferCopy region = new() { dstOffset = (ulong)at, size = (ulong)piece.Length };
+                _vkd.vkCmdCopyBuffer(_asyncCmd, _asyncStaging.Buffer, target.Buffer, 1, &region);
+                _vkd.vkEndCommandBuffer(_asyncCmd).CheckResult();
+                SubmitAndWaitAsync();
+            }
+        }
     }
 
     /// <summary>
@@ -1618,6 +1652,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var cmd = _transferCmd;
         VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
+        RefuseBesideUploads();
         _vkd.vkBeginCommandBuffer(cmd, &beginInfo).CheckResult();
         VkBufferCopy region = new() { size = byteSize };
         _vkd.vkCmdCopyBuffer(cmd, staging.Buffer, GetBuffer(dst).Buffer, 1, &region);
@@ -1678,6 +1713,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         {
             flags = VkCommandBufferUsageFlags.OneTimeSubmit,
         };
+        RefuseBesideUploads();
         _vkd.vkBeginCommandBuffer(_transferCmd, &beginInfo).CheckResult();
 
         VkBufferCopy copyRegion = new() { dstOffset = dstOffset, size = size };
@@ -4058,6 +4094,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         var gpuBuf = GetBuffer(dst);
         VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
+        RefuseBesideUploads();
         _vkd.vkBeginCommandBuffer(_transferCmd, &beginInfo).CheckResult();
         VkBufferCopy copyRegion = new() { srcOffset = 0, dstOffset = dstByteOffset, size = byteSize };
         _vkd.vkCmdCopyBuffer(_transferCmd, staging.Buffer, gpuBuf.Buffer, 1, &copyRegion);

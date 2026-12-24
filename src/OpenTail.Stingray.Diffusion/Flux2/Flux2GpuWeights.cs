@@ -49,8 +49,9 @@ public sealed class Flux2GpuWeights : IDisposable
     public CoreTensor DoubleModTxtWeight { get; }
     public CoreTensor SingleModWeight { get; }
 
-    public DoubleBlockGpuWeights[] DoubleBlocks { get; }
-    public SingleBlockGpuWeights[] SingleBlocks { get; }
+    /// <summary>The double-stream blocks and, where they are resident, the single-stream ones after them.</summary>
+    private readonly DeviceLayers<IDisposable> _blocks;
+    private readonly bool _singleBlocksResident;
 
     public CoreTensor FinalModWeight { get; }
     public CoreTensor FinalLinearWeight { get; }
@@ -180,27 +181,27 @@ public Flux2GpuWeights(IComputeBackend backend, Func<string, float[]> getWeight,
     DoubleModTxtWeight = UploadWeight(backend, loader, "double_stream_modulation_txt.lin.weight", getWeight, TensorShape.D2(6 * d, d));
     SingleModWeight = UploadWeight(backend, loader, "single_stream_modulation.lin.weight", getWeight, TensorShape.D2(3 * d, d));
 
-    DoubleBlocks = new DoubleBlockGpuWeights[p.DepthDoubleBlocks];
-    for (int i = 0; i < p.DepthDoubleBlocks; i++)
-        DoubleBlocks[i] = new DoubleBlockGpuWeights(backend, loader, getWeight, i, d, mlpHidden);
-
-    SingleBlocks = includeSingleBlocks ? new SingleBlockGpuWeights[p.DepthSingleBlocks] : [];
-    for (int i = 0; i < SingleBlocks.Length; i++)
-        SingleBlocks[i] = new SingleBlockGpuWeights(backend, loader, getWeight, i, d, mlpHidden);
-
     FinalModWeight = UploadWeight(backend, loader, "final_layer.adaLN_modulation.1.weight", getWeight, TensorShape.D2(2 * d, d));
     FinalLinearWeight = UploadWeight(backend, loader, "final_layer.linear.weight", getWeight, TensorShape.D2(p.OutChannels, d));
 
     GC.Collect();
+
+    // Last: what fails after this would leave its thread reading.
+    _singleBlocksResident = includeSingleBlocks;
+    _blocks = new DeviceLayers<IDisposable>(backend, p.DepthDoubleBlocks + (includeSingleBlocks ? p.DepthSingleBlocks : 0), i => i < p.DepthDoubleBlocks
+        ? new DoubleBlockGpuWeights(backend, loader, getWeight, i, d, mlpHidden)
+        : new SingleBlockGpuWeights(backend, loader, getWeight, i - p.DepthDoubleBlocks, d, mlpHidden), block => block.Dispose());
 }
+
+public DoubleBlockGpuWeights DoubleBlock(int layer) => (DoubleBlockGpuWeights)_blocks[layer];
 
 /// <summary>The weights of one single-stream block. They are resident, or uploaded now, and then <paramref name="temporary"/> says that the caller disposes them.</summary>
 public SingleBlockGpuWeights LoadSingleBlock(int layer, out bool temporary)
 {
-    temporary = SingleBlocks.Length == 0;
+    temporary = !_singleBlocksResident;
     return temporary
         ? new SingleBlockGpuWeights(_backend, _loader, _getWeight, layer, _p.HiddenSize, (int)(_p.HiddenSize * _p.MlpRatio))
-        : SingleBlocks[layer];
+        : (SingleBlockGpuWeights)_blocks[_p.DepthDoubleBlocks + layer];
 }
 
 private static unsafe CoreTensor UploadWeight(
@@ -215,7 +216,8 @@ private static unsafe CoreTensor UploadWeight(
             ?? QuantizedGpuUpload.TryUploadBf16(backend, loader, name, shape, asHalf: true)) is { } stored)
         return stored;
 
-    if (loader != null
+    // Converting on the device is device work, which must not run beside the blocks that compute already.
+    if (loader != null && !backend.CanUploadBeside
         && loader.TryGetRaw(name, out nint dataPtr, out long byteLen, out DType dtype, out _, out _)
         && dtype == DType.Q4_K)
     {
@@ -254,10 +256,7 @@ private static unsafe CoreTensor UploadWeight(
         _backend.Free(DoubleModTxtWeight);
         _backend.Free(SingleModWeight);
 
-        for (int i = 0; i < DoubleBlocks.Length; i++)
-            DoubleBlocks[i]?.Dispose();
-        for (int i = 0; i < SingleBlocks.Length; i++)
-            SingleBlocks[i]?.Dispose();
+        _blocks.Dispose();
 
         _backend.Free(FinalModWeight);
         _backend.Free(FinalLinearWeight);

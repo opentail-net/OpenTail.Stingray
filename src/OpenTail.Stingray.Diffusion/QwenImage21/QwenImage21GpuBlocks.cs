@@ -21,7 +21,7 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
     private readonly QwenImage21Params _p;
     private readonly QwenImage21Prompt _prompt;
     private readonly int _height, _width;
-    private BlockWeights[]? _blocks;
+    private DeviceLayers<BlockWeights>? _blocks;
     private readonly CoreTensor[] _promptKeys, _promptValues;
     private readonly CoreTensor _cos, _sin, _normed, _q, _k, _v, _attention, _gateUp, _out;
 
@@ -41,16 +41,9 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
 
     /// <param name="weights">The weights of an earlier picture size, see <see cref="TakeWeights"/>; null uploads them.</param>
     public QwenImage21GpuBlocks(IComputeBackend device, IWeightLoader file, QwenImage21Params p, QwenImage21Prompt prompt, int height, int width,
-        (float[] Cos, float[] Sin) rope, BlockWeights[]? weights)
+        (float[] Cos, float[] Sin) rope, DeviceLayers<BlockWeights>? weights)
     {
         (_ops, _images, _p, _prompt, _height, _width) = ((IVisionOpsBackend)device, (IImageOpsBackend)device, p, prompt, height, width);
-        _blocks = weights ?? [.. Enumerable.Range(0, p.NumLayers).Select(layer =>
-        {
-            var m = Matrices(layer, p).Select(x => QuantizedGpuUpload.UploadMatrix(device, file, x.Name, TensorShape.D2(x.Rows, x.Cols))).ToArray();
-            CoreTensor Norm(string name) => device.Upload(file.ReadF32($"transformer_blocks.{layer}.attn.{name}.weight"), TensorShape.D1(p.HeadDim), exact: true);
-            return new BlockWeights(m[0], m[1], m[2], m[3], m[4], m[5], Norm("norm_q"), Norm("norm_k"));
-        })];
-
         int d = p.HiddenSize, rows = height * width, keyRows = rows + prompt.Tokens;
         CoreTensor Upload(float[] values, int width) => device.Upload(values, TensorShape.D2(values.Length / width, width), exact: true);
         _promptKeys = [.. prompt.Keys.Select(k => Upload(k, d))];
@@ -59,12 +52,20 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
         CoreTensor Buffer(int n, int width) => device.Allocate(TensorShape.D2(n, width));
         (_normed, _q, _attention, _out) = (Buffer(rows, d), Buffer(rows, d), Buffer(rows, d), Buffer(rows, d));
         (_k, _v, _gateUp) = (Buffer(keyRows, d), Buffer(keyRows, d), Buffer(rows, 2 * p.MlpHidden));
+
+        // Last: what fails after this would leave its thread reading.
+        _blocks = weights ?? new DeviceLayers<BlockWeights>(device, p.NumLayers, layer =>
+        {
+            var m = Matrices(layer, p).Select(x => QuantizedGpuUpload.UploadMatrix(device, file, x.Name, TensorShape.D2(x.Rows, x.Cols))).ToArray();
+            CoreTensor Norm(string name) => device.Upload(file.ReadF32($"transformer_blocks.{layer}.attn.{name}.weight"), TensorShape.D1(p.HeadDim), exact: true);
+            return new BlockWeights(m[0], m[1], m[2], m[3], m[4], m[5], Norm("norm_q"), Norm("norm_k"));
+        }, block => Array.ForEach(block.All, device.Free));
     }
 
     public bool Fits(QwenImage21Prompt prompt, int height, int width) => ReferenceEquals(prompt, _prompt) && (height, width) == (_height, _width);
 
     /// <summary>Hands the weights on, so that <see cref="Dispose"/> leaves them.</summary>
-    public BlockWeights[]? TakeWeights()
+    public DeviceLayers<BlockWeights>? TakeWeights()
     {
         var weights = _blocks;
         _blocks = null;
@@ -115,9 +116,9 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
 
     public void Dispose()
     {
-        foreach (var tensor in (_blocks ?? []).SelectMany(b => b.All)
-                     .Concat(_promptKeys).Concat(_promptValues).Concat([_cos, _sin, _normed, _q, _k, _v, _attention, _gateUp, _out]))
-            _ops.Free(tensor);
+        _blocks?.Dispose();
         _blocks = null;
+        foreach (var tensor in _promptKeys.Concat(_promptValues).Concat([_cos, _sin, _normed, _q, _k, _v, _attention, _gateUp, _out]))
+            _ops.Free(tensor);
     }
 }
