@@ -350,7 +350,23 @@ What counts, written down before the first picture: **the era** (flat painted co
 - [x] T1g. Klein 4B's weights are BF16, which T1e's kernels do not read. They are now turned into half precision while they are loaded (`QuantizedGpuUpload.TryUploadBf16(asHalf)`): the same memory, and no new kernel. FLUX.2 Klein 4B, 4 steps, 512x512, files in
   memory, old and new in turn: **60.0, 60.8 s before; 49.4, 50.4, 51.8 and 61.7 s after** (the last one started its first step 10 s late while another build ran), 9.6-10.3 to 6.6-7.4 s a step, 9.7 GB at the peak both times. Same picture: mean difference 0.24 of 255,
   largest 27. The product is as exact as before (`Bf16AsHalfUploadTests`: error 4.47e-4 both ways); chip against processor on the real weights passes (`Flux2KleinGpuParityTests`, 29 s). The video models' text encoder keeps BF16: its large values were not checked in half precision.
-- [ ] T1h. Next in the drawing steps: lower the size from which other packed types use T1e's kernels; attention, about 50 of the 560 ms a block and growing with the square of the picture's size.
+- [x] T1i. Attention (2026-12-24, `AttentionAhead128` in `Shaders.cs`), for every model with heads of 128 values: Krea-2, FLUX.1 to 3, Qwen-Image, Z-Image, Wan. It did 0.4 to 0.5 TFLOP/s where the products reach 1.8: every 64 queries were read again for
+  every 64 keys. Now half precision, the queries kept in shared memory, and the next keys and values asked for ahead. Median ms, with packing the inputs by head:
+
+  | Rows | 24 heads (FLUX 3, Klein 4B), before | after | 48 heads (Krea-2), before | after |
+  |---|---|---|---|---|
+  | about 1050 (512x512) | 26 | 17 | 52-73 | 43 |
+  | about 4125 (1024x1024) | 522 | 229 | 1032-1036 | 511 |
+
+  A whole Krea-2 block: 560-590 to 541 ms at 512x512; **2996-3031 to 2462 ms at 1024x1024, 18% less** (random numbers of the right size, not a picture).
+  Real pictures at 512x512, one run each: a step 15.7 to 15.3 s with Krea-2 and 6.2 to 5.8 s with FLUX 3. The Krea-2 picture is the same to the eye (1.2 of 255 on average).
+  **How exact.** Two faults of the first version, both found with real weights:
+  - It added 32 products at a time in half precision: relative error 7.2e-4, Klein 4B 1.6 to 2.0% from the processor instead of 0.8 to 1.7% (its check failed at 2%). Now 8 products for a score and 2 for an output: 3.0e-4, no slower, Klein 1.1 to 1.6%.
+  - Krea-2's first layer has scores up to 31,589, only a little apart (its other layers: up to 36). Half precision cannot tell those apart: that layer's result was 30% off, and in the picture one man looked the other way.
+    The kernel now works out the largest score a tile could have, from the lengths of its queries and keys, and leaves tiles above 100 to the fp32 kernel: 340 of the first layer's 816, none in the ten other layers looked at. The first layer is now 0.17% off.
+  `VulkanAttention128Tests` 7 of 7 against the processor; the two with such scores are 24 to 28% off without that check.
+  Tried and dropped, as they gained nothing: working through the keys in blocks that fit the cache; fewer heads per dispatch; keeping the packed inputs in the chip's own 256 MB.
+- [ ] T1h. Next in the drawing steps: lower the size from which other packed types use T1e's kernels.
 - [x] T2a. The converter of Krea-2, Qwen-Image and Wan (`WanVaeDecoder3D`), on the processor (2026-12-24). Half of its time was one step: attention over the 4,096 places of the smallest picture, one number at a time from places far apart. It now uses
   the same kernel as Qwen-Image 2.1's converter (`AttendPositions`, shared), and the norm works on neighbouring places. 512x512, Krea-2's own weights, noise as input: **whole converter 5.9-7.7 s before, 2.5-3.6 s after**; attention 3.0-3.3 s to 0.09 s; norm 27-41 to 14-20 ms.
   Values differ by 2.5e-6 at most. In a real Krea-2 picture the part after the last step went from 7.2 to 4.3 s; a whole one with 6 steps now takes 106.4 s (one run, files in memory). Attention grows with the square of the picture's area, so at 1024x1024 it would have been 16 times as long; not measured. `WanVaeKernelTests` 5 of 5.

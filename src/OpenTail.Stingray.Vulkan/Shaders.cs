@@ -10780,7 +10780,8 @@ internal static class Shaders
     /// The online-softmax row max/sum reduce over the 16 threads sharing a row group with
     /// subgroup shuffles (needs subgroup size >= 16), so the softmax needs no LDS or barrier.
     /// LDS: 16 KB P tile + 16 KB buffer reused for the Q/K d-chunks and the V key-chunks.
-    /// Dispatch ((qSeq + 63) / 64, 1, numHeads); same bindings/push constants as the old kernel.
+    /// Dispatch ((qSeq + 63) / 64, 1, numHeads); same bindings/push constants as the old kernel, and one more of each: with onlyFlagged = 1 it does
+    /// only the tiles that <see cref="AttentionAhead128"/> flagged as too much for half precision.
     /// </summary>
     internal const string FlashAttention128 = """
         #version 450
@@ -10802,7 +10803,10 @@ internal static class Shaders
             uint kvSeq;
             uint numHeads;
             float scale;
+            uint onlyFlagged;
         } p;
+
+        layout(std430, binding = 4) readonly buffer Flags { uint flagged[]; };   // [head][tile of 64 queries]
 
         // p_lds[key * 16 + rowGroup] = P for rows rowGroup*4..+3 at that key.
         shared vec4 p_lds[BC * 16];
@@ -10829,6 +10833,7 @@ internal static class Shaders
         }
 
         void main() {
+            if (p.onlyFlagged == 1u && flagged[gl_WorkGroupID.z * gl_NumWorkGroups.x + gl_WorkGroupID.x] == 0u) return;
             const uint tid = gl_LocalInvocationIndex;
             const uint tx = tid & 15u;   // key group (scores) / dim group (output)
             const uint ty = tid >> 4;    // row group: rows ty*4..ty*4+3
@@ -10921,6 +10926,208 @@ internal static class Shaders
                     o_vec[o + tx] = acc0[i] * invL;
                     o_vec[o + 16u + tx] = acc1[i] * invL;
                 }
+            }
+        }
+        """;
+
+    // One of the queries, keys or values for AttentionAhead128: fp32 [rows, heads * 128] to half precision [heads][rows][128], times a factor (the score's
+    // scale, for the queries). Eight rows of one head per group, which also writes the square of the longest one's length. Dispatch (ceil(rows / 8), heads).
+    internal const string PackHeads128 = """
+        #version 450
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        layout(local_size_x = 256) in;
+        layout(push_constant) uniform PC { uint rows; uint heads; float factor; } pc;
+        layout(binding = 0) readonly  buffer InBuf { vec4 inData[]; };
+        layout(binding = 1) writeonly buffer OutBuf { f16vec4 outData[]; };
+        layout(binding = 2) writeonly buffer LengthBuf { float longest[]; };   // [head][eight rows], squared
+        shared float squares[256];
+        void main() {
+            uint tid = gl_LocalInvocationID.x, row = gl_WorkGroupID.x * 8u + (tid >> 5), d = tid & 31u, head = gl_WorkGroupID.y;
+            vec4 v = vec4(0.0);
+            if (row < pc.rows) {
+                v = clamp(inData[(row * pc.heads + head) * 32u + d] * pc.factor, -65504.0, 65504.0);
+                outData[(head * pc.rows + row) * 32u + d] = f16vec4(float16_t(v.x), float16_t(v.y), float16_t(v.z), float16_t(v.w));   // one by one, as in HalfInputs
+            }
+            squares[tid] = dot(v, v);
+            barrier();
+            if (d == 0u) {
+                float sum = 0.0;
+                for (uint i = 0u; i < 32u; i++) sum += squares[tid + i];
+                squares[tid] = sum;
+            }
+            barrier();
+            if (tid == 0u) {
+                float most = 0.0;
+                for (uint i = 0u; i < 256u; i += 32u) most = max(most, squares[i]);
+                longest[head * gl_NumWorkGroups.x + gl_WorkGroupID.x] = most;
+            }
+        }
+        """;
+
+    /// <summary>
+    /// Attention for heads of 128 values in half precision, over the output of <see cref="PackHeads128"/>. As in <see cref="FlashAttention128"/>, 256 threads own
+    /// 64 queries by 64 keys, 4 x 4 each, with an online softmax. What is new: the 64 queries stay in shared memory for the whole run instead of being read
+    /// again for every 64 keys, and the next keys and values are asked for while the sums before them run (right after a barrier: the wait is lost if one follows).
+    /// Totals and outputs are fp32. Half-precision sums are short, 8 products for a score and 2 for an output: with 32 the relative error was 7.2e-4 instead of
+    /// 3.0e-4, no faster, and FLUX.2 Klein drifted twice as far from the processor. Needs subgroups of at least 16 and 32 KB of shared memory.
+    /// A tile whose scores could pass 100 (length of its longest query times that of the longest key) is flagged and left to FlashAttention128: half precision
+    /// tells numbers above 128 apart in steps of 0.125 and more, and Krea-2's first layer has scores up to 31,589.
+    /// Radeon 5700G, 24 heads, against FlashAttention128, with the packing (2026-12-24): 1054 rows 26 -> 17 ms, 2078 rows 95 -> 57, 4126 rows 522 -> 229.
+    /// Dispatch (ceil(qRows / 64), heads).
+    /// </summary>
+    internal const string AttentionAhead128 = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        #extension GL_KHR_shader_subgroup_basic : require
+        #extension GL_KHR_shader_subgroup_shuffle : require
+        layout(local_size_x = 256) in;
+        layout(push_constant) uniform PC { uint qRows; uint kRows; uint heads; } pc;
+        layout(binding = 0) readonly  buffer QBuf { f16vec4 q_data[]; };
+        layout(binding = 1) readonly  buffer KBuf { f16vec4 k_data[]; };
+        layout(binding = 2) readonly  buffer VBuf { f16vec4 v_data[]; };
+        layout(binding = 3) writeonly buffer OBuf { vec4 o_data[]; };
+        layout(binding = 4) readonly  buffer QLengthBuf { float qLongest[]; };   // from PackHeads128
+        layout(binding = 5) readonly  buffer KLengthBuf { float kLongest[]; };
+        layout(binding = 6) writeonly buffer FlagBuf { uint flagged[]; };        // [head][tile of 64 queries]
+        shared f16vec4 qTile[128][16];   // [value][group of 4 queries]
+        shared f16vec4 pTile[64][16];    // softmax: [key][group of 4 queries]
+        shared f16vec4 stage[1024];      // half a tile of keys as [value (64)][group of 4 keys], or half a tile of values as [key (32)][32]
+        const float NONE = -3.402823466e+38;
+
+        // Over the 16 threads that share their queries.
+        vec4 maxOf(vec4 x) {
+            x = max(x, subgroupShuffleXor(x, 1u));
+            x = max(x, subgroupShuffleXor(x, 2u));
+            x = max(x, subgroupShuffleXor(x, 4u));
+            return max(x, subgroupShuffleXor(x, 8u));
+        }
+        vec4 sumOf(vec4 x) {
+            x += subgroupShuffleXor(x, 1u);
+            x += subgroupShuffleXor(x, 2u);
+            x += subgroupShuffleXor(x, 4u);
+            return x + subgroupShuffleXor(x, 8u);
+        }
+
+        // Of a tile of 64 rows a thread fetches row r, in four steps of 32 values, two neighbouring vec4 each.
+        f16vec4 kNext[8], vNext[8];
+        uint tid, r, part;
+        uint rowAt(uint head, uint tile) { return (head * pc.kRows + min(tile * 64u + r, pc.kRows - 1u)) * 32u + part * 2u; }
+        void fetchKeys(uint head, uint tile) {
+            uint at = rowAt(head, tile);
+            [[unroll]] for (uint s = 0u; s < 4u; s++) { kNext[s * 2u] = k_data[at + s * 8u]; kNext[s * 2u + 1u] = k_data[at + s * 8u + 1u]; }
+        }
+        void fetchValues(uint head, uint tile) {
+            uint at = rowAt(head, tile);
+            [[unroll]] for (uint s = 0u; s < 4u; s++) { vNext[s * 2u] = v_data[at + s * 8u]; vNext[s * 2u + 1u] = v_data[at + s * 8u + 1u]; }
+        }
+
+        void main() {
+            tid = gl_LocalInvocationIndex;
+            r = tid >> 2;
+            part = tid & 3u;
+            uint tx = tid & 15u;   // group of 4 keys (scores), or of 8 values (outputs)
+            uint ty = tid >> 4;    // group of 4 queries
+            uint head = gl_WorkGroupID.y, qBase = gl_WorkGroupID.x * 64u, last = (pc.kRows - 1u) >> 6;
+
+            // Too large for half precision? The longest of all threads go through shared memory, which has no room left but in stage.
+            uint qEights = (pc.qRows + 7u) >> 3, kEights = (pc.kRows + 7u) >> 3;
+            float qMost = qLongest[head * qEights + min(gl_WorkGroupID.x * 8u + (tid & 7u), qEights - 1u)], kMost = 0.0;
+            for (uint i = tid; i < kEights; i += 256u) kMost = max(kMost, kLongest[head * kEights + i]);
+            vec4 lengths = min(sqrt(maxOf(vec4(qMost, kMost, 0.0, 0.0))), 65504.0);
+            if (tx == 0u) stage[ty] = f16vec4(lengths);
+            barrier();
+            lengths = vec4(0.0);
+            [[unroll]] for (uint i = 0u; i < 16u; i++) lengths = max(lengths, vec4(stage[i]));
+            bool tooLarge = lengths.x * lengths.y > 100.0 || max(lengths.x, lengths.y) >= 65504.0;
+            barrier();
+            if (tid == 0u) flagged[head * gl_NumWorkGroups.x + gl_WorkGroupID.x] = tooLarge ? 1u : 0u;
+            if (tooLarge) return;
+
+            // Rows past the end count as 0; for keys the softmax leaves them out.
+            bool isRow = qBase + r < pc.qRows;
+            uint qAt = (head * pc.qRows + min(qBase + r, pc.qRows - 1u)) * 32u;
+            [[unroll]] for (uint s = 0u; s < 4u; s++) [[unroll]] for (uint e = 0u; e < 2u; e++) {
+                uint d = s * 8u + part * 2u + e;
+                f16vec4 v = isRow ? q_data[qAt + d] : f16vec4(0.0);
+                [[unroll]] for (uint c = 0u; c < 4u; c++) qTile[d * 4u + c][r >> 2][r & 3u] = v[c];
+            }
+
+            vec4 acc[4][2], top = vec4(NONE), total = vec4(0.0);   // outputs so far; largest score and sum of exp(score - top) of each query
+            [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
+            fetchKeys(head, 0u);
+            barrier();
+            for (uint t = 0u; t <= last; t++) {
+                // Scores, 64 of the 128 values at a time.
+                vec4 score[4];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) score[i] = vec4(0.0);
+                [[unroll]] for (uint hf = 0u; hf < 2u; hf++) {
+                    [[unroll]] for (uint s = 0u; s < 2u; s++) [[unroll]] for (uint e = 0u; e < 2u; e++) {
+                        f16vec4 v = kNext[(hf * 2u + s) * 2u + e];
+                        [[unroll]] for (uint c = 0u; c < 4u; c++) stage[(s * 32u + (part * 2u + e) * 4u + c) * 16u + (r >> 2)][r & 3u] = v[c];
+                    }
+                    barrier();
+                    if (hf == 1u) fetchValues(head, t);
+                    [[unroll]] for (uint run = 0u; run < 64u; run += 8u) {
+                        f16vec4 h[4];
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = f16vec4(0.0);
+                        [[unroll]] for (uint d = run; d < run + 8u; d++) {
+                            f16vec4 q = qTile[hf * 64u + d][ty], k = stage[d * 16u + tx];
+                            [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = fma(f16vec4(q[i]), k, h[i]);
+                        }
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) score[i] += vec4(h[i]);
+                    }
+                    barrier();
+                }
+
+                // Softmax over the keys so far. The boolean mix is an exact select: see FlashAttention128.
+                bvec4 isKey = lessThan(uvec4(t * 64u + tx * 4u) + uvec4(0u, 1u, 2u, 3u), uvec4(pc.kRows));
+                vec4 most, sums;
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    score[i] = mix(vec4(NONE), score[i], isKey);
+                    most[i] = max(max(score[i].x, score[i].y), max(score[i].z, score[i].w));
+                }
+                vec4 newTop = max(top, maxOf(most)), older = exp(top - newTop);
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    score[i] = mix(vec4(0.0), exp(score[i] - newTop[i]), isKey);
+                    sums[i] = score[i].x + score[i].y + score[i].z + score[i].w;
+                    acc[i][0] *= older[i];
+                    acc[i][1] *= older[i];
+                }
+                total = total * older + sumOf(sums);
+                top = newTop;
+                [[unroll]] for (uint j = 0u; j < 4u; j++)
+                    pTile[tx * 4u + j][ty] = f16vec4(float16_t(score[0][j]), float16_t(score[1][j]), float16_t(score[2][j]), float16_t(score[3][j]));
+
+                // Outputs, 32 of the 64 keys at a time.
+                [[unroll]] for (uint hf = 0u; hf < 2u; hf++) {
+                    if ((r >> 5) == hf) [[unroll]] for (uint s = 0u; s < 4u; s++) {
+                        uint at = (r & 31u) * 32u + s * 8u + part * 2u;
+                        stage[at] = vNext[s * 2u];
+                        stage[at + 1u] = vNext[s * 2u + 1u];
+                    }
+                    barrier();
+                    if (hf == 1u) fetchKeys(head, min(t + 1u, last));
+                    [[unroll]] for (uint run = 0u; run < 32u; run += 2u) {
+                        f16vec4 h[4][2];
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = f16vec4(0.0); h[i][1] = f16vec4(0.0); }
+                        [[unroll]] for (uint k = run; k < run + 2u; k++) {
+                            f16vec4 p = pTile[hf * 32u + k][ty], v0 = stage[k * 32u + tx * 2u], v1 = stage[k * 32u + tx * 2u + 1u];
+                            [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = fma(f16vec4(p[i]), v0, h[i][0]); h[i][1] = fma(f16vec4(p[i]), v1, h[i][1]); }
+                        }
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += vec4(h[i][0]); acc[i][1] += vec4(h[i][1]); }
+                    }
+                    barrier();
+                }
+            }
+
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                uint row = qBase + ty * 4u + i, o = (row * pc.heads + head) * 32u + tx * 2u;
+                if (row >= pc.qRows) continue;
+                o_data[o] = acc[i][0] / total[i];
+                o_data[o + 1u] = acc[i][1] / total[i];
             }
         }
         """;
