@@ -20,8 +20,8 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 178.8 s (one run, busy PC) | 8 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly; the slowest of the new three | 288.0, 346.1 s (busy PC) | 8 GB |
 
-FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0 and Stable Diffusion 1.5 work and stay supported, but are not on the list. FLUX.1-dev
-has not been judged yet.
+FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5 and the full (not Turbo) Qwen-Image 2.1
+work and stay supported, but are not on the list. FLUX.1-dev has not been judged yet.
 
 ## A face, hands, writing and a place for everything
 

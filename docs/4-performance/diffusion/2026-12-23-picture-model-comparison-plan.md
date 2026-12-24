@@ -62,7 +62,7 @@ The main README gets the best single picture and a link, nothing more.
 
 ## OpenTail Approved (owner, 2026-12-23)
 
-**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and RealVisXL 5.0 (owner, 2026-12-24). They stay supported; nothing is deleted without the owner's yes.
+**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and RealVisXL 5.0 and the full, non-Turbo Qwen-Image 2.1 (owner, 2026-12-24). They stay supported; nothing is deleted without the owner's yes.
 FLUX.1-dev can still join. What follows from it:
 
 - [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure").** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
@@ -144,7 +144,7 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 - [ ] Fair times for Q4_K_S against Q4_K_M: in turn, twice each, on a quiet PC.
 - [ ] Peak memory on the samples page: it was private memory, which leaves out a mapped model file. Corrected for the three newest models; check Z-Image, FLUX.1, SD 1.5, SDXL-Turbo, SD 3.5 and Klein 4B.
 - [ ] Q2. Look for the smallest file whose picture is as good as F16's. Its neighbours also draw the pianist's hands and seed 43, because one picture is not enough to delete by.
-- [ ] Q3. Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
+- Q3, dropped (the full model is not approved): Full version at F16, Q8_0 and the size chosen in Q2: is it better than Turbo by enough to earn five times the time?
 - [ ] Q4. The text encoder: only its 8.1 GB Q8 file is here. Is a smaller one as good?
 - [ ] Q5. A table with a recommendation: keep, maybe, not needed. The owner decides what is deleted.
 
@@ -277,7 +277,7 @@ face and hands make sense), **pleasing** (would one hang it up?), and **nothing 
   | Qwen-Image 2.1 Turbo Q5_K_M | Good and full of mood, nearer to pastel than to watercolour | | | 213.8 s |
   | Z-Image-Turbo, 8 steps | Weak: almost a photograph with a little grain; made-up letters on the bow. "Does not understand watercolour" (owner, on the harbour) | **Excellent**, and a real watercolour: loose washes, white paper in the flowers, a warm, sound face | | 133.8 s |
 - [ ] S2. Marks, and which model to use for it; on the samples page.
-- [ ] S3. The full Qwen-Image 2.1 on the better of the two prompts, if it is still in the running (F5).
+- S3, dropped (the full model is not approved): The full Qwen-Image 2.1 on the better of the two prompts, if it is still in the running (F5).
 
 ## Anime by every approved model
 
@@ -371,6 +371,8 @@ What counts, written down before the first picture: **the era** (flat painted co
 
 ## The full Qwen-Image 2.1 (not Turbo) in our own code
 
+**Closed 2026-12-24. Owner: "I am not admitting it - it's too slow"** (736.6 s for a picture at 512x512, Turbo 178.8 s). It stays supported and off the approved list; what was open below is dropped, not done.
+
 **Owner, 2026-12-23: get `F:\_models\diffusion\qwen-image-2.1-gguf` to work.** The network is the same as Turbo's: 265 tensors with equal names and shapes. Only the way of drawing differs, taken from the makers' files
 ([scheduler_config.json](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/scheduler/scheduler_config.json) and diffusers' `pipeline_qwenimage21.py`):
 
@@ -382,14 +384,14 @@ What counts, written down before the first picture: **the era** (flat painted co
 Steps:
 
 - [x] F1. Schedule, `--steps`, `--cfg-scale` and `--negative-prompt` for the full model; the levels match diffusers' scheduler to 2e-6 for 1024 tokens with 20 and 40 steps and 16384 tokens with 40.
-- [ ] F2. The fisherman with Q4_K_M, 40 steps, no guidance. Then 20 steps with guidance 6. Time, memory, and which is better.
+- F2, half done: the fisherman with Q4_K_M, 40 steps, no guidance. Then 20 steps with guidance 6. Time, memory, and which is better.
   - [x] 40 steps: **it works, first try.** 736.6 s with loading (one run, PC partly in use), 8.3 GB at the peak like Turbo. OPEN right, a red and blue boat, natural hands, skin and light more like a photograph than
     Turbo's; enlarged, one squinting eye is a little smeared ([beside Turbo](../../diffusion-samples/compare/fisherman-qwen-image-2.1-turbo-against-full.jpg)).
-  - [ ] 20 steps with guidance 6 (the same work: two passes a step).
-- [ ] F3. The same by stable-diffusion.cpp with our noise levels, as a check.
-- [ ] F4. Hard prompts that Turbo fails at every size (chair, cartwheel, the handshake), and the friends: does the full model get them right?
-- [ ] F5. Its worth beside Turbo Q5_K_M: better pictures by enough for five times the steps? The owner decides which files stay.
-- [ ] F6. Not built: transparent pictures (the decoder's fourth channel is laid over white), editing with reference pictures, and the chat server.
+  - Dropped: 20 steps with guidance 6 (the same work: two passes a step).
+- F3, dropped: The same by stable-diffusion.cpp with our noise levels, as a check.
+- F4, dropped: Hard prompts that Turbo fails at every size (chair, cartwheel, the handshake), and the friends: does the full model get them right?
+- F5, decided: not worth five times the steps. Which files stay is the owner's choice.
+- F6, dropped. Not built: transparent pictures (the decoder's fourth channel is laid over white), editing with reference pictures, and the chat server.
 
 ## Hard prompts for Qwen-Image 2.1 Turbo Q4_K_M
 
