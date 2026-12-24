@@ -99,7 +99,7 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         status?.Invoke("Decoding");
         float[] pixels;
         using (var vae = SafetensorsLoader.Open(_vaePath))
-            pixels = OverWhite(new QwenImage21VaeDecoder(vae).Decode(latent, h, w));
+            pixels = OverWhite(new QwenImage21VaeDecoder(vae, device: _device).Decode(latent, h, w));
 
         if (upscaler is not null)
         {

@@ -148,7 +148,7 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         status?.Invoke("Decoding");
         float[] pixels;
         using (var weights = SafetensorsLoader.Open(_vaePath))
-        using (var vae = new Wan.WanVaeDecoder3D(weights))
+        using (var vae = new Wan.WanVaeDecoder3D(weights, _device))
             pixels = vae.Decode(latent, 1, h, w)[0];
 
         if (upscaler is not null)

@@ -12998,6 +12998,71 @@ internal static class Shaders
         """;
 
     /// <summary>
+    /// The norm of the Wan family's picture converters: each place of a picture [c, hw] over its c channels, times gamma [c], with SiLU if asked.
+    /// Push constants: { c, hw, eps, silu }. Bindings: 0=input, 1=gamma, 2=output (may be the input). Dispatch: ceil(hw / 256).
+    /// Neighbouring threads take neighbouring places, so that every read is one stretch of a channel.
+    /// </summary>
+    internal const string ChannelRmsNorm = """
+        #version 450
+        layout(local_size_x = 256) in;
+
+        layout(binding = 0) buffer Input  { float x[]; };
+        layout(binding = 1) readonly buffer Gamma { float gamma[]; };
+        layout(binding = 2) buffer Output { float y[]; };
+
+        layout(push_constant) uniform Params {
+            uint c;
+            uint hw;
+            float eps;
+            uint silu;
+        };
+
+        void main() {
+            uint place = gl_GlobalInvocationID.x;
+            if (place >= hw) return;
+            float sum = 0.0;
+            for (uint i = 0u; i < c; i++) {
+                float v = x[i * hw + place];
+                sum += v * v;
+            }
+            float inv = inversesqrt(sum / float(c) + eps);
+            for (uint i = 0u; i < c; i++) {
+                float v = x[i * hw + place] * inv * gamma[i];
+                y[i * hw + place] = silu != 0u ? v / (1.0 + exp(-v)) : v;
+            }
+        }
+        """;
+
+    /// <summary>
+    /// The weightless shortcut of the Qwen-Image 2.1 converter's up stages: [inCh, h, w] added to [outCh, 2h, 2w].
+    /// Push constants: { inCh, outCh, frames, h, w }. Bindings: 0=input, 1=picture. Dispatch: ceil(4hw / 256) x outCh.
+    /// </summary>
+    internal const string AddUpsampledShortcut = """
+        #version 450
+        layout(local_size_x = 256) in;
+
+        layout(binding = 0) readonly buffer Input { float x[]; };
+        layout(binding = 1) buffer Picture { float y[]; };
+
+        layout(push_constant) uniform Params {
+            uint inCh;
+            uint outCh;
+            uint frames;
+            uint h;
+            uint w;
+        };
+
+        void main() {
+            uint place = gl_GlobalInvocationID.x, o = gl_WorkGroupID.y;
+            if (place >= 4u * h * w) return;
+            uint row = place / (2u * w), col = place % (2u * w);
+            uint repeats = outCh * frames * 4u / inCh;
+            uint source = (o * frames * 4u + (frames - 1u) * 4u + (row & 1u) * 2u + (col & 1u)) / repeats;
+            y[o * 4u * h * w + place] += x[(source * h + row / 2u) * w + col / 2u];
+        }
+        """;
+
+    /// <summary>
     /// Nearest-neighbour 2× upsample: [ch, H, W] → [ch, 2H, 2W]
     /// Push constants: { ch, h, w }.
     /// Bindings: 0=input, 1=output.

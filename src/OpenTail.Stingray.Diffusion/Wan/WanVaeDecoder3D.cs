@@ -69,6 +69,7 @@ public sealed class WanVaeDecoder3D : IDisposable
         3.2687f, 2.1526f, 2.8652f, 1.5579f, 1.6382f, 1.1253f, 2.8251f, 1.9160f,
     ];
 
+    /// <param name="backend">A graphics device decodes single pictures; several frames are decoded on the processor.</param>
     public WanVaeDecoder3D(IWeightLoader? weights = null, IComputeBackend? backend = null)
     {
         _weights = weights;
@@ -104,6 +105,14 @@ public sealed class WanVaeDecoder3D : IDisposable
             }
         }
 
+        var stages = Stages();
+        if (t == 1 && WanConverterOnDevice.RunsOn(_backend, stages, latH, latW))
+        {
+            var picture = WanConverterOnDevice.Decode(_backend!, ReadForOneFrame, z, c, Dims[0], stages, 3, latH, latW);
+            ToUnitRange(picture);
+            return [picture];
+        }
+
         // 2. post_quant_conv (real key "conv2", kernel=1 -> pure per-pixel channel mix, no
         // temporal context needed, safe to run on the whole volume at once).
         var x = CausalConv3D(z, "conv2", c, c, t, latH, latW, kt: 1, kh: 1, kw: 1);
@@ -120,6 +129,43 @@ public sealed class WanVaeDecoder3D : IDisposable
         });
 
         return new List<float[]>(frameResults);
+    }
+
+    private static void ToUnitRange(float[] x)
+    {
+        TensorPrimitives.Add(x, 1f, x);
+        TensorPrimitives.Multiply(x, 0.5f, x);
+        TensorPrimitives.Clamp(x, 0f, 1f, x);
+    }
+
+    /// <summary>The same stages as <see cref="DecodeSingleFrame"/> walks through, for the graphics device.</summary>
+    private static WanConverterOnDevice.Stage[] Stages()
+    {
+        var stages = new WanConverterOnDevice.Stage[Dims.Length - 1];
+        int index = 0;
+        for (int i = 0; i < stages.Length; i++)
+        {
+            int outCh = Dims[i + 1];
+            string[] blocks = [$"decoder.upsamples.{index}", $"decoder.upsamples.{index + 1}", $"decoder.upsamples.{index + 2}"];
+            bool last = i == stages.Length - 1;
+            stages[i] = new(blocks, i > 0 ? Dims[i] / 2 : Dims[i], outCh, last ? null : $"decoder.upsamples.{index + 3}.resample.1", outCh / 2, ShortcutFrames: 0);
+            index += 4;
+        }
+        return stages;
+    }
+
+    /// <summary>A tensor as one frame uses it: of a 3x3x3 convolution only the last of the three times, as nothing came before the frame. Not kept in memory.</summary>
+    private float[] ReadForOneFrame(string name, int length)
+    {
+        if (_weights is null || !_weights.Contains(name))
+            throw new InvalidOperationException($"Wan VAE tensor not found: '{name}' (expected {length} elements).");
+        var data = _weights.ReadF32(name);
+        if (data.Length == length) return data;
+        if (data.Length != 3 * length || length % 9 != 0)
+            throw new InvalidOperationException($"Wan VAE tensor '{name}' has {data.Length} elements, expected {length} or {3 * length}.");
+        var last = new float[length];
+        for (int pair = 0; pair < length / 9; pair++) data.AsSpan((pair * 3 + 2) * 9, 9).CopyTo(last.AsSpan(pair * 9));
+        return last;
     }
 
     private float[] DecodeSingleFrame(float[] z, int latH, int latW)

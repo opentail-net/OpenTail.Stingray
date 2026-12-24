@@ -138,6 +138,17 @@ public interface IImageOpsBackend : IComputeBackend
     /// </summary>
     Tensor Upsample2xGpu(Tensor input, int ch, int h, int w);
 
+    /// <summary>Whether <see cref="ChannelRmsNorm"/> and <see cref="AddUpsampledShortcut"/> are there: with them the Wan family's picture converters run on this device.</summary>
+    bool HasChannelNorm => false;
+
+    /// <summary>Divides the c channels of each of the hw places of a picture [c, hw] by their root mean square and multiplies them by <paramref name="gamma"/> [c],
+    /// with SiLU after it if asked. <paramref name="output"/> may be <paramref name="x"/>.</summary>
+    void ChannelRmsNorm(Tensor output, Tensor x, Tensor gamma, int c, int hw, float eps, bool silu) => throw new NotSupportedException();
+
+    /// <summary>Adds a picture [inCh, h, w] to one of twice the size [outCh, 2h, 2w]. Every input channel is repeated, and the copies are dealt out as (frame, row,
+    /// column) places of an output channel; of <paramref name="frames"/> frames only the last one counts.</summary>
+    void AddUpsampledShortcut(Tensor picture, Tensor x, int inCh, int outCh, int frames, int h, int w) => throw new NotSupportedException();
+
     // ── Batch recording ──────────────────────────────────────────────────────
     // BeginBatch/EndBatch enable dispatching the entire forward pass as a single
     // GPU command buffer submission, eliminating per-dispatch queue-submit overhead.

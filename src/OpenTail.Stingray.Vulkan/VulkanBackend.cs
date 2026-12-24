@@ -1418,9 +1418,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     public void UploadBeside(Action uploads)
     {
         if (!CanUploadBeside) throw new NotSupportedException("Only integrated graphics take uploads while computing.");
+        bool within = t_uploadsBeside;
         t_uploadsBeside = true;
         try { uploads(); }
-        finally { t_uploadsBeside = false; }
+        finally { t_uploadsBeside = within; }
     }
 
     private void WriteThroughStaging(ReadOnlySpan<byte> data, GpuBuffer target)
@@ -1961,6 +1962,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _pixelShufflePipeline;
     private ComputePipeline? _pixelUnshufflePipeline;
     private ComputePipeline? _upsample2xPipeline;
+    private ComputePipeline? _channelRmsNormPipeline, _addUpsampledShortcutPipeline;
 
     // Vision & DiT ops pipelines (IVisionOpsBackend)
     private ComputePipeline? _visionPixelShufflePipeline;
@@ -4922,6 +4924,25 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         return output;
     }
 
+    private struct ChannelRmsNormParams { public uint c; public uint hw; public float eps; public uint silu; }
+    private struct AddUpsampledShortcutParams { public uint inCh; public uint outCh; public uint frames; public uint h; public uint w; }
+
+    public bool HasChannelNorm => true;
+
+    public void ChannelRmsNorm(Tensor output, Tensor x, Tensor gamma, int c, int hw, float eps, bool silu)
+    {
+        _channelRmsNormPipeline ??= new ComputePipeline(this, Shaders.ChannelRmsNorm, 3, pushConstantSize: sizeof(ChannelRmsNormParams));
+        var p = new ChannelRmsNormParams { c = (uint)c, hw = (uint)hw, eps = eps, silu = silu ? 1u : 0u };
+        DispatchOrRecord(_channelRmsNormPipeline, [GetBuffer(x), GetBuffer(gamma), GetBuffer(output)], ((uint)hw + 255u) / 256u, &p);
+    }
+
+    public void AddUpsampledShortcut(Tensor picture, Tensor x, int inCh, int outCh, int frames, int h, int w)
+    {
+        _addUpsampledShortcutPipeline ??= new ComputePipeline(this, Shaders.AddUpsampledShortcut, 2, pushConstantSize: sizeof(AddUpsampledShortcutParams));
+        var p = new AddUpsampledShortcutParams { inCh = (uint)inCh, outCh = (uint)outCh, frames = (uint)frames, h = (uint)h, w = (uint)w };
+        DispatchOrRecord(_addUpsampledShortcutPipeline, [GetBuffer(x), GetBuffer(picture)], ((uint)(4 * h * w) + 255u) / 256u, &p, (uint)outCh);
+    }
+
     // ── IVisionOpsBackend ──────────────────────────────────────────────────
 
     public Tensor VisionPixelShuffle2x2(Tensor input, int gridY, int gridX, int inDim)
@@ -5769,6 +5790,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _pixelShufflePipeline?.Dispose();
         _pixelUnshufflePipeline?.Dispose();
         _upsample2xPipeline?.Dispose();
+        _channelRmsNormPipeline?.Dispose();
+        _addUpsampledShortcutPipeline?.Dispose();
         _visionPixelShufflePipeline?.Dispose();
         _visionMropePipeline?.Dispose();
         _visionContinuousRopePipeline?.Dispose();

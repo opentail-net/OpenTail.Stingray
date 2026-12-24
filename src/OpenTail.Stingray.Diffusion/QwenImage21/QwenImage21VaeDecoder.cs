@@ -45,10 +45,13 @@ public sealed class QwenImage21VaeDecoder
 
     private readonly IWeightLoader _weights;
     private readonly QwenImage21VaeParams _p;
+    private readonly IComputeBackend? _device;
 
-    public QwenImage21VaeDecoder(IWeightLoader weights, QwenImage21VaeParams? parameters = null)
+    /// <param name="device">Decodes on this graphics device if the picture fits on it; else, or without one, on the processor.</param>
+    public QwenImage21VaeDecoder(IWeightLoader weights, QwenImage21VaeParams? parameters = null, IComputeBackend? device = null)
     {
         _weights = weights;
+        _device = device;
         _p = parameters ?? new QwenImage21VaeParams();
     }
 
@@ -75,6 +78,10 @@ public sealed class QwenImage21VaeDecoder
         int c = _p.LatentChannels;
         if (z.Length != c * h * w)
             throw new ArgumentException($"Latent has {z.Length} values, expected {c} x {h} x {w}.", nameof(z));
+        var stages = Stages();
+        if (Wan.WanConverterOnDevice.RunsOn(_device, stages, h, w))
+            return Wan.WanConverterOnDevice.Decode(_device!, Read, z, c, _p.Dims[0], stages, _p.OutChannels, h, w);
+
         var x = Conv(z, "conv2", c, c, h, w, 1);
         x = Conv(x, "decoder.conv1", c, _p.Dims[0], h, w, 3);
         int ch = _p.Dims[0];
@@ -101,6 +108,21 @@ public sealed class QwenImage21VaeDecoder
         x = RmsNorm(x, "decoder.head.0", last, h, w);
         DiffusionOps.SiluInPlace(x);
         return Conv(x, "decoder.head.2", last, _p.OutChannels, h, w, 3);
+    }
+
+    /// <summary>The same stages as <see cref="DecodeRaw"/> walks through, for the graphics device.</summary>
+    private Wan.WanConverterOnDevice.Stage[] Stages()
+    {
+        var stages = new Wan.WanConverterOnDevice.Stage[_p.Dims.Length - 1];
+        for (int stage = 0; stage < stages.Length; stage++)
+        {
+            int inCh = _p.Dims[stage], outCh = _p.Dims[stage + 1];
+            string[] blocks = [.. Enumerable.Range(0, _p.ResBlocks).Select(j => $"decoder.upsamples.{stage}.upsamples.{j}")];
+            stages[stage] = stage == stages.Length - 1
+                ? new(blocks, inCh, outCh, null, outCh, 0)
+                : new(blocks, inCh, outCh, $"decoder.upsamples.{stage}.upsamples.{_p.ResBlocks}.resample.1", outCh, _p.TemporalUpsample[stage] ? 2 : 1);
+        }
+        return stages;
     }
 
     /// <summary>
