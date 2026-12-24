@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**313 option declarations** across 32 command files — the same count the
+**314 option declarations** across 32 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -199,7 +199,7 @@ hoc at each read site rather than in one place.
 
 | Option | Class | Description |
 |---|---|---|
-| `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan |
+| `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, the first Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan |
 | `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto) |
 | `--clip-g` |  | (SD3/3.5) Path to OpenCLIP-bigG encoder safetensors -- when given together with --clip-l and --vae, -m is read as the standalone MMDiT transformer safetensors (the standard diffusers multi-file layout) instead of a single combined checkpoint |
 | `--clip-l` | stable | (FLUX) Path to CLIP-L encoder safetensors |
@@ -226,6 +226,7 @@ hoc at each read site rather than in one place.
 | `--t5-tokenizer` | stable | (FLUX, SD3/3.5) Path to T5 tokenizer.json |
 | `--t5xxl` | stable | (FLUX, SD3/3.5) Path to T5-XXL encoder safetensors; optional for SD3/3.5 |
 | `--text-encoder` | stable | Path to the LLM-style text encoder GGUF (FLUX.2: Mistral-Small; also used by sd-cli mode) |
+| `--turbo` | expert | FLUX.3 Klein turbo add-on (Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors): 8 or 4 steps; FLUX.3 Klein's slow model only |
 | `--umt5-encoder` | stable | (Wan) Path to the real UMT5-XXL text encoder safetensors (converted from Wan-AI/Wan2.1-T2V-1.3B's models_t5_umt5-xxl-enc-bf16.pth) |
 | `--umt5-tokenizer` | stable | (Wan) Path to the real UMT5 tokenizer.json (Wan-AI/Wan2.1-T2V-1.3B's google/umt5-xxl/tokenizer.json) |
 | `--upscale-blend` | expert | Blend factor for the upscaled result (0.0–1.0). 1.0 = full RRDB (sharpest), <1.0 softens by blending with bicubic. Default 1.0. |
