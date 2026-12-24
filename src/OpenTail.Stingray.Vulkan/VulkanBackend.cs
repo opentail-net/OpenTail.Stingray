@@ -2102,12 +2102,13 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private struct PermuteParams { public uint c; public uint hw; }
     private struct MultiHeadAttentionParams { public uint qSeq; public uint kvSeq; public uint numHeads; public uint headDim; }
     private struct MultiHeadAttentionTiledParams { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; }
+    private struct MultiHeadAttentionTiled64Params { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; public float values; }
     private struct LeakyReluParams { public uint n; public float negSlope; }
     private struct ClampParams    { public uint n; public float minVal; public float maxVal; }
     private struct CatChannelsParams { public uint aCh; public uint bCh; public uint hw; }
     private struct PixelShuffleParams { public uint inCh; public uint h; public uint w; public uint factor; }
     private struct SpatialParams  { public uint ch; public uint h; public uint w; }
-    private struct CastParams     { public uint count; }
+    private struct CastParams     { public uint count; public float factor; }
 
     // Vision & DiT ops push constant structs (IVisionOpsBackend)
     private struct VisionPixelShuffleParams { public uint gridY; public uint gridX; public uint inDim; }
@@ -4721,11 +4722,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private struct FlashAttention128Params { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; public uint onlyFlagged; }
 
     /// <summary>Attention for heads of 128 values in half precision (Shaders.AttentionAhead128): queries, keys and values are packed by head into scratch buffers
-    /// first. Tiles whose scores are too large for half precision are left to the fp32 kernel, in a second dispatch that is over at once where there are none.</summary>
+    /// first. Tiles whose scores or values are too large for half precision are left to the fp32 kernel, in a second dispatch that is over at once where there are none.</summary>
     private void AttentionAhead(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads)
     {
         _packHeads128Pipeline ??= new ComputePipeline(this, Shaders.PackHeads128, 3, pushConstantSize: sizeof(PackHeadsParams));
-        _attentionAhead128Pipeline ??= new ComputePipeline(this, Shaders.AttentionAhead128, 7, pushConstantSize: sizeof(AttentionAheadParams));
+        _attentionAhead128Pipeline ??= new ComputePipeline(this, Shaders.AttentionAhead128, 8, pushConstantSize: sizeof(AttentionAheadParams));
         (Tensor Packed, Tensor Lengths) Pack(Tensor from, int rows, float factor)
         {
             int eights = (rows + 7) / 8;
@@ -4739,11 +4740,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         float scale = 1f / MathF.Sqrt(128);
         var (queries, queryLengths) = Pack(q, qRows, scale);
         var (keys, keyLengths) = Pack(k, kRows, 1f);
-        var (values, valueLengths) = Pack(v, kRows, 1f);
+        var (values, valueLengths) = Pack(v, kRows, 1f / 16);   // VALUES in the shader
         var flags = Allocate(TensorShape.D1(tiles * heads));
         var p = new AttentionAheadParams { qRows = (uint)qRows, kRows = (uint)kRows, heads = (uint)heads };
         DispatchOrRecord(_attentionAhead128Pipeline, [GetBuffer(queries), GetBuffer(keys), GetBuffer(values), GetBuffer(output), GetBuffer(queryLengths), GetBuffer(keyLengths),
-            GetBuffer(flags)], (uint)tiles, &p, (uint)heads);
+            GetBuffer(flags), GetBuffer(valueLengths)], (uint)tiles, &p, (uint)heads);
         FlashAttention128(output, q, k, v, new FlashAttention128Params { qSeq = (uint)qRows, kvSeq = (uint)kRows, numHeads = (uint)heads, scale = scale, onlyFlagged = 1 }, flags);
         foreach (var scratch in (ReadOnlySpan<Tensor>)[queries, queryLengths, keys, keyLengths, values, valueLengths, flags]) Free(scratch);
     }
@@ -4790,8 +4791,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             if (HasShaderFloat16Int8 && Has16BitStorage && Environment.GetEnvironmentVariable("STINGRAY_FORCE_MHA64_F32") != "1")
             {
                 var fp16Pipe = s_mha64Bc32
-                    ? (_multiHeadAttentionTiled64Bc32Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16_BC32, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams)))
-                    : (_multiHeadAttentionTiled64FP16Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16, 4, pushConstantSize: sizeof(MultiHeadAttentionTiledParams)));
+                    ? (_multiHeadAttentionTiled64Bc32Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16_BC32, 4, pushConstantSize: sizeof(MultiHeadAttentionTiled64Params)))
+                    : (_multiHeadAttentionTiled64FP16Pipeline ??= new ComputePipeline(this, Shaders.MultiHeadAttentionTiled64_FP16, 4, pushConstantSize: sizeof(MultiHeadAttentionTiled64Params)));
 
                 Tensor qF16 = (q.DType == DType.Float16) ? q : EnsureMhaScratch(ref _mhaScratchQ, ref _mhaScratchQBytes, q.ElementCount);
                 if (q.DType != DType.Float16) CastF32ToF16(q, qF16);
@@ -4800,9 +4801,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 if (k.DType != DType.Float16) CastF32ToF16(k, kF16);
 
                 Tensor vF16 = (v.DType == DType.Float16) ? v : EnsureMhaScratch(ref _mhaScratchV, ref _mhaScratchVBytes, v.ElementCount);
-                if (v.DType != DType.Float16) CastF32ToF16(v, vF16);
+                if (v.DType != DType.Float16) CastF32ToF16(v, vF16, 1f / 16);   // values up to 1e6 fit
 
-                DispatchOrRecord(fp16Pipe, [GetBuffer(qF16), GetBuffer(kF16), GetBuffer(vF16), GetBuffer(output)], groupsX, &p, 1u, (uint)numHeads);
+                var half = new MultiHeadAttentionTiled64Params { qSeq = p.qSeq, kvSeq = p.kvSeq, numHeads = p.numHeads, scale = p.scale, values = v.DType == DType.Float16 ? 1f : 16f };
+                DispatchOrRecord(fp16Pipe, [GetBuffer(qF16), GetBuffer(kF16), GetBuffer(vF16), GetBuffer(output)], groupsX, &half, 1u, (uint)numHeads);
             }
             else
             {
@@ -4882,12 +4884,12 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
     }
 
-    public unsafe void CastF32ToF16(Tensor src, Tensor dst)
+    public unsafe void CastF32ToF16(Tensor src, Tensor dst, float factor = 1f)
     {
         _castF32ToF16Pipeline ??= new ComputePipeline(this, Shaders.CastF32ToF16, 2, pushConstantSize: sizeof(CastParams));
         uint totalFloats = (uint)src.ElementCount;
         uint vec4Count = (totalFloats + 3u) / 4u;
-        var p = new CastParams { count = vec4Count };
+        var p = new CastParams { count = vec4Count, factor = factor };
         uint groups = (vec4Count + 255u) / 256u;
         DispatchOrRecord(_castF32ToF16Pipeline, [GetBuffer(src), GetBuffer(dst)], groups, &p);
     }

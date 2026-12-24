@@ -68,12 +68,33 @@ Read in ComfyUI's `ldm/mage_flow/model.py`, `ldm/mage_flow/vae.py` and `text_enc
 
 Steps
 - [x] M1. (Done 2026-12-24. The comparison also found two faults in the first Qwen-Image, see [STATUS](../STATUS.md).) Read our `QwenImageModel` against this list. Its sizes are constants (`InChannels` 64, `ContextDim` 3584, `PatchSize` 2): make them parameters, so that both models share one block on both devices. Qwen-Image's pictures must not change.
-- [ ] M2. Prompt states: ids and last hidden state against the reference.
-- [ ] M3. One pass of the transformer against the reference, on processor and chip.
-- [ ] M4. Mage-VAE, decoder: a small decoder (three residual blocks, two attention layers in windows of 32), 21 convolution blocks modulated at time 0, then a small network per 16x16 patch. One pass, no noise.
-- [ ] M5. Pipeline, command line, tests, pictures, times.
+- [x] M2. Prompt states against the reference, "a red apple on a wooden table": 12 tokens in both, cosine 0.9974 to 0.9996 each. (Both read a Q4_K_M file; the rest is their rounding.)
+- [x] M3. One pass of the transformer from the reference's noise and prompt states, 256x256: **relative L2 0.0024 on the processor, 0.0069 on the chip** (`MageFlowRealWeightsTests.OneStep_MatchesTheReference`). The reference needs `--type f32` and `GGML_VK_DISABLE_F16=1` for this; its default is 1.5% off at 32 bits and draws grey noise at half precision on the Radeon 5700G.
+  - **Found on the way:** this model's numbers are very large (up to 8e8 between blocks, 1e5 in the attention's values). Our attention kept values at half precision (at most 65,504) and overflowed from the sixth block on. Values are now stored divided by 16, and tiles with still larger ones go to the full-precision program. This holds for every model with heads of 64 or 128; test: `MultiHeadAttentionTiledGpuParityTests.ValuesOfAnySize_MatchCpuReference`.
+- [x] M4. (Encoder and decoder: a photo there and back, 32.5 dB. The decoder also gives clean pictures from the transformer.) Mage-VAE, decoder: a small decoder (three residual blocks, two attention layers in windows of 32), 21 convolution blocks modulated at time 0, then a small network per 16x16 patch. One pass, no noise.
+- [ ] M5. Pipeline, command line, tests, pictures, times. **First pictures 2026-12-24**, before any speed work, one run each with downloads running, files in memory, with loading, on the chip:
+
+  | Prompt | Size | Seed | Time | Peak memory | Seen |
+  |---|---|---|---|---|---|
+  | Fisherman with the sign OPEN | 512x512 | 42 | 16.2 s | 8.1 GB | Letters, face, beard and boat right; both hands hold the sign |
+  | Pianist's hands | 512x512 | 42 | 15.3 s | 8.1 GB | Natural, fingers right |
+  | Three bottles, two lemons | 512x512 | 42, 43 | 15.8, 15.4 s | 8.2 GB | Two bottles both times; one and two lemons |
+  | Six friends at a campfire | 512x512 | 42, 43 | 15.2, 15.3 s | 8.2 GB | Faces very good; four friends both times |
+  | Bottles; friends | 1024x1024 | 42 | 48.8, 48.2 s | 9.2 GB | Two bottles, two lemons; five friends, faces very good |
+
+  **It does not count.** Nor does it in stable-diffusion.cpp at full precision (two bottles, two lemons, five friends), so this is the model. That program took 37.3, 37.2 and 38.4 s for bottles, friends and fisherman at 512x512 the same evening (`GGML_VK_DISABLE_F16=1`; at its default, 36 s, the pictures are noise).
 - [ ] M6. Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
-- [ ] M7. Speed and duplicate-code passes, then the owner's word.
+- [ ] M7. Speed and duplicate-code passes, then the owner's word. **Speed, 2026-12-24**, friends at 512x512, seed 42, old and new program in turn, downloads running:
+
+  | | Three runs | Middle | Peak memory |
+  |---|---|---|---|
+  | Before | 17.8, 17.6, 17.6 s | 17.6 s | 8.1 to 8.2 GB |
+  | Blocks placed while the chip draws; decoding while the transformer's memory is given back | 15.7, 15.6, 15.3 s | 15.6 s | 8.3 GB |
+
+  The picture is the same. Splitting the wide middle layer into squares, which helps the 4-bit files, gained nothing at half precision (8.4 s of chip work against 8.2 s) and was taken out again.
+
+  The attention fix touches every model, so all 17 check pictures were drawn again: 16 match the stored ones (28.7 dB or more). SDXL base (20 steps with guidance) drew another fox, 18.6 dB. The build from
+  before the fix still draws the stored one (41 dB), so the fix is the cause: values are rounded elsewhere, and many guided steps make that visible. Both pictures are good; the new one is now stored.
 
 ## 2. MiniMax-H3-Image
 

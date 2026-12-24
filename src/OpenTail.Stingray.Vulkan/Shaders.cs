@@ -10383,6 +10383,7 @@ internal static class Shaders
             uint kvSeq;
             uint numHeads;
             float scale;
+            float values;   // what the stored values were divided by
         } p;
 
         shared f16vec4 q_tile[BR * 16];
@@ -10511,7 +10512,7 @@ internal static class Shaders
 
             if (q_valid) {
                 float l = row_l[qr];
-                float invL = (l > 0.0) ? (1.0 / l) : 0.0;
+                float invL = (l > 0.0) ? (p.values / l) : 0.0;
                 uint outBase = q_row * dimVec + headVecOff + sub * 4u;
                 o_vec[outBase + 0u] = acc0 * invL;
                 o_vec[outBase + 1u] = acc1 * invL;
@@ -10549,6 +10550,7 @@ internal static class Shaders
             uint kvSeq;
             uint numHeads;
             float scale;
+            float values;   // what the stored values were divided by
         } p;
 
         shared f16vec4 q_tile[BR * 16];
@@ -10671,7 +10673,7 @@ internal static class Shaders
 
             if (q_valid) {
                 float l = row_l[qr];
-                float invL = (l > 0.0) ? (1.0 / l) : 0.0;
+                float invL = (l > 0.0) ? (p.values / l) : 0.0;
                 uint outBase = q_row * dimVec + headVecOff + sub * 4u;
                 o_vec[outBase + 0u] = acc0 * invL;
                 o_vec[outBase + 1u] = acc1 * invL;
@@ -10694,6 +10696,7 @@ internal static class Shaders
 
         layout(push_constant) uniform CastParams {
             uint count; // total float elements / 4 (i.e. vec4 count)
+            float factor;
         };
 
         layout(std430, binding = 0) readonly  buffer Src { vec4    src[]; };
@@ -10702,7 +10705,8 @@ internal static class Shaders
         void main() {
             uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
             if (idx < count) {
-                dst[idx] = f16vec4(src[idx]);
+                vec4 v = clamp(src[idx] * factor, -65504.0, 65504.0);
+                dst[idx] = f16vec4(float16_t(v.x), float16_t(v.y), float16_t(v.z), float16_t(v.w));   // one by one, as in HalfInputs
             }
         }
         """;
@@ -11087,7 +11091,8 @@ internal static class Shaders
     /// Totals and outputs are fp32. Half-precision sums are short, 8 products for a score and 2 for an output: with 32 the relative error was 7.2e-4 instead of
     /// 3.0e-4, no faster, and FLUX.2 Klein drifted twice as far from the processor. Needs subgroups of at least 16 and 32 KB of shared memory.
     /// A tile whose scores could pass 100 (length of its longest query times that of the longest key) is flagged and left to FlashAttention128: half precision
-    /// tells numbers above 128 apart in steps of 0.125 and more, and Krea-2's first layer has scores up to 31,589.
+    /// tells numbers above 128 apart in steps of 0.125 and more, and Krea-2's first layer has scores up to 31,589. So is one whose values could pass 524,032
+    /// (Mage-Flow's reach 1e5): they are stored divided by 16.
     /// Radeon 5700G, 24 heads, against FlashAttention128, with the packing (2026-12-24): 1054 rows 26 -> 17 ms, 2078 rows 95 -> 57, 4126 rows 522 -> 229.
     /// Dispatch (ceil(qRows / 64), heads).
     /// </summary>
@@ -11107,10 +11112,12 @@ internal static class Shaders
         layout(binding = 4) readonly  buffer QLengthBuf { float qLongest[]; };   // from PackHeads128
         layout(binding = 5) readonly  buffer KLengthBuf { float kLongest[]; };
         layout(binding = 6) writeonly buffer FlagBuf { uint flagged[]; };        // [head][tile of 64 queries]
+        layout(binding = 7) readonly  buffer VLengthBuf { float vLongest[]; };
         shared f16vec4 qTile[128][16];   // [value][group of 4 queries]
         shared f16vec4 pTile[64][16];    // softmax: [key][group of 4 queries]
         shared f16vec4 stage[1024];      // half a tile of keys as [value (64)][group of 4 keys], or half a tile of values as [key (32)][32]
         const float NONE = -3.402823466e+38;
+        const float VALUES = 16.0;       // the values come divided by this
 
         // Over the 16 threads that share their queries.
         vec4 maxOf(vec4 x) {
@@ -11149,14 +11156,14 @@ internal static class Shaders
 
             // Too large for half precision? The longest of all threads go through shared memory, which has no room left but in stage.
             uint qEights = (pc.qRows + 7u) >> 3, kEights = (pc.kRows + 7u) >> 3;
-            float qMost = qLongest[head * qEights + min(gl_WorkGroupID.x * 8u + (tid & 7u), qEights - 1u)], kMost = 0.0;
-            for (uint i = tid; i < kEights; i += 256u) kMost = max(kMost, kLongest[head * kEights + i]);
-            vec4 lengths = min(sqrt(maxOf(vec4(qMost, kMost, 0.0, 0.0))), 65504.0);
+            float qMost = qLongest[head * qEights + min(gl_WorkGroupID.x * 8u + (tid & 7u), qEights - 1u)], kMost = 0.0, vMost = 0.0;
+            for (uint i = tid; i < kEights; i += 256u) { kMost = max(kMost, kLongest[head * kEights + i]); vMost = max(vMost, vLongest[head * kEights + i]); }
+            vec4 lengths = min(sqrt(maxOf(vec4(qMost, kMost, vMost, 0.0))), 65504.0);
             if (tx == 0u) stage[ty] = f16vec4(lengths);
             barrier();
             lengths = vec4(0.0);
             [[unroll]] for (uint i = 0u; i < 16u; i++) lengths = max(lengths, vec4(stage[i]));
-            bool tooLarge = lengths.x * lengths.y > 100.0 || max(lengths.x, lengths.y) >= 65504.0;
+            bool tooLarge = lengths.x * lengths.y > 100.0 || max(lengths.x, lengths.y) >= 65504.0 || lengths.z > 32752.0;   // two values are added in half precision
             barrier();
             if (tid == 0u) flagged[head * gl_NumWorkGroups.x + gl_WorkGroupID.x] = tooLarge ? 1u : 0u;
             if (tooLarge) return;
@@ -11241,8 +11248,8 @@ internal static class Shaders
             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                 uint row = qBase + ty * 4u + i, o = (row * pc.heads + head) * 32u + tx * 2u;
                 if (row >= pc.qRows) continue;
-                o_data[o] = acc[i][0] / total[i];
-                o_data[o + 1u] = acc[i][1] / total[i];
+                o_data[o] = acc[i][0] * (VALUES / total[i]);
+                o_data[o + 1u] = acc[i][1] * (VALUES / total[i]);
             }
         }
         """;

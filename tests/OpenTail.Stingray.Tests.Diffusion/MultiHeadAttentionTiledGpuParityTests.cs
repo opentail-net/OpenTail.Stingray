@@ -78,4 +78,34 @@ public sealed class MultiHeadAttentionTiledGpuParityTests : HeavyTestBase
         Assert.True(maxAbsDiff < 5e-3f,
             $"Max abs diff {maxAbsDiff} at index {worstIdx} exceeds tolerance (qSeq={qSeq}, kvSeq={kvSeq}, numHeads={numHeads}, headDim={headDim}); cpu={cpuOut[Math.Max(worstIdx,0)]}, gpu={gpuOut[Math.Max(worstIdx,0)]}");
     }
+
+    /// <summary>
+    /// The values may be of any size: Mage-Flow's reach 1e5, past the largest half-precision number (65,504), and two of them were added in half precision,
+    /// so from 32,752 on the result could be infinite (2026-12-24).
+    /// </summary>
+    [Theory]
+    [InlineData(64, 1e-2f)]
+    [InlineData(64, 1e5f)]
+    [InlineData(128, 1e-2f)]
+    [InlineData(128, 1f)]
+    [InlineData(128, 4e4f)]
+    [InlineData(128, 1e5f)]
+    [InlineData(128, 1e7f)]
+    public void ValuesOfAnySize_MatchCpuReference(int headDim, float size)
+    {
+        const int rows = 200, heads = 2;
+        int dim = heads * headDim;
+        float[] q = RandomTensor(rows * dim, 1), k = RandomTensor(rows * dim, 2), v = [.. RandomTensor(rows * dim, 3).Select(x => MathF.CopySign(MathF.Sqrt(MathF.Abs(x)), x) * size)];
+        // Every second query is close to one key, so that single values come through, not only means.
+        for (int row = 0; row < rows; row += 2) for (int d = 0; d < dim; d++) q[row * dim + d] = 4f * k[(row + 7) % rows * dim + d];
+        var expected = DiffusionOps.MultiHeadAttention(q, k, v, rows, rows, heads, headDim);
+
+        using var backend = new VulkanBackend();
+        Tensor Up(float[] x) => backend.Upload(x, TensorShape.D1(x.Length), exact: true);
+        var actual = new float[expected.Length];
+        backend.Download(backend.MultiHeadAttentionTiled(Up(q), Up(k), Up(v), rows, rows, heads, headDim), actual);
+        double error = Math.Sqrt(expected.Zip(actual, (a, b) => (double)(a - b) * (a - b)).Sum() / expected.Sum(a => (double)a * a));
+        TestContext.Current.TestOutputHelper?.WriteLine($"head {headDim}, values to {size}: relative error {error:E2}");
+        Assert.True(error < 1e-3, $"relative error {error:E2}");
+    }
 }

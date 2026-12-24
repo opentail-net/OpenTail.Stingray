@@ -140,5 +140,6 @@ No separate graphics card has been measured.
 | **Krea-2 Turbo** | 6 | 98.4 s | 278.3 s |
 | **FLUX.1-schnell** | 4 | 65.2 s | 124.1 s |
 | **SD 3.5 Medium** | 20 | 115.8 s | 178.9 s |
+| **SDXL base 1.0**, two passes, 1024×1024 | 20 and 5 | 174 s (one run, busy disks) | not timed |
 
 Video, older: Wan 2.1 (1.3B), 256×256, 16 frames, about 6.1 minutes on the CPU; one frame with 20 steps took 100 s on the integrated graphics (2026-10-10).

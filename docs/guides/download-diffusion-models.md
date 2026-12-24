@@ -27,7 +27,7 @@
 | [Stable Diffusion 3.5 Medium](#stable-diffusion-35-medium) | ★★★☆☆ | The best light; slow | 20 | 115.8 s | 178.9 s | 3.6 GB, plus 4.9 GB for the optional T5 reader |
 | [FLUX.2 Klein 9B](#flux2-klein-9b) | ★★★☆☆ | Good pictures; weaker at counting (two bottles when asked for three) | 4 | 69.8 s | 190.2 s | 11.0 GB |
 | [FLUX.1-schnell](#flux1-schnell) | ★★★☆☆ | An earlier fast FLUX model. Not on the approved list | 4 | 65.2 s | 124.1 s | 12.3 GB |
-| [SDXL base 1.0](#sdxl-base-10) | ★★☆☆☆ | Slow, and superseded by the models above | 20 | not timed yet | not timed yet | 6.9 GB |
+| [SDXL base 1.0](#sdxl-base-10) | ★★☆☆☆ | Slow, and superseded by the models above | 20 and 5 | 174 s at 1024×1024 in two passes (one run) | not timed yet | 6.9 GB |
 | [Realistic Vision 5.1](#realistic-vision-51) | ★★☆☆☆ | Photos with little memory; the better Stable Diffusion 1.5 | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s | 2.5 GB |
 | [Stable Diffusion 1.5](#stable-diffusion-15) | ★☆☆☆☆ | The simplest first test. Kept, but not very good | 20 | 55.9 s | 136.3 s | 4.3 GB |
 

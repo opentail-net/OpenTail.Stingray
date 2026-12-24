@@ -175,7 +175,8 @@ public sealed class QwenImageModel : IDisposable
         {
             int? cap = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_QWEN_GPU_BLOCKS"), out int c) ? c : null;
             _residentGpuWeights = new QwenImageGpuWeights(_backend!, new QwenImageFile(_weights, Resolve), _numLayers, _shape.HiddenDim, _shape.InChannels, HeadDim, cap);
-            Console.WriteLine($"[QwenImage] {_residentGpuWeights.ResidentBlockCount}/{_numLayers} blocks resident on GPU");
+            if (_residentGpuWeights.ResidentBlockCount < _numLayers)
+                Console.WriteLine($"[QwenImage] {_residentGpuWeights.ResidentBlockCount} of {_numLayers} blocks fit on the device; the rest run on the processor.");
         }
     }
 
@@ -236,7 +237,7 @@ public sealed class QwenImageModel : IDisposable
             for (int b = 0; b < gpuBlocks; b++)
             {
                 imageOps.BeginBatch();
-                RunBlockGpu(visionOps, imageOps, ws, gw.Blocks[b], xGpu, cGpu, tVecGpu, numImgTokens, numTxtTokens, totalTokens);
+                RunBlockGpu(visionOps, imageOps, ws, gw.Block(b), xGpu, cGpu, tVecGpu, numImgTokens, numTxtTokens, totalTokens);
                 imageOps.EndBatch();
 
                 if (OnBlockOutputGpu != null)

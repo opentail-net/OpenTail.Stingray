@@ -76,6 +76,7 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
         var latent = EulerFlowScheduler.SampleNoise(MageVae.Channels * h * w, QwenImage21Pipeline.NoiseSeed(seed, pictures));
         DiffusionParityHooks.TryLoadNoise("STINGRAY_MAGEFLOW_INJECT_NOISE_PATH", latent);
         status?.Invoke("Loading the transformer");
+        Task<float[]> decoding;
         using (var weights = SafetensorsLoader.Open(_transformerPath))
         using (var model = new QwenImageModel(weights, backend: _device, shape: QwenImageParams.MageFlow))
         {
@@ -87,14 +88,16 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
                 for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
                 progress?.Invoke(step + 1, sigmas.Length - 1);
             }
+            DiffusionParityHooks.DumpToFile("STINGRAY_MAGEFLOW_DUMP_LATENT_PATH", latent);
+            status?.Invoke("Decoding");
+            // Begun here because giving back the transformer's memory takes longer than decoding (1.5 s on a Radeon 5700G). The decoder does not use the device.
+            decoding = Task.Run(() =>
+            {
+                using var file = SafetensorsLoader.Open(_vaePath);
+                return new MageVae(file).Decode(latent, h, w);
+            });
         }
-        DiffusionParityHooks.DumpToFile("STINGRAY_MAGEFLOW_DUMP_LATENT_PATH", latent);
-
-        status?.Invoke("Decoding");
-        float[] pixels;
-        using (var weights = SafetensorsLoader.Open(_vaePath))
-            pixels = new MageVae(weights).Decode(latent, h, w);
-        PictureOutput.Save(outputPath, pixels, width, height, upscaler, upscaleBlend);
+        PictureOutput.Save(outputPath, decoding.GetAwaiter().GetResult(), width, height, upscaler, upscaleBlend);
     }
 
     public void Generate(ImageGenerationRequest request) =>

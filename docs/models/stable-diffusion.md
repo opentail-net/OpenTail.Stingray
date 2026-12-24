@@ -33,6 +33,15 @@ The Stable Diffusion lineage spans three major architectural generations, all na
 * **Two passes:** a picture from words up to 512×512 is drawn again, lightly, at twice the size, which puts small faces right (`SecondPass`; `--second-pass 1` leaves it out, and in C# it is a parameter of `Generate`, off unless given).
 * **Performance:** SDXL-Turbo, 4 steps, same PC: 1024×1024 in two passes GPU 36.0 to 36.9 s, CPU 79.7 s; 512×512 in one pass GPU 11.3 to 12.6 s, CPU 30.7 to 32.9 s.
 * **Lightning models** (DreamShaper XL, Juggernaut XL, RealVisXL 5.0; the file's name says "Lightning"): 5 steps, guidance 2, Euler ancestral and a second pass of one step. 1024×1024: GPU 53.4 to 53.8 s, CPU 126.8 s. Guidance 1 is hazier; the makers' DPM++ SDE takes longer and was no better.
+* **Which SDXL to use:** Turbo or a Lightning model. At the same size, 1024×1024 in two passes, with loading, on the same PC (2026-12-24):
+
+  | Model | Steps | GPU | CPU only |
+  |---|---|---|---|
+  | SDXL-Turbo | 4 and 1 | 36.0 to 36.9 s | 79.7 s |
+  | DreamShaper XL Lightning | 5 and 1 | 53.4 to 53.8 s | 126.8 s |
+  | SDXL base 1.0 | 20 and 5 | 174 s (one run, files downloading beside it) | not timed |
+
+  In a GPU run the CPU still reads the prompt, loads and saves, and does one step of turning the result into pixels ([what runs where](../diffusion-samples/README.md#time-and-memory)). Base also takes guidance, which draws every step twice.
 * **Micro-Conditioning:** Injects image dimensions, crop coordinates, and target aspect ratio as conditioning vectors into the cross-attention layers.
 
 ### Generation 3: Stable Diffusion 3 & 3.5 (MMDiT)

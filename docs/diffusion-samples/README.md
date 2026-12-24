@@ -178,6 +178,7 @@ the disk and takes longer.
 | FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |
 | Krea-2 Turbo Q4_K_M | 6 | **98.4 s** | 94% | 278.3 s | 8.5 GB | 7.5 GB |
 | Stable Diffusion 3.5 Medium Q4_K_M | 20 | **115.8 s** | 84% | 178.9 s | 6.9 GB | 14.1 GB |
+| SDXL base 1.0, two passes, **1024x1024** | 20 and 5 | 174 s (one run, files downloading beside it) | - | not timed | 12.3 GB | - |
 
 Peak memory includes the model file that is read straight from the disk; Windows can take that part back when memory runs short.
 
@@ -346,8 +347,8 @@ stingray image -m models/_models/sd3.5_medium-Q4_K_M.gguf --clip-l models/sd35-m
 ## Checking all models at once
 
 `scripts/check-images.ps1 -Models <folder>` draws one small picture with every command of the [download guide](../guides/download-diffusion-models.md) and compares each with
-the picture stored in [check](check). It says which models failed or draw differently, with the time and the peak memory of each. On 2026-12-24 all 16 commands ran and matched, in
-13 minutes on this PC.
+the picture stored in [check](check). It says which models failed or draw differently, with the time and the peak memory of each. The pictures are half as large as the guide's, and not all of one size (SDXL base ends at
+1024x1024, SDXL-Turbo at 512x512), so its times are for finding a slowdown of one model, not for comparing models. On 2026-12-24 all commands ran, in 13 minutes on this PC.
 
 More models and their verification status are in [STATUS.md](../STATUS.md). The engineering history of early bring-up is archived in [docs/done/diffusion-spot-check-history-2026-09.md](../done/diffusion-spot-check-history-2026-09.md).
 

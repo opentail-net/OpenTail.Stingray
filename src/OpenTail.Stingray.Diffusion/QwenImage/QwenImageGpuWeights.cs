@@ -42,7 +42,14 @@ public sealed class QwenImageGpuWeights : IDisposable
     private bool _disposed;
 
 
-    public BlockGpuWeights[] Blocks { get; }
+    private readonly BlockGpuWeights[] _blocks = [];
+    private readonly DeviceLayers<BlockGpuWeights>? _arriving;   // in place of _blocks where all of them fit
+
+    /// <summary>A block's weights. May wait until they have been uploaded.</summary>
+    public BlockGpuWeights Block(int index) => _arriving is null ? _blocks[index] : _arriving[index];
+
+    /// <summary>Blocks that run on the device; the caller runs the others on the processor.</summary>
+    public int ResidentBlockCount { get; }
 
     public CoreTensor FinalNormLinearWeight { get; }
     public CoreTensor? FinalNormLinearBias { get; }
@@ -143,12 +150,13 @@ public sealed class QwenImageGpuWeights : IDisposable
 
             int ffDim = d * 4;
             if (!forceFp32 && ChunkedMlpEnabled
-                && TryUploadMlpChunks(backend, file.TryGetRaw, $"{p}img_mlp.net.0.proj.weight", $"{p}img_mlp.net.2.weight",
-                    file.TryRead($"{p}img_mlp.net.0.proj.bias"), d, ffDim, out var upChunks, out var upBiasChunks, out var downChunks))
+                && UploadSquares(backend, file, $"{p}img_mlp.net.0.proj.weight", d, across: false) is { } upChunks)
             {
                 ImgMlpUpChunks = upChunks;
-                ImgMlpUpBiasChunks = upBiasChunks;
-                ImgMlpDownChunks = downChunks;
+                ImgMlpDownChunks = UploadSquares(backend, file, $"{p}img_mlp.net.2.weight", d, across: true)
+                    ?? throw new NotSupportedException($"{p}img_mlp: its two matrices are stored in different ways.");
+                var upBias = file.TryRead($"{p}img_mlp.net.0.proj.bias");
+                ImgMlpUpBiasChunks = [.. Enumerable.Range(0, MlpChunkCount).Select(c => upBias is null ? null : backend.Upload(upBias.AsSpan(c * d, d), TensorShape.D1(d), exact: true))];
                 ImgMlpUpWeight = null!;
                 ImgMlpDownWeight = null!;
                 ImgMlpDownBias = file.UploadBias(backend, $"{p}img_mlp.net.2.bias");
@@ -203,10 +211,17 @@ public sealed class QwenImageGpuWeights : IDisposable
         FinalProjOutWeight = file.Upload(backend, "proj_out.weight", TensorShape.D2(inChannels, hiddenDim));
         FinalProjOutBias = file.UploadBias(backend, "proj_out.bias");
 
+        if (maxResidentBlocks is null && QuantizedGpuUpload.BlocksFitOn(backend, file.Weights, Matrices(file, numLayers, hiddenDim)))
+        {
+            _arriving = new DeviceLayers<BlockGpuWeights>(backend, numLayers, block => new BlockGpuWeights(backend, file, block, hiddenDim, headDim), block => block.Dispose());
+            ResidentBlockCount = numLayers;
+            return;
+        }
+
         // Partial residency: the full 20.8B-parameter model is ~41 GB at FP16, more than e.g. a
         // shared-memory iGPU's 31.4 GiB host-visible heap. Upload blocks in order until the device
         // refuses one (or maxResidentBlocks is reached), then give back HeadroomBlocks for runtime
-        // allocations. The caller runs blocks [ResidentBlockCount, numLayers) on the CPU.
+        // allocations.
         int cap = maxResidentBlocks is int m ? Math.Clamp(m, 0, numLayers) : numLayers;
         var blocks = new List<BlockGpuWeights>(cap);
         bool hitLimit = false;
@@ -231,7 +246,8 @@ public sealed class QwenImageGpuWeights : IDisposable
                 blocks.RemoveAt(blocks.Count - 1);
             }
         }
-        Blocks = blocks.ToArray();
+        _blocks = blocks.ToArray();
+        ResidentBlockCount = _blocks.Length;
 
         GC.Collect();
     }
@@ -240,7 +256,15 @@ public sealed class QwenImageGpuWeights : IDisposable
     /// and other runtime allocations.</summary>
     private const int HeadroomBlocks = 2;
 
-    public int ResidentBlockCount => Blocks.Length;
+    private static IEnumerable<(string Name, int Rows, int Cols)> Matrices(QwenImageFile file, int numLayers, int d) =>
+        from block in Enumerable.Range(0, numLayers)
+        from m in new (string Name, int Rows, int Cols)[]
+        {
+            ("img_mod.1", 6 * d, d), ("txt_mod.1", 6 * d, d), ("attn.to_q", d, d), ("attn.to_k", d, d), ("attn.to_v", d, d), ("attn.add_q_proj", d, d), ("attn.add_k_proj", d, d),
+            ("attn.add_v_proj", d, d), ("attn.to_out.0", d, d), ("attn.to_add_out", d, d), ("img_mlp.net.0.proj", 4 * d, d), ("img_mlp.net.2", d, 4 * d), ("txt_mlp.net.0.proj", 4 * d, d),
+            ("txt_mlp.net.2", d, 4 * d),
+        }
+        select (file.Resolve($"transformer_blocks.{block}.{m.Name}.weight"), m.Rows, m.Cols);
 
     /// <summary>Number of 3072-wide slices the image-stream MLP hidden dimension (4 x hidden) is split into.</summary>
     internal const int MlpChunkCount = 4;
@@ -249,61 +273,40 @@ public sealed class QwenImageGpuWeights : IDisposable
     private static readonly bool ChunkedMlpEnabled = Environment.GetEnvironmentVariable("STINGRAY_QWEN_MLP_CHUNKS") != "0";
 
     /// <summary>
-    /// Uploads one image-stream MLP as <see cref="MlpChunkCount"/> up-projection row slices (contiguous in the GGUF) and
-    /// <see cref="MlpChunkCount"/> down-projection K slices (re-gathered per row, because a K slice is not contiguous), all as raw
-    /// block-quantized tensors. Returns false, uploading nothing, when the weights are not raw K-quants of the expected shape
-    /// (the caller then takes the ordinary single-tensor path).
+    /// A GGUF matrix of <see cref="MlpChunkCount"/> d x d squares, below each other or side by side (<paramref name="across"/>), as one tensor for each square. Null, with nothing
+    /// uploaded, for a matrix that is stored in another way. (At half precision the squares gain nothing: Mage-Flow, 8.4 s on a Radeon 5700G against 8.2 s whole, 2026-12-24.)
     /// </summary>
-    private static unsafe bool TryUploadMlpChunks(IComputeBackend backend, RawWeightSource? raw, string upName, string downName,
-        float[]? upBias, int d, int ffDim, out CoreTensor[]? upChunks, out CoreTensor?[]? upBiasChunks, out CoreTensor[]? downChunks)
+    private static unsafe CoreTensor[]? UploadSquares(IComputeBackend backend, QwenImageFile file, string name, int d, bool across)
     {
-        upChunks = null; upBiasChunks = null; downChunks = null;
-        if (raw is null || !backend.SupportsQuantizedSgemm || ffDim != MlpChunkCount * d || d % 256 != 0) return false;
-        if (!raw(upName, out nint upData, out long upLen, out DType upType, out int upRows, out int upCols)
-            || !raw(downName, out nint downData, out long downLen, out DType downType, out int downRows, out int downCols))
-            return false;
-        if (!QuantizedGpuUpload.IsSupported(upType) || !QuantizedGpuUpload.IsSupported(downType)) return false;
-        if (upRows != ffDim || upCols != d || downRows != d || downCols != ffDim) return false;
-
-        long upRowBytes = DTypeInfo.ByteSize(d, upType);
-        long downRowBytes = DTypeInfo.ByteSize(ffDim, downType);
-        long downChunkRowBytes = DTypeInfo.ByteSize(d, downType);
-        if (upLen != upRowBytes * ffDim || downLen != downRowBytes * d) return false;
-
-        var ups = new List<CoreTensor>(MlpChunkCount);
-        var biases = new List<CoreTensor?>(MlpChunkCount);
-        var downs = new List<CoreTensor>(MlpChunkCount);
+        int cols = across ? MlpChunkCount * d : d, rows = across ? d : MlpChunkCount * d;
+        if (!backend.SupportsQuantizedSgemm || d % 256 != 0 || !file.TryGetRaw(name, out nint data, out long bytes, out DType type, out int storedRows, out int storedCols)
+            || !QuantizedGpuUpload.IsSupported(type) || (storedRows, storedCols) != (rows, cols) || bytes != rows * DTypeInfo.ByteSize(cols, type))
+            return null;
+        byte* from = (byte*)data;
+        long rowBytes = DTypeInfo.ByteSize(cols, type);
+        int partBytes = checked((int)DTypeInfo.ByteSize(d, type));
+        var squares = new List<CoreTensor>(MlpChunkCount);
         try
         {
-            for (int c = 0; c < MlpChunkCount; c++)
+            for (int square = 0; square < MlpChunkCount; square++)
             {
-                // Up projection rows [c*d, (c+1)*d) are one contiguous byte range.
-                ups.Add(backend.UploadRaw(
-                    new ReadOnlySpan<byte>((byte*)upData + c * d * upRowBytes, checked((int)(d * upRowBytes))),
-                    TensorShape.D2(d, d), upType));
-                biases.Add(upBias is null ? null : backend.Upload(upBias.AsSpan(c * d, d), TensorShape.D1(d), exact: true));
-
-                // Down projection columns [c*d, (c+1)*d) of every row: gather that block range row by row.
-                var tmp = new byte[checked((int)(d * downChunkRowBytes))];
-                for (int r = 0; r < d; r++)
-                    new ReadOnlySpan<byte>((byte*)downData + r * downRowBytes + c * downChunkRowBytes, (int)downChunkRowBytes)
-                        .CopyTo(tmp.AsSpan((int)(r * downChunkRowBytes), (int)downChunkRowBytes));
-                downs.Add(backend.UploadRaw(tmp, TensorShape.D2(d, d), downType));
+                if (!across)
+                {
+                    squares.Add(backend.UploadRaw(new ReadOnlySpan<byte>(from + square * d * rowBytes, checked((int)(d * rowBytes))), TensorShape.D2(d, d), type));
+                    continue;
+                }
+                var part = new byte[d * partBytes];
+                for (int row = 0; row < d; row++) new ReadOnlySpan<byte>(from + row * rowBytes + square * partBytes, partBytes).CopyTo(part.AsSpan(row * partBytes));
+                squares.Add(backend.UploadRaw(part, TensorShape.D2(d, d), type));
             }
         }
         catch
         {
-            foreach (var t in ups) backend.Free(t);
-            foreach (var t in biases) if (t is not null) backend.Free(t);
-            foreach (var t in downs) backend.Free(t);
+            foreach (var t in squares) backend.Free(t);
             throw;
         }
-        MappedPages.Release((void*)upData, upLen);
-        MappedPages.Release((void*)downData, downLen);
-        upChunks = ups.ToArray();
-        upBiasChunks = biases.ToArray();
-        downChunks = downs.ToArray();
-        return true;
+        MappedPages.Release((void*)data, bytes);
+        return [.. squares];
     }
 
     public void Dispose()
@@ -311,8 +314,8 @@ public sealed class QwenImageGpuWeights : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        for (int i = 0; i < Blocks.Length; i++)
-            Blocks[i]?.Dispose();
+        _arriving?.Dispose();
+        foreach (var block in _blocks) block.Dispose();
 
         _backend.Free(FinalNormLinearWeight);
         if (FinalNormLinearBias is { } fb) _backend.Free(fb);
