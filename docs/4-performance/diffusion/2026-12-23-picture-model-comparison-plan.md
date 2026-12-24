@@ -62,8 +62,8 @@ The main README gets the best single picture and a link, nothing more.
 
 ## OpenTail Approved (owner, 2026-12-23)
 
-**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5. They stay supported; nothing is deleted without the owner's yes.
-FLUX.1-dev and RealVisXL can still join. What follows from it:
+**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and RealVisXL 5.0 (owner, 2026-12-24). They stay supported; nothing is deleted without the owner's yes.
+FLUX.1-dev can still join. What follows from it:
 
 - [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure").** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
 - [x] A2. SD 3.5 Medium in the chat server (2026-12-23): drawn live through `POST /v1/images/generations` on the chip, the same picture as `stingray image`, byte for byte.
