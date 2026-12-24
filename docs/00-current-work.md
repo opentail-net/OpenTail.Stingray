@@ -411,6 +411,7 @@ Ported families stay not admitted and not advertised until a real checkpoint and
 
 Each port's open boxes live in its parent. They are not copied here:
 
+0. **Pictures and music, first in line (owner, 2026-12-24)**: Mage-Flow Turbo, MiniMax-H3-Image, MOSS-Image, then Ideogram 4.6, SeedVR2, YuE2 and ACE-Music: [plan](2-coverage/2026-12-24-comfyui-models-plan.md).
 1. **GLM-5.x**: parent is the [programme plan](2-coverage/2026-11-07-coverage-completion-programme-plan.md), Phase 2B.
 2. **DeepSeek V4**: parent is the programme plan, Phase 3.
 3. **DiffusionGemma**: parent is its [port plan](2-coverage/2026-10-03-diffusiongemma-port-plan.md), the Level 4 box.
