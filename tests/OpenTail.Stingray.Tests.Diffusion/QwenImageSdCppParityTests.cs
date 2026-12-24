@@ -8,6 +8,8 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 /// Fixture (<c>TestData/QwenImageSdCppGolden</c>): the reference's own initial noise [16, 32, 32], its Qwen2.5-VL
 /// conditioning for "a red apple on a wooden table" [12, 3584], and its latent after ONE Euler step at cfg 1
 /// (sigma 1 -> 0, so velocity = noise - latent), real <c>qwen-image-Q3_K_S.gguf</c>, 256², seed 42.
+/// Checked on 2026-12-24: the same command gives the same noise and latent, byte for byte. The conditioning stored until then was not the reference's own
+/// (cosine 0.9979 to it); now it is.
 /// </summary>
 /// <remarks>
 /// Noise floor: sd.cpp's own CPU and Vulkan backends differ by cosine 0.9984 (relative L2 6.6%) on this step.
