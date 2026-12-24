@@ -42,20 +42,7 @@ public static class QwenImageRoPE
         int headDim = 128,
         float theta = 10000.0f)
     {
-        // Axes dimensions: 16 (t), 56 (h), 56 (w)
-        int dimT = 16;
-        int dimH = 56;
-        int dimW = 56;
-
-        int imgLen = imgH * imgW;
-        int totalLen = txtLen + imgLen;
-
-        var cos = new float[totalLen * headDim];
-        var sin = new float[totalLen * headDim];
-
-        var invFreqT = InterleavedRoPE.ComputeInvFreqs(dimT, theta);
-        var invFreqH = InterleavedRoPE.ComputeInvFreqs(dimH, theta);
-        var invFreqW = InterleavedRoPE.ComputeInvFreqs(dimW, theta);
+        var table = new Table(txtLen + imgH * imgW, headDim, theta);
 
         // Real `txt_id_start = max(h_len, w_len) / 2` (integer division) -- NOT 0.
         int txtIdStart = Math.Max(imgH, imgW) / 2;
@@ -67,10 +54,7 @@ public static class QwenImageRoPE
         for (int i = 0; i < txtLen; i++)
         {
             int pos = txtIdStart + i;
-            int off = i * headDim;
-            InterleavedRoPE.FillAxisFreqs(cos.AsSpan(off, dimT), sin.AsSpan(off, dimT), pos, invFreqT);
-            InterleavedRoPE.FillAxisFreqs(cos.AsSpan(off + dimT, dimH), sin.AsSpan(off + dimT, dimH), pos, invFreqH);
-            InterleavedRoPE.FillAxisFreqs(cos.AsSpan(off + dimT + dimH, dimW), sin.AsSpan(off + dimT + dimH, dimW), pos, invFreqW);
+            table.Fill(i, pos, pos, pos);
         }
 
         // 2. Image tokens: real scheme -- `scale_rope=true` in the real `gen_vid_ids` call means
@@ -84,19 +68,49 @@ public static class QwenImageRoPE
             for (int col = 0; col < imgW; col++)
             {
                 int tokenIdx = txtLen + row * imgW + col;
-                int baseOff = tokenIdx * headDim;
-
-                int tPos = 0;
-                int hPos = hOffset + row;
-                int wPos = wOffset + col;
-
-                InterleavedRoPE.FillAxisFreqs(cos.AsSpan(baseOff, dimT), sin.AsSpan(baseOff, dimT), tPos, invFreqT);
-                InterleavedRoPE.FillAxisFreqs(cos.AsSpan(baseOff + dimT, dimH), sin.AsSpan(baseOff + dimT, dimH), hPos, invFreqH);
-                InterleavedRoPE.FillAxisFreqs(cos.AsSpan(baseOff + dimT + dimH, dimW), sin.AsSpan(baseOff + dimT + dimH, dimW), wPos, invFreqW);
+                table.Fill(tokenIdx, 0, hOffset + row, wOffset + col);
             }
         }
 
-        return (cos, sin);
+        return (table.Cos, table.Sin);
+    }
+
+    /// <summary>
+    /// Mage-Flow's positions: prompt tokens are not turned at all, and each picture is centred on its own, with its number on the first axis: 0 for the one being
+    /// drawn, 1 and up for given ones. For an odd size the centre lies one cell further than Qwen-Image's.
+    /// Reference: ComfyUI ldm/mage_flow/model.py (process_img) and stable-diffusion.cpp rope.hpp (gen_mage_flow_pe).
+    /// </summary>
+    internal static (float[] cos, float[] sin) ComputeMageFlow(int txtLen, IReadOnlyList<(int H, int W)> pictures)
+    {
+        var table = new Table(txtLen + pictures.Sum(p => p.H * p.W), headDim: 128, theta: 10000f);
+        int token = 0;
+        for (; token < txtLen; token++) table.Fill(token, 0, 0, 0);
+        for (int n = 0; n < pictures.Count; n++)
+        {
+            var (h, w) = pictures[n];
+            for (int row = 0; row < h; row++)
+                for (int col = 0; col < w; col++) table.Fill(token++, n, row - (h - h / 2), col - (w - w / 2));
+        }
+        return (table.Cos, table.Sin);
+    }
+
+    /// <summary>The cosines and sines for each token, over three axes that take 16, 56 and 56 of a head's 128 numbers.</summary>
+    private sealed class Table(int tokens, int headDim, float theta)
+    {
+        private const int DimT = 16, DimH = 56, DimW = 56;
+
+        private readonly float[] _t = InterleavedRoPE.ComputeInvFreqs(DimT, theta), _h = InterleavedRoPE.ComputeInvFreqs(DimH, theta), _w = InterleavedRoPE.ComputeInvFreqs(DimW, theta);
+
+        public float[] Cos { get; } = new float[tokens * headDim];
+        public float[] Sin { get; } = new float[tokens * headDim];
+
+        public void Fill(int token, int t, int row, int col)
+        {
+            Span<float> cos = Cos.AsSpan(token * headDim, headDim), sin = Sin.AsSpan(token * headDim, headDim);
+            InterleavedRoPE.FillAxisFreqs(cos[..DimT], sin[..DimT], t, _t);
+            InterleavedRoPE.FillAxisFreqs(cos.Slice(DimT, DimH), sin.Slice(DimT, DimH), row, _h);
+            InterleavedRoPE.FillAxisFreqs(cos.Slice(DimT + DimH, DimW), sin.Slice(DimT + DimH, DimW), col, _w);
+        }
     }
 
     /// <summary>

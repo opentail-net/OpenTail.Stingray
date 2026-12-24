@@ -17,13 +17,15 @@ public sealed class Krea2Model : IDisposable
     private readonly QuantizedWeightCache _linear;
     private readonly IWeightLoader _weights;
     private readonly IComputeBackend? _device;
+    private readonly LowRankPairs? _addOns;
     private Krea2GpuBlocks? _gpuBlocks;
 
     /// <summary>Sees the hidden states [tokens, hidden] after each block on the processor, to compare with a reference.</summary>
     public Action<int, float[]>? BlockOutput { get; set; }
 
     /// <param name="device">Runs the blocks of every step there when their weights fit.</param>
-    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null, IComputeBackend? device = null)
+    /// <param name="loras">Add-ons, whose files are read until this object is disposed.</param>
+    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
     {
         _p = parameters ?? Krea2Params.FromWeights(weights);
         _p.Validate();
@@ -32,7 +34,36 @@ public sealed class Krea2Model : IDisposable
         _reader = new CachedWeightReader(weights, "");
         // Budget 0: no unpacked or repacked copy of any matrix is kept.
         _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
+        if (loras is [_, ..]) _addOns = new LowRankPairs(loras, Layers(_p));
     }
+
+    /// <summary>The layers that an add-on may change, by their names in the model's file and in Diffusers.</summary>
+    internal static IEnumerable<LoraLayer> Layers(Krea2Params p)
+    {
+        int d = p.HiddenSize, text = p.TextDim, cell = p.LatentChannels * Krea2Params.PatchSize * Krea2Params.PatchSize;
+        yield return new("first", "img_in", d, cell);
+        yield return new("tmlp.0", "time_embed.linear_1", d, p.TimeSinusoidDim);
+        yield return new("tmlp.2", "time_embed.linear_2", d, d);
+        yield return new("tproj.1", "time_mod_proj", 6 * d, d);
+        yield return new("txtmlp.1", "txt_in.linear_1", d, text);
+        yield return new("txtmlp.3", "txt_in.linear_2", d, d);
+        yield return new(Projector, "text_fusion.projector", 1, p.TextLayers);
+        yield return new("last.linear", "final_layer.linear", cell, d);
+        foreach (string part in new[] { "layerwise_blocks", "refiner_blocks" })
+            for (int i = 0; i < 2; i++)
+                foreach (var layer in Block($"txtfusion.{part}.{i}.", $"text_fusion.{part}.{i}.", text, p.TextKvHeads * p.TextHeadDim, p.TextMlpHidden)) yield return layer;
+        for (int i = 0; i < p.NumLayers; i++)
+            foreach (var layer in Block($"blocks.{i}.", $"transformer_blocks.{i}.", d, p.NumKvHeads * p.HeadDim, p.MlpHidden)) yield return layer;
+
+        static LoraLayer[] Block(string ours, string theirs, int dim, int kv, int mlp) =>
+        [
+            new(ours + "attn.wq", theirs + "attn.to_q", dim, dim), new(ours + "attn.wk", theirs + "attn.to_k", kv, dim), new(ours + "attn.wv", theirs + "attn.to_v", kv, dim),
+            new(ours + "attn.gate", theirs + "attn.to_gate", dim, dim), new(ours + "attn.wo", theirs + "attn.to_out.0", dim, dim),
+            new(ours + "mlp.gate", theirs + "ff.gate", mlp, dim), new(ours + "mlp.up", theirs + "ff.up", mlp, dim), new(ours + "mlp.down", theirs + "ff.down", dim, mlp),
+        ];
+    }
+
+    private const string Projector = "txtfusion.projector";
 
     public Krea2Params Params => _p;
     public bool RunsOnDevice => _device is not null;
@@ -63,7 +94,7 @@ public sealed class Krea2Model : IDisposable
 
         if (_device is not null)
         {
-            _gpuBlocks ??= new Krea2GpuBlocks(_device, _weights, _p);
+            _gpuBlocks ??= new Krea2GpuBlocks(_device, _weights, _p, _addOns);
             _gpuBlocks.Run(x, nText, h, w, layer => BlockModulation(layer, shared));
         }
         else
@@ -133,7 +164,12 @@ public sealed class Krea2Model : IDisposable
         for (int i = 0; i < 2; i++)
             FusionBlock($"txtfusion.layerwise_blocks.{i}.", x, tokens * layers, row => (row - row % layers, row - row % layers + layers));
 
-        var weight = _reader.Get("txtfusion.projector.weight");
+        var weight = _reader.Get(Projector + ".weight");
+        if (_addOns?.Read(Projector) is { } change)
+        {
+            weight = (float[])weight.Clone();
+            for (int r = 0; r < change.Rank; r++) TensorPrimitives.MultiplyAdd(change.Down.AsSpan(r * layers, layers), change.Up[r], weight, weight);
+        }
         var joined = new float[tokens * dim];
         DiffusionParallel.For(0, tokens, t =>
         {
@@ -156,9 +192,9 @@ public sealed class Krea2Model : IDisposable
     private float[] Attention(string prefix, float[] x, int rows, int dim, int heads, int kvHeads, int headDim,
         (float[] Cos, float[] Sin)? rope, Func<int, (int From, int To)>? range = null)
     {
-        var q = Linear(prefix + "wq.weight", x, rows, dim, heads * headDim);
-        var k = Linear(prefix + "wk.weight", x, rows, dim, kvHeads * headDim);
-        var v = Linear(prefix + "wv.weight", x, rows, dim, kvHeads * headDim);
+        var q = Linear(prefix + "wq", x, rows, dim, heads * headDim);
+        var k = Linear(prefix + "wk", x, rows, dim, kvHeads * headDim);
+        var v = Linear(prefix + "wv", x, rows, dim, kvHeads * headDim);
         DiffusionOps.RmsNorm(q, Scale(prefix + "qknorm.qnorm.scale"), headDim, _p.Eps);
         DiffusionOps.RmsNorm(k, Scale(prefix + "qknorm.knorm.scale"), headDim, _p.Eps);
         if (rope is var (cos, sin))
@@ -170,24 +206,24 @@ public sealed class Krea2Model : IDisposable
         var output = new float[rows * dim];
         PackedAttention.Run(q, k, v, output, rows, rows, heads, headDim, kvHeads, parallel: DiffusionParallel.Options(), range: range);
 
-        var gate = Linear(prefix + "gate.weight", x, rows, dim, dim);
+        var gate = Linear(prefix + "gate", x, rows, dim, dim);
         DiffusionParallel.For(0, rows, row =>
         {
             var g = gate.AsSpan(row * dim, dim);
             TensorPrimitives.Sigmoid(g, g);
             TensorPrimitives.Multiply(output.AsSpan(row * dim, dim), g, output.AsSpan(row * dim, dim));
         });
-        return Linear(prefix + "wo.weight", output, rows, dim, dim);
+        return Linear(prefix + "wo", output, rows, dim, dim);
     }
 
     private float[] Mlp(string prefix, float[] x, int rows, int dim, int hidden)
     {
-        var gate = Linear(prefix + "gate.weight", x, rows, dim, hidden);
-        var up = Linear(prefix + "up.weight", x, rows, dim, hidden);
+        var gate = Linear(prefix + "gate", x, rows, dim, hidden);
+        var up = Linear(prefix + "up", x, rows, dim, hidden);
         DiffusionOps.SiluInPlace(gate);
         DiffusionParallel.For(0, rows, row =>
             TensorPrimitives.Multiply(up.AsSpan(row * hidden, hidden), gate.AsSpan(row * hidden, hidden), up.AsSpan(row * hidden, hidden)));
-        return Linear(prefix + "down.weight", up, rows, hidden, dim);
+        return Linear(prefix + "down", up, rows, hidden, dim);
     }
 
     /// <summary>Sinusoid (cosines first) of 1000 t through the two time layers.</summary>
@@ -251,16 +287,22 @@ public sealed class Krea2Model : IDisposable
         return DiffusionOps.PixelShuffle(planes, 1, width, h / patch, w / patch, patch);
     }
 
-    // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
-    private float[] Linear(string name, float[] x, int n, int inDim, int outDim) =>
-        _linear.Linear(name, x, default, n, inDim, outDim, allowQ8: false);
+    private float[] Linear(string layer, float[] x, int n, int inDim, int outDim) => Product(layer, x, default, n, inDim, outDim);
 
-    private float[] Affine(string prefix, float[] x, int n, int inDim, int outDim) =>
-        _linear.Linear(prefix + ".weight", x, _reader.Get(prefix + ".bias"), n, inDim, outDim, allowQ8: false);
+    private float[] Affine(string layer, float[] x, int n, int inDim, int outDim) => Product(layer, x, _reader.Get(layer + ".bias"), n, inDim, outDim);
+
+    private float[] Product(string layer, float[] x, ReadOnlySpan<float> bias, int n, int inDim, int outDim)
+    {
+        // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
+        var y = _linear.Linear(layer + ".weight", x, bias, n, inDim, outDim, allowQ8: false);
+        _addOns?.AddTo(y, layer, x, n);
+        return y;
+    }
 
     public void Dispose()
     {
         _gpuBlocks?.Dispose();
+        _addOns?.Dispose();
         _linear.Dispose();
         _reader.Clear();
     }

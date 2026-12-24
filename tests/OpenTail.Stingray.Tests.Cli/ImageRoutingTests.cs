@@ -25,4 +25,11 @@ public sealed class ImageRoutingTests
     [InlineData("flux1-schnell-q4_k.gguf", false)]
     [InlineData("Krea-2-Turbo-Q4_K_M.gguf", false)]
     public void Flux3_IsToldFromItsNeighbours(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsFlux3("F:/models/diffusion/flux3-klein/" + file));
+
+    [Theory]
+    [InlineData("mage_flow_turbo_bf16.safetensors", true)]
+    [InlineData("Mage-Flow-Edit-Turbo.safetensors", true)]
+    [InlineData("qwen-image-Q3_K_S.gguf", false)]   // "image" holds "mage"
+    [InlineData("image_flow.safetensors", false)]
+    public void MageFlow_IsToldByItsName(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsMageFlow("F:/models/mage-flow/" + file));
 }

@@ -86,7 +86,7 @@ public sealed class QwenImageGpuParityTests : HeavyTestBase
             string msg = $"[QwenImageParity] {h}x{w}: GPU {swGpu.Elapsed.TotalSeconds:F2} s, CPU {swCpu.Elapsed.TotalSeconds:F2} s, cosine {cosSim:F6}";
             _output.WriteLine(msg);
             Console.WriteLine(msg);
-            Assert.True(cosSim > 0.99, $"{h}x{w}: expected cosine similarity > 0.99, got {cosSim:F6}");
+            Assert.True(cosSim > 0.9999, $"{h}x{w}: cosine {cosSim:F6}"); // 0.9966 until 2026-12-24: the chip left out biases and the processor rounded inputs to 8 bits
         }
     }
 }

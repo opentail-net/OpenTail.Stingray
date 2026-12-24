@@ -483,6 +483,7 @@ What counts, written down before the first picture: **the era** (flat painted co
 - [x] T2g. One command that checks every model: `scripts/check-images.ps1` draws the 16 commands of the download guide at half their size and compares them with stored pictures
   (`docs/diffusion-samples/check`). First full run against them on 2026-12-24, `a36fa870`, integrated GPU: all 16 the same to 32 to 46 dB, 13 minutes, peaks from 2.8 GB (Realistic Vision) to
   12.5 GB (SDXL base). It does not cover the server, the processor (`-Backend cpu` does that by hand), or the sizes people use.
+- [ ] Q0. **Inputs rounded to 8 bits on the processor.** Products of a GGUF matrix with few rows, among them the time modulation, still round their inputs in FLUX.1, Z-Image, Wan, HunyuanVideo, LTX-Video and Stable Audio (`QuantizedWeightCache.Linear` without `allowQ8: false`). In the first Qwen-Image that moved a step's result by 9% (2026-12-24, fixed there). For each: one pass on the processor against the chip, with and without, and what it costs in time.
 - [ ] Q1. Better pictures from the models off the list (owner, 2026-12-24):
   - [x] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base too, since the owner said yes on 2026-12-24 (`SdxlPipeline.DefaultGuidance`).
   - [x] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's

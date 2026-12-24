@@ -40,7 +40,7 @@ Option names that apply to only some models are marked in `stingray image --help
 | You want to | Options |
 |---|---|
 | Change a picture with words | `-i start.png -p "make the boat blue"` with Qwen-Image 2.1 Turbo (recommended) or FLUX.2 Klein |
-| Add a style, or draw in fewer steps | `--lora style.safetensors` with Stable Diffusion 1.5 or SDXL: see below |
+| Add a style, or draw in fewer steps | `--lora style.safetensors` with Stable Diffusion 1.5, SDXL or Krea-2: see below |
 | Change only a part of a picture | `-i start.png --mask mask.png` with Stable Diffusion 1.5 or SDXL: see below |
 | Follow the outlines of a picture | `--control-net <ControlNet> --control-image photo.jpg --canny` with Stable Diffusion 1.5: see below |
 | Draw a picture over again | `-i start.png --strength 0.6` with Stable Diffusion 1.5 or SDXL (image-to-image) |
@@ -59,7 +59,7 @@ again, lightly, at a larger size, and the faces come out right. It does little f
 - `--second-pass-strength` says how much is drawn anew: at the usual 0.25 (0.2 for Lightning models) the scene stays as it was, from about 0.5 things move.
 - Stable Diffusion 1.5 takes it too, but only when asked: it gains less, and a whole run takes minutes.
 
-**Add-ons (LoRA).** `--lora` adds a small file that was trained for a style, a subject or fewer steps, for the same model family: Stable Diffusion 1.5 or SDXL. Its strength
+**Add-ons (LoRA).** `--lora` adds a small file that was trained for a style, a subject or fewer steps, for the same model family: Stable Diffusion 1.5, SDXL or Krea-2. Its strength
 may follow after a colon (`style.safetensors:0.8`), and the option can be given more than once. Only plain LoRA files work; other kinds, and files for another family, are
 refused. The [LCM add-on](download-diffusion-models.md#extras) draws a Stable Diffusion 1.5 picture in 4 steps: 512x512 in 12 s in place of 56 (integrated graphics). Realistic
 Vision takes it too, looks better, and is as quick; with `--steps 8 --cfg-scale 1.5` it takes 26 s and gains contrast. The usual 20 steps still give the finest detail

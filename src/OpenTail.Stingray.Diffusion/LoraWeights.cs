@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using OpenTail.Stingray.Core;
 
 namespace OpenTail.Stingray.Diffusion;
@@ -21,13 +20,10 @@ public sealed record LoraFile(string Path, float Strength = 1f)
 /// is kept twice. An add-on holds, for some of the matrices and convolutions, two thin matrices whose product is added. Three ways of naming them are known: after the
 /// checkpoint's own names (Kohya for SDXL), after those of Diffusers in the same form (Kohya for SD 1.5), and those of Diffusers with dots.
 /// </summary>
-public sealed partial class LoraWeights : IWeightLoader
+public sealed class LoraWeights : IWeightLoader
 {
     /// <summary>One pair. It changes <see cref="Rows"/> rows of the weight from <see cref="FirstRow"/> on.</summary>
-    private sealed record Pair(SafetensorsLoader File, string Down, string Up, float Scale, int Rank, int FirstRow, int Rows);
-
-    private static readonly (string Down, string Up)[] Endings =
-        [(".lora_down.weight", ".lora_up.weight"), (".lora_A.weight", ".lora_B.weight"), ("_lora.down.weight", "_lora.up.weight"), (".lora.down.weight", ".lora.up.weight")];
+    private sealed record Pair(LoraPart Part, int FirstRow, int Rows);
 
     private readonly SafetensorsLoader _checkpoint;
     private readonly List<SafetensorsLoader> _files = [];
@@ -67,54 +63,24 @@ public sealed partial class LoraWeights : IWeightLoader
 
     private void Add(LoraFile lora, Dictionary<string, (string Weight, int Part)> places)
     {
-        string name = Path.GetFileName(lora.Path);
-        if (!File.Exists(lora.Path)) throw new FileNotFoundException($"LoRA not found: {lora.Path}", lora.Path);
-        var file = SafetensorsLoader.Open(lora.Path);
+        var parts = LoraPart.Open(lora, out var file);
         _files.Add(file);
-        if (file.TensorNames.FirstOrDefault(OtherKind().IsMatch) is { } other)
-            throw new NotSupportedException($"{name} is a kind of add-on that is not supported (it has {other}). Only plain LoRA is.");
-
-        int parts = 0, used = 0;
-        foreach (string down in file.TensorNames)
+        int used = 0;
+        foreach (var part in parts)
         {
-            var (downEnd, upEnd) = Endings.FirstOrDefault(e => down.EndsWith(e.Down, StringComparison.Ordinal));
-            if (downEnd is null) continue;
-            parts++;
-            string layer = down[..^downEnd.Length], up = layer + upEnd;
-            if (!file.Contains(up)) throw new InvalidDataException($"{name} is damaged: it has {down} but not {up}.");
-            if (!places.TryGetValue(Plain(layer), out var place)) continue;
-
-            int[] a = file.GetShape(down), b = file.GetShape(up), whole = _checkpoint.GetShape(place.Weight);
-            int rank = a[0], rows = b[0], firstRow = place.Part < 0 ? 0 : place.Part * rows;
-            long size = whole.Aggregate(1L, (product, side) => product * side), wanted = (long)rows * Size(a) / rank * (place.Part < 0 ? 1 : 3);
-            if (Size(b) != (long)rows * rank || size != wanted)
-                throw new InvalidDataException($"{name} was made for another model: its {layer} does not fit {place.Weight} [{string.Join(", ", whole)}].");
-            string alpha = layer + ".alpha";
-            float scale = lora.Strength * (file.Contains(alpha) ? file.ReadF32(alpha)[0] / rank : 1f);
+            if (!places.TryGetValue(part.PlainName, out var place)) continue;
+            int[] a = file.GetShape(part.Down), b = file.GetShape(part.Up), whole = _checkpoint.GetShape(place.Weight);
+            int rows = b[0], firstRow = place.Part < 0 ? 0 : place.Part * rows;
+            long size = whole.Aggregate(1L, (product, side) => product * side), wanted = (long)rows * Size(a) / part.Rank * (place.Part < 0 ? 1 : 3);
+            if (Size(b) != (long)rows * part.Rank || size != wanted)
+                throw new InvalidDataException($"{Path.GetFileName(lora.Path)} was made for another model: its {part.Layer} does not fit {place.Weight} [{string.Join(", ", whole)}].");
             if (!_pairs.TryGetValue(place.Weight, out var pairs)) _pairs[place.Weight] = pairs = [];
-            pairs.Add(new(file, down, up, scale, rank, firstRow, rows));
+            pairs.Add(new(part, firstRow, rows));
             used++;
         }
-        if (parts == 0) throw new InvalidDataException($"{name} is not a LoRA: it has no lora_down or lora_A weights.");
-        if (used == 0) throw new InvalidDataException($"{name} was made for another model: none of its {parts} parts has a place in this one.");
-        if (used < parts) throw new InvalidDataException($"{name} does not fit this model: only {used} of its {parts} parts have a place in it.");
+        LoraPart.RequireAll(lora, used, parts.Count);
 
         static long Size(int[] shape) => shape.Aggregate(1L, (product, side) => product * side);
-    }
-
-    /// <summary>LoHa, LoKr, OFT, DoRA and the three-part form for convolutions.</summary>
-    [GeneratedRegex(@"\.(hada_|lokr_|oft_|dora_scale|lora_mid|lora_magnitude_vector)")]
-    private static partial Regex OtherKind();
-
-    /// <summary>A layer's name in an add-on in the one form that <see cref="Places"/> uses.</summary>
-    private static string Plain(string layer)
-    {
-        foreach (var (start, plain) in ((string, string)[])[("lora_", ""), ("base_model.model.", "unet_"), ("model.diffusion_model.", "unet_"), ("diffusion_model.", "unet_"),
-                     ("text_encoder_2.", "te2_"), ("text_encoder.", "te_"), ("unet.", "unet_")])
-            if (layer.StartsWith(start, StringComparison.Ordinal)) { layer = plain + layer[start.Length..]; break; }
-        if (layer.Contains(".processor.", StringComparison.Ordinal)) // The oldest form of Diffusers.
-            layer = layer.Replace(".processor.", ".", StringComparison.Ordinal) + (layer.EndsWith("to_out", StringComparison.Ordinal) ? "_0" : "");
-        return layer.Replace('.', '_');
     }
 
     /// <summary>Every name an add-on may use for a weight of the checkpoint. OpenCLIP keeps query, key and value in one matrix: there it is one of three parts.</summary>
@@ -201,13 +167,14 @@ public sealed partial class LoraWeights : IWeightLoader
         if (!_pairs.TryGetValue(name, out var pairs)) return weight;
         foreach (var pair in pairs)
         {
-            float[] down = pair.File.ReadF32(pair.Down), up = pair.File.ReadF32(pair.Up);
-            int columns = down.Length / pair.Rank;
+            var part = pair.Part;
+            float[] down = part.File.ReadF32(part.Down), up = part.File.ReadF32(part.Up);
+            int columns = down.Length / part.Rank;
             Parallel.For(0, pair.Rows, row =>
             {
                 var target = weight.AsSpan((pair.FirstRow + row) * columns, columns);
-                for (int r = 0; r < pair.Rank; r++)
-                    TensorPrimitives.MultiplyAdd(down.AsSpan(r * columns, columns), pair.Scale * up[row * pair.Rank + r], target, target);
+                for (int r = 0; r < part.Rank; r++)
+                    TensorPrimitives.MultiplyAdd(down.AsSpan(r * columns, columns), part.Scale * up[row * part.Rank + r], target, target);
             });
         }
         return weight;

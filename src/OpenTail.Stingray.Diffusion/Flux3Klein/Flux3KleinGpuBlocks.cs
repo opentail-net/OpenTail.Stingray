@@ -11,33 +11,20 @@ namespace OpenTail.Stingray.Diffusion.Flux3Klein;
 /// </summary>
 internal sealed class Flux3KleinGpuBlocks : IDisposable
 {
-    /// <summary>A low-rank pair on the device: Down [Rank, in] and Up [out, Rank]; the change is Up (Down x).</summary>
-    private sealed record LowRank(CoreTensor Down, CoreTensor Up);
-
     /// <summary>
     /// One block's weights: the attention and MLP matrices as the file stores them, the two head norm scales as they are, and for each
     /// matrix the add-on's pair when the add-on has one.
     /// </summary>
     private sealed record BlockWeights(CoreTensor Q, CoreTensor K, CoreTensor V, CoreTensor Out, CoreTensor In, CoreTensor Down, CoreTensor NormQ, CoreTensor NormK)
     {
-        public LowRank? QLr { get; init; }
-        public LowRank? KLr { get; init; }
-        public LowRank? VLr { get; init; }
-        public LowRank? OutLr { get; init; }
-        public LowRank? InLr { get; init; }
-        public LowRank? DownLr { get; init; }
+        public DeviceLowRank? QLr { get; init; }
+        public DeviceLowRank? KLr { get; init; }
+        public DeviceLowRank? VLr { get; init; }
+        public DeviceLowRank? OutLr { get; init; }
+        public DeviceLowRank? InLr { get; init; }
+        public DeviceLowRank? DownLr { get; init; }
 
-        public CoreTensor[] Tensors => [Q, K, V, Out, In, Down, NormQ, NormK, .. Pairs()];
-
-        private IEnumerable<CoreTensor> Pairs()
-        {
-            foreach (var pair in new[] { QLr, KLr, VLr, OutLr, InLr, DownLr })
-                if (pair is not null)
-                {
-                    yield return pair.Down;
-                    yield return pair.Up;
-                }
-        }
+        public CoreTensor[] Tensors => [Q, K, V, Out, In, Down, NormQ, NormK, .. DeviceLowRank.Tensors(QLr, KLr, VLr, OutLr, InLr, DownLr)];
     }
 
     /// <summary>The working buffers, for one number of joined rows. The add-on's four are made only with an add-on.</summary>
@@ -202,13 +189,8 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
     /// </summary>
     /// <param name="dst">The packed product's output, [rows, outDim] (its buffer is at least that long).</param>
     /// <param name="src">The input the packed product read, [rows, inDim].</param>
-    private void LowRankAdd(CoreTensor dst, CoreTensor src, LowRank pair, int rows, int inDim, int outDim, Buffers b)
-    {
-        var change = outDim == _p.HiddenSize ? b.AddHidden! : b.AddGateUp!;
-        _ops.Sgemm(b.Low!, src, pair.Down, rows, inDim, Flux3KleinTurbo.Rank);
-        _ops.Sgemm(change, b.Low!, pair.Up, rows, Flux3KleinTurbo.Rank, outDim);
-        _device.AddInPlace(dst, change);
-    }
+    private void LowRankAdd(CoreTensor dst, CoreTensor src, DeviceLowRank pair, int rows, int inDim, int outDim, Buffers b) =>
+        pair.AddTo(_device, dst, src, rows, inDim, outDim, b.Low!, outDim == _p.HiddenSize ? b.AddHidden! : b.AddGateUp!);
 
     private BlockWeights EarlyBlock(string name)
     {
@@ -223,26 +205,24 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
         int d = _p.HiddenSize, mlp = _p.MlpHidden;
         CoreTensor Matrix(string name, int rows, int cols) =>
             QuantizedGpuUpload.UploadMatrix(_device, _file, $"{block}.{name}.weight", TensorShape.D2(rows, cols));
-        // The add-on's pair for a matrix, at the precision the device multiplies fastest.
-        LowRank? Pair(string name, int rows, int cols)
+        DeviceLowRank? Pair(string name)
         {
             string matrix = $"{block}.{name}.weight";
             if (_turbo is null || !_turbo.Contains(matrix)) return null;
             var (down, up) = _turbo.ReadPair(matrix);
-            return new LowRank(QuantizedGpuUpload.UploadFloats(_device, down, TensorShape.D2(Flux3KleinTurbo.Rank, cols)),
-                QuantizedGpuUpload.UploadFloats(_device, up, TensorShape.D2(rows, Flux3KleinTurbo.Rank)));
+            return DeviceLowRank.Upload(_device, down, up, Flux3KleinTurbo.Rank);
         }
         // The norm scales are used as they are stored.
         CoreTensor Scale(string name) => _device.Upload(_file.ReadF32($"{block}.norm.{name}.scale"), TensorShape.D1(_p.HeadDim), exact: true);
         return new BlockWeights(Matrix("q_proj", d, d), Matrix("k_proj", d, d), Matrix("v_proj", d, d), Matrix("attn_out", d, d),
             Matrix("mlp_in", 2 * mlp, d), Matrix("mlp_out", d, mlp), Scale("query_norm"), Scale("key_norm"))
         {
-            QLr = Pair("q_proj", d, d),
-            KLr = Pair("k_proj", d, d),
-            VLr = Pair("v_proj", d, d),
-            OutLr = Pair("attn_out", d, d),
-            InLr = Pair("mlp_in", 2 * mlp, d),
-            DownLr = Pair("mlp_out", d, mlp),
+            QLr = Pair("q_proj"),
+            KLr = Pair("k_proj"),
+            VLr = Pair("v_proj"),
+            OutLr = Pair("attn_out"),
+            InLr = Pair("mlp_in"),
+            DownLr = Pair("mlp_out"),
         };
     }
 

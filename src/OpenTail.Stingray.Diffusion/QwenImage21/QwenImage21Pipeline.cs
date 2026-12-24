@@ -132,16 +132,7 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         float[] pixels;
         using (var vae = SafetensorsLoader.Open(_vaePath))
             pixels = OverWhite(new QwenImage21VaeDecoder(vae, device: _device).Decode(latent, h, w));
-
-        if (upscaler is not null)
-        {
-            var before = pixels;
-            int fromWidth = width, fromHeight = height;
-            (pixels, width, height) = upscaler.Upscale(pixels, width, height);
-            if (upscaleBlend < 1f)
-                pixels = DiffusionOps.BlendRgb(pixels, DiffusionOps.UpsampleBicubic(before, 3, fromHeight, fromWidth, height, width), upscaleBlend);
-        }
-        PngWriter.Write(outputPath, pixels, width, height);
+        PictureOutput.Save(outputPath, pixels, width, height, upscaler, upscaleBlend);
     }
 
     /// <summary>

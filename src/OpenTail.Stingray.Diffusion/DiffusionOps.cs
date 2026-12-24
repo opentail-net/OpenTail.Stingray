@@ -1,5 +1,6 @@
 // OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace OpenTail.Stingray.Diffusion;
 
@@ -60,6 +61,31 @@ internal static unsafe class DiffusionOps
         float poly = ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t;
         float erf = sign * (1f - poly * MathF.Exp(-az * az));
         return 0.5f * x * (1f + erf);
+    }
+
+    /// <summary><see cref="GeluExact"/> for every number, eight at a time and on all processors.</summary>
+    public static unsafe void GeluExactInPlace(Span<float> x)
+    {
+        const int part = 8192;
+        int length = x.Length;
+        fixed (float* start = x)
+        {
+            float* numbers = start;
+            DiffusionParallel.For(0, (length + part - 1) / part, p =>
+            {
+                int i = p * part, end = Math.Min(i + part, length);
+                for (; i <= end - 8; i += 8)
+                {
+                    var v = Vector256.Load(numbers + i);
+                    var z = Vector256.Abs(v) * 0.7071067811865476f;
+                    var t = Vector256<float>.One / (Vector256<float>.One + 0.3275911f * z);
+                    var poly = ((((1.061405429f * t + Vector256.Create(-1.453152027f)) * t + Vector256.Create(1.421413741f)) * t + Vector256.Create(-0.284496736f)) * t + Vector256.Create(0.254829592f)) * t;
+                    var erf = Vector256.CopySign(Vector256<float>.One - poly * Vector256.Exp(-z * z), v);
+                    (0.5f * v * (Vector256<float>.One + erf)).Store(numbers + i);
+                }
+                for (; i < end; i++) numbers[i] = GeluExact(numbers[i]);
+            });
+        }
     }
 
     public static void GeluInPlace(Span<float> x)
@@ -889,6 +915,33 @@ internal static unsafe class DiffusionOps
     public static float SiLU(float x) => Silu(x);
 
     public static void SiLUInPlace(Span<float> x) => SiluInPlace(x);
+
+    /// <summary>A picture [3, height, width] at another size, usually a smaller one: each new pixel is the mean of the area it covers.</summary>
+    public static float[] ShrinkRgb(float[] picture, int width, int height, int newWidth, int newHeight)
+    {
+        if ((newWidth, newHeight) == (width, height)) return picture;
+        var (rows, columns) = (Shares(height, newHeight), Shares(width, newWidth));
+        var result = new float[3 * newWidth * newHeight];
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < newHeight; y++)
+                for (int x = 0; x < newWidth; x++)
+                {
+                    float sum = 0;
+                    foreach (var (row, down) in rows[y])
+                        foreach (var (column, across) in columns[x])
+                            sum += picture[(c * height + row) * width + column] * down * across;
+                    result[(c * newHeight + y) * newWidth + x] = sum;
+                }
+        return result;
+
+        // For each new pixel, the old ones it covers and how much of it each makes up.
+        static (int At, float Share)[][] Shares(int size, int newSize) => [.. Enumerable.Range(0, newSize).Select(i =>
+        {
+            double from = (double)i * size / newSize, to = (double)(i + 1) * size / newSize;
+            int first = (int)from, last = Math.Min(size - 1, (int)Math.Ceiling(to) - 1);
+            return Enumerable.Range(first, last - first + 1).Select(at => (at, (float)((Math.Min(to, at + 1) - Math.Max(from, at)) / (to - from)))).ToArray();
+        })];
+    }
 
     /// <summary>
     /// Bicubic upsampling from [C, H, W] to [C, outH, outW] (single image, no batch dim).

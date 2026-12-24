@@ -46,7 +46,7 @@ ComfyUI's `comfy/supported_models.py` (0.50.0, commit `934c2c6`) has 116 classes
 6. The owner has seen the pictures and said whether it is admitted. STATUS, README and stars follow after that.
 
 **Reference.** ComfyUI's source is in `C:\Git-Public\example\ComfyUI` (read only, not installed). Our checkout of stable-diffusion.cpp (`3c7d6a5`, 2026-12-12) has `mage_flow.hpp` and `minimax_h3.hpp`, but no `moss_image.hpp`.
-- [ ] R1. The `sd-cli.exe` built there is from 2026-09-27, older than the checkout. Check that it draws with Mage-Flow; if not, build a current one beside it.
+- [x] R1. The `sd-cli.exe` built there was from 2026-09-27, older than the checkout; a current one is built outside the repository (Release, Vulkan, no BLAS). **For comparing numbers it is run with `GGML_VK_DISABLE_F16=1`:** with half precision, its default, one step of the first Qwen-Image is 3% too large, and its processor run rounds the inputs of products to 8 bits (0.996 from its own graphics path).
 
 ## Downloads
 
@@ -67,7 +67,7 @@ Read in ComfyUI's `ldm/mage_flow/model.py`, `ldm/mage_flow/vae.py` and `text_enc
 - Noise levels: shift 6, four Euler steps, no guidance.
 
 Steps
-- [ ] M1. Read our `QwenImageModel` against this list. Its sizes are constants (`InChannels` 64, `ContextDim` 3584, `PatchSize` 2): make them parameters, so that both models share one block on both devices. Qwen-Image's pictures must not change.
+- [x] M1. (Done 2026-12-24. The comparison also found two faults in the first Qwen-Image, see [STATUS](../STATUS.md).) Read our `QwenImageModel` against this list. Its sizes are constants (`InChannels` 64, `ContextDim` 3584, `PatchSize` 2): make them parameters, so that both models share one block on both devices. Qwen-Image's pictures must not change.
 - [ ] M2. Prompt states: ids and last hidden state against the reference.
 - [ ] M3. One pass of the transformer against the reference, on processor and chip.
 - [ ] M4. Mage-VAE, decoder: a small decoder (three residual blocks, two attention layers in windows of 32), 21 convolution blocks modulated at time 0, then a small network per 16x16 patch. One pass, no noise.

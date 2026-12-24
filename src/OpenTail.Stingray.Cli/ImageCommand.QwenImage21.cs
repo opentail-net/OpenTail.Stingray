@@ -18,6 +18,10 @@ public sealed partial class ImageCommand
         catch { return false; }
     }
 
+    /// <summary>The mmproj file in a prompt encoder's folder, or null.</summary>
+    private static string? EyeBeside(string encoderPath) =>
+        Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(encoderPath))!, "mmproj*.gguf").Order(StringComparer.Ordinal).FirstOrDefault();
+
     private static int RunQwenImage21(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
@@ -34,7 +38,7 @@ public sealed partial class ImageCommand
         string? eye = null;
         if (picture is not null)
         {
-            eye = s.QwenEyePath ?? Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(s.QwenEncoderPath!))!, "mmproj*.gguf").Order(StringComparer.Ordinal).FirstOrDefault();
+            eye = s.QwenEyePath ?? EyeBeside(s.QwenEncoderPath!);
             if (!RequireFile(eye, "--qwen-eye", "mmproj-Qwen3VL-8B-Instruct-F16.gguf")) return 1;
         }
 
@@ -58,23 +62,8 @@ public sealed partial class ImageCommand
             if (picture is not null) AnsiConsole.MarkupLine($"[dim]Changes:[/]  {Markup.Escape(s.InitImagePath!)}");
             AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
             AnsiConsole.WriteLine();
-            AnsiConsole.Status()
-                .Spinner(Spinner.Known.Dots)
-                .SpinnerStyle(Style.Parse("blue"))
-                .Start("Loading…", ctx => pipeline.Generate(s.Prompt!, width, height, s.Seed, output,
-                    progress: (step, total) =>
-                    {
-                        ctx.Status($"Denoising step {step}/{total}…");
-                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    },
-                    upscaler: upscaler, upscaleBlend: s.UpscaleBlend, status: text =>
-                    {
-                        ctx.Status($"{Markup.Escape(text)}…");
-                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    }, steps: steps, guidance: s.CfgScale, negativePrompt: s.NegativePrompt,
-                    pictures: picture is null ? null : [picture]));
-            AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
-            return 0;
+            return Draw(s, sw, output, (progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output,
+                progress, upscaler, s.UpscaleBlend, status, steps: steps, guidance: s.CfgScale, negativePrompt: s.NegativePrompt, pictures: picture is null ? null : [picture]));
         }
         catch (Exception ex)
         {

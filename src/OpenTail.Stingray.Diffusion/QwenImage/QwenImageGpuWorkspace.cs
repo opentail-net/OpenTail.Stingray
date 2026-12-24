@@ -18,8 +18,6 @@ public sealed class QwenImageGpuWorkspace : IDisposable
     public int NumTxtTokens { get; }
     public int TotalTokens { get; }
 
-    public CoreTensor X { get; }
-    public CoreTensor C { get; }
     public CoreTensor NormedImg1 { get; }
     public CoreTensor NormedImg2 { get; }
     public CoreTensor NormedTxt1 { get; }
@@ -52,7 +50,6 @@ public sealed class QwenImageGpuWorkspace : IDisposable
     public CoreTensor TxtMod { get; }
     public CoreTensor FinalMod { get; }
     public CoreTensor Unpatchified { get; }
-    public CoreTensor TVecSiluGpu { get; }
 
     /// <summary>Compact per-pair RoPE tables (<c>[TotalTokens, headDim/2]</c>), same storage
     /// convention as <see cref="Flux2.Flux2GpuWorkspace"/>'s <c>RopeCos</c>/<c>RopeSin</c> --
@@ -71,8 +68,6 @@ public sealed class QwenImageGpuWorkspace : IDisposable
         int maxTokens = Math.Max(numImgTokens, numTxtTokens);
         int mlpHidden = hiddenSize * 4;
 
-        X = backend.Allocate(TensorShape.D2(numImgTokens, hiddenSize));
-        C = backend.Allocate(TensorShape.D2(numTxtTokens, hiddenSize));
         NormedImg1 = backend.Allocate(TensorShape.D2(numImgTokens, hiddenSize));
         NormedImg2 = backend.Allocate(TensorShape.D2(numImgTokens, hiddenSize));
         NormedTxt1 = backend.Allocate(TensorShape.D2(numTxtTokens, hiddenSize));
@@ -93,7 +88,7 @@ public sealed class QwenImageGpuWorkspace : IDisposable
         TxtAttnOut = backend.Allocate(TensorShape.D2(numTxtTokens, hiddenSize));
 
         ImgMlpBuf = backend.Allocate(TensorShape.D2(maxTokens, mlpHidden));
-        TxtMlpBuf = backend.Allocate(TensorShape.D2(maxTokens, mlpHidden));
+        TxtMlpBuf = backend.Allocate(TensorShape.D2(numTxtTokens, mlpHidden));
         ImgMlpChunks = new CoreTensor[QwenImageGpuWeights.MlpChunkCount];
         for (int c = 0; c < ImgMlpChunks.Length; c++) ImgMlpChunks[c] = backend.Allocate(TensorShape.D2(numImgTokens, hiddenSize));
         ImgMlpPart = backend.Allocate(TensorShape.D2(numImgTokens, hiddenSize));
@@ -104,7 +99,6 @@ public sealed class QwenImageGpuWorkspace : IDisposable
         TxtMod = backend.Allocate(TensorShape.D1(6 * hiddenSize));
         FinalMod = backend.Allocate(TensorShape.D1(2 * hiddenSize));
         Unpatchified = backend.Allocate(TensorShape.D2(numImgTokens, outChannels));
-        TVecSiluGpu = backend.Allocate(TensorShape.D1(hiddenSize));
 
         int nPairs = headDim / 2;
         var cosCompact = new float[TotalTokens * nPairs];
@@ -124,8 +118,6 @@ public sealed class QwenImageGpuWorkspace : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        _backend.Free(X);
-        _backend.Free(C);
         _backend.Free(NormedImg1);
         _backend.Free(NormedImg2);
         _backend.Free(NormedTxt1);
@@ -152,7 +144,6 @@ public sealed class QwenImageGpuWorkspace : IDisposable
         _backend.Free(TxtMod);
         _backend.Free(FinalMod);
         _backend.Free(Unpatchified);
-        _backend.Free(TVecSiluGpu);
         _backend.Free(RopeCos);
         _backend.Free(RopeSin);
     }

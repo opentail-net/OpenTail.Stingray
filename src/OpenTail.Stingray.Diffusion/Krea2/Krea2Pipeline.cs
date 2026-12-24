@@ -31,13 +31,14 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
 
     private readonly string _transformerPath, _encoderPath, _vaePath;
     private readonly IComputeBackend? _device;
+    private readonly IReadOnlyList<LoraFile> _loras;
 
     /// <summary>Whether the file is Raw. Raw and Turbo have the same tensors (Raw's file has two more that are not read), so only the name tells them apart.</summary>
     public bool IsRaw { get; }
 
-    private Krea2Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device)
+    private Krea2Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, IReadOnlyList<LoraFile> loras)
     {
-        (_transformerPath, _encoderPath, _vaePath, _device) = (transformerPath, encoderPath, vaePath, device);
+        (_transformerPath, _encoderPath, _vaePath, _device, _loras) = (transformerPath, encoderPath, vaePath, device, loras);
         IsRaw = IsRawFile(transformerPath);
     }
 
@@ -52,11 +53,12 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
             && words.Any(word => word.Equals("raw", StringComparison.OrdinalIgnoreCase) || word.Equals("base", StringComparison.OrdinalIgnoreCase));
     }
 
-    public static Krea2Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null)
+    /// <param name="loras">Add-ons for the transformer.</param>
+    public static Krea2Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
     {
         foreach (var path in new[] { transformerPath, encoderPath, vaePath })
             if (!File.Exists(path)) throw new FileNotFoundException($"Krea-2: file not found: {path}", path);
-        return new Krea2Pipeline(transformerPath, encoderPath, vaePath, device);
+        return new Krea2Pipeline(transformerPath, encoderPath, vaePath, device, loras ?? []);
     }
 
     /// <summary>Why a picture size is refused, or null.</summary>
@@ -124,7 +126,7 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         float[] latent;
         status?.Invoke("Loading the transformer");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new Krea2Model(weights, device: _device))
+        using (var model = new Krea2Model(weights, device: _device, loras: _loras))
         {
             latent = EulerFlowScheduler.SampleNoise(model.Params.LatentChannels * h * w, seed);
             DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
@@ -150,16 +152,7 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         using (var weights = SafetensorsLoader.Open(_vaePath))
         using (var vae = new Wan.WanVaeDecoder3D(weights, _device))
             pixels = vae.Decode(latent, 1, h, w)[0];
-
-        if (upscaler is not null)
-        {
-            var before = pixels;
-            int fromWidth = width, fromHeight = height;
-            (pixels, width, height) = upscaler.Upscale(pixels, width, height);
-            if (upscaleBlend < 1f)
-                pixels = DiffusionOps.BlendRgb(pixels, DiffusionOps.UpsampleBicubic(before, 3, fromHeight, fromWidth, height, width), upscaleBlend);
-        }
-        PngWriter.Write(outputPath, pixels, width, height);
+        PictureOutput.Save(outputPath, pixels, width, height, upscaler, upscaleBlend);
     }
 
     /// <summary>The request's guidance of 1 means nobody set it, so the model's own default applies.</summary>

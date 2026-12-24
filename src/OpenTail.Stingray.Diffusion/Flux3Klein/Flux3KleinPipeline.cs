@@ -144,16 +144,7 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
         float[] pixels;
         using (var vaeWeights = SafetensorsLoader.Open(_vaePath))
             pixels = Flux2Vae.DecodeTokens(vaeWeights, latent, h, w, _device);
-
-        if (upscaler is not null)
-        {
-            var before = pixels;
-            int fromWidth = width, fromHeight = height;
-            (pixels, width, height) = upscaler.Upscale(pixels, width, height);
-            if (upscaleBlend < 1f)
-                pixels = DiffusionOps.BlendRgb(pixels, DiffusionOps.UpsampleBicubic(before, 3, fromHeight, fromWidth, height, width), upscaleBlend);
-        }
-        PngWriter.Write(outputPath, pixels, width, height);
+        PictureOutput.Save(outputPath, pixels, width, height, upscaler, upscaleBlend);
     }
 
     /// <summary>The request's guidance of 1 means nobody set it, so the model's own default applies.</summary>

@@ -87,7 +87,8 @@ public sealed class InitImageTests : IDisposable
     [InlineData("sd_xl_turbo_1.0.safetensors", "nh", "--control-net works with Stable Diffusion 1.5, not with sd_xl_turbo_1.0.safetensors")]
     [InlineData("flux-2-klein-4b.safetensors", "mi", "--mask works with Stable Diffusion 1.5 and SDXL, not with flux-2-klein-4b.safetensors")]
     [InlineData("z-image-turbo-Q4_K.gguf", "nh", "--control-net works with Stable Diffusion 1.5, not with z-image-turbo-Q4_K.gguf")]
-    [InlineData("krea2-turbo-Q4_K_M.gguf", "l", "--lora works with Stable Diffusion 1.5 and SDXL, not with krea2-turbo-Q4_K_M.gguf")]
+    [InlineData("krea2-turbo-Q4_K_M.gguf", "l", null)]
+    [InlineData("z-image-turbo-Q4_K.gguf", "l", "--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with z-image-turbo-Q4_K.gguf")]
     public void AddOnMaskAndControlNet_AreRefusedWhereTheyCannotWork(string file, string options, string? problem)
     {
         string model = Path.Combine(_tmp, file), net = Path.Combine(_tmp, "canny.safetensors");

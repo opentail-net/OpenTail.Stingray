@@ -15,7 +15,7 @@ public sealed record QwenImage21Sight(float[] Rows, int Width, int Height)
 public static class QwenImage21TextConditioning
 {
     public const string SystemTurn = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n";
-    private const string PicturePlace = "<|image_pad|>";
+    internal const string PicturePlace = "<|image_pad|>";
 
     /// <param name="pictureTokens">For each given picture, the places it takes in the prompt.</param>
     public static string Render(string prompt, params int[] pictureTokens)
@@ -36,6 +36,10 @@ public static class QwenImage21TextConditioning
     }
 
     /// <summary>Where each picture's places start among <paramref name="tokens"/>.</summary>
+    internal static int[] PictureStarts(GgufTokenizer tokenizer, int[] tokens, int[] pictureTokens) =>
+        pictureTokens.Length == 0 ? [] : PictureStarts(tokens, tokenizer.Encode(PicturePlace)[0], pictureTokens);
+
+    /// <inheritdoc cref="PictureStarts(GgufTokenizer, int[], int[])"/>
     internal static int[] PictureStarts(int[] tokens, int place, int[] pictureTokens)
     {
         var starts = new int[pictureTokens.Length];
@@ -44,7 +48,7 @@ public static class QwenImage21TextConditioning
             starts[i] = Array.IndexOf(tokens, place, from);
             from = starts[i] + pictureTokens[i];
             if (starts[i] < 0 || from > tokens.Length || tokens.AsSpan(starts[i], pictureTokens[i]).ContainsAnyExcept(place))
-                throw new InvalidOperationException($"Qwen-Image 2.1: picture {i + 1} does not have its {pictureTokens[i]} places in the prompt.");
+                throw new InvalidOperationException($"Picture {i + 1} does not have its {pictureTokens[i]} places in the prompt.");
         }
         return starts;
     }
@@ -54,7 +58,7 @@ public static class QwenImage21TextConditioning
     public static QwenImage21Sight[] Look(string eyePath, IReadOnlyList<float[]> pictures, int width, int height)
     {
         using var eye = Vision.QwenVlVisionModel.Open(eyePath);
-        if (!eye.IsQwen3Vl) throw new InvalidOperationException($"Qwen-Image 2.1 needs the eye of Qwen3-VL 8B, not {eye.ProjectorType} ({eyePath}).");
+        if (!eye.IsQwen3Vl) throw new InvalidOperationException($"This model needs the eye of its Qwen3-VL prompt encoder, not {eye.ProjectorType} ({eyePath}).");
         var encoder = new Vision.QwenVlVisionEncoder(eye);
         int area = width * height, cell = eye.PatchSize * eye.SpatialMergeFactor;
         return [.. pictures.Select(picture =>
@@ -70,12 +74,18 @@ public static class QwenImage21TextConditioning
     public static (float[] Embeds, int[] PictureStarts) Encode(Engine.ForwardPass forward, GgufTokenizer tokenizer, int layers, string prompt,
         IReadOnlyList<QwenImage21Sight> pictures)
     {
-        if (!forward.SupportsHiddenTaps)
-            throw new NotSupportedException("Qwen-Image 2.1 needs a forward pass with hidden-state taps.");
         int[] places = [.. pictures.Select(p => p.Tokens)];
         var (tokens, dropped) = Tokenize(text => [.. tokenizer.Encode(text)], prompt, places);
-        int[] starts = places.Length == 0 ? [] : PictureStarts(tokens, tokenizer.Encode(PicturePlace)[0], places);
+        int[] starts = PictureStarts(tokenizer, tokens, places);
+        return (LastLayer(forward, layers, tokens, dropped, starts, pictures), [.. starts.Select(start => start - dropped)]);
+    }
 
+    /// <summary>The last layer's output for tokens and pictures, before the final norm: [tokens after the dropped ones, width].</summary>
+    /// <param name="starts">Where each picture's places start among <paramref name="tokens"/>.</param>
+    internal static float[] LastLayer(Engine.ForwardPass forward, int layers, int[] tokens, int dropped, int[] starts, IReadOnlyList<QwenImage21Sight> pictures)
+    {
+        if (!forward.SupportsHiddenTaps)
+            throw new NotSupportedException("This prompt encoder needs a forward pass with hidden-state taps.");
         // ExtractHiddenStates would give the states after the final norm.
         forward.EnableHiddenTaps([layers - 1]);
         int at = 0;
@@ -83,8 +93,8 @@ public static class QwenImage21TextConditioning
         {
             forward.Prefill(tokens[at..starts[i]], at);
             forward.AddMRopeImage(starts[i], pictures[i].Width, pictures[i].Height);
-            forward.PrefillEmbeddings(pictures[i].Rows, places[i], starts[i]);
-            at = starts[i] + places[i];
+            forward.PrefillEmbeddings(pictures[i].Rows, pictures[i].Tokens, starts[i]);
+            at = starts[i] + pictures[i].Tokens;
         }
         forward.Prefill(tokens[at..], at);
 
@@ -92,7 +102,7 @@ public static class QwenImage21TextConditioning
         var embeds = new float[count * width];
         for (int i = 0; i < count; i++)
             forward.HiddenTapsAt(dropped + i).CopyTo(embeds.AsSpan(i * width, width));
-        return (embeds, [.. starts.Select(start => start - dropped)]);
+        return embeds;
     }
 
     /// <summary>Loads the encoder GGUF, encodes each prompt with the same pictures, and releases it again.</summary>

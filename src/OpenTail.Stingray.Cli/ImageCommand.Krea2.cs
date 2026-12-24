@@ -51,6 +51,7 @@ public sealed partial class ImageCommand
 
         AnsiConsole.MarkupLine($"[bold]Krea-2 {(raw ? "Raw" : "Turbo")} (DiT + Qwen3-VL 4B)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
+        DescribeLoras(s);
         string guidanceText = raw ? $"  guidance={(guidance > 1 ? $"{guidance:0.0#}" : "none")}" : "";
         AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}{guidanceText}  seed={s.Seed}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
@@ -61,23 +62,9 @@ public sealed partial class ImageCommand
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
             using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
-            using var pipeline = Krea2Pipeline.Load(modelPath, encoder!, vae!, gpu);
-            AnsiConsole.Status()
-                .Spinner(Spinner.Known.Dots)
-                .SpinnerStyle(Style.Parse("blue"))
-                .Start("Loading…", ctx => pipeline.Generate(s.Prompt!, s.Width, s.Height, s.Seed, output,
-                    progress: (step, total) =>
-                    {
-                        ctx.Status($"Denoising step {step}/{total}…");
-                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    },
-                    upscaler: upscaler, upscaleBlend: s.UpscaleBlend, status: text =>
-                    {
-                        ctx.Status($"{Markup.Escape(text)}…");
-                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    }, steps: steps, guidance: guidance, negativePrompt: s.NegativePrompt));
-            AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
-            return 0;
+            using var pipeline = Krea2Pipeline.Load(modelPath, encoder!, vae!, gpu, LorasOf(s));
+            return Draw(s, sw, output, (progress, status) => pipeline.Generate(s.Prompt!, s.Width, s.Height, s.Seed, output,
+                progress, upscaler, s.UpscaleBlend, status, steps: steps, guidance: guidance, negativePrompt: s.NegativePrompt));
         }
         catch (Exception ex)
         {

@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.Krea2;
 using OpenTail.Stingray.Diffusion.QwenImage21;
 using Xunit;
@@ -410,6 +411,88 @@ public sealed class Krea2FastTests
             var actual = there.Forward(latent, h, w, t, context);
             float size = expected.Max(MathF.Abs);
             Assert.True(Difference(expected, actual) < 2e-3f * size, $"difference {Difference(expected, actual)} at size {size}");
+        }
+    }
+
+    /// <summary>An add-on for the given layers, and the same change worked into <paramref name="merged"/>.</summary>
+    private static string AddOn(FakeWeights merged, IEnumerable<LoraLayer> layers, int rank, float? alpha, float strength, Func<LoraLayer, string> name)
+    {
+        var random = new FakeWeights();
+        var tensors = new List<(string, int[], byte[])>();
+        foreach (var layer in layers)
+        {
+            float[] down = random.Floats(rank * layer.Columns, 0.1f), up = random.Floats(layer.Rows * rank, 0.1f);
+            tensors.Add((name(layer) + ".lora_A.weight", [rank, layer.Columns], Bytes(down)));
+            tensors.Add((name(layer) + ".lora_B.weight", [layer.Rows, rank], Bytes(up)));
+            if (alpha is { } a) tensors.Add((name(layer) + ".alpha", [1], Bytes([a])));
+
+            float scale = strength * (alpha ?? rank) / rank;
+            var weight = merged.Tensors[layer.Name + ".weight"];
+            for (int row = 0; row < layer.Rows; row++)
+                for (int column = 0; column < layer.Columns; column++)
+                    for (int r = 0; r < rank; r++) weight[row * layer.Columns + column] += scale * up[row * rank + r] * down[r * layer.Columns + column];
+        }
+        return Flux3TurboTests.WriteSafetensors(null, tensors);
+
+        static byte[] Bytes(float[] values) => System.Runtime.InteropServices.MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+    }
+
+    /// <summary>Two add-ons at once: one changes every layer it can and has an alpha, the other changes some and counts half.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddOns_DrawWhatTheChangedWeightsDraw(bool onDevice)
+    {
+        OpenTail.Stingray.Vulkan.VulkanBackend? device = null;
+        try { if (onDevice) device = new OpenTail.Stingray.Vulkan.VulkanBackend(); }
+        catch (Exception e) { Assert.Skip($"no Vulkan device: {e.Message}"); return; }
+        using var _ = device;
+        FakeWeights Weights() => TinyWeights(layers: 2, hidden: 512, headDim: 128, mlpHidden: 768, spread: 0.05f);
+        FakeWeights plain = Weights(), changed = Weights();
+        var layers = Krea2Model.Layers(Krea2Params.FromWeights(plain)).ToList();
+        string all = AddOn(changed, layers, rank: 3, alpha: 6f, strength: 1f, layer => "transformer." + layer.DiffusersName);
+        string some = AddOn(changed, layers.Where(l => l.Name.EndsWith("mlp.up") || l.Name.EndsWith("attn.wq")), rank: 2, alpha: null, strength: 0.5f, layer => "diffusion_model." + layer.Name);
+        try
+        {
+            float[] latent = plain.Floats(Channels * 8 * 12), states = plain.Floats(5 * TextLayers * TextDim);
+            float[] Draw(FakeWeights file, IReadOnlyList<LoraFile>? loras, OpenTail.Stingray.Core.IComputeBackend? on)
+            {
+                using var model = new Krea2Model(file, device: on, loras: loras);
+                Assert.Equal(on is not null, model.RunsOnDevice);
+                return model.Forward(latent, 8, 12, 0.6f, model.ProjectText(states));
+            }
+            var expected = Draw(changed, null, null);
+            float size = expected.Max(MathF.Abs);
+
+            var actual = Draw(plain, [new(all), new(some, 0.5f)], device);
+
+            Assert.True(Difference(expected, actual) < 2e-3f * size, $"difference {Difference(expected, actual)} at size {size}");
+            Assert.True(Difference(expected, Draw(plain, null, null)) > 0.05f * size);
+            Assert.True(Difference(expected, Draw(plain, [new(all)], null)) > 0.01f * size);
+        }
+        finally
+        {
+            File.Delete(all);
+            File.Delete(some);
+        }
+    }
+
+    [Fact]
+    public void AddOn_ForAnotherModel_IsRefused()
+    {
+        var weights = TinyWeights();
+        var layers = Krea2Model.Layers(Krea2Params.FromWeights(TinyWeights(hidden: 64, headDim: 32))).ToList();
+        string larger = AddOn(TinyWeights(hidden: 64, headDim: 32), layers, 2, null, 1f, l => l.Name);
+        string strange = AddOn(TinyWeights(hidden: 64, headDim: 32), layers.Take(1), 2, null, 1f, _ => "unet.conv_in");
+        try
+        {
+            Assert.Contains("does not fit", Assert.Throws<InvalidDataException>(() => new Krea2Model(weights, loras: [new(larger)])).Message);
+            Assert.Contains("another model", Assert.Throws<InvalidDataException>(() => new Krea2Model(weights, loras: [new(strange)])).Message);
+        }
+        finally
+        {
+            File.Delete(larger);
+            File.Delete(strange);
         }
     }
 }

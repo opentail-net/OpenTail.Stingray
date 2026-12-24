@@ -61,22 +61,8 @@ public sealed partial class ImageCommand
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
             using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
             using var pipeline = Flux3KleinPipeline.Load(modelPath, encoder!, vae!, gpu, turboPath: s.TurboPath);
-            AnsiConsole.Status()
-                .Spinner(Spinner.Known.Dots)
-                .SpinnerStyle(Style.Parse("blue"))
-                .Start("Loading…", ctx => pipeline.Generate(s.Prompt!, s.Width, s.Height, s.Seed, output,
-                    progress: (step, total) =>
-                    {
-                        ctx.Status($"Denoising step {step}/{total}…");
-                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    },
-                    upscaler: upscaler, upscaleBlend: s.UpscaleBlend, status: text =>
-                    {
-                        ctx.Status($"{Markup.Escape(text)}…");
-                        if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    }, steps: steps, guidance: guidance, negativePrompt: s.NegativePrompt));
-            AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
-            return 0;
+            return Draw(s, sw, output, (progress, status) => pipeline.Generate(s.Prompt!, s.Width, s.Height, s.Seed, output,
+                progress, upscaler, s.UpscaleBlend, status, steps: steps, guidance: guidance, negativePrompt: s.NegativePrompt));
         }
         catch (Exception ex)
         {

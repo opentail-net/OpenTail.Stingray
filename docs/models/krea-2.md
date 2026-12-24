@@ -11,6 +11,9 @@ the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-
 **6 steps are the default since 2026-12-23**: over seven pictures at 512x512 (two seeds of six friends, a handshake, a fisherman's sign, a pianist's hands, a menu, an anime scene) no loss was seen against 8, in 186 to 189 s
 instead of 242 to 249 s, with loading. `--steps 4` takes 130 to 136 s: hands, faces and letters still hold, fine texture does not.
 
+**Add-ons (LoRA), since 2026-12-24:** `--lora file.safetensors`, one or more, each with its strength after a colon. Checked by eye with Krea's own soft watercolour add-on
+([with and without](../diffusion-samples/README.md#steering-a-picture)); no number was compared with a reference.
+
 **Raw** is the undistilled base that Turbo was made from: the same network, more variety, a negative prompt, and about seventeen times Turbo's work for a picture (52 steps, each run with and without the prompt).
 Krea means it for training and advises Turbo for drawing.
 

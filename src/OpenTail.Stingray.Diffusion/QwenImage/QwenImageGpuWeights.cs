@@ -41,10 +41,6 @@ public sealed class QwenImageGpuWeights : IDisposable
     private readonly IComputeBackend _backend;
     private bool _disposed;
 
-    public CoreTensor ImgInWeight { get; }
-    public CoreTensor? ImgInBias { get; }
-    public CoreTensor TxtInWeight { get; }
-    public CoreTensor? TxtInBias { get; }
 
     public BlockGpuWeights[] Blocks { get; }
 
@@ -68,6 +64,14 @@ public sealed class QwenImageGpuWeights : IDisposable
         public CoreTensor TxtAddQWeight { get; }
         public CoreTensor TxtAddKWeight { get; }
         public CoreTensor TxtAddVWeight { get; }
+
+        // Read on the processor's path only until 2026-12-24, so the two paths drew different pictures.
+        public CoreTensor? ImgToQBias { get; }
+        public CoreTensor? ImgToKBias { get; }
+        public CoreTensor? ImgToVBias { get; }
+        public CoreTensor? TxtAddQBias { get; }
+        public CoreTensor? TxtAddKBias { get; }
+        public CoreTensor? TxtAddVBias { get; }
 
         public CoreTensor ImgNormQScale { get; }
         public CoreTensor ImgNormKScale { get; }
@@ -102,58 +106,64 @@ public sealed class QwenImageGpuWeights : IDisposable
         public CoreTensor TxtMlpDownWeight { get; }
         public CoreTensor? TxtMlpDownBias { get; }
 
-        public BlockGpuWeights(IComputeBackend backend, Func<string, float[]> getWeight, Func<string, float[]?> tryGetWeight, int idx, int d, int headDim, bool forceFp32 = false, RawWeightSource? rawSource = null)
+        internal BlockGpuWeights(IComputeBackend backend, QwenImageFile file, int idx, int d, int headDim, bool forceFp32 = false)
         {
             _backend = backend;
             try
             {
             string p = $"transformer_blocks.{idx}.";
 
-            ImgModWeight = UploadWeight(backend, rawSource, $"{p}img_mod.1.weight", getWeight, TensorShape.D2(6 * d, d), forceFp32);
-            ImgModBias = UploadOptionalBias(backend, tryGetWeight($"{p}img_mod.1.bias"));
-            TxtModWeight = UploadWeight(backend, rawSource, $"{p}txt_mod.1.weight", getWeight, TensorShape.D2(6 * d, d), forceFp32);
-            TxtModBias = UploadOptionalBias(backend, tryGetWeight($"{p}txt_mod.1.bias"));
+            ImgModWeight = file.Upload(backend, $"{p}img_mod.1.weight", TensorShape.D2(6 * d, d), forceFp32);
+            ImgModBias = file.UploadBias(backend, $"{p}img_mod.1.bias");
+            TxtModWeight = file.Upload(backend, $"{p}txt_mod.1.weight", TensorShape.D2(6 * d, d), forceFp32);
+            TxtModBias = file.UploadBias(backend, $"{p}txt_mod.1.bias");
 
-            ImgToQWeight = UploadWeight(backend, rawSource, $"{p}attn.to_q.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            ImgToKWeight = UploadWeight(backend, rawSource, $"{p}attn.to_k.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            ImgToVWeight = UploadWeight(backend, rawSource, $"{p}attn.to_v.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            TxtAddQWeight = UploadWeight(backend, rawSource, $"{p}attn.add_q_proj.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            TxtAddKWeight = UploadWeight(backend, rawSource, $"{p}attn.add_k_proj.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            TxtAddVWeight = UploadWeight(backend, rawSource, $"{p}attn.add_v_proj.weight", getWeight, TensorShape.D2(d, d), forceFp32);
+            ImgToQWeight = file.Upload(backend, $"{p}attn.to_q.weight", TensorShape.D2(d, d), forceFp32);
+            ImgToKWeight = file.Upload(backend, $"{p}attn.to_k.weight", TensorShape.D2(d, d), forceFp32);
+            ImgToVWeight = file.Upload(backend, $"{p}attn.to_v.weight", TensorShape.D2(d, d), forceFp32);
+            TxtAddQWeight = file.Upload(backend, $"{p}attn.add_q_proj.weight", TensorShape.D2(d, d), forceFp32);
+            TxtAddKWeight = file.Upload(backend, $"{p}attn.add_k_proj.weight", TensorShape.D2(d, d), forceFp32);
+            TxtAddVWeight = file.Upload(backend, $"{p}attn.add_v_proj.weight", TensorShape.D2(d, d), forceFp32);
+            ImgToQBias = file.UploadBias(backend, $"{p}attn.to_q.bias");
+            ImgToKBias = file.UploadBias(backend, $"{p}attn.to_k.bias");
+            ImgToVBias = file.UploadBias(backend, $"{p}attn.to_v.bias");
+            TxtAddQBias = file.UploadBias(backend, $"{p}attn.add_q_proj.bias");
+            TxtAddKBias = file.UploadBias(backend, $"{p}attn.add_k_proj.bias");
+            TxtAddVBias = file.UploadBias(backend, $"{p}attn.add_v_proj.bias");
 
-            ImgNormQScale = backend.Upload(getWeight($"{p}attn.norm_q.weight"), TensorShape.D1(headDim), exact: true);
-            ImgNormKScale = backend.Upload(getWeight($"{p}attn.norm_k.weight"), TensorShape.D1(headDim), exact: true);
-            TxtNormQScale = backend.Upload(getWeight($"{p}attn.norm_added_q.weight"), TensorShape.D1(headDim), exact: true);
-            TxtNormKScale = backend.Upload(getWeight($"{p}attn.norm_added_k.weight"), TensorShape.D1(headDim), exact: true);
+            ImgNormQScale = file.UploadVector(backend, $"{p}attn.norm_q.weight");
+            ImgNormKScale = file.UploadVector(backend, $"{p}attn.norm_k.weight");
+            TxtNormQScale = file.UploadVector(backend, $"{p}attn.norm_added_q.weight");
+            TxtNormKScale = file.UploadVector(backend, $"{p}attn.norm_added_k.weight");
 
-            ImgToOutWeight = UploadWeight(backend, rawSource, $"{p}attn.to_out.0.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            ImgToOutBias = UploadOptionalBias(backend, tryGetWeight($"{p}attn.to_out.0.bias"));
-            TxtToAddOutWeight = UploadWeight(backend, rawSource, $"{p}attn.to_add_out.weight", getWeight, TensorShape.D2(d, d), forceFp32);
-            TxtToAddOutBias = UploadOptionalBias(backend, tryGetWeight($"{p}attn.to_add_out.bias"));
+            ImgToOutWeight = file.Upload(backend, $"{p}attn.to_out.0.weight", TensorShape.D2(d, d), forceFp32);
+            ImgToOutBias = file.UploadBias(backend, $"{p}attn.to_out.0.bias");
+            TxtToAddOutWeight = file.Upload(backend, $"{p}attn.to_add_out.weight", TensorShape.D2(d, d), forceFp32);
+            TxtToAddOutBias = file.UploadBias(backend, $"{p}attn.to_add_out.bias");
 
             int ffDim = d * 4;
             if (!forceFp32 && ChunkedMlpEnabled
-                && TryUploadMlpChunks(backend, rawSource, $"{p}img_mlp.net.0.proj.weight", $"{p}img_mlp.net.2.weight",
-                    tryGetWeight($"{p}img_mlp.net.0.proj.bias"), d, ffDim, out var upChunks, out var upBiasChunks, out var downChunks))
+                && TryUploadMlpChunks(backend, file.TryGetRaw, $"{p}img_mlp.net.0.proj.weight", $"{p}img_mlp.net.2.weight",
+                    file.TryRead($"{p}img_mlp.net.0.proj.bias"), d, ffDim, out var upChunks, out var upBiasChunks, out var downChunks))
             {
                 ImgMlpUpChunks = upChunks;
                 ImgMlpUpBiasChunks = upBiasChunks;
                 ImgMlpDownChunks = downChunks;
                 ImgMlpUpWeight = null!;
                 ImgMlpDownWeight = null!;
-                ImgMlpDownBias = UploadOptionalBias(backend, tryGetWeight($"{p}img_mlp.net.2.bias"));
+                ImgMlpDownBias = file.UploadBias(backend, $"{p}img_mlp.net.2.bias");
             }
             else
             {
-                ImgMlpUpWeight = UploadWeight(backend, rawSource, $"{p}img_mlp.net.0.proj.weight", getWeight, TensorShape.D2(ffDim, d), forceFp32);
-                ImgMlpUpBias = UploadOptionalBias(backend, tryGetWeight($"{p}img_mlp.net.0.proj.bias"));
-                ImgMlpDownWeight = UploadWeight(backend, rawSource, $"{p}img_mlp.net.2.weight", getWeight, TensorShape.D2(d, ffDim), forceFp32);
-                ImgMlpDownBias = UploadOptionalBias(backend, tryGetWeight($"{p}img_mlp.net.2.bias"));
+                ImgMlpUpWeight = file.Upload(backend, $"{p}img_mlp.net.0.proj.weight", TensorShape.D2(ffDim, d), forceFp32);
+                ImgMlpUpBias = file.UploadBias(backend, $"{p}img_mlp.net.0.proj.bias");
+                ImgMlpDownWeight = file.Upload(backend, $"{p}img_mlp.net.2.weight", TensorShape.D2(d, ffDim), forceFp32);
+                ImgMlpDownBias = file.UploadBias(backend, $"{p}img_mlp.net.2.bias");
             }
-            TxtMlpUpWeight = UploadWeight(backend, rawSource, $"{p}txt_mlp.net.0.proj.weight", getWeight, TensorShape.D2(ffDim, d), forceFp32);
-            TxtMlpUpBias = UploadOptionalBias(backend, tryGetWeight($"{p}txt_mlp.net.0.proj.bias"));
-            TxtMlpDownWeight = UploadWeight(backend, rawSource, $"{p}txt_mlp.net.2.weight", getWeight, TensorShape.D2(d, ffDim), forceFp32);
-            TxtMlpDownBias = UploadOptionalBias(backend, tryGetWeight($"{p}txt_mlp.net.2.bias"));
+            TxtMlpUpWeight = file.Upload(backend, $"{p}txt_mlp.net.0.proj.weight", TensorShape.D2(ffDim, d), forceFp32);
+            TxtMlpUpBias = file.UploadBias(backend, $"{p}txt_mlp.net.0.proj.bias");
+            TxtMlpDownWeight = file.Upload(backend, $"{p}txt_mlp.net.2.weight", TensorShape.D2(d, ffDim), forceFp32);
+            TxtMlpDownBias = file.UploadBias(backend, $"{p}txt_mlp.net.2.bias");
             }
             catch
             {
@@ -170,6 +180,7 @@ public sealed class QwenImageGpuWeights : IDisposable
             foreach (var t in new[] {
                 ImgModWeight, ImgModBias, TxtModWeight, TxtModBias,
                 ImgToQWeight, ImgToKWeight, ImgToVWeight, TxtAddQWeight, TxtAddKWeight, TxtAddVWeight,
+                ImgToQBias, ImgToKBias, ImgToVBias, TxtAddQBias, TxtAddKBias, TxtAddVBias,
                 ImgNormQScale, ImgNormKScale, TxtNormQScale, TxtNormKScale,
                 ImgToOutWeight, ImgToOutBias, TxtToAddOutWeight, TxtToAddOutBias,
                 ImgMlpUpWeight, ImgMlpUpBias, ImgMlpDownWeight, ImgMlpDownBias,
@@ -183,19 +194,14 @@ public sealed class QwenImageGpuWeights : IDisposable
         }
     }
 
-    public QwenImageGpuWeights(IComputeBackend backend, Func<string, float[]> getWeight, Func<string, float[]?> tryGetWeight, int numLayers, int hiddenDim, int inChannels, int contextDim, int headDim, int? maxResidentBlocks = null, RawWeightSource? rawSource = null)
+    internal QwenImageGpuWeights(IComputeBackend backend, QwenImageFile file, int numLayers, int hiddenDim, int inChannels, int headDim, int? maxResidentBlocks = null)
     {
         _backend = backend;
 
-        ImgInWeight = UploadWeight(backend, getWeight("img_in.weight"), TensorShape.D2(hiddenDim, inChannels));
-        ImgInBias = UploadOptionalBias(backend, tryGetWeight("img_in.bias"));
-        TxtInWeight = UploadWeight(backend, getWeight("txt_in.weight"), TensorShape.D2(hiddenDim, contextDim));
-        TxtInBias = UploadOptionalBias(backend, tryGetWeight("txt_in.bias"));
-
-        FinalNormLinearWeight = UploadWeight(backend, getWeight("norm_out.linear.weight"), TensorShape.D2(2 * hiddenDim, hiddenDim));
-        FinalNormLinearBias = UploadOptionalBias(backend, tryGetWeight("norm_out.linear.bias"));
-        FinalProjOutWeight = UploadWeight(backend, getWeight("proj_out.weight"), TensorShape.D2(inChannels, hiddenDim));
-        FinalProjOutBias = UploadOptionalBias(backend, tryGetWeight("proj_out.bias"));
+        FinalNormLinearWeight = file.Upload(backend, "norm_out.linear.weight", TensorShape.D2(2 * hiddenDim, hiddenDim));
+        FinalNormLinearBias = file.UploadBias(backend, "norm_out.linear.bias");
+        FinalProjOutWeight = file.Upload(backend, "proj_out.weight", TensorShape.D2(inChannels, hiddenDim));
+        FinalProjOutBias = file.UploadBias(backend, "proj_out.bias");
 
         // Partial residency: the full 20.8B-parameter model is ~41 GB at FP16, more than e.g. a
         // shared-memory iGPU's 31.4 GiB host-visible heap. Upload blocks in order until the device
@@ -208,7 +214,7 @@ public sealed class QwenImageGpuWeights : IDisposable
         {
             try
             {
-                blocks.Add(new BlockGpuWeights(backend, getWeight, tryGetWeight, i, hiddenDim, headDim, rawSource: rawSource));
+                blocks.Add(new BlockGpuWeights(backend, file, i, hiddenDim, headDim));
             }
             catch (Exception ex)
             {
@@ -235,20 +241,6 @@ public sealed class QwenImageGpuWeights : IDisposable
     private const int HeadroomBlocks = 2;
 
     public int ResidentBlockCount => Blocks.Length;
-
-    private static CoreTensor? UploadOptionalBias(IComputeBackend backend, float[]? bias)
-        => bias is null ? null : backend.Upload(bias, TensorShape.D1(bias.Length), exact: true);
-
-    // Tried and REJECTED, 2026-09-20 (docs/094 Phase 2): forcing FP32 weight upload to test the
-    // FP16-precision-sensitivity hypothesis (two independent block-by-block bisections found the
-    // divergence onset shifts with input choice, pointing at rounding sensitivity, not a fixed
-    // logic bug) hit a real `VkErrorOutOfHostMemory` -- this checkpoint's ~20.8B params at FP32
-    // (~2x the FP16 upload's already-large footprint) simply do not fit in this hardware's
-    // GPU-accessible memory. The confirming experiment could not even run to completion, let alone
-    // produce a result -- a real, decisive negative finding (infeasibility, not inconclusiveness).
-    // Kept `false` permanently; FP32 upload is not a viable path forward on this hardware for this
-    // model's full 60-layer weight set.
-    private static readonly bool ForceFp32WeightsExperiment = false;
 
     /// <summary>Number of 3072-wide slices the image-stream MLP hidden dimension (4 x hidden) is split into.</summary>
     internal const int MlpChunkCount = 4;
@@ -289,7 +281,7 @@ public sealed class QwenImageGpuWeights : IDisposable
                 ups.Add(backend.UploadRaw(
                     new ReadOnlySpan<byte>((byte*)upData + c * d * upRowBytes, checked((int)(d * upRowBytes))),
                     TensorShape.D2(d, d), upType));
-                biases.Add(upBias is null ? null : UploadOptionalBias(backend, upBias.AsSpan(c * d, d).ToArray()));
+                biases.Add(upBias is null ? null : backend.Upload(upBias.AsSpan(c * d, d), TensorShape.D1(d), exact: true));
 
                 // Down projection columns [c*d, (c+1)*d) of every row: gather that block range row by row.
                 var tmp = new byte[checked((int)(d * downChunkRowBytes))];
@@ -314,52 +306,10 @@ public sealed class QwenImageGpuWeights : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// Q3_K/Q4_K weights are uploaded as their raw GGUF blocks when the backend's Sgemm can consume
-    /// them (Vulkan: dequant-in-shader SgemmQ3K/SgemmQ4K + MatVecDq*): ~3.4-4.5 bits per weight
-    /// instead of 16, so the whole 20.8B-parameter model is ~9 GB on the GPU rather than ~41 GB,
-    /// and no host-side dequantize+convert is needed. Anything else (or
-    /// STINGRAY_QWEN_GPU_FP16=1) takes the FP16/BF16/FP32 path below.
-    /// </summary>
-    private static unsafe CoreTensor UploadWeight(IComputeBackend backend, RawWeightSource? raw, string name,
-        Func<string, float[]> getWeight, TensorShape shape, bool forceFp32 = false)
-    {
-        if (!forceFp32 && QuantizedGpuUpload.TryUpload(backend, raw, name, shape, "STINGRAY_QWEN_GPU_FP16") is { } q)
-            return q;
-        return UploadWeight(backend, getWeight(name), shape, forceFp32);
-    }
-
-    private static CoreTensor UploadWeight(IComputeBackend backend, float[] f32Data, TensorShape shape, bool forceFp32 = false)
-    {
-        bool skipReducedPrecision = ForceFp32WeightsExperiment || forceFp32;
-        if (!skipReducedPrecision && backend.BestSgemmPrecision == SgemmPrecision.Fp16)
-        {
-            var half = new Half[f32Data.Length];
-            for (int i = 0; i < f32Data.Length; i++) half[i] = (Half)f32Data[i];
-            return backend.UploadHalf(half, shape);
-        }
-        if (!skipReducedPrecision && backend.BestSgemmPrecision == SgemmPrecision.Bf16)
-        {
-            var bf16 = new ushort[f32Data.Length];
-            for (int i = 0; i < f32Data.Length; i++)
-            {
-                uint bits = BitConverter.SingleToUInt32Bits(f32Data[i]);
-                bf16[i] = (ushort)(bits >> 16);
-            }
-            return backend.UploadBf16(bf16, shape);
-        }
-        return backend.Upload(f32Data, shape, exact: true);
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-
-        _backend.Free(ImgInWeight);
-        if (ImgInBias is { } ib) _backend.Free(ib);
-        _backend.Free(TxtInWeight);
-        if (TxtInBias is { } tb) _backend.Free(tb);
 
         for (int i = 0; i < Blocks.Length; i++)
             Blocks[i]?.Dispose();
@@ -369,4 +319,31 @@ public sealed class QwenImageGpuWeights : IDisposable
         _backend.Free(FinalProjOutWeight);
         if (FinalProjOutBias is { } pb) _backend.Free(pb);
     }
+}
+
+/// <summary>The network's weights file, with the names that it has there.</summary>
+internal sealed record QwenImageFile(IWeightLoader Weights, Func<string, string> Resolve)
+{
+    public float[]? TryRead(string name) => Weights.Contains(Resolve(name)) ? Weights.ReadF32(Resolve(name)) : null;
+
+    public bool TryGetRaw(string name, out nint data, out long byteLen, out DType dtype, out int rows, out int cols) =>
+        Weights.TryGetRaw(Resolve(name), out data, out byteLen, out dtype, out rows, out cols);
+
+    /// <summary>
+    /// GGUF blocks and BF16 numbers go up as the file has them (for BF16 at half precision, in the same memory), others at the precision the device multiplies fastest.
+    /// STINGRAY_QWEN_GPU_FP16=1 unpacks GGUF blocks to half precision.
+    /// </summary>
+    public CoreTensor Upload(IComputeBackend backend, string name, TensorShape shape, bool fullPrecision = false) =>
+        fullPrecision ? backend.Upload(Weights.ReadF32(Resolve(name)), shape, exact: true)
+        : QuantizedGpuUpload.TryUpload(backend, Weights.TryGetRaw, Resolve(name), shape, "STINGRAY_QWEN_GPU_FP16")
+            ?? QuantizedGpuUpload.TryUploadBf16(backend, Weights, Resolve(name), shape, asHalf: true)
+            ?? QuantizedGpuUpload.UploadFloats(backend, Weights.ReadF32(Resolve(name)), shape);
+
+    public CoreTensor UploadVector(IComputeBackend backend, string name)
+    {
+        var values = Weights.ReadF32(Resolve(name));
+        return backend.Upload(values, TensorShape.D1(values.Length), exact: true);
+    }
+
+    public CoreTensor? UploadBias(IComputeBackend backend, string name) => Weights.Contains(Resolve(name)) ? UploadVector(backend, name) : null;
 }

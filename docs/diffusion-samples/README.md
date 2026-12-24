@@ -259,7 +259,7 @@ standing in the apple, which nobody asked for.
 
 ## Steering a picture
 
-New on 2026-12-24: masks, ControlNet and add-ons (LoRA) on the command line, for Stable Diffusion 1.5 and SDXL (ControlNet: 1.5 only). 512x512, seed 42, the first try of each, one run,
+New on 2026-12-24: masks, ControlNet and add-ons (LoRA) on the command line, for Stable Diffusion 1.5 and SDXL (ControlNet: 1.5 only; add-ons also for Krea-2). 512x512, seed 42, the first try of each, one run,
 integrated GPU, with loading. How: [images and video](../guides/images-and-video.md#more-things-to-do).
 
 | Before | A mask over the apple, "a yellow teapot on a wooden table" | Following the apple's edges, "an orange pumpkin on a wooden table, autumn leaves" |
@@ -271,6 +271,15 @@ integrated GPU, with loading. How: [images and video](../guides/images-and-video
 |---|---|---|
 | ![Fisherman in 4 steps](compare/steer-lcm-sd15.jpg) | ![Corgi by SDXL-Turbo](compare/steer-sdxl-turbo-plain.jpg) | ![Corgi with the add-on](compare/steer-sdxl-turbo-pixel-lora.jpg) |
 | Stable Diffusion 1.5 with the LCM add-on: **4 steps, 12.5 s** in place of 55.9 s. The net is missing, and it tends to silhouettes | SDXL-Turbo, one pass | Coarser, more regular pixels, 16.9 s |
+
+**Krea-2 Turbo with the soft watercolour add-on**, "the port of antibes in the french riviera, large yachts and small sailboats are visible. Art Deco watercolor style", 8 steps, seed 42:
+
+| Without | With the add-on |
+|---|---|
+| ![Port without the add-on](compare/steer-krea-2-plain.jpg) | ![Port with the add-on](compare/steer-krea-2-watercolour-lora.jpg) |
+| 145.3 s | 152.6 s: ink outlines, paler washes, an Art Deco front |
+
+One run each, with loading, on a PC busy with other work: compare the two with each other, not with the other times on this page. Krea-2 paints watercolour without help too; the add-on gives this one style.
 
 **Realistic Vision with the LCM add-on** (top: 4 steps, 11.3 to 12.0 s) and without it (bottom: 20 steps, 53.7 to 54.1 s). Seed 42, the first try of each, files in memory:
 

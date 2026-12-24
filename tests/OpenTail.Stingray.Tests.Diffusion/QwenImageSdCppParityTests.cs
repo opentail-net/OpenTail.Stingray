@@ -3,17 +3,15 @@ using OpenTail.Stingray.Diffusion.QwenImage;
 namespace OpenTail.Stingray.Tests.Diffusion;
 
 /// <summary>
-/// Qwen Image DiT against stable-diffusion.cpp (<c>sd-cli --backend cpu</c>, the vendored
-/// <c>examples/stable-diffusion.cpp</c> built locally with its git-ignored dump patches; docs/102 #13).
+/// The first Qwen-Image's transformer against stable-diffusion.cpp (checkout 3c7d6a5, built locally with its git-ignored dump patches).
 /// Fixture (<c>TestData/QwenImageSdCppGolden</c>): the reference's own initial noise [16, 32, 32], its Qwen2.5-VL
 /// conditioning for "a red apple on a wooden table" [12, 3584], and its latent after ONE Euler step at cfg 1
-/// (sigma 1 -> 0, so velocity = noise - latent), real <c>qwen-image-Q3_K_S.gguf</c>, 256², seed 42.
-/// Checked on 2026-12-24: the same command gives the same noise and latent, byte for byte. The conditioning stored until then was not the reference's own
-/// (cosine 0.9979 to it); now it is.
+/// (sigma 1 -> 0, so velocity = noise - latent), real <c>qwen-image-Q3_K_S.gguf</c>, 256², seed 42, on Vulkan with GGML_VK_DISABLE_F16=1.
 /// </summary>
 /// <remarks>
-/// Noise floor: sd.cpp's own CPU and Vulkan backends differ by cosine 0.9984 (relative L2 6.6%) on this step.
-/// Ours was 0.9933 before the <c>txt_norm</c> fix and is 0.99968 after it.
+/// Until 2026-12-24 the reference was its processor run, which rounds the inputs of every product to 8 bits. Ours did so too for products of few rows, and
+/// agreed (0.99968), while both differed from their own graphics paths by 0.996: the rounding moves the time modulation that much. Its graphics path at
+/// half precision, the default, gives a velocity 3% too large (cosine 0.99994).
 /// </remarks>
 public sealed class QwenImageSdCppParityTests : HeavyTestBase
 {
@@ -42,7 +40,7 @@ public sealed class QwenImageSdCppParityTests : HeavyTestBase
     }
 
     [Fact]
-    public void OneStepVelocity_MatchesSdCppCpu()
+    public void OneStepVelocity_MatchesSdCpp()
     {
         string? model = OpenTail.Stingray.Engine.Verification.ModelLocator.Find("qwen-image-Q3_K_S.gguf");
         string? golden = FindRepoPath("tests", "OpenTail.Stingray.Tests.Diffusion", "TestData", "QwenImageSdCppGolden");
@@ -50,7 +48,7 @@ public sealed class QwenImageSdCppParityTests : HeavyTestBase
 
         var noise = ReadFloats(Path.Combine(golden!, "noise.f32"));
         var cond = ReadFloats(Path.Combine(golden!, "cond.f32"));
-        var refLatent = ReadFloats(Path.Combine(golden!, "latent_1step_cfg1_cpu.f32"));
+        var refLatent = ReadFloats(Path.Combine(golden!, "latent_1step_cfg1.f32"));
         Assert.Equal(16 * LatH * LatW, noise.Length);
 
         using var weights = OpenTail.Stingray.Diffusion.GgufWeightLoader.Open(model!);
@@ -64,7 +62,7 @@ public sealed class QwenImageSdCppParityTests : HeavyTestBase
             dot += r * o; nr += r * r; no += o * o; diff += (r - o) * (r - o);
         }
         double cos = dot / Math.Sqrt(nr * no), rel = Math.Sqrt(diff / nr);
-        Console.WriteLine($"[QwenImage vs sd.cpp CPU] 1-step velocity cosine {cos:F6}, relative L2 {rel:F4}");
-        Assert.True(cos > 0.999, $"cosine {cos:F6} (sd.cpp CPU vs Vulkan floor is 0.9984; ours was 0.9933 without txt_norm)");
+        Console.WriteLine($"[QwenImage vs sd.cpp] 1-step velocity cosine {cos:F6}, relative L2 {rel:F4}, length {Math.Sqrt(no / nr):F4} of theirs");
+        Assert.True(rel < 0.005, $"relative L2 {rel:F4}, cosine {cos:F6}");
     }
 }

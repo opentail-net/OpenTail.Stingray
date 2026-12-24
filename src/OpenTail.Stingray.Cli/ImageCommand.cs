@@ -99,6 +99,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return RunFlux2(s, modelPath, deviceIndex, deviceNone);
         if (IsKrea2(modelPath))
             return RunKrea2(s, modelPath, deviceIndex, deviceNone);
+        if (IsMageFlow(modelPath))
+            return RunMageFlow(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage21(modelPath))
             return RunQwenImage21(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage(modelPath))
@@ -125,6 +127,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     {
         if (IsFlux3(modelPath)) return false;
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
+        if (IsMageFlow(modelPath)) return Diffusion.MageFlow.MageFlowPipeline.IsEditFile(modelPath);
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
@@ -134,7 +137,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
-    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
     private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
 
@@ -150,7 +153,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         string name = Path.GetFileName(modelPath);
         if (s.Loras is [_, ..])
         {
-            if (!DrawsTwice(modelPath)) return $"--lora works with Stable Diffusion 1.5 and SDXL, not with {name}.";
+            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
             if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
         }
         if (!string.IsNullOrWhiteSpace(s.MaskImagePath))
@@ -241,6 +244,27 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             ctx.Status($"Denoising step {step}/{total}{(target is null ? "" : $" on {Markup.Escape(target)}")}…");
             if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
         };
+    }
+
+    /// <summary>Draws under the progress display, and says where the picture is and how long it took.</summary>
+    private static int Draw(Settings s, Stopwatch sw, string output, Action<Action<int, int>, Action<string>> draw)
+    {
+        AnsiConsole.Status()
+            .Spinner(Spinner.Known.Dots)
+            .SpinnerStyle(Style.Parse("blue"))
+            .Start("Loading…", ctx => draw(
+                (step, total) =>
+                {
+                    ctx.Status($"Denoising step {step}/{total}…");
+                    if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
+                },
+                text =>
+                {
+                    ctx.Status($"{Markup.Escape(text)}…");
+                    if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
+                }));
+        AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
+        return 0;
     }
 
     private static bool RequireFile(string? path, string flag, string example)
