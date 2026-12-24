@@ -63,14 +63,29 @@ Steps 1 to 10 are done (2026-12-24). Read against this plan: one mistake found a
 - [x] 8. `Flux2Vae.DecodeTokens` shared with `Flux2Pipeline`; `Flux3Klein/Flux3KleinPipeline.cs`.
 - [x] 9. Command line: `IsFlux3`, `RunFlux3`; the text encoder is also found in a folder beside the model's folder.
 - [x] 10. Fast tests against the script's numbers: velocity without and with two followed pictures, text states with filling, noise levels, positions, template and filling, file names, device against processor.
-- [ ] 11. Real pictures: the makers' example captions, our friends prompt, writing on a sign. Time, memory, and a look by eye beside Krea-2 and Klein 4B.
-- [ ] 12. Docs: `docs/models/flux.md`, models README, STATUS, samples page.
+- [x] 11. Real pictures (2026-12-24, 512x512, 16 steps, seed 42, first try, one run each):
+
+  | Prompt | Whole run | Each step | Peak memory | By eye |
+  |---|---|---|---|---|
+  | six friends at a table | 120.3 s | 6.2 s | 3.2 GB | six people, all six faces, natural hands |
+  | shop sign "Fresh Bread Daily" | 112.7 s | 6.2 s | 3.2 GB | every letter right |
+  | the makers' example, 230 words | 132.9 s | 7.4 s | 3.4 GB | follows the caption: leash, clothes, bench, light |
+
+  Still open: side by side with Krea-2 and Klein 4B for the owner.
+- [ ] 12. Docs: `docs/models/flux3-klein.md`, `flux.md`, models README and STATUS are done; the samples page waits for the side by side pictures.
 
 ### Part 2: the turbo add-on
 
-- [ ] 13. Low-rank additions beside the packed weights: `y = W x + B (A x)` (rank 128, alpha 128, so a factor of 1), for the picture's early blocks, the 28 joint blocks, and the picture's `emb_in`, modulations and last modulation. About 5 to 8% more work a step. The weights stay packed.
-- [ ] 14. Its last layer: `pdd.heads` [128, 128, 3072] holds one matrix for each of 128 fine steps. A jump over steps n to m uses their mean weighted by the level differences. Levels are in the file's `pdd_config` (`sigmas`, already shifted): 8 steps are jumps of 16, 4 steps jumps of 32.
-- [ ] 15. The same prompts and seeds: 16 steps without the add-on, 8 and 4 with it. The owner judges.
+The author's own code is in the add-on's page (`PDDWrapper`, read 2026-12-24, not run) and agrees with the rules below.
+
+- [ ] 13. `Flux3Klein/Flux3KleinTurbo.cs`: opens the add-on, which the slow model alone takes. It gives, by a matrix's name in the model's file, its two low-rank parts (`diffusion_model.<name>.lora_A.weight` [128, in], `lora_B.weight` [out, 128], factor `alpha` / 128 = 1), the noise levels, and the last layer of a jump. A matrix the model lacks, or a wrong size, is an error, so nothing is left out silently.
+- [ ] 14. Low-rank additions beside the packed weights, `y = W x + B (A x)`: the picture's early blocks and the 28 joint blocks (six matrices each; in the joint blocks for the text rows too), `emb_in.image`, `early_stream_modulations.image.lin`, `single_stream_modulations.image.lin` and `final_layer.image.adaLN_modulation.1`. The weights stay packed, because packing the sum again would lose part of a small addition.
+  - On the processor: in `Flux3KleinModel.Linear`, by name.
+  - On Vulkan: per block, two more products and an addition for each matrix. Two traps: `AddInPlace` starts one group for 256 values and Vulkan promises only 65,535 groups, so `mlp_in`'s 18,432 values a row pass the limit at about 910 rows (512x512 has 1,024 and the text); and `SgemmSiluGate` takes packed weights only, so with the add-on the gated values are made first (`SiluGateMul`) and used for both products.
+- [ ] 15. Levels and last layer: jumps of 128 / steps on the add-on's grid; 8 and 4 steps, others are refused with a message. A step at grid point n uses level `sigmas[n]`, goes to `sigmas[m]` (0 after the last), and its last layer is the sum over n..m-1 of `heads[i]` times its share of the level difference. That matrix replaces `final_layer.image.linear`; no guidance (it is trained in).
+- [ ] 15a. Command line: `--turbo <file>`? No new option if an existing one for add-ons fits; the add-on is used only when named. Steps default to 8 with it.
+- [ ] 15b. Tests: low-rank addition on the processor equals the same matrices added up front; device equals processor with the add-on, at more than 910 rows for `mlp_in`'s addition; the fused last layer against a small case worked out by hand; steps other than 8 and 4 refused; an add-on for another model refused.
+- [ ] 15c. The same prompts and seeds: 16 steps without the add-on, 8 and 4 with it. The owner judges.
 
 ### Part 3: later, if wanted
 
@@ -79,4 +94,4 @@ Steps 1 to 10 are done (2026-12-24). Read against this plan: one mistake found a
 
 ## Estimates
 
-16 steps at 512x512: about 110 s of drawing. From Krea-2's measured 15.6 s a step at 12.5 billion weights against 5.6 billion here; not measured.
+16 steps at 512x512 were estimated at about 110 s of drawing; measured: 93 s for a short prompt, 112 s for a long one (step 11).

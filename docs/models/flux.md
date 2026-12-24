@@ -19,7 +19,7 @@ Related: [stable-diffusion](stable-diffusion.md), [z-image-turbo](z-image-turbo.
 > **FLUX.2 Klein 4B:** `stingray image -m <folder>/flux-2-klein-4b.safetensors -p "..." -W 512 -H 512 -o out.png` (4 steps, no guidance). The `text_encoder/`, `tokenizer/` and `vae/` folders of the model repository must be beside the file. The server takes the same file as `STINGRAY_IMAGE_MODEL`.
 >
 > **FLUX.2 Klein 9B:** the same command with `flux-2-klein-9b-Q4_K_M.gguf`. Both sizes load from safetensors or GGUF, and the prompt reader may be a Qwen3 GGUF (4B for the 4B, 8B for the 9B) beside the model or given with `--text-encoder`; `flux2-vae.safetensors` beside the model or one folder up, or `--vae`.
-> **FLUX.3:** Strictly excluded (closed as unreleased speculative scaffolding per Rule 14).
+> **FLUX.3 Image Klein:** has its own page, [flux3-klein.md](flux3-klein.md). The folder `Flux3/` in the source is older guesswork from before its release and is not used.
 
 ---
 

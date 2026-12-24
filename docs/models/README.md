@@ -72,6 +72,7 @@
 | **Z-Image-Turbo** | Distilled DiT | Ultra-fast 4-step high-detail 512×512 generation, Qwen text conditioning | [z-image-turbo.md](z-image-turbo.md) |
 | **Qwen-Image 2.1** | Turbo (8 steps) and the full model (40 steps) | 32 equal blocks, prompt computed once per picture, Qwen3-VL 8B text conditioning | [qwen-image-2.1.md](qwen-image-2.1.md) |
 | **Krea-2** | Turbo (distilled) and Raw (the base) | Turbo: 6 steps (`--steps 8` as Krea does). Raw: 52 steps with guidance. Twelve Qwen3-VL 4B layers as text conditioning | [krea-2.md](krea-2.md) |
+| **FLUX.3 Image Klein** | Quick model (16 steps) and the slow one it was made from | Three kinds of rows with blocks of their own, then 28 joint ones; eight Qwen3-VL 4B layers as text conditioning; 3.4 GB at the peak | [flux3-klein.md](flux3-klein.md) |
 | **Wan Video** | 3D Spatio-Temporal DiT | Text-to-video / image-to-video, 3D causal VAE, native animated GIF writer | [wan-video.md](wan-video.md) |
 | **Text Encoders & Embeddings** | Bidirectional Transformers | BERT, MiniLM, BGE, E5, NomicBERT, BGE-M3 (dense/sparse/ColBERT), T5 | [embeddings-encoders.md](embeddings-encoders.md) |
 
