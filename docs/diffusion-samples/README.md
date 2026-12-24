@@ -112,6 +112,10 @@ Times are with loading. **Not on the approved list.** The turbo add-on with 4 st
 | ![Friends by FLUX 3 Klein](compare/friends-flux3-klein.jpg) | ![Friends by FLUX 3 Klein turbo, 8 steps](compare/friends-flux3-klein-turbo-8.jpg) | ![Friends by FLUX 3 Klein turbo, 4 steps](compare/friends-flux3-klein-turbo-4.jpg) |
 | 120.3 s. Six people, six good faces | 73.9 s. Six people; faces a little rougher | 42.0 s. Six people; faces a little rougher |
 
+Watercolour, the same prompts and seed for all four models (512x512, first try; Krea-2 and FLUX.2 Klein drawn the day before). FLUX 3 knows the style, but draws tighter, more like an illustration:
+
+![Watercolours by FLUX 3 Klein, Krea-2 Turbo, FLUX.2 Klein 9B and 4B](compare/watercolour-flux3-krea2-klein.jpg)
+
 Peak memory: 3.6 GB for the quick model, 4.3 GB with the add-on. The friends prompt is "six friends laughing around a dinner table, all six faces clearly visible, candles, evening"; the other three are the prompts above.
 
 ## One easy subject

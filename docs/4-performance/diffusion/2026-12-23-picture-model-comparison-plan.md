@@ -276,6 +276,7 @@ face and hands make sense), **pleasing** (would one hang it up?), and **nothing 
   | SD 3.5 Medium | **Very good** (the owner agrees): wet washes, light on the water; the masts are a little odd | | Mixed: fades to white well, but the tortoise has a pale head with a bulging eye and the hare is half hidden | 189.4, 175.7 s |
   | Qwen-Image 2.1 Turbo Q5_K_M | Good and full of mood, nearer to pastel than to watercolour | | | 213.8 s |
   | Z-Image-Turbo, 8 steps | Weak: almost a photograph with a little grain; made-up letters on the bow. "Does not understand watercolour" (owner, on the harbour) | **Excellent**, and a real watercolour: loose washes, white paper in the flowers, a warm, sound face | | 133.8 s |
+  | FLUX 3 Klein, quick model (2026-12-24) | Good: a real watercolour sky and paper edge, tight drawing; the boat's stern is muddled, and it is more an anchorage than a harbour | **Very good**: a warm, sound face, the garden in loose washes; the face and shirt nearer to a careful illustration | Mixed: a fine wash fading to white; a stiff hare drawn hair by hair, a tortoise with a small smooth head and hardly any legs, a made-up signature | 105.5, 101.2, 102.1 s (quiet PC), 3.3 GB |
 - [ ] S2. Marks, and which model to use for it; on the samples page.
 - S3, dropped (the full model is not approved): The full Qwen-Image 2.1 on the better of the two prompts, if it is still in the running (F5).
 
