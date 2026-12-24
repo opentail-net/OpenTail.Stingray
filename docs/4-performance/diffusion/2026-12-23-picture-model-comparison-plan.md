@@ -50,8 +50,11 @@ The main README gets the best single picture and a link, nothing more.
 
     Other models with half-precision safetensors files (the video and Stable Audio models) keep their copies: not measured.
   - [ ] LTX-Video ignores `--backend` and `--device` altogether, although its pipeline takes a backend.
-  - [ ] The chat's picture tools (`generate_image`, `edit_image`) draw on the processor, where Qwen4 also runs: a Klein edit beside Qwen4 took four and a half minutes. Klein on the
+  - [x] The chat's picture tools (`generate_image`, `edit_image`) drew on the processor, where Qwen4 also runs: a Klein edit beside Qwen4 took four and a half minutes. Klein on the
     chip and Qwen4 on the processor would not compete for the same cores. The owner asked about this pair on 2026-12-23.
+    **Timed 2026-12-24** through `/v1/images/edits` (512x512, 4 steps, "make the fox white", the real Qwen4-35B-A3B Q4_K_M on the processor, chat idle): on the chip 70.8 s for the first edit with loading and 57.4 s for the second,
+    on the processor 236.6 s (one run; the server leaves cores for the chat there, the command line takes 164 s). At least 22 GB stayed free, and a short chat answer took 3.3 s before the edits on the chip and 2.9 s after. The edits are right by eye. The server chooses the chip by itself
+    when the chat model has no layers on it; `STINGRAY_IMAGE_BACKEND=vulkan` forces it. Not timed: chatting while a picture is drawn, and the edit asked for in the chat itself.
   - [ ] Z-Image's modulation once per step; FLUX's text encoder.
 - [ ] 2. Quality pictures: SD 1.5, SDXL-Turbo, SDXL base, RealVisXL, SD 3.5 medium, FLUX.1 schnell and dev, FLUX.2 Klein, Qwen-Image, Z-Image.
   Qwen-Image 2.1 Turbo joins when it works in our code ([the popular models plan](../../2-coverage/2026-11-30-popular-diffusion-models-plan.md), phase 4).
