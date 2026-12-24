@@ -71,7 +71,7 @@ Steps 1 to 10 are done (2026-12-24). Read against this plan: one mistake found a
   | shop sign "Fresh Bread Daily" | 112.7 s | 6.2 s | 3.2 GB | every letter right |
   | the makers' example, 230 words | 132.9 s | 7.4 s | 3.4 GB | follows the caption: leash, clothes, bench, light |
 
-  Still open: side by side with Krea-2 and Klein 4B for the owner.
+  Side by side with Krea-2 and FLUX.2 Klein in watercolour (samples page). **Approved by the owner, 2026-12-24: "all good for watercolor. admit"** (the quick model; the turbo add-on with 4 steps is "not worth it imo").
 - [x] 12. Docs: `docs/models/flux3-klein.md`, `flux.md`, models README, STATUS and the [samples page](../diffusion-samples/README.md).
 
 ### Part 2: the turbo add-on

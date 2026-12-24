@@ -8,7 +8,7 @@ with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [st
 
 ## OpenTail Approved
 
-The models the project's owner recommends, chosen from the pictures below (2026-12-23).
+The models the project's owner recommends, chosen from the pictures below (2026-12-23 and 24).
 
 | | Good for | Time on the chip, 512x512 | Peak memory |
 |---|---|---|---|
@@ -19,6 +19,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 139.0, 166.5 s (busy PC) | 8 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 178.8 s (one run, busy PC) | 8 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 106.4 s with 6 steps (2026-12-24, one run, files already in memory); 288.0, 346.1 s with 8 steps the day before (busy PC) | 8 GB |
+| ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 101.2, 102.1, 105.5 s with 16 steps (2026-12-24, files already in memory) | 3.3 GB |
 
 FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5 and the full (not Turbo) Qwen-Image 2.1
 work and stay supported, but are not on the list. FLUX.1-dev runs too, but the owner decided against it (2026-12-24).
@@ -99,7 +100,7 @@ All four draw natural hands, with no finger too many. None shows all ten fingers
 ## FLUX 3 Image Klein, new on 2026-12-24
 
 Drawn by our own code on the graphics chip, 512x512, seed 42, one picture each, first try. The quick model takes 16 steps. "Turbo" is the community's add-on for the slow model, with 8 or 4 steps.
-Times are with loading. **Not on the approved list.** The turbo add-on with 4 steps is not worth it (owner, 2026-12-24); the quick model is still to be judged.
+Times are with loading. **The quick model is on the approved list; the turbo add-on is not:** with 4 steps it is "not worth it" (owner, 2026-12-24).
 
 | Quick model, 16 steps | Turbo add-on, 8 steps | Turbo add-on, 4 steps |
 |---|---|---|
