@@ -34,7 +34,7 @@ public sealed partial class ImageCommand
         {
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
-            using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+            using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
             using var pipeline = QwenImage21Pipeline.Load(modelPath, s.QwenEncoderPath!, s.VaePath!, gpu);
             int steps = pipeline.IsTurbo ? QwenImage21Pipeline.TurboSteps : s.Steps > 0 ? s.Steps : QwenImage21Pipeline.DefaultSteps;
             if (pipeline.IsTurbo && s.Steps > 0 && s.Steps != steps)

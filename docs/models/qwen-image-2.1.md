@@ -11,7 +11,7 @@ Related: [krea-2](krea-2.md), [z-image-turbo](z-image-turbo.md), [diffusion-pipe
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.QwenImage21.QwenImage21Pipeline` |
 | **Steps** | Turbo: its eight fixed noise levels. Full model: 40 unless `--steps` says otherwise |
 | **Guidance** | None, as the makers intend for both. The full model takes `--cfg-scale` and `--negative-prompt`, which doubles the time |
-| **Backends** | Processor; the transformer's blocks also on a graphics device through Vulkan (`--backend vulkan`) |
+| **Backends** | The transformer's blocks on a graphics device through Vulkan where there is one (`--backend cpu` turns that off), the rest on the processor |
 | **Text Conditioning** | Qwen3-VL 8B, the output of its last layer |
 | **Status** | Judged by eye on the real weights; stages not compared with a reference. See [STATUS.md](../STATUS.md) and the [samples](../diffusion-samples/README.md) |
 

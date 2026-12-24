@@ -21,7 +21,7 @@ Krea means it for training and advises Turbo for drawing.
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
 | **Steps, Turbo** | 6 Euler steps unless `--steps` says otherwise (Krea uses 8), no guidance, flow shift 1.15 |
 | **Steps, Raw** | 52 Euler steps, guidance 4.5, flow shift from 0.5 to 1.15 with the picture's size |
-| **Backends** | Processor; the transformer's blocks also on a graphics device through Vulkan (`--backend vulkan`) |
+| **Backends** | The transformer's blocks on a graphics device through Vulkan where there is one (`--backend cpu` turns that off), the rest on the processor |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
 | **Status** | Draws well by eye on the real weights; stages not compared with a reference |
 
