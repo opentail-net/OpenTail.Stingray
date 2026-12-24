@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**323 option declarations** across 33 command files — the same count the
+**324 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -210,7 +210,7 @@ hoc at each read site rather than in one place.
 | `--device` | stable | (Z-Image) GPU to use: auto (default), none/cpu, an index (0, 1), or a named device (CUDA0, Vulkan1) |
 | `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
-| `--init-image` |  | Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein changes the picture as the prompt asks |
+| `--init-image` |  | Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein and Qwen-Image 2.1 change the picture as the prompt asks |
 | `--mask-image` |  | Path to inpainting mask image (white = inpaint region, black = preserve original) |
 | `--model` | stable | Path to diffusion model GGUF or safetensors directory (FLUX.1, Z-Image-Turbo, …) |
 | `--n-gpu-layers` | stable | (Z-Image) GPU acceleration: -1 = auto (CUDA→Vulkan→CPU, default), 0 = CPU only |
@@ -218,6 +218,7 @@ hoc at each read site rather than in one place.
 | `--output` | stable | Output PNG file path (default: output.png) |
 | `--prompt` | stable | Text prompt describing the image to generate |
 | `--qwen-encoder` | stable | (Z-Image) Path to Qwen3-4B GGUF text encoder (from Qwen/Qwen3-4B-GGUF) |
+| `--qwen-eye <PATH>` |  | (Qwen-Image 2.1 with --init-image) Path to the mmproj GGUF of the Qwen3-VL text encoder; default: the mmproj file beside --qwen-encoder |
 | `--qwen-tokenizer` | stable | (Z-Image) Path to Qwen3 tokenizer.json |
 | `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm |
 | `--sd-cli` | expert | Path to sd-cli executable used when --use-sdcpp is set (overrides STINGRAY_SDCPP env var) |

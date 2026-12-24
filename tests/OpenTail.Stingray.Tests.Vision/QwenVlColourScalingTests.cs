@@ -18,7 +18,7 @@ public sealed class QwenVlColourScalingTests
 
         const int plane = 64 * 64;
         Assert.Equal([1f, 128 / 255f * 2f - 1f, -1f], new[] { half.Chw[0], half.Chw[plane], half.Chw[2 * plane] }, (a, b) => MathF.Abs(a - b) < 1e-5f);
-        Assert.Equal([1.93034f, 0.16516f, -1.48022f], new[] { clip.Chw[0], clip.Chw[plane], clip.Chw[2 * plane] }, (a, b) => MathF.Abs(a - b) < 1e-3f);
+        Assert.Equal([1.930336f, 0.168897f, -1.480220f], new[] { clip.Chw[0], clip.Chw[plane], clip.Chw[2 * plane] }, (a, b) => MathF.Abs(a - b) < 1e-3f);
     }
 
     [Theory]

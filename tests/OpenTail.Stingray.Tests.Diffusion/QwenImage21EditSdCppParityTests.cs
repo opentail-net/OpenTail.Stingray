@@ -69,7 +69,7 @@ public sealed class QwenImage21EditSdCppParityTests(ITestOutputHelper output) : 
     }
 
     [Fact]
-    public void ThePromptsWords_AfterLookingAtThePicture("picture.png")
+    public void ThePromptsWords_AfterLookingAtThePicture()
     {
         string encoder = Require("qwen3-vl-8b-gguf", "Qwen3VL-8B-Instruct-Q8_0.gguf"), eye = Require("qwen3-vl-8b-gguf", "mmproj-Qwen3VL-8B-Instruct-F16.gguf");
         var sights = QwenImage21TextConditioning.Look(eye, [Picture("picture.png")], Side, Side);
