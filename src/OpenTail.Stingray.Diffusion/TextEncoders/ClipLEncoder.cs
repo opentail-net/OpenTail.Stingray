@@ -163,38 +163,32 @@ public sealed class ClipLEncoder : IDisposable
 
     private float[] SelfAttention(float[] x, int seq, string p)
     {
-        var qW = Wt($"{p}.self_attn.q_proj.weight");
-        var kW = Wt($"{p}.self_attn.k_proj.weight");
-        var vW = Wt($"{p}.self_attn.v_proj.weight");
         var qB = Wt($"{p}.self_attn.q_proj.bias");
         var kB = Wt($"{p}.self_attn.k_proj.bias");
         var vB = Wt($"{p}.self_attn.v_proj.bias");
-        var oW = Wt($"{p}.self_attn.out_proj.weight");
         var oB = Wt($"{p}.self_attn.out_proj.bias");
 
-        var q = DiffusionOps.Linear(x, qW, qB, seq, Dim, Dim);  // [seq, Dim]
-        var k = DiffusionOps.Linear(x, kW, kB, seq, Dim, Dim);
-        var v = DiffusionOps.Linear(x, vW, vB, seq, Dim, Dim);
+        var q = HalfInFile.Linear(_st, $"{p}.self_attn.q_proj.weight", Wt, x, qB, seq, Dim, Dim);  // [seq, Dim]
+        var k = HalfInFile.Linear(_st, $"{p}.self_attn.k_proj.weight", Wt, x, kB, seq, Dim, Dim);
+        var v = HalfInFile.Linear(_st, $"{p}.self_attn.v_proj.weight", Wt, x, vB, seq, Dim, Dim);
 
         // CLIP's text model is causal, like GPT.
         var attnOut = new float[seq * Dim];
         PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
 
-        return DiffusionOps.Linear(attnOut, oW, oB, seq, Dim, Dim);
+        return HalfInFile.Linear(_st, $"{p}.self_attn.out_proj.weight", Wt, attnOut, oB, seq, Dim, Dim);
     }
 
     private float[] Mlp(float[] x, int seq, string p)
     {
-        var fc1W = Wt($"{p}.mlp.fc1.weight");
         var fc1B = Wt($"{p}.mlp.fc1.bias");
-        var fc2W = Wt($"{p}.mlp.fc2.weight");
         var fc2B = Wt($"{p}.mlp.fc2.bias");
 
-        var h = DiffusionOps.Linear(x, fc1W, fc1B, seq, Dim, MlpDim);
+        var h = HalfInFile.Linear(_st, $"{p}.mlp.fc1.weight", Wt, x, fc1B, seq, Dim, MlpDim);
         // QuickGELU activation: x * sigmoid(1.702 * x)
         for (int i = 0; i < h.Length; i++)
             h[i] = h[i] * (1f / (1f + MathF.Exp(-1.702f * h[i])));
-        return DiffusionOps.Linear(h, fc2W, fc2B, seq, MlpDim, Dim);
+        return HalfInFile.Linear(_st, $"{p}.mlp.fc2.weight", Wt, h, fc2B, seq, MlpDim, Dim);
     }
 
     public void Dispose() => _st.Dispose();

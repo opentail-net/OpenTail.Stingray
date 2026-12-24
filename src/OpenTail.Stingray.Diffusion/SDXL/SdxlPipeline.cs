@@ -22,6 +22,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
     internal const float VaeScalingFactor = 0.13025f;
     private bool _disposed;
     private ModelReadAhead? _ahead;
+    private UploadsAhead? _uploads;
 
     public string Architecture => "SDXL";
 
@@ -75,7 +76,11 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         var vaeLoader = new PrefixWeightLoader(weights, "first_stage_model.");
         var vae = new VaeDecoder(vaeLoader, backend: backend);
 
-        return new SdxlPipeline(weights, tokenizer, clipL, clipG, unet, vae) { _ahead = ahead };
+        return new SdxlPipeline(weights, tokenizer, clipL, clipG, unet, vae)
+        {
+            _ahead = ahead,
+            _uploads = UploadsAhead.Start(backend, [.. unet.GpuUploads(), vae.EnsureGpuResident]),   // while the prompt is read
+        };
     }
 
     public void Generate(
@@ -312,6 +317,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         {
             _disposed = true;
             _ahead?.Dispose();
+            _uploads?.Dispose();
             _weights.Dispose();
             _unet.Dispose();
             _vae.Dispose();

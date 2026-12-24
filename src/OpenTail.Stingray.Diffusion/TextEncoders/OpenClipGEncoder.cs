@@ -178,13 +178,11 @@ public sealed class OpenClipGEncoder : IDisposable
         var xNorm = (float[])x.Clone();
         DiffusionOps.LayerNorm(xNorm, lnW1, lnB1, Dim);
 
-        var inProjW = Wt($"{p}.attn.in_proj_weight");
         var inProjB = Wt($"{p}.attn.in_proj_bias");
-        var outProjW = Wt($"{p}.attn.out_proj.weight");
         var outProjB = Wt($"{p}.attn.out_proj.bias");
 
         // in_proj projects to 3 * Dim (Q, K, V)
-        var qkv = DiffusionOps.Linear(xNorm, inProjW, inProjB, seq, Dim, 3 * Dim);
+        var qkv = HalfInFile.Linear(_st, $"{p}.attn.in_proj_weight", Wt, xNorm, inProjB, seq, Dim, 3 * Dim);
         var q = new float[seq * Dim];
         var k = new float[seq * Dim];
         var v = new float[seq * Dim];
@@ -200,7 +198,7 @@ public sealed class OpenClipGEncoder : IDisposable
         var attnOut = new float[seq * Dim];
         PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
 
-        var attnProj = DiffusionOps.Linear(attnOut, outProjW, outProjB, seq, Dim, Dim);
+        var attnProj = HalfInFile.Linear(_st, $"{p}.attn.out_proj.weight", Wt, attnOut, outProjB, seq, Dim, Dim);
         for (int i = 0; i < x.Length; i++) x[i] += attnProj[i];
 
         // LN2 + MLP
@@ -209,14 +207,12 @@ public sealed class OpenClipGEncoder : IDisposable
         var xNorm2 = (float[])x.Clone();
         DiffusionOps.LayerNorm(xNorm2, lnW2, lnB2, Dim);
 
-        var cFcW = Wt($"{p}.mlp.c_fc.weight");
         var cFcB = Wt($"{p}.mlp.c_fc.bias");
-        var cProjW = Wt($"{p}.mlp.c_proj.weight");
         var cProjB = Wt($"{p}.mlp.c_proj.bias");
 
-        var mlpH = DiffusionOps.Linear(xNorm2, cFcW, cFcB, seq, Dim, MlpDim);
+        var mlpH = HalfInFile.Linear(_st, $"{p}.mlp.c_fc.weight", Wt, xNorm2, cFcB, seq, Dim, MlpDim);
         DiffusionOps.GeluInPlace(mlpH);
-        var mlpOut = DiffusionOps.Linear(mlpH, cProjW, cProjB, seq, MlpDim, Dim);
+        var mlpOut = HalfInFile.Linear(_st, $"{p}.mlp.c_proj.weight", Wt, mlpH, cProjB, seq, MlpDim, Dim);
 
         for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
 
@@ -232,24 +228,20 @@ public sealed class OpenClipGEncoder : IDisposable
         var xNorm = (float[])x.Clone();
         DiffusionOps.LayerNorm(xNorm, lnW1, lnB1, Dim);
 
-        var qW = Wt($"{p}.self_attn.q_proj.weight");
         var qB = Wt($"{p}.self_attn.q_proj.bias");
-        var kW = Wt($"{p}.self_attn.k_proj.weight");
         var kB = Wt($"{p}.self_attn.k_proj.bias");
-        var vW = Wt($"{p}.self_attn.v_proj.weight");
         var vB = Wt($"{p}.self_attn.v_proj.bias");
-        var oW = Wt($"{p}.self_attn.out_proj.weight");
         var oB = Wt($"{p}.self_attn.out_proj.bias");
 
-        var q = DiffusionOps.Linear(xNorm, qW, qB, seq, Dim, Dim);
-        var k = DiffusionOps.Linear(xNorm, kW, kB, seq, Dim, Dim);
-        var v = DiffusionOps.Linear(xNorm, vW, vB, seq, Dim, Dim);
+        var q = HalfInFile.Linear(_st, $"{p}.self_attn.q_proj.weight", Wt, xNorm, qB, seq, Dim, Dim);
+        var k = HalfInFile.Linear(_st, $"{p}.self_attn.k_proj.weight", Wt, xNorm, kB, seq, Dim, Dim);
+        var v = HalfInFile.Linear(_st, $"{p}.self_attn.v_proj.weight", Wt, xNorm, vB, seq, Dim, Dim);
 
         // CLIP's text model is causal, like GPT.
         var attnOut = new float[seq * Dim];
         PackedAttention.Run(q, k, v, attnOut, seq, seq, Heads, HeadDim, parallel: DiffusionParallel.Options(), range: i => (0, i + 1));
 
-        var attnProj = DiffusionOps.Linear(attnOut, oW, oB, seq, Dim, Dim);
+        var attnProj = HalfInFile.Linear(_st, $"{p}.self_attn.out_proj.weight", Wt, attnOut, oB, seq, Dim, Dim);
         for (int i = 0; i < x.Length; i++) x[i] += attnProj[i];
 
         var lnW2 = Wt($"{p}.layer_norm2.weight");
@@ -257,14 +249,12 @@ public sealed class OpenClipGEncoder : IDisposable
         var xNorm2 = (float[])x.Clone();
         DiffusionOps.LayerNorm(xNorm2, lnW2, lnB2, Dim);
 
-        var fc1W = Wt($"{p}.mlp.fc1.weight");
         var fc1B = Wt($"{p}.mlp.fc1.bias");
-        var fc2W = Wt($"{p}.mlp.fc2.weight");
         var fc2B = Wt($"{p}.mlp.fc2.bias");
 
-        var mlpH = DiffusionOps.Linear(xNorm2, fc1W, fc1B, seq, Dim, MlpDim);
+        var mlpH = HalfInFile.Linear(_st, $"{p}.mlp.fc1.weight", Wt, xNorm2, fc1B, seq, Dim, MlpDim);
         DiffusionOps.GeluInPlace(mlpH);
-        var mlpOut = DiffusionOps.Linear(mlpH, fc2W, fc2B, seq, MlpDim, Dim);
+        var mlpOut = HalfInFile.Linear(_st, $"{p}.mlp.fc2.weight", Wt, mlpH, fc2B, seq, MlpDim, Dim);
 
         for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
 

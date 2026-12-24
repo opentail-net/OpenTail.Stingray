@@ -16,6 +16,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
     private readonly VaeDecoder _vae;
     private bool _disposed;
     private ModelReadAhead? _ahead;
+    private UploadsAhead? _uploads;
 
     public string Architecture => "StableDiffusion1.5";
 
@@ -63,15 +64,16 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         var vaeLoader = new PrefixWeightLoader(weights, "first_stage_model.");
         var vae = new VaeDecoder(vaeLoader, backend: backend);
 
-        // With a GPU backend, build the resident weights now, as sd.cpp does at model load, so the first
-        // Generate times only the denoising and decode (its first pass would otherwise pay the upload).
-        if (backend is not null)
+        // With a GPU backend, build the resident weights now, as sd.cpp does at model load: while the prompt is read where the
+        // device allows it, before it otherwise, so that the first Generate does not pay for the upload.
+        var uploads = UploadsAhead.Start(backend, [.. unet.GpuUploads(), vae.EnsureGpuResident]);
+        if (backend is not null && uploads is null)
         {
             unet.EnsureGpuResident();
             vae.EnsureGpuResident();
         }
 
-        return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae) { _ahead = ahead };
+        return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae) { _ahead = ahead, _uploads = uploads };
     }
 
     /// <summary>
@@ -228,6 +230,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         {
             _disposed = true;
             _ahead?.Dispose();
+            _uploads?.Dispose();
             _weights.Dispose();
             _unet.Dispose();
             _vae.Dispose();

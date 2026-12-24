@@ -627,9 +627,13 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     public void EnsureGpuResident()
     {
         if (_imageOps is null) return;
-        if (_gpuResidentWarmed) return;
-        EnsureGpuResidentCore(_imageOps);
-        _gpuResidentWarmed = true;
+        // Decode waits here for a thread of UploadsAhead that is half-way.
+        lock (_gpuWeights!)
+        {
+            if (_gpuResidentWarmed) return;
+            EnsureGpuResidentCore(_imageOps);
+            _gpuResidentWarmed = true;
+        }
     }
 
     private void EnsureGpuResidentCore(IImageOpsBackend imageOps)

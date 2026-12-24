@@ -824,122 +824,134 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     public void EnsureGpuResident()
     {
         if (_imageOps is null || _gpuWeightsWarm) return;
-        EnsureGpuResidentCore();
+        // A device that takes uploads while it computes gets each weight when it is needed, unless UploadsAhead was there first.
+        if (!_imageOps.CanUploadBeside)
+            foreach (var upload in GpuUploads()) upload();
         _gpuWeightsWarm = true;
     }
 
-    private void EnsureConvGpuResident(string name, int outCh) => _gpu!.Conv(name, outCh);
-
-    private void EnsureLinGpuResident(string name)
+    /// <summary>The upload of every weight, in the order of their use. Nothing on a device without a resident path.</summary>
+    internal IReadOnlyList<Action> GpuUploads()
     {
-        _gpu!.Matrix(name);
-        _gpu.Bias(name);
+        _uploads.Clear();
+        if (_imageOps is not null) ListGpuUploads();
+        return [.. _uploads];
     }
 
-    private void EnsureGroupNormGpuResident(string prefix) => _gpu!.Norm(prefix);
+    private readonly List<Action> _uploads = [];
 
-    private void EnsureResBlockGpuResident(string prefix, int outCh)
+    private void ListConv(string name, int outCh) => _uploads.Add(() => _gpu!.Conv(name, outCh));
+
+    private void ListLinear(string name)
     {
-        EnsureGroupNormGpuResident($"{prefix}.in_layers.0");
-        EnsureConvGpuResident($"{prefix}.in_layers.2", outCh);
-        EnsureLinGpuResident($"{prefix}.emb_layers.1");
-        EnsureGroupNormGpuResident($"{prefix}.out_layers.0");
-        EnsureConvGpuResident($"{prefix}.out_layers.3", outCh);
+        _uploads.Add(() => _gpu!.Matrix(name));
+        _uploads.Add(() => _gpu!.Bias(name));
+    }
+
+    private void ListNorm(string prefix) => _uploads.Add(() => _gpu!.Norm(prefix));
+
+    private void ListResBlock(string prefix, int outCh)
+    {
+        ListNorm($"{prefix}.in_layers.0");
+        ListConv($"{prefix}.in_layers.2", outCh);
+        ListLinear($"{prefix}.emb_layers.1");
+        ListNorm($"{prefix}.out_layers.0");
+        ListConv($"{prefix}.out_layers.3", outCh);
         if (_weightReader.Contains($"{prefix}.skip_connection.weight"))
         {
-            EnsureConvGpuResident($"{prefix}.skip_connection", outCh);
+            ListConv($"{prefix}.skip_connection", outCh);
         }
     }
 
-    private void EnsureSpatialTransformerGpuResident(string prefix, int depth)
+    private void ListSpatialTransformer(string prefix, int depth)
     {
-        EnsureGroupNormGpuResident($"{prefix}.norm");
-        EnsureLinGpuResident($"{prefix}.proj_in");
+        ListNorm($"{prefix}.norm");
+        ListLinear($"{prefix}.proj_in");
 
         for (int d = 0; d < depth; d++)
         {
             string tb = $"{prefix}.transformer_blocks.{d}";
-            EnsureGroupNormGpuResident($"{tb}.norm1");
-            EnsureLinGpuResident($"{tb}.attn1.to_q");
-            EnsureLinGpuResident($"{tb}.attn1.to_k");
-            EnsureLinGpuResident($"{tb}.attn1.to_v");
-            EnsureLinGpuResident($"{tb}.attn1.to_out.0");
+            ListNorm($"{tb}.norm1");
+            ListLinear($"{tb}.attn1.to_q");
+            ListLinear($"{tb}.attn1.to_k");
+            ListLinear($"{tb}.attn1.to_v");
+            ListLinear($"{tb}.attn1.to_out.0");
 
-            EnsureGroupNormGpuResident($"{tb}.norm2");
-            EnsureLinGpuResident($"{tb}.attn2.to_q");
-            EnsureLinGpuResident($"{tb}.attn2.to_k");
-            EnsureLinGpuResident($"{tb}.attn2.to_v");
-            EnsureLinGpuResident($"{tb}.attn2.to_out.0");
+            ListNorm($"{tb}.norm2");
+            ListLinear($"{tb}.attn2.to_q");
+            ListLinear($"{tb}.attn2.to_k");
+            ListLinear($"{tb}.attn2.to_v");
+            ListLinear($"{tb}.attn2.to_out.0");
 
-            EnsureGroupNormGpuResident($"{tb}.norm3");
-            EnsureLinGpuResident($"{tb}.ff.net.0.proj");
-            EnsureLinGpuResident($"{tb}.ff.net.2");
+            ListNorm($"{tb}.norm3");
+            ListLinear($"{tb}.ff.net.0.proj");
+            ListLinear($"{tb}.ff.net.2");
         }
 
-        EnsureLinGpuResident($"{prefix}.proj_out");
+        ListLinear($"{prefix}.proj_out");
     }
 
-    private void EnsureGpuResidentCore()
+    private void ListGpuUploads()
     {
         // Timestep & addition embeddings
-        EnsureLinGpuResident("time_embed.0");
-        EnsureLinGpuResident("time_embed.2");
-        EnsureLinGpuResident("label_emb.0.0");
-        EnsureLinGpuResident("label_emb.0.2");
+        ListLinear("time_embed.0");
+        ListLinear("time_embed.2");
+        ListLinear("label_emb.0.0");
+        ListLinear("label_emb.0.2");
 
         // 1. Input Blocks
-        EnsureConvGpuResident("input_blocks.0.0", 320);
-        EnsureResBlockGpuResident("input_blocks.1.0", 320);
-        EnsureResBlockGpuResident("input_blocks.2.0", 320);
-        EnsureConvGpuResident("input_blocks.3.0.op", 320);
+        ListConv("input_blocks.0.0", 320);
+        ListResBlock("input_blocks.1.0", 320);
+        ListResBlock("input_blocks.2.0", 320);
+        ListConv("input_blocks.3.0.op", 320);
 
-        EnsureResBlockGpuResident("input_blocks.4.0", 640);
-        EnsureSpatialTransformerGpuResident("input_blocks.4.1", 2);
+        ListResBlock("input_blocks.4.0", 640);
+        ListSpatialTransformer("input_blocks.4.1", 2);
 
-        EnsureResBlockGpuResident("input_blocks.5.0", 640);
-        EnsureSpatialTransformerGpuResident("input_blocks.5.1", 2);
+        ListResBlock("input_blocks.5.0", 640);
+        ListSpatialTransformer("input_blocks.5.1", 2);
 
-        EnsureConvGpuResident("input_blocks.6.0.op", 640);
+        ListConv("input_blocks.6.0.op", 640);
 
-        EnsureResBlockGpuResident("input_blocks.7.0", 1280);
-        EnsureSpatialTransformerGpuResident("input_blocks.7.1", 10);
+        ListResBlock("input_blocks.7.0", 1280);
+        ListSpatialTransformer("input_blocks.7.1", 10);
 
-        EnsureResBlockGpuResident("input_blocks.8.0", 1280);
-        EnsureSpatialTransformerGpuResident("input_blocks.8.1", 10);
+        ListResBlock("input_blocks.8.0", 1280);
+        ListSpatialTransformer("input_blocks.8.1", 10);
 
         // 2. Middle Block
-        EnsureResBlockGpuResident("middle_block.0", 1280);
-        EnsureSpatialTransformerGpuResident("middle_block.1", 10);
-        EnsureResBlockGpuResident("middle_block.2", 1280);
+        ListResBlock("middle_block.0", 1280);
+        ListSpatialTransformer("middle_block.1", 10);
+        ListResBlock("middle_block.2", 1280);
 
         // 3. Output Blocks
-        EnsureResBlockGpuResident("output_blocks.0.0", 1280);
-        EnsureSpatialTransformerGpuResident("output_blocks.0.1", 10);
+        ListResBlock("output_blocks.0.0", 1280);
+        ListSpatialTransformer("output_blocks.0.1", 10);
 
-        EnsureResBlockGpuResident("output_blocks.1.0", 1280);
-        EnsureSpatialTransformerGpuResident("output_blocks.1.1", 10);
+        ListResBlock("output_blocks.1.0", 1280);
+        ListSpatialTransformer("output_blocks.1.1", 10);
 
-        EnsureResBlockGpuResident("output_blocks.2.0", 1280);
-        EnsureSpatialTransformerGpuResident("output_blocks.2.1", 10);
-        EnsureConvGpuResident("output_blocks.2.2.conv", 1280);
+        ListResBlock("output_blocks.2.0", 1280);
+        ListSpatialTransformer("output_blocks.2.1", 10);
+        ListConv("output_blocks.2.2.conv", 1280);
 
-        EnsureResBlockGpuResident("output_blocks.3.0", 640);
-        EnsureSpatialTransformerGpuResident("output_blocks.3.1", 2);
+        ListResBlock("output_blocks.3.0", 640);
+        ListSpatialTransformer("output_blocks.3.1", 2);
 
-        EnsureResBlockGpuResident("output_blocks.4.0", 640);
-        EnsureSpatialTransformerGpuResident("output_blocks.4.1", 2);
+        ListResBlock("output_blocks.4.0", 640);
+        ListSpatialTransformer("output_blocks.4.1", 2);
 
-        EnsureResBlockGpuResident("output_blocks.5.0", 640);
-        EnsureSpatialTransformerGpuResident("output_blocks.5.1", 2);
-        EnsureConvGpuResident("output_blocks.5.2.conv", 640);
+        ListResBlock("output_blocks.5.0", 640);
+        ListSpatialTransformer("output_blocks.5.1", 2);
+        ListConv("output_blocks.5.2.conv", 640);
 
-        EnsureResBlockGpuResident("output_blocks.6.0", 320);
-        EnsureResBlockGpuResident("output_blocks.7.0", 320);
-        EnsureResBlockGpuResident("output_blocks.8.0", 320);
+        ListResBlock("output_blocks.6.0", 320);
+        ListResBlock("output_blocks.7.0", 320);
+        ListResBlock("output_blocks.8.0", 320);
 
         // 4. Final Output
-        EnsureGroupNormGpuResident("out.0");
-        EnsureConvGpuResident("out.2", 4);
+        ListNorm("out.0");
+        ListConv("out.2", 4);
     }
 
     // Diagnostic (STINGRAY_SDXL_PROFILE_BATCH=1, read once): total time inside EndBatch, which submits a chunk and waits for
