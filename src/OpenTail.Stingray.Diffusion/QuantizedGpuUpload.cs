@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using CoreTensor = OpenTail.Stingray.Core.Tensor;
 
 namespace OpenTail.Stingray.Diffusion;
@@ -35,20 +36,42 @@ internal static class QuantizedGpuUpload
     }
 
     /// <summary>Returns a BF16 matrix of a mapped safetensors file as it is stored, or null when the file or the device has no such thing.</summary>
-    public static unsafe CoreTensor? TryUploadBf16(IComputeBackend backend, IWeightLoader? weights, string name, TensorShape shape)
+    /// <param name="asHalf">Convert to half precision, in the same memory, where the device multiplies that fastest. Values keep all their digits down to 0.00006,
+    /// and smaller ones round to a multiple of 0.00000006.</param>
+    public static unsafe CoreTensor? TryUploadBf16(IComputeBackend backend, IWeightLoader? weights, string name, TensorShape shape, bool asHalf = false)
     {
         if (!backend.SupportsBf16WeightSgemm || weights is not SafetensorsLoader file
             || !file.TryGetMappedPointer(name, out byte* data, out long bytes, out string type)
             || type != "BF16" || bytes != shape.ElementCount * 2 || shape.ElementCount > int.MaxValue)
             return null;
-        var stored = backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape);
+        var stored = asHalf && backend.BestSgemmPrecision == SgemmPrecision.Fp16
+            ? backend.UploadHalf(HalfFromBf16((ushort*)data, (int)shape.ElementCount), shape)
+            : backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape);
         MappedPages.Release(data, bytes);
         return stored;
     }
 
+    private static unsafe Half[] HalfFromBf16(ushort* source, int count)
+    {
+        const int Row = 1024, Part = 256 * Row;
+        var result = GC.AllocateUninitializedArray<Half>(count);
+        Parallel.For(0, (count + Part - 1) / Part, part =>
+        {
+            Span<uint> bits = stackalloc uint[Row];
+            for (int at = part * Part, end = Math.Min(at + Part, count); at < end; at += Row)
+            {
+                var row = bits[..Math.Min(Row, end - at)];
+                TensorPrimitives.ConvertTruncating(new ReadOnlySpan<ushort>(source + at, row.Length), row);
+                TensorPrimitives.ShiftLeft(row, 16, row);
+                TensorPrimitives.ConvertToHalf(MemoryMarshal.Cast<uint, float>(row), result.AsSpan(at, row.Length));
+            }
+        });
+        return result;
+    }
+
     /// <summary>A weight matrix as the file stores it where the device's product reads that, else at half precision (full where the device has none).</summary>
     public static CoreTensor UploadMatrix(IComputeBackend backend, IWeightLoader weights, string name, TensorShape shape) =>
-        TryUpload(backend, weights.TryGetRaw, name, shape) ?? TryUploadBf16(backend, weights, name, shape) ?? UploadFloats(backend, weights.ReadF32(name), shape);
+        TryUpload(backend, weights.TryGetRaw, name, shape) ?? TryUploadBf16(backend, weights, name, shape, asHalf: true) ?? UploadFloats(backend, weights.ReadF32(name), shape);
 
     /// <summary>A weight matrix at the precision the device multiplies fastest.</summary>
     public static CoreTensor UploadFloats(IComputeBackend backend, float[] values, TensorShape shape)
