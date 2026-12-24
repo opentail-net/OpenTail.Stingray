@@ -12,14 +12,17 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 
 | | Good for | Time on the chip, 512x512 | Peak memory |
 |---|---|---|---|
-| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 49.4 to 51.8 s (2026-12-24, files already in memory; 60.0 and 60.8 s the same day before the last speed work) | 10 GB |
-| ✅ **Z-Image-Turbo** | Nearly the same quality with the least memory | 63.7, 67.2 s | 6 GB |
-| ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 26.8, 28.7 s | 14 GB |
-| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |
-| ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 139.0, 166.5 s (busy PC) | 8 GB |
-| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 178.8 s (one run, busy PC) | 8 GB |
-| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 106.4 s with 6 steps (2026-12-24, one run, files already in memory); 288.0, 346.1 s with 8 steps the day before (busy PC) | 8 GB |
-| ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 101.2, 102.1, 105.5 s with 16 steps (2026-12-24, files already in memory) | 3.3 GB |
+| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 38.7, 39.0 s | 10 GB |
+| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 41.5, 41.7 s | 6 GB |
+| ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 17.3, 17.7 s | 11 GB |
+| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (2026-12-23, one run, busy disks; not timed again) | 10 GB with T5 |
+| ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.5, 69.7 s | 9 GB |
+| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 87.7, 88.0 s | 8 GB |
+| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 100.4, 100.7 s with 6 steps | 8 GB |
+| ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.6, 97.8 s with 16 steps | 3.6 GB |
+
+Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
+on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
 
 FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5 and the full (not Turbo) Qwen-Image 2.1
 work and stay supported, but are not on the list. FLUX.1-dev runs too, but the owner decided against it (2026-12-24).
@@ -132,7 +135,21 @@ Peak memory: 3.6 GB for the quick model, 4.3 GB with the add-on. The friends pro
 
 ### Time and memory
 
-Whole runs of the apple prompt, with loading the model. A dash means not measured yet. "Processor busy" is the share of all 16 threads.
+**Current times (2026-12-24, commit `99c11263`)**: whole runs on the chip with loading, 512x512, seed 42, the fisherman prompt, two runs each after one
+that is not counted. Both runs of a model gave the identical file. The C++ program was not run again, so do not set these beside its older times below.
+
+| Model and file | Steps | Time | Peak memory |
+|---|---|---|---|
+| SDXL-Turbo, half precision | 4 | 17.3, 17.7 s | 10.5 GB |
+| FLUX.2 Klein 4B | 4 | 38.7, 39.0 s | 10.1 GB |
+| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | 41.5, 41.7 s | 6.4 GB |
+| Stable Diffusion 1.5, full precision | 20 | 56.8, 57.0 s | 4.7 GB |
+| FLUX.2 Klein 9B Q4_K_M | 4 | 69.5, 69.7 s | 9.0 GB |
+| Qwen-Image 2.1 Turbo Q5_K_M | 8 | 87.7, 88.0 s | 8.4 GB |
+| FLUX.3 Klein Q4_K_M | 16 | 97.6, 97.8 s | 3.6 GB |
+| Krea-2 Turbo Q4_K_M | 6 | 100.4, 100.7 s | 8.3 GB |
+
+**Older runs, beside the C++ program.** Whole runs of the apple prompt, with loading the model. A dash means not measured yet. "Processor busy" is the share of all 16 threads.
 
 | 512x512 | Ours, chip | C++, chip | Ours, processor | C++, processor | Processor busy (ours, on the chip) | Peak memory, ours / C++ |
 |---|---|---|---|---|---|---|

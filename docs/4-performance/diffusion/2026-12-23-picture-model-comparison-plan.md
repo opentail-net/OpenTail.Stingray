@@ -434,6 +434,7 @@ What counts, written down before the first picture: **the era** (flat painted co
   | 4096 | 416 / 328 | 518 / 343 | 112 / 89 |
 
   FLUX.2 Klein 4B, whose prompt always has 512 rows, one step, 512x512: 21.5, 21.5, 21.5 to 20.9, 20.9, 20.8 s, the same picture and peak memory. Krea-2's and FLUX.3's prompts are shorter and gain nothing. Pictures drawn on the processor and the vision encoders use the same product; not timed.
+- [x] T1o. All eight models timed again on the final build (2026-12-24, `99c11263`): the table is in [the samples page](../../diffusion-samples/README.md#time-and-memory).
 - [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
   `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:

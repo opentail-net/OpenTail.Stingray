@@ -5,7 +5,7 @@
 Related: [flux](flux.md), [krea-2](krea-2.md).
 
 **First pictures on the real weights: 2026-12-24**, 512x512, 16 steps, Q4_K_M, on the integrated graphics of a Ryzen 5700G: 112.7 and 120.3 s with loading for short prompts, 132.9 s for a
-prompt of 230 words, and 3.2 to 3.4 GB at the peak (one run each). Six friends at a table, the words on a shop sign and the makers' own example (a man with his dog) follow the prompt, judged by eye.
+prompt of 230 words, and 3.2 to 3.4 GB at the peak (one run each). After the speed work of the same day: 97.6 and 97.8 s, 3.6 GB ([current times](../diffusion-samples/README.md#time-and-memory)). Six friends at a table, the words on a shop sign and the makers' own example (a man with his dog) follow the prompt, judged by eye.
 On small made-up weights the transformer and the text states agree with numbers from the makers' published code, and the graphics route agrees with the processor. No stage has been compared on the real weights.
 
 | Property | Value |
