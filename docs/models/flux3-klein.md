@@ -15,7 +15,7 @@ On small made-up weights the transformer and the text states agree with numbers 
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Flux3Klein.Flux3KleinPipeline` |
 | **Steps, quick model** | 16 Euler steps unless `--steps` says otherwise, no guidance; each step is also told the next noise level |
 | **Steps, slow model (`base`)** | 50 Euler steps, guidance 4, a negative prompt. One picture so far, 256x256 with 25 steps: 115.6 s, right by eye |
-| **Steps, slow model with the turbo add-on** | 8 (or 4) steps, no guidance (`--turbo`) |
+| **Steps, slow model with the turbo add-on** | 8 steps (or 4), no guidance: `--turbo`, see below |
 | **Backends** | The transformer's blocks on a graphics device through Vulkan where there is one (`--backend cpu` turns that off), the rest on the processor |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of eight of its layers |
 | **Status** | The quick model draws well by eye on the real weights |
@@ -64,6 +64,8 @@ stingray image -m models/flux3-klein/flux-3-image-klein-base-Q4_K_M.gguf --turbo
 
 * 8 steps, or 4 with `--steps 4`; it was made for these two only, and for the slow model only.
 * The add-on is a small correction beside each of the model's matrices, plus a last layer of its own for every step. The model's weights stay packed as they are.
+* 512x512 on the same integrated graphics, with loading, one run each (2026-12-24): 8 steps 70.1 and 73.9 s, and 83.1 s for the prompt of 230 words; 4 steps 42.0 and 42.7 s; 3.9 GB at the peak.
+  Six friends, the shop sign and the man with his dog come out right in 8 steps, the friends and the sign in 4 too. Fine detail is rougher than the quick model's.
 * Its author says that small and distant faces are weak, as in the slow model itself.
 
 Not built: changing a picture (`-i`), pictures to follow from the command line, box control, the server.
