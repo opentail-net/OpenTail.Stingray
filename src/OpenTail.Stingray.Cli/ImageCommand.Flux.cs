@@ -214,7 +214,7 @@ public sealed partial class ImageCommand
             }
             var parts = OpenTail.Stingray.Diffusion.Flux2.Flux2Pipeline.KleinParts(modelPath);
             kleinText = s.TextEncoderPath ?? parts[0].Path;
-            kleinTokenizer = kleinText is not null && kleinText.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? "" : parts[1].Path;
+            kleinTokenizer = kleinText is not null && kleinText.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? "" : s.FluxTokenizerPath ?? parts[1].Path;
             kleinVae = s.VaePath ?? parts[2].Path;
             var missing = new[] { kleinText, kleinTokenizer, kleinVae }.Zip(parts, (path, part) => path is null ? part.Needed : null).OfType<string>().ToList();
             if (missing.Count > 0)

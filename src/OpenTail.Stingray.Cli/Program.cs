@@ -106,6 +106,8 @@ app.Configure(config =>
         .WithDescription("Teacher-forced perplexity over a text file (llama.cpp llama-perplexity analogue; CPU only). Reports mean NLL, perplexity, and position-bucket NLLs â the TurboQuant/KVarN accuracy gate (issue #180).");
     config.AddCommand<ImageCommand>("image")
         .WithDescription("Generate an image from a text prompt using a native FLUX or Z-Image-Turbo diffusion pipeline (VAE + CLIP-L + T5-XXL + DiT GGUF). See 'stingray image --help' for required model paths.");
+    config.AddCommand<StudioWorkerCommand>("studio-worker")
+        .WithDescription("Run a resident image pipeline over the local Studio JSON line protocol.");
     config.AddCommand<TtsCommand>("tts")
         .WithDescription("Synthesize speech audio from text with a native TTS engine (Kokoro by default; see --engine for the full list).");
     config.AddCommand<AudioCommand>("audio")
