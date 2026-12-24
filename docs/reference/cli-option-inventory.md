@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**316 option declarations** across 32 command files — the same count the
+**323 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -208,6 +208,7 @@ hoc at each read site rather than in one place.
 | `--control-net` |  | Path to ControlNet weights (.safetensors or .gguf) |
 | `--control-strength` |  | ControlNet conditioning scale/strength (default: 1.0) |
 | `--device` | stable | (Z-Image) GPU to use: auto (default), none/cpu, an index (0, 1), or a named device (CUDA0, Vulkan1) |
+| `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
 | `--init-image` |  | Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein changes the picture as the prompt asks |
 | `--mask-image` |  | Path to inpainting mask image (white = inpaint region, black = preserve original) |
@@ -503,6 +504,17 @@ hoc at each read site rather than in one place.
 | `--task <TASK>` | stable | ASR task: 'transcribe' (default) or 'translate' (translate to English). |
 | `--temperature <TEMP>` | stable | Decoding temperature (0.0 for greedy argmax). Default: 0.0. |
 | `--vad` | stable | Enable Silero VAD neural speech boundary detection and silence filtering. |
+
+## StudioWorkerCommand
+
+| Option | Class | Description |
+|---|---|---|
+| `--backend <BACKEND>` | expert | Compute backend for the local worker: auto, vulkan or cpu. |
+| `--family <FAMILY>` | expert | Image pipeline for the local Studio worker: sdxl or flux2. |
+| `--model <PATH>` | expert | Checkpoint loaded by the worker. |
+| `--text-encoder <PATH>` | expert | FLUX.2 Klein text encoder file or directory. |
+| `--tokenizer <PATH>` | expert | Tokenizer file for SDXL or directory for FLUX.2 Klein. |
+| `--vae <PATH>` | expert | FLUX.2 Klein VAE checkpoint. |
 
 ## TranscribeCommand
 
