@@ -460,7 +460,7 @@ public sealed class Flux2Pipeline : IDisposable
         IWeightLoader weights = _vaeWeights ?? opened!;
         var mean = weights.ReadF32("bn.running_mean");
         var variance = weights.ReadF32("bn.running_var");
-        using var encoder = new VaeEncoder(weights);
+        using var encoder = new VaeEncoder(weights, _ditBackend);
         return pictures.Select(rgb => Flux2Vae.ShuffleAndNormalize(
             encoder.Encode(rgb, request.Height, request.Width, latentChannels: mean.Length / 4, scaleOverride: 1f),
             request.Height / 8, request.Width / 8, mean, variance)).ToList();

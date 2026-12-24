@@ -1,4 +1,4 @@
-using CoreTensor = OpenTail.Stingray.Core.Tensor;
+using OpenTail.Stingray.Diffusion.StableDiffusion;
 
 namespace OpenTail.Stingray.Diffusion;
 
@@ -12,9 +12,8 @@ namespace OpenTail.Stingray.Diffusion;
 public sealed class VaeEncoder : IDisposable
 {
     private readonly IWeightLoader _st;
-    private readonly IComputeBackend? _backend;
     private readonly Dictionary<string, float[]> _cpuWeights = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CoreTensor>? _gpuWeights;
+    private readonly VaeGpuBlocks? _blocks;   // null: read the picture on the processor
     private bool _disposed;
     private readonly bool _ownsLoader;
 
@@ -31,9 +30,8 @@ public sealed class VaeEncoder : IDisposable
     {
         _st = st;
         _ownsLoader = ownsLoader;
-        _backend = backend;
-        if (backend is not null)
-            _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
+        string prefix = Resolve("encoder.conv_in.weight")[..^"encoder.conv_in.weight".Length];
+        _blocks = VaeGpuBlocks.On(backend, prefix.Length == 0 ? st : new PrefixWeightLoader(st, prefix));
     }
 
     private string Resolve(string name)
@@ -64,48 +62,12 @@ public sealed class VaeEncoder : IDisposable
         for (int i = 0; i < x.Length; i++)
             x[i] = rgb[i] * 2.0f - 1.0f;
 
-        // 2. conv_in: Conv2D(3 -> 128, 3x3)
-        string enc = Resolve("encoder");
-        string convInKey = Resolve("encoder.conv_in");
-        x = ConvBlock(convInKey, x, 1, 3, height, width, 128, 3);
-        int ch = 128, h = height, w = width;
-
+        // 2. The network, up to the 2 * latentChannels moments
+        int outChans = 2 * latentChannels, h = latH, w = latW;
         bool isCompVis = _st.Contains(Resolve("encoder.down.0.block.0.conv1.weight"));
-
-        if (isCompVis)
-        {
-            // CompVis SD1.5 schema
-            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.0", outCh: 128, downsample: true);
-            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.1", outCh: 256, downsample: true);
-            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.2", outCh: 512, downsample: true);
-            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.3", outCh: 512, downsample: false);
-
-            x = ResBlock($"{enc}.mid.block_1", x, 1, ch, h, w);
-            x = MidAttnCompVis($"{enc}.mid.attn_1", x, 1, ch, h, w);
-            x = ResBlock($"{enc}.mid.block_2", x, 1, ch, h, w);
-        }
-        else
-        {
-            // Diffusers schema
-            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.0", outCh: 128, downsample: true);
-            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.1", outCh: 256, downsample: true);
-            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.2", outCh: 512, downsample: true);
-            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.3", outCh: 512, downsample: false);
-
-            x = ResBlock($"{enc}.mid_block.resnets.0", x, 1, ch, h, w);
-            x = MidAttnDiffusers($"{enc}.mid_block.attentions.0", x, 1, ch, h, w);
-            x = ResBlock($"{enc}.mid_block.resnets.1", x, 1, ch, h, w);
-        }
-
-        // 3. norm_out + SiLU + conv_out (512 -> 2 * latentChannels)
-        string normOutKey = Resolve("encoder.norm_out");
-        var (noGamma, noBeta) = GetNormWeights(normOutKey, ch);
-        DiffusionOps.GroupNorm(x, noGamma, noBeta, 1, ch, h, w, 32);
-        DiffusionOps.SiluInPlace(x);
-
-        int outChans = 2 * latentChannels;
-        string convOutKey = Resolve("encoder.conv_out");
-        var moments = ConvBlock(convOutKey, x, 1, ch, h, w, outChans, 3);
+        var moments = _blocks is not null && _blocks.HasRoom(128, (long)height * width)
+            ? MomentsOnDevice(_blocks, x, height, width, outChans, isCompVis)
+            : Moments(x, height, width, outChans, isCompVis);
 
         // quant_conv: a 1x1 conv that mixes the moment channels before they are split into mean and log-variance. The CompVis
         // AutoencoderKL applies it after conv_out (encoder -> quant_conv). This encoder skipped it, so the latent was a wrong mix of
@@ -113,7 +75,7 @@ public sealed class VaeEncoder : IDisposable
         if (_st.Contains(Resolve("quant_conv.weight")))
             moments = ConvBlock("quant_conv", moments, 1, outChans, h, w, outChans, 1, padding: 0);
 
-        // 4. Extract mean and optional variance sampling
+        // 3. Extract mean and optional variance sampling
         var latent = new float[latentChannels * latH * latW];
         float scale = scaleOverride ?? (latentChannels == 4 ? 0.18215f : 0.3611f);
 
@@ -145,6 +107,81 @@ public sealed class VaeEncoder : IDisposable
         }
 
         return latent;
+    }
+
+    // norm_out in the CompVis layout, conv_norm_out in diffusers'.
+    private string NormOut => _st.Contains(Resolve("encoder.conv_norm_out.weight")) ? "encoder.conv_norm_out" : "encoder.norm_out";
+
+    private float[] Moments(float[] x, int h, int w, int outChans, bool isCompVis)
+    {
+        string enc = Resolve("encoder");
+        int ch = 128;
+        x = ConvBlock("encoder.conv_in", x, 1, 3, h, w, ch, 3);
+
+        if (isCompVis)
+        {
+            // CompVis SD1.5 schema
+            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.0", outCh: 128, downsample: true);
+            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.1", outCh: 256, downsample: true);
+            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.2", outCh: 512, downsample: true);
+            (x, ch, h, w) = DownBlockCompVis(x, 1, ch, h, w, $"{enc}.down.3", outCh: 512, downsample: false);
+
+            x = ResBlock($"{enc}.mid.block_1", x, 1, ch, h, w);
+            x = MidAttnCompVis($"{enc}.mid.attn_1", x, 1, ch, h, w);
+            x = ResBlock($"{enc}.mid.block_2", x, 1, ch, h, w);
+        }
+        else
+        {
+            // Diffusers schema
+            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.0", outCh: 128, downsample: true);
+            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.1", outCh: 256, downsample: true);
+            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.2", outCh: 512, downsample: true);
+            (x, ch, h, w) = DownBlockDiffusers(x, 1, ch, h, w, $"{enc}.down_blocks.3", outCh: 512, downsample: false);
+
+            x = ResBlock($"{enc}.mid_block.resnets.0", x, 1, ch, h, w);
+            x = MidAttnDiffusers($"{enc}.mid_block.attentions.0", x, 1, ch, h, w);
+            x = ResBlock($"{enc}.mid_block.resnets.1", x, 1, ch, h, w);
+        }
+
+        var (noGamma, noBeta) = GetNormWeights(NormOut);
+        DiffusionOps.GroupNorm(x, noGamma, noBeta, 1, ch, h, w, 32);
+        DiffusionOps.SiluInPlace(x);
+
+        return ConvBlock("encoder.conv_out", x, 1, ch, h, w, outChans, 3);
+    }
+
+    /// <summary>The same network on a GPU. Its one attention, in the middle block, runs on the processor.</summary>
+    private float[] MomentsOnDevice(VaeGpuBlocks blocks, float[] rgb, int h, int w, int outChans, bool isCompVis)
+    {
+        const string enc = "encoder";   // the blocks know the checkpoint's prefix
+        ReadOnlySpan<int> channels = [128, 256, 512, 512];
+        var log = VaeGpuBlocks.StageClock("VAE encoder");
+        int ch = channels[0];
+        var x = blocks.Conv("encoder.conv_in", blocks.Upload(rgb), 3, ch, h, w, 3);
+        for (int level = 0; level < channels.Length; level++)
+        {
+            string stage = isCompVis ? $"{enc}.down.{level}" : $"{enc}.down_blocks.{level}";
+            for (int r = 0; r < 2; r++)
+            {
+                x = blocks.Residual(isCompVis ? $"{stage}.block.{r}" : $"{stage}.resnets.{r}", x, ch, channels[level], h, w);
+                ch = channels[level];
+            }
+            log($"stage {level + 1} of {channels.Length}, {ch} channels");
+            if (level == channels.Length - 1) break;
+            x = blocks.Halve(isCompVis ? $"{stage}.downsample.conv" : $"{stage}.downsamplers.0.conv", x, ch, h, w);
+            h /= 2;
+            w /= 2;
+        }
+
+        x = blocks.Residual(isCompVis ? $"{enc}.mid.block_1" : $"{enc}.mid_block.resnets.0", x, ch, ch, h, w);
+        var middle = blocks.Download(x);
+        log("up to the attention");
+        middle = isCompVis ? MidAttnCompVis($"{enc}.mid.attn_1", middle, 1, ch, h, w) : MidAttnDiffusers($"{enc}.mid_block.attentions.0", middle, 1, ch, h, w);
+        log("attention (processor)");
+        x = blocks.Residual(isCompVis ? $"{enc}.mid.block_2" : $"{enc}.mid_block.resnets.1", blocks.Upload(middle), ch, ch, h, w);
+        var moments = blocks.Download(blocks.NormConv(NormOut, "encoder.conv_out", x, ch, outChans, h, w));
+        log("last block and convolution");
+        return moments;
     }
 
     /// <summary>The base name of the residual block's 1x1 shortcut: nin_shortcut (CompVis) or conv_shortcut (diffusers), whichever the checkpoint has.</summary>
@@ -192,14 +229,14 @@ public sealed class VaeEncoder : IDisposable
         var residual = x;
 
         // norm1 + SiLU + conv1
-        var (g1, b1) = GetNormWeights($"{prefix}.norm1", inCh);
+        var (g1, b1) = GetNormWeights($"{prefix}.norm1");
         var h1 = (float[])x.Clone();
         DiffusionOps.GroupNorm(h1, g1, b1, b, inCh, h, w, 32);
         DiffusionOps.SiluInPlace(h1);
         h1 = ConvBlock($"{prefix}.conv1", h1, b, inCh, h, w, outCh, 3);
 
         // norm2 + SiLU + conv2
-        var (g2, b2) = GetNormWeights($"{prefix}.norm2", outCh);
+        var (g2, b2) = GetNormWeights($"{prefix}.norm2");
         var h2 = (float[])h1.Clone();
         DiffusionOps.GroupNorm(h2, g2, b2, b, outCh, h, w, 32);
         DiffusionOps.SiluInPlace(h2);
@@ -223,7 +260,7 @@ public sealed class VaeEncoder : IDisposable
 
     private float[] MidAttnCompVis(string prefix, float[] x, int b, int ch, int h, int w)
     {
-        var (gnGamma, gnBeta) = GetNormWeights($"{prefix}.norm", ch);
+        var (gnGamma, gnBeta) = GetNormWeights($"{prefix}.norm");
         var normX = (float[])x.Clone();
         DiffusionOps.GroupNorm(normX, gnGamma, gnBeta, b, ch, h, w, 32);
 
@@ -234,7 +271,7 @@ public sealed class VaeEncoder : IDisposable
 
     private float[] MidAttnDiffusers(string prefix, float[] x, int b, int ch, int h, int w)
     {
-        var (gnGamma, gnBeta) = GetNormWeights($"{prefix}.group_norm", ch);
+        var (gnGamma, gnBeta) = GetNormWeights($"{prefix}.group_norm");
         var normX = (float[])x.Clone();
         DiffusionOps.GroupNorm(normX, gnGamma, gnBeta, b, ch, h, w, 32);
 
@@ -269,17 +306,11 @@ public sealed class VaeEncoder : IDisposable
     /// </summary>
     private float[]? Bias(string layer) => _st.Contains(Resolve($"{layer}.bias")) ? GetWeight($"{layer}.bias") : null;
 
-    private (float[] gamma, float[] beta) GetNormWeights(string prefix, int channels)
-    {
-        string gKey = Resolve($"{prefix}.weight");
-        string bKey = Resolve($"{prefix}.bias");
-
-        var gamma = _st.Contains(gKey) ? GetWeight(gKey) : new float[channels];
-        if (!_st.Contains(gKey)) Array.Fill(gamma, 1.0f);
-
-        var beta = _st.Contains(bKey) ? GetWeight(bKey) : new float[channels];
-        return (gamma, beta);
-    }
+    /// <summary>
+    /// A norm's weights, which every checkpoint has: a missing one is an error. Until 2026-12-24 ones and zeros took its place, and FLUX.2's converter, which calls
+    /// its last norm conv_norm_out, read every reference picture a little wrong.
+    /// </summary>
+    private (float[] gamma, float[] beta) GetNormWeights(string prefix) => (GetWeight($"{prefix}.weight"), GetWeight($"{prefix}.bias"));
 
     private float[] GetWeight(string key)
     {
@@ -295,6 +326,7 @@ public sealed class VaeEncoder : IDisposable
         if (!_disposed)
         {
             _disposed = true;
+            _blocks?.Dispose();
             if (_ownsLoader) _st.Dispose();
         }
     }

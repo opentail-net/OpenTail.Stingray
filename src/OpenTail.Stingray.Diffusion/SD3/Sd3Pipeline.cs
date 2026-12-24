@@ -90,12 +90,7 @@ public sealed class Sd3Pipeline : IDisposable, IDiffusionPipeline
     {
         IWeightLoader weights = modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(modelPath) : SafetensorsLoader.Open(modelPath);
 
-        tokenizerPath ??= Path.Combine(Path.GetDirectoryName(modelPath) ?? ".", "clip_tokenizer.json");
-        if (!File.Exists(tokenizerPath))
-        {
-            string candidate = Path.Combine(AppContext.BaseDirectory, "models", "clip_tokenizer.json");
-            if (File.Exists(candidate)) tokenizerPath = candidate;
-        }
+        tokenizerPath ??= ClipTokenizer.FileFor(modelPath);
 
         var tokenizer = ClipTokenizer.FromFile(tokenizerPath);
 

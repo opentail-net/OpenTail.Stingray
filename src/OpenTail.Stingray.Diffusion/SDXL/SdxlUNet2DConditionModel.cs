@@ -13,7 +13,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
 {
     private readonly CachedWeightReader _weightReader;
     private readonly IComputeBackend? _backend;
-    private readonly UNetGpuWeights? _gpu;
+    private readonly GpuLayerWeights? _gpu;
     private readonly IImageOpsBackend? _imageOps;
 
     // Perf (2026-09-11): label_emb's [2816]->[1280] projection of `addEmbeds` (SDXL's
@@ -42,7 +42,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
         _backend = backend;
         if (_backend is not null)
         {
-            _gpu = new UNetGpuWeights(_weightReader, _backend, convAlwaysHalf: false);
+            _gpu = new GpuLayerWeights(_weightReader, _backend, convAlwaysHalf: false);
             _imageOps = backend as IImageOpsBackend;
         }
     }
@@ -75,7 +75,7 @@ public sealed class SdxlUNet2DConditionModel : IDisposable
     // CoreTensor handles instead of float[] -- no Upload/Download for intermediate results, so a
     // chain of these (Stage 2's ResBlockGpu, Stage 3's SpatialTransformer residency) can run with
     // CPU crossings only at the true block boundary. Reuses the exact same cached GPU weights
-    // (see UNetGpuWeights) and dispatches (Conv2dImplicitGemm/Sgemm) the non-resident
+    // (see GpuLayerWeights) and dispatches (Conv2dImplicitGemm/Sgemm) the non-resident
     // path already uses -- no new shader math beyond the two new broadcast-add ops.
 
     /// <summary>Tensor-in/Tensor-out counterpart of <see cref="ConvNative"/> -- stride=1 only.</summary>

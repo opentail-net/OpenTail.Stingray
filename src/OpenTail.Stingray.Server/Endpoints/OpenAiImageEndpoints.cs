@@ -56,6 +56,13 @@ public static class OpenAiImageEndpoints
 
         [JsonPropertyName("guidance_scale")]
         public float? GuidanceScale { get; set; }
+
+        /// <summary>Draw the picture again, lightly, this many times larger on each side (<see cref="Diffusion.SecondPass"/>). 1 is one pass; without it SDXL-Turbo draws a picture of about 1024 x 1024 in two, and every other picture is drawn once.</summary>
+        [JsonPropertyName("second_pass")]
+        public float? SecondPass { get; set; }
+
+        [JsonPropertyName("second_pass_strength")]
+        public float? SecondPassStrength { get; set; }
     }
 
     public sealed class ImageResponseItem
@@ -131,11 +138,21 @@ public static class OpenAiImageEndpoints
                 return;
             }
 
+            Diffusion.SecondPass? secondPass = null;
+            if (req.SecondPass is null) (width, height, secondPass) = generator.UsualPasses(width, height);
+            else if (req.SecondPass is { } factor and not 1f) secondPass = new Diffusion.SecondPass(factor);
+            if (secondPass is not null && req.SecondPassStrength is { } anew) secondPass = secondPass with { Strength = anew };
+            if (secondPass is not null && generator.RefusesSecondPass(secondPass, width, height) is { } refusal)
+            {
+                await WriteErrorAsync(ctx, 400, refusal);
+                return;
+            }
+
             List<byte[]> images;
             try
             {
                 images = await generator.GenerateAsync(req.Prompt!, req.NegativePrompt, width, height, req.N,
-                    req.Seed ?? -1, req.Steps ?? -1, req.GuidanceScale ?? -1f, ctx.RequestAborted);
+                    req.Seed ?? -1, req.Steps ?? -1, req.GuidanceScale ?? -1f, ctx.RequestAborted, secondPass);
             }
             catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
             {

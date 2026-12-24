@@ -6,7 +6,7 @@
 
 - **Best quality:** [Krea-2 Turbo](#krea-2-turbo), 6 steps.
 - **Best everyday pictures and edits:** [FLUX.2 Klein 4B](#flux2-klein-4b), 4 steps.
-- **Fastest:** [SDXL-Turbo](#sdxl-turbo), 4 steps at 512×512. Its hands are its weak point.
+- **Fastest:** [SDXL-Turbo](#sdxl-turbo): 1024×1024 in 36 s, or a 512×512 draft in 12 s. Its hands are its weak point.
 
 ## The models
 
@@ -17,7 +17,7 @@
 | [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo) | ★★★★☆ | Natural light; counts and places things correctly | 8 | 86.0 s | 237.1 s | 14.8 GB |
 | [Z-Image-Turbo](#z-image-turbo) | ★★★★☆ | Nearly the same quality as the best, with less memory | 4 | 40.2 s | 99.5 s | 6.4 GB |
 | [FLUX.3 Klein, quick model](#flux3-klein-quick-model) | ★★★★☆ | Least memory; good faces and natural hands; watercolours drawn tightly | 16 | 97.3 s | 305.1 s | 6.5 GB |
-| [SDXL-Turbo](#sdxl-turbo) | ★★★☆☆ | Quick drafts; the fastest here. Hands are weak | 4 | 11.3 to 12.6 s | 30.7 to 32.9 s | 6.9 GB |
+| [SDXL-Turbo](#sdxl-turbo) | ★★★☆☆ | The fastest here, at 1024×1024 in two passes; good faces, weak hands | 4 and 1 | 36.0 to 36.9 s; one pass at 512×512 11.3 to 12.6 s | 79.7 s; one pass 30.7 to 32.9 s | 6.9 GB |
 | [Stable Diffusion 3.5 Medium](#stable-diffusion-35-medium) | ★★★☆☆ | The best light; slow | 20 | 115.8 s | 178.9 s | 3.6 GB, plus 4.9 GB for the optional T5 reader |
 | [FLUX.2 Klein 9B](#flux2-klein-9b) | ★★★☆☆ | Good pictures; weaker at counting (two bottles when asked for three) | 4 | 69.8 s | 190.2 s | 11.0 GB |
 | [FLUX.1-schnell](#flux1-schnell) | ★★★☆☆ | An earlier fast FLUX model. Not on the approved list | 4 | 65.2 s | 124.1 s | 12.3 GB |
@@ -192,20 +192,24 @@ The program finds the text encoder in the Krea-2 folder, which lies beside this 
 
 ## SDXL-Turbo
 
-**Stars:** ★★★☆☆. The fastest model on this list, for quick drafts. Hands are its weak point. Maker's page: [stabilityai/sdxl-turbo](https://huggingface.co/stabilityai/sdxl-turbo). Notes: [Stable Diffusion](../models/stable-diffusion.md).
+**Stars:** ★★★☆☆. The fastest model on this list. Hands are its weak point. Maker's page: [stabilityai/sdxl-turbo](https://huggingface.co/stabilityai/sdxl-turbo). Notes: [Stable Diffusion](../models/stable-diffusion.md).
 
 | File (save it as) | What it is | Size | Download |
 |---|---|---|---|
 | `sd_xl_turbo_1.0_fp16.safetensors` (in `models/`) | The picture maker, both text encoders and the VAE, in one file | 6.9 GB | [stabilityai/sdxl-turbo](https://huggingface.co/stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0_fp16.safetensors) |
+| `clip_tokenizer.json` (in `models/`). The same file for every SDXL and Stable Diffusion model | Tokenizer for CLIP | 2.2 MB | [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/tokenizer.json) |
 
 ```
 models/
   sd_xl_turbo_1.0_fp16.safetensors
+  clip_tokenizer.json
 ```
 
 ```
 stingray image -m models/sd_xl_turbo_1.0_fp16.safetensors -p "a red fox in snow" -W 512 -H 512 --steps 4 -o out.png
 ```
+
+The picture is drawn at 512×512 and again, lightly, at 1024×1024, which puts small faces right. `--second-pass 1` stops after the first, for a quick draft.
 
 ## Stable Diffusion 3.5 Medium
 
@@ -283,11 +287,13 @@ stingray image -m models/flux1-schnell-Q4_K_S.gguf --vae models/ae.safetensors -
 | File (save it as) | What it is | Size | Download |
 |---|---|---|---|
 | `sdxl-base/sd_xl_base_1.0.safetensors` | The picture maker, both text encoders and the VAE, in one file | 6.9 GB | [stabilityai/stable-diffusion-xl-base-1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors) |
+| `sdxl-base/clip_tokenizer.json`. The same file for every SDXL and Stable Diffusion model | Tokenizer for CLIP | 2.2 MB | [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/tokenizer.json) |
 
 ```
 models/
   sdxl-base/
     sd_xl_base_1.0.safetensors
+    clip_tokenizer.json
 ```
 
 ```
@@ -301,10 +307,12 @@ stingray image -m models/sdxl-base/sd_xl_base_1.0.safetensors -p "a red fox in s
 | File (save it as) | What it is | Size | Download |
 |---|---|---|---|
 | `v1-5-pruned-emaonly.safetensors` (in `models/`) | The picture maker, both text parts and the VAE, in one file | 4.3 GB | [stable-diffusion-v1-5/stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors) |
+| `clip_tokenizer.json` (in `models/`). The same file for every SDXL and Stable Diffusion model | Tokenizer for CLIP | 2.2 MB | [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/tokenizer.json) |
 
 ```
 models/
   v1-5-pruned-emaonly.safetensors
+  clip_tokenizer.json
 ```
 
 ```

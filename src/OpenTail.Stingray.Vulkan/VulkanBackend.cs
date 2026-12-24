@@ -107,9 +107,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // recorded, so they happen outside a batch. Destroying one has to wait until the batch has run.
     private bool _recordingImageBatch;
     private readonly List<GpuBuffer> _destroyAfterBatch = [];
-    // Buffers freed during image-ops batches, by exact size.
-    private readonly Dictionary<ulong, Stack<GpuBuffer>> _devicePool = new();
+    // Buffers freed during image-ops batches, by exact size, with the time of a size's last use. A full pool gives up the size that has been idle longest: a picture
+    // converter goes through sizes of up to 1 GB, and those of its earlier stages used to fill the pool for good.
+    private readonly Dictionary<ulong, (Stack<GpuBuffer> Buffers, long LastUse)> _devicePool = new();
     private ulong _devicePoolBytes;
+    private long _devicePoolClock;
     private const ulong DevicePoolCapBytes = 2UL << 30;
 
     private long _recordingEpoch;
@@ -1220,26 +1222,28 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         lock (_devicePool)
         {
-            if (!_devicePool.TryGetValue(byteSize, out var st) || st.Count == 0) return null;
-            var buf = st.Pop();
+            if (!_devicePool.TryGetValue(byteSize, out var kept) || kept.Buffers.Count == 0) return null;
+            _devicePool[byteSize] = (kept.Buffers, ++_devicePoolClock);
             _devicePoolBytes -= byteSize;
-            return buf;
+            return kept.Buffers.Pop();
         }
     }
 
-    private bool TryReturnToDevicePool(GpuBuffer buf)
+    private void ReturnToDevicePool(GpuBuffer buf)
     {
         lock (_devicePool)
         {
-            if (_devicePoolBytes + buf.Size <= DevicePoolCapBytes)
+            var buffers = _devicePool.TryGetValue(buf.Size, out var kept) ? kept.Buffers : new Stack<GpuBuffer>();
+            buffers.Push(buf);
+            _devicePool[buf.Size] = (buffers, ++_devicePoolClock);
+            _devicePoolBytes += buf.Size;
+            while (_devicePoolBytes > DevicePoolCapBytes)
             {
-                if (!_devicePool.TryGetValue(buf.Size, out var st)) { st = new Stack<GpuBuffer>(); _devicePool[buf.Size] = st; }
-                st.Push(buf);
-                _devicePoolBytes += buf.Size;
-                return true;
+                var idle = _devicePool.Values.Where(size => size.Buffers.Count > 0).MinBy(size => size.LastUse).Buffers.Pop();
+                _devicePoolBytes -= idle.Size;
+                _destroyAfterBatch.Add(idle);
             }
         }
-        return false;
     }
 
     public void Free(Tensor tensor)
@@ -1247,7 +1251,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         if (!_buffers.TryRemove(tensor.Handle, out var buf)) return;
         TrackFree(buf.Size);
         if (!_recordingImageBatch) buf.Dispose();
-        else if (!TryReturnToDevicePool(buf)) _destroyAfterBatch.Add(buf);
+        else ReturnToDevicePool(buf);
     }
 
     /// <summary>
@@ -1313,6 +1317,20 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // BeginRecord()/EndRecordAndSubmit() session.
     private static bool s_profGpuSplit = Environment.GetEnvironmentVariable("STINGRAY_PROFILE_GPU_SPLIT") == "1";
     private static double s_profSubmitWaitMs;
+    private static long s_profBuffers, s_profBufferBytes, s_profBufferTicks;
+
+    /// <summary>For <see cref="CountMemory"/>: now, or 0 without the profile.</summary>
+    internal static long MemoryClock() => s_profGpuSplit ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
+    /// <summary>Counts a buffer created (or with no bytes, freed) since <paramref name="start"/>, for the profile.</summary>
+    internal static void CountMemory(long bytes, long start)
+    {
+        if (start == 0) return;
+        Interlocked.Add(ref s_profBufferTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
+        Interlocked.Add(ref s_profBufferBytes, bytes);
+        if (bytes > 0) Interlocked.Increment(ref s_profBuffers);
+    }
+
     private static double s_profStagingCopyMs;
     private static long s_profDispatchCount;
 
@@ -1330,6 +1348,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         s_profSubmitWaitMs = 0;
         s_profStagingCopyMs = 0;
         s_profDispatchCount = 0;
+        s_profBuffers = s_profBufferBytes = s_profBufferTicks = 0;
     }
 
     /// <summary>Prints the accumulated real GPU-split profile since the last <see cref="ResetGpuProfile"/>, if <c>STINGRAY_PROFILE_GPU_SPLIT=1</c> is set; a no-op otherwise.</summary>
@@ -1337,6 +1356,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         if (!s_profGpuSplit) return;
         Console.Error.WriteLine($"[GPU-split:{label}] dispatches={s_profDispatchCount} submitWait={s_profSubmitWaitMs:F1}ms stagingCopy={s_profStagingCopyMs:F1}ms (submit+GPU-exec+fence-wait vs CPU-side staging memcpy)");
+        Console.Error.WriteLine($"[GPU-split:{label}] buffers created={s_profBuffers} ({s_profBufferBytes / 1e9:F1} GB), creating and freeing them took {s_profBufferTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0}ms over all threads");
     }
 
     public Tensor Upload(ReadOnlySpan<float> data, TensorShape shape, bool exact = false)
@@ -4521,8 +4541,18 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                                      int inCh, int outCh, int h, int w, int ksize, int padding = -1, int stride = 1)
     {
         if (padding < 0) padding = ksize / 2;
-        int outH = (h + 2 * padding - ksize) / stride + 1;
-        int outW = (w + 2 * padding - ksize) / stride + 1;
+        return Conv2dImplicitGemm(input, weight, bias, inCh, outCh, h, w, ksize, padding, stride,
+            (h + 2 * padding - ksize) / stride + 1, (w + 2 * padding - ksize) / stride + 1);
+    }
+
+    public bool HasGroupNorm => true;
+
+    // The kernels take a place outside the input as zero, so the padding at the end follows from the output's size.
+    public Tensor Conv2dHalve(Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w) =>
+        Conv2dImplicitGemm(input, weight, bias, inCh, outCh, h, w, ksize: 3, padding: 0, stride: 2, h / 2, w / 2);
+
+    private Tensor Conv2dImplicitGemm(Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w, int ksize, int padding, int stride, int outH, int outW)
+    {
         var output = Allocate(TensorShape.D1(outCh * outH * outW));
         if (s_convTile64 && ksize == 3 && padding == 1 && stride == 1 && inCh % 4 == 0 && weight.DType == DType.Float16 && input.DType == DType.Float32
             && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && (h * w + 63) / 64 <= 65535)
@@ -5636,7 +5666,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         lock (_devicePool)
         {
-            foreach (var st in _devicePool.Values) while (st.Count > 0) st.Pop().Dispose();
+            foreach (var (buffers, _) in _devicePool.Values) while (buffers.Count > 0) buffers.Pop().Dispose();
             _devicePool.Clear();
             _devicePoolBytes = 0;
         }

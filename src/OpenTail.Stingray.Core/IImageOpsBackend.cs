@@ -30,6 +30,15 @@ public interface IImageOpsBackend : IComputeBackend
                               int inCh, int outCh, int h, int w, int ksize, int padding = -1, int stride = 1);
 
     /// <summary>
+    /// A 3x3 convolution of stride 2 that pads one row at the bottom and one column at the right only: [inCh, H, W] to [outCh, H/2, W/2] for even H and W.
+    /// The picture converters halve a picture with it. Only where <see cref="HasGroupNorm"/>.
+    /// </summary>
+    Tensor Conv2dHalve(Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w) => throw new NotSupportedException();
+
+    /// <summary>Whether <see cref="GroupNormSilu"/> and <see cref="Conv2dHalve"/> are there: with them the Stable Diffusion family's picture converters run on this device.</summary>
+    bool HasGroupNorm => false;
+
+    /// <summary>
     /// Fused GroupNorm + SiLU for a GPU-resident [C,H,W] tensor -- input/weight/bias/output all
     /// stay on-device, no CPU round-trip. Exists specifically so a ResBlock's conv→norm→silu→conv
     /// chain can run entirely GPU-resident (see VaeDecoder's ResBlockGpu) instead of downloading

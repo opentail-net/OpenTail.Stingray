@@ -5,13 +5,13 @@ using CoreTensor = OpenTail.Stingray.Core.Tensor;
 namespace OpenTail.Stingray.Diffusion;
 
 /// <summary>
-/// The weights of an SD 1.5 or SDXL UNet on a GPU, each uploaded the first time it is asked for. The file is read only for the upload, so no
+/// The weights of an SD 1.5 or SDXL UNet, or of a picture converter, on a GPU, each uploaded the first time it is asked for. The file is read only for the upload, so no
 /// unpacked copy stays in memory (10 GB for SDXL). Threads of <see cref="UploadsAhead"/> may ask for them before the network does.
 /// </summary>
 /// <param name="reader">Names below are without the reader's prefix.</param>
 /// <param name="backend">Owns the uploaded tensors until <see cref="Dispose"/>.</param>
 /// <param name="convAlwaysHalf">Convolution weights as FP16 on every backend, not only where it prefers FP16 products.</param>
-internal sealed class UNetGpuWeights(CachedWeightReader reader, IComputeBackend backend, bool convAlwaysHalf) : IDisposable
+internal sealed class GpuLayerWeights(CachedWeightReader reader, IComputeBackend backend, bool convAlwaysHalf) : IDisposable
 {
     // Lazy: whoever comes first uploads, and anybody else waits for that one weight.
     private readonly ConcurrentDictionary<string, Lazy<CoreTensor>> _matrices = new(StringComparer.Ordinal);

@@ -24,9 +24,11 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     // unlike _gpuWeights above which stores Half-converted tensors for the Sgemm mixed-precision
     // path -- reusing that cache here would misinterpret 2-byte Half values as 4-byte floats.
     private readonly Dictionary<string, CoreTensor>? _gpuWeightsNative;
-    private readonly Dictionary<string, (CoreTensor w, CoreTensor b)> _gpuNormWeights = new(StringComparer.Ordinal);
     private bool _gpuResidentWarmed;
     private readonly IImageOpsBackend? _imageOps;
+    private readonly VaeGpuBlocks? _blocks;   // null: no GPU, or one that lacks an operation
+
+    internal IComputeBackend? Device => _backend;
 
     private const float VaeShift = 0.1159f;
     // Perf note (2026-09-11): tried bumping this 4x (32M -> 128M) to cut GPU dispatch count on the
@@ -54,6 +56,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
             _gpuWeightsNative = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
             _imageOps = backend as IImageOpsBackend;
+            _blocks = VaeGpuBlocks.On(backend, st);
         }
     }
 
@@ -97,71 +100,12 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         EnsureGpuResident();
 
         int ch = 512, h = latH, w = latW;
-        bool isCompVis = _st.Contains(Resolve("decoder.mid.block_1.conv1.weight"));
+        bool isCompVis = IsCompVis;
 
-        // Diagnostic instrumentation gated behind STINGRAY_PROFILE_VAE=1
-        bool profVae = Environment.GetEnvironmentVariable("STINGRAY_PROFILE_VAE") == "1";
-        var vaeSw = profVae ? System.Diagnostics.Stopwatch.StartNew() : null;
-        void LogVae(string name)
-        {
-            if (vaeSw is null) return;
-            Console.Error.WriteLine($"[VAE] {name}: {vaeSw.Elapsed.TotalSeconds:F2}s");
-            vaeSw.Restart();
-        }
+        var LogVae = VaeGpuBlocks.StageClock("VAE");
 
-        // Full GPU-resident path: from latent upload through conv_out RGB download.
-        bool didResident = false;
-        if (_imageOps is not null && _vaeB1ResidencySupported != false)
-        {
-            try
-            {
-                var zGpu = _imageOps.Upload(z.AsSpan(0, latentCh * latH * latW), TensorShape.D1(latentCh * latH * latW));
-
-                string pqKey = Resolve("post_quant_conv");
-                if (_st.Contains($"{pqKey}.weight"))
-                {
-                    _imageOps.BeginBatch();
-                    var pqGpu = ConvNativeTensor(_imageOps, pqKey, zGpu, latentCh, latH, latW, latentCh, 1, padding: 0);
-                    _imageOps.Free(zGpu);
-                    zGpu = pqGpu;
-                    _imageOps.EndBatch();
-                }
-
-                string convInKey = Resolve("decoder.conv_in");
-                _imageOps.BeginBatch();
-                var cinGpu = ConvNativeTensor(_imageOps, convInKey, zGpu, latentCh, latH, latW, 512, 3);
-                _imageOps.Free(zGpu);
-                zGpu = cinGpu;
-                _imageOps.EndBatch();
-                LogVae("post_quant_conv + conv_in");
-
-                CoreTensor resultGpu;
-                try
-                {
-                    resultGpu = DecodeRestGpu(_imageOps, zGpu, ch, h, w, isCompVis, LogVae, out ch, out h, out w);
-                }
-                finally
-                {
-                    _imageOps.Free(zGpu);
-                }
-                z = new float[ch * h * w];
-                try
-                {
-                    _imageOps.Download(resultGpu, z);
-                }
-                finally
-                {
-                    _imageOps.Free(resultGpu);
-                }
-                _vaeB1ResidencySupported = true;
-                didResident = true;
-            }
-            catch (NotSupportedException)
-            {
-                _vaeB1ResidencySupported = false;
-            }
-        }
-        LogVae("mid_block through conv_out (resident)");
+        bool didResident = _blocks is not null && _blocks.HasRoom(256, 64L * latH * latW);
+        if (didResident) z = DecodeOnDevice(_blocks!, z, latentCh, latH, latW, isCompVis, LogVae);
 
         if (!didResident)
         {
@@ -212,10 +156,8 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             }
 
             // norm_out
-            string normName = _st.Contains(Resolve("decoder.conv_norm_out.weight")) ? Resolve("decoder.conv_norm_out")
-                                                                                    : Resolve("decoder.norm_out");
-            var gnW = Wt($"{normName}.weight");
-            var gnB = Wt($"{normName}.bias");
+            var gnW = Wt($"{NormOut}.weight");
+            var gnB = Wt($"{NormOut}.bias");
             DiffusionOps.GroupNorm(z, gnW, gnB, 1, ch, h, w, groups: 32);
             DiffusionOps.SiluInPlace(z);
 
@@ -295,46 +237,6 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     private float[] ResBlock(string prefix, float[] x, int n, int inCh, int h, int w, int outCh = -1)
     {
         if (outCh < 0) outCh = inCh;
-
-        // Perf (2026-09-11): try the fully GPU-resident path first -- one Upload of x, the whole
-        // norm1->silu->conv1->norm2->silu->conv2->(+skip) chain stays on GPU, one Download of the
-        // result. Replaces what was up to 3 separate Upload/Download round-trips (2 convs' worth,
-        // via ConvAuto/ConvNative, plus the CPU-side GroupNorm/SiluInPlace calls that already had
-        // the array in hand) with exactly 2. Falls back to the proven CPU-orchestrated path below
-        // if this backend doesn't implement GroupNormSilu (probed once, cached in
-        // _residencySupported so later calls don't pay the exception cost again).
-        if (_imageOps is not null && _residencySupported != false)
-        {
-            try
-            {
-                var xGpu = _imageOps.Upload(x.AsSpan(0, inCh * h * w), TensorShape.D1(inCh * h * w));
-                CoreTensor resultGpu;
-                try
-                {
-                    resultGpu = ResBlockGpu(_imageOps, prefix, xGpu, inCh, h, w, outCh);
-                }
-                finally
-                {
-                    _imageOps.Free(xGpu);
-                }
-                var result = new float[outCh * h * w];
-                try
-                {
-                    _imageOps.Download(resultGpu, result);
-                }
-                finally
-                {
-                    _imageOps.Free(resultGpu);
-                }
-                _residencySupported = true;
-                return result;
-            }
-            catch (NotSupportedException)
-            {
-                _residencySupported = false;
-                // fall through to the CPU-orchestrated path below for this and all future calls.
-            }
-        }
 
         // norm1 + silu + conv1
         var gnW1 = Wt($"{prefix}.norm1.weight");
@@ -580,9 +482,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
     /// when the backend implements <see cref="IImageOpsBackend"/> (Vulkan; CUDA/CPU fall back to
     /// <see cref="ConvBlock"/>). Requires stride=1, which every VAE conv already uses.
     /// </summary>
-    /// <summary>Uploads (once, cached) and returns the Float32 weight+bias GPU tensors for a
-    /// native-shader conv, shared by both the per-call ConvNative (float[] in/out) and the
-    /// GPU-resident ConvNativeTensor (Tensor in/out) below.</summary>
+    /// <summary>Uploads (once, cached) and returns the weight+bias GPU tensors for <see cref="ConvNative"/>.</summary>
     private (CoreTensor w, CoreTensor b) GetNativeConvWeights(IImageOpsBackend imageOps, string name, int outCh)
     {
         string wKey = $"{name}.weight";
@@ -615,94 +515,45 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         return (wGpu, bGpu);
     }
 
-    private (CoreTensor w, CoreTensor b) GetGroupNormWeights(IImageOpsBackend imageOps, string prefix, int c)
-    {
-        if (_gpuNormWeights.TryGetValue(prefix, out var cached)) return cached;
-        var w = imageOps.Upload(Wt($"{prefix}.weight").AsSpan(), TensorShape.D1(c));
-        var b = imageOps.Upload(Wt($"{prefix}.bias").AsSpan(), TensorShape.D1(c));
-        _gpuNormWeights[prefix] = (w, b);
-        return (w, b);
-    }
-
     public void EnsureGpuResident()
     {
-        if (_imageOps is null) return;
+        if (_blocks is null) return;
         // Decode waits here for a thread of UploadsAhead that is half-way.
         lock (_gpuWeights!)
         {
             if (_gpuResidentWarmed) return;
-            EnsureGpuResidentCore(_imageOps);
+            PlaceWeights(_blocks);
             _gpuResidentWarmed = true;
         }
     }
 
-    private void EnsureGpuResidentCore(IImageOpsBackend imageOps)
+    /// <summary>Uploads the weights of <see cref="DecodeOnDevice"/>, in the order of their use.</summary>
+    private void PlaceWeights(VaeGpuBlocks blocks)
     {
-        bool isCompVis = _st.Contains(Resolve("decoder.mid.block_1.conv1.weight"));
-        string dec = Resolve("decoder");
-
-        string pqKey = Resolve("post_quant_conv");
-        if (_st.Contains($"{pqKey}.weight"))
+        bool isCompVis = IsCompVis;
+        blocks.PlaceConv(QuantLayer);
+        blocks.PlaceConv(Resolve("decoder.conv_in"));
+        blocks.PlaceResidual(MiddleBlock(isCompVis, 0));
+        blocks.PlaceResidual(MiddleBlock(isCompVis, 1));
+        for (int level = 0; level < s_channels.Length; level++)
         {
-            GetNativeConvWeights(imageOps, pqKey, 4);
+            for (int r = 0; r < BlocksPerStage; r++) blocks.PlaceResidual(StageBlock(isCompVis, level, r));
+            if (level < s_channels.Length - 1) blocks.PlaceConv(StageUpsample(isCompVis, level));
         }
-
-        string convInKey = Resolve("decoder.conv_in");
-        GetNativeConvWeights(imageOps, convInKey, 512);
-
-        void WarmResBlock(string p, int inCh, int outCh)
-        {
-            GetGroupNormWeights(imageOps, $"{p}.norm1", inCh);
-            GetNativeConvWeights(imageOps, $"{p}.conv1", outCh);
-            GetGroupNormWeights(imageOps, $"{p}.norm2", outCh);
-            GetNativeConvWeights(imageOps, $"{p}.conv2", outCh);
-            if (inCh != outCh)
-            {
-                string shortcutKey = _st.Contains($"{p}.nin_shortcut.weight") ? $"{p}.nin_shortcut" : $"{p}.conv_shortcut";
-                GetNativeConvWeights(imageOps, shortcutKey, outCh);
-            }
-        }
-
-        string mid1 = isCompVis ? $"{dec}.mid.block_1" : $"{dec}.mid_block.resnets.0";
-        string mid2 = isCompVis ? $"{dec}.mid.block_2" : $"{dec}.mid_block.resnets.1";
-        WarmResBlock(mid1, 512, 512);
-        WarmResBlock(mid2, 512, 512);
-
-        (string prefix, int inCh, int outCh, bool upsample)[] upConfigs = isCompVis
-            ? [
-                ($"{dec}.up.3", 512, 512, true),
-                ($"{dec}.up.2", 512, 512, true),
-                ($"{dec}.up.1", 512, 256, true),
-                ($"{dec}.up.0", 256, 128, false)
-              ]
-            : [
-                ($"{dec}.up_blocks.0", 512, 512, true),
-                ($"{dec}.up_blocks.1", 512, 512, true),
-                ($"{dec}.up_blocks.2", 512, 256, true),
-                ($"{dec}.up_blocks.3", 256, 128, false)
-              ];
-
-        foreach (var (p, inC, outC, up) in upConfigs)
-        {
-            for (int r = 0; r < 3; r++)
-            {
-                string resPrefix = isCompVis ? $"{p}.block.{r}" : $"{p}.resnets.{r}";
-                WarmResBlock(resPrefix, r == 0 ? inC : outC, outC);
-            }
-            if (up)
-            {
-                string convKey = isCompVis ? $"{p}.upsample.conv" : $"{p}.upsamplers.0.conv";
-                GetNativeConvWeights(imageOps, convKey, outC);
-            }
-        }
-
-        string normName = _st.Contains(Resolve("decoder.conv_norm_out.weight")) ? Resolve("decoder.conv_norm_out")
-                                                                                 : Resolve("decoder.norm_out");
-        GetGroupNormWeights(imageOps, normName, 128);
-
-        string convOutKey = Resolve("decoder.conv_out");
-        GetNativeConvWeights(imageOps, convOutKey, 3);
+        blocks.PlaceNorm(NormOut);
+        blocks.PlaceConv(Resolve("decoder.conv_out"));
     }
+
+    // The network by the names of its layers. CompVis counts its stages from the picture, diffusers from the latent.
+    private static readonly int[] s_channels = [512, 512, 256, 128];
+    private const int BlocksPerStage = 3;
+    private bool IsCompVis => _st.Contains(Resolve("decoder.mid.block_1.conv1.weight"));
+    private string QuantLayer => Resolve("post_quant_conv");
+    private string NormOut => Resolve(_st.Contains(Resolve("decoder.conv_norm_out.weight")) ? "decoder.conv_norm_out" : "decoder.norm_out");
+    private static string MiddleBlock(bool isCompVis, int i) => isCompVis ? $"decoder.mid.block_{i + 1}" : $"decoder.mid_block.resnets.{i}";
+    private static string Stage(bool isCompVis, int level) => isCompVis ? $"decoder.up.{s_channels.Length - 1 - level}" : $"decoder.up_blocks.{level}";
+    private static string StageBlock(bool isCompVis, int level, int r) => $"{Stage(isCompVis, level)}.{(isCompVis ? "block" : "resnets")}.{r}";
+    private static string StageUpsample(bool isCompVis, int level) => $"{Stage(isCompVis, level)}.{(isCompVis ? "upsample" : "upsamplers.0")}.conv";
 
     private float[] ConvNative(IImageOpsBackend imageOps, string name, float[] x, int inCh, int h, int w, int outCh, int k, int padding = -1)
     {
@@ -723,173 +574,43 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         return result;
     }
 
-    // Perf (2026-09-11, "full GPU residency" ResBlock rewrite): GroupNorm/SiLU previously ran on
-    // the CPU float[] already in hand from the prior conv's Download() -- a standalone GPU
-    // GroupNorm+SiLU with its own Upload/Download would have been a pure regression (two NEW
-    // round-trips replacing zero). This only pays off chained with GPU-resident conv
-    // input/output: ConvNativeTensor's output Tensor feeds GroupNormSiluTensor directly, whose
-    // output feeds the next conv, with float[] round-trips only at the true ResBlock boundary
-    // (upload the block's input once, download its output once). Not all backends implement
-    // GroupNormSilu (CUDA throws NotSupportedException -- this residency path was only built and
-    // verified against this project's Vulkan iGPU) -- probed once and cached so later ResBlocks
-    // don't pay the exception cost again after the first miss.
-    private bool? _residencySupported;
-    private bool? _vaeB1ResidencySupported;
-
-    private CoreTensor ConvNativeTensor(IImageOpsBackend imageOps, string name, CoreTensor x, int inCh, int h, int w, int outCh, int k, int padding = -1)
+    /// <summary>
+    /// From the scaled latent to the network's output, on the GPU. The one attention, in the middle block, runs on the processor: 1.2 of 19 s at 1024 x 1024
+    /// (Ryzen 7 5700G, 2026-12-24).
+    /// </summary>
+    private float[] DecodeOnDevice(VaeGpuBlocks blocks, float[] z, int latentCh, int h, int w, bool isCompVis, Action<string> log)
     {
-        var (wGpu, bGpu) = GetNativeConvWeights(imageOps, name, outCh);
-        return imageOps.Conv2dImplicitGemm(x, wGpu, bGpu, inCh, outCh, h, w, k, padding);
-    }
+        int ch = s_channels[0];
+        var x = blocks.Upload(z.AsSpan(0, latentCh * h * w));
+        if (_st.Contains($"{QuantLayer}.weight")) x = blocks.Conv(QuantLayer, x, latentCh, latentCh, h, w, 1);
+        x = blocks.Conv(Resolve("decoder.conv_in"), x, latentCh, ch, h, w, 3);
 
-    private CoreTensor GroupNormSiluTensor(IImageOpsBackend imageOps, string prefix, CoreTensor x, int c, int hw)
-    {
-        var (gnW, gnB) = GetGroupNormWeights(imageOps, prefix, c);
-        return imageOps.GroupNormSilu(x, gnW, gnB, c, hw, groups: 32);
-    }
+        x = blocks.Residual(MiddleBlock(isCompVis, 0), x, ch, ch, h, w);
+        var middle = blocks.Download(x);
+        log("up to the attention");
+        middle = isCompVis ? MidAttnCompVis("decoder.mid.attn_1", middle, 1, ch, h, w) : MidAttnDiffusers("decoder.mid_block.attentions.0", middle, 1, ch, h, w);
+        log("attention (processor)");
+        x = blocks.Residual(MiddleBlock(isCompVis, 1), blocks.Upload(middle), ch, ch, h, w);
 
-    /// <summary>Fully GPU-resident ResBlock: norm1→silu→conv1→norm2→silu→conv2→(+skip), every
-    /// intermediate stays a GPU Tensor -- only the block's input/output cross the CPU boundary
-    /// (both already do, via the caller's Upload/Download). Falls back to the CPU-orchestrated
-    /// <see cref="ResBlock"/> (one Upload/Download round-trip per op) if <see
-    /// cref="_residencySupported"/> is false for this backend.</summary>
-    private CoreTensor ResBlockGpu(IImageOpsBackend imageOps, string prefix, CoreTensor x, int inCh, int h, int w, int outCh)
-    {
-        int hw = h * w;
-        var t1 = GroupNormSiluTensor(imageOps, $"{prefix}.norm1", x, inCh, hw);
-        var t2 = ConvNativeTensor(imageOps, $"{prefix}.conv1", t1, inCh, h, w, outCh, 3);
-        imageOps.Free(t1);
-        var t3 = GroupNormSiluTensor(imageOps, $"{prefix}.norm2", t2, outCh, hw);
-        imageOps.Free(t2);
-        var t4 = ConvNativeTensor(imageOps, $"{prefix}.conv2", t3, outCh, h, w, outCh, 3);
-        imageOps.Free(t3);
-
-        CoreTensor skip = x;
-        bool freeSkip = false;
-        if (inCh != outCh)
+        for (int level = 0; level < s_channels.Length; level++)
         {
-            string shortcutKey = _st.Contains($"{prefix}.nin_shortcut.weight") ? $"{prefix}.nin_shortcut" : $"{prefix}.conv_shortcut";
-            skip = ConvNativeTensor(imageOps, shortcutKey, x, inCh, h, w, outCh, 1, padding: 0);
-            freeSkip = true;
+            for (int r = 0; r < BlocksPerStage; r++)
+            {
+                x = blocks.Residual(StageBlock(isCompVis, level, r), x, ch, s_channels[level], h, w);
+                ch = s_channels[level];
+            }
+            if (level < s_channels.Length - 1)
+            {
+                x = blocks.Double(StageUpsample(isCompVis, level), x, ch, h, w);
+                h *= 2;
+                w *= 2;
+            }
+            log($"stage {level + 1} of {s_channels.Length}, {ch} channels");
         }
 
-        imageOps.AddInPlace(t4, skip);
-        if (freeSkip) imageOps.Free(skip);
-        return t4;
-    }
-
-    // Perf (2026-09-12, docs/068 Stage B1): GPU-resident mid-block + first up-block, chaining
-    // ResBlockGpu calls (already Tensor-in/Tensor-out) without a CPU round-trip between them. The
-    // mid-block's one attention call is a deliberate CPU island (real profiling in docs/068's
-    // Stage A2 found the WHOLE mid-block, attention included, is under 5% of VAE decode's total
-    // cost -- porting attention to GPU was explicitly skipped as confirmed low-value; only the
-    // ResBlocks around it are worth making resident).
-    private CoreTensor MidBlockAndFirstUpBlockGpu(IImageOpsBackend imageOps, CoreTensor zGpu, int ch, int h, int w,
-        bool isCompVis, Action<string>? log, out int outCh, out int outH, out int outW)
-    {
-        string dec = Resolve("decoder");
-        string mid1 = isCompVis ? $"{dec}.mid.block_1" : $"{dec}.mid_block.resnets.0";
-        string mid2 = isCompVis ? $"{dec}.mid.block_2" : $"{dec}.mid_block.resnets.1";
-        string attnPrefix = isCompVis ? $"{dec}.mid.attn_1" : $"{dec}.mid_block.attentions.0";
-
-        imageOps.BeginBatch();
-        var t1 = ResBlockGpu(imageOps, mid1, zGpu, ch, h, w, ch);
-        imageOps.EndBatch();
-        log?.Invoke("mid_block.resnet0");
-
-        // CPU island: the mid-block's one attention call (see the method's own doc comment).
-        var attnIn = new float[ch * h * w];
-        imageOps.Download(t1, attnIn);
-        imageOps.Free(t1);
-        var attnOut = isCompVis ? MidAttnCompVis(attnPrefix, attnIn, 1, ch, h, w) : MidAttnDiffusers(attnPrefix, attnIn, 1, ch, h, w);
-        var t2 = imageOps.Upload(attnOut.AsSpan(), TensorShape.D1(attnOut.Length));
-        log?.Invoke("mid_block.attention (CPU)");
-
-        imageOps.BeginBatch();
-        var t3 = ResBlockGpu(imageOps, mid2, t2, ch, h, w, ch);
-        imageOps.Free(t2);
-        imageOps.EndBatch();
-        log?.Invoke("mid_block.resnet1");
-
-        // First up-block: 3 ResBlocks then Upsample2xGpu + conv via UpBlockGpu
-        string prefix0 = isCompVis ? $"{dec}.up.3" : $"{dec}.up_blocks.0";
-        var result = UpBlockGpu(imageOps, t3, ch, h, w, prefix0, ch, true, isCompVis, out outCh, out outH, out outW);
-        imageOps.Free(t3);
-        log?.Invoke("up_blocks.0 (64->128)");
-
-        return result;
-    }
-
-    /// <summary>Tensor-in/Tensor-out counterpart of `UpBlockCompVis`/`UpBlockDiffusers` (docs/068
-    /// Stage B2-B4): N ResBlocks (first takes inCh, rest take outCh, matching the original) then
-    /// an optional Upsample2xGpu + follow-up conv.</summary>
-    private CoreTensor UpBlockGpu(IImageOpsBackend imageOps, CoreTensor x, int inCh, int h, int w,
-        string prefix, int outCh, bool upsample, bool isCompVis, out int newCh, out int newH, out int newW)
-    {
-        var cur = x;
-        for (int r = 0; r < 3; r++)
-        {
-            string resPrefix = isCompVis ? $"{prefix}.block.{r}" : $"{prefix}.resnets.{r}";
-            imageOps.BeginBatch();
-            var next = ResBlockGpu(imageOps, resPrefix, cur, r == 0 ? inCh : outCh, h, w, outCh);
-            if (cur.Handle != x.Handle) imageOps.Free(cur);
-            cur = next;
-            imageOps.EndBatch();
-        }
-        newCh = outCh; newH = h; newW = w;
-
-        if (upsample)
-        {
-            imageOps.BeginBatch();
-            var upsampled = imageOps.Upsample2xGpu(cur, outCh, h, w);
-            imageOps.Free(cur);
-            newH = h * 2; newW = w * 2;
-            string convKey = isCompVis ? $"{prefix}.upsample.conv" : $"{prefix}.upsamplers.0.conv";
-            cur = ConvNativeTensor(imageOps, convKey, upsampled, outCh, newH, newW, outCh, 3);
-            imageOps.Free(upsampled);
-            imageOps.EndBatch();
-        }
-        return cur;
-    }
-
-    /// <summary>Fully GPU-resident VAE decode from the mid-block through conv_out (docs/068 Stage
-    /// B1-B4) -- extends <see cref="MidBlockAndFirstUpBlockGpu"/> through the rest of the up-block
-    /// sequence and the final norm_out/SiLU/conv_out, so only the caller's Upload (post_quant_conv/
-    /// conv_in output) and Download (final RGB) cross the CPU boundary.</summary>
-    private CoreTensor DecodeRestGpu(IImageOpsBackend imageOps, CoreTensor zGpu, int ch, int h, int w, bool isCompVis, Action<string>? log, out int outCh, out int outH, out int outW)
-    {
-        var cur = MidBlockAndFirstUpBlockGpu(imageOps, zGpu, ch, h, w, isCompVis, log, out ch, out h, out w);
-
-        string dec = Resolve("decoder");
-        (string p2, int c2, bool u2) = isCompVis ? ($"{dec}.up.2", 512, true) : ($"{dec}.up_blocks.1", 512, true);
-        var next2 = UpBlockGpu(imageOps, cur, ch, h, w, p2, c2, u2, isCompVis, out ch, out h, out w);
-        imageOps.Free(cur); cur = next2;
-        log?.Invoke("up_blocks.1 (128->256)");
-
-        (string p3, int c3, bool u3) = isCompVis ? ($"{dec}.up.1", 256, true) : ($"{dec}.up_blocks.2", 256, true);
-        var next3 = UpBlockGpu(imageOps, cur, ch, h, w, p3, c3, u3, isCompVis, out ch, out h, out w);
-        imageOps.Free(cur); cur = next3;
-        log?.Invoke("up_blocks.2 (256->512)");
-
-        (string p4, int c4, bool u4) = isCompVis ? ($"{dec}.up.0", 128, false) : ($"{dec}.up_blocks.3", 128, false);
-        var next4 = UpBlockGpu(imageOps, cur, ch, h, w, p4, c4, u4, isCompVis, out ch, out h, out w);
-        imageOps.Free(cur); cur = next4;
-        log?.Invoke("up_blocks.3 (512)");
-
-        string normName = _st.Contains(Resolve("decoder.conv_norm_out.weight")) ? Resolve("decoder.conv_norm_out")
-                                                                                 : Resolve("decoder.norm_out");
-        imageOps.BeginBatch();
-        var normed = GroupNormSiluTensor(imageOps, normName, cur, ch, h * w);
-        imageOps.Free(cur);
-
-        string convOutKey = Resolve("decoder.conv_out");
-        var final = ConvNativeTensor(imageOps, convOutKey, normed, ch, h, w, 3, 3);
-        imageOps.Free(normed);
-        imageOps.EndBatch();
-        log?.Invoke("norm_out + conv_out");
-
-        outCh = 3; outH = h; outW = w;
-        return final;
+        var picture = blocks.Download(blocks.NormConv(NormOut, Resolve("decoder.conv_out"), x, ch, 3, h, w));
+        log("last convolution");
+        return picture;
     }
 
     public void Dispose()
@@ -904,15 +625,7 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
             foreach (var t in _gpuWeightsNative.Values) _backend!.Free(t);
             _gpuWeightsNative.Clear();
         }
-        if (_gpuNormWeights.Count > 0)
-        {
-            foreach (var (w, b) in _gpuNormWeights.Values)
-            {
-                _backend!.Free(w);
-                _backend!.Free(b);
-            }
-            _gpuNormWeights.Clear();
-        }
+        _blocks?.Dispose();
         _cpuWeights.Clear();
         if (_ownsLoader) _st.Dispose();
     }

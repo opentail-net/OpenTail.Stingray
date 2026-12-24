@@ -133,6 +133,23 @@ public sealed partial class ImageCommand
         [DefaultValue(0.75f)]
         public float Strength { get; init; } = 0.75f;
 
+        [CommandOption("--second-pass <FACTOR>")]
+        [Description("Draw the finished picture again, lightly, this many times larger on each side (above 1, up to 4; 1 = off): repairs small faces. SDXL and Stable Diffusion 1.5. Default: 2 for SDXL pictures from words up to 512x512, which come out at 1024x1024; otherwise off")]
+        public float? SecondPassFactor { get; init; }
+
+        [CommandOption("--second-pass-strength")]
+        [Description("How much the second pass draws anew (above 0, up to 1, default: 0.25). From about 0.5 the scene changes too")]
+        [DefaultValue(Diffusion.SecondPass.DefaultStrength)]
+        public float SecondPassStrength { get; init; } = Diffusion.SecondPass.DefaultStrength;
+
+        /// <summary>The second pass that was asked for, or null. <see cref="SecondPassForSdxl"/> adds SDXL's default.</summary>
+        internal Diffusion.SecondPass? SecondPass => SecondPassFactor is { } factor and not 1f ? new Diffusion.SecondPass(factor, SecondPassStrength) : null;
+
+        /// <summary>The second pass of an SDXL picture: the one asked for, else the default. A picture to start with, or an upscaler, already says how large the result is.</summary>
+        internal Diffusion.SecondPass? SecondPassForSdxl(int width, int height) =>
+            SecondPassFactor is not null || InitImagePath is not null || UpscalerPath is not null ? SecondPass
+            : Diffusion.SDXL.SdxlCheckpoint.DefaultSecondPass(width, height) is { } usual ? usual with { Strength = SecondPassStrength } : null;
+
         [CommandOption("--sampler")]
         [Description("Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm")]
         public string? Sampler { get; init; }

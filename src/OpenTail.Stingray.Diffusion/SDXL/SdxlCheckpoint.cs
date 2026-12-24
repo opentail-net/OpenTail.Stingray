@@ -36,6 +36,16 @@ public static class SdxlCheckpoint
         return new(20, 7.5f, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace);
     }
 
+    /// <summary>
+    /// The second pass of a picture drawn from words when nothing is said about one: twice the size, where that gives at most 1024 x 1024 pixels, the size SDXL was
+    /// made for (owner, 2026-12-24). A picture that is larger to begin with is drawn once: its faces have more pixels, and 2048 x 2048 would take minutes.
+    /// </summary>
+    public static SecondPass? DefaultSecondPass(int width, int height) => 4L * width * height <= 1024L * 1024 ? new SecondPass(2f) : null;
+
+    /// <summary>Whether this is Stability's SDXL-Turbo, which was trained at 512 x 512; the other SDXL checkpoints were trained at 1024 x 1024.</summary>
+    public static bool IsSdxlTurbo(string path) => NameOf(path) is var name && (name.Contains("sd_xl_turbo", StringComparison.Ordinal)
+        || name.Contains("sdxl-turbo", StringComparison.Ordinal) || name.Contains("sdxl_turbo", StringComparison.Ordinal));
+
     private static string NameOf(string path) => Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
 
     private static bool HasSecondTextEncoder(string path)

@@ -127,7 +127,8 @@ No separate graphics card has been measured.
 
 | Model | Steps | GPU (Vulkan) | CPU |
 |---|---|---|---|
-| **SDXL-Turbo** | 4 | 11.3 to 12.6 s | 30.7 to 32.9 s |
+| **SDXL-Turbo**, two passes (the default), 1024×1024 | 4 and 1 | 36.0 to 36.9 s | 79.7 s |
+| **SDXL-Turbo**, one pass | 4 | 11.3 to 12.6 s | 30.7 to 32.9 s |
 | **FLUX.2 Klein 4B** | 4 | 38.0 s | 97.1 s |
 | **Z-Image-Turbo** | 4 | 40.2 s | 99.5 s |
 | **SD 1.5** | 20 | 55.9 s | 136.3 s |

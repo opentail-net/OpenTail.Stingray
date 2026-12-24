@@ -79,6 +79,14 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
+        string? problem = s.SecondPass is not null && !DrawsTwice(modelPath) ? $"--second-pass works with Stable Diffusion 1.5 and SDXL, not with {Path.GetFileName(modelPath)}."
+            : (s.SecondPass ?? new Diffusion.SecondPass(2f, s.SecondPassStrength)).Problem;
+        if (problem is not null)
+        {
+            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(problem)}");
+            return 1;
+        }
+
         if (IsFlux3(modelPath))
             return RunFlux3(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux2(modelPath))
@@ -116,6 +124,17 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsWan(modelPath)) return false;
         if (IsHunyuanVideo(modelPath)) return true;
         return !IsLtxVideo(modelPath) && IsStableDiffusion(modelPath);
+    }
+
+    /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+
+    /// <summary>The size of a run, and of its second pass.</summary>
+    private static string DescribeSize(Diffusion.SecondPass? secondPass, int width, int height, bool asked = true)
+    {
+        if (secondPass is null) return $"{width}×{height}";
+        var (w, h) = secondPass.SizeFor(width, height);
+        return $"{width}×{height}, then {w}×{h} at strength {secondPass.Strength:F2}{(asked ? "" : " (--second-pass 1 leaves that out)")}";
     }
 
     private static bool IsKlein(string modelPath) => Path.GetFileName(modelPath).Contains("klein", StringComparison.OrdinalIgnoreCase);

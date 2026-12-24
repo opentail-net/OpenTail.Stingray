@@ -25,7 +25,6 @@ internal static class WanConverterOnDevice
     public static bool RunsOn(IComputeBackend? device, Stage[] stages, int h, int w)
     {
         if (device is not IImageOpsBackend { HasChannelNorm: true }) return false;
-        if (device is not Vulkan.VulkanBackend vulkan) return true;
         long largest = 0, places = (long)h * w;
         foreach (var stage in stages)
         {
@@ -34,7 +33,7 @@ internal static class WanConverterOnDevice
             places *= 4;
             largest = Math.Max(largest, Math.Max(stage.Channels, stage.ResampledChannels) * places);
         }
-        return largest <= int.MaxValue && largest * sizeof(float) <= vulkan.MaxStorageBufferRange && (ulong)(4 * largest * sizeof(float)) <= vulkan.VramBytes;
+        return VaeGpuBlocks.HasRoom(device, largest);
     }
 
     /// <summary>A latent [latentChannels, h, w] to the network's output [outChannels, H, W], before clamping.</summary>

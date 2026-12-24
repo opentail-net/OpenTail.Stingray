@@ -51,12 +51,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         // Only once the file is known to open. A failure below leaves the thread to end by itself.
         var ahead = ModelReadAhead.Start((modelPath, null));
 
-        tokenizerPath ??= Path.Combine(Path.GetDirectoryName(modelPath) ?? ".", "clip_tokenizer.json");
-        if (!File.Exists(tokenizerPath))
-        {
-            string candidate = Path.Combine(AppContext.BaseDirectory, "models", "clip_tokenizer.json");
-            if (File.Exists(candidate)) tokenizerPath = candidate;
-        }
+        tokenizerPath ??= ClipTokenizer.FileFor(modelPath);
 
         var tokenizer = ClipTokenizer.FromFile(tokenizerPath);
 
@@ -99,14 +94,13 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         float[]? initImageRgb = null,
         float strength = 0.75f,
         TimestepSpacing timestepSpacing = TimestepSpacing.Linspace,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        SecondPass? secondPass = null)
     {
         if (width % 8 != 0 || height % 8 != 0)
             throw new ArgumentException($"Width and height must be divisible by 8 (got {width}x{height})");
 
-        int latH = height / 8;
-        int latW = width / 8;
-        int latC = 4;
+        const int latC = 4;
 
         // Perf visibility (2026-09-11): stage-level timing wired to the CLI's -v flag, added
         // while chasing SDXL-Turbo's fixed-overhead-vs-per-step cost split. On the first call
@@ -131,13 +125,11 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         // CLIP-L and CLIP-G -- this call site was taking CLIP-L's FINAL hidden state (the first
         // tuple element), the same asymmetry ClipLEncoder itself had internally, now fixed there.
         var (condContext, condPooledG) = EncodePrompt(prompt);
-        var condAddEmbeds = BuildAddEmbeddings(condPooledG, height, width, 0, 0, height, width);
 
         float[]? uncondContext = null;
-        float[]? uncondAddEmbeds = null;
+        float[]? uncondPooledG = null;
         if (guidance > 1f)
         {
-            float[] uncondPooledG;
             if (string.IsNullOrEmpty(negativePrompt))
             {
                 // No negative prompt is all zeros for SDXL, not the encoding of "" (diffusers force_zeros_for_empty_prompt).
@@ -148,7 +140,6 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             {
                 (uncondContext, uncondPooledG) = EncodePrompt(negativePrompt);
             }
-            uncondAddEmbeds = BuildAddEmbeddings(uncondPooledG, height, width, 0, 0, height, width);
             LogStage("Text encode (CLIP-L + CLIP-G, cond + uncond)");
         }
         else
@@ -156,65 +147,83 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             LogStage("Text encode (CLIP-L + CLIP-G, cond only)");
         }
 
-        // 3. Scheduler & Noise
-        var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
-        int startStep = 0;
-        float[] latent;
-
-        if (initImageRgb is not null)
+        var pixels = Draw(initImageRgb, strength, height, width);
+        if (secondPass is not null)
         {
-            using var vaeEnc = new VaeEncoder(_weights);
-            var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed, scaleOverride: VaeScalingFactor);
-            startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
-            var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
-            latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
-        }
-        else
-        {
-            latent = scheduler.CreateInitialLatents(1, latC, latH, latW, seed);
+            (var enlarged, width, height) = secondPass.Enlarge(pixels, width, height);
+            pixels = Draw(enlarged, secondPass.Strength, height, width);
         }
 
-        // 4. Denoising loop
-        stageSw?.Restart();
-        Action<int, int>? wrappedProgress = progress;
-        if (stageSw is not null)
+        // One picture: from noise, or from a picture to start with.
+        float[] Draw(float[]? initImageRgb, float strength, int height, int width)
         {
-            wrappedProgress = (step, total) =>
+            int latH = height / 8, latW = width / 8;
+            var condAddEmbeds = BuildAddEmbeddings(condPooledG, height, width, 0, 0, height, width);
+            var uncondAddEmbeds = uncondPooledG is null ? null : BuildAddEmbeddings(uncondPooledG, height, width, 0, 0, height, width);
+            stageSw?.Restart();
+
+            // 3. Scheduler & Noise
+            var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
+            int startStep = 0;
+            float[] latent;
+
+            if (initImageRgb is not null)
             {
-                LogStage($"Denoise step {step}/{total}");
-                progress?.Invoke(step, total);
-            };
+                using var vaeEnc = new VaeEncoder(_weights, _vae.Device);
+                var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed, scaleOverride: VaeScalingFactor);
+                startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
+                var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
+                latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
+                LogStage("Picture read in");
+            }
+            else
+            {
+                latent = scheduler.CreateInitialLatents(1, latC, latH, latW, seed);
+            }
+
+            // 4. Denoising loop
+            stageSw?.Restart();
+            Action<int, int>? wrappedProgress = progress;
+            if (stageSw is not null)
+            {
+                wrappedProgress = (step, total) =>
+                {
+                    LogStage($"Denoise step {step}/{total}");
+                    progress?.Invoke(step, total);
+                };
+            }
+            var denoised = scheduler.Denoise(latent, (scaledLatent, timestep) =>
+            {
+                // CORRECTNESS FIX (2026-09-11, found by comparing against a real built
+                // stable-diffusion.cpp reference run -- our output was a generic, prompt-ignoring
+                // scene while sd.cpp's was correctly "a red apple on a wooden table" for the exact
+                // same prompt/seed/config): this branch previously returned the UNCOND (negative/
+                // empty-prompt) pass at guidance<=0, silently discarding the user's real prompt for
+                // SDXL-Turbo's own actual recommended usage (guidance_scale=0.0). Verified against
+                // real diffusers source (pipeline_stable_diffusion_xl.py:1148-1149,1202-1225):
+                // `do_classifier_free_guidance` is False for guidance_scale<=1, and in that case the
+                // pipeline runs a SINGLE forward pass with `prompt_embeds` -- which is the real COND
+                // embedding, never concatenated with the negative one when CFG is off. The uncond
+                // branch is never used at all when CFG is disabled; `negative_prompt` has no effect.
+                // `uncond + guidance*(cond-uncond)` is the right algebraic reduction AT guidance==1
+                // (below), but guidance==0 doesn't reduce to "use uncond" in the real pipeline -- CFG
+                // being off means the whole cond/uncond blend doesn't happen; it directly runs cond.
+                if (guidance <= 0f)
+                    return _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
+                if (guidance == 1f)
+                    return _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
+
+                var condPred = _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
+                var uncondPred = _unet.Forward(scaledLatent, timestep, uncondContext!, uncondAddEmbeds!, latH, latW);
+                return scheduler.CombineGuidance(condPred, uncondPred, guidance);
+            }, wrappedProgress, startStep: startStep, seed: seed);
+
+            // 5. VAE Decode
+            stageSw?.Restart();
+            var drawn = _vae.Decode(denoised, latH, latW, scaleOverride: 1f / VaeScalingFactor, shiftOverride: 0f);
+            LogStage("VAE decode");
+            return drawn;
         }
-        var denoised = scheduler.Denoise(latent, (scaledLatent, timestep) =>
-        {
-            // CORRECTNESS FIX (2026-09-11, found by comparing against a real built
-            // stable-diffusion.cpp reference run -- our output was a generic, prompt-ignoring
-            // scene while sd.cpp's was correctly "a red apple on a wooden table" for the exact
-            // same prompt/seed/config): this branch previously returned the UNCOND (negative/
-            // empty-prompt) pass at guidance<=0, silently discarding the user's real prompt for
-            // SDXL-Turbo's own actual recommended usage (guidance_scale=0.0). Verified against
-            // real diffusers source (pipeline_stable_diffusion_xl.py:1148-1149,1202-1225):
-            // `do_classifier_free_guidance` is False for guidance_scale<=1, and in that case the
-            // pipeline runs a SINGLE forward pass with `prompt_embeds` -- which is the real COND
-            // embedding, never concatenated with the negative one when CFG is off. The uncond
-            // branch is never used at all when CFG is disabled; `negative_prompt` has no effect.
-            // `uncond + guidance*(cond-uncond)` is the right algebraic reduction AT guidance==1
-            // (below), but guidance==0 doesn't reduce to "use uncond" in the real pipeline -- CFG
-            // being off means the whole cond/uncond blend doesn't happen; it directly runs cond.
-            if (guidance <= 0f)
-                return _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
-            if (guidance == 1f)
-                return _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
-
-            var condPred = _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
-            var uncondPred = _unet.Forward(scaledLatent, timestep, uncondContext!, uncondAddEmbeds!, latH, latW);
-            return scheduler.CombineGuidance(condPred, uncondPred, guidance);
-        }, wrappedProgress, startStep: startStep, seed: seed);
-
-        // 5. VAE Decode
-        stageSw?.Restart();
-        var pixels = _vae.Decode(denoised, latH, latW, scaleOverride: 1f / VaeScalingFactor, shiftOverride: 0f);
-        LogStage("VAE decode");
 
         // 6. Optional Upscaler
         int outWidth = width, outHeight = height;

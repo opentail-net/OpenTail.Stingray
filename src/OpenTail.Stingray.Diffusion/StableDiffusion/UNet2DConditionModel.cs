@@ -10,7 +10,7 @@ public sealed class UNet2DConditionModel : IDisposable
 {
     private readonly CachedWeightReader _weightReader;
     private readonly IComputeBackend? _backend;
-    private readonly UNetGpuWeights? _gpu;
+    private readonly GpuLayerWeights? _gpu;
     private readonly IImageOpsBackend? _imageOps;
     private readonly PromptCache<CoreTensor> _cachedContextGpu = new(t => t.Dispose());
 
@@ -31,7 +31,7 @@ public sealed class UNet2DConditionModel : IDisposable
         _backend = backend;
         if (_backend is not null)
         {
-            _gpu = new UNetGpuWeights(_weightReader, _backend, convAlwaysHalf: true);
+            _gpu = new GpuLayerWeights(_weightReader, _backend, convAlwaysHalf: true);
             _imageOps = backend as IImageOpsBackend;
         }
     }

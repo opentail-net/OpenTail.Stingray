@@ -151,8 +151,10 @@ public sealed unsafe class GpuBuffer : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        long start = VulkanBackend.MemoryClock();
         _vkd.vkDestroyBuffer(Buffer, null);
         _vkd.vkFreeMemory(Memory, null);
+        VulkanBackend.CountMemory(0, start);
         _countedOn?.TrackDeviceLocalFree(AllocatedBytes);
     }
 
@@ -160,6 +162,7 @@ public sealed unsafe class GpuBuffer : IDisposable
         VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryFlags, bool counted = false)
     {
         var vkd = backend.Vkd;
+        long start = VulkanBackend.MemoryClock();
 
         // Create buffer
         VkBufferCreateInfo bufferCI = new()
@@ -198,6 +201,7 @@ public sealed unsafe class GpuBuffer : IDisposable
             bindRes.CheckResult();
         }
 
+        VulkanBackend.CountMemory((long)allocInfo.allocationSize, start);
         bool hostVisible = (memoryFlags & VkMemoryPropertyFlags.HostVisible) != 0;
         // Memory requested as DeviceLocal counts toward the backend's live device-local total, and so do weights in shared memory (CreateForUpload).
         // Staging buffers (HostVisible only) and the host-visible fallback taken by CreateDeviceLocal are not device-local and are excluded.

@@ -27,6 +27,20 @@ public sealed class ClipTokenizer
         for (int i = 0; i < merges.Count; i++) _mergeRanks.TryAdd(merges[i], i);
     }
 
+    /// <summary>
+    /// Where a checkpoint's tokenizer is: beside it, or one folder up, where the models of a collection share one. When it is in neither, the place beside the checkpoint,
+    /// for <see cref="FromFile"/> to look further or to name in its error.
+    /// </summary>
+    public static string FileFor(string modelPath)
+    {
+        string folder = Path.GetDirectoryName(Path.GetFullPath(modelPath)) ?? ".";
+        string beside = Path.Combine(folder, FileName);
+        string? shared = Path.GetDirectoryName(folder) is { } parent ? Path.Combine(parent, FileName) : null;
+        return !File.Exists(beside) && File.Exists(shared) ? shared : beside;
+    }
+
+    private const string FileName = "clip_tokenizer.json";
+
     /// <summary>Load from a HuggingFace tokenizer.json file.</summary>
     public static ClipTokenizer FromFile(string? path = null)
     {
@@ -51,7 +65,7 @@ public sealed class ClipTokenizer
         }
 
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            throw new FileNotFoundException($"CLIP tokenizer JSON file not found: {path}");
+            throw new FileNotFoundException($"CLIP tokenizer JSON file not found: {path}. Put clip_tokenizer.json beside the model (docs/guides/download-diffusion-models.md has the link), or name it with --clip-tokenizer.");
 
         using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
         var model  = doc.RootElement.GetProperty("model");

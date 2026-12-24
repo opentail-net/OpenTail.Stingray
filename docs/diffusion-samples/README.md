@@ -14,7 +14,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 |---|---|---|---|---|
 | ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 38.0 s | 97.1 s | 10.2 GB |
 | ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 99.5 s | 6.4 GB |
-| ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 11.3 to 12.6 s | 30.7 to 32.9 s | 9.1 GB |
+| ✅ **SDXL-Turbo** | Quick pictures at 1024x1024, drawn in two passes; hands are its weak point | 36.0 to 36.9 s (one pass at 512x512: 11.3 to 12.6 s) | 79.7 s (one pass: 30.7 to 32.9 s) | 12.5 GB (9.1) |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 86.0 s | 237.1 s | 8.4 GB |
@@ -142,7 +142,8 @@ the disk and takes longer.
 
 | Model and file | Steps | On the GPU | GPU at work | On the CPU (`--backend cpu`) | Peak memory, GPU run | Peak memory, CPU run |
 |---|---|---|---|---|---|---|
-| SDXL-Turbo, half precision | 4 | **11.3 to 12.6 s** | 70% | 30.7 to 32.9 s | 9.1 GB | 19.2 GB |
+| SDXL-Turbo, half precision, one pass (`--second-pass 1`) | 4 | **11.3 to 12.6 s** | 70% | 30.7 to 32.9 s | 9.1 GB | 19.2 GB |
+| The same in two passes, the default since later that day: the picture is **1024x1024** | 4 and 1 | **36.0 to 36.9 s** (3 prompts) | 77% | 79.7 s | 12.5 GB | 28.1 GB |
 | FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
 | Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 99.5 s | 6.4 GB | 7.2 GB |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
@@ -161,8 +162,8 @@ Peak memory includes the model file that is read straight from the disk; Windows
 |---|---|
 | Reading the prompt | CPU, for every model |
 | Drawing, step by step (most of the time) | GPU, for every model |
-| Turning the result into pixels | GPU, for every model; since 2026-12-24 also for Krea-2, Qwen-Image and Qwen-Image 2.1. One small step of theirs, about 0.1 s, stays on the CPU |
-| Reading a picture that is to be changed | CPU |
+| Turning the result into pixels | GPU, for every model; since 2026-12-24 also for Krea-2, Qwen-Image and Qwen-Image 2.1. One small step stays on the CPU: 0.1 to 0.2 s at 512x512, 1.3 s at 1024x1024 with SDXL |
+| Reading a picture that is to be changed | GPU for SDXL, Stable Diffusion 1.5 and FLUX.2 Klein, since later on 2026-12-24; one step in the middle stays on the CPU, 1.2 s at 1024x1024 |
 | Loading, saving | CPU and disk |
 
 **Older runs, beside the C++ program.** Whole runs of the apple prompt, with loading the model. A dash means not measured yet. "Processor busy" is the share of all 16 threads.
@@ -244,8 +245,8 @@ Run from the repo root (`stingray` is the built CLI). Add `-o <file>.png`; `--se
 ```powershell
 # SD 1.5
 stingray image -m models/sd15/v1-5-pruned-emaonly.safetensors -W 512 -H 512 --steps 20 ...
-# SDXL-Turbo
-stingray image -m models/sd_xl_turbo_1.0_fp16.safetensors -W 512 -H 512 --steps 4 ...
+# SDXL-Turbo (one pass, as in the picture above)
+stingray image -m models/sd_xl_turbo_1.0_fp16.safetensors -W 512 -H 512 --steps 4 --second-pass 1 ...
 # FLUX.1-schnell
 stingray image -m models/flux1-schnell/flux1-schnell-Q4_K_S.gguf --vae models/flux1-schnell/ae.safetensors --clip-l models/flux1-schnell/clip_l.safetensors --clip-tokenizer models/flux1-schnell/tokenizer_clip/tokenizer.json --t5xxl models/flux1-schnell/t5xxl_fp8_e4m3fn.safetensors --t5-tokenizer models/flux1-schnell/tokenizer_t5/tokenizer.json -W 512 -H 512 --steps 4 ...
 # Z-Image-Turbo

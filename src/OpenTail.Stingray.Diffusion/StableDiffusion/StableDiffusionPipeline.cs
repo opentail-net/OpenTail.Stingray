@@ -50,12 +50,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         // Only once the file is known to open. A failure below leaves the thread to end by itself.
         var ahead = ModelReadAhead.Start((modelPath, null));
 
-        tokenizerPath ??= Path.Combine(Path.GetDirectoryName(modelPath) ?? ".", "clip_tokenizer.json");
-        if (!File.Exists(tokenizerPath))
-        {
-            string candidate = Path.Combine(AppContext.BaseDirectory, "models", "clip_tokenizer.json");
-            if (File.Exists(candidate)) tokenizerPath = candidate;
-        }
+        tokenizerPath ??= ClipTokenizer.FileFor(modelPath);
 
         var tokenizer = ClipTokenizer.FromFile(tokenizerPath);
 
@@ -104,14 +99,15 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         ControlNetModel? controlNet = null,
         float[]? controlHintRgb = null,
         float controlStrength = 1.0f,
-        TimestepSpacing timestepSpacing = TimestepSpacing.Linspace)
+        TimestepSpacing timestepSpacing = TimestepSpacing.Linspace,
+        SecondPass? secondPass = null)
     {
         if (width % 8 != 0 || height % 8 != 0)
             throw new ArgumentException($"Width and height must be divisible by 8 (got {width}x{height})");
+        if (secondPass is not null && controlHintRgb is not null)
+            throw new ArgumentException("A second pass does not go with a ControlNet: the hint has the size of the first picture.");
 
-        int latH = height / 8;
-        int latW = width / 8;
-        int latC = 4;
+        const int latC = 4;
 
         // 1. Text Conditioning:
         var condContext = EncodePrompt(prompt);
@@ -119,82 +115,95 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         // 2. Negative / Unconditional Conditioning:
         var uncondContext = EncodePrompt(negativePrompt ?? "");
 
-        // 3. Scheduler & Initial Noise / Latent Setup:
-        var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
-        int startStep = 0;
-        float[] latent;
-
-        if (initImageRgb is not null)
+        var pixels = Draw(initImageRgb, strength, height, width);
+        if (secondPass is not null)
         {
-            using var vaeEnc = new VaeEncoder(_ownConverter ?? _weights);
-            var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed);
-            startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
-            var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
-            latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
-        }
-        else
-        {
-            latent = scheduler.CreateInitialLatents(1, latC, latH, latW, seed);
+            (var enlarged, width, height) = secondPass.Enlarge(pixels, width, height);
+            pixels = Draw(enlarged, secondPass.Strength, height, width);
         }
 
-        // 4. Denoising loop with 2-pass CFG + ControlNet guidance:
-        var imageOps = _unet.ImageOps;
-        var denoised = scheduler.Denoise(latent, (scaledLatent, timestep) =>
+        // One picture: from noise, or from a picture to start with.
+        float[] Draw(float[]? initImageRgb, float strength, int height, int width)
         {
-            List<float[]>? downRes = null;
-            float[]? midRes = null;
-            List<CoreTensor>? downResGpu = null;
-            CoreTensor? midResGpu = null;
+            int latH = height / 8, latW = width / 8;
 
-            try
+            // 3. Scheduler & Initial Noise / Latent Setup:
+            var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
+            int startStep = 0;
+            float[] latent;
+
+            if (initImageRgb is not null)
             {
-                if (controlNet is not null && controlHintRgb is not null)
-                {
-                    if (imageOps is not null)
-                    {
-                        (downResGpu, midResGpu) = controlNet.ForwardGpuTensors(
-                            scaledLatent, timestep, condContext, controlHintRgb, latH, latW, conditioningScale: controlStrength);
-                    }
-                    else
-                    {
-                        (downRes, midRes) = controlNet.Forward(
-                            scaledLatent, timestep, condContext, controlHintRgb, latH, latW, conditioningScale: controlStrength);
-                    }
-                }
-
-                // CORRECTNESS FIX (2026-09-11): see the identical, more detailed comment in
-                // SdxlPipeline.Generate -- this guidance<=0 branch previously returned the UNCOND
-                // (negative/empty-prompt) pass, silently discarding the real prompt for SD-Turbo's own
-                // actual recommended usage (guidance_scale=0.0). Verified against real diffusers
-                // source: when CFG is off, the pipeline runs a single forward pass with the real COND
-                // embedding, never the negative one -- `guidance==0` does not algebraically reduce to
-                // "use uncond" in the real pipeline; CFG being off means no cond/uncond blend happens
-                // at all, it directly runs cond. Running both passes at guidance==0/1 was still real,
-                // avoidable waste (that part of the original perf reasoning was correct) -- only the
-                // choice of WHICH single pass to keep was backwards.
-                if (guidance <= 1f)
-                    return _unet.Forward(scaledLatent, timestep, condContext, latH, latW, downRes, midRes, downResGpu, midResGpu);
-
-                var condPred = _unet.Forward(scaledLatent, timestep, condContext, latH, latW, downRes, midRes, downResGpu, midResGpu);
-                var uncondPred = _unet.Forward(scaledLatent, timestep, uncondContext, latH, latW, downRes, midRes, downResGpu, midResGpu);
-                return scheduler.CombineGuidance(condPred, uncondPred, guidance);
+                using var vaeEnc = new VaeEncoder(_ownConverter ?? _weights, _vae.Device);
+                var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed);
+                startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
+                var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
+                latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
             }
-            finally
+            else
             {
-                if (downResGpu is not null && imageOps is not null)
-                {
-                    for (int i = 0; i < downResGpu.Count; i++)
-                        imageOps.Free(downResGpu[i]);
-                }
-                if (midResGpu is not null && imageOps is not null)
-                {
-                    imageOps.Free(midResGpu);
-                }
+                latent = scheduler.CreateInitialLatents(1, latC, latH, latW, seed);
             }
-        }, progress, startStep: startStep, seed: seed);
 
-        // 5. Decode latent to RGB pixels via VAE:
-        var pixels = _vae.Decode(denoised, latH, latW);
+            // 4. Denoising loop with 2-pass CFG + ControlNet guidance:
+            var imageOps = _unet.ImageOps;
+            var denoised = scheduler.Denoise(latent, (scaledLatent, timestep) =>
+            {
+                List<float[]>? downRes = null;
+                float[]? midRes = null;
+                List<CoreTensor>? downResGpu = null;
+                CoreTensor? midResGpu = null;
+
+                try
+                {
+                    if (controlNet is not null && controlHintRgb is not null)
+                    {
+                        if (imageOps is not null)
+                        {
+                            (downResGpu, midResGpu) = controlNet.ForwardGpuTensors(
+                                scaledLatent, timestep, condContext, controlHintRgb, latH, latW, conditioningScale: controlStrength);
+                        }
+                        else
+                        {
+                            (downRes, midRes) = controlNet.Forward(
+                                scaledLatent, timestep, condContext, controlHintRgb, latH, latW, conditioningScale: controlStrength);
+                        }
+                    }
+
+                    // CORRECTNESS FIX (2026-09-11): see the identical, more detailed comment in
+                    // SdxlPipeline.Generate -- this guidance<=0 branch previously returned the UNCOND
+                    // (negative/empty-prompt) pass, silently discarding the real prompt for SD-Turbo's own
+                    // actual recommended usage (guidance_scale=0.0). Verified against real diffusers
+                    // source: when CFG is off, the pipeline runs a single forward pass with the real COND
+                    // embedding, never the negative one -- `guidance==0` does not algebraically reduce to
+                    // "use uncond" in the real pipeline; CFG being off means no cond/uncond blend happens
+                    // at all, it directly runs cond. Running both passes at guidance==0/1 was still real,
+                    // avoidable waste (that part of the original perf reasoning was correct) -- only the
+                    // choice of WHICH single pass to keep was backwards.
+                    if (guidance <= 1f)
+                        return _unet.Forward(scaledLatent, timestep, condContext, latH, latW, downRes, midRes, downResGpu, midResGpu);
+
+                    var condPred = _unet.Forward(scaledLatent, timestep, condContext, latH, latW, downRes, midRes, downResGpu, midResGpu);
+                    var uncondPred = _unet.Forward(scaledLatent, timestep, uncondContext, latH, latW, downRes, midRes, downResGpu, midResGpu);
+                    return scheduler.CombineGuidance(condPred, uncondPred, guidance);
+                }
+                finally
+                {
+                    if (downResGpu is not null && imageOps is not null)
+                    {
+                        for (int i = 0; i < downResGpu.Count; i++)
+                            imageOps.Free(downResGpu[i]);
+                    }
+                    if (midResGpu is not null && imageOps is not null)
+                    {
+                        imageOps.Free(midResGpu);
+                    }
+                }
+            }, progress, startStep: startStep, seed: seed);
+
+            // 5. Decode latent to RGB pixels via VAE:
+            return _vae.Decode(denoised, latH, latW);
+        }
 
         // 6. Optional Super-Resolution Upscaler (4x):
         int outWidth = width, outHeight = height;

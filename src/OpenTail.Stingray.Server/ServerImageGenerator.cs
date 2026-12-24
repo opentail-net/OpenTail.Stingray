@@ -122,11 +122,36 @@ public sealed class ServerImageGenerator : IDisposable
             : $"The {FamilyName} checkpoint needs these files in its folder: {string.Join(", ", missing)}.";
     }
 
+    /// <summary>The longest side of a picture that a second pass may give, as for the size of a picture drawn at once.</summary>
+    internal const int LargestSecondPassSide = 1536;
+
+    /// <summary>Why this second pass cannot be drawn with the configured checkpoint, or null.</summary>
+    internal string? RefusesSecondPass(SecondPass secondPass, int width, int height)
+    {
+        if (FamilyOf(_modelPath) != Family.Sdxl) return "'second_pass' works with SDXL-family checkpoints only.";
+        if (secondPass.Problem is { } problem) return problem;
+        var (w, h) = secondPass.SizeFor(width, height);
+        return Math.Max(w, h) <= LargestSecondPassSide ? null : $"The second pass would give {w}x{h}; the longest side may be {LargestSecondPassSide}.";
+    }
+
+    /// <summary>
+    /// How to draw a picture of <paramref name="width"/> x <paramref name="height"/> when nothing is said about a second pass. SDXL-Turbo was trained at 512 x 512, so for
+    /// four times the pixels it draws at half the size and makes up the rest in a second pass; the picture has the size that was asked for. All others are drawn once.
+    /// </summary>
+    internal (int Width, int Height, SecondPass? SecondPass) UsualPasses(int width, int height) =>
+        FamilyOf(_modelPath) == Family.Sdxl && SdxlCheckpoint.IsSdxlTurbo(_modelPath!) && width % 64 == 0 && height % 64 == 0
+            && (long)width * height is > 768L * 768 and <= 1024L * 1024
+            ? (width / 2, height / 2, new SecondPass(2f)) : (width, height, null);
+
+    /// <summary>The second pass of a picture from the chat, whose size only says how large to begin: as with <c>stingray image</c>.</summary>
+    internal SecondPass? UsualSecondPass(int width, int height) => FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultSecondPass(width, height) : null;
+
     /// <summary>One PNG per seed. <paramref name="steps"/> and <paramref name="guidance"/> below zero take the model's defaults.</summary>
     public async Task<List<byte[]>> GenerateAsync(string prompt, string? negativePrompt, int width, int height, int count,
-        int seed, int steps, float guidance, CancellationToken ct)
+        int seed, int steps, float guidance, CancellationToken ct, SecondPass? secondPass = null)
     {
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
+        if (secondPass is not null && RefusesSecondPass(secondPass, width, height) is { } refusal) throw new ArgumentException(refusal);
         var family = FamilyOf(_modelPath!);
         var parts = Components(family, _modelPath!).Select(c => c.Path!).ToArray();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -156,7 +181,7 @@ public sealed class ServerImageGenerator : IDisposable
                         switch (family)
                         {
                             case Family.Sdxl:
-                                GenerateSdxl(pipeline, _modelPath!, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress);
+                                GenerateSdxl(pipeline, _modelPath!, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress, secondPass: secondPass);
                                 break;
                             case Family.ZImage:
                                 GenerateZImage(pipeline, prompt, width, height, steps > 0 ? steps : -1, imageSeed, file, progress);
@@ -290,11 +315,11 @@ public sealed class ServerImageGenerator : IDisposable
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateSdxl(IDisposable pipeline, string model, string prompt, string? negativePrompt, int width, int height,
-        int steps, float guidance, int seed, string file, Action<int, int> progress, float[]? initRgb = null, float strength = 0.75f)
+        int steps, float guidance, int seed, string file, Action<int, int> progress, float[]? initRgb = null, float strength = 0.75f, SecondPass? secondPass = null)
     {
         var defaults = SdxlCheckpoint.DefaultsFor(model);
         ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps > 0 ? steps : defaults.Steps, guidance >= 0f ? guidance : defaults.Guidance, seed,
-            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress);
+            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress, secondPass: secondPass);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -469,19 +469,36 @@ What counts, written down before the first picture: **the era** (flat painted co
 - [ ] T2e. Fewer steps with a better sampler for SD 1.5 and SD 3.5 (20 steps each). It changes the pictures, so they are judged by eye.
 - [ ] T2f. `stingray image` takes `--mask` and `--control-net` and does nothing with them (found 2026-12-24). SD 1.5's pipeline has ControlNet; no picture pipeline has masks. Connect them, or refuse them with a message. The guides say so since the same day.
 - [ ] Q1. Better pictures from the models off the list (owner, 2026-12-24):
-  - [ ] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base stays at 7.5 until the owner says so.
+  - [x] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base stays at 7.5 until the owner says so.
   - [ ] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's
     recommended converter (`vae-ft-mse-840000`, 0.33 GB), which needs `--vae` for SD 1.5. V6.0 is out: 25 and more steps of a sampler that runs the network twice a step. Against SD 1.5 on the same prompts, with times.
-  - [ ] Q1c. A second pass for faces and hands: draw at 512, enlarge, redraw lightly at 768 or 1024. First by hand with SDXL-Turbo and SD 1.5; an option only if the pictures are better.
+  - [x] Q1c. A second pass for faces and hands: draw at 512, enlarge, redraw lightly at 768 or 1024. First by hand with SDXL-Turbo and SD 1.5; an option only if the pictures are better.
     **Tried by hand on 2026-12-24** (512x512 first, seed 42; five friends at dinner and a pianist's hands; one picture each, judged by eye, not yet by the owner):
     SDXL-Turbo's warped faces come out right in all three versions. 768 at strength 0.5: 25.6 and 28.5 s on top of 12 to 15 s, but it moves
     things about. 1024 at 0.25 keeps the picture as it was: 42.4 and 48.2 s more. The hands hardly change. SD 1.5 at 768 and 0.4: a little cleaner, 98.7 s more.
     Peak memory goes from 9 to 14 GB (768) and 19 GB (1024). FLUX.2 Klein 4B draws good faces in 38 s without it. The GPU works for only 25 to 48% of a second
     pass, because the picture that goes in is read on the processor.
     **Approved by the owner the same day** ("much better to have a good result in the end, than speed without meaning"):
-    - [ ] Q1c-1. Read the picture that goes in on the GPU (SDXL and SD 1.5 converters).
-    - [ ] Q1c-2. One option in `stingray image` and the server that draws, enlarges and redraws in one run with the model loaded once. 1024 at 0.25 keeps the picture as it was, 768 at 0.5 is quicker.
-    - [ ] Q1c-3. More seeds and people prompts for SDXL-Turbo and the Lightning models, times and memory; then whether it is on by default for SDXL-Turbo.
+    - [x] Q1c-1. The picture that goes in is read on the GPU (SDXL, SD 1.5, FLUX.2 Klein); the converters share their blocks (`VaeGpuBlocks`). Found on the way: the
+      FLUX.2 encoder's last norm was looked for under another name and silently left out (there and back 36.3 dB, now 42.3 dB).
+    - [x] Q1c-2. One run (`--second-pass`, `second_pass`), model loaded once. SDXL-Turbo 512 then 1024 at 0.25: 36.0 to 36.9 s (3 prompts) and 12.5 GB on the integrated GPU, 79.7 s
+      and 28.1 GB on the processor; by hand it was about 54 s and 19 GB. 768 at 0.25: 24.0 s; 768 at 0.5: 27.6 and 28.1 s. Enlarging the inner picture instead of the pixels saved 10 s
+      more but came out blurred, with a grid: dropped.
+    - [x] Q1c-3. **On by default for SDXL (owner, the same day: "--second-pass 2 should be the default for SDXL")**, for pictures from words up to 512x512. Two more groups (a choir, a market)
+      confirm it: in one pass most of the choir's faces are distorted, in two nearly all are right. SD 1.5 stays at one pass ("too slow to be useful").
+      The server keeps the size that was asked for: SDXL-Turbo draws 1024x1024 as 512 and a second pass, 36.2 s against 44.5 s in one pass, which also drew about 14 people for "six friends".
+    - [x] Q1c-4. A third pass (owner: "what happens with 3 passes?"): once more at 1024 at 0.25, by hand, on the choir. Sharper, but new flaws in the faces, and it started from the same noise as the
+      second. Cheaper versions with fresh noise were built and stopped before a result: the owner does not expect three passes to do it and asked for a better model (Lightning, below).
+- [ ] L1. The Lightning models (SDXL in 5 steps). First look on 2026-12-24, the choir, seed 7, 5 steps, guidance 1, Euler ancestral, integrated GPU:
+
+  | Model | 512, one pass | 512, then 1024 | 1024, one pass |
+  |---|---|---|---|
+  | DreamShaper XL Lightning | faces a little off | **48.8 s, the best picture: every face right** | 51.5 s, good faces, dark |
+  | RealVisXL 5.0 Lightning | faces off | 50.0 s, very good in front, soft at the back | 59.1 s, dim, people small |
+  | Juggernaut Lightning | faces off | dark and soft (not timed: the PC was busy) | the most natural faces, six people for eight (not timed) |
+
+  - [ ] L1a. The makers' settings (guidance 1.5 to 2, DPM++ SDE), which cost twice the network runs, against these; the fisherman, hands and friends prompts.
+  - [ ] L1b. Defaults, GPU and CPU times, stars, the guide's rows; the owner's choice for the approved list.
 - [ ] E1. (Approved by the owner, 2026-12-24: "I like that idea".) Changing a picture with Qwen-Image 2.1 Turbo: the makers' model does it with the same file in 8 steps and up to 10 reference pictures; our pipeline only draws from text. Needs the picture as tokens beside the new one, an encoder for the 2.1
   converter, and the eye of the prompt reader (Qwen3-VL 8B's projector file). Then the same edits side by side with FLUX.2 Klein 4B. An edit must not start from the noise its picture was drawn with, or the model may redraw the old picture instead of following the words (TensorSharp's `docs/models/qwenimage21.md`, which draws an edit's noise by a hash of the picture). The separate Qwen-Image-Edit 2511 (20B, 12.5 GB and more at Q4, of the older generation) is not proposed.
   What the network expects, read in TensorSharp's port (`TensorSharp.Models/Models/QwenImage/QwenImage21Conditioner.cs` and `QwenImage21DiT.cs`; check against the makers' own code before building):

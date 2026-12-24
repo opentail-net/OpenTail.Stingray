@@ -26,7 +26,7 @@ public sealed partial class ImageCommand
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion 1.5[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {DescribeSize(s.SecondPass, width, height)}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
         if (initImage is not null)
             AnsiConsole.MarkupLine($"[dim]Init Image:[/] {Markup.Escape(s.InitImagePath!)} (strength={s.Strength:F2})");
         if (s.UpscalerPath is not null)
@@ -64,7 +64,8 @@ public sealed partial class ImageCommand
                         upscaleBlend: s.UpscaleBlend,
                         initImageRgb: initImage,
                         strength: s.Strength,
-                        timestepSpacing: timestepSpacing);
+                        timestepSpacing: timestepSpacing,
+                        secondPass: s.SecondPass);
                 });
 
             sw.Stop();
@@ -171,12 +172,13 @@ public sealed partial class ImageCommand
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
+        var secondPass = s.SecondPassForSdxl(width, height);
 
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion XL (SDXL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {DescribeSize(secondPass, width, height, asked: s.SecondPassFactor is not null)}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
         if (gpu is not null)
             AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{Markup.Escape(gpu.Name)}[/]");
         else
@@ -218,7 +220,8 @@ public sealed partial class ImageCommand
                         initImageRgb: initImage,
                         strength: s.Strength,
                         timestepSpacing: defaults.Spacing,
-                        log: s.Verbose ? msg => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(msg)}[/]") : null);
+                        log: s.Verbose ? msg => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(msg)}[/]") : null,
+                        secondPass: secondPass);
                 });
             if (gpu is VulkanBackend)
             {

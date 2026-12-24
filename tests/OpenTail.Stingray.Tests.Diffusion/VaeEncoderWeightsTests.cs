@@ -79,16 +79,36 @@ public sealed class VaeEncoderRoundTripTests(ITestOutputHelper output) : HeavyTe
     [Fact]
     public void SdxlTurbo_RoundTrip_ReturnsThePicture()
     {
-        string? path = OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindModelFile("sd_xl_turbo_1.0_fp16.safetensors");
-        if (path is null) Assert.Skip("sd_xl_turbo_1.0_fp16.safetensors not found.");
+        using var weights = Open("sd_xl_turbo_1.0_fp16.safetensors");
+        AssertRoundTrip(weights, new PrefixWeightLoader(weights, "first_stage_model."), device: null, latentChannels: 4, SdxlPipeline.VaeScalingFactor);
+    }
 
+    /// <summary>Its converter has the diffusers names, and 32 channels.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Flux2_RoundTrip_ReturnsThePicture(bool onGpu)
+    {
+        using var weights = Open("flux2-vae.safetensors");
+        using var device = onGpu ? new Vulkan.VulkanBackend() : null;
+        AssertRoundTrip(weights, weights, device, latentChannels: 32, scale: 1f);
+    }
+
+    private static SafetensorsLoader Open(string file)
+    {
+        string? path = OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindModelFile(file);
+        if (path is null) Assert.Skip($"{file} not found.");
+        return SafetensorsLoader.Open(path);
+    }
+
+    private void AssertRoundTrip(IWeightLoader forEncoder, IWeightLoader forDecoder, IComputeBackend? device, int latentChannels, float scale)
+    {
         const int side = 256;
         var rgb = Picture(side);
-        using var weights = SafetensorsLoader.Open(path);
-        using var encoder = new VaeEncoder(weights);
-        var latent = encoder.Encode(rgb, side, side, scaleOverride: SdxlPipeline.VaeScalingFactor);
-        var decoder = new VaeDecoder(new PrefixWeightLoader(weights, "first_stage_model."));
-        var back = decoder.Decode(latent, side / 8, side / 8, 1f / SdxlPipeline.VaeScalingFactor, 0f);
+        using var encoder = new VaeEncoder(forEncoder, device);
+        var latent = encoder.Encode(rgb, side, side, latentChannels, scaleOverride: scale);
+        using var decoder = new VaeDecoder(forDecoder, device, ownsLoader: false);
+        var back = decoder.Decode(latent, side / 8, side / 8, 1f / scale, 0f);
 
         double error = 0;
         for (int i = 0; i < rgb.Length; i++) error += (rgb[i] - back[i]) * (double)(rgb[i] - back[i]);

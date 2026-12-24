@@ -61,4 +61,27 @@ public sealed class ClipTokenizerTests
         });
         Assert.Equal(chunks[0], tokenizer.Tokenize(prompt));
     }
+
+    /// <summary>Models in a folder of their own share the tokenizer one folder up; one beside the model goes first.</summary>
+    [Theory]
+    [InlineData(true, true, "lightning")]
+    [InlineData(true, false, "lightning")]
+    [InlineData(false, true, "models")]
+    [InlineData(false, false, "lightning")] // In neither: the place to put it, for the error.
+    public void FileFor_LooksBesideTheModel_ThenOneFolderUp(bool beside, bool above, string expectedFolder)
+    {
+        string root = Directory.CreateTempSubdirectory("stingray-clip-").FullName;
+        try
+        {
+            string models = Path.Combine(root, "models"), own = Path.Combine(models, "lightning");
+            Directory.CreateDirectory(own);
+            if (beside) File.WriteAllText(Path.Combine(own, "clip_tokenizer.json"), "{}");
+            if (above) File.WriteAllText(Path.Combine(models, "clip_tokenizer.json"), "{}");
+
+            string file = ClipTokenizer.FileFor(Path.Combine(own, "model.safetensors"));
+
+            Assert.Equal(Path.Combine(expectedFolder == "models" ? models : own, "clip_tokenizer.json"), file);
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }

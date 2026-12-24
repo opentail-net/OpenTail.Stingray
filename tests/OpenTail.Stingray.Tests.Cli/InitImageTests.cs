@@ -46,6 +46,38 @@ public sealed class InitImageTests : IDisposable
         Assert.Equal(reads, ImageCommand.ReadsInitImage(path));
     }
 
+    [Theory]
+    [InlineData("v1-5-pruned-emaonly.safetensors", true)]
+    [InlineData("sd_xl_turbo_1.0.safetensors", true)]
+    [InlineData("flux-2-klein-4b.safetensors", false)]
+    [InlineData("hunyuan-video-t2v-720p-Q4_K_S.gguf", false)]
+    [InlineData("krea2-turbo-Q4_K_M.gguf", false)]
+    public void OnlySd15AndSdxl_TakeASecondPass(string file, bool takes)
+    {
+        string path = Path.Combine(_tmp, file);
+        File.WriteAllBytes(path, new byte[16]);
+        Assert.Equal(takes, ImageCommand.DrawsTwice(path));
+    }
+
+    [Theory]
+    [InlineData(512, 512, null, false, false, "1024x1024 at 0.25")] // Drawn from words, nothing asked: twice the size.
+    [InlineData(640, 384, null, false, false, "1280x768 at 0.25")]
+    [InlineData(768, 768, null, false, false, null)]                // Would be larger than 1024x1024.
+    [InlineData(1024, 1024, null, false, false, null)]
+    [InlineData(512, 512, null, true, false, null)]                 // A picture to start with keeps its size.
+    [InlineData(512, 512, null, false, true, null)]                 // So does one for the upscaler.
+    [InlineData(512, 512, 1f, false, false, null)]                  // 1 leaves it out.
+    [InlineData(512, 512, 1.5f, false, false, "768x768 at 0.25")]
+    [InlineData(1024, 1024, 1.5f, true, true, "1536x1536 at 0.25")] // Asked for: always.
+    public void Sdxl_DrawsTwiceByDefault_UpTo512(int width, int height, float? asked, bool fromPicture, bool upscaler, string? expected)
+    {
+        var settings = new ImageCommand.Settings { SecondPassFactor = asked, InitImagePath = fromPicture ? "start.png" : null, UpscalerPath = upscaler ? "esrgan.pth" : null };
+
+        var second = settings.SecondPassForSdxl(width, height);
+
+        Assert.Equal(expected, second is null ? null : FormattableString.Invariant($"{second.SizeFor(width, height).Width}x{second.SizeFor(width, height).Height} at {second.Strength}"));
+    }
+
     [Fact]
     public void NoOption_IsNoPicture()
     {
