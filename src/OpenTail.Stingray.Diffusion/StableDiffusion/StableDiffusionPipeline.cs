@@ -15,6 +15,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
     private readonly UNet2DConditionModel _unet;
     private readonly VaeDecoder _vae;
     private bool _disposed;
+    private ModelReadAhead? _ahead;
 
     public string Architecture => "StableDiffusion1.5";
 
@@ -40,6 +41,9 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         IWeightLoader weights = modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
             ? GgufWeightLoader.Open(modelPath)
             : SafetensorsLoader.Open(modelPath);
+
+        // Only once the file is known to open. A failure below leaves the thread to end by itself.
+        var ahead = ModelReadAhead.Start((modelPath, null));
 
         tokenizerPath ??= Path.Combine(Path.GetDirectoryName(modelPath) ?? ".", "clip_tokenizer.json");
         if (!File.Exists(tokenizerPath))
@@ -67,7 +71,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
             vae.EnsureGpuResident();
         }
 
-        return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae);
+        return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae) { _ahead = ahead };
     }
 
     /// <summary>
@@ -223,6 +227,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         if (!_disposed)
         {
             _disposed = true;
+            _ahead?.Dispose();
             _weights.Dispose();
             _unet.Dispose();
             _vae.Dispose();

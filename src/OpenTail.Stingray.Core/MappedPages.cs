@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 namespace OpenTail.Stingray.Core;
 
 /// <summary>
-/// Takes pages of a memory-mapped model file out of this process's memory when nothing reads them any more: a weight that was copied to the
+/// Hints to the system about the pages of a memory-mapped model file: which will be read soon, and which nothing reads any more. The latter are taken out of this
+/// process's memory: a weight that was copied to the
 /// graphics card or repacked, or a prompt reader that has read its prompt. Nothing is lost: the system keeps the pages as file cache while there is
 /// room, other processes are not affected, and reading them again brings them back.
 /// </summary>
@@ -26,6 +27,57 @@ public static unsafe partial class MappedPages
             _ = madvise((void*)start, (nuint)data + (nuint)bytes - start, pageOut);
         }
     }
+
+    /// <summary>
+    /// Asks the system to read these bytes into its file cache. Null and empty regions are passed over. Only a hint, and it never fails.
+    /// Windows returns once it has read them, more or less, and does not add them to this process's memory; Linux returns at once.
+    /// </summary>
+    public static void ReadAhead(ReadOnlySpan<(nint Data, long Bytes)> regions)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var entries = new MemoryRange[regions.Length];
+                int n = 0;
+                foreach (var (data, bytes) in regions)
+                    if (data != 0 && bytes > 0) entries[n++] = new MemoryRange { Address = data, Bytes = (nuint)bytes };
+                if (n == 0) return;
+                fixed (MemoryRange* first = entries) _ = PrefetchVirtualMemory(GetCurrentProcess(), (nuint)n, first, 0);
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                const int willNeed = 3;
+                long page = Environment.SystemPageSize;
+                foreach (var (data, bytes) in regions)
+                {
+                    if (data == 0 || bytes <= 0) continue;
+                    long start = data & ~(page - 1);   // the call wants whole pages
+                    _ = posix_madvise((nint)start, (nuint)(bytes + data - start), willNeed);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // A system without the call reads the pages when they are used.
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryRange
+    {
+        public nint Address;
+        public nuint Bytes;
+    }
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int PrefetchVirtualMemory(nint process, nuint count, MemoryRange* ranges, uint flags);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint GetCurrentProcess();
+
+    [LibraryImport("libc")]
+    private static partial int posix_madvise(nint address, nuint length, int advice);
 
     [LibraryImport("kernel32.dll")]
     private static partial int VirtualUnlock(void* address, nuint size);

@@ -41,6 +41,10 @@ public sealed class Flux2KleinTextEncoder : IDisposable
     /// <summary>diffusers <c>hidden_states[k]</c> indices: the output after k layers.</summary>
     public static readonly int[] TapHiddenStates = [9, 18, 27];
 
+    /// <summary>Whether the prompt's way to <see cref="TapHiddenStates"/> passes this tensor of a safetensors file; the layers after the last of them and the output table are not read.</summary>
+    internal static bool IsUsed(string tensor) =>
+        tensor != OutputTable && !(tensor.StartsWith("model.layers.", StringComparison.Ordinal) && int.Parse(tensor.Split('.')[2]) >= TapHiddenStates[^1]);
+
     private const float RopeTheta = 1_000_000f;
     private const int PadTokenId = 151643;   // <|endoftext|>
     private const int ImEndTokenId = 151645; // <|im_end|>

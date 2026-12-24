@@ -21,7 +21,7 @@ namespace OpenTail.Stingray.Engine;
 /// <para>Tunable via <c>STINGRAY_PREFAULT</c>: <c>0</c> disables all prefaulting,
 /// <c>1</c> forces it on (bypassing the RAM-fit heuristic). Unset = auto.</para>
 /// </summary>
-internal static unsafe partial class MmapPrefault
+internal static unsafe class MmapPrefault
 {
     /// <summary>RAM-fit policy applied in auto mode (env unset).</summary>
     internal enum RamGate
@@ -37,7 +37,7 @@ internal static unsafe partial class MmapPrefault
         Always,
 
         /// <summary>Sweep only when the region fits in ~80% of the physical memory that is free RIGHT NOW
-        /// (<see cref="AvailablePhysicalBytes"/>), not of total RAM. Used for MoE routed-expert weights: a token
+        /// (<see cref="PhysicalMemory.AvailableBytes"/>), not of total RAM. Used for MoE routed-expert weights: a token
         /// touches only its top-k experts, so when they do not fit, leaving them to demand paging keeps the hot
         /// experts in the page cache and lets the OS drop cold ones, instead of forcing the whole expert set
         /// resident and pushing the machine into swap (GLM-4.5-Air REAP Q2_K: 33 GiB, docs/102 #16).</summary>
@@ -81,7 +81,7 @@ internal static unsafe partial class MmapPrefault
             if (ptr != 0 && bytes > 0) total += bytes;
 
         string? mode = Environment.GetEnvironmentVariable("STINGRAY_PREFAULT");
-        long avail = gate == RamGate.FitsInFreeRam ? AvailablePhysicalBytes() : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        long avail = gate == RamGate.FitsInFreeRam ? PhysicalMemory.AvailableBytes() : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         if (!ShouldRun(mode, total, avail, gate, out string reason))
         {
             // Only announce a deliberate skip — staying silent on "nothing to do".
@@ -131,118 +131,6 @@ internal static unsafe partial class MmapPrefault
         return touchSum;
     }
 
-    /// <summary>Best-effort OS read-ahead hint. Wrapped so a P/Invoke failure (missing
-    /// symbol, unsupported platform) never derails the guaranteed stride read.</summary>
-    internal static void TryAdvise(List<(nint Ptr, long Bytes)> regions)
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows()) AdviseWindows(regions);
-            else if (OperatingSystem.IsLinux()) AdviseLinux(regions);
-        }
-        catch
-        {
-            // Ignored: the stride read below still forces residency.
-        }
-    }
-
-    /// <summary>Physical memory available to new allocations right now (Windows <c>GlobalMemoryStatusEx</c>
-    /// <c>ullAvailPhys</c>, which includes the reclaimable standby cache; Linux <c>MemAvailable</c>). Falls back to
-    /// the GC's total when neither is readable.</summary>
-    internal static long AvailablePhysicalBytes()
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                var status = new MemoryStatusEx { Length = (uint)sizeof(MemoryStatusEx) };
-                if (GlobalMemoryStatusEx(ref status) != 0) return (long)status.AvailPhys;
-            }
-            else if (OperatingSystem.IsLinux())
-            {
-                foreach (var line in File.ReadLines("/proc/meminfo"))
-                    if (line.StartsWith("MemAvailable:", StringComparison.Ordinal)
-                        && long.TryParse(line.AsSpan(13).Trim().TrimEnd("kB").Trim(), out long kb))
-                        return kb * 1024;
-            }
-        }
-        catch
-        {
-            // Fall through to the GC's view.
-        }
-        return GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatusEx
-    {
-        public uint Length;
-        public uint MemoryLoad;
-        public ulong TotalPhys;
-        public ulong AvailPhys;
-        public ulong TotalPageFile;
-        public ulong AvailPageFile;
-        public ulong TotalVirtual;
-        public ulong AvailVirtual;
-        public ulong AvailExtendedVirtual;
-    }
-
-    [LibraryImport("kernel32.dll", EntryPoint = "GlobalMemoryStatusEx")]
-    private static partial int GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
-
-    // ── Windows: PrefetchVirtualMemory ──────────────────────────────────────
-    private static void AdviseWindows(List<(nint Ptr, long Bytes)> regions)
-    {
-        int n = 0;
-        foreach (var (ptr, bytes) in regions)
-            if (ptr != 0 && bytes > 0) n++;
-        if (n == 0) return;
-
-        var entries = new Win32MemoryRangeEntry[n];
-        int j = 0;
-        foreach (var (ptr, bytes) in regions)
-        {
-            if (ptr == 0 || bytes <= 0) continue;
-            entries[j].VirtualAddress = ptr;
-            entries[j].NumberOfBytes = (nuint)bytes;
-            j++;
-        }
-        // Return value is intentionally ignored: this is an asynchronous, best-effort
-        // hint; the stride read is the residency guarantee.
-        fixed (Win32MemoryRangeEntry* e = entries)
-            _ = PrefetchVirtualMemory(GetCurrentProcess(), (nuint)n, e, 0);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Win32MemoryRangeEntry
-    {
-        public nint VirtualAddress;
-        public nuint NumberOfBytes;
-    }
-
-    [LibraryImport("kernel32.dll", EntryPoint = "PrefetchVirtualMemory")]
-    private static partial int PrefetchVirtualMemory(nint hProcess, nuint numberOfEntries,
-        Win32MemoryRangeEntry* virtualAddresses, uint flags);
-
-    [LibraryImport("kernel32.dll", EntryPoint = "GetCurrentProcess")]
-    private static partial nint GetCurrentProcess();
-
-    // ── Linux: posix_madvise(WILLNEED) ──────────────────────────────────────
-    private static void AdviseLinux(List<(nint Ptr, long Bytes)> regions)
-    {
-        const int posixMadvWillNeed = 3;
-        long pageSize = Environment.SystemPageSize;
-        foreach (var (ptr, bytes) in regions)
-        {
-            if (ptr == 0 || bytes <= 0) continue;
-            // posix_madvise wants a page-aligned address; round down and extend length.
-            long addr = ptr;
-            long aligned = addr & ~(pageSize - 1);
-            long len = bytes + (addr - aligned);
-            _ = posix_madvise((nint)aligned, (nuint)len, posixMadvWillNeed);
-        }
-    }
-
-    [LibraryImport("libc", EntryPoint = "posix_madvise")]
-    private static partial int posix_madvise(nint addr, nuint length, int advice);
+    /// <summary>Best-effort OS read-ahead hint. Correctness never depends on it.</summary>
+    internal static void TryAdvise(List<(nint Ptr, long Bytes)> regions) => MappedPages.ReadAhead(CollectionsMarshal.AsSpan(regions));
 }

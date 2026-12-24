@@ -21,6 +21,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
     /// </summary>
     internal const float VaeScalingFactor = 0.13025f;
     private bool _disposed;
+    private ModelReadAhead? _ahead;
 
     public string Architecture => "SDXL";
 
@@ -45,6 +46,9 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         IWeightLoader weights = modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
             ? GgufWeightLoader.Open(modelPath)
             : SafetensorsLoader.Open(modelPath);
+
+        // Only once the file is known to open. A failure below leaves the thread to end by itself.
+        var ahead = ModelReadAhead.Start((modelPath, null));
 
         tokenizerPath ??= Path.Combine(Path.GetDirectoryName(modelPath) ?? ".", "clip_tokenizer.json");
         if (!File.Exists(tokenizerPath))
@@ -71,7 +75,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         var vaeLoader = new PrefixWeightLoader(weights, "first_stage_model.");
         var vae = new VaeDecoder(vaeLoader, backend: backend);
 
-        return new SdxlPipeline(weights, tokenizer, clipL, clipG, unet, vae);
+        return new SdxlPipeline(weights, tokenizer, clipL, clipG, unet, vae) { _ahead = ahead };
     }
 
     public void Generate(
@@ -307,6 +311,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         if (!_disposed)
         {
             _disposed = true;
+            _ahead?.Dispose();
             _weights.Dispose();
             _unet.Dispose();
             _vae.Dispose();

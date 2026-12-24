@@ -108,6 +108,7 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
         float scale = guidance >= 0f ? guidance : SlowGuidance;
         bool guided = addOn is null && !IsQuick && scale > 1f;
 
+        using var ahead = ModelReadAhead.Start((_encoderPath, null), (_transformerPath, null), (_vaePath, null));
         status?.Invoke("Encoding the prompt");
         var texts = Flux3KleinTextConditioning.Encode(_encoderPath, guided ? new[] { prompt, negativePrompt ?? "" } : new[] { prompt });
         DiffusionParityHooks.DumpToFile("STINGRAY_FLUX3_DUMP_COND_PATH", texts[0].States);

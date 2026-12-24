@@ -116,6 +116,7 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         float scale = guidance >= 0f ? guidance : RawGuidance;
         bool guided = IsRaw && scale > 1f;
 
+        using var ahead = ModelReadAhead.Start((_encoderPath, null), (_transformerPath, null), (_vaePath, null));
         status?.Invoke("Encoding the prompt");
         var states = Krea2TextConditioning.Encode(_encoderPath, guided ? [prompt, negativePrompt ?? ""] : [prompt]);
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_COND_PATH", states[0]);

@@ -397,6 +397,17 @@ What counts, written down before the first picture: **the era** (flat painted co
   With the files not in memory yet (a fresh copy for every run), Krea-2 took 45.3 and 45.1 s before, 43.4 and 44.7 s after.
   This is saved once per picture, whatever the number of steps. The pictures are the same files, byte for byte; peak memory is the same (8.2, 12.3 to 12.6 and 10.1 to 10.2 GB). Separate graphics cards keep the staging copy; not run on one.
   An upload while a batch is being recorded is now refused with an error on every device: with a staging copy it would destroy the recording, and on integrated graphics it would have gone unnoticed. `VulkanUploadTests` 6 of 6.
+- [x] T1k. Files that are not in memory yet, as after a restart (2026-12-24, `ModelReadAhead`): Krea-2, FLUX.2 Klein, FLUX.3 Klein, Qwen-Image 2.1, SD 1.5 and SDXL. A mapped file was read a little at a time, when each layer was reached, while the chip waited.
+  Now a thread reads it ahead at the disk's own speed (0.55 GB/s here, a SATA SSD), in the order of use: files list layers 10 to 19 before layer 2, and Krea-2's text part last though it is used first.
+
+  | 512x512, one step, seed 42 | Files not in memory, before | after | Files in memory, before | after |
+  |---|---|---|---|---|
+  | Krea-2 Turbo | 43.3, 45.3 s | 37.4, 37.2 s | 25.1, 24.9 s | 25.2, 25.2 s |
+  | FLUX.2 Klein 4B | 47.8 s | 36.8 s | 21.4, 21.1 s | 21.8, 21.3 s |
+  | SDXL-Turbo | 25.2 s | 18.6 s | 12.0, 11.9 s | 12.1, 12.2 s |
+
+  Every run without the files in memory had a fresh copy of them. The pictures are the same files; peak memory is the same (the cache is the system's, not the program's). FLUX.3, Qwen-Image 2.1 and SD 1.5 were not timed.
+  A file is only read ahead if there is free memory for it twice, once for the cache and once for the copy on the chip. `STINGRAY_PREFAULT=0` turns it off.
 - [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
   `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:

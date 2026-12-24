@@ -42,6 +42,7 @@ public sealed class Flux2Pipeline : IDisposable
     private readonly Flux2Params _params;
     private readonly bool _sequential;
     private readonly Flux2KleinTextEncoder? _kleinEncoder;
+    private ModelReadAhead? _ahead;
     private string? _kleinPrompt;
     private float[]? _kleinEmbeds;
     private bool _disposed;
@@ -163,21 +164,24 @@ public sealed class Flux2Pipeline : IDisposable
         string ditPath, string textEncoder, string tokenizerDir, string vaePath,
         IComputeBackend? ditBackend = null)
     {
-        IWeightLoader ditWeights = IsGguf(ditPath) ? GgufWeightLoader.Open(ditPath) : SafetensorsLoader.Open(ditPath);
+        var ahead = ModelReadAhead.Start((textEncoder, Flux2KleinTextEncoder.IsUsed), (ditPath, null), (vaePath, null));
+        IWeightLoader? ditWeights = null;
         Flux2KleinTextEncoder? encoder = null;
         try
         {
+            ditWeights = IsGguf(ditPath) ? GgufWeightLoader.Open(ditPath) : SafetensorsLoader.Open(ditPath);
             var transformer = new Flux2DiT(ditWeights, Flux2Params.KleinOf(ditWeights));
             encoder = new Flux2KleinTextEncoder(textEncoder, tokenizerDir);
             if (encoder.OutDim != transformer.Params.ContextInDim)
                 throw new ArgumentException($"This FLUX.2 Klein reads its prompt with a Qwen3 of width {transformer.Params.ContextInDim / 3} " +
                     $"(2560 is Qwen3-4B, 4096 is Qwen3-8B), and {Path.GetFileName(textEncoder)} has {encoder.Hidden}.", nameof(textEncoder));
-            return new Flux2Pipeline(transformer, ditWeights, SafetensorsLoader.Open(vaePath), ditBackend, encoder);
+            return new Flux2Pipeline(transformer, ditWeights, SafetensorsLoader.Open(vaePath), ditBackend, encoder) { _ahead = ahead };
         }
         catch
         {
+            ahead?.Dispose();
             encoder?.Dispose();
-            ditWeights.Dispose();
+            ditWeights?.Dispose();
             throw;
         }
     }
@@ -485,6 +489,7 @@ public sealed class Flux2Pipeline : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _ahead?.Dispose();
         _transformer?.Dispose();
         _mistralForward?.Dispose();
         _mistralBackend?.Dispose();

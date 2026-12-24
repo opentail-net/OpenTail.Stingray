@@ -200,7 +200,7 @@ public sealed class MmapPrefaultTests
     [Fact]
     public void AvailablePhysicalBytes_IsPositiveAndNotAboveTotal()
     {
-        long avail = MmapPrefault.AvailablePhysicalBytes();
+        long avail = PhysicalMemory.AvailableBytes();
         Assert.True(avail > 0);
         Assert.True(avail <= GC.GetGCMemoryInfo().TotalAvailableMemoryBytes + (1L << 30));
     }

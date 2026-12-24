@@ -65,6 +65,7 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         float[] sigmas = IsTurbo ? TurboSigmas.ToArray() : Sigmas(steps > 0 ? steps : DefaultSteps, h * w);
         bool guided = !IsTurbo && guidance > 1f;
 
+        using var ahead = ModelReadAhead.Start((_encoderPath, null), (_transformerPath, null), (_vaePath, null));
         status?.Invoke("Encoding the prompt");
         var states = QwenImage21TextConditioning.Encode(_encoderPath, guided ? [prompt, negativePrompt ?? ""] : [prompt]);
         float[] embeds = states[0];
