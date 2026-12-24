@@ -366,11 +366,25 @@ What counts, written down before the first picture: **the era** (flat painted co
     The kernel now works out the largest score a tile could have, from the lengths of its queries and keys, and leaves tiles above 100 to the fp32 kernel: 340 of the first layer's 816, none in the ten other layers looked at. The first layer is now 0.17% off.
   `VulkanAttention128Tests` 7 of 7 against the processor; the two with such scores are 24 to 28% off without that check.
   Tried and dropped, as they gained nothing: working through the keys in blocks that fit the cache; fewer heads per dispatch; keeping the packed inputs in the chip's own 256 MB.
-- [ ] T1h. Next in the drawing steps: lower the size from which other packed types use T1e's kernels.
+- [x] T1h. Packed types other than Q4_K use T1e's kernels from far fewer rows than before (2026-12-24; `UnpackOnceFrom` in `VulkanBackend.cs`), as unpacking the weights once pays much earlier with them. Bench, random weights, median ms of 5,
+  left packed against unpacked first, 4096 outputs of 4096 weights at 1056 rows (a 512x512 picture): Q8_0 44 to 22, Q6_K 44 to 22, Q5_K 32 to 22, Q3_K 29 to 21, Q4_0 26 to 20. With 12288 weights each: 111-188 to 60-62.
+  Before, Q8_0 and Q4_0 left them packed up to 1216 rows, which is every 512x512 picture. No picture timed.
 - [x] T2a. The converter of Krea-2, Qwen-Image and Wan (`WanVaeDecoder3D`), on the processor (2026-12-24). Half of its time was one step: attention over the 4,096 places of the smallest picture, one number at a time from places far apart. It now uses
   the same kernel as Qwen-Image 2.1's converter (`AttendPositions`, shared), and the norm works on neighbouring places. 512x512, Krea-2's own weights, noise as input: **whole converter 5.9-7.7 s before, 2.5-3.6 s after**; attention 3.0-3.3 s to 0.09 s; norm 27-41 to 14-20 ms.
   Values differ by 2.5e-6 at most. In a real Krea-2 picture the part after the last step went from 7.2 to 4.3 s; a whole one with 6 steps now takes 106.4 s (one run, files in memory). Attention grows with the square of the picture's area, so at 1024x1024 it would have been 16 times as long; not measured. `WanVaeKernelTests` 5 of 5.
   HunyuanVideo's converter has the same slow loop; left, as video is not worked on now. Wan's real-weights tests did not run: they look for its file inside the repo, where it is not.
+- [x] T2b. 3x3 convolutions on the chip (2026-12-24, `Conv3x3Ahead`): the converters of FLUX.1 to 3, Z-Image, SD and SDXL, and the networks of SD 1.5 and SDXL. Pixels and weights are first put in the order in which the kernel reads them.
+  All 3x3 convolutions of a 512x512 picture (bench): **4.1 to 2.4 s**. **The numbers are exactly the old ones**: the pictures of Klein 4B, SDXL-Turbo and SD 1.5 are the same files, byte for byte.
+
+  | 512x512, seed 42, one run each | Before | After |
+  |---|---|---|
+  | SDXL-Turbo, a step after the first | 1.79 s | 1.53 s |
+  | SDXL-Turbo, converter | 5.3-5.7 s | 3.8 s |
+  | SD 1.5, 20 steps | 60.7 s | 52.5 s |
+  | Klein 4B, after the last step (converter and saving) | 6.1-7.4 s | 5.4 s |
+  | Peak memory: Klein 4B, SDXL-Turbo, SD 1.5 | 9.7, 11.8, 4.1 GB | 10.2, 12.1, 4.8 GB |
+
+  A version in half precision took 1.6 s in the bench, but moved 3% of an SDXL picture's values by one step of 255 and 17 to 29 of 786,432 by up to 4.6; not kept. `VulkanConv3x3Tests` 8 of 8 against the processor (1e-6).
 - [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
   `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:

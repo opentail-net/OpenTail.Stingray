@@ -1829,6 +1829,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _conv2dImplicitGemmPipeline;
     private ComputePipeline? _conv2dImplicitGemmF16Pipeline;
     private ComputePipeline? _conv2dImplicitGemmF16B64Pipeline;
+    private ComputePipeline? _packPixelsPipeline, _turnWeights3x3Pipeline, _conv3x3AheadPipeline;   // Conv3x3Ahead
     // 64x64-tile F16 implicit-GEMM convolution, used for outputs of at least 1024 pixels (bit-identical to the 32-tile kernel;
     // 1.1x at 320@64x64 and 640@32x32, but slower at 1280@16x16 where it under-fills the GPU). STINGRAY_CONV_TILE64=0 disables it.
     private static readonly bool s_convTile64 = Environment.GetEnvironmentVariable("STINGRAY_CONV_TILE64") != "0";
@@ -4112,14 +4113,15 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>
     /// The number of 64-row tiles from which it is faster to unpack packed weights once into a half-precision buffer (DispatchAhead) than to leave them packed.
     /// Q4_K is not listed: its kernels read the packed weights as they are (Shaders.SgemmAheadQ4K), so it is never unpacked.
-    /// Measured on Vega 8 with rows of 4096 and 12288 weights (2026-12-23), with the earlier tiled kernels, which decoded the packed weights again for every tile: unpacking once costs
-    /// the same for every type; per tile, Q6_K costs the most and long rows cost more than short ones, Q3_K's four times as much.
+    /// Measured on Vega 8 with rows of 4096 and 12288 weights and 64 to 1056 rows of inputs (2026-12-24): the first tile count that was clearly faster, never 1, as a single
+    /// row counts as a whole tile. At 1056 rows unpacking halves the time of Q8_0 (44 to 22 ms) and Q6_K, and takes a fifth off Q4_0's.
     /// </summary>
     private static uint UnpackOnceFrom(DType weights, uint rowLength) => (weights, rowLength > 8192) switch
     {
-        (DType.Q6_K, _) or (DType.Q3_K, true) => 5,
-        (DType.Q5_K or DType.Q3_K, _) or (DType.Q4_0, true) => 12,
-        _ => 20,
+        (DType.Q8_0, true) => 3,
+        (_, true) or (DType.Q6_K or DType.Q8_0, _) => 2,
+        (DType.Q3_K or DType.Q5_K, _) => 4,
+        _ => 6,
     };
 
     // Free keeps a buffer alive until the device is done with it, except in a plain recording.
@@ -4435,6 +4437,12 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         int outH = (h + 2 * padding - ksize) / stride + 1;
         int outW = (w + 2 * padding - ksize) / stride + 1;
         var output = Allocate(TensorShape.D1(outCh * outH * outW));
+        if (s_convTile64 && ksize == 3 && padding == 1 && stride == 1 && inCh % 4 == 0 && weight.DType == DType.Float16 && input.DType == DType.Float32
+            && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && (h * w + 63) / 64 <= 65535)
+        {
+            Conv3x3Ahead(output, input, weight, bias, inCh, outCh, h, w);
+            return output;
+        }
         ComputePipeline pipeline;
         int tile = 32;
         if (weight.DType == DType.Float16)
@@ -4473,6 +4481,24 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         uint groupY = ((uint)outCh + (uint)tile - 1u) / (uint)tile;
         DispatchOrRecord(pipeline, [GetBuffer(input), GetBuffer(weight), GetBuffer(bias), GetBuffer(output)], groupX, &p, groupY);
         return output;
+    }
+
+    private struct Conv3x3Params { public uint inCh; public uint outCh; public uint height; public uint width; }
+
+    /// <summary>A 3x3 convolution with half-precision weights (Shaders.Conv3x3Ahead): pixels and weights are first put in the order in which the kernel reads them, in scratch buffers.</summary>
+    private void Conv3x3Ahead(Tensor output, Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
+    {
+        _packPixelsPipeline ??= new ComputePipeline(this, Shaders.PackPixels, 2, pushConstantSize: sizeof(Conv3x3Params));
+        _turnWeights3x3Pipeline ??= new ComputePipeline(this, Shaders.TurnWeights3x3, 2, pushConstantSize: sizeof(Conv3x3Params));
+        _conv3x3AheadPipeline ??= new ComputePipeline(this, Shaders.Conv3x3Ahead, 4, pushConstantSize: sizeof(Conv3x3Params));
+        int pixelTiles = (h * w + 63) / 64, outBlocks = (outCh + 127) / 128;
+        Tensor pixels = Allocate(TensorShape.D2(pixelTiles * 64, inCh)), weights = Allocate(TensorShape.D2(outBlocks * 128, inCh * 9), DType.Float16);
+        var p = new Conv3x3Params { inCh = (uint)inCh, outCh = (uint)outCh, height = (uint)h, width = (uint)w };
+        DispatchOrRecord(_packPixelsPipeline, [GetBuffer(input), GetBuffer(pixels)], (uint)(inCh + 15) / 16, &p, (uint)pixelTiles);
+        DispatchOrRecord(_turnWeights3x3Pipeline, [GetBuffer(weight), GetBuffer(weights)], (uint)(inCh * 9 + 7) / 8, &p, (uint)outBlocks);
+        DispatchOrRecord(_conv3x3AheadPipeline, [GetBuffer(pixels), GetBuffer(weights), GetBuffer(bias), GetBuffer(output)], (uint)outBlocks, &p, (uint)pixelTiles);
+        Free(pixels);
+        Free(weights);
     }
 
     public Tensor GroupNormSilu(Tensor x, Tensor weight, Tensor bias, int c, int hw, int groups = 32, float eps = 1e-5f)
@@ -5624,6 +5650,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _conv2dImplicitGemmPipeline?.Dispose();
         _conv2dImplicitGemmF16Pipeline?.Dispose();
         _conv2dImplicitGemmF16B64Pipeline?.Dispose();
+        _packPixelsPipeline?.Dispose();
+        _turnWeights3x3Pipeline?.Dispose();
+        _conv3x3AheadPipeline?.Dispose();
         _groupNormSiluPipeline?.Dispose();
         _groupNormGpuPipeline?.Dispose();
         _addChannelBroadcastPipeline?.Dispose();

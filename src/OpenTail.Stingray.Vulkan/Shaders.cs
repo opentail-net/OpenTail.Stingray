@@ -9439,6 +9439,121 @@ internal static class Shaders
         }
         """;
 
+    // The input of Conv3x3Ahead: fp32 [channel][pixel] to [64 pixels][four channels][pixel]. Neighbours then lie together; in the original, the channels of one
+    // pixel are a power of two apart, and pictures of 256 pixels and more ran at half the speed. Dispatch (ceil(inCh / 16), ceil(pixels / 64)).
+    internal const string PackPixels = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(push_constant) uniform PC { uint inCh; uint outCh; uint height; uint width; } pc;
+        layout(binding = 0) readonly  buffer InBuf  { float in_data[]; };
+        layout(binding = 1) writeonly buffer OutBuf { vec4 packed_data[]; };
+        void main() {
+            uint pixels = pc.height * pc.width, groups = pc.inCh / 4u, tile = gl_WorkGroupID.y, group = gl_WorkGroupID.x * 4u + (gl_LocalInvocationID.x >> 6), p = gl_LocalInvocationID.x & 63u;
+            uint at = tile * 64u + p;
+            if (at >= pixels || group >= groups) return;
+            uint c = group * 4u;
+            packed_data[(tile * groups + group) * 64u + p] = vec4(in_data[c * pixels + at], in_data[(c + 1u) * pixels + at], in_data[(c + 2u) * pixels + at], in_data[(c + 3u) * pixels + at]);
+        }
+        """;
+
+    // The weights of Conv3x3Ahead: half precision [output][input][9] to [128 outputs][four inputs][input * 9 + place][four outputs], so that threads store whole
+    // vectors instead of single numbers (1.4 to 1.6 times as fast). Dispatch (ceil(inCh * 9 / 8), ceil(outCh / 128)).
+    internal const string TurnWeights3x3 = """
+        #version 450
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : require
+        layout(local_size_x = 256) in;
+        layout(push_constant) uniform PC { uint inCh; uint outCh; uint height; uint width; } pc;
+        layout(binding = 0) readonly  buffer InBuf  { float16_t w_data[]; };
+        layout(binding = 1) writeonly buffer OutBuf { f16vec4 packed_data[]; };
+        void main() {
+            uint groups = pc.inCh / 4u, i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x, k = i / 32u, n = gl_WorkGroupID.y * 128u + (i & 31u) * 4u;
+            if (k >= groups * 36u) return;
+            f16vec4 v = f16vec4(0.0);
+            for (uint j = 0u; j < 4u; j++) if (n + j < pc.outCh) v[j] = w_data[(n + j) * pc.inCh * 9u + k];
+            packed_data[(gl_WorkGroupID.y * groups * 36u + k) * 32u + (i & 31u)] = v;
+        }
+        """;
+
+    /// <summary>
+    /// 3x3 convolution, stride 1, padding 1, over the output of <see cref="PackPixels"/> and <see cref="TurnWeights3x3"/>. 256 threads own 64 pixels by 128 output
+    /// channels, 4 by 8 each, and take four input channels per step; the next ones are asked for while the sums run, as in SgemmAheadBody. inCh must be a multiple of 4.
+    /// Pixels and sums are fp32, and the results are the same numbers as Conv2dImplicitGemmF16B64's. In half precision it was 1.5 times as fast again (1.6 instead of 2.4 s
+    /// for a 512x512 picture's convolutions, 4.1 s before), but moved 3% of an SDXL picture's values by one step of 255 and a few by up to 4.6 (2026-12-24).
+    /// Radeon 5700G, with both packings, against Conv2dImplicitGemmF16B64: 512 to 512 channels at 64x64 30 -> 19 ms, at 256x256 496 -> 285; 256 to 256 at 512x512
+    /// 565 -> 291; 1280 to 1280 at 16x16 15 -> 13. Dispatch (ceil(outCh / 128), ceil(pixels / 64)).
+    /// </summary>
+    internal const string Conv3x3Ahead = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : require
+        layout(local_size_x = 16, local_size_y = 16) in;
+        layout(push_constant) uniform PC { uint inCh; uint outCh; uint height; uint width; } pc;
+        layout(binding = 0) readonly  buffer InBuf     { vec4 in_data[]; };      // from PackPixels
+        layout(binding = 1) readonly  buffer WeightBuf { f16vec4 w_data[]; };   // from TurnWeights3x3
+        layout(binding = 2) readonly  buffer BiasBuf   { float bias_data[]; };
+        layout(binding = 3) writeonly buffer OutBuf    { float out_data[]; };
+        shared vec4 tileA[36][16];   // [input channel of four * 9 + place in the 3x3][group of 4 pixels]
+        shared f16vec4 tileB[36][32];   // the same weights, [..][group of 4 output channels]
+        void main() {
+            uint tid = gl_LocalInvocationIndex, tx = gl_LocalInvocationID.x, ty = gl_LocalInvocationID.y;   // 4 pixels, 8 output channels
+            int pixels = int(pc.height * pc.width), width = int(pc.width);
+            uint groups = pc.inCh / 4u;
+            // Strips of four tiles of pixels; within a strip, one block of output channels after the other, as in SgemmAheadBody.
+            uint at = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x, stripSize = gl_NumWorkGroups.x * 4u;
+            uint strip = at / stripSize, inStrip = at % stripSize, high = min(4u, gl_NumWorkGroups.y - strip * 4u);
+            int pixelBase = int((strip * 4u + inStrip % high) * 64u); uint outBase = (inStrip / high) * 128u;
+
+            // Of the three rows of 66 pixels around the tile a thread reads one pixel, four channels at once. It counts for up to three output pixels: as their left, middle or right one.
+            uint row = tid / 66u; int col = int(tid % 66u);
+            int from = pixelBase + (int(row) - 1) * width + col - 1;
+            bool isPixel = row < 3u && from >= 0 && from < pixels;
+            uint inAt = isPixel ? (uint(from) >> 6) * groups * 64u + (uint(from) & 63u) : 0u;
+            bool counts[3];
+            [[unroll]] for (int dx = 0; dx < 3; dx++) {
+                int o = col - dx, place = pixelBase + o, x = place % width + dx - 1;
+                counts[dx] = isPixel && o >= 0 && o < 64 && place < pixels && x >= 0 && x < width;
+            }
+            uint wAt = (inStrip / high) * groups * 1152u + tid;
+            vec4 a; f16vec4 w[5];
+            #define FETCH(g) { a = in_data[inAt + (g) * 64u]; [[unroll]] for (uint i = 0u; i < 4u; i++) w[i] = w_data[wAt + (g) * 1152u + i * 256u]; if (tid < 128u) w[4] = w_data[wAt + (g) * 1152u + 1024u]; }
+            #define STORE { \
+                [[unroll]] for (int dx = 0; dx < 3; dx++) if (counts[dx]) { uint o = uint(col - dx); [[unroll]] for (uint c = 0u; c < 4u; c++) tileA[c * 9u + row * 3u + uint(dx)][o >> 2][o & 3u] = a[c]; } \
+                [[unroll]] for (uint i = 0u; i < 4u; i++) tileB[i * 8u + (tid >> 5)][tid & 31u] = w[i]; \
+                if (tid < 128u) tileB[32u + (tid >> 5)][tid & 31u] = w[4]; }
+
+            vec4 acc[4][2];
+            [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
+            // Places outside the picture are never written after this.
+            [[unroll]] for (uint i = tid; i < 576u; i += 256u) tileA[i >> 4][i & 15u] = vec4(0.0);
+            FETCH(0u)
+            barrier();
+            STORE
+            barrier();
+            for (uint t = 0u; t < groups; t++) {
+                uint next = min(t + 1u, groups - 1u);
+                FETCH(next)
+                [[unroll]] for (uint k = 0u; k < 36u; k++) {
+                    vec4 p = tileA[k][tx], b0 = vec4(tileB[k][ty * 2u]), b1 = vec4(tileB[k][ty * 2u + 1u]);
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += p[i] * b0; acc[i][1] += p[i] * b1; }
+                }
+                barrier();
+                STORE
+                barrier();
+            }
+            [[unroll]] for (uint j = 0u; j < 8u; j++) {
+                uint c = outBase + ty * 8u + j;
+                if (c >= pc.outCh) continue;
+                float bias = bias_data[c];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    int o = pixelBase + int(tx * 4u + i);
+                    if (o < pixels) out_data[c * uint(pixels) + uint(o)] = acc[i][j >> 2][j & 3u] + bias;
+                }
+            }
+        }
+        """;
+
     /// <summary>
     /// 2D convolution via implicit-GEMM with a 64x64 output tile and 8x8 accumulators per thread (weights Float16,
     /// f16vec4 loads, input Float32). Same math and output layout as Conv2dImplicitGemmF16. Experiment 2026-11-30.
