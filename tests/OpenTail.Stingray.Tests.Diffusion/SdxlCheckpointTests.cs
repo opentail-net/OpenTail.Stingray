@@ -1,0 +1,64 @@
+using System.Buffers.Binary;
+using System.Text;
+using OpenTail.Stingray.Diffusion.SDXL;
+using OpenTail.Stingray.Diffusion.StableDiffusion;
+
+namespace OpenTail.Stingray.Tests.Diffusion;
+
+public sealed class SdxlCheckpointTests
+{
+    [Theory]
+    [InlineData("sd_xl_turbo_1.0_fp16.safetensors", true)]
+    [InlineData("DreamShaperXL_Lightning.safetensors", true)]
+    [InlineData("RealVisXL_V5.0_Lightning_fp16.safetensors", true)]
+    [InlineData("Juggernaut-XL_v9.safetensors", true)]
+    [InlineData("dreamshaper_8.safetensors", false)]            // Stable Diffusion 1.5
+    [InlineData("v1-5-pruned-emaonly.safetensors", false)]
+    [InlineData("z_image_turbo-Q4_0.gguf", false)]
+    public void IsNamedSdxl(string file, bool expected) => Assert.Equal(expected, SdxlCheckpoint.IsNamedSdxl("F:/models/" + file));
+
+    [Theory]
+    [InlineData("conditioner.embedders.1.model.transformer.resblocks.0.attn.in_proj_weight", true)]
+    [InlineData("cond_stage_model.transformer.text_model.encoder.layers.0.self_attn.k_proj.weight", false)]
+    public void IsSdxl_LooksIntoAFileWhoseNameDoesNotSay(string tensor, bool expected)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"photo-model-{Guid.NewGuid():N}.safetensors");
+        try
+        {
+            byte[] header = Encoding.UTF8.GetBytes("{\"" + tensor + "\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}");
+            var file = new byte[8 + header.Length + 4];
+            BinaryPrimitives.WriteInt64LittleEndian(file, header.Length);
+            header.CopyTo(file, 8);
+            File.WriteAllBytes(path, file);
+            Assert.Equal(expected, SdxlCheckpoint.IsSdxl(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void IsSdxl_IsFalseForADamagedOrMissingFile()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"photo-model-{Guid.NewGuid():N}.safetensors");
+        Assert.False(SdxlCheckpoint.IsSdxl(path));
+        try
+        {
+            File.WriteAllBytes(path, [2, 0, 0, 0, 0, 0, 0, 0, (byte)'n', (byte)'o', 1, 2, 3]);
+            Assert.False(SdxlCheckpoint.IsSdxl(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Defaults_FewStepsForTheDistilledOnes()
+    {
+        Assert.Equal(new SdxlDefaults(4, 0f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing), SdxlCheckpoint.DefaultsFor("sd_xl_turbo_1.0_fp16.safetensors"));
+        Assert.Equal(new SdxlDefaults(20, 7.5f, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace), SdxlCheckpoint.DefaultsFor("sd_xl_base_1.0.safetensors"));
+        foreach (string file in new[] { "DreamShaperXL_Lightning.safetensors", "Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors", "RealVisXL_V5.0_Lightning_fp16.safetensors" })
+        {
+            var defaults = SdxlCheckpoint.DefaultsFor(file);
+            Assert.InRange(defaults.Steps, 4, 8);
+            Assert.InRange(defaults.Guidance, 0f, 2f);
+            Assert.Equal(TimestepSpacing.Trailing, defaults.Spacing);
+        }
+    }
+}

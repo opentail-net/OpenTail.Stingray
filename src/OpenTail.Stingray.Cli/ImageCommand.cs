@@ -257,32 +257,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         string n = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
         return n.Contains("sd3") || n.Contains("sd35") || n.Contains("sd-3") || n.Contains("sd_3") || n.Contains("mmdit");
     }
-    private static bool IsSdxl(string path)
-    {
-        string n = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
-        if (n.Contains("sdxl") || n.Contains("sd_xl") || n.Contains("ssd-1b") || n.Contains("ssd1b") || 
-            n.Contains("segmind") || n.Contains("sd-xl") || n.Contains("ponyxl") || n.Contains("animagine") || 
-            n.Contains("juggernautxl") || n.Contains("realvisxl"))
-            return true;
+    internal static bool IsSdxl(string path) => OpenTail.Stingray.Diffusion.SDXL.SdxlCheckpoint.IsSdxl(path);
 
-        if (File.Exists(path) && path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase))
-        {
-            try
-            {
-                using var loader = SafetensorsLoader.Open(path);
-                // Real, SDXL-EXCLUSIVE signal only: the second (OpenCLIP-G) text encoder.
-                // input_blocks.4.1...attn2.to_k.weight was ALSO checked here before, but that
-                // tensor exists in a standard SD1.5 UNet too (block 4 has cross-attention there
-                // as well) -- confirmed directly against a real v1-5-pruned-emaonly.safetensors,
-                // which caused every SD1.5 checkpoint to be misdetected as SDXL and fail to load
-                // (SDXL's text-encoder tensor names don't exist in an SD1.5 file). Removed.
-                if (loader.Contains("conditioner.embedders.1.model.transformer.resblocks.0.attn.in_proj_weight"))
-                    return true;
-            }
-            catch { }
-        }
-        return false;
-    }
     private static bool IsLtxVideo(string path)
     {
         string n = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
@@ -341,12 +317,11 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>
-    /// The sampler asked for. By default the Turbo and LCM checkpoints get the ancestral one, as in stable-diffusion.cpp: in four steps plain Euler
-    /// leaves hard outlines and a painted look (compared on SDXL-Turbo, 2026-12-22).
+    /// The sampler asked for, or <paramref name="byDefault"/> when none is given.
     /// </summary>
-    private static DiffusionSchedulerType ParseScheduler(string? sampler, bool distilled)
+    private static DiffusionSchedulerType ParseScheduler(string? sampler, DiffusionSchedulerType byDefault)
     {
-        if (string.IsNullOrWhiteSpace(sampler)) return distilled ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler;
+        if (string.IsNullOrWhiteSpace(sampler)) return byDefault;
         string s = sampler.Trim().ToLowerInvariant().Replace("_", "").Replace("-", "").Replace("+", "plus");
         return s switch
         {
@@ -354,6 +329,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             "ddim" => DiffusionSchedulerType.Ddim,
             "dpm2m" or "dpmplusplus2m" or "dpmpp2m" => DiffusionSchedulerType.DpmPlusPlus2M,
             "dpm2mkarras" or "dpmplusplus2mkarras" or "dpmpp2mkarras" or "karras" => DiffusionSchedulerType.DpmPlusPlus2MKarras,
+            "dpmsde" or "dpmplusplussde" or "dpmppsde" => DiffusionSchedulerType.DpmPlusPlusSde,
+            "dpmsdekarras" or "dpmplusplussdekarras" or "dpmppsdekarras" => DiffusionSchedulerType.DpmPlusPlusSdeKarras,
             "lcm" => DiffusionSchedulerType.Lcm,
             _ => DiffusionSchedulerType.Euler
         };

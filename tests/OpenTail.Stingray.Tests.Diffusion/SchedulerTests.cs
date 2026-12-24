@@ -115,4 +115,37 @@ public sealed class SchedulerTests
         Assert.Equal(-7.5f, combined[1], precision: 4);
         Assert.Equal(3.75f, combined[2], precision: 4);
     }
+
+    /// <summary>
+    /// With a network that knows its data exactly (independent numbers with a spread of 0.5), a right sampler ends with that spread, whatever noise it adds on the way.
+    /// </summary>
+    [Theory]
+    [InlineData(DiffusionSchedulerType.DpmPlusPlusSde)]
+    [InlineData(DiffusionSchedulerType.DpmPlusPlusSdeKarras)]
+    public void DpmPlusPlusSde_EndsWithTheSpreadOfTheData_AndRunsTheNetworkTwiceAStep(DiffusionSchedulerType type)
+    {
+        const int steps = 30;
+        const double spread = 0.5;
+        var scheduler = new EulerDiscreteScheduler(steps, type);
+        float SigmaAt(float t)
+        {
+            int low = Math.Min((int)t, 998);
+            float LogSigma(int i) => 0.5f * MathF.Log((1f - scheduler.AlphasCumprod[i]) / scheduler.AlphasCumprod[i]);
+            return MathF.Exp(LogSigma(low) + (t - low) * (LogSigma(low + 1) - LogSigma(low)));
+        }
+
+        var asked = new List<float>();
+        var result = scheduler.Denoise(scheduler.CreateInitialLatents(1, 4, 64, 64, seed: 11), (xIn, t) =>
+        {
+            asked.Add(t);
+            double sigma = SigmaAt(t), grow = Math.Sqrt(sigma * sigma + 1);
+            // The best estimate of the data is x s^2 / (s^2 + sigma^2), so the noise in x is x sigma / (s^2 + sigma^2).
+            return [.. xIn.Select(v => (float)(v * grow * sigma / (spread * spread + sigma * sigma)))];
+        }, seed: 7);
+
+        Assert.Equal(2 * steps - 1, asked.Count);
+        Assert.True(asked.Zip(asked.Skip(1)).All(p => p.First > p.Second), "the timesteps, midpoints included, must fall");
+        double got = Math.Sqrt(result.Average(v => (double)v * v));
+        Assert.InRange(got, spread * 0.95, spread * 1.05);
+    }
 }

@@ -218,7 +218,7 @@ hoc at each read site rather than in one place.
 | `--prompt` | stable | Text prompt describing the image to generate |
 | `--qwen-encoder` | stable | (Z-Image) Path to Qwen3-4B GGUF text encoder (from Qwen/Qwen3-4B-GGUF) |
 | `--qwen-tokenizer` | stable | (Z-Image) Path to Qwen3 tokenizer.json |
-| `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, lcm |
+| `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm |
 | `--sd-cli` | expert | Path to sd-cli executable used when --use-sdcpp is set (overrides STINGRAY_SDCPP env var) |
 | `--seed` | stable | RNG seed (-1 = random, default: -1) |
 | `--steps` | stable | Denoising steps (default: 4 for Z-Image-Turbo, 4 for FLUX schnell, 20 for dev) |

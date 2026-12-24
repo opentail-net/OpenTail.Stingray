@@ -8,7 +8,11 @@ public enum DiffusionSchedulerType
     Ddim,
     DpmPlusPlus2M,
     DpmPlusPlus2MKarras,
-    Lcm
+    Lcm,
+    /// <summary>DPM++ SDE: every step but the last runs the network twice, and adds fresh noise. The makers of the photo versions of SDXL Lightning recommend it.</summary>
+    DpmPlusPlusSde,
+    /// <summary><see cref="DpmPlusPlusSde"/> with the noise levels of Karras et al., over the model's whole range.</summary>
+    DpmPlusPlusSdeKarras
 }
 
 /// <summary>
@@ -32,6 +36,7 @@ public enum TimestepSpacing
 ///   - Euler Ancestral (stochastic)
 ///   - DDIM (deterministic inversion / step)
 ///   - DPM++ 2M / DPM++ 2M Karras (2nd order ODE solver)
+///   - DPM++ SDE / DPM++ SDE Karras (2nd order, stochastic; diffusers' <c>DPMSolverSDEScheduler</c>)
 /// Matching stable-diffusion.cpp:src/runtime/denoiser.hpp (sample_euler, sample_euler_ancestral, sample_dpmpp_2m)
 /// </summary>
 public sealed class EulerDiscreteScheduler
@@ -44,6 +49,7 @@ public sealed class EulerDiscreteScheduler
     public int NumSteps { get; }
 
     private readonly DiffusionSchedulerType _schedulerType;
+    private readonly float[] _allSigmas;
 
     public EulerDiscreteScheduler(int numInferenceSteps = 20, DiffusionSchedulerType schedulerType = DiffusionSchedulerType.Euler, float betaStart = 0.00085f, float betaEnd = 0.012f, int trainSteps = 1000, TimestepSpacing timestepSpacing = TimestepSpacing.Linspace)
     {
@@ -77,6 +83,7 @@ public sealed class EulerDiscreteScheduler
             float alphaBar = AlphasCumprod[i];
             allSigmas[i] = MathF.Sqrt((1f - alphaBar) / alphaBar);
         }
+        _allSigmas = allSigmas;
 
         // 2. Select discrete timesteps & sigmas
         Timesteps = new float[numInferenceSteps];
@@ -139,9 +146,11 @@ public sealed class EulerDiscreteScheduler
         Sigmas[numInferenceSteps] = 0f;
 
         // If Karras noise distribution requested, remap sigmas
-        if (schedulerType == DiffusionSchedulerType.DpmPlusPlus2MKarras)
+        if (schedulerType is DiffusionSchedulerType.DpmPlusPlus2MKarras or DiffusionSchedulerType.DpmPlusPlusSdeKarras)
         {
-            Sigmas = BuildKarrasSigmas(numInferenceSteps, Sigmas[0], Sigmas[^2]);
+            Sigmas = schedulerType == DiffusionSchedulerType.DpmPlusPlusSdeKarras
+                ? BuildKarrasSigmas(numInferenceSteps, allSigmas[^1], allSigmas[0])
+                : BuildKarrasSigmas(numInferenceSteps, Sigmas[0], Sigmas[^2]);
             // The model must be told the timestep that belongs to each new sigma, not the evenly spaced one.
             for (int i = 0; i < numInferenceSteps; i++)
                 Timesteps[i] = SigmaToTimestep(Sigmas[i], allSigmas);
@@ -343,6 +352,10 @@ public sealed class EulerDiscreteScheduler
                 }
                 oldDenoised = denoised;
             }
+            else if (_schedulerType is DiffusionSchedulerType.DpmPlusPlusSde or DiffusionSchedulerType.DpmPlusPlusSdeKarras)
+            {
+                x = DpmPlusPlusSdeStep(x, modelOut, sigma, sigmaNext, predictNoise, rng);
+            }
             else if (_schedulerType == DiffusionSchedulerType.EulerAncestral)
             {
                 // Euler Ancestral (stochastic)
@@ -387,5 +400,47 @@ public sealed class EulerDiscreteScheduler
         }
 
         return x;
+    }
+
+    /// <summary>
+    /// One step of DPM++ SDE with eta 1 and the midpoint at half the way in log sigma, as in diffusers' <c>DPMSolverSDEScheduler</c> and k-diffusion's
+    /// <c>sample_dpmpp_sde</c>. The noise of the whole step contains the noise of its first half: both are read off one Brownian path.
+    /// </summary>
+    private float[] DpmPlusPlusSdeStep(float[] x, float[] modelOut, float sigma, float sigmaNext, Func<float[], float, float[]> predictNoise, Random rng)
+    {
+        int n = x.Length;
+        var denoised = new float[n];
+        for (int j = 0; j < n; j++) denoised[j] = x[j] - sigma * modelOut[j];
+        if (sigmaNext <= 0f) return denoised;
+
+        float sigmaMid = MathF.Sqrt(sigma * sigmaNext);
+        var (downMid, upMid) = AncestralStep(sigma, sigmaMid);
+        var noise = new float[n];
+        var mid = new float[n];
+        float keep = downMid / sigma, cIn = 1f / MathF.Sqrt(sigmaMid * sigmaMid + 1f);
+        var midIn = new float[n];
+        for (int j = 0; j < n; j++)
+        {
+            noise[j] = NextGaussian(rng);
+            mid[j] = keep * x[j] + (1f - keep) * denoised[j] + upMid * noise[j];
+            midIn[j] = mid[j] * cIn;
+        }
+
+        var midOut = predictNoise(midIn, SigmaToTimestep(sigmaMid, _allSigmas));
+
+        var (down, up) = AncestralStep(sigma, sigmaNext);
+        keep = down / sigma;
+        float first = MathF.Sqrt((sigma - sigmaMid) / (sigma - sigmaNext)), second = MathF.Sqrt((sigmaMid - sigmaNext) / (sigma - sigmaNext));
+        var next = new float[n];
+        for (int j = 0; j < n; j++)
+            next[j] = keep * x[j] + (1f - keep) * (mid[j] - sigmaMid * midOut[j]) + up * (first * noise[j] + second * NextGaussian(rng));
+        return next;
+    }
+
+    /// <summary>The noise level to go down to, and the noise to add there, so that the result has <paramref name="to"/>.</summary>
+    private static (float Down, float Up) AncestralStep(float from, float to)
+    {
+        float up = MathF.Min(to, MathF.Sqrt(to * to * (from * from - to * to) / (from * from)));
+        return (MathF.Sqrt(to * to - up * up), up);
     }
 }

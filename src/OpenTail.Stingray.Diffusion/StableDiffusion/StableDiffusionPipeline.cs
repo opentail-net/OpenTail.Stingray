@@ -14,6 +14,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
     private readonly ClipLEncoder _textEncoder;
     private readonly UNet2DConditionModel _unet;
     private readonly VaeDecoder _vae;
+    private SafetensorsLoader? _ownConverter; // a converter in a file of its own, which then also reads pictures; _vae disposes it
     private bool _disposed;
     private ModelReadAhead? _ahead;
     private UploadsAhead? _uploads;
@@ -37,8 +38,11 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
     /// <summary>
     /// Loads a Stable Diffusion 1.5 pipeline from a unified checkpoint (.safetensors or .gguf).
     /// </summary>
-    public static StableDiffusionPipeline Load(string modelPath, string? tokenizerPath = null, IComputeBackend? backend = null)
+    /// <param name="vaePath">A converter to use instead of the checkpoint's own, as the makers of some versions recommend: a safetensors file in the original
+    /// format, such as <c>vae-ft-mse-840000-ema-pruned.safetensors</c>.</param>
+    public static StableDiffusionPipeline Load(string modelPath, string? tokenizerPath = null, IComputeBackend? backend = null, string? vaePath = null)
     {
+        if (vaePath is not null && !File.Exists(vaePath)) throw new FileNotFoundException($"Stable Diffusion: VAE file not found: {vaePath}", vaePath);
         IWeightLoader weights = modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
             ? GgufWeightLoader.Open(modelPath)
             : SafetensorsLoader.Open(modelPath);
@@ -61,8 +65,8 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         var unetLoader = new PrefixWeightLoader(weights, "model.diffusion_model.");
         var unet = new UNet2DConditionModel(unetLoader, prefix: "", backend: backend);
 
-        var vaeLoader = new PrefixWeightLoader(weights, "first_stage_model.");
-        var vae = new VaeDecoder(vaeLoader, backend: backend);
+        var ownConverter = vaePath is null ? null : SafetensorsLoader.Open(vaePath);
+        var vae = new VaeDecoder(ownConverter ?? (IWeightLoader)new PrefixWeightLoader(weights, "first_stage_model."), backend: backend);
 
         // With a GPU backend, build the resident weights now, as sd.cpp does at model load: while the prompt is read where the
         // device allows it, before it otherwise, so that the first Generate does not pay for the upload.
@@ -73,8 +77,11 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
             vae.EnsureGpuResident();
         }
 
-        return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae) { _ahead = ahead, _uploads = uploads };
+        return new StableDiffusionPipeline(weights, tokenizer, clip, unet, vae) { _ahead = ahead, _uploads = uploads, _ownConverter = ownConverter };
     }
+
+    /// <summary>Stable Diffusion 1.5's guidance when none is given: calmer skin and colours than the customary 7.5 (the owner's choice, 2026-12-24).</summary>
+    public const float DefaultGuidance = 5f;
 
     /// <summary>
     /// Generates an image from a text prompt and saves to disk as PNG. Supports text-to-image, img2img, and ControlNet guidance.
@@ -85,7 +92,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
         int width = 512,
         int height = 512,
         int steps = 20,
-        float guidance = 7.5f,
+        float guidance = DefaultGuidance,
         int seed = -1,
         DiffusionSchedulerType schedulerType = DiffusionSchedulerType.Euler,
         string outputPath = "output.png",
@@ -119,7 +126,7 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
 
         if (initImageRgb is not null)
         {
-            using var vaeEnc = new VaeEncoder(_weights);
+            using var vaeEnc = new VaeEncoder(_ownConverter ?? _weights);
             var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed);
             startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
             var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
@@ -211,11 +218,11 @@ public sealed class StableDiffusionPipeline : IDiffusionPipeline
     {
         Generate(
             request.Prompt,
-            negativePrompt: null,
+            negativePrompt: request.NegativePrompt,
             width: request.Width <= 0 ? 512 : request.Width,
             height: request.Height <= 0 ? 512 : request.Height,
             steps: request.Steps <= 0 ? 20 : request.Steps,
-            guidance: request.Guidance == 1.0f ? 7.5f : request.Guidance,
+            guidance: request.Guidance == 1.0f ? DefaultGuidance : request.Guidance,
             seed: request.Seed,
             schedulerType: DiffusionSchedulerType.Euler,
             outputPath: request.OutputPath,

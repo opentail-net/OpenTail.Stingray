@@ -134,7 +134,7 @@ public sealed partial class ImageCommand
         public float Strength { get; init; } = 0.75f;
 
         [CommandOption("--sampler")]
-        [Description("Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, lcm")]
+        [Description("Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm")]
         public string? Sampler { get; init; }
 
         [CommandOption("--control-net|--controlnet")]

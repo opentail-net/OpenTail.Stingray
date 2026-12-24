@@ -11,7 +11,7 @@ public sealed partial class ImageCommand
     {
         string output = s.OutputPath ?? "output.png";
         int steps = s.Steps > 0 ? s.Steps : 20;
-        float guidance = s.CfgScale >= 0f ? s.CfgScale : 7.5f;
+        float guidance = s.CfgScale >= 0f ? s.CfgScale : StableDiffusionPipeline.DefaultGuidance;
 
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
@@ -19,7 +19,7 @@ public sealed partial class ImageCommand
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
         AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{(gpu is null ? "CPU SIMD" : Markup.Escape(gpu.Name))}[/]");
 
-        var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
+        var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath) ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler);
         // SD-Turbo's own scheduler_config.json sets timestep_spacing="trailing" too (same real
         // diffusers config as SDXL-Turbo) -- reuse the existing turbo/schnell/lcm heuristic.
         var timestepSpacing = IsDistilled(modelPath) ? TimestepSpacing.Trailing : TimestepSpacing.Linspace;
@@ -41,7 +41,7 @@ public sealed partial class ImageCommand
             if (s.UpscalerPath is not null)
                 upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
 
-            using var pipeline = StableDiffusionPipeline.Load(modelPath, s.ClipTokenizerPath, gpu);
+            using var pipeline = StableDiffusionPipeline.Load(modelPath, s.ClipTokenizerPath, gpu, s.VaePath);
 
             string target = gpu is not null ? gpu.Name : "CPU";
             AnsiConsole.Status()
@@ -163,11 +163,10 @@ public sealed partial class ImageCommand
     private static int RunSdxl(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
-        // Distilled checkpoints (SDXL-Turbo) are trained for guidance_scale=0 (CFG off) and 1-4 steps.
-        // Defaulting them to CFG 7.5 degraded the image AND ran the UNet twice per step (cond + uncond).
-        bool distilled = IsDistilled(modelPath);
-        int steps = s.Steps > 0 ? s.Steps : distilled ? 4 : 20;
-        float guidance = s.CfgScale >= 0f ? s.CfgScale : distilled ? 0f : 7.5f;
+        var defaults = SdxlCheckpoint.DefaultsFor(modelPath);
+        int steps = s.Steps > 0 ? s.Steps : defaults.Steps;
+        float guidance = s.CfgScale >= 0f ? s.CfgScale : defaults.Guidance;
+        var schedulerType = ParseScheduler(s.Sampler, defaults.Sampler);
 
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
@@ -177,7 +176,7 @@ public sealed partial class ImageCommand
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion XL (SDXL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  guidance={guidance}  seed={s.Seed}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
         if (gpu is not null)
             AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{Markup.Escape(gpu.Name)}[/]");
         else
@@ -193,13 +192,6 @@ public sealed partial class ImageCommand
             RRDBNet? upscaler = null;
             if (s.UpscalerPath is not null)
                 upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
-
-            var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath));
-            // SDXL-Turbo's own scheduler_config.json sets timestep_spacing="trailing" (confirmed
-            // 2026-09-11 against real diffusers source) -- base SDXL/SD1.5 use "linspace". Reuse
-            // the existing turbo/schnell/lcm filename heuristic (IsDistilled) rather than adding a
-            // second, redundant detector.
-            var timestepSpacing = IsDistilled(modelPath) ? TimestepSpacing.Trailing : TimestepSpacing.Linspace;
 
             using var pipeline = SdxlPipeline.Load(modelPath, s.ClipTokenizerPath, gpu);
 
@@ -225,7 +217,7 @@ public sealed partial class ImageCommand
                         upscaleBlend: s.UpscaleBlend,
                         initImageRgb: initImage,
                         strength: s.Strength,
-                        timestepSpacing: timestepSpacing,
+                        timestepSpacing: defaults.Spacing,
                         log: s.Verbose ? msg => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(msg)}[/]") : null);
                 });
             if (gpu is VulkanBackend)

@@ -15,7 +15,7 @@ namespace OpenTail.Stingray.Server;
 /// first request and kept, and images are made one at a time, on the graphics card or the processor
 /// (<see cref="OpenTailStingrayServerOptions.ImageBackend"/>). The pipelines and defaults are those of <c>stingray image</c>.
 /// <list type="bullet">
-/// <item><b>SDXL family</b> (one file): distilled checkpoints (turbo/lcm in the name) 4 steps, guidance off; others 20
+/// <item><b>SDXL family</b> (one file): distilled checkpoints (turbo, lcm or lightning in the name) few steps and little or no guidance; others 20
 /// steps, guidance 7.5. Needs <c>clip_tokenizer.json</c> beside it.</item>
 /// <item><b>Z-Image Turbo</b> (the DiT, e.g. <c>z_image_turbo-Q5_0.gguf</c>): beside it the VAE (<c>ae.safetensors</c>),
 /// the Qwen3-4B text encoder (<c>Z-Image-Abliterated*.gguf</c> or <c>Qwen3-4B*.gguf</c>) and <c>z-image-turbo/tokenizer/tokenizer.json</c>.
@@ -156,9 +156,7 @@ public sealed class ServerImageGenerator : IDisposable
                         switch (family)
                         {
                             case Family.Sdxl:
-                                GenerateSdxl(pipeline, prompt, negativePrompt, width, height,
-                                    steps > 0 ? steps : distilled ? 4 : 20, guidance >= 0f ? guidance : distilled ? 0f : 7.5f,
-                                    imageSeed, file, distilled, progress);
+                                GenerateSdxl(pipeline, _modelPath!, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress);
                                 break;
                             case Family.ZImage:
                                 GenerateZImage(pipeline, prompt, width, height, steps > 0 ? steps : -1, imageSeed, file, progress);
@@ -249,9 +247,6 @@ public sealed class ServerImageGenerator : IDisposable
         {
             _pipeline ??= LoadOverride is { } load ? load() : LoadPipeline(family, _modelPath!, Components(family, _modelPath!).Select(c => c.Path!).ToArray());
             var pipeline = _pipeline;
-            bool distilled = IsDistilled(_modelPath!);
-            int resolvedSteps = steps > 0 ? steps : distilled ? 4 : 20;
-            float resolvedGuidance = guidance >= 0f ? guidance : distilled ? 0f : 7.5f;
             string file = Path.Combine(Path.GetTempPath(), $"stingray-edit-{Guid.NewGuid():N}.png");
             try
             {
@@ -264,7 +259,7 @@ public sealed class ServerImageGenerator : IDisposable
                     if (family == Family.Flux2Klein)
                         GenerateFlux2Klein(pipeline, prompt, width, height, steps > 0 ? steps : 4, seed, file, progress, planar);
                     else
-                        EditSdxl(pipeline, prompt, width, height, resolvedSteps, resolvedGuidance, seed, file, distilled, planar, strength, progress);
+                        GenerateSdxl(pipeline, _modelPath!, prompt, null, width, height, steps, guidance, seed, file, progress, planar, strength);
                 }, ct);
                 return await File.ReadAllBytesAsync(file, ct);
             }
@@ -294,19 +289,13 @@ public sealed class ServerImageGenerator : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void EditSdxl(IDisposable pipeline, string prompt, int width, int height, int steps, float guidance, int seed,
-        string file, bool distilled, float[] initRgb, float strength, Action<int, int> progress) =>
-        ((SdxlPipeline)pipeline).Generate(prompt, null, width, height, steps, guidance, seed, outputPath: file,
-            schedulerType: distilled ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler,
-            timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace,
-            initImageRgb: initRgb, strength: strength, progress: progress);
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void GenerateSdxl(IDisposable pipeline, string prompt, string? negativePrompt, int width, int height,
-        int steps, float guidance, int seed, string file, bool distilled, Action<int, int> progress) =>
-        ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps, guidance, seed, outputPath: file,
-            schedulerType: distilled ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler,
-            timestepSpacing: distilled ? TimestepSpacing.Trailing : TimestepSpacing.Linspace, progress: progress);
+    private static void GenerateSdxl(IDisposable pipeline, string model, string prompt, string? negativePrompt, int width, int height,
+        int steps, float guidance, int seed, string file, Action<int, int> progress, float[]? initRgb = null, float strength = 0.75f)
+    {
+        var defaults = SdxlCheckpoint.DefaultsFor(model);
+        ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps > 0 ? steps : defaults.Steps, guidance >= 0f ? guidance : defaults.Guidance, seed,
+            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress);
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateZImage(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file, Action<int, int> progress) =>
@@ -334,13 +323,13 @@ public sealed class ServerImageGenerator : IDisposable
     {
         if (path is null) return Family.None;
         string n = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
-        if (IsSdxlFamily(path)) return Family.Sdxl;
+        if (SdxlCheckpoint.IsNamedSdxl(path)) return Family.Sdxl;
         if ((n.Contains("z_image") || n.Contains("z-image") || n.Contains("zimage")) && !n.Contains("abliterated")) return Family.ZImage;
         if (n.Contains("flux") && !n.Contains("flux2") && !n.Contains("flux.2") && !n.Contains("flux-2")) return Family.Flux1;
         // The undistilled "base" ones need guidance passes the pipeline does not run.
         if (n.Contains("klein") && !n.Contains("base")) return Family.Flux2Klein;
         if (n.Contains("sd3") || n.Contains("sd-3") || n.Contains("sd_3")) return Family.Sd3;
-        return Family.None;
+        return SdxlCheckpoint.IsSdxl(path) ? Family.Sdxl : Family.None;
     }
 
     /// <summary>The extra files a family needs, found beside the checkpoint; Path null when missing, empty when missing but optional.</summary>
@@ -393,14 +382,7 @@ public sealed class ServerImageGenerator : IDisposable
         };
     }
 
-    // The CLI's own name heuristics (ImageCommand.IsSdxl / IsDistilled), kept identical so both pick the same defaults.
-    internal static bool IsSdxlFamily(string path)
-    {
-        string n = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
-        return n.Contains("sdxl") || n.Contains("sd_xl") || n.Contains("sd-xl") || n.Contains("ssd-1b") || n.Contains("ssd1b")
-            || n.Contains("segmind") || n.Contains("ponyxl") || n.Contains("animagine") || n.Contains("juggernautxl") || n.Contains("realvisxl");
-    }
-
+    // As ImageCommand.IsDistilled, for the families other than SDXL.
     internal static bool IsDistilled(string path)
     {
         string n = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
