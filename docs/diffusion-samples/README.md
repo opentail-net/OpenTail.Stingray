@@ -12,7 +12,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 
 | | Good for | Time on the chip, 512x512 | Peak memory |
 |---|---|---|---|
-| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 67.2 s (one run, busy disks) | 10 GB |
+| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 49.4 to 51.8 s (2026-12-24, files already in memory; 60.0 and 60.8 s the same day before the last speed work) | 10 GB |
 | ✅ **Z-Image-Turbo** | Nearly the same quality with the least memory | 63.7, 67.2 s | 6 GB |
 | ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 26.8, 28.7 s | 14 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |

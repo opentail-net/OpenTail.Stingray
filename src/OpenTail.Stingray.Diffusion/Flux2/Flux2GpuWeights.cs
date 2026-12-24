@@ -210,9 +210,9 @@ private static unsafe CoreTensor UploadWeight(
     Func<string, float[]> fallbackGetWeight,
     TensorShape shape)
 {
-    // As stored in the file where the device's product can read that: block-quantized (about 4.5 bits per weight) or BF16.
+    // Block-quantized as stored in the file (about 4.5 bits per weight), or BF16 as the half precision the device multiplies fastest.
     if ((loader is null ? null : QuantizedGpuUpload.TryUpload(backend, loader.TryGetRaw, name, shape, "STINGRAY_FLUX2_GPU_FP16")
-            ?? QuantizedGpuUpload.TryUploadBf16(backend, loader, name, shape)) is { } stored)
+            ?? QuantizedGpuUpload.TryUploadBf16(backend, loader, name, shape, asHalf: true)) is { } stored)
         return stored;
 
     if (loader != null
