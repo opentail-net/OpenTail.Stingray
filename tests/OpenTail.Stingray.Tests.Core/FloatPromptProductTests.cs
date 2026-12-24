@@ -24,10 +24,12 @@ public sealed unsafe class FloatPromptProductTests
     /// From 768 rows on, wide weights are also cut by rows. Every row must be written, whatever the count: until 2026-12-23 one size in seven
     /// (769 and 2560 among them) lost its last rows. The bits are those of the uncut product.
     /// </summary>
-    [Fact]
-    public void Product_CutByRows_WritesEveryRow()
+    [Theory]
+    [InlineData(16, 1024)]
+    [InlineData(70, 1300)]   // neither the panels nor the K-blocks come out even
+    public void Product_CutByRows_WritesEveryRow(int n, int k)
     {
-        const int n = 16, k = 1024, most = 4000;
+        const int most = 4000;
         var random = new Random(3);
         var weights = new Half[n * k];
         var input = new float[most * k];
@@ -39,11 +41,12 @@ public sealed unsafe class FloatPromptProductTests
         {
             for (int from = 0; from < most; from += 96)
                 PackedSgemmF32.GemmQuant(y + from * n, x + from * k, (byte*)w, DType.Float16, Math.Min(96, most - from), n, k);
-            foreach (int m in Enumerable.Range(760, 80).Concat([1151, 1500, 1921, 2560, 3073, most]))
+            foreach (int m in Enumerable.Range(505, 14).Concat(Enumerable.Range(760, 80)).Concat([1151, 1500, 1921, 2560, 3073, most]))
             {
                 cut.AsSpan().Fill(float.NaN);
                 PackedSgemmF32.GemmQuant(z, x, (byte*)w, DType.Float16, m, n, k);
                 Assert.True(whole.AsSpan(0, m * n).SequenceEqual(cut.AsSpan(0, m * n)), $"{m} rows");
+                Assert.False(cut.AsSpan(m * n).ContainsAnyExcept(float.NaN), $"{m} rows: written past the end");
             }
         }
     }

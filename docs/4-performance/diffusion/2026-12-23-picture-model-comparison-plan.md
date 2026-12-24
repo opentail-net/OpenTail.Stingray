@@ -423,6 +423,17 @@ What counts, written down before the first picture: **the era** (flat painted co
   | SDXL-Turbo (T1m) | 1 | 13.7, 13.4 s | 12.2, 10.9 s | **12.4 / 10.6 GB** |
 
   Saved once per picture, whatever the number of steps. All pictures are the same files, byte for byte. Tests: `DeviceLayersTests`, `HalfPrecisionUploadTests`.
+- [x] T1n. Reading the prompt runs on the processor. Its product (`PackedSgemmF32.GemmQuant`) took each group of six rows from places thousands of values apart; from 512 rows on, 96 rows at a time are now copied next to each other first, and so are the results (2026-12-24). The bits are the same.
+  BF16 weights, best of 12 (4 for the long ones), old and new in turn, twice, average in ms:
+
+  | Rows | 9728 x 2560, before / after | 2560 x 9728 | 2560 x 2560 |
+  |---|---|---|---|
+  | 480 (as before) | 38 / 37 | 47 / 44 | 12 / 13 |
+  | 512 | 41 / 40 | 51 / 42 | 14 / 12 |
+  | 1100 | 95 / 84 | 130 / 86 | 25 / 22 |
+  | 4096 | 416 / 328 | 518 / 343 | 112 / 89 |
+
+  FLUX.2 Klein 4B, whose prompt always has 512 rows, one step, 512x512: 21.5, 21.5, 21.5 to 20.9, 20.9, 20.8 s, the same picture and peak memory. Krea-2's and FLUX.3's prompts are shorter and gain nothing. Pictures drawn on the processor and the vision encoders use the same product; not timed.
 - [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
   `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
