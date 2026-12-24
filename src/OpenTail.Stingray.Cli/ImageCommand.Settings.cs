@@ -138,17 +138,20 @@ public sealed partial class ImageCommand
         public float? SecondPassFactor { get; init; }
 
         [CommandOption("--second-pass-strength")]
-        [Description("How much the second pass draws anew (above 0, up to 1, default: 0.25). From about 0.5 the scene changes too")]
-        [DefaultValue(Diffusion.SecondPass.DefaultStrength)]
-        public float SecondPassStrength { get; init; } = Diffusion.SecondPass.DefaultStrength;
+        [Description("How much the second pass draws anew (above 0, up to 1; default: 0.25, SDXL Lightning models 0.2). From about 0.5 the scene changes too")]
+        public float? SecondPassStrength { get; init; }
 
         /// <summary>The second pass that was asked for, or null. <see cref="SecondPassForSdxl"/> adds SDXL's default.</summary>
-        internal Diffusion.SecondPass? SecondPass => SecondPassFactor is { } factor and not 1f ? new Diffusion.SecondPass(factor, SecondPassStrength) : null;
+        internal Diffusion.SecondPass? SecondPass =>
+            SecondPassFactor is { } factor and not 1f ? new Diffusion.SecondPass(factor, SecondPassStrength ?? Diffusion.SecondPass.DefaultStrength) : null;
 
         /// <summary>The second pass of an SDXL picture: the one asked for, else the default. A picture to start with, or an upscaler, already says how large the result is.</summary>
-        internal Diffusion.SecondPass? SecondPassForSdxl(int width, int height) =>
-            SecondPassFactor is not null || InitImagePath is not null || UpscalerPath is not null ? SecondPass
-            : Diffusion.SDXL.SdxlCheckpoint.DefaultSecondPass(width, height) is { } usual ? usual with { Strength = SecondPassStrength } : null;
+        internal Diffusion.SecondPass? SecondPassForSdxl(string modelPath, int width, int height)
+        {
+            var pass = SecondPassFactor is not null || InitImagePath is not null || UpscalerPath is not null ? SecondPass
+                : Diffusion.SDXL.SdxlCheckpoint.DefaultSecondPass(modelPath, width, height);
+            return pass is null ? null : pass with { Strength = SecondPassStrength ?? Diffusion.SDXL.SdxlCheckpoint.DefaultsFor(modelPath).SecondPassStrength };
+        }
 
         [CommandOption("--sampler")]
         [Description("Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm")]

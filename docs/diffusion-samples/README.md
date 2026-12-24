@@ -15,6 +15,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 38.0 s | 97.1 s | 10.2 GB |
 | ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 99.5 s | 6.4 GB |
 | ✅ **SDXL-Turbo** | Quick pictures at 1024x1024, drawn in two passes; hands are its weak point | 36.0 to 36.9 s (one pass at 512x512: 11.3 to 12.6 s) | 79.7 s (one pass: 30.7 to 32.9 s) | 12.5 GB (9.1) |
+| ✅ **DreamShaper XL Lightning** | People and groups at 1024x1024, drawn in two passes; do not rely on it for writing (approved 2026-12-24) | 53.4 to 53.8 s | 126.8 s | 12.5 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 86.0 s | 237.1 s | 8.4 GB |
@@ -47,7 +48,13 @@ Three newer models, all with our own code on the graphics chip:
 |---|---|---|
 | ![Fisherman by FLUX.2 Klein 9B](compare/fisherman-flux2-klein-9b.jpg) | ![Fisherman by Qwen-Image 2.1](compare/fisherman-qwen-image-2.1.jpg) | ![Fisherman by Krea-2](compare/fisherman-krea-2.jpg) |
 
-The owner approved all three from these pictures; both Klein sizes "looked great".
+The SDXL Lightning models, 5 steps and a second pass to 1024x1024, 53.7 s each, and a photo version of Stable Diffusion 1.5 (2026-12-24). The owner approved DreamShaper; the other three are not on the list:
+
+| DreamShaper XL Lightning | Juggernaut XL Lightning | RealVisXL 5.0 Lightning | Realistic Vision 5.1, 20 steps, 54.9 s |
+|---|---|---|---|
+| ![Fisherman by DreamShaper](compare/fisherman-dreamshaper-lightning.jpg) | ![Fisherman by Juggernaut](compare/fisherman-juggernaut-lightning.jpg) | ![Fisherman by RealVisXL Lightning](compare/fisherman-realvisxl-lightning.jpg) | ![Fisherman by Realistic Vision](compare/fisherman-realistic-vision.jpg) |
+
+The owner approved the three above them, FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo, from these pictures; both Klein sizes "looked great".
 
 **The owner's order of the first seven (2026-12-23): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
 More steps do not save it: with 40 steps it drew almost the same picture as with 20. Guidance 5 instead of 7.5 gives calmer skin and colours.
@@ -76,9 +83,25 @@ Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 | SDXL base 1.0 | 4 | 4 | 3 | 0 | The sign says "OOPEN"; the jumper and the pier are red, the boats are not |
 | The same, 40 steps, guidance 5 | 5 | 4 | 4 | 0 | OPEN is right, with a line of made-up letters under it |
 | SDXL-Turbo | 5 | 2 | 4 | 4 | The sign runs out of the picture, one hand is misshapen |
+| DreamShaper XL Lightning | 5 | 5 | 3 | 5 | The sign says OPEN and then "3X" |
+| Juggernaut XL Lightning | 5 | - | 1 | 5 | The sign is made-up letters; the hands are out of the picture |
+| RealVisXL 5.0 Lightning | 4 | 4 | 3 | 5 | A line of made-up letters under OPEN |
+| Realistic Vision 5.1 | 5 | 4 | 1 | 3 | The sign is made-up letters; the boat behind him is small and only partly red |
 | Stable Diffusion 1.5 | 4 | 3 | 2 | 0 | The sign says "OPEN REDM", and there is no boat |
 
 Times are one run each on the graphics chip, with loading.
+
+## Many small faces
+
+"a choir of eight people singing on a church stage, faces clearly visible, soft light, photo", seed 7. One pass warps the faces, the second pass puts them right:
+
+| SDXL-Turbo, one pass, 512x512, 11.3 s | SDXL-Turbo, two passes, 1024x1024, 36.0 s | DreamShaper XL Lightning, two passes, 53.7 s |
+|---|---|---|
+| ![Choir, one pass](compare/choir-sdxl-turbo-one-pass.jpg) | ![Choir, two passes](compare/choir-sdxl-turbo-two-passes.jpg) | ![Choir by DreamShaper](compare/choir-dreamshaper-lightning.jpg) |
+
+"six friends laughing around a dinner table, all six faces clearly visible, candles, evening", seed 42, DreamShaper XL Lightning, 53.7 s:
+
+![Six friends by DreamShaper](compare/friends-dreamshaper-lightning.jpg)
 
 ## Counting and placing
 
@@ -144,9 +167,11 @@ the disk and takes longer.
 |---|---|---|---|---|---|---|
 | SDXL-Turbo, half precision, one pass (`--second-pass 1`) | 4 | **11.3 to 12.6 s** | 70% | 30.7 to 32.9 s | 9.1 GB | 19.2 GB |
 | The same in two passes, the default since later that day: the picture is **1024x1024** | 4 and 1 | **36.0 to 36.9 s** (3 prompts) | 77% | 79.7 s | 12.5 GB | 28.1 GB |
+| DreamShaper XL Lightning, two passes, **1024x1024**; Juggernaut and RealVisXL Lightning take the same on the GPU, and were not timed on the CPU | 5 and 1 | **53.4 to 53.8 s** (4 prompts) | 83% | 126.8 s | 12.5 GB | 27.0 GB |
 | FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
 | Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 99.5 s | 6.4 GB | 7.2 GB |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
+| Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
 | FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 124.1 s | 9.3 GB | 23.5 GB |
 | FLUX.2 Klein 9B Q4_K_M | 4 | **69.8 s** | 79% | 190.2 s | 9.1 GB | 9.2 GB |
 | Qwen-Image 2.1 Turbo Q5_K_M | 8 | **86.0 s** | 87% | 237.1 s | 8.4 GB | 8.3 GB |

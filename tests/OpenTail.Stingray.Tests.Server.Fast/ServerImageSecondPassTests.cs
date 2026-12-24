@@ -33,9 +33,11 @@ public sealed class ServerImageSecondPassTests : IDisposable
     [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 512, 512, false)]
     [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 1536, 1536, false)]
     [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 1024, 960, true)]
+    [InlineData("juggernautXL_Lightning.safetensors", 1024, 1024, true)]
+    [InlineData("juggernautXL_Lightning.safetensors", 512, 512, false)]
     [InlineData("sd_xl_base_1.0.safetensors", 1024, 1024, false)]
     [InlineData("flux1-schnell-Q4_K_S.gguf", 1024, 1024, false)]
-    public void SdxlTurbo_MakesLargePicturesInTwoPasses(string file, int width, int height, bool twice)
+    public void FastSdxl_MakesLargePicturesInTwoPasses(string file, int width, int height, bool twice)
     {
         using var generator = new ServerImageGenerator(ModelFile(file));
 

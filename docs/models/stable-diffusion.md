@@ -30,6 +30,7 @@ The Stable Diffusion lineage spans three major architectural generations, all na
 * **Dual Text Encoders:** Combines CLIP ViT-L with OpenCLIP ViT-bigG, concatenating pooled text embeddings and cross-attention tokens.
 * **Two passes:** a picture from words up to 512×512 is drawn again, lightly, at twice the size, which puts small faces right (`SecondPass`; `--second-pass 1` leaves it out, and in C# it is a parameter of `Generate`, off unless given).
 * **Performance:** SDXL-Turbo, 4 steps, same PC: 1024×1024 in two passes GPU 36.0 to 36.9 s, CPU 79.7 s; 512×512 in one pass GPU 11.3 to 12.6 s, CPU 30.7 to 32.9 s.
+* **Lightning models** (DreamShaper XL, Juggernaut XL, RealVisXL 5.0; the file's name says "Lightning"): 5 steps, guidance 2, Euler ancestral and a second pass of one step. 1024×1024: GPU 53.4 to 53.8 s, CPU 126.8 s. Guidance 1 is hazier; the makers' DPM++ SDE takes longer and was no better.
 * **Micro-Conditioning:** Injects image dimensions, crop coordinates, and target aspect ratio as conditioning vectors into the cross-attention layers.
 
 ### Generation 3: Stable Diffusion 3 & 3.5 (MMDiT)

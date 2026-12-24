@@ -6,6 +6,8 @@
 
 - **Best quality:** [Krea-2 Turbo](#krea-2-turbo), 6 steps.
 - **Best everyday pictures and edits:** [FLUX.2 Klein 4B](#flux2-klein-4b), 4 steps.
+- **People, and groups of them, soon:** [DreamShaper XL Lightning](#sdxl-lightning-models), 1024×1024 in 54 s.
+- **Words in the picture:** FLUX.2 Klein 4B or Krea-2 Turbo. The SDXL and Stable Diffusion 1.5 models cannot be relied on to spell.
 - **Fastest:** [SDXL-Turbo](#sdxl-turbo): 1024×1024 in 36 s, or a 512×512 draft in 12 s. Its hands are its weak point.
 
 ## The models
@@ -17,14 +19,18 @@
 | [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo) | ★★★★☆ | Natural light; counts and places things correctly | 8 | 86.0 s | 237.1 s | 14.8 GB |
 | [Z-Image-Turbo](#z-image-turbo) | ★★★★☆ | Nearly the same quality as the best, with less memory | 4 | 40.2 s | 99.5 s | 6.4 GB |
 | [FLUX.3 Klein, quick model](#flux3-klein-quick-model) | ★★★★☆ | Least memory; good faces and natural hands; watercolours drawn tightly | 16 | 97.3 s | 305.1 s | 6.5 GB |
+| [DreamShaper XL Lightning](#sdxl-lightning-models) | ★★★★☆ | People and groups at 1024×1024, in two passes. Weak at writing | 5 and 1 | 53.4 to 53.8 s | 126.8 s | 6.9 GB |
+| [Juggernaut XL Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, with natural portraits and good hands. Not on the approved list | 5 and 1 | 53.7 to 53.8 s | not timed | 7.1 GB |
+| [RealVisXL 5.0 Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, like a photo, sometimes dark | 5 and 1 | 53.6 s | not timed | 6.9 GB |
 | [SDXL-Turbo](#sdxl-turbo) | ★★★☆☆ | The fastest here, at 1024×1024 in two passes; good faces, weak hands | 4 and 1 | 36.0 to 36.9 s; one pass at 512×512 11.3 to 12.6 s | 79.7 s; one pass 30.7 to 32.9 s | 6.9 GB |
 | [Stable Diffusion 3.5 Medium](#stable-diffusion-35-medium) | ★★★☆☆ | The best light; slow | 20 | 115.8 s | 178.9 s | 3.6 GB, plus 4.9 GB for the optional T5 reader |
 | [FLUX.2 Klein 9B](#flux2-klein-9b) | ★★★☆☆ | Good pictures; weaker at counting (two bottles when asked for three) | 4 | 69.8 s | 190.2 s | 11.0 GB |
 | [FLUX.1-schnell](#flux1-schnell) | ★★★☆☆ | An earlier fast FLUX model. Not on the approved list | 4 | 65.2 s | 124.1 s | 12.3 GB |
 | [SDXL base 1.0](#sdxl-base-10) | ★★☆☆☆ | Slow, and superseded by the models above | 20 | not timed yet | not timed yet | 6.9 GB |
+| [Realistic Vision 5.1](#realistic-vision-51) | ★★☆☆☆ | Photos with little memory; the better Stable Diffusion 1.5 | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s | 2.5 GB |
 | [Stable Diffusion 1.5](#stable-diffusion-15) | ★☆☆☆☆ | The simplest first test. Kept, but not very good | 20 | 55.9 s | 136.3 s | 4.3 GB |
 
-Times are whole runs with loading for one 512×512 picture at the steps shown, measured on 2026-12-24 with the files already in memory. The GPU is the integrated graphics of a Ryzen 7 5700G; a separate graphics card has not been tried. [All times and memory](../diffusion-samples/README.md#time-and-memory).
+Times are whole runs with loading for one picture at the steps shown, 512×512 where the table gives no other size, measured on 2026-12-24 with the files already in memory. The GPU is the integrated graphics of a Ryzen 7 5700G; a separate graphics card has not been tried. [All times and memory](../diffusion-samples/README.md#time-and-memory).
 
 The stars follow the project owner's picks and the pictures in the [comparison](../diffusion-samples/README.md), judged by eye. They are not a benchmark.
 
@@ -211,6 +217,38 @@ stingray image -m models/sd_xl_turbo_1.0_fp16.safetensors -p "a red fox in snow"
 
 The picture is drawn at 512×512 and again, lightly, at 1024×1024, which puts small faces right. `--second-pass 1` stops after the first, for a quick draft.
 
+## SDXL Lightning models
+
+Three community models on the SDXL network, made to draw in about five steps. They take the same time and the same commands; only the look differs.
+
+| Model | Stars | Look | Maker's page |
+|---|---|---|---|
+| **DreamShaper XL Lightning** | ★★★★☆ | The one to take, and the only one of the three on the approved list. Faces and groups come out right the most often | [Lykon/dreamshaper-xl-lightning](https://huggingface.co/Lykon/dreamshaper-xl-lightning) |
+| **Juggernaut XL Lightning** | ★★★☆☆ | Natural portraits and the best hands of the three; faces at the back are soft | [RunDiffusion/Juggernaut-XL-Lightning](https://huggingface.co/RunDiffusion/Juggernaut-XL-Lightning) |
+| **RealVisXL 5.0 Lightning** | ★★★☆☆ | Like a photo, sometimes dark | [SG161222/RealVisXL_V5.0_Lightning](https://huggingface.co/SG161222/RealVisXL_V5.0_Lightning) |
+
+Writing is their weak point: of three signs that should say OPEN, none was right. Notes: [Stable Diffusion](../models/stable-diffusion.md).
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `sdxl-lightning/DreamShaperXL_Lightning.safetensors` | The picture maker, both text encoders and the VAE, in one file | 6.9 GB | [Lykon/dreamshaper-xl-lightning](https://huggingface.co/Lykon/dreamshaper-xl-lightning/resolve/main/DreamShaperXL_Lightning.safetensors) |
+| `sdxl-lightning/Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors` | The same, for Juggernaut | 7.1 GB | [RunDiffusion/Juggernaut-XL-Lightning](https://huggingface.co/RunDiffusion/Juggernaut-XL-Lightning/resolve/main/Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors) |
+| `sdxl-lightning/RealVisXL_V5.0_Lightning_fp16.safetensors` | The same, for RealVisXL | 6.9 GB | [SG161222/RealVisXL_V5.0_Lightning](https://huggingface.co/SG161222/RealVisXL_V5.0_Lightning/resolve/main/RealVisXL_V5.0_Lightning_fp16.safetensors) |
+| `clip_tokenizer.json` (in `models/`). The same file for every SDXL and Stable Diffusion model | Tokenizer for CLIP | 2.2 MB | [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/tokenizer.json) |
+
+```
+models/
+  clip_tokenizer.json
+  sdxl-lightning/
+    DreamShaperXL_Lightning.safetensors
+```
+
+```
+stingray image -m models/sdxl-lightning/DreamShaperXL_Lightning.safetensors -p "six friends laughing around a dinner table" -o out.png
+```
+
+Leave the steps, guidance and size out: a file with "Lightning" in its name gets 5 steps, guidance 2 and a light second pass, and the picture is 1024×1024.
+
 ## Stable Diffusion 3.5 Medium
 
 **Stars:** ★★★☆☆. It has the best light on this list, but it is slow at 20 steps. The fingers of its test picture ran together a little. Maker's page: [stabilityai/stable-diffusion-3.5-medium](https://huggingface.co/stabilityai/stable-diffusion-3.5-medium) (gated). The GGUF file comes from city96. Notes: [Stable Diffusion](../models/stable-diffusion.md).
@@ -317,6 +355,29 @@ models/
 
 ```
 stingray image -m models/v1-5-pruned-emaonly.safetensors -p "a red fox in snow" -W 512 -H 512 --steps 20 -o out.png
+```
+
+## Realistic Vision 5.1
+
+**Stars:** ★★☆☆☆. Stable Diffusion 1.5 trained further for photos. Clearly better than the original in the same time and little memory (4.3 GB), with good portraits; small faces, teeth, fingers and
+writing still go wrong. Maker's page: [SG161222/Realistic_Vision_V5.1_noVAE](https://huggingface.co/SG161222/Realistic_Vision_V5.1_noVAE). Notes: [Stable Diffusion](../models/stable-diffusion.md).
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `realistic-vision/Realistic_Vision_V5.1_fp16-no-ema.safetensors` | The picture maker and its text encoder | 2.1 GB | [SG161222/Realistic_Vision_V5.1_noVAE](https://huggingface.co/SG161222/Realistic_Vision_V5.1_noVAE/resolve/main/Realistic_Vision_V5.1_fp16-no-ema.safetensors) |
+| `realistic-vision/vae-ft-mse-840000-ema-pruned.safetensors` | The VAE its maker recommends | 335 MB | [stabilityai/sd-vae-ft-mse-original](https://huggingface.co/stabilityai/sd-vae-ft-mse-original/resolve/main/vae-ft-mse-840000-ema-pruned.safetensors) |
+| `clip_tokenizer.json` (in `models/`). The same file for every SDXL and Stable Diffusion model | Tokenizer for CLIP | 2.2 MB | [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/tokenizer.json) |
+
+```
+models/
+  clip_tokenizer.json
+  realistic-vision/
+    Realistic_Vision_V5.1_fp16-no-ema.safetensors
+    vae-ft-mse-840000-ema-pruned.safetensors
+```
+
+```
+stingray image -m models/realistic-vision/Realistic_Vision_V5.1_fp16-no-ema.safetensors --vae models/realistic-vision/vae-ft-mse-840000-ema-pruned.safetensors --sampler dpm2m-karras -p "an old fisherman, harbour, morning light" -W 512 -H 512 --steps 20 -o out.png
 ```
 
 ## Extras

@@ -56,9 +56,9 @@ public sealed class SdxlCheckpointTests
         foreach (string file in new[] { "DreamShaperXL_Lightning.safetensors", "Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors", "RealVisXL_V5.0_Lightning_fp16.safetensors" })
         {
             var defaults = SdxlCheckpoint.DefaultsFor(file);
-            Assert.InRange(defaults.Steps, 4, 8);
-            Assert.InRange(defaults.Guidance, 0f, 2f);
-            Assert.Equal(TimestepSpacing.Trailing, defaults.Spacing);
+            Assert.Equal(new SdxlDefaults(5, 2f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing, SecondPassStrength: 0.2f), defaults);
+            // The pipelines' own sum: one of the five steps is left for the second pass.
+            Assert.Equal(1, defaults.Steps - (int)(defaults.Steps * (1f - defaults.SecondPassStrength)));
         }
     }
 }

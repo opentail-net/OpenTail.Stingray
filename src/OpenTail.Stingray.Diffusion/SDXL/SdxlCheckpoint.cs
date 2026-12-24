@@ -2,8 +2,12 @@ using OpenTail.Stingray.Diffusion.StableDiffusion;
 
 namespace OpenTail.Stingray.Diffusion.SDXL;
 
-/// <summary>How to run a checkpoint when the user gives no steps, guidance or sampler. A guidance of 1 or less runs the network once a step.</summary>
-public readonly record struct SdxlDefaults(int Steps, float Guidance, DiffusionSchedulerType Sampler, TimestepSpacing Spacing);
+/// <summary>
+/// How to run a checkpoint when the user gives no steps, guidance or sampler. A guidance of 1 or less runs the network once a step.
+/// <paramref name="SecondPassStrength"/> is how much a second pass draws anew.
+/// </summary>
+public readonly record struct SdxlDefaults(int Steps, float Guidance, DiffusionSchedulerType Sampler, TimestepSpacing Spacing,
+    float SecondPassStrength = SecondPass.DefaultStrength);
 
 /// <summary>Tells SDXL checkpoints from others, and what each kind of them wants. The command line and the server both ask here.</summary>
 public static class SdxlCheckpoint
@@ -31,8 +35,10 @@ public static class SdxlCheckpoint
         // painted look in so few steps (compared on SDXL-Turbo, 2026-12-22).
         if (name.Contains("turbo", StringComparison.Ordinal) || name.Contains("lcm", StringComparison.Ordinal))
             return new(4, 0f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing);
-        if (name.Contains("lightning", StringComparison.Ordinal))
-            return new(5, 1f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing);
+        // Guidance 2, as their makers say: at 1 the pictures are soft and hazy. A fifth of five steps is one step, half the time of the two that a quarter takes, and
+        // as good by eye; the makers' DPM++ SDE takes longer and is no better (DreamShaper, Juggernaut and RealVisXL on four prompts, 2026-12-24).
+        if (IsLightning(name))
+            return new(5, 2f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing, SecondPassStrength: 0.2f);
         return new(20, 7.5f, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace);
     }
 
@@ -40,11 +46,17 @@ public static class SdxlCheckpoint
     /// The second pass of a picture drawn from words when nothing is said about one: twice the size, where that gives at most 1024 x 1024 pixels, the size SDXL was
     /// made for (owner, 2026-12-24). A picture that is larger to begin with is drawn once: its faces have more pixels, and 2048 x 2048 would take minutes.
     /// </summary>
-    public static SecondPass? DefaultSecondPass(int width, int height) => 4L * width * height <= 1024L * 1024 ? new SecondPass(2f) : null;
+    public static SecondPass? DefaultSecondPass(string path, int width, int height) =>
+        4L * width * height <= 1024L * 1024 ? new SecondPass(2f, DefaultsFor(path).SecondPassStrength) : null;
 
-    /// <summary>Whether this is Stability's SDXL-Turbo, which was trained at 512 x 512; the other SDXL checkpoints were trained at 1024 x 1024.</summary>
-    public static bool IsSdxlTurbo(string path) => NameOf(path) is var name && (name.Contains("sd_xl_turbo", StringComparison.Ordinal)
+    /// <summary>
+    /// Whether 1024 x 1024 comes out sooner, and no worse, from 512 x 512 and a second pass than at once: Stability's SDXL-Turbo, which was trained at 512 x 512, and the
+    /// Lightning models, which hold their composition there.
+    /// </summary>
+    public static bool PrefersTwoPasses(string path) => NameOf(path) is var name && (IsLightning(name) || name.Contains("sd_xl_turbo", StringComparison.Ordinal)
         || name.Contains("sdxl-turbo", StringComparison.Ordinal) || name.Contains("sdxl_turbo", StringComparison.Ordinal));
+
+    private static bool IsLightning(string name) => name.Contains("lightning", StringComparison.Ordinal);
 
     private static string NameOf(string path) => Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
 

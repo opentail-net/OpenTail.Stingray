@@ -27,6 +27,8 @@ the command to run it. The pictures they draw from the same prompts are in the [
 |---|---|
 | The best picture | **Krea-2 Turbo** |
 | A good picture soon, or to change a picture with words | **FLUX.2 Klein 4B** |
+| People and groups, 1024x1024 in 54 seconds | **DreamShaper XL Lightning** |
+| Words in the picture, such as a sign | **FLUX.2 Klein 4B** or **Krea-2 Turbo**; SDXL models misspell |
 | Any picture at once | **SDXL-Turbo** with `--second-pass 1`: 512x512 in 12 seconds, with warped small faces |
 | Short video | **Wan 2.1 / 2.2**, `--video-frames N` |
 
@@ -50,7 +52,7 @@ again, lightly, at a larger size, and the faces come out right. It does little f
   Larger pictures, changed pictures (`-i`) and those for the upscaler are drawn once.
 - `--second-pass 1` leaves it out: SDXL-Turbo then takes 11 to 13 s in place of 36 (integrated graphics).
 - `--second-pass 1.5` gives 768x768 in 24 s.
-- `--second-pass-strength` says how much is drawn anew: at the usual 0.25 the scene stays as it was, from about 0.5 things move.
+- `--second-pass-strength` says how much is drawn anew: at the usual 0.25 (0.2 for Lightning models) the scene stays as it was, from about 0.5 things move.
 - Stable Diffusion 1.5 takes it too, but only when asked: it gains less, and a whole run takes minutes.
 
 `stingray image --help` also lists `--mask` and `--control-net`. They are not connected to the models yet and have no effect. From C#,
@@ -79,6 +81,6 @@ To integrate text-to-image generation directly into a .NET application, see the 
 Set `STINGRAY_IMAGE_MODEL` to a checkpoint (FLUX.2 Klein 4B, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1) and the server draws pictures with
 `POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way) or FLUX.2 Klein 4B (the prompt is an instruction, such as "make it night"; `strength` has no effect). Without that setting both routes
 answer `501`. The picture always has the `size` you ask for (1024x1024 if you say nothing); SDXL-Turbo
-draws one of about that size in two passes, starting at half of it. With an SDXL checkpoint the first route also takes `"second_pass": 2`, which doubles `size` (up to a side of 1536),
+and the Lightning models draw one of about that size in two passes, starting at half of it. With an SDXL checkpoint the first route also takes `"second_pass": 2`, which doubles `size` (up to a side of 1536),
 `"second_pass": 1` for one pass, and `"second_pass_strength"`. In the chat, a picture up to 512x512 comes out at twice that size, as on the command line.
 Pictures are drawn on the graphics card when it has room for the checkpoint and the chat model runs on the CPU; `STINGRAY_IMAGE_BACKEND=cpu` or `vulkan` decides it by hand. There is no `/v1/images/variations` route. Which model suits what: [Qwen4 guide](../models/qwen4.md).

@@ -73,7 +73,7 @@ The main README gets the best single picture and a link, nothing more.
 
 ## OpenTail Approved (owner, 2026-12-23)
 
-**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and FLUX.1 Dev, RealVisXL 5.0 and the full, non-Turbo Qwen-Image 2.1 (owner, 2026-12-24). Z-Image-Turbo is no longer offered in Bullshark's Local Studio (owner, 2026-12-24: "I don't think we want Z-Image, particularly"). They stay supported; nothing is deleted without the owner's yes.
+**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo; since 2026-12-24 FLUX.3 Klein and DreamShaper XL Lightning** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and FLUX.1 Dev, RealVisXL 5.0 and the full, non-Turbo Qwen-Image 2.1 (owner, 2026-12-24). Z-Image-Turbo is no longer offered in Bullshark's Local Studio (owner, 2026-12-24: "I don't think we want Z-Image, particularly"). They stay supported; nothing is deleted without the owner's yes.
 FLUX.1-dev can still join. What follows from it:
 
 - [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure"): both done the same day (T1a to T2a; step 1 above).** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
@@ -470,7 +470,7 @@ What counts, written down before the first picture: **the era** (flat painted co
 - [ ] T2f. `stingray image` takes `--mask` and `--control-net` and does nothing with them (found 2026-12-24). SD 1.5's pipeline has ControlNet; no picture pipeline has masks. Connect them, or refuse them with a message. The guides say so since the same day.
 - [ ] Q1. Better pictures from the models off the list (owner, 2026-12-24):
   - [x] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base stays at 7.5 until the owner says so.
-  - [ ] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's
+  - [x] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's
     recommended converter (`vae-ft-mse-840000`, 0.33 GB), which needs `--vae` for SD 1.5. V6.0 is out: 25 and more steps of a sampler that runs the network twice a step. Against SD 1.5 on the same prompts, with times.
   - [x] Q1c. A second pass for faces and hands: draw at 512, enlarge, redraw lightly at 768 or 1024. First by hand with SDXL-Turbo and SD 1.5; an option only if the pictures are better.
     **Tried by hand on 2026-12-24** (512x512 first, seed 42; five friends at dinner and a pianist's hands; one picture each, judged by eye, not yet by the owner):
@@ -497,8 +497,11 @@ What counts, written down before the first picture: **the era** (flat painted co
   | RealVisXL 5.0 Lightning | faces off | 50.0 s, very good in front, soft at the back | 59.1 s, dim, people small |
   | Juggernaut Lightning | faces off | dark and soft (not timed: the PC was busy) | the most natural faces, six people for eight (not timed) |
 
-  - [ ] L1a. The makers' settings (guidance 1.5 to 2, DPM++ SDE), which cost twice the network runs, against these; the fisherman, hands and friends prompts.
-  - [ ] L1b. Defaults, GPU and CPU times, stars, the guide's rows; the owner's choice for the approved list.
+  - [x] L1a. The makers' settings, all in two passes: guidance 2 clears the haze and gives colour (70.5 to 71.4 s); DPM++ SDE Karras at guidance 1 takes 61.1 to 61.5 s and is no better, with one smeared
+    face for RealVisXL. **Guidance 2 with a second pass of one step (strength 0.2): 53.4 to 53.8 s, as good by eye.** That is the default for every Lightning model (owner: "yes", 2026-12-24).
+  - [x] L1b. Defaults (`SdxlCheckpoint`), times (GPU 53.4 to 53.8 s, CPU 126.8 s), stars and the guide's rows. DreamShaper is the one the guide recommends. No Lightning model spells: "OPEN 3X", "CFEN",
+    "OPEN BOO"; the owner noticed it too ("writing did not work though"). FLUX.2 Klein 4B spelled the same sign right in 38 s.
+  - [x] L1c. The owner's choice for the approved list, 2026-12-24: "DreamShaper admitted on that basis, and can be added to Bullshark". Juggernaut, RealVisXL Lightning and Realistic Vision stay supported, off the list.
 - [ ] E1. (Approved by the owner, 2026-12-24: "I like that idea".) Changing a picture with Qwen-Image 2.1 Turbo: the makers' model does it with the same file in 8 steps and up to 10 reference pictures; our pipeline only draws from text. Needs the picture as tokens beside the new one, an encoder for the 2.1
   converter, and the eye of the prompt reader (Qwen3-VL 8B's projector file). Then the same edits side by side with FLUX.2 Klein 4B. An edit must not start from the noise its picture was drawn with, or the model may redraw the old picture instead of following the words (TensorSharp's `docs/models/qwenimage21.md`, which draws an edit's noise by a hash of the picture). The separate Qwen-Image-Edit 2511 (20B, 12.5 GB and more at Q4, of the older generation) is not proposed.
   What the network expects, read in TensorSharp's port (`TensorSharp.Models/Models/QwenImage/QwenImage21Conditioner.cs` and `QwenImage21DiT.cs`; check against the makers' own code before building):

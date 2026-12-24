@@ -135,16 +135,19 @@ public sealed class ServerImageGenerator : IDisposable
     }
 
     /// <summary>
-    /// How to draw a picture of <paramref name="width"/> x <paramref name="height"/> when nothing is said about a second pass. SDXL-Turbo was trained at 512 x 512, so for
-    /// four times the pixels it draws at half the size and makes up the rest in a second pass; the picture has the size that was asked for. All others are drawn once.
+    /// How to draw a picture of <paramref name="width"/> x <paramref name="height"/> when nothing is said about a second pass. SDXL-Turbo and the
+    /// Lightning models draw about 1024 x 1024 at half the size and make up the rest in a second pass; the picture has the size that was asked for. All others are drawn once.
     /// </summary>
     internal (int Width, int Height, SecondPass? SecondPass) UsualPasses(int width, int height) =>
-        FamilyOf(_modelPath) == Family.Sdxl && SdxlCheckpoint.IsSdxlTurbo(_modelPath!) && width % 64 == 0 && height % 64 == 0
+        FamilyOf(_modelPath) == Family.Sdxl && SdxlCheckpoint.PrefersTwoPasses(_modelPath!) && width % 64 == 0 && height % 64 == 0
             && (long)width * height is > 768L * 768 and <= 1024L * 1024
-            ? (width / 2, height / 2, new SecondPass(2f)) : (width, height, null);
+            ? (width / 2, height / 2, SdxlCheckpoint.DefaultSecondPass(_modelPath!, width / 2, height / 2)) : (width, height, null);
 
     /// <summary>The second pass of a picture from the chat, whose size only says how large to begin: as with <c>stingray image</c>.</summary>
-    internal SecondPass? UsualSecondPass(int width, int height) => FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultSecondPass(width, height) : null;
+    internal SecondPass? UsualSecondPass(int width, int height) => FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultSecondPass(_modelPath!, width, height) : null;
+
+    /// <summary>How much a second pass draws anew when only its factor is given.</summary>
+    internal float UsualStrength => FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultsFor(_modelPath!).SecondPassStrength : SecondPass.DefaultStrength;
 
     /// <summary>One PNG per seed. <paramref name="steps"/> and <paramref name="guidance"/> below zero take the model's defaults.</summary>
     public async Task<List<byte[]>> GenerateAsync(string prompt, string? negativePrompt, int width, int height, int count,

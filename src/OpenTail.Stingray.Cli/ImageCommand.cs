@@ -80,7 +80,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         }
 
         string? problem = s.SecondPass is not null && !DrawsTwice(modelPath) ? $"--second-pass works with Stable Diffusion 1.5 and SDXL, not with {Path.GetFileName(modelPath)}."
-            : (s.SecondPass ?? new Diffusion.SecondPass(2f, s.SecondPassStrength)).Problem;
+            : (s.SecondPass ?? new Diffusion.SecondPass(2f, s.SecondPassStrength ?? Diffusion.SecondPass.DefaultStrength)).Problem;
         if (problem is not null)
         {
             AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(problem)}");

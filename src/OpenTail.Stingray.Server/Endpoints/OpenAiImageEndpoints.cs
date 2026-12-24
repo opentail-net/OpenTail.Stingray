@@ -57,7 +57,7 @@ public static class OpenAiImageEndpoints
         [JsonPropertyName("guidance_scale")]
         public float? GuidanceScale { get; set; }
 
-        /// <summary>Draw the picture again, lightly, this many times larger on each side (<see cref="Diffusion.SecondPass"/>). 1 is one pass; without it SDXL-Turbo draws a picture of about 1024 x 1024 in two, and every other picture is drawn once.</summary>
+        /// <summary>Draw the picture again, lightly, this many times larger on each side (<see cref="Diffusion.SecondPass"/>). 1 is one pass; without it SDXL-Turbo and the Lightning models draw a picture of about 1024 x 1024 in two, and every other picture is drawn once.</summary>
         [JsonPropertyName("second_pass")]
         public float? SecondPass { get; set; }
 
@@ -140,7 +140,7 @@ public static class OpenAiImageEndpoints
 
             Diffusion.SecondPass? secondPass = null;
             if (req.SecondPass is null) (width, height, secondPass) = generator.UsualPasses(width, height);
-            else if (req.SecondPass is { } factor and not 1f) secondPass = new Diffusion.SecondPass(factor);
+            else if (req.SecondPass is { } factor and not 1f) secondPass = new Diffusion.SecondPass(factor, generator.UsualStrength);
             if (secondPass is not null && req.SecondPassStrength is { } anew) secondPass = secondPass with { Strength = anew };
             if (secondPass is not null && generator.RefusesSecondPass(secondPass, width, height) is { } refusal)
             {

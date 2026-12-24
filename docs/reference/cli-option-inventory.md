@@ -221,7 +221,7 @@ hoc at each read site rather than in one place.
 | `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm |
 | `--sd-cli` | expert | Path to sd-cli executable used when --use-sdcpp is set (overrides STINGRAY_SDCPP env var) |
 | `--second-pass <FACTOR>` |  | Draw the finished picture again, lightly, this many times larger on each side (above 1, up to 4; 1 = off): repairs small faces. SDXL and Stable Diffusion 1.5. Default: 2 for SDXL pictures from words up to 512x512, which come out at 1024x1024; otherwise off |
-| `--second-pass-strength` |  | How much the second pass draws anew (above 0, up to 1, default: 0.25). From about 0.5 the scene changes too |
+| `--second-pass-strength` |  | How much the second pass draws anew (above 0, up to 1; default: 0.25, SDXL Lightning models 0.2). From about 0.5 the scene changes too |
 | `--seed` | stable | RNG seed (-1 = random, default: -1) |
 | `--steps` | stable | Denoising steps (default: 4 for Z-Image-Turbo, 4 for FLUX schnell, 20 for dev) |
 | `--strength` |  | Strength for img2img generation (0.0 to 1.0, default: 0.75). Higher values add more variation from the initial image. |

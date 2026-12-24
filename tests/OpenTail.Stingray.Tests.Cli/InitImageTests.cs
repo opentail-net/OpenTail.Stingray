@@ -73,10 +73,18 @@ public sealed class InitImageTests : IDisposable
     {
         var settings = new ImageCommand.Settings { SecondPassFactor = asked, InitImagePath = fromPicture ? "start.png" : null, UpscalerPath = upscaler ? "esrgan.pth" : null };
 
-        var second = settings.SecondPassForSdxl(width, height);
+        var second = settings.SecondPassForSdxl("sd_xl_turbo_1.0_fp16.safetensors", width, height);
 
         Assert.Equal(expected, second is null ? null : FormattableString.Invariant($"{second.SizeFor(width, height).Width}x{second.SizeFor(width, height).Height} at {second.Strength}"));
     }
+
+    [Theory]
+    [InlineData(null, null, 0.2f)]
+    [InlineData(1.5f, null, 0.2f)]
+    [InlineData(null, 0.4f, 0.4f)]
+    [InlineData(1.5f, 0.4f, 0.4f)]
+    public void Lightning_HasItsOwnStrength_UnlessOneIsGiven(float? factor, float? strength, float expected) =>
+        Assert.Equal(expected, new ImageCommand.Settings { SecondPassFactor = factor, SecondPassStrength = strength }.SecondPassForSdxl("DreamShaperXL_Lightning.safetensors", 512, 512)?.Strength);
 
     [Fact]
     public void NoOption_IsNoPicture()

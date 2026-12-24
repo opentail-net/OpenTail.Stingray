@@ -172,7 +172,7 @@ public sealed partial class ImageCommand
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
-        var secondPass = s.SecondPassForSdxl(width, height);
+        var secondPass = s.SecondPassForSdxl(modelPath, width, height);
 
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 
