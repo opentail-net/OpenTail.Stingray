@@ -25,18 +25,32 @@ public sealed partial class ImageCommand
         string? encoder = s.QwenEncoderPath ?? s.TextEncoderPath ?? BesideModel(modelPath, encoderName), vae = s.VaePath ?? BesideModel(modelPath, vaeName);
         if (!RequireFile(encoder, "--qwen-encoder", encoderName) || !RequireFile(vae, "--vae", vaeName))
             return 1;
+        if (!string.IsNullOrWhiteSpace(s.TurboPath) && !File.Exists(s.TurboPath))
+        {
+            AnsiConsole.ErrorLine($"[red]Error:[/] --turbo file not found: {Markup.Escape(s.TurboPath)}");
+            return 1;
+        }
 
         try
         {
             bool quick = Flux3KleinPipeline.IsQuickModel(modelPath);
-            int steps = s.Steps > 0 ? s.Steps : quick ? Flux3KleinPipeline.QuickSteps : Flux3KleinPipeline.SlowSteps;
-            float guidance = quick ? -1f : s.CfgScale >= 0 ? s.CfgScale : Flux3KleinPipeline.SlowGuidance;
-            if (quick && (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt)))
-                AnsiConsole.MarkupLine("[yellow]Note:[/] The quick model runs without guidance; --cfg-scale and --negative-prompt are not used.");
-            if (!quick && guidance <= 1 && !string.IsNullOrWhiteSpace(s.NegativePrompt))
+            bool turbo = !string.IsNullOrWhiteSpace(s.TurboPath);
+            int steps = s.Steps > 0 ? s.Steps : turbo ? 8 : quick ? Flux3KleinPipeline.QuickSteps : Flux3KleinPipeline.SlowSteps;
+            if (turbo && Flux3KleinPipeline.TurboError(quick, steps) is { } turboError)
+            {
+                AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(turboError)}");
+                return 1;
+            }
+            // The quick model and the turbo add-on both run without guidance.
+            float guidance = quick || turbo ? -1f : s.CfgScale >= 0 ? s.CfgScale : Flux3KleinPipeline.SlowGuidance;
+            if ((quick || turbo) && (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt)))
+                AnsiConsole.MarkupLine($"[yellow]Note:[/] {(turbo ? "The turbo add-on" : "The quick model")} runs without guidance; --cfg-scale and --negative-prompt are not used.");
+            if (!quick && !turbo && guidance <= 1 && !string.IsNullOrWhiteSpace(s.NegativePrompt))
                 AnsiConsole.MarkupLine("[yellow]Note:[/] --negative-prompt is only used with a --cfg-scale above 1.");
 
-            AnsiConsole.MarkupLine($"[bold]FLUX.3 Klein {(quick ? "quick" : "slow")} (transformer + Qwen3-VL 4B + FLUX.2 decoder)[/]");
+            string kind = turbo ? "slow model with the turbo add-on" : quick ? "quick" : "slow";
+            AnsiConsole.MarkupLine($"[bold]FLUX.3 Klein {kind} (transformer + Qwen3-VL 4B + FLUX.2 decoder)[/]");
+            if (turbo) AnsiConsole.MarkupLine($"[dim]Turbo:[/]    {Markup.Escape(Path.GetFileName(s.TurboPath!))}");
             AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
             string guidanceText = !quick && guidance > 1 ? $"  guidance={guidance:0.0#}" : "";
             AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}{guidanceText}  seed={s.Seed}");
@@ -46,7 +60,7 @@ public sealed partial class ImageCommand
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
             using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
-            using var pipeline = Flux3KleinPipeline.Load(modelPath, encoder!, vae!, gpu);
+            using var pipeline = Flux3KleinPipeline.Load(modelPath, encoder!, vae!, gpu, turboPath: s.TurboPath);
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
                 .SpinnerStyle(Style.Parse("blue"))

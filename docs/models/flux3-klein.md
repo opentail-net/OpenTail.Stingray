@@ -14,7 +14,8 @@ On small made-up weights the transformer and the text states agree with numbers 
 | **Model Formats** | GGUF with the original tensor names (`flux-3-image-klein-Q4_K_M.gguf`, `flux-3-image-klein-base-Q4_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Flux3Klein.Flux3KleinPipeline` |
 | **Steps, quick model** | 16 Euler steps unless `--steps` says otherwise, no guidance; each step is also told the next noise level |
-| **Steps, slow model (`base`)** | 50 Euler steps, guidance 4, a negative prompt. Written, not drawn with yet |
+| **Steps, slow model (`base`)** | 50 Euler steps, guidance 4, a negative prompt. One picture so far, 256x256 with 25 steps: 115.6 s, right by eye |
+| **Steps, slow model with the turbo add-on** | 8 (or 4) steps, no guidance (`--turbo`) |
 | **Backends** | The transformer's blocks on a graphics device through Vulkan where there is one (`--backend cpu` turns that off), the rest on the processor |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of eight of its layers |
 | **Status** | The quick model draws well by eye on the real weights |
@@ -37,6 +38,7 @@ On small made-up weights the transformer and the text states agree with numbers 
 |---|---|---|
 | **Transformer, quick** | `flux-3-image-klein-Q4_K_M.gguf` | `unsloth/flux-3-image-klein-GGUF` (third party) |
 | **Transformer, slow** | `flux-3-image-klein-base-Q4_K_M.gguf` | `unsloth/flux-3-image-klein-base-GGUF` (third party) |
+| **Turbo add-on for the slow one** | `Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors` | `NoiseToNova/Flux-3-Klein-turbo-pdd-4_8-steps` (third party) |
 | **Text encoder** | `Qwen3-VL-4B-Instruct-Q4_K_M.gguf` | `unsloth/Qwen3-VL-4B-Instruct-GGUF` |
 | **Decoder** | `flux2-vae.safetensors` | the one used for FLUX.2 |
 
@@ -53,6 +55,16 @@ stingray image -m models/flux3-klein/flux-3-image-klein-Q4_K_M.gguf -p "a red fo
 * Width and height must divide by 16.
 * The tensors, not the file's name, tell the quick model from the slow one.
 * The makers advise long, detailed prompts, which their own prompt writer makes from short ones; it is not built in here.
+
+### The turbo add-on
+
+```bash
+stingray image -m models/flux3-klein/flux-3-image-klein-base-Q4_K_M.gguf --turbo models/flux3-klein/Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors -p "a red fox in snow" -W 512 -H 512 --seed 1 -o out.png
+```
+
+* 8 steps, or 4 with `--steps 4`; it was made for these two only, and for the slow model only.
+* The add-on is a small correction beside each of the model's matrices, plus a last layer of its own for every step. The model's weights stay packed as they are.
+* Its author says that small and distant faces are weak, as in the slow model itself.
 
 Not built: changing a picture (`-i`), pictures to follow from the command line, box control, the server.
 

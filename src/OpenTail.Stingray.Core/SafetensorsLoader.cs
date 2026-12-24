@@ -154,6 +154,29 @@ public sealed class SafetensorsLoader : IWeightLoader
         return new SafetensorsLoader([shard], tensors);
     }
 
+    /// <summary>The text entries of a file's <c>__metadata__</c> header; empty when there are none. Reads the header only.</summary>
+    public static IReadOnlyDictionary<string, string> ReadMetadata(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536, useAsync: false);
+        if (file.Length < sizeof(ulong))
+            throw new InvalidDataException($"Safetensors file '{path}' is shorter than its header length field.");
+        Span<byte> hdrLenBuf = stackalloc byte[sizeof(ulong)];
+        file.ReadExactly(hdrLenBuf);
+        ulong hdrLen = BinaryPrimitives.ReadUInt64LittleEndian(hdrLenBuf);
+        if (hdrLen > MaxHeaderBytes || hdrLen > (ulong)(file.Length - sizeof(ulong)))
+            throw new InvalidDataException($"Safetensors header length {hdrLen} is invalid for '{path}'.");
+        var hdrBytes = new byte[(int)hdrLen];
+        file.ReadExactly(hdrBytes);
+
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var doc = JsonDocument.Parse(hdrBytes);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object
+            && doc.RootElement.TryGetProperty("__metadata__", out var meta) && meta.ValueKind == JsonValueKind.Object)
+            foreach (var prop in meta.EnumerateObject())
+                if (prop.Value.ValueKind == JsonValueKind.String) result[prop.Name] = prop.Value.GetString()!;
+        return result;
+    }
+
     /// <summary>
     /// Load a multi-shard model directory.
     /// Reads model.safetensors.index.json if present; otherwise merges all model*.safetensors files.

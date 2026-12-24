@@ -169,5 +169,9 @@ public sealed partial class ImageCommand
         [CommandOption("--text-encoder")]
         [Description("Path to the LLM-style text encoder GGUF (FLUX.2: Mistral-Small; also used by sd-cli mode)")]
         public string? TextEncoderPath { get; init; }
+
+        [CommandOption("--turbo")]
+        [Description("FLUX.3 Klein turbo add-on (Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors): 8 or 4 steps; FLUX.3 Klein's slow model only")]
+        public string? TurboPath { get; init; }
     }
 }

@@ -26,13 +26,20 @@ public sealed class Flux3KleinModel : IDisposable
     private readonly QuantizedWeightCache _linear;
     private readonly IWeightLoader _weights;
     private readonly IComputeBackend? _device;
+    private readonly Flux3KleinTurbo? _turbo;
+
+    /// <summary>The turbo add-on's pairs, read once for the processor (the device reads its own copies).</summary>
+    private readonly Dictionary<string, (float[] A, float[] B)> _pairs = new(StringComparer.Ordinal);
     private Flux3KleinGpuBlocks? _gpuBlocks;
 
     /// <param name="device">Runs the blocks of every step there when their weights fit.</param>
-    public Flux3KleinModel(IWeightLoader weights, Flux3KleinParams? parameters = null, IComputeBackend? device = null)
+    /// <param name="turbo">The turbo add-on, if any. Its pairs must be the model's matrices, with the same sizes.</param>
+    public Flux3KleinModel(IWeightLoader weights, Flux3KleinParams? parameters = null, IComputeBackend? device = null, Flux3KleinTurbo? turbo = null)
     {
         _p = parameters ?? Flux3KleinParams.FromWeights(weights);
         _p.Validate();
+        turbo?.Check(TurboMatrices(_p));
+        _turbo = turbo;
         _weights = weights;
         _device = Flux3KleinGpuBlocks.FitsOn(device, weights, _p) ? device : null;
         _reader = new CachedWeightReader(weights, "");
@@ -47,6 +54,34 @@ public sealed class Flux3KleinModel : IDisposable
     internal static IEnumerable<string> BlockNames(Flux3KleinParams p) =>
         new[] { ImageStem, ImageCondStem, TextStem }.SelectMany(stem => Enumerable.Range(0, p.EarlyBlocks).Select(i => stem + i))
             .Concat(Enumerable.Range(0, p.SingleBlocks).Select(i => $"single_blocks.{i}"));
+
+    /// <summary>One block's six matrices: name, rows (out) and columns (in).</summary>
+    internal static IEnumerable<(string Name, int Rows, int Cols)> BlockMatrices(string block, Flux3KleinParams p)
+    {
+        int d = p.HiddenSize, mlp = p.MlpHidden;
+        yield return ($"{block}.q_proj.weight", d, d);
+        yield return ($"{block}.k_proj.weight", d, d);
+        yield return ($"{block}.v_proj.weight", d, d);
+        yield return ($"{block}.attn_out.weight", d, d);
+        yield return ($"{block}.mlp_in.weight", 2 * mlp, d);
+        yield return ($"{block}.mlp_out.weight", d, mlp);
+    }
+
+    /// <summary>
+    /// The matrices the turbo add-on changes: the picture's emb_in, its two modulations and its last modulation, its early blocks, and the
+    /// joint blocks (for all rows). The add-on must have a pair for each of them.
+    /// </summary>
+    internal static IEnumerable<(string Name, int Rows, int Cols)> TurboMatrices(Flux3KleinParams p)
+    {
+        yield return ("emb_in.image.weight", p.HiddenSize, p.Channels);
+        yield return ("early_stream_modulations.image.lin.weight", 3 * p.HiddenSize, p.HiddenSize);
+        yield return ("single_stream_modulations.image.lin.weight", 3 * p.HiddenSize, p.HiddenSize);
+        yield return ("final_layer.image.adaLN_modulation.1.weight", 2 * p.HiddenSize, p.HiddenSize);
+        foreach (string block in Enumerable.Range(0, p.EarlyBlocks).Select(i => ImageStem + i))
+            foreach (var matrix in BlockMatrices(block, p)) yield return matrix;
+        foreach (string block in Enumerable.Range(0, p.SingleBlocks).Select(i => $"single_blocks.{i}"))
+            foreach (var matrix in BlockMatrices(block, p)) yield return matrix;
+    }
 
     public Flux3KleinParams Params => _p;
     public bool RunsOnDevice => _device is not null;
@@ -72,7 +107,9 @@ public sealed class Flux3KleinModel : IDisposable
     /// <param name="text">The prompt as <see cref="ProjectText"/> returns it: the same at every step, and not changed here.</param>
     /// <param name="references">Pictures to follow, which are not changed.</param>
     /// <returns>Velocity [height * width, Channels] in the same layout as <paramref name="latent"/>.</returns>
-    public float[] Forward(float[] latent, int height, int width, float t, float next, float[] text, IReadOnlyList<Flux3KleinReference>? references = null)
+    /// <param name="lastLayer">Replaces <c>final_layer.image.linear</c> for this step, as the turbo add-on's fused last layer: [Channels, hidden].</param>
+    public float[] Forward(float[] latent, int height, int width, float t, float next, float[] text, IReadOnlyList<Flux3KleinReference>? references = null,
+        float[]? lastLayer = null)
     {
         int c = _p.Channels, d = _p.HiddenSize, nImg = height * width;
         if (height <= 0 || width <= 0 || latent.Length != nImg * c)
@@ -126,7 +163,7 @@ public sealed class Flux3KleinModel : IDisposable
         float[] joint;
         if (_device is not null)
         {
-            _gpuBlocks ??= new Flux3KleinGpuBlocks(_device, _weights, _p);
+            _gpuBlocks ??= new Flux3KleinGpuBlocks(_device, _weights, _p, _turbo);
             joint = _gpuBlocks.Run(modes, early, single);
         }
         else
@@ -141,6 +178,12 @@ public sealed class Flux3KleinModel : IDisposable
         var normed = joint.AsSpan(0, nImg * d).ToArray();
         DiffusionOps.LayerNormNoAffine(normed, d, _p.Eps);
         var modulated = DiffusionOps.ModulateRows(normed, nImg, d, final.AsSpan(0, d), final.AsSpan(d, d));
+        if (lastLayer is not null)
+        {
+            if (lastLayer.Length != c * d)
+                throw new ArgumentException($"The last layer has {lastLayer.Length} values, expected {c} x {d}.", nameof(lastLayer));
+            return DiffusionOps.Linear(modulated, lastLayer, null, nImg, d, c);
+        }
         return Linear("final_layer.image.linear.weight", modulated, nImg, d, c);
     }
 
@@ -260,8 +303,16 @@ public sealed class Flux3KleinModel : IDisposable
     }
 
     // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
-    private float[] Linear(string name, float[] x, int n, int inDim, int outDim) =>
-        _linear.Linear(name, x, default, n, inDim, outDim, allowQ8: false);
+    private float[] Linear(string name, float[] x, int n, int inDim, int outDim)
+    {
+        var y = _linear.Linear(name, x, default, n, inDim, outDim, allowQ8: false);
+        if (_turbo is null || !_turbo.Contains(name)) return y;
+        if (!_pairs.TryGetValue(name, out var pair)) _pairs[name] = pair = _turbo.ReadPair(name);
+        // The packed weights stay as they are; the pair's change is added: y += B (A x).
+        var down = DiffusionOps.Linear(x, pair.A, null, n, inDim, Flux3KleinTurbo.Rank);
+        TensorPrimitives.Add(y, DiffusionOps.Linear(down, pair.B, null, n, Flux3KleinTurbo.Rank, outDim), y);
+        return y;
+    }
 
     public void Dispose()
     {

@@ -16,7 +16,7 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class Flux3FastTests
 {
     /// <summary>make_golden.py's weights(): a linear congruential generator started from the FNV-1a hash of the name; values in [-1/4, 1/4).</summary>
-    private static float[] Golden(string name, int count)
+    internal static float[] Golden(string name, int count)
     {
         uint x = 2166136261u;
         foreach (byte b in Encoding.UTF8.GetBytes(name)) x = (x ^ b) * 16777619u;
@@ -30,13 +30,13 @@ public sealed class Flux3FastTests
     }
 
     /// <summary>The golden script's "input.*" tensors: the same values times 4.</summary>
-    private static float[] Input(string name, int count) => Golden(name, count).Select(v => v * 4f).ToArray();
+    internal static float[] Input(string name, int count) => Golden(name, count).Select(v => v * 4f).ToArray();
 
     /// <summary>
     /// Tensors by name, as a mapped file serves them: matrices through <see cref="TryGetRaw"/> as pinned arrays (so the text model can read
     /// rows), vectors through <see cref="ReadF32"/>. Each tensor holds the makers' values for its name, times <paramref name="times"/> and the scale.
     /// </summary>
-    private sealed class NamedWeights(float scale = 1f) : IWeightLoader
+    internal sealed class NamedWeights(float scale = 1f) : IWeightLoader
     {
         private readonly Dictionary<string, (float[] Values, int Rows, int Cols)> _tensors = new(StringComparer.Ordinal);
 
@@ -48,6 +48,15 @@ public sealed class Flux3FastTests
             var golden = Golden(name, count);
             for (int i = 0; i < count; i++) values[i] = golden[i] * times * scale;
             _tensors[name] = (values, rows, cols);
+            return this;
+        }
+
+        /// <summary>A matrix or vector with the given values, in place of the makers' ones (not scaled).</summary>
+        public NamedWeights Put(string name, int rows, int cols, float[] values)
+        {
+            var pinned = GC.AllocateArray<float>(values.Length, pinned: true);
+            values.CopyTo(pinned, 0);
+            _tensors[name] = (pinned, rows, cols);
             return this;
         }
 
@@ -69,7 +78,7 @@ public sealed class Flux3FastTests
     }
 
     /// <summary>The transformer's tensors for these sizes, under the names make_golden.py gives them. The defaults are the golden script's.</summary>
-    private static NamedWeights Transformer(int hidden = 32, int heads = 2, int mlp = 40, int channels = 8, int text = 24, int early = 2, int single = 2,
+    internal static NamedWeights Transformer(int hidden = 32, int heads = 2, int mlp = 40, int channels = 8, int text = 24, int early = 2, int single = 2,
         bool flowMap = true, float scale = 1f)
     {
         int headDim = hidden / heads;
@@ -133,7 +142,7 @@ public sealed class Flux3FastTests
     private static float[] Floats(JsonDocument doc, string key) =>
         doc.RootElement.GetProperty(key).EnumerateArray().Select(e => (float)e.GetDouble()).ToArray();
 
-    private static float Difference(float[] expected, float[] actual)
+    internal static float Difference(float[] expected, float[] actual)
     {
         Assert.Equal(expected.Length, actual.Length);
         float worst = 0;

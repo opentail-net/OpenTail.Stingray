@@ -58,6 +58,12 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
+        if (!string.IsNullOrWhiteSpace(s.TurboPath) && !IsFlux3(modelPath))
+        {
+            AnsiConsole.ErrorLine($"[red]Error:[/] --turbo is only for FLUX.3 Klein's slow model; {Markup.Escape(Path.GetFileName(modelPath))} is not one.");
+            return 1;
+        }
+
         int deviceIndex;
         bool deviceNone;
         try { deviceIndex = GpuDevice.Resolve(s.Device, out deviceNone); }

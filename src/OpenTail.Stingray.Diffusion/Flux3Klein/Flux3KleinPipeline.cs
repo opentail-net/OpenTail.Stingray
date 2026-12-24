@@ -23,25 +23,35 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
     private const int PixelsPerToken = 16;
 
     private readonly string _transformerPath, _encoderPath, _vaePath;
+    private readonly string? _turboPath;
     private readonly IComputeBackend? _device;
 
     /// <summary>Whether the transformer has the flow map (the quick model).</summary>
     public bool IsQuick { get; }
 
-    private Flux3KleinPipeline(string transformerPath, string encoderPath, string vaePath, bool quick, IComputeBackend? device)
+    private Flux3KleinPipeline(string transformerPath, string encoderPath, string vaePath, bool quick, IComputeBackend? device, string? turboPath)
     {
-        (_transformerPath, _encoderPath, _vaePath, IsQuick, _device) = (transformerPath, encoderPath, vaePath, quick, device);
+        (_transformerPath, _encoderPath, _vaePath, IsQuick, _device, _turboPath) = (transformerPath, encoderPath, vaePath, quick, device, turboPath);
     }
 
     /// <summary>
-    /// Checks the three files and reads, from the transformer's tensor names, whether it is the quick model. The transformer must be a GGUF.
+    /// Checks the files and reads, from the transformer's tensor names, whether it is the quick model. The transformer must be a GGUF.
     /// </summary>
-    public static Flux3KleinPipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null)
+    /// <param name="turboPath">The turbo add-on, for the slow model only. Its steps are 8 unless asked, and only 8 and 4 are allowed.</param>
+    public static Flux3KleinPipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null, string? turboPath = null)
     {
-        foreach (var path in new[] { transformerPath, encoderPath, vaePath })
-            if (!File.Exists(path)) throw new FileNotFoundException($"FLUX.3 Klein: file not found: {path}", path);
-        return new Flux3KleinPipeline(transformerPath, encoderPath, vaePath, IsQuickModel(transformerPath), device);
+        foreach (var path in new[] { transformerPath, encoderPath, vaePath, turboPath })
+            if (path is not null && !File.Exists(path)) throw new FileNotFoundException($"FLUX.3 Klein: file not found: {path}", path);
+        bool quick = IsQuickModel(transformerPath);
+        if (turboPath is not null && TurboError(quick, 8) is { } error) throw new NotSupportedException(error);
+        return new Flux3KleinPipeline(transformerPath, encoderPath, vaePath, quick, device, turboPath);
     }
+
+    /// <summary>Why the turbo add-on can not run with this model and step count, or null.</summary>
+    public static string? TurboError(bool quick, int steps) =>
+        quick ? "The turbo add-on was made for the slow model; the quick model runs without it."
+        : !Flux3KleinTurbo.IsStepCount(steps) ? $"The turbo add-on runs 8 or 4 steps, not {steps}."
+        : null;
 
     /// <summary>Whether a transformer file has the flow map, which only the quick model has. Read from its tensor names, not its file name.</summary>
     public static bool IsQuickModel(string transformerPath)
@@ -90,10 +100,13 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
     {
         if (SizeError(width, height) is { } error) throw new ArgumentException(error);
         int h = height / PixelsPerToken, w = width / PixelsPerToken;
-        int count = steps > 0 ? steps : IsQuick ? QuickSteps : SlowSteps;
-        float[] levels = Levels(count);
+        // With the turbo add-on: 8 steps unless asked, one pass a step, and the add-on's own levels.
+        int count = steps > 0 ? steps : _turboPath is not null ? 8 : IsQuick ? QuickSteps : SlowSteps;
+        if (_turboPath is not null && TurboError(IsQuick, count) is { } turboError) throw new ArgumentException(turboError);
+        using var addOn = _turboPath is null ? null : Flux3KleinTurbo.Open(_turboPath);
+        float[] levels = addOn is null ? Levels(count) : addOn.Levels(count);
         float scale = guidance >= 0f ? guidance : SlowGuidance;
-        bool guided = !IsQuick && scale > 1f;
+        bool guided = addOn is null && !IsQuick && scale > 1f;
 
         status?.Invoke("Encoding the prompt");
         var texts = Flux3KleinTextConditioning.Encode(_encoderPath, guided ? new[] { prompt, negativePrompt ?? "" } : new[] { prompt });
@@ -102,7 +115,7 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
         float[] latent;
         status?.Invoke("Loading the transformer");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new Flux3KleinModel(weights, device: _device))
+        using (var model = new Flux3KleinModel(weights, device: _device, turbo: addOn))
         {
             if (texts[0].Width != model.Params.TextDim)
                 throw new InvalidOperationException($"The text encoder gives {texts[0].Width} values per row (eight layers of {texts[0].Width / 8}); this transformer reads {model.Params.TextDim}.");
@@ -117,7 +130,7 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
             for (int step = 0; step < count; step++)
             {
                 float t = levels[step], next = levels[step + 1];
-                var velocity = model.Forward(latent, h, w, t, next, context);
+                var velocity = model.Forward(latent, h, w, t, next, context, lastLayer: addOn?.LastLayer(count, step));
                 if (negative is not null) Krea2Pipeline.Guide(velocity, model.Forward(latent, h, w, t, next, negative), scale);
                 float delta = next - t;
                 for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
