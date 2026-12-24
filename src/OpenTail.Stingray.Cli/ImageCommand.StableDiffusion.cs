@@ -15,6 +15,7 @@ public sealed partial class ImageCommand
 
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
+        if (!TryLoadMask(s, width, height, out var mask) || !TryLoadControlImage(s, width, height, out float[]? controlImage)) return 1;
 
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
         AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{(gpu is null ? "CPU SIMD" : Markup.Escape(gpu.Name))}[/]");
@@ -22,13 +23,16 @@ public sealed partial class ImageCommand
         var schedulerType = ParseScheduler(s.Sampler, IsDistilled(modelPath) ? DiffusionSchedulerType.EulerAncestral : DiffusionSchedulerType.Euler);
         // SD-Turbo's own scheduler_config.json sets timestep_spacing="trailing" too (same real
         // diffusers config as SDXL-Turbo) -- reuse the existing turbo/schnell/lcm heuristic.
-        var timestepSpacing = IsDistilled(modelPath) ? TimestepSpacing.Trailing : TimestepSpacing.Linspace;
+        var timestepSpacing = IsDistilled(modelPath) || schedulerType == DiffusionSchedulerType.Lcm ? TimestepSpacing.Trailing : TimestepSpacing.Linspace;
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion 1.5[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
         AnsiConsole.MarkupLine($"[dim]Size:[/]     {DescribeSize(s.SecondPass, width, height)}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
         if (initImage is not null)
-            AnsiConsole.MarkupLine($"[dim]Init Image:[/] {Markup.Escape(s.InitImagePath!)} (strength={s.Strength:F2})");
+            AnsiConsole.MarkupLine($"[dim]Init Image:[/] {Markup.Escape(s.InitImagePath!)} (strength={s.Strength:F2}){(mask is null ? "" : ", only the white part of " + Markup.Escape(s.MaskImagePath!))}");
+        DescribeLoras(s);
+        if (controlImage is not null)
+            AnsiConsole.MarkupLine($"[dim]Follows:[/]  {(s.Canny ? "the edges of " : "")}{Markup.Escape(s.ControlImagePath!)} (ControlNet, strength={s.ControlStrength:F2})");
         if (s.UpscalerPath is not null)
             AnsiConsole.MarkupLine($"[dim]Upscaler:[/] {Markup.Escape(s.UpscalerPath)}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
@@ -41,7 +45,8 @@ public sealed partial class ImageCommand
             if (s.UpscalerPath is not null)
                 upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
 
-            using var pipeline = StableDiffusionPipeline.Load(modelPath, s.ClipTokenizerPath, gpu, s.VaePath);
+            using var pipeline = StableDiffusionPipeline.Load(modelPath, s.ClipTokenizerPath, gpu, s.VaePath, LorasOf(s));
+            using var controlNet = controlImage is null ? null : Diffusion.ControlNet.ControlNetModel.Load(s.ControlNetPath!, gpu);
 
             string target = gpu is not null ? gpu.Name : "CPU";
             AnsiConsole.Status()
@@ -64,8 +69,12 @@ public sealed partial class ImageCommand
                         upscaleBlend: s.UpscaleBlend,
                         initImageRgb: initImage,
                         strength: s.Strength,
+                        controlNet: controlNet,
+                        controlHintRgb: controlImage,
+                        controlStrength: s.ControlStrength,
                         timestepSpacing: timestepSpacing,
-                        secondPass: s.SecondPass);
+                        secondPass: s.SecondPass,
+                        mask: mask);
                 });
 
             sw.Stop();
@@ -171,7 +180,7 @@ public sealed partial class ImageCommand
 
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
-        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
+        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage) || !TryLoadMask(s, width, height, out var mask)) return 1;
         var secondPass = s.SecondPassForSdxl(modelPath, width, height);
 
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
@@ -185,6 +194,7 @@ public sealed partial class ImageCommand
             AnsiConsole.MarkupLine("[dim]Compute:[/]  [yellow]CPU SIMD[/]");
         if (s.UpscalerPath is not null)
             AnsiConsole.MarkupLine($"[dim]Upscaler:[/] {Markup.Escape(s.UpscalerPath)}");
+        DescribeLoras(s);
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
         AnsiConsole.WriteLine();
 
@@ -195,7 +205,7 @@ public sealed partial class ImageCommand
             if (s.UpscalerPath is not null)
                 upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
 
-            using var pipeline = SdxlPipeline.Load(modelPath, s.ClipTokenizerPath, gpu);
+            using var pipeline = SdxlPipeline.Load(modelPath, s.ClipTokenizerPath, gpu, LorasOf(s));
 
             string target = gpu is not null ? gpu.Name : "CPU";
             if (gpu is VulkanBackend) VulkanBackend.ResetGpuProfile();
@@ -219,9 +229,10 @@ public sealed partial class ImageCommand
                         upscaleBlend: s.UpscaleBlend,
                         initImageRgb: initImage,
                         strength: s.Strength,
-                        timestepSpacing: defaults.Spacing,
+                        timestepSpacing: schedulerType == DiffusionSchedulerType.Lcm ? TimestepSpacing.Trailing : defaults.Spacing,
                         log: s.Verbose ? msg => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(msg)}[/]") : null,
-                        secondPass: secondPass);
+                        secondPass: secondPass,
+                        mask: mask);
                 });
             if (gpu is VulkanBackend)
             {

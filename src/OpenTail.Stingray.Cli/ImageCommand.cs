@@ -87,6 +87,12 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
+        if (UnusableOptions(s, modelPath) is { } unusable)
+        {
+            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(unusable)}");
+            return 1;
+        }
+
         if (IsFlux3(modelPath))
             return RunFlux3(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux2(modelPath))
@@ -129,6 +135,37 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
     internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+
+    private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
+
+    private static void DescribeLoras(Settings s)
+    {
+        foreach (var lora in LorasOf(s))
+            AnsiConsole.MarkupLine($"[dim]LoRA:[/]     {Markup.Escape(lora.Path)} (strength={lora.Strength:F2})");
+    }
+
+    /// <summary>What is wrong with the add-on, mask and ControlNet options for this model, or null. The last two were read and then ignored until 2026-12-24.</summary>
+    internal static string? UnusableOptions(Settings s, string modelPath)
+    {
+        string name = Path.GetFileName(modelPath);
+        if (s.Loras is [_, ..])
+        {
+            if (!DrawsTwice(modelPath)) return $"--lora works with Stable Diffusion 1.5 and SDXL, not with {name}.";
+            if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
+        }
+        if (!string.IsNullOrWhiteSpace(s.MaskImagePath))
+        {
+            if (!DrawsTwice(modelPath)) return $"--mask works with Stable Diffusion 1.5 and SDXL, not with {name}.";
+            if (string.IsNullOrWhiteSpace(s.InitImagePath)) return "--mask needs the picture to change: --init-image <path>.";
+            if (s.SecondPass is not null) return "--second-pass does not go with --mask: it would draw the kept part again.";
+        }
+        bool net = !string.IsNullOrWhiteSpace(s.ControlNetPath), hint = !string.IsNullOrWhiteSpace(s.ControlImagePath);
+        if (!net && !hint) return s.Canny ? "--canny needs --control-net <path> and --control-image <path>." : null;
+        if (!DrawsTwice(modelPath) || IsSdxl(modelPath)) return $"--control-net works with Stable Diffusion 1.5, not with {name}.";
+        if (!net || !hint) return "A ControlNet needs both --control-net <path> and --control-image <path>.";
+        if (!File.Exists(s.ControlNetPath)) return $"ControlNet not found: {s.ControlNetPath}";
+        return s.SecondPass is not null ? "--second-pass does not go with --control-net." : null;
+    }
 
     /// <summary>The size of a run, and of its second pass.</summary>
     private static string DescribeSize(Diffusion.SecondPass? secondPass, int width, int height, bool asked = true)
@@ -362,35 +399,64 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     /// scaled and trimmed to the model's blocks, and <paramref name="width"/>/<paramref name="height"/> become its size.
     /// False, with the error printed, when the file is missing or unreadable or the picture cannot be fitted.
     /// </summary>
-    internal static bool TryLoadInitImage(string? path, ref int width, ref int height, out float[]? planar)
+    internal static bool TryLoadInitImage(string? path, ref int width, ref int height, out float[]? planar, bool note = true)
     {
         planar = null;
         if (string.IsNullOrWhiteSpace(path)) return true;
-        if (!File.Exists(path)) return InitImageError($"Init image not found: {path}");
-
-        byte[] rgb;
-        int w, h;
-        try { rgb = Vision.ImageIO.LoadRgb(path, out w, out h); }
-        catch (Exception ex) { return InitImageError($"Init image could not be read: {path} ({ex.Message})"); }
+        if (!TryReadPicture(path, out byte[] rgb, out int w, out int h)) return false;
 
         if (w != width || h != height)
         {
             if (!Vision.EditPicture.TryFit(rgb, w, h, out rgb, out int newWidth, out int newHeight, out string? error))
                 return InitImageError($"{error} ({path})");
-            if (newWidth != width || newHeight != height)
+            if (note && (newWidth != width || newHeight != height))
                 AnsiConsole.MarkupLine($"[yellow]Note:[/] the init image is {w}x{h}, so the picture is drawn at {newWidth}x{newHeight}, not {width}x{height}.");
             (width, height) = (newWidth, newHeight);
         }
 
-        int area = width * height;
-        planar = new float[3 * area];
-        for (int i = 0; i < area; i++)
-        {
-            planar[i] = rgb[i * 3] / 255.0f;
-            planar[area + i] = rgb[i * 3 + 1] / 255.0f;
-            planar[2 * area + i] = rgb[i * 3 + 2] / 255.0f;
-        }
+        planar = Planar(rgb, width * height);
         return true;
+    }
+
+    /// <summary>Reads <c>--mask</c> for a picture that <see cref="TryLoadInitImage"/> fitted to this size: the mask is scaled and trimmed in the same way.</summary>
+    internal static bool TryLoadMask(Settings s, int width, int height, out Diffusion.InpaintMask? mask)
+    {
+        mask = null;
+        if (string.IsNullOrWhiteSpace(s.MaskImagePath)) return true;
+        int w = s.Width, h = s.Height;
+        if (!TryLoadInitImage(s.MaskImagePath, ref w, ref h, out float[]? rgb, note: false)) return false;
+        if (w != width || h != height) return InitImageError($"The mask must have the size of the picture it belongs to: {s.MaskImagePath}");
+        try { mask = new Diffusion.InpaintMask(rgb!, w, h); }
+        catch (ArgumentException ex) { return InitImageError(ex.Message); }
+        return true;
+    }
+
+    /// <summary>Reads <c>--control-image</c> as planar RGB at the size of the result, or its edges with <c>--canny</c>; true with null when it is not given.</summary>
+    internal static bool TryLoadControlImage(Settings s, int width, int height, out float[]? hint)
+    {
+        hint = null;
+        if (string.IsNullOrWhiteSpace(s.ControlImagePath)) return true;
+        if (!TryReadPicture(s.ControlImagePath, out byte[] rgb, out int w, out int h)) return false;
+        hint = Planar(Vision.EditPicture.Cover(rgb, w, h, width, height), width * height);
+        if (s.Canny) hint = Diffusion.ControlNet.CannyEdges.Draw(hint, width, height);
+        return true;
+    }
+
+    private static bool TryReadPicture(string path, out byte[] rgb, out int width, out int height)
+    {
+        (rgb, width, height) = ([], 0, 0);
+        if (!File.Exists(path)) return InitImageError($"Picture not found: {path}");
+        try { rgb = Vision.ImageIO.LoadRgb(path, out width, out height); }
+        catch (Exception ex) { return InitImageError($"The picture could not be read: {path} ({ex.Message})"); }
+        return true;
+    }
+
+    private static float[] Planar(byte[] rgb, int area)
+    {
+        var planar = new float[3 * area];
+        for (int i = 0; i < area; i++)
+            for (int c = 0; c < 3; c++) planar[c * area + i] = rgb[i * 3 + c] / 255.0f;
+        return planar;
     }
 
     private static bool InitImageError(string message)

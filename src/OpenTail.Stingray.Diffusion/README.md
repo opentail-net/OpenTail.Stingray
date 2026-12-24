@@ -56,7 +56,8 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
   * **DDIM:** Deterministic inversion and sampling trajectory.
   * **Rectified Flow-Matching:** Euler flow trajectory with configurable flow shift ($s = 3.0, 5.0, 7.0$).
   * **LCM:** 1–4 step consistency trajectory.
-* **LoRA Runtime Engine (`DiffusionLoraApplier`):** Load `.safetensors` LoRA weights and apply low-rank parameter deltas $\Delta W = \alpha \cdot \frac{1}{r}(A \times B)$ in-memory to base weights.
+* **LoRA (`LoraWeights`), Stable Diffusion 1.5 and SDXL:** `.safetensors` add-ons are worked into each weight as it is read, $W + s \cdot \frac{\alpha}{r}(B \times A)$; `loras:` of both `Load` methods. An add-on that does not fit the model is an error.
+* **Masks (`InpaintMask`) and ControlNet (`ControlNetModel`, `CannyEdges`):** Stable Diffusion 1.5 has both, SDXL has masks; parameters of `Generate`.
 * **Universal VAE Subsystem:**
   * `VaeDecoder`: Decodes 4-channel and 16-channel latents to RGB pixels $[3, H, W]$ and video frames $[3, T, H, W]$.
   * `VaeEncoder`: Encodes input images to Gaussian latent distributions for **img2img** and **video initialization (I2V)**.

@@ -40,19 +40,28 @@ internal static class EditPicture
 
         newWidth = ToBlock(width * scale);
         newHeight = ToBlock(height * scale);
-        // The largest centred part of the picture with the new proportions.
-        int cropWidth = Math.Clamp((int)Math.Round((double)height * newWidth / newHeight), 1, width);
-        int cropHeight = Math.Clamp((int)Math.Round((double)width * newHeight / newWidth), 1, height);
-        int left = (width - cropWidth) / 2, top = (height - cropHeight) / 2;
-        byte[] part = rgb;
-        if (cropWidth != width || cropHeight != height)
-        {
-            part = new byte[cropWidth * cropHeight * 3];
-            for (int y = 0; y < cropHeight; y++)
-                Buffer.BlockCopy(rgb, ((top + y) * width + left) * 3, part, y * cropWidth * 3, cropWidth * 3);
-        }
-        fitted = ImageClassificationPreprocessor.Resize(part, cropWidth, cropHeight, newWidth, newHeight);
+        fitted = Cover(rgb, width, height, newWidth, newHeight);
         return true;
+    }
+
+    /// <summary>The picture at another size, its proportions kept: what does not fit is cut off evenly at the edges.</summary>
+    public static byte[] Cover(byte[] rgb, int width, int height, int newWidth, int newHeight)
+    {
+        if (width == newWidth && height == newHeight) return rgb;
+        return ImageClassificationPreprocessor.Resize(Part(rgb, width, height, newWidth, newHeight, out int partWidth, out int partHeight), partWidth, partHeight, newWidth, newHeight);
+    }
+
+    /// <summary>The largest centred part of the picture with the new proportions.</summary>
+    private static byte[] Part(byte[] rgb, int width, int height, int newWidth, int newHeight, out int partWidth, out int partHeight)
+    {
+        partWidth = Math.Clamp((int)Math.Round((double)height * newWidth / newHeight), 1, width);
+        partHeight = Math.Clamp((int)Math.Round((double)width * newHeight / newWidth), 1, height);
+        if (partWidth == width && partHeight == height) return rgb;
+        int left = (width - partWidth) / 2, top = (height - partHeight) / 2;
+        var part = new byte[partWidth * partHeight * 3];
+        for (int y = 0; y < partHeight; y++)
+            Buffer.BlockCopy(rgb, ((top + y) * width + left) * 3, part, y * partWidth * 3, partWidth * 3);
+        return part;
     }
 
     private static bool IsAllowed(int side) => side is >= MinSide and <= MaxSide && side % Block == 0;

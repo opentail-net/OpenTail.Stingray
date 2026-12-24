@@ -192,6 +192,11 @@ public static class OpenAiImageEndpoints
                 await WriteErrorAsync(ctx, 400, "'image' (a PNG or JPEG file) is required");
                 return;
             }
+            if (form.Files.GetFile("mask") is not null)
+            {
+                await WriteErrorAsync(ctx, 400, "'mask' is not supported here: the whole picture would change. 'stingray image' takes one (--mask).");
+                return;
+            }
             string responseFormat = form["response_format"].ToString();
             if (responseFormat.Length > 0 && responseFormat != "b64_json")
             {

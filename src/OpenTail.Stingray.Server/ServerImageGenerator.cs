@@ -16,7 +16,7 @@ namespace OpenTail.Stingray.Server;
 /// (<see cref="OpenTailStingrayServerOptions.ImageBackend"/>). The pipelines and defaults are those of <c>stingray image</c>.
 /// <list type="bullet">
 /// <item><b>SDXL family</b> (one file): distilled checkpoints (turbo, lcm or lightning in the name) few steps and little or no guidance; others 20
-/// steps, guidance 7.5. Needs <c>clip_tokenizer.json</c> beside it.</item>
+/// steps, guidance 5. Needs <c>clip_tokenizer.json</c> beside it.</item>
 /// <item><b>Z-Image Turbo</b> (the DiT, e.g. <c>z_image_turbo-Q5_0.gguf</c>): beside it the VAE (<c>ae.safetensors</c>),
 /// the Qwen3-4B text encoder (<c>Z-Image-Abliterated*.gguf</c> or <c>Qwen3-4B*.gguf</c>) and <c>z-image-turbo/tokenizer/tokenizer.json</c>.
 /// The pipeline's own step count.</item>

@@ -371,7 +371,7 @@ stingray image -m models/v1-5-pruned-emaonly.safetensors -p "a red fox in snow" 
 ## Realistic Vision 5.1
 
 **Stars:** ★★☆☆☆. Stable Diffusion 1.5 trained further for photos. Clearly better than the original in the same time and little memory (4.3 GB), with good portraits; small faces, teeth, fingers and
-writing still go wrong. Maker's page: [SG161222/Realistic_Vision_V5.1_noVAE](https://huggingface.co/SG161222/Realistic_Vision_V5.1_noVAE). Notes: [Stable Diffusion](../models/stable-diffusion.md).
+writing still go wrong. With the [LCM add-on](#extras) it needs 4 steps and 11 to 12 s. Maker's page: [SG161222/Realistic_Vision_V5.1_noVAE](https://huggingface.co/SG161222/Realistic_Vision_V5.1_noVAE). Notes: [Stable Diffusion](../models/stable-diffusion.md).
 
 | File (save it as) | What it is | Size | Download |
 |---|---|---|---|
@@ -396,7 +396,9 @@ stingray image -m models/realistic-vision/Realistic_Vision_V5.1_fp16-no-ema.safe
 | File | What it is | Size | Download | Use |
 |---|---|---|---|---|
 | `RealESRGAN_x4plus.safetensors` (in `models/`) | Upscaler: makes the picture four times larger | 67 MB | [Comfy-Org/Real-ESRGAN](https://huggingface.co/Comfy-Org/Real-ESRGAN/resolve/main/RealESRGAN_x4plus.safetensors) | Add `--upscaler models/RealESRGAN_x4plus.safetensors` to a command above |
-| `controlnet-sd15-canny/diffusion_pytorch_model.safetensors` | ControlNet Canny for Stable Diffusion 1.5: follows the edges of a picture you give it | 1.4 GB | [lllyasviel/sd-controlnet-canny](https://huggingface.co/lllyasviel/sd-controlnet-canny/resolve/main/diffusion_pytorch_model.safetensors) | From C# only (`StableDiffusionPipeline.Generate`) |
+| `controlnet-sd15-canny/diffusion_pytorch_model.safetensors` | ControlNet Canny for Stable Diffusion 1.5: follows the edges of a picture you give it | 1.4 GB | [lllyasviel/sd-controlnet-canny](https://huggingface.co/lllyasviel/sd-controlnet-canny/resolve/main/diffusion_pytorch_model.safetensors) | `--control-net`, with `--control-image photo.jpg --canny` |
+| `lora/lcm-lora-sdv1-5.safetensors` | Add-on for Stable Diffusion 1.5 and Realistic Vision: 4 to 8 steps in place of 20 | 135 MB | [latent-consistency/lcm-lora-sdv1-5](https://huggingface.co/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors) (rename it) | `--lora`, with `--sampler lcm --steps 4 --cfg-scale 1` |
+| `lora/pixel-art-xl.safetensors` | Add-on for the SDXL models: pixel art | 171 MB | [nerijs/pixel-art-xl](https://huggingface.co/nerijs/pixel-art-xl/resolve/main/pixel-art-xl.safetensors) | `--lora`, and "pixel art" in the prompt |
 | `flux3-klein/flux-3-image-klein-base-Q4_K_M.gguf` | FLUX.3 Klein slow model, which the turbo add-on needs | 3.6 GB | [unsloth/flux-3-image-klein-base-GGUF](https://huggingface.co/unsloth/flux-3-image-klein-base-GGUF/resolve/main/flux-3-image-klein-base-Q4_K_M.gguf) | See the add-on command |
 | `flux3-klein/Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors` | FLUX.3 Klein turbo add-on: 8 steps with the slow model. Not on the approved list | 704 MB | [NoiseToNova/Flux-3-Klein-turbo-pdd-4_8-steps](https://huggingface.co/NoiseToNova/Flux-3-Klein-turbo-pdd-4_8-steps/resolve/main/Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors) | See the add-on command |
 
@@ -412,7 +414,13 @@ FLUX.3 Klein turbo add-on command. It uses the same text encoder and VAE as the 
 stingray image -m models/flux3-klein/flux-3-image-klein-base-Q4_K_M.gguf --turbo models/flux3-klein/Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors -p "a red fox in snow" -W 512 -H 512 --steps 8 -o out.png
 ```
 
-**ControlNet note.** `stingray image` has `--control-net` and `--control-image` options, but does not pass them on to the model yet: they have no effect.
+Stable Diffusion 1.5 in 4 steps, with the LCM add-on:
+
+```
+stingray image -m models/v1-5-pruned-emaonly.safetensors --lora models/lora/lcm-lora-sdv1-5.safetensors --sampler lcm --steps 4 --cfg-scale 1 -p "a red fox in snow" -W 512 -H 512 -o out.png
+```
+
+The ControlNet and the add-ons work with Stable Diffusion 1.5 and Realistic Vision, add-ons made for SDXL with the SDXL models: [how to use it](images-and-video.md#more-things-to-do).
 
 ## How to download
 

@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**324 option declarations** across 33 command files — the same count the
+**326 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -200,18 +200,20 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, the first Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan |
+| `--canny` |  | Make the edge drawing for a Canny ControlNet from --control-image |
 | `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto) |
 | `--clip-g` |  | (SD3/3.5) Path to OpenCLIP-bigG encoder safetensors -- when given together with --clip-l and --vae, -m is read as the standalone MMDiT transformer safetensors (the standard diffusers multi-file layout) instead of a single combined checkpoint |
 | `--clip-l` | stable | (FLUX) Path to CLIP-L encoder safetensors |
 | `--clip-tokenizer` | stable | (FLUX) Path to CLIP tokenizer.json |
-| `--control-image` |  | Path to ControlNet condition hint image (Canny edge, depth map, openpose, etc.) |
-| `--control-net` |  | Path to ControlNet weights (.safetensors or .gguf) |
+| `--control-image` |  | Path to the picture (PNG or JPEG) that the ControlNet follows: an edge drawing, a depth map or a pose, as the ControlNet was made for; with --canny, any photo |
+| `--control-net` |  | Path to a ControlNet (.safetensors or .gguf), which makes the picture follow --control-image. Stable Diffusion 1.5 only |
 | `--control-strength` |  | ControlNet conditioning scale/strength (default: 1.0) |
 | `--device` | stable | (Z-Image) GPU to use: auto (default), none/cpu, an index (0, 1), or a named device (CUDA0, Vulkan1) |
 | `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
 | `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein and Qwen-Image 2.1 change the picture as the prompt asks |
-| `--mask-image` |  | Path to inpainting mask image (white = inpaint region, black = preserve original) |
+| `--lora <PATH>` |  | Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5 and SDXL. Its strength may follow after a colon (style.safetensors:0.8). Repeatable |
+| `--mask-image` |  | Path to a black and white picture (PNG or JPEG) of the size of --init-image: only its white part is drawn anew, the rest stays as it is. Stable Diffusion 1.5 and SDXL. To replace something altogether, add --strength 1 |
 | `--model` | stable | Path to diffusion model GGUF or safetensors directory (FLUX.1, Z-Image-Turbo, …) |
 | `--n-gpu-layers` | stable | (Z-Image) GPU acceleration: -1 = auto (CUDA→Vulkan→CPU, default), 0 = CPU only |
 | `--negative-prompt` | stable | Negative prompt — what to avoid in the generated image |

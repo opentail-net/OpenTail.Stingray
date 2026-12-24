@@ -40,6 +40,9 @@ Option names that apply to only some models are marked in `stingray image --help
 | You want to | Options |
 |---|---|
 | Change a picture with words | `-i start.png -p "make the boat blue"` with Qwen-Image 2.1 Turbo (recommended) or FLUX.2 Klein |
+| Add a style, or draw in fewer steps | `--lora style.safetensors` with Stable Diffusion 1.5 or SDXL: see below |
+| Change only a part of a picture | `-i start.png --mask mask.png` with Stable Diffusion 1.5 or SDXL: see below |
+| Follow the outlines of a picture | `--control-net <ControlNet> --control-image photo.jpg --canny` with Stable Diffusion 1.5: see below |
 | Draw a picture over again | `-i start.png --strength 0.6` with Stable Diffusion 1.5 or SDXL (image-to-image) |
 | Repair small faces | SDXL does it by itself, `--second-pass 2` asks Stable Diffusion 1.5 for it: see below |
 | Make it larger | `--upscaler <Real-ESRGAN weights>` and `--upscale-blend` |
@@ -56,8 +59,32 @@ again, lightly, at a larger size, and the faces come out right. It does little f
 - `--second-pass-strength` says how much is drawn anew: at the usual 0.25 (0.2 for Lightning models) the scene stays as it was, from about 0.5 things move.
 - Stable Diffusion 1.5 takes it too, but only when asked: it gains less, and a whole run takes minutes.
 
-`stingray image --help` also lists `--mask` and `--control-net`. They are not connected to the models yet and have no effect. From C#,
-`StableDiffusionPipeline.Generate` takes a ControlNet for Stable Diffusion 1.5.
+**Add-ons (LoRA).** `--lora` adds a small file that was trained for a style, a subject or fewer steps, for the same model family: Stable Diffusion 1.5 or SDXL. Its strength
+may follow after a colon (`style.safetensors:0.8`), and the option can be given more than once. Only plain LoRA files work; other kinds, and files for another family, are
+refused. The [LCM add-on](download-diffusion-models.md#extras) draws a Stable Diffusion 1.5 picture in 4 steps: 512x512 in 12 s in place of 56 (integrated graphics). Realistic
+Vision takes it too, looks better, and is as quick; with `--steps 8 --cfg-scale 1.5` it takes 26 s and gains contrast. The usual 20 steps still give the finest detail
+([side by side](../diffusion-samples/README.md#steering-a-picture)). It speeds up ControlNet and masks as well:
+
+```
+stingray image -m models/v1-5-pruned-emaonly.safetensors --lora models/lora/lcm-lora-sdv1-5.safetensors --sampler lcm --steps 4 --cfg-scale 1 -p "an old fisherman, harbour, morning light" -W 512 -H 512 -o out.png
+```
+
+**Changing only a part of a picture.** `--mask` takes a black and white picture of the size of `-i`: only its white part is drawn anew, and the rest stays as it was, pixel for
+pixel. It works with Stable Diffusion 1.5 and SDXL. The prompt describes the whole picture. Add `--strength 1` to replace something altogether. Realistic Vision with its 20 steps
+fits the new part in best; the fast SDXL models (4 or 5 steps) often draw another background behind it, so that the shape of the mask shows. To change a picture with words alone,
+use Qwen-Image 2.1 Turbo:
+
+```
+stingray image -m models/realistic-vision/Realistic_Vision_V5.1_fp16-no-ema.safetensors --vae models/realistic-vision/vae-ft-mse-840000-ema-pruned.safetensors --sampler dpm2m-karras -i photo.png --mask mask.png --strength 1 -p "a yellow teapot on a wooden table" -o changed.png
+```
+
+**Following the outlines of a picture.** With a ControlNet, Stable Diffusion 1.5 draws something new inside the outlines of another picture. `--canny` finds the edges of any
+photo; without it, `--control-image` must already be what the ControlNet was made for (an edge drawing, a depth map or a pose). `--control-strength` (1 by default) says how
+closely to follow it. A 512x512 picture takes about 90 s (integrated graphics). SDXL and the other models do not take a ControlNet here:
+
+```
+stingray image -m models/v1-5-pruned-emaonly.safetensors --control-net models/controlnet-sd15-canny/diffusion_pytorch_model.safetensors --control-image photo.jpg --canny -p "a watercolour painting" -W 512 -H 512 -o out.png
+```
 
 Sizes must be a multiple of 16. `-v` shows per-step timing, which is the quickest way to see
 whether the GPU is helping.
@@ -80,7 +107,7 @@ To integrate text-to-image generation directly into a .NET application, see the 
 ## Over HTTP
 
 Set `STINGRAY_IMAGE_MODEL` to a checkpoint (FLUX.2 Klein 4B, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1) and the server draws pictures with
-`POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way) or FLUX.2 Klein 4B (the prompt is an instruction, such as "make it night"; `strength` has no effect). Without that setting both routes
+`POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way) or FLUX.2 Klein 4B (the prompt is an instruction, such as "make it night"; `strength` has no effect). It does not take a `mask` and says so. Without that setting both routes
 answer `501`. The picture always has the `size` you ask for (1024x1024 if you say nothing); SDXL-Turbo
 and the Lightning models draw one of about that size in two passes, starting at half of it. With an SDXL checkpoint the first route also takes `"second_pass": 2`, which doubles `size` (up to a side of 1536),
 `"second_pass": 1` for one pass, and `"second_pass_strength"`. In the chat, a picture up to 512x512 comes out at twice that size, as on the command line.

@@ -129,7 +129,7 @@ public sealed partial class ImageCommand
         public string? InitImagePath { get; init; }
 
         [CommandOption("--mask-image|--mask-img|--mask")]
-        [Description("Path to inpainting mask image (white = inpaint region, black = preserve original)")]
+        [Description("Path to a black and white picture (PNG or JPEG) of the size of --init-image: only its white part is drawn anew, the rest stays as it is. Stable Diffusion 1.5 and SDXL. To replace something altogether, add --strength 1")]
         public string? MaskImagePath { get; init; }
 
         [CommandOption("--strength")]
@@ -162,12 +162,20 @@ public sealed partial class ImageCommand
         public string? Sampler { get; init; }
 
         [CommandOption("--control-net|--controlnet")]
-        [Description("Path to ControlNet weights (.safetensors or .gguf)")]
+        [Description("Path to a ControlNet (.safetensors or .gguf), which makes the picture follow --control-image. Stable Diffusion 1.5 only")]
         public string? ControlNetPath { get; init; }
 
         [CommandOption("--control-image|--control-img")]
-        [Description("Path to ControlNet condition hint image (Canny edge, depth map, openpose, etc.)")]
+        [Description("Path to the picture (PNG or JPEG) that the ControlNet follows: an edge drawing, a depth map or a pose, as the ControlNet was made for; with --canny, any photo")]
         public string? ControlImagePath { get; init; }
+
+        [CommandOption("--lora <PATH>")]
+        [Description("Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5 and SDXL. Its strength may follow after a colon (style.safetensors:0.8). Repeatable")]
+        public string[]? Loras { get; init; }
+
+        [CommandOption("--canny")]
+        [Description("Make the edge drawing for a Canny ControlNet from --control-image")]
+        public bool Canny { get; init; }
 
         [CommandOption("--control-strength")]
         [Description("ControlNet conditioning scale/strength (default: 1.0)")]

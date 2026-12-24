@@ -59,7 +59,7 @@ The owner approved the three above them, FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo a
 **The owner's order of the first seven (2026-12-23): FLUX.2 Klein 4B first**, for its fingers; **Stable Diffusion 1.5 last**. It is kept, but it is not very good.
 More steps do not save it: with 40 steps it drew almost the same picture as with 20. Guidance 5 instead of 7.5 gives calmer skin and colours.
 
-SDXL base does gain from more steps. These use guidance 5, which is also calmer than the 7.5 above:
+SDXL base does gain from more steps. These use guidance 5, which is also calmer than the 7.5 above, and the default since 2026-12-24 (at its own 1024×1024 both values draw one clean fox from "a red fox in snow", 5 the more natural, 7.5 with more contrast; at 512×512 this prompt gives two panels):
 
 | SDXL base 1.0, 20 steps, guidance 5, 622.9 s (busy PC) | 40 steps, guidance 5, 1,167.5 s (busy PC) |
 |---|---|
@@ -256,6 +256,35 @@ And a simpler one. The rest of the picture stays as it was: the table, the stem,
 
 The green apple took 176.8 s on our processor route; C++ took 182 s on the graphics chip and 428 s on the processor (one run each, 2026-12-23). The candle came out
 standing in the apple, which nobody asked for.
+
+## Steering a picture
+
+New on 2026-12-24: masks, ControlNet and add-ons (LoRA) on the command line, for Stable Diffusion 1.5 and SDXL (ControlNet: 1.5 only). 512x512, seed 42, the first try of each, one run,
+integrated GPU, with loading. How: [images and video](../guides/images-and-video.md#more-things-to-do).
+
+| Before | A mask over the apple, "a yellow teapot on a wooden table" | Following the apple's edges, "an orange pumpkin on a wooden table, autumn leaves" |
+|---|---|---|
+| ![Apple](compare/steer-before.jpg) | ![Teapot by Realistic Vision](compare/steer-mask-realistic-vision.jpg) | ![Pumpkin by Stable Diffusion 1.5](compare/steer-controlnet-sd15.jpg) |
+| | Realistic Vision, 20 steps, 61.2 s, 4.4 GB. Nothing outside the mask changed; its round shape shows a little in the wood | Stable Diffusion 1.5 with ControlNet Canny, 20 steps, 88.7 s, 7.9 GB |
+
+| "An old fisherman mending a net, harbour, morning light" | "A corgi on a beach, pixel art" | The same with the pixel art add-on |
+|---|---|---|
+| ![Fisherman in 4 steps](compare/steer-lcm-sd15.jpg) | ![Corgi by SDXL-Turbo](compare/steer-sdxl-turbo-plain.jpg) | ![Corgi with the add-on](compare/steer-sdxl-turbo-pixel-lora.jpg) |
+| Stable Diffusion 1.5 with the LCM add-on: **4 steps, 12.5 s** in place of 55.9 s. The net is missing, and it tends to silhouettes | SDXL-Turbo, one pass | Coarser, more regular pixels, 16.9 s |
+
+**Realistic Vision with the LCM add-on** (top: 4 steps, 11.3 to 12.0 s) and without it (bottom: 20 steps, 53.7 to 54.1 s). Seed 42, the first try of each, files in memory:
+
+![Fox, friends, cabin and portrait in 4 and in 20 steps](compare/steer-lcm-realistic-vision.jpg)
+
+The 20 steps give more snow, livelier faces and stronger freckles; the 4 steps are clean and usable. ControlNet gains as much: 32.4 s with 6 steps in place of 88.7 s with 20.
+
+**A mask over the writing on the sign**, "a wooden board with a painted blue fish" (Realistic Vision, 20 steps, 55.4 s, on [FLUX.1-schnell's fisherman](compare/fisherman-flux1-schnell.jpg)):
+
+![The fisherman's sign now shows a fish](compare/steer-mask-sign.jpg)
+
+A mask over the boat behind him, with "a stone lighthouse at a harbour", gave open sea and no lighthouse, and a faint upright edge in the sky.
+
+DreamShaper XL Lightning with the same mask as the teapot took 32.3 s, but drew another background behind the teapot, so the mask's shape is plain to see: use a model with more steps for that.
 
 ---
 

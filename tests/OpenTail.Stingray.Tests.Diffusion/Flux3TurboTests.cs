@@ -21,7 +21,7 @@ public sealed class Flux3TurboTests
         HiddenSize = hidden, NumHeads = heads, MlpHidden = mlp, Channels = channels, TextDim = text, EarlyBlocks = 2, SingleBlocks = 2,
     };
 
-    private static byte[] Bytes(float[] values)
+    internal static byte[] Bytes(float[] values)
     {
         var bytes = new byte[values.Length * sizeof(float)];
         Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
@@ -29,7 +29,7 @@ public sealed class Flux3TurboTests
     }
 
     /// <summary>Writes a safetensors file with the given F32 tensors and, if given, a pdd_config in its metadata. Returns its path.</summary>
-    private static string WriteSafetensors(string? pddConfig, IEnumerable<(string Name, int[] Shape, byte[] Bytes)> tensors)
+    internal static string WriteSafetensors(string? pddConfig, IEnumerable<(string Name, int[] Shape, byte[] Bytes)> tensors)
     {
         var data = new MemoryStream();
         var entries = new List<string>();
@@ -45,7 +45,7 @@ public sealed class Flux3TurboTests
         parts.AddRange(entries);
         byte[] header = Encoding.UTF8.GetBytes("{" + string.Join(",", parts) + "}");
 
-        string path = Path.Combine(Path.GetTempPath(), $"flux3_turbo_{Guid.NewGuid():N}.safetensors");
+        string path = Path.Combine(Path.GetTempPath(), $"stingray_test_{Guid.NewGuid():N}.safetensors");
         using var file = File.Create(path);
         Span<byte> length = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64LittleEndian(length, (ulong)header.Length);

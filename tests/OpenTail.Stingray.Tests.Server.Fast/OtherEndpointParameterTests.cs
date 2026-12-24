@@ -290,6 +290,14 @@ public sealed class OtherEndpointParameterTests
         Assert.Contains("256", await tinyResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.DoesNotContain("b64_json", await tinyResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
+        // A mask would be ignored and the whole picture changed, so it is refused by name.
+        using var masked = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" } };
+        masked.Add(new ByteArrayContent([1]), "image", "picture.png");
+        masked.Add(new ByteArrayContent([1]), "mask", "mask.png");
+        var maskedResponse = await client.PostAsync("/v1/images/edits", masked);
+        Assert.Equal(HttpStatusCode.BadRequest, maskedResponse.StatusCode);
+        Assert.Contains("mask", await maskedResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
         using var noPrompt = new MultipartFormDataContent { { new StringContent("x"), "size" } };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/v1/images/edits", noPrompt)).StatusCode);
         using var notMultipart = new StringContent("{}", Encoding.UTF8, "application/json");

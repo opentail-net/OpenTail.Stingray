@@ -247,6 +247,10 @@ public sealed class EulerDiscreteScheduler
     public float[] CreateInitialLatents(int batch, int channels, int height, int width, int seed = -1)
         => SampleNoise(batch * channels * height * width, seed);
 
+    /// <summary>The step to begin with when a picture is drawn over with this strength: 0.8 leaves out the first of five. Without the small addition it did not, because
+    /// 5 * (1 - 0.8f) is a hair below 1.</summary>
+    public int StartStepFor(float strength) => Math.Clamp((int)(NumSteps * (1f - strength) + 1e-3f), 0, NumSteps - 1);
+
     /// <summary>
     /// Adds noise to initial latent at specified start step for img2img workflows.
     /// </summary>
@@ -281,9 +285,11 @@ public sealed class EulerDiscreteScheduler
     /// <summary>
     /// Executes the denoising loop.
     /// predictNoise receives (scaledLatent, timestep) and returns predicted noise. <paramref name="seed"/> drives the noise an ancestral
-    /// sampler adds at each step (-1: random).
+    /// sampler adds at each step (-1: random). <paramref name="adjust"/> may change each prediction before it is used; it receives the latent, the predicted
+    /// noise and the noise level (<see cref="InpaintMask.Hold"/>).
     /// </summary>
-    public float[] Denoise(float[] initialLatent, Func<float[], float, float[]> predictNoise, Action<int, int>? progress = null, int startStep = 0, int seed = -1)
+    public float[] Denoise(float[] initialLatent, Func<float[], float, float[]> predictNoise, Action<int, int>? progress = null, int startStep = 0, int seed = -1,
+        Action<float[], float[], float>? adjust = null)
     {
         var x = (float[])initialLatent.Clone();
         int steps = NumSteps;
@@ -305,6 +311,7 @@ public sealed class EulerDiscreteScheduler
 
             // 2. Predict noise
             var modelOut = predictNoise(xIn, timestep);
+            adjust?.Invoke(x, modelOut, sigma);
 
             // 3. Step update based on scheduler algorithm
             if (_schedulerType is DiffusionSchedulerType.DpmPlusPlus2M or DiffusionSchedulerType.DpmPlusPlus2MKarras)
@@ -354,7 +361,7 @@ public sealed class EulerDiscreteScheduler
             }
             else if (_schedulerType is DiffusionSchedulerType.DpmPlusPlusSde or DiffusionSchedulerType.DpmPlusPlusSdeKarras)
             {
-                x = DpmPlusPlusSdeStep(x, modelOut, sigma, sigmaNext, predictNoise, rng);
+                x = DpmPlusPlusSdeStep(x, modelOut, sigma, sigmaNext, predictNoise, rng, adjust);
             }
             else if (_schedulerType == DiffusionSchedulerType.EulerAncestral)
             {
@@ -406,7 +413,8 @@ public sealed class EulerDiscreteScheduler
     /// One step of DPM++ SDE with eta 1 and the midpoint at half the way in log sigma, as in diffusers' <c>DPMSolverSDEScheduler</c> and k-diffusion's
     /// <c>sample_dpmpp_sde</c>. The noise of the whole step contains the noise of its first half: both are read off one Brownian path.
     /// </summary>
-    private float[] DpmPlusPlusSdeStep(float[] x, float[] modelOut, float sigma, float sigmaNext, Func<float[], float, float[]> predictNoise, Random rng)
+    private float[] DpmPlusPlusSdeStep(float[] x, float[] modelOut, float sigma, float sigmaNext, Func<float[], float, float[]> predictNoise, Random rng,
+        Action<float[], float[], float>? adjust)
     {
         int n = x.Length;
         var denoised = new float[n];
@@ -427,6 +435,7 @@ public sealed class EulerDiscreteScheduler
         }
 
         var midOut = predictNoise(midIn, SigmaToTimestep(sigmaMid, _allSigmas));
+        adjust?.Invoke(mid, midOut, sigmaMid);
 
         var (down, up) = AncestralStep(sigma, sigmaNext);
         keep = down / sigma;

@@ -52,7 +52,7 @@ public sealed class SdxlCheckpointTests
     public void Defaults_FewStepsForTheDistilledOnes()
     {
         Assert.Equal(new SdxlDefaults(4, 0f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing), SdxlCheckpoint.DefaultsFor("sd_xl_turbo_1.0_fp16.safetensors"));
-        Assert.Equal(new SdxlDefaults(20, 7.5f, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace), SdxlCheckpoint.DefaultsFor("sd_xl_base_1.0.safetensors"));
+        Assert.Equal(new SdxlDefaults(20, 5f, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace), SdxlCheckpoint.DefaultsFor("sd_xl_base_1.0.safetensors"));
         foreach (string file in new[] { "DreamShaperXL_Lightning.safetensors", "Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors", "RealVisXL_V5.0_Lightning_fp16.safetensors" })
         {
             var defaults = SdxlCheckpoint.DefaultsFor(file);

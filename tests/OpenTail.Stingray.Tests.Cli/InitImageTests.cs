@@ -18,6 +18,15 @@ public sealed class InitImageTests : IDisposable
         return path;
     }
 
+    private string Picture(int width, int height, float grey)
+    {
+        var planar = new float[3 * width * height];
+        Array.Fill(planar, grey);
+        string path = Path.Combine(_tmp, FormattableString.Invariant($"{width}x{height}-{grey}.png"));
+        PngWriter.Write(path, planar, width, height);
+        return path;
+    }
+
     private static (bool Ok, int Width, int Height, float[]? Planar, string Err) Load(string? path, int width = 512, int height = 512)
     {
         var (originalOut, originalErr) = (Console.Out, Console.Error);
@@ -57,6 +66,90 @@ public sealed class InitImageTests : IDisposable
         string path = Path.Combine(_tmp, file);
         File.WriteAllBytes(path, new byte[16]);
         Assert.Equal(takes, ImageCommand.DrawsTwice(path));
+    }
+
+    // The options: m = --mask, i = --init-image, 2 = --second-pass, n = --control-net, h = --control-image, c = --canny, l = --lora.
+    [Theory]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "", null)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "mi", null)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "nh", null)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "nhc", null)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "nhmi", null)]
+    [InlineData("sd_xl_turbo_1.0.safetensors", "mi", null)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "lminh", null)]
+    [InlineData("sd_xl_turbo_1.0.safetensors", "l2", null)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "m", "--mask needs")]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "mi2", "--second-pass does not go with --mask")]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "n", "needs both")]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "h", "needs both")]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "c", "--canny needs")]
+    [InlineData("v1-5-pruned-emaonly.safetensors", "nh2", "--second-pass does not go with --control-net")]
+    [InlineData("sd_xl_turbo_1.0.safetensors", "nh", "--control-net works with Stable Diffusion 1.5, not with sd_xl_turbo_1.0.safetensors")]
+    [InlineData("flux-2-klein-4b.safetensors", "mi", "--mask works with Stable Diffusion 1.5 and SDXL, not with flux-2-klein-4b.safetensors")]
+    [InlineData("z-image-turbo-Q4_K.gguf", "nh", "--control-net works with Stable Diffusion 1.5, not with z-image-turbo-Q4_K.gguf")]
+    [InlineData("krea2-turbo-Q4_K_M.gguf", "l", "--lora works with Stable Diffusion 1.5 and SDXL, not with krea2-turbo-Q4_K_M.gguf")]
+    public void AddOnMaskAndControlNet_AreRefusedWhereTheyCannotWork(string file, string options, string? problem)
+    {
+        string model = Path.Combine(_tmp, file), net = Path.Combine(_tmp, "canny.safetensors");
+        File.WriteAllBytes(model, new byte[16]);
+        File.WriteAllBytes(net, new byte[16]);
+        var settings = new ImageCommand.Settings
+        {
+            MaskImagePath = options.Contains('m') ? "mask.png" : null,
+            InitImagePath = options.Contains('i') ? "start.png" : null,
+            SecondPassFactor = options.Contains('2') ? 2f : null,
+            ControlNetPath = options.Contains('n') ? net : null,
+            ControlImagePath = options.Contains('h') ? "hint.png" : null,
+            Canny = options.Contains('c'),
+            Loras = options.Contains('l') ? [net + ":0.8"] : null,
+        };
+
+        string? found = ImageCommand.UnusableOptions(settings, model);
+
+        if (problem is null) Assert.Null(found);
+        else Assert.Contains(problem, found, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AMissingControlNetOrAddOn_IsNamed()
+    {
+        Assert.Contains("style.safetensors", ImageCommand.UnusableOptions(new() { Loras = [Path.Combine(_tmp, "style.safetensors:0.5")] },
+            Path.Combine(_tmp, "v1-5-pruned-emaonly.safetensors")), StringComparison.Ordinal);
+        Assert.Contains("gone.safetensors", ImageCommand.UnusableOptions(new() { ControlNetPath = Path.Combine(_tmp, "gone.safetensors"), ControlImagePath = "hint.png" },
+            Path.Combine(_tmp, "v1-5-pruned-emaonly.safetensors")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Mask_IsFittedLikeThePictureItBelongsTo()
+    {
+        string white = Picture(800, 600, 1f);
+        Assert.True(ImageCommand.TryLoadMask(new() { MaskImagePath = white }, 768, 576, out var mask));
+        Assert.Equal((768, 576), (mask!.Width, mask.Height));
+
+        Assert.Contains("must have the size", Refused(white, 512, 512), StringComparison.Ordinal);
+        Assert.Contains("no white part", Refused(Picture(512, 512, 0f), 512, 512), StringComparison.Ordinal);
+
+        static string Refused(string path, int width, int height)
+        {
+            var original = Console.Error;
+            var stderr = new StringWriter();
+            Console.SetError(stderr);
+            try { Assert.False(ImageCommand.TryLoadMask(new() { MaskImagePath = path }, width, height, out _)); }
+            finally { Console.SetError(original); }
+            return stderr.ToString();
+        }
+    }
+
+    [Fact]
+    public void ControlImage_TakesTheSizeOfTheResult_AndCannyDrawsItsEdges()
+    {
+        string picture = Picture(800, 600, 0.5f);
+        Assert.True(ImageCommand.TryLoadControlImage(new() { ControlImagePath = picture }, 512, 768, out float[]? hint));
+        Assert.Equal(3 * 512 * 768, hint!.Length);
+        Assert.All(hint, v => Assert.Equal(0.5f, v, 2));
+
+        Assert.True(ImageCommand.TryLoadControlImage(new() { ControlImagePath = picture, Canny = true }, 512, 768, out hint));
+        Assert.All(hint!, v => Assert.Equal(0f, v)); // one even colour has no edges
     }
 
     [Theory]

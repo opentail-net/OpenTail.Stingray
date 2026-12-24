@@ -42,11 +42,13 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         _vae = vae;
     }
 
-    public static SdxlPipeline Load(string modelPath, string? tokenizerPath = null, IComputeBackend? backend = null)
+    /// <summary>SDXL base's guidance when none is given: calmer skin and colours than the customary 7.5 (owner, 2026-12-24).</summary>
+    public const float DefaultGuidance = 5f;
+
+    /// <param name="loras">Add-ons to work into the weights (<see cref="LoraWeights"/>).</param>
+    public static SdxlPipeline Load(string modelPath, string? tokenizerPath = null, IComputeBackend? backend = null, IReadOnlyList<LoraFile>? loras = null)
     {
-        IWeightLoader weights = modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-            ? GgufWeightLoader.Open(modelPath)
-            : SafetensorsLoader.Open(modelPath);
+        IWeightLoader weights = LoraWeights.OpenCheckpoint(modelPath, loras);
 
         // Only once the file is known to open. A failure below leaves the thread to end by itself.
         var ahead = ModelReadAhead.Start((modelPath, null));
@@ -84,7 +86,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         int width = 1024,
         int height = 1024,
         int steps = 20,
-        float guidance = 7.5f,
+        float guidance = DefaultGuidance,
         int seed = -1,
         DiffusionSchedulerType schedulerType = DiffusionSchedulerType.Euler,
         string outputPath = "output.png",
@@ -95,10 +97,16 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         float strength = 0.75f,
         TimestepSpacing timestepSpacing = TimestepSpacing.Linspace,
         Action<string>? log = null,
-        SecondPass? secondPass = null)
+        SecondPass? secondPass = null,
+        InpaintMask? mask = null)
     {
         if (width % 8 != 0 || height % 8 != 0)
             throw new ArgumentException($"Width and height must be divisible by 8 (got {width}x{height})");
+
+        if (mask is not null && (initImageRgb is null || mask.Width != width || mask.Height != height))
+            throw new ArgumentException($"A mask needs a picture to start with, and its size ({width}x{height}).", nameof(mask));
+        if (mask is not null && secondPass is not null)
+            throw new ArgumentException("A second pass does not go with a mask: it would draw the kept part again.", nameof(secondPass));
 
         const int latC = 4;
 
@@ -166,14 +174,16 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
             int startStep = 0;
             float[] latent;
+            Action<float[], float[], float>? hold = null;
 
             if (initImageRgb is not null)
             {
                 using var vaeEnc = new VaeEncoder(_weights, _vae.Device);
                 var cleanLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 4, seed: seed, scaleOverride: VaeScalingFactor);
-                startStep = (int)Math.Clamp(steps * (1.0f - strength), 0, steps - 1);
+                startStep = scheduler.StartStepFor(strength);
                 var noise = scheduler.CreateUnitNoise(1, latC, latH, latW, seed);
                 latent = scheduler.CreateNoisyLatent(cleanLatent, noise, startStep);
+                hold = mask?.Hold(cleanLatent);
                 LogStage("Picture read in");
             }
             else
@@ -216,13 +226,13 @@ public sealed class SdxlPipeline : IDiffusionPipeline
                 var condPred = _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
                 var uncondPred = _unet.Forward(scaledLatent, timestep, uncondContext!, uncondAddEmbeds!, latH, latW);
                 return scheduler.CombineGuidance(condPred, uncondPred, guidance);
-            }, wrappedProgress, startStep: startStep, seed: seed);
+            }, wrappedProgress, startStep: startStep, seed: seed, adjust: hold);
 
             // 5. VAE Decode
             stageSw?.Restart();
             var drawn = _vae.Decode(denoised, latH, latW, scaleOverride: 1f / VaeScalingFactor, shiftOverride: 0f);
             LogStage("VAE decode");
-            return drawn;
+            return hold is null ? drawn : mask!.Join(initImageRgb!, drawn);
         }
 
         // 6. Optional Upscaler
@@ -311,7 +321,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             width: request.Width <= 0 ? 1024 : request.Width,
             height: request.Height <= 0 ? 1024 : request.Height,
             steps: request.Steps <= 0 ? 20 : request.Steps,
-            guidance: request.Guidance == 1.0f ? 7.5f : request.Guidance,
+            guidance: request.Guidance == 1.0f ? DefaultGuidance : request.Guidance,
             seed: request.Seed,
             schedulerType: DiffusionSchedulerType.Euler,
             outputPath: request.OutputPath,

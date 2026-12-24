@@ -467,12 +467,24 @@ What counts, written down before the first picture: **the era** (flat painted co
   uploads share the same memory, so each slows the other. SDXL and SD 1.5 keep theirs, where it helped (SDXL-Turbo from 16.7 s down to 11.8 and 11.3 s, together with reading the half-precision weights straight from the file).
 - [ ] T2d. The last second of every run frees memory. The network's weights could be freed while the converter computes; that needs a free that is safe beside a recorded batch.
 - [ ] T2e. Fewer steps with a better sampler for SD 1.5 and SD 3.5 (20 steps each). It changes the pictures, so they are judged by eye.
-- [ ] T2f. `stingray image` takes `--mask` and `--control-net` and does nothing with them (found 2026-12-24). SD 1.5's pipeline has ControlNet; no picture pipeline has masks. Connect them, or refuse them with a message. The guides say so since the same day.
+  SD 1.5 has it since 2026-12-24 with the LCM add-on (T2h): 4 steps, 12.5 s with loading in place of 55.9 s. SD 3.5 is open.
+- [x] T2f. `stingray image` took `--mask` and `--control-net` and did nothing with them (found 2026-12-24). Connected the same day, chosen while the owner was away:
+  - Masks for SD 1.5 and SDXL (`InpaintMask`): the kept part is held to the given picture in the model's space at every step (as stable-diffusion.cpp does), and put back pixel by pixel at the end, with a seam of 8 pixels inside
+    the white part. Filling the hole with the colours around it first was tried on four pictures and left out: no better. Models with 4 or 5 steps draw a background of their own; Realistic Vision fits it in.
+  - ControlNet for SD 1.5: `--control-net`, `--control-image`, `--control-strength`, and `--canny`, which finds the edges itself (the steps and thresholds of OpenCV's `Canny(100, 200)`, read against its source, 4.x of that day; its output was not compared).
+    Fault found: the pass without the prompt used the ControlNet's answer to the prompt. Now each has its own, as in stable-diffusion.cpp; a step costs one more ControlNet pass. 88.7 and 96.5 s, 7.9 GB.
+  - Every other model refuses the options by name, and so does `POST /v1/images/edits` when it is sent a `mask` (it used to change the whole picture). OpenAI's masks are transparent pixels, which our PNG reader drops: open.
+  - Also found: `--strength 0.8` with 5 steps left out no step, a rounding slip (`StartStepFor`).
+- [x] T2h. Add-ons (LoRA) for SD 1.5 and SDXL, `--lora file.safetensors:0.8` (`LoraWeights`, 2026-12-24). They are worked into each weight as it is read, so memory stays the same (4.8 GB with the LCM add-on, SD 1.5).
+  `DiffusionLoraApplier`, which was there before, is called by nothing and cannot match the names that real files use; it stays until the owner says it may go. Not covered: other kinds (LoHa, LoKr, DoRA), GGUF checkpoints, the other model families, the server.
+  Tried on 26 pictures on 2026-12-24 (512x512, integrated GPU, files in memory, one run each, looked at). LCM add-on, 4 steps: SD 1.5 11.7 to 12.1 s (18.4 s for the first, which read the file), Realistic Vision 11.3 to 12.0 s;
+  8 steps at guidance 1.5: 26.1 to 26.8 s; 20 steps without it: 53.7 to 54.1 s. Pictures: [samples](../../diffusion-samples/README.md#steering-a-picture). With ControlNet and the add-on together the processor (18.2 s) and the chip (10.4 s) draw the
+  same picture at 384x384. SDXL base at 512x512 with guidance 5 draws "a red fox in snow" as two panels, as it does below its own size; at 1024x1024 it is one clean picture with 5 and with 7.5 (looked at).
 - [x] T2g. One command that checks every model: `scripts/check-images.ps1` draws the 16 commands of the download guide at half their size and compares them with stored pictures
   (`docs/diffusion-samples/check`). First full run against them on 2026-12-24, `a36fa870`, integrated GPU: all 16 the same to 32 to 46 dB, 13 minutes, peaks from 2.8 GB (Realistic Vision) to
   12.5 GB (SDXL base). It does not cover the server, the processor (`-Backend cpu` does that by hand), or the sizes people use.
 - [ ] Q1. Better pictures from the models off the list (owner, 2026-12-24):
-  - [x] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base stays at 7.5 until the owner says so.
+  - [x] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base too, since the owner said yes on 2026-12-24 (`SdxlPipeline.DefaultGuidance`).
   - [x] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's
     recommended converter (`vae-ft-mse-840000`, 0.33 GB), which needs `--vae` for SD 1.5. V6.0 is out: 25 and more steps of a sampler that runs the network twice a step. Against SD 1.5 on the same prompts, with times.
   - [x] Q1c. A second pass for faces and hands: draw at 512, enlarge, redraw lightly at 768 or 1024. First by hand with SDXL-Turbo and SD 1.5; an option only if the pictures are better.

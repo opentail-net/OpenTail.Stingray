@@ -25,6 +25,8 @@ The Stable Diffusion lineage spans three major architectural generations, all na
 * **Text Encoder:** Single OpenAI CLIP ViT-L/14.
 * **Performance:** **Backends:** CPU (AVX2/AVX-512) and Vulkan GPU (`--device none` forces CPU). Measured 2026-12-24 on a Ryzen 7 5700G with integrated graphics, with loading: 512×512, 20 steps, GPU 55.9 s, CPU 136.3 s ([all models](../diffusion-samples/README.md#time-and-memory)). Not a discrete-GPU figure.
 
+* **Steering:** masks (`--mask`), ControlNet (`--control-net`, `--canny`) and add-ons (`--lora`), [with examples](../guides/images-and-video.md#more-things-to-do). SDXL has masks and add-ons, no ControlNet.
+
 ### Generation 2: SDXL (Stable Diffusion XL)
 * **Resolution:** Native $1024\times 1024$ synthesis.
 * **Dual Text Encoders:** Combines CLIP ViT-L with OpenCLIP ViT-bigG, concatenating pooled text embeddings and cross-attention tokens.

@@ -61,6 +61,17 @@ public sealed class SchedulerTests
         Assert.All(new EulerDiscreteScheduler(1, DiffusionSchedulerType.DpmPlusPlus2MKarras).Sigmas, s => Assert.True(float.IsFinite(s)));
     }
 
+    [Theory]
+    [InlineData(5, 0.8f, 1)]   // Was 0.
+    [InlineData(5, 0.2f, 4)]
+    [InlineData(4, 0.25f, 3)]
+    [InlineData(20, 0.75f, 5)]
+    [InlineData(4, 0.6f, 1)]
+    [InlineData(5, 1f, 0)]
+    [InlineData(5, 0f, 4)]     // At least one step.
+    public void StartStepFor_LeavesOutTheStepsAboveTheStrength(int steps, float strength, int first) =>
+        Assert.Equal(first, new EulerDiscreteScheduler(steps).StartStepFor(strength));
+
     [Fact]
     public void Lcm_LandsOnTheCleanEstimate_AndRenoisesBetweenSteps()
     {

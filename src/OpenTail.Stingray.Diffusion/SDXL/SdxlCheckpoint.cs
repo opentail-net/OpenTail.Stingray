@@ -39,7 +39,7 @@ public static class SdxlCheckpoint
         // as good by eye; the makers' DPM++ SDE takes longer and is no better (DreamShaper, Juggernaut and RealVisXL on four prompts, 2026-12-24).
         if (IsLightning(name))
             return new(5, 2f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing, SecondPassStrength: 0.2f);
-        return new(20, 7.5f, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace);
+        return new(20, SdxlPipeline.DefaultGuidance, DiffusionSchedulerType.Euler, TimestepSpacing.Linspace);
     }
 
     /// <summary>
