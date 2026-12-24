@@ -153,7 +153,7 @@ To change a picture, add it with `-i` and say what to change:
 stingray image -m models/qwen-image-2.1-turbo-gguf/qwen-image-2.1-turbo-Q5_K_M.gguf --qwen-encoder models/qwen3-vl-8b-gguf/Qwen3VL-8B-Instruct-Q8_0.gguf --vae models/qwen-image-2.1-aux/qwen_image_2.1_vae_bf16.safetensors -i photo.png -p "Make the apple green and keep everything else the same" -o out.png
 ```
 
-The picture must be a PNG. The result has its size, or the nearest one that fits (at most 1024 pixels on the longer side). The eye is found beside the text encoder; `--qwen-eye` names another place. `--strength` is not used. Name the thing to change exactly: asked to "paint the boat blue and change the sign to CLOSED", it painted the sign blue too.
+The picture must be a PNG. The result has its size, or the nearest one that fits (at most 1024 pixels on the longer side). A 1024×1024 picture takes about ten minutes on an integrated GPU, a 512×512 one two. The eye is found beside the text encoder; `--qwen-eye` names another place. `--strength` is not used. Name the thing to change exactly: asked to "paint the boat blue and change the sign to CLOSED", it painted the sign blue too.
 
 ## Z-Image-Turbo
 

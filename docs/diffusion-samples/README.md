@@ -231,6 +231,9 @@ Memory in this table is the peak in use, with the model file that is read straig
 | Qwen-Image 2.1 Turbo Q5_K_M, 8 steps | 118.7 s | not timed | 14.6 GB |
 | FLUX.2 Klein 4B, 4 steps | 63.5 to 67.3 s | 176.8 s (2026-12-23) | 10.5 GB / - |
 
+At 1024x1024 an edit takes much longer (one run each, 2026-12-24, integrated GPU): **Qwen-Image 2.1 Turbo Q5_K_M 590.3 s** and 25.7 GB at the peak, **FLUX.2 Klein 4B 264.5 s** and 16.3 GB. Scale a large picture down
+first when that is too slow. Both were asked to make SDXL-Turbo's lighthouse "a snowy winter evening and keep the lighthouse the same": Qwen kept every rock and cloud, Klein drew the scene anew around the lighthouse.
+
 On the GPU, the new picture's steps, the given picture's pass through the model and the decoder run on the chip. Reading the prompt (17 s), looking at the picture (4 s) and
 preparing it (2 s) run on the processor. Every stage was compared with stable-diffusion.cpp (addada6) on the apple at 256x256: cosine 0.9994 to 0.9999 (`QwenImage21EditSdCppParityTests`).
 

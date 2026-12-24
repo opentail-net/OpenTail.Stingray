@@ -512,7 +512,7 @@ What counts, written down before the first picture: **the era** (flat painted co
     Qwen3-VL CLIP's colour scaling, while its file asks for 0.5**. Now the file's numbers are used (`QwenVlColourScalingTests`). Qwen4 in the chat server prepares its pictures separately and was right all along.
   - [x] E1c. `QwenImage21VaeEncoder`, and `ReadPrompt` with given pictures: their latent tokens replace the prompt's states at their places, see all of their picture, and are kept for all steps, on the processor and on the chip.
   - [x] E1d. The noise by the picture and the seed; `-i` and `--qwen-eye` in `stingray image`. Against stable-diffusion.cpp on a 256x256 edit: cosine 0.9994 to 0.9999. Three edits beside Klein 4B and the times: [comparison](../../diffusion-samples/README.md#changing-a-picture-with-words).
-  - [ ] E1e. Open: `-i` reads PNG only, so photos (JPG) are refused, for every model. Several given pictures on the command line. The chat server has no Qwen-Image 2.1 at all. An edit at 1024x1024 is not timed.
+  - [ ] E1e. Open: `-i` reads PNG only, so photos (JPG) are refused, for every model. Several given pictures on the command line. The chat server has no Qwen-Image 2.1 at all. An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |
