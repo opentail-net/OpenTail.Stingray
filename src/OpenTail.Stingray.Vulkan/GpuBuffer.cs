@@ -22,7 +22,7 @@ public sealed unsafe class GpuBuffer : IDisposable
 
     /// <summary>
     /// The backend whose <see cref="VulkanBackend.LiveDeviceLocalBytes"/> includes this buffer's <see cref="AllocatedBytes"/>;
-    /// null when the memory is not device-local (host-visible staging or fallback memory is not counted).
+    /// null when the memory is not counted (host-visible staging or fallback memory).
     /// </summary>
     private readonly VulkanBackend? _countedOn;
     private bool _disposed;
@@ -57,6 +57,25 @@ public sealed unsafe class GpuBuffer : IDisposable
             return Create(backend, size, usage | VkBufferUsageFlags.TransferSrc | VkBufferUsageFlags.TransferDst,
                 VkMemoryPropertyFlags.HostVisible | VkMemoryPropertyFlags.HostCoherent);
         }
+    }
+
+    /// <summary>
+    /// A buffer that the processor fills once and the device then reads: weights and inputs. On integrated graphics it is shared memory, which the processor can write
+    /// itself, so there is no staging copy. The device reads it as fast (products of 1 to 1056 rows, Radeon 5700G, 2026-12-24), and 6 GB of weights load in
+    /// 0.9 to 1.4 s instead of 1.7 to 1.9. Counted in <see cref="VulkanBackend.LiveDeviceLocalBytes"/> all the same.
+    /// </summary>
+    public static GpuBuffer CreateForUpload(VulkanBackend backend, ulong size, VkBufferUsageFlags usage)
+    {
+        if (backend.IsIntegratedGpu)
+        {
+            try
+            {
+                return Create(backend, size, usage | VkBufferUsageFlags.TransferSrc | VkBufferUsageFlags.TransferDst,
+                    VkMemoryPropertyFlags.HostVisible | VkMemoryPropertyFlags.HostCoherent, counted: true);
+            }
+            catch (VkException) { }   // no shared memory left: the device's own may still do
+        }
+        return CreateDeviceLocal(backend, size, usage);
     }
 
     /// <summary>
@@ -138,7 +157,7 @@ public sealed unsafe class GpuBuffer : IDisposable
     }
 
     private static GpuBuffer Create(VulkanBackend backend, ulong size,
-        VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryFlags)
+        VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryFlags, bool counted = false)
     {
         var vkd = backend.Vkd;
 
@@ -180,13 +199,13 @@ public sealed unsafe class GpuBuffer : IDisposable
         }
 
         bool hostVisible = (memoryFlags & VkMemoryPropertyFlags.HostVisible) != 0;
-        // Only memory requested as DeviceLocal counts toward the backend's live device-local total. Staging buffers
-        // (HostVisible only) and the host-visible fallback taken by CreateDeviceLocal are not device-local and are excluded.
+        // Memory requested as DeviceLocal counts toward the backend's live device-local total, and so do weights in shared memory (CreateForUpload).
+        // Staging buffers (HostVisible only) and the host-visible fallback taken by CreateDeviceLocal are not device-local and are excluded.
         // Counted after the bind succeeds, so a failed allocation/bind never leaves a count behind.
-        bool deviceLocal = (memoryFlags & VkMemoryPropertyFlags.DeviceLocal) != 0;
-        if (deviceLocal)
+        counted |= (memoryFlags & VkMemoryPropertyFlags.DeviceLocal) != 0;
+        if (counted)
             backend.TrackDeviceLocalAllocation(allocInfo.allocationSize);
         return new GpuBuffer(vkd, buffer, memory, size, allocInfo.allocationSize, hostVisible,
-            deviceLocal ? backend : null);
+            counted ? backend : null);
     }
 }

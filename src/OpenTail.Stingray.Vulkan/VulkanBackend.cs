@@ -88,7 +88,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>
     /// Device-local memory, in bytes, currently held by live buffers allocated through this backend instance: the actual
     /// allocation size the driver returned (not the requested size), summed over buffers that have not been disposed.
-    /// Host-visible staging and fallback memory is excluded. A measured figure, read with no lock; it is a snapshot, not a
+    /// On integrated graphics that includes uploads, which live in shared memory. Host-visible staging and fallback memory is excluded. A measured figure, read with no lock; it is a snapshot, not a
     /// reservation. Only meaningful while the backend is alive.
     /// </summary>
     public long LiveDeviceLocalBytes => Interlocked.Read(ref _liveDeviceLocalBytes);
@@ -1344,12 +1344,60 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>A new buffer on the device with these bytes, whatever they stand for.</summary>
     private Tensor UploadBytes(ReadOnlySpan<byte> data, TensorShape shape, DType dtype)
     {
-        ulong byteSize = ((ulong)data.Length + 3) & ~3UL;   // the shaders read whole 32-bit words
-        var gpuBuf = GpuBuffer.CreateDeviceLocal(this, byteSize, VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);
-        WriteThroughStaging(data, gpuBuf);
+        var gpuBuf = CreateForUpload(data.Length);
+        if (gpuBuf.IsHostVisible)
+        {
+            fixed (byte* source = data)
+            {
+                byte* from = source, to = (byte*)gpuBuf.Map();
+                InParts(data.Length, UploadPart, (at, count) => new ReadOnlySpan<byte>(from + at, count).CopyTo(new Span<byte>(to + at, count)));
+                gpuBuf.Unmap();
+            }
+        }
+        else WriteThroughStaging(data, gpuBuf);
+        return Register(gpuBuf, shape, dtype);
+    }
+
+    public Tensor UploadHalf(TensorShape shape, HalfFill fill)
+    {
+        long count = shape.ElementCount;
+        var gpuBuf = CreateForUpload(count * sizeof(Half));
+        if (gpuBuf.IsHostVisible)
+        {
+            Half* to = (Half*)gpuBuf.Map();
+            InParts(count, UploadPart / sizeof(Half), (at, length) => fill(at, new Span<Half>(to + at, length)));
+            gpuBuf.Unmap();
+        }
+        else
+        {
+            var values = GC.AllocateUninitializedArray<Half>(checked((int)count));
+            InParts(count, UploadPart / sizeof(Half), (at, length) => fill(at, values.AsSpan((int)at, length)));
+            WriteThroughStaging(MemoryMarshal.AsBytes<Half>(values), gpuBuf);
+        }
+        return Register(gpuBuf, shape, DType.Float16);
+    }
+
+    private const int UploadPart = 4 << 20;
+
+    // Large uploads in parallel, small ones on this thread.
+    private static void InParts(long total, int part, Action<long, int> body)
+    {
+        if (total <= part) body(0, (int)total);
+        else Parallel.For(0L, (total + part - 1) / part, i => body(i * part, (int)Math.Min(part, total - i * part)));
+    }
+
+    private GpuBuffer CreateForUpload(long bytes)
+    {
+        // The staging copy would use the command buffer that is being recorded. Refused where no copy is needed too, so that such a fault shows on every device.
+        if (_recording) throw new InvalidOperationException("Upload before the batch is recorded, not during it.");
+        return GpuBuffer.CreateForUpload(this, ((ulong)bytes + 3) & ~3UL, VkBufferUsageFlags.StorageBuffer | VkBufferUsageFlags.TransferDst);   // the shaders read whole 32-bit words
+    }
+
+    private Tensor Register(GpuBuffer buffer, TensorShape shape, DType dtype)
+    {
         var handle = (nint)Interlocked.Increment(ref _nextHandle);
-        _buffers[handle] = gpuBuf;
-        TrackAlloc(byteSize);
+        _buffers[handle] = buffer;
+        TrackAlloc(buffer.Size);
         return new Tensor(shape, dtype, handle, this);
     }
 

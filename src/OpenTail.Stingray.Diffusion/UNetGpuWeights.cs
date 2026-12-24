@@ -1,4 +1,3 @@
-using System.Numerics.Tensors;
 using OpenTail.Stingray.Core;
 using CoreTensor = OpenTail.Stingray.Core.Tensor;
 
@@ -42,14 +41,7 @@ internal sealed class UNetGpuWeights(CachedWeightReader reader, IComputeBackend 
         if (cache.TryGetValue(name, out var gpu)) return gpu;
         var w = reader.GetOnce(name);
         var shape = TensorShape.D1(w.Length);
-        if (half)
-        {
-            var h = new Half[w.Length];
-            TensorPrimitives.ConvertToHalf(w, h);
-            gpu = backend.UploadHalf(h, shape);
-        }
-        else gpu = backend.Upload(w, shape);
-        return cache[name] = gpu;
+        return cache[name] = half ? QuantizedGpuUpload.UploadAsHalf(backend, w, shape) : backend.Upload(w, shape);
     }
 
     public void Dispose()

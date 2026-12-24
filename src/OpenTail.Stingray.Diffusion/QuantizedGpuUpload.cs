@@ -45,28 +45,22 @@ internal static class QuantizedGpuUpload
             || type != "BF16" || bytes != shape.ElementCount * 2 || shape.ElementCount > int.MaxValue)
             return null;
         var stored = asHalf && backend.BestSgemmPrecision == SgemmPrecision.Fp16
-            ? backend.UploadHalf(HalfFromBf16((ushort*)data, (int)shape.ElementCount), shape)
+            ? backend.UploadHalf(shape, (first, part) => HalfFromBf16((ushort*)data + first, part))
             : backend.UploadBf16(new ReadOnlySpan<ushort>(data, (int)shape.ElementCount), shape);
         MappedPages.Release(data, bytes);
         return stored;
     }
 
-    private static unsafe Half[] HalfFromBf16(ushort* source, int count)
+    private static unsafe void HalfFromBf16(ushort* source, Span<Half> result)
     {
-        const int Row = 1024, Part = 256 * Row;
-        var result = GC.AllocateUninitializedArray<Half>(count);
-        Parallel.For(0, (count + Part - 1) / Part, part =>
+        Span<uint> bits = stackalloc uint[1024];
+        for (int at = 0; at < result.Length; at += bits.Length)
         {
-            Span<uint> bits = stackalloc uint[Row];
-            for (int at = part * Part, end = Math.Min(at + Part, count); at < end; at += Row)
-            {
-                var row = bits[..Math.Min(Row, end - at)];
-                TensorPrimitives.ConvertTruncating(new ReadOnlySpan<ushort>(source + at, row.Length), row);
-                TensorPrimitives.ShiftLeft(row, 16, row);
-                TensorPrimitives.ConvertToHalf(MemoryMarshal.Cast<uint, float>(row), result.AsSpan(at, row.Length));
-            }
-        });
-        return result;
+            var row = bits[..Math.Min(bits.Length, result.Length - at)];
+            TensorPrimitives.ConvertTruncating(new ReadOnlySpan<ushort>(source + at, row.Length), row);
+            TensorPrimitives.ShiftLeft(row, 16, row);
+            TensorPrimitives.ConvertToHalf(MemoryMarshal.Cast<uint, float>(row), result.Slice(at, row.Length));
+        }
     }
 
     /// <summary>A weight matrix as the file stores it where the device's product reads that, else at half precision (full where the device has none).</summary>
@@ -79,15 +73,17 @@ internal static class QuantizedGpuUpload
         switch (backend.BestSgemmPrecision)
         {
             case SgemmPrecision.Fp16:
-                var half = new Half[values.Length];
-                System.Numerics.Tensors.TensorPrimitives.ConvertToHalf(values, half);
-                return backend.UploadHalf(half, shape);
+                return UploadAsHalf(backend, values, shape);
             case SgemmPrecision.Bf16:
                 return backend.UploadBf16(Array.ConvertAll(values, v => (ushort)(BitConverter.SingleToUInt32Bits(v) >> 16)), shape);
             default:
                 return backend.Upload(values, shape, exact: true);
         }
     }
+
+    /// <summary>Full-precision values as a half-precision tensor.</summary>
+    public static CoreTensor UploadAsHalf(IComputeBackend backend, float[] values, TensorShape shape) =>
+        backend.UploadHalf(shape, (first, part) => TensorPrimitives.ConvertToHalf(values.AsSpan((int)first, part.Length), part));
 
     /// <summary>Two matrices of equal width as one, the second below the first, for products whose results are used together.</summary>
     public static unsafe CoreTensor UploadStacked(IComputeBackend backend, IWeightLoader weights, string upper, string lower, int rowsEach, int cols)

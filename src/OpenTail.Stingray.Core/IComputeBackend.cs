@@ -10,6 +10,10 @@ public enum SgemmPrecision
     Fp8E4M3,
 }
 
+/// <summary>Writes the half-precision values from number <paramref name="first"/> on into <paramref name="part"/>, as many as fit. It must not read
+/// <paramref name="part"/>, which may be device memory: that is very slow.</summary>
+public delegate void HalfFill(long first, Span<Half> part);
+
 /// <summary>
 /// Abstraction over a compute device (CPU, Vulkan GPU, etc.).
 /// Implementations perform tensor operations on their respective hardware.
@@ -58,6 +62,16 @@ public interface IComputeBackend : IDisposable
 
     /// <summary>Copy fp16 data to the backend device, returning a Float16 tensor.</summary>
     Tensor UploadHalf(ReadOnlySpan<Half> data, TensorShape shape);
+
+    /// <summary>A new Float16 tensor whose values <paramref name="fill"/> writes, so that weights stored as something else need no array of their own: where the
+    /// device's memory can be written directly, they are converted into it. The parts are written several at a time and in no fixed order.</summary>
+    Tensor UploadHalf(TensorShape shape, HalfFill fill)
+    {
+        const int Part = 1 << 20;
+        var values = GC.AllocateUninitializedArray<Half>(checked((int)shape.ElementCount));
+        Parallel.For(0, (values.Length + Part - 1) / Part, i => fill((long)i * Part, values.AsSpan(i * Part, Math.Min(Part, values.Length - i * Part))));
+        return UploadHalf(values, shape);
+    }
 
     /// <summary>Copy fp16 data back from a Float16 tensor on the backend device.</summary>
     void DownloadHalf(Tensor src, Span<Half> dst);

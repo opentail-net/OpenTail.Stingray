@@ -385,6 +385,18 @@ What counts, written down before the first picture: **the era** (flat painted co
   | Peak memory: Klein 4B, SDXL-Turbo, SD 1.5 | 9.7, 11.8, 4.1 GB | 10.2, 12.1, 4.8 GB |
 
   A version in half precision took 1.6 s in the bench, but moved 3% of an SDXL picture's values by one step of 255 and 17 to 29 of 786,432 by up to 4.6; not kept. `VulkanConv3x3Tests` 8 of 8 against the processor (1e-6).
+- [x] T1j. Loading the weights onto the chip (2026-12-24, `GpuBuffer.CreateForUpload`, `IComputeBackend.UploadHalf` with a fill). On integrated graphics the weights now go straight into shared memory, several parts at a time, where before they were
+  copied into a staging buffer and then copied again by the chip; and what has to become half precision is converted into that memory, without an array of its own. Klein 4B's 7.8 GB: 3.6 to 2.3 s. A bench found products as fast from shared as from the chip's own memory (1, 64 and 1056 rows).
+
+  | 512x512, one step, seed 42, files in memory, new and old in turn, twice each | Before | After |
+  |---|---|---|
+  | Krea-2 Turbo, whole picture | 27.4, 27.3 s | 26.3, 26.0 s |
+  | SDXL-Turbo | 16.1, 16.0 s | 13.4, 12.9 s |
+  | Klein 4B | 22.5, 22.4 s | 20.8, 20.7 s |
+
+  With the files not in memory yet (a fresh copy for every run), Krea-2 took 45.3 and 45.1 s before, 43.4 and 44.7 s after.
+  This is saved once per picture, whatever the number of steps. The pictures are the same files, byte for byte; peak memory is the same (8.2, 12.3 to 12.6 and 10.1 to 10.2 GB). Separate graphics cards keep the staging copy; not run on one.
+  An upload while a batch is being recorded is now refused with an error on every device: with a staging copy it would destroy the recording, and on integrated graphics it would have gone unnoticed. `VulkanUploadTests` 6 of 6.
 - [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
   `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
