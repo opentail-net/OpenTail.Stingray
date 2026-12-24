@@ -99,7 +99,7 @@ All four draw natural hands, with no finger too many. None shows all ten fingers
 ## FLUX 3 Image Klein, new on 2026-12-24
 
 Drawn by our own code on the graphics chip, 512x512, seed 42, one picture each, first try. The quick model takes 16 steps. "Turbo" is the community's add-on for the slow model, with 8 or 4 steps.
-Times are with loading. **Not on the approved list: the owner has not judged it yet.**
+Times are with loading. **Not on the approved list.** The turbo add-on with 4 steps is not worth it (owner, 2026-12-24); the quick model is still to be judged.
 
 | Quick model, 16 steps | Turbo add-on, 8 steps | Turbo add-on, 4 steps |
 |---|---|---|
