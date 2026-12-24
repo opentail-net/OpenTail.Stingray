@@ -163,6 +163,20 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         catch when (!asked) { return null; }
     }
 
+    /// <summary>
+    /// Reports each denoising step: in the status line, which only a real console shows, and with <c>--verbose</c> as a line of its own, which is all a
+    /// program that starts this command can follow (Bullshark's Local Studio reads "step 3/8").
+    /// </summary>
+    private static Action<int, int> StepReport(StatusContext ctx, Settings s, string? target = null)
+    {
+        var sw = Stopwatch.StartNew();
+        return (step, total) =>
+        {
+            ctx.Status($"Denoising step {step}/{total}{(target is null ? "" : $" on {Markup.Escape(target)}")}…");
+            if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
+        };
+    }
+
     private static bool RequireFile(string? path, string flag, string example)
     {
         if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) return true;

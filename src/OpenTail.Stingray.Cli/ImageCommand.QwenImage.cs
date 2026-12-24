@@ -46,7 +46,7 @@ public sealed partial class ImageCommand
                         flowShift: 3.0f,
                         seed: s.Seed,
                         outputPath: output,
-                        progress: (step, total) => ctx.Status($"Denoising step {step}/{total} on {target}…"),
+                        progress: StepReport(ctx, s, target),
                         upscaler: upscaler,
                         upscaleBlend: s.UpscaleBlend);
                 });
