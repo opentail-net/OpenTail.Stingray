@@ -14,6 +14,7 @@ the options that matter, and the limits. For the overview of everything Stingray
 | Search by meaning (embeddings and reranking) | [search-embeddings-rerank.md](search-embeddings-rerank.md) |
 | Talk with a model and hear it answer | [voice-chat.md](voice-chat.md) |
 | Generate images or short video | [images-and-video.md](images-and-video.md) |
+| Download a picture model, and see which are the best | [download-diffusion-models.md](download-diffusion-models.md) |
 | Serve all of this to OpenAI, Anthropic or Cohere clients | [serve-an-api.md](serve-an-api.md) |
 | Use models already on my disk (any GGUF folder, Ollama, Hugging Face downloads) | [using-models-you-already-have.md](using-models-you-already-have.md) |
 

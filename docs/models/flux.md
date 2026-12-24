@@ -16,16 +16,16 @@ Related: [stable-diffusion](stable-diffusion.md), [z-image-turbo](z-image-turbo.
 
 > [!NOTE]
 > **FLUX.2:** Actively supported in source with real weight loading across DiT, Mistral text conditioning taps, and VAE unshuffle (Tier 3 in `docs/STATUS.md`).
-> **FLUX.2 Klein 4B:** `stingray image -m <folder>/flux-2-klein-4b.safetensors -p "..." -W 512 -H 512 -o out.png` (4 steps, no guidance). The `text_encoder/`, `tokenizer/` and `vae/` folders of the model repository must be beside the file. The server takes the same file as `STINGRAY_IMAGE_MODEL`. On the processor (`--backend cpu`, 2026-12-24, 8 cores, files in memory) a 512x512 picture takes 98 s and 11 GB at the peak, 7 GB of it the mapped file, which Windows can give back; before that day 104 to 111 s and 18 GB.
+> **FLUX.2 Klein 4B:** `stingray image -m <folder>/flux-2-klein-4b.safetensors -p "..." -W 512 -H 512 -o out.png` (4 steps, no guidance). The `text_encoder/`, `tokenizer/` and `vae/` folders of the model repository must be beside the file. The server takes the same file as `STINGRAY_IMAGE_MODEL`. A 512x512 picture on a Ryzen 7 5700G (2026-12-24, files in memory, with loading): integrated GPU 38.0 s, CPU 97.1 s. On the processor the peak is 11 GB, 7 GB of it the mapped file, which Windows can give back.
 >
-> **FLUX.2 Klein 9B:** the same command with `flux-2-klein-9b-Q4_K_M.gguf`. Both sizes load from safetensors or GGUF, and the prompt reader may be a Qwen3 GGUF (4B for the 4B, 8B for the 9B) beside the model or given with `--text-encoder`; `flux2-vae.safetensors` beside the model or one folder up, or `--vae`.
+> **FLUX.2 Klein 9B:** the same command with `flux-2-klein-9b-Q4_K_M.gguf`; integrated GPU 69.8 s, CPU 190.2 s ([all models](../diffusion-samples/README.md#time-and-memory)). Both sizes load from safetensors or GGUF, and the prompt reader may be a Qwen3 GGUF (4B for the 4B, 8B for the 9B) beside the model or given with `--text-encoder`; `flux2-vae.safetensors` beside the model or one folder up, or `--vae`.
 > **FLUX.3 Image Klein:** has its own page, [flux3-klein.md](flux3-klein.md). The folder `Flux3/` in the source is older guesswork from before its release and is not used.
 
 ---
 
 ## 1. Overview & Architectural Highlights
 
-**Backends:** CPU and Vulkan GPU (see [STATUS](../STATUS.md)). Measured 2026-10-10 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): FLUX.1-schnell Q4_K_S, 512×512, 4 steps, Vulkan: 158 s.
+**Backends:** CPU and Vulkan GPU (see [STATUS](../STATUS.md)). Measured 2026-12-24 on a Ryzen 7 5700G with integrated graphics: FLUX.1-schnell Q4_K_S, 512×512, 4 steps, with loading: GPU 65.2 s, CPU 124.1 s ([all models](../diffusion-samples/README.md#time-and-memory)).
 
 FLUX.1, created by Black Forest Labs (the original architects of Stable Diffusion), is the preeminent open-weights image generation model. It produces photorealistic imagery, accurate text rendering, and complex prompt adherence through a 12-billion-parameter rectified flow matching transformer.
 

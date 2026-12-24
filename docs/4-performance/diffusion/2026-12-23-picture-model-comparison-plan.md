@@ -446,8 +446,49 @@ What counts, written down before the first picture: **the era** (flat painted co
 
   FLUX.2 Klein 4B, whose prompt always has 512 rows, one step, 512x512: 21.5, 21.5, 21.5 to 20.9, 20.9, 20.8 s, the same picture and peak memory. Krea-2's and FLUX.3's prompts are shorter and gain nothing. Pictures drawn on the processor and the vision encoders use the same product; not timed.
 - [x] T1o. All eight models timed again on the final build (2026-12-24, `99c11263`): the table is in [the samples page](../../diffusion-samples/README.md#time-and-memory).
-- [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
-  `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
+- [x] T1p. All ten models timed on the GPU and on the processor (2026-12-24, `d314e4c7`), with the part of the run the GPU works and the peak memory: [the samples page](../../diffusion-samples/README.md#time-and-memory). Pictures before and after that day's speed work: SD 1.5 the same, Krea-2 and Qwen-Image 2.1 at most 1 of 255 apart, SDXL-Turbo 1.7 of 255 on average (its prompt reader differs by 3 in a million, and four half-precision steps enlarge that).
+- [x] T2. The picture converters of Krea-2, Qwen-Image and Qwen-Image 2.1 on the graphics chip (`WanConverterOnDevice`, commit `2ed43cec`, 2026-12-24). They were the last ones on the processor; the owner: "it's 9 seconds every single time for that
+  model". The one attention step stays on the processor (about 0.1 s). Real weights, one picture:
+
+  | Model | Size | Processor | Chip | Largest difference, of 255 |
+  |---|---|---|---|---|
+  | Qwen-Image 2.1 | 512x512 | 9.9 to 10.0 s | 4.6 to 5.0 s | 0.15 |
+  | Qwen-Image 2.1 | 1024x1024 | 34.3 s | 21.3 s | 0.21 |
+  | Krea-2 (also Qwen-Image) | 512x512 | 2.9 to 3.1 s | 1.4 to 1.5 s | 0.001 |
+  | Krea-2 (also Qwen-Image) | 1024x1024 | 13.4 s | 6.3 s | 0.001 |
+
+  Tests: `WanConverterOnDeviceTests` (made-up weights) and `WanConverterOnDeviceRealWeightsTests` (4 of 4). Videos still decode on the processor.
+- [x] T2b. SDXL and SD 1.5: the network goes to the chip while the prompt is read (`UploadsAhead`), and the CLIP readers multiply the file's half-precision weights as they are (`HalfInFile`); commit `d314e4c7`, 2026-12-24. SDXL-Turbo, 4 steps, 512x512, whole
+  runs: 16.7 and 16.7 s before, 11.8 and 11.3 s after; peak 10.5 to 9.1 GB. The readers' output differs by 3 in a million, the picture by 1.7 of 255 on average (chip against processor before: 2.1).
+- [x] T2c. The same early start for FLUX.2 Klein, Krea-2, FLUX.3 Klein and Qwen-Image 2.1: their layers already go up on a thread of their own, but only after the prompt was read. Only where memory has room for both (`UploadsAhead.HasRoom`), so not beside
+  Qwen4 on a full PC.
+  Built, measured and taken out again on 2026-12-24: slower or level on all four models tried, old and new in turn, two runs each. Klein 4B with 4 steps 38.6 and 38.7 s without, 41.2 and 40.0 s with, and 12.7 GB instead of 10.1;
+  with one step Krea-2 22.3 and 22.1 s against 23.3 and 23.4, FLUX.3 Klein 12.5 and 12.3 against 13.0 and 12.4, Klein 9B 31.4 and 30.8 against 32.1 and 32.0. Not timed for Qwen-Image 2.1. Likely, not measured: the prompt's reader and the
+  uploads share the same memory, so each slows the other. SDXL and SD 1.5 keep theirs, where it helped (SDXL-Turbo from 16.7 s down to 11.8 and 11.3 s, together with reading the half-precision weights straight from the file).
+- [ ] T2d. The last second of every run frees memory. The network's weights could be freed while the converter computes; that needs a free that is safe beside a recorded batch.
+- [ ] T2e. Fewer steps with a better sampler for SD 1.5 and SD 3.5 (20 steps each). It changes the pictures, so they are judged by eye.
+- [ ] T2f. `stingray image` takes `--mask` and `--control-net` and does nothing with them (found 2026-12-24). SD 1.5's pipeline has ControlNet; no picture pipeline has masks. Connect them, or refuse them with a message. The guides say so since the same day.
+- [ ] Q1. Better pictures from the models off the list (owner, 2026-12-24):
+  - [ ] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base stays at 7.5 until the owner says so.
+  - [ ] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's
+    recommended converter (`vae-ft-mse-840000`, 0.33 GB), which needs `--vae` for SD 1.5. V6.0 is out: 25 and more steps of a sampler that runs the network twice a step. Against SD 1.5 on the same prompts, with times.
+  - [ ] Q1c. A second pass for faces and hands: draw at 512, enlarge, redraw lightly at 768 or 1024. First by hand with SDXL-Turbo and SD 1.5; an option only if the pictures are better.
+    **Tried by hand on 2026-12-24** (512x512 first, seed 42; five friends at dinner and a pianist's hands; one picture each, judged by eye, not yet by the owner):
+    SDXL-Turbo's warped faces come out right in all three versions. 768 at strength 0.5: 25.6 and 28.5 s on top of 12 to 15 s, but it moves
+    things about. 1024 at 0.25 keeps the picture as it was: 42.4 and 48.2 s more. The hands hardly change. SD 1.5 at 768 and 0.4: a little cleaner, 98.7 s more.
+    Peak memory goes from 9 to 14 GB (768) and 19 GB (1024). FLUX.2 Klein 4B draws good faces in 38 s without it. The GPU works for only 25 to 48% of a second
+    pass, because the picture that goes in is read on the processor.
+    **Approved by the owner the same day** ("much better to have a good result in the end, than speed without meaning"):
+    - [ ] Q1c-1. Read the picture that goes in on the GPU (SDXL and SD 1.5 converters).
+    - [ ] Q1c-2. One option in `stingray image` and the server that draws, enlarges and redraws in one run with the model loaded once. 1024 at 0.25 keeps the picture as it was, 768 at 0.5 is quicker.
+    - [ ] Q1c-3. More seeds and people prompts for SDXL-Turbo and the Lightning models, times and memory; then whether it is on by default for SDXL-Turbo.
+- [ ] E1. (Approved by the owner, 2026-12-24: "I like that idea".) Changing a picture with Qwen-Image 2.1 Turbo: the makers' model does it with the same file in 8 steps and up to 10 reference pictures; our pipeline only draws from text. Needs the picture as tokens beside the new one, an encoder for the 2.1
+  converter, and the eye of the prompt reader (Qwen3-VL 8B's projector file). Then the same edits side by side with FLUX.2 Klein 4B. An edit must not start from the noise its picture was drawn with, or the model may redraw the old picture instead of following the words (TensorSharp's `docs/models/qwenimage21.md`, which draws an edit's noise by a hash of the picture). The separate Qwen-Image-Edit 2511 (20B, 12.5 GB and more at Q4, of the older generation) is not proposed.
+  What the network expects, read in TensorSharp's port (`TensorSharp.Models/Models/QwenImage/QwenImage21Conditioner.cs` and `QwenImage21DiT.cs`; check against the makers' own code before building):
+  - [ ] E1a. The prompt: `<image1><|vision_start|>`, one `<|image_pad|>` for every 32x32 pixels, `<|vision_end|>`, then the words; the picture's sides are multiples of 32, see-through parts become white.
+  - [ ] E1b. The eye (`mmproj-Qwen3VL-8B-Instruct-F16.gguf`): one set of features for the picture's places in the prompt, and three more ("DeepStack") added in the reader's first layers. The engine has both parts for chat: `QwenVlVisionEncoder`, and `ForwardPass`, which takes the extra features with each token.
+  - [ ] E1c. An encoder for the 2.1 converter, whose tokens go before the new picture's; every prompt token says which picture it stands for (0 for words). Prompt and given pictures are at time 0, so their attention keys and values are the same in every step and can be kept. `QwenImage21Model.ReadPrompt` already does that for the words.
+  - [ ] E1d. The noise by the picture's hash (see above); `-i` in `stingray image` and the chat server; tests against a reference; edits side by side with Klein 4B, and times on the GPU and the CPU.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |

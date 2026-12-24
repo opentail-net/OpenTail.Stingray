@@ -5,7 +5,7 @@
 Related: [z-image-turbo](z-image-turbo.md), [stable-diffusion](stable-diffusion.md).
 
 **First picture on the real weights: 2026-12-23**, 512x512, 8 steps, on the integrated graphics of a Ryzen 5700G: 288.0 and 346.1 s with loading and 8.2 GB at the peak (two runs on a
-busy PC; stable-diffusion.cpp 306.3 s, one run). **After the speed work, 2026-12-24:** 6 steps in 100.4 and 100.7 s, 8.3 GB ([current times](../diffusion-samples/README.md#time-and-memory)). Face, hands, writing and scene follow the prompt; see the [comparison](../diffusion-samples/README.md). On small made-up weights the graphics route agrees with
+busy PC; stable-diffusion.cpp 306.3 s, one run). **After the speed work, 2026-12-24:** 6 steps, GPU 98.4 s, CPU 278.3 s, 8.5 GB at the peak on the GPU ([current times](../diffusion-samples/README.md#time-and-memory)). Face, hands, writing and scene follow the prompt; see the [comparison](../diffusion-samples/README.md). On small made-up weights the graphics route agrees with
 the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-2 source this follows.
 
 **6 steps are the default since 2026-12-23**: over seven pictures at 512x512 (two seeds of six friends, a handshake, a fisherman's sign, a pianist's hands, a menu, an anime scene) no loss was seen against 8, in 186 to 189 s
@@ -21,7 +21,7 @@ Krea means it for training and advises Turbo for drawing.
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
 | **Steps, Turbo** | 6 Euler steps unless `--steps` says otherwise (Krea uses 8), no guidance, flow shift 1.15 |
 | **Steps, Raw** | 52 Euler steps, guidance 4.5, flow shift from 0.5 to 1.15 with the picture's size |
-| **Backends** | The transformer's blocks on a graphics device through Vulkan where there is one (`--backend cpu` turns that off), the rest on the processor |
+| **Backends** | The transformer's blocks and the picture decoder on a graphics device through Vulkan where there is one (`--backend cpu` turns that off); the prompt is read on the processor |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
 | **Status** | Draws well by eye on the real weights; stages not compared with a reference |
 

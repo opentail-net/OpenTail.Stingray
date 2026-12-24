@@ -9,7 +9,7 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 | **Provider** | Community / Distilled DiT Foundation |
 | **Model Formats** | GGUF (`z_image_turbo-Q5_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.ZImagePipeline` |
-| **Synthesis Speed** | **4 Steps** to high-detail 512×512 synthesis. **Backends:** CPU and Vulkan GPU (`--device none` forces CPU). Measured 2026-12-23 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): 512×512, 4 steps, Vulkan: 77 s; CPU: 117 s. Not a discrete-GPU figure. |
+| **Synthesis Speed** | **4 Steps** to high-detail 512×512 synthesis. **Backends:** CPU and Vulkan GPU (`--device none` forces CPU). Measured 2026-12-24 on a Ryzen 5700G (integrated graphics, shared memory), 512×512, 4 steps, with loading: GPU 40.2 s, CPU 99.5 s ([all models](../diffusion-samples/README.md#time-and-memory)). Not a discrete-GPU figure. |
 | **Text Conditioning** | Qwen3-4B as text encoder: the original (`Qwen3-4B-Q4_K_M.gguf`) or an altered copy (`Z-Image-AbliteratedV1.Q5_K_M.gguf`) |
 | **Status & Confidence** | 🟢 **Admitted & Golden-Verified** (Tested with real checkpoints, documented in CLI README) |
 
@@ -55,7 +55,7 @@ stingray image \
   -W 512 -H 512 --steps 4 -o out.png   # --steps 8 takes about 1.5 times as long
 ```
 
-The command uses the graphics chip when there is one, integrated ones included: measured 2026-12-23 on a Ryzen 5700G with the Q4_0 file, 4 steps,
-30 s against 31 s on the processor at 256x256, and 77 s against 117 s at 512x512. `--backend cpu` uses the processor.
+The command uses the graphics chip when there is one, integrated ones included: measured 2026-12-24 on a Ryzen 5700G with the Q4_0 file, 4 steps, 512x512:
+40.2 s against 99.5 s on the processor, with loading. `--backend cpu` uses the processor.
 
 With the original Qwen3-4B, 4 steps (87.1 s with loading, busy PC) drew a better fisherman than 8 (135.2 s), which put an odd white object in one of his hands: one seed, 2026-12-23.

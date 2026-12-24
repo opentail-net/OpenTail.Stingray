@@ -5,7 +5,7 @@
 Related: [flux](flux.md), [krea-2](krea-2.md).
 
 **First pictures on the real weights: 2026-12-24**, 512x512, 16 steps, Q4_K_M, on the integrated graphics of a Ryzen 5700G: 112.7 and 120.3 s with loading for short prompts, 132.9 s for a
-prompt of 230 words, and 3.2 to 3.4 GB at the peak (one run each). After the speed work of the same day: 97.6 and 97.8 s, 3.6 GB ([current times](../diffusion-samples/README.md#time-and-memory)). Six friends at a table, the words on a shop sign and the makers' own example (a man with his dog) follow the prompt, judged by eye.
+prompt of 230 words, and 3.2 to 3.4 GB at the peak (one run each). After the speed work of the same day: GPU 97.3 s, CPU 305.1 s, 3.7 GB on the GPU ([current times](../diffusion-samples/README.md#time-and-memory)). Six friends at a table, the words on a shop sign and the makers' own example (a man with his dog) follow the prompt, judged by eye.
 On small made-up weights the transformer and the text states agree with numbers from the makers' published code, and the graphics route agrees with the processor. No stage has been compared on the real weights.
 
 | Property | Value |
@@ -16,7 +16,7 @@ On small made-up weights the transformer and the text states agree with numbers 
 | **Steps, quick model** | 16 Euler steps unless `--steps` says otherwise, no guidance; each step is also told the next noise level |
 | **Steps, slow model (`base`)** | 50 Euler steps, guidance 4, a negative prompt. One picture so far, 256x256 with 25 steps: 115.6 s, right by eye |
 | **Steps, slow model with the turbo add-on** | 8 steps (or 4), no guidance: `--turbo`, see below |
-| **Backends** | The transformer's blocks on a graphics device through Vulkan where there is one (`--backend cpu` turns that off), the rest on the processor |
+| **Backends** | The transformer's blocks and the picture decoder on a graphics device through Vulkan where there is one (`--backend cpu` turns that off); the prompt is read on the processor |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of eight of its layers |
 | **Status** | The quick model draws well by eye on the real weights |
 

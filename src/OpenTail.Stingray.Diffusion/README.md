@@ -2,7 +2,7 @@
 
 Diffusion and multimodal video/audio generation for .NET 10: managed C# running in-process, with no Python, no subprocesses and no separate inference server, and NativeAOT compatible. The GPU paths call the vendor Vulkan or CUDA driver libraries, and ONNX-based components use ONNX Runtime; the diffusion math itself is C#.
 
-Supports the entire modern image, video, and acoustic diffusion landscape: **Stable Diffusion 1.5, SDXL, Stable Diffusion 3 / 3.5, FLUX.1, FLUX.2 (dev and Klein 4B), FLUX 3 Multimodal A/V, Stable Audio 3, Z-Image-Turbo, Qwen Image & Edit, Wan 2.1 / 2.2 Video, and HunyuanVideo / 1.5**, accelerated natively on CPU (AVX2/AVX-512) and GPU (Vulkan / CUDA).
+Supports the entire modern image, video, and acoustic diffusion landscape: **Stable Diffusion 1.5, SDXL, Stable Diffusion 3 / 3.5, FLUX.1, FLUX.2 (dev, Klein 4B and 9B), FLUX.3 Klein, Krea-2, Stable Audio 3, Z-Image-Turbo, Qwen Image & Edit, Qwen-Image 2.1, Wan 2.1 / 2.2 Video, and HunyuanVideo / 1.5**, accelerated natively on CPU (AVX2/AVX-512) and GPU (Vulkan / CUDA).
 
 [![.NET 10](https://img.shields.io/badge/.NET-10-blue)]()
 [![NativeAOT](https://img.shields.io/badge/NativeAOT-ready-green)]()
@@ -16,12 +16,14 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 
 | Model Family | Core Backbone | Text Conditioning | Schedulers | Latent Channels | VAE | Capabilities |
 |---|---|---|---|:---:|:---:|---|
-| **Stable Diffusion 1.5** | 4-Stage UNet + Spatial Cross-Attn | CLIP-L (768d, ViT-L/14) | Euler, Euler-A, DDIM, DPM++ 2M, DPM++ 2M Karras, LCM | 4 | 4-ch AutoencoderKL | Text-to-Image, Img2Img, Inpainting, ControlNet, LoRA |
-| **Stable Diffusion XL (SDXL)** | 3-Stage UNet + 2048d Cross-Attn | Dual: CLIP-L (768d) + OpenCLIP-bigG (1280d) + Pooled (1280d) + Micro-Coords | Euler, Euler-A, DDIM, DPM++ 2M, DPM++ 2M Karras, LCM | 4 | 4-ch AutoencoderKL | Text-to-Image, Img2Img, Inpainting, LoRA |
+| **Stable Diffusion 1.5** | 4-Stage UNet + Spatial Cross-Attn | CLIP-L (768d, ViT-L/14) | Euler, Euler-A, DDIM, DPM++ 2M, DPM++ 2M Karras, DPM++ SDE (Karras), LCM | 4 | 4-ch AutoencoderKL | Text-to-Image, Img2Img, ControlNet, LoRA |
+| **Stable Diffusion XL (SDXL)** | 3-Stage UNet + 2048d Cross-Attn | Dual: CLIP-L (768d) + OpenCLIP-bigG (1280d) + Pooled (1280d) + Micro-Coords | Euler, Euler-A, DDIM, DPM++ 2M, DPM++ 2M Karras, DPM++ SDE (Karras), LCM | 4 | 4-ch AutoencoderKL | Text-to-Image, Img2Img, LoRA |
 | **Stable Diffusion 3 / 3.5** | MMDiT Dual-Stream + Single-Stream DiT | Triple: CLIP-L (768d) + OpenCLIP-bigG (1280d) + T5-XXL + Pooled (2048d) | Rectified Flow-Matching | 16 | 16-ch AutoencoderKL | Text-to-Image |
 | **FLUX.1 (schnell / dev)** | MM-DiT Dual-Stream + Single-Stream DiT | Dual: CLIP-L + T5-XXL | Rectified Flow-Matching | 16 | 16-ch AutoencoderKL | Text-to-Image |
-| **FLUX.2 (dev / Klein 4B)** | MM-DiT Dual-Stream + Single-Stream, 4D RoPE | dev: Mistral-Small 24B; Klein: Qwen3-4B | Rectified Flow-Matching (Klein: 4 steps) | 32 (128 after 2x2 packing) | 32-ch AutoencoderKL | Text-to-Image. Reference pictures and editing are not supported yet |
-| **FLUX 3 (Multimodal A/V)** | Triple-Stream (Video+Audio+Text) DiT | Dual: CLIP-L + T5-XXL | Self-Flow Rectified Flow ODE | 64 (Vid) / 32 (Aud) | 3D Causal VAE + Neural Vocoder | Text-to-Video, Synchronized Audio, 3D/4D RoPE, Layer KV Cache |
+| **FLUX.2 (dev / Klein 4B and 9B)** | MM-DiT Dual-Stream + Single-Stream, 4D RoPE | dev: Mistral-Small 24B; Klein: Qwen3-4B or 8B | Rectified Flow-Matching (Klein: 4 steps) | 32 (128 after 2x2 packing) | 32-ch AutoencoderKL | Text-to-Image; Klein also changes a picture as the prompt asks |
+| **FLUX.3 Klein** | DiT with separate blocks for picture, followed pictures and text, then single-stream | Qwen3-VL 4B | Rectified Flow-Matching (16 steps) | 32 (FLUX.2's VAE) | 32-ch AutoencoderKL | Text-to-Image |
+| **Krea-2 (Turbo / Raw)** | Single-Stream DiT | Qwen3-VL 4B | Rectified Flow-Matching (Turbo: 6 steps) | 16 | 16-ch Qwen/Wan VAE | Text-to-Image |
+| **Qwen-Image 2.1 (and Turbo)** | 32-block Single-Stream DiT, RoPE {16,56,56} | Qwen3-VL 8B | Rectified Flow-Matching (Turbo: 8 steps) | 64 | Its own, 16 pixels a place | Text-to-Image |
 | **Stable Audio 3** | Continuous MMDiT Audio Transformer | T5-XXL + Continuous Timing Fourier Features | Rectified Flow-Matching | 64 | Semantic-Acoustic Latent Decoder | Variable-Length Audio (1s-6min), 44.1kHz Stereo, TPDF Dithered WAV |
 | **Z-Image-Turbo** | S3-DiT Scaled Transformer | Qwen3-4B LLM Text Encoder | Rectified Flow-Matching (4 steps) | 16 | 16-ch AutoencoderKL | Distilled Text-to-Image |
 | **Qwen Image & Edit** | 60-layer MM-DiT + 3D-RoPE {16,56,56} | Qwen2.5-VL (3584d) | Rectified Flow-Matching (s=3.0) | 16 | 16-ch Qwen/Wan VAE | Text-to-Image, Image-to-Image Edit |
@@ -38,13 +40,8 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
   * `GifWriter`: Standalone zero-dependency GIF89a streaming animator with 256-color uniform palette quantization, Netscape 2.0 infinite looping, and variable-length LZW compression.
   * `VideoFrameExporter`: Automatically saves output directly to looping `.gif` animations or numbered 24-bit PNG frame sequences (`_frame_0001.png`).
 * **FLUX.2 (`Flux2/`):**
-  * `Flux2Pipeline.Load` runs FLUX.2 dev; `Flux2Pipeline.LoadKlein` runs the distilled Klein 4B from its repository folder.
-  * `Flux2DiT` takes reference-image latents, but nothing encodes a picture to them yet, so the pipeline refuses reference pictures.
-* **FLUX 3 Multimodal Architecture (`Flux3/`):**
-  * `Flux3RoPE`: 3D spatiotemporal $(t, y, x)$ and 2D audio $(t, \text{freq})$ rotary frequency embedding engine.
-  * `Flux3KvCache`: Reference token KV cache across double and single layers for keyframe conditioning and context extension.
-  * `Flux3SelfFlowScheduler`: Continuous probability flow ODE solver with higher-order Heun predictor-corrector updates.
-  * `Flux3Pipeline`: Orchestrates synchronized video and acoustic synthesis.
+  * `Flux2Pipeline.Load` runs FLUX.2 dev; `Flux2Pipeline.LoadKlein` runs the distilled Klein 4B and 9B, and also changes a picture as the prompt asks.
+* **FLUX.3 Klein (`Flux3Klein/`), Krea-2 (`Krea2/`), Qwen-Image 2.1 (`QwenImage21/`):** text to picture. The folder `Flux3/` was written before FLUX.3 came out and is not used.
 * **Stable Audio 3 Engine (`StableAudio/`):**
   * `StableAudioDiT`: Continuous MMDiT transformer supporting variable sequence lengths (1s to 6min) with continuous duration/start timing Fourier embeddings.
   * `AcousticVaeDecoder`: Decompresses continuous 64-channel latent frames into pristine 44.1 kHz stereo audio waveforms.
@@ -55,11 +52,12 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 * **Universal Multi-Scheduler:**
   * **Euler & Euler Ancestral:** Discrete 1000-step linear beta schedule.
   * **DPM++ 2M & DPM++ 2M Karras:** 2nd-order Adams-Bashforth ODE solver with Karras $\sigma$-distribution ($\rho = 7.0$).
+  * **DPM++ SDE & DPM++ SDE Karras:** 2nd order with fresh noise, two network passes a step; for SDXL Lightning models.
   * **DDIM:** Deterministic inversion and sampling trajectory.
   * **Rectified Flow-Matching:** Euler flow trajectory with configurable flow shift ($s = 3.0, 5.0, 7.0$).
   * **LCM:** 1–4 step consistency trajectory.
 * **LoRA Runtime Engine (`DiffusionLoraApplier`):** Load `.safetensors` LoRA weights and apply low-rank parameter deltas $\Delta W = \alpha \cdot \frac{1}{r}(A \times B)$ in-memory to base weights.
 * **Universal VAE Subsystem:**
   * `VaeDecoder`: Decodes 4-channel and 16-channel latents to RGB pixels $[3, H, W]$ and video frames $[3, T, H, W]$.
-  * `VaeEncoder`: Encodes input images to Gaussian latent distributions for **img2img**, **video initialization (I2V)**, and inpainting workflows.
+  * `VaeEncoder`: Encodes input images to Gaussian latent distributions for **img2img** and **video initialization (I2V)**.
 * **Integrated Super-Resolution (`RRDBNet`):** Built-in ×2 and ×4 Real-ESRGAN upscaling with bicubic blending support.

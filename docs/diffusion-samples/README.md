@@ -10,16 +10,16 @@ with integrated Radeon graphics and 64 GB of RAM, no graphics card. "C++" is [st
 
 The models the project's owner recommends, chosen from the pictures below (2026-12-23 and 24).
 
-| | Good for | Time on the chip, 512x512 | Peak memory |
-|---|---|---|---|
-| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 38.7, 39.0 s | 10 GB |
-| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 41.5, 41.7 s | 6 GB |
-| ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 17.3, 17.7 s | 11 GB |
-| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (2026-12-23, one run, busy disks; not timed again) | 10 GB with T5 |
-| ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.5, 69.7 s | 9 GB |
-| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 87.7, 88.0 s | 8 GB |
-| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 100.4, 100.7 s with 6 steps | 8 GB |
-| ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.6, 97.8 s with 16 steps | 3.6 GB |
+| | Good for | GPU time, 512x512 | CPU time | Peak memory, GPU |
+|---|---|---|---|---|
+| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 38.0 s | 97.1 s | 10.2 GB |
+| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 99.5 s | 6.4 GB |
+| ✅ **SDXL-Turbo** | Quick drafts; hands are its weak point | 11.3 to 12.6 s | 30.7 to 32.9 s | 9.1 GB |
+| ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
+| ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
+| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 86.0 s | 237.1 s | 8.4 GB |
+| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 98.4 s | 278.3 s | 8.5 GB |
+| ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
 
 Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
 on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
@@ -135,19 +135,35 @@ Peak memory: 3.6 GB for the quick model, 4.3 GB with the add-on. The friends pro
 
 ### Time and memory
 
-**Current times (2026-12-24, commit `99c11263`)**: whole runs on the chip with loading, 512x512, seed 42, the fisherman prompt, two runs each after one
-that is not counted. Both runs of a model gave the identical file. The C++ program was not run again, so do not set these beside its older times below.
+**GPU and CPU times (2026-12-24, commit `d314e4c7`)**: whole runs of `stingray image` with loading, 512x512, seed 42, the fisherman prompt, the files already in
+memory. The GPU is the integrated graphics of a Ryzen 7 5700G, which shares 64 GB of memory with the processor (8 cores); a separate graphics card has not been
+tried. "GPU at work" is the part of the GPU run in which the GPU was computing. The PC was in light use. The first run after a restart also reads the files from
+the disk and takes longer.
 
-| Model and file | Steps | Time | Peak memory |
-|---|---|---|---|
-| SDXL-Turbo, half precision | 4 | 17.3, 17.7 s | 10.5 GB |
-| FLUX.2 Klein 4B | 4 | 38.7, 39.0 s | 10.1 GB |
-| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | 41.5, 41.7 s | 6.4 GB |
-| Stable Diffusion 1.5, full precision | 20 | 56.8, 57.0 s | 4.7 GB |
-| FLUX.2 Klein 9B Q4_K_M | 4 | 69.5, 69.7 s | 9.0 GB |
-| Qwen-Image 2.1 Turbo Q5_K_M | 8 | 87.7, 88.0 s | 8.4 GB |
-| FLUX.3 Klein Q4_K_M | 16 | 97.6, 97.8 s | 3.6 GB |
-| Krea-2 Turbo Q4_K_M | 6 | 100.4, 100.7 s | 8.3 GB |
+| Model and file | Steps | On the GPU | GPU at work | On the CPU (`--backend cpu`) | Peak memory, GPU run | Peak memory, CPU run |
+|---|---|---|---|---|---|---|
+| SDXL-Turbo, half precision | 4 | **11.3 to 12.6 s** | 70% | 30.7 to 32.9 s | 9.1 GB | 19.2 GB |
+| FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
+| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 99.5 s | 6.4 GB | 7.2 GB |
+| Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
+| FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 124.1 s | 9.3 GB | 23.5 GB |
+| FLUX.2 Klein 9B Q4_K_M | 4 | **69.8 s** | 79% | 190.2 s | 9.1 GB | 9.2 GB |
+| Qwen-Image 2.1 Turbo Q5_K_M | 8 | **86.0 s** | 87% | 237.1 s | 8.4 GB | 8.3 GB |
+| FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |
+| Krea-2 Turbo Q4_K_M | 6 | **98.4 s** | 94% | 278.3 s | 8.5 GB | 7.5 GB |
+| Stable Diffusion 3.5 Medium Q4_K_M | 20 | **115.8 s** | 84% | 178.9 s | 6.9 GB | 14.1 GB |
+
+Peak memory includes the model file that is read straight from the disk; Windows can take that part back when memory runs short.
+
+**What runs where**, when the GPU is used:
+
+| Part of the work | Runs on |
+|---|---|
+| Reading the prompt | CPU, for every model |
+| Drawing, step by step (most of the time) | GPU, for every model |
+| Turning the result into pixels | GPU, for every model; since 2026-12-24 also for Krea-2, Qwen-Image and Qwen-Image 2.1. One small step of theirs, about 0.1 s, stays on the CPU |
+| Reading a picture that is to be changed | CPU |
+| Loading, saving | CPU and disk |
 
 **Older runs, beside the C++ program.** Whole runs of the apple prompt, with loading the model. A dash means not measured yet. "Processor busy" is the share of all 16 threads.
 
@@ -169,18 +185,6 @@ The three newest, with the fisherman prompt on the chip (2026-12-23, whole runs 
 | Krea-2 Turbo, 8 steps | 288.0, 346.1 s | 306.3 s | 8.4 to 8.6 / 8.3 GB |
 
 Memory in this table is the peak in use, with the model file that is read straight from the disk. An earlier version gave 5 GB for Qwen-Image 2.1, which left that file out.
-
-### Graphics chip or processor?
-
-SDXL-Turbo, 4 steps, 512x512, two runs each in turn, with loading (2026-12-23):
-
-| | Time | Processor busy | Peak memory |
-|---|---|---|---|
-| **Graphics chip** | **26.8, 28.7 s** | **4%** | **14 GB** |
-| Processor | 32.0, 36.5 s | 47-50% | 22 GB |
-
-The chip is ahead on all three, and it leaves the processor free for other work. It is the integrated graphics of the Ryzen 5700G, not a graphics card. The other models
-will get the same table.
 
 ## Changing a picture with words
 

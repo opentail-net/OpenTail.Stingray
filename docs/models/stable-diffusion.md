@@ -23,11 +23,12 @@ The Stable Diffusion lineage spans three major architectural generations, all na
 * **Resolution:** Native $512\times 512$ synthesis.
 * **UNet Backbone:** 860M parameter cross-attention UNet operating in an $8\times$ downsampled latent space ($64\times 64\times 4$).
 * **Text Encoder:** Single OpenAI CLIP ViT-L/14.
-* **Performance:** **Backends:** CPU (AVX2/AVX-512) and Vulkan GPU (`--device none` forces CPU). Measured 2026-10-10 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): 512×512, 20 steps, Vulkan: 162s. Not a discrete-GPU figure.
+* **Performance:** **Backends:** CPU (AVX2/AVX-512) and Vulkan GPU (`--device none` forces CPU). Measured 2026-12-24 on a Ryzen 7 5700G with integrated graphics, with loading: 512×512, 20 steps, GPU 55.9 s, CPU 136.3 s ([all models](../diffusion-samples/README.md#time-and-memory)). Not a discrete-GPU figure.
 
 ### Generation 2: SDXL (Stable Diffusion XL)
 * **Resolution:** Native $1024\times 1024$ synthesis.
 * **Dual Text Encoders:** Combines CLIP ViT-L with OpenCLIP ViT-bigG, concatenating pooled text embeddings and cross-attention tokens.
+* **Performance:** SDXL-Turbo, 512×512, 4 steps, same PC: GPU 11.3 to 12.6 s, CPU 30.7 to 32.9 s.
 * **Micro-Conditioning:** Injects image dimensions, crop coordinates, and target aspect ratio as conditioning vectors into the cross-attention layers.
 
 ### Generation 3: Stable Diffusion 3 & 3.5 (MMDiT)
@@ -67,7 +68,7 @@ pipeline.Generate(new ImageGenerationRequest
     Width = 512,
     Height = 512,
     Steps = 20,
-    Guidance = 7.5f,
+    Guidance = 5f,
     OutputPath = "locomotive.png",
     Progress = (step, total) => Console.Write($"\rStep {step}/{total}")
 });

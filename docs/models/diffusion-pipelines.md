@@ -121,11 +121,21 @@ pipeline.Generate(new ImageGenerationRequest
 
 Diffusion and video pipelines are compute-intensive. While pure CPU execution is supported, GPU acceleration via Vulkan or CUDA is strongly recommended for production use:
 
-Supported backends per model are in the [STATUS matrix](../STATUS.md). Times below were measured on a 5700G integrated GPU (shared memory), so a discrete GPU will be much faster. The Wan row is an older CPU figure, and the 2026-10-10 single-frame 256×256/20-step Vulkan run took 100 s.
+Supported backends per model are in the [STATUS matrix](../STATUS.md). The times are whole pictures at 512×512 with loading, on a Ryzen 7 5700G with integrated
+graphics (2026-12-24, files in memory; memory and details in the [samples](../diffusion-samples/README.md#time-and-memory), files and links in [Download diffusion models](../guides/download-diffusion-models.md)).
+No separate graphics card has been measured.
 
-| Model | Resolution | Steps | Hardware | Wall-Clock Generation Time | Hugging Face Repository |
-|---|---|---|---|---|---|
-| **Z-Image-Turbo** | 512×512 | 4 | Vulkan (5700G iGPU) | 129 s (2026-10-10) | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) |
-| **FLUX.1-schnell** | 512×512 | 4 | Vulkan (5700G iGPU) | 158 s (2026-10-10) | [black-forest-labs/FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell) |
-| **SD 1.5** | 512×512 | 20 | Vulkan (5700G iGPU) | 162 s (2026-10-10) | [stable-diffusion-v1-5/stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5) |
-| **Wan 2.1 (1.3B)** | 256×256 | 16 frames | CPU (AVX2) | ~6.1 minutes | [Wan-AI/Wan2.1-T2V-1.3B](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B) |
+| Model | Steps | GPU (Vulkan) | CPU |
+|---|---|---|---|
+| **SDXL-Turbo** | 4 | 11.3 to 12.6 s | 30.7 to 32.9 s |
+| **FLUX.2 Klein 4B** | 4 | 38.0 s | 97.1 s |
+| **Z-Image-Turbo** | 4 | 40.2 s | 99.5 s |
+| **SD 1.5** | 20 | 55.9 s | 136.3 s |
+| **FLUX.2 Klein 9B** | 4 | 69.8 s | 190.2 s |
+| **Qwen-Image 2.1 Turbo** | 8 | 86.0 s | 237.1 s |
+| **FLUX.3 Klein** | 16 | 97.3 s | 305.1 s |
+| **Krea-2 Turbo** | 6 | 98.4 s | 278.3 s |
+| **FLUX.1-schnell** | 4 | 65.2 s | 124.1 s |
+| **SD 3.5 Medium** | 20 | 115.8 s | 178.9 s |
+
+Video, older: Wan 2.1 (1.3B), 256×256, 16 frames, about 6.1 minutes on the CPU; one frame with 20 steps took 100 s on the integrated graphics (2026-10-10).

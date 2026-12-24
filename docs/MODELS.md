@@ -62,11 +62,15 @@ both the `.onnx` and its `.onnx.json`.
 
 ## Image generation
 
+[Download diffusion models](guides/download-diffusion-models.md) has all of them, with one to five stars, a link for every file and the command to run each.
+Two to start with:
+
 | Model | Pick it when | Download | Size | Licence | Tested |
 |---|---|---|---|---|---|
-| [FLUX.1 schnell](models/flux.md) | High-quality images in a few steps | [flux1-schnell-Q4_K_S.gguf](https://huggingface.co/city96/FLUX.1-schnell-gguf/blob/main/flux1-schnell-Q4_K_S.gguf) + [t5xxl_fp8_e4m3fn.safetensors](https://huggingface.co/comfyanonymous/flux_text_encoders/blob/main/t5xxl_fp8_e4m3fn.safetensors) + [clip_l.safetensors](https://huggingface.co/comfyanonymous/flux_text_encoders/blob/main/clip_l.safetensors) + [ae.safetensors](https://huggingface.co/black-forest-labs/FLUX.1-schnell/blob/main/ae.safetensors) | 6.8 + 4.9 + 0.25 + 0.3 GB | Apache-2.0 | family |
+| [FLUX.2 Klein 4B](models/flux.md) | Everyday pictures, and changing a picture with words | [black-forest-labs/FLUX.2-klein-4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/tree/main) (the model file and the folders `text_encoder`, `tokenizer` and `vae`) | 16.0 GB | Apache-2.0 | file |
+| [FLUX.1 schnell](models/flux.md) | An earlier fast FLUX model | [flux1-schnell-Q4_K_S.gguf](https://huggingface.co/city96/FLUX.1-schnell-gguf/blob/main/flux1-schnell-Q4_K_S.gguf) + [t5xxl_fp8_e4m3fn.safetensors](https://huggingface.co/comfyanonymous/flux_text_encoders/blob/main/t5xxl_fp8_e4m3fn.safetensors) + [clip_l.safetensors](https://huggingface.co/comfyanonymous/flux_text_encoders/blob/main/clip_l.safetensors) + [ae.safetensors](https://huggingface.co/black-forest-labs/FLUX.1-schnell/blob/main/ae.safetensors) | 6.8 + 4.9 + 0.25 + 0.3 GB | Apache-2.0 | family |
 
-Image generation also needs the text encoders' tokenizer files, and the VAE (`ae.safetensors`)
+FLUX.1 schnell also needs its text encoders' tokenizer files, and its VAE (`ae.safetensors`)
 requires signing in to Hugging Face and accepting the model's terms first. A guided setup that
 assembles all of this is planned ([front-door design](3-product-and-runtime/2026-10-09-public-developer-surface-and-front-door-plan.md#front-door-design-merged-2026-10-30)); until then see the FLUX row in
 [STATUS.md](STATUS.md).

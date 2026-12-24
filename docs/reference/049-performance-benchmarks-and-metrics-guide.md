@@ -67,10 +67,8 @@ flowchart LR
   - **Iterations / Steps per Second ($\text{it/s}$):** Denoising steps computed per second.
   - **End-to-End Image Generation Time ($s$):** Total wall-clock time from prompt to final decoded RGB PNG.
   - **Upscaling Throughput ($Mpix/s$):** Megapixels processed per second during super-resolution.
-- **Target Performance Figures:**
-  - *SDXL Turbo 1.0 (1–4 Step Denoise):* **0.25 – 0.65 seconds / image** (512×512 to 1024×1024).
-  - *Z-Image-Turbo (S3-DiT 8-Step Denoise):* **1.1 – 1.8 seconds / image** (1024×1024).
-  - *Real-ESRGAN x4plus (4× Super-Resolution):* **~85 – 220 ms** for 512×512 $\rightarrow$ 2048×2048.
+- **Measured:** whole pictures on integrated graphics and on the processor, with loading and peak memory, for every picture model:
+  [GPU and CPU times](../diffusion-samples/README.md#time-and-memory). No separate graphics card has been measured.
 
 ---
 

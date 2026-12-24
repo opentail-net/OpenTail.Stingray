@@ -303,7 +303,7 @@ top used the same machine's integrated graphics. Rough guide:
 | Chat with a 7–8B model | 4–5 GB | 8 GB | about 6-8 tokens/s. On this integrated GPU, generating is no faster than the CPU (memory bandwidth is shared), though reading a long prompt is about 20% faster; a discrete GPU is untested ([measurements](PerformanceLeague.md)) |
 | Text to speech (Piper) | 63 MB | < 1 GB | faster than real time |
 | Speech to text (Whisper base) | 148 MB | < 1 GB | ~2x real time |
-| Image generation | 5–12 GB | 16 GB+ | minutes per image; a GPU is recommended |
+| Image generation ([which model](docs/guides/download-diffusion-models.md)) | 6–16 GB | 16 GB+ | one 512×512 picture on its processor: 30.7 s (SDXL-Turbo) to 278.3 s (Krea-2 Turbo). On a Ryzen 7 5700G's integrated GPU: 12.6 s to 98.4 s ([all times](docs/diffusion-samples/README.md#time-and-memory)) |
 
 A GPU is optional: any Vulkan-capable card, or NVIDIA with CUDA 12.
 
