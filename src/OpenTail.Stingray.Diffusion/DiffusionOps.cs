@@ -338,6 +338,16 @@ internal static unsafe class DiffusionOps
 
     // ── Convolution ───────────────────────────────────────────────────────
 
+    /// <summary>One empty row below and one empty column to the right of every plane [planes, h, w].</summary>
+    internal static float[] PadRightAndBottom(float[] x, int planes, int h, int w)
+    {
+        var padded = new float[planes * (h + 1) * (w + 1)];
+        for (int plane = 0; plane < planes; plane++)
+            for (int row = 0; row < h; row++)
+                Array.Copy(x, (plane * h + row) * w, padded, (plane * (h + 1) + row) * (w + 1), w);
+        return padded;
+    }
+
     /// <summary>
     /// 2D convolution. Inputs/outputs: [N, C, H, W] (NCHW flat arrays).
     /// Kernel: [outC, inC, kH, kW].  Bias: [outC] (nullable).

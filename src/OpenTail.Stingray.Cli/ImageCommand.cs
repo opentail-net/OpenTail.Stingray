@@ -75,7 +75,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1 and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -119,7 +119,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     {
         if (IsFlux3(modelPath)) return false;
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
-        if (IsKrea2(modelPath) || IsQwenImage21(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
+        if (IsQwenImage21(modelPath)) return true;
+        if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
         if (IsWan(modelPath)) return false;
         if (IsHunyuanVideo(modelPath)) return true;
@@ -127,7 +128,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
-    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
     /// <summary>The size of a run, and of its second pass.</summary>
     private static string DescribeSize(Diffusion.SecondPass? secondPass, int width, int height, bool asked = true)

@@ -695,7 +695,8 @@ public static class UnifiedVisionPipeline
 
         public float[] EmbedImage(ReadOnlySpan<byte> rgb, int width, int height, out int tokenCount)
         {
-            var pre = QwenVlImagePreprocessor.Preprocess(rgb, width, height, _model.PatchSize, _model.SpatialMergeFactor);
+            var pre = QwenVlImagePreprocessor.Preprocess(rgb, width, height, _model.PatchSize, _model.SpatialMergeFactor,
+                _model.ImageMean, _model.ImageStd);
             int cell = _model.PatchSize * _model.SpatialMergeFactor;
             LastTokenGrid = (pre.TargetWidth / cell, pre.TargetHeight / cell);
             return _encoder.Forward(pre.Chw, pre.TargetWidth, pre.TargetHeight, out tokenCount);

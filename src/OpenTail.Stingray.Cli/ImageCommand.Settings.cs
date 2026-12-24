@@ -26,6 +26,10 @@ public sealed partial class ImageCommand
         [Description("(Z-Image) Path to Qwen3-4B GGUF text encoder (from Qwen/Qwen3-4B-GGUF)")]
         public string? QwenEncoderPath { get; init; }
 
+        [CommandOption("--qwen-eye <PATH>")]
+        [Description("(Qwen-Image 2.1 with --init-image) Path to the mmproj GGUF of the Qwen3-VL text encoder; default: the mmproj file beside --qwen-encoder")]
+        public string? QwenEyePath { get; init; }
+
         [CommandOption("--qwen-tokenizer")]
         [Description("(Z-Image) Path to Qwen3 tokenizer.json")]
         public string? QwenTokenizerPath { get; init; }
@@ -121,7 +125,7 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein changes the picture as the prompt asks")]
+        [Description("Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein and Qwen-Image 2.1 change the picture as the prompt asks")]
         public string? InitImagePath { get; init; }
 
         [CommandOption("--mask-image|--mask-img|--mask")]

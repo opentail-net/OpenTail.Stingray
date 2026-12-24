@@ -3,28 +3,29 @@ using OpenTail.Stingray.Diffusion.Primitives;
 namespace OpenTail.Stingray.Diffusion.QwenImage21;
 
 /// <summary>
-/// Three-axis rotary positions of Qwen-Image 2.1 for text followed by the target picture. A text token has the same position on all
-/// three axes. The picture keeps the frame axis at the position after the text and centres rows and columns on zero.
+/// Three-axis rotary positions of Qwen-Image 2.1 for text, given pictures and the target picture. A text token has the same position on
+/// all three axes. A picture keeps the frame axis at the position reached before it and centres rows and columns on zero; what follows it
+/// goes on after its longer side.
 /// Adjacent pairs of the head are rotated. Reference: diffusers QwenImage21Rope and stable-diffusion.cpp QwenImage21Layout.
 /// </summary>
 public static class QwenImage21RoPE
 {
-    /// <summary>[tokens * 3] of (frame, row, column) positions of the text tokens.</summary>
-    public static int[] TextPositions(int count)
+    /// <summary>[tokens * 3] of (frame, row, column) positions of text tokens, the first of which is at <paramref name="start"/>.</summary>
+    public static int[] TextPositions(int count, int start = 0)
     {
         var positions = new int[count * 3];
-        for (int i = 0; i < count; i++) positions.AsSpan(i * 3, 3).Fill(i);
+        for (int i = 0; i < count; i++) positions.AsSpan(i * 3, 3).Fill(start + i);
         return positions;
     }
 
-    /// <summary>[h * w * 3] positions of the target picture's tokens in row order, after <paramref name="textCount"/> text tokens.</summary>
-    public static int[] ImagePositions(int textCount, int h, int w)
+    /// <summary>[h * w * 3] positions of a picture's tokens in row order, with <paramref name="reached"/> the position after what is before it.</summary>
+    public static int[] ImagePositions(int reached, int h, int w)
     {
         var positions = new int[h * w * 3];
         for (int r = 0, i = 0; r < h; r++)
             for (int c = 0; c < w; c++, i += 3)
             {
-                positions[i] = textCount;
+                positions[i] = reached;
                 positions[i + 1] = r - (h - h / 2);
                 positions[i + 2] = c - (w - w / 2);
             }

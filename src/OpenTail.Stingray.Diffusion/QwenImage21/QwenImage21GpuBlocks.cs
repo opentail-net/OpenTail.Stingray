@@ -16,6 +16,8 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
         public CoreTensor[] All => [Q, K, V, Out, GateUp, Down, NormQ, NormK];
     }
 
+    public delegate void KeysAndValues(int layer, ReadOnlySpan<float> keys, ReadOnlySpan<float> values);
+
     private readonly IVisionOpsBackend _ops;
     private readonly IImageOpsBackend _images;
     private readonly QwenImage21Params _p;
@@ -74,7 +76,8 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
 
     /// <summary>The picture tokens [tokens, hidden] through all blocks, in place.</summary>
     /// <param name="modulation">(1 + scale), gate, (1 + scale), gate, as the processor uses them.</param>
-    public void Run(float[] x, float[][] modulation)
+    /// <param name="keep">Gets each layer's keys and values of these tokens, for a picture that is part of a prompt.</param>
+    public void Run(float[] x, float[][] modulation, KeysAndValues? keep = null)
     {
         int d = _p.HiddenSize, rows = _height * _width, keyRows = rows + _prompt.Tokens, mlp = _p.MlpHidden;
         // The device's operation is norm * (1 + scale) + shift; the model has no shift.
@@ -109,6 +112,12 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
             _ops.SgemmSiluGate(_out, _gateUp, w.Down, rows, mlp, d);
             _ops.ScaleGateAdd(hidden, _out, mod, rows, d, gate2);
             _images.EndBatch();
+            if (keep is null) continue;
+            _ops.Synchronize();
+            var (k, v) = (new float[rows * d], new float[rows * d]);
+            _ops.Download(_k, k);
+            _ops.Download(_v, v);
+            keep(layer, k, v);
         }
         _ops.Synchronize();
         _ops.Download(hidden, x);

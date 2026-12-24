@@ -26,6 +26,11 @@ public sealed class QwenVlVisionModel : IDisposable
     public int WindowSize { get; } = 112;
     public int MergeRatio => SpatialMergeFactor;
 
+    /// <summary>What a pixel's red, green and blue (0..1) are lessened by and then divided by: <c>clip.vision.image_mean</c> and
+    /// <c>image_std</c>. Qwen2-VL and Qwen2.5-VL use CLIP's numbers, Qwen3-VL 0.5 for all. Until 2026-12-24 <c>stingray run --image</c> gave every model CLIP's.</summary>
+    public float[] ImageMean { get; }
+    public float[] ImageStd { get; }
+
     /// <summary>Qwen3-VL (<c>qwen3vl_merger</c>): learned position grid resized to the image, GELU FFN, and
     /// deepstack branches whose outputs are appended to each token (llama.cpp tools/mtmd/models/qwen3vl.cpp).</summary>
     public bool IsQwen3Vl { get; }
@@ -61,9 +66,16 @@ public sealed class QwenVlVisionModel : IDisposable
         else
             UseRmsNorm = true;
 
+        ImageMean = Colours(gguf, "clip.vision.image_mean", QwenVlImagePreprocessor.ClipMean);
+        ImageStd = Colours(gguf, "clip.vision.image_std", QwenVlImagePreprocessor.ClipStd);
         WindowAttnPattern = GetIntWiden(gguf, "clip.vision.n_wa_pattern", 0);
         WindowSize = GetIntWiden(gguf, "clip.vision.window_size", 112);
     }
+
+    private static float[] Colours(GgufModel gguf, string key, float[] otherwise) =>
+        gguf.Metadata.TryGetValue(key, out var value) && value is System.Collections.IEnumerable list and not string
+        && list.Cast<object>().Select(v => Convert.ToSingle(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray() is { Length: 3 } three
+            ? three : otherwise;
 
     private static int GetIntWiden(GgufModel gguf, string key, int def)
     {

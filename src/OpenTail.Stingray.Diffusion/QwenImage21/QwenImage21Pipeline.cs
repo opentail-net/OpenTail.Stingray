@@ -1,7 +1,7 @@
 namespace OpenTail.Stingray.Diffusion.QwenImage21;
 
 /// <summary>
-/// Qwen-Image 2.1, text to picture, on the processor or with the transformer's blocks on a graphics device, in plain Euler steps: Turbo in its eight fixed ones,
+/// Qwen-Image 2.1, from words or by changing given pictures as the words ask, on the processor or with the transformer's blocks on a graphics device, in plain Euler steps: Turbo in its eight fixed ones,
 /// the full model in any number (the authors use 40). The authors use no guidance with either; the full model takes it on request.
 /// The three models are loaded one after another, so the text encoder is gone before the transformer is read.
 /// </summary>
@@ -29,22 +29,37 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     }
 
     private readonly string _transformerPath, _encoderPath, _vaePath;
+    private readonly string? _eyePath;
     private readonly IComputeBackend? _device;
 
     /// <summary>Whether the file is Turbo, which only its name tells: the tensors are named and shaped alike.</summary>
     public bool IsTurbo { get; }
 
-    private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device)
+    private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, string? eyePath)
     {
-        (_transformerPath, _encoderPath, _vaePath, _device) = (transformerPath, encoderPath, vaePath, device);
+        (_transformerPath, _encoderPath, _vaePath, _device, _eyePath) = (transformerPath, encoderPath, vaePath, device, eyePath);
         IsTurbo = Path.GetFileName(transformerPath).Contains("turbo", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static QwenImage21Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null)
+    /// <param name="eyePath">The prompt encoder's mmproj file, only read to change given pictures.</param>
+    public static QwenImage21Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null, string? eyePath = null)
     {
-        foreach (var path in new[] { transformerPath, encoderPath, vaePath })
-            if (!File.Exists(path)) throw new FileNotFoundException($"Qwen-Image 2.1: file not found: {path}", path);
-        return new QwenImage21Pipeline(transformerPath, encoderPath, vaePath, device);
+        foreach (var path in new[] { transformerPath, encoderPath, vaePath, eyePath })
+            if (path is not null && !File.Exists(path)) throw new FileNotFoundException($"Qwen-Image 2.1: file not found: {path}", path);
+        return new QwenImage21Pipeline(transformerPath, encoderPath, vaePath, device, eyePath);
+    }
+
+    /// <summary>
+    /// The seed of an edit's noise. A picture drawn by this model and changed with the same seed (the usual one, as a rule) would otherwise
+    /// start from the very noise it was drawn from, which draws it again; so the given pictures count too.
+    /// </summary>
+    internal static int NoiseSeed(int seed, IReadOnlyList<float[]> pictures)
+    {
+        if (pictures.Count == 0) return seed;
+        uint hash = 2166136261; // FNV-1a over the pictures' bytes
+        foreach (var picture in pictures)
+            foreach (float value in picture) hash = (hash ^ (byte)(Math.Clamp(value, 0f, 1f) * 255f + 0.5f)) * 16777619;
+        return seed ^ (int)hash;
     }
 
     /// <summary>Why a picture size is refused, or null. The reference needs multiples of 32.</summary>
@@ -56,31 +71,48 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     /// <param name="steps">For the full model; 0 or less means <see cref="DefaultSteps"/>. Turbo keeps its own.</param>
     /// <param name="guidance">For the full model: above 1, every step also reads <paramref name="negativePrompt"/> (or an empty one) and moves this many times
     /// as far from it as the prompt does, which doubles the time.</param>
+    /// <param name="pictures">Pictures to change or use as the prompt says: red, green, blue in 0..1 [3, height, width], as large as the result.</param>
     public void Generate(string prompt, int width, int height, int seed, string outputPath,
         Action<int, int>? progress = null, RRDBNet? upscaler = null, float upscaleBlend = 1f, Action<string>? status = null,
-        int steps = 0, float guidance = 1f, string? negativePrompt = null)
+        int steps = 0, float guidance = 1f, string? negativePrompt = null, IReadOnlyList<float[]>? pictures = null)
     {
+        pictures ??= [];
         if (SizeError(width, height) is { } error) throw new ArgumentException(error);
+        if (pictures.Any(p => p.Length != 3 * width * height)) throw new ArgumentException($"A given picture must be {width}x{height}, like the result.", nameof(pictures));
+        if (pictures.Count > 0 && _eyePath is null) throw new InvalidOperationException("Qwen-Image 2.1 needs the prompt encoder's mmproj file to change a picture.");
         int h = height / PixelsPerLatent, w = width / PixelsPerLatent;
         float[] sigmas = IsTurbo ? TurboSigmas.ToArray() : Sigmas(steps > 0 ? steps : DefaultSteps, h * w);
         bool guided = !IsTurbo && guidance > 1f;
 
         using var ahead = ModelReadAhead.Start((_encoderPath, null), (_transformerPath, null), (_vaePath, null));
+        QwenImage21Sight[] sights = [];
+        float[][] given = [];
+        if (pictures.Count > 0)
+        {
+            status?.Invoke("Looking at the picture");
+            sights = QwenImage21TextConditioning.Look(_eyePath!, pictures, width, height);
+            status?.Invoke("Preparing the picture");
+            using var file = SafetensorsLoader.Open(_vaePath);
+            var encoder = new QwenImage21VaeEncoder(file);
+            given = [.. pictures.Select(picture => encoder.Encode(picture, height, width))];
+        }
         status?.Invoke("Encoding the prompt");
-        var states = QwenImage21TextConditioning.Encode(_encoderPath, guided ? [prompt, negativePrompt ?? ""] : [prompt]);
-        float[] embeds = states[0];
-        DiffusionParityHooks.DumpToFile("STINGRAY_QWENIMAGE21_DUMP_COND_PATH", embeds);
+        var states = QwenImage21TextConditioning.Encode(_encoderPath, sights, guided ? [prompt, negativePrompt ?? ""] : [prompt]);
+        DiffusionParityHooks.DumpToFile("STINGRAY_QWENIMAGE21_DUMP_COND_PATH", states[0].Embeds);
 
-        var latent = EulerFlowScheduler.SampleNoise(new QwenImage21Params().LatentChannels * h * w, seed);
+        var latent = EulerFlowScheduler.SampleNoise(new QwenImage21Params().LatentChannels * h * w, NoiseSeed(seed, pictures));
         DiffusionParityHooks.TryLoadNoise("STINGRAY_QWENIMAGE21_INJECT_NOISE_PATH", latent);
 
         using (var weights = GgufWeightLoader.Open(_transformerPath))
         using (var model = new QwenImage21Model(weights, device: _device))
         {
+            if (given.Length > 0) status?.Invoke("Reading the prompt and the picture");
+            QwenImage21Prompt Read((float[] Embeds, int[] PictureStarts) state) =>
+                model.ReadPrompt(state.Embeds, [.. given.Select((latent, i) => new QwenImage21Picture(state.PictureStarts[i], latent, h, w))]);
+            var read = Read(states[0]);
+            var negative = guided ? Read(states[1]) : null;
             status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
                 : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
-            var read = model.ReadPrompt(embeds);
-            var negative = guided ? model.ReadPrompt(states[1]) : null;
             for (int step = 0; step < sigmas.Length - 1; step++)
             {
                 var velocity = model.Forward(latent, h, w, sigmas[step], read);

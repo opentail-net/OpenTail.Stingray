@@ -15,11 +15,14 @@ public readonly record struct QwenVlPreprocessResult(
 /// </summary>
 public static class QwenVlImagePreprocessor
 {
-    private static readonly float[] Mean = [0.48145466f, 0.4578275f, 0.40821073f];
-    private static readonly float[] Std = [0.26862954f, 0.26130258f, 0.27577711f];
+    /// <summary>CLIP's numbers, which Qwen2-VL and Qwen2.5-VL use.</summary>
+    internal static readonly float[] ClipMean = [0.48145466f, 0.4578275f, 0.40821073f];
+    internal static readonly float[] ClipStd = [0.26862954f, 0.26130258f, 0.27577711f];
 
-    public static QwenVlPreprocessResult Preprocess(ReadOnlySpan<byte> rgbBytes, int srcWidth, int srcHeight, int patchSize = 14, int mergeFactor = 2)
+    public static QwenVlPreprocessResult Preprocess(ReadOnlySpan<byte> rgbBytes, int srcWidth, int srcHeight, int patchSize = 14, int mergeFactor = 2,
+        float[]? mean = null, float[]? std = null)
     {
+        (mean, std) = (mean ?? ClipMean, std ?? ClipStd);
         int unit = patchSize * mergeFactor; // 28
 
         // Snap dimensions to multiples of 28
@@ -67,7 +70,7 @@ public static class QwenVlImagePreprocessor
                                 dx * dy * p11;
 
                     // Normalize: (val - mean) / std
-                    float norm = (val - Mean[c]) / Std[c];
+                    float norm = (val - mean[c]) / std[c];
                     chw[c * (targetH * targetW) + (y * targetW + x)] = norm;
                 }
             }

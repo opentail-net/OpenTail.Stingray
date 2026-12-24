@@ -43,14 +43,14 @@ public sealed class QwenImage21VaeDecoder
         3.9624f, 4.0168f, 3.5643f, 4.055f, 5.5614f, 4.2963f, 4.408f, 3.4959f, 3.8747f, 3.7608f, 3.5735f, 3.149f, 3.7662f, 3.6746f, 3.4563f, 3.8161f,
     ];
 
-    private readonly IWeightLoader _weights;
+    private readonly QwenImage21VaeLayers _layers;
     private readonly QwenImage21VaeParams _p;
     private readonly IComputeBackend? _device;
 
     /// <param name="device">Decodes on this graphics device if the picture fits on it; else, or without one, on the processor.</param>
     public QwenImage21VaeDecoder(IWeightLoader weights, QwenImage21VaeParams? parameters = null, IComputeBackend? device = null)
     {
-        _weights = weights;
+        _layers = new QwenImage21VaeLayers(weights);
         _device = device;
         _p = parameters ?? new QwenImage21VaeParams();
     }
@@ -62,6 +62,15 @@ public sealed class QwenImage21VaeDecoder
         var z = new float[latent.Length];
         for (int i = 0; i < latent.Length; i++) z[i] = latent[i] * LatentsStd[i / spatial] + LatentsMean[i / spatial];
         return z;
+    }
+
+    /// <summary>The way back of <see cref="Denormalize"/>, for the encoder's latent.</summary>
+    internal static float[] Normalize(float[] z)
+    {
+        int spatial = z.Length / LatentsMean.Length;
+        var latent = new float[z.Length];
+        for (int i = 0; i < z.Length; i++) latent[i] = (z[i] - LatentsMean[i / spatial]) / LatentsStd[i / spatial];
+        return latent;
     }
 
     /// <summary>The transformer's latent [64, h, w] to pixels [4, 16h, 16w] in 0..1.</summary>
@@ -80,34 +89,30 @@ public sealed class QwenImage21VaeDecoder
             throw new ArgumentException($"Latent has {z.Length} values, expected {c} x {h} x {w}.", nameof(z));
         var stages = Stages();
         if (Wan.WanConverterOnDevice.RunsOn(_device, stages, h, w))
-            return Wan.WanConverterOnDevice.Decode(_device!, Read, z, c, _p.Dims[0], stages, _p.OutChannels, h, w);
+            return Wan.WanConverterOnDevice.Decode(_device!, _layers.Read, z, c, _p.Dims[0], stages, _p.OutChannels, h, w);
 
-        var x = Conv(z, "conv2", c, c, h, w, 1);
-        x = Conv(x, "decoder.conv1", c, _p.Dims[0], h, w, 3);
+        var x = _layers.Conv(z, "conv2", c, c, h, w, 1);
+        x = _layers.Conv(x, "decoder.conv1", c, _p.Dims[0], h, w, 3);
         int ch = _p.Dims[0];
-        x = ResidualBlock(x, "decoder.middle.0", ch, ch, h, w);
-        x = AttentionBlock(x, "decoder.middle.1", ch, h, w);
-        x = ResidualBlock(x, "decoder.middle.2", ch, ch, h, w);
+        x = _layers.Middle(x, "decoder.middle", ch, h, w);
 
         for (int stage = 0; stage < _p.Dims.Length - 1; stage++)
         {
             int inCh = _p.Dims[stage], outCh = _p.Dims[stage + 1];
             var input = x;
             for (int j = 0; j < _p.ResBlocks; j++)
-                x = ResidualBlock(x, $"decoder.upsamples.{stage}.upsamples.{j}", j == 0 ? inCh : outCh, outCh, h, w);
+                x = _layers.ResidualBlock(x, $"decoder.upsamples.{stage}.upsamples.{j}", j == 0 ? inCh : outCh, outCh, h, w);
             if (stage == _p.Dims.Length - 2) continue; // the last stage keeps the size
 
             var doubled = DiffusionOps.Upsample2x(x, 1, outCh, h, w);
-            x = Conv(doubled, $"decoder.upsamples.{stage}.upsamples.{_p.ResBlocks}.resample.1", outCh, outCh, 2 * h, 2 * w, 3);
+            x = _layers.Conv(doubled, $"decoder.upsamples.{stage}.upsamples.{_p.ResBlocks}.resample.1", outCh, outCh, 2 * h, 2 * w, 3);
             TensorPrimitives.Add(x, Shortcut(input, inCh, outCh, _p.TemporalUpsample[stage] ? 2 : 1, h, w), x);
             h *= 2;
             w *= 2;
         }
 
         int last = _p.Dims[^1];
-        x = RmsNorm(x, "decoder.head.0", last, h, w);
-        DiffusionOps.SiluInPlace(x);
-        return Conv(x, "decoder.head.2", last, _p.OutChannels, h, w, 3);
+        return _layers.Head(x, "decoder.head", last, _p.OutChannels, h, w);
     }
 
     /// <summary>The same stages as <see cref="DecodeRaw"/> walks through, for the graphics device.</summary>
@@ -143,45 +148,5 @@ public sealed class QwenImage21VaeDecoder
                             output[(o * 2 * h + 2 * y + dy) * 2 * w + 2 * col + dx] = x[source * spatial + y * w + col];
                 }
         return output;
-    }
-
-    private float[] ResidualBlock(float[] x, string prefix, int inCh, int outCh, int h, int w)
-    {
-        var shortcut = inCh == outCh ? x : Conv(x, prefix + ".shortcut", inCh, outCh, h, w, 1);
-        var y = RmsNorm(x, prefix + ".residual.0", inCh, h, w);
-        DiffusionOps.SiluInPlace(y);
-        y = Conv(y, prefix + ".residual.2", inCh, outCh, h, w, 3);
-        y = RmsNorm(y, prefix + ".residual.3", outCh, h, w);
-        DiffusionOps.SiluInPlace(y);
-        y = Conv(y, prefix + ".residual.6", outCh, outCh, h, w, 3);
-        TensorPrimitives.Add(y, shortcut, y);
-        return y;
-    }
-
-    /// <summary>One-head attention over the picture's positions.</summary>
-    private float[] AttentionBlock(float[] x, string prefix, int ch, int h, int w)
-    {
-        var qkv = Conv(RmsNorm(x, prefix + ".norm", ch, h, w), prefix + ".to_qkv", ch, 3 * ch, h, w, 1);
-        var planes = Wan.WanVaeDecoder3D.AttendPositions(qkv, ch, h * w);
-        var output = Conv(planes, prefix + ".proj", ch, ch, h, w, 1);
-        TensorPrimitives.Add(output, x, output);
-        return output;
-    }
-
-    private float[] RmsNorm(float[] x, string prefix, int ch, int h, int w) =>
-        Wan.WanVaeDecoder3D.ChannelRmsNorm(x, Read(prefix + ".gamma", ch), ch, 1, h, w, 1e-12f);
-
-    private float[] Conv(float[] x, string prefix, int inCh, int outCh, int h, int w, int kernel) =>
-        DiffusionOps.Conv2D(x, Read(prefix + ".weight", outCh * inCh * kernel * kernel), Read(prefix + ".bias", outCh),
-            1, inCh, h, w, outCh, kernel, kernel, 1, kernel / 2);
-
-    // Read for each use: the file is mapped and small beside the pictures' activations.
-    private float[] Read(string name, int length)
-    {
-        if (!_weights.Contains(name))
-            throw new InvalidOperationException($"Qwen-Image 2.1 decoder tensor not found: '{name}'.");
-        var data = _weights.ReadF32(name);
-        return data.Length == length ? data
-            : throw new InvalidOperationException($"Qwen-Image 2.1 decoder tensor '{name}' has {data.Length} values, expected {length}.");
     }
 }

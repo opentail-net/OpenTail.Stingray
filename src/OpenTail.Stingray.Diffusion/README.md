@@ -23,7 +23,7 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 | **FLUX.2 (dev / Klein 4B and 9B)** | MM-DiT Dual-Stream + Single-Stream, 4D RoPE | dev: Mistral-Small 24B; Klein: Qwen3-4B or 8B | Rectified Flow-Matching (Klein: 4 steps) | 32 (128 after 2x2 packing) | 32-ch AutoencoderKL | Text-to-Image; Klein also changes a picture as the prompt asks |
 | **FLUX.3 Klein** | DiT with separate blocks for picture, followed pictures and text, then single-stream | Qwen3-VL 4B | Rectified Flow-Matching (16 steps) | 32 (FLUX.2's VAE) | 32-ch AutoencoderKL | Text-to-Image |
 | **Krea-2 (Turbo / Raw)** | Single-Stream DiT | Qwen3-VL 4B | Rectified Flow-Matching (Turbo: 6 steps) | 16 | 16-ch Qwen/Wan VAE | Text-to-Image |
-| **Qwen-Image 2.1 (and Turbo)** | 32-block Single-Stream DiT, RoPE {16,56,56} | Qwen3-VL 8B | Rectified Flow-Matching (Turbo: 8 steps) | 64 | Its own, 16 pixels a place | Text-to-Image |
+| **Qwen-Image 2.1 (and Turbo)** | 32-block Single-Stream DiT, RoPE {16,56,56} | Qwen3-VL 8B | Rectified Flow-Matching (Turbo: 8 steps) | 64 | Its own, 16 pixels a place | Text-to-Image, Image Editing |
 | **Stable Audio 3** | Continuous MMDiT Audio Transformer | T5-XXL + Continuous Timing Fourier Features | Rectified Flow-Matching | 64 | Semantic-Acoustic Latent Decoder | Variable-Length Audio (1s-6min), 44.1kHz Stereo, TPDF Dithered WAV |
 | **Z-Image-Turbo** | S3-DiT Scaled Transformer | Qwen3-4B LLM Text Encoder | Rectified Flow-Matching (4 steps) | 16 | 16-ch AutoencoderKL | Distilled Text-to-Image |
 | **Qwen Image & Edit** | 60-layer MM-DiT + 3D-RoPE {16,56,56} | Qwen2.5-VL (3584d) | Rectified Flow-Matching (s=3.0) | 16 | 16-ch Qwen/Wan VAE | Text-to-Image, Image-to-Image Edit |
@@ -41,7 +41,7 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
   * `VideoFrameExporter`: Automatically saves output directly to looping `.gif` animations or numbered 24-bit PNG frame sequences (`_frame_0001.png`).
 * **FLUX.2 (`Flux2/`):**
   * `Flux2Pipeline.Load` runs FLUX.2 dev; `Flux2Pipeline.LoadKlein` runs the distilled Klein 4B and 9B, and also changes a picture as the prompt asks.
-* **FLUX.3 Klein (`Flux3Klein/`), Krea-2 (`Krea2/`), Qwen-Image 2.1 (`QwenImage21/`):** text to picture. The folder `Flux3/` was written before FLUX.3 came out and is not used.
+* **FLUX.3 Klein (`Flux3Klein/`), Krea-2 (`Krea2/`), Qwen-Image 2.1 (`QwenImage21/`):** text to picture; Qwen-Image 2.1 also changes given pictures. The folder `Flux3/` was written before FLUX.3 came out and is not used.
 * **Stable Audio 3 Engine (`StableAudio/`):**
   * `StableAudioDiT`: Continuous MMDiT transformer supporting variable sequence lengths (1s to 6min) with continuous duration/start timing Fourier embeddings.
   * `AcousticVaeDecoder`: Decompresses continuous 64-channel latent frames into pristine 44.1 kHz stereo audio waveforms.

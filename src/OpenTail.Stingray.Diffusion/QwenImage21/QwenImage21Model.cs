@@ -5,20 +5,29 @@ using OpenTail.Stingray.Cpu;
 namespace OpenTail.Stingray.Diffusion.QwenImage21;
 
 /// <summary>
-/// A prompt as the picture's steps use it: the text tokens' keys and values in every block. Text sees only text before it and is
-/// modulated with time zero, so these depend on neither the picture nor the step.
+/// A prompt as the picture's steps use it: the keys and values of its words and given pictures in every block. They see only what is before
+/// them (a given picture also all of itself) and are modulated with time zero, so they depend on neither the new picture nor the step.
 /// </summary>
 public sealed class QwenImage21Prompt
 {
     internal readonly float[][] Keys, Values;
     public int Tokens { get; }
 
-    internal QwenImage21Prompt(int tokens, int layers) => (Tokens, Keys, Values) = (tokens, new float[layers][], new float[layers][]);
+    /// <summary>The rotary position reached, where the next word or picture goes.</summary>
+    internal int Position { get; }
+
+    internal QwenImage21Prompt(int tokens, int position, float[][] keys, float[][] values) =>
+        (Tokens, Position, Keys, Values) = (tokens, position, keys, values);
 }
 
+/// <summary>A picture given with a prompt.</summary>
+/// <param name="At">The first of the prompt's states that stand for it, one for each 2x2 square of the latent.</param>
+/// <param name="Latent">The picture from <see cref="QwenImage21VaeEncoder"/> [channels, Height, Width].</param>
+public sealed record QwenImage21Picture(int At, float[] Latent, int Height, int Width);
+
 /// <summary>
-/// Qwen-Image 2.1 transformer, text to picture, on the processor or with its blocks on a graphics device. The sequence is the text
-/// tokens followed by the picture tokens; all blocks share one modulation and nothing has a bias. Weights stay as the file stores them.
+/// Qwen-Image 2.1 transformer, on the processor or with its blocks on a graphics device. The sequence is the prompt's words and given
+/// pictures followed by the new picture's tokens; all blocks share one modulation and nothing has a bias. Weights stay as the file stores them.
 /// Reference: diffusers transformer_qwenimage21.py and stable-diffusion.cpp qwen_image_2_1.hpp.
 /// </summary>
 public sealed class QwenImage21Model : IDisposable
@@ -47,20 +56,81 @@ public sealed class QwenImage21Model : IDisposable
 
     public bool RunsOnDevice => _device is not null;
 
-    /// <summary>The text tokens through every block.</summary>
-    /// <param name="textEmbeds">Text encoder states [tokens, TextDim].</param>
-    public QwenImage21Prompt ReadPrompt(float[] textEmbeds)
+    /// <summary>The prompt's words and given pictures through every block.</summary>
+    /// <param name="textEmbeds">Text encoder states [tokens, TextDim]. Those that stand for a picture are not read: its latent takes their place.</param>
+    /// <param name="pictures">In the prompt's order.</param>
+    public QwenImage21Prompt ReadPrompt(float[] textEmbeds, IReadOnlyList<QwenImage21Picture>? pictures = null)
     {
-        if (textEmbeds.Length == 0 || textEmbeds.Length % _p.TextDim != 0)
-            throw new ArgumentException($"Text states have {textEmbeds.Length} values, not a multiple of {_p.TextDim}.", nameof(textEmbeds));
-        int count = textEmbeds.Length / _p.TextDim;
-        var x = ProjectText(textEmbeds, count);
+        int width = _p.TextDim;
+        if (textEmbeds.Length == 0 || textEmbeds.Length % width != 0)
+            throw new ArgumentException($"Text states have {textEmbeds.Length} values, not a multiple of {width}.", nameof(textEmbeds));
+        int count = textEmbeds.Length / width, at = 0;
         var modulation = Modulation(TimeEmbedding(0f));
-        var rope = QwenImage21RoPE.Build(QwenImage21RoPE.TextPositions(count), _p.AxesDim, _p.RopeTheta);
-        var prompt = new QwenImage21Prompt(count, _p.NumLayers);
-        for (int layer = 0; layer < _p.NumLayers; layer++)
-            (prompt.Keys[layer], prompt.Values[layer]) = Block(layer, x, modulation, rope, null);
+        float[][] nothing = [.. Enumerable.Repeat(Array.Empty<float>(), _p.NumLayers)];
+        var prompt = new QwenImage21Prompt(0, 0, nothing, nothing);
+
+        void ReadWords(int end)
+        {
+            int words = end - at;
+            if (words == 0) return;
+            var x = ProjectText(textEmbeds[(at * width)..(end * width)], words);
+            prompt = Extend(prompt, x, modulation, Rope(QwenImage21RoPE.TextPositions(words, prompt.Position)), prompt.Position + words, null);
+        }
+
+        foreach (var picture in pictures ?? [])
+        {
+            var (h, w) = (picture.Height, picture.Width);
+            int end = picture.At + h * w / 4;
+            if (h <= 0 || w <= 0 || h % 2 != 0 || w % 2 != 0 || picture.At < at || end > count)
+                throw new ArgumentException($"A {h} x {w} picture at {picture.At} does not fit a prompt of {count} states read up to {at}.", nameof(pictures));
+            ReadWords(picture.At);
+            var x = PictureTokens(picture.Latent, h, w);
+            prompt = Extend(prompt, x, modulation, Rope(QwenImage21RoPE.ImagePositions(prompt.Position, h, w)), prompt.Position + Math.Max(h, w), (h, w));
+            at = end;
+        }
+        ReadWords(count);
         return prompt;
+    }
+
+    /// <summary>The prompt with more tokens at its end: words, or a given picture of the size <paramref name="picture"/>.</summary>
+    private QwenImage21Prompt Extend(QwenImage21Prompt before, float[] x, float[][] modulation, (float[] Cos, float[] Sin) rope, int position, (int H, int W)? picture)
+    {
+        var (keys, values) = (new float[_p.NumLayers][], new float[_p.NumLayers][]);
+        void Keep(int layer, ReadOnlySpan<float> k, ReadOnlySpan<float> v) =>
+            (keys[layer], values[layer]) = ([.. before.Keys[layer], .. k], [.. before.Values[layer], .. v]);
+
+        // To the device a given picture is like the new one. Words are few, and each sees something else, so they stay here.
+        if (_device is not null && picture is { } size && before.Tokens > 0)
+            BlocksOnDevice(before, size.H, size.W, rope).Run(x, modulation, Keep);
+        else
+            for (int layer = 0; layer < _p.NumLayers; layer++)
+            {
+                var (k, v) = Block(layer, x, modulation, rope, before, seesAll: picture is not null);
+                Keep(layer, k, v);
+            }
+        return new QwenImage21Prompt(before.Tokens + x.Length / _p.HiddenSize, position, keys, values);
+    }
+
+    private QwenImage21GpuBlocks BlocksOnDevice(QwenImage21Prompt prompt, int height, int width, (float[] Cos, float[] Sin) rope)
+    {
+        if (_gpuBlocks?.Fits(prompt, height, width) == true) return _gpuBlocks;
+        var (weights, old) = (_gpuBlocks?.TakeWeights(), _gpuBlocks);
+        old?.Dispose();
+        return _gpuBlocks = new QwenImage21GpuBlocks(_device!, _weights, _p, prompt, height, width, rope, weights);
+    }
+
+    private (float[] Cos, float[] Sin) Rope(int[] positions) => QwenImage21RoPE.Build(positions, _p.AxesDim, _p.RopeTheta);
+
+    /// <summary>A latent [channels, height, width] as the blocks' tokens [height * width, hidden], row by row.</summary>
+    private float[] PictureTokens(float[] latent, int height, int width)
+    {
+        int c = _p.LatentChannels, count = height * width;
+        if (latent.Length != c * count)
+            throw new ArgumentException($"Latent has {latent.Length} values, expected {c} x {height} x {width}.", nameof(latent));
+        var tokens = new float[count * c];
+        for (int ch = 0; ch < c; ch++)
+            for (int i = 0; i < count; i++) tokens[i * c + ch] = latent[ch * count + i];
+        return Linear("img_in.weight", tokens, count, c, _p.HiddenSize);
     }
 
     /// <summary>One velocity prediction.</summary>
@@ -70,36 +140,18 @@ public sealed class QwenImage21Model : IDisposable
     public float[] Forward(float[] latent, int latentHeight, int latentWidth, float sigma, QwenImage21Prompt prompt)
     {
         int c = _p.LatentChannels, d = _p.HiddenSize, count = latentHeight * latentWidth;
-        if (latent.Length != c * count)
-            throw new ArgumentException($"Latent has {latent.Length} values, expected {c} x {latentHeight} x {latentWidth}.", nameof(latent));
-
-        var tokens = new float[count * c];
-        for (int ch = 0; ch < c; ch++)
-            for (int i = 0; i < count; i++) tokens[i * c + ch] = latent[ch * count + i];
-        var x = Linear("img_in.weight", tokens, count, c, d);
+        var x = PictureTokens(latent, latentHeight, latentWidth);
 
         float[] temb = TimeEmbedding(sigma);
         float[][] modulation = Modulation(temb);
-        if (_device is not null)
-        {
-            if (_gpuBlocks?.Fits(prompt, latentHeight, latentWidth) != true)
-            {
-                var (weights, old) = (_gpuBlocks?.TakeWeights(), _gpuBlocks);
-                old?.Dispose();
-                var rope = QwenImage21RoPE.Build(QwenImage21RoPE.ImagePositions(prompt.Tokens, latentHeight, latentWidth), _p.AxesDim, _p.RopeTheta);
-                _gpuBlocks = new QwenImage21GpuBlocks(_device, _weights, _p, prompt, latentHeight, latentWidth, rope, weights);
-            }
-            _gpuBlocks.Run(x, modulation);
-        }
+        var rope = Rope(QwenImage21RoPE.ImagePositions(prompt.Position, latentHeight, latentWidth));
+        if (_device is not null) BlocksOnDevice(prompt, latentHeight, latentWidth, rope).Run(x, modulation);
         else
-        {
-            var rope = QwenImage21RoPE.Build(QwenImage21RoPE.ImagePositions(prompt.Tokens, latentHeight, latentWidth), _p.AxesDim, _p.RopeTheta);
             for (int layer = 0; layer < _p.NumLayers; layer++)
             {
-                Block(layer, x, modulation, rope, prompt);
+                Block(layer, x, modulation, rope, prompt, seesAll: true);
                 BlockOutput?.Invoke(layer, x);
             }
-        }
 
         var scale = Linear("norm_out.linear.weight", Silu(temb), 1, d, d);
         TensorPrimitives.Add(scale, 1f, scale);
@@ -111,11 +163,11 @@ public sealed class QwenImage21Model : IDisposable
     }
 
     /// <summary>
-    /// One block on <paramref name="x"/> in place: picture tokens, which see the prompt and all of the picture, or without a prompt the
-    /// text tokens themselves, each of which sees itself and what is before it.
+    /// One block on <paramref name="x"/> in place: tokens that follow <paramref name="before"/> and see it. A picture's tokens also see all of
+    /// their picture (<paramref name="seesAll"/>), a word itself and the words before it.
     /// </summary>
     /// <returns>The keys and values of these tokens.</returns>
-    private (float[] Keys, float[] Values) Block(int layer, float[] x, float[][] modulation, (float[] Cos, float[] Sin) rope, QwenImage21Prompt? prompt)
+    private (float[] Keys, float[] Values) Block(int layer, float[] x, float[][] modulation, (float[] Cos, float[] Sin) rope, QwenImage21Prompt before, bool seesAll)
     {
         int d = _p.HiddenSize, rows = x.Length / d, mlp = _p.MlpHidden;
         string block = $"transformer_blocks.{layer}.";
@@ -130,11 +182,8 @@ public sealed class QwenImage21Model : IDisposable
         QwenImage21RoPE.Apply(k, rope.Cos, rope.Sin, rows, _p.NumHeads, _p.HeadDim);
 
         var attention = new float[rows * d];
-        if (prompt is null)
-            PackedAttention.Run(q, k, v, attention, rows, rows, _p.NumHeads, _p.HeadDim, parallel: DiffusionParallel.Options(), range: row => (0, row + 1));
-        else
-            PackedAttention.Run(q, [.. prompt.Keys[layer], .. k], [.. prompt.Values[layer], .. v], attention, rows, prompt.Tokens + rows,
-                _p.NumHeads, _p.HeadDim, parallel: DiffusionParallel.Options());
+        PackedAttention.Run(q, [.. before.Keys[layer], .. k], [.. before.Values[layer], .. v], attention, rows, before.Tokens + rows,
+            _p.NumHeads, _p.HeadDim, parallel: DiffusionParallel.Options(), range: seesAll ? null : row => (0, before.Tokens + row + 1));
         DiffusionOps.ApplyGatedResidualRows(x, Linear(block + "attn.to_out.0.weight", attention, rows, d, d), rows, d, modulation[1]);
 
         var gateUp = Linear(block + "img_mlp.gate_up.weight", NormScale(x, modulation[2]), rows, d, 2 * mlp);

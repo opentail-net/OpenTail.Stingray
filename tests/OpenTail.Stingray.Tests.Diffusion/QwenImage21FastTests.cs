@@ -127,6 +127,49 @@ public sealed class QwenImage21FastTests
             float size = expected.Max(MathF.Abs);
             Assert.True(Difference(expected, actual) < 2e-3f * size, $"difference {Difference(expected, actual)} at size {size}");
         }
+
+        // With given pictures, whose keys and values the chip works out too.
+        var (words, pictures) = TwoPictures(weights, p);
+        var noise = weights.Floats(4 * 4 * 6);
+        var changed = here.Forward(noise, 4, 6, 0.8f, here.ReadPrompt(words, pictures));
+        var onDevice = there.Forward(noise, 4, 6, 0.8f, there.ReadPrompt(words, pictures));
+        Assert.True(Difference(changed, onDevice) < 2e-3f * changed.Max(MathF.Abs), $"with pictures: difference {Difference(changed, onDevice)}");
+    }
+
+    /// <summary>Two words, a 4x2 picture (two states), two words, a 2x2 picture (one state) and a last word.</summary>
+    private static (float[] Text, QwenImage21Picture[] Pictures) TwoPictures(FakeWeights weights, QwenImage21Params p) =>
+        (weights.Floats(8 * p.TextDim), [new(2, weights.Floats(p.LatentChannels * 8), 4, 2), new(6, weights.Floats(p.LatentChannels * 4), 2, 2)]);
+
+    [Fact]
+    public void GivenPictures_TakeTheirPlacesInThePrompt()
+    {
+        var weights = TinyWeights();
+        using var model = new QwenImage21Model(weights, Tiny);
+        var (text, pictures) = TwoPictures(weights, Tiny);
+        int d = Tiny.HiddenSize;
+
+        var prompt = model.ReadPrompt(text, pictures);
+        Assert.Equal(2 + 8 + 2 + 4 + 1, prompt.Tokens);
+        Assert.Equal(2 + 4 + 2 + 2 + 1, prompt.Position); // a picture takes its longer side
+
+        // The states that stand for a picture are not read.
+        var other = (float[])text.Clone();
+        other.AsSpan(2 * Tiny.TextDim, 2 * Tiny.TextDim).Fill(9f);
+        Close(prompt.Keys[1], model.ReadPrompt(other, pictures).Keys[1]);
+
+        // A picture sees all of itself and nothing after it: its last token changes its first one, and not the words before.
+        var changed = pictures[0] with { Latent = [.. pictures[0].Latent[..^1], pictures[0].Latent[^1] + 1f] };
+        var after = model.ReadPrompt(text, [changed, pictures[1]]);
+        Close(prompt.Keys[1][..(2 * d)], after.Keys[1][..(2 * d)]);
+        Assert.True(Difference(prompt.Keys[1][(2 * d)..(3 * d)], after.Keys[1][(2 * d)..(3 * d)]) > 1e-5f, "a picture should see all of itself");
+        Assert.True(Difference(prompt.Keys[1][^d..], after.Keys[1][^d..]) > 1e-6f, "the last word should see the picture");
+
+        // The second picture is not seen by what is before it.
+        var second = model.ReadPrompt(text, [pictures[0], pictures[1] with { Latent = weights.Floats(3 * 4) }]);
+        Close(prompt.Keys[1][..(12 * d)], second.Keys[1][..(12 * d)]);
+
+        Assert.Throws<ArgumentException>(() => model.ReadPrompt(text, [pictures[1], pictures[0]]));
+        Assert.Throws<ArgumentException>(() => model.ReadPrompt(text, [pictures[0] with { At = 7 }]));
     }
 
     [Fact]
@@ -192,6 +235,84 @@ public sealed class QwenImage21FastTests
 
         Assert.Equal(4 * 8 * 12, pixels.Length);
         Assert.All(pixels, v => Assert.True(float.IsFinite(v)));
+    }
+
+    [Fact]
+    public void DownShortcut_AveragesThePlacesOfASquare()
+    {
+        // One channel of 2x2 into one, and two channels into two with an empty first frame: a group is half empty.
+        Close([2.5f], QwenImage21VaeEncoder.Shortcut([1, 2, 3, 4], 1, 1, 1, 2, 2));
+        Close([1.25f, 3.25f], QwenImage21VaeEncoder.Shortcut([1, 2, 3, 4, 5, 6, 7, 8], 2, 2, 2, 2, 2));
+        // Two channels into four: each gets one row of a square.
+        Close([1.5f, 3.5f, 5.5f, 7.5f], QwenImage21VaeEncoder.Shortcut([1, 2, 3, 4, 5, 6, 7, 8], 2, 4, 1, 2, 2));
+    }
+
+    [Fact]
+    public void Encoder_HalvesPerDownStageButTheLast()
+    {
+        var p = new QwenImage21VaeEncoderParams { LatentChannels = 3, Dims = [4, 4, 8, 8], TemporalDownsample = [false, true], ResBlocks = 1 };
+        var w = new FakeWeights();
+        void Conv(string name, int inCh, int outCh, int k)
+        {
+            w.Add(name + ".weight", outCh * inCh * k * k);
+            w.Add(name + ".bias", outCh);
+        }
+        void Block(string name, int inCh, int outCh)
+        {
+            w.Add(name + ".residual.0.gamma", inCh);
+            Conv(name + ".residual.2", inCh, outCh, 3);
+            w.Add(name + ".residual.3.gamma", outCh);
+            Conv(name + ".residual.6", outCh, outCh, 3);
+            if (inCh != outCh) Conv(name + ".shortcut", inCh, outCh, 1);
+        }
+        Conv("encoder.conv1", 4, 4, 3);
+        Block("encoder.downsamples.0.downsamples.0", 4, 4);
+        Conv("encoder.downsamples.0.downsamples.1.resample.1", 4, 4, 3);
+        Block("encoder.downsamples.1.downsamples.0", 4, 8);
+        Conv("encoder.downsamples.1.downsamples.1.resample.1", 8, 8, 3);
+        Block("encoder.downsamples.2.downsamples.0", 8, 8);
+        Block("encoder.middle.0", 8, 8);
+        w.Add("encoder.middle.1.norm.gamma", 8);
+        Conv("encoder.middle.1.to_qkv", 8, 24, 1);
+        Conv("encoder.middle.1.proj", 8, 8, 1);
+        Block("encoder.middle.2", 8, 8);
+        w.Add("encoder.head.0.gamma", 8);
+        Conv("encoder.head.2", 8, 6, 3);
+        Conv("conv1", 6, 6, 1);
+        var encoder = new QwenImage21VaeEncoder(w, p);
+
+        var latent = encoder.EncodeRaw(w.Floats(4 * 8 * 12), 8, 12);
+
+        Assert.Equal(3 * 2 * 3, latent.Length);
+        Assert.All(latent, v => Assert.True(float.IsFinite(v)));
+        Assert.Throws<ArgumentException>(() => encoder.EncodeRaw(new float[4 * 6 * 12], 6, 12));
+    }
+
+    [Fact]
+    public void Normalizing_IsTheWayBack()
+    {
+        float[] latent = [.. Enumerable.Range(0, 128).Select(i => i / 50f - 1f)];
+        Close(latent, QwenImage21VaeDecoder.Normalize(QwenImage21VaeDecoder.Denormalize(latent)));
+    }
+
+    [Fact]
+    public void AnEditsNoise_DependsOnThePicture()
+    {
+        float[] picture = [0.1f, 0.2f, 0.3f], other = [0.1f, 0.2f, 0.4f];
+        Assert.Equal(42, QwenImage21Pipeline.NoiseSeed(42, []));
+        Assert.NotEqual(42, QwenImage21Pipeline.NoiseSeed(42, [picture]));
+        Assert.Equal(QwenImage21Pipeline.NoiseSeed(42, [picture]), QwenImage21Pipeline.NoiseSeed(42, [(float[])picture.Clone()]));
+        Assert.NotEqual(QwenImage21Pipeline.NoiseSeed(42, [picture]), QwenImage21Pipeline.NoiseSeed(42, [other]));
+        Assert.NotEqual(QwenImage21Pipeline.NoiseSeed(42, [picture]), QwenImage21Pipeline.NoiseSeed(43, [picture]));
+    }
+
+    [Fact]
+    public void Template_HoldsAPlaceForEach32Pixels()
+    {
+        Assert.Equal(QwenImage21TextConditioning.SystemTurn + "<|im_start|>user\n<image1><|vision_start|><|image_pad|><|image_pad|><|vision_end|>"
+            + " <image2><|vision_start|><|image_pad|><|vision_end|>make it red<|im_end|>\n<|im_start|>assistant\n", QwenImage21TextConditioning.Render("make it red", 2, 1));
+        Assert.Equal([1, 5], QwenImage21TextConditioning.PictureStarts([8, 7, 7, 9, 8, 7, 9], 7, [2, 1]));
+        Assert.Throws<InvalidOperationException>(() => QwenImage21TextConditioning.PictureStarts([8, 7, 9], 7, [2]));
     }
 
     [Fact]

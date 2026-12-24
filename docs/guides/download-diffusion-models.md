@@ -5,7 +5,8 @@
 **In a hurry?**
 
 - **Best quality:** [Krea-2 Turbo](#krea-2-turbo), 6 steps.
-- **Best everyday pictures and edits:** [FLUX.2 Klein 4B](#flux2-klein-4b), 4 steps.
+- **Best everyday pictures:** [FLUX.2 Klein 4B](#flux2-klein-4b), 4 steps.
+- **Changing a picture with words:** [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo), a 512×512 edit in about two minutes. FLUX.2 Klein 4B does it in about one.
 - **People, and groups of them, soon:** [DreamShaper XL Lightning](#sdxl-lightning-models), 1024×1024 in 54 s.
 - **Words in the picture:** FLUX.2 Klein 4B or Krea-2 Turbo. The SDXL and Stable Diffusion 1.5 models cannot be relied on to spell.
 - **Fastest:** [SDXL-Turbo](#sdxl-turbo): 1024×1024 in 36 s, or a 512×512 draft in 12 s. Its hands are its weak point.
@@ -16,7 +17,7 @@
 |---|---|---|---|---|---|---|
 | [Krea-2 Turbo](#krea-2-turbo) | ★★★★★ | Best overall. Sharp detail in rope and wood; counts and places things correctly | 6 | 98.4 s | 278.3 s | 10.0 GB |
 | [FLUX.2 Klein 4B](#flux2-klein-4b) | ★★★★★ | Everyday pictures, and changing a picture with words | 4 | 38.0 s | 97.1 s | 16.0 GB |
-| [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo) | ★★★★☆ | Natural light; counts and places things correctly | 8 | 86.0 s | 237.1 s | 14.8 GB |
+| [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo) | ★★★★☆ | The recommended editor: changes a picture with words. Natural light; counts and places things correctly | 8 | 86.0 s; an edit 118.7 s | 237.1 s; an edit 285.7 s | 14.8 GB, plus 1.2 GB for edits |
 | [Z-Image-Turbo](#z-image-turbo) | ★★★★☆ | Nearly the same quality as the best, with less memory | 4 | 40.2 s | 99.5 s | 6.4 GB |
 | [FLUX.3 Klein, quick model](#flux3-klein-quick-model) | ★★★★☆ | Least memory; good faces and natural hands; watercolours drawn tightly | 16 | 97.3 s | 305.1 s | 6.5 GB |
 | [DreamShaper XL Lightning](#sdxl-lightning-models) | ★★★★☆ | People and groups at 1024×1024, in two passes. Weak at writing | 5 and 1 | 53.4 to 53.8 s | 126.8 s | 6.9 GB |
@@ -126,6 +127,7 @@ Keep the word `turbo` in the model's file name. The program reads the name to de
 |---|---|---|---|
 | `qwen-image-2.1-turbo-gguf/qwen-image-2.1-turbo-Q5_K_M.gguf` | The picture maker, Turbo, GGUF Q5_K_M | 5.4 GB | [unsloth/Qwen-Image-2.1-Turbo-GGUF](https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/resolve/main/qwen-image-2.1-turbo-Q5_K_M.gguf) |
 | `qwen3-vl-8b-gguf/Qwen3VL-8B-Instruct-Q8_0.gguf` | Text encoder, Qwen3-VL 8B | 8.7 GB | [Qwen/Qwen3-VL-8B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q8_0.gguf) |
+| `qwen3-vl-8b-gguf/mmproj-Qwen3VL-8B-Instruct-F16.gguf` | The text encoder's eye, only needed to change a picture | 1.2 GB | [Qwen/Qwen3-VL-8B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf) |
 | `qwen-image-2.1-aux/qwen_image_2.1_vae_bf16.safetensors` | VAE | 676 MB | [Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors) |
 
 ```
@@ -134,6 +136,7 @@ models/
     qwen-image-2.1-turbo-Q5_K_M.gguf
   qwen3-vl-8b-gguf/
     Qwen3VL-8B-Instruct-Q8_0.gguf
+    mmproj-Qwen3VL-8B-Instruct-F16.gguf
   qwen-image-2.1-aux/
     qwen_image_2.1_vae_bf16.safetensors
 ```
@@ -143,6 +146,14 @@ stingray image -m models/qwen-image-2.1-turbo-gguf/qwen-image-2.1-turbo-Q5_K_M.g
 ```
 
 The program does not find the text encoder or the VAE by itself, so both options are needed.
+
+To change a picture, add it with `-i` and say what to change:
+
+```
+stingray image -m models/qwen-image-2.1-turbo-gguf/qwen-image-2.1-turbo-Q5_K_M.gguf --qwen-encoder models/qwen3-vl-8b-gguf/Qwen3VL-8B-Instruct-Q8_0.gguf --vae models/qwen-image-2.1-aux/qwen_image_2.1_vae_bf16.safetensors -i photo.png -p "Make the apple green and keep everything else the same" -o out.png
+```
+
+The picture must be a PNG. The result has its size, or the nearest one that fits (at most 1024 pixels on the longer side). The eye is found beside the text encoder; `--qwen-eye` names another place. `--strength` is not used. Name the thing to change exactly: asked to "paint the boat blue and change the sign to CLOSED", it painted the sign blue too.
 
 ## Z-Image-Turbo
 

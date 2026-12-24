@@ -39,7 +39,7 @@ public sealed class QwenImage21StageTests : HeavyTestBase
         string encoder = Require("qwen3-vl-8b-gguf", "Qwen3VL-8B-Instruct-Q8_0.gguf");
         string prompt = Environment.GetEnvironmentVariable("STINGRAY_QWENIMAGE21_PROMPT") ?? "a lovely cat";
 
-        float[] embeds = QwenImage21TextConditioning.Encode(encoder, prompt)[0];
+        float[] embeds = QwenImage21TextConditioning.Encode(encoder, [], prompt)[0].Embeds;
         int tokens = embeds.Length / new QwenImage21Params().TextDim;
 
         DiffusionParityHooks.DumpToFile("STINGRAY_QWENIMAGE21_DUMP_COND_PATH", embeds);

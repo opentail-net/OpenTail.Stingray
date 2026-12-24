@@ -284,14 +284,8 @@ public sealed class VaeEncoder : IDisposable
     /// The VAE's strided convolution pads one row at the bottom and one column at the right only (diffusers <c>F.pad(0, 1, 0, 1)</c>,
     /// stable-diffusion.cpp <c>vae_downsample</c>). Padding every side instead shifts the picture by a pixel at each of the three levels.
     /// </summary>
-    private float[] Downsample(string prefix, float[] x, int b, int ch, int h, int w)
-    {
-        var padded = new float[b * ch * (h + 1) * (w + 1)];
-        for (int plane = 0; plane < b * ch; plane++)
-            for (int row = 0; row < h; row++)
-                Array.Copy(x, (plane * h + row) * w, padded, (plane * (h + 1) + row) * (w + 1), w);
-        return ConvBlock(prefix, padded, b, ch, h + 1, w + 1, ch, 3, stride: 2, padding: 0);
-    }
+    private float[] Downsample(string prefix, float[] x, int b, int ch, int h, int w) =>
+        ConvBlock(prefix, DiffusionOps.PadRightAndBottom(x, b * ch, h, w), b, ch, h + 1, w + 1, ch, 3, stride: 2, padding: 0);
 
     private float[] ConvBlock(string prefix, float[] input, int b, int inCh, int h, int w, int outCh, int kernelSize, int stride = 1, int padding = 1)
     {

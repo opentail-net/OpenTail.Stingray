@@ -12,13 +12,13 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 
 | | Good for | GPU time, 512x512 | CPU time | Peak memory, GPU |
 |---|---|---|---|---|
-| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and changing a picture with words | 38.0 s | 97.1 s | 10.2 GB |
+| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and quick changes to a picture with words | 38.0 s | 97.1 s | 10.2 GB |
 | ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 99.5 s | 6.4 GB |
 | ✅ **SDXL-Turbo** | Quick pictures at 1024x1024, drawn in two passes; hands are its weak point | 36.0 to 36.9 s (one pass at 512x512: 11.3 to 12.6 s) | 79.7 s (one pass: 30.7 to 32.9 s) | 12.5 GB (9.1) |
 | ✅ **DreamShaper XL Lightning** | People and groups at 1024x1024, drawn in two passes; do not rely on it for writing (approved 2026-12-24) | 53.4 to 53.8 s | 126.8 s | 12.5 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
-| ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 86.0 s | 237.1 s | 8.4 GB |
+| ✅ **Qwen-Image 2.1 Turbo** | **The editor: changing a picture with words** (approved for that 2026-12-24). Natural light, counts and places things correctly | 86.0 s; an edit 118.7 s | 237.1 s; an edit 285.7 s | 8.4 GB; an edit 14.6 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 98.4 s | 278.3 s | 8.5 GB |
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
 
@@ -213,6 +213,28 @@ The three newest, with the fisherman prompt on the chip (2026-12-23, whole runs 
 Memory in this table is the peak in use, with the model file that is read straight from the disk. An earlier version gave 5 GB for Qwen-Image 2.1, which left that file out.
 
 ## Changing a picture with words
+
+**Qwen-Image 2.1 Turbo is the owner's choice for this (2026-12-24)**, FLUX.2 Klein 4B the quicker one. The same three changes with both, 512x512, seed 42, our own code, the first try of each:
+
+| Before | Qwen-Image 2.1 Turbo | FLUX.2 Klein 4B |
+|---|---|---|
+| ![Before](compare/edit-before.jpg) | ![Green apple by Qwen-Image 2.1](compare/edit-green-qwen-image-2.1.jpg) | ![Green apple by FLUX.2 Klein](compare/edit-green.jpg) |
+| "Change the red apple to a green apple and keep everything else the same" | Clean; a little smoother than an apple is | A brown patch is left |
+| ![Before](compare/fisherman-flux1-schnell.jpg) | ![Blue boat, CLOSED by Qwen-Image 2.1](compare/fisherman-edited-qwen-image-2.1.jpg) | ![Blue boat, CLOSED by FLUX.2 Klein](compare/fisherman-edited.jpg) |
+| "Paint the boat blue and change the sign to CLOSED" | The sign turned blue too | The sign stays wood |
+| ![Before](compare/fisherman-flux1-schnell.jpg) | ![Winter evening by Qwen-Image 2.1](compare/fisherman-winter-qwen-image-2.1.jpg) | ![Winter evening by FLUX.2 Klein](compare/fisherman-winter-flux2-klein.jpg) |
+| "Make it a snowy winter evening with lights on in the boats. Keep the man and his sign the same." | The same harbour, boats and man in evening light; only a little snow | More of a snowstorm, but other boats, and trees where the harbour was |
+
+| One edit, 512x512, with loading, files in memory (2026-12-24) | GPU | CPU | Peak memory, GPU / CPU |
+|---|---|---|---|
+| Qwen-Image 2.1 Turbo Q4_K_M, 8 steps | 118.1 to 118.6 s | 285.7 s | 12.3 GB / 9.0 GB |
+| Qwen-Image 2.1 Turbo Q5_K_M, 8 steps | 118.7 s | not timed | 14.6 GB |
+| FLUX.2 Klein 4B, 4 steps | 63.5 to 67.3 s | 176.8 s (2026-12-23) | 10.5 GB / - |
+
+On the GPU, the new picture's steps, the given picture's pass through the model and the decoder run on the chip. Reading the prompt (17 s), looking at the picture (4 s) and
+preparing it (2 s) run on the processor. Every stage was compared with stable-diffusion.cpp (addada6) on the apple at 256x256: cosine 0.9994 to 0.9999 (`QwenImage21EditSdCppParityTests`).
+
+### The first edits, with Klein
 
 FLUX.2 Klein 4B, 4 steps, 512x512, seed 42, first try. The picture on the left is FLUX.1-schnell's from above. Nothing was masked or painted by hand; the instruction is all
 it got: "Paint the boat blue and change the sign to CLOSED".

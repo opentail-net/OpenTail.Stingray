@@ -39,7 +39,8 @@ Option names that apply to only some models are marked in `stingray image --help
 
 | You want to | Options |
 |---|---|
-| Change a picture | `-i start.png --strength 0.6` (image-to-image) |
+| Change a picture with words | `-i start.png -p "make the boat blue"` with Qwen-Image 2.1 Turbo (recommended) or FLUX.2 Klein |
+| Draw a picture over again | `-i start.png --strength 0.6` with Stable Diffusion 1.5 or SDXL (image-to-image) |
 | Repair small faces | SDXL does it by itself, `--second-pass 2` asks Stable Diffusion 1.5 for it: see below |
 | Make it larger | `--upscaler <Real-ESRGAN weights>` and `--upscale-blend` |
 | Fix a result | `--seed 42` (same seed, same picture), `--negative-prompt "blurry"` |
