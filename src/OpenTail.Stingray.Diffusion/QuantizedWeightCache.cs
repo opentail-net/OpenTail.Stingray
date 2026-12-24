@@ -21,6 +21,7 @@ public sealed class QuantizedWeightCache : IDisposable
     private readonly IWeightLoader _weights;
     private readonly string _prefix;
     private readonly long _budgetBytes;
+    private readonly bool _halvesStayInFile;
     private long _usedBytes;
     private readonly Dictionary<string, nint> _quantized = new(StringComparer.Ordinal);
     private readonly Dictionary<string, nint> _packedF32 = new(StringComparer.Ordinal);
@@ -36,8 +37,13 @@ public sealed class QuantizedWeightCache : IDisposable
         }
     }
 
-    public QuantizedWeightCache(IWeightLoader weights, string prefix = "", long? budgetBytes = null)
+    /// <param name="halvesStayInFile">
+    /// Half-precision matrices of a safetensors file are always multiplied where the file is mapped, also when there is room for an unpacked copy.
+    /// For models whose products have hundreds of rows, where that is no slower.
+    /// </param>
+    public QuantizedWeightCache(IWeightLoader weights, string prefix = "", long? budgetBytes = null, bool halvesStayInFile = false)
     {
+        _halvesStayInFile = halvesStayInFile;
         _weights = weights ?? throw new ArgumentNullException(nameof(weights));
         _prefix = prefix;
         _budgetBytes = budgetBytes ?? ResolveBudget();
@@ -140,11 +146,11 @@ public sealed class QuantizedWeightCache : IDisposable
         // 5. Loaders without raw access (SafetensorsLoader.TryGetRaw always declines): pack the
         // ReadF32 result once and keep it. Without this every call re-read (copied) the whole
         // weight tensor and ran the dot-product kernel -- ~95% of Wan's CPU DiT time.
-        // F16 and BF16 files can also be multiplied where they are mapped, which gives the same bits, 5 to 45% slower on Klein's
-        // large layers (2026-12-23), and takes no memory of its own: that is the choice when the copy would crowd the PC,
-        // and for a few rows, where the other way is to unpack the whole matrix first.
+        // F16 and BF16 files can also be multiplied where they are mapped, which gives the same bits and takes no memory of its own.
+        // That is the choice when the model asks for it, when the copy would crowd the PC, and for a few rows, where the other way is
+        // to unpack the whole matrix first. FLUX.2 Klein at 512x512 (512 to 1536 rows): 98 s against 104 and 111 s with copies (2026-12-24).
         bool inPlace = TryGetMappedHalf(resolved, outDim, inDim, out byte* mapped, out DType half) && PackedSgemmF32.CanGemmStreaming(half, inDim);
-        if (n >= MinBatchForPackedF32 && PackedSgemmF32.IsSupported)
+        if (n >= MinBatchForPackedF32 && PackedSgemmF32.IsSupported && !(inPlace && _halvesStayInFile))
         {
             float* packedF32 = GetOrCreatePackedF32(resolved, outDim, inDim, onlyWithRoom: inPlace);
             if (packedF32 != null)

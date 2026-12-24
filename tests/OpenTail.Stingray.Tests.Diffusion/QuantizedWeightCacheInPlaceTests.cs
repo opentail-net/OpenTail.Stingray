@@ -35,10 +35,13 @@ public class QuantizedWeightCacheInPlaceTests
             using var weights = SafetensorsLoader.Open(path);
             using var copying = new QuantizedWeightCache(weights, budgetBytes: 1 << 30);
             using var inPlace = new QuantizedWeightCache(weights, budgetBytes: 0);
+            using var asked = new QuantizedWeightCache(weights, budgetBytes: 1 << 30, halvesStayInFile: true);
 
             float[] expected = copying.Linear("w", x, bias, n, cols, rows);
             Assert.Equal(expected, inPlace.Linear("w", x, bias, n, cols, rows));
             Assert.Equal(0, inPlace.UsedBytes);
+            Assert.Equal(expected, asked.Linear("w", x, bias, n, cols, rows));
+            Assert.Equal(0, asked.UsedBytes);
             Assert.Contains(expected, v => Math.Abs(v) > 1f);
         }
         finally { File.Delete(path); }

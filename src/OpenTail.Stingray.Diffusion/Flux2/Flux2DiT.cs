@@ -61,7 +61,7 @@ public sealed class Flux2DiT : IDisposable
         _prefix = prefix;
         // Klein from a GGUF multiplies the file's packed weights by FP32 activations and keeps no copies.
         _packedKlein = !_p.GuidanceEmbed && weights.TryGetRaw(prefix + "single_blocks.0.linear1.weight", out _, out _, out _, out _, out _);
-        _cache = new QuantizedWeightCache(weights, prefix, _packedKlein ? 0 : null);
+        _cache = new QuantizedWeightCache(weights, prefix, _packedKlein ? 0 : null, halvesStayInFile: true);
     }
 
     public void Dispose()

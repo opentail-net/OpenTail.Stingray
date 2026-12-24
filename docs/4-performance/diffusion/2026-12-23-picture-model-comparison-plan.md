@@ -40,7 +40,15 @@ The main README gets the best single picture and a link, nothing more.
     when a Klein picture "on the chip" came out byte for byte the same as the one before. **All Klein pictures up to then are processor pictures** (151 and 134 s, 17.4 GB, disks busy).
   - [x] FLUX.2 Klein wholly on the chip: 67 s and 10 GB against 134 to 151 s and 17.5 GB on the processor (disks busy), the same picture. It is the default now. With `--device 0` only its 5 double blocks ran there, one small submission at a time, and the 20 single blocks on the processor. That was
     decided for FLUX.2 dev, whose weights do not fit (63 GB); Klein's are 7.4 GB.
-  - [ ] On the processor Klein uses 15 GB for 7.4 GB of weights: it keeps them unpacked to 32 bits.
+  - [x] On the processor Klein kept its weights unpacked to 32 bits, 15 GB for 7.4 GB in the file. It multiplies them in the mapped file now (2026-12-24): since T1n that is also the faster way. Klein 4B, 4 steps, old and new in turn, quiet PC, the same picture each time:
+
+    | | Time before | Time now | Peak before | Peak now | Of which its own (not the mapped file) |
+    |---|---|---|---|---|---|
+    | 512x512 | 111.3, 103.9, 103.7 s | 98.0, 98.0, 98.7 s | 18 GB | 11 GB | 17.7 to 4.0 GB |
+    | 256x256 | 55.9, 56.3 s | 53.4, 53.5 s | 15.9 GB | 8.4 GB | 15.7 to 1.3 GB |
+    | Changing a picture, 512x512 (one run) | 169.7 s | 163.7 s | 17.1 GB | 10.8 GB | 16.8 to 3.9 GB |
+
+    Other models with half-precision safetensors files (the video and Stable Audio models) keep their copies: not measured.
   - [ ] LTX-Video ignores `--backend` and `--device` altogether, although its pipeline takes a backend.
   - [ ] The chat's picture tools (`generate_image`, `edit_image`) draw on the processor, where Qwen4 also runs: a Klein edit beside Qwen4 took four and a half minutes. Klein on the
     chip and Qwen4 on the processor would not compete for the same cores. The owner asked about this pair on 2026-12-23.
@@ -65,7 +73,7 @@ The main README gets the best single picture and a link, nothing more.
 **Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and FLUX.1 Dev, RealVisXL 5.0 and the full, non-Turbo Qwen-Image 2.1 (owner, 2026-12-24). Z-Image-Turbo is no longer offered in Bullshark's Local Studio (owner, 2026-12-24: "I don't think we want Z-Image, particularly"). They stay supported; nothing is deleted without the owner's yes.
 FLUX.1-dev can still join. What follows from it:
 
-- [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure").** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
+- [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure"): both done the same day (T1a to T2a; step 1 above).** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
 - [x] A2. SD 3.5 Medium in the chat server (2026-12-23): drawn live through `POST /v1/images/generations` on the chip, the same picture as `stingray image`, byte for byte.
 - [ ] A3. SD 3.5 Medium timed at 512x512 on the chip and the processor, with memory.
 - [x] A5. SD 3.5 with T5: the approved fisherman was drawn without its third prompt reader (T5, 4.9 GB). With it the fingers are separate and the hands hold the sign properly; face, writing and boat are as good.
