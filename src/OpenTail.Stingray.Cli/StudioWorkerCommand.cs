@@ -18,12 +18,24 @@ public sealed class StudioWorkerCommand : Command<StudioWorkerCommand.Settings>
 {
     public sealed class Settings : CommandSettings
     {
-        [CommandOption("--family <FAMILY>")] public string Family { get; init; } = "";
-        [CommandOption("--model <PATH>")] public string Model { get; init; } = "";
-        [CommandOption("--text-encoder <PATH>")] public string? TextEncoder { get; init; }
-        [CommandOption("--tokenizer <PATH>")] public string? Tokenizer { get; init; }
-        [CommandOption("--vae <PATH>")] public string? Vae { get; init; }
-        [CommandOption("--backend <BACKEND>")] public string Backend { get; init; } = "auto";
+        [CommandOption("--family <FAMILY>")]
+        [Description("Image pipeline for the local Studio worker: sdxl or flux2.")]
+        public string Family { get; init; } = "";
+        [CommandOption("--model <PATH>")]
+        [Description("Checkpoint loaded by the worker.")]
+        public string Model { get; init; } = "";
+        [CommandOption("--text-encoder <PATH>")]
+        [Description("FLUX.2 Klein text encoder file or directory.")]
+        public string? TextEncoder { get; init; }
+        [CommandOption("--tokenizer <PATH>")]
+        [Description("Tokenizer file for SDXL or directory for FLUX.2 Klein.")]
+        public string? Tokenizer { get; init; }
+        [CommandOption("--vae <PATH>")]
+        [Description("FLUX.2 Klein VAE checkpoint.")]
+        public string? Vae { get; init; }
+        [CommandOption("--backend <BACKEND>")]
+        [Description("Compute backend for the local worker: auto, vulkan or cpu.")]
+        public string Backend { get; init; } = "auto";
     }
 
     protected override int Execute(Settings settings, CancellationToken cancellation)
