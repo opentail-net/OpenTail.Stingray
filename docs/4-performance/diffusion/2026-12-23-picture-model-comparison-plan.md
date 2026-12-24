@@ -390,7 +390,7 @@ Steps:
   - Dropped: 20 steps with guidance 6 (the same work: two passes a step).
 - F3, dropped: The same by stable-diffusion.cpp with our noise levels, as a check.
 - F4, dropped: Hard prompts that Turbo fails at every size (chair, cartwheel, the handshake), and the friends: does the full model get them right?
-- F5, decided: not worth five times the steps. Which files stay is the owner's choice.
+- F5, decided: not worth five times the steps. All 12 files deleted 2026-12-24 with the owner's yes (60.4 GB freed).
 - F6, dropped. Not built: transparent pictures (the decoder's fourth channel is laid over white), editing with reference pictures, and the chat server.
 
 ## Hard prompts for Qwen-Image 2.1 Turbo Q4_K_M
