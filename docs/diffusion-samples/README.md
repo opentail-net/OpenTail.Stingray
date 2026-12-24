@@ -305,6 +305,12 @@ stingray image -m models/_models/z_image_turbo-Q4_0.gguf --vae models/z-image-tu
 stingray image -m models/_models/sd3.5_medium-Q4_K_M.gguf --clip-l models/sd35-medium-aux/text_encoder/model.fp16.safetensors --clip-g models/sd35-medium-aux/text_encoder_2/model.fp16.safetensors --vae models/sd35-medium-aux/vae/diffusion_pytorch_model.safetensors --clip-tokenizer models/clip_tokenizer.json -W 512 -H 512 --steps 20 ...
 ```
 
+## Checking all models at once
+
+`scripts/check-images.ps1 -Models <folder>` draws one small picture with every command of the [download guide](../guides/download-diffusion-models.md) and compares each with
+the picture stored in [check](check). It says which models failed or draw differently, with the time and the peak memory of each. On 2026-12-24 all 16 commands ran and matched, in
+13 minutes on this PC.
+
 More models and their verification status are in [STATUS.md](../STATUS.md). The engineering history of early bring-up is archived in [docs/done/diffusion-spot-check-history-2026-09.md](../done/diffusion-spot-check-history-2026-09.md).
 
 For audio samples (speech, **music** and **sound effects**) see [audio-samples](../audio-samples/README.md).
