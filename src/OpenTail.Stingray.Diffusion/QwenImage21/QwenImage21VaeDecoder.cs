@@ -139,20 +139,8 @@ public sealed class QwenImage21VaeDecoder
     /// <summary>One-head attention over the picture's positions.</summary>
     private float[] AttentionBlock(float[] x, string prefix, int ch, int h, int w)
     {
-        int spatial = h * w;
         var qkv = Conv(RmsNorm(x, prefix + ".norm", ch, h, w), prefix + ".to_qkv", ch, 3 * ch, h, w, 1);
-        var parts = new float[3][];
-        for (int part = 0; part < 3; part++)
-        {
-            parts[part] = new float[spatial * ch];
-            for (int c = 0; c < ch; c++)
-                for (int s = 0; s < spatial; s++) parts[part][s * ch + c] = qkv[(part * ch + c) * spatial + s];
-        }
-        var attended = new float[spatial * ch];
-        PackedAttention.Run(parts[0], parts[1], parts[2], attended, spatial, spatial, 1, ch, parallel: DiffusionParallel.Options());
-        var planes = new float[ch * spatial];
-        for (int c = 0; c < ch; c++)
-            for (int s = 0; s < spatial; s++) planes[c * spatial + s] = attended[s * ch + c];
+        var planes = Wan.WanVaeDecoder3D.AttendPositions(qkv, ch, h * w);
         var output = Conv(planes, prefix + ".proj", ch, ch, h, w, 1);
         TensorPrimitives.Add(output, x, output);
         return output;

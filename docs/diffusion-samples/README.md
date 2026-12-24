@@ -18,7 +18,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 192.6 s with T5 (one run, busy disks) | 10 GB with T5 |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 139.0, 166.5 s (busy PC) | 8 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | Natural light, counts and places things correctly | 178.8 s (one run, busy PC) | 8 GB |
-| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly; the slowest of the new three | 288.0, 346.1 s (busy PC) | 8 GB |
+| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 106.4 s with 6 steps (2026-12-24, one run, files already in memory); 288.0, 346.1 s with 8 steps the day before (busy PC) | 8 GB |
 
 FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5 and the full (not Turbo) Qwen-Image 2.1
 work and stay supported, but are not on the list. FLUX.1-dev runs too, but the owner decided against it (2026-12-24).

@@ -251,87 +251,50 @@ public sealed class WanVaeDecoder3D : IDisposable
     /// `decoder.middle.1.to_qkv.weight` [1152,384,1,1] shape) split into q/k/v.</summary>
     private float[] AttentionBlock(float[] x, string prefix, int ch, int t, int h, int w)
     {
-        var identity = x;
-        var normX = RmsNorm3D(x, $"{prefix}.norm", ch, t, h, w);
-
-        var qkvW = GetWeight($"{prefix}.to_qkv.weight", 3 * ch * ch);
-        var qkvB = GetWeight($"{prefix}.to_qkv.bias", 3 * ch);
-        var projW = GetWeight($"{prefix}.proj.weight", ch * ch);
-        var projB = GetWeight($"{prefix}.proj.bias", ch);
-
         int spatial = h * w;
-        var output = new float[ch * t * spatial];
-        float scale = 1f / MathF.Sqrt(ch);
-
-        for (int ti = 0; ti < t; ti++)
+        var qkv = CausalConv3D(RmsNorm3D(x, $"{prefix}.norm", ch, t, h, w), $"{prefix}.to_qkv", ch, 3 * ch, t, h, w, kt: 1, kh: 1, kw: 1);
+        float[] attended;
+        if (t == 1)
+            attended = AttendPositions(qkv, ch, spatial);
+        else
         {
-            // Pointwise (1x1) conv over channels at each spatial position -> qkv[3*ch, h*w].
-            var qkv = new float[3 * ch * spatial];
-            DiffusionParallel.For(0, 3 * ch, oc =>
+            attended = new float[ch * t * spatial];
+            var frame = new float[3 * ch * spatial];
+            for (int ti = 0; ti < t; ti++)
             {
-                float b = qkvB[oc];
-                int wOff = oc * ch;
-                int outOff = oc * spatial;
-                var outSpan = qkv.AsSpan(outOff, spatial);
-                outSpan.Fill(b);
-
-                for (int ic = 0; ic < ch; ic++)
-                {
-                    float wVal = qkvW[wOff + ic];
-                    if (wVal == 0f) continue;
-                    int inOff = (ic * t + ti) * spatial;
-                    var inSpan = normX.AsSpan(inOff, spatial);
-                    TensorPrimitives.MultiplyAdd(inSpan, wVal, outSpan, outSpan);
-                }
-            });
-
-            var attnOut = new float[ch * spatial];
-            DiffusionParallel.For(0, spatial, si =>
-            {
-                var scores = new float[spatial];
-                for (int sj = 0; sj < spatial; sj++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < ch; d++)
-                        dot += qkv[d * spatial + si] * qkv[(ch + d) * spatial + sj];
-                    scores[sj] = dot * scale;
-                }
-                float max = float.NegativeInfinity;
-                for (int sj = 0; sj < spatial; sj++) if (scores[sj] > max) max = scores[sj];
-                float sum = 0f;
-                for (int sj = 0; sj < spatial; sj++) { scores[sj] = MathF.Exp(scores[sj] - max); sum += scores[sj]; }
-                float invSum = 1f / sum;
-
-                for (int d = 0; d < ch; d++)
-                {
-                    float acc = 0f;
-                    for (int sj = 0; sj < spatial; sj++)
-                        acc += scores[sj] * invSum * qkv[(2 * ch + d) * spatial + sj];
-                    attnOut[d * spatial + si] = acc;
-                }
-            });
-
-            DiffusionParallel.For(0, ch, oc =>
-            {
-                float b = projB[oc];
-                int wOff = oc * ch;
-                int outOff = (oc * t + ti) * spatial;
-                var outSpan = output.AsSpan(outOff, spatial);
-                outSpan.Fill(b);
-
-                for (int ic = 0; ic < ch; ic++)
-                {
-                    float wVal = projW[wOff + ic];
-                    if (wVal == 0f) continue;
-                    int inOff = ic * spatial;
-                    var inSpan = attnOut.AsSpan(inOff, spatial);
-                    TensorPrimitives.MultiplyAdd(inSpan, wVal, outSpan, outSpan);
-                }
-            });
+                for (int c = 0; c < 3 * ch; c++) Array.Copy(qkv, (c * t + ti) * spatial, frame, c * spatial, spatial);
+                var part = AttendPositions(frame, ch, spatial);
+                for (int c = 0; c < ch; c++) Array.Copy(part, c * spatial, attended, (c * t + ti) * spatial, spatial);
+            }
         }
-
-        TensorPrimitives.Add(output, identity, output);
+        var output = CausalConv3D(attended, $"{prefix}.proj", ch, ch, t, h, w, kt: 1, kh: 1, kw: 1);
+        TensorPrimitives.Add(output, x, output);
         return output;
+    }
+
+    /// <summary>One-head attention over the positions of one frame: queries, keys and values as planes [3 * ch, positions] in, planes [ch, positions] out.
+    /// The Qwen-Image 2.1 decoder uses it too.</summary>
+    internal static float[] AttendPositions(float[] qkv, int ch, int positions)
+    {
+        var rows = new float[3][];
+        for (int part = 0; part < 3; part++)
+        {
+            var to = rows[part] = new float[positions * ch];
+            for (int c = 0; c < ch; c++)
+            {
+                var plane = qkv.AsSpan((part * ch + c) * positions, positions);
+                for (int s = 0; s < plane.Length; s++) to[s * ch + c] = plane[s];
+            }
+        }
+        var attended = new float[positions * ch];
+        PackedAttention.Run(rows[0], rows[1], rows[2], attended, positions, positions, 1, ch, parallel: DiffusionParallel.Options());
+        var planes = new float[ch * positions];
+        for (int c = 0; c < ch; c++)
+        {
+            var plane = planes.AsSpan(c * positions, positions);
+            for (int s = 0; s < plane.Length; s++) plane[s] = attended[s * ch + c];
+        }
+        return planes;
     }
 
     /// <summary>Real `WanResample`'s spatial half (always runs): nearest 2x spatial upsample +
@@ -367,27 +330,31 @@ public sealed class WanVaeDecoder3D : IDisposable
     /// <summary>The same norm with a given gamma, over [c, t, h, w]; the Qwen-Image 2.1 decoder uses it too.</summary>
     internal static float[] ChannelRmsNorm(float[] x, float[] gamma, int c, int t, int h, int w, float eps)
     {
+        const int Block = 4096;
         var output = new float[x.Length];
-        int spatial = h * w;
+        int spatial = h * w, blocks = (spatial + Block - 1) / Block;
 
-        for (int ti = 0; ti < t; ti++)
+        // A block of neighbouring positions at a time, channel by channel: walking the channels of one position jumps over a whole plane at every step.
+        DiffusionParallel.For(0, t * blocks, job =>
         {
-            DiffusionParallel.For(0, spatial, s =>
+            int ti = job / blocks, start = job % blocks * Block, count = Math.Min(Block, spatial - start);
+            Span<float> scale = stackalloc float[Block];
+            scale = scale[..count];
+            scale.Clear();
+            for (int ch = 0; ch < c; ch++)
             {
-                float sumSq = 0f;
-                for (int ch = 0; ch < c; ch++)
-                {
-                    float v = x[(ch * t + ti) * spatial + s];
-                    sumSq += v * v;
-                }
-                float invRms = 1f / MathF.Sqrt(sumSq / c + eps);
-                for (int ch = 0; ch < c; ch++)
-                {
-                    int idx = (ch * t + ti) * spatial + s;
-                    output[idx] = x[idx] * invRms * gamma[ch];
-                }
-            });
-        }
+                var from = x.AsSpan((ch * t + ti) * spatial + start, count);
+                TensorPrimitives.MultiplyAdd(from, from, scale, scale);
+            }
+            for (int s = 0; s < scale.Length; s++) scale[s] = 1f / MathF.Sqrt(scale[s] / c + eps);
+            for (int ch = 0; ch < c; ch++)
+            {
+                int offset = (ch * t + ti) * spatial + start;
+                var to = output.AsSpan(offset, count);
+                TensorPrimitives.Multiply(x.AsSpan(offset, count), scale, to);
+                TensorPrimitives.Multiply(to, gamma[ch], to);
+            }
+        });
 
         return output;
     }
