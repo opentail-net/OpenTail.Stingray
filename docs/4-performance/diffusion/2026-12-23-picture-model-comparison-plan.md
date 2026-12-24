@@ -62,7 +62,7 @@ The main README gets the best single picture and a link, nothing more.
 
 ## OpenTail Approved (owner, 2026-12-23)
 
-**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and RealVisXL 5.0 and the full, non-Turbo Qwen-Image 2.1 (owner, 2026-12-24). They stay supported; nothing is deleted without the owner's yes.
+**Approved: FLUX.2 Klein 4B, Z-Image-Turbo, SDXL-Turbo, Stable Diffusion 3.5 Medium, and since the same afternoon FLUX.2 Klein 9B, Qwen-Image 2.1 Turbo and Krea-2 Turbo** (from their fishermen, drawn by our code on the chip). **Klein 9B is the lowest of them**: it drew two bottles when asked for three, so "its quality is good, reasoning less so. Still admitted, just" (owner). Not approved: FLUX.1-schnell, SDXL base, SD 1.5, and FLUX.1 Dev, RealVisXL 5.0 and the full, non-Turbo Qwen-Image 2.1 (owner, 2026-12-24). Z-Image-Turbo is no longer offered in Bullshark's Local Studio (owner, 2026-12-24: "I don't think we want Z-Image, particularly"). They stay supported; nothing is deleted without the owner's yes.
 FLUX.1-dev can still join. What follows from it:
 
 - [ ] A1. Speed and memory work goes to the approved models first. **Owner, 2026-12-24: more speed for Krea-2 Turbo ("absolutely"), and less memory for Klein on the processor ("yes, sure").** FLUX.1 per stage (T5 on the processor) moves to the end of the list.
@@ -343,7 +343,13 @@ What counts, written down before the first picture: **the era** (flat painted co
 - [x] T1c. The gate worked out once before the `down` product (from 64 rows and 512 outputs): 307 to 228 ms at 512, 1097 to 821 ms at 1024. Also used by Klein and Qwen-Image 2.1. 141 tests run, 0 failed (6 more skipped: only for chips without half precision).
 - [x] T1d. The noise levels are Krea's own now (`torch.linspace(1, 0, steps + 1)`, shifted by e^1.15, in Krea's `sampling.py`, and the same in diffusers' `Krea2Pipeline`). Ours were copied from stable-diffusion.cpp,
   whose eighth step goes from 0.003 to 0: 32 s for 0.3% of the noise. `--steps` is accepted. To be judged by eye: 8 of Krea's steps against the old 8, and 7, 6 and 5.
-- [ ] T2. What runs on the processor today (reading the prompt, the first and last layers, the decoder). At most about 10 s of 271, so after T1a and T3. `WanVaeDecoder3D` accepts a device and never uses it.
+- [x] T1e. The matrix products themselves (2026-12-24, `SgemmAhead*` in `Shaders.cs`): each thread group fetches the next weights while it works on the last ones. For F16 and Q4_K weights, and for other packed types after unpacking once the
+  product is large enough. One block at 1052 rows, old and new in turn, twice: **994, 997 ms before; 558, 575 ms after**, 27.8 to 15.6-16.1 s a step. Krea-2 Turbo, 6 steps, 512x512: 186 s before (files in memory), 113 to 120 s after, 7.8 to 8.2 GB.
+  Same picture by eye; mean difference 0.87 of 255. Tests: 221 in ten classes, 9 skipped by design, 0 failed. Not measured yet: the block at 4124 rows (1024x1024).
+- [x] T1f. Krea-2 and Qwen-Image 2.1 use the graphics chip with `--backend auto`; they stayed on the processor unless told `vulkan`, which is what Bullshark's Local Studio ran into (3 steps in 4 min 22 s).
+- [ ] T1g. Next in the drawing steps: BF16 weights do not use T1e's kernels (Klein 4B's safetensors); lower the size from which other packed types do; attention, about 50 of the 560 ms a block and growing with the square of the picture's size.
+- [ ] T2. What runs on the processor today, in the 113 s above: loading and reading the prompt about 12 s, the decoder and saving about 8 s (from the step times, not measured one by one). `WanVaeDecoder3D` accepts a device and never uses it;
+  `VaeDecoder` (SDXL, FLUX.1, Z-Image) has the convolutions and norms on the chip already. Asked for by the owner on 2026-12-24. Measure first: the chip shares memory with the processor, so the gain may be small for a picture. Wan's videos decode every frame.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |

@@ -121,14 +121,9 @@ public sealed partial class ImageCommand
                         using (pipeline)
                         {
                             ctx.Status($"Generating {s.Width}×{s.Height} image…");
-                            var stepSw = Stopwatch.StartNew();
                             pipeline.Generate(
                                 s.Prompt!, s.Width, s.Height, steps, cfg, s.Seed, output,
-                                progress: (step, total) =>
-                                {
-                                    ctx.Status($"Step {step}/{total} — {stepSw.Elapsed.TotalSeconds:F1}s elapsed…");
-                                    stepSw.Restart();
-                                },
+                                progress: StepReport(ctx, s),
                                 upscaler: upscaler,
                                 upscaleBlend: s.UpscaleBlend);
                         }

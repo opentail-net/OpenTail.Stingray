@@ -145,9 +145,9 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>
-    /// For the families that stay on the processor unless a card is asked for with <c>--backend vulkan</c> or <c>--device</c>: FLUX.2 dev, Qwen-Image,
+    /// For the families that stay on the processor unless a card is asked for with <c>--backend vulkan</c> or <c>--device</c>: FLUX.2 dev, the first Qwen-Image,
     /// Wan and HunyuanVideo. They used to look at <c>--device</c> alone, so <c>--backend vulkan</c> drew on the processor without a word (2026-12-23).
-    /// <paramref name="byDefault"/> is for FLUX.2 Klein, which takes the card unasked.
+    /// <paramref name="byDefault"/> is for FLUX.2 Klein, Krea-2 and Qwen-Image 2.1, which take the card unasked.
     /// </summary>
     private static VulkanBackend? VulkanIfAsked(Settings s, int deviceIndex, bool deviceNone, bool byDefault = false)
     {
@@ -164,6 +164,20 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return vulkan;
         }
         catch when (!asked) { return null; }
+    }
+
+    /// <summary>
+    /// Reports each denoising step: in the status line, which only a real console shows, and with <c>--verbose</c> as a line of its own, which is all a
+    /// program that starts this command can follow (Bullshark's Local Studio reads "step 3/8").
+    /// </summary>
+    private static Action<int, int> StepReport(StatusContext ctx, Settings s, string? target = null)
+    {
+        var sw = Stopwatch.StartNew();
+        return (step, total) =>
+        {
+            ctx.Status($"Denoising step {step}/{total}{(target is null ? "" : $" on {Markup.Escape(target)}")}…");
+            if (s.Verbose) AnsiConsole.MarkupLine($"[dim]step {step}/{total} at {sw.Elapsed.TotalSeconds:F1}s[/]");
+        };
     }
 
     private static bool RequireFile(string? path, string flag, string example)

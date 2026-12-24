@@ -88,16 +88,11 @@ public sealed partial class ImageCommand
 
                         using (pipeline)
                         {
-                            var stepSw = Stopwatch.StartNew();
                             pipeline.Generate(
                                 s.Prompt!, s.Width, s.Height, steps, s.Seed, output,
                                 upscaler: upscaler,
                                 upscaleBlend: s.UpscaleBlend,
-                                progress: (step, total) =>
-                                {
-                                    ctx.Status($"Step {step}/{total} — {stepSw.Elapsed.TotalSeconds:F1}s elapsed…");
-                                    stepSw.Restart();
-                                },
+                                progress: StepReport(ctx, s),
                                 statusCallback: st => ctx.Status(st));
                         }
 

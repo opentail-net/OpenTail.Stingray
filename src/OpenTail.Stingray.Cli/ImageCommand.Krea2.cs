@@ -60,7 +60,7 @@ public sealed partial class ImageCommand
         {
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
-            using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+            using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
             using var pipeline = Krea2Pipeline.Load(modelPath, encoder!, vae!, gpu);
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
