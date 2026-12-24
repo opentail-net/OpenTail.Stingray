@@ -328,6 +328,39 @@ public sealed class Krea2FastTests
         Close([1f, 0.949928f, 0.887723f, 0.808367f, 0.703631f, 0.559025f, 0.346428f, 0f], Krea2Pipeline.Sigmas(7), 2e-3f);
 
     [Fact]
+    public void RawSchedule_ShiftFollowsThePictureSize()
+    {
+        // mu = 0.5 + (tokens - 256) * 0.65 / 6144: 512x512 is 1024 tokens, 1024x1024 is 4096.
+        Close([1f, 0.842886f, 0.641355f, 0.373469f, 0f], Krea2Pipeline.RawSigmas(4, 1024), 2e-6f);
+        Close([1f, 0.881307f, 0.712232f, 0.452057f, 0f], Krea2Pipeline.RawSigmas(4, 4096), 2e-6f);
+        // At 6400 tokens the shift is e^1.15, as Turbo's.
+        Close(Krea2Pipeline.Sigmas(4), Krea2Pipeline.RawSigmas(4, 6400), 2e-6f);
+    }
+
+    [Theory]
+    [InlineData("Krea-2-Base-Q4_K_M.gguf", true)]
+    [InlineData("krea2_raw-Q4_K_M.gguf", true)]
+    [InlineData("krea2raw.gguf", true)]
+    [InlineData("F:/x/krea-2-turbo/Krea-2-Base-Q4_K_M.gguf", true)]
+    [InlineData("Krea-2-Turbo-Q4_K_M.gguf", false)]
+    [InlineData("krea2_turbo.gguf", false)]
+    [InlineData("Krea2_Turbo_Raw_INT8.gguf", false)]
+    [InlineData("krea2-strawberry.gguf", false)]
+    [InlineData("F:/x/krea-2-raw/Krea-2-Turbo-Q4_K_M.gguf", false)]
+    public void Raw_IsToldByTheFileName(string path, bool raw) => Assert.Equal(raw, Krea2Pipeline.IsRawFile(path));
+
+    [Fact]
+    public void Guidance_MovesFromTheEmptyPrompt_AsKreasOwnFormDoes()
+    {
+        // The prompt says 3 and the empty prompt 1. Moving 4.5 times the difference from the empty prompt gives 10,
+        // the same as Krea's own form, 3 + 3.5 * (3 - 1).
+        var velocity = new float[] { 3f, 0f };
+        Krea2Pipeline.Guide(velocity, [1f, 2f], 4.5f);
+        Assert.Equal([10f, -7f], velocity);
+        Assert.Equal(3f + 3.5f * (3f - 1f), velocity[0]);
+    }
+
+    [Fact]
     public void Template_IsTheReferences_AndDropsTheSystemTurn()
     {
         Assert.Equal("<|im_start|>system\nDescribe the image by detailing the color, shape, size, texture, quantity, text, spatial relationships " +

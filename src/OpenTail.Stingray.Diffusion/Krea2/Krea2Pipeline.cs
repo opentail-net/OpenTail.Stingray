@@ -1,24 +1,56 @@
+using System.Text.RegularExpressions;
+
 namespace OpenTail.Stingray.Diffusion.Krea2;
 
 /// <summary>
-/// Krea-2 Turbo, text to picture, on the processor or with the transformer's blocks on a graphics device: Euler steps without guidance (six unless asked otherwise), and the Qwen-Image (Wan 2.1) decoder.
+/// Krea-2, text to picture, on the processor or with the transformer's blocks on a graphics device, in Euler steps, with the Qwen-Image (Wan 2.1) decoder.
+/// Turbo: six steps and no guidance. Raw, the undistilled base: 52 steps and classifier-free guidance, with a shift that depends on the picture size.
 /// The three models are loaded one after another, so the text encoder is gone before the transformer is read.
 /// </summary>
-public sealed class Krea2Pipeline : IDiffusionPipeline
+public sealed partial class Krea2Pipeline : IDiffusionPipeline
 {
     /// <summary>
     /// Krea uses 8. Six showed no loss over seven pictures (hands, faces, writing; 512x512, 2026-12-23) and take a quarter less time; four lose fine texture.
     /// </summary>
     public const int DefaultSteps = 6;
 
+    /// <summary>Raw's default, as Krea's own script uses.</summary>
+    public const int RawSteps = 52;
+
+    /// <summary>
+    /// Krea's README says 3.5, but Krea adds that many times (prompt minus empty) to the prompt's velocity. Every pipeline here starts from the empty
+    /// one, where the same picture is 1 + 3.5, so 4.5.
+    /// </summary>
+    public const float RawGuidance = 4.5f;
+
     /// <summary>Image pixels per latent cell (8) times the patch (2).</summary>
     private const int PixelsPerToken = 16;
+
+    [GeneratedRegex("[^A-Za-z]+")]
+    private static partial Regex NonLetters();
 
     private readonly string _transformerPath, _encoderPath, _vaePath;
     private readonly IComputeBackend? _device;
 
-    private Krea2Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device) =>
+    /// <summary>Whether the file is Raw. Raw and Turbo have the same tensors (Raw's file has two more that are not read), so only the name tells them apart.</summary>
+    public bool IsRaw { get; }
+
+    private Krea2Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device)
+    {
         (_transformerPath, _encoderPath, _vaePath, _device) = (transformerPath, encoderPath, vaePath, device);
+        IsRaw = IsRawFile(transformerPath);
+    }
+
+    /// <summary>
+    /// Whether a file is Raw, by its file name alone: the folder is not read, as a Raw file may sit in a folder called krea-2-turbo.
+    /// The words are the runs of letters, so "straw" or "database" do not count, while "krea2raw" does. A word containing "turbo" means Turbo.
+    /// </summary>
+    public static bool IsRawFile(string path)
+    {
+        var words = NonLetters().Split(Path.GetFileName(path));
+        return !words.Any(word => word.Contains("turbo", StringComparison.OrdinalIgnoreCase))
+            && words.Any(word => word.Equals("raw", StringComparison.OrdinalIgnoreCase) || word.Equals("base", StringComparison.OrdinalIgnoreCase));
+    }
 
     public static Krea2Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null)
     {
@@ -38,25 +70,55 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
     /// 1/steps, each shifted by e^1.15, then 0. The transformer is given the level itself as its time.
     /// stable-diffusion.cpp spreads its levels down to 1/1000 instead, so its last step removes 0.3% of the noise: its 8 steps are the 7 here and one that does next to nothing.
     /// </summary>
-    public static float[] Sigmas(int steps = DefaultSteps)
+    public static float[] Sigmas(int steps = DefaultSteps) => Schedule(steps, MathF.Exp(1.15f));
+
+    /// <summary>
+    /// Raw's noise levels: as <see cref="Sigmas"/>, but shifted by e^mu, where mu is a straight line in the picture's token count, from 0.5 at 256 tokens
+    /// to 1.15 at 6400, as Krea's and diffusers' schedulers make it. Neither reference clamps it outside that range, so neither does this.
+    /// </summary>
+    /// <param name="pictureTokens">(width / 16) * (height / 16).</param>
+    public static float[] RawSigmas(int steps, int pictureTokens)
+    {
+        const double lowTokens = 256, highTokens = 6400, lowMu = 0.5, highMu = 1.15;
+        double mu = lowMu + (pictureTokens - lowTokens) * (highMu - lowMu) / (highTokens - lowTokens);
+        return Schedule(steps, (float)Math.Exp(mu));
+    }
+
+    private static float[] Schedule(int steps, float shift)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(steps, 1);
         var sigmas = new float[steps + 1];
-        float shift = MathF.Exp(1.15f);
         for (int i = 0; i < steps; i++)
             sigmas[i] = shift / (shift + (1f / (1f - (float)i / steps) - 1f));
         return sigmas;
     }
 
+    /// <summary>
+    /// Classifier-free guidance: the velocity moves <paramref name="guidance"/> times as far from the empty prompt's (<paramref name="away"/>) as the
+    /// prompt's does. Written into <paramref name="velocity"/>.
+    /// </summary>
+    internal static void Guide(float[] velocity, float[] away, float guidance)
+    {
+        for (int i = 0; i < velocity.Length; i++) velocity[i] = away[i] + guidance * (velocity[i] - away[i]);
+    }
+
+    /// <param name="steps">0 or less means the model's default: six for Turbo, 52 for Raw.</param>
+    /// <param name="guidance">Raw only: above 1, every step also reads <paramref name="negativePrompt"/> (or an empty one) and moves this many times as far
+    /// from it as the prompt does, which doubles the time. Negative means Raw's default, 4.5. Turbo takes none and ignores it.</param>
     public void Generate(string prompt, int width, int height, int seed, string outputPath,
-        Action<int, int>? progress = null, RRDBNet? upscaler = null, float upscaleBlend = 1f, Action<string>? status = null, int steps = DefaultSteps)
+        Action<int, int>? progress = null, RRDBNet? upscaler = null, float upscaleBlend = 1f, Action<string>? status = null,
+        int steps = 0, float guidance = -1f, string? negativePrompt = null)
     {
         if (SizeError(width, height) is { } error) throw new ArgumentException(error);
         int h = height / 8, w = width / 8;
+        int count = steps > 0 ? steps : IsRaw ? RawSteps : DefaultSteps;
+        float[] sigmas = IsRaw ? RawSigmas(count, (width / PixelsPerToken) * (height / PixelsPerToken)) : Sigmas(count);
+        float scale = guidance >= 0f ? guidance : RawGuidance;
+        bool guided = IsRaw && scale > 1f;
 
         status?.Invoke("Encoding the prompt");
-        var states = Krea2TextConditioning.Encode(_encoderPath, prompt);
-        DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_COND_PATH", states);
+        var states = Krea2TextConditioning.Encode(_encoderPath, guided ? [prompt, negativePrompt ?? ""] : [prompt]);
+        DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_COND_PATH", states[0]);
 
         float[] latent;
         status?.Invoke("Loading the transformer");
@@ -66,16 +128,18 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
             latent = EulerFlowScheduler.SampleNoise(model.Params.LatentChannels * h * w, seed);
             DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
 
-            var context = model.ProjectText(states);
-            var sigmas = Sigmas(steps);
+            // The prompt's part of the transformer does not change between steps, so each prompt is projected once.
+            var context = model.ProjectText(states[0]);
+            var negative = guided ? model.ProjectText(states[1]) : null;
             status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
                 : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
-            for (int step = 0; step < steps; step++)
+            for (int step = 0; step < count; step++)
             {
                 var velocity = model.Forward(latent, h, w, sigmas[step], context);
+                if (negative is not null) Guide(velocity, model.Forward(latent, h, w, sigmas[step], negative), scale);
                 float delta = sigmas[step + 1] - sigmas[step];
                 for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
-                progress?.Invoke(step + 1, steps);
+                progress?.Invoke(step + 1, count);
             }
         }
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_LATENT_PATH", latent);
@@ -97,9 +161,11 @@ public sealed class Krea2Pipeline : IDiffusionPipeline
         PngWriter.Write(outputPath, pixels, width, height);
     }
 
+    /// <summary>The request's guidance of 1 means nobody set it, so the model's own default applies.</summary>
     public void Generate(ImageGenerationRequest request) =>
         Generate(request.Prompt, request.Width, request.Height, request.Seed, request.OutputPath, request.Progress,
-            request.Upscaler, request.UpscaleBlend, request.StatusCallback, request.Steps > 0 ? request.Steps : DefaultSteps);
+            request.Upscaler, request.UpscaleBlend, request.StatusCallback, request.Steps,
+            request.Guidance == 1f ? -1f : request.Guidance, request.NegativePrompt);
 
     public void Dispose() { }
 }

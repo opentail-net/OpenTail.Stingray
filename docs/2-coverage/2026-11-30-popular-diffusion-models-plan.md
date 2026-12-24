@@ -140,8 +140,7 @@ Architecture numbers come from each repository's `config.json` (vendor source). 
 ### Phase 5: Krea-2 Turbo (owner: yes, 2026-12-23)
 
 **No longer blocked (2026-12-23).** The gated repository is not needed: a GGUF of Turbo (Q4_K_M, 7.2 GB), its prompt reader Qwen3-VL 4B (2.5 GB) and our Qwen-Image decoder are enough, and
-stable-diffusion.cpp has the model (`krea2.hpp`, MIT) as a reference. From its source: 28 layers, hidden 6144, twelve taps of the prompt reader, 8 steps without guidance. Turbo comes first, so 5.1 to 5.3 below
-apply only if Raw is ever wanted.
+stable-diffusion.cpp has the model (`krea2.hpp`, MIT) as a reference. From its source: 28 layers, hidden 6144, twelve taps of the prompt reader, 8 steps without guidance. Turbo came first; Raw is 5.R1 to 5.R3 below.
 
 - [ ] 5.0.1 The comparison's prompts in stable-diffusion.cpp. Not clearly better than what we have: stop here.
 - [ ] 5.0.2 Our code, stage by stage against the C++ program, then pictures looked at.
@@ -162,9 +161,29 @@ apply only if Raw is ever wanted.
 
 **Checked 2026-11-30 (Hub listings, nothing downloaded).** The token is not needed for the Comfy-Org repack: `Comfy-Org/Krea-2` is not gated (bf16 24.5 GB; mxfp8 12.6 GB; int8_convrot 12.6 GB). There is also a third-party GGUF set, `realrebelai/KREA-2_GGUFs` (Q8_0 12.8 GB, Q6_K 9.9 GB), which is not the canonical repo and would need a source check before use. Still blocked, for two reasons: the engine has no Krea-2 code, and the smallest useful file (12.6 GB) does not fit any drive with the 10 GB margin (about 12 GB free on each of G:, H:, I: and J:).
 
-- [ ] 5.1 **Blocked:** the repository is gated (HTTP 401). Owner: accept the licence on Hugging Face and provide access (decision D2).
-- [ ] 5.2 Once readable: confirm the transformer and text encoder configs (A3), then the same parity-and-run ladder as Phase 4.
-- [ ] 5.3 Krea-2 Turbo (8 steps, CFG 0) is a separate configuration of the same model. Verify it after Raw.
+**Raw (owner, 2026-12-23: admit it, for the compatibility).** 5.1 to 5.3, which waited for the gated repository, are replaced by this. Krea publishes two open checkpoints: Raw, the undistilled base, and Turbo.
+Read from Krea's `sampling.py`, `inference.py`, `mmdit.py` and README, and from diffusers' `pipeline_krea2.py`, all on their main branches on 2026-12-23.
+
+Contracts this must satisfy:
+
+- `IDiffusionPipeline.Generate(request)`: `Steps` of 0 or less means the pipeline's own default. `Guidance` is 1 when nobody set it, so 1 there means the model's default; on the command line that is -1.
+- Turbo stays exactly as it is: 6 steps, fixed shift 1.15, one pass a step, no guidance.
+
+| | Turbo | Raw |
+|---|---|---|
+| Steps by default | 6 (Krea 8) | 52 |
+| Flow shift | e^1.15 always | e^mu, mu on a line from 0.5 at 256 picture tokens to 1.15 at 6400 (one token is 16x16 pixels) |
+| Levels | 1 down to 1/steps, evenly, shifted, then 0 | the same |
+| Guidance | none | Krea's 3.5, which is **4.5 here**: Krea adds 3.5 times the difference to the prompt's velocity, every pipeline here starts from the other end |
+| Without the prompt | not run | `--negative-prompt`, or an empty one, through the same template |
+
+- The two files have the same 430 tensors; Raw's GGUF has two more, `last.up.weight` and `last.down.weight`, which neither Krea's code nor diffusers reads.
+- Only the file name tells them apart: Raw when a word of it is `raw` or `base` and none is `turbo`. Until now a file named `Krea-2-Base-...` ran as Turbo.
+- The device's working buffers are made anew when the number of text tokens changes, so twice a step here. Left so unless a measurement says it matters.
+
+- [x] 5.R1 Pipeline, prompt reading, command line, small tests (2026-12-24: `Krea2FastTests` 29, all passed, none skipped). Turbo at 256x256, 2 steps, seed 42 gives the same file, byte for byte, as the build before.
+- [ ] 5.R2 A real picture from `Krea-2-Base-Q4_K_M.gguf` (`realrebelai/KREA-2_GGUFs`, sha256 `f52b99ec...`), looked at, with its time and peak memory. First one, 256x256 and 14 steps: 226.6 s with loading, 7.8 GB at the peak; the fisherman, his hands and the word OPEN are right. Still to do: 52 steps at 512x512.
+- [ ] 5.R3 Model page, model list, STATUS row.
 
 ### Phase 6: MiniMax-H3-Image and P-Image-OSS (blocked on size)
 

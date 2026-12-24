@@ -71,7 +71,7 @@
 | **Stable Diffusion** | SD 1.5, SDXL, SD 3/3.5 | Classic UNet 2D, Dual-CLIP micro-conditioning, MMDiT triple encoders | [stable-diffusion.md](stable-diffusion.md) |
 | **Z-Image-Turbo** | Distilled DiT | Ultra-fast 4-step high-detail 512×512 generation, Qwen text conditioning | [z-image-turbo.md](z-image-turbo.md) |
 | **Qwen-Image 2.1** | Turbo (8 steps) and the full model (40 steps) | 32 equal blocks, prompt computed once per picture, Qwen3-VL 8B text conditioning | [qwen-image-2.1.md](qwen-image-2.1.md) |
-| **Krea-2 Turbo** | Distilled DiT | 6 steps (`--steps 8` as Krea does), twelve Qwen3-VL 4B layers as text conditioning | [krea-2.md](krea-2.md) |
+| **Krea-2** | Turbo (distilled) and Raw (the base) | Turbo: 6 steps (`--steps 8` as Krea does). Raw: 52 steps with guidance. Twelve Qwen3-VL 4B layers as text conditioning | [krea-2.md](krea-2.md) |
 | **Wan Video** | 3D Spatio-Temporal DiT | Text-to-video / image-to-video, 3D causal VAE, native animated GIF writer | [wan-video.md](wan-video.md) |
 | **Text Encoders & Embeddings** | Bidirectional Transformers | BERT, MiniLM, BGE, E5, NomicBERT, BGE-M3 (dense/sparse/ColBERT), T5 | [embeddings-encoders.md](embeddings-encoders.md) |
 

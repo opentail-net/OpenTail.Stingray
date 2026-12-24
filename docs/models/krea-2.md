@@ -1,4 +1,4 @@
-# Krea-2 Turbo (8-Step Distilled DiT)
+# Krea-2 Turbo and Raw
 
 [← Back to Architecture Cards](README.md)
 
@@ -11,12 +11,16 @@ the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-
 **6 steps are the default since 2026-12-23**: over seven pictures at 512x512 (two seeds of six friends, a handshake, a fisherman's sign, a pianist's hands, a menu, an anime scene) no loss was seen against 8, in 186 to 189 s
 instead of 242 to 249 s, with loading. `--steps 4` takes 130 to 136 s: hands, faces and letters still hold, fine texture does not.
 
+**Raw** is the undistilled base that Turbo was made from: the same network, more variety, a negative prompt, and about seventeen times Turbo's work for a picture (52 steps, each run with and without the prompt).
+Krea means it for training and advises Turbo for drawing.
+
 | Property | Value |
 |---|---|
 | **Provider** | Krea |
-| **Model Formats** | GGUF with the original tensor names (`Krea-2-Turbo-Q4_K_M.gguf`) |
+| **Model Formats** | GGUF with the original tensor names (`Krea-2-Turbo-Q4_K_M.gguf`, `Krea-2-Base-Q4_K_M.gguf`) |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Krea2.Krea2Pipeline` |
-| **Steps** | 6 Euler steps unless `--steps` says otherwise (Krea uses 8), no guidance, flow shift 1.15 |
+| **Steps, Turbo** | 6 Euler steps unless `--steps` says otherwise (Krea uses 8), no guidance, flow shift 1.15 |
+| **Steps, Raw** | 52 Euler steps, guidance 4.5, flow shift from 0.5 to 1.15 with the picture's size |
 | **Backends** | Processor; the transformer's blocks also on a graphics device through Vulkan (`--backend vulkan`) |
 | **Text Conditioning** | Qwen3-VL 4B, the outputs of twelve of its layers |
 | **Status** | Draws well by eye on the real weights; stages not compared with a reference |
@@ -37,7 +41,8 @@ instead of 242 to 249 s, with loading. `--steps 4` takes 130 to 136 s: hands, fa
 
 | Component | File | Hugging Face repository |
 |---|---|---|
-| **DiT** | `Krea-2-Turbo-Q4_K_M.gguf` | `realrebelai/KREA-2_GGUFs` (third party), folder `TURBO` |
+| **DiT, Turbo** | `Krea-2-Turbo-Q4_K_M.gguf` | `realrebelai/KREA-2_GGUFs` (third party), folder `TURBO` |
+| **DiT, Raw** | `Krea-2-Base-Q4_K_M.gguf` | the same, folder `BASE` |
 | **Text encoder** | `Qwen3-VL-4B-Instruct-Q4_K_M.gguf` | `unsloth/Qwen3-VL-4B-Instruct-GGUF` |
 | **Decoder** | `qwen_image_vae.safetensors` | the one used for Qwen-Image |
 
@@ -54,6 +59,17 @@ stingray image -m models/krea-2-turbo/Krea-2-Turbo-Q4_K_M.gguf -p "a red fox in 
 The noise levels are those of Krea's own code and of diffusers: `--steps` of them evenly spaced from 1, shifted by e^1.15, then 0. stable-diffusion.cpp spreads its levels down to 1/1000, so the last
 of its 8 steps removes 0.3% of the noise: `--steps 7` here comes close to its picture with 8. Pictures made here before 2026-12-23 evening used its levels.
 
-Width and height must divide by 16. A file whose name contains `raw` is refused: Krea-2 Raw needs guidance and more steps, which are not implemented.
+Width and height must divide by 16.
 
 Parity hooks: `STINGRAY_KREA2_DUMP_COND_PATH`, `STINGRAY_KREA2_INJECT_NOISE_PATH`, `STINGRAY_KREA2_DUMP_LATENT_PATH`.
+
+### Raw
+
+```bash
+stingray image -m models/krea-2-turbo/Krea-2-Base-Q4_K_M.gguf -p "a red fox in snow" --negative-prompt "blurry" -W 1024 -H 1024 --backend vulkan --seed 1 -o out.png
+```
+
+* Only the file's name tells Raw from Turbo: a word of it is `raw` or `base`, and none contains `turbo`. Anything else runs as Turbo.
+* `--cfg-scale` is 4.5 by default, which is what Krea calls 3.5: Krea counts from the prompt's own velocity, this engine, like stable-diffusion.cpp, from the empty prompt's. 1 turns guidance off and halves the time.
+* Krea made Raw for pictures up to 1024 on a side, and Turbo for 1024 to 2048.
+* Raw's GGUF has two matrices that Turbo's lacks, `last.up` and `last.down`. Neither Krea's code nor diffusers reads them, and neither does this engine.

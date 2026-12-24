@@ -25,11 +25,6 @@ public sealed partial class ImageCommand
     private static int RunKrea2(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
-        if (Path.GetFileName(modelPath).Contains("raw", StringComparison.OrdinalIgnoreCase))
-        {
-            AnsiConsole.ErrorLine("[red]Error:[/] Krea-2 Raw is not supported: it needs guidance and more steps. Use Krea-2 Turbo.");
-            return 1;
-        }
         if (Krea2Pipeline.SizeError(s.Width, s.Height) is { } sizeError)
         {
             AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(sizeError)}");
@@ -40,13 +35,18 @@ public sealed partial class ImageCommand
         if (!RequireFile(encoder, "--qwen-encoder", encoderName) || !RequireFile(vae, "--vae", vaeName))
             return 1;
 
-        int steps = s.Steps > 0 ? s.Steps : Krea2Pipeline.DefaultSteps;
-        if (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt))
+        bool raw = Krea2Pipeline.IsRawFile(modelPath);
+        int steps = s.Steps > 0 ? s.Steps : raw ? Krea2Pipeline.RawSteps : Krea2Pipeline.DefaultSteps;
+        float guidance = raw ? (s.CfgScale >= 0 ? s.CfgScale : Krea2Pipeline.RawGuidance) : -1f;
+        if (!raw && (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt)))
             AnsiConsole.MarkupLine("[yellow]Note:[/] Turbo runs without guidance; --cfg-scale and --negative-prompt are not used.");
+        if (raw && guidance <= 1 && !string.IsNullOrWhiteSpace(s.NegativePrompt))
+            AnsiConsole.MarkupLine("[yellow]Note:[/] --negative-prompt is only used with a --cfg-scale above 1.");
 
-        AnsiConsole.MarkupLine("[bold]Krea-2 Turbo (DiT + Qwen3-VL 4B)[/]");
+        AnsiConsole.MarkupLine($"[bold]Krea-2 {(raw ? "Raw" : "Turbo")} (DiT + Qwen3-VL 4B)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}  seed={s.Seed}");
+        string guidanceText = raw ? $"  guidance={(guidance > 1 ? $"{guidance:0.0#}" : "none")}" : "";
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height}  steps={steps}{guidanceText}  seed={s.Seed}");
         AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
         AnsiConsole.WriteLine();
 
@@ -69,7 +69,7 @@ public sealed partial class ImageCommand
                     {
                         ctx.Status($"{Markup.Escape(text)}…");
                         if (s.Verbose) AnsiConsole.MarkupLine($"[dim]{Markup.Escape(text)} at {sw.Elapsed.TotalSeconds:F1}s[/]");
-                    }, steps: steps));
+                    }, steps: steps, guidance: guidance, negativePrompt: s.NegativePrompt));
             AnsiConsole.MarkupLine($"[green]✓[/] Image saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
             return 0;
         }

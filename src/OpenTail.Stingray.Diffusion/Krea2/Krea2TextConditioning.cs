@@ -32,8 +32,9 @@ public static class Krea2TextConditioning
         return (tokens, prefix.Length);
     }
 
-    /// <summary>Loads the encoder GGUF, encodes, and releases it again. States are [tokens, 12, width].</summary>
-    public static float[] Encode(string encoderPath, string prompt)
+    /// <summary>Loads the encoder GGUF once, encodes each prompt, and releases it again.</summary>
+    /// <returns>For each prompt its states [tokens, 12, width].</returns>
+    public static float[][] Encode(string encoderPath, params string[] prompts)
     {
         using var model = GgufModel.Open(encoderPath);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
@@ -41,17 +42,21 @@ public static class Krea2TextConditioning
             throw new NotSupportedException($"Krea-2 reads layer {TapLayers[^1] + 1} of its text encoder; this one has {hp.NumLayers}.");
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         using var backend = new Cpu.CpuBackend();
-        using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096);
-        if (!forward.SupportsHiddenTaps)
-            throw new NotSupportedException("Krea-2 needs a forward pass with hidden-state taps.");
-        var (tokens, dropped) = Tokenize(text => [.. tokenizer.Encode(text)], prompt);
-        forward.EnableHiddenTaps(TapLayers);
-        forward.Prefill(tokens);
-        // One row per token, the tapped layers one after another in it.
-        int width = forward.HiddenTapDim, count = tokens.Length - dropped;
-        var states = new float[count * width];
-        for (int i = 0; i < count; i++)
-            forward.HiddenTapsAt(dropped + i).CopyTo(states.AsSpan(i * width, width));
-        return states;
+        // A new forward pass for each prompt: a pass keeps its cache from the prompt before.
+        return [.. prompts.Select(prompt =>
+        {
+            using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096);
+            if (!forward.SupportsHiddenTaps)
+                throw new NotSupportedException("Krea-2 needs a forward pass with hidden-state taps.");
+            var (tokens, dropped) = Tokenize(text => [.. tokenizer.Encode(text)], prompt);
+            forward.EnableHiddenTaps(TapLayers);
+            forward.Prefill(tokens);
+            // One row per token, the tapped layers one after another in it.
+            int width = forward.HiddenTapDim, count = tokens.Length - dropped;
+            var states = new float[count * width];
+            for (int i = 0; i < count; i++)
+                forward.HiddenTapsAt(dropped + i).CopyTo(states.AsSpan(i * width, width));
+            return states;
+        })];
     }
 }
