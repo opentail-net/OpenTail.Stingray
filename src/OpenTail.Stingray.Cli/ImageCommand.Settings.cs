@@ -125,7 +125,7 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to initial image for image-to-image (img2img) generation: Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein and Qwen-Image 2.1 change the picture as the prompt asks")]
+        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein and Qwen-Image 2.1 change the picture as the prompt asks")]
         public string? InitImagePath { get; init; }
 
         [CommandOption("--mask-image|--mask-img|--mask")]

@@ -14,7 +14,7 @@ stingray -m models/_models/Qwen3VL-2B-Instruct-Q8_0.gguf \
          --image photo.png -p "Describe this picture."
 ```
 
-- `--image` takes a PNG. Repeat it for several images and mark where each goes with an `<image>`
+- `--image` takes a PNG or a JPEG. Repeat it for several images and mark where each goes with an `<image>`
   marker in the prompt, or leave the markers out and the images are put first.
 - `--mmproj` is required whenever `--image` is used.
 

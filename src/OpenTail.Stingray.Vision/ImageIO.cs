@@ -3,8 +3,8 @@ using System.IO.Compression;
 namespace OpenTail.Stingray.Vision;
 
 /// <summary>
-/// Minimal PNG decoder — the read counterpart to OpenTail.Stingray.Diffusion.PngWriter.
-/// Supports 8-bit non-interlaced PNGs in grayscale (0), RGB (2), and RGBA (6) color
+/// Picture reader: JPEG through <see cref="JpegDecoder"/>, and a minimal PNG decoder — the read counterpart to OpenTail.Stingray.Diffusion.PngWriter.
+/// The latter supports 8-bit non-interlaced PNGs in grayscale (0), RGB (2), and RGBA (6) color
 /// types, with all five scanline filters (None/Sub/Up/Average/Paeth). Depends only on
 /// System.IO.Compression (NativeAOT-compatible); no imaging library.
 ///
@@ -14,24 +14,25 @@ public static class ImageIO
 {
     private static readonly byte[] Signature = [137, 80, 78, 71, 13, 10, 26, 10];
 
-    /// <summary>Decode a PNG file to interleaved 8-bit RGB (HWC). Throws on unsupported variants.</summary>
+    /// <summary>Decode a PNG or JPEG file to interleaved 8-bit RGB (HWC). Throws on unsupported variants.</summary>
     public static byte[] LoadRgb(string path, out int width, out int height)
     {
         using var fs = File.OpenRead(path);
         return LoadRgb(fs, out width, out height);
     }
 
-    /// <summary>Decode a PNG stream to interleaved 8-bit RGB (HWC).</summary>
+    /// <summary>Decode a PNG or JPEG stream to interleaved 8-bit RGB (HWC).</summary>
     public static byte[] LoadRgb(Stream input, out int width, out int height)
     {
         using var ms = new MemoryStream();
         input.CopyTo(ms);
         byte[] png = ms.GetBuffer();
         int len = (int)ms.Length;
+        if (JpegDecoder.IsJpeg(png.AsSpan(0, len))) return JpegDecoder.Decode(png, len, out width, out height);
 
         for (int i = 0; i < Signature.Length; i++)
             if (i >= len || png[i] != Signature[i])
-                throw new InvalidDataException("Not a PNG file (bad signature).");
+                throw new InvalidDataException("Not a PNG or JPEG file.");
 
         int pos = 8;
         int w = 0, h = 0, bitDepth = 0, colorType = 0, interlace = 0;

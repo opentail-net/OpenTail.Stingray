@@ -502,8 +502,8 @@ What counts, written down before the first picture: **the era** (flat painted co
   - [x] L1b. Defaults (`SdxlCheckpoint`), times (GPU 53.4 to 53.8 s, CPU 126.8 s), stars and the guide's rows. DreamShaper is the one the guide recommends. No Lightning model spells: "OPEN 3X", "CFEN",
     "OPEN BOO"; the owner noticed it too ("writing did not work though"). FLUX.2 Klein 4B spelled the same sign right in 38 s.
   - [x] L1c. The owner's choice for the approved list, 2026-12-24: "DreamShaper admitted on that basis, and can be added to Bullshark". Juggernaut, RealVisXL Lightning and Realistic Vision stay supported, off the list.
-- [ ] G1. The smallest first-generation Qwen-Image file (Q2_K, 7.1 GB) in place of Q3_K_S (9.0 GB), as the owner asked on 2026-12-24. Tried the same day: on the processor it matches sd.cpp (one step, cosine
-  0.99998), but the graphics chip has no kernel for Q2_K, so 697 of its 841 packed matrices are uploaded as half precision, about six times their size. Proposed to the owner: keep Q3_K_S, which the tests use too. The same holds
+- [x] G1. The smallest first-generation Qwen-Image file (Q2_K, 7.1 GB) in place of Q3_K_S (9.0 GB), as the owner asked on 2026-12-24. Tried the same day: on the processor it matches sd.cpp (one step, cosine
+  0.99998), but the graphics chip has no kernel for Q2_K, so 697 of its 841 packed matrices are uploaded as half precision, about six times their size. Decided 2026-12-24: Q3_K_S stays, which the tests use too, and the owner keeps both Q2_K files. The same holds
   for FLUX.1 Dev Q2_K. On the way: the stored prompt data of `QwenImageSdCppParityTests` was not the reference's own; with the right data Q3_K_S matches at 0.99995 (0.99962 before).
 - [x] E1. Changing a picture with Qwen-Image 2.1 Turbo (owner, 2026-12-24: "I like that idea", and after seeing the results: **"Qwen-Image 2.1 Turbo is admitted as the editor"**). Built from the makers' own code
   (diffusers `pipeline_qwenimage21.py`, `transformer_qwenimage21.py`, `autoencoder_kl_qwenimage21.py`), compared with stable-diffusion.cpp. The separate Qwen-Image-Edit 2511 (20B, older) is not proposed.
@@ -512,7 +512,9 @@ What counts, written down before the first picture: **the era** (flat painted co
     Qwen3-VL CLIP's colour scaling, while its file asks for 0.5**. Now the file's numbers are used (`QwenVlColourScalingTests`). Qwen4 in the chat server prepares its pictures separately and was right all along.
   - [x] E1c. `QwenImage21VaeEncoder`, and `ReadPrompt` with given pictures: their latent tokens replace the prompt's states at their places, see all of their picture, and are kept for all steps, on the processor and on the chip.
   - [x] E1d. The noise by the picture and the seed; `-i` and `--qwen-eye` in `stingray image`. Against stable-diffusion.cpp on a 256x256 edit: cosine 0.9994 to 0.9999. Three edits beside Klein 4B and the times: [comparison](../../diffusion-samples/README.md#changing-a-picture-with-words).
-  - [ ] E1e. Open: `-i` reads PNG only, so photos (JPG) are refused, for every model. Several given pictures on the command line. The chat server has no Qwen-Image 2.1 at all. An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
+  - [x] E1f. Photos (JPG) are read, for `-i`, `--image` and the server: `JpegDecoder`, baseline and progressive, turned upright by the EXIF orientation, without a new package. 109 pictures
+    (22 made for the variants, 87 of ours) are byte-identical to libjpeg-turbo 3.1.4.1, at about 40 megapixels a second. CMYK is refused by name. Real runs: a photo stored on its side, through Klein and Qwen3-VL.
+  - [ ] E1e. Open: several given pictures on the command line. The chat server has no Qwen-Image 2.1 at all. An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |

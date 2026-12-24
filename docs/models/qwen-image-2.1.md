@@ -53,7 +53,7 @@ stingray image -m models/qwen-image-2.1-turbo-Q5_K_M.gguf \
   --backend vulkan -p "a red fox in snow" -W 512 -H 512 --seed 1 -o out.png
 ```
 
-To change a picture, add `-i photo.png` (a PNG) and say in the prompt what to change. The result has the picture's size, or the nearest that fits. The mmproj file is found beside the text encoder, or named with `--qwen-eye`.
+To change a picture, add `-i photo.jpg` (a JPEG or PNG) and say in the prompt what to change. The result has the picture's size, or the nearest that fits. The mmproj file is found beside the text encoder, or named with `--qwen-eye`.
 
 Width and height must divide by 32. `QwenImage21Pipeline.Generate` takes several given pictures of the result's size, the command line one. Not built: transparent pictures, and the chat server.
 

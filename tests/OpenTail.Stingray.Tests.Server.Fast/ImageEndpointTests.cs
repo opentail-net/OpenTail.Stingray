@@ -153,11 +153,11 @@ public sealed class ImageEndpointTests : IClassFixture<WebApplicationFactory<Pro
     }
 
     [Fact]
-    public async Task Anthropic_NonPngImage_Returns400()
+    public async Task Anthropic_DamagedJpeg_Returns400()
     {
         var fake = new FakeInferenceEngine("gemma-4-12b") { SupportsImages = true };
         var client = ClientWith(fake);
-        var jpegBase64 = Convert.ToBase64String([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]); // JPEG magic, not PNG
+        var jpegBase64 = Convert.ToBase64String([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]); // starts like a JPEG
         var req = new
         {
             model = "gemma-4-12b",
@@ -174,7 +174,8 @@ public sealed class ImageEndpointTests : IClassFixture<WebApplicationFactory<Pro
         var resp = await client.PostAsJsonAsync("/v1/messages", req);
 
         Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
-        Assert.Contains("PNG", await resp.Content.ReadAsStringAsync());
+        Assert.Contains("JPEG", await resp.Content.ReadAsStringAsync());
+        Assert.Equal(0, fake.LastImageCount);
     }
 
     [Fact]
@@ -225,6 +226,33 @@ public sealed class ImageEndpointTests : IClassFixture<WebApplicationFactory<Pro
 
         Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
         Assert.Equal(0, fake.LastImageCount); // never reached the engine
+    }
+
+    [Fact]
+    public async Task OpenAi_JpegImage_ReachesTheEngine()
+    {
+        const string grey8x8 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/wAALCAAIAAgBAREA"
+            + "/8QAFAABAAAAAAAAAAAAAAAAAAAABv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8ASP/Z";
+        var fake = new FakeInferenceEngine("gemma-4-12b") { SupportsImages = true };
+        var client = ClientWith(fake);
+        var req = new
+        {
+            model = "gemma-4-12b",
+            max_tokens = 8,
+            messages = new object[]
+            {
+                new { role = "user", content = new object[]
+                {
+                    new { type = "text", text = "What is this?" },
+                    new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + grey8x8 } },
+                } },
+            },
+        };
+
+        var resp = await client.PostAsJsonAsync("/v1/chat/completions", req);
+
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        Assert.Equal(1, fake.LastImageCount);
     }
 
     [Fact]
