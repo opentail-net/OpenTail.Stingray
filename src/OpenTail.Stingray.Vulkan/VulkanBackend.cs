@@ -1720,6 +1720,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _bufCopyPipeline;
     private ComputePipeline? _sgemmF32Pipeline;
     private ComputePipeline? _sgemmF16Pipeline;
+    private ComputePipeline? _sgemmAheadF16Pipeline;        // Shaders.SgemmAheadF16 (DispatchAhead)
+    private ComputePipeline? _sgemmAheadQ4KPipeline;        // Shaders.SgemmAheadQ4K (DispatchAhead)
+    private ComputePipeline? _halfInputsPipeline;           // Shaders.HalfInputs (DispatchAhead)
+    private ComputePipeline? _halfInputsSiluGatePipeline;   // Shaders.HalfInputsSiluGate (DispatchAhead)
     private ComputePipeline? _sgemmBf16WPipeline;
     private ComputePipeline? _sgemmFp8WPipeline;
     private ComputePipeline? _sgemmSiluGateF16Pipeline;
@@ -1783,7 +1787,6 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             (QuantGemmKind.SiluGateHalf, DType.Q8_0) => Shaders.SgemmSiluGateQ80Half,
             (QuantGemmKind.Unpack, DType.Q4_0) => Shaders.UnpackHalfQ40,
             (QuantGemmKind.Unpack, DType.Q3_K) => Shaders.UnpackHalfQ3K,
-            (QuantGemmKind.Unpack, DType.Q4_K) => Shaders.UnpackHalfQ4K,
             (QuantGemmKind.Unpack, DType.Q5_K) => Shaders.UnpackHalfQ5K,
             (QuantGemmKind.Unpack, DType.Q6_K) => Shaders.UnpackHalfQ6K,
             (QuantGemmKind.Unpack, DType.Q8_0) => Shaders.UnpackHalfQ80,
@@ -4105,31 +4108,62 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         => DispatchOrRecord(pipe, [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 63u) / 64u, &p, (p.N + 127u) / 128u);
 
     /// <summary>
-    /// The number of 64-row tiles from which it is faster to unpack the weights once into a half-precision buffer than again for every tile.
-    /// Measured on Vega 8 with rows of 4096 and 12288 weights (2026-12-23). Unpacking once costs the same for every type; per tile, Q6_K costs the most
-    /// and long rows cost more than short ones, Q3_K's four times as much.
+    /// The number of 64-row tiles from which it is faster to unpack packed weights once into a half-precision buffer (DispatchAhead) than to leave them packed.
+    /// Q4_K is not listed: its kernels read the packed weights as they are (Shaders.SgemmAheadQ4K), so it is never unpacked.
+    /// Measured on Vega 8 with rows of 4096 and 12288 weights (2026-12-23), with the earlier tiled kernels, which decoded the packed weights again for every tile: unpacking once costs
+    /// the same for every type; per tile, Q6_K costs the most and long rows cost more than short ones, Q3_K's four times as much.
     /// </summary>
     private static uint UnpackOnceFrom(DType weights, uint rowLength) => (weights, rowLength > 8192) switch
     {
         (DType.Q6_K, _) or (DType.Q3_K, true) => 5,
-        (DType.Q5_K or DType.Q3_K, _) or (DType.Q4_K or DType.Q4_0, true) => 12,
+        (DType.Q5_K or DType.Q3_K, _) or (DType.Q4_0, true) => 12,
         _ => 20,
     };
 
     // Free keeps a buffer alive until the device is done with it, except in a plain recording.
     private bool CanFreeScratch => !_recording || _recordingImageBatch;
 
-    // Block-quantized weights: half precision where the device has shaderFloat16, else the fp32 kernel with its 128x256 tiles.
+    /// <summary>
+    /// Whether a product runs on the kernels that load ahead (Shaders.SgemmAhead*): half precision, a scratch buffer for the inputs, and fp16 or Q4_K weights,
+    /// or other packed weights with enough rows to unpack them first.
+    /// </summary>
+    private bool LoadsAhead(DType weights, SgemmParams p)
+        => HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && p.aOffset % 4 == 0 && weights switch
+        {
+            DType.Float16 => p.K % 32 == 0,
+            DType.Q4_K => p.K % 256 == 0,
+            _ => IsQuantGemmDType(weights) && p.K % 256 == 0 && (p.M + 63u) / 64u >= UnpackOnceFrom(weights, p.K),
+        };
+
+    // Inputs to half precision (through the gate, if there is one), weights unpacked unless the kernel reads them as they are, then the product.
+    // Dispatch of the product: (ceil(N / 128), ceil(M / 64)).
+    private unsafe void DispatchAhead(Tensor C, Tensor A, Tensor B, SgemmParams p, bool siluGate)
+    {
+        var inputs = Allocate(TensorShape.D2((int)p.M, (int)p.K), DType.Float16);
+        ComputePipeline halve = siluGate
+            ? (_halfInputsSiluGatePipeline ??= new ComputePipeline(this, Shaders.HalfInputsSiluGate, 2, pushConstantSize: sizeof(SgemmParams)))
+            : (_halfInputsPipeline ??= new ComputePipeline(this, Shaders.HalfInputs, 2, pushConstantSize: sizeof(SgemmParams)));
+        DispatchPerElement(halve, [GetBuffer(A), GetBuffer(inputs)], &p, (int)p.M, (int)p.K / 4);
+
+        Tensor? unpacked = null;
+        if (B.DType is not (DType.Float16 or DType.Q4_K))
+        {
+            unpacked = Allocate(TensorShape.D2((int)p.N, (int)p.K), DType.Float16);
+            DispatchOrRecord(QuantGemmPipeline(QuantGemmKind.Unpack, B.DType), [GetBuffer(unpacked), GetBuffer(B)], (p.K + 2047u) / 2048u, &p, p.N);
+        }
+        ComputePipeline product = B.DType == DType.Q4_K
+            ? (_sgemmAheadQ4KPipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ4K, 3, pushConstantSize: sizeof(SgemmParams)))
+            : (_sgemmAheadF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmAheadF16, 3, pushConstantSize: sizeof(SgemmParams)));
+        DispatchOrRecord(product, [GetBuffer(inputs), GetBuffer(unpacked ?? B), GetBuffer(C)], (p.N + 127u) / 128u, &p, (p.M + 63u) / 64u);
+        if (unpacked is not null) Free(unpacked);
+        Free(inputs);
+    }
+
+    // Block-quantized weights: the kernels that load ahead where they apply (LoadsAhead), else half precision where the device has shaderFloat16,
+    // else the fp32 kernel with its 128x256 tiles.
     private unsafe void DispatchQuantGemm(QuantGemmKind full, QuantGemmKind half, Tensor C, Tensor A, Tensor B, SgemmParams p)
     {
-        bool unpackOnce = (p.M + 63u) / 64u >= UnpackOnceFrom(B.DType, p.K) && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch;
-        if (unpackOnce)
-        {
-            var weights = Allocate(TensorShape.D2((int)p.N, (int)p.K), DType.Float16);
-            DispatchOrRecord(QuantGemmPipeline(QuantGemmKind.Unpack, B.DType), [GetBuffer(weights), GetBuffer(B)], (p.K + 2047u) / 2048u, &p, p.N);
-            DispatchTiled(half == QuantGemmKind.SgemmHalf ? SgemmF16Pipeline : SgemmSiluGateF16Pipeline, C, A, weights, p);
-            Free(weights);
-        }
+        if (LoadsAhead(B.DType, p)) DispatchAhead(C, A, B, p, siluGate: half == QuantGemmKind.SiluGateHalf);
         else if (HasShaderFloat16Int8) DispatchTiled(QuantGemmPipeline(half, B.DType), C, A, B, p);
         else DispatchOrRecord(QuantGemmPipeline(full, B.DType), [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 127u) / 128u, &p, (p.N + 255u) / 256u);
     }
@@ -4227,6 +4261,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 var mvp = new MatVecParams { rows = (uint)N, cols = (uint)K };
                 _matVecF16Pipeline ??= new ComputePipeline(this, Shaders.MatVecF16, 3, pushConstantSize: sizeof(MatVecParams));
                 DispatchOrRecord(_matVecF16Pipeline, [GetBuffer(B), GetBuffer(A), GetBuffer(C)], ((uint)N + 7u) / 8u, &mvp);
+                return;
+            }
+            if (LoadsAhead(DType.Float16, p))
+            {
+                DispatchAhead(C, A, B, p, siluGate: false);
                 return;
             }
             DispatchTiled(SgemmF16Pipeline, C, A, B, p);
@@ -4928,6 +4967,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// </summary>
     public unsafe void SgemmSiluGate(Tensor C, Tensor A, Tensor B, int M, int K, int N, int inputRowOffsetElements = 0)
     {
+        var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
+        // The gate goes straight into half precision, and the kernels that load ahead read the weights (DispatchAhead); no fp32 [M, K] buffer.
+        if (A.DType == DType.Float32 && LoadsAhead(B.DType, p))
+        {
+            DispatchAhead(C, A, B, p, siluGate: true);
+            return;
+        }
+
         // The combined product works the gate out again for every tile of outputs. Once beforehand is a single pass: 1052 rows of [6144x16384] take
         // 228 ms instead of 307 on a Radeon 5700G (2026-12-23).
         if (A.DType == DType.Float32 && M >= 64 && N >= 512 && inputRowOffsetElements == 0 && CanFreeScratch)
@@ -4941,21 +4988,18 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
         if (A.DType == DType.Float32 && IsQuantGemmDType(B.DType) && K % 256 == 0)
         {
-            var pq = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
-            DispatchQuantGemm(QuantGemmKind.SiluGate, QuantGemmKind.SiluGateHalf, C, A, B, pq);
+            DispatchQuantGemm(QuantGemmKind.SiluGate, QuantGemmKind.SiluGateHalf, C, A, B, p);
             return;
         }
 
         if (A.DType == DType.Float32 && B.DType == DType.Float16 && HasShaderFloat16Int8 && Has16BitStorage)
         {
-            var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
             DispatchTiled(SgemmSiluGateF16Pipeline, C, A, B, p);
             return;
         }
 
         if (A.DType == DType.Float32 && B.DType == DType.BFloat16 && HasShaderFloat16Int8)
         {
-            var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K, aOffset = (uint)inputRowOffsetElements };
             _sgemmSiluGateBf16WPipeline ??= new ComputePipeline(this, Shaders.SgemmSiluGateBf16W, 3, pushConstantSize: sizeof(SgemmParams));
             DispatchTiled(_sgemmSiluGateBf16WPipeline, C, A, B, p);
             return;
@@ -5494,6 +5538,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _bufCopyPipeline?.Dispose();
         _sgemmF32Pipeline?.Dispose();
         _sgemmF16Pipeline?.Dispose();
+        _sgemmAheadF16Pipeline?.Dispose();
+        _sgemmAheadQ4KPipeline?.Dispose();
+        _halfInputsPipeline?.Dispose();
+        _halfInputsSiluGatePipeline?.Dispose();
         _sgemmBf16WPipeline?.Dispose();
         _sgemmFp8WPipeline?.Dispose();
         foreach (var qp in _quantGemmPipelines.Values) qp.Dispose();

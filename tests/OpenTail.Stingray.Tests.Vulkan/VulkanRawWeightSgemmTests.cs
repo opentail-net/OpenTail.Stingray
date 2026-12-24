@@ -16,7 +16,7 @@ public sealed class VulkanRawWeightSgemmTests : HeavyTestBase
     {
         var data = new TheoryData<Weights, int, int, int>();
         foreach (var w in Enum.GetValues<Weights>())
-            foreach (var (m, k, n) in new[] { (37, 256, 300), (130, 1024, 520), (5, 67, 19), (65, 36, 129), (1, 320, 1280), (70, 31, 3) })
+            foreach (var (m, k, n) in new[] { (37, 256, 300), (130, 1024, 520), (5, 67, 19), (65, 36, 129), (1, 320, 1280), (70, 31, 3), (64, 32, 128), (300, 96, 129), (17, 64, 700) })
                 data.Add(w, m, k, n);
         return data;
     }
@@ -44,6 +44,7 @@ public sealed class VulkanRawWeightSgemmTests : HeavyTestBase
     [Theory]
     [InlineData(Weights.Fp16, 37, 256, 300)]
     [InlineData(Weights.Fp16, 70, 67, 19)]
+    [InlineData(Weights.Fp16, 300, 96, 700)]
     [InlineData(Weights.Bf16, 37, 256, 300)]
     [InlineData(Weights.Bf16, 70, 67, 19)]
     public void SiluGate_IsCloseToTheReference(Weights kind, int m, int k, int n)

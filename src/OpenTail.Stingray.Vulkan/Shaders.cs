@@ -8280,6 +8280,8 @@ internal static class Shaders
         #define TILE4 f16vec4
         #define ACTIVATION(v) f16vec4(clamp((v) * (1.0 / 128.0), -65504.0, 65504.0))
         #define TOTAL(v) (vec4(v) * 128.0)
+        // fp16: fma is one instruction where `+= a * b` is two on AMD's driver (437 -> 384 ms on a Radeon 5700G); fp32 keeps the plain sum.
+        #define MULADD(a, b, c) fma(f16vec4(a), b, c)
 
         """;
 
@@ -8289,6 +8291,7 @@ internal static class Shaders
         #define TILE4 vec4
         #define ACTIVATION(v) (v)
         #define TOTAL(v) (v)
+        #define MULADD(a, b, c) ((a) * (b) + (c))
 
         """;
 
@@ -8427,7 +8430,7 @@ internal static class Shaders
                     TILE4 a = tileA4[k0 + kk][tx];
                     TILE4 b0 = tileB4[k0 + kk][ty * 2u];
                     TILE4 b1 = tileB4[k0 + kk][ty * 2u + 1u];
-                    [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] += a[i] * b0; h[i][1] += a[i] * b1; }
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = MULADD(a[i], b0, h[i][0]); h[i][1] = MULADD(a[i], b1, h[i][1]); }
                 }
                 [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += TOTAL(h[i][0]); acc[i][1] += TOTAL(h[i][1]); }
                 barrier();
@@ -8480,7 +8483,6 @@ internal static class Shaders
 
     internal const string UnpackHalfQ40 = UnpackHalfHead + SgemmQ40Decode + UnpackHalfBody;
     internal const string UnpackHalfQ3K = UnpackHalfHead + SgemmQ3KDecode + UnpackHalfBody;
-    internal const string UnpackHalfQ4K = UnpackHalfHead + SgemmQ4KDecode + UnpackHalfBody;
     internal const string UnpackHalfQ5K = UnpackHalfHead + SgemmQ5KDecode + UnpackHalfBody;
     internal const string UnpackHalfQ6K = UnpackHalfHead + SgemmQ6KDecode + UnpackHalfBody;
     internal const string UnpackHalfQ80 = UnpackHalfHead + SgemmQ80Decode + UnpackHalfBody;
@@ -8489,6 +8491,158 @@ internal static class Shaders
     internal const string SgemmBf16WFull = SgemmTileFull + SgemmTileHead + SgemmTileBf16 + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmFp8W = SgemmTileHalf + SgemmTileHead + SgemmTileFp8 + SgemmQLoadPlain + SgemmTileBody;
     internal const string SgemmFp8WFull = SgemmTileFull + SgemmTileHead + SgemmTileFp8 + SgemmQLoadPlain + SgemmTileBody;
+
+    // The tiled product in half precision with the next step's data asked for before this step's sums, which then cover the wait: in SgemmTileBody the
+    // threads waited for memory a third of the time. Inputs come from HalfInputs, so a row is read in half the bytes; K is a multiple of 32. Tiles are
+    // 64 x 128 outputs, and four row tiles by four column tiles run next to each other, so that neighbours share what the device has just read.
+    // Dispatch (ceil(N / 128), ceil(M / 64)). Radeon 5700G, 1052 rows, Q4_K, against SgemmTileBody (2026-12-24): [32768 x 6144] 438 -> 229 ms,
+    // [6144 x 16384] 221 -> 107, [6144 x 6144] 75 -> 48, [1536 x 6144] 18 -> 11.
+    private const string SgemmAheadHead = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        layout(local_size_x = 16, local_size_y = 16) in;
+        layout(push_constant) uniform PC { uint M; uint N; uint K; uint aOffset; } pc;
+        layout(binding = 0) readonly  buffer BufA { f16vec4 a_data[]; };
+        layout(binding = 2) writeonly buffer BufC { float c_data[]; };
+        shared f16vec4 tileA4[32][16];
+        shared f16vec4 tileB4[32][32];
+
+        """;
+
+    // Each thread reads 16 weights of one row per step: fetchWeights asks for them, unpackWeights uses them.
+    private const string SgemmAheadF16Weights = """
+        layout(binding = 1) readonly buffer BufB { f16vec4 b_data[]; };
+        f16vec4 fetched[4];
+        void fetchWeights(uint row, uint k) { uint at = (row * pc.K + k) >> 2; [[unroll]] for (uint i = 0u; i < 4u; i++) fetched[i] = b_data[at + i]; }
+        void unpackWeights(uint k, out f16vec4 v[4]) { v = fetched; }
+
+        """;
+
+    // A Q4_K block is nine times 16 bytes: d, dmin and the packed scales, then for every 64 weights 32 bytes with the first 32 in the low nibbles.
+    private const string SgemmAheadQ4KWeights = """
+        layout(binding = 1) readonly buffer BufB { uvec4 b_data[]; };
+        uvec4 fetchedHead, fetchedNibbles;
+        void fetchWeights(uint row, uint k) {
+            uint block = (row * (pc.K >> 8) + (k >> 8)) * 9u, j = k & 255u;
+            fetchedHead = b_data[block];
+            fetchedNibbles = b_data[block + 1u + (j >> 6) * 2u + ((j >> 4) & 1u)];
+        }
+        void unpackWeights(uint k, out f16vec4 v[4]) {
+            uint part = (k & 255u) >> 5, shift = (part & 3u) * 8u;
+            uvec3 s = (fetchedHead.yzw >> shift) & 255u;
+            uint scale = part < 4u ? s.x & 63u : (s.z & 15u) | ((s.x >> 6) << 4);
+            uint low   = part < 4u ? s.y & 63u : (s.z >> 4)  | ((s.y >> 6) << 4);
+            vec2 d = unpackHalf2x16(fetchedHead.x) * vec2(scale, low);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                uint q = (fetchedNibbles[i] >> ((part & 1u) * 4u)) & 0x0F0F0F0Fu;
+                v[i] = f16vec4(d.x * vec4(q & 255u, (q >> 8) & 255u, (q >> 16) & 255u, q >> 24) - d.y);
+            }
+        }
+
+        """;
+
+    private const string SgemmAheadBody = """
+        // Per step a thread reads 8 activations of one row and 16 weights of one row, and puts them into the tiles once the sums are done.
+        f16vec4 a0, a1;
+        void fetch(uint aRow, uint bRow, uint t) {
+            uint tid = gl_LocalInvocationIndex, at = (aRow * pc.K + t * 32u + (tid & 3u) * 8u) >> 2;
+            a0 = a_data[at];
+            a1 = a_data[at + 1u];
+            fetchWeights(bRow, t * 32u + (tid & 1u) * 16u);
+        }
+        void store(bool aIn, bool bIn, uint t) {
+            uint tid = gl_LocalInvocationIndex, r = tid >> 2, k = (tid & 3u) * 8u;
+            f16vec4 v0 = aIn ? a0 : f16vec4(0.0), v1 = aIn ? a1 : f16vec4(0.0), w[4];
+            [[unroll]] for (uint i = 0u; i < 4u; i++) { tileA4[k + i][r >> 2][r & 3u] = v0[i]; tileA4[k + 4u + i][r >> 2][r & 3u] = v1[i]; }
+            unpackWeights(t * 32u, w);
+            r = tid >> 1;
+            k = (tid & 1u) * 16u;
+            [[unroll]] for (uint i = 0u; i < 16u; i++) tileB4[k + i][r >> 2][r & 3u] = bIn ? w[i >> 2][i & 3u] : float16_t(0.0);
+        }
+
+        void main() {
+            uint tx = gl_LocalInvocationID.x;   // 0..15: group of 4 activation rows
+            uint ty = gl_LocalInvocationID.y;   // 0..15: group of 8 weight rows
+            // Strips of four row tiles; within a strip, column by column.
+            uint at = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x, stripSize = gl_NumWorkGroups.x * 4u;
+            uint strip = at / stripSize, inStrip = at % stripSize, high = min(4u, gl_NumWorkGroups.y - strip * 4u);
+            uint row_base = (strip * 4u + inStrip % high) * 64u, col_base = (inStrip / high) * 128u;
+            // Rows past the end read the last one and count as 0.
+            uint aRow = row_base + (gl_LocalInvocationIndex >> 2), bRow = col_base + (gl_LocalInvocationIndex >> 1);
+            bool aIn = aRow < pc.M, bIn = bRow < pc.N;
+            aRow = min(aRow, pc.M - 1u);
+            bRow = min(bRow, pc.N - 1u);
+
+            vec4 acc[4][2];
+            [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
+
+            uint last = (pc.K >> 5) - 1u;
+            fetch(aRow, bRow, 0u);
+            store(aIn, bIn, 0u);
+            barrier();
+            for (uint t = 0u; t <= last; t++) {
+                uint next = min(t + 1u, last);
+                fetch(aRow, bRow, next);
+                f16vec4 h[4][2];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = f16vec4(0.0); h[i][1] = f16vec4(0.0); }
+                [[unroll]] for (uint k = 0u; k < 32u; k++) {
+                    f16vec4 a = tileA4[k][tx], b0 = tileB4[k][ty * 2u], b1 = tileB4[k][ty * 2u + 1u];
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = fma(f16vec4(a[i]), b0, h[i][0]); h[i][1] = fma(f16vec4(a[i]), b1, h[i][1]); }
+                }
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += vec4(h[i][0]); acc[i][1] += vec4(h[i][1]); }
+                barrier();
+                store(aIn, bIn, next);
+                barrier();
+            }
+
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                uint out_r = row_base + tx * 4u + i;
+                if (out_r >= pc.M) continue;
+                [[unroll]] for (uint j = 0u; j < 8u; j++) {
+                    uint out_c = col_base + ty * 8u + j;
+                    if (out_c < pc.N) c_data[out_r * pc.N + out_c] = acc[i][j >> 2][j & 3u] * 128.0;
+                }
+            }
+        }
+        """;
+
+    internal const string SgemmAheadF16 = SgemmAheadHead + SgemmAheadF16Weights + SgemmAheadBody;
+    internal const string SgemmAheadQ4K = SgemmAheadHead + SgemmAheadQ4KWeights + SgemmAheadBody;
+
+    // The inputs of the kernels above: fp32 [M, K] to half precision divided by 128 (see SgemmTileHalf), from aOffset on (a multiple of 4). With the gate,
+    // rows of 2 K become silu(first half) * second half. Four values per invocation; dispatched by DispatchPerElement.
+    private const string HalfInputsHead = """
+        #version 450
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        layout(local_size_x = 256) in;
+        layout(push_constant) uniform PC { uint M; uint N; uint K; uint aOffset; } pc;
+        layout(binding = 0) readonly  buffer InputBuf { vec4 inData[]; };
+        layout(binding = 1) writeonly buffer OutputBuf { f16vec4 outData[]; };
+
+        """;
+
+    private const string HalfInputsBody = """
+        void main() {
+            uint x = gl_GlobalInvocationID.x, row = gl_WorkGroupID.z * 32768u + gl_WorkGroupID.y, n = pc.K >> 2;
+            if (x >= n || row >= pc.M) return;
+            // Scalar conversions: the vector form f16vec4(vec4) was 0.03% low in the products on the Radeon 5700G (bias test, 2026-12-24).
+            vec4 v = clamp(load(row, x, n) * (1.0 / 128.0), -65504.0, 65504.0);
+            outData[row * n + x] = f16vec4(float16_t(v.x), float16_t(v.y), float16_t(v.z), float16_t(v.w));
+        }
+        """;
+
+    internal const string HalfInputs = HalfInputsHead + "vec4 load(uint row, uint x, uint n) { return inData[(pc.aOffset >> 2) + row * n + x]; }\n" + HalfInputsBody;
+    internal const string HalfInputsSiluGate = HalfInputsHead + """
+        vec4 load(uint row, uint x, uint n) {
+            uint at = (pc.aOffset >> 2) + row * n * 2u + x;
+            vec4 gate = inData[at];
+            return gate / (1.0 + exp(-gate)) * inData[at + n];
+        }
+
+        """ + HalfInputsBody;
 
 
     /// <summary>

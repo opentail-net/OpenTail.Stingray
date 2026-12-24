@@ -192,6 +192,62 @@ public sealed class VulkanSgemmQuantEntryTests
         }
     }
 
+    /// <summary>Q4_K weights through the kernels that load ahead (Shaders.SgemmAheadQ4K) and their SiLU-gated form, at the edges of the tiles: rows and
+    /// columns past the last full tile, a row offset into the activations, and spare floats after the product, which must keep their marker.</summary>
+    [Theory]
+    [InlineData(17, 256, 1, 0)]
+    [InlineData(64, 768, 128, 0)]
+    [InlineData(65, 256, 129, 0)]
+    [InlineData(300, 768, 700, 0)]
+    [InlineData(300, 512, 127, 3)]
+    [InlineData(577, 256, 260, 0)]
+    public void Q4K_MatchesFullPrecisionAtEveryEdge(int m, int k, int n, int rowOffset)
+    {
+        using var vk = TryCreateVulkan();
+        Assert.SkipUnless(vk != null, "no Vulkan device");
+        Assert.SkipUnless(vk!.HasShaderFloat16Int8 && vk.Has16BitStorage, "needs shaderFloat16 and 16-bit storage");
+        var (bytes, halves) = Layout(DType.Q4_K);
+        var rnd = new Random(m * 31 + k * 7 + n + rowOffset);
+        var raw = new byte[n * (k / 256) * bytes];
+        rnd.NextBytes(raw);
+        for (int b = 0; b < raw.Length; b += bytes)
+            foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = 0x3C; }   // fp16 1.0
+        using var weights = vk.UploadRaw(raw, TensorShape.D2(n, k), DType.Q4_K);
+        // The rows before the offset are other rows of the same activations: the product must skip them.
+        var act = new float[(rowOffset + m) * k];
+        for (int i = 0; i < act.Length; i++) act[i] = rnd.NextSingle() - 0.5f;
+        var gate = new float[(rowOffset + m) * 2 * k];
+        for (int i = 0; i < gate.Length; i++) gate[i] = rnd.NextSingle() - 0.5f;
+        using var a = vk.Upload(act, TensorShape.D2(rowOffset + m, k), exact: true);
+        using var g = vk.Upload(gate, TensorShape.D2(rowOffset + m, 2 * k), exact: true);
+        // References: the same m rows as tensors of their own, in full precision.
+        using var aRef = vk.Upload(act.AsSpan(rowOffset * k), TensorShape.D2(m, k), exact: true);
+        using var gRef = vk.Upload(gate.AsSpan(rowOffset * 2 * k), TensorShape.D2(m, 2 * k), exact: true);
+        using var gated = vk.Allocate(TensorShape.D2(m, k));
+        vk.SiluGateMul(gated, gRef, m, k);
+        using var expected = vk.Allocate(TensorShape.D2(m, n));
+        using var expectedGated = vk.Allocate(TensorShape.D2(m, n));
+        vk.SgemmQuant(expected, aRef, weights, m, k, n);
+        vk.SgemmQuant(expectedGated, gated, weights, m, k, n);
+        // The outputs, with 8 spare floats after the m x n block that must keep their marker.
+        var marker = new float[m * n + 8];
+        Array.Fill(marker, -77f);
+        using var plain = vk.Upload(marker, TensorShape.D1(marker.Length), exact: true);
+        using var fused = vk.Upload(marker, TensorShape.D1(marker.Length), exact: true);
+        vk.Sgemm(plain, a, weights, m, k, n, rowOffset * k);
+        vk.SgemmSiluGate(fused, g, weights, m, k, n, rowOffset * 2 * k);
+        vk.Synchronize();
+        float[] e = new float[m * n], eg = new float[m * n], p = new float[marker.Length], f = new float[marker.Length];
+        vk.Download(expected, e); vk.Download(expectedGated, eg); vk.Download(plain, p); vk.Download(fused, f);
+        foreach (var (name, want, got) in new[] { ("Sgemm", e, p), ("SgemmSiluGate", eg, f) })
+        {
+            double error = 0, total = 0;
+            for (int i = 0; i < want.Length; i++) { error += Math.Pow((double)got[i] - want[i], 2); total += (double)want[i] * want[i]; }
+            Assert.True(total > 0 && Math.Sqrt(error / total) < 2e-3, $"{name} [{m} x {k} x {n}, row offset {rowOffset}]: {Math.Sqrt(error / total):E2} from full precision");
+            for (int i = want.Length; i < got.Length; i++) Assert.Equal(-77f, got[i]);
+        }
+    }
+
     /// <summary>The SiLU-gated kernel against the tiled product of the same precision, and the single-row kernel (fp32) and the tiled
     /// product (fp16 tiles where the device has them) against the full-precision product.</summary>
     [Theory]
