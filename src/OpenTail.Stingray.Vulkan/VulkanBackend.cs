@@ -2006,9 +2006,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private struct VisionContinuous2DRoPEParams { public uint patchesX; public uint patchesY; public uint heads; public uint headDim; public float theta; }
     private struct VisionLayerNormParams { public uint nTokens; public uint embd; public float eps; public uint hasBias; }
     private struct VisionActParams { public uint n; }
-    private struct AdaLNModulateParams { public uint nTokens; public uint dim; public uint isRmsNorm; public float eps; public uint shiftOffset; public uint scaleOffset; }
+    private struct AdaLNModulateParams { public uint nTokens; public uint dim; public uint isRmsNorm; public float eps; public uint shiftOffset; public uint scaleOffset; public uint startToken; }
     private struct AdaLNModulateDualParams { public uint nTokens; public uint dim; public uint isRmsNorm; public float eps; public uint streamSplit; public uint shiftOffsetA; public uint scaleOffsetA; public uint shiftOffsetB; public uint scaleOffsetB; }
-    private struct ScaleGateAddParams { public uint nTokens; public uint dim; public uint gateOffset; }
+    private struct ScaleGateAddParams { public uint nTokens; public uint dim; public uint gateOffset; public uint startToken; }
     private struct ScaleGateAddDualParams { public uint nTokens; public uint dim; public uint streamSplit; public uint gateOffsetA; public uint gateOffsetB; }
     private struct SiluGateMulParams { public uint nTokens; public uint mlpHidden; }
     private struct QKNormParams { public uint nTokens; public uint numHeads; public uint headDim; public float eps; public uint startToken; }
@@ -4872,12 +4872,15 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     }
 
     public void AdaLNModulate(Tensor output, Tensor input, Tensor shift, Tensor scale, int nTokens, int dim, bool isRmsNorm = true, float eps = 1e-5f)
-        => AdaLNModulate(output, input, shift, scale, nTokens, dim, shiftOffset: 0, scaleOffset: 0, isRmsNorm, eps);
+        => AdaLNModulate(output, input, shift, scale, nTokens, dim, shiftOffset: 0, scaleOffset: 0, isRmsNorm, eps, startToken: 0);
 
     public void AdaLNModulate(Tensor output, Tensor input, Tensor mod, int nTokens, int dim, int shiftOffset = 0, int scaleOffset = -1, bool isRmsNorm = true, float eps = 1e-5f)
-        => AdaLNModulate(output, input, mod, mod, nTokens, dim, (uint)shiftOffset, (uint)(scaleOffset < 0 ? shiftOffset + dim : scaleOffset), isRmsNorm, eps);
+        => AdaLNModulate(output, input, mod, mod, nTokens, dim, (uint)shiftOffset, (uint)(scaleOffset < 0 ? shiftOffset + dim : scaleOffset), isRmsNorm, eps, startToken: 0);
 
-    private void AdaLNModulate(Tensor output, Tensor input, Tensor shift, Tensor scale, int nTokens, int dim, uint shiftOffset, uint scaleOffset, bool isRmsNorm, float eps)
+    public void AdaLNModulate(Tensor output, Tensor input, Tensor mod, int nTokens, int dim, int shiftOffset, int scaleOffset, bool isRmsNorm, float eps, int startToken)
+        => AdaLNModulate(output, input, mod, mod, nTokens, dim, (uint)shiftOffset, (uint)scaleOffset, isRmsNorm, eps, (uint)startToken);
+
+    private void AdaLNModulate(Tensor output, Tensor input, Tensor shift, Tensor scale, int nTokens, int dim, uint shiftOffset, uint scaleOffset, bool isRmsNorm, float eps, uint startToken)
     {
         _adalnModulatePipeline ??= new ComputePipeline(this, Shaders.AdaLNModulate, 4, pushConstantSize: sizeof(AdaLNModulateParams));
         var p = new AdaLNModulateParams
@@ -4887,7 +4890,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             isRmsNorm = isRmsNorm ? 1u : 0u,
             eps = eps,
             shiftOffset = shiftOffset,
-            scaleOffset = scaleOffset
+            scaleOffset = scaleOffset,
+            startToken = startToken
         };
         DispatchOrRecord(_adalnModulatePipeline, [GetBuffer(input), GetBuffer(shift), GetBuffer(scale), GetBuffer(output)], Math.Min((uint)nTokens, RowsPerGroupAxis), &p, ((uint)nTokens + RowsPerGroupAxis - 1u) / RowsPerGroupAxis);
     }
@@ -4941,10 +4945,13 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     }
 
     public void ScaleGateAdd(Tensor x, Tensor proj, Tensor gate, int nTokens, int dim, int gateOffset)
+        => ScaleGateAdd(x, proj, gate, nTokens, dim, gateOffset, startToken: 0);
+
+    public void ScaleGateAdd(Tensor x, Tensor proj, Tensor mod, int nTokens, int dim, int gateOffset, int startToken)
     {
         _scaleGateAddPipeline ??= new ComputePipeline(this, Shaders.ScaleGateAdd, 3, pushConstantSize: sizeof(ScaleGateAddParams));
-        var p = new ScaleGateAddParams { nTokens = (uint)nTokens, dim = (uint)dim, gateOffset = (uint)gateOffset };
-        DispatchPerElement(_scaleGateAddPipeline, [GetBuffer(x), GetBuffer(proj), GetBuffer(gate)], &p, nTokens, dim);
+        var p = new ScaleGateAddParams { nTokens = (uint)nTokens, dim = (uint)dim, gateOffset = (uint)gateOffset, startToken = (uint)startToken };
+        DispatchPerElement(_scaleGateAddPipeline, [GetBuffer(x), GetBuffer(proj), GetBuffer(mod)], &p, nTokens, dim);
     }
 
     /// <summary>FLUX.2's SiLU-gated FFN activation (docs/091): <c>input</c> is

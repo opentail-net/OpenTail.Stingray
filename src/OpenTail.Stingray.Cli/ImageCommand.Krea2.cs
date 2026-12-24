@@ -19,6 +19,12 @@ public sealed partial class ImageCommand
         foreach (var directory in new[] { folder, Path.GetDirectoryName(folder) })
             if (directory is not null && Path.Combine(directory, fileName) is var path && File.Exists(path))
                 return path;
+        // Then the other folders beside the model's own, by name: a text encoder often sits in another model's folder.
+        var parent = Path.GetDirectoryName(folder);
+        if (folder is not null && parent is not null)
+            foreach (var sibling in Directory.GetDirectories(parent).OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase))
+                if (File.Exists(Path.Combine(sibling, fileName)))
+                    return Path.Combine(sibling, fileName);
         return null;
     }
 

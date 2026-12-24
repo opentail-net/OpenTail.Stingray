@@ -64,6 +64,14 @@ public interface IVisionOpsBackend : IComputeBackend
         => throw new NotSupportedException();
 
     /// <summary>
+    /// <see cref="AdaLNModulate(Tensor, Tensor, Tensor, int, int, int, int, bool, float)"/> for rows that start at <paramref name="startToken"/>
+    /// in <paramref name="input"/> and <paramref name="output"/>: row t of the work is row startToken + t of the tensors, and the
+    /// modulation values are the same for every row (no offset). Several kinds of rows can then share one tensor, each with its own modulation.
+    /// </summary>
+    void AdaLNModulate(Tensor output, Tensor input, Tensor mod, int nTokens, int dim, int shiftOffset, int scaleOffset, bool isRmsNorm, float eps, int startToken)
+        => throw new NotSupportedException();
+
+    /// <summary>
     /// Modulated residual addition:
     /// x = x + proj * gate
     /// </summary>
@@ -74,6 +82,13 @@ public interface IVisionOpsBackend : IComputeBackend
     /// x = x + proj * mod[gateOffset ..]
     /// </summary>
     void ScaleGateAdd(Tensor x, Tensor proj, Tensor mod, int nTokens, int dim, int gateOffset)
+        => throw new NotSupportedException();
+
+    /// <summary>
+    /// <see cref="ScaleGateAdd(Tensor, Tensor, Tensor, int, int, int)"/> for rows that start at <paramref name="startToken"/> in <paramref name="x"/>
+    /// and <paramref name="proj"/>: row t is row startToken + t of both, with the same gate for every row.
+    /// </summary>
+    void ScaleGateAdd(Tensor x, Tensor proj, Tensor mod, int nTokens, int dim, int gateOffset, int startToken)
         => throw new NotSupportedException();
 
     /// <summary>

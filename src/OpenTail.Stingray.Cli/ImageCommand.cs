@@ -73,6 +73,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
+        if (IsFlux3(modelPath))
+            return RunFlux3(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux2(modelPath))
             return RunFlux2(s, modelPath, deviceIndex, deviceNone);
         if (IsKrea2(modelPath))
@@ -101,6 +103,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file, in the same order, starts from <c>--init-image</c>.</summary>
     internal static bool ReadsInitImage(string modelPath)
     {
+        if (IsFlux3(modelPath)) return false;
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
         if (IsKrea2(modelPath) || IsQwenImage21(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;

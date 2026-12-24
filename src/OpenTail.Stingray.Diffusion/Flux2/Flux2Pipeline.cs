@@ -408,31 +408,13 @@ public sealed class Flux2Pipeline : IDisposable
             DiffusionParityHooks.DumpToFile("STINGRAY_FLUX2_DUMP_LATENT_PATH", chw);
 
             using (var vaeWeights = SafetensorsLoader.Open(_vaePath))
-            {
-                var runningMean = vaeWeights.ReadF32("bn.running_mean");
-                var runningVar = vaeWeights.ReadF32("bn.running_var");
-                var (rawLatent, latH, latW) = Flux2Vae.UnnormalizeAndUnshuffle(chw, patchH, patchW, runningMean, runningVar);
-
-                using var vae = new VaeDecoder(vaeWeights, _ditBackend);
-                rgb = vae.Decode(rawLatent, latH, latW, scaleOverride: 1f, shiftOverride: 0f);
-            }
+                rgb = Flux2Vae.DecodeTokens(vaeWeights, targetLatent, patchH, patchW, _ditBackend);
             GC.Collect();
         }
         else if (_vaeWeights != null)
         {
-            // targetLatent is token-major [nTarget, 128]; Flux2Vae needs channel-major [128, h, w].
-            var chw = new float[nTargetTokens * inChannels];
-            for (int i = 0; i < nTargetTokens; i++)
-                for (int c = 0; c < inChannels; c++)
-                    chw[c * nTargetTokens + i] = targetLatent[i * inChannels + c];
-
-            var runningMean = _vaeWeights.ReadF32("bn.running_mean");
-            var runningVar = _vaeWeights.ReadF32("bn.running_var");
-            var (rawLatent, latH, latW) = Flux2Vae.UnnormalizeAndUnshuffle(chw, patchH, patchW, runningMean, runningVar);
-
             // The pipeline keeps the weights for its next picture.
-            using var vae = new VaeDecoder(_vaeWeights, _ditBackend, ownsLoader: false);
-            rgb = vae.Decode(rawLatent, latH, latW, scaleOverride: 1f, shiftOverride: 0f);
+            rgb = Flux2Vae.DecodeTokens(_vaeWeights, targetLatent, patchH, patchW, _ditBackend);
         }
         else
         {

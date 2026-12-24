@@ -1,3 +1,5 @@
+using OpenTail.Stingray.Core;
+
 namespace OpenTail.Stingray.Diffusion.Flux2;
 
 /// <summary>
@@ -70,6 +72,27 @@ public static class Flux2Vae
         }
 
         return (output, outH, outW);
+    }
+
+    /// <summary>
+    /// Decodes patch tokens of a FLUX.2 or FLUX.3 latent to RGB: tokens [h * w, 128] in row order become planes, are un-normalised and
+    /// unshuffled by <see cref="UnnormalizeAndUnshuffle"/>, and go through the decoder blocks with the scale and shift already applied.
+    /// </summary>
+    /// <param name="vae">The VAE's tensors. Not disposed here.</param>
+    /// <param name="tokens">[height * width, 128] in row order.</param>
+    /// <param name="height">The token grid's height: the picture's height divided by 16.</param>
+    /// <param name="width">The token grid's width: the picture's width divided by 16.</param>
+    /// <param name="device">Where the decoder runs, or null for the processor.</param>
+    public static float[] DecodeTokens(IWeightLoader vae, float[] tokens, int height, int width, IComputeBackend? device)
+    {
+        int channels = tokens.Length / (height * width), count = height * width;
+        var planes = new float[tokens.Length];
+        for (int c = 0; c < channels; c++)
+            for (int i = 0; i < count; i++)
+                planes[c * count + i] = tokens[i * channels + c];
+        var (latent, latH, latW) = UnnormalizeAndUnshuffle(planes, height, width, vae.ReadF32("bn.running_mean"), vae.ReadF32("bn.running_var"));
+        using var decoder = new VaeDecoder(vae, device, ownsLoader: false);
+        return decoder.Decode(latent, latH, latW, scaleOverride: 1f, shiftOverride: 0f);
     }
 
     /// <summary>

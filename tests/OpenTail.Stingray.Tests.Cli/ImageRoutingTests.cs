@@ -13,4 +13,16 @@ public sealed class ImageRoutingTests
     [InlineData("flux1-krea-dev-Q4_K_S.gguf", false)]   // a FLUX.1
     [InlineData("qwen-image-2.1-turbo-Q4_K_M.gguf", false)]
     public void Krea2_IsToldFromFlux1Krea(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsKrea2("F:/models/krea-2-turbo/" + file));
+
+    [Theory]
+    [InlineData("flux-3-image-klein-Q4_K_M.gguf", true)]
+    [InlineData("flux-3-image-klein-base-Q4_K_M.gguf", true)]
+    [InlineData("FLUX3-klein.gguf", true)]
+    [InlineData("flux.3-klein.gguf", true)]
+    [InlineData("flux_3_klein.gguf", true)]
+    [InlineData("flux-2-klein-4b-Q4_K_M.gguf", false)]   // FLUX.2 Klein
+    [InlineData("flux2-dev-Q4_K_S.gguf", false)]
+    [InlineData("flux1-schnell-q4_k.gguf", false)]
+    [InlineData("Krea-2-Turbo-Q4_K_M.gguf", false)]
+    public void Flux3_IsToldFromItsNeighbours(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsFlux3("F:/models/diffusion/flux3-klein/" + file));
 }

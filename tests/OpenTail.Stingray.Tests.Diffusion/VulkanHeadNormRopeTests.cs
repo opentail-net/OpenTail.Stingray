@@ -62,4 +62,55 @@ public sealed class VulkanHeadNormRopeTests
         Same(wantQ, gq, "rotation q");
         Same(wantK, gk, "rotation k");
     }
+
+    /// <summary>
+    /// The modulated norm and the gated add with a first row: rows from that row change, as on the plain form of just those rows, and the rows
+    /// before and after keep their values. Each kind of rows in a joined tensor is modulated on its own rows this way.
+    /// </summary>
+    [Fact]
+    public void AdaLNAndGateAdd_WithAFirstRow_ChangeOnlyTheirRows()
+    {
+        VulkanBackend vk;
+        try { vk = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip($"Vulkan device could not be created: {ex.Message}"); throw; }
+        using var _ = vk;
+
+        const int total = 10, first = 4, count = 3, dim = 16;
+        const float eps = 1e-6f, sentinel = 7f;
+        var random = new Random(16);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        float[] input = Values(total * dim), proj = Values(total * dim), x0 = Values(total * dim);
+        float[] shift = Values(dim), scale = Values(dim), gate = Values(dim);
+        float[] mod = [.. shift, .. scale, .. gate];
+
+        // The plain form on just those rows, and the gated add on them.
+        float[] wantNorm = new float[count * dim];
+        DiffusionOps.AdaLNModulate(wantNorm, input.AsSpan(first * dim, count * dim), shift, scale, count, dim, isRmsNorm: false, eps: eps);
+        float[] wantX = [.. x0];
+        for (int t = 0; t < count; t++)
+            for (int i = 0; i < dim; i++)
+                wantX[(first + t) * dim + i] += proj[(first + t) * dim + i] * gate[i];
+
+        void Same(float[] want, Tensor got, float[] untouched, string what)
+        {
+            var values = new float[total * dim];
+            vk.Download(got, values);
+            for (int r = 0; r < total; r++)
+                for (int i = 0; i < dim; i++)
+                {
+                    bool inside = r >= first && r < first + count;
+                    float expected = inside ? want[(r - first) * dim + i] : untouched[r * dim + i];
+                    Assert.True(MathF.Abs(values[r * dim + i] - expected) <= 2e-5f, $"{what}: row {r} value {i} is {values[r * dim + i]}, expected {expected}");
+                }
+        }
+
+        using Tensor gInput = vk.Upload(input, TensorShape.D2(total, dim), exact: true), gOut = vk.Upload(Enumerable.Repeat(sentinel, total * dim).ToArray(), TensorShape.D2(total, dim), exact: true),
+            gMod = vk.Upload(mod, TensorShape.D1(3 * dim), exact: true), gX = vk.Upload(x0, TensorShape.D2(total, dim), exact: true),
+            gProj = vk.Upload(proj, TensorShape.D2(total, dim), exact: true);
+        vk.AdaLNModulate(gOut, gInput, gMod, count, dim, shiftOffset: 0, scaleOffset: dim, isRmsNorm: false, eps: eps, startToken: first);
+        Same(wantNorm, gOut, Enumerable.Repeat(sentinel, total * dim).ToArray(), "norm");
+
+        vk.ScaleGateAdd(gX, gProj, gMod, count, dim, gateOffset: 2 * dim, startToken: first);
+        Same(wantX.AsSpan(first * dim, count * dim).ToArray(), gX, x0, "gate");
+    }
 }

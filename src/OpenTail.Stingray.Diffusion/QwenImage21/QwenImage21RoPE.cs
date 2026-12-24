@@ -31,22 +31,33 @@ public static class QwenImage21RoPE
         return positions;
     }
 
-    /// <summary>Cosines and sines [tokens * headDim / 2], one value per rotated pair.</summary>
-    public static (float[] Cos, float[] Sin) Build(ReadOnlySpan<int> positions, int[] axesDim, float theta)
+    /// <summary>
+    /// Cosines and sines [tokens * headDim / 2], one value per rotated pair. The positions hold one value per axis for each token;
+    /// <paramref name="axesDim"/> gives each axis's share of the head, and its length is the number of axes.
+    /// </summary>
+    public static (float[] Cos, float[] Sin) Build(ReadOnlySpan<float> positions, int[] axesDim, float theta)
     {
-        int tokens = positions.Length / 3, pairs = axesDim.Sum() / 2;
+        int axes = axesDim.Length, tokens = positions.Length / axes, pairs = axesDim.Sum() / 2;
         var invFreq = axesDim.Select(d => InterleavedRoPE.ComputeInvFreqs(d, theta)).ToArray();
         var cos = new float[tokens * pairs];
         var sin = new float[tokens * pairs];
         for (int t = 0, at = 0; t < tokens; t++)
-            for (int axis = 0; axis < 3; axis++)
+            for (int axis = 0; axis < axes; axis++)
                 foreach (float freq in invFreq[axis])
                 {
-                    float angle = positions[t * 3 + axis] * freq;
+                    float angle = positions[t * axes + axis] * freq;
                     cos[at] = MathF.Cos(angle);
                     sin[at++] = MathF.Sin(angle);
                 }
         return (cos, sin);
+    }
+
+    /// <summary>The same for whole-number positions, which are converted to float first.</summary>
+    public static (float[] Cos, float[] Sin) Build(ReadOnlySpan<int> positions, int[] axesDim, float theta)
+    {
+        var floats = new float[positions.Length];
+        for (int i = 0; i < floats.Length; i++) floats[i] = positions[i];
+        return Build((ReadOnlySpan<float>)floats, axesDim, theta);
     }
 
     /// <summary>Rotates queries or keys [tokens, heads * headDim] in place.</summary>

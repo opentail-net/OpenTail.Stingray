@@ -14112,6 +14112,7 @@ internal static class Shaders
             float eps;
             uint shiftOffset;
             uint scaleOffset;
+            uint startToken;
         };
 
         shared vec2 sums[256];
@@ -14131,7 +14132,7 @@ internal static class Shaders
             uint tid = gl_LocalInvocationID.x;
             uint t = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
             if (t >= nTokens) return;
-            uint off = t * dim;
+            uint off = (startToken + t) * dim;
             float n = float(dim), mean = 0.0, correction = 0.0, variance;
             if (isRmsNorm != 0u) {
                 float sq = 0.0;
@@ -14171,6 +14172,7 @@ internal static class Shaders
             uint nTokens;
             uint dim;
             uint gateOffset;
+            uint startToken;
         };
 
         // One element per invocation: x = element, y (and z above 32768 rows) = row.
@@ -14178,7 +14180,7 @@ internal static class Shaders
             uint i = gl_GlobalInvocationID.x;
             uint t = gl_WorkGroupID.z * 32768u + gl_WorkGroupID.y;
             if (i >= dim || t >= nTokens) return;
-            uint at = t * dim + i;
+            uint at = (startToken + t) * dim + i;
             xData[at] += projData[at] * gateData[gateOffset + i];
         }
         """;
