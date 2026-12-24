@@ -72,7 +72,7 @@ Steps 1 to 10 are done (2026-12-24). Read against this plan: one mistake found a
   | the makers' example, 230 words | 132.9 s | 7.4 s | 3.4 GB | follows the caption: leash, clothes, bench, light |
 
   Still open: side by side with Krea-2 and Klein 4B for the owner.
-- [ ] 12. Docs: `docs/models/flux3-klein.md`, `flux.md`, models README and STATUS are done; the samples page waits for the side by side pictures.
+- [x] 12. Docs: `docs/models/flux3-klein.md`, `flux.md`, models README, STATUS and the [samples page](../diffusion-samples/README.md).
 
 ### Part 2: the turbo add-on
 
@@ -89,7 +89,7 @@ The diff was read against this plan; nothing to fix. On the processor the add-on
 - [x] 15. Levels and last layer: jumps of 128 / steps on the add-on's grid; 8 and 4 steps, others are refused with a message. A step at grid point n uses level `sigmas[n]`, goes to `sigmas[m]` (0 after the last), and its last layer is the sum over n..m-1 of `heads[i]` times its share of the level difference. That matrix replaces `final_layer.image.linear`; no guidance (it is trained in).
 - [x] 15a. Command line: `--turbo <file>` (the picture command has no option for add-ons yet). Used only when named, and only by FLUX.3's slow model; any other model refuses it with a message. Steps default to 8 with it.
 - [x] 15b. Tests: low-rank addition on the processor equals the same matrices added up front; device equals processor with the add-on; the fused last layer against a small case worked out by hand; steps other than 8 and 4 refused; an add-on for another model refused.
-- [ ] 15c. The same prompts and seeds: 16 steps without the add-on, 8 and 4 with it. The owner judges.
+- [ ] 15c. The same prompts and seeds: 16 steps without the add-on, 8 and 4 with it. **Drawn 2026-12-24** (samples page): the quick model does everything as asked in all four prompts (107.4 to 120.3 s); the add-on miscounts the bottles and lemons with 8 steps and the lemons with 4, and its skin is harsher (67.8 to 73.9 s and 39.8 to 42.0 s). Still open: the owner's verdict.
 
 ### Part 3: later, if wanted
 

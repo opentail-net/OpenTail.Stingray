@@ -21,7 +21,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly; the slowest of the new three | 288.0, 346.1 s (busy PC) | 8 GB |
 
 FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5 and the full (not Turbo) Qwen-Image 2.1
-work and stay supported, but are not on the list. FLUX.1-dev has not been judged yet.
+work and stay supported, but are not on the list. FLUX.1-dev runs too, but the owner decided against it (2026-12-24).
 
 ## A face, hands, writing and a place for everything
 
@@ -95,6 +95,24 @@ the other models are still to come.
 | ![Hands by Krea-2](compare/hands-krea-2.jpg) | ![Hands by Qwen-Image 2.1](compare/hands-qwen-image-2.1.jpg) | ![Hands by FLUX.2 Klein 4B](compare/hands-flux2-klein-4b.jpg) | ![Hands by FLUX.2 Klein 9B](compare/hands-flux2-klein-9b.jpg) |
 
 All four draw natural hands, with no finger too many. None shows all ten fingers, which the prompt asks for: some stay hidden behind the hand. Krea-2 has the clearest keyboard.
+
+## FLUX 3 Image Klein, new on 2026-12-24
+
+Drawn by our own code on the graphics chip, 512x512, seed 42, one picture each, first try. The quick model takes 16 steps. "Turbo" is the community's add-on for the slow model, with 8 or 4 steps.
+Times are with loading. **Not on the approved list: the owner has not judged it yet.**
+
+| Quick model, 16 steps | Turbo add-on, 8 steps | Turbo add-on, 4 steps |
+|---|---|---|
+| ![Fisherman by FLUX 3 Klein](compare/fisherman-flux3-klein.jpg) | ![Fisherman by FLUX 3 Klein turbo, 8 steps](compare/fisherman-flux3-klein-turbo-8.jpg) | ![Fisherman by FLUX 3 Klein turbo, 4 steps](compare/fisherman-flux3-klein-turbo-4.jpg) |
+| 117.5 s. Nothing that stands out | 70.9 s. Right, with harsher skin | 39.8 s. Right, with harsher skin |
+| ![Bottles by FLUX 3 Klein](compare/bottles-flux3-klein.jpg) | ![Bottles by FLUX 3 Klein turbo, 8 steps](compare/bottles-flux3-klein-turbo-8.jpg) | ![Bottles by FLUX 3 Klein turbo, 4 steps](compare/bottles-flux3-klein-turbo-4.jpg) |
+| 107.4 s. Everything as asked | 67.8 s. **Four bottles and three lemons** instead of three and two | 39.9 s. **Three lemons** instead of two |
+| ![Hands by FLUX 3 Klein](compare/hands-flux3-klein.jpg) | ![Hands by FLUX 3 Klein turbo, 8 steps](compare/hands-flux3-klein-turbo-8.jpg) | ![Hands by FLUX 3 Klein turbo, 4 steps](compare/hands-flux3-klein-turbo-4.jpg) |
+| 109.9 s. Natural hands, a clean keyboard | 72.2 s. Natural hands | 41.9 s. Natural hands |
+| ![Friends by FLUX 3 Klein](compare/friends-flux3-klein.jpg) | ![Friends by FLUX 3 Klein turbo, 8 steps](compare/friends-flux3-klein-turbo-8.jpg) | ![Friends by FLUX 3 Klein turbo, 4 steps](compare/friends-flux3-klein-turbo-4.jpg) |
+| 120.3 s. Six people, six good faces | 73.9 s. Six people; faces a little rougher | 42.0 s. Six people; faces a little rougher |
+
+Peak memory: 3.6 GB for the quick model, 4.3 GB with the add-on. The friends prompt is "six friends laughing around a dinner table, all six faces clearly visible, candles, evening"; the other three are the prompts above.
 
 ## One easy subject
 
