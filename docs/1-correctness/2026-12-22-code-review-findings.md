@@ -69,8 +69,8 @@ diffusion pipelines themselves, and the CLI.
   Fix: go through them one by one and time each on the path that uses it, because a cap can also slow a loop down.
   **Sites listed 2026-12-22 (by reading; nothing timed).** The cap is `SimdKernels.ParallelOpts`; a plain `Parallel.For` ignores it and
   the spin pool as well. In this order:
-  - [ ] `GdnKernels.cs:825` (`GdnStepFast`): Qwen4, every token, every GDN layer.
-  - [ ] `GdnKernels.cs:850` (`GdnRecurrenceChunk`): Qwen4 prompt reading and draft checking, every GDN layer.
+  - [x] (Capped 2026-12-23, `8eb95a01`; ticked 2026-12-25.) `GdnKernels.cs:825` (`GdnStepFast`): Qwen4, every token, every GDN layer.
+  - [x] (Capped 2026-12-23, `8eb95a01`; ticked 2026-12-25.) `GdnKernels.cs:850` (`GdnRecurrenceChunk`): Qwen4 prompt reading and draft checking, every GDN layer.
   - [ ] `SimdKernels.cs:653` and `:794`: preparing batched matrix products, other text models.
   - [ ] `ForwardPass.Attention.cs:1141` and `:1189`: attention at decode in other text models (`ParallelForUncapped`).
   - [ ] `PackedSgemmF32.cs:109`: audio, vision, diffusion and encoders; time each user, one change moves all of them.

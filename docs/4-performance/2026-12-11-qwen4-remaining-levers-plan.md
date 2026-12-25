@@ -29,6 +29,10 @@ routed experts ~3.7, HC mix ~2, GDN recurrence 0.55, shared 0.62, router 0.09.
 Decode profile (older, about 105 ms per token at the time; re-profile is step 0.2): routed experts 23-26, GDN 31,
 HC mix 14.4, logits 10.7, QSA 10, shared 4.
 
+**Prompt reading again, 2026-12-25** (CLI, `-t 12`, quiet PC, `STINGRAY_Q4E_PROFILE=1`; llama.cpp not run): 788 tokens at 55.8, 56.9 and 57.2 tok/s, 3,696 tokens at 54.7.
+Milliseconds per token at 788 and 3,696 tokens: routed experts 6.4 and 5.7 (gate+up 3.8 and 3.4, down 1.8 and 1.6), GDN mixer 5.2 and 5.2, HC mix 2.5 and 2.6, sparse attention 2.3 and 3.5,
+shared expert 0.78 and 0.77, PLE 0.28 and 0.33, router 0.22 and 0.20. The small pieces are used up. What is left is the experts' arithmetic, and its lever is A5, which the owner parked.
+
 ## Contracts this must satisfy
 
 - **Bit-identical by default.** Every default-on change keeps the CLI text md5 unchanged on the baselines below and
@@ -113,12 +117,12 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 
 ## D. Small prompt-reading pieces (each bit-identical, each its own A/B)
 
-- [ ] D1 Router (0.24-0.49 against 0.09 ms per token): one batched F32 multiply per chunk instead of one matvec per
+- [x] **Built on 2026-12-11 (`93029d03`), ticked 2026-12-25: 0.20 to 0.22 ms per token now.** D1 Router (0.24-0.49 against 0.09 ms per token): one batched F32 multiply per chunk instead of one matvec per
   token, keeping each row's dot in the same order (check that the batched F32 path computes each output exactly as
   the per-token matvec; if it cannot, drop it).
-- [ ] D2 Shared expert (0.9-1.0 against 0.62): check it uses the multi-token path with the chunk's full token count.
+- [x] **Checked 2026-12-25: it does (`ExecuteMoeMulti` hands the whole chunk to `DenseMulti`); 0.78 ms now, so at most 0.16 to gain.** D2 Shared expert (0.9-1.0 against 0.62): check it uses the multi-token path with the chunk's full token count.
 - [ ] D3 HC mix (2.9 against ~2): profile which of down, inject, collapse dominates at 620 tokens.
-- [ ] D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token. Probably the disk waits removed
+- [x] **0.28 to 0.33 ms per token on 2026-12-25 (at 788 and 3,696 tokens; not timed at 8k).** D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token. Probably the disk waits removed
   in B19; still to be timed at 8k.
 
 ## E. Decode internals (each bit-identical)
@@ -215,7 +219,7 @@ The [features plan](../done/2026-12-12-qwen4-features-plan.md) is done. These ar
   state only for tokens it has read (56,836 bytes a token plus 118 MB fixed), so a full conversation takes about 1.8 GB and a
   short one no more than before. 33k is the longest length measured. Reading 32k tokens takes about 15 minutes at 35 tok/s.
   - [x] Live check on the server. **Done 2026-12-22:** `/status` shows 32,768; a prompt of 10,168 tokens was answered correctly in 200 s.
-- [ ] At the highest effort (`xhigh`) with no thinking limit, a 3,000-token budget can run out before the answer. Goes with the
+- [x] **Covered since 2026-12-22 by the answer-room rule (`KeepAnswerRoom`), which does not depend on the effort; ticked 2026-12-25 from the code and its unit test, not run live at `xhigh`.** At the highest effort (`xhigh`) with no thinking limit, a 3,000-token budget can run out before the answer. Goes with the
   thinking-limit default above.
 - [x] Ask Qwen4 to edit an attached picture without naming the tool. **Done 2026-12-22:** 4 of 4 requests called it, and a plain question did not. The pictures were garbled (fixed the same day),
   and Qwen4 said they had worked; the tool result now tells it that it cannot see them. That wording has not been checked live.
