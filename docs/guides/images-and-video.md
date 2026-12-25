@@ -40,6 +40,7 @@ Option names that apply to only some models are marked in `stingray image --help
 | You want to | Options |
 |---|---|
 | Change a picture with words | `-i start.png -p "make the boat blue"` with Qwen-Image 2.1 Turbo (recommended), Mage-Flow Edit Turbo (quick) or FLUX.2 Klein |
+| Bring things from several pictures together | `-i man.png -i apple.png -p "The man from picture 1 holds the apple from picture 2"` with the same three models. The first picture decides the size; the others are trimmed to its shape ([examples](../diffusion-samples/README.md#two-pictures-in-one-edit)) |
 | Add a style, or draw in fewer steps | `--lora style.safetensors` with Stable Diffusion 1.5, SDXL or Krea-2: see below |
 | Change only a part of a picture | `-i start.png --mask mask.png` with Stable Diffusion 1.5 or SDXL: see below |
 | Follow the outlines of a picture | `--control-net <ControlNet> --control-image photo.jpg --canny` with Stable Diffusion 1.5: see below |

@@ -10,9 +10,9 @@ public sealed partial class ImageCommand
     {
         string output = s.OutputPath ?? "output.png";
         int width = s.Width, height = s.Height;
-        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? picture)) return 1;
+        if (!TryLoadPictures(s, ref width, ref height, out float[][] pictures)) return 1;
         bool edits = MageFlowPipeline.IsEditFile(modelPath);
-        if (edits && picture is null) return Fail("Mage-Flow Edit Turbo changes a picture: give it one with --init-image <path>.");
+        if (edits && pictures.Length == 0) return Fail("Mage-Flow Edit Turbo changes a picture: give it one with --init-image <path>.");
         if (MageFlowPipeline.SizeError(width, height) is { } sizeError) return Fail(sizeError);
         if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, MageFlowPipeline.Parts(modelPath), out string encoder, out string vae))
             return 1;
@@ -22,9 +22,9 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : MageFlowPipeline.DefaultSteps;
         NoteUnusedGuidance(s, guidance: null);
         PrintHeader(s, $"Mage-Flow {(edits ? "Edit " : "")}Turbo (12-layer DiT + Qwen3-VL 4B)", modelPath, $"{width}×{height}  steps={steps}", output,
-            picture is null ? null : s.InitImagePath);
+            pictures.Length == 0 ? null : string.Join(", ", s.InitImagePaths!));
         return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => MageFlowPipeline.Load(modelPath, encoder, vae, gpu, eye),
             (pipeline, upscaler, progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output,
-                progress, upscaler, s.UpscaleBlend, status, steps, picture is null ? null : [picture]));
+                progress, upscaler, s.UpscaleBlend, status, steps, pictures.Length == 0 ? null : pictures));
     }
 }

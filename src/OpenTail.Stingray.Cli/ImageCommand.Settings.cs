@@ -125,8 +125,11 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein and Qwen-Image 2.1 change the picture as the prompt asks")]
-        public string? InitImagePath { get; init; }
+        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
+        public string[]? InitImagePaths { get; init; }
+
+        /// <summary>The first <c>--init-image</c>, or null: what the families that take one picture start from.</summary>
+        internal string? InitImagePath => InitImagePaths is [var first, ..] ? first : null;
 
         [CommandOption("--mask-image|--mask-img|--mask")]
         [Description("Path to a black and white picture (PNG or JPEG) of the size of --init-image: only its white part is drawn anew, the rest stays as it is. Stable Diffusion 1.5 and SDXL. To replace something altogether, add --strength 1")]

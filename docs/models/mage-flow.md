@@ -47,6 +47,7 @@ stingray image -m models/mage-flow/mage_flow_edit_turbo_bf16.safetensors -i phot
 ```
 
 It also needs the text encoder's eye, `mmproj-Qwen3VL-4B-Instruct-F16.gguf`, beside the text encoder, or named with `--qwen-eye`. Without a picture it draws nothing and says so.
+Give `-i` twice to bring things from two pictures together, "the man from picture 1 holds the apple from picture 2" ([tried](../diffusion-samples/README.md#two-pictures-in-one-edit): one of two edits came out right).
 **The files are told apart by their names**, so keep `edit` in the name when you move one. The [server](../guides/images-and-video.md#over-http) runs both, one at a time.
 
 ## What it is good and bad at

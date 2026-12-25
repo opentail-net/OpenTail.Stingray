@@ -535,7 +535,9 @@ What counts, written down before the first picture: **the era** (flat painted co
   - [x] E1d. The noise by the picture and the seed; `-i` and `--qwen-eye` in `stingray image`. Against stable-diffusion.cpp on a 256x256 edit: cosine 0.9994 to 0.9999. Three edits beside Klein 4B and the times: [comparison](../../diffusion-samples/README.md#changing-a-picture-with-words).
   - [x] E1f. Photos (JPG) are read, for `-i`, `--image` and the server: `JpegDecoder`, baseline and progressive, turned upright by the EXIF orientation, without a new package. 109 pictures
     (22 made for the variants, 87 of ours) are byte-identical to libjpeg-turbo 3.1.4.1, at about 40 megapixels a second. CMYK is refused by name. Real runs: a photo stored on its side, through Klein and Qwen3-VL.
-  - [ ] E1e. Open: several given pictures on the command line. The chat server has Qwen-Image 2.1 since 2026-12-25, with one given picture (B1a). An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
+  - [x] E1e. Several given pictures on the command line (2026-12-25): `-i a.png -i b.png` with FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit; other models refuse a second one. The first decides the size, the others are trimmed to its shape, with a note.
+    Two edits with two pictures each, by all three models, looked at ([samples](../../diffusion-samples/README.md#two-pictures-in-one-edit)): every model used both. The chat server has Qwen-Image 2.1 since 2026-12-25, with one given picture (B1a). An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
+  - [ ] E1h. Several given pictures in `POST /v1/images/edits` (`image[]`, as OpenAI's clients send them). Today it takes the first `image` and drops the others without a word.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |

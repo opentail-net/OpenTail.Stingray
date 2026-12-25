@@ -231,7 +231,7 @@ public sealed partial class ImageCommand
         }
 
         int width = s.Width, height = s.Height;
-        if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? picture)) return 1;
+        if (!TryLoadPictures(s, ref width, ref height, out float[][] pictures)) return 1;
 
         IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: klein);
 
@@ -253,7 +253,7 @@ public sealed partial class ImageCommand
                 Prompt = s.Prompt!,
                 Width = width,
                 Height = height,
-                ReferenceImagesRgb = picture is null ? null : [picture],
+                ReferenceImagesRgb = pictures.Length == 0 ? null : pictures,
                 Steps = steps,
                 Guidance = guidance,
                 Seed = s.Seed,

@@ -74,7 +74,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1 and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -136,6 +136,9 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
     internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
+    /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes several <c>--init-image</c> pictures in one edit.</summary>
+    internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsQwenImage21(modelPath));
+
     private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
 
     private static void DescribeLoras(Settings s)
@@ -148,6 +151,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     internal static string? UnusableOptions(Settings s, string modelPath)
     {
         string name = Path.GetFileName(modelPath);
+        if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit take several pictures; {name} starts from one --init-image.";
         if (s.Loras is [_, ..])
         {
             if (!DrawsTwice(modelPath) && !IsKrea2(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
@@ -436,6 +440,26 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         }
 
         planar = Planar(rgb, width * height);
+        return true;
+    }
+
+    /// <summary>Reads every <c>--init-image</c>: the first as <see cref="TryLoadInitImage"/> does, which decides the size, the others scaled to that size with their proportions kept and trimmed evenly at the edges. Empty when none is given.</summary>
+    internal static bool TryLoadPictures(Settings s, ref int width, ref int height, out float[][] pictures)
+    {
+        pictures = [];
+        var paths = s.InitImagePaths;
+        if (paths is not [var first, ..]) return true;
+        if (!TryLoadInitImage(first, ref width, ref height, out float[]? planar)) return false;
+        if (planar is null) return paths.Length == 1 || InitImageError("An empty --init-image cannot come before others: give each --init-image a picture file."); // alone, a blank path is no picture, as before
+        var all = new List<float[]> { planar };
+        foreach (string path in paths[1..])
+        {
+            if (!TryReadPicture(path, out byte[] rgb, out int w, out int h)) return false;
+            if ((long)w * height != (long)h * width)
+                AnsiConsole.MarkupLine($"[yellow]Note:[/] {Markup.Escape(Path.GetFileName(path))} is {w}x{h}: its edges are trimmed to fit {width}x{height}.");
+            all.Add(Planar(Vision.EditPicture.Cover(rgb, w, h, width, height), width * height));
+        }
+        pictures = [.. all];
         return true;
     }
 

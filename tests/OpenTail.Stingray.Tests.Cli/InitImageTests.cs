@@ -97,7 +97,7 @@ public sealed class InitImageTests : IDisposable
         var settings = new ImageCommand.Settings
         {
             MaskImagePath = options.Contains('m') ? "mask.png" : null,
-            InitImagePath = options.Contains('i') ? "start.png" : null,
+            InitImagePaths = options.Contains('i') ? ["start.png"] : null,
             SecondPassFactor = options.Contains('2') ? 2f : null,
             ControlNetPath = options.Contains('n') ? net : null,
             ControlImagePath = options.Contains('h') ? "hint.png" : null,
@@ -165,7 +165,7 @@ public sealed class InitImageTests : IDisposable
     [InlineData(1024, 1024, 1.5f, true, true, "1536x1536 at 0.25")] // Asked for: always.
     public void Sdxl_DrawsTwiceByDefault_UpTo512(int width, int height, float? asked, bool fromPicture, bool upscaler, string? expected)
     {
-        var settings = new ImageCommand.Settings { SecondPassFactor = asked, InitImagePath = fromPicture ? "start.png" : null, UpscalerPath = upscaler ? "esrgan.pth" : null };
+        var settings = new ImageCommand.Settings { SecondPassFactor = asked, InitImagePaths = fromPicture ? ["start.png"] : null, UpscalerPath = upscaler ? "esrgan.pth" : null };
 
         var second = settings.SecondPassForSdxl("sd_xl_turbo_1.0_fp16.safetensors", width, height);
 
@@ -232,6 +232,96 @@ public sealed class InitImageTests : IDisposable
         var r = Load(Picture(32, 32));
         Assert.False(r.Ok);
         Assert.Contains("32x32", r.Err, StringComparison.Ordinal);
+    }
+
+    private static (bool Ok, int Width, int Height, float[][] Pictures, string Out, string Err) LoadAll(string[]? paths, int width = 512, int height = 512)
+    {
+        var (originalOut, originalErr) = (Console.Out, Console.Error);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        Console.SetOut(stdout);
+        Console.SetError(stderr);
+        try
+        {
+            bool ok = ImageCommand.TryLoadPictures(new() { InitImagePaths = paths }, ref width, ref height, out float[][] pictures);
+            return (ok, width, height, pictures, stdout.ToString(), stderr.ToString());
+        }
+        finally { Console.SetOut(originalOut); Console.SetError(originalErr); }
+    }
+
+    [Fact]
+    public void TwoPictures_AreAllAtTheSizeOfTheFirst_AndOnlyADifferentProportionIsNoted()
+    {
+        var r = LoadAll([Picture(800, 600), Picture(400, 300, 0.5f), Picture(512, 512, 0.25f)]);
+        Assert.True(r.Ok);
+        Assert.Equal((768, 576), (r.Width, r.Height));
+        Assert.Equal(3, r.Pictures.Length);
+        Assert.All(r.Pictures, p => Assert.Equal(3 * 768 * 576, p.Length));
+        Assert.All(r.Pictures[1], v => Assert.Equal(0.5f, v, 2)); // same proportions: scaled, not trimmed
+        Assert.Contains("512x512-0.25.png is 512x512", r.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain("400x300-0.5.png", r.Out, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoPicture_GivesNoPicturesAndKeepsTheSize()
+    {
+        var r = LoadAll(null);
+        Assert.True(r.Ok);
+        Assert.Empty(r.Pictures);
+        Assert.Equal((512, 512), (r.Width, r.Height));
+    }
+
+    [Fact]
+    public void MissingSecondPicture_IsAnErrorNamingThePath()
+    {
+        var r = LoadAll([Picture(512, 512), Path.Combine(_tmp, "gone2.png")]);
+        Assert.False(r.Ok);
+        Assert.Contains("gone2.png", r.Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BlankFirstPath_IsAnErrorOnlyWhenAnotherPictureFollows()
+    {
+        Assert.True(LoadAll([""]).Ok);
+        Assert.Empty(LoadAll([""]).Pictures);
+        var r = LoadAll(["", Picture(512, 512)]);
+        Assert.False(r.Ok);
+        Assert.Contains("empty --init-image", r.Err, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("sd_xl_turbo_1.0.safetensors", true)]
+    [InlineData("v1-5-pruned-emaonly.safetensors", true)]
+    [InlineData("flux-2-klein-4b.safetensors", false)]
+    public void TwoPictures_AreTakenOnlyByTheModelsThatEditSeveral(string file, bool refused)
+    {
+        string model = Path.Combine(_tmp, file);
+        File.WriteAllBytes(model, new byte[16]);
+        string? found = ImageCommand.UnusableOptions(new() { InitImagePaths = ["a.png", "b.png"] }, model);
+        if (refused) Assert.Contains("take several pictures", found, StringComparison.Ordinal);
+        else Assert.Null(found);
+    }
+
+    [Fact]
+    public void RepeatedInitImage_GivesTwoPicturesOnTheCommandLine()
+    {
+        // Stable Diffusion 1.5 takes one picture, so its refusal shows that both --init-image were read.
+        string model = Path.Combine(_tmp, "v1-5-empty.safetensors");
+        File.WriteAllBytes(model, []);
+        var command = (ICommand)new ImageCommand();
+        int exit = 0;
+        var (originalOut, originalErr) = (Console.Out, Console.Error);
+        var stderr = new StringWriter();
+        Console.SetOut(new StringWriter());
+        Console.SetError(stderr);
+        try
+        {
+            exit = command.Run(["-m", model, "-p", "a cat", "--device", "none", "-i", Path.Combine(_tmp, "a.png"), "-i", Path.Combine(_tmp, "b.png")],
+                CancellationToken.None);
+        }
+        finally { Console.SetOut(originalOut); Console.SetError(originalErr); }
+        Assert.Equal(1, exit);
+        Assert.Contains("take several pictures", stderr.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

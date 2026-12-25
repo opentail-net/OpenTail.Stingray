@@ -285,6 +285,23 @@ first when that is too slow. Qwen and Klein were asked to make SDXL-Turbo's ligh
 On the GPU, the new picture's steps, the given picture's pass through the model and the decoder run on the chip. Reading the prompt (17 s), looking at the picture (4 s) and
 preparing it (2 s) run on the processor. Every stage was compared with stable-diffusion.cpp (addada6) on the apple at 256x256: cosine 0.9994 to 0.9999 (`QwenImage21EditSdCppParityTests`). Both are about Qwen-Image 2.1; Mage-Flow Edit Turbo has not been compared with a reference in numbers.
 
+### Two pictures in one edit
+
+Since 2026-12-25 `-i` can be given more than once with these three models: the first picture is "picture 1" and decides the size, the next is "picture 2". Seed 42, the first try of each, judged by eye:
+
+| Picture 1 | Picture 2 | Qwen-Image 2.1 Turbo | Mage-Flow Edit Turbo | FLUX.2 Klein 4B |
+|---|---|---|---|---|
+| ![Fisherman](compare/fisherman-flux1-schnell.jpg) | ![Apple](compare/edit-before.jpg) | ![Holding the apple, by Qwen-Image 2.1](compare/two-apple-qwen-image-2.1.jpg) | ![Holding the apple, by Mage-Flow Edit](compare/two-apple-mage-flow-edit.jpg) | ![Holding the apple, by FLUX.2 Klein](compare/two-apple-flux2-klein.jpg) |
+| "The man from picture 1 holds the red apple from picture 2 in his hands instead of the sign. Keep the man and the harbour the same." | | As asked | As asked | He holds the apple, but still the sign too |
+| ![Street](compare/street-before.jpg) | ![Fisherman](compare/fisherman-flux1-schnell.jpg) | ![In the street, by Qwen-Image 2.1](compare/two-street-qwen-image-2.1.jpg) | ![In the street, by Mage-Flow Edit](compare/two-street-mage-flow-edit.jpg) | ![In the street, by FLUX.2 Klein](compare/two-street-flux2-klein.jpg) |
+| "The man with the sign from picture 2 stands in the village street of picture 1, beside the red car." | | As asked | The man and the car run into each other | As asked, and he fits the street best |
+
+| With loading, on the GPU, one run each | 512x512 | 768x512 | Peak memory |
+|---|---|---|---|
+| Mage-Flow Edit Turbo | 64.2 s (files read from the disk) | 66.4 s | 9.0 and 9.4 GB |
+| FLUX.2 Klein 4B | 90.9 s | 130.0 s | 11.0 and 12.6 GB |
+| Qwen-Image 2.1 Turbo Q5_K_M | 182.5 s | 252.3 s | 19.3 and 23.4 GB |
+
 ### The first edits, with Klein
 
 FLUX.2 Klein 4B, 4 steps, 512x512, seed 42, first try. The picture on the left is FLUX.1-schnell's from above. Nothing was masked or painted by hand; the instruction is all
