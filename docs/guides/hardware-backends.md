@@ -39,7 +39,8 @@ stingray -m models/qwen2.5-7b-instruct-q4_k_m.gguf -p "Hello" --backend vulkan -
 ## 3. CUDA Backend Prerequisites
 
 The CUDA backend (`OpenTail.Stingray.Cuda`) provides high-throughput matrix multiplication for NVIDIA hardware:
-- **Dependencies:** Requires NVIDIA drivers with CUDA 12.x runtime libraries (`cudart64_12.dll`, `cublas64_12.dll` on Windows; `libcudart.so.12` on Linux).
+- **Dependencies:** Requires NVIDIA drivers with CUDA 12.x runtime libraries (`cudart64_12.dll`, `cublas64_12.dll`, `nvrtc64_120_0.dll` on Windows; `libcudart.so.12`, `libcublas.so.12`, `libnvrtc.so.12` on Linux), or version 13 of them. Until 2026-12-25 the program looked for the Windows names only, so CUDA could not load on Linux; the new names are tested as text, and nothing has run on Linux with an NVIDIA card yet.
+- **Cards:** RTX 30 series (sm_86) or newer. The kernels use instructions that older cards do not have, and are compiled for the card at hand when the program starts.
 - **Environment:** If CUDA is installed in a non-standard location, set `CUDA_PATH` or ensure runtime DLLs are present on the system `PATH`.
 - **Status:** Contributor testing on physical NVIDIA hardware is organized in [docs/9-external-hardware/](../9-external-hardware).
 

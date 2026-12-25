@@ -70,6 +70,21 @@ the exact model/configuration recorded alongside each result:
    `STINGRAY_CUDA_GRAPH` differently. Reproduce both paths on actual hardware before changing the
    default or documentation; a source-only harmonisation would be an unmeasured performance change.
 
+### Renting a card for these items (advice of 2026-12-25; nothing is rented)
+
+The owner asked which card fits "compatible up and down" for testing on SaladCloud.
+
+| Card | What it answers | Price an hour on [SaladCloud](https://salad.com/pricing/), read 2026-12-25 |
+|---|---|---|
+| **RTX 3090, 24 GB (first)** | Whether our CUDA code works at all, on the oldest generation it can run on | $0.09 to $0.20 |
+| RTX 5080 (second) | Whether it also works on the newest generation; needs [CUDA 12.8](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html) or newer | $0.15 to $0.32 |
+
+- **Down:** RTX 20 and older cannot run it. The kernels are one module, and it holds `mma.sync` instructions that arrived with the RTX 30 generation (`CudaDeviceCaps.CanCompileMonolithicModule`). An older card makes sense only once these kernels are guarded.
+- **Up:** the kernels are compiled for the card at hand, so one card does not prove the others. Each generation needs a run of its own.
+- **How it runs there:** Linux containers inside WSL2, stopped without warning, billed by the second ([questions and answers](https://docs.salad.com/container-engine/explanation/core-concepts/faqs)). So: short runs, with the results sent out as they come.
+- [x] The library names for Linux (2026-12-25, `CudaLibraryResolver.FileNames`); until then CUDA could not load in a Linux container.
+- [ ] A container with our Linux build, NVIDIA's CUDA 12.9 libraries, one small model and `OpenTail.Stingray.Tests.Cuda`.
+
 ### Found 2026-09-26, needs CUDA or a discrete GPU
 
 Carried from [../done/101-work-queue-after-coverage-plan.md](../done/101-work-queue-after-coverage-plan.md):

@@ -12,4 +12,8 @@
   <ItemGroup>
     <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.401" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpenTail.Stingray.Tests.Cuda" />
+  </ItemGroup>
+
 </Project>

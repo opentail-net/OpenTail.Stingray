@@ -17,6 +17,7 @@ namespace OpenTail.Stingray.Cuda;
 ///   - when 12 is absent (CUDA-13-only toolkit installs), 13 loads as a fallback
 ///     instead of hard-failing model load.
 /// cudart and cublas are decided as a PAIR so a mixed 12/13 process never occurs.
+/// The imports carry the Windows names; on Linux the same libraries have other ones (<see cref="FileNames"/>).
 /// </summary>
 internal static class CudaLibraryResolver
 {
@@ -31,19 +32,25 @@ internal static class CudaLibraryResolver
 
     private static nint Resolve(string name, System.Reflection.Assembly asm, DllImportSearchPath? path)
     {
-        if (name == "nvrtc")
-        {
-            foreach (var candidate in new[] { "nvrtc64_120_0", "nvrtc64_112_0", "nvrtc64_11" })
-                if (NativeLibrary.TryLoad(candidate, out nint h)) return h;
-            return nint.Zero;
-        }
-        if (name is "cudart64_12" or "cublas64_12")
-        {
-            string target = DecideRuntimeMajor() == 13 ? name.Replace("_12", "_13") : name;
-            return NativeLibrary.TryLoad(target, out nint h) ? h : nint.Zero;
-        }
+        if (name is "cudart64_12" or "cublas64_12" && DecideRuntimeMajor() == 13) name = name.Replace("_12", "_13");
+        foreach (var file in FileNames(name, OperatingSystem.IsLinux()))
+            if (NativeLibrary.TryLoad(file, out nint h)) return h;
         return nint.Zero;
     }
+
+    /// <summary>
+    /// The files that may hold a library the imports name, best first; empty for one that is not CUDA's. The names are those in NVIDIA's own packages
+    /// (nvidia-cuda-runtime, nvidia-cublas and nvidia-cuda-nvrtc, 12.9 and 13.5, and 11.8 for NVRTC, read 2026-12-25), and the driver's.
+    /// </summary>
+    internal static string[] FileNames(string name, bool linux) => (name, linux) switch
+    {
+        ("nvrtc", false) => ["nvrtc64_120_0", "nvrtc64_130_0", "nvrtc64_112_0", "nvrtc64_11"],
+        ("nvrtc", true) => ["libnvrtc.so.12", "libnvrtc.so.13", "libnvrtc.so.11.2"],
+        ("nvcuda", true) => ["libcuda.so.1"],
+        ("nvcuda" or "cudart64_12" or "cudart64_13" or "cublas64_12" or "cublas64_13", false) => [name],
+        ("cudart64_12" or "cudart64_13" or "cublas64_12" or "cublas64_13", true) => [$"lib{name[..^5]}.so.{name[^2..]}"],
+        _ => [],
+    };
 
     private static int DecideRuntimeMajor()
     {
@@ -68,7 +75,7 @@ internal static class CudaLibraryResolver
         }
         if (major == 13)
         {
-            Console.Error.WriteLine("[OpenTail.Stingray] CUDA runtime: using cudart64_13/cublas64_13"
+            Console.Error.WriteLine("[OpenTail.Stingray] CUDA runtime: using version 13"
                 + (prefer13 ? " (STINGRAY_CUDA13=1)" : " (CUDA 12 runtime not found)"));
         }
         Volatile.Write(ref s_runtimeMajor, major);
@@ -76,8 +83,9 @@ internal static class CudaLibraryResolver
 
         static bool CanLoadPair(string cudart, string cublas)
         {
-            if (!NativeLibrary.TryLoad(cudart, out nint hRt)) return false;
-            bool ok = NativeLibrary.TryLoad(cublas, out nint hBlas);
+            bool linux = OperatingSystem.IsLinux();
+            if (!NativeLibrary.TryLoad(FileNames(cudart, linux)[0], out nint hRt)) return false;
+            bool ok = NativeLibrary.TryLoad(FileNames(cublas, linux)[0], out nint hBlas);
             NativeLibrary.Free(hRt);
             if (ok) NativeLibrary.Free(hBlas);
             return ok;
