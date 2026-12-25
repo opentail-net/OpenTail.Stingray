@@ -4,19 +4,13 @@ namespace OpenTail.Stingray.Cli;
 
 public sealed partial class ImageCommand
 {
-    /// <summary>FLUX.3 Klein by its file name: <c>flux3</c>, <c>flux.3</c>, <c>flux-3</c> or <c>flux_3</c>, in any case.</summary>
-    internal static bool IsFlux3(string path)
-    {
-        string name = Path.GetFileNameWithoutExtension(path);
-        return name.Contains("flux3", StringComparison.OrdinalIgnoreCase) || name.Contains("flux.3", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("flux-3", StringComparison.OrdinalIgnoreCase) || name.Contains("flux_3", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsFlux3(string path) => Flux3KleinPipeline.IsFlux3File(path);
 
     private static int RunFlux3(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
         if (Flux3KleinPipeline.SizeError(s.Width, s.Height) is { } sizeError) return Fail(sizeError);
-        if (!FindReaderAndDecoder(s.QwenEncoderPath ?? s.TextEncoderPath, s.VaePath, modelPath, "Qwen3-VL-4B-Instruct-Q4_K_M.gguf", "flux2-vae.safetensors", out string encoder, out string vae))
+        if (!FindReaderAndDecoder(s.QwenEncoderPath ?? s.TextEncoderPath, s.VaePath, Flux3KleinPipeline.Parts(modelPath), out string encoder, out string vae))
             return 1;
         bool turbo = !string.IsNullOrWhiteSpace(s.TurboPath), quick;
         if (turbo && !File.Exists(s.TurboPath)) return Fail($"--turbo file not found: {s.TurboPath}");

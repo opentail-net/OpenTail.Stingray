@@ -68,6 +68,6 @@ stingray image -m models/flux3-klein/flux-3-image-klein-base-Q4_K_M.gguf --turbo
   Six friends, the shop sign and the man with his dog come out right in 8 steps, the friends and the sign in 4 too. Fine detail is rougher than the quick model's.
 * Its author says that small and distant faces are weak, as in the slow model itself.
 
-Not built: changing a picture (`-i`), pictures to follow from the command line, box control, the server.
+The [server](../guides/images-and-video.md#over-http) draws with it too, without the turbo add-on. Not built: changing a picture (`-i`), pictures to follow from the command line, box control.
 
 Parity hooks: `STINGRAY_FLUX3_DUMP_COND_PATH`, `STINGRAY_FLUX3_INJECT_NOISE_PATH`, `STINGRAY_FLUX3_DUMP_LATENT_PATH`.

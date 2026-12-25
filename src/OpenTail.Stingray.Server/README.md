@@ -65,8 +65,8 @@ builder.Services.AddOpenTailStingray(builder.Configuration);
 | `POST /v1/audio/transcriptions` | OpenAI Audio Transcriptions | SRT, VTT, verbose_json; Runs the installed catalog model with real weights (`model`: `whisper-base`, `whisper-1`, `transcribe` or omitted). A model that is not installed answers 503 and says to run `stingray setup transcribe`; see the parameter audit F8 |
 | `POST /v1/audio/translations` | OpenAI Audio Translations | Whisper Speech Translation |
 | `POST /v1/audio/speech` | OpenAI Audio Speech | Kokoro, Piper, MeloTTS, Chatterbox, F5-TTS with clause streaming |
-| `POST /v1/images/generations` | OpenAI Image Generations | **Not implemented: answers 501.** The route validates the request, then says to use `stingray image`. (Before 2026-11-01 it returned a placeholder gradient with a 200; it never called a diffusion pipeline.) Connecting the real pipelines is open work. |
-| `POST /v1/images/edits` | OpenAI Image Edits | **Not implemented: answers 501**, as above. |
+| `POST /v1/images/generations` | OpenAI Image Generations | Pictures from words, once `STINGRAY_IMAGE_MODEL` names a checkpoint ([which ones](../../docs/guides/images-and-video.md#over-http)); `501` with the reason without one. Answers `b64_json` only. |
+| `POST /v1/images/edits` | OpenAI Image Edits | Changes a picture you send, with an SDXL checkpoint, FLUX.2 Klein or Qwen-Image 2.1; no `mask`. `501` with the reason otherwise. |
 | `POST /v1/embeddings`, `POST /api/embed` | OpenAI Embeddings, Ollama Embed | Dense text embeddings (`STINGRAY_EMBEDDING_MODEL`) |
 | `POST /v1/rerank` | Cohere Rerank | Cross-encoder sequence reranking (`STINGRAY_RERANK_MODEL`) |
 | `POST /v1/messages` | Anthropic Messages | Anthropic Messages API parity |

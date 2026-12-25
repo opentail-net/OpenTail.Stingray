@@ -544,7 +544,7 @@ dynamically composed names.
 | `STINGRAY_MAX_BATCH` | stable | Mirrors `OpenTailStingrayServerOptions.MaxBatchSize`. |
 | `STINGRAY_MMPROJ` | expert | Mirrors `OpenTailStingrayServerOptions.MmprojPath`. |
 | `STINGRAY_IMAGE_BACKEND` | stable | Mirrors `OpenTailStingrayServerOptions.ImageBackend`: where the server draws pictures, `vulkan`, `cpu` or `auto` (default: the graphics card when it has room for the checkpoint and the chat model runs on the CPU). |
-| `STINGRAY_IMAGE_MODEL` | stable | Mirrors `OpenTailStingrayServerOptions.ImageModelPath`: the diffusion checkpoint (SDXL family) `POST /v1/images/generations` runs. |
+| `STINGRAY_IMAGE_MODEL` | stable | Mirrors `OpenTailStingrayServerOptions.ImageModelPath`: the picture checkpoint `POST /v1/images/generations` and `/edits` run ([which ones](../guides/images-and-video.md#over-http)). |
 
 ## OpenTail.Stingray.Engine, OpenTail.Stingray.Vulkan
 

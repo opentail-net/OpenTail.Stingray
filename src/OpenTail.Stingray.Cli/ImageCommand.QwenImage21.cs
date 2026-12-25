@@ -1,22 +1,10 @@
-using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.QwenImage21;
 
 namespace OpenTail.Stingray.Cli;
 
 public sealed partial class ImageCommand
 {
-    /// <summary>A Qwen-Image 2.1 transformer is told by its tensor names: the older Qwen-Image files carry similar file names.</summary>
-    internal static bool IsQwenImage21(string path)
-    {
-        if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
-        try
-        {
-            using var weights = GgufWeightLoader.Open(path);
-            return weights.Contains("txt_in.text_norm.weight") && weights.Contains("modulation.1.weight")
-                && weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight");
-        }
-        catch { return false; }
-    }
+    internal static bool IsQwenImage21(string path) => QwenImage21Pipeline.IsQwenImage21File(path);
 
     private static int RunQwenImage21(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
@@ -24,7 +12,7 @@ public sealed partial class ImageCommand
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? picture)) return 1;
         if (QwenImage21Pipeline.SizeError(width, height) is { } sizeError) return Fail(sizeError);
-        if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, modelPath, "Qwen3VL-8B-Instruct-Q8_0.gguf", "qwen_image_2.1_vae_bf16.safetensors", out string encoder, out string vae))
+        if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, QwenImage21Pipeline.Parts(modelPath), out string encoder, out string vae))
             return 1;
         string? eye = null;
         if (picture is not null && !FindEye(s, encoder, "mmproj-Qwen3VL-8B-Instruct-F16.gguf", out eye)) return 1;

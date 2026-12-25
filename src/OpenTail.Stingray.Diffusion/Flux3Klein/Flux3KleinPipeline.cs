@@ -53,6 +53,16 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
         : !Flux3KleinTurbo.IsStepCount(steps) ? $"The turbo add-on runs 8 or 4 steps, not {steps}."
         : null;
 
+    /// <summary>FLUX.3 Klein by its file name: <c>flux3</c>, <c>flux.3</c>, <c>flux-3</c> or <c>flux_3</c>, in any case.</summary>
+    public static bool IsFlux3File(string path)
+    {
+        string name = Path.GetFileNameWithoutExtension(path);
+        return new[] { "flux3", "flux.3", "flux-3", "flux_3" }.Any(n => name.Contains(n, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The prompt reader and the picture decoder this model needs, found beside it. A null path is missing.</summary>
+    public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader4B, "flux2-vae.safetensors");
+
     /// <summary>Whether a transformer file has the flow map, which only the quick model has. Read from its tensor names, not its file name.</summary>
     public static bool IsQuickModel(string transformerPath)
     {

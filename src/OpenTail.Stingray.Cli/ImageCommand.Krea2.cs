@@ -4,18 +4,13 @@ namespace OpenTail.Stingray.Cli;
 
 public sealed partial class ImageCommand
 {
-    /// <summary>Krea-2 by its file name. FLUX.1 Krea dev (<c>flux1-krea-dev</c>) is a FLUX.1 and goes there.</summary>
-    internal static bool IsKrea2(string path)
-    {
-        string name = Path.GetFileName(path);
-        return name.Contains("krea", StringComparison.OrdinalIgnoreCase) && !name.Contains("flux", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsKrea2(string path) => Krea2Pipeline.IsKrea2File(path);
 
     private static int RunKrea2(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
         string output = s.OutputPath ?? "output.png";
         if (Krea2Pipeline.SizeError(s.Width, s.Height) is { } sizeError) return Fail(sizeError);
-        if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, modelPath, "Qwen3-VL-4B-Instruct-Q4_K_M.gguf", "qwen_image_vae.safetensors", out string encoder, out string vae))
+        if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, Krea2Pipeline.Parts(modelPath), out string encoder, out string vae))
             return 1;
 
         bool raw = Krea2Pipeline.IsRawFile(modelPath);

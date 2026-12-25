@@ -5,18 +5,16 @@ namespace OpenTail.Stingray.Server.Endpoints;
 ///   POST /v1/images/generations
 ///   POST /v1/images/edits
 ///
-/// <para><b>Not implemented.</b> Until 2026-11-01 these routes answered 200 with a colour gradient seeded from the prompt's hash, encoded as a
-/// PNG, and the server README said they served SD 1.5, SDXL, SD 3/3.5, FLUX and Z-Image. No diffusion pipeline was ever called from here, and
-/// no test covered the routes (found in the parameter audit of the other endpoints). A client that read the 200 believed it had a generated
-/// image. They now validate the request the way the API defines it and then answer <c>501 Not Implemented</c> with an error that says what
-/// to use instead. Connecting the real pipelines (the same ones <c>stingray image</c> runs) is tracked in plan 3.</para>
+/// <para>Drawn by <see cref="ServerImageGenerator"/>, which lists the models, with the pipelines of <c>stingray image</c>. Without an image model
+/// (<c>STINGRAY_IMAGE_MODEL</c>), or with one the server cannot run, both answer <c>501 Not Implemented</c> with the reason. Until 2026-11-01 they answered
+/// 200 with a made-up colour gradient, so an answer that is no picture of the prompt must never look like one.</para>
 /// </summary>
 public static class OpenAiImageEndpoints
 {
-    /// <summary>The message both routes answer with once the request itself is valid.</summary>
+    /// <summary>The message both routes answer with when no image model is set.</summary>
     internal const string NotImplementedMessage =
-        "The HTTP image API is not connected to a diffusion pipeline in this build. Generate images with the command line instead: `stingray image` " +
-        "(see docs/WHAT-YOU-CAN-DO.md); this route used to return a placeholder gradient and no longer pretends to.";
+        "This server has no image model. Set STINGRAY_IMAGE_MODEL to a checkpoint and start it again, or draw pictures with the command line: `stingray image` " +
+        "(see docs/WHAT-YOU-CAN-DO.md).";
 
     public sealed class ImageGenerationRequest
     {

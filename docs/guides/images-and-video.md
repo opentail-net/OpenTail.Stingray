@@ -106,8 +106,9 @@ To integrate text-to-image generation directly into a .NET application, see the 
 
 ## Over HTTP
 
-Set `STINGRAY_IMAGE_MODEL` to a checkpoint (FLUX.2 Klein 4B, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1) and the server draws pictures with
-`POST /v1/images/generations`. `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way) or FLUX.2 Klein 4B (the prompt is an instruction, such as "make it night"; `strength` has no effect). It does not take a `mask` and says so. Without that setting both routes
+Set `STINGRAY_IMAGE_MODEL` to a checkpoint (Krea-2, FLUX.2 Klein 4B or 9B, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow Turbo, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1)
+and the server draws pictures with `POST /v1/images/generations`. The other files a model needs are looked for beside it, and for Krea-2, FLUX.3 Klein, Qwen-Image 2.1 and Mage-Flow also in the folders next to its own; a missing one is named in the answer.
+`POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way), FLUX.2 Klein or Qwen-Image 2.1 (the prompt is an instruction, such as "make it night"; `strength` has no effect). It does not take a `mask` and says so. Without that setting both routes
 answer `501`. The picture always has the `size` you ask for (1024x1024 if you say nothing); SDXL-Turbo
 and the Lightning models draw one of about that size in two passes, starting at half of it. With an SDXL checkpoint the first route also takes `"second_pass": 2`, which doubles `size` (up to a side of 1536),
 `"second_pass": 1` for one pass, and `"second_pass_strength"`. In the chat, a picture up to 512x512 comes out at twice that size, as on the command line.

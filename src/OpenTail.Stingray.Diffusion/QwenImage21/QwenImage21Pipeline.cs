@@ -34,6 +34,22 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
 
     public bool IsTurbo { get; }
 
+    /// <summary>A Qwen-Image 2.1 transformer is told by its tensor names: the older Qwen-Image files carry similar file names.</summary>
+    public static bool IsQwenImage21File(string path)
+    {
+        if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+        try
+        {
+            using var weights = GgufWeightLoader.Open(path);
+            return weights.Contains("txt_in.text_norm.weight") && weights.Contains("modulation.1.weight")
+                && weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight");
+        }
+        catch { return false; }
+    }
+
+    /// <summary>The prompt reader and the picture decoder this model needs, found beside it. A null path is missing.</summary>
+    public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader8B, "qwen_image_2.1_vae_bf16.safetensors");
+
     /// <summary>Whether a file is Turbo, which only its name tells: the tensors are named and shaped alike.</summary>
     public static bool IsTurboFile(string path) => Path.GetFileName(path).Contains("turbo", StringComparison.OrdinalIgnoreCase);
 

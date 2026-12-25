@@ -27,6 +27,7 @@ Related: [krea-2](krea-2.md), [z-image-turbo](z-image-turbo.md), [diffusion-pipe
   picture's latent, whose tokens take the places of those states. They see all of their own picture and what is before it, are modulated with time zero like the words, and so are computed once too.
 * A given picture takes as many rotary positions as its longer side has tokens; the words after it go on from there.
 * The noise of an edit is drawn from the seed and the given picture together. With the seed alone, a picture made by this model would start from the noise it was drawn from.
+  Until 2026-12-25 that made the noise of about half of all edits random, so the same edit with the same seed did not come out the same twice.
 * The decoder is its own (64 channels, 16 pixels per latent). It also gives a transparency channel, which is laid over white.
 * Turbo and the full model have the same 265 tensors with the same shapes, and the files do not say which they are. **A file with "turbo" in its name is drawn as Turbo, any other as the full model**, so keep the name when you move a file.
 * The full model's noise levels are evenly spaced from 1 to 1/steps, shifted by the size of the picture and stretched to end at 0.02. They match diffusers' scheduler to 2e-6.
@@ -53,8 +54,10 @@ stingray image -m models/qwen-image-2.1-turbo-Q5_K_M.gguf \
   --backend vulkan -p "a red fox in snow" -W 512 -H 512 --seed 1 -o out.png
 ```
 
+The text encoder and the VAE may be left out when they lie beside the model, one folder up or in a folder next to the model's.
+
 To change a picture, add `-i photo.jpg` (a JPEG or PNG) and say in the prompt what to change. The result has the picture's size, or the nearest that fits. The mmproj file is found beside the text encoder, or named with `--qwen-eye`.
 
-Width and height must divide by 32. `QwenImage21Pipeline.Generate` takes several given pictures of the result's size, the command line one. Not built: transparent pictures, and the chat server.
+Width and height must divide by 32. `QwenImage21Pipeline.Generate` takes several given pictures of the result's size, the command line and the [server](../guides/images-and-video.md#over-http) one. Not built: transparent pictures.
 
 Parity hooks: the `STINGRAY_QWENIMAGE21_*` variables in [env-var-inventory.md](../reference/env-var-inventory.md).

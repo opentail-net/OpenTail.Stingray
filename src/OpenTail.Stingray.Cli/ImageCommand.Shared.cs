@@ -12,34 +12,18 @@ public sealed partial class ImageCommand
         return 1;
     }
 
-    /// <summary>A file in the model's folder, else in the folder above, else null.</summary>
-    private static string? BesideModel(string modelPath, string fileName)
-    {
-        var folder = Path.GetDirectoryName(Path.GetFullPath(modelPath));
-        foreach (var directory in new[] { folder, Path.GetDirectoryName(folder) })
-            if (directory is not null && Path.Combine(directory, fileName) is var path && File.Exists(path))
-                return path;
-        // Then the other folders beside the model's own, by name: a text encoder often sits in another model's folder.
-        var parent = Path.GetDirectoryName(folder);
-        if (folder is not null && parent is not null)
-            foreach (var sibling in Directory.GetDirectories(parent).OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase))
-                if (File.Exists(Path.Combine(sibling, fileName)))
-                    return Path.Combine(sibling, fileName);
-        return null;
-    }
-
     /// <summary>The prompt reader and the picture decoder: as asked, else beside the model. False, with an error printed, when one is missing.</summary>
-    private static bool FindReaderAndDecoder(string? askedEncoder, string? askedVae, string modelPath, string encoderName, string vaeName, out string encoder, out string vae)
+    private static bool FindReaderAndDecoder(string? askedEncoder, string? askedVae, (string Needed, string? Path)[] parts, out string encoder, out string vae)
     {
-        encoder = askedEncoder ?? BesideModel(modelPath, encoderName) ?? "";
-        vae = askedVae ?? BesideModel(modelPath, vaeName) ?? "";
-        return RequireFile(encoder, "--qwen-encoder", encoderName) && RequireFile(vae, "--vae", vaeName);
+        encoder = askedEncoder ?? parts[0].Path ?? "";
+        vae = askedVae ?? parts[1].Path ?? "";
+        return RequireFile(encoder, "--qwen-encoder", parts[0].Needed) && RequireFile(vae, "--vae", parts[1].Needed);
     }
 
     /// <summary>The prompt reader's eye: as asked, else the mmproj file in its folder. False, with an error printed, when there is none.</summary>
     private static bool FindEye(Settings s, string encoderPath, string eyeName, out string? eye)
     {
-        eye = s.QwenEyePath ?? Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(encoderPath))!, "mmproj*.gguf").Order(StringComparer.Ordinal).FirstOrDefault();
+        eye = s.QwenEyePath ?? ModelFiles.EyeOf(encoderPath);
         return RequireFile(eye, "--qwen-eye", eyeName);
     }
 

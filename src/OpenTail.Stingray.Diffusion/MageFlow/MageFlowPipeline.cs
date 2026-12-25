@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using OpenTail.Stingray.Diffusion.QwenImage;
 using OpenTail.Stingray.Diffusion.QwenImage21;
 
@@ -8,7 +9,7 @@ namespace OpenTail.Stingray.Diffusion.MageFlow;
 /// for each 16x16 pixels, in four Euler steps without guidance. The three models are loaded one after another, so the prompt reader is gone before the transformer is read.
 /// </summary>
 /// <remarks>References: ComfyUI ldm/mage_flow and text_encoders/mage_flow.py, and stable-diffusion.cpp mage_flow.hpp.</remarks>
-public sealed class MageFlowPipeline : IDiffusionPipeline
+public sealed partial class MageFlowPipeline : IDiffusionPipeline
 {
     public const int DefaultSteps = 4;
 
@@ -18,6 +19,15 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
 
     private MageFlowPipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, string? eyePath) =>
         (_transformerPath, _encoderPath, _vaePath, _device, _eyePath) = (transformerPath, encoderPath, vaePath, device, eyePath);
+
+    /// <summary>Mage-Flow by its file name, with "mage" as a word of its own ("image" holds it too); its tensors are named like the first Qwen-Image's.</summary>
+    public static bool IsMageFlowFile(string path) => FileName().IsMatch(Path.GetFileName(path));
+
+    [GeneratedRegex("(?<![a-z])mage[-_ ]?flow", RegexOptions.IgnoreCase)]
+    private static partial Regex FileName();
+
+    /// <summary>The prompt reader and the picture decoder this model needs, found beside it. A null path is missing.</summary>
+    public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader4B, "mage_flow_vae_bf16.safetensors");
 
     /// <summary>Whether a file is Edit Turbo, which its name tells: the tensors are named and shaped alike.</summary>
     public static bool IsEditFile(string path) => Path.GetFileName(path).Contains("edit", StringComparison.OrdinalIgnoreCase);

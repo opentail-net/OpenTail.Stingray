@@ -259,7 +259,8 @@ worth a look, and which one is quick. A model is only proposed for retirement if
 | Counting and placing things | bottles, apples | open | open |
 
 - [ ] B1. Fill the table from the pictures there are. The Qwen prompts (menu, bottles, hands) go to the other models only where a row would otherwise be empty.
-- [ ] B1a. Krea-2 Turbo in the chat server: today only the command line has it (no use of `Krea2Pipeline` outside the CLI, checked 2026-12-23).
+- [x] B1a. Krea-2 in the chat server, and with it FLUX.3 Klein, Mage-Flow Turbo and Qwen-Image 2.1, which also edits there (2026-12-25). Drawn through `POST /v1/images/generations` and `/edits` beside a small chat model,
+  integrated GPU, 256x256: all five pictures the same as `stingray image`'s, byte for byte. A `flux-3-…` file was taken for a FLUX.1 before. Mage-Flow Edit Turbo is refused there: it is not admitted. Not tried: these four beside Qwen4, and on the processor.
 - [ ] B2. The table, once the owner agrees, on the [samples page](../../diffusion-samples/README.md) with one picture for each row.
 
 ## Watercolour by every approved model
@@ -530,7 +531,7 @@ What counts, written down before the first picture: **the era** (flat painted co
   - [x] E1d. The noise by the picture and the seed; `-i` and `--qwen-eye` in `stingray image`. Against stable-diffusion.cpp on a 256x256 edit: cosine 0.9994 to 0.9999. Three edits beside Klein 4B and the times: [comparison](../../diffusion-samples/README.md#changing-a-picture-with-words).
   - [x] E1f. Photos (JPG) are read, for `-i`, `--image` and the server: `JpegDecoder`, baseline and progressive, turned upright by the EXIF orientation, without a new package. 109 pictures
     (22 made for the variants, 87 of ours) are byte-identical to libjpeg-turbo 3.1.4.1, at about 40 megapixels a second. CMYK is refused by name. Real runs: a photo stored on its side, through Klein and Qwen3-VL.
-  - [ ] E1e. Open: several given pictures on the command line. The chat server has no Qwen-Image 2.1 at all. An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
+  - [ ] E1e. Open: several given pictures on the command line. The chat server has Qwen-Image 2.1 since 2026-12-25, with one given picture (B1a). An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |

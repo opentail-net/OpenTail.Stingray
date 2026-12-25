@@ -1,0 +1,89 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace OpenTail.Stingray.Tests.Server.Fast;
+
+/// <summary>Krea-2, FLUX.3 Klein, Mage-Flow Turbo and Qwen-Image 2.1 in the server: told by their files, with the reader and decoder found beside them.</summary>
+public sealed class ServerImageNewerModelsTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("stingray-newer-models-").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private string Write(byte[] bytes, params string[] parts)
+    {
+        string path = Path.Combine([_dir, .. parts]);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    private string Write(int bytes, params string[] parts) => Write(new byte[bytes], parts);
+
+    /// <summary>A GGUF of three one-value tensors, named as only Qwen-Image 2.1 names them.</summary>
+    private static byte[] QwenImage21File()
+    {
+        using var file = new MemoryStream();
+        void Number(ulong value, int bytes)
+        {
+            Span<byte> all = stackalloc byte[8];
+            BinaryPrimitives.WriteUInt64LittleEndian(all, value);
+            file.Write(all[..bytes]);
+        }
+        string[] names = ["txt_in.text_norm.weight", "modulation.1.weight", "transformer_blocks.0.img_mlp.gate_up.weight"];
+        Number(0x46554747, 4); Number(3, 4); Number((ulong)names.Length, 8); Number(0, 8);
+        for (int i = 0; i < names.Length; i++)
+        {
+            Number((ulong)names[i].Length, 8); file.Write(Encoding.UTF8.GetBytes(names[i]));
+            Number(1, 4); Number(1, 8); Number(0, 4); Number((ulong)i * 32, 8);   // one dimension of one, 32-bit, 32 bytes apart
+        }
+        file.Write(new byte[(32 - file.Length % 32) % 32 + names.Length * 32]);
+        return file.ToArray();
+    }
+
+    [Theory]
+    [InlineData("krea-2-turbo-Q4_K_M.gguf", "Krea-2", "qwen_image_vae.safetensors")]
+    [InlineData("flux-3-image-klein-Q4_K_M.gguf", "FLUX.3 Klein", "flux2-vae.safetensors")]        // was taken for a FLUX.1
+    [InlineData("mage_flow_turbo_bf16.safetensors", "Mage-Flow Turbo", "mage_flow_vae_bf16.safetensors")]
+    public void ItsReaderAndDecoder_AreFoundBesideIt_OrInAnotherModelsFolder(string file, string family, string decoder)
+    {
+        string model = Write(100, "a-model", file);
+        using var generator = new ServerImageGenerator(model);
+        Assert.Equal(family, generator.FamilyName);
+        string why = generator.Unsupported()!;
+        Assert.Contains("Qwen3-VL-4B-Instruct-Q4_K_M.gguf", why);
+        Assert.Contains(decoder, why);
+
+        Write(10, "z-other", "Qwen3-VL-4B-Instruct-Q8_0.gguf");
+        Write(4, "z-other", "Qwen3-VL-4B-Instruct.mmproj-F16.gguf");   // an eye, not a reader
+        Write(5, decoder);
+        Assert.Null(generator.Unsupported());
+        Assert.Equal(115L, ServerImageGenerator.FootprintBytes(model));
+    }
+
+    [Fact]
+    public async Task QwenImage21_EditsPictures_OnceItsReadersEyeIsThere()
+    {
+        string model = Write(QwenImage21File(), "qwen", "qwen-image-2.1-turbo-Q5_K_M.gguf");
+        Write(10, "reader", "Qwen3VL-8B-Instruct-Q8_0.gguf");
+        Write(5, "qwen", "qwen_image_2.1_vae_bf16.safetensors");
+        using var generator = new ServerImageGenerator(model) { LoadOverride = () => new MemoryStream(), DrawOverride = (file, _) => File.WriteAllBytes(file, [7]) };
+        Assert.Equal("Qwen-Image 2.1", generator.FamilyName);
+        Assert.Null(generator.Unsupported());
+
+        Task<byte[]> Edit() => generator.EditAsync("make it green", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None);
+        Assert.Contains("mmproj", (await Assert.ThrowsAsync<NotSupportedException>(Edit)).Message);
+        Write(1, "reader", "mmproj-Qwen3VL-8B-Instruct-F16.gguf");
+        Assert.Equal([7], await Edit());
+    }
+
+    [Theory]
+    [InlineData("mage_flow_edit_turbo_bf16.safetensors")]   // not admitted
+    [InlineData("qwen-image-2512-Q3_K_S.gguf")]             // the first Qwen-Image: other tensors
+    public void OthersAreRefused(string file)
+    {
+        using var generator = new ServerImageGenerator(Write(1, file));
+        Assert.Null(generator.FamilyName);
+        Assert.Contains("Qwen-Image 2.1", generator.Unsupported());
+    }
+}

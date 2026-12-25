@@ -42,6 +42,16 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         IsRaw = IsRawFile(transformerPath);
     }
 
+    /// <summary>Krea-2 by its file name. FLUX.1 Krea dev (<c>flux1-krea-dev</c>) is a FLUX.1.</summary>
+    public static bool IsKrea2File(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name.Contains("krea", StringComparison.OrdinalIgnoreCase) && !name.Contains("flux", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The prompt reader and the picture decoder this model needs, found beside it. A null path is missing.</summary>
+    public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader4B, "qwen_image_vae.safetensors");
+
     /// <summary>
     /// Whether a file is Raw, by its file name alone: the folder is not read, as a Raw file may sit in a folder called krea-2-turbo.
     /// The words are the runs of letters, so "straw" or "database" do not count, while "krea2raw" does. A word containing "turbo" means Turbo.
