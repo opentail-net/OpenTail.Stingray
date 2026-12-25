@@ -30,6 +30,9 @@ public static class ModelFiles
     internal static (string Needed, string? Path)[] ReaderAndDecoder(string modelPath, string[] reader, string decoder) =>
         [(reader[0], Beside(modelPath, reader)), (decoder, Beside(modelPath, decoder))];
 
+    /// <summary>The first <paramref name="name"/> (it may hold a <c>*</c>) in a folder that lies beside the model file, or null.</summary>
+    internal static string? InFolder(string modelPath, string folder, string name) => FirstIn(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(modelPath))!, folder), name);
+
     /// <summary>The eye of a prompt reader: the mmproj file in its folder, or null.</summary>
     public static string? EyeOf(string readerPath) => FirstIn(Path.GetDirectoryName(Path.GetFullPath(readerPath))!, "mmproj*.gguf");
 

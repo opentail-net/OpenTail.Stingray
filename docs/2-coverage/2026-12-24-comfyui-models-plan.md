@@ -9,7 +9,22 @@ Nothing below is built yet unless its box is ticked.
 
 - **Admitted:** SeedVR2 ("good", the recommended enlarger), MOSS-Image ("impressive", for photos) and Ideogram 4.6 with the 2-step add-on ("great for" the examples shown: signs, menus, posters).
 - **Not admitted yet:** YuE2 and ACE-Music. The songs are "amazing" and the instruments "superb", but the voice is "not crystal clear". What causes it is being looked for (V1 below).
-- [ ] The server does not draw with MOSS-Image and Ideogram or enlarge with SeedVR2 yet.
+- [x] V1. **Why is the singing not crystal clear?** (2026-12-25; YuE2, 30 seconds each unless noted, 32 steps.) "Clarity" is the level of 2 to 5 kHz against the whole sound.
+
+  | Song | Clarity | Words, by Whisper medium |
+  |---|---|---|
+  | The makers' example "tonight-awake", their own recording, first 50 s | -10.4 dB | not tried (Mandarin) |
+  | The same style, lyrics and seed on our engine, 50 s | -11.0 dB | not tried |
+  | Harbour song, "warm acoustic folk song, female voice, fingerpicked guitar, gentle" (Y6, 2 minutes) | -23.5 dB | nearly all right |
+  | Harbour, "acoustic pop, crystal clear bright female lead vocal, close-up, crisp diction ...", seed 7 | -20.0 dB | "girls" for "gulls" |
+  | The same, seed 12300 | about -20 dB | "girls" for "gulls", "roll", "type", "time" |
+  | **Harbour, "City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, bright female lead vocal"**, seed 7 | **-11.4 dB** | every word it wrote right |
+  | ACE-Music, the "crystal clear" prompt, seed 7 | -24.4 dB | nothing understood |
+
+  - So it is not our engine: with the makers' prompt we are as clear as they are, our sampling values and steps are the ones in their `yue2_generation_config.json`, and the converter in our file has the numbers of the one they recommend (`YuE2-Vae`; compared on eight tensors, the older `YuE2-Vae-legacy` differs).
+  - It is the style: a quiet acoustic song stays mellow, guitar and voice alike, whatever the prompt says about the voice; a full band comes out crisp. One full-band song so far.
+- [x] The server draws with MOSS-Image and Ideogram (2026-12-25), with the add-on for fewer steps when it lies beside the model. One picture each, 256x256, integrated GPU, beside a small chat model: the same as `stingray image`'s, byte for byte; 31 and 20 s with loading.
+- SeedVR2 stays with the command line: OpenAI's routes have none for enlarging.
 - [ ] The three have no times on the processor.
 
 ## Recommendation on admission (2026-12-25, before the decision above)

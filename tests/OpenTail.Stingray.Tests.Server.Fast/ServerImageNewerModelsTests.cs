@@ -3,7 +3,7 @@ using System.Text;
 
 namespace OpenTail.Stingray.Tests.Server.Fast;
 
-/// <summary>Krea-2, FLUX.3 Klein, Mage-Flow, MiniMax-H3-Image and Qwen-Image 2.1 in the server: told by their files, with the reader and decoder found beside them.</summary>
+/// <summary>Krea-2, FLUX.3 Klein, Mage-Flow, MiniMax-H3-Image, MOSS-Image, Ideogram 4.6 and Qwen-Image 2.1 in the server: told by their files, with the reader and decoder found beside them.</summary>
 public sealed class ServerImageNewerModelsTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("stingray-newer-models-").FullName;
@@ -95,6 +95,28 @@ public sealed class ServerImageNewerModelsTests : IDisposable
         Assert.Contains("MiniMax-H3-Image needs the mmproj", (await Assert.ThrowsAsync<NotSupportedException>(Edit)).Message);
         Write(1, "reader", "mmproj-Qwen3VL-4B-Instruct-F16.gguf");
         Assert.Equal([7], await Edit());
+    }
+
+    [Theory]
+    [InlineData("MOSS-Image-SFT-Q4_K_M.gguf", "MOSS-Image", "Qwen3.5-9B-Q4_K_M.gguf", "8-steps", "lora.safetensors")]
+    [InlineData("ideogram_4.6-Q4_K_M.gguf", "Ideogram 4.6", "Qwen3VL-8B-Instruct-Q8_0.gguf", "2-steps", "dmd2-2steps-lora.safetensors")]
+    public async Task ItsAddOnForFewerSteps_IsOptional_AndFoundBesideIt(string file, string family, string reader, string folder, string addOn)
+    {
+        string model = Write(100, "a-model", file);
+        Write(5, "flux2-vae.safetensors");
+        using var generator = new ServerImageGenerator(model) { LoadOverride = () => new MemoryStream(), DrawOverride = (drawn, _) => File.WriteAllBytes(drawn, [7]) };
+        Assert.Equal(family, generator.FamilyName);
+        string why = generator.Unsupported()!;
+        Assert.Contains(reader, why);
+        Assert.DoesNotContain(folder, why);
+
+        Write(10, "reader", reader);
+        Assert.Null(generator.Unsupported());
+        Assert.Equal(115L, ServerImageGenerator.FootprintBytes(model));
+        Write(3, "a-model", folder, addOn);
+        Assert.Equal(118L, ServerImageGenerator.FootprintBytes(model));
+        Assert.Equal([7], Assert.Single(await generator.GenerateAsync("a cat", null, 256, 256, 1, 1, -1, -1f, CancellationToken.None)));
+        await Assert.ThrowsAsync<NotSupportedException>(() => generator.EditAsync("make it green", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None));
     }
 
     [Fact]

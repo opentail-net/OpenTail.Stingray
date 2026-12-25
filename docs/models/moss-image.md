@@ -29,7 +29,7 @@ stingray image -m models/moss-image/MOSS-Image-SFT-Q4_K_M.gguf --turbo models/mo
 ```
 
 The prompt reader and the converter are looked for in the model's folder, then in the folder above, then in the folders beside the model's own.
-Files and links: [Download diffusion models](../guides/download-diffusion-models.md#moss-image). With the command line only so far, not with the server. It draws from words; changing a picture is not built.
+Files and links: [Download diffusion models](../guides/download-diffusion-models.md#moss-image). The [server](../guides/images-and-video.md#over-http) runs it too, with the add-on when it lies in `8-steps/` beside the model. It draws from words; changing a picture is not built.
 
 ## What it is good and bad at
 

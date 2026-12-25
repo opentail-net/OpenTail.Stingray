@@ -37,6 +37,9 @@ public sealed partial class MossImagePipeline : IDiffusionPipeline
     /// <summary>The prompt reader and the picture decoder this model needs, found beside it. A null path is missing.</summary>
     public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ["Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B*.gguf"], "flux2-vae.safetensors");
 
+    /// <summary>The add-on for 8 steps where the download guide puts it, or null.</summary>
+    public static string? TurboBeside(string modelPath) => ModelFiles.InFolder(modelPath, "8-steps", "lora.safetensors");
+
     /// <param name="readerPath">Qwen3.5 9B.</param>
     /// <param name="vaePath">FLUX.2's decoder.</param>
     /// <param name="loras">Add-ons for the transformer.</param>

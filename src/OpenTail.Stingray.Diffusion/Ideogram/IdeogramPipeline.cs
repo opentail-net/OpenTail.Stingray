@@ -39,6 +39,9 @@ public sealed partial class IdeogramPipeline : IDiffusionPipeline
     /// <summary>The prompt reader and the converter this model needs, found beside it. A null path is missing.</summary>
     public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader8B, "flux2-vae.safetensors");
 
+    /// <summary>The add-on for 2 steps, else the one for 3, where the download guide puts them, or null.</summary>
+    public static string? TurboBeside(string modelPath) => ModelFiles.InFolder(modelPath, "2-steps", "*2steps*.safetensors") ?? ModelFiles.InFolder(modelPath, "3-steps", "*3steps*.safetensors");
+
     /// <param name="readerPath">Qwen3-VL 8B.</param>
     /// <param name="vaePath">FLUX.2's converter.</param>
     /// <param name="loras">Add-ons for the transformer.</param>

@@ -29,7 +29,7 @@ stingray image -m models/ideogram-4.6/ideogram_4.6-Q4_K_M.gguf --turbo models/id
 ```
 
 The prompt reader and the converter are looked for in the model's folder, then in the folder above, then in the folders beside the model's own.
-Files and links: [Download diffusion models](../guides/download-diffusion-models.md#ideogram-46). With the command line only so far, not with the server.
+Files and links: [Download diffusion models](../guides/download-diffusion-models.md#ideogram-46). The [server](../guides/images-and-video.md#over-http) draws with it too, with the add-on when it lies in `2-steps/` or `3-steps/` beside the model; it does not change pictures there.
 
 ## What it is good and bad at
 

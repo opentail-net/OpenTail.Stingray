@@ -3,9 +3,11 @@ using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.Flux2;
 using OpenTail.Stingray.Diffusion.Flux3Klein;
+using OpenTail.Stingray.Diffusion.Ideogram;
 using OpenTail.Stingray.Diffusion.Krea2;
 using OpenTail.Stingray.Diffusion.MageFlow;
 using OpenTail.Stingray.Diffusion.MiniMaxH3Image;
+using OpenTail.Stingray.Diffusion.MossImage;
 using OpenTail.Stingray.Diffusion.QwenImage21;
 using OpenTail.Stingray.Diffusion.SD3;
 using OpenTail.Stingray.Diffusion.SDXL;
@@ -41,11 +43,13 @@ namespace OpenTail.Stingray.Server;
 /// <item><b>Mage-Flow Edit Turbo</b>: as Mage-Flow Turbo, with the reader's <c>mmproj*.gguf</c>. It only changes pictures.</item>
 /// <item><b>MiniMax-H3-Image</b> (GGUF): as Krea-2, and P-H3's connector in <c>p-h3-text-connector/</c> beside it; it also edits pictures when the reader's
 /// <c>mmproj*.gguf</c> lies beside it. 6 steps, no guidance.</item>
+/// <item><b>MOSS-Image</b> (GGUF): as Krea-2, with a Qwen3.5 9B and FLUX.2's VAE. With <c>8-steps/lora.safetensors</c> beside it 8 steps, else 20 with guidance 3.</item>
+/// <item><b>Ideogram 4.6</b> (GGUF): as Krea-2, with a Qwen3-VL 8B and FLUX.2's VAE. With <c>2-steps/*2steps*.safetensors</c> beside it 2 steps, else 12. It only draws here.</item>
 /// </list>
 /// </summary>
 public sealed class ServerImageGenerator : IDisposable
 {
-    private enum Family { None, Sdxl, ZImage, Flux1, Flux2Klein, Sd3, Krea2, Flux3Klein, MageFlow, MageFlowEdit, QwenImage21, H3Image }
+    private enum Family { None, Sdxl, ZImage, Flux1, Flux2Klein, Sd3, Krea2, Flux3Klein, MageFlow, MageFlowEdit, QwenImage21, H3Image, MossImage, Ideogram }
 
     /// <summary>
     /// The most loop iterations the diffusion code runs at once while an image is made: <c>STINGRAY_IMAGE_THREADS</c>, default 2
@@ -64,6 +68,8 @@ public sealed class ServerImageGenerator : IDisposable
     // when an image is actually made, so a server (or test host) without an image model never needs it.
     private IDisposable? _pipeline;
     private IDisposable? _device;
+    /// <summary>The add-on for fewer steps that the pipeline was loaded with, or null.</summary>
+    private string? _turbo;
     private readonly CancellationTokenSource _lifetime = new();
     private int _disposed;
 
@@ -119,7 +125,7 @@ public sealed class ServerImageGenerator : IDisposable
     /// <summary>The checkpoint's family name, or null when none is configured or it is not recognised.</summary>
     public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", Family.Flux2Klein => Flux2Pipeline.IsKlein9B(_modelPath!) ? "FLUX.2 Klein 9B" : "FLUX.2 Klein 4B", Family.Sd3 => "Stable Diffusion 3.5",
         Family.Krea2 => "Krea-2", Family.Flux3Klein => "FLUX.3 Klein", Family.MageFlow => "Mage-Flow Turbo", Family.MageFlowEdit => "Mage-Flow Edit Turbo", Family.QwenImage21 => "Qwen-Image 2.1",
-        Family.H3Image => "MiniMax-H3-Image", _ => null };
+        Family.H3Image => "MiniMax-H3-Image", Family.MossImage => "MOSS-Image", Family.Ideogram => "Ideogram 4.6", _ => null };
 
     /// <summary>Null when the configured checkpoint, and every file it needs beside it, are present; otherwise why not.</summary>
     public string? Unsupported()
@@ -130,7 +136,7 @@ public sealed class ServerImageGenerator : IDisposable
         var family = FamilyOf(_modelPath);
         if (family == Family.None)
             return "The server's image route runs SDXL-family, Stable Diffusion 3.5, Z-Image Turbo, FLUX.1, FLUX.2 Klein (4B and 9B), FLUX.3 Klein, Krea-2, Qwen-Image 2.1, "
-                   + "MiniMax-H3-Image and Mage-Flow (Turbo and Edit Turbo) checkpoints (FLUX.2 dev, the first Qwen-Image and video models run with `stingray image`).";
+                   + "MiniMax-H3-Image, MOSS-Image, Ideogram 4.6 and Mage-Flow (Turbo and Edit Turbo) checkpoints (FLUX.2 dev, the first Qwen-Image and video models run with `stingray image`).";
         var missing = Components(family, _modelPath).Where(c => c.Path is null).Select(c => c.Needed).ToList();
         return missing.Count == 0 ? null
             : $"The {FamilyName} checkpoint needs these files in its folder{(family >= Family.Krea2 ? " or in one beside it" : "")}: {string.Join(", ", missing)}.";
@@ -211,8 +217,8 @@ public sealed class ServerImageGenerator : IDisposable
                                 GenerateSd3(pipeline, prompt, negativePrompt, width, height, steps > 0 ? steps : distilled ? 4 : 20,
                                     guidance >= 0f ? guidance : distilled ? 1f : 4.5f, imageSeed, file, progress);
                                 break;
-                            case Family.Krea2 or Family.Flux3Klein or Family.MageFlow or Family.QwenImage21 or Family.H3Image:
-                                GenerateOwnDefaults(pipeline, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress);
+                            case Family.Krea2 or Family.Flux3Klein or Family.MageFlow or Family.QwenImage21 or Family.H3Image or Family.MossImage or Family.Ideogram:
+                                GenerateOwnDefaults(pipeline, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress, turbo: _turbo);
                                 break;
                             default:
                                 GenerateFlux(pipeline, prompt, width, height, steps > 0 ? steps : distilled ? 4 : 20,
@@ -238,6 +244,8 @@ public sealed class ServerImageGenerator : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private IDisposable LoadPipeline(Family family, string model, string[] p)
     {
+        _turbo = family is Family.MossImage or Family.Ideogram && p[^1].Length > 0 ? p[^1] : null;
+        LoraFile[] addOns = _turbo is null ? [] : [new(_turbo)];
         var device = OpenDevice(model);
         try
         {
@@ -253,6 +261,8 @@ public sealed class ServerImageGenerator : IDisposable
                 Family.MageFlowEdit => MageFlowPipeline.Load(model, p[0], p[1], device, p[2]),
                 Family.QwenImage21 => QwenImage21Pipeline.Load(model, p[0], p[1], device, p[2].Length > 0 ? p[2] : null),
                 Family.H3Image => H3ImagePipeline.Load(model, p[0], p[2], p[1], device, p[3].Length > 0 ? p[3] : null),
+                Family.MossImage => MossImagePipeline.Load(model, p[0], p[1], device, addOns),
+                Family.Ideogram => IdeogramPipeline.Load(model, p[0], p[1], device, addOns),
                 _ => ImagePipeline.Load(model, p[0], p[1], p[2], p[3], p[4], device),
             };
             _device = device;
@@ -383,7 +393,7 @@ public sealed class ServerImageGenerator : IDisposable
     /// <summary>The pipelines that know their own steps and guidance: a value below zero leaves the choice to them, and one they have no use for is ignored.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateOwnDefaults(IDisposable pipeline, string prompt, string? negativePrompt, int width, int height, int steps, float guidance, int seed, string file,
-        Action<int, int> progress, float[][]? pictures = null)
+        Action<int, int> progress, float[][]? pictures = null, string? turbo = null)
     {
         switch (pipeline)
         {
@@ -391,6 +401,13 @@ public sealed class ServerImageGenerator : IDisposable
             case Flux3KleinPipeline flux: flux.Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt); break;
             case MageFlowPipeline mage: mage.Generate(prompt, width, height, seed, file, progress, steps: steps, pictures: pictures); break;
             case H3ImagePipeline h3: h3.Generate(prompt, width, height, seed, file, progress, steps: steps, pictures: pictures); break;
+            case MossImagePipeline moss when turbo is not null:   // the add-on is made for no guidance
+                moss.Generate(prompt, width, height, seed, file, progress, steps: steps > 0 ? steps : MossImagePipeline.TurboSteps, guidance: 1f);
+                break;
+            case MossImagePipeline moss: moss.Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt); break;
+            case IdeogramPipeline ideogram:
+                ideogram.Generate(prompt, width, height, seed, file, progress, steps: steps > 0 ? steps : turbo is null ? 0 : IdeogramPipeline.TurboSteps(turbo));
+                break;
             default:
                 ((QwenImage21Pipeline)pipeline).Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt,
                     pictures: pictures);
@@ -408,6 +425,8 @@ public sealed class ServerImageGenerator : IDisposable
         if (Krea2Pipeline.IsKrea2File(path)) return Family.Krea2;
         if (MageFlowPipeline.IsMageFlowFile(path)) return MageFlowPipeline.IsEditFile(path) ? Family.MageFlowEdit : Family.MageFlow;
         if (H3ImagePipeline.IsH3ImageFile(path)) return Family.H3Image;
+        if (MossImagePipeline.IsMossImageFile(path)) return Family.MossImage;
+        if (IdeogramPipeline.IsIdeogramFile(path)) return Family.Ideogram;
         if (n.Contains("flux") && !n.Contains("flux2") && !n.Contains("flux.2") && !n.Contains("flux-2")) return Family.Flux1;
         // The undistilled "base" ones need guidance passes the pipeline does not run.
         if (n.Contains("klein") && !n.Contains("base")) return Family.Flux2Klein;
@@ -460,6 +479,8 @@ public sealed class ServerImageGenerator : IDisposable
             Family.MageFlowEdit => WithEye(MageFlowPipeline.Parts(modelPath), missing: null),
             Family.QwenImage21 => WithEye(QwenImage21Pipeline.Parts(modelPath), missing: ""),
             Family.H3Image => WithEye(H3ImagePipeline.AllParts(modelPath), missing: ""),
+            Family.MossImage => [.. MossImagePipeline.Parts(modelPath), ("8-steps/lora.safetensors (optional)", MossImagePipeline.TurboBeside(modelPath) ?? "")],
+            Family.Ideogram => [.. IdeogramPipeline.Parts(modelPath), ("2-steps/*2steps*.safetensors (optional)", IdeogramPipeline.TurboBeside(modelPath) ?? "")],
             Family.Sd3 =>
             [
                 ("text_encoder/model.safetensors (CLIP-L)", Sd3Part("text_encoder", "model.fp16.safetensors", "model.safetensors")),
