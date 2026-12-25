@@ -85,7 +85,7 @@ public sealed class Krea2Model : IDisposable
 
         var x = new float[rows * d];
         context.CopyTo(x, 0);
-        Affine("first", Patchify(latent, c, latentHeight, latentWidth), nImg, c * patch * patch, d).CopyTo(x, nText * d);
+        Affine("first", EulerFlowScheduler.PackLatent(latent, c, latentHeight, latentWidth, patch), nImg, c * patch * patch, d).CopyTo(x, nText * d);
 
         float[] time = TimeEmbedding(t);
         var gelu = (float[])time.Clone();
@@ -123,7 +123,7 @@ public sealed class Krea2Model : IDisposable
         TensorPrimitives.Add(final.AsSpan(d, d), time, final.AsSpan(d, d));
         var picture = x.AsSpan(nText * d).ToArray();
         picture = DiffusionOps.ModulateRows(Norm(picture, "last.norm.scale", d), nImg, d, final.AsSpan(d, d), final.AsSpan(0, d));
-        return Unpatchify(Affine("last.linear", picture, nImg, d, c * patch * patch), c, latentHeight, latentWidth);
+        return EulerFlowScheduler.UnpackLatent(Affine("last.linear", picture, nImg, d, c * patch * patch), c, latentHeight, latentWidth, patch);
     }
 
     /// <summary>scale1, shift1, gate1, scale2, shift2, gate2: the shared time modulation plus this block's offset.</summary>
@@ -262,29 +262,6 @@ public sealed class Krea2Model : IDisposable
                 positions[i + 2] = c;
             }
         return positions;
-    }
-
-    /// <summary>[channels, h, w] to tokens [(h/2)(w/2), channels * 4]; inside a token the channel is outermost, then row, then column.</summary>
-    internal static float[] Patchify(float[] latent, int channels, int h, int w)
-    {
-        const int patch = Krea2Params.PatchSize;
-        int width = channels * patch * patch, count = h / patch * (w / patch);
-        var planes = DiffusionOps.PixelUnshuffle(latent, 1, channels, h, w, patch);
-        var tokens = new float[planes.Length];
-        for (int ch = 0; ch < width; ch++)
-            for (int i = 0; i < count; i++) tokens[i * width + ch] = planes[ch * count + i];
-        return tokens;
-    }
-
-    /// <summary>The inverse of <see cref="Patchify"/>; <paramref name="h"/> and <paramref name="w"/> are the latent's sides.</summary>
-    internal static float[] Unpatchify(float[] tokens, int channels, int h, int w)
-    {
-        const int patch = Krea2Params.PatchSize;
-        int width = channels * patch * patch, count = h / patch * (w / patch);
-        var planes = new float[tokens.Length];
-        for (int ch = 0; ch < width; ch++)
-            for (int i = 0; i < count; i++) planes[ch * count + i] = tokens[i * width + ch];
-        return DiffusionOps.PixelShuffle(planes, 1, width, h / patch, w / patch, patch);
     }
 
     private float[] Linear(string layer, float[] x, int n, int inDim, int outDim) => Product(layer, x, default, n, inDim, outDim);

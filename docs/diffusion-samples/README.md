@@ -259,11 +259,13 @@ Memory in this table is the peak in use, with the model file that is read straig
 | Before | Qwen-Image 2.1 Turbo | FLUX.2 Klein 4B |
 |---|---|---|
 | ![Before](compare/edit-before.jpg) | ![Green apple by Qwen-Image 2.1](compare/edit-green-qwen-image-2.1.jpg) | ![Green apple by FLUX.2 Klein](compare/edit-green.jpg) |
-| "Change the red apple to a green apple and keep everything else the same" | Clean; a little smoother than an apple is | A brown patch is left |
+| "Change the red apple to a green apple and keep everything else the same" | Clean, and the apple stays where it was (1) | A brown patch is left |
 | ![Before](compare/fisherman-flux1-schnell.jpg) | ![Blue boat, CLOSED by Qwen-Image 2.1](compare/fisherman-edited-qwen-image-2.1.jpg) | ![Blue boat, CLOSED by FLUX.2 Klein](compare/fisherman-edited.jpg) |
 | "Paint the boat blue and change the sign to CLOSED" | The sign turned blue too | The sign stays wood |
 | ![Before](compare/fisherman-flux1-schnell.jpg) | ![Winter evening by Qwen-Image 2.1](compare/fisherman-winter-qwen-image-2.1.jpg) | ![Winter evening by FLUX.2 Klein](compare/fisherman-winter-flux2-klein.jpg) |
 | "Make it a snowy winter evening with lights on in the boats. Keep the man and his sign the same." | The same harbour, boats and man in evening light; only a little snow | More of a snowstorm, but other boats, and trees where the harbour was |
+
+(1) Drawn again on 2026-12-25: until then the seed did not count for this picture (a fault, now fixed), so the first one could not be repeated. It was as clean.
 
 | One edit, 512x512, with loading, files in memory (2026-12-24) | GPU | CPU | Peak memory, GPU / CPU |
 |---|---|---|---|

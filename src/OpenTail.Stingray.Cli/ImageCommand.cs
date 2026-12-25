@@ -69,8 +69,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         try { deviceIndex = GpuDevice.Resolve(s.Device, out deviceNone); }
         catch (InvalidOperationException ex)
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(ex.Message)}");
-            return 1;
+            return Fail(ex.Message);
         }
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
@@ -83,14 +82,12 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             : (s.SecondPass ?? new Diffusion.SecondPass(2f, s.SecondPassStrength ?? Diffusion.SecondPass.DefaultStrength)).Problem;
         if (problem is not null)
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(problem)}");
-            return 1;
+            return Fail(problem);
         }
 
         if (UnusableOptions(s, modelPath) is { } unusable)
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(unusable)}");
-            return 1;
+            return Fail(unusable);
         }
 
         if (IsFlux3(modelPath))

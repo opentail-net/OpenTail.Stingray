@@ -95,15 +95,6 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         return sigmas;
     }
 
-    /// <summary>
-    /// Classifier-free guidance: the velocity moves <paramref name="guidance"/> times as far from the empty prompt's (<paramref name="away"/>) as the
-    /// prompt's does. Written into <paramref name="velocity"/>.
-    /// </summary>
-    internal static void Guide(float[] velocity, float[] away, float guidance)
-    {
-        for (int i = 0; i < velocity.Length; i++) velocity[i] = away[i] + guidance * (velocity[i] - away[i]);
-    }
-
     /// <param name="steps">0 or less means the model's default: six for Turbo, 52 for Raw.</param>
     /// <param name="guidance">Raw only: above 1, every step also reads <paramref name="negativePrompt"/> (or an empty one) and moves this many times as far
     /// from it as the prompt does, which doubles the time. Negative means Raw's default, 4.5. Turbo takes none and ignores it.</param>
@@ -134,16 +125,13 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
             // The prompt's part of the transformer does not change between steps, so each prompt is projected once.
             var context = model.ProjectText(states[0]);
             var negative = guided ? model.ProjectText(states[1]) : null;
-            status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
-                : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
-            for (int step = 0; step < count; step++)
+            status?.Invoke(DiffusionBackendResolver.Denoising(_device, model.RunsOnDevice));
+            latent = EulerFlowScheduler.FromLevels(sigmas).Denoise(latent, (x, sigma) =>
             {
-                var velocity = model.Forward(latent, h, w, sigmas[step], context);
-                if (negative is not null) Guide(velocity, model.Forward(latent, h, w, sigmas[step], negative), scale);
-                float delta = sigmas[step + 1] - sigmas[step];
-                for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
-                progress?.Invoke(step + 1, count);
-            }
+                var velocity = model.Forward(x, h, w, sigma, context);
+                if (negative is not null) DiffusionOps.Guide(velocity, model.Forward(x, h, w, sigma, negative), scale);
+                return velocity;
+            }, progress);
         }
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_LATENT_PATH", latent);
 

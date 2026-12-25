@@ -45,9 +45,9 @@ public sealed class MageFlowTests
     [Fact]
     public void Sigmas_AreEvenAndShiftedBySix()
     {
-        var levels = MageFlowPipeline.Sigmas();
-        Assert.Equal(5, levels.Length);
-        foreach (var (expected, actual) in new[] { 1f, 18f / 19, 6f / 7, 2f / 3, 0f }.Zip(levels)) Assert.Equal(expected, actual, 6);
+        var levels = MageFlowPipeline.Schedule().Timesteps.ToArray();
+        Assert.Equal(4, levels.Length);
+        foreach (var (expected, actual) in new[] { 1f, 18f / 19, 6f / 7, 2f / 3 }.Zip(levels)) Assert.Equal(expected, actual, 6);
     }
 
     [Theory]

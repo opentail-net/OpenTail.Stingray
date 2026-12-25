@@ -126,17 +126,16 @@ public sealed class Flux3KleinPipeline : IDiffusionPipeline
             // The prompt's part of the transformer does not change between steps, so each prompt is projected once.
             var context = model.ProjectText(texts[0].States);
             var negative = guided ? model.ProjectText(texts[1].States) : null;
-            status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
-                : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
-            for (int step = 0; step < count; step++)
+            status?.Invoke(DiffusionBackendResolver.Denoising(_device, model.RunsOnDevice));
+            int step = 0;
+            latent = EulerFlowScheduler.FromLevels(levels).Denoise(latent, (x, t) =>
             {
-                float t = levels[step], next = levels[step + 1];
-                var velocity = model.Forward(latent, h, w, t, next, context, lastLayer: addOn?.LastLayer(count, step));
-                if (negative is not null) Krea2Pipeline.Guide(velocity, model.Forward(latent, h, w, t, next, negative), scale);
-                float delta = next - t;
-                for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
-                progress?.Invoke(step + 1, count);
-            }
+                var lastLayer = addOn?.LastLayer(count, step);
+                float next = levels[++step];
+                var velocity = model.Forward(x, h, w, t, next, context, lastLayer: lastLayer);
+                if (negative is not null) DiffusionOps.Guide(velocity, model.Forward(x, h, w, t, next, negative), scale);
+                return velocity;
+            }, progress);
         }
         DiffusionParityHooks.DumpToFile("STINGRAY_FLUX3_DUMP_LATENT_PATH", latent);
 

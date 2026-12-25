@@ -99,8 +99,24 @@ Steps
   - **Its eye is good:** Qwen3-VL's verdict, right or wrong, was correct for all 51 pictures (about 12 s each with loading). Twice it said eight candles where there are seven.
   - **Acting on what it sees:** Edit Turbo, told to add a cat, did so in both tries (30 s); told to go from three or four apples to five, it did not. Krea-2 Turbo drew cats and apples right at the first try (99 and 97 s).
   - Not built. If it is taken up: check, then edit or hand over to Krea-2, rather than draw again.
-- [ ] M6. (First edits on the real weights 2026-12-25, fisherman, 512x512, seed 42: blue boat and a sign saying CLOSED; a snowy day; a watercolour. All three as asked, by eye; 38.7, 29.2 and 29.7 s, 8.7 GB. Extras nobody asked for: a fur hood, orange hills. **Missing:** a comparison with the reference, several people, other sizes, the owner's word.) Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
-- [ ] M7. **Owner, 2026-12-25: Turbo is admitted, with the caveat that it is a "quick preview" model** ("Water colour is good"). The reasons are on the [samples page](../diffusion-samples/README.md#mage-flow-turbo-a-quick-preview). Speed pass done, **the pass for duplicate code is still open**. **Speed, 2026-12-24**, friends at 512x512, seed 42, old and new program in turn, downloads running:
+- [ ] M6. Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
+  **Built and tried 2026-12-25; not admitted: the owner has not decided. Missing: a comparison with the reference in numbers.** Seed 42, integrated GPU, with loading, PC in use, one run each, judged by eye:
+
+  | Asked for | Result | Time |
+  |---|---|---|
+  | The red apple green, all else the same | Done; the apple is a little larger and further right. Qwen-Image 2.1 and Klein keep its place | 37.9 s |
+  | The boat blue, the sign CLOSED | Both boats blue, letters right, the plank still wood (Qwen-Image 2.1 painted it blue). One mast stayed red | 34.6 s |
+  | A snowy winter evening, lights in the boats, man and sign the same | All of it; the same boats, as Qwen-Image 2.1 keeps them and Klein does not | 34.9 s |
+  | Red woolly hats for four friends, faces the same | Four hats; the same people, but their expressions changed a little | 33.7 s |
+  | The same at 1024x1024, five friends | Five hats, faces, clothes and fire the same | 123.5 s, 10.6 GB |
+  | Remove the lemon at the back | **Both lemons are gone** | 33.5 s |
+  | On its own pictures: blue boat and CLOSED; a snowy day; a watercolour | As asked, with a fur hood and orange hills that nobody asked for | 38.7, 29.2, 29.7 s |
+  | Add a cat; from four apples to five | The cat twice out of two; the apples not | about 30 s |
+
+  8.6 to 8.7 GB at the peak for 512x512. For comparison (2026-12-24, quiet PC): Klein 4B 63.5 to 67.3 s, Qwen-Image 2.1 Turbo 118.7 s; at 1024x1024 264.5 and 590.3 s.
+  - [x] **An edit did not come out the same twice (found and fixed 2026-12-25).** The seed is mixed with the given picture, and for about half of all pictures that gave a number below 0, which means a random seed. Qwen-Image 2.1's editor
+    had the same fault: the fisherman's edits on the samples page were not touched by it, the green apple was. Test: `AnEditsNoise_IsRandomOnlyWhenAskedFor`.
+- [x] M7. **Owner, 2026-12-25: Turbo is admitted, with the caveat that it is a "quick preview" model** ("Water colour is good"). The reasons are on the [samples page](../diffusion-samples/README.md#mage-flow-turbo-a-quick-preview). Speed pass done, duplicate code done (below). **Speed, 2026-12-24**, friends at 512x512, seed 42, old and new program in turn, downloads running:
 
   | | Three runs | Middle | Peak memory |
   |---|---|---|---|
@@ -111,6 +127,12 @@ Steps
 
   The attention fix touches every model, so all 17 check pictures were drawn again: 16 match the stored ones (28.7 dB or more). SDXL base (20 steps with guidance) drew another fox, 18.6 dB. The build from
   before the fix still draws the stored one (41 dB), so the fix is the cause: values are rounded elsewhere, and many guided steps make that visible. Both pictures are good; the new one is now stored.
+
+  **Duplicate code, 2026-12-25.** Mage-Flow, Krea-2, FLUX.3 Klein and Qwen-Image 2.1 now share the loop over the steps (`EulerFlowScheduler.FromLevels`, which also counts and times their steps for telemetry; before, these four were
+  missing there), the guidance formula, the turning of rows into planes, and the whole frame of their commands: finding the reader, converter and eye, the notes, the heading, loading, one error line (`ImageCommand.Shared.cs`). Krea-2's own
+  packing of the latent was the shared one written again. Left as they are: opening the prompt reader (four lines in three places; a class for it would be longer) and Mage-Flow's converter, which shares nothing more with the others.
+  Old and new program, same prompt and seed, 256x256: the pictures of Mage-Flow, Krea-2 Turbo and Raw, FLUX.3 quick, slow and with the add-on, and Qwen-Image 2.1 are the same byte for byte.
+  New for users: Qwen-Image 2.1 finds its reader and converter beside the model, as the other three did.
 
 ## 2. MiniMax-H3-Image
 

@@ -307,6 +307,18 @@ public sealed class QwenImage21FastTests
     }
 
     [Fact]
+    public void AnEditsNoise_IsRandomOnlyWhenAskedFor()
+    {
+        // The noise is random below 0. Until 2026-12-25 about half of all pictures turned a given seed into such a number, so their edits never came out the same twice.
+        for (int n = 0; n < 32; n++)
+        {
+            float[] picture = [n / 32f, 0.5f, 1f - n / 32f];
+            Assert.InRange(QwenImage21Pipeline.NoiseSeed(42, [picture]), 0, int.MaxValue);
+            Assert.Equal(-1, QwenImage21Pipeline.NoiseSeed(-1, [picture]));
+        }
+    }
+
+    [Fact]
     public void Template_HoldsAPlaceForEach32Pixels()
     {
         Assert.Equal(QwenImage21TextConditioning.SystemTurn + "<|im_start|>user\n<image1><|vision_start|><|image_pad|><|image_pad|><|vision_end|>"

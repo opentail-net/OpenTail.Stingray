@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.MageFlow;
 
 namespace OpenTail.Stingray.Cli;
@@ -18,50 +17,19 @@ public sealed partial class ImageCommand
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? picture)) return 1;
         bool edits = MageFlowPipeline.IsEditFile(modelPath);
-        if (edits && picture is null)
-        {
-            AnsiConsole.ErrorLine("[red]Error:[/] Mage-Flow Edit Turbo changes a picture: give it one with [yellow]--init-image <path>[/].");
-            return 1;
-        }
-        if (MageFlowPipeline.SizeError(width, height) is { } sizeError)
-        {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(sizeError)}");
-            return 1;
-        }
-        const string encoderName = "Qwen3-VL-4B-Instruct-Q4_K_M.gguf", vaeName = "mage_flow_vae_bf16.safetensors";
-        string? encoder = s.QwenEncoderPath ?? BesideModel(modelPath, encoderName), vae = s.VaePath ?? BesideModel(modelPath, vaeName);
-        if (!RequireFile(encoder, "--qwen-encoder", encoderName) || !RequireFile(vae, "--vae", vaeName))
+        if (edits && picture is null) return Fail("Mage-Flow Edit Turbo changes a picture: give it one with --init-image <path>.");
+        if (MageFlowPipeline.SizeError(width, height) is { } sizeError) return Fail(sizeError);
+        if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, modelPath, "Qwen3-VL-4B-Instruct-Q4_K_M.gguf", "mage_flow_vae_bf16.safetensors", out string encoder, out string vae))
             return 1;
         string? eye = null;
-        if (edits)
-        {
-            eye = s.QwenEyePath ?? EyeBeside(encoder!);
-            if (!RequireFile(eye, "--qwen-eye", "mmproj-Qwen3VL-4B-Instruct-F16.gguf")) return 1;
-        }
+        if (edits && !FindEye(s, encoder, "mmproj-Qwen3VL-4B-Instruct-F16.gguf", out eye)) return 1;
+
         int steps = s.Steps > 0 ? s.Steps : MageFlowPipeline.DefaultSteps;
-        if (s.CfgScale > 1 || !string.IsNullOrWhiteSpace(s.NegativePrompt))
-            AnsiConsole.MarkupLine("[yellow]Note:[/] Turbo runs without guidance; --cfg-scale and --negative-prompt are not used.");
-
-        AnsiConsole.MarkupLine($"[bold]Mage-Flow {(edits ? "Edit " : "")}Turbo (12-layer DiT + Qwen3-VL 4B)[/]");
-        AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}  steps={steps}  seed={s.Seed}");
-        if (picture is not null) AnsiConsole.MarkupLine($"[dim]Changes:[/]  {Markup.Escape(s.InitImagePath!)}");
-        AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
-        AnsiConsole.WriteLine();
-
-        try
-        {
-            var sw = Stopwatch.StartNew();
-            using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
-            using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
-            using var pipeline = MageFlowPipeline.Load(modelPath, encoder!, vae!, gpu, eye);
-            return Draw(s, sw, output, (progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output,
+        NoteUnusedGuidance(s, guidance: null);
+        PrintHeader(s, $"Mage-Flow {(edits ? "Edit " : "")}Turbo (12-layer DiT + Qwen3-VL 4B)", modelPath, $"{width}×{height}  steps={steps}", output,
+            picture is null ? null : s.InitImagePath);
+        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => MageFlowPipeline.Load(modelPath, encoder, vae, gpu, eye),
+            (pipeline, upscaler, progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output,
                 progress, upscaler, s.UpscaleBlend, status, steps, picture is null ? null : [picture]));
-        }
-        catch (Exception ex)
-        {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(ex.Message)}");
-            return 1;
-        }
     }
 }

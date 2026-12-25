@@ -32,13 +32,15 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     private readonly string? _eyePath;
     private readonly IComputeBackend? _device;
 
-    /// <summary>Whether the file is Turbo, which only its name tells: the tensors are named and shaped alike.</summary>
     public bool IsTurbo { get; }
+
+    /// <summary>Whether a file is Turbo, which only its name tells: the tensors are named and shaped alike.</summary>
+    public static bool IsTurboFile(string path) => Path.GetFileName(path).Contains("turbo", StringComparison.OrdinalIgnoreCase);
 
     private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, string? eyePath)
     {
         (_transformerPath, _encoderPath, _vaePath, _device, _eyePath) = (transformerPath, encoderPath, vaePath, device, eyePath);
-        IsTurbo = Path.GetFileName(transformerPath).Contains("turbo", StringComparison.OrdinalIgnoreCase);
+        IsTurbo = IsTurboFile(transformerPath);
     }
 
     /// <param name="eyePath">The prompt encoder's mmproj file, only read to change given pictures.</param>
@@ -51,15 +53,16 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
 
     /// <summary>
     /// The seed of an edit's noise. A picture drawn by this model and changed with the same seed (the usual one, as a rule) would otherwise
-    /// start from the very noise it was drawn from, which draws it again; so the given pictures count too.
+    /// start from the very noise it was drawn from, which draws it again; so the given pictures count too. Below 0 means a random seed and stays so;
+    /// any other gives one that is not below 0, or the edit would not come out the same twice.
     /// </summary>
     internal static int NoiseSeed(int seed, IReadOnlyList<float[]> pictures)
     {
-        if (pictures.Count == 0) return seed;
+        if (pictures.Count == 0 || seed < 0) return seed;
         uint hash = 2166136261; // FNV-1a over the pictures' bytes
         foreach (var picture in pictures)
             foreach (float value in picture) hash = (hash ^ (byte)(Math.Clamp(value, 0f, 1f) * 255f + 0.5f)) * 16777619;
-        return seed ^ (int)hash;
+        return (seed ^ (int)hash) & int.MaxValue;
     }
 
     /// <summary>Why a picture size is refused, or null. The reference needs multiples of 32.</summary>
@@ -111,20 +114,13 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
                 model.ReadPrompt(state.Embeds, [.. given.Select((latent, i) => new QwenImage21Picture(state.PictureStarts[i], latent, h, w))]);
             var read = Read(states[0]);
             var negative = guided ? Read(states[1]) : null;
-            status?.Invoke(model.RunsOnDevice ? $"Denoising on {_device!.Name}"
-                : _device is null ? "Denoising" : $"Denoising on the processor, as the transformer does not fit on {_device.Name}");
-            for (int step = 0; step < sigmas.Length - 1; step++)
+            status?.Invoke(DiffusionBackendResolver.Denoising(_device, model.RunsOnDevice));
+            latent = EulerFlowScheduler.FromLevels(sigmas).Denoise(latent, (x, sigma) =>
             {
-                var velocity = model.Forward(latent, h, w, sigmas[step], read);
-                if (negative is not null)
-                {
-                    var away = model.Forward(latent, h, w, sigmas[step], negative);
-                    for (int i = 0; i < velocity.Length; i++) velocity[i] = away[i] + guidance * (velocity[i] - away[i]);
-                }
-                float delta = sigmas[step + 1] - sigmas[step];
-                for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
-                progress?.Invoke(step + 1, sigmas.Length - 1);
-            }
+                var velocity = model.Forward(x, h, w, sigma, read);
+                if (negative is not null) DiffusionOps.Guide(velocity, model.Forward(x, h, w, sigma, negative), guidance);
+                return velocity;
+            }, progress);
         }
         DiffusionParityHooks.DumpToFile("STINGRAY_QWENIMAGE21_DUMP_LATENT_PATH", latent);
 

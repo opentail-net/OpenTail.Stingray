@@ -142,8 +142,7 @@ public sealed partial class ImageCommand
         }
         catch (Exception ex)
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(ex.ToString())}");
-            return 1;
+            return Fail(ex.ToString());
         }
 
         return 0;
@@ -267,8 +266,7 @@ public sealed partial class ImageCommand
         }
         catch (Exception ex)
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] {Markup.Escape(ex.Message)}");
-            return 1;
+            return Fail(ex.Message);
         }
         finally
         {

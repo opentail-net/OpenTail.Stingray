@@ -85,11 +85,7 @@ public static class Flux2Vae
     /// <param name="device">Where the decoder runs, or null for the processor.</param>
     public static float[] DecodeTokens(IWeightLoader vae, float[] tokens, int height, int width, IComputeBackend? device)
     {
-        int channels = tokens.Length / (height * width), count = height * width;
-        var planes = new float[tokens.Length];
-        for (int c = 0; c < channels; c++)
-            for (int i = 0; i < count; i++)
-                planes[c * count + i] = tokens[i * channels + c];
+        var planes = DiffusionOps.Transpose(tokens, height * width, tokens.Length / (height * width));
         var (latent, latH, latW) = UnnormalizeAndUnshuffle(planes, height, width, vae.ReadF32("bn.running_mean"), vae.ReadF32("bn.running_var"));
         using var decoder = new VaeDecoder(vae, device, ownsLoader: false);
         return decoder.Decode(latent, latH, latW, scaleOverride: 1f, shiftOverride: 0f);

@@ -155,11 +155,7 @@ public sealed class QwenImage21Model : IDisposable
 
         var scale = Linear("norm_out.linear.weight", Silu(temb), 1, d, d);
         TensorPrimitives.Add(scale, 1f, scale);
-        var projected = Linear("proj_out.weight", NormScale(x, scale), count, d, c);
-        var velocity = new float[c * count];
-        for (int ch = 0; ch < c; ch++)
-            for (int i = 0; i < count; i++) velocity[ch * count + i] = projected[i * c + ch];
-        return velocity;
+        return DiffusionOps.Transpose(Linear("proj_out.weight", NormScale(x, scale), count, d, c), count, c);
     }
 
     /// <summary>

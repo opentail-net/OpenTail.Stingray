@@ -11,6 +11,26 @@ public sealed class EulerFlowSchedulerTests
     }
 
     [Fact]
+    public void FromLevels_StepsThroughTheGivenLevelsDownToZero()
+    {
+        var sched = OpenTail.Stingray.Diffusion.EulerFlowScheduler.FromLevels([1f, 0.75f, 0.25f, 0f]);
+        var seen = new List<float>();
+        float[] result = sched.Denoise([10f], (x, t) => { seen.Add(t); return [t * 4f]; });
+        Assert.Equal([1f, 0.75f, 0.25f], seen);
+        Assert.Equal(10f - 0.25f * 4f - 0.5f * 3f - 0.25f * 1f, result[0]);
+    }
+
+    [Theory]
+    [InlineData(new float[] { 0f })]
+    [InlineData(new float[] { 1f, 0.5f })]
+    public void FromLevels_NeedsAStepAndAZeroAtTheEnd(float[] levels) =>
+        Assert.Throws<ArgumentException>(() => OpenTail.Stingray.Diffusion.EulerFlowScheduler.FromLevels(levels));
+
+    [Fact]
+    public void Transpose_TurnsTokensIntoPlanes() =>
+        Assert.Equal([1f, 3f, 5f, 2f, 4f, 6f], OpenTail.Stingray.Diffusion.DiffusionOps.Transpose([1f, 2f, 3f, 4f, 5f, 6f], rows: 3, cols: 2));
+
+    [Fact]
     public void Denoise_ConstantZeroVelocity_LeavesNoiseUnchanged()
     {
         var sched = OpenTail.Stingray.Diffusion.EulerFlowScheduler.Linear(numSteps: 4);

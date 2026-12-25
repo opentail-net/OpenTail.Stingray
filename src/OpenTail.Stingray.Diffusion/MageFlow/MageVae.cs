@@ -23,7 +23,7 @@ internal sealed class MageVae(IWeightLoader file)
     public float[] Decode(float[] latent, int h, int w)
     {
         const string root = "pipeline.";
-        var context = Rows(Context(latent, h, w), h * w);
+        var context = DiffusionOps.Transpose(Context(latent, h, w), Width, h * w);
         // Its first 128 inputs are the noisy picture, which is all zeros here.
         var enter = Linear(root + "s_embedder.proj2", Channels + Width, Width).Columns(Channels, Width);
         var x = enter.Apply(context, h * w);
@@ -52,7 +52,7 @@ internal sealed class MageVae(IWeightLoader file)
     /// <summary>One-head attention inside squares of 32x32 cells. Squares that reach over the edge repeat the last row and column.</summary>
     private float[] AttendInWindows(float[] x, string prefix, int h, int w)
     {
-        var rows = Rows(Norm(x, prefix + ".norm", h, w), h * w);
+        var rows = DiffusionOps.Transpose(Norm(x, prefix + ".norm", h, w), Width, h * w);
         float[] q = Linear(prefix + ".q").Apply(rows, h * w), k = Linear(prefix + ".k").Apply(rows, h * w), v = Linear(prefix + ".v").Apply(rows, h * w);
         var result = new float[rows.Length];
         for (int top = 0; top < h; top += Window)
@@ -72,7 +72,7 @@ internal sealed class MageVae(IWeightLoader file)
                     seen.AsSpan(row * Window * Width, length).CopyTo(result.AsSpan(((top + row) * w + left) * Width));
                 }
             }
-        var y = Planes(Linear(prefix + ".proj_out").Apply(result, h * w), h * w);
+        var y = DiffusionOps.Transpose(Linear(prefix + ".proj_out").Apply(result, h * w), h * w, Width);
         TensorPrimitives.Add(y, x, y);
         return y;
     }
@@ -194,7 +194,7 @@ internal sealed class MageVae(IWeightLoader file)
         for (int n = 0; n < Blocks; n++) new DiCoBlock(file, $"{root}blocks.{n}", Width, time).Apply(x, h, w);
         DiffusionOps.LayerNorm(x, file.ReadF32(root + "norm_out.weight"), file.ReadF32(root + "norm_out.bias"), Width, 1e-6f);
         // The second 128 outputs say how sure it is, for training.
-        return Planes(Linear(root + "proj_out", Width, 2 * Channels).Outputs(row => row, Channels).Apply(x, cells), cells);
+        return DiffusionOps.Transpose(Linear(root + "proj_out", Width, 2 * Channels).Outputs(row => row, Channels).Apply(x, cells), cells, Channels);
     }
 
     // ── Shared layers ─────────────────────────────────────────────────────
@@ -227,21 +227,6 @@ internal sealed class MageVae(IWeightLoader file)
 
     private float[] Conv3(float[] x, string prefix, int from, int h, int w) =>
         DiffusionOps.Conv2D(x, file.ReadF32(prefix + ".weight"), file.ReadF32(prefix + ".bias"), 1, from, h, w, Width, 3, 3);
-
-    /// <summary>[channels, cells] to [cells, channels].</summary>
-    private static float[] Rows(float[] planes, int cells) => Turn(planes, planes.Length / cells, cells);
-
-    private static float[] Planes(float[] rows, int cells) => Turn(rows, cells, rows.Length / cells);
-
-    private static float[] Turn(float[] x, int rows, int cols)
-    {
-        var y = new float[x.Length];
-        DiffusionParallel.For(0, cols, col =>
-        {
-            for (int row = 0; row < rows; row++) y[col * rows + row] = x[row * cols + col];
-        });
-        return y;
-    }
 
     /// <summary>A layer as wide as it is high.</summary>
     private Layer Linear(string prefix)

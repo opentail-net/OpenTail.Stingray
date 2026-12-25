@@ -246,7 +246,7 @@ public sealed class Krea2FastTests
 
         var token = Product(shift, w.Tensors["last.linear.weight"], w.Tensors["last.linear.bias"]);
         var tokens = Enumerable.Range(0, 4).SelectMany(_ => token).ToArray();
-        Close(Krea2Model.Unpatchify(tokens, Channels, 4, 4), velocity);
+        Close(EulerFlowScheduler.UnpackLatent(tokens, Channels, 4, 4), velocity);
     }
 
     [Fact]
@@ -308,12 +308,12 @@ public sealed class Krea2FastTests
             for (int y = 0; y < 4; y++)
                 for (int x = 0; x < 6; x++) latent[(c * 4 + y) * 6 + x] = c * 100 + y * 10 + x;
 
-        var tokens = Krea2Model.Patchify(latent, 2, 4, 6);
+        var tokens = EulerFlowScheduler.PackLatent(latent, 2, 4, 6);
 
         // The last token of the first row of patches.
         Assert.Equal([4f, 5, 14, 15, 104, 105, 114, 115], tokens[(2 * 8)..(3 * 8)]);
         Assert.Equal([20f, 21, 30, 31, 120, 121, 130, 131], tokens[(3 * 8)..(4 * 8)]);
-        Assert.Equal(latent, Krea2Model.Unpatchify(tokens, 2, 4, 6));
+        Assert.Equal(latent, EulerFlowScheduler.UnpackLatent(tokens, 2, 4, 6));
     }
 
     [Fact]
@@ -356,7 +356,7 @@ public sealed class Krea2FastTests
         // The prompt says 3 and the empty prompt 1. Moving 4.5 times the difference from the empty prompt gives 10,
         // the same as Krea's own form, 3 + 3.5 * (3 - 1).
         var velocity = new float[] { 3f, 0f };
-        Krea2Pipeline.Guide(velocity, [1f, 2f], 4.5f);
+        DiffusionOps.Guide(velocity, [1f, 2f], 4.5f);
         Assert.Equal([10f, -7f], velocity);
         Assert.Equal(3f + 3.5f * (3f - 1f), velocity[0]);
     }

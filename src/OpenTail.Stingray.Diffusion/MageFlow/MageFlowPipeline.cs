@@ -12,8 +12,6 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
 {
     public const int DefaultSteps = 4;
 
-    private const float Shift = 6f;
-
     private readonly string _transformerPath, _encoderPath, _vaePath;
     private readonly string? _eyePath;
     private readonly IComputeBackend? _device;
@@ -39,11 +37,7 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
             : $"Mage-Flow needs a width and height divisible by {MageVae.PixelsPerCell} (got {width}x{height}).";
 
     /// <summary>The noise levels: evenly spaced from 1 to 1/steps, shifted by 6, then 0.</summary>
-    public static float[] Sigmas(int steps = DefaultSteps)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(steps, 1);
-        return [.. Enumerable.Range(0, steps).Select(step => 1f - (float)step / steps).Select(level => Shift * level / (1f + (Shift - 1f) * level)), 0f];
-    }
+    internal static EulerFlowScheduler Schedule(int steps = DefaultSteps) => EulerFlowScheduler.Linear(steps, shift: 6f);
 
     /// <param name="steps">0 or less means four.</param>
     /// <param name="pictures">Pictures to change or use as the prompt says: red, green, blue in 0..1 [3, height, width], as large as the result.</param>
@@ -55,7 +49,6 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
         if (pictures.Any(p => p.Length != 3 * width * height)) throw new ArgumentException($"A given picture must be {width}x{height}, like the result.", nameof(pictures));
         if (pictures.Count > 0 && _eyePath is null) throw new InvalidOperationException("Mage-Flow needs the prompt encoder's mmproj file to change a picture.");
         int h = height / MageVae.PixelsPerCell, w = width / MageVae.PixelsPerCell;
-        float[] sigmas = Sigmas(steps > 0 ? steps : DefaultSteps);
 
         using var ahead = ModelReadAhead.Start((_encoderPath, null), (_transformerPath, null), (_vaePath, null));
         QwenImage21Sight[] sights = [];
@@ -81,13 +74,7 @@ public sealed class MageFlowPipeline : IDiffusionPipeline
         using (var model = new QwenImageModel(weights, backend: _device, shape: QwenImageParams.MageFlow))
         {
             status?.Invoke(_device is null ? "Denoising" : $"Denoising on {_device.Name}");
-            for (int step = 0; step < sigmas.Length - 1; step++)
-            {
-                var velocity = model.Forward(latent, sigmas[step] * 1000f, states, h, w, given: given);
-                float delta = sigmas[step + 1] - sigmas[step];
-                for (int i = 0; i < latent.Length; i++) latent[i] += delta * velocity[i];
-                progress?.Invoke(step + 1, sigmas.Length - 1);
-            }
+            latent = Schedule(steps > 0 ? steps : DefaultSteps).Denoise(latent, (x, sigma) => model.Forward(x, sigma * 1000f, states, h, w, given: given), progress);
             DiffusionParityHooks.DumpToFile("STINGRAY_MAGEFLOW_DUMP_LATENT_PATH", latent);
             status?.Invoke("Decoding");
             // Begun here because giving back the transformer's memory takes longer than decoding (1.5 s on a Radeon 5700G). The decoder does not use the device.

@@ -791,6 +791,26 @@ internal static unsafe class DiffusionOps
         TensorPrimitives.Add(a.AsSpan(0, n * dim), b.AsSpan(0, n * dim), a.AsSpan(0, n * dim));
     }
 
+    /// <summary>[rows, cols] to [cols, rows]: tokens to planes, or planes to tokens.</summary>
+    public static float[] Transpose(float[] x, int rows, int cols)
+    {
+        var y = new float[rows * cols];
+        DiffusionParallel.For(0, cols, col =>
+        {
+            for (int row = 0; row < rows; row++) y[col * rows + row] = x[row * cols + col];
+        });
+        return y;
+    }
+
+    /// <summary>
+    /// Classifier-free guidance: the velocity moves <paramref name="guidance"/> times as far from the empty prompt's (<paramref name="away"/>) as the
+    /// prompt's does. Written into <paramref name="velocity"/>.
+    /// </summary>
+    internal static void Guide(float[] velocity, float[] away, float guidance)
+    {
+        for (int i = 0; i < velocity.Length; i++) velocity[i] = away[i] + guidance * (velocity[i] - away[i]);
+    }
+
     // ── Image upscaling primitives ────────────────────────────────────────
 
     /// <summary>

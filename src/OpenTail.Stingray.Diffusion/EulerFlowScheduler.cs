@@ -45,6 +45,14 @@ public sealed class EulerFlowScheduler
         return new EulerFlowScheduler(ts);
     }
 
+    /// <summary>Create a scheduler from a model's own noise levels.</summary>
+    /// <param name="levels">The level each step starts from, then the 0 that the last step ends at.</param>
+    public static EulerFlowScheduler FromLevels(ReadOnlySpan<float> levels)
+    {
+        if (levels.Length < 2 || levels[^1] != 0f) throw new ArgumentException("The noise levels need at least one step and a 0 at the end.", nameof(levels));
+        return new EulerFlowScheduler(levels[..^1].ToArray());
+    }
+
     /// <summary>
     /// Run the full denoising loop.
     /// </summary>

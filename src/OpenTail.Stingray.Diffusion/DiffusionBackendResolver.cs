@@ -10,6 +10,11 @@ namespace OpenTail.Stingray.Diffusion;
 /// </summary>
 public static class DiffusionBackendResolver
 {
+    /// <summary>What a pipeline reports while its steps run.</summary>
+    /// <param name="runsOnDevice">Whether the transformer did fit on <paramref name="device"/>.</param>
+    internal static string Denoising(IComputeBackend? device, bool runsOnDevice) =>
+        device is null ? "Denoising" : runsOnDevice ? $"Denoising on {device.Name}" : $"Denoising on the processor, as the transformer does not fit on {device.Name}";
+
     public static (IComputeBackend? Backend, bool OwnsBackend) Resolve(IComputeBackend? explicitBackend)
     {
         if (explicitBackend is not null)
