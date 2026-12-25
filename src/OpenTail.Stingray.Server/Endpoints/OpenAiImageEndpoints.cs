@@ -152,6 +152,11 @@ public static class OpenAiImageEndpoints
                 images = await generator.GenerateAsync(req.Prompt!, req.NegativePrompt, width, height, req.N,
                     req.Seed ?? -1, req.Steps ?? -1, req.GuidanceScale ?? -1f, ctx.RequestAborted, secondPass);
             }
+            catch (NotSupportedException ex)
+            {
+                await WriteErrorAsync(ctx, 501, ex.Message);
+                return;
+            }
             catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
             {
                 return;

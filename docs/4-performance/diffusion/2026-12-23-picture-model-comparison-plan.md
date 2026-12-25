@@ -260,7 +260,7 @@ worth a look, and which one is quick. A model is only proposed for retirement if
 
 - [ ] B1. Fill the table from the pictures there are. The Qwen prompts (menu, bottles, hands) go to the other models only where a row would otherwise be empty.
 - [x] B1a. Krea-2 in the chat server, and with it FLUX.3 Klein, Mage-Flow Turbo and Qwen-Image 2.1, which also edits there (2026-12-25). Drawn through `POST /v1/images/generations` and `/edits` beside a small chat model,
-  integrated GPU, 256x256: all five pictures the same as `stingray image`'s, byte for byte. A `flux-3-…` file was taken for a FLUX.1 before. Mage-Flow Edit Turbo is refused there: it is not admitted. Not tried: these four beside Qwen4, and on the processor.
+  integrated GPU, 256x256: all five pictures the same as `stingray image`'s, byte for byte. A `flux-3-…` file was taken for a FLUX.1 before. Mage-Flow Edit Turbo edits there too, since its admission later that day. Not tried: these four beside Qwen4, and on the processor.
 - [ ] B2. The table, once the owner agrees, on the [samples page](../../diffusion-samples/README.md) with one picture for each row.
 
 ## Watercolour by every approved model

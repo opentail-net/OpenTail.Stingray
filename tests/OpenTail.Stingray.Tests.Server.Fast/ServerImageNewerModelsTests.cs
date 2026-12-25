@@ -77,12 +77,27 @@ public sealed class ServerImageNewerModelsTests : IDisposable
         Assert.Equal([7], await Edit());
     }
 
-    [Theory]
-    [InlineData("mage_flow_edit_turbo_bf16.safetensors")]   // not admitted
-    [InlineData("qwen-image-2512-Q3_K_S.gguf")]             // the first Qwen-Image: other tensors
-    public void OthersAreRefused(string file)
+    [Fact]
+    public async Task MageFlowEdit_NeedsItsReadersEye_AndOnlyChangesPictures()
     {
-        using var generator = new ServerImageGenerator(Write(1, file));
+        string model = Write(100, "mage-flow", "mage_flow_edit_turbo_bf16.safetensors");
+        Write(5, "mage-flow", "mage_flow_vae_bf16.safetensors");
+        Write(10, "reader", "Qwen3-VL-4B-Instruct-Q4_K_M.gguf");
+        using var generator = new ServerImageGenerator(model) { LoadOverride = () => new MemoryStream(), DrawOverride = (file, _) => File.WriteAllBytes(file, [7]) };
+        Assert.Equal("Mage-Flow Edit Turbo", generator.FamilyName);
+        Assert.Contains("mmproj*.gguf", generator.Unsupported());
+
+        Write(1, "reader", "mmproj-Qwen3VL-4B-Instruct-F16.gguf");
+        Assert.Null(generator.Unsupported());
+        Assert.Equal([7], await generator.EditAsync("make it green", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None));
+        var refused = await Assert.ThrowsAsync<NotSupportedException>(() => generator.GenerateAsync("a cat", null, 64, 64, 1, 1, -1, -1f, CancellationToken.None));
+        Assert.Contains("/v1/images/edits", refused.Message);
+    }
+
+    [Fact]
+    public void TheFirstQwenImage_IsRefused()   // other tensors
+    {
+        using var generator = new ServerImageGenerator(Write(1, "qwen-image-2512-Q3_K_S.gguf"));
         Assert.Null(generator.FamilyName);
         Assert.Contains("Qwen-Image 2.1", generator.Unsupported());
     }

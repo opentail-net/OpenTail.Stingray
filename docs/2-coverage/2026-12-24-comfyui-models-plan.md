@@ -99,8 +99,8 @@ Steps
   - **Its eye is good:** Qwen3-VL's verdict, right or wrong, was correct for all 51 pictures (about 12 s each with loading). Twice it said eight candles where there are seven.
   - **Acting on what it sees:** Edit Turbo, told to add a cat, did so in both tries (30 s); told to go from three or four apples to five, it did not. Krea-2 Turbo drew cats and apples right at the first try (99 and 97 s).
   - Not built. If it is taken up: check, then edit or hand over to Krea-2, rather than draw again.
-- [ ] M6. Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
-  **Built and tried 2026-12-25; not admitted: the owner has not decided. Missing: a comparison with the reference in numbers.** Seed 42, integrated GPU, with loading, PC in use, one run each, judged by eye:
+- [x] M6. Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
+  **Built and tried 2026-12-25; admitted by the owner the same day as the quick editor, with Qwen-Image 2.1 Turbo staying the recommended one.** Not done: a comparison with the reference in numbers (the owner wants no C++ runs for now). Seed 42, integrated GPU, with loading, PC in use, one run each, judged by eye:
 
   | Asked for | Result | Time |
   |---|---|---|
@@ -110,10 +110,15 @@ Steps
   | Red woolly hats for four friends, faces the same | Four hats; the same people, but their expressions changed a little | 33.7 s |
   | The same at 1024x1024, five friends | Five hats, faces, clothes and fire the same | 123.5 s, 10.6 GB |
   | Remove the lemon at the back | **Both lemons are gone** | 33.5 s |
+  | Remove one of the two lemons and keep the other one | One is left, all else the same | 31.8 s |
+  | A mountain lake instead of the harbour, man and sign the same | As asked; the man, his hands and the sign unchanged | 31.0 s |
+  | A pencil drawing of it | As asked, the letters right | 31.3 s |
+  | Its own 768x512 street: the car yellow, the street wet from rain | Both, with the car mirrored in the wet road; the houses the same | 42.1 s, 9.0 GB |
   | On its own pictures: blue boat and CLOSED; a snowy day; a watercolour | As asked, with a fur hood and orange hills that nobody asked for | 38.7, 29.2, 29.7 s |
   | Add a cat; from four apples to five | The cat twice out of two; the apples not | about 30 s |
 
-  8.6 to 8.7 GB at the peak for 512x512. For comparison (2026-12-24, quiet PC): Klein 4B 63.5 to 67.3 s, Qwen-Image 2.1 Turbo 118.7 s; at 1024x1024 264.5 and 590.3 s.
+  8.6 to 8.7 GB at the peak for 512x512. The apple again after the fix below, files in memory, the PC in light use: 33.3 s on the integrated GPU (48.6 s the first time, with the files still to be read) and 74.0 s on the
+  processor (9.0 GB), the same picture by eye. For comparison (2026-12-24, quiet PC): Klein 4B 63.5 to 67.3 s, Qwen-Image 2.1 Turbo 118.7 s; at 1024x1024 264.5 and 590.3 s.
   - [x] **An edit did not come out the same twice (found and fixed 2026-12-25).** The seed is mixed with the given picture, and for about half of all pictures that gave a number below 0, which means a random seed. Qwen-Image 2.1's editor
     had the same fault: the fisherman's edits on the samples page were not touched by it, the green apple was. Test: `AnEditsNoise_IsRandomOnlyWhenAskedFor`.
 - [x] M7. **Owner, 2026-12-25: Turbo is admitted, with the caveat that it is a "quick preview" model** ("Water colour is good"). The reasons are on the [samples page](../diffusion-samples/README.md#mage-flow-turbo-a-quick-preview). Speed pass done, duplicate code done (below). **Speed, 2026-12-24**, friends at 512x512, seed 42, old and new program in turn, downloads running:

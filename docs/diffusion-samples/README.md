@@ -22,6 +22,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 98.4 s | 278.3 s | 8.5 GB |
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
 | ✅ **Mage-Flow Turbo**, as a **quick preview** | A first look at an idea: faces, hands, writing, light and loose watercolour. **It does not count** ([why it is on the list, and what it gets wrong](#mage-flow-turbo-a-quick-preview); approved 2026-12-25) | 15.2 to 19.0 s | 34.3 to 41.1 s | 8.3 GB |
+| ✅ **Mage-Flow Edit Turbo**, the **quick editor** | Changing a picture with words in half a minute: colours, signs, seasons, backgrounds, style. Careful with numbers of things ([examples](#changing-a-picture-with-words); approved 2026-12-25) | an edit 33.3 s | an edit 74.0 s | 8.7 GB |
 
 Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
 on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
@@ -254,30 +255,35 @@ Memory in this table is the peak in use, with the model file that is read straig
 
 ## Changing a picture with words
 
-**Qwen-Image 2.1 Turbo is the owner's choice for this (2026-12-24)**, FLUX.2 Klein 4B the quicker one. The same three changes with both, 512x512, seed 42, our own code, the first try of each:
+**Qwen-Image 2.1 Turbo is the owner's choice for this (2026-12-24), Mage-Flow Edit Turbo the quick editor (2026-12-25).** FLUX.2 Klein 4B lies between them in time. The same three changes with each, 512x512, seed 42, our own code, the first try of each:
 
-| Before | Qwen-Image 2.1 Turbo | FLUX.2 Klein 4B |
-|---|---|---|
-| ![Before](compare/edit-before.jpg) | ![Green apple by Qwen-Image 2.1](compare/edit-green-qwen-image-2.1.jpg) | ![Green apple by FLUX.2 Klein](compare/edit-green.jpg) |
-| "Change the red apple to a green apple and keep everything else the same" | Clean, and the apple stays where it was (1) | A brown patch is left |
-| ![Before](compare/fisherman-flux1-schnell.jpg) | ![Blue boat, CLOSED by Qwen-Image 2.1](compare/fisherman-edited-qwen-image-2.1.jpg) | ![Blue boat, CLOSED by FLUX.2 Klein](compare/fisherman-edited.jpg) |
-| "Paint the boat blue and change the sign to CLOSED" | The sign turned blue too | The sign stays wood |
-| ![Before](compare/fisherman-flux1-schnell.jpg) | ![Winter evening by Qwen-Image 2.1](compare/fisherman-winter-qwen-image-2.1.jpg) | ![Winter evening by FLUX.2 Klein](compare/fisherman-winter-flux2-klein.jpg) |
-| "Make it a snowy winter evening with lights on in the boats. Keep the man and his sign the same." | The same harbour, boats and man in evening light; only a little snow | More of a snowstorm, but other boats, and trees where the harbour was |
+| Before | Qwen-Image 2.1 Turbo | Mage-Flow Edit Turbo | FLUX.2 Klein 4B |
+|---|---|---|---|
+| ![Before](compare/edit-before.jpg) | ![Green apple by Qwen-Image 2.1](compare/edit-green-qwen-image-2.1.jpg) | ![Green apple by Mage-Flow Edit](compare/edit-green-mage-flow-edit.jpg) | ![Green apple by FLUX.2 Klein](compare/edit-green.jpg) |
+| "Change the red apple to a green apple and keep everything else the same" | Clean, and the apple stays where it was (1) | Clean; another shape of apple, a little larger, and a warmer table (1) | A brown patch is left |
+| ![Before](compare/fisherman-flux1-schnell.jpg) | ![Blue boat, CLOSED by Qwen-Image 2.1](compare/fisherman-edited-qwen-image-2.1.jpg) | ![Blue boat, CLOSED by Mage-Flow Edit](compare/fisherman-edited-mage-flow-edit.jpg) | ![Blue boat, CLOSED by FLUX.2 Klein](compare/fisherman-edited.jpg) |
+| "Paint the boat blue and change the sign to CLOSED" | The sign turned blue too | The sign stays wood; both boats are blue, one mast stayed red | The sign stays wood |
+| ![Before](compare/fisherman-flux1-schnell.jpg) | ![Winter evening by Qwen-Image 2.1](compare/fisherman-winter-qwen-image-2.1.jpg) | ![Winter evening by Mage-Flow Edit](compare/fisherman-winter-mage-flow-edit.jpg) | ![Winter evening by FLUX.2 Klein](compare/fisherman-winter-flux2-klein.jpg) |
+| "Make it a snowy winter evening with lights on in the boats. Keep the man and his sign the same." | The same harbour, boats and man in evening light; only a little snow | The same harbour, boats and man, with snow and lights | More of a snowstorm, but other boats, and trees where the harbour was |
 
-(1) Drawn again on 2026-12-25: until then the seed did not count for this picture (a fault, now fixed), so the first one could not be repeated. It was as clean.
+(1) Drawn again on 2026-12-25: until then the seed did not count for this picture (a fault, now fixed), so the first ones could not be repeated. They were as clean.
 
 | One edit, 512x512, with loading, files in memory (2026-12-24) | GPU | CPU | Peak memory, GPU / CPU |
 |---|---|---|---|
 | Qwen-Image 2.1 Turbo Q4_K_M, 8 steps | 118.1 to 118.6 s | 285.7 s | 12.3 GB / 9.0 GB |
 | Qwen-Image 2.1 Turbo Q5_K_M, 8 steps | 118.7 s | not timed | 14.6 GB |
+| Mage-Flow Edit Turbo, 4 steps (2026-12-25, one run each, PC in light use) | **33.3 s** | 74.0 s | 8.7 GB / 9.0 GB |
 | FLUX.2 Klein 4B, 4 steps | 63.5 to 67.3 s | 176.8 s (2026-12-23) | 10.5 GB / - |
 
-At 1024x1024 an edit takes much longer (one run each, 2026-12-24, integrated GPU): **Qwen-Image 2.1 Turbo Q5_K_M 590.3 s** and 25.7 GB at the peak, **FLUX.2 Klein 4B 264.5 s** and 16.3 GB. Scale a large picture down
-first when that is too slow. Both were asked to make SDXL-Turbo's lighthouse "a snowy winter evening and keep the lighthouse the same": Qwen kept every rock and cloud, Klein drew the scene anew around the lighthouse.
+**What Mage-Flow Edit Turbo is good and bad at** (seed 42, judged by eye, [all tries](../2-coverage/2026-12-24-comfyui-models-plan.md)):
+it also turned the harbour into a mountain lake and the photo into a pencil drawing with the man, his hands and the letters unchanged, put red hats on four friends, and made a red car yellow on a wet street.
+Told to "remove the lemon at the back" it took both lemons; "remove one of the two lemons and keep the other one" left one. It could not turn four apples into five. At 512x512 small faces change a little; at 1024x1024 they stayed the same.
+
+At 1024x1024 an edit takes much longer (one run each, 2026-12-24, integrated GPU): **Qwen-Image 2.1 Turbo Q5_K_M 590.3 s** and 25.7 GB at the peak, **FLUX.2 Klein 4B 264.5 s** and 16.3 GB, and with another picture **Mage-Flow Edit Turbo 123.5 s** and 10.6 GB (2026-12-25). Scale a large picture down
+first when that is too slow. Qwen and Klein were asked to make SDXL-Turbo's lighthouse "a snowy winter evening and keep the lighthouse the same": Qwen kept every rock and cloud, Klein drew the scene anew around the lighthouse.
 
 On the GPU, the new picture's steps, the given picture's pass through the model and the decoder run on the chip. Reading the prompt (17 s), looking at the picture (4 s) and
-preparing it (2 s) run on the processor. Every stage was compared with stable-diffusion.cpp (addada6) on the apple at 256x256: cosine 0.9994 to 0.9999 (`QwenImage21EditSdCppParityTests`).
+preparing it (2 s) run on the processor. Every stage was compared with stable-diffusion.cpp (addada6) on the apple at 256x256: cosine 0.9994 to 0.9999 (`QwenImage21EditSdCppParityTests`). Both are about Qwen-Image 2.1; Mage-Flow Edit Turbo has not been compared with a reference in numbers.
 
 ### The first edits, with Klein
 
