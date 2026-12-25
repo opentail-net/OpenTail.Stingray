@@ -19,9 +19,6 @@ namespace OpenTail.Stingray.Server.Voice;
 /// </summary>
 internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider services, Func<float[], float>? detector, CancellationToken aborted)
 {
-    /// <summary>The instructions until the client sends its own: an answer that is heard should not be written like a page.</summary>
-    internal const string DefaultInstructions = "Your answers are spoken aloud. Answer in short, plain sentences, without lists, headings, markup or emoji.";
-
     private const int LongestMessage = 20 * 1024 * 1024;
 
     /// <summary>Turns heard but not answered yet, and the characters of a question. A client that sends more has lost the plot; it gets an error.</summary>
@@ -40,7 +37,7 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
     private readonly List<float> _manual = []; // sound collected while turn detection is off
     private readonly object _lock = new();
 
-    private string _instructions = DefaultInstructions, _voice = "";
+    private string _instructions = AudioChatEndpoints.DefaultInstructions, _voice = "";
     private bool _detecting = detector is not null, _answerTurns = true, _interruptible = true;
     private string? _question;                 // asked, not answered yet
     private Task _work = Task.CompletedTask;   // turns run one after the other

@@ -124,7 +124,19 @@ Each sentence is a separate call to the speech engine, so the speaker must not d
 - [x] When the listener interrupts (closes the request), the turn ends and is remembered as far as it was sent; the next question waits for that.
   Tested with stand-ins for the models. The sentence being spoken at that moment is still finished first, because the voice cannot be stopped
   inside a sentence.
-- [ ] Check both with Qwen4 and Kokoro, and time how long an interruption takes to free the processor.
+- [x] Check both with Qwen4 and Kokoro, and time how long an interruption takes to free the processor. **Done 2026-12-25** on the real models: a typed question to `/v1/audio/chat`
+  with `stream=true`, the connection closed at a chosen moment, then the server's processor time read every 0.05 s until it used less than half a core. Three runs each, PC quiet:
+
+  | Hung up | Processor free after |
+  |---|---|
+  | 0.6 s after asking, Qwen4 reading | 0.15 / 0.15 s, the first time 1.16 s |
+  | 2 s after asking, the first sentence being made | 0.92 / 0.97 / 1.02 s |
+  | as the first sentence arrives | 0.15 / 0.15 / 0.20 s |
+  | 0.7 s later | 0.10 / 0.10 / 0.20 s |
+  | 1.5 s after the third sentence | 0.10 / 0.30 / 0.36 s |
+
+  The second row is probably Kokoro finishing the sentence it has begun. Asked afterwards "What was I asking you about?", Qwen4 named the question, said that it had just begun with beating to
+  windward when it was cut short, and offered to go on. Not worth making Kokoro stop inside a sentence.
 
 ## 5. A voice chat
 
@@ -156,5 +168,16 @@ it was being spoken. Not checked: Qwen4, loudspeakers with echo, a person's voic
 
   Follow-up questions were answered from what was said before, and the last answer summed the conversation up. 3.3 s of gaps in 408 s of speech, so
   Kokoro with its default threads keeps ahead of playback beside Qwen4. The answers are long for speech (43 to 54 s, near the 256-token limit).
+- [x] 5.6 **Answers of a length and style to be heard (2026-12-25).** `/v1/realtime` told the model that it is spoken aloud but not how long to be, and `/v1/audio/chat` told it nothing.
+  Both now say "one to three short, plain sentences, and say more only when asked to", and `/v1/audio/chat` takes its own `instructions` as `/v1/realtime` did. Nine questions to
+  Qwen4 Q4_K_M, temperature 0, thinking off, at most 256 tokens, one run each:
+
+  | Told | Words in all | Time to write all nine | Cut off at the limit | With headings, bold marks or lists |
+  |---|---|---|---|---|
+  | nothing (`/v1/audio/chat` until now) | 1,420 | 171 s | 6 | 9 of 9 |
+  | spoken aloud, short sentences (`/v1/realtime` until now) | 981 | 97 s | 2 | 0 |
+  | **and one to three of them (now)** | **676** | **73 s** | 1 | 0 |
+
+  Six everyday questions got 56 to 70 words, a bedtime story 67. "Explain in detail ... step by step" still got 204 and ran into the limit, which is the one cut off. Not listened to yet.
 
 This replaces the unscheduled idea in the [levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), section K.

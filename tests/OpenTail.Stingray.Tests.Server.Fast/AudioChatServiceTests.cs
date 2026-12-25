@@ -88,6 +88,27 @@ public sealed class AudioChatServiceTests : IDisposable
         Assert.Contains("hello there", prompt, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null, "false", true, false)]
+    [InlineData(null, "true", true, false)]
+    [InlineData("Talk like a pirate.", "false", false, true)]
+    [InlineData("Talk like a pirate.", "true", false, true)]
+    [InlineData("", "false", false, false)]
+    public async Task The_model_is_told_that_it_is_heard_unless_the_client_sends_its_own_instructions(string? instructions, string stream, bool usual, bool own)
+    {
+        var (client, engine, _) = CreateClient(new FakeVoices("hello there"), "Hi there.");
+        using var form = Upload();
+        form.Add(new StringContent(stream), "stream");
+        if (instructions is not null) form.Add(new StringContent(instructions), "instructions");
+
+        var resp = await client.PostAsync("/v1/audio/chat", form);
+        await resp.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        string prompt = Assert.Single(engine.Prompts);
+        Assert.Equal((usual, own), (prompt.Contains("spoken aloud", StringComparison.Ordinal), prompt.Contains("pirate", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task A_transcript_of_only_non_speech_is_422_and_no_chat_turn_or_speech_runs()
     {

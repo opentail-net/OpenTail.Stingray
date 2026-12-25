@@ -68,6 +68,9 @@ pictures, answers in text only, other sound formats and `semantic_vad`. The Open
 For one question and one answer without a connection, use `POST /v1/audio/chat`: send a WAV as `file` or a typed question as `text`, `stream=true`
 to get each sentence as it is ready, and the same `conversation_id` to go on with a conversation.
 
+**How long and in what style it answers.** Both routes tell the model that it is heard: one to three short, plain sentences unless you ask for more, and no lists or markup.
+Your own `instructions` take the place of that: a form field on `/v1/audio/chat`, `session.update` on `/v1/realtime`. Sent empty, the model gets none.
+
 ## Limits
 
 - An answer is at most 256 tokens long and is given without thinking.

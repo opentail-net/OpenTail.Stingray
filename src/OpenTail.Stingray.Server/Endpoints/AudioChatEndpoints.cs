@@ -22,6 +22,10 @@ internal static class AudioChatEndpoints
     /// <summary>Longest reply, in tokens. Short, because the reply is spoken (plan 3.2).</summary>
     internal const int ReplyMaxTokens = 256;
 
+    /// <summary>What the model is told unless the client sends its own instructions: an answer that is heard should not be written like a page, nor be as long as one.</summary>
+    internal const string DefaultInstructions =
+        "Your answers are spoken aloud. Answer in one to three short, plain sentences, and say more only when asked to. No lists, headings, markup or emoji.";
+
     internal static async Task HandleAsync(
         HttpContext ctx,
         IInferenceService inferenceService,
@@ -55,6 +59,9 @@ internal static class AudioChatEndpoints
             return;
         }
 
+        // Sent empty, the field means no instructions at all.
+        string instructions = form["instructions"].FirstOrDefault() ?? DefaultInstructions;
+
         // 1. The question: typed, or spoken and transcribed.
         string? typed = form["text"].FirstOrDefault()?.Trim();
         var stage = Stopwatch.StartNew();
@@ -75,13 +82,13 @@ internal static class AudioChatEndpoints
         // Streamed (plan 3.3): each sentence is spoken and sent as soon as the model finishes it.
         if (string.Equals(form["stream"].ToString(), "true", StringComparison.OrdinalIgnoreCase))
         {
-            await StreamAnswerAsync(ctx, transcript, turn, inferenceService, metrics, options, voices, voice);
+            await StreamAnswerAsync(ctx, transcript, turn, instructions, inferenceService, metrics, options, voices, voice);
             return;
         }
 
         // 2. Answer through the chat path. ExecuteChatAsync writes its response to ctx.Response, so the body is captured here and
         // read back. That keeps one chat path (templates, thinking flags, collections, tools) for both routes.
-        var chatRequest = BuildChatRequest(transcript, stream: false, turn.Before);
+        var chatRequest = BuildChatRequest(transcript, stream: false, turn.Before, instructions);
 
         stage.Restart();
         var original = ctx.Response.Body;
@@ -232,6 +239,7 @@ internal static class AudioChatEndpoints
         HttpContext ctx,
         string transcript,
         VoiceConversations.Turn turn,
+        string instructions,
         IInferenceService inferenceService,
         ServerMetrics metrics,
         IOptions<OpenTailStingrayServerOptions> options,
@@ -240,7 +248,7 @@ internal static class AudioChatEndpoints
     {
         var channel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         var tap = new SentenceTap(channel.Writer);
-        var chatRequest = BuildChatRequest(transcript, stream: true, turn.Before);
+        var chatRequest = BuildChatRequest(transcript, stream: true, turn.Before, instructions);
         var client = ctx.Response.Body;
         var ct = ctx.RequestAborted;
 
