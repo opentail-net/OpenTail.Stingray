@@ -1,12 +1,13 @@
-using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.StableAudio;
+using OpenTail.Stingray.Diffusion.Songs;
 
 namespace OpenTail.Stingray.Cli;
 
-/// <summary>Text-to-audio generation with the native Stable Audio 3 Small pipeline.</summary>
-public sealed class AudioCommand : Command<AudioCommand.Settings>
+/// <summary>Text-to-audio generation: sounds and music with Stable Audio 3 Small, songs with YuE2.</summary>
+public sealed partial class AudioCommand : Command<AudioCommand.Settings>
 {
-    public sealed class Settings : CommandSettings
+    public sealed partial class Settings : CommandSettings
     {
         [CommandOption("-p|--prompt <TEXT>")]
         public string? Prompt { get; init; }
@@ -18,12 +19,28 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
         public string? EncoderDirectory { get; init; }
 
         [CommandOption("--duration <SECONDS>")]
-        [DefaultValue(5f)]
-        public float Duration { get; init; } = 5;
+        [Description("Length of the sound. Default 5. A song: the most it may take, default 120; it usually ends by itself")]
+        public float? Duration { get; init; }
 
         [CommandOption("--steps <N>")]
-        [DefaultValue(25)]
-        public int Steps { get; init; } = 25;
+        [Description("Steps from noise to sound. Default 25; a song: 32 with YuE2, 15 with ACE-Music")]
+        public int? Steps { get; init; }
+
+        [CommandOption("--lyrics <TEXT>")]
+        [Description("The words of a song, with [verse] and [chorus] on lines of their own (YuE2, ACE-Music). The prompt gives the style")]
+        public string? Lyrics { get; init; }
+
+        [CommandOption("--lyrics-file <PATH>")]
+        [Description("A text file with the lyrics")]
+        public string? LyricsFile { get; init; }
+
+        [CommandOption("--score <KIND>")]
+        [Description("What a song model writes before the music: full (melody and chords), melody or none. Default full")]
+        public string? Score { get; init; }
+
+        [CommandOption("--score-file <PATH>")]
+        [Description("A score in ABC notation that the song follows, instead of one that the model writes")]
+        public string? ScoreFile { get; init; }
 
         [CommandOption("--seed <N>")]
         [DefaultValue(-1)]
@@ -42,16 +59,19 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
             if (string.IsNullOrWhiteSpace(Prompt)) return "An audio prompt is required.";
             if (string.IsNullOrWhiteSpace(Model) || !File.Exists(Model) ||
                 !(Model.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase) || Model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)))
-                return "--model requires Stable Audio 3 Small safetensors or audio.cpp-packed GGUF.";
+                return "--model requires YuE2 safetensors, ACE-Music packed GGUF, or Stable Audio 3 Small safetensors or audio.cpp-packed GGUF.";
+            if (string.IsNullOrWhiteSpace(Output) || !Output.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                return "--output must be a WAV file.";
+            if (Steps is < 1 or > 100 || Seed < -1) return "Choose 1 to 100 steps and a seed of -1 or greater.";
+            if (Backend is not ("auto" or "cpu" or "vulkan")) return "--backend must be auto, cpu or vulkan.";
+            if (SongPipelines.IsSongModel(Model)) return ValidateSong();
+            if (Lyrics is not null || LyricsFile is not null || Score is not null || ScoreFile is not null)
+                return "--lyrics and --score are for a song model (YuE2, ACE-Music).";
             if (string.IsNullOrWhiteSpace(EncoderDirectory) ||
                 !File.Exists(Path.Combine(EncoderDirectory, "model.safetensors")) ||
                 !File.Exists(Path.Combine(EncoderDirectory, "tokenizer.json")))
                 return "--encoder-dir requires the T5Gemma weights and tokenizer.";
-            if (!float.IsFinite(Duration) || Duration is < 1 or > 60) return "--duration must be 1 to 60 seconds.";
-            if (Steps is < 1 or > 100 || Seed < -1) return "Choose 1 to 100 steps and a seed of -1 or greater.";
-            if (Backend is not ("auto" or "cpu" or "vulkan")) return "--backend must be auto, cpu or vulkan.";
-            if (string.IsNullOrWhiteSpace(Output) || !Output.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
-                return "--output must be a WAV file.";
+            if (Duration is { } seconds && !(seconds is >= 1 and <= 60)) return "--duration must be 1 to 60 seconds.";
             return null;
         }
     }
@@ -59,6 +79,7 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
     protected override int Execute(Settings settings, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        if (SongPipelines.IsSongModel(settings.Model!)) return Sing(settings, cancellation);
         // The process is dedicated to this request. StableAudioPipeline's resolver honors this
         // environment override when no explicit backend is passed.
         var oldBackend = Environment.GetEnvironmentVariable("STINGRAY_BACKEND");
@@ -67,15 +88,15 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
             if (settings.Backend == "cpu") Environment.SetEnvironmentVariable("STINGRAY_BACKEND", "cpu");
             using var gpu = settings.Backend == "vulkan" ? new VulkanBackend() : null;
             using IWeightLoader weights = settings.Model!.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-                ? PackedAudioWeights.Open(settings.Model) : SafetensorsLoader.Open(settings.Model);
+                ? PackedAudioWeights.Open(settings.Model, "model_weights/") : SafetensorsLoader.Open(settings.Model);
             using var encoder = SafetensorsLoader.OpenDirectory(settings.EncoderDirectory!);
             using var pipeline = new StableAudioPipeline(weights, encoder, settings.EncoderDirectory, backend: gpu);
             cancellation.ThrowIfCancellationRequested();
             pipeline.Generate(new StableAudioRequest
             {
                 Prompt = settings.Prompt,
-                DurationSeconds = settings.Duration,
-                Steps = settings.Steps,
+                DurationSeconds = settings.Duration ?? 5,
+                Steps = settings.Steps ?? 25,
                 Seed = settings.Seed,
                 OutputPath = settings.Output,
                 Progress = (step, total) =>
@@ -94,47 +115,5 @@ public sealed class AudioCommand : Command<AudioCommand.Settings>
             return 1;
         }
         finally { Environment.SetEnvironmentVariable("STINGRAY_BACKEND", oldBackend); }
-    }
-
-    /// <summary>Audio.cpp packs the native diffusion tensor names into a metadata array.</summary>
-    internal sealed class PackedAudioWeights(GgufModel model, AudioCppPackedTensorSource source) : IWeightLoader
-    {
-        private const string Prefix = "model_weights/";
-        private bool _disposed;
-
-        public static PackedAudioWeights Open(string path)
-        {
-            var model = GgufModel.Open(path);
-            try { return new PackedAudioWeights(model, new AudioCppPackedTensorSource(model)); }
-            catch { model.Dispose(); throw; }
-        }
-
-        public bool Contains(string name) => source.HasTensor(Prefix + name);
-        public float[] ReadF32(string name) => source.GetTensor(Prefix + name);
-
-        public unsafe bool TryGetRaw(string name, out nint dataPtr, out long byteLen, out DType dtype, out int rows, out int cols)
-        {
-            string packedName = Prefix + name;
-            if (!source.HasTensor(packedName) || source.GetRawInfo(packedName).NDimensions < 2)
-            {
-                dataPtr = 0; byteLen = 0; dtype = default; rows = 0; cols = 0;
-                return false;
-            }
-
-            var info = source.GetRawInfo(packedName);
-            dataPtr = (nint)source.GetRawDataPtr(packedName);
-            byteLen = info.ByteSize;
-            dtype = info.DType;
-            rows = (int)info.Dimensions[1];
-            cols = (int)info.Dimensions[0];
-            return true;
-        }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            model.Dispose();
-        }
     }
 }

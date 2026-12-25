@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Cli;
+using OpenTail.Stingray.Diffusion;
 using Xunit;
 
 namespace OpenTail.Stingray.Tests.Cli;
@@ -53,7 +54,7 @@ public sealed class AudioCommandTests
             foreach (float value in new[] { 1f, 2f, 3f, 4f }) writer.Write(value);
         }
 
-        using var weights = AudioCommand.PackedAudioWeights.Open(path);
+        using var weights = PackedAudioWeights.Open(path, "model_weights/");
         Assert.True(weights.Contains(name));
         Assert.False(weights.Contains("unknown"));
         Assert.Equal(new[] { 1f, 2f, 3f, 4f }, weights.ReadF32(name));

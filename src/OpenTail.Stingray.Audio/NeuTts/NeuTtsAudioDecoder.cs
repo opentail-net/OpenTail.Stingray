@@ -219,39 +219,9 @@ public static class NeuTtsAudioDecoder
             }
         }
 
-        // Periodic Hann window (Kokoro STFT family): denom = nFft
-        var window = new float[nFft];
-        for (int i = 0; i < nFft; i++)
-            window[i] = 0.5f - 0.5f * MathF.Cos(2f * MathF.PI * i / nFft);
-
         int pad = (nFft - hop) / 2;
-        int rawLen = (t - 1) * hop + nFft;
-        var ola = new float[rawLen];
-        var envelope = new float[rawLen];
-        var frameReal = new float[numBins];
-        var frameImag = new float[numBins];
-        var frameTime = new float[nFft];
-        for (int ti = 0; ti < t; ti++)
-        {
-            Array.Copy(specReal, ti * numBins, frameReal, 0, numBins);
-            Array.Copy(specImag, ti * numBins, frameImag, 0, numBins);
-            SpectralKernels.InverseRealFft(frameReal, frameImag, frameTime);
-
-            int start = ti * hop;
-            for (int n = 0; n < nFft; n++)
-            {
-                ola[start + n] += frameTime[n] * window[n];
-                envelope[start + n] += window[n] * window[n];
-            }
-        }
-
-        int outLen = rawLen - 2 * pad;
-        var output = new float[outLen];
-        for (int i = 0; i < outLen; i++)
-        {
-            float env = envelope[pad + i];
-            output[i] = env > 1e-11f ? ola[pad + i] / env : 0f;
-        }
+        var output = new float[(t - 1) * hop + nFft - 2 * pad];
+        SpectralKernels.InverseStft(specReal, specImag, t, nFft, hop, pad, output);
         return output;
     }
 }

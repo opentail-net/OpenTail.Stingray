@@ -76,50 +76,8 @@ public static class VocosVocoder
             }
         }
 
-        return CenteredIstft(specReal, specImag, t, nFft, VocosWeights.HopLength);
-    }
-
-    /// <summary>
-    /// torch.istft(..., center=True) semantics: per-frame irfft, multiply by the analysis
-    /// window, overlap-add at hop_length spacing into a (t-1)*hop+n_fft buffer, normalize by the
-    /// overlap-added squared-window envelope, then trim n_fft/2 samples off each end (undoing the
-    /// implicit center-padding the forward STFT would have used) -- final length (t-1)*hop.
-    /// </summary>
-    private static float[] CenteredIstft(float[] specReal, float[] specImag, int t, int nFft, int hop)
-    {
-        int numBins = nFft / 2 + 1;
-        // torch.hann_window(n) default is periodic=True: 0.5*(1-cos(2*pi*i/n)).
-        var window = SpectralKernels.CreateHannWindow(nFft);
-
-        int rawLen = (t - 1) * hop + nFft;
-        var ola = new float[rawLen];
-        var envelope = new float[rawLen];
-
-        var frameReal = new float[numBins];
-        var frameImag = new float[numBins];
-        var frameTime = new float[nFft];
-        for (int ti = 0; ti < t; ti++)
-        {
-            Array.Copy(specReal, ti * numBins, frameReal, 0, numBins);
-            Array.Copy(specImag, ti * numBins, frameImag, 0, numBins);
-            SpectralKernels.InverseRealFft(frameReal, frameImag, frameTime);
-
-            int start = ti * hop;
-            for (int n = 0; n < nFft; n++)
-            {
-                ola[start + n] += frameTime[n] * window[n];
-                envelope[start + n] += window[n] * window[n];
-            }
-        }
-
-        int pad = nFft / 2;
-        int outLen = rawLen - 2 * pad;
-        var output = new float[outLen];
-        for (int i = 0; i < outLen; i++)
-        {
-            float env = envelope[pad + i];
-            output[i] = env > 1e-11f ? ola[pad + i] / env : 0f;
-        }
-        return output;
+        var audio = new float[(t - 1) * VocosWeights.HopLength];
+        SpectralKernels.InverseStft(specReal, specImag, t, nFft, VocosWeights.HopLength, skip: nFft / 2, audio);
+        return audio;
     }
 }

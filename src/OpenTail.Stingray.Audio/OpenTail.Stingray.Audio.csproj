@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="OpenTail.Stingray.Diffusion" />
     <InternalsVisibleTo Include="OpenTail.Stingray.Tests.Audio" />
     <InternalsVisibleTo Include="OpenTail.Stingray.Tests.Audio.Fast" />
   </ItemGroup>

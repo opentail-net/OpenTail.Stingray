@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Numerics;
+using System.Threading.Tasks;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
@@ -101,6 +103,11 @@ internal static unsafe class SpectralKernels
     public static void InverseRealFft(ReadOnlySpan<float> real, ReadOnlySpan<float> imag, Span<float> output)
     {
         int n = output.Length;
+        if (n >= 4 && BitOperations.IsPow2(n))
+        {
+            InverseOfPowerOfTwo(real, imag, output);
+            return;
+        }
         int half = n / 2 + 1;
         var (cosTable, sinTable) = GetTwiddleTables(n);
         float invN = 1f / n;
@@ -115,5 +122,77 @@ internal static unsafe class SpectralKernels
             }
             output[t] = sum * invN;
         }
+    }
+
+    private static readonly ConcurrentDictionary<int, (float[] Cos, float[] Sin)> RootCache = new();
+
+    /// <summary><see cref="InverseRealFft"/> in n log n steps: halves of halves, put together from the smallest up.</summary>
+    private static void InverseOfPowerOfTwo(ReadOnlySpan<float> real, ReadOnlySpan<float> imag, Span<float> output)
+    {
+        int n = output.Length, half = n / 2, shift = 32 - BitOperations.Log2((uint)n);
+        var (cos, sin) = RootCache.GetOrAdd(n, static size =>
+        {
+            float[] c = new float[size / 2], s = new float[size / 2];
+            for (int i = 0; i < c.Length; i++) (s[i], c[i]) = ((float)Math.Sin(2 * Math.PI * i / size), (float)Math.Cos(2 * Math.PI * i / size));
+            return (c, s);
+        });
+        float[] im = new float[n];
+        for (int k = 0; k < n; k++)
+        {
+            int at = (int)(Reversed((uint)k) >> shift), mirrored = k <= half ? k : n - k;
+            output[at] = real[mirrored];
+            im[at] = k == 0 || k == half ? 0 : k < half ? imag[k] : -imag[mirrored];
+        }
+        for (int size = 2; size <= n; size *= 2)
+        {
+            int part = size / 2, step = n / size;
+            for (int start = 0; start < n; start += size)
+                for (int i = 0; i < part; i++)
+                {
+                    int a = start + i, b = a + part;
+                    float c = cos[i * step], s = sin[i * step];
+                    float re = output[b] * c - im[b] * s, turned = output[b] * s + im[b] * c;
+                    (output[b], im[b]) = (output[a] - re, im[a] - turned);
+                    (output[a], im[a]) = (output[a] + re, im[a] + turned);
+                }
+        }
+        for (int t = 0; t < n; t++) output[t] /= n;
+    }
+
+    private static uint Reversed(uint bits)
+    {
+        bits = (bits >> 1) & 0x55555555 | (bits & 0x55555555) << 1;
+        bits = (bits >> 2) & 0x33333333 | (bits & 0x33333333) << 2;
+        bits = (bits >> 4) & 0x0F0F0F0F | (bits & 0x0F0F0F0F) << 4;
+        return System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(bits);
+    }
+
+    /// <summary>
+    /// torch.istft with a periodic Hann window: each column's samples times the window, added up <paramref name="hop"/> apart, over the sum of the squared windows there.
+    /// </summary>
+    /// <param name="real">[columns, nFft / 2 + 1], as is <paramref name="imag"/>.</param>
+    /// <param name="skip">Samples left out at the start: nFft / 2 for a transform whose columns are centred on their samples.</param>
+    /// <param name="output">As many samples as are wanted; those that no column reaches are 0.</param>
+    public static void InverseStft(float[] real, float[] imag, int columns, int nFft, int hop, int skip, Span<float> output)
+    {
+        const int together = 64;
+        int bins = nFft / 2 + 1, all = (columns - 1) * hop + nFft;
+        float[] window = CreateHannWindow(nFft), sum = new float[all], weight = new float[all], samples = new float[Math.Min(together, columns) * nFft];
+        for (int first = 0; first < columns; first += together)
+        {
+            int count = Math.Min(together, columns - first);
+            Parallel.For(0, count, i => InverseRealFft(real.AsSpan((first + i) * bins, bins), imag.AsSpan((first + i) * bins, bins), samples.AsSpan(i * nFft, nFft)));
+            for (int i = 0; i < count; i++)
+            {
+                int start = (first + i) * hop;
+                for (int n = 0; n < nFft; n++)
+                {
+                    sum[start + n] += samples[i * nFft + n] * window[n];
+                    weight[start + n] += window[n] * window[n];
+                }
+            }
+        }
+        for (int i = 0; i < output.Length; i++)
+            output[i] = skip + i < all && weight[skip + i] > 1e-11f ? sum[skip + i] / weight[skip + i] : 0f;
     }
 }

@@ -142,12 +142,14 @@ internal static class AceStepOobleckKernels
 
     /// <summary>Real ConvTranspose1d, weight layout `[inCh, outCh, kernel]` flat row-major. Large inputs take
     /// <see cref="Conv1dGemm.ConvTranspose1d"/>.</summary>
-    public static unsafe (float[] Data, int T) ConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride, int padding)
+    /// <param name="outputPadding">How many more places the result has at its end.</param>
+    public static unsafe (float[] Data, int T) ConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride, int padding,
+        int outputPadding = 0)
     {
         if (Conv1dGemm.Applies(t, outCh))
-            return Conv1dGemm.ConvTranspose1d(x, inCh, outCh, t, weight, bias, kernel, stride, padding);
+            return Conv1dGemm.ConvTranspose1d(x, inCh, outCh, t, weight, bias, kernel, stride, padding, outputPadding);
 
-        int outT = (t - 1) * stride - 2 * padding + kernel;
+        int outT = (t - 1) * stride - 2 * padding + kernel + outputPadding;
         var output = new float[outCh * outT];
         fixed (float* px = x, pw = weight, pb = bias, po = output)
         {

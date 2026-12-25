@@ -25,6 +25,9 @@ namespace OpenTail.Stingray.Diffusion.AceStep.Vae;
 /// progression `2048-&gt;1024-&gt;512-&gt;256-&gt;128-&gt;128` using strides = the REVERSE of the
 /// real config's `downsampling_ratios` (`[2,4,4,6,10]` -&gt; decoder strides `[10,6,4,4,2]`) --
 /// &gt; final `snake1(128)` -&gt; `conv2(k=7,pad=3,NO bias): 128 -&gt; audio_channels(2)`.</para>
+///
+/// <para>The sizes come from the file, so YuE2's converter (six stages, half as wide, one stride of 5) runs here too, from a file with
+/// stable-audio-tools' names.</para>
 /// </summary>
 public sealed class AceStepOobleckDecoderWeights
 {
@@ -35,56 +38,86 @@ public sealed class AceStepOobleckDecoderWeights
     public required float[] FinalSnakeBeta { get; init; }
     public required float[] Conv2Weight { get; init; } // no bias, real config
 
-    public static AceStepOobleckDecoderWeights Load(SafetensorsLoader loader)
+    /// <summary>Channels of a latent frame.</summary>
+    public required int LatentChannels { get; init; }
+
+    /// <summary>Channels before the first block and after each one.</summary>
+    public required int[] Channels { get; init; }
+
+    /// <summary>How many times longer each block makes the sound.</summary>
+    public required int[] Strides { get; init; }
+
+    /// <summary>Samples of a latent frame, per channel.</summary>
+    public int SamplesPerFrame => Strides.Aggregate(1, (all, stride) => all * stride);
+
+    /// <summary>A diffusers file, as ACE-Step 1.5 ships it.</summary>
+    public static AceStepOobleckDecoderWeights Load(SafetensorsLoader loader) =>
+        Load(loader, "decoder.conv1", i => ($"decoder.block.{i}.snake1", $"decoder.block.{i}.conv_t1"),
+            (i, unit) => { string p = $"decoder.block.{i}.res_unit{unit + 1}"; return ($"{p}.snake1", $"{p}.conv1", $"{p}.snake2", $"{p}.conv2"); },
+            _ => ("decoder.snake1", "decoder.conv2"));
+
+    /// <summary>The names of stable-audio-tools, where every part is a numbered layer of the one around it.</summary>
+    /// <param name="prefix">What stands before "layers.0" in the file.</param>
+    public static AceStepOobleckDecoderWeights LoadNumbered(SafetensorsLoader loader, string prefix) =>
+        Load(loader, $"{prefix}layers.0", i => ($"{prefix}layers.{i + 1}.layers.0", $"{prefix}layers.{i + 1}.layers.1"),
+            (i, unit) => { string p = $"{prefix}layers.{i + 1}.layers.{unit + 2}.layers"; return ($"{p}.0", $"{p}.1", $"{p}.2", $"{p}.3"); },
+            blocks => ($"{prefix}layers.{blocks + 1}", $"{prefix}layers.{blocks + 2}"));
+
+    private static AceStepOobleckDecoderWeights Load(SafetensorsLoader loader, string first, Func<int, (string Snake, string Up)> block,
+        Func<int, int, (string Snake1, string Conv1, string Snake2, string Conv2)> unit, Func<int, (string Snake, string Conv)> last)
     {
-        var blocks = new OobleckDecoderBlockWeights[AceStepConfig.VaeDownsamplingRatios.Length];
-        for (int i = 0; i < blocks.Length; i++)
+        int[] opening = loader.GetShape($"{first}.weight_v");
+        List<OobleckDecoderBlockWeights> blocks = [];
+        List<int> channels = [opening[0]], strides = [];
+        for (int i = 0; loader.Contains($"{block(i).Up}.weight_v"); i++)
         {
-            string p = $"decoder.block.{i}";
-            blocks[i] = new OobleckDecoderBlockWeights
+            var (snake, up) = block(i);
+            int[] shape = loader.GetShape($"{up}.weight_v"); // [in, out, 2 * stride]
+            channels.Add(shape[1]);
+            strides.Add(shape[2] / 2);
+            blocks.Add(new OobleckDecoderBlockWeights
             {
-                Snake1Alpha = loader.ReadF32($"{p}.snake1.alpha"),
-                Snake1Beta = loader.ReadF32($"{p}.snake1.beta"),
-                ConvTWeight = FoldWeightNorm(loader, $"{p}.conv_t1.weight_g", $"{p}.conv_t1.weight_v"),
-                ConvTBias = loader.ReadF32($"{p}.conv_t1.bias"),
-                ResUnits =
-                [
-                    LoadResUnit(loader, $"{p}.res_unit1"),
-                    LoadResUnit(loader, $"{p}.res_unit2"),
-                    LoadResUnit(loader, $"{p}.res_unit3"),
-                ],
-            };
+                Snake1Alpha = loader.ReadF32($"{snake}.alpha"),
+                Snake1Beta = loader.ReadF32($"{snake}.beta"),
+                ConvTWeight = FoldWeightNorm(loader, up),
+                ConvTBias = loader.ReadF32($"{up}.bias"),
+                ResUnits = [LoadResUnit(loader, unit(i, 0)), LoadResUnit(loader, unit(i, 1)), LoadResUnit(loader, unit(i, 2))],
+            });
         }
 
+        var (finalSnake, finalConv) = last(blocks.Count);
         return new AceStepOobleckDecoderWeights
         {
-            Conv1Weight = FoldWeightNorm(loader, "decoder.conv1.weight_g", "decoder.conv1.weight_v"),
-            Conv1Bias = loader.ReadF32("decoder.conv1.bias"),
-            Blocks = blocks,
-            FinalSnakeAlpha = loader.ReadF32("decoder.snake1.alpha"),
-            FinalSnakeBeta = loader.ReadF32("decoder.snake1.beta"),
-            Conv2Weight = FoldWeightNorm(loader, "decoder.conv2.weight_g", "decoder.conv2.weight_v"),
+            LatentChannels = opening[1],
+            Channels = [.. channels],
+            Strides = [.. strides],
+            Conv1Weight = FoldWeightNorm(loader, first),
+            Conv1Bias = loader.ReadF32($"{first}.bias"),
+            Blocks = [.. blocks],
+            FinalSnakeAlpha = loader.ReadF32($"{finalSnake}.alpha"),
+            FinalSnakeBeta = loader.ReadF32($"{finalSnake}.beta"),
+            Conv2Weight = FoldWeightNorm(loader, finalConv),
         };
     }
 
-    private static OobleckResidualUnitWeights LoadResUnit(SafetensorsLoader loader, string p) => new()
+    private static OobleckResidualUnitWeights LoadResUnit(SafetensorsLoader loader, (string Snake1, string Conv1, string Snake2, string Conv2) names) => new()
     {
-        Snake1Alpha = loader.ReadF32($"{p}.snake1.alpha"),
-        Snake1Beta = loader.ReadF32($"{p}.snake1.beta"),
-        Conv1Weight = FoldWeightNorm(loader, $"{p}.conv1.weight_g", $"{p}.conv1.weight_v"),
-        Conv1Bias = loader.ReadF32($"{p}.conv1.bias"),
-        Snake2Alpha = loader.ReadF32($"{p}.snake2.alpha"),
-        Snake2Beta = loader.ReadF32($"{p}.snake2.beta"),
-        Conv2Weight = FoldWeightNorm(loader, $"{p}.conv2.weight_g", $"{p}.conv2.weight_v"),
-        Conv2Bias = loader.ReadF32($"{p}.conv2.bias"),
+        Snake1Alpha = loader.ReadF32($"{names.Snake1}.alpha"),
+        Snake1Beta = loader.ReadF32($"{names.Snake1}.beta"),
+        Conv1Weight = FoldWeightNorm(loader, names.Conv1),
+        Conv1Bias = loader.ReadF32($"{names.Conv1}.bias"),
+        Snake2Alpha = loader.ReadF32($"{names.Snake2}.alpha"),
+        Snake2Beta = loader.ReadF32($"{names.Snake2}.beta"),
+        Conv2Weight = FoldWeightNorm(loader, names.Conv2),
+        Conv2Bias = loader.ReadF32($"{names.Conv2}.bias"),
     };
 
     /// <summary>Folds `weight_g`(`[outCh,1,1]`)*`weight_v`(`[outCh,inCh,K]`)/||v[outCh,:,:]||_2 into a plain conv weight -- same PyTorch `weight_norm` (dim=0) convention as `Parler.DacWeights`/`Primitives.EncodecDecoderWeights`'s identically-shaped helpers.</summary>
-    private static float[] FoldWeightNorm(SafetensorsLoader loader, string weightGName, string weightVName)
+    private static float[] FoldWeightNorm(SafetensorsLoader loader, string layer)
     {
-        var g = loader.ReadF32(weightGName);
-        var v = loader.ReadF32(weightVName);
-        int[] vShape = loader.GetShape(weightVName);
+        var g = loader.ReadF32($"{layer}.weight_g");
+        var v = loader.ReadF32($"{layer}.weight_v");
+        int[] vShape = loader.GetShape($"{layer}.weight_v");
         int outCh = vShape[0];
         int perChannel = v.Length / outCh;
 
@@ -125,36 +158,17 @@ public sealed class OobleckResidualUnitWeights
 
 public static class AceStepOobleckDecoder
 {
-    /// <summary>Real decoder channel-per-stage progression, derived from the real config's `channel_multiples=[1,2,4,8,16]` (prepended with 1) the same way `OobleckDecoder.__init__` computes `input_dim`/`output_dim` per block -- NOT a simple halving-each-stage pattern (the last stage keeps 128-&gt;128).</summary>
-    private static int[] ChannelsPerStage()
-    {
-        int channels = AceStepConfig.VaeDecoderChannels; // 128
-        var mult = new int[AceStepConfig.VaeChannelMultiples.Length + 1];
-        mult[0] = 1;
-        Array.Copy(AceStepConfig.VaeChannelMultiples, 0, mult, 1, AceStepConfig.VaeChannelMultiples.Length);
-        int stages = AceStepConfig.VaeDownsamplingRatios.Length;
-        var result = new int[stages + 1];
-        for (int i = 0; i <= stages; i++) result[i] = channels * mult[stages - i];
-        return result;
-    }
-
-    /// <summary>Real decoder upsample strides: the REVERSE of the config's `downsampling_ratios`.</summary>
-    private static int[] UpsamplingRatios() => [.. AceStepConfig.VaeDownsamplingRatios.Reverse()];
-
     /// <summary>Full real decode: `[latentChannels(64), T]` latent -&gt; `[audioChannels(2), T*hopLength]` stereo PCM (interleave channels yourself if a single interleaved buffer is needed). NOT tanh-clamped -- real Oobleck returns the raw final conv output.</summary>
     public static float[] Decode(AceStepOobleckDecoderWeights w, float[] latent, int latentLen)
     {
-        var channelsPerStage = ChannelsPerStage();
-        var ratios = UpsamplingRatios();
+        var x = AceStepOobleckKernels.FullConv1d(latent, w.LatentChannels, w.Channels[0], latentLen, w.Conv1Weight, w.Conv1Bias, kernel: 7, dilation: 1, padding: 3);
 
-        var x = AceStepOobleckKernels.FullConv1d(latent, AceStepConfig.VaeDecoderInputChannels, channelsPerStage[0], latentLen, w.Conv1Weight, w.Conv1Bias, kernel: 7, dilation: 1, padding: 3);
-
-        int ch = channelsPerStage[0];
+        int ch = w.Channels[0];
         int curT = latentLen;
         for (int i = 0; i < w.Blocks.Length; i++)
         {
-            int outCh = channelsPerStage[i + 1];
-            int stride = ratios[i];
+            int outCh = w.Channels[i + 1];
+            int stride = w.Strides[i];
             (x, curT) = DecoderBlock(x, ch, outCh, curT, w.Blocks[i], stride);
             ch = outCh;
         }
@@ -164,12 +178,46 @@ public static class AceStepOobleckDecoder
         return pcm; // [audioChannels, curT]
     }
 
+    /// <summary>
+    /// <see cref="Decode"/> a stretch at a time, for the memory: the last block alone holds a number per sample and channel, several times over.
+    /// Each stretch is converted with the frames that its sound depends on around it, so the result is the same.
+    /// </summary>
+    public static float[] DecodeInStretches(AceStepOobleckDecoderWeights w, float[] latent, int frames, int stretch = 256)
+    {
+        int samples = w.SamplesPerFrame, channels = AceStepConfig.VaeAudioChannels, margin = Reach(w);
+        var pcm = new float[channels * frames * samples];
+        for (int from = 0; from < frames; from += stretch)
+        {
+            int count = Math.Min(stretch, frames - from), left = Math.Max(0, from - margin), right = Math.Min(frames, from + count + margin), all = right - left;
+            var part = new float[w.LatentChannels * all];
+            for (int c = 0; c < w.LatentChannels; c++) latent.AsSpan(c * frames + left, all).CopyTo(part.AsSpan(c * all));
+            var sound = Decode(w, part, all);
+            for (int c = 0; c < channels; c++)
+                sound.AsSpan(c * all * samples + (from - left) * samples, count * samples).CopyTo(pcm.AsSpan((c * frames + from) * samples));
+        }
+        return pcm;
+    }
+
+    /// <summary>How many latent frames away a frame can still change the sound of another one.</summary>
+    private static int Reach(AceStepOobleckDecoderWeights w)
+    {
+        double frames = 3, places = 1; // The first convolution, then what each block sees at its own length.
+        foreach (int stride in w.Strides)
+        {
+            frames += 1 / places; // The lengthening convolution covers two neighbours.
+            places *= stride;
+            frames += 3 * (1 + 3 + 9) / places;
+        }
+        return (int)Math.Ceiling(frames + 3 / places);
+    }
+
     private static (float[] Data, int T) DecoderBlock(float[] x, int inCh, int outCh, int t, OobleckDecoderBlockWeights w, int stride)
     {
         var y = AceStepOobleckKernels.Snake(x, inCh, t, w.Snake1Alpha, w.Snake1Beta);
         int kernel = 2 * stride;
         int padding = (int)MathF.Ceiling(stride / 2f);
-        var (up, outT) = AceStepOobleckKernels.ConvTranspose1d(y, inCh, outCh, t, w.ConvTWeight, w.ConvTBias, kernel, stride, padding);
+        // An odd stride needs one place more at the end for a length of exactly t * stride.
+        var (up, outT) = AceStepOobleckKernels.ConvTranspose1d(y, inCh, outCh, t, w.ConvTWeight, w.ConvTBias, kernel, stride, padding, outputPadding: stride % 2);
 
         var cur = up;
         cur = AceStepOobleckKernels.ResidualUnit(cur, outCh, outT, w.ResUnits[0], dilation: 1);

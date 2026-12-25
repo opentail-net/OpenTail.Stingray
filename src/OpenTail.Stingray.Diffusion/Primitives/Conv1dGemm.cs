@@ -80,9 +80,11 @@ internal static class Conv1dGemm
     /// output channel is one worker. Agrees with the direct form to FP32 rounding (the direct form spent 7.2 s of an
     /// ACE-Step 10 s decode here, 2026-09-28).
     /// </summary>
-    public static unsafe (float[] Data, int T) ConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride, int padding)
+    /// <param name="outputPadding">How many more places the result has at its end.</param>
+    public static unsafe (float[] Data, int T) ConvTranspose1d(float[] x, int inCh, int outCh, int t, float[] weight, float[] bias, int kernel, int stride, int padding,
+        int outputPadding = 0)
     {
-        int outT = (t - 1) * stride - 2 * padding + kernel;
+        int outT = (t - 1) * stride - 2 * padding + kernel + outputPadding;
         int n = outCh * kernel;
         var output = new float[outCh * outT];
         int rows = Math.Max(PackedSgemmF32.Mc, (2 * 1024 * 1024 / Math.Max(inCh, n)) / PackedSgemmF32.Mc * PackedSgemmF32.Mc);

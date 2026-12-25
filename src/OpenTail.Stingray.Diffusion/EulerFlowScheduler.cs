@@ -1,5 +1,18 @@
 namespace OpenTail.Stingray.Diffusion;
 
+/// <summary>Which direction a step from one noise level to the next takes.</summary>
+public enum FlowSteps
+{
+    /// <summary>The one at its start.</summary>
+    Euler,
+
+    /// <summary>The one half way, in the logarithm of the level: two forward passes for each step but the last. k-diffusion's dpm_2.</summary>
+    Midpoint,
+
+    /// <summary>The mean of a curve through this and the last two; the first step takes the one half way. Adams-Bashforth of third order, ComfyUI's ab3.</summary>
+    Adams,
+}
+
 /// <summary>
 /// Euler flow-matching scheduler for FLUX.1 and similar rectified flow models.
 ///
@@ -62,15 +75,17 @@ public sealed class EulerFlowScheduler
     /// Receives the current noisy latent and scalar t ∈ [0,1].
     /// </param>
     /// <param name="progress">Optional progress callback (step, totalSteps).</param>
+    /// <param name="steps">Which direction each step takes.</param>
     public float[] Denoise(float[] noise,
                            Func<float[], float, float[]> ditForward,
                            Action<int, int>? progress = null,
-                           int sign = -1)
+                           int sign = -1,
+                           FlowSteps steps = FlowSteps.Euler)
     {
         // Telemetry wrapper: with no listener this is one extra call and a flag check. Step boundaries come from the
         // progress callback (invoked once at the end of every step), so the loop below is unchanged.
         if (!DiffusionTelemetry.Enabled)
-            return DenoiseCore(noise, ditForward, progress, sign);
+            return DenoiseCore(noise, ditForward, progress, sign, steps);
 
         const string Scheduler = "euler_flow";
         long loopStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -86,7 +101,7 @@ public sealed class EulerFlowScheduler
         }
         try
         {
-            var result = DenoiseCore(noise, ditForward, OnStep, sign);
+            var result = DenoiseCore(noise, ditForward, OnStep, sign, steps);
             completed = true;
             return result;
         }
@@ -99,10 +114,12 @@ public sealed class EulerFlowScheduler
     private float[] DenoiseCore(float[] noise,
                                 Func<float[], float, float[]> ditForward,
                                 Action<int, int>? progress,
-                                int sign)
+                                int sign,
+                                FlowSteps steps)
     {
         var x = (float[])noise.Clone();
         int n = _timesteps.Length;
+        List<(float Level, float[] Direction)> before = [];   // the newest first
 
         for (int i = 0; i < n; i++)
         {
@@ -112,6 +129,20 @@ public sealed class EulerFlowScheduler
 
             // Predict velocity
             var v = ditForward(x, t);
+            if (steps == FlowSteps.Midpoint && tNext > 0f || steps == FlowSteps.Adams && i == 0)
+            {
+                float half = steps == FlowSteps.Midpoint ? MathF.Sqrt(t * tNext) : (t + tNext) / 2;
+                var there = new float[x.Length];
+                for (int j = 0; j < x.Length; j++) there[j] = x[j] + sign * (t - half) * v[j];
+                if (steps == FlowSteps.Adams) before.Add((t, v));
+                v = ditForward(there, half);
+            }
+            else if (steps == FlowSteps.Adams)
+            {
+                before.Insert(0, (t, v));
+                if (before.Count > 3) before.RemoveAt(3);
+                v = MeanDirection(before, t, tNext);
+            }
 
             // Euler step (flow matching, backward integration):
             //   x_{t - Δt} = x_t - Δt * v   (Δt = t - tNext > 0), i.e. sign=-1 (default).
@@ -131,6 +162,26 @@ public sealed class EulerFlowScheduler
             progress?.Invoke(i + 1, n);
         }
         return x;
+    }
+
+    /// <summary>The mean, over the step, of the curve through the directions found so far.</summary>
+    private static float[] MeanDirection(List<(float Level, float[] Direction)> found, float from, float to)
+    {
+        var mean = new float[found[0].Direction.Length];
+        for (int j = 0; j < found.Count; j++)
+        {
+            // How much this direction weighs along the step. Two points give the mean of a curve of this degree exactly.
+            double weight = 0;
+            foreach (double at in new[] { 0.5 - 0.5 / Math.Sqrt(3), 0.5 + 0.5 / Math.Sqrt(3) })
+            {
+                double level = from + at * (to - from), share = 0.5;
+                for (int k = 0; k < found.Count; k++)
+                    if (k != j) share *= (level - found[k].Level) / (found[j].Level - (double)found[k].Level);
+                weight += share;
+            }
+            System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(found[j].Direction, (float)weight, mean, mean);
+        }
+        return mean;
     }
 
     /// <summary>

@@ -111,7 +111,7 @@ app.Configure(config =>
     config.AddCommand<TtsCommand>("tts")
         .WithDescription("Synthesize speech audio from text with a native TTS engine (Kokoro by default; see --engine for the full list).");
     config.AddCommand<AudioCommand>("audio")
-        .WithDescription("Generate music or sound from a prompt using a Stable Audio 3 Small checkpoint and T5Gemma encoder.");
+        .WithDescription("Generate music or sound from a prompt with Stable Audio 3 Small, or a song with lyrics with YuE2.");
     config.AddCommand<SttCommand>("stt")
         .WithDescription("Transcribe or translate speech audio into text and timestamps using native OpenAI Whisper.");
     config.AddCommand<EmbedCommand>("embed")
