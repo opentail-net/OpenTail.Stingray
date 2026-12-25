@@ -11,6 +11,8 @@
     The Class column is HAND classification, so existing values are preserved by option name and
     command. New rows arrive blank for a human to fill in; that is the point of the column.
 
+    Run it with PowerShell 7 (pwsh): Windows PowerShell orders the names differently.
+
 .PARAMETER Check
     Do not write. Exit 1 if the file would change. For CI / a release gate.
 #>
@@ -26,7 +28,7 @@ $docPath = Join-Path $root 'docs\reference\cli-option-inventory.md'
 $rows = [System.Collections.Generic.List[object]]::new()
 foreach ($file in Get-ChildItem -Path $cliDir -Filter *.cs -Recurse |
          Where-Object { $_.FullName -notlike '*obj*' -and $_.FullName -notlike '*bin*' }) {
-    $lines = Get-Content -LiteralPath $file.FullName
+    $lines = [IO.File]::ReadAllLines($file.FullName)
     # Partial-class files (RunCommand.Settings.cs) belong to their command (RunCommand).
     $command = ([IO.Path]::GetFileNameWithoutExtension($file.Name) -split '\.')[0]
     for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -37,7 +39,8 @@ foreach ($file in Get-ChildItem -Path $cliDir -Filter *.cs -Recurse |
         # @() is load-bearing: PowerShell unwraps a single-element Sort-Object result to a
         # scalar string, and [0] on a string yields its first CHARACTER — every single-alias
         # option came out named "-".
-        $name = @($names | Sort-Object -Property Length -Descending)[0]
+        # Of two equally long aliases the first declared one wins: Windows PowerShell sorts ties at random, which lost their Class.
+        $name = @($names | Sort-Object -Property @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { [array]::IndexOf($names, $_) } })[0]
         $desc = ''
         for ($j = $i + 1; $j -lt [Math]::Min($i + 4, $lines.Count); $j++) {
             if ($lines[$j] -notmatch '\[Description\(') { continue }
@@ -65,7 +68,7 @@ foreach ($file in Get-ChildItem -Path $cliDir -Filter *.cs -Recurse |
 
 # Preserve hand-written Class values, keyed on command + option name.
 $existing = @{}
-$doc = Get-Content -LiteralPath $docPath -Raw
+$doc = [IO.File]::ReadAllText($docPath) # not Get-Content: Windows PowerShell reads UTF-8 without a mark as ANSI
 $currentCmd = ''
 foreach ($line in ($doc -split "`r?`n")) {
     if ($line -match '^##\s+(\S+)') { $currentCmd = $Matches[1]; continue }
@@ -118,5 +121,5 @@ if ($Check) {
 $eol = if ($doc.Contains("`r`n")) { "`r`n" } else { "`n" }
 $newPreamble = [regex]::Replace($preamble, $countPattern, $countSentence)
 $newTables = ($sb.ToString() -replace "`r?`n", $eol)
-Set-Content -LiteralPath $docPath -Value ($newPreamble + $newTables) -NoNewline
+[IO.File]::WriteAllText($docPath, $newPreamble + $newTables)
 Write-Host "updated docs/reference/cli-option-inventory.md in place ($($rows.Count) options, $($groups.Count) commands)"
