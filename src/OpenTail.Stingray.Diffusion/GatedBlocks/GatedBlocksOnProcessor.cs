@@ -3,20 +3,20 @@ using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Diffusion.QwenImage21;
 
-namespace OpenTail.Stingray.Diffusion.MiniMaxH3Image;
+namespace OpenTail.Stingray.Diffusion.GatedBlocks;
 
-/// <summary><see cref="IH3Blocks"/> on the processor. The weights stay as the file stores them.</summary>
-internal sealed class H3BlocksOnProcessor(IWeightLoader weights, H3BlockShape shape) : IH3Blocks
+/// <summary><see cref="IGatedBlocks"/> on the processor. The weights stay as the file stores them.</summary>
+internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockShape shape) : IGatedBlocks
 {
     // Budget 0: no unpacked or repacked copy of any matrix is kept.
     private readonly QuantizedWeightCache _linear = new(weights, budgetBytes: 0);
-    private readonly int[][] _parts = [shape.RowsOf(H3BlockShape.Queries), shape.RowsOf(H3BlockShape.Keys), shape.RowsOf(H3BlockShape.Values)];
+    private readonly int[][] _parts = [shape.RowsOf(GatedBlockShape.Queries), shape.RowsOf(GatedBlockShape.Keys), shape.RowsOf(GatedBlockShape.Values)];
     private readonly float[] _ones = [.. Enumerable.Repeat(1f, shape.Hidden)];
 
     /// <summary>Sees the rows after each block, to compare with a reference.</summary>
     public Action<int, float[]>? BlockOutput { get; set; }
 
-    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<H3Rows> kinds, Func<int, float[][]> modulation)
+    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]> modulation)
     {
         int d = shape.Hidden, rows = x.Length / d, inner = shape.Inner, mlp = shape.MlpHidden;
         for (int block = 0; block < shape.Count; block++)
@@ -24,7 +24,7 @@ internal sealed class H3BlocksOnProcessor(IWeightLoader weights, H3BlockShape sh
             var values = modulation(block);
 
             var qkv = Product(block, shape.Qkv, Normed(x, rows, kinds, values, 0), rows, d, 3 * inner);
-            var (q, k, v) = (Part(qkv, rows, H3BlockShape.Queries), Part(qkv, rows, H3BlockShape.Keys), Part(qkv, rows, H3BlockShape.Values));
+            var (q, k, v) = (Part(qkv, rows, GatedBlockShape.Queries), Part(qkv, rows, GatedBlockShape.Keys), Part(qkv, rows, GatedBlockShape.Values));
             DiffusionOps.RmsNorm(q, shape.HeadNorm(weights, block, shape.NormQ), shape.HeadDim, shape.Eps);
             DiffusionOps.RmsNorm(k, shape.HeadNorm(weights, block, shape.NormK), shape.HeadDim, shape.Eps);
             QwenImage21RoPE.Apply(q, rope.Cos, rope.Sin, rows, shape.Heads, shape.HeadDim);
@@ -47,7 +47,7 @@ internal sealed class H3BlocksOnProcessor(IWeightLoader weights, H3BlockShape sh
         }
     }
 
-    private float[] Normed(float[] x, int rows, IReadOnlyList<H3Rows> kinds, float[][] values, int shift)
+    private float[] Normed(float[] x, int rows, IReadOnlyList<BlockRows> kinds, float[][] values, int shift)
     {
         int d = shape.Hidden;
         var normed = new float[x.Length];
@@ -60,7 +60,7 @@ internal sealed class H3BlocksOnProcessor(IWeightLoader weights, H3BlockShape sh
         return normed;
     }
 
-    private void AddWeighted(float[] x, float[] change, IReadOnlyList<H3Rows> kinds, float[][] values, int weight)
+    private void AddWeighted(float[] x, float[] change, IReadOnlyList<BlockRows> kinds, float[][] values, int weight)
     {
         int d = shape.Hidden;
         for (int i = 0; i < kinds.Count; i++)

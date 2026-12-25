@@ -1,27 +1,27 @@
 using OpenTail.Stingray.Core;
 
-namespace OpenTail.Stingray.Diffusion.MiniMaxH3Image;
+namespace OpenTail.Stingray.Diffusion.GatedBlocks;
 
 /// <summary>Consecutive rows that share their modulation.</summary>
-internal readonly record struct H3Rows(int Start, int Count);
+public readonly record struct BlockRows(int Start, int Count);
 
 /// <summary>
 /// Runs a stack of blocks over rows [rows, hidden], in place. The transformer, the refiner of its prompt and the picture decoder are all made of the same block:
 /// attention with normalised queries and keys, then a gated MLP, each after a normalisation and with a weight on its result.
 /// </summary>
-internal interface IH3Blocks : IDisposable
+internal interface IGatedBlocks : IDisposable
 {
-    /// <param name="rope">From <see cref="H3BlockShape.Rope"/>.</param>
+    /// <param name="rope">From <see cref="GatedBlockShape.Rope"/>.</param>
     /// <param name="kinds">All rows, by kind.</param>
-    /// <param name="modulation">For a block, each kind's <see cref="H3BlockShape.Modulation"/>.</param>
-    void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<H3Rows> kinds, Func<int, float[][]> modulation);
+    /// <param name="modulation">For a block, each kind's <see cref="GatedBlockShape.Modulation"/>.</param>
+    void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]> modulation);
 }
 
 /// <summary>What a block of one of the three stacks looks like, and what its tensors are called.</summary>
 /// <param name="RotaryPairs">How many pairs of a head's values are rotated. The first half of the rotated values is paired with the second half; the values after them stay.</param>
 /// <param name="QkvByHead">Whether the joint product holds queries, keys and values head by head, rather than all queries first.</param>
 /// <param name="Bias">Whether every product has a bias.</param>
-internal sealed record H3BlockShape(string Prefix, int Count, int Hidden, int Heads, int HeadDim, int MlpHidden, int RotaryPairs, float Eps,
+internal sealed record GatedBlockShape(string Prefix, int Count, int Hidden, int Heads, int HeadDim, int MlpHidden, int RotaryPairs, float Eps,
     string Qkv, string Out, string GateUp, string Down, string? NormQ, string? NormK, bool QkvByHead, bool Bias)
 {
     public const int Queries = 0, Keys = 1, Values = 2;

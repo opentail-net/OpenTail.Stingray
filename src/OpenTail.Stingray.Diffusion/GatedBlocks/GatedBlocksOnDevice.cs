@@ -1,10 +1,10 @@
 using OpenTail.Stingray.Core;
 using CoreTensor = OpenTail.Stingray.Core.Tensor;
 
-namespace OpenTail.Stingray.Diffusion.MiniMaxH3Image;
+namespace OpenTail.Stingray.Diffusion.GatedBlocks;
 
-/// <summary><see cref="IH3Blocks"/> on a graphics device: the rows go up once and come back after the last block.</summary>
-internal sealed class H3BlocksOnDevice : IH3Blocks
+/// <summary><see cref="IGatedBlocks"/> on a graphics device: the rows go up once and come back after the last block.</summary>
+internal sealed class GatedBlocksOnDevice : IGatedBlocks
 {
     /// <summary>A product's matrix, and its bias where it has one.</summary>
     private sealed record Layer(CoreTensor Weight, CoreTensor? Bias);
@@ -21,21 +21,21 @@ internal sealed class H3BlocksOnDevice : IH3Blocks
 
     private readonly IVisionOpsBackend _ops;
     private readonly IImageOpsBackend _images;
-    private readonly H3BlockShape _shape;
+    private readonly GatedBlockShape _shape;
     private readonly DeviceLayers<Block> _blocks;
     private Buffers? _buffers;
 
-    public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, H3BlockShape s) =>
+    public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, GatedBlockShape s) =>
         QuantizedGpuUpload.BlocksFitOn(device, weights, Enumerable.Range(0, s.Count).SelectMany(block => new[]
         {
             (s.Name(block, s.Qkv) + ".weight", 3 * s.Inner, s.Hidden), (s.Name(block, s.Out) + ".weight", s.Hidden, s.Inner),
             (s.Name(block, s.GateUp) + ".weight", 2 * s.MlpHidden, s.Hidden), (s.Name(block, s.Down) + ".weight", s.Hidden, s.MlpHidden),
         }));
 
-    public H3BlocksOnDevice(IComputeBackend device, IWeightLoader file, H3BlockShape s)
+    public GatedBlocksOnDevice(IComputeBackend device, IWeightLoader file, GatedBlockShape s)
     {
         (_ops, _images, _shape) = ((IVisionOpsBackend)device, (IImageOpsBackend)device, s);
-        int[][] parts = [s.RowsOf(H3BlockShape.Queries), s.RowsOf(H3BlockShape.Keys), s.RowsOf(H3BlockShape.Values)];
+        int[][] parts = [s.RowsOf(GatedBlockShape.Queries), s.RowsOf(GatedBlockShape.Keys), s.RowsOf(GatedBlockShape.Values)];
         _blocks = new DeviceLayers<Block>(device, s.Count, block =>
         {
             CoreTensor Vector(float[] values) => device.Upload(values, TensorShape.D1(values.Length), exact: true);
@@ -47,12 +47,12 @@ internal sealed class H3BlocksOnDevice : IH3Blocks
                 float[]? bias = s.Bias ? file.ReadF32(name + ".bias") : null;
                 return new(QuantizedGpuUpload.UploadRows(device, file, name + ".weight", parts[part], s.Hidden), bias is null ? null : Vector(Array.ConvertAll(parts[part], row => bias[row])));
             }
-            return new Block(Part(H3BlockShape.Queries), Part(H3BlockShape.Keys), Part(H3BlockShape.Values), Whole(s.Out, s.Hidden, s.Inner),
+            return new Block(Part(GatedBlockShape.Queries), Part(GatedBlockShape.Keys), Part(GatedBlockShape.Values), Whole(s.Out, s.Hidden, s.Inner),
                 Whole(s.GateUp, 2 * s.MlpHidden, s.Hidden), Whole(s.Down, s.Hidden, s.MlpHidden), Vector(s.HeadNorm(file, block, s.NormQ)), Vector(s.HeadNorm(file, block, s.NormK)));
         }, block => Free(block.Tensors));
     }
 
-    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<H3Rows> kinds, Func<int, float[][]> modulation)
+    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]> modulation)
     {
         int d = _shape.Hidden, rows = x.Length / d, inner = _shape.Inner, mlp = _shape.MlpHidden, heads = _shape.Heads, headDim = _shape.HeadDim;
         var b = BuffersFor(rows);

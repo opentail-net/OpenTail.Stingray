@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Diffusion.GatedBlocks;
 using OpenTail.Stingray.Diffusion.MiniMaxH3Image;
 using Xunit;
 
@@ -6,7 +7,7 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 /// <summary>MiniMax-H3-Image without its files.</summary>
 public sealed class H3ImageTests
 {
-    private static H3BlockShape Shape(bool byHead, int rotaryPairs = 3) => new("b", 1, Hidden: 8, Heads: 2, HeadDim: 8, MlpHidden: 4, rotaryPairs, 1e-5f, "qkv", "out", "up", "down", null, null, byHead, Bias: false);
+    private static GatedBlockShape Shape(bool byHead, int rotaryPairs = 3) => new("b", 1, Hidden: 8, Heads: 2, HeadDim: 8, MlpHidden: 4, rotaryPairs, 1e-5f, "qkv", "out", "up", "down", null, null, byHead, Bias: false);
 
     /// <summary>The six levels are the model's own; three steps take every other one, and twelve lie halfway between.</summary>
     [Fact]
@@ -29,6 +30,33 @@ public sealed class H3ImageTests
         float[] all = H3ImageModel.HeadWeights(1f, 0f);
         Assert.Equal(1f, all[0]);
         Assert.Equal(1f - (s[0] - s[1]), all.Skip(1).Sum(), 1e-6f);
+    }
+
+    /// <summary>Given pictures stand before the words, each after its number, with one place for each 32x32 pixels.</summary>
+    [Fact]
+    public void Render_PutsThePicturesBeforeTheWords()
+    {
+        Assert.Equal("a cat", H3ImageTextConditioning.Render("a cat"));
+        Assert.Equal("Picture 1: <|vision_start|><|image_pad|><|image_pad|><|vision_end|>Picture 2: <|vision_start|><|image_pad|><|vision_end|>a cat", H3ImageTextConditioning.Render("a cat", 2, 1));
+    }
+
+    /// <summary>The row or column at the edge is not repeated, only what lies behind it.</summary>
+    [Fact]
+    public void Mirrored_RepeatsWhatLiesBehindTheEdge()
+    {
+        float[] plane = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        Assert.Equal([5, 4, 5, 6, 5, 2, 1, 2, 3, 2, 5, 4, 5, 6, 5, 8, 7, 8, 9, 8, 5, 4, 5, 6, 5], H3ImageEncoder.Mirrored(plane, 1, 3, 3, before: 1));
+        Assert.Equal([1, 2, 3, 2, 4, 5, 6, 5, 7, 8, 9, 8, 4, 5, 6, 5], H3ImageEncoder.Mirrored(plane, 1, 3, 3, before: 0));
+    }
+
+    /// <summary>What the reader saw of a picture counts as picture, the words around it as words, and the given pictures come between the prompt and the new one.</summary>
+    [Fact]
+    public void Parts_TellWordsFromPictures()
+    {
+        var parts = H3ImageModel.Parts(text: 10, before: 16, cells: 4, [new(3, 4)]);
+        Assert.Equal([(new BlockRows(0, 3), H3ImageModel.Role.Words), (new(3, 4), H3ImageModel.Role.Picture), (new(7, 3), H3ImageModel.Role.Words),
+            (new(10, 6), H3ImageModel.Role.Given), (new(16, 4), H3ImageModel.Role.Picture)], parts);
+        Assert.Equal([(new BlockRows(0, 10), H3ImageModel.Role.Words), (new(10, 4), H3ImageModel.Role.Picture)], H3ImageModel.Parts(10, 10, 4, []));
     }
 
     [Fact]
@@ -70,7 +98,7 @@ public sealed class H3ImageTests
             OpenTail.Stingray.Diffusion.QwenImage21.QwenImage21RoPE.Apply(values, cos, sin, rows, heads, head);
             return values;
         }
-        float[] q = Ours(H3BlockShape.Queries), k = Ours(H3BlockShape.Keys);
+        float[] q = Ours(GatedBlockShape.Queries), k = Ours(GatedBlockShape.Keys);
         for (int h = 0; h < heads; h++)
             for (int r = 0; r < rows; r++)
                 for (int o = 0; o < rows; o++)
@@ -83,7 +111,7 @@ public sealed class H3ImageTests
                     }
                     Assert.Equal(theirs, ours, 1e-5f);
                 }
-        Assert.Equal(byHead ? 2 * head : 2 * heads * head, shape.RowsOf(H3BlockShape.Values)[0]);
+        Assert.Equal(byHead ? 2 * head : 2 * heads * head, shape.RowsOf(GatedBlockShape.Values)[0]);
     }
 
     /// <summary>512x512 is 32 cells on a side: three tiles that share half. 1024x1024 takes five.</summary>

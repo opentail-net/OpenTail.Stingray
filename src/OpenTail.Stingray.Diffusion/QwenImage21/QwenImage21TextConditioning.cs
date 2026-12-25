@@ -88,6 +88,19 @@ public static class QwenImage21TextConditioning
             throw new NotSupportedException("This prompt encoder needs a forward pass with hidden-state taps.");
         // ExtractHiddenStates would give the states after the final norm.
         forward.EnableHiddenTaps([layers - 1]);
+        Read(forward, tokens, starts, pictures);
+
+        int width = forward.HiddenTapDim, count = tokens.Length - dropped;
+        var embeds = new float[count * width];
+        for (int i = 0; i < count; i++)
+            forward.HiddenTapsAt(dropped + i).CopyTo(embeds.AsSpan(i * width, width));
+        return embeds;
+    }
+
+    /// <summary>Runs the encoder over the tokens, with what the eye saw in the places of the pictures.</summary>
+    /// <param name="starts">Where each picture's places start among <paramref name="tokens"/>.</param>
+    internal static void Read(Engine.ForwardPass forward, int[] tokens, int[] starts, IReadOnlyList<QwenImage21Sight> pictures)
+    {
         int at = 0;
         for (int i = 0; i < starts.Length; i++)
         {
@@ -97,12 +110,6 @@ public static class QwenImage21TextConditioning
             at = starts[i] + pictures[i].Tokens;
         }
         forward.Prefill(tokens[at..], at);
-
-        int width = forward.HiddenTapDim, count = tokens.Length - dropped;
-        var embeds = new float[count * width];
-        for (int i = 0; i < count; i++)
-            forward.HiddenTapsAt(dropped + i).CopyTo(embeds.AsSpan(i * width, width));
-        return embeds;
     }
 
     /// <summary>Loads the encoder GGUF, encodes each prompt with the same pictures, and releases it again.</summary>

@@ -147,7 +147,7 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
   - The picture model gets code of its own, `MiniMaxH3Image/`. The foundation in `MiniMaxH3/` is for video, and it differs in ways that matter: the kinds of rows in another order (here picture, text, sound),
     time scaled to 1000 (here 1 - level, on a table of 1025 points), no refiner for the prompt, scalar products. It stays untouched: video is out of scope, and it is not this task's to delete.
   - The transformer (50 blocks), the refiner (2) and the converter (24) are one kind of block: RMS norms, one joint product for queries, keys and values, a gated MLP, a weight on each result.
-    So there is one block for the processor and one for the chip (`H3Blocks*.cs`), used by all three.
+    So there is one block for the processor and one for the chip (`GatedBlocks/`, first called `H3Blocks`), used by all three.
   - Rotation: the first half of the rotated values is paired with the second half, and a quarter of each head (in the converter half) is not rotated. Our chip operation turns neighbours.
     No new shader: the rows of the query and key matrices are reordered while they go up, which leaves their products as they are.
   - The converter knows only squares of 256x256 pixels. The reference always works in tiles of that size, a quarter overlapping, and so do we.
@@ -171,13 +171,44 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
   - Good: the sign says OPEN in all three pictures of the fisherman, the watercolour, the light; at 1024x1024 the faces and hands of the people in front.
   - Weak: four or five friends where six were asked for; at 512x512 their faces are warped; the menu has "TEA 1.90" for 1.80 and a line that makes no sense, and the cup of tea is missing.
   - Made for 1024x1024 and up, it seems: 512x512 is the smallest size worth using, and 256x256 comes out broken in the reference too.
-- [ ] H6. Editing. H7. Speed, duplicate code, the owner's word.
+- [x] H6. Editing (2026-12-25), one picture or several, with the same file. Each given picture goes in twice: Qwen3-VL's eye shows it to the prompt reader ("Picture 1: ..."), and the converter's encoder gives the transformer its latent
+  as rows between the prompt and the new picture, at time 0.999 with a trace of noise. In the prompt, the picture's places take the pictures' modulation and not the words'.
+  - Against the reference ("Edit <Picture 1>. Make the apple green."): the encoder's estimate has relative L2 under 0.0001; the 82 prompt states a cosine of at least 0.998; the first step from the picture and the words on 0.025
+    (cosine 0.9997), the latent after six steps 0.023, at 512x512 as well, where the picture is read in overlapping squares. The reference's run had no trace of noise. By eye the two green apples are the same.
+  - The encoder's result is a draw around its estimate, as in both programs. It hardly matters: the spread is 0.018 on average.
+  - **The reference enlarges a given picture to at least 1024 pixels on its shorter side; we take it at the size that is drawn**, as our other editors do. Our times below are for that.
+  - Seed 42, 512x512, integrated GPU, with loading, quiet PC, one run each, judged by eye, with the pictures and words Mage-Flow Edit Turbo was judged on:
+
+  | Asked for | Result | Time |
+  |---|---|---|
+  | The red apple green, all else the same | As asked, in its place, a little rounder | 135.7 s |
+  | The boat blue, the sign CLOSED | Both boats blue, letters right, but the plank painted blue too, as Qwen-Image 2.1 did | 132.3 s |
+  | A snowy winter evening, lights in the boats, man and sign the same | As asked | 133.3 s |
+  | A mountain lake instead of the harbour, man and sign the same | As asked | 132.3 s |
+  | A pencil drawing of it | As asked, the letters right | 132.1 s |
+  | Red woolly hats for four friends, faces the same | Four hats, rather large; poses, clothes and fire the same | 133.2 s |
+  | Remove one of the two lemons and keep the other one | As asked, all else the same | 132.6 s |
+
+  13.6 to 13.7 GB at the peak. For comparison: Mage-Flow Edit Turbo about 33 s, Klein 4B 63.5 to 67.3 s, Qwen-Image 2.1 Turbo 118.7 s.
+  - **Tried and dropped: showing the prompt reader a smaller copy** (longer side 384, as Mage-Flow does). 112.9 to 118.7 s in place of 132.3 to 133.2 s, but one edit of four failed: the lemon stayed.
+- [ ] H7. Speed, duplicate code, the owner's word.
 
 ## 3. MOSS-Image
 
+**Read on 2026-12-25** (ComfyUI `ldm/moss_image/model.py`, `text_encoders/moss_image.py`, `supported_models.py`; stable-diffusion.cpp `docs/models/moss_image.md` and its scripts):
+
+- Prompt: Qwen3.5 9B (32 layers, 4096 wide), last layer after the final norm, all tokens of `<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n`. The empty prompt goes through the same template for guidance.
+- 42 blocks of 3072 (24 heads of 128, MLP 8192), the block of MiniMax-H3-Image but for four things: one modulation shared by all blocks, queries, keys and values in files of their own, a gate `4 tanh(g/4) sigmoid(g) * 25 tanh(u/25)`
+  (SiTU) in place of SiLU, with the gate in the second half, and positions on four axes of 32 values each (reference picture, order, row, column; frequency base 10000, rows and columns counted from the middle).
+- The rows are the picture first (16x16 pixels each, 128 values, FLUX.2's converter), then the prompt, which first goes through a projection and two blocks of its own with biases. The picture's order number is the prompt's length.
+- Euler with shift 5, 20 steps, guidance 3. For the empty prompt stable-diffusion.cpp leaves out block 22 (its script says `skip_layers = [22]`); ComfyUI's code for the model does not mention it.
+- **The add-on for 8 steps is simpler than thought.** Its page now says to load `lora.safetensors` at strength 1 like any other add-on; the sampler of its own, the replaced time embedding and the warning about BF16 stand under "deprecated, ignore this section".
+  It calls itself work in progress, and was trained on prompts written as JSON scene descriptions.
+- Changing pictures needs a further add-on that we do not have.
+
 - [ ] O1. Prompt states of Qwen3.5 9B from our engine against the reference (its tokenizer differs from Qwen3's).
 - [ ] O2. Transformer (42 blocks, RMS norms, a gated unit called SiTU, two text blocks in front) and FLUX.2's converter.
-- [ ] O3. The add-on for 8 steps, through the same code as other add-ons. It has a sampler of its own, and its page says the change is smaller than BF16's rounding: keep it apart from the packed weights.
+- [ ] O3. The add-on for 8 steps, through the same code as other add-ons, without guidance, kept apart from the packed weights.
 - [ ] O4. Judge 8 steps against 20 guided ones, which cost five times as many passes. If only the long way is good, the owner decides whether it is worth having.
 
 ## 4 to 7

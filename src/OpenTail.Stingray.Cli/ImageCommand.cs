@@ -127,7 +127,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsFlux3(modelPath)) return false;
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
         if (IsMageFlow(modelPath)) return Diffusion.MageFlow.MageFlowPipeline.IsEditFile(modelPath);
-        if (IsH3Image(modelPath)) return false;
+        if (IsH3Image(modelPath)) return true;
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
@@ -137,10 +137,10 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
-    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes several <c>--init-image</c> pictures in one edit.</summary>
-    internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsQwenImage21(modelPath));
+    internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsH3Image(modelPath) || IsQwenImage21(modelPath));
 
     private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
 

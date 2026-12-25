@@ -3,6 +3,7 @@ using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.MiniMaxH3Image;
+using OpenTail.Stingray.Diffusion.QwenImage21;
 using OpenTail.Stingray.Tests.Audio;
 using OpenTail.Stingray.Vision;
 using OpenTail.Stingray.Vulkan;
@@ -12,11 +13,11 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 
 /// <summary>
 /// MiniMax-H3-Image with its real files, against stable-diffusion.cpp (checkout 0a45f1e, Vulkan with GGML_VK_DISABLE_F16=1, the same Q4_K_M files):
-/// "a red apple on a wooden table", 256x256, seed 42, six steps.
+/// "a red apple on a wooden table", 256x256, seed 42, six steps, and an edit of the picture that came of it.
 /// </summary>
 public sealed class H3ImageRealWeightsTests(ITestOutputHelper output) : HeavyTestBase
 {
-    private const string Prompt = "a red apple on a wooden table";
+    private const string Prompt = "a red apple on a wooden table", EditPrompt = "Edit <Picture 1>. Make the apple green.";
     private const int Cells = 16;
 
     private static string Require(string name)
@@ -41,7 +42,7 @@ public sealed class H3ImageRealWeightsTests(ITestOutputHelper output) : HeavyTes
         string connector = Path.Combine(Path.GetDirectoryName(transformer)!, "p-h3-text-connector", "diffusion_pytorch_model.safetensors");
         Assert.SkipUnless(File.Exists(connector), "the text connector is not on this PC");
 
-        float[] reference = Golden("cond.f32"), states = H3ImageTextConditioning.Encode(encoder, connector, Prompt);
+        float[] reference = Golden("cond.f32"), states = H3ImageTextConditioning.Encode(encoder, connector, Prompt).States;
         Assert.Equal(reference.Length, states.Length);
         const int width = 5120;
         double worst = 1;
@@ -77,6 +78,47 @@ public sealed class H3ImageRealWeightsTests(ITestOutputHelper output) : HeavyTes
         double distance = Distance(velocity, reference);
         output.WriteLine($"{(onTheChip ? "chip" : "processor")}: prompt {prompt:F1} s, step with loading {first:F1} s, relative L2 {distance:F4}, cosine {TensorPrimitives.CosineSimilarity<float>(velocity, reference):F6}");
         Assert.True(distance < 0.02, $"relative L2 {distance:F4}");
+    }
+
+    /// <summary>The converter from picture to latent. The reference's is the same picture at the converter's own estimate, without the draw around it.</summary>
+    [Fact]
+    public void Encoder_MatchesTheReference()
+    {
+        using var weights = SafetensorsLoader.Open(Require("minimax_h3_image_vae_fp16.safetensors"));
+        var picture = Picture();
+        var watch = Stopwatch.StartNew();
+        var (mean, spread) = new H3ImageEncoder(weights).Estimate(picture, Cells, Cells);
+        double distance = Distance(mean, Golden("edit_given.f32"));
+        output.WriteLine($"{watch.Elapsed.TotalSeconds:F1} s, relative L2 {distance:F4}, unsure of each value by {spread.Average():F4} on average");
+        Assert.True(distance < 0.01, $"relative L2 {distance:F4}");
+    }
+
+    /// <summary>The first step of an edit, from the picture and the words on: the reader's eye, the reader, the connector, and the transformer with the given picture's rows.</summary>
+    [Fact]
+    public void OneEditStep_MatchesTheReference()
+    {
+        string encoder = Require("Qwen3-VL-4B-Instruct-Q4_K_M.gguf"), eye = Require("mmproj-Qwen3VL-4B-Instruct-F16.gguf"), transformer = Require("minimax_h3_image_pruned-Q4_K_M.gguf");
+        const int side = Cells * H3ImageDecoder.PixelsPerCell;
+        var sights = QwenImage21TextConditioning.Look(eye, [Picture()], side, side);
+        var (states, seen) = H3ImageTextConditioning.Encode(encoder, H3ImagePipeline.Connector(transformer)!, EditPrompt, sights);
+
+        float[] noise = Golden("noise.f32"), after = Golden("edit_latent_1step.f32"), sigmas = H3ImageModel.Sigmas();
+        float[] reference = [.. noise.Zip(after, (n, l) => (l - n) / (sigmas[1] - sigmas[0]))];
+        using var weights = GgufWeightLoader.Open(transformer);
+        using var device = new VulkanBackend();
+        using var model = new H3ImageModel(weights, device);
+        var velocity = model.Forward(noise, Cells, Cells, sigmas[0], sigmas[1], model.ProjectText(states), [new(Golden("edit_given.f32"), Cells, Cells)], seen);
+        double distance = Distance(velocity, reference);
+        output.WriteLine($"relative L2 {distance:F4}, cosine {TensorPrimitives.CosineSimilarity<float>(velocity, reference):F6}");
+        Assert.True(distance < 0.05, $"relative L2 {distance:F4}");
+    }
+
+    /// <summary>The reference's own picture of the apple, which it was then given to change.</summary>
+    private static float[] Picture()
+    {
+        byte[] rgb = ImageIO.LoadRgb(GoldenPath("picture.png"), out int width, out int height);
+        int area = width * height;
+        return [.. Enumerable.Range(0, 3 * area).Select(i => rgb[i % area * 3 + i / area] / 255f)];
     }
 
     /// <summary>The picture converter, with the reference's last latent.</summary>

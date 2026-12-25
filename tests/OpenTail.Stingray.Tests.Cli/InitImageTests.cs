@@ -48,6 +48,7 @@ public sealed class InitImageTests : IDisposable
     [InlineData("z-image-turbo-Q4_K.gguf", false)]
     [InlineData("flux-2-klein-4b.safetensors", true)]
     [InlineData("flux2-dev-Q4_K_S.gguf", false)]
+    [InlineData("minimax_h3_image_pruned-Q4_K_M.gguf", true)]
     public void OnlyFamiliesThatStartFromAPicture_TakeTheOption(string file, bool reads)
     {
         string path = Path.Combine(_tmp, file);
@@ -61,6 +62,7 @@ public sealed class InitImageTests : IDisposable
     [InlineData("flux-2-klein-4b.safetensors", false)]
     [InlineData("hunyuan-video-t2v-720p-Q4_K_S.gguf", false)]
     [InlineData("krea2-turbo-Q4_K_M.gguf", false)]
+    [InlineData("minimax_h3_image_pruned-Q4_K_M.gguf", false)]
     public void OnlySd15AndSdxl_TakeASecondPass(string file, bool takes)
     {
         string path = Path.Combine(_tmp, file);

@@ -1,6 +1,7 @@
 using System.Numerics.Tensors;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
+using OpenTail.Stingray.Diffusion.GatedBlocks;
 
 namespace OpenTail.Stingray.Diffusion.MiniMaxH3Image;
 
@@ -13,19 +14,22 @@ public sealed class H3ImageDecoder : IDisposable
 {
     public const int PixelsPerCell = 16, LatentChannels = 24;
 
-    private const int TileCells = 16, RegisterTokens = 4, HeadDim = 64, AxisPairs = 8;
+    /// <summary>The side of the squares that both directions work in.</summary>
+    internal const int TileCells = 16;
+
+    private const int RegisterTokens = 4, HeadDim = 64, AxisPairs = 8;
     private const float Overlap = 0.25f, Theta = 100f, Eps = 1e-5f;
 
-    private static readonly float[] PixelMean = [0.485f, 0.456f, 0.406f], PixelSpread = [0.229f, 0.224f, 0.225f];
+    internal static readonly float[] PixelMean = [0.485f, 0.456f, 0.406f], PixelSpread = [0.229f, 0.224f, 0.225f];
 
-    private static readonly float[] LatentMean =
+    internal static readonly float[] LatentMean =
     [
         0.858090341091156f, -0.960659146308899f, 1.066164016723633f, -0.509032547473907f, -0.272758185863495f, -1.367541432380676f, -0.255325496196747f, -0.269075542688370f,
         -0.537684082984924f, -0.046409729868174f, 0.665737032890320f, 0.196901276707649f, -0.546060800552368f, -0.403534203767776f, -0.236830249428749f, 0.259284526109695f,
         -0.301339447498322f, 0.211341992020607f, -1.120684862136841f, 0.358193337917328f, -0.042251437902451f, 0.260482996702194f, 0.228640928864479f, 0.705603182315826f,
     ];
 
-    private static readonly float[] LatentSpread =
+    internal static readonly float[] LatentSpread =
     [
         1.222377419471741f, 1.276726365089417f, 1.683177471160889f, 1.754945516586304f, 1.563621640205383f, 2.194143533706665f, 0.965313792228699f, 1.056988596916199f,
         0.841948926448822f, 0.772995293140411f, 1.895593762397766f, 0.946841835975647f, 0.799680948257446f, 0.449889004230499f, 0.719739973545075f, 0.693629324436188f,
@@ -33,8 +37,8 @@ public sealed class H3ImageDecoder : IDisposable
     ];
 
     private readonly CachedWeightReader _reader;
-    private readonly H3BlockShape _shape;
-    private readonly IH3Blocks _blocks;
+    private readonly GatedBlockShape _shape;
+    private readonly IGatedBlocks _blocks;
     private readonly float[][] _modulation;
 
     public H3ImageDecoder(IWeightLoader weights, IComputeBackend? device = null)
@@ -45,10 +49,10 @@ public sealed class H3ImageDecoder : IDisposable
             throw new InvalidDataException("Not MiniMax-H3-Image's converter (minimax_h3_image_vae). The one for H3's video does not fit.");
         int hidden = _reader.Get("decoder.x_embedder.bias").Length, count = 0;
         while (weights.Contains($"{blocks}.{count}.scale1")) count++;
-        _shape = new H3BlockShape(blocks, count, hidden, hidden / HeadDim, HeadDim, _reader.Get(blocks + ".0.ff.w1.bias").Length / 2, 2 * AxisPairs, Eps,
+        _shape = new GatedBlockShape(blocks, count, hidden, hidden / HeadDim, HeadDim, _reader.Get(blocks + ".0.ff.w1.bias").Length / 2, 2 * AxisPairs, Eps,
             "attn.to_qkv", "attn.to_out", "ff.w1", "ff.w2", NormQ: null, NormK: null, QkvByHead: true, Bias: true);
         _modulation = [.. Enumerable.Range(0, count).Select(Modulation)];
-        _blocks = H3BlocksOnDevice.FitsOn(device, weights, _shape) ? new H3BlocksOnDevice(device!, weights, _shape) : new H3BlocksOnProcessor(weights, _shape);
+        _blocks = GatedBlocksOnDevice.FitsOn(device, weights, _shape) ? new GatedBlocksOnDevice(device!, weights, _shape) : new GatedBlocksOnProcessor(weights, _shape);
 
         float[] Modulation(int block)
         {
@@ -70,7 +74,7 @@ public sealed class H3ImageDecoder : IDisposable
             foreach (var across in Tiles(width, tileWidth))
             {
                 var tile = DecodeTile(latent, height, width, down.Start, across.Start, tileHeight, tileWidth);
-                Blend(tile, tileHeight, tileWidth, picture, width, down, across);
+                Blend(tile, 3, PixelsPerCell, tileHeight, tileWidth, picture, width, down, across);
             }
         TensorPrimitives.Clamp(picture, 0f, 1f, picture);
         return picture;
@@ -106,16 +110,17 @@ public sealed class H3ImageDecoder : IDisposable
         return weights;
     }
 
-    private static void Blend(float[] tile, int tileHeight, int tileWidth, float[] picture, int width, Tile down, Tile across)
+    /// <summary>Adds a tile to a whole of as many planes, faded where others overlap it.</summary>
+    /// <param name="cell">How many values along a side make up one cell; the other sizes are in cells.</param>
+    internal static void Blend(float[] tile, int planes, int cell, int tileHeight, int tileWidth, float[] whole, int width, Tile down, Tile across)
     {
-        const int cell = PixelsPerCell;
-        int rows = tileHeight * cell, columns = tileWidth * cell, wide = width * cell, plane = picture.Length / 3;
+        int rows = tileHeight * cell, columns = tileWidth * cell, wide = width * cell, plane = whole.Length / planes;
         float[] fadeDown = Fade(rows, down.Before * cell, down.After * cell), fadeAcross = Fade(columns, across.Before * cell, across.After * cell);
-        DiffusionParallel.For(0, 3 * rows, i =>
+        DiffusionParallel.For(0, planes * rows, i =>
         {
             int row = i % rows;
             var from = tile.AsSpan(i * columns, columns);
-            var to = picture.AsSpan(i / rows * plane + (down.Start * cell + row) * wide + across.Start * cell, columns);
+            var to = whole.AsSpan(i / rows * plane + (down.Start * cell + row) * wide + across.Start * cell, columns);
             for (int x = 0; x < columns; x++) to[x] += from[x] * fadeDown[row] * fadeAcross[x];
         });
     }

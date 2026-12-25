@@ -1,12 +1,14 @@
 using System.Numerics.Tensors;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
+using OpenTail.Stingray.Diffusion.GatedBlocks;
+using OpenTail.Stingray.Diffusion.QwenImage21;
 
 namespace OpenTail.Stingray.Diffusion.MiniMaxH3Image;
 
 /// <summary>
 /// The prompt for MiniMax-H3-Image, read by Qwen3-VL 4B: five of its layers side by side, which P-H3's connector turns into what the model's own 32B reader would give.
-/// The prompt is read as it is, without a template.
+/// The prompt is read as it is, without a template; given pictures stand before it, each after its number.
 /// Reference: stable-diffusion.cpp llm_conditioner.cpp and ph3_image_connector.hpp.
 /// </summary>
 public static class H3ImageTextConditioning
@@ -17,22 +19,31 @@ public static class H3ImageTextConditioning
     /// </summary>
     public static ReadOnlySpan<int> TapLayers => [12, 18, 24, 30, 35];
 
-    /// <returns>[tokens, width of the connector's output].</returns>
-    public static float[] Encode(string encoderPath, string connectorPath, string prompt)
+    /// <param name="pictureTokens">For each given picture, the places it takes in the prompt.</param>
+    public static string Render(string prompt, params int[] pictureTokens) => string.Concat(pictureTokens.Select((tokens, i) =>
+        $"Picture {i + 1}: <|vision_start|>{string.Concat(Enumerable.Repeat(QwenImage21TextConditioning.PicturePlace, tokens))}<|vision_end|>")) + prompt;
+
+    /// <param name="pictures">What the reader's eye saw in the given pictures (<see cref="QwenImage21TextConditioning.Look"/>).</param>
+    /// <returns>The states [tokens, width of the connector's output], and which rows stand for each picture, with the marks around it.</returns>
+    public static (float[] States, BlockRows[] Seen) Encode(string encoderPath, string connectorPath, string prompt, IReadOnlyList<QwenImage21Sight>? pictures = null)
     {
+        pictures ??= [];
+        int[] places = [.. pictures.Select(p => p.Tokens)], starts;
         float[] states;
         using (var file = GgufWeightLoader.Open(encoderPath, out var model))
         {
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
             if (hp.NumLayers != TapLayers[^1] + 1)
                 throw new NotSupportedException($"MiniMax-H3-Image's connector is made for the {TapLayers[^1] + 1} layers of Qwen3-VL 4B; this reader has {hp.NumLayers}.");
-            int[] tokens = [.. GgufTokenizer.FromGgufModel(model).Encode(prompt)];
+            var tokenizer = GgufTokenizer.FromGgufModel(model);
+            int[] tokens = [.. tokenizer.Encode(Render(prompt, places))];
             if (tokens.Length == 0) throw new ArgumentException("MiniMax-H3-Image needs a prompt.", nameof(prompt));
+            starts = QwenImage21TextConditioning.PictureStarts(tokenizer, tokens, places);
             using var backend = new CpuBackend();
             using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: Math.Max(4096, tokens.Length + 1));
             if (!forward.SupportsHiddenTaps) throw new NotSupportedException("MiniMax-H3-Image needs a forward pass with hidden-state taps.");
             forward.EnableHiddenTaps(TapLayers);
-            forward.Prefill(tokens);
+            QwenImage21TextConditioning.Read(forward, tokens, starts, pictures);
 
             int width = forward.HiddenTapDim, last = width - hp.EmbeddingDim;
             var norm = file.ReadF32("output_norm.weight");
@@ -45,7 +56,7 @@ public static class H3ImageTextConditioning
             }
         }
         using var connector = SafetensorsLoader.Open(connectorPath);
-        return Connect(connector, states);
+        return (Connect(connector, states), [.. starts.Select((start, i) => new BlockRows(start - 1, places[i] + 2))]);
     }
 
     /// <summary>The connector: a matrix between two normalisations by fixed means and spreads. The first token's result is always the same.</summary>
