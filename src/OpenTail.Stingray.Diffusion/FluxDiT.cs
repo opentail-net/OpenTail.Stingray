@@ -59,7 +59,7 @@ public sealed class FluxDiT : IDisposable
         _model   = model;
         _p       = p;
         _backend = backend;
-        _quantizedCache = new QuantizedWeightCache(new GgufWeightLoader(model), prefix: "");
+        _quantizedCache = new QuantizedWeightCache(new GgufWeightLoader(model), budgetBytes: 0);
         if (backend?.BestSgemmPrecision == SgemmPrecision.Bf16)
             _gpuWeightsBf16 = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
         if (backend?.BestSgemmPrecision == SgemmPrecision.Fp16)
@@ -1183,12 +1183,13 @@ public sealed class FluxDiT : IDisposable
             }
             else
             {
-                // CPU path: fast pre-transposed Q4Kx8 if compatible, otherwise direct raw MatMulBatched
+                // CPU path, with the inputs as they are. Rounding them to 8 bits, as the repacked Q4_K product does, was about 11 s quicker for a
+                // step at 512x512 and moved its result by 9% (schnell Q4_K_S, 2026-12-25).
                 if (_quantizedCache != null)
                 {
                     // ti.Name, not wName: FindTensor may have stripped "model.diffusion_model." (GGUFs
                     // with unprefixed names), and the cache's loader only ever ADDS prefixes.
-                    _quantizedCache.Linear(ti.Name, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim);
+                    _quantizedCache.Linear(ti.Name, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim, allowQ8: false);
                 }
                 else
                 {

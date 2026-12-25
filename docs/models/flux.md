@@ -25,7 +25,7 @@ Related: [stable-diffusion](stable-diffusion.md), [z-image-turbo](z-image-turbo.
 
 ## 1. Overview & Architectural Highlights
 
-**Backends:** CPU and Vulkan GPU (see [STATUS](../STATUS.md)). Measured 2026-12-24 on a Ryzen 7 5700G with integrated graphics: FLUX.1-schnell Q4_K_S, 512×512, 4 steps, with loading: GPU 65.2 s, CPU 124.1 s ([all models](../diffusion-samples/README.md#time-and-memory)).
+**Backends:** CPU and Vulkan GPU (see [STATUS](../STATUS.md)). Measured 2026-12-24 on a Ryzen 7 5700G with integrated graphics: FLUX.1-schnell Q4_K_S, 512×512, 4 steps, with loading: GPU 65.2 s, CPU 158.2 and 163.4 s (2026-12-25, since when the CPU no longer rounds the inputs of each product to 8 bits: that was about 45 s quicker and moved one step's result by 9%) ([all models](../diffusion-samples/README.md#time-and-memory)).
 
 FLUX.1, created by Black Forest Labs (the original architects of Stable Diffusion), is the preeminent open-weights image generation model. It produces photorealistic imagery, accurate text rendering, and complex prompt adherence through a 12-billion-parameter rectified flow matching transformer.
 

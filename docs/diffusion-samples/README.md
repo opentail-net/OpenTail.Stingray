@@ -13,7 +13,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | | Good for | GPU time, 512x512 | CPU time | Peak memory, GPU |
 |---|---|---|---|---|
 | ✅ **FLUX.2 Klein 4B** | Everyday pictures, and quick changes to a picture with words | 38.0 s | 97.1 s | 10.2 GB |
-| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 99.5 s | 6.4 GB |
+| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 96.8 s | 6.4 GB |
 | ✅ **SDXL-Turbo** | Quick pictures at 1024x1024, drawn in two passes; hands are its weak point | 36.0 to 36.9 s (one pass at 512x512: 11.3 to 12.6 s) | 79.7 s (one pass: 30.7 to 32.9 s) | 12.5 GB (9.1) |
 | ✅ **DreamShaper XL Lightning** | People and groups at 1024x1024, drawn in two passes; do not rely on it for writing (approved 2026-12-24) | 53.4 to 53.8 s | 126.8 s | 12.5 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
@@ -209,10 +209,10 @@ the disk and takes longer.
 | FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
 | Mage-Flow Turbo, half precision (2026-12-25) | 4 | **15.2 and 19.0 s** | 43 to 55% | 34.3 to 41.1 s | 8.3 GB | 8.3 GB |
 | The same at **1024x1024** (2026-12-24, files downloading beside it) | 4 | 48.2 and 48.8 s | 80% | not timed | 9.2 GB | - |
-| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 99.5 s | 6.4 GB | 7.2 GB |
+| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 96.8 s (2026-12-25) | 6.4 GB | 6.9 GB |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
-| FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 124.1 s | 9.3 GB | 23.5 GB |
+| FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 158.2 and 163.4 s (2026-12-25; about 45 s less until then, with rounded inputs, further from the GPU's picture) | 9.3 GB | 24.1 GB |
 | FLUX.2 Klein 9B Q4_K_M | 4 | **69.8 s** | 79% | 190.2 s | 9.1 GB | 9.2 GB |
 | Qwen-Image 2.1 Turbo Q5_K_M | 8 | **86.0 s** | 87% | 237.1 s | 8.4 GB | 8.3 GB |
 | FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |

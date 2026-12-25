@@ -133,14 +133,14 @@ No separate graphics card has been measured.
 | **FLUX.2 Klein 4B** | 4 | 38.0 s | 97.1 s |
 | **Mage-Flow Turbo**, a quick preview (2026-12-25) | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s |
 | **Mage-Flow Edit Turbo**, one edit (2026-12-25) | 4 | 33.3 s | 74.0 s |
-| **Z-Image-Turbo** | 4 | 40.2 s | 99.5 s |
+| **Z-Image-Turbo** | 4 | 40.2 s | 96.8 s |
 | **SD 1.5** | 20 | 55.9 s | 136.3 s |
 | **Realistic Vision 5.1** (SD 1.5) | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s |
 | **FLUX.2 Klein 9B** | 4 | 69.8 s | 190.2 s |
 | **Qwen-Image 2.1 Turbo** | 8 | 86.0 s | 237.1 s |
 | **FLUX.3 Klein** | 16 | 97.3 s | 305.1 s |
 | **Krea-2 Turbo** | 6 | 98.4 s | 278.3 s |
-| **FLUX.1-schnell** | 4 | 65.2 s | 124.1 s |
+| **FLUX.1-schnell** | 4 | 65.2 s | 158.2 s |
 | **SD 3.5 Medium** | 20 | 115.8 s | 178.9 s |
 | **SDXL base 1.0**, two passes, 1024×1024 | 20 and 5 | 174 s (one run, busy disks) | not timed |
 

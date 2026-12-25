@@ -19,7 +19,7 @@
 | [Krea-2 Turbo](#krea-2-turbo) | ★★★★★ | Best overall. Sharp detail in rope and wood; counts and places things correctly | 6 | 98.4 s | 278.3 s | 10.0 GB |
 | [FLUX.2 Klein 4B](#flux2-klein-4b) | ★★★★★ | Everyday pictures, and changing a picture with words | 4 | 38.0 s | 97.1 s | 16.0 GB |
 | [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo) | ★★★★☆ | The recommended editor: changes a picture with words. Natural light; counts and places things correctly | 8 | 86.0 s; an edit 118.7 s | 237.1 s; an edit 285.7 s | 14.8 GB, plus 1.2 GB for edits |
-| [Z-Image-Turbo](#z-image-turbo) | ★★★★☆ | Nearly the same quality as the best, with less memory | 4 | 40.2 s | 99.5 s | 6.4 GB |
+| [Z-Image-Turbo](#z-image-turbo) | ★★★★☆ | Nearly the same quality as the best, with less memory | 4 | 40.2 s | 96.8 s | 6.4 GB |
 | [FLUX.3 Klein, quick model](#flux3-klein-quick-model) | ★★★★☆ | Least memory; good faces and natural hands; watercolours drawn tightly | 16 | 97.3 s | 305.1 s | 6.5 GB |
 | [DreamShaper XL Lightning](#sdxl-lightning-models) | ★★★★☆ | People and groups at 1024×1024, in two passes. Weak at writing | 5 and 1 | 53.4 to 53.8 s | 126.8 s | 6.9 GB |
 | [Juggernaut XL Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, with natural portraits and good hands. Not on the approved list | 5 and 1 | 53.7 to 53.8 s | not timed | 7.1 GB |
@@ -29,7 +29,7 @@
 | [SDXL-Turbo](#sdxl-turbo) | ★★★☆☆ | The fastest here, at 1024×1024 in two passes; good faces, weak hands | 4 and 1 | 36.0 to 36.9 s; one pass at 512×512 11.3 to 12.6 s | 79.7 s; one pass 30.7 to 32.9 s | 6.9 GB |
 | [Stable Diffusion 3.5 Medium](#stable-diffusion-35-medium) | ★★★☆☆ | The best light; slow | 20 | 115.8 s | 178.9 s | 3.6 GB, plus 4.9 GB for the optional T5 reader |
 | [FLUX.2 Klein 9B](#flux2-klein-9b) | ★★★☆☆ | Good pictures; weaker at counting (two bottles when asked for three) | 4 | 69.8 s | 190.2 s | 11.0 GB |
-| [FLUX.1-schnell](#flux1-schnell) | ★★★☆☆ | An earlier fast FLUX model. Not on the approved list | 4 | 65.2 s | 124.1 s | 12.3 GB |
+| [FLUX.1-schnell](#flux1-schnell) | ★★★☆☆ | An earlier fast FLUX model. Not on the approved list | 4 | 65.2 s | 158.2 s | 12.3 GB |
 | [SDXL base 1.0](#sdxl-base-10) | ★★☆☆☆ | Slow, and superseded by the models above | 20 and 5 | 174 s at 1024×1024 in two passes (one run) | not timed yet | 6.9 GB |
 | [Realistic Vision 5.1](#realistic-vision-51) | ★★☆☆☆ | Photos with little memory; the better Stable Diffusion 1.5 | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s | 2.5 GB |
 | [Stable Diffusion 1.5](#stable-diffusion-15) | ★☆☆☆☆ | The simplest first test. Kept, but not very good | 20 | 55.9 s | 136.3 s | 4.3 GB |

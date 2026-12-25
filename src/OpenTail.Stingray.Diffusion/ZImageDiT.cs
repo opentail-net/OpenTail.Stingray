@@ -73,7 +73,7 @@ public sealed class ZImageDiT : IDisposable
         _p       = p;
         _rope    = new ZImageRoPE(p);
         _backend = backend;
-        _quantizedCache = new QuantizedWeightCache(st);
+        _quantizedCache = new QuantizedWeightCache(st, budgetBytes: 0);
     }
 
     // ── Main forward pass ─────────────────────────────────────────────────
@@ -616,8 +616,9 @@ public sealed class ZImageDiT : IDisposable
     private float[] MatQ(float[] x, int n, int inDim, string wName, int outDim, string? bName = null)
     {
         // Measured 2026-12-23 on this model's tensors, 1056 tokens: Q4_0 315 -> 67 ms, Q5_K 415 -> 44 ms, Q8_0 107 -> 77 ms against the
-        // int8 product used until then, and exact.
-        var result = _quantizedCache.Linear(wName, x, ReadOnlySpan<float>.Empty, n, inDim, outDim);
+        // int8 product used until then, and exact. So are products of a few rows (the time modulation) since 2026-12-25: rounding their
+        // inputs to 8 bits moved the result of a step by 0.35%.
+        var result = _quantizedCache.Linear(wName, x, ReadOnlySpan<float>.Empty, n, inDim, outDim, allowQ8: false);
 
         if (bName is not null)
         {
