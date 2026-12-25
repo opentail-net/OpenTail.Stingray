@@ -20,6 +20,9 @@ public sealed class IdeogramModel : IDisposable
     /// <summary>The first 60 of a head's rotated pairs go by order, row and column in turn, the others by order.</summary>
     private const int Axes = 3, SharedPairs = 3 * 20;
 
+    /// <summary>A block's product that turns the time into its scales and weights.</summary>
+    private const string Steering = "adaln_modulation";
+
     private const float Eps = 1e-5f, OuterEps = 1e-6f;
     private const double RotaryBase = 5_000_000, TimeScale = 10_000, TimeBase = 10_000;
 
@@ -28,6 +31,7 @@ public sealed class IdeogramModel : IDisposable
     private readonly QuantizedWeightCache _linear;
     private readonly GatedBlockShape _shape;
     private readonly IComputeBackend? _device;
+    private readonly LowRankPairs? _addOns;
     private readonly int _hidden, _timeDim;
     private IGatedBlocks? _blocks;
 
@@ -40,7 +44,8 @@ public sealed class IdeogramModel : IDisposable
     public bool RunsOnDevice => _device is not null;
 
     /// <param name="device">Runs the blocks of every step there when their weights fit.</param>
-    public IdeogramModel(IWeightLoader weights, IComputeBackend? device = null)
+    /// <param name="loras">Add-ons for the blocks, whose files are read until this object is disposed.</param>
+    public IdeogramModel(IWeightLoader weights, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
     {
         const string blocks = "layers";
         if (!weights.Contains("embed_image_indicator.weight") || !weights.Contains("llm_cond_proj.weight"))
@@ -60,6 +65,21 @@ public sealed class IdeogramModel : IDisposable
         _shape = new(blocks, count, _hidden, _hidden / headDim, headDim, mlp, RotaryPairs: headDim / 2, Eps, ["attention.qkv"], "attention.o", ["feed_forward.w1", "feed_forward.w3"], "feed_forward.w2",
             "attention.norm_q.weight", "attention.norm_k.weight", QkvByHead: false, Bias: false, NormedResults: true);
         _device = GatedBlocksOnDevice.FitsOn(device, weights, _shape) ? device : null;
+        if (loras is [_, ..]) _addOns = new LowRankPairs(loras, Layers(_shape, _timeDim));
+    }
+
+    /// <summary>What an add-on may change. Diffusers has a layer each for queries, keys and values.</summary>
+    internal static IEnumerable<LoraLayer> Layers(GatedBlockShape shape, int timeDim)
+    {
+        foreach (var layer in shape.Layers()) yield return layer;
+        for (int block = 0; block < shape.Count; block++)
+        {
+            string joint = shape.Name(block, shape.Qkv[0]), modulation = shape.Name(block, Steering);
+            yield return new(modulation, modulation, 4 * shape.Hidden, timeDim);
+            foreach (var (part, name) in new[] { (GatedBlockShape.Queries, "to_q"), (GatedBlockShape.Keys, "to_k"), (GatedBlockShape.Values, "to_v") })
+                yield return new(joint, shape.Name(block, "attention." + name), shape.Inner, shape.Hidden, JointRows: 3 * shape.Inner, FirstRow: part * shape.Inner);
+            yield return new(shape.Name(block, shape.Out), shape.Name(block, "attention.to_out.0"), shape.Hidden, shape.Inner);
+        }
     }
 
     /// <summary>The prompt's rows in the transformer, which depend on neither time nor step.</summary>
@@ -106,7 +126,7 @@ public sealed class IdeogramModel : IDisposable
         var places = Places(context.Length / d, given ?? [], height, width);
         if (places.Count != before + cells) throw new ArgumentException($"The given pictures' rows are {before - context.Length / d}, not {places.Count - cells - context.Length / d}.", nameof(givenRows));
 
-        _blocks ??= _device is null ? new GatedBlocksOnProcessor(_weights, _shape) : new GatedBlocksOnDevice(_device, _weights, _shape);
+        _blocks ??= _device is null ? new GatedBlocksOnProcessor(_weights, _shape, _addOns) : new GatedBlocksOnDevice(_device, _weights, _shape, _addOns);
         _blocks.Run(x, Rope(places), [new(0, places.Count)], block => [Modulation(block, time)]);
 
         var drawn = x[(before * d)..];
@@ -143,7 +163,8 @@ public sealed class IdeogramModel : IDisposable
     private float[] Modulation(int block, float[] time)
     {
         int d = _hidden;
-        var made = Product(_shape.Name(block, "adaln_modulation"), time, _timeDim, 4 * d);
+        var made = Product(_shape.Name(block, Steering), time, _timeDim, 4 * d);
+        _addOns?.AddTo(made, _shape.Name(block, Steering), time, 1);
         var values = new float[6 * d];
         for (int half = 0; half < 2; half++)
         {
@@ -211,6 +232,7 @@ public sealed class IdeogramModel : IDisposable
     public void Dispose()
     {
         _blocks?.Dispose();
+        _addOns?.Dispose();
         _linear.Dispose();
         _reader.Clear();
     }

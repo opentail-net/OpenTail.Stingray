@@ -237,7 +237,7 @@ hoc at each read site rather than in one place.
 | `--t5-tokenizer` | stable | (FLUX, SD3/3.5) Path to T5 tokenizer.json |
 | `--t5xxl` | stable | (FLUX, SD3/3.5) Path to T5-XXL encoder safetensors; optional for SD3/3.5 |
 | `--text-encoder` | stable | Path to the LLM-style text encoder GGUF (FLUX.2: Mistral-Small; also used by sd-cli mode) |
-| `--turbo` | expert | An add-on that draws in few steps without guidance: FLUX.3 Klein's slow model with Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors (8 or 4 steps), and MOSS-Image (8 steps) |
+| `--turbo` | expert | An add-on that draws in few steps without guidance: FLUX.3 Klein's slow model with Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors (8 or 4 steps), MOSS-Image (8 steps) and Ideogram 4.6 (2, 3 or 4 steps, as the file's name says) |
 | `--umt5-encoder` | stable | (Wan) Path to the real UMT5-XXL text encoder safetensors (converted from Wan-AI/Wan2.1-T2V-1.3B's models_t5_umt5-xxl-enc-bf16.pth) |
 | `--umt5-tokenizer` | stable | (Wan) Path to the real UMT5 tokenizer.json (Wan-AI/Wan2.1-T2V-1.3B's google/umt5-xxl/tokenizer.json) |
 | `--upscale-blend` | expert | Blend factor for the upscaled result (0.0–1.0). 1.0 = full RRDB (sharpest), <1.0 softens by blending with bicubic. Default 1.0. |

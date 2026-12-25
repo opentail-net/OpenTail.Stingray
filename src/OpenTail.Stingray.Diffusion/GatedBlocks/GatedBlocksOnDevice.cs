@@ -43,8 +43,6 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
     /// <param name="addOns">Changes to the products, or null. They are read as the blocks go up.</param>
     public GatedBlocksOnDevice(IComputeBackend device, IWeightLoader file, GatedBlockShape s, LowRankPairs? addOns = null)
     {
-        // With SiLU the device joins the gate and the last product into one operation, which leaves no input for a change to that product.
-        if (addOns is not null && s.Gate != BlockGate.Situ) throw new NotSupportedException("Add-ons for blocks with a SiLU gate do not run on a graphics device yet.");
         _maxRank = addOns is null ? 0 : 2 * addOns.MaxRank;
         (_ops, _images, _shape) = ((IVisionOpsBackend)device, (IImageOpsBackend)device, s);
         if (s.NormedResults) _unchanged = device.Upload(new float[2 * s.Hidden], TensorShape.D1(2 * s.Hidden), exact: true);
@@ -163,14 +161,14 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
             Normed(3 * d);
             Product(b.GateUp, b.Normed, w.GateUp, d, 2 * mlp);
             submissions.Next();
-            if (b.Gated is null)
+            if (b.Gated is null)   // one operation where it can be, but a change to the last product needs what goes into it
             {
                 _ops.SgemmSiluGate(b.Out, b.GateUp, w.Down.Weight, rows, mlp, d);
                 AddBias(b.Out, w.Down, d);
             }
             else
             {
-                _ops.SituGateMul(b.Gated, b.GateUp, rows, mlp);
+                if (_shape.Gate == BlockGate.Situ) _ops.SituGateMul(b.Gated, b.GateUp, rows, mlp); else _ops.SiluGateMul(b.Gated, b.GateUp, rows, mlp);
                 Product(b.Out, b.Gated, w.Down, mlp, d);
             }
             AddWeighted(5 * d);
@@ -188,7 +186,7 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
         CoreTensor Buffer(int size) => _ops.Allocate(TensorShape.D2(rows, size));
         int inner = _shape.Inner;
         return _buffers = new Buffers(rows, Buffer(_shape.Hidden), Buffer(inner), Buffer(inner), Buffer(inner), Buffer(inner), Buffer(2 * _shape.MlpHidden),
-            _shape.Gate == BlockGate.Situ ? Buffer(_shape.MlpHidden) : null, Buffer(_shape.Hidden));
+            _shape.Gate == BlockGate.Situ || _maxRank > 0 ? Buffer(_shape.MlpHidden) : null, Buffer(_shape.Hidden));
     }
 
     private void FreeBuffers()

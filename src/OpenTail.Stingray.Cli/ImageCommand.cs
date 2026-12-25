@@ -58,9 +58,9 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
-        if (!string.IsNullOrWhiteSpace(s.TurboPath) && !IsFlux3(modelPath) && !IsMossImage(modelPath))
+        if (!string.IsNullOrWhiteSpace(s.TurboPath) && !IsFlux3(modelPath) && !IsMossImage(modelPath) && !IsIdeogram(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --turbo is only for FLUX.3 Klein's slow model and MOSS-Image, not for {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --turbo is only for FLUX.3 Klein's slow model, MOSS-Image and Ideogram 4.6, not for {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -175,7 +175,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image take several pictures; {name} starts from one --init-image.";
         if (s.Loras is [_, ..])
         {
-            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
+            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath) && !IsIdeogram(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
             if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
         }
         if (!string.IsNullOrWhiteSpace(s.MaskImagePath))

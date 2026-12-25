@@ -16,7 +16,7 @@ Samples to look at and listen to: `F:\_models\diffusion\samples-for-review-2026-
 | MiniMax-H3-Image | leave as decided | runs, but not recommended (owner, 2026-12-25); 52 s, 12.9 GB |
 | SeedVR2 3B | **admit, and recommend it for enlarging** | clearly better than Real-ESRGAN on the same picture in about the same time and memory; works after every picture model. It does not repair a warped face |
 | MOSS-Image, with its add-on for 8 steps | **admit, for photos on a PC with little memory** | 71 to 84 s and 5.7 GB, so quicker than Krea-2 Turbo; people, hands and lettering are right. Not for watercolour. The add-on's makers call it work in progress |
-| Ideogram 4.6 | admit as supported, do not recommend | the cleanest menu of all and a good watercolour, but 152 to 158 s, one and a half times Krea-2 Turbo's time, and its signs are not better. Of two edits, one changed the wrong thing |
+| Ideogram 4.6, with the add-on for 2 steps | **admit, for signs, menus and posters** (changed on 2026-12-25 after I7; before: supported, not recommended) | 33 to 35 s, a third of Krea-2 Turbo's time, and 147 s at 1024x1024; 8.4 GB. Lettering right except very small print at 512x512. Weak at the number and ages of people. Of two edits, one changed the wrong thing, so it is not an editor to recommend. The add-on is a community file |
 | YuE2 3B | the owner's ear decides; if yes, for whole songs | a whole song with verses, choruses and an ending, words clear to Whisper; 17 minutes for 2 minutes of music, 13.9 GB |
 | ACE-Music V1 Flash | the owner's ear decides; if yes, for short pieces | words clear to Whisper; 30 seconds in 5 to 6 minutes, 10.2 GB. It did not keep the tempo asked for |
 
@@ -265,6 +265,24 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
   - Against the reference (`OneEditStep_MatchesTheReference`), relative L2: given picture 0.0003, one step 0.0090.
   - By eye, two edits of one picture. "Paint the boat blue and change the sign to CLOSED": the word is right, but the sign became blue and the boat stayed red. "As a watercolour": good.
   - So it is slower than our editors, Qwen-Image 2.1 Turbo and Mage-Flow Edit Turbo, and was wrong once in two.
+- [x] I7. Fewer steps (2026-12-25; the owner: "Ideogram 4.6 feels slow", then "worth testing"). Three community add-ons from Hugging Face, `--turbo <file>`, which sets the number of steps from the file's name.
+  All follow the model's own schedule without guidance. Same prompts and seed as the 12-step pictures, 512x512 unless noted, whole run with loading, files already in memory:
+
+  | | Text to picture | Editing | 1024x1024 | By eye |
+  |---|---|---|---|---|
+  | 12 steps, no add-on | 151.6 to 157.8 s | 203.3, 188.7 s | 774 s | the reference |
+  | 6 steps, no add-on | 79.6, 79.9 s | | | two pictures, both good, every letter of the poster right |
+  | 3 steps, no add-on | 45.1 s | | | one picture; the poster's small line is unreadable |
+  | **2 steps**, `linoyts/Ideogram-4.6-dev-DMD2-2steps` (80 MB) | 33.3 to 34.9 s | 41.8, 40.7 s | 146.8, 147.9 s | eight pictures and two edits: signs, menu, fisherman and watercolour good, the poster's small line garbled at 512x512 and right at 1024x1024. Four or five of the six friends asked for, all of one age (12 steps: five, one a child) |
+  | **3 steps**, `lvladikov/Ideogram-4.6-dev-Distill-3steps-eDMD-LADD-LoRA` (501 MB, the ComfyUI file) | 47.7 to 49.0 s | 60.5, 59.1 s | 221.4 s | six pictures: the poster's small line is right too. Often a smaller subject, like a picture on a wall; one cup with two handles |
+  | 4 steps, `akhaliq/Ideogram-4.6-dev-TurboTime` (839 MB) | 63.8 s | | | one picture; mistakes in the small line. Carried over from an add-on for Ideogram 4 |
+
+  Peak memory 8.4 GB as before, 9.4 GB for editing, 8.7 GB at 1024x1024 with the 3-step file.
+  - Both files make the same edits as 12 steps, with the same mistake: the sign turned blue, not the boat.
+  - Asked for a poster, it sometimes draws one lying on the grey chequers that picture programs show for "transparent" (once each with the 2-step and the 3-step file).
+  - So the 2-step file is the one to use, and the 3-step file where small print matters at 512x512.
+  - Code: the blocks on the chip take add-ons with a SiLU gate now (they had them for MOSS-Image's gate only), add-ons may have a layer each for queries, keys and values where the model has one for all three, and ranks that change nothing
+    are left out (two thirds of the 3-step file's, as it joins the three). Checked against the same blocks with the changes worked into their matrices, on the processor and on the chip.
 
 ## 5. SeedVR2 3B
 

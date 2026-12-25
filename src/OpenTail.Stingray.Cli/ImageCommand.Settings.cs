@@ -220,7 +220,7 @@ public sealed partial class ImageCommand
         public string? FluxTokenizerPath { get; init; }
 
         [CommandOption("--turbo")]
-        [Description("An add-on that draws in few steps without guidance: FLUX.3 Klein's slow model with Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors (8 or 4 steps), and MOSS-Image (8 steps)")]
+        [Description("An add-on that draws in few steps without guidance: FLUX.3 Klein's slow model with Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors (8 or 4 steps), MOSS-Image (8 steps) and Ideogram 4.6 (2, 3 or 4 steps, as the file's name says)")]
         public string? TurboPath { get; init; }
     }
 }

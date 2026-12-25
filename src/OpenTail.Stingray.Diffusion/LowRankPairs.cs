@@ -5,7 +5,13 @@ using CoreTensor = OpenTail.Stingray.Core.Tensor;
 namespace OpenTail.Stingray.Diffusion;
 
 /// <summary>A layer of a transformer that an add-on may change: its name in the model's file and in Diffusers, and its matrix's size.</summary>
-internal readonly record struct LoraLayer(string Name, string DiffusersName, int Rows, int Columns);
+/// <param name="JointRows">0, or how many rows the matrix has when Diffusers keeps its parts as layers of their own. This is then one of those parts.</param>
+/// <param name="FirstRow">Where in the matrix that part starts.</param>
+internal readonly record struct LoraLayer(string Name, string DiffusersName, int Rows, int Columns, int JointRows = 0, int FirstRow = 0)
+{
+    /// <summary>What add-ons call this layer.</summary>
+    public string[] Names => JointRows > 0 ? [DiffusersName] : [Name, DiffusersName];
+}
 
 /// <summary>
 /// Add-ons (LoRA) for a transformer whose matrices stay packed as the file has them: the change is not worked into a matrix but added to its product,
@@ -16,17 +22,25 @@ public sealed class LowRankPairs : IDisposable
     /// <summary>Down [Rank, columns] and Up [rows, Rank]. The strength is already in Up.</summary>
     internal sealed record Pair(float[] Down, float[] Up, int Rank)
     {
-        /// <summary>The pair for these rows of the matrix, in this order.</summary>
-        public Pair WithRows(int[] rows)
+        /// <summary>
+        /// The pair for these rows of the matrix, in this order, without the ranks that change none of them. Files that join queries, keys and values have a third of their ranks for each.
+        /// </summary>
+        public Pair? WithRows(int[] rows)
         {
-            var up = new float[rows.Length * Rank];
-            for (int i = 0; i < rows.Length; i++) Up.AsSpan(rows[i] * Rank, Rank).CopyTo(up.AsSpan(i * Rank));
-            return this with { Up = up };
+            int[] used = [.. Enumerable.Range(0, Rank).Where(r => Array.Exists(rows, row => Up[row * Rank + r] != 0))];
+            if (used.Length == 0) return null;
+            int columns = Down.Length / Rank;
+            var down = new float[used.Length * columns];
+            var up = new float[rows.Length * used.Length];
+            for (int r = 0; r < used.Length; r++) Down.AsSpan(used[r] * columns, columns).CopyTo(down.AsSpan(r * columns));
+            for (int i = 0; i < rows.Length; i++)
+                for (int r = 0; r < used.Length; r++) up[i * used.Length + r] = Up[rows[i] * Rank + used[r]];
+            return new(down, up, used.Length);
         }
     }
 
     private readonly List<SafetensorsLoader> _files = [];
-    private readonly Dictionary<string, List<LoraPart>> _parts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(LoraPart File, LoraLayer Place)>> _parts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Pair> _onProcessor = new(StringComparer.Ordinal);
 
     /// <param name="loras">Read until this object is disposed.</param>
@@ -34,7 +48,7 @@ public sealed class LowRankPairs : IDisposable
     {
         var places = new Dictionary<string, LoraLayer>(StringComparer.Ordinal);
         foreach (var layer in layers)
-            foreach (string name in new[] { layer.Name, layer.DiffusersName })
+            foreach (string name in layer.Names)
             {
                 places[LoraPart.PlainNetworkName(name)] = layer;
                 places[name.Replace('.', '_')] = layer; // Some files write the network's names with nothing before them.
@@ -50,9 +64,9 @@ public sealed class LowRankPairs : IDisposable
                 {
                     if (!places.TryGetValue(part.PlainName, out var layer)) continue;
                     if (file.GetShape(part.Down) is not [_, var columns] || file.GetShape(part.Up) is not [var rows, var rank] || (rows, columns, rank) != (layer.Rows, layer.Columns, part.Rank))
-                        throw new InvalidDataException($"{Path.GetFileName(lora.Path)} was made for another model: its {part.Layer} does not fit {layer.Name} [{layer.Rows}, {layer.Columns}].");
+                        throw new InvalidDataException($"{Path.GetFileName(lora.Path)} was made for another model: its {part.Layer} does not fit {layer.Names[0]} [{layer.Rows}, {layer.Columns}].");
                     if (!_parts.TryGetValue(layer.Name, out var known)) _parts[layer.Name] = known = [];
-                    known.Add(part);
+                    known.Add((part, layer));
                     used++;
                 }
                 LoraPart.RequireAll(lora, used, parts.Count);
@@ -63,7 +77,7 @@ public sealed class LowRankPairs : IDisposable
             Dispose();
             throw;
         }
-        MaxRank = _parts.Values.Max(parts => parts.Sum(p => p.Rank));
+        MaxRank = _parts.Values.Max(parts => parts.Sum(p => p.File.Rank));
     }
 
     /// <summary>The largest rank that <see cref="Read"/> returns; <see cref="ReadStacked"/> may return twice that.</summary>
@@ -73,15 +87,15 @@ public sealed class LowRankPairs : IDisposable
     internal Pair? Read(string layer)
     {
         if (!_parts.TryGetValue(layer, out var parts)) return null;
-        int rank = parts.Sum(p => p.Rank), rows = parts[0].File.GetShape(parts[0].Up)[0], from = 0;
+        int rank = parts.Sum(p => p.File.Rank), rows = Math.Max(parts[0].Place.Rows, parts[0].Place.JointRows), from = 0;
         var down = new List<float[]>();
         var up = new float[rows * rank];
-        foreach (var part in parts)
+        foreach (var (part, place) in parts)
         {
             down.Add(part.File.ReadF32(part.Down));
             float[] values = part.File.ReadF32(part.Up);
-            for (int row = 0; row < rows; row++)
-                TensorPrimitives.Multiply(values.AsSpan(row * part.Rank, part.Rank), part.Scale, up.AsSpan(row * rank + from, part.Rank));
+            for (int row = 0; row < place.Rows; row++)
+                TensorPrimitives.Multiply(values.AsSpan(row * part.Rank, part.Rank), part.Scale, up.AsSpan((place.FirstRow + row) * rank + from, part.Rank));
             from += part.Rank;
         }
         return new(down is [var only] ? only : [.. down.SelectMany(d => d)], up, rank);

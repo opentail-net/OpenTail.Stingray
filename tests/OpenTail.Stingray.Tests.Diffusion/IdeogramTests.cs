@@ -88,6 +88,31 @@ public sealed class IdeogramTests
     [InlineData(240, 512, false, false)]
     public void SizeError_WantsCoarserStepsForGivenPictures(int width, int height, bool pictures, bool fits) => Assert.Equal(fits, IdeogramPipeline.SizeError(width, height, pictures) is null);
 
+    [Theory]
+    [InlineData("dmd2-2steps-lora.safetensors", 2)]
+    [InlineData("ideogram46_3steps_edmd_ladd_rank_64_lora_comfyui.safetensors", 3)]
+    [InlineData("ideogram_4_turbotime_v1.safetensors", 4)]
+    [InlineData("turbo-8-step.safetensors", 8)]
+    [InlineData("trained-21500-stepsize.safetensors", 4)]
+    public void TurboSteps_ComeFromTheName(string file, int expected) => Assert.Equal(expected, IdeogramPipeline.TurboSteps("F:/2-steps/" + file));
+
+    /// <summary>
+    /// Add-ons come with queries, keys and values as one layer, as this model has them, or as three, as Diffusers has them. The gate and the last product are one operation on the
+    /// chip only without an add-on.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Blocks_WithAnAddOn_AreTheBlocksWithChangedMatrices(bool asDiffusers, bool onTheChip) =>
+        AddOnBlocks.Check(prefix => new(prefix, 2, Hidden: 256, Heads: 4, HeadDim: 64, MlpHidden: 512, RotaryPairs: 32, 1e-5f, ["attention.qkv"], "attention.o", ["feed_forward.w1", "feed_forward.w3"], "feed_forward.w2",
+                null, null, QkvByHead: false, Bias: false, NormedResults: true),
+            shape => IdeogramModel.Layers(shape, timeDim: 32),
+            layer => layer.Name.EndsWith("adaln_modulation") ? null
+                : !asDiffusers ? layer.DiffusersName == layer.Name ? "diffusion_model." + layer.Name : null
+                : layer.DiffusersName.Contains(".to_") ? "transformer." + layer.DiffusersName : null, onTheChip);
+
     /// <summary>Blocks that normalise their results and keep the halves of the MLP apart give the same on the chip as on the processor.</summary>
     [Fact]
     public void Blocks_AreTheSameOnTheChip()

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using OpenTail.Stingray.Diffusion.Flux2;
 using OpenTail.Stingray.Diffusion.QwenImage21;
@@ -17,9 +18,10 @@ public sealed partial class IdeogramPipeline : IDiffusionPipeline
 
     private readonly string _transformerPath, _readerPath, _vaePath;
     private readonly IComputeBackend? _device;
+    private readonly IReadOnlyList<LoraFile> _loras;
 
-    private IdeogramPipeline(string transformerPath, string readerPath, string vaePath, IComputeBackend? device) =>
-        (_transformerPath, _readerPath, _vaePath, _device) = (transformerPath, readerPath, vaePath, device);
+    private IdeogramPipeline(string transformerPath, string readerPath, string vaePath, IComputeBackend? device, IReadOnlyList<LoraFile> loras) =>
+        (_transformerPath, _readerPath, _vaePath, _device, _loras) = (transformerPath, readerPath, vaePath, device, loras);
 
     /// <summary>Ideogram 4 by its file name.</summary>
     public static bool IsIdeogramFile(string path) => FileName().IsMatch(Path.GetFileName(path));
@@ -27,16 +29,24 @@ public sealed partial class IdeogramPipeline : IDiffusionPipeline
     [GeneratedRegex("ideogram[-_ ]?v?4", RegexOptions.IgnoreCase)]
     private static partial Regex FileName();
 
+    /// <summary>The steps an add-on for fewer steps was made for, by its file name ("...-3steps-..."), or 4 where the name does not say.</summary>
+    public static int TurboSteps(string addOnPath) =>
+        StepsInName().Match(Path.GetFileName(addOnPath)) is { Success: true } match ? int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) : 4;
+
+    [GeneratedRegex(@"(?<!\d)([1-9]\d?)[-_ ]?steps?(?![a-z])", RegexOptions.IgnoreCase)]
+    private static partial Regex StepsInName();
+
     /// <summary>The prompt reader and the converter this model needs, found beside it. A null path is missing.</summary>
     public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader8B, "flux2-vae.safetensors");
 
     /// <param name="readerPath">Qwen3-VL 8B.</param>
     /// <param name="vaePath">FLUX.2's converter.</param>
-    public static IdeogramPipeline Load(string transformerPath, string readerPath, string vaePath, IComputeBackend? device = null)
+    /// <param name="loras">Add-ons for the transformer.</param>
+    public static IdeogramPipeline Load(string transformerPath, string readerPath, string vaePath, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
     {
         foreach (var path in new[] { transformerPath, readerPath, vaePath })
             if (!File.Exists(path)) throw new FileNotFoundException($"Ideogram 4.6: file not found: {path}", path);
-        return new IdeogramPipeline(transformerPath, readerPath, vaePath, device);
+        return new IdeogramPipeline(transformerPath, readerPath, vaePath, device, loras ?? []);
     }
 
     /// <summary>Why a picture size is refused, or null.</summary>
@@ -113,7 +123,7 @@ public sealed partial class IdeogramPipeline : IDiffusionPipeline
         float[] latent;
         status?.Invoke("Loading the transformer");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new IdeogramModel(weights, _device))
+        using (var model = new IdeogramModel(weights, _device, _loras))
         {
             // Neither the prompt's rows nor the given pictures' change between steps.
             float[] context = model.ProjectText(states), givenRows = model.ProjectGiven(given);

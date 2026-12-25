@@ -14,11 +14,14 @@ public sealed partial class ImageCommand
         if (IdeogramPipeline.SizeError(width, height, pictures.Length > 0) is { } sizeError) return Fail(sizeError);
         if (!FindReaderAndDecoder(s.QwenEncoderPath, s.VaePath, IdeogramPipeline.Parts(modelPath), out string reader, out string vae))
             return 1;
-        int steps = s.Steps > 0 ? s.Steps : IdeogramPipeline.DefaultSteps;
+        bool turbo = !string.IsNullOrWhiteSpace(s.TurboPath);
+        if (turbo && !File.Exists(s.TurboPath)) return Fail($"--turbo file not found: {s.TurboPath}");
+        int steps = s.Steps > 0 ? s.Steps : turbo ? IdeogramPipeline.TurboSteps(s.TurboPath!) : IdeogramPipeline.DefaultSteps;
+        Diffusion.LoraFile[] addOns = turbo ? [.. LorasOf(s), new(s.TurboPath!)] : LorasOf(s);
         NoteUnusedGuidance(s, guidance: null, "Ideogram 4.6");
-        PrintHeader(s, "Ideogram 4.6 (34-layer transformer + Qwen3-VL 8B + FLUX.2 decoder)", modelPath, $"{width}×{height}  steps={steps}", output,
+        PrintHeader(s, $"Ideogram 4.6{(turbo ? $" with the turbo add-on {Path.GetFileName(s.TurboPath)}" : "")} (34-layer transformer + Qwen3-VL 8B + FLUX.2 decoder)", modelPath, $"{width}×{height}  steps={steps}", output,
             pictures.Length == 0 ? null : string.Join(", ", s.InitImagePaths!));
-        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => IdeogramPipeline.Load(modelPath, reader, vae, gpu),
+        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => IdeogramPipeline.Load(modelPath, reader, vae, gpu, addOns),
             (pipeline, upscaler, progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output,
                 progress, upscaler, s.UpscaleBlend, status, steps, pictures.Length == 0 ? null : pictures));
     }
