@@ -1,9 +1,9 @@
 {
-  "command": "image -m models/sd15/v1-5-pruned-emaonly.safetensors -p a red apple on a wooden table -W 256 -H 256 --steps 4 --seed 42 --backend cpu -o",
-  "meanR": 149.429,
-  "meanG": 70.448,
-  "meanB": 50.312,
-  "lumaStd": 33.886,
-  "aHash": "F00E066707EEFCF0",
-  "sha256": "7A1C128F8F4B8D4CDE48729B123AE77DEDEFDC1D9B2ACEB3A23E241E37CBE1DE"
+  "command": "image -m models/v1-5-pruned-emaonly.safetensors -p a red apple on a wooden table -W 256 -H 256 --steps 8 --seed 42 --backend cpu -o",
+  "meanR": 132.788,
+  "meanG": 98.815,
+  "meanB": 78.468,
+  "lumaStd": 29.664,
+  "aHash": "7C00003C3CFCFCFC",
+  "sha256": "BCA7714CDCA625494B11912D87F256A7780F46719819F5976FCC888AF1FDB510"
 }

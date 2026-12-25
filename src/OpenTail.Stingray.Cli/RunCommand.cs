@@ -295,6 +295,15 @@ public sealed partial class RunCommand : Command<RunCommand.Settings>
         }
         return 0;
     }
+
+    /// <summary>Where the model runs, for the header of a run.</summary>
+    /// <param name="device">The graphics device's name, or null when none is used.</param>
+    /// <param name="gpuLayers">Layers on it; negative means all.</param>
+    internal static string BackendLine(string architecture, string? device, int gpuLayers, int layers) =>
+        device is null || gpuLayers == 0 ? $"Backend: CPU ({architecture})"
+        : gpuLayers < 0 || gpuLayers >= layers ? $"Backend: GPU ({device}, all layers)"
+        : $"Backend: Hybrid ({device}, {gpuLayers} GPU + {layers - gpuLayers} CPU layers)";
+
     /// <summary>
     /// The loaded engine state the generation modes read, bundled so a mode can live in its own method instead of in the middle
     /// of <see cref="Execute"/>. Built once the backend is configured; modes treat it as read-only.
@@ -405,6 +414,14 @@ public sealed partial class RunCommand : Command<RunCommand.Settings>
             ?? (fwd as IForwardPass)?.MaxSeqLen
             ?? (hybridFwd as IForwardPass)?.MaxSeqLen
             ?? hp.ContextLength;
+        // Before "Model loaded": the scripts take everything after that line as the model's text.
+        string? deviceName = runtimeInstance.CudaBackend is not null ? "CUDA" : runtimeInstance.VulkanBackend?.Name;
+        AnsiConsole.MarkupLine($"[dim]{Markup.Escape(BackendLine(s_arch, deviceName, nGpuLayers, hp.NumLayers))}[/]");
+        if (runtimeInstance.Plan.State is { TurboQuant: true } cache)
+        {
+            string how = cache.TqQuantizer == TqQuantizer.KVarN ? "KVarN" : $"{cache.TurboQuantBits}-bit";
+            AnsiConsole.MarkupLine($"[dim]TurboQuant: enabled ({how}, the last {cache.TurboQuantFp32Window} words uncompressed)[/]");
+        }
         AnsiConsole.MarkupLine($"[dim]Model loaded in {sw.Elapsed.TotalSeconds:F1}s — " +
             $"{hp.NumLayers}L, {hp.EmbeddingDim}d, headDim={hp.HeadDim}, {hp.VocabSize} vocab, ctx={activeContextLength}[/]");
 

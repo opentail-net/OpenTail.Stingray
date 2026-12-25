@@ -81,4 +81,14 @@ public sealed class RunCommandPrologueTests : IDisposable
         Assert.DoesNotContain("Prompt file not found", e, StringComparison.Ordinal);
         Assert.Contains("No model file or package directory found", e, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(null, 0, "Backend: CPU (qwen3)")]
+    [InlineData(null, 99, "Backend: CPU (qwen3)")]          // layers were asked for, but there is no device
+    [InlineData("Radeon", 0, "Backend: CPU (qwen3)")]
+    [InlineData("Radeon", -1, "Backend: GPU (Radeon, all layers)")]
+    [InlineData("Radeon", 28, "Backend: GPU (Radeon, all layers)")]
+    [InlineData("Radeon", 12, "Backend: Hybrid (Radeon, 12 GPU + 16 CPU layers)")]
+    public void BackendLine_SaysWhereTheModelRuns(string? device, int gpuLayers, string expected) =>
+        Assert.Equal(expected, RunCommand.BackendLine("qwen3", device, gpuLayers, layers: 28));
 }

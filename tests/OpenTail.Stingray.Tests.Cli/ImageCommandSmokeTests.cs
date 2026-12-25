@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using OpenTail.Stingray.Engine.Verification;
 
 namespace OpenTail.Stingray.Tests.Cli;
 
@@ -30,50 +31,31 @@ public sealed class ImageCommandSmokeTests : IDisposable
     public ImageCommandSmokeTests() => Directory.CreateDirectory(_tmp);
     public void Dispose() { try { Directory.Delete(_tmp, true); } catch (IOException) { } }
 
-    // name, steps, model and auxiliary files (relative to the repo root, passed as "--flag path" pairs).
+    // name, steps, model and auxiliary files (relative to models/, passed as "--flag path" pairs).
     public static TheoryData<string> Pipelines => new() { "sd15", "sdxl-turbo", "flux1-schnell", "z-image-turbo", "sd35-medium" };
 
     private static (int Steps, string[] Args) Case(string name) => name switch
     {
-        "sd15" => (4, ["-m", "models/sd15/v1-5-pruned-emaonly.safetensors"]),
-        "sdxl-turbo" => (1, ["-m", "models/sd_xl_turbo_1.0_fp16.safetensors"]),
+        "sd15" => (8, ["-m", "v1-5-pruned-emaonly.safetensors"]),   // 4 steps give a red block, 8 an apple (2026-12-25)
+        "sdxl-turbo" => (1, ["-m", "sd_xl_turbo_1.0_fp16.safetensors"]),   // and its second pass, as by default
         "flux1-schnell" => (2,
         [
-            "-m", "models/flux1-schnell/flux1-schnell-Q4_K_S.gguf",
-            "--vae", "models/flux1-schnell/ae.safetensors",
-            "--clip-l", "models/flux1-schnell/clip_l.safetensors",
-            "--clip-tokenizer", "models/flux1-schnell/tokenizer_clip/tokenizer.json",
-            "--t5xxl", "models/flux1-schnell/t5xxl_fp8_e4m3fn.safetensors",
-            "--t5-tokenizer", "models/flux1-schnell/tokenizer_t5/tokenizer.json",
+            "-m", "flux1-schnell-Q4_K_S.gguf", "--vae", "ae.safetensors", "--clip-l", "clip_l.safetensors", "--clip-tokenizer", "clip_tokenizer.json",
+            "--t5xxl", "t5xxl_fp8_e4m3fn.safetensors", "--t5-tokenizer", "tokenizer_2/tokenizer.json",
         ]),
         "z-image-turbo" => (2,
         [
-            "-m", "models/_models/z_image_turbo-Q4_0.gguf",
-            "--vae", "models/z-image-turbo/vae/diffusion_pytorch_model.safetensors",
-            "--qwen-encoder", "models/_models/Z-Image-AbliteratedV1.Q5_K_M.gguf",
-            "--qwen-tokenizer", "models/z-image-turbo/tokenizer/tokenizer.json",
+            "-m", "z_image_turbo-Q4_0.gguf", "--vae", "ae.safetensors", "--qwen-encoder", "Z-Image-AbliteratedV1.Q5_K_M.gguf",
+            "--qwen-tokenizer", "z-image-turbo/tokenizer/tokenizer.json",
         ]),
         // Not distilled: 4 steps gives a flat orange field, 20 gives the apple (measured 2026-10-30).
         "sd35-medium" => (20,
         [
-            "-m", "models/_models/sd3.5_medium-Q4_K_M.gguf",
-            "--clip-l", "models/sd35-medium-aux/text_encoder/model.fp16.safetensors",
-            "--clip-g", "models/sd35-medium-aux/text_encoder_2/model.fp16.safetensors",
-            "--vae", "models/sd35-medium-aux/vae/diffusion_pytorch_model.safetensors",
-            "--clip-tokenizer", "models/clip_tokenizer.json",
+            "-m", "sd3.5_medium-Q4_K_M.gguf", "--clip-l", "sd35-medium-aux/text_encoder/model.fp16.safetensors", "--clip-g", "sd35-medium-aux/text_encoder_2/model.fp16.safetensors",
+            "--vae", "sd35-medium-aux/vae/diffusion_pytorch_model.safetensors", "--clip-tokenizer", "clip_tokenizer.json",
         ]),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
-
-    /// <summary>The repo file if it exists. Otherwise the one copy of that file name on the model drives (ModelLocator), but only when there is exactly one:
-    /// names such as tokenizer.json that occur in many folders are not guessed. Null when neither applies.</summary>
-    private static string? ResolveModelFile(string root, string rel)
-    {
-        string local = Path.Combine(root, rel);
-        if (File.Exists(local)) return local;
-        var copies = OpenTail.Stingray.Engine.Verification.ModelLocator.FindAll(Path.GetFileName(rel));
-        return copies.Count == 1 ? copies[0] : null;
-    }
 
     [Theory]
     [MemberData(nameof(Pipelines))]
@@ -84,29 +66,37 @@ public sealed class ImageCommandSmokeTests : IDisposable
 
         string root = RepoRoot();
         var (steps, modelArgs) = Case(name);
-        var missing = modelArgs.Where((a, i) => i % 2 == 1 && ResolveModelFile(root, a) is null).ToList();
+        var missing = modelArgs.Where((a, i) => i % 2 == 1 && ModelLocator.Find(a) is null).ToList();
         Assert.True(missing.Count == 0, $"{name}: checkpoint files missing (this smoke test fails rather than skips):\n  " +
             string.Join("\n  ", missing));
 
-        var resolvedArgs = modelArgs.Select((a, i) => i % 2 == 1 ? ResolveModelFile(root, a)! : a).ToArray();
         string png = Path.Combine(_tmp, name + ".png");
-        string[] args =
+        string[] Command(Func<string, string> file) =>
         [
-            "image", .. resolvedArgs, "-p", Prompt, "-W", "256", "-H", "256", "--steps", steps.ToString(CultureInfo.InvariantCulture),
+            "image", .. modelArgs.Select((a, i) => i % 2 == 1 ? file(a) : a), "-p", Prompt, "-W", "256", "-H", "256", "--steps", steps.ToString(CultureInfo.InvariantCulture),
             "--seed", "42", "--backend", "cpu", "-o", png,
         ];
-        RunCli(args);
+        RunCli(Command(name => ModelLocator.Find(name)!));
         Assert.True(File.Exists(png), $"{name}: no image written to {png}");
 
         var actual = Fingerprint.Of(png);
         Assert.True(actual.LumaStd >= MinLumaStd,
             $"{name}: output is (near) flat, luma std {actual.LumaStd:F1} < {MinLumaStd}; the pipeline is broken or under-stepped.");
 
+        string Keep()
+        {
+            string kept = Path.Combine(Path.GetTempPath(), "ot-image-smoke-failures", name + ".png");
+            Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+            File.Copy(png, kept, overwrite: true);
+            return kept;
+        }
+
         string refPath = Path.Combine(root, "tests", "OpenTail.Stingray.Tests.Cli", "Baselines", "ImageSmoke", name + ".json");
         if (Environment.GetEnvironmentVariable("STINGRAY_UPDATE_BASELINE") == "1")
         {
             Directory.CreateDirectory(Path.GetDirectoryName(refPath)!);
-            File.WriteAllText(refPath, actual.ToJson(string.Join(' ', args.Where(a => a != png))));
+            File.WriteAllText(refPath, actual.ToJson(string.Join(' ', Command(name => "models/" + name).Where(a => a != png))));
+            TestContext.Current.TestOutputHelper?.WriteLine($"new reference; look at the picture before committing it: {Keep()}");
             return;
         }
         Assert.True(File.Exists(refPath), $"{name}: missing reference {refPath}. Generate it with STINGRAY_UPDATE_BASELINE=1.");
@@ -123,11 +113,8 @@ public sealed class ImageCommandSmokeTests : IDisposable
         if (hamming > HashTolerance)
             problems.Add($"average hash differs in {hamming}/64 bits");
         if (problems.Count == 0) return;
-        string kept = Path.Combine(Path.GetTempPath(), "ot-image-smoke-failures", name + ".png");
-        Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
-        File.Copy(png, kept, overwrite: true);
         Assert.Fail($"{name}: output drifted from the stored reference ({string.Join("; ", problems)}). " +
-            $"Image kept at {kept} for inspection; if the change is intended, regenerate with STINGRAY_UPDATE_BASELINE=1.");
+            $"Image kept at {Keep()} for inspection; if the change is intended, regenerate with STINGRAY_UPDATE_BASELINE=1.");
     }
 
     [Fact]
