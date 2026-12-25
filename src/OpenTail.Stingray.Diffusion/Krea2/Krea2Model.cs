@@ -271,7 +271,7 @@ public sealed class Krea2Model : IDisposable
     private float[] Product(string layer, float[] x, ReadOnlySpan<float> bias, int n, int inDim, int outDim)
     {
         // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
-        var y = _linear.Linear(layer + ".weight", x, bias, n, inDim, outDim, allowQ8: false);
+        var y = _linear.Linear(layer + ".weight", x, bias, n, inDim, outDim);
         _addOns?.AddTo(y, layer, x, n);
         return y;
     }

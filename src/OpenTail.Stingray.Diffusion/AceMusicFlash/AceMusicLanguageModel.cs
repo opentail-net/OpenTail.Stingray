@@ -113,7 +113,7 @@ internal sealed class AceMusicLanguageModel : IDisposable
             if (visit % Round == 0 && visit >= Round && visit < _visits.Length - Round)
             {
                 bool first = visit == Round;
-                if (first) write = _products.Linear("loop/projection.weight", x, default, rows, d, d, allowQ8: false);
+                if (first) write = _products.Linear("loop/projection.weight", x, default, rows, d, d);
                 Inject(x, write, first ? from : null);
             }
             _layers.Run(_visits[visit], x, rows, from, _memory[visit]);

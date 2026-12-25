@@ -141,7 +141,7 @@ internal sealed class AceMusicSoundModel : IDisposable
     {
         string weight = Prefix + layer + ".weight";
         int made = _weights.TryGetRaw(weight, out _, out _, out _, out int height, out _) ? height : throw new InvalidDataException($"{weight} is not in the file.");
-        return _products.Linear(weight, x, bias ? _small.Get(Prefix + layer + ".bias") : default, rows, x.Length / rows, made, allowQ8: false);
+        return _products.Linear(weight, x, bias ? _small.Get(Prefix + layer + ".bias") : default, rows, x.Length / rows, made);
     }
 
     public void Dispose()

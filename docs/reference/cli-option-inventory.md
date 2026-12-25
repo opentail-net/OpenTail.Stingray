@@ -237,7 +237,7 @@ hoc at each read site rather than in one place.
 | `--t5-tokenizer` | stable | (FLUX, SD3/3.5) Path to T5 tokenizer.json |
 | `--t5xxl` | stable | (FLUX, SD3/3.5) Path to T5-XXL encoder safetensors; optional for SD3/3.5 |
 | `--text-encoder` | stable | Path to the LLM-style text encoder GGUF (FLUX.2: Mistral-Small; also used by sd-cli mode) |
-| `--turbo` | expert | FLUX.3 Klein turbo add-on (Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors): 8 or 4 steps; FLUX.3 Klein's slow model only |
+| `--turbo` | expert | An add-on that draws in few steps without guidance: FLUX.3 Klein's slow model with Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors (8 or 4 steps), and MOSS-Image (8 steps) |
 | `--umt5-encoder` | stable | (Wan) Path to the real UMT5-XXL text encoder safetensors (converted from Wan-AI/Wan2.1-T2V-1.3B's models_t5_umt5-xxl-enc-bf16.pth) |
 | `--umt5-tokenizer` | stable | (Wan) Path to the real UMT5 tokenizer.json (Wan-AI/Wan2.1-T2V-1.3B's google/umt5-xxl/tokenizer.json) |
 | `--upscale-blend` | expert | Blend factor for the upscaled result (0.0–1.0). 1.0 = full RRDB (sharpest), <1.0 softens by blending with bicubic. Default 1.0. |
@@ -401,7 +401,7 @@ hoc at each read site rather than in one place.
 | `--temp` | stable | Temperature (0 = greedy, default: 0.7) |
 | `--tensor-split <SPLIT>` | stable | (llama.cpp compat) Not supported — OpenTail places layers with --auto or an explicit -g <N>. |
 | `--thinking` | stable | Enable reasoning mode (sets enable_thinking=true). Needed for Gemma 4 reasoning finetunes, which default off because stock Gemma 4 instruct models aren't reasoning-trained. |
-| `--threads` | expert | CPU worker threads for the SIMD kernels (default: physical core count, or STINGRAY_CPU_THREADS). Mirrors llama.cpp's -t/--threads. |
+| `--threads` | expert | Most threads for work on the processor (default: all logical processors, or STINGRAY_CPU_THREADS). Mirrors llama.cpp's -t/--threads. |
 | `--tool-grammar` | expert | Constrain tool-call arguments to the --tools JSON Schemas (issue #374): required keys can't be dropped, only declared keys/enum values appear, value shapes match the declared type. Needs --tools and a model family with constraint support (Gemma 4, Qwen/Qwen3-Coder, Llama-3, DeepSeek). Default off → byte-identical to unconstrained decoding. |
 | `--tools <PATH>` | stable | Path to a JSON file of OpenAI-format tool definitions ([[{type:"function", function:{name, description, parameters}}, ...]], or a {"tools":[[...]]} wrapper). Advertised to the model via its chat template; on a single-prompt (-p) run the parsed tool calls are printed after generation. |
 | `--top-k` | stable | Top-k sampling (0 = disabled, default: 40) |

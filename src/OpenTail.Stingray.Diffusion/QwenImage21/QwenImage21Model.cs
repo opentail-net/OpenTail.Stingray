@@ -250,7 +250,7 @@ public sealed class QwenImage21Model : IDisposable
 
     // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
     private float[] Linear(string name, float[] x, int n, int inDim, int outDim) =>
-        _linear.Linear(name, x, default, n, inDim, outDim, allowQ8: false);
+        _linear.Linear(name, x, default, n, inDim, outDim);
 
     public void Dispose()
     {

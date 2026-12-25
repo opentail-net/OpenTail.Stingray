@@ -305,7 +305,7 @@ public sealed class Flux3KleinModel : IDisposable
     // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
     private float[] Linear(string name, float[] x, int n, int inDim, int outDim)
     {
-        var y = _linear.Linear(name, x, default, n, inDim, outDim, allowQ8: false);
+        var y = _linear.Linear(name, x, default, n, inDim, outDim);
         if (_turbo is null || !_turbo.Contains(name)) return y;
         if (!_pairs.TryGetValue(name, out var pair)) _pairs[name] = pair = _turbo.ReadPair(name);
         // The packed weights stay as they are; the pair's change is added: y += B (A x).

@@ -364,7 +364,7 @@ public sealed class UMT5Encoder : IDisposable
 
     /// <summary>A product with a weight matrix read from the file for this one use: a prompt goes through each matrix once, and full-size copies
     /// of all of them would take 22 GB.</summary>
-    private float[] Linear(string weight, float[] x, int seq, int inDim, int outDim) => _products.Linear(weight, x, default, seq, inDim, outDim, allowQ8: false);
+    private float[] Linear(string weight, float[] x, int seq, int inDim, int outDim) => _products.Linear(weight, x, default, seq, inDim, outDim);
 
     private float[] SelfAttention(float[] x, float[] relBias, int seq, string p)
     {

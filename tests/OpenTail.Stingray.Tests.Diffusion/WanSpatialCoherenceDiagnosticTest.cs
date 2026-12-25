@@ -14,7 +14,7 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 /// expected) and (b) a known-real image "positive control" (FLUX's own real apple output, high
 /// correlation expected) to calibrate what these numbers actually mean.
 /// </summary>
-public sealed class WanSpatialCoherenceDiagnosticTest
+public sealed class WanSpatialCoherenceDiagnosticTest : HeavyTestBase
 {
     private static string? FindModelPath(string relativePath) => OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindModelFile(relativePath);
 
@@ -55,17 +55,14 @@ public sealed class WanSpatialCoherenceDiagnosticTest
     [Fact]
     public void CompareAdjacentPixelCorrelation_WanVsNoiseVsRealImage()
     {
-        string? tokPath = FindModelPath(Path.Combine("models", "wan2.1", "umt5-tokenizer.json"));
-        string? encPath = FindModelPath(Path.Combine("models", "wan2.1", "models_t5_umt5-xxl-enc-bf16.safetensors"));
-        string? ditPath = FindModelPath(Path.Combine("models", "wan2.1", "wan2.1-t2v-1.3b-dit.safetensors"));
-        string? vaePath = FindModelPath(Path.Combine("models", "wan2.1", "Wan2.1_VAE.safetensors"));
-
-        if (tokPath is null || encPath is null || ditPath is null || vaePath is null ||
-            !File.Exists(tokPath) || !File.Exists(encPath) || !File.Exists(ditPath) || !File.Exists(vaePath))
+        static string Require(string name)
         {
-            Console.WriteLine("Missing model file(s), skipping.");
-            return;
+            var path = FindModelPath(Path.Combine("models", "wan2.1", name));
+            Assert.SkipUnless(path is not null, $"wan2.1/{name} is not on this PC");
+            return path!;
         }
+        string tokPath = Require("umt5-tokenizer.json"), encPath = Require("models_t5_umt5-xxl-enc-bf16.safetensors");
+        string ditPath = Require("wan2.1-t2v-1.3b-dit.safetensors"), vaePath = Require("Wan2.1_VAE.safetensors");
 
         using var vulkan = new VulkanBackend();
 
@@ -92,7 +89,7 @@ public sealed class WanSpatialCoherenceDiagnosticTest
             var frames = pipeline.Generate(
                 prompt: prompt, width: width, height: height, numFrames: 1, steps: steps,
                 guidance: 1.0f, flowShift: 3.0f, seed: 42,
-                outputPath: $"wan_spatial_coherence_check_{steps}steps.png",
+                outputPath: Path.Combine(Path.GetTempPath(), $"wan_spatial_coherence_check_{steps}steps.png"),
                 textContext: condContext);
 
             float corr16 = AdjacentPixelCorrelation(frames[0], width, height, 16);

@@ -93,7 +93,7 @@ internal sealed class SeedVr2BlocksOnProcessor(IWeightLoader weights, SeedVr2Sha
         return [pictureOut, textOut];
     }
 
-    private float[] Product(string layer, float[] x, int inDim, int outDim, float[]? bias = null) => _linear.Linear(layer + ".weight", x, bias, x.Length / inDim, inDim, outDim, allowQ8: false);
+    private float[] Product(string layer, float[] x, int inDim, int outDim, float[]? bias = null) => _linear.Linear(layer + ".weight", x, bias, x.Length / inDim, inDim, outDim);
 
     public void Dispose() => _linear.Dispose();
 }

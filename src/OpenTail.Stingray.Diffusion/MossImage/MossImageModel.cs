@@ -130,7 +130,7 @@ public sealed class MossImageModel : IDisposable
     private float[] Norm(GatedBlockShape shape, int block, int number) => _reader.Get(shape.Name(block, $"norm{number}.weight"));
 
     private float[] Product(string layer, float[] x, int inDim, int outDim, bool bias = true) =>
-        _linear.Linear(layer + ".weight", x, bias ? _reader.Get(layer + ".bias") : default, x.Length / inDim, inDim, outDim, allowQ8: false);
+        _linear.Linear(layer + ".weight", x, bias ? _reader.Get(layer + ".bias") : default, x.Length / inDim, inDim, outDim);
 
     public void Dispose()
     {

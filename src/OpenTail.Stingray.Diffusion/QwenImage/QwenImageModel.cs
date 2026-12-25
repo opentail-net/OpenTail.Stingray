@@ -863,7 +863,7 @@ public sealed class QwenImageModel : IDisposable
         int rows = x.Length / inDim;
         var result = new float[rows * outDim];
         // Inputs stay in FP32: rounded to 8 bits, the few-row products (time and modulation) moved the velocity as far as a wrong weight does (2026-12-24).
-        _cache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, result, rows, inDim, outDim, allowQ8: false);
+        _cache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, result, rows, inDim, outDim);
         return result;
     }
 

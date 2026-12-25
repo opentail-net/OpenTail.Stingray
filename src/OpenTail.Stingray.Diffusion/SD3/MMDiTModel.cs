@@ -348,7 +348,7 @@ public sealed class MMDiTModel : IDisposable
 
         if (_backend is null)
         {
-            // allowQ8: false is the correct default here, not an opt-in -- see
+            // Exact products (allowQ8 left at false) are needed here, not a choice -- see
             // QuantizedWeightCache.Linear's allowQ8 doc. A 2026-09-20 investigation found the
             // int8-activation-quantized fast path (validated only for LLM decode throughput)
             // produces real, large per-element errors on this model's wide-dynamic-range
@@ -360,7 +360,7 @@ public sealed class MMDiTModel : IDisposable
             // Q5_K's MatVec kernels never use the int8 path regardless of this flag (confirmed by
             // reading DotQ5K's source), so the real, unavoidable cost is scoped to exactly the
             // Q4_K tensors that need it, not "everything."
-            _quantizedCache.Linear($"{name}.weight", x.Slice(0, n * inDim), bF is not null ? bF.AsSpan(0, outDim) : ReadOnlySpan<float>.Empty, dst.Slice(0, n * outDim), n, inDim, outDim, allowQ8: false);
+            _quantizedCache.Linear($"{name}.weight", x.Slice(0, n * inDim), bF is not null ? bF.AsSpan(0, outDim) : ReadOnlySpan<float>.Empty, dst.Slice(0, n * outDim), n, inDim, outDim);
             return;
         }
 

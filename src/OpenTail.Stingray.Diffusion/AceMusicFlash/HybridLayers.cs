@@ -113,7 +113,7 @@ internal sealed class HybridLayers : IDisposable
         TensorPrimitives.Add(x.AsSpan(0, rows * Hidden), Product(p + "down_proj.weight", gate, rows, Inner, Hidden), x);
     }
 
-    private float[] Product(string weight, float[] x, int rows, int width, int made) => _products.Linear(weight, x, default, rows, width, made, allowQ8: false);
+    private float[] Product(string weight, float[] x, int rows, int width, int made) => _products.Linear(weight, x, default, rows, width, made);
 
     private float[] Attention(int layer, float[] h, int rows, int from, Memory? memory, bool causal, FromQueries? also)
     {

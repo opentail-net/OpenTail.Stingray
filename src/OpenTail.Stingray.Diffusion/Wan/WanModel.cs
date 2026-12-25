@@ -1116,7 +1116,7 @@ public sealed class WanModel : IDisposable
         var b = _biasCache.GetOrAdd(bName, k => TryGetWeightDirect(k));
         int rows = x.Length / inDim;
         // The inputs as they are: rounding them to 8 bits moved two steps of Wan 2.2 14B Q4_K_S by 6.5% (2026-12-25).
-        _quantizedCache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, output, rows, inDim, outDim, allowQ8: false);
+        _quantizedCache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, output, rows, inDim, outDim);
     }
 
     private float[]? TryGetWeightDirect(string fullName)

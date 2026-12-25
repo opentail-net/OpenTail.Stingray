@@ -59,7 +59,7 @@ public sealed class QuantizedWeightCache : IDisposable
 
     private string Resolve(string name) => _prefix.Length == 0 ? name : _prefix + name;
 
-    public float[] Linear(string weightName, ReadOnlySpan<float> x, ReadOnlySpan<float> bias, int n, int inDim, int outDim, bool allowQ8 = true)
+    public float[] Linear(string weightName, ReadOnlySpan<float> x, ReadOnlySpan<float> bias, int n, int inDim, int outDim, bool allowQ8 = false)
     {
         var result = new float[n * outDim];
         Linear(weightName, x, bias, result.AsSpan(), n, inDim, outDim, allowQ8);
@@ -67,21 +67,11 @@ public sealed class QuantizedWeightCache : IDisposable
     }
 
     /// <param name="allowQ8">
-    /// When true (default), quantized (Q4_K/Q5_K/Q6_K) weight tensors may be matmul'd against the
-    /// activation via an int8-quantized-activation fast path (the repacked Q4_K_X8 kernel and/or
-    /// <see cref="SimdKernels.MatMulBatched"/>'s own Q8 prefill tier) -- validated safe for LLM
-    /// next-token perplexity (the workload this was tuned for), but NOT for diffusion-model
-    /// precision: a 2026-09-20 SD3.5 investigation found this int8 activation quantization produces
-    /// real, large per-element errors (maxDiff ~1.0 on a real `adaLN_modulation.1` Linear call,
-    /// reproduced in isolation with the real checkpoint weight and real timestep-embedding input --
-    /// far beyond ordinary float32 summation-order noise) once fed a wide-dynamic-range activation
-    /// like a diffusion timestep/modulation vector, as opposed to the narrower-range token
-    /// embeddings this optimization was validated against. Pass <c>false</c> for any diffusion-model
-    /// Linear call where correctness matters more than the throughput this buys (every diffusion
-    /// pipeline's block count is small -- tens, not the thousands of LLM decode steps this
-    /// optimization amortizes over) -- this falls through to the plain float32 dequant+dot path.
+    /// True lets a quantized weight be multiplied with inputs rounded to 8 bits (the repacked Q4_K kernel and <see cref="SimdKernels.MatMulBatched"/>'s own fast path), which is quicker and good
+    /// enough for a language model's next word. It is not for pictures: with a wide range of values, as in a time step's modulation, one step moved by 6 to 9% in FLUX.1, Wan 2.2 and the first
+    /// Qwen-Image (measured on 2026-12-24 and 2026-12-25). So exact is the default, and only a model that was looked at and timed asks for the other.
     /// </param>
-    public unsafe void Linear(string weightName, ReadOnlySpan<float> x, ReadOnlySpan<float> bias, Span<float> output, int n, int inDim, int outDim, bool allowQ8 = true)
+    public unsafe void Linear(string weightName, ReadOnlySpan<float> x, ReadOnlySpan<float> bias, Span<float> output, int n, int inDim, int outDim, bool allowQ8 = false)
     {
         string resolved = Resolve(weightName);
 

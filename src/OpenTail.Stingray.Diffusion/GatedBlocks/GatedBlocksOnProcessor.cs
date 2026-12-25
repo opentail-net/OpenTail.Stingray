@@ -85,7 +85,7 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
     private float[] Product(int block, string layer, float[] x, int rows, int inDim, int outDim)
     {
         string name = shape.Name(block, layer);
-        var product = _linear.Linear(name + ".weight", x, shape.Bias ? weights.ReadF32(name + ".bias") : default, rows, inDim, outDim, allowQ8: false);
+        var product = _linear.Linear(name + ".weight", x, shape.Bias ? weights.ReadF32(name + ".bias") : default, rows, inDim, outDim);
         addOns?.AddTo(product, name, x, rows);
         return product;
     }

@@ -58,9 +58,9 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
-        if (!string.IsNullOrWhiteSpace(s.TurboPath) && !IsFlux3(modelPath))
+        if (!string.IsNullOrWhiteSpace(s.TurboPath) && !IsFlux3(modelPath) && !IsMossImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --turbo is only for FLUX.3 Klein's slow model; {Markup.Escape(Path.GetFileName(modelPath))} is not one.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --turbo is only for FLUX.3 Klein's slow model and MOSS-Image, not for {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 

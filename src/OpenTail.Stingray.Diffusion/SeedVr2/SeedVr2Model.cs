@@ -157,7 +157,7 @@ public sealed class SeedVr2Model : IDisposable
     }
 
     private float[] Product(string layer, float[] x, int inDim, int outDim) =>
-        _linear.Linear(layer + ".weight", x, _reader.Get(layer + ".bias"), x.Length / inDim, inDim, outDim, allowQ8: false);
+        _linear.Linear(layer + ".weight", x, _reader.Get(layer + ".bias"), x.Length / inDim, inDim, outDim);
 
     public void Dispose()
     {

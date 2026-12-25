@@ -10,6 +10,9 @@ namespace OpenTail.Stingray.Diffusion.MossImage;
 public sealed partial class MossImagePipeline : IDiffusionPipeline
 {
     public const int DefaultSteps = 20;
+
+    /// <summary>With the add-on that is made for few steps, and without guidance.</summary>
+    public const int TurboSteps = 8;
     public const float DefaultGuidance = 3f;
 
     /// <summary>How far the noise levels are pushed towards noise.</summary>

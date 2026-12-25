@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using OpenTail.Stingray.Diffusion;
+using OpenTail.Stingray.Diffusion.Flux2;
 using OpenTail.Stingray.Diffusion.Ideogram;
 using OpenTail.Stingray.Tests.Audio;
+using OpenTail.Stingray.Vision;
 using OpenTail.Stingray.Vulkan;
 using Xunit;
 
@@ -91,6 +93,31 @@ public sealed class IdeogramRealWeightsTests(ITestOutputHelper output) : HeavyTe
         double distance = Distance(ours, reference);
         output.WriteLine($"{(onTheChip ? "chip" : "processor")}: prompt {prompt:F1} s, step {step:F1} s, relative L2 {distance:F4}, cosine {TensorPrimitives.CosineSimilarity<float>(ours, reference):F6}");
         Assert.True(distance < 0.01, $"relative L2 {distance:F4}");
+    }
+
+    /// <summary>The first step of an edit, from the picture and the words on: the converter's way back, the reader, and the transformer with the given picture's rows.</summary>
+    [Fact]
+    public void OneEditStep_MatchesTheReference()
+    {
+        const int side = Cells * 16;
+        byte[] rgb = ImageIO.LoadRgb(AudioTestPaths.FindRepoOrModel("tests/OpenTail.Stingray.Tests.Diffusion/TestData/H3ImageSdCppGolden/picture.png")!, out int width, out int height);
+        Assert.Equal((side, side), (width, height));
+        float[] picture = [.. Enumerable.Range(0, 3 * side * side).Select(i => rgb[i % (side * side) * 3 + i / (side * side)] / 255f)];
+        using var device = new VulkanBackend();
+        float[] tokens;
+        using (var vae = SafetensorsLoader.Open(Require("flux2-vae.safetensors")))
+            tokens = IdeogramLatent.FromFlux2(Flux2Vae.EncodeTokens(vae, [picture], side, side, device)[0]);
+        double given = Distance(tokens, GoldenTokens("edit_given"));
+
+        var states = IdeogramTextConditioning.Encode(Require("Qwen3VL-8B-Instruct-Q8_0.gguf"), "Make the apple green.", withPictures: true);
+        using var weights = GgufWeightLoader.Open(Require("ideogram_4.6-Q4_K_M.gguf"));
+        using var model = new IdeogramModel(weights, device);
+        IdeogramModel.GivenPicture[] pictures = [new(IdeogramLatent.Grouped(tokens, Cells, Cells), Cells / 2, Cells / 2)];
+        var ours = model.Forward(GoldenTokens("noise"), Cells, Cells, 1f, model.ProjectText(states), pictures, model.ProjectGiven(pictures));
+        double distance = Distance(ours, GoldenTokens("edit_velocity"));
+        output.WriteLine($"given picture: relative L2 {given:F4}; step: relative L2 {distance:F4}");
+        Assert.True(given < 0.01, $"given picture: relative L2 {given:F4}");
+        Assert.True(distance < 0.05, $"step: relative L2 {distance:F4}");
     }
 
     /// <summary>The noise levels of the reference's twelve steps.</summary>

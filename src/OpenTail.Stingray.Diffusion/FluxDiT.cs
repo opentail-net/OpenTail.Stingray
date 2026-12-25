@@ -1189,7 +1189,7 @@ public sealed class FluxDiT : IDisposable
                 {
                     // ti.Name, not wName: FindTensor may have stripped "model.diffusion_model." (GGUFs
                     // with unprefixed names), and the cache's loader only ever ADDS prefixes.
-                    _quantizedCache.Linear(ti.Name, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim, allowQ8: false);
+                    _quantizedCache.Linear(ti.Name, x, ReadOnlySpan<float>.Empty, result, n, inDim, outDim);
                 }
                 else
                 {

@@ -259,7 +259,7 @@ public sealed class H3ImageModel : IDisposable
     }
 
     private float[] Affine(string layer, float[] x, int rows, int inDim, int outDim) =>
-        _linear.Linear(layer + ".weight", x, _reader.Get(layer + ".bias"), rows, inDim, outDim, allowQ8: false);
+        _linear.Linear(layer + ".weight", x, _reader.Get(layer + ".bias"), rows, inDim, outDim);
 
     public void Dispose()
     {

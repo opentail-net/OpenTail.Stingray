@@ -256,7 +256,7 @@ public sealed class Qwen3HiddenStates : IDisposable
     {
         var y = new float[rows * outDim];
         // FP32 activations with a GGUF's packed weights too: this is what the picture is drawn from.
-        _products.Linear(weight, x, default, y, rows, inDim, outDim, allowQ8: false);
+        _products.Linear(weight, x, default, y, rows, inDim, outDim);
         return y;
     }
 
