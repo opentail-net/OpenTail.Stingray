@@ -36,7 +36,7 @@ From llama.cpp's converter (`conversion/qwen.py`, read 2026-12-22):
   token's hidden state after the final norm, apply the head, softmax.
 - [x] 3. Tests: the template without a model; with the model, scores against `llama-server --rerank`. The planned 0.02 was a guess and too tight for
   the Q8_0 file: one document differed by 0.033. On the F16 file all 12 agree to 0.00012, so the code is right and the test allows 0.05 on Q8_0.
-  The cutting rule has no test of its own yet.
+  The cutting rule has its own test (`QwenRerankPromptTests`, 2026-12-22).
 - [x] 4. Compare with bge on the same questions: at least 30 questions over this repository's own documents, with the right passage known. Count how
   often it is first and in the first five, and the time per query. The better pair becomes the recommendation in `docs/models/qwen4.md`. Done 2026-12-22:
 

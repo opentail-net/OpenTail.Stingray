@@ -48,7 +48,7 @@ Checked against independent references (see [STATUS.md](../STATUS.md)):
 
 **Which pair to pick:** on 40 questions over this repository's own documents, Qwen3-Reranker put the right passage first for 34 and bge-reranker-v2-m3
 for 30. Qwen3-Embedding was slightly ahead of bge-m3 (26 against 22). The Qwen3 pair takes about 2.5 times as long: about 1.0 s against 0.4 s for each
-passage reranked. The [plan](../3-product-and-runtime/2026-12-22-qwen3-search-models-plan.md) has the full table and its limits.
+passage reranked. The [plan](../done/2026-12-22-qwen3-search-models-plan.md) has the full table and its limits.
 
 The CLI takes a model directory or GGUF as shown in the examples above; the model each command
 accepts is in `stingray embed --help` and `stingray rerank --help`.

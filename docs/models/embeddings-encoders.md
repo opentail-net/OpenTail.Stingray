@@ -94,7 +94,7 @@ scores instead, so a cut-off chosen for one does not fit the other. Conversions 
 because their scores mean nothing. Query and document together are read up to 8,192 tokens; a longer document is cut at its end.
 
 Compared with bge on 40 questions (2026-12-22): it ordered the passages better and took about 2.5 times as long
-([table](../3-product-and-runtime/2026-12-22-qwen3-search-models-plan.md#steps)). Questions for Qwen3-Embedding need an instruction in front; the
+([table](../done/2026-12-22-qwen3-search-models-plan.md#steps)). Questions for Qwen3-Embedding need an instruction in front; the
 [guide](../guides/search-embeddings-rerank.md) shows it.
 
 ## 4. ModernBERT reranker (GGUF `modern-bert`)
