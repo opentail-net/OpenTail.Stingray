@@ -488,7 +488,9 @@ What counts, written down before the first picture: **the era** (flat painted co
   - [x] Q0a. FLUX.1 (2026-12-25, schnell Q4_K_S, 512x512): one step moved by 9.3% (relative distance to the exact one), all of it in the large products, which the repacked Q4_K kernel rounds. Now exact, without unpacked copies in memory. Four steps:
     27% from the chip's result before, 13% now (where the rest comes from was not looked into). It costs time: 114.2 and 119.0 s before, 158.2 and 163.4 s now, peak 24.2 and 24.1 GB. Kept for correctness; the chip's picture is byte for byte the same.
   - [x] Q0b. Z-Image Turbo (Q4_0, same day): only the products with few rows were rounded, 0.35% for a step. Now exact: 111.2 s before, 96.8 s now (one quiet run each), 7.1 and 6.9 GB. Those few products run on the processor in a chip run too, so its picture changed slightly (0.9 of 255 on average).
-  - [ ] Q0c. Wan 2.1 and 2.2. HunyuanVideo, LTX-Video and Stable Audio have the same call and are not measured.
+  - [x] Q0c. Wan (2026-12-25, one frame of 256x256, 2 steps). 2.2 14B Q4_K_S: 6.5% off after two steps; now exact. 47.5 s before, 62.2 and 63.1 s now; memory of its own 7.4 GB before, 1.4 GB now.
+    2.1 1.3B Q4_0: the same result with and without. Not measured: 2.2 on the chip, where it unpacks to more than 34 GB and the PC ran short of memory.
+  - [ ] Q0d. HunyuanVideo, LTX-Video and Stable Audio have the same call. Only GGUF files with Q4_K weights are likely to suffer much; there was none here to measure. Video is of low interest (owner).
 - [ ] Q1. Better pictures from the models off the list (owner, 2026-12-24):
   - [x] Q1a. SD 1.5's guidance is 5 when none is given, not 7.5 (`StableDiffusionPipeline.DefaultGuidance`). SDXL base too, since the owner said yes on 2026-12-24 (`SdxlPipeline.DefaultGuidance`).
   - [x] Q1b. A photo version of SD 1.5, "if it's not reported to be too slow": Realistic Vision V5.1 (half precision, 2.13 GB; the most downloaded of the six looked at; its maker: Euler A or DPM++ 2M Karras, guidance 3.5 to 7), with the maker's

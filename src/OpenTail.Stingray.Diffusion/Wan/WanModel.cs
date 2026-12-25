@@ -63,7 +63,7 @@ public sealed class WanModel : IDisposable
     public WanModel(IWeightLoader weights, string prefix = "", int numLayers = 30, int dim = 1536, int numHeads = 12, IComputeBackend? backend = null)
     {
         _weights = weights;
-        _quantizedCache = new QuantizedWeightCache(weights);
+        _quantizedCache = new QuantizedWeightCache(weights, budgetBytes: 0);
         _prefix = prefix;
         _backend = backend;
         (_numLayers, _dim, _numHeads) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
@@ -1115,7 +1115,8 @@ public sealed class WanModel : IDisposable
         string bName = Resolve($"{name}.bias");
         var b = _biasCache.GetOrAdd(bName, k => TryGetWeightDirect(k));
         int rows = x.Length / inDim;
-        _quantizedCache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, output, rows, inDim, outDim);
+        // The inputs as they are: rounding them to 8 bits moved two steps of Wan 2.2 14B Q4_K_S by 6.5% (2026-12-25).
+        _quantizedCache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, output, rows, inDim, outDim, allowQ8: false);
     }
 
     private float[]? TryGetWeightDirect(string fullName)
