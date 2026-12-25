@@ -17,7 +17,7 @@ and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-
 
 | Tier | What belongs here | Items |
 |---|---|---|
-| **1. Now** | Anything that can hang, lose data or give a wrong answer | [Code review findings](1-correctness/2026-12-22-code-review-findings.md): R6 (needs timing runs) is open; the rest is done |
+| **1. Now** | Anything that can hang, lose data or give a wrong answer | Nothing known. The [code review findings](1-correctness/2026-12-22-code-review-findings.md) are all fixed (the last, R6, on 2026-12-25) |
 | **2. Finish Qwen4** | What a user of the chat model notices | [Levers plan](4-performance/2026-12-11-qwen4-remaining-levers-plan.md): the thinking limit, the context size, the chat image model and the live checks are done (checked 2026-12-25). Left: smaller chunks for document collections (K); one fresh comparison with llama.cpp, which waits for the owner |
 | **3. Spread the gains** | Gains already proven on Qwen4 | [Lessons plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md) |
 | **4. Text to speech** | Any TTS work: quality, speed and new voices or engines | [Qwen4 with a voice](3-product-and-runtime/2026-12-22-qwen4-voice-plan.md) (listening with Parakeet v3, heard sooner, sharing the processor, a steady voice, a full voice chat); [Bark](3-product-and-runtime/2026-12-18-bark-tts-plan.md) (text over 256 tokens, the Q8 default, open findings); CosyVoice3 step count (item 10 below); new engines from the [uncovered TTS list](reference/tts-uncovered-candidates.md) and the [port wave](2-coverage/2026-11-28-llama-cpp-port-wave-plan.md) (18 to 21). TTS on a graphics card stays under Waiting ([checklist](4-performance/audio/080-tts-asr-gpu-residency-checklist.md)) |
@@ -249,11 +249,6 @@ Source: [3-product-and-runtime/2026-10-12-opentelemetry-observability-plan.md](3
   - **Reading (no defect shown):** the two passes make the same routing decisions, and the gap starts at float rounding in the MoE sum. It grows through the int8-activation k-quant kernels that both passes use. Growth to about 1e-3 relative in the middle layers is the size that quantisation would give, but that is not proven: the check that would settle it is a float-activation reference, which this checkpoint cannot provide (`MatVecQ6K` has no float path, and `STINGRAY_LEGACY_DOTQ4K=1` covers only Q4_K). The honest claim is "same routing, no defect found", not "the gap is only quantisation".
   - **Changes this iteration:** `StageCapture.Record` calls (no-ops unless capture is enabled) in `HybridForwardPass.CpuLayer`/`CpuMoeFfn` and in `ForwardPass.Moe.cs` (router only). Default behaviour is unchanged: the Fast forward-pass suite gives 1219 total, 0 failed, 16 skipped; the logits figures above reproduce for the all-CPU and forced-CPU variants.
 - **Next step:** symptom 2 is done (above). Symptom 1 stays open: it comes from mixing the GPU and CPU expert paths, which is owner decision (h), recorded there with this evidence. Possible follow-up for the one-token case: tap Q and K after RoPE to see whether the case-2 `attn_out` gap is in the cache or in Q/K.
-
-##### A34. Fix the findings of the 2026-12-22 code review (R6 open)
-
-- [ ] [The list](1-correctness/2026-12-22-code-review-findings.md) has one must-fix: after a failed decode step the server accepts requests it
-  never answers while `/health` says "ok" (R1). Start there.
 
 ##### A33. Use the Qwen4 speed lessons on other models (plan ready, 2026-12-22; not started)
 
