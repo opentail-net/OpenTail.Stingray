@@ -49,6 +49,35 @@ public record AudioGenerationRequest
 public static class TtsStreamingHelper
 {
     private static readonly Regex SentenceSplit = new(@"(?<=[.!?\n])\s+", RegexOptions.Compiled);
+    private static readonly Regex ClauseSplit = new(@"(?<=[,;:])\s+", RegexOptions.Compiled);
+    private static readonly Regex WordSplit = new(@"\s+", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The text in pieces that each fit what a model can read at once: as many whole sentences together as fit; a sentence too long for that is cut after a comma, a semicolon or a colon,
+    /// a clause too long between two words, and a word too long in the middle.
+    /// </summary>
+    public static List<string> SplitToFit(string text, Func<string, bool> fits)
+    {
+        text = text.Trim();
+        if (text.Length < 2 || fits(text)) return [text];
+        foreach (var cut in (Regex[])[SentenceSplit, ClauseSplit, WordSplit])
+        {
+            string[] parts = cut.Split(text);
+            if (parts.Length < 2) continue;
+            var pieces = new List<string>();
+            string piece = parts[0];
+            foreach (string part in parts.Skip(1))
+            {
+                string longer = piece + " " + part;
+                if (fits(longer)) { piece = longer; continue; }
+                pieces.AddRange(SplitToFit(piece, fits));
+                piece = part;
+            }
+            pieces.AddRange(SplitToFit(piece, fits));
+            return pieces;
+        }
+        return [.. SplitToFit(text[..(text.Length / 2)], fits), .. SplitToFit(text[(text.Length / 2)..], fits)];
+    }
 
     public static async IAsyncEnumerable<float[]> SplitAndGenerateAsync(
         AudioGenerationRequest request,

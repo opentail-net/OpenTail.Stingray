@@ -19,6 +19,9 @@ public static class KokoroBertEncoder
 {
     private const float LayerNormEps = 1e-12f;
 
+    /// <summary>Positions the model has, the marks at both ends included.</summary>
+    public const int MaxTokens = 512;
+
     /// <summary>Runs the full embeddings + 12x shared-layer ALBERT stack. Returns last_hidden_state, [T, 768] row-major.</summary>
     public static float[] Forward(KokoroWeights weights, ReadOnlySpan<int> inputIds)
     {
