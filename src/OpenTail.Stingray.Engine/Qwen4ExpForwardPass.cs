@@ -299,11 +299,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         public static readonly bool On = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
         // Stages from FirstSub on are parts of the stages above them ("of which"), not counted in the total.
         public static readonly string[] Names = ["ple", "hc mix", "gdn mixer", "qsa mixer", "hc combine", "moe routed", "moe shared", "head mix", "logits",
-            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence", ".. ex alloc+gather", ".. ex gate/up", ".. ex silu", ".. ex down", ".. ex scatter", ".. ex combine", ". qsa chunk attention"];
+            ". qsa proj", ". qsa attend", ". qsa out", ". moe router", ". moe experts", ". lm mixer proj", ". lm mixer core", ". lm mixer out", ". gdn prep", ". gdn recurrence", ".. ex choose", ".. ex gate/up", ".. ex silu", ".. ex down", ".. ex combine", ". qsa chunk attention"];
         public static readonly long[] Ticks = new long[Names.Length];
         public static long Tokens, LogitTokens;
         public const int Ple = 0, Mix = 1, Gdn = 2, Qsa = 3, Combine = 4, Routed = 5, Shared = 6, Head = 7, Logits = 8;
-        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18, ExGather = 19, ExGateUp = 20, ExSilu = 21, ExDown = 22, ExScatter = 23, ExCombine = 24, QsaChunkAttn = 25;
+        public const int FirstSub = 9, QsaProj = 9, QsaAttend = 10, QsaOut = 11, Router = 12, Experts = 13, LmProj = 14, LmCore = 15, LmOut = 16, GdnPrep = 17, GdnRecur = 18, ExChoose = 19, ExGateUp = 20, ExSilu = 21, ExDown = 22, ExCombine = 23, QsaChunkAttn = 24;
 
         static Prof()
         {
@@ -2095,7 +2095,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private float[]? _qsaScores, _gdnQkvz;
     private bool[]? _qsaMask;   // decode's sparse selection, rebuilt per layer; its head loop is done before the next one
     private float[]? _routerLogits;
-    private float[]? _exDownOut, _exGathered, _exGate, _exUp, _exDown, _shGate, _shUp, _shOut;
+    private float[]? _exGate, _exUp, _exDown, _shGate, _shUp, _shOut;
     private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
 
     private ReadOnlySpan<float> PrefillLayerMajor(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
@@ -2512,7 +2512,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // Experts run in parallel, each one's matvecs on its own worker. With a few tokens per expert, one fork/join per
             // small matvec cost more than the work (the same finding as MoeBatchedExperts). Each expert computes exactly what
             // it would serially and writes disjoint rows of downOut, so results are unchanged.
-            EnsureLm(ref _exDownOut, n * topK * E); var downOut = _exDownOut!;
+            EnsureLm(ref _exDown, n * topK * E); var down = _exDown!; // the pairs' outputs, expert by expert
             var usedExperts = new List<int>();
             int maxCnt = 0;
             for (int x = 0; x < numExperts; x++)
@@ -2526,7 +2526,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
             if (MoeGroupsPrefill && !Q4KQ8K)
-                RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, downOut, interDim, n);
+                RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, down, interDim, n);
             else
             Parallel.For(0, usedExperts.Count,
                 () => (gathered: new float[maxCnt * E], gate: new float[maxCnt * interDim], up: new float[maxCnt * interDim], down: new float[maxCnt * E]),
@@ -2544,18 +2544,19 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                         buf.gate[i] = (g / (1.0f + MathF.Exp(-g))) * buf.up[i];
                     }
                     ExpertMulti(downExps, x, 0, buf.gate, buf.down, cnt, E, parallel: false);
-                    for (int i = 0; i < cnt; i++)
-                        buf.down.AsSpan(i * E, E).CopyTo(downOut.AsSpan(pairOf[p0 + i] * E, E));
+                    buf.down.AsSpan(0, cnt * E).CopyTo(down.AsSpan(p0 * E));
                     return buf;
                 },
                 _ => { });
 
             long ct = Prof.Now();
+            var placeOf = new int[n * topK];
+            for (int q = 0; q < placeOf.Length; q++) placeOf[pairOf[q]] = q;
             Parallel.For(0, n, t =>
             {
                 var o = output.AsSpan(t * E, E);
                 for (int k = 0; k < topK; k++)
-                    TensorPrimitives.MultiplyAdd(downOut.AsSpan((t * topK + k) * E, E), topW[t * topK + k], o, o);
+                    TensorPrimitives.MultiplyAdd(down.AsSpan(placeOf[t * topK + k] * E, E), topW[t * topK + k], o, o);
             });
             Prof.Add(Prof.ExCombine, ref ct);
             Prof.Add(Prof.Experts, ref rs);
@@ -2598,13 +2599,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     }
 
     /// <summary>
-    /// Prefill MoE experts with every expert's row blocks scheduled together (<see cref="MultiTokenMatVec.MatVecGroups"/>):
-    /// gate and up of all used experts in one pass, then the downs in another. Bit-identical to one expert per worker with
-    /// serial kernels: each expert sees the same gathered tokens, in the same order, through the same row-block code.
+    /// Prefill MoE experts with every expert's row blocks scheduled together: gate and up of all used experts in one pass
+    /// (<see cref="MultiTokenMatVec.MatVecPicked"/>, each token's input rounded once for all its experts), then the downs in another
+    /// (<see cref="MultiTokenMatVec.MatVecGroups"/>). Bit-identical to one expert per worker with serial kernels: each expert sees the
+    /// same tokens, in the same order, through the same row-block code. <paramref name="down"/> holds the outputs expert by expert.
     /// STINGRAY_Q4E_MOE_GROUPS=0 restores one expert per worker.
     /// </summary>
     private void RoutedExpertsGroups(Qwen4ExpTensorRef gateW, Qwen4ExpTensorRef upW, int upOffset, Qwen4ExpTensorRef downW,
-        List<int> usedExperts, int[] count, int[] pairOf, int topK, float[] input, float[] downOut, int interDim, int n)
+        List<int> usedExperts, int[] count, int[] pairOf, int topK, float[] input, float[] down, int interDim, int n)
     {
         int E = _embedDim, pairs = n * topK, u = usedExperts.Count;
         // Busiest experts first, so the parallel loop does not end on one long expert. The order changes no result.
@@ -2612,22 +2614,23 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         long xt = Prof.Now();
         // Reused across layers and chunks: fresh 10-30 MB arrays per layer cost zeroing and page faults (2026-12-11:
         // in the model the grouped kernels ran 1.25-1.7x slower than the same calls on reused buffers in the bench).
-        EnsureLm(ref _exGathered, pairs * E); EnsureLm(ref _exGate, pairs * interDim); EnsureLm(ref _exUp, pairs * interDim); EnsureLm(ref _exDown, pairs * E);
-        float[] gathered = _exGathered!, gate = _exGate!, up = _exUp!, down = _exDown!;
-        Parallel.For(0, pairs, q =>
-            input.AsSpan(pairOf[q] / topK * E, E).CopyTo(gathered.AsSpan(q * E, E)));
-        Prof.Add(Prof.ExGather, ref xt);
+        EnsureLm(ref _exGate, pairs * interDim); EnsureLm(ref _exUp, pairs * interDim);
+        float[] gate = _exGate!, up = _exUp!;
+        var tokenOf = new int[pairs];
+        for (int q = 0; q < pairs; q++) tokenOf[q] = pairOf[q] / topK;
 
         long gateRowBytes = RowBytes(gateW), upRowBytes = RowBytes(upW), downRowBytes = RowBytes(downW);
         int gateRows = (int)gateW.Info.Dimensions[1], upRows = (int)upW.Info.Dimensions[1], downRows = (int)downW.Info.Dimensions[1];
         var outs = new nint[2 * u]; var ws = new nint[2 * u]; var ins = new nint[2 * u]; var toks = new int[2 * u];
-        fixed (float* pG = gathered, pGate = gate, pUp = up, pDown = down)
+        Prof.Add(Prof.ExChoose, ref xt);
+        fixed (int* pTokenOf = tokenOf)
+        fixed (float* pInput = input, pGate = gate, pUp = up, pDown = down)
         {
             for (int i = 0; i < u; i++)
             {
                 int x = usedExperts[i], p0 = count[x], cnt = count[x + 1] - p0;
                 toks[i] = toks[u + i] = cnt;
-                ins[i] = ins[u + i] = (nint)(pG + (long)p0 * E);
+                ins[i] = ins[u + i] = (nint)(pTokenOf + p0);
                 outs[i] = (nint)(pGate + (long)p0 * interDim);
                 outs[u + i] = (nint)(pUp + (long)p0 * interDim);
                 ws[i] = (nint)(gateW.DataPtr + (long)x * gateRows * gateRowBytes);
@@ -2637,11 +2640,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             fixed (int* pt = toks)
             {
                 if (gateW.DType == upW.DType)
-                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, 2 * u, interDim, E, gateW.DType, q4kQ8k: Q4KQ8K);
+                    MultiTokenMatVec.MatVecPicked((float**)po, (byte**)pw, pInput, n, (int**)pi, pt, 2 * u, interDim, E, gateW.DType, Q4KQ8K);
                 else
                 {
-                    MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, interDim, E, gateW.DType, q4kQ8k: Q4KQ8K);
-                    MultiTokenMatVec.MatVecGroups((float**)po + u, (byte**)pw + u, (float**)pi + u, pt + u, u, interDim, E, upW.DType, q4kQ8k: Q4KQ8K);
+                    MultiTokenMatVec.MatVecPicked((float**)po, (byte**)pw, pInput, n, (int**)pi, pt, u, interDim, E, gateW.DType, Q4KQ8K);
+                    MultiTokenMatVec.MatVecPicked((float**)po + u, (byte**)pw + u, pInput, n, (int**)pi + u, pt + u, u, interDim, E, upW.DType, Q4KQ8K);
                 }
             }
             Prof.Add(Prof.ExGateUp, ref xt);
@@ -2670,9 +2673,6 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, E, interDim, downW.DType, q4kQ8k: Q4KQ8K);
         }
         Prof.Add(Prof.ExDown, ref xt);
-        Parallel.For(0, pairs, q =>
-            down.AsSpan(q * E, E).CopyTo(downOut.AsSpan(pairOf[q] * E, E)));
-        Prof.Add(Prof.ExScatter, ref xt);
     }
 
     private static long RowBytes(Qwen4ExpTensorRef t)

@@ -226,6 +226,67 @@ public unsafe class MultiTokenMatVecTests
         }
     }
 
+    /// <summary>
+    /// <see cref="MultiTokenMatVec.MatVecPicked"/>: groups that choose from one shared input, bit-identical to <see cref="MultiTokenMatVec.MatVec"/>
+    /// on a copy of the chosen rows. FP32 is not read in blocks and takes the copying way inside.
+    /// </summary>
+    [Theory]
+    [InlineData(DType.Q8_0, 512, 2048)]
+    [InlineData(DType.Q4_K, 513, 2048)]
+    [InlineData(DType.Q4_K, 2048, 512)]
+    [InlineData(DType.Q6_K, 512, 2048)]
+    [InlineData(DType.BFloat16, 64, 2048)]
+    [InlineData(DType.Float32, 96, 256)]
+    [InlineData(DType.Q4_K, 512, 2048, true)]
+    public void MatVecPicked_MatchesMatVecOnTheChosenRowsBitForBit(DType dtype, int rows, int cols, bool q8k = false)
+    {
+        const int inputTokens = 23;
+        var rng = new Random(17 + (int)dtype + rows);
+        int[][] picks = [[4], [0, 1, 2, 5, 6, 9, 11, 20, 22], [22, 3, 3], [.. Enumerable.Range(3, 17)], [7, 8]];
+        var input = new float[inputTokens * cols];
+        for (int i = 0; i < input.Length; i++) input[i] = Uniform(rng, -2f, 2f);
+        var weights = picks.Select(_ => BuildWeights(dtype, rows, cols, rng)).ToArray();
+        var expected = picks.Select((p, i) =>
+        {
+            var chosen = p.SelectMany(t => input.AsSpan(t * cols, cols).ToArray()).ToArray();
+            var output = new float[p.Length * rows];
+            fixed (float* po = output, pi = chosen)
+            fixed (byte* pw = weights[i])
+                if (q8k) MultiTokenMatVec.MatVecQ4KQ8K(po, pw, pi, p.Length, rows, cols, parallel: false);
+                else MultiTokenMatVec.MatVec(po, pw, pi, p.Length, rows, cols, dtype, parallel: false);
+            return output;
+        }).ToArray();
+        var actual = picks.Select(p => new float[p.Length * rows]).ToArray();
+
+        var pins = new List<System.Runtime.InteropServices.GCHandle>();
+        nint Pin(object array)
+        {
+            pins.Add(System.Runtime.InteropServices.GCHandle.Alloc(array, System.Runtime.InteropServices.GCHandleType.Pinned));
+            return pins[^1].AddrOfPinnedObject();
+        }
+        try
+        {
+            nint[] outs = [.. actual.Select(Pin)], ws = [.. weights.Select(Pin)], chosen = [.. picks.Select(Pin)];
+            int[] counts = [.. picks.Select(p => p.Length)];
+            fixed (nint* po = outs, pw = ws, pc = chosen)
+            fixed (int* pt = counts)
+            fixed (float* pi = input)
+                MultiTokenMatVec.MatVecPicked((float**)po, (byte**)pw, pi, inputTokens, (int**)pc, pt, picks.Length, rows, cols, dtype, q8k);
+        }
+        finally
+        {
+            foreach (var pin in pins) pin.Free();
+        }
+
+        for (int i = 0; i < picks.Length; i++)
+        {
+            Assert.True(Array.Exists(expected[i], v => v != 0f), $"group {i}: expected output is all zeros");
+            for (int j = 0; j < expected[i].Length; j++)
+                Assert.True(BitConverter.SingleToInt32Bits(expected[i][j]) == BitConverter.SingleToInt32Bits(actual[i][j]),
+                    $"{dtype} rows={rows} cols={cols}: group {i} token {j / rows} row {j % rows}: MatVec {expected[i][j]} vs MatVecPicked {actual[i][j]}");
+        }
+    }
+
     private static float Uniform(Random rng, float lo, float hi) => lo + rng.NextSingle() * (hi - lo);
 
     private static void WriteHalf(byte[] buf, int offset, Half value) =>
@@ -277,6 +338,12 @@ public unsafe class MultiTokenMatVecTests
                         WriteHalf(w, off + 208, (Half)Uniform(rng, 0.001f, 0.01f));
                     }
                 return w;
+            }
+            case DType.Float32:
+            {
+                var values = new float[rows * cols];
+                for (int i = 0; i < values.Length; i++) values[i] = Uniform(rng, -0.1f, 0.1f);
+                return System.Runtime.InteropServices.MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
             }
             case DType.BFloat16:
             {

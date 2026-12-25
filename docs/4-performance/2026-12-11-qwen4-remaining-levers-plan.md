@@ -66,10 +66,20 @@ Why: the largest prompt-reading gap (7.5 against ~3.7 ms per token). With 8 of 2
 chunk gives most experts 1-16 tokens, and our Q4_K x Q8KS kernel drops to 56 G multiply-adds/s at 4 tokens
 (against 79-105 at 128). The same weakness makes MTP's 2-4-token verify cost nearly as much as 2-4 single steps.
 
-- [ ] A2 In-model split: the existing sub-timers (`.. ex gate/up`, `.. ex down`, gather, scatter, combine) at 620 and
+- [x] **Done 2026-12-25; what was left outside the kernels is gone.** At 1,309 tokens the experts took 6.2 ms per token: gate and up 3.6, down 1.65, copying inputs together 0.13, copying results back 0.21.
+  - Each token's input was copied and rounded once for every expert that reads it: eight experts, gate and up. `MultiTokenMatVec.MatVecPicked` rounds each token once and lets the experts pick theirs from there;
+    the results stay where the experts wrote them until they are added up. The same bits.
+  - Experts 6.2 → 5.0 ms per token. Three warm pairs of neighbouring runs: 52.7 → 57.0, 52.4 → 55.7, 60.5 → 63.7 tokens/s; the process's own memory 1,015 to 1,039 → 919 to 924 MB; the same answer.
+  - Products cut into few pieces (up to 8 per thread) hand them out in turn now (`SimdKernels.KernelPieces`): at 512 tokens the mix's 260-row product takes 16 and 12% less time in two runs, a 2,048-row one 3 and 16%, the same bits.
+    That is 1 to 2% of a prompt, too little to see in whole runs, which vary by 8%. Not for the experts: their thousands of pieces took 36% longer that way.
+  - A2 (original item) In-model split: the existing sub-timers (`.. ex gate/up`, `.. ex down`, gather, scatter, combine) at 620 and
   8k tokens against the A1 kernel time for the same counts. Why: the 2026-12-11 notes found about 25 ms per layer
   per 512 tokens outside the kernels before the buffer reuse; check what is left.
-- [ ] A3 Bit-identical small-batch tile: two weight rows times 4 tokens per pass (`DotQ4K_Q8KS_2Row` exists for one
+- [ ] **Low priority since 2026-12-25, not tried.** The four-input Q4_K product was rewritten on 2026-12-22 (31 to 42 GMAC/s on one core), and the rounded inputs are shared by all experts now (A2),
+  so there is less for this to save than when it was written. Only the gates are Q4_K in this file; the experts' up and down matrices are Q6_K.
+  - The Q6_K product was tried the same day, in a bench outside the repository, on one core: decoding the row once into a buffer for eight inputs gave 63.1 against 63.7 GMAC/s at 2,048 inputs and 51.5 against 48.4 at 512;
+    four inputs in one pass was slower (49.1 against 59.1). The same bits, no clear gain, so the code stays.
+  A3 (original item) Bit-identical small-batch tile: two weight rows times 4 tokens per pass (`DotQ4K_Q8KS_2Row` exists for one
   token, `_4In` for one row). Each output must equal `DotQ4K_Q8KS` for its row and token, so the unit-test pattern of
   the existing tiles applies. Why: halves the activation loads and reuses the unpacked scales across rows. Keep only
   if A1's bench and an interleaved 620-token A/B both improve.
@@ -126,7 +136,7 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   - Not kept: eight exponentials at a time in the collapse. 2.8 times as fast on their own, but two thirds of the values change in the last digit, for at most 1% of the prompt's time.
   - Built, off by default: `STINGRAY_CPU_PREFILL_FLOAT=1` works for Qwen4 too. The large products of a prompt (HC mix, GDN and attention projections, shared expert, PLE) leave their inputs in float; the routed experts
     and everything while writing stay as they were, and so do chunks that several conversations share. Neighbouring runs, three rounds: 219 tokens 0 to 2% faster, 926 tokens 1 to 9%, 3,710 tokens 4 and 25% (two pairs; the PC's own
-    speed varied by 15% between rounds). Perplexity on 2,048 tokens of wikitext 4.8447 against 4.8621, which is level. It changes numbers, so the default is the owner's decision; the gain is small.
+    speed varied by 15% between rounds). Since the products share their work better (`TakeTurns`, later the same day), 1,309 tokens: 62.2, 56.8 and 62.4 → 66.8, 68.4 and 68.1 tokens/s in float, against 57.0 to 64.1 in int8. Perplexity on 2,048 tokens of wikitext 4.8447 against 4.8621, which is level. It changes numbers, so the default is the owner's decision; the gain is small.
   - Kept, same bits: `PackedSgemmF32.GemmQuant` cuts the tokens finer where a product has fewer pieces than threads. The mix's 260-row product takes 1.3 to 1.4 times less time at 512 tokens; the search models' shapes are unchanged.
 - [x] **0.28 to 0.33 ms per token on 2026-12-25 (at 788 and 3,696 tokens; not timed at 8k).** D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token. Probably the disk waits removed
   in B19; still to be timed at 8k.

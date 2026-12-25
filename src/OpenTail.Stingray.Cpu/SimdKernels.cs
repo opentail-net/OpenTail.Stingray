@@ -148,6 +148,17 @@ public static unsafe class SimdKernels
     }
 
     /// <summary>
+    /// <see cref="KernelFor"/> for the row blocks of a product: where there are few of them for each thread, the threads take them in turn. More of them, up to the
+    /// thousands of a mixture of experts, stay with <see cref="Parallel.For(int,int,ParallelOptions,Action{int})"/>, whose runs of neighbours keep a thread on one matrix.
+    /// Medians of two runs with Q8_0 and 512 tokens: 260 rows 16 and 12% faster in turn, 2,048 rows 3 and 16%, 12,288 rows 6% slower; Qwen4's experts took 36% longer.
+    /// </summary>
+    internal static void KernelPieces(int count, Action<int> body)
+    {
+        if (SpinPoolEnabled || LoopsOnPool || count > 8 * CpuThreads) KernelFor(0, count, body);
+        else TakeTurns(count, body);
+    }
+
+    /// <summary>
     /// Runs <paramref name="body"/> for 0 up to <paramref name="count"/> on at most <see cref="CpuThreads"/> threads; each thread takes the next number that is left when it is
     /// done with one. For few, large pieces of work: <see cref="Parallel.For(int,int,Action{int})"/> hands out ever longer runs of numbers, so that some threads
     /// still have several pieces to do when the others have none.
