@@ -106,6 +106,28 @@ public sealed class CollectionEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task PieceSize_IsChosenWithTheFirstDocuments_AndLaterOnesFollowIt()
+    {
+        var client = CreateServer(new FakeCollectionEncoders());
+        string notes = string.Concat(Enumerable.Repeat(CatsDoc + " ", 12));   // about 950 characters: one piece by default
+        Task<HttpResponseMessage> Add(string name, int? size) =>
+            client.PostAsJsonAsync("/v1/collections/small/documents", new { documents = new[] { new { name, text = notes } }, chunk_chars = size });
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Add("a.md", 100)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Add("a.md", 400)).StatusCode);
+        var made = await client.GetFromJsonAsync<JsonElement>("/v1/collections/small");
+        Assert.Equal((400, 50), (made.GetProperty("chunk_chars").GetInt32(), made.GetProperty("overlap_chars").GetInt32()));
+        int pieces = made.GetProperty("chunks").GetInt32();
+        Assert.True(pieces >= 3);
+
+        Assert.Equal(HttpStatusCode.OK, (await Add("b.md", null)).StatusCode);
+        Assert.Equal(2 * pieces, (await client.GetFromJsonAsync<JsonElement>("/v1/collections/small")).GetProperty("chunks").GetInt32());
+        var refused = await Add("c.md", 600);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("400 characters", await refused.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task DeleteDocument_ThenCollection_ThenItIsGone()
     {
         var client = CreateServer(new FakeCollectionEncoders());

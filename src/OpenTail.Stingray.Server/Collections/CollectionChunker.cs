@@ -8,7 +8,10 @@ namespace OpenTail.Stingray.Server.Collections;
 public static class CollectionChunker
 {
     public const int DefaultChunkChars = 1200;
-    public const int DefaultOverlapChars = 150;
+    public const int DefaultOverlapChars = DefaultChunkChars / 8;
+
+    /// <summary>What neighbours share for a chosen size: the same eighth as by default.</summary>
+    public static int OverlapFor(int chunkChars) => chunkChars / 8;
 
     public static IReadOnlyList<string> Split(string text, int chunkChars = DefaultChunkChars, int overlapChars = DefaultOverlapChars)
     {

@@ -251,10 +251,16 @@ public sealed class CollectionStore(IOptions<OpenTailStingrayServerOptions> opti
     private static void CheckSettings(CollectionHeader existing, CollectionHeader incoming)
     {
         CheckModel(existing, new CollectionEncoderIdentity(incoming.EmbeddingModelFile, incoming.EmbeddingModelBytes), incoming.Dimensions);
-        if (existing.ChunkChars != incoming.ChunkChars || existing.OverlapChars != incoming.OverlapChars)
+        CheckChunking(existing, incoming.ChunkChars, incoming.OverlapChars);
+    }
+
+    /// <summary>Throws <see cref="CollectionConflictException"/> when documents cut to another size are to join a collection.</summary>
+    public static void CheckChunking(CollectionHeader existing, int chunkChars, int overlapChars)
+    {
+        if (existing.ChunkChars != chunkChars || existing.OverlapChars != overlapChars)
             throw new CollectionConflictException(
                 $"Collection '{existing.Name}' was chunked at {existing.ChunkChars} characters with {existing.OverlapChars} overlap; " +
-                $"this document would use {incoming.ChunkChars} and {incoming.OverlapChars}. Chunking must match within a collection.");
+                $"this document would use {chunkChars} and {overlapChars}. Chunking must match within a collection.");
     }
 
     private string RequireDirectory() =>

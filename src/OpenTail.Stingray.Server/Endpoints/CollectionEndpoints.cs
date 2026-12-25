@@ -6,8 +6,11 @@ namespace OpenTail.Stingray.Server.Endpoints;
 /// <summary>One document in <c>POST /v1/collections/{name}/documents</c>.</summary>
 public sealed record CollectionDocumentInput(string? Name, string? Text);
 
-/// <summary>Body of <c>POST /v1/collections/{name}/documents</c>.</summary>
-public sealed record CollectionAddRequest(CollectionDocumentInput[]? Documents);
+/// <summary>
+/// Body of <c>POST /v1/collections/{name}/documents</c>. <c>ChunkChars</c> is the size of the pieces the documents are cut into, an eighth of it shared by neighbours.
+/// It is chosen with the first documents; later ones are cut as those were.
+/// </summary>
+public sealed record CollectionAddRequest(CollectionDocumentInput[]? Documents, int? ChunkChars = null);
 
 /// <summary>Response of <c>POST /v1/collections/{name}/documents</c>.</summary>
 public sealed record CollectionAddResponse(
@@ -64,6 +67,8 @@ public static class CollectionEndpoints
     internal const int MaxDocumentsPerRequest = 100;
     internal const int MaxChunksPerRequest = 2000;
     internal const int EmbedBatchSize = 32;
+    internal const int MinChunkChars = 200;
+    internal const int MaxChunkChars = 8000;
     internal const int DefaultTopK = 50; // the candidate pool the reranker sees; 20 missed a relevant file on 1 of 10 live questions (2026-12-17)
     internal const int MaxTopK = 200;
     internal const int DefaultTopN = 5;
@@ -180,6 +185,22 @@ public static class CollectionEndpoints
             return;
         }
 
+        if (req.ChunkChars is < MinChunkChars or > MaxChunkChars)
+        {
+            await WriteErrorAsync(ctx, 400, InvalidRequest, $"chunk_chars must be from {MinChunkChars} to {MaxChunkChars}.");
+            return;
+        }
+
+        CollectionFile? existing;
+        try { existing = store.DirectoryPath is null ? null : await store.ReadAsync(name, ctx.RequestAborted); }
+        catch (CollectionFormatException ex) { await WriteErrorAsync(ctx, 500, ServerError, ex.Message); return; }
+        var (chunkChars, overlapChars) = (req.ChunkChars, existing?.Header) switch
+        {
+            (null, { } header) => (header.ChunkChars, header.OverlapChars),
+            ({ } chosen, _) => (chosen, CollectionChunker.OverlapFor(chosen)),
+            _ => (CollectionChunker.DefaultChunkChars, CollectionChunker.DefaultOverlapChars),
+        };
+
         // Chunk and check every document before any embedding runs.
         var names = new HashSet<string>(StringComparer.Ordinal);
         var plans = new List<(string Name, List<string> Texts)>(docs.Length);
@@ -188,7 +209,7 @@ public static class CollectionEndpoints
             if (d is null || !CollectionStore.IsValidDocumentName(d.Name)) { await WriteErrorAsync(ctx, 400, InvalidRequest, DocumentNameMessage); return; }
             if (string.IsNullOrWhiteSpace(d.Text)) { await WriteErrorAsync(ctx, 400, InvalidRequest, $"document '{d.Name}' has no text."); return; }
             if (!names.Add(d.Name!)) { await WriteErrorAsync(ctx, 400, InvalidRequest, $"document '{d.Name}' appears twice in one request."); return; }
-            plans.Add((d.Name!, CollectionChunker.Split(d.Text!).ToList()));
+            plans.Add((d.Name!, CollectionChunker.Split(d.Text!, chunkChars, overlapChars).ToList()));
         }
         int totalChunks = plans.Sum(p => p.Texts.Count);
         if (totalChunks == 0)
@@ -207,11 +228,14 @@ public static class CollectionEndpoints
         CollectionEncoderIdentity? identity = encoders.EmbeddingIdentity;
         if (identity is null) { await WriteErrorAsync(ctx, 501, NotImplemented, NoEmbeddingMessage); return; }
 
-        // A collection that exists must be searched with the same model: refuse before spending any embedding time on it.
-        CollectionFile? existing = await store.ReadAsync(name, ctx.RequestAborted);
+        // A collection that exists must be searched with the same model and hold pieces of one size: refuse before spending any embedding time on it.
         if (existing is not null)
         {
-            try { CollectionStore.CheckModel(existing.Header, identity, existing.Header.Dimensions); }
+            try
+            {
+                CollectionStore.CheckModel(existing.Header, identity, existing.Header.Dimensions);
+                CollectionStore.CheckChunking(existing.Header, chunkChars, overlapChars);
+            }
             catch (CollectionConflictException ex) { await WriteErrorAsync(ctx, 409, Conflict, ex.Message); return; }
         }
 
@@ -233,7 +257,7 @@ public static class CollectionEndpoints
         }
 
         var settings = new CollectionHeader(name, DateTime.UtcNow, identity.ModelFile, identity.ModelBytes, dimensions,
-            CollectionChunker.DefaultChunkChars, CollectionChunker.DefaultOverlapChars);
+            chunkChars, overlapChars);
         try
         {
             CollectionFile file = await store.AddDocumentsAsync(name, settings, documents, ctx.RequestAborted);
