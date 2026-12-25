@@ -91,6 +91,10 @@ public sealed class ListMetadataCommand : Command<ListMetadataCommand.Settings>
                     value = Markup.Escape($"[{preview}, … ({arr.Length} items)]");
                 }
             }
+            else if (kv.Value is byte[] bytes)
+            {
+                value = $"[dim](array: {bytes.Length} bytes)[/]";
+            }
             else
             {
                 value = Markup.Escape(FormatScalar(kv.Value));

@@ -48,7 +48,7 @@ public sealed record TokenizerSource
 
     /// <summary>
     /// Special tokens the source names directly, merged over anything derived from
-    /// <see cref="TokenTypes"/>. This is how a Hugging Face package contributes its added tokens.
+    /// <see cref="TokenTypes"/>. This is how a Hugging Face package contributes its added tokens, special ones and those that its vocabulary does not hold.
     /// </summary>
     public IReadOnlyDictionary<string, int> AdditionalSpecialTokens { get; init; } =
         new Dictionary<string, int>(StringComparer.Ordinal);
@@ -106,6 +106,12 @@ public sealed record TokenizerSource
     /// package is GGUF-derived (that path uses <see cref="TokenizerPre"/> instead).
     /// </summary>
     public string TokenizerPreRawRegex { get; init; } = string.Empty;
+
+    /// <summary>
+    /// A piece of text that is a whole vocabulary entry becomes that token without going through the merges
+    /// (<c>model.ignore_merges</c> of a <c>tokenizer.json</c>). A GGUF says it through <see cref="TokenizerPre"/>.
+    /// </summary>
+    public bool IgnoreMerges { get; init; }
 
     /// <summary>Jinja chat template, or null when the package ships none.</summary>
     public string? ChatTemplate { get; init; }

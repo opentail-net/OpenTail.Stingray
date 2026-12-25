@@ -173,6 +173,20 @@ public sealed class HuggingFaceTokenizerSourceTests
         Assert.Equal(TokenizerSource.ControlTokenType, source.TokenTypes![1]);
     }
 
+    /// <summary>Qwen3's think marks and tool calls are such words: not special, and numbered after the vocabulary.</summary>
+    [Fact]
+    public void Load_AnAddedWordAfterTheVocabulary_IsOneToken_ThoughNotSpecial()
+    {
+        using var dir = new TempDir();
+        dir.WriteTokenizerJson(addedTokens:
+            """[{"id":2,"content":"</s>","special":true},{"id":6,"content":"<ab>","special":false},{"id":7,"content":"<b>","special":true}]""");
+
+        var tokenizer = GgufTokenizer.FromSource(HuggingFaceTokenizerSource.Load(dir.Path).Source!);
+
+        Assert.Equal([5, 6, 3, 7], tokenizer.Encode("ab<ab>a<b>"));
+        Assert.Equal("ab<ab>a<b>", tokenizer.Decode([5, 6, 3, 7]));
+    }
+
     [Fact]
     public void Load_TokenizerConfigSidecar_SuppliesSpecialIdsTemplateAndAddBos()
     {

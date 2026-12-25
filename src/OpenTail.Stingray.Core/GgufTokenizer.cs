@@ -609,7 +609,7 @@ public sealed partial class GgufTokenizer : ITokenizer
         tokenizer.PreTokenizerIsKnown = knownPre;
         tokenizer._splitNewlineRuns = source.ModelFamily == "gemma4";
         if (isRwkvModel) tokenizer._rwkv = new RwkvTokenizer(source.Tokens, unknownTokenId);
-        tokenizer._ignoreMerges = PreTokenizerPatterns.IgnoresMerges(source.TokenizerPre);
+        tokenizer._ignoreMerges = source.IgnoreMerges || PreTokenizerPatterns.IgnoresMerges(source.TokenizerPre);
         tokenizer.DeclaredPreTokenizer = source.TokenizerPre;
 
         return tokenizer;

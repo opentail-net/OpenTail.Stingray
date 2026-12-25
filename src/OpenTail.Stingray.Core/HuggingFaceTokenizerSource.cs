@@ -54,10 +54,22 @@ public static class HuggingFaceTokenizerSource
             return new Result(null, rejections);
         }
 
+        return Read(File.ReadAllBytes(tokenizerPath), packageRoot, rejections);
+    }
+
+    /// <summary>Reads the text of a <c>tokenizer.json</c> that is not a file of its own, such as one inside a weights file.</summary>
+    public static Result FromJson(byte[] tokenizerJson)
+    {
+        ArgumentNullException.ThrowIfNull(tokenizerJson);
+        return Read(tokenizerJson, packageRoot: null, []);
+    }
+
+    private static Result Read(byte[] tokenizerJson, string? packageRoot, List<ModelPackageRejection> rejections)
+    {
         JsonDocument document;
         try
         {
-            document = JsonDocument.Parse(File.ReadAllBytes(tokenizerPath));
+            document = JsonDocument.Parse(tokenizerJson);
         }
         catch (JsonException ex)
         {
@@ -165,15 +177,9 @@ public static class HuggingFaceTokenizerSource
                         ? c.GetString() : null;
                     if (content is null) continue;
                     bool special = token.TryGetProperty("special", out var sp) && sp.ValueKind == JsonValueKind.True;
-                    if (special)
-                    {
-                        addedSpecial[content] = id;
-                        addedTypes[id] = TokenizerSource.ControlTokenType;
-                    }
-                    else
-                    {
-                        addedTypes[id] = TokenizerSource.UserDefinedTokenType;
-                    }
+                    addedTypes[id] = special ? TokenizerSource.ControlTokenType : TokenizerSource.UserDefinedTokenType;
+                    // An added word is always one token, special or not. The types reach only the vocabulary's own entries; Qwen3's <think> comes after them.
+                    if (special || id >= tokens.Length) addedSpecial[content] = id;
                 }
             }
 
@@ -187,7 +193,7 @@ public static class HuggingFaceTokenizerSource
 
             string preTokenizerRawRegex = isSpmStyleBpe ? "" : ReadPreTokenizerSplitRegex(root);
 
-            var config = ReadTokenizerConfig(packageRoot, tokens);
+            var config = packageRoot is null ? default : ReadTokenizerConfig(packageRoot, tokens);
             return new Result(new TokenizerSource
             {
                 Tokens = tokens,
@@ -203,6 +209,7 @@ public static class HuggingFaceTokenizerSource
                 AddSpacePrefix = isSpmStyleBpe && (config.AddPrefixSpace || hasPrependMetaspace),
                 MergesAreRankPriority = isSpmStyleBpe,
                 TokenizerPreRawRegex = preTokenizerRawRegex,
+                IgnoreMerges = model.TryGetProperty("ignore_merges", out var whole) && whole.ValueKind == JsonValueKind.True,
                 ChatTemplate = config.ChatTemplate,
             }, rejections);
         }

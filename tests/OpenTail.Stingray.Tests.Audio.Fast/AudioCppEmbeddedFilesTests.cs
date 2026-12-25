@@ -120,6 +120,24 @@ public sealed class AudioCppEmbeddedFilesTests : IDisposable
     }
 
     [Fact]
+    public void Get_AFileOfMegabytes_IsReadAsBytes()
+    {
+        var data = new byte[(1 << 20) + 1];
+        new Random(1).NextBytes(data);
+        string path = CreateGguf(new Dictionary<string, object>
+        {
+            ["audiocpp.embedded_files.names"] = new[] { "large.bin" },
+            ["audiocpp.embedded_files.offsets"] = new ulong[] { 0, (ulong)data.Length },
+            ["audiocpp.embedded_files.data"] = data,
+            ["after"] = "still in step",
+        });
+        using var model = GgufModel.Open(path);
+        Assert.IsType<byte[]>(model.Metadata["audiocpp.embedded_files.data"]);
+        Assert.Equal("still in step", model.Metadata["after"]);
+        Assert.Equal(data, AudioCppEmbeddedFiles.Get(model, "large.bin"));
+    }
+
+    [Fact]
     public void ReadAll_ValidEmbeddedFiles_ExtractsFilesAccuratelyAndCaseInsensitive()
     {
         byte[] file1 = Encoding.UTF8.GetBytes("{\"model\": \"test_tokenizer\"}");

@@ -708,7 +708,13 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
                 throw new InvalidDataException($"GGUF metadata arrays nest deeper than {MaxArrayNestingLevels} levels.");
         }
 
-        private object[] ReadGgufArray(int depth)
+        private const int FileInside = 1 << 20;
+
+        /// <summary>
+        /// The array as objects. Only bytes in such a number that they must be a file inside the file (audio.cpp packs its tokenizers so) stay bytes:
+        /// as objects they would take thirty times the room.
+        /// </summary>
+        private object ReadGgufArray(int depth)
         {
             RequireArrayDepth(depth);
             var elementType = (GgufValueType)ReadUInt32();
@@ -717,6 +723,12 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
                 throw new InvalidDataException($"GGUF array length {count} exceeds maximum.");
             // Every element occupies at least one byte, so a count above the bytes left cannot be honest; refuse before sizing the array from it.
             RequirePlausibleCount(count, minBytesPerEntry: 1, "array elements");
+            if (elementType == GgufValueType.UInt8 && count > FileInside)
+            {
+                var bytes = new byte[(int)count];
+                for (int i = 0; i < bytes.Length; i++) bytes[i] = ReadByte();
+                return bytes;
+            }
             var array = new object[(int)count];
             for (ulong i = 0; i < count; i++)
                 array[i] = ReadGgufValue(elementType, depth + 1);
