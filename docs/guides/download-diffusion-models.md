@@ -30,6 +30,7 @@
 | [Stable Diffusion 3.5 Medium](#stable-diffusion-35-medium) | ★★★☆☆ | The best light; slow | 20 | 115.8 s | 178.9 s | 3.6 GB, plus 4.9 GB for the optional T5 reader |
 | [FLUX.2 Klein 9B](#flux2-klein-9b) | ★★★☆☆ | Good pictures; weaker at counting (two bottles when asked for three) | 4 | 69.8 s | 190.2 s | 11.0 GB |
 | [FLUX.1-schnell](#flux1-schnell) | ★★★☆☆ | An earlier fast FLUX model. Not on the approved list | 4 | 65.2 s | 158.2 s | 12.3 GB |
+| [MiniMax-H3-Image](#minimax-h3-image) | ★★☆☆☆ | Works, for those who want this model; draws and changes pictures. Miscounts people. Not on the approved list | 6 | 51.9 to 52.7 s; an edit 132.1 to 135.7 s | 126.7 s | 16.7 GB, plus 0.8 GB for edits |
 | [SDXL base 1.0](#sdxl-base-10) | ★★☆☆☆ | Slow, and superseded by the models above | 20 and 5 | 174 s at 1024×1024 in two passes (one run) | not timed yet | 6.9 GB |
 | [Realistic Vision 5.1](#realistic-vision-51) | ★★☆☆☆ | Photos with little memory; the better Stable Diffusion 1.5 | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s | 2.5 GB |
 | [Stable Diffusion 1.5](#stable-diffusion-15) | ★☆☆☆☆ | The simplest first test. Kept, but not very good | 20 | 55.9 s | 136.3 s | 4.3 GB |
@@ -252,6 +253,22 @@ stingray image -m models/mage-flow/mage_flow_edit_turbo_bf16.safetensors -i phot
 
 Keep the eye in the text encoder's folder: the program looks for it there. To keep it somewhere else, add `--qwen-eye` and the path.
 
+## MiniMax-H3-Image
+
+**Stars:** ★★☆☆☆. Supported for compatibility, **not on the approved list**: Krea-2 Turbo draws better pictures, and Mage-Flow Edit Turbo edits in a quarter of the time. Use 512x512 or larger; smaller pictures fall apart. Maker: [MiniMaxAI/MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image). Notes: [MiniMax-H3-Image](../models/minimax-h3-image.md).
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `minimax-h3-image/minimax_h3_image_pruned-Q4_K_M.gguf` | The picture maker | 12.7 GB | [unsloth/MiniMax-H3-Image-GGUF](https://huggingface.co/unsloth/MiniMax-H3-Image-GGUF/resolve/main/minimax_h3_image_pruned-Q4_K_M.gguf) |
+| `minimax-h3-image/minimax_h3_image_vae_fp16.safetensors` | VAE | 1.2 GB | [Comfy-Org/MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/vae/minimax_h3_image_vae_fp16.safetensors) |
+| `minimax-h3-image/p-h3-text-connector/diffusion_pytorch_model.safetensors` | The connector that fits the small text encoder to this model | 262 MB | [PrunaAI/P-H3-Image](https://huggingface.co/PrunaAI/P-H3-Image/resolve/main/text_connector/diffusion_pytorch_model.safetensors) |
+| `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf` | Text encoder. Shared with Krea-2 Turbo, FLUX.3 Klein and Mage-Flow, so download it once | 2.5 GB | [unsloth/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3-VL-4B-Instruct-Q4_K_M.gguf) |
+| `krea-2-turbo/mmproj-Qwen3VL-4B-Instruct-F16.gguf`, only to change pictures | The text encoder's eye. Shared with Mage-Flow Edit Turbo | 836 MB | [Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-F16.gguf) |
+
+```
+stingray image -m models/minimax-h3-image/minimax_h3_image_pruned-Q4_K_M.gguf -p "a red fox in snow" -W 512 -H 512 -o out.png
+```
+
 ## SDXL-Turbo
 
 **Stars:** ★★★☆☆. The fastest model on this list. Hands are its weak point. Maker's page: [stabilityai/sdxl-turbo](https://huggingface.co/stabilityai/sdxl-turbo). Notes: [Stable Diffusion](../models/stable-diffusion.md).
@@ -472,7 +489,7 @@ The ControlNet and the add-ons work with Stable Diffusion 1.5 and Realistic Visi
 
 **Shared files: download each once.**
 
-- `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf`: Krea-2 Turbo, FLUX.3 Klein (quick model), Mage-Flow Turbo and Mage-Flow Edit Turbo.
+- `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf`: Krea-2 Turbo, FLUX.3 Klein (quick model), Mage-Flow Turbo, Mage-Flow Edit Turbo and MiniMax-H3-Image.
 - `mage-flow/mage_flow_vae_bf16.safetensors`: both Mage-Flow models.
 - `flux2-vae.safetensors`: FLUX.2 Klein 9B and FLUX.3 Klein (quick model).
 - `clip_tokenizer.json`, `t5xxl_fp8_e4m3fn.safetensors`, `tokenizer_2/tokenizer.json` and `clip_l.safetensors`: FLUX.1-schnell and Stable Diffusion 3.5 Medium. The CLIP-L that Stable Diffusion 3.5 uses has the same SHA-256 as `clip_l.safetensors`, so you can copy one file to the other's path.

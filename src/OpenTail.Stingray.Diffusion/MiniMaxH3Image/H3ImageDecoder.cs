@@ -18,7 +18,7 @@ public sealed class H3ImageDecoder : IDisposable
     internal const int TileCells = 16;
 
     private const int RegisterTokens = 4, HeadDim = 64, AxisPairs = 8;
-    private const float Overlap = 0.25f, Theta = 100f, Eps = 1e-5f;
+    private const float Theta = 100f, Eps = 1e-5f;
 
     internal static readonly float[] PixelMean = [0.485f, 0.456f, 0.406f], PixelSpread = [0.229f, 0.224f, 0.225f];
 
@@ -70,59 +70,14 @@ public sealed class H3ImageDecoder : IDisposable
         if (latent.Length != LatentChannels * height * width) throw new ArgumentException($"Latent has {latent.Length} values, expected {LatentChannels} x {height} x {width}.", nameof(latent));
         int tileHeight = Math.Min(TileCells, height), tileWidth = Math.Min(TileCells, width);
         var picture = new float[3 * height * width * PixelsPerCell * PixelsPerCell];
-        foreach (var down in Tiles(height, tileHeight))
-            foreach (var across in Tiles(width, tileWidth))
+        foreach (var down in PictureTiles.Along(height, tileHeight))
+            foreach (var across in PictureTiles.Along(width, tileWidth))
             {
                 var tile = DecodeTile(latent, height, width, down.Start, across.Start, tileHeight, tileWidth);
-                Blend(tile, 3, PixelsPerCell, tileHeight, tileWidth, picture, width, down, across);
+                PictureTiles.Blend(tile, 3, PixelsPerCell, tileHeight, tileWidth, picture, width, down, across);
             }
         TensorPrimitives.Clamp(picture, 0f, 1f, picture);
         return picture;
-    }
-
-    /// <summary>One stretch of cells, and how many it shares with the one before and the one after.</summary>
-    internal readonly record struct Tile(int Start, int Before, int After);
-
-    /// <summary>Tiles of one size along a side, about a quarter of which overlap, and never three at one place.</summary>
-    internal static Tile[] Tiles(int side, int size)
-    {
-        if (size >= side) return [new(0, 0, 0)];
-        int extent = side - size;
-        float target = extent / ((1f - Overlap) * size);
-        int fewest = 1 + (extent - 1) / (size - 1), most = Math.Max(1, 2 * extent / size);
-        int lower = Math.Clamp((int)MathF.Floor(target), fewest, most), upper = Math.Clamp((int)MathF.Ceiling(target), fewest, most);
-        float Error(int count) => MathF.Abs(1f / count - 1f / target);
-        int steps = Error(upper) < Error(lower) ? upper : lower;
-        int Start(int i) => i * extent / steps;
-        return [.. Enumerable.Range(0, steps + 1).Select(i => new Tile(Start(i), i > 0 ? Start(i - 1) + size - Start(i) : 0, i < steps ? Start(i) + size - Start(i + 1) : 0))];
-    }
-
-    /// <summary>How much of a tile counts at each pixel along a side: it fades in and out smoothly where another one overlaps it.</summary>
-    internal static float[] Fade(int size, int before, int after)
-    {
-        var weights = new float[size];
-        for (int i = 0; i < size; i++)
-        {
-            float t = i < before ? (float)i / before : 1f;
-            if (i >= size - after) t = (float)(size - i) / after;
-            weights[i] = t * t * t * (t * (6f * t - 15f) + 10f);
-        }
-        return weights;
-    }
-
-    /// <summary>Adds a tile to a whole of as many planes, faded where others overlap it.</summary>
-    /// <param name="cell">How many values along a side make up one cell; the other sizes are in cells.</param>
-    internal static void Blend(float[] tile, int planes, int cell, int tileHeight, int tileWidth, float[] whole, int width, Tile down, Tile across)
-    {
-        int rows = tileHeight * cell, columns = tileWidth * cell, wide = width * cell, plane = whole.Length / planes;
-        float[] fadeDown = Fade(rows, down.Before * cell, down.After * cell), fadeAcross = Fade(columns, across.Before * cell, across.After * cell);
-        DiffusionParallel.For(0, planes * rows, i =>
-        {
-            int row = i % rows;
-            var from = tile.AsSpan(i * columns, columns);
-            var to = whole.AsSpan(i / rows * plane + (down.Start * cell + row) * wide + across.Start * cell, columns);
-            for (int x = 0; x < columns; x++) to[x] += from[x] * fadeDown[row] * fadeAcross[x];
-        });
     }
 
     private float[] DecodeTile(float[] latent, int height, int width, int top, int left, int rows, int columns)

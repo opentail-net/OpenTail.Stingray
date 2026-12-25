@@ -6,6 +6,7 @@ namespace OpenTail.Stingray.Diffusion.TextEncoders;
 /// The decoder layers of a Qwen3 text model, run on the processor over FP32 activations, returning the hidden states after chosen layers.
 /// Diffusion models read these as their text context: FLUX.2 Klein takes layers 9, 18 and 27 of its Qwen3 4B, FLUX.3 takes layers 4 to 32 of Qwen3-VL 4B.
 /// Rotate-half RoPE; each real token attends to the real tokens before it; a filling row attends to the real tokens only.
+/// <see cref="RunRows"/> runs the layers over rows that are not tokens, after rows whose keys and values are kept: YuE2's sound model.
 /// </summary>
 /// <remarks>The weights are read where the file is mapped, so a prompt takes no memory for them. The loader is not owned here: the caller disposes it.</remarks>
 public sealed class Qwen3HiddenStates : IDisposable
@@ -26,6 +27,9 @@ public sealed class Qwen3HiddenStates : IDisposable
     private readonly IWeightLoader _weights;
     private readonly QuantizedWeightCache _products;
     private readonly float[] _invFreq;
+    private readonly string _prefix;
+    // Queries, keys and values from one matrix, and the MLP's gate and up from another.
+    private readonly bool _merged;
 
     public int Hidden { get; }
     public int Layers { get; }
@@ -37,22 +41,35 @@ public sealed class Qwen3HiddenStates : IDisposable
 
     /// <param name="weights">The model's tensors under their safetensors names, or a Qwen3 GGUF's, whose names are added here.</param>
     /// <param name="ropeTheta">The rotary base: 1e6 for FLUX.2's Qwen3 4B, 5e6 for FLUX.3's Qwen3-VL 4B.</param>
-    public Qwen3HiddenStates(IWeightLoader weights, float ropeTheta)
+    /// <param name="prefix">What stands before "model.layers.0..." in the file.</param>
+    public Qwen3HiddenStates(IWeightLoader weights, float ropeTheta, string prefix = "")
     {
         _weights = weights is GgufWeightLoader ? WithSafetensorsNames(weights) : weights;
+        _prefix = prefix;
 
-        Hidden = _weights.ReadF32("model.layers.0.input_layernorm.weight").Length;
-        HeadDim = _weights.ReadF32("model.layers.0.self_attn.q_norm.weight").Length;
-        QueryHeads = RowsOf("model.layers.0.self_attn.q_proj.weight") / HeadDim;
-        KvHeads = RowsOf("model.layers.0.self_attn.k_proj.weight") / HeadDim;
-        Intermediate = RowsOf("model.layers.0.mlp.up_proj.weight");
-        Vocab = RowsOf(WordTable);
-        while (_weights.Contains($"model.layers.{Layers}.input_layernorm.weight")) Layers++;
+        Hidden = Read("model.layers.0.input_layernorm.weight").Length;
+        HeadDim = Read("model.layers.0.self_attn.q_norm.weight").Length;
+        _merged = Contains("model.layers.0.self_attn.qkv_proj.weight");
+        if (_merged)
+        {
+            int down = RowsOf("model.layers.0.mlp.gate_up_proj.weight"), all = RowsOf("model.layers.0.self_attn.qkv_proj.weight");
+            Intermediate = down / 2;
+            QueryHeads = Hidden / HeadDim;
+            KvHeads = (all / HeadDim - QueryHeads) / 2;
+        }
+        else
+        {
+            QueryHeads = RowsOf("model.layers.0.self_attn.q_proj.weight") / HeadDim;
+            KvHeads = RowsOf("model.layers.0.self_attn.k_proj.weight") / HeadDim;
+            Intermediate = RowsOf("model.layers.0.mlp.up_proj.weight");
+        }
+        Vocab = Contains(WordTable) ? RowsOf(WordTable) : 0;
+        while (Contains($"model.layers.{Layers}.input_layernorm.weight")) Layers++;
 
         _invFreq = new float[HeadDim / 2];
         for (int i = 0; i < _invFreq.Length; i++)
             _invFreq[i] = MathF.Pow(ropeTheta, -2f * i / HeadDim);
-        _products = new QuantizedWeightCache(_weights, budgetBytes: 0);
+        _products = new QuantizedWeightCache(_weights, prefix, budgetBytes: 0);
     }
 
     private static PrefixWeightLoader WithSafetensorsNames(IWeightLoader gguf)
@@ -68,12 +85,14 @@ public sealed class Qwen3HiddenStates : IDisposable
     }
 
     private int RowsOf(string matrix) =>
-        _weights is SafetensorsLoader file ? (int)file.GetShape(matrix)[0]
-        : _weights.TryGetRaw(matrix, out _, out _, out _, out int rows, out _) ? rows
-        : throw new KeyNotFoundException($"{matrix} not found");
+        _weights is SafetensorsLoader file ? (int)file.GetShape(_prefix + matrix)[0]
+        : _weights.TryGetRaw(_prefix + matrix, out _, out _, out _, out int rows, out _) ? rows
+        : throw new KeyNotFoundException($"{_prefix}{matrix} not found");
+
+    private float[] Read(string name) => _weights.ReadF32(_prefix + name);
 
     /// <summary>Whether a tensor of this name is in the model (under the safetensors names).</summary>
-    public bool Contains(string name) => _weights.Contains(name);
+    public bool Contains(string name) => _weights.Contains(_prefix + name);
 
     /// <summary>
     /// Runs the first <paramref name="after"/> layers over the real tokens and then the filling rows.
@@ -98,20 +117,15 @@ public sealed class Qwen3HiddenStates : IDisposable
         var x = new float[len * Hidden];
         for (int t = 0; t < len; t++) ReadRow(WordTable, t < real ? ids[t] : padToken, x.AsSpan(t * Hidden, Hidden));
 
-        int half = HeadDim / 2;
-        float[] cos = new float[len * half], sin = new float[len * half];
-        for (int t = 0; t < len; t++)
-        {
-            int position = t < real ? t : (padPosition ?? t);
-            for (int i = 0; i < half; i++)
-                (sin[t * half + i], cos[t * half + i]) = MathF.SinCos(position * _invFreq[i]);
-        }
+        var (cos, sin) = Turns(len, t => t < real ? t : (padPosition ?? t));
+        // A query sees the keys up to its own position that are inside the prompt: the causal mask and the padding mask.
+        Func<int, (int, int)> sees = t => (0, Math.Min(t + 1, real));
 
         var states = new float[after.Length][];
         int next = 0;
         for (int layer = 0; layer < last; layer++)
         {
-            DecoderLayer(x, layer, len, real, cos, sin);
+            DecoderLayer(x, layer, len, cos, sin, sees, past: null);
             // x is updated in place, so a state must be a copy.
             while (next < after.Length && after[next] == layer + 1)
                 states[next++] = (float[])x.Clone();
@@ -120,37 +134,60 @@ public sealed class Qwen3HiddenStates : IDisposable
         return states;
     }
 
-    /// <summary>Applies the model's final RMS norm to one row, in place.</summary>
-    public void ApplyFinalNorm(float[] row) => RowKernels.RmsNormRows(row, row, 1, Hidden, _weights.ReadF32(FinalNorm), Eps);
-
-    /// <summary>One row of a weight table (a token's embedding, or the output table), read from the mapped file.</summary>
-    public unsafe void ReadRow(string table, int token, Span<float> row)
+    /// <summary>The keys and values that rows leave behind in every layer, for the rows after them.</summary>
+    public sealed class Memory
     {
-        if ((uint)token >= (uint)Vocab) throw new ArgumentOutOfRangeException(nameof(token), token, "not in the word table");
-        byte* data;
-        long bytes;
-        DType dtype;
-        if (_weights is SafetensorsLoader file)
+        internal readonly float[][] Keys, Values;
+
+        /// <summary>The rows kept so far; the next row stands at this position.</summary>
+        public int Length { get; internal set; }
+
+        public int Capacity { get; }
+
+        internal Memory(int layers, int capacity, int width)
         {
-            if (!file.TryGetMappedPointer(table, out data, out bytes, out string type)) throw new KeyNotFoundException($"{table} not found");
-            dtype = type switch
-            {
-                "BF16" => DType.BFloat16,
-                "F16" => DType.Float16,
-                "F32" => DType.Float32,
-                _ => throw new NotSupportedException($"{table} is {type}"),
-            };
+            Capacity = capacity;
+            Keys = new float[layers][];
+            Values = new float[layers][];
+            for (int l = 0; l < layers; l++) (Keys[l], Values[l]) = (new float[capacity * width], new float[capacity * width]);
         }
-        else
-        {
-            if (!_weights.TryGetRaw(table, out nint raw, out bytes, out dtype, out _, out _)) throw new KeyNotFoundException($"{table} not found");
-            data = (byte*)raw;
-        }
-        int rowBytes = (int)(bytes / Vocab);
-        Dequantize.ToFloat32(new ReadOnlySpan<byte>(data + (long)token * rowBytes, rowBytes), row, dtype, Hidden);
     }
 
-    private void DecoderLayer(float[] x, int layer, int len, int realCount, float[] cos, float[] sin)
+    /// <param name="rows">The most rows that may stand in it, those of <see cref="RunRows"/> that are not kept included.</param>
+    public Memory NewMemory(int rows) => new(Layers, rows, KvHeads * HeadDim);
+
+    /// <summary>All layers over rows that come after the kept ones; <paramref name="x"/> [rows, Hidden] is changed in place, without the final norm.</summary>
+    /// <param name="causal">Each row sees the kept rows, itself and the rows before it; if not, it sees all of them.</param>
+    /// <param name="keep">Whether these rows are kept for later ones.</param>
+    public void RunRows(float[] x, int rows, Memory past, bool causal, bool keep)
+    {
+        int from = past.Length;
+        if (from + rows > past.Capacity) throw new ArgumentException($"{rows} rows after {from}, with room for {past.Capacity}.", nameof(rows));
+        var (cos, sin) = Turns(rows, t => from + t);
+        Func<int, (int, int)>? sees = causal ? t => (0, from + t + 1) : null;
+        for (int layer = 0; layer < Layers; layer++) DecoderLayer(x, layer, rows, cos, sin, sees, past);
+        if (keep) past.Length += rows;
+    }
+
+    /// <summary>The rotation of each row, at its position.</summary>
+    private (float[] Cos, float[] Sin) Turns(int rows, Func<int, int> position)
+    {
+        int half = HeadDim / 2;
+        float[] cos = new float[rows * half], sin = new float[rows * half];
+        for (int t = 0; t < rows; t++)
+            for (int i = 0; i < half; i++)
+                (sin[t * half + i], cos[t * half + i]) = MathF.SinCos(position(t) * _invFreq[i]);
+        return (cos, sin);
+    }
+
+    /// <summary>Applies the model's final RMS norm to every row, in place.</summary>
+    public void ApplyFinalNorm(float[] rows) => RowKernels.RmsNormRows(rows, rows, rows.Length / Hidden, Hidden, Read(FinalNorm), Eps);
+
+    /// <summary>One row of a weight table (a token's embedding, or the output table), read from the mapped file.</summary>
+    public void ReadRow(string table, int token, Span<float> row) => WeightRows.Read(_weights, _prefix + table, token, row);
+
+    /// <param name="sees">The keys that a row sees, those of <paramref name="past"/> first; null for all.</param>
+    private void DecoderLayer(float[] x, int layer, int len, float[] cos, float[] sin, Func<int, (int From, int To)>? sees, Memory? past)
     {
         string p = $"model.layers.{layer}.";
         int qDim = QueryHeads * HeadDim;
@@ -159,29 +196,61 @@ public sealed class Qwen3HiddenStates : IDisposable
         // Self-attention block.
         var h = new float[x.Length];
         Norm(x, h, len, Hidden, p + "input_layernorm.weight");
-        var q = Linear(h, len, Hidden, p + "self_attn.q_proj.weight", qDim);
-        var k = Linear(h, len, Hidden, p + "self_attn.k_proj.weight", kvDim);
-        var v = Linear(h, len, Hidden, p + "self_attn.v_proj.weight", kvDim);
+        float[] q, k, v;
+        if (_merged)
+        {
+            int width = qDim + 2 * kvDim;
+            var all = Linear(h, len, Hidden, p + "self_attn.qkv_proj.weight", width);
+            (q, k, v) = (Columns(all, len, width, 0, qDim), Columns(all, len, width, qDim, kvDim), Columns(all, len, width, qDim + kvDim, kvDim));
+        }
+        else
+        {
+            q = Linear(h, len, Hidden, p + "self_attn.q_proj.weight", qDim);
+            k = Linear(h, len, Hidden, p + "self_attn.k_proj.weight", kvDim);
+            v = Linear(h, len, Hidden, p + "self_attn.v_proj.weight", kvDim);
+        }
         Norm(q, q, len * QueryHeads, HeadDim, p + "self_attn.q_norm.weight");
         Norm(k, k, len * KvHeads, HeadDim, p + "self_attn.k_norm.weight");
         ApplyRope(q, len, QueryHeads, cos, sin);
         ApplyRope(k, len, KvHeads, cos, sin);
-        // A query sees the keys up to its own position that are inside the prompt: the causal mask and the padding mask.
+        int keys = len;
+        if (past is not null)
+        {
+            k.CopyTo(past.Keys[layer], past.Length * kvDim);
+            v.CopyTo(past.Values[layer], past.Length * kvDim);
+            (k, v, keys) = (past.Keys[layer], past.Values[layer], past.Length + len);
+        }
         var attn = new float[len * qDim];
-        PackedAttention.Run(q, k, v, attn, len, len, QueryHeads, HeadDim, KvHeads, parallel: DiffusionParallel.Options(),
-            range: t => (0, Math.Min(t + 1, realCount)));
+        PackedAttention.Run(q, k, v, attn, len, keys, QueryHeads, HeadDim, KvHeads, parallel: DiffusionParallel.Options(), range: sees);
         TensorPrimitives.Add(x, Linear(attn, len, qDim, p + "self_attn.o_proj.weight", Hidden), x);
 
         // SwiGLU MLP block.
         Norm(x, h, len, Hidden, p + "post_attention_layernorm.weight");
-        var gate = Linear(h, len, Hidden, p + "mlp.gate_proj.weight", Intermediate);
-        var up = Linear(h, len, Hidden, p + "mlp.up_proj.weight", Intermediate);
+        float[] gate, up;
+        if (_merged)
+        {
+            var both = Linear(h, len, Hidden, p + "mlp.gate_up_proj.weight", 2 * Intermediate);
+            (gate, up) = (Columns(both, len, 2 * Intermediate, 0, Intermediate), Columns(both, len, 2 * Intermediate, Intermediate, Intermediate));
+        }
+        else
+        {
+            gate = Linear(h, len, Hidden, p + "mlp.gate_proj.weight", Intermediate);
+            up = Linear(h, len, Hidden, p + "mlp.up_proj.weight", Intermediate);
+        }
         DiffusionOps.SiluInPlace(gate);
         TensorPrimitives.Multiply(gate, up, gate);
         TensorPrimitives.Add(x, Linear(gate, len, Intermediate, p + "mlp.down_proj.weight", Hidden), x);
     }
 
-    private void Norm(float[] x, float[] y, int rows, int dim, string weight) => RowKernels.RmsNormRows(x, y, rows, dim, _weights.ReadF32(weight), Eps);
+    /// <summary>Some columns of [rows, width] as a matrix of their own.</summary>
+    private static float[] Columns(float[] x, int rows, int width, int from, int count)
+    {
+        var part = new float[rows * count];
+        for (int t = 0; t < rows; t++) x.AsSpan(t * width + from, count).CopyTo(part.AsSpan(t * count));
+        return part;
+    }
+
+    private void Norm(float[] x, float[] y, int rows, int dim, string weight) => RowKernels.RmsNormRows(x, y, rows, dim, Read(weight), Eps);
 
     private float[] Linear(float[] x, int rows, int inDim, string weight, int outDim)
     {

@@ -38,4 +38,16 @@ public sealed class ImageRoutingTests
     [InlineData("MiniMax-H3-Image-Q5_K_M.gguf", true)]
     [InlineData("minimax_h3_fl2va_pruned-Q4_K_M.gguf", false)]   // the one for video
     public void H3Image_IsToldByItsName(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsH3Image("F:/models/minimax-h3-image/" + file));
+
+    /// <summary>MOSS-Image draws from words only; Ideogram 4.6 also changes pictures, several at once, and takes no second pass.</summary>
+    [Fact]
+    public void MossImageAndIdeogram_SayWhatTheyCanDo()
+    {
+        const string moss = "F:/models/moss-image/MOSS-Image-SFT-Q4_K_M.gguf", ideogram = "F:/models/ideogram-4.6/ideogram_4.6-Q4_K_M.gguf";
+        Assert.True(ImageCommand.IsMossImage(moss) && ImageCommand.IsIdeogram(ideogram));
+        Assert.False(ImageCommand.IsMossImage(ideogram) || ImageCommand.IsIdeogram(moss));
+        Assert.False(ImageCommand.ReadsInitImage(moss) || ImageCommand.TakesSeveralPictures(moss));
+        Assert.True(ImageCommand.ReadsInitImage(ideogram) && ImageCommand.TakesSeveralPictures(ideogram));
+        Assert.False(ImageCommand.DrawsTwice(ideogram));
+    }
 }

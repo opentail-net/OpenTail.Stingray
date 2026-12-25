@@ -14,7 +14,16 @@ internal readonly record struct LoraLayer(string Name, string DiffusersName, int
 public sealed class LowRankPairs : IDisposable
 {
     /// <summary>Down [Rank, columns] and Up [rows, Rank]. The strength is already in Up.</summary>
-    internal sealed record Pair(float[] Down, float[] Up, int Rank);
+    internal sealed record Pair(float[] Down, float[] Up, int Rank)
+    {
+        /// <summary>The pair for these rows of the matrix, in this order.</summary>
+        public Pair WithRows(int[] rows)
+        {
+            var up = new float[rows.Length * Rank];
+            for (int i = 0; i < rows.Length; i++) Up.AsSpan(rows[i] * Rank, Rank).CopyTo(up.AsSpan(i * Rank));
+            return this with { Up = up };
+        }
+    }
 
     private readonly List<SafetensorsLoader> _files = [];
     private readonly Dictionary<string, List<LoraPart>> _parts = new(StringComparer.Ordinal);

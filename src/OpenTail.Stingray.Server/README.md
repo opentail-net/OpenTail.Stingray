@@ -66,7 +66,7 @@ builder.Services.AddOpenTailStingray(builder.Configuration);
 | `POST /v1/audio/translations` | OpenAI Audio Translations | Whisper Speech Translation |
 | `POST /v1/audio/speech` | OpenAI Audio Speech | Kokoro, Piper, MeloTTS, Chatterbox, F5-TTS with clause streaming |
 | `POST /v1/images/generations` | OpenAI Image Generations | Pictures from words, once `STINGRAY_IMAGE_MODEL` names a checkpoint ([which ones](../../docs/guides/images-and-video.md#over-http)); `501` with the reason without one. Answers `b64_json` only. |
-| `POST /v1/images/edits` | OpenAI Image Edits | Changes a picture you send, with an SDXL checkpoint, FLUX.2 Klein, Qwen-Image 2.1 or Mage-Flow Edit Turbo; up to four pictures as `image[]`, except with SDXL; no `mask`. `501` with the reason otherwise. |
+| `POST /v1/images/edits` | OpenAI Image Edits | Changes a picture you send, with an SDXL checkpoint, FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image or Mage-Flow Edit Turbo; up to four pictures as `image[]`, except with SDXL; no `mask`. `501` with the reason otherwise. |
 | `POST /v1/embeddings`, `POST /api/embed` | OpenAI Embeddings, Ollama Embed | Dense text embeddings (`STINGRAY_EMBEDDING_MODEL`) |
 | `POST /v1/rerank` | Cohere Rerank | Cross-encoder sequence reranking (`STINGRAY_RERANK_MODEL`) |
 | `POST /v1/messages` | Anthropic Messages | Anthropic Messages API parity |

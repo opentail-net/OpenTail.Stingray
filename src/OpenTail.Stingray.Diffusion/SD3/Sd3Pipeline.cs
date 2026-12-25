@@ -231,16 +231,7 @@ public sealed class Sd3Pipeline : IDisposable, IDiffusionPipeline
         }
         else
         {
-            var rng = seed >= 0 ? new Random(seed) : new Random();
-            for (int i = 0; i < latentCount - 1; i += 2)
-            {
-                double u1 = 1.0 - rng.NextDouble();
-                double u2 = 1.0 - rng.NextDouble();
-                double radius = Math.Sqrt(-2.0 * Math.Log(u1));
-                double theta = 2.0 * Math.PI * u2;
-                x[i]     = (float)(radius * Math.Cos(theta));
-                x[i + 1] = (float)(radius * Math.Sin(theta));
-            }
+            EulerFlowScheduler.SampleNoise(latentCount, seed).CopyTo(x, 0);
         }
 
         // 3. Rectified Flow Matching Denoising Loop

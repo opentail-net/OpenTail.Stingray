@@ -38,9 +38,9 @@ public sealed class H3ImageEncoder
             throw new ArgumentException($"The picture has {picture.Length} values, expected 3 x {height * cell} x {width * cell}.", nameof(picture));
         int tileHeight = Math.Min(H3ImageDecoder.TileCells, height), tileWidth = Math.Min(H3ImageDecoder.TileCells, width);
         var all = new float[2 * LatentChannels * height * width];
-        foreach (var down in H3ImageDecoder.Tiles(height, tileHeight))
-            foreach (var across in H3ImageDecoder.Tiles(width, tileWidth))
-                H3ImageDecoder.Blend(EncodeTile(picture, height, width, down.Start, across.Start, tileHeight, tileWidth), 2 * LatentChannels, 1, tileHeight, tileWidth, all, width, down, across);
+        foreach (var down in PictureTiles.Along(height, tileHeight))
+            foreach (var across in PictureTiles.Along(width, tileWidth))
+                PictureTiles.Blend(EncodeTile(picture, height, width, down.Start, across.Start, tileHeight, tileWidth), 2 * LatentChannels, 1, tileHeight, tileWidth, all, width, down, across);
 
         int plane = height * width, half = all.Length / 2;
         float[] mean = all[..half], spread = all[half..];

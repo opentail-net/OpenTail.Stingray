@@ -457,13 +457,7 @@ public sealed class Flux2Pipeline : IDisposable
     {
         if (request.ReferenceImagesRgb is not { Count: > 0 } pictures) return null;
         using var opened = _vaeWeights is null ? SafetensorsLoader.Open(_vaePath!) : null;
-        IWeightLoader weights = _vaeWeights ?? opened!;
-        var mean = weights.ReadF32("bn.running_mean");
-        var variance = weights.ReadF32("bn.running_var");
-        using var encoder = new VaeEncoder(weights, _ditBackend);
-        return pictures.Select(rgb => Flux2Vae.ShuffleAndNormalize(
-            encoder.Encode(rgb, request.Height, request.Width, latentChannels: mean.Length / 4, scaleOverride: 1f),
-            request.Height / 8, request.Width / 8, mean, variance)).ToList();
+        return [.. Flux2Vae.EncodeTokens(_vaeWeights ?? opened!, pictures, request.Height, request.Width, _ditBackend)];
     }
 
     private static float[] SampleGaussian(int count, Random rng)

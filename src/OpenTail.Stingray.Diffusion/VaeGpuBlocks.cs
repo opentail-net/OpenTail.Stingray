@@ -86,17 +86,25 @@ internal sealed class VaeGpuBlocks(IWeightLoader weights, IImageOpsBackend ops) 
         return NormConv($"{prefix}.norm2", $"{prefix}.conv2", y, outCh, outCh, h, w, add: shortcut);
     }
 
-    /// <summary>Every pixel becomes four, then a 3x3 convolution.</summary>
+    /// <summary>Every pixel becomes four, equal ones or as <see cref="ExpandLayer"/> says, then a 3x3 convolution.</summary>
     public CoreTensor Double(string layer, CoreTensor x, int ch, int h, int w)
     {
+        if (ExpandLayer(weights, layer) is { } expand) x = Conv(expand, x, ch, 4 * ch, h, w, 1);
         var (weight, bias) = _weights.Conv(layer, ch);
         ops.BeginBatch();
-        var doubled = ops.Upsample2xGpu(x, ch, h, w);
+        var doubled = x.ElementCount == 4L * ch * h * w ? ops.PixelShuffleGpu(x, 4 * ch, h, w, 2) : ops.Upsample2xGpu(x, ch, h, w);
         ops.Free(x);
         var y = ops.Conv2dImplicitGemm(doubled, weight, bias, ch, ch, 2 * h, 2 * w, 3);
         ops.Free(doubled);
         ops.EndBatch();
         return y;
+    }
+
+    /// <summary>The 1x1 convolution that makes the four pixels before an upsampling layer's own convolution, as SeedVR2's converter has it, or null.</summary>
+    public static string? ExpandLayer(IWeightLoader weights, string upsample)
+    {
+        string expand = upsample[..(upsample.LastIndexOf('.') + 1)] + "upscale_conv";
+        return weights.Contains(expand + ".weight") ? expand : null;
     }
 
     /// <summary>The strided convolution that halves a picture.</summary>

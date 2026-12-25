@@ -111,13 +111,23 @@ public sealed partial class ImageCommand
         public string? OutputPath { get; init; }
 
         [CommandOption("--upscaler")]
-        [Description("Path to ESRGAN/Real-ESRGAN upscaler weights (.safetensors). Upscales the generated image by ×2 or ×4 before saving.")]
-        public string? UpscalerPath { get; init; }
+        [Description("Makes the finished picture larger, with the weights at this path (.safetensors): ESRGAN or Real-ESRGAN by their own ×2 or ×4, or SeedVR2 by --enlarge, with its converter beside it")]
+        public string? Upscaler { get; init; }
+
+        /// <summary>The upscaler that works inside the picture models' own pipelines: ESRGAN's kind.</summary>
+        internal string? UpscalerPath => SeedVr2Path is null ? Upscaler : null;
+
+        /// <summary>SeedVR2 as the upscaler. It runs once the picture is finished and its model is out of memory.</summary>
+        internal string? SeedVr2Path => Upscaler is { } path && IsSeedVr2(path) ? path : null;
 
         [CommandOption("--upscale-blend")]
         [Description("Blend factor for the upscaled result (0.0–1.0). 1.0 = full RRDB (sharpest), <1.0 softens by blending with bicubic. Default 1.0.")]
         [DefaultValue(1.0f)]
         public float UpscaleBlend { get; init; } = 1.0f;
+
+        [CommandOption("--enlarge <FACTOR>")]
+        [Description("SeedVR2 only, as the model or the --upscaler: how many times larger the picture becomes on each side, 1 to 4 (default: 2). 1 keeps the size and only makes details")]
+        public float? Enlarge { get; init; }
 
         [CommandOption("-v|--verbose")]
         [Description("Show per-step timing and progress")]
@@ -125,7 +135,7 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
+        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
         public string[]? InitImagePaths { get; init; }
 
         /// <summary>The first <c>--init-image</c>, or null: what the families that take one picture start from.</summary>
@@ -155,7 +165,7 @@ public sealed partial class ImageCommand
         /// <summary>The second pass of an SDXL picture: the one asked for, else the default. A picture to start with, or an upscaler, already says how large the result is.</summary>
         internal Diffusion.SecondPass? SecondPassForSdxl(string modelPath, int width, int height)
         {
-            var pass = SecondPassFactor is not null || InitImagePath is not null || UpscalerPath is not null ? SecondPass
+            var pass = SecondPassFactor is not null || InitImagePath is not null || Upscaler is not null ? SecondPass
                 : Diffusion.SDXL.SdxlCheckpoint.DefaultSecondPass(modelPath, width, height);
             return pass is null ? null : pass with { Strength = SecondPassStrength ?? Diffusion.SDXL.SdxlCheckpoint.DefaultsFor(modelPath).SecondPassStrength };
         }

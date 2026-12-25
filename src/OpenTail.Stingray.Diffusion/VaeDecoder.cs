@@ -192,9 +192,11 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
 
         if (upsample)
         {
-            z = DiffusionOps.Upsample2x(z, n, ch, h, w);
-            h *= 2; w *= 2;
             string convKey = $"{prefix}.upsamplers.0.conv";
+            z = VaeGpuBlocks.ExpandLayer(_st, convKey) is { } expand
+                ? DiffusionOps.PixelShuffle(ConvBlock(expand, z, n, ch, h, w, 4 * ch, 1, padding: 0), n, 4 * ch, h, w, 2)
+                : DiffusionOps.Upsample2x(z, n, ch, h, w);
+            h *= 2; w *= 2;
             z = ConvAuto(convKey, z, ch, h, w, ch, 3);
         }
         return (z, ch, h, w);
@@ -538,7 +540,9 @@ public sealed class VaeDecoder : IDisposable, IVaeDecoder
         for (int level = 0; level < s_channels.Length; level++)
         {
             for (int r = 0; r < BlocksPerStage; r++) blocks.PlaceResidual(StageBlock(isCompVis, level, r));
-            if (level < s_channels.Length - 1) blocks.PlaceConv(StageUpsample(isCompVis, level));
+            if (level == s_channels.Length - 1) break;
+            if (VaeGpuBlocks.ExpandLayer(_st, StageUpsample(isCompVis, level)) is { } expand) blocks.PlaceConv(expand);
+            blocks.PlaceConv(StageUpsample(isCompVis, level));
         }
         blocks.PlaceNorm(NormOut);
         blocks.PlaceConv(Resolve("decoder.conv_out"));

@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**326 option declarations** across 33 command files — the same count the
+**331 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -88,13 +88,17 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--backend <NAME>` |  |  |
-| `--duration <SECONDS>` |  |  |
+| `--duration <SECONDS>` |  | Length of the sound. Default 5. A song: the most it may take, default 120; it usually ends by itself |
 | `--encoder-dir <PATH>` |  |  |
+| `--lyrics <TEXT>` |  | The words of a song, with [verse] and [chorus] on lines of their own (YuE2, ACE-Music). The prompt gives the style |
+| `--lyrics-file <PATH>` |  | A text file with the lyrics |
 | `--model <PATH>` |  |  |
 | `--output <PATH>` |  |  |
 | `--prompt <TEXT>` |  |  |
+| `--score <KIND>` |  | What a song model writes before the music: full (melody and chords), melody or none. Default full |
+| `--score-file <PATH>` |  | A score in ABC notation that the song follows, instead of one that the model writes |
 | `--seed <N>` |  |  |
-| `--steps <N>` |  |  |
+| `--steps <N>` |  | Steps from noise to sound. Default 25; a song: 32 with YuE2, 15 with ACE-Music |
 
 ## CalibrateCommand
 
@@ -209,9 +213,10 @@ hoc at each read site rather than in one place.
 | `--control-net` |  | Path to a ControlNet (.safetensors or .gguf), which makes the picture follow --control-image. Stable Diffusion 1.5 only |
 | `--control-strength` |  | ControlNet conditioning scale/strength (default: 1.0) |
 | `--device` | stable | (Z-Image) GPU to use: auto (default), none/cpu, an index (0, 1), or a named device (CUDA0, Vulkan1) |
+| `--enlarge <FACTOR>` |  | SeedVR2 only, as the model or the --upscaler: how many times larger the picture becomes on each side, 1 to 4 (default: 2). 1 keeps the size and only makes details |
 | `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
-| `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size |
+| `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size |
 | `--lora <PATH>` |  | Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5, SDXL and Krea-2. Its strength may follow after a colon (style.safetensors:0.8). Repeatable |
 | `--mask-image` |  | Path to a black and white picture (PNG or JPEG) of the size of --init-image: only its white part is drawn anew, the rest stays as it is. Stable Diffusion 1.5 and SDXL. To replace something altogether, add --strength 1 |
 | `--model` | stable | Path to diffusion model GGUF or safetensors directory (FLUX.1, Z-Image-Turbo, …) |
@@ -236,7 +241,7 @@ hoc at each read site rather than in one place.
 | `--umt5-encoder` | stable | (Wan) Path to the real UMT5-XXL text encoder safetensors (converted from Wan-AI/Wan2.1-T2V-1.3B's models_t5_umt5-xxl-enc-bf16.pth) |
 | `--umt5-tokenizer` | stable | (Wan) Path to the real UMT5 tokenizer.json (Wan-AI/Wan2.1-T2V-1.3B's google/umt5-xxl/tokenizer.json) |
 | `--upscale-blend` | expert | Blend factor for the upscaled result (0.0–1.0). 1.0 = full RRDB (sharpest), <1.0 softens by blending with bicubic. Default 1.0. |
-| `--upscaler` | stable | Path to ESRGAN/Real-ESRGAN upscaler weights (.safetensors). Upscales the generated image by ×2 or ×4 before saving. |
+| `--upscaler` | stable | Makes the finished picture larger, with the weights at this path (.safetensors): ESRGAN or Real-ESRGAN by their own ×2 or ×4, or SeedVR2 by --enlarge, with its converter beside it |
 | `--use-sdcpp` | expert | Delegate to stable-diffusion.cpp sd-cli instead of native pipeline (for comparison) |
 | `--vae` | stable | Path to VAE safetensors file or directory (ae.safetensors or vae/ dir) |
 | `--verbose` | stable | Show per-step timing and progress |

@@ -17,7 +17,7 @@ public sealed partial class ImageCommand
         NoteUnusedGuidance(s, guidance, "MOSS-Image");
         PrintHeader(s, "MOSS-Image (42-layer transformer + Qwen3.5 9B + FLUX.2 decoder)", modelPath,
             $"{s.Width}×{s.Height}  steps={steps}{(guidance > 1 ? $"  guidance={guidance:0.0#}" : "")}", output);
-        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => MossImagePipeline.Load(modelPath, reader, vae, gpu),
+        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => MossImagePipeline.Load(modelPath, reader, vae, gpu, LorasOf(s)),
             (pipeline, upscaler, progress, status) => pipeline.Generate(s.Prompt!, s.Width, s.Height, s.Seed, output,
                 progress, upscaler, s.UpscaleBlend, status, steps, guidance, s.NegativePrompt));
     }

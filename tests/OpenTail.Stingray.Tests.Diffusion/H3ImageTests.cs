@@ -118,15 +118,15 @@ public sealed class H3ImageTests
     [Fact]
     public void Tiles_CoverASideAndTheirFadesAddUpToOne()
     {
-        Assert.Equal([new(0, 0, 0)], H3ImageDecoder.Tiles(16, 16));
-        Assert.Equal([0, 8, 16], H3ImageDecoder.Tiles(32, 16).Select(t => t.Start));
-        Assert.Equal([0, 12, 24, 36, 48], H3ImageDecoder.Tiles(64, 16).Select(t => t.Start));
+        Assert.Equal([new(0, 0, 0)], PictureTiles.Along(16, 16));
+        Assert.Equal([0, 8, 16], PictureTiles.Along(32, 16).Select(t => t.Start));
+        Assert.Equal([0, 12, 24, 36, 48], PictureTiles.Along(64, 16).Select(t => t.Start));
         foreach (int side in new[] { 18, 24, 32, 40, 46, 64, 96 })
         {
             var sum = new float[side * 16];
-            foreach (var tile in H3ImageDecoder.Tiles(side, 16))
+            foreach (var tile in PictureTiles.Along(side, 16))
             {
-                float[] fade = H3ImageDecoder.Fade(16 * 16, tile.Before * 16, tile.After * 16);
+                float[] fade = PictureTiles.Fade(16 * 16, tile.Before * 16, tile.After * 16);
                 for (int i = 0; i < fade.Length; i++) sum[tile.Start * 16 + i] += fade[i];
             }
             Assert.All(sum, v => Assert.Equal(1f, v, 1e-5f));

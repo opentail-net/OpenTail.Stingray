@@ -167,11 +167,33 @@ public sealed class InitImageTests : IDisposable
     [InlineData(1024, 1024, 1.5f, true, true, "1536x1536 at 0.25")] // Asked for: always.
     public void Sdxl_DrawsTwiceByDefault_UpTo512(int width, int height, float? asked, bool fromPicture, bool upscaler, string? expected)
     {
-        var settings = new ImageCommand.Settings { SecondPassFactor = asked, InitImagePaths = fromPicture ? ["start.png"] : null, UpscalerPath = upscaler ? "esrgan.pth" : null };
+        var settings = new ImageCommand.Settings { SecondPassFactor = asked, InitImagePaths = fromPicture ? ["start.png"] : null, Upscaler = upscaler ? "esrgan.pth" : null };
 
         var second = settings.SecondPassForSdxl("sd_xl_turbo_1.0_fp16.safetensors", width, height);
 
         Assert.Equal(expected, second is null ? null : FormattableString.Invariant($"{second.SizeFor(width, height).Width}x{second.SizeFor(width, height).Height} at {second.Strength}"));
+    }
+
+    /// <summary>SeedVR2 as the upscaler works after the picture is finished, so the picture models' own pipelines must not get it; what cannot work is said before anything is drawn.</summary>
+    [Theory]
+    [InlineData("Krea2_turbo-Q4_K_M.gguf", null, 1f, true, null)]
+    [InlineData("Krea2_turbo-Q4_K_M.gguf", 1.5f, 1f, true, null)]
+    [InlineData("Krea2_turbo-Q4_K_M.gguf", 5f, 1f, true, "SeedVR2 enlarges by 1 to 4")]
+    [InlineData("Krea2_turbo-Q4_K_M.gguf", null, 0.5f, true, "--upscale-blend")]
+    [InlineData("Krea2_turbo-Q4_K_M.gguf", null, 1f, false, "converter beside it")]
+    [InlineData("wan2.1-t2v-1.3b.safetensors", null, 1f, true, "single pictures")]
+    [InlineData("seedvr2_3b_fp16.safetensors", null, 1f, true, "enlarges the picture itself")]
+    public void SeedVr2_AsTheUpscaler(string model, float? enlarge, float blend, bool converter, string? problem)
+    {
+        string path = Path.Combine(_tmp, "seedvr2_3b_fp16.safetensors");
+        File.WriteAllText(path, "");
+        if (converter) File.WriteAllText(Path.Combine(_tmp, "seedvr2_ema_vae_fp16.safetensors"), "");
+        var settings = new ImageCommand.Settings { Upscaler = path, Enlarge = enlarge, UpscaleBlend = blend };
+
+        Assert.Equal((path, null), (settings.SeedVr2Path, settings.UpscalerPath));
+        string? found = ImageCommand.UnusableOptions(settings, model);
+        if (problem is null) Assert.Null(found); else Assert.Contains(problem, found);
+        Assert.Equal((null, "RealESRGAN_x2.safetensors"), (new ImageCommand.Settings { Upscaler = "RealESRGAN_x2.safetensors" } is var other ? other.SeedVr2Path : "", other.UpscalerPath));
     }
 
     [Theory]

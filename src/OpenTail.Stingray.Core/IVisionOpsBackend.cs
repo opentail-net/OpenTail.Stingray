@@ -128,6 +128,20 @@ public interface IVisionOpsBackend : IComputeBackend
         => throw new NotSupportedException();
 
     /// <summary>
+    /// Copies the rows of <paramref name="input"/> that <paramref name="rows"/> names (whole numbers, as floats) one after another into <paramref name="output"/>, from its row
+    /// <paramref name="start"/> on.
+    /// </summary>
+    void GatherRows(Tensor output, int start, Tensor input, Tensor rows, int count, int dim)
+        => throw new NotSupportedException();
+
+    /// <summary>
+    /// The way back: row <paramref name="start"/> + i of <paramref name="input"/>, times <paramref name="factor"/>, becomes the row of <paramref name="output"/> that
+    /// <paramref name="rows"/>[i] names, or is added to it. No row may be named twice.
+    /// </summary>
+    void ScatterRows(Tensor output, Tensor input, int start, Tensor rows, int count, int dim, float factor = 1f, bool add = false)
+        => throw new NotSupportedException();
+
+    /// <summary>
     /// Fused SiLU-gated down-GEMM: C[M, N] = (silu(A[:, :K]) * A[:, K:2K]) × B[N, K]^T.
     /// A is [M, 2*K] activations (gate followed by value), B is [N, K] weights, C is [M, N] output.
     /// Eliminates materialization of the gated intermediate buffer.

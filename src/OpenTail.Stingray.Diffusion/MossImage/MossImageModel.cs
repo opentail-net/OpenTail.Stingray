@@ -27,6 +27,7 @@ public sealed class MossImageModel : IDisposable
     private readonly GatedBlockShape _shape, _textShape;
     private readonly IComputeBackend? _device;
     private readonly int _hidden;
+    private readonly LowRankPairs? _addOns;
     private IGatedBlocks? _blocks;
 
     /// <summary>Values in one token of the picture.</summary>
@@ -38,7 +39,8 @@ public sealed class MossImageModel : IDisposable
     public bool RunsOnDevice => _device is not null;
 
     /// <param name="device">Runs the blocks of every step there when their weights fit.</param>
-    public MossImageModel(IWeightLoader weights, IComputeBackend? device = null)
+    /// <param name="loras">Add-ons for the blocks, whose files are read until this object is disposed.</param>
+    public MossImageModel(IWeightLoader weights, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
     {
         const string blocks = "layers", textBlocks = "text_embedder.blocks", states = "text_embedder.proj.weight";
         if (!weights.Contains("shared_block_modulation.weight") || !weights.Contains("video_embedder.weight") || !weights.Contains(states))
@@ -60,6 +62,7 @@ public sealed class MossImageModel : IDisposable
         _shape = Shape(blocks, ["proj.q", "proj.k", "proj.v"], "proj.o", ["proj.ffn_up_gate"], "proj.ffn_down", bias: false);
         _textShape = Shape(textBlocks, ["qkv"], "proj", ["ffn_up", "ffn_gate"], "ffn_down", bias: true);
         _device = GatedBlocksOnDevice.FitsOn(device, weights, _shape) ? device : null;
+        if (loras is [_, ..]) _addOns = new LowRankPairs(loras, _shape.Layers());
     }
 
     /// <summary>The prompt's part of the transformer, which depends on neither time nor step.</summary>
@@ -96,7 +99,7 @@ public sealed class MossImageModel : IDisposable
         time = Product("time_embedding.2", time, d, d);
         float[] shared = Product("shared_block_modulation", time, d, 6 * d), last = Product("video_head_modulation", time, d, 2 * d);
 
-        _blocks ??= _device is null ? new GatedBlocksOnProcessor(_weights, _shape) : new GatedBlocksOnDevice(_device, _weights, _shape);
+        _blocks ??= _device is null ? new GatedBlocksOnProcessor(_weights, _shape, _addOns) : new GatedBlocksOnDevice(_device, _weights, _shape, _addOns);
         _blocks.Run(x, Rope(_shape, height, width, text), [new(0, rows)], block => block == skippedBlock ? null : [_shape.Modulation(shared, Norm(_shape, block, 1), Norm(_shape, block, 2))]);
 
         var drawn = new float[cells * d];
@@ -132,6 +135,7 @@ public sealed class MossImageModel : IDisposable
     public void Dispose()
     {
         _blocks?.Dispose();
+        _addOns?.Dispose();
         _linear.Dispose();
         _reader.Clear();
     }

@@ -191,7 +191,8 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
 
   13.6 to 13.7 GB at the peak. For comparison: Mage-Flow Edit Turbo about 33 s, Klein 4B 63.5 to 67.3 s, Qwen-Image 2.1 Turbo 118.7 s.
   - **Tried and dropped: showing the prompt reader a smaller copy** (longer side 384, as Mage-Flow does). 112.9 to 118.7 s in place of 132.3 to 133.2 s, but one edit of four failed: the lemon stayed.
-- [ ] H7. Speed, duplicate code, the owner's word.
+- [x] H7. The owner's word (2026-12-25): "compatibility, but not "OpenTail Approved" with this checkpoint." In the lists of supported models since then, and in the server, for drawing and for editing. Not on the approved list.
+- [x] H8. Duplicate code (2026-12-25): the blocks, the cutting into squares and the uploads are shared with MOSS-Image, SeedVR2 and YuE2. Speed: the chip is at work for 95% of a run at 1024x1024, nearly all of it in the blocks. Not looked into further, as the model is there for compatibility only.
 
 ## 3. MOSS-Image
 
@@ -227,12 +228,56 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
 - [ ] O3. The add-on for 8 steps, through the same code as other add-ons, without guidance, kept apart from the packed weights.
 - [ ] O4. Judge 8 steps against 20 guided ones, which cost five times as many passes. If only the long way is good, the owner decides whether it is worth having.
 
-## 4 to 7
+## 4. Ideogram 4.6
 
-- [ ] I1. Ideogram 4.6: read `ldm/ideogram4/model.py` (34 blocks of 4608), then plan as above. Its strength should be writing in pictures: compare with Krea-2 on signs.
-- [ ] S1. SeedVR2: read `ldm/seedvr`, then compare with the second pass and Real-ESRGAN on the same small picture, for faces above all.
-- [ ] Y1. YuE2: read `ldm/yue2/model.py` and `text_encoders/yue2.py`.
-- [ ] A1. ACE-Music V1 Flash: read `ldm/ace/music_flash.py`, and compare with our ACE-Step 1.5 code for what can be shared.
+- [x] I1. Read (2026-12-25; stable-diffusion.cpp `0a45f1e` and ComfyUI's `ldm/ideogram4/model.py`): 34 blocks of 4608 with 18 heads of 256 and an MLP of 12288, the shared `GatedBlocks/` again; the prompt is read by Qwen3-VL 8B, whose states after 13 of its
+  layers go in side by side; FLUX.2's converter. 12 steps without guidance.
+- [x] I2. Against the reference on the real weights (`IdeogramRealWeightsTests`), relative L2: prompt states 0.0046, one step 0.0017 on the processor and 0.0047 on the chip.
+- [x] I3. The chip needed two things. Heads of 256 had no fast attention shader, and one block at 1024x1024 took longer than the two seconds after which Windows resets the graphics driver. There are shaders for heads of 256 now, and a block goes to the chip in parts.
+- [x] I4. Times (Q4_K_M, 12 steps, integrated GPU, whole run with loading): 512x512 in 151.6 to 157.8 s with 8.3 to 8.4 GB, **1024x1024 in 774 s** with 8.4 GB, one run.
+- [ ] I5. Signs beside Krea-2, its strength by its makers' account.
+- [ ] I6. Editing.
+
+## 5. SeedVR2 3B
+
+It draws nothing itself: it enlarges and sharpens a picture, in one step and without a prompt. `stingray image -m seedvr2_3b_fp16.safetensors --init-image x.png --enlarge 2`.
+
+- [x] S1. Read (2026-12-25; stable-diffusion.cpp `0a45f1e` and ComfyUI's `ldm/seedvr`): blocks with attention in windows that shift from block to block, and a converter of its own.
+- [x] S2. Against the reference on the real weights (`SeedVr2RealWeightsTests`), relative L2: converter at most 0.0035, the step 0.0022 on the processor and 0.0058 on the chip. A first difference of 0.09 was only the rule for enlarging the given picture: ours is ComfyUI's.
+- [x] S3. 512x512 to 1024x1024 on the integrated GPU: 35.7 to 36.5 s, 9.3 to 9.4 GB, whole run with loading.
+- [x] S4. By eye: it sharpens faithfully and is very good on pictures that are right already. **It does not repair warped faces**, so it is no replacement for the second pass.
+- [ ] S5. As `--upscaler` for every model. Ideogram at 512x512 and then SeedVR2 would take about 190 s, against 774 s for Ideogram at 1024x1024 (the sum of two measured runs, not a run of its own).
+- [ ] S6. 1024x1024 to 2048x2048, and the same picture with Real-ESRGAN.
+
+## 6. YuE2 3B
+
+`stingray audio -m yue2_3b_bf16.safetensors -p "<style>" --lyrics-file words.txt -o song.wav`. A language model writes a score as text (ABC notation), then the music as words; a second model turns the words into sound, and a converter into samples at 48 kHz in stereo.
+
+- [x] Y1. Read (2026-12-25; ComfyUI's `ldm/yue2/model.py` and `text_encoders/yue2.py`).
+- [x] Y2. Against the same weights in transformers 5.7's Qwen3 and a converter written in plain torch 2.11 (`YuE2RealWeightsTests`): the prompt's words equal, 24 words of music equal, one step of sound relative L2 below 0.00001 on the processor and 0.0007 and 0.0016 on the
+  chip, converter 0.000002.
+- [x] Y3. Where it runs: the language model on the processor through the engine's own `ForwardPass`, the sound model on the chip through `GatedBlocks/`, the converter on the processor. A step of sound takes 0.16 s on the chip and 0.43 s on the processor (24 frames).
+- [x] Y4. A song of 20 seconds, one run: 183.9 s with loading, 9.5 GB; score 50 s, music 26 s, sound 94 s, converter 10 s. Other programs took 22% of the processor meanwhile.
+- [x] Y5. Can the words be made out? Our Whisper large-v3 and medium hear nearly all of the lyrics in the first song.
+- Choices: with `--score none` we use no guidance, where the reference uses 1.01; the score goes on to the music as the words that the model wrote, and is not turned into text and back.
+- [ ] Y6. A whole song that the model ends itself, with its time.
+
+## 7. ACE-Music V1 Flash
+
+The same command as for YuE2, with `ace-music-v1-flash-q8_0.gguf`. Everything is in that one file: the language model, the sound model with its two readers, the converter and both tokenizers.
+
+- [x] A1. Read (2026-12-25; ComfyUI's `ldm/ace/music_flash.py`, `music_flash_decoder.py` and `text_encoders/ace_music_flash.py`; audio.cpp's `ace_music` sources for how the file is packed). It has little in common with ACE-Step 1.5: its layers are Qwen3.5's, three with a
+  running state to one with attention.
+  - The language model writes a plan (tempo, key, language, length), then a score, then 25 words of music a second. Its 8 middle layers run twice for every word.
+  - The sound model takes 15 steps (Adams, from ComfyUI's `ab3`) over the picture of the sound; every fourth layer reads it backwards.
+  - The converter makes a spectrum with four columns a frame; an inverse transform of 4096 points gives the samples at 48 kHz, each side on its own.
+- [x] A2. Against the same weights in transformers 5.7's Qwen3.5 layers and a converter in plain torch 2.11 (`AceMusicRealWeightsTests`): the words of all texts equal, 10 words of music and 12 of the plan equal, the two readers relative L2 0.00003 at most, one step of sound below 0.00001,
+  converter 0.000006.
+  - It found a fault in our tokenizer for Hugging Face files: words added after the vocabulary that are not marked "special", such as Qwen3's `<think>`, were cut into pieces. They are one word now, for every model that loads its tokenizer from `tokenizer.json`.
+- [x] A3. First song: 8 seconds without a score, 143.5 s with loading, 12.3 GB (7.1 GB of its own), all on the processor: plan 23 s, music 21 s, sound 62 s, converter 33 s. It is clean guitar music; the singing had not begun.
+- [x] A4. The converter on the chip (2026-12-25), with two new small shaders and otherwise the picture converters' blocks: 0.8 s for 0.4 s of sound where the processor takes 2.0 s, and as close to the reference (0.000004).
+- [ ] A5. **The score is slow**: for 20 seconds of music the model wrote more than 2000 words, 291 s at about 7 words a second. `--score none` leaves it out.
+- [ ] A6. A song with singing, with and without a score, and its time.
 
 ## Risks
 

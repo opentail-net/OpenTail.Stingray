@@ -167,7 +167,7 @@ public sealed class QwenImagePipeline : IDiffusionPipeline
         }
 
         // 3. Initial Gaussian noise in latent space [16, latH, latW]
-        var latent = SampleGaussianNoise(latC * latH * latW, seed);
+        var latent = EulerFlowScheduler.SampleNoise(latC * latH * latW, seed);
         // Parity: stable-diffusion.cpp's SD_DUMP_NOISE_PATH noise, same channel-major [16, h, w] layout.
         DiffusionParityHooks.TryLoadNoise("STINGRAY_QWENIMAGE_INJECT_NOISE_PATH", latent);
 
@@ -234,31 +234,6 @@ public sealed class QwenImagePipeline : IDiffusionPipeline
 
         // 8. Write output PNG
         PngWriter.Write(outputPath, pixels, outWidth, outHeight);
-    }
-
-    private static float[] SampleGaussianNoise(int length, int seed)
-    {
-        var noise = new float[length];
-        var rng = seed >= 0 ? new Random(seed) : new Random();
-
-        for (int i = 0; i < length - 1; i += 2)
-        {
-            double u1 = 1.0 - rng.NextDouble();
-            double u2 = 1.0 - rng.NextDouble();
-            double radius = Math.Sqrt(-2.0 * Math.Log(u1));
-            double theta = 2.0 * Math.PI * u2;
-            noise[i] = (float)(radius * Math.Cos(theta));
-            noise[i + 1] = (float)(radius * Math.Sin(theta));
-        }
-
-        if ((length & 1) == 1)
-        {
-            double u1 = 1.0 - rng.NextDouble();
-            double u2 = 1.0 - rng.NextDouble();
-            noise[^1] = (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
-        }
-
-        return noise;
     }
 
     public void Generate(ImageGenerationRequest request)

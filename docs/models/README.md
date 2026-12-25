@@ -74,6 +74,7 @@
 | **Krea-2** | Turbo (distilled) and Raw (the base) | Turbo: 6 steps (`--steps 8` as Krea does). Raw: 52 steps with guidance. Twelve Qwen3-VL 4B layers as text conditioning | [krea-2.md](krea-2.md) |
 | **FLUX.3 Image Klein** | Quick model (16 steps) and the slow one it was made from | Three kinds of rows with blocks of their own, then 28 joint ones; eight Qwen3-VL 4B layers as text conditioning; 3.4 GB at the peak | [flux3-klein.md](flux3-klein.md) |
 | **Mage-Flow** | Turbo (4 steps), a quick-preview model, and Edit Turbo (4 steps), the quick editor | Twelve of Qwen-Image's blocks, one token for each 16x16 pixels, a small picture decoder of its own, Qwen3-VL 4B text conditioning | [mage-flow.md](mage-flow.md) |
+| **MiniMax-H3-Image** | The pruned model (6 steps), for compatibility | 50 gated blocks over one row of tokens; a converter that is a transformer of 24 of the same blocks; Qwen3-VL 4B with a connector as text conditioning | [minimax-h3-image.md](minimax-h3-image.md) |
 | **Wan Video** | 3D Spatio-Temporal DiT | Text-to-video / image-to-video, 3D causal VAE, native animated GIF writer | [wan-video.md](wan-video.md) |
 | **Text Encoders & Embeddings** | Bidirectional Transformers | BERT, MiniLM, BGE, E5, NomicBERT, BGE-M3 (dense/sparse/ColBERT), T5 | [embeddings-encoders.md](embeddings-encoders.md) |
 

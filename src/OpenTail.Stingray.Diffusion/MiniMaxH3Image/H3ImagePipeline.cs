@@ -33,6 +33,9 @@ public sealed partial class H3ImagePipeline : IDiffusionPipeline
     /// <summary>The connector beside the model, or null.</summary>
     public static string? Connector(string modelPath) => ModelFiles.Beside(modelPath, ConnectorName);
 
+    /// <summary><see cref="Parts"/> and the connector.</summary>
+    public static (string Needed, string? Path)[] AllParts(string modelPath) => [.. Parts(modelPath), ($"{ConnectorName.Replace('\\', '/')} (P-H3's text connector)", Connector(modelPath))];
+
     /// <param name="encoderPath">Qwen3-VL 4B.</param>
     /// <param name="connectorPath">P-H3's text connector, which that reader needs.</param>
     /// <param name="eyePath">That reader's mmproj file, which changing a picture needs.</param>

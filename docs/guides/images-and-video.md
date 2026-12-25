@@ -39,8 +39,8 @@ Option names that apply to only some models are marked in `stingray image --help
 
 | You want to | Options |
 |---|---|
-| Change a picture with words | `-i start.png -p "make the boat blue"` with Qwen-Image 2.1 Turbo (recommended), Mage-Flow Edit Turbo (quick) or FLUX.2 Klein |
-| Bring things from several pictures together | `-i man.png -i apple.png -p "The man from picture 1 holds the apple from picture 2"` with the same three models. The first picture decides the size; the others are trimmed to its shape ([examples](../diffusion-samples/README.md#two-pictures-in-one-edit)) |
+| Change a picture with words | `-i start.png -p "make the boat blue"` with Qwen-Image 2.1 Turbo (recommended), Mage-Flow Edit Turbo (quick), FLUX.2 Klein or MiniMax-H3-Image |
+| Bring things from several pictures together | `-i man.png -i apple.png -p "The man from picture 1 holds the apple from picture 2"` with the same models. The first picture decides the size; the others are trimmed to its shape ([examples](../diffusion-samples/README.md#two-pictures-in-one-edit)) |
 | Add a style, or draw in fewer steps | `--lora style.safetensors` with Stable Diffusion 1.5, SDXL or Krea-2: see below |
 | Change only a part of a picture | `-i start.png --mask mask.png` with Stable Diffusion 1.5 or SDXL: see below |
 | Follow the outlines of a picture | `--control-net <ControlNet> --control-image photo.jpg --canny` with Stable Diffusion 1.5: see below |
@@ -107,9 +107,9 @@ To integrate text-to-image generation directly into a .NET application, see the 
 
 ## Over HTTP
 
-Set `STINGRAY_IMAGE_MODEL` to a checkpoint (Krea-2, FLUX.2 Klein 4B or 9B, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow Turbo or Edit Turbo, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1)
-and the server draws pictures with `POST /v1/images/generations`. The other files a model needs are looked for beside it, and for Krea-2, FLUX.3 Klein, Qwen-Image 2.1 and Mage-Flow also in the folders next to its own; a missing one is named in the answer.
-`POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way), FLUX.2 Klein, Qwen-Image 2.1 or Mage-Flow Edit Turbo (the prompt is an instruction, such as "make it night"; `strength` has no effect). Mage-Flow Edit Turbo draws nothing from words alone, so the first route refuses it. Up to four pictures can be sent as `image[]` (the first is "picture 1" and decides the size), except with SDXL. It does not take a `mask` and says so. Without that setting both routes
+Set `STINGRAY_IMAGE_MODEL` to a checkpoint (Krea-2, FLUX.2 Klein 4B or 9B, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow Turbo or Edit Turbo, MiniMax-H3-Image, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1)
+and the server draws pictures with `POST /v1/images/generations`. The other files a model needs are looked for beside it, and for Krea-2, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow and MiniMax-H3-Image also in the folders next to its own; a missing one is named in the answer.
+`POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way), FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image or Mage-Flow Edit Turbo (the prompt is an instruction, such as "make it night"; `strength` has no effect). Mage-Flow Edit Turbo draws nothing from words alone, so the first route refuses it. Up to four pictures can be sent as `image[]` (the first is "picture 1" and decides the size), except with SDXL. It does not take a `mask` and says so. Without that setting both routes
 answer `501`. The picture always has the `size` you ask for (1024x1024 if you say nothing); SDXL-Turbo
 and the Lightning models draw one of about that size in two passes, starting at half of it. With an SDXL checkpoint the first route also takes `"second_pass": 2`, which doubles `size` (up to a side of 1536),
 `"second_pass": 1` for one pass, and `"second_pass_strength"`. In the chat, a picture up to 512x512 comes out at twice that size, as on the command line.

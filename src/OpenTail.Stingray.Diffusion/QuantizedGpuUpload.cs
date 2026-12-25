@@ -65,7 +65,35 @@ internal static class QuantizedGpuUpload
 
     /// <summary>A weight matrix as the file stores it where the device's product reads that, else at half precision (full where the device has none).</summary>
     public static CoreTensor UploadMatrix(IComputeBackend backend, IWeightLoader weights, string name, TensorShape shape) =>
-        TryUpload(backend, weights.TryGetRaw, name, shape) ?? TryUploadBf16(backend, weights, name, shape, asHalf: true) ?? UploadFloats(backend, weights.ReadF32(name), shape);
+        TryUpload(backend, weights.TryGetRaw, name, shape) ?? TryUploadBf16(backend, weights, name, shape, asHalf: true)
+        ?? (HalfRows(backend, weights, name, (int)shape.Dims[0], (int)shape.Dims[1]) is { } rows ? UploadHalfRows(backend, rows, (int)shape.Dims[1]) : UploadFloats(backend, weights.ReadF32(name), shape));
+
+    /// <summary>Where each row of a half-precision matrix is in its mapped file, or null when it is stored otherwise or the device has no use for halves.</summary>
+    private static nint[]? HalfRows(IComputeBackend backend, IWeightLoader weights, string name, int rows, int cols) =>
+        backend.BestSgemmPrecision == SgemmPrecision.Fp16 && weights.TryGetHalf(name, out nint data, out long count) && count == (long)rows * cols
+            ? [.. Enumerable.Range(0, rows).Select(row => data + (nint)row * cols * sizeof(ushort))] : null;
+
+    /// <summary>Rows from mapped files as one half-precision matrix. Their pages are released after the copy.</summary>
+    private static unsafe CoreTensor UploadHalfRows(IComputeBackend backend, nint[] rows, int cols)
+    {
+        var stored = backend.UploadHalf(TensorShape.D2(rows.Length, cols), (first, part) =>
+        {
+            for (int at = 0; at < part.Length;)
+            {
+                var (row, column) = Math.DivRem(first + at, cols);
+                int count = (int)Math.Min(cols - column, part.Length - at);
+                new ReadOnlySpan<byte>((void*)(rows[row] + (nint)column * sizeof(ushort)), count * sizeof(ushort)).CopyTo(MemoryMarshal.AsBytes(part.Slice(at, count)));
+                at += count;
+            }
+        });
+        long width = (long)cols * sizeof(ushort);
+        for (int from = 0, to; from < rows.Length; from = to)
+        {
+            for (to = from + 1; to < rows.Length && rows[to] == rows[to - 1] + (nint)width; to++) { }
+            MappedPages.Release((void*)rows[from], (to - from) * width);
+        }
+        return stored;
+    }
 
     /// <summary>A weight matrix at the precision the device multiplies fastest.</summary>
     public static CoreTensor UploadFloats(IComputeBackend backend, float[] values, TensorShape shape)
@@ -86,7 +114,8 @@ internal static class QuantizedGpuUpload
         backend.UploadHalf(shape, (first, part) => TensorPrimitives.ConvertToHalf(values.AsSpan((int)first, part.Length), part));
 
     /// <summary>Some rows of a matrix, in the order given, as a matrix of its own: a part of a joint product, or its values in another order.</summary>
-    public static unsafe CoreTensor UploadRows(IComputeBackend backend, IWeightLoader weights, string name, int[] rows, int cols)
+    /// <param name="storedRows">How many rows the whole matrix has.</param>
+    public static unsafe CoreTensor UploadRows(IComputeBackend backend, IWeightLoader weights, string name, int storedRows, int[] rows, int cols)
     {
         var shape = TensorShape.D2(rows.Length, cols);
         if (backend.SupportsQuantizedSgemm && cols % 256 == 0
@@ -99,6 +128,7 @@ internal static class QuantizedGpuUpload
             MappedPages.Release((byte*)data + (long)first * row, (long)(rows.Max() + 1 - first) * row);
             return backend.UploadRaw(picked, shape, type);
         }
+        if (HalfRows(backend, weights, name, storedRows, cols) is { } halves) return UploadHalfRows(backend, Array.ConvertAll(rows, row => halves[row]), cols);
         var all = weights.ReadF32(name);
         var values = new float[checked(rows.Length * cols)];
         for (int i = 0; i < rows.Length; i++) all.AsSpan(rows[i] * cols, cols).CopyTo(values.AsSpan(i * cols));
@@ -120,6 +150,8 @@ internal static class QuantizedGpuUpload
             MappedPages.Release((void*)b, bytes);
             return backend.UploadRaw(stacked, shape, type);
         }
+        if (HalfRows(backend, weights, upper, rowsEach, cols) is { } first && HalfRows(backend, weights, lower, rowsEach, cols) is { } second)
+            return UploadHalfRows(backend, [.. first, .. second], cols);
         return UploadFloats(backend, [.. weights.ReadF32(upper), .. weights.ReadF32(lower)], shape);
     }
 

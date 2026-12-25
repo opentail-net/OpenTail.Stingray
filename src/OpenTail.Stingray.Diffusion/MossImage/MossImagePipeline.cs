@@ -20,9 +20,10 @@ public sealed partial class MossImagePipeline : IDiffusionPipeline
 
     private readonly string _transformerPath, _readerPath, _vaePath;
     private readonly IComputeBackend? _device;
+    private readonly IReadOnlyList<LoraFile> _loras;
 
-    private MossImagePipeline(string transformerPath, string readerPath, string vaePath, IComputeBackend? device) =>
-        (_transformerPath, _readerPath, _vaePath, _device) = (transformerPath, readerPath, vaePath, device);
+    private MossImagePipeline(string transformerPath, string readerPath, string vaePath, IComputeBackend? device, IReadOnlyList<LoraFile> loras) =>
+        (_transformerPath, _readerPath, _vaePath, _device, _loras) = (transformerPath, readerPath, vaePath, device, loras);
 
     /// <summary>MOSS-Image by its file name.</summary>
     public static bool IsMossImageFile(string path) => FileName().IsMatch(Path.GetFileName(path));
@@ -35,11 +36,12 @@ public sealed partial class MossImagePipeline : IDiffusionPipeline
 
     /// <param name="readerPath">Qwen3.5 9B.</param>
     /// <param name="vaePath">FLUX.2's decoder.</param>
-    public static MossImagePipeline Load(string transformerPath, string readerPath, string vaePath, IComputeBackend? device = null)
+    /// <param name="loras">Add-ons for the transformer.</param>
+    public static MossImagePipeline Load(string transformerPath, string readerPath, string vaePath, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
     {
         foreach (var path in new[] { transformerPath, readerPath, vaePath })
             if (!File.Exists(path)) throw new FileNotFoundException($"MOSS-Image: file not found: {path}", path);
-        return new MossImagePipeline(transformerPath, readerPath, vaePath, device);
+        return new MossImagePipeline(transformerPath, readerPath, vaePath, device, loras ?? []);
     }
 
     /// <summary>Why a picture size is refused, or null.</summary>
@@ -66,7 +68,7 @@ public sealed partial class MossImagePipeline : IDiffusionPipeline
         float[] latent;
         status?.Invoke("Loading the transformer");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new MossImageModel(weights, _device))
+        using (var model = new MossImageModel(weights, _device, _loras))
         {
             // The prompt's part of the transformer does not change between steps.
             var contexts = Array.ConvertAll(states, model.ProjectText);

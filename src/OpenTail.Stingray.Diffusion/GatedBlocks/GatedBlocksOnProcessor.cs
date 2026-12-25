@@ -5,7 +5,8 @@ using OpenTail.Stingray.Diffusion.QwenImage21;
 namespace OpenTail.Stingray.Diffusion.GatedBlocks;
 
 /// <summary><see cref="IGatedBlocks"/> on the processor. The weights stay as the file stores them.</summary>
-internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockShape shape) : IGatedBlocks
+/// <param name="addOns">Changes to the products, or null.</param>
+internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockShape shape, LowRankPairs? addOns = null) : IGatedBlocks
 {
     // Budget 0: no unpacked or repacked copy of any matrix is kept.
     private readonly QuantizedWeightCache _linear = new(weights, budgetBytes: 0);
@@ -23,8 +24,8 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
             if (modulation(block) is not { } values) continue;
 
             var normed = Normed(x, rows, kinds, values, 0);
-            var joint = shape.Qkv.Length == 1 ? Product(block, shape.Qkv[0], normed, rows, d, 3 * inner) : null;
-            float[] Part(int part) => Picked(joint ?? Product(block, shape.ProductOf(part), normed, rows, d, inner), rows, _parts[part]);
+            var joint = shape.Qkv.Length == 1 ? Product(block, shape.Qkv[0], normed, rows, d, shape.StoredRows(0)) : null;
+            float[] Part(int part) => Picked(joint ?? Product(block, shape.ProductOf(part), normed, rows, d, shape.StoredRows(part)), rows, _parts[part]);
             var (q, k, v) = (Part(GatedBlockShape.Queries), Part(GatedBlockShape.Keys), Part(GatedBlockShape.Values));
             DiffusionOps.RmsNorm(q, shape.HeadNorm(weights, block, shape.NormQ), shape.HeadDim, shape.Eps);
             DiffusionOps.RmsNorm(k, shape.HeadNorm(weights, block, shape.NormK), shape.HeadDim, shape.Eps);
@@ -62,6 +63,7 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
     private void AddWeighted(float[] x, float[] change, IReadOnlyList<BlockRows> kinds, float[][] values, int weight)
     {
         int d = shape.Hidden;
+        if (shape.NormedResults) RowKernels.RmsNormRows(change, change, change.Length / d, d, _ones, shape.Eps);
         for (int i = 0; i < kinds.Count; i++)
             DiffusionOps.ApplyGatedResidualRows(x.AsSpan(kinds[i].Start * d, kinds[i].Count * d), change.AsSpan(kinds[i].Start * d, kinds[i].Count * d), kinds[i].Count, d, values[i].AsSpan(weight, d));
     }
@@ -80,8 +82,13 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
     }
 
     // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
-    private float[] Product(int block, string layer, float[] x, int rows, int inDim, int outDim) =>
-        _linear.Linear(shape.Name(block, layer) + ".weight", x, shape.Bias ? weights.ReadF32(shape.Name(block, layer) + ".bias") : default, rows, inDim, outDim, allowQ8: false);
+    private float[] Product(int block, string layer, float[] x, int rows, int inDim, int outDim)
+    {
+        string name = shape.Name(block, layer);
+        var product = _linear.Linear(name + ".weight", x, shape.Bias ? weights.ReadF32(name + ".bias") : default, rows, inDim, outDim, allowQ8: false);
+        addOns?.AddTo(product, name, x, rows);
+        return product;
+    }
 
     public void Dispose() => _linear.Dispose();
 }

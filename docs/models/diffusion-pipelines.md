@@ -133,6 +133,7 @@ No separate graphics card has been measured.
 | **FLUX.2 Klein 4B** | 4 | 38.0 s | 97.1 s |
 | **Mage-Flow Turbo**, a quick preview (2026-12-25) | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s |
 | **Mage-Flow Edit Turbo**, one edit (2026-12-25) | 4 | 33.3 s | 74.0 s |
+| **MiniMax-H3-Image**, for compatibility (2026-12-25) | 6 | 51.9 to 52.7 s | 126.7 s |
 | **Z-Image-Turbo** | 4 | 40.2 s | 96.8 s |
 | **SD 1.5** | 20 | 55.9 s | 136.3 s |
 | **Realistic Vision 5.1** (SD 1.5) | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s |

@@ -34,31 +34,71 @@ internal enum BlockGate
 /// <param name="GateUp">The product that gives both halves of the gated MLP, or the two that give them one by one.</param>
 /// <param name="QkvByHead">Whether the joint product holds queries, keys and values head by head, rather than all queries first.</param>
 /// <param name="Bias">Whether every product has a bias.</param>
+/// <param name="NormedResults">Whether what the attention and the MLP give is normalised too. The weights of those normalisations belong into the weights of <see cref="Modulation"/>.</param>
 internal sealed record GatedBlockShape(string Prefix, int Count, int Hidden, int Heads, int HeadDim, int MlpHidden, int RotaryPairs, float Eps,
-    string[] Qkv, string Out, string[] GateUp, string Down, string? NormQ, string? NormK, bool QkvByHead, bool Bias, BlockGate Gate = BlockGate.Silu)
+    string[] Qkv, string Out, string[] GateUp, string Down, string? NormQ, string? NormK, bool QkvByHead, bool Bias, BlockGate Gate = BlockGate.Silu, bool NormedResults = false)
 {
     public const int Queries = 0, Keys = 1, Values = 2;
 
     public int Inner => Heads * HeadDim;
+
+    /// <summary>How many keys and values there are. Fewer than <see cref="Heads"/> means that each serves the same number of neighbouring heads.</summary>
+    public int KeyHeads { get; init; } = Heads;
 
     public string Name(int block, string layer) => $"{Prefix}.{block}.{layer}";
 
     /// <summary>The product that holds the queries, the keys or the values.</summary>
     public string ProductOf(int part) => Qkv.Length == 1 ? Qkv[0] : Qkv[part];
 
+    /// <summary>How many rows that product has.</summary>
+    public int StoredRows(int part) => (Qkv.Length == 1 ? Heads + 2 * KeyHeads : part == Queries ? Heads : KeyHeads) * HeadDim;
+
+    /// <summary>Every product of every block, with the size of its matrix.</summary>
+    public IEnumerable<LoraLayer> Layers()
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            int block = i;
+            LoraLayer Layer(string name, int rows, int columns) => new(Name(block, name), Name(block, name), rows, columns);
+            for (int part = 0; part < Qkv.Length; part++) yield return Layer(Qkv[part], StoredRows(part), Hidden);
+            yield return Layer(Out, Hidden, Inner);
+            foreach (string name in GateUp) yield return Layer(name, 2 * MlpHidden / GateUp.Length, Hidden);
+            yield return Layer(Down, Hidden, MlpHidden);
+        }
+    }
+
     /// <summary>
     /// Which rows of that product are the queries, the keys or the values. Queries and keys come in an order that puts each rotated pair side by side, which is how
-    /// the rotation here reads them. Both are reordered alike, so their products stay the same.
+    /// the rotation here reads them. Both are reordered alike, so their products stay the same. Shared keys and values are repeated for each of their heads.
     /// </summary>
-    public int[] RowsOf(int part)
+    public int[] RowsOf(int part) =>
+        Qkv.Length > 1 ? Order(part, 0, 1)
+        : QkvByHead ? Order(part, part, 3)
+        : Order(part, part == Queries ? 0 : Heads + (part - Keys) * KeyHeads, 1);
+
+    /// <param name="first">The place of the part's first head, and <paramref name="step"/> how many heads further the next one is.</param>
+    private int[] Order(int part, int first, int step)
     {
         var order = new int[Inner];
+        int sharing = part == Queries ? 1 : Heads / KeyHeads;
         for (int head = 0; head < Heads; head++)
-        {
-            int start = Qkv.Length > 1 ? head * HeadDim : QkvByHead ? (3 * head + part) * HeadDim : (part * Heads + head) * HeadDim;
-            for (int i = 0; i < HeadDim; i++) order[head * HeadDim + i] = start + (part == Values ? i : InPairs(i));
-        }
+            for (int i = 0; i < HeadDim; i++) order[head * HeadDim + i] = (first + head / sharing * step) * HeadDim + (part == Values ? i : InPairs(i));
         return order;
+    }
+
+    /// <summary>Keys or values [rows, KeyHeads * HeadDim] that another model has worked out, as the blocks here order them, with empty rows after them.</summary>
+    public float[] Arranged(float[] kept, int part, int rows, int emptyRows)
+    {
+        var order = Order(part, 0, 1);
+        int width = KeyHeads * HeadDim;
+        var arranged = new float[(rows + emptyRows) * Inner];
+        DiffusionParallel.For(0, rows, row =>
+        {
+            var from = kept.AsSpan(row * width, width);
+            var to = arranged.AsSpan(row * Inner, Inner);
+            for (int i = 0; i < order.Length; i++) to[i] = from[order[i]];
+        });
+        return arranged;
     }
 
     private int InPairs(int i) => i >= 2 * RotaryPairs ? i : i / 2 + (i % 2) * RotaryPairs;

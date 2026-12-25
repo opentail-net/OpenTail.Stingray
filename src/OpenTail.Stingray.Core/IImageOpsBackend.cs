@@ -158,6 +158,18 @@ public interface IImageOpsBackend : IComputeBackend
     /// column) places of an output channel; of <paramref name="frames"/> frames only the last one counts.</summary>
     void AddUpsampledShortcut(Tensor picture, Tensor x, int inCh, int outCh, int frames, int h, int w) => throw new NotSupportedException();
 
+    /// <summary>Whether <see cref="SnakeInPlace"/> and <see cref="Widen"/> are there: with them ACE-Music's sound converter runs on this device.</summary>
+    bool HasSnake => false;
+
+    /// <summary>x += sin(alpha x)² * inverseBeta over a picture x [c, h, w], with one <paramref name="alpha"/> and one <paramref name="inverseBeta"/> for each of the w columns.</summary>
+    void SnakeInPlace(Tensor x, Tensor alpha, Tensor inverseBeta, int c, int h, int w) => throw new NotSupportedException();
+
+    /// <summary>
+    /// A picture x [c * down * across, h, w] as one of [c, h * down, w * across]: a place becomes down x across places, whose values are neighbouring channels,
+    /// row by row. Each of them also gets the value of <paramref name="shortcut"/> [c, h, w] there.
+    /// </summary>
+    void Widen(Tensor output, Tensor x, Tensor shortcut, int c, int h, int w, int down, int across) => throw new NotSupportedException();
+
     // ── Batch recording ──────────────────────────────────────────────────────
     // BeginBatch/EndBatch enable dispatching the entire forward pass as a single
     // GPU command buffer submission, eliminating per-dispatch queue-submit overhead.

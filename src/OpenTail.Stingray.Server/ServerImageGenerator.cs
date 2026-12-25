@@ -5,6 +5,7 @@ using OpenTail.Stingray.Diffusion.Flux2;
 using OpenTail.Stingray.Diffusion.Flux3Klein;
 using OpenTail.Stingray.Diffusion.Krea2;
 using OpenTail.Stingray.Diffusion.MageFlow;
+using OpenTail.Stingray.Diffusion.MiniMaxH3Image;
 using OpenTail.Stingray.Diffusion.QwenImage21;
 using OpenTail.Stingray.Diffusion.SD3;
 using OpenTail.Stingray.Diffusion.SDXL;
@@ -38,11 +39,13 @@ namespace OpenTail.Stingray.Server;
 /// <item><b>Qwen-Image 2.1</b> (GGUF): as those, with a Qwen3-VL 8B; it also edits pictures when the reader's <c>mmproj*.gguf</c> lies beside it.
 /// Turbo always takes its 8 steps.</item>
 /// <item><b>Mage-Flow Edit Turbo</b>: as Mage-Flow Turbo, with the reader's <c>mmproj*.gguf</c>. It only changes pictures.</item>
+/// <item><b>MiniMax-H3-Image</b> (GGUF): as Krea-2, and P-H3's connector in <c>p-h3-text-connector/</c> beside it; it also edits pictures when the reader's
+/// <c>mmproj*.gguf</c> lies beside it. 6 steps, no guidance.</item>
 /// </list>
 /// </summary>
 public sealed class ServerImageGenerator : IDisposable
 {
-    private enum Family { None, Sdxl, ZImage, Flux1, Flux2Klein, Sd3, Krea2, Flux3Klein, MageFlow, MageFlowEdit, QwenImage21 }
+    private enum Family { None, Sdxl, ZImage, Flux1, Flux2Klein, Sd3, Krea2, Flux3Klein, MageFlow, MageFlowEdit, QwenImage21, H3Image }
 
     /// <summary>
     /// The most loop iterations the diffusion code runs at once while an image is made: <c>STINGRAY_IMAGE_THREADS</c>, default 2
@@ -115,7 +118,8 @@ public sealed class ServerImageGenerator : IDisposable
 
     /// <summary>The checkpoint's family name, or null when none is configured or it is not recognised.</summary>
     public string? FamilyName => FamilyOf(_modelPath) switch { Family.Sdxl => "SDXL", Family.ZImage => "Z-Image Turbo", Family.Flux1 => "FLUX.1", Family.Flux2Klein => Flux2Pipeline.IsKlein9B(_modelPath!) ? "FLUX.2 Klein 9B" : "FLUX.2 Klein 4B", Family.Sd3 => "Stable Diffusion 3.5",
-        Family.Krea2 => "Krea-2", Family.Flux3Klein => "FLUX.3 Klein", Family.MageFlow => "Mage-Flow Turbo", Family.MageFlowEdit => "Mage-Flow Edit Turbo", Family.QwenImage21 => "Qwen-Image 2.1", _ => null };
+        Family.Krea2 => "Krea-2", Family.Flux3Klein => "FLUX.3 Klein", Family.MageFlow => "Mage-Flow Turbo", Family.MageFlowEdit => "Mage-Flow Edit Turbo", Family.QwenImage21 => "Qwen-Image 2.1",
+        Family.H3Image => "MiniMax-H3-Image", _ => null };
 
     /// <summary>Null when the configured checkpoint, and every file it needs beside it, are present; otherwise why not.</summary>
     public string? Unsupported()
@@ -125,8 +129,8 @@ public sealed class ServerImageGenerator : IDisposable
         if (!File.Exists(_modelPath)) return $"The image model '{_modelPath}' does not exist.";
         var family = FamilyOf(_modelPath);
         if (family == Family.None)
-            return "The server's image route runs SDXL-family, Stable Diffusion 3.5, Z-Image Turbo, FLUX.1, FLUX.2 Klein (4B and 9B), FLUX.3 Klein, Krea-2, Qwen-Image 2.1 and "
-                   + "Mage-Flow (Turbo and Edit Turbo) checkpoints (FLUX.2 dev, the first Qwen-Image and video models run with `stingray image`).";
+            return "The server's image route runs SDXL-family, Stable Diffusion 3.5, Z-Image Turbo, FLUX.1, FLUX.2 Klein (4B and 9B), FLUX.3 Klein, Krea-2, Qwen-Image 2.1, "
+                   + "MiniMax-H3-Image and Mage-Flow (Turbo and Edit Turbo) checkpoints (FLUX.2 dev, the first Qwen-Image and video models run with `stingray image`).";
         var missing = Components(family, _modelPath).Where(c => c.Path is null).Select(c => c.Needed).ToList();
         return missing.Count == 0 ? null
             : $"The {FamilyName} checkpoint needs these files in its folder{(family >= Family.Krea2 ? " or in one beside it" : "")}: {string.Join(", ", missing)}.";
@@ -207,7 +211,7 @@ public sealed class ServerImageGenerator : IDisposable
                                 GenerateSd3(pipeline, prompt, negativePrompt, width, height, steps > 0 ? steps : distilled ? 4 : 20,
                                     guidance >= 0f ? guidance : distilled ? 1f : 4.5f, imageSeed, file, progress);
                                 break;
-                            case Family.Krea2 or Family.Flux3Klein or Family.MageFlow or Family.QwenImage21:
+                            case Family.Krea2 or Family.Flux3Klein or Family.MageFlow or Family.QwenImage21 or Family.H3Image:
                                 GenerateOwnDefaults(pipeline, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress);
                                 break;
                             default:
@@ -248,6 +252,7 @@ public sealed class ServerImageGenerator : IDisposable
                 Family.MageFlow => MageFlowPipeline.Load(model, p[0], p[1], device),
                 Family.MageFlowEdit => MageFlowPipeline.Load(model, p[0], p[1], device, p[2]),
                 Family.QwenImage21 => QwenImage21Pipeline.Load(model, p[0], p[1], device, p[2].Length > 0 ? p[2] : null),
+                Family.H3Image => H3ImagePipeline.Load(model, p[0], p[2], p[1], device, p[3].Length > 0 ? p[3] : null),
                 _ => ImagePipeline.Load(model, p[0], p[1], p[2], p[3], p[4], device),
             };
             _device = device;
@@ -271,7 +276,7 @@ public sealed class ServerImageGenerator : IDisposable
 
     /// <summary>
     /// One picture made from an input image (features plan 6.1, <c>POST /v1/images/edits</c>). SDXL-family checkpoints encode the image,
-    /// noise it to <paramref name="strength"/> of the schedule, and denoise it under the prompt. FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit Turbo draw a new picture with
+    /// noise it to <paramref name="strength"/> of the schedule, and denoise it under the prompt. FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image and Mage-Flow Edit Turbo draw a new picture with
     /// the image beside it, so the prompt is an instruction and <paramref name="strength"/> has no effect. <paramref name="rgb"/> is the image's pixels,
     /// row-major, three bytes per pixel, and must be <paramref name="width"/> x <paramref name="height"/>. So must <paramref name="others"/>, further pictures
     /// the instruction speaks of ("picture 2"), which an SDXL checkpoint has no use for.
@@ -281,13 +286,13 @@ public sealed class ServerImageGenerator : IDisposable
     {
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
         var family = FamilyOf(_modelPath!);
-        if (family is not (Family.Sdxl or Family.Flux2Klein or Family.QwenImage21 or Family.MageFlowEdit))
-            throw new NotSupportedException("Image editing runs on SDXL-family, FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit Turbo checkpoints; the other families are not wired for it yet.");
+        if (family is not (Family.Sdxl or Family.Flux2Klein or Family.QwenImage21 or Family.MageFlowEdit or Family.H3Image))
+            throw new NotSupportedException("Image editing runs on SDXL-family, FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image and Mage-Flow Edit Turbo checkpoints; the other families are not wired for it yet.");
         var parts = Components(family, _modelPath!).Select(c => c.Path!).ToArray();
-        if (family == Family.QwenImage21 && parts[2].Length == 0)
-            throw new NotSupportedException("To change a picture, Qwen-Image 2.1 needs the mmproj*.gguf of its prompt reader, beside the reader.");
+        if (family is Family.QwenImage21 or Family.H3Image && parts[^1].Length == 0)
+            throw new NotSupportedException($"To change a picture, {FamilyName} needs the mmproj*.gguf of its prompt reader, beside the reader.");
         if (family == Family.Sdxl && others is { Count: > 0 })
-            throw new NotSupportedException("An SDXL checkpoint redraws one picture. Several work with FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit Turbo.");
+            throw new NotSupportedException("An SDXL checkpoint redraws one picture. Several work with FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image and Mage-Flow Edit Turbo.");
         byte[][] given = [rgb, .. others ?? []];
         if (given.Any(picture => picture.Length != checked(width * height * 3)))
             throw new ArgumentException($"The image bytes do not match {width}x{height} RGB.");
@@ -312,7 +317,7 @@ public sealed class ServerImageGenerator : IDisposable
                     using var degree = DiffusionParallel.CapFor(ImageThreads);
                     if (family == Family.Flux2Klein)
                         GenerateFlux2Klein(pipeline, prompt, width, height, steps > 0 ? steps : 4, seed, file, progress, pictures);
-                    else if (family is Family.QwenImage21 or Family.MageFlowEdit)
+                    else if (family is Family.QwenImage21 or Family.MageFlowEdit or Family.H3Image)
                         GenerateOwnDefaults(pipeline, prompt, null, width, height, steps, guidance, seed, file, progress, pictures);
                     else
                         GenerateSdxl(pipeline, _modelPath!, prompt, null, width, height, steps, guidance, seed, file, progress, pictures[0], strength);
@@ -385,6 +390,7 @@ public sealed class ServerImageGenerator : IDisposable
             case Krea2Pipeline krea: krea.Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt); break;
             case Flux3KleinPipeline flux: flux.Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt); break;
             case MageFlowPipeline mage: mage.Generate(prompt, width, height, seed, file, progress, steps: steps, pictures: pictures); break;
+            case H3ImagePipeline h3: h3.Generate(prompt, width, height, seed, file, progress, steps: steps, pictures: pictures); break;
             default:
                 ((QwenImage21Pipeline)pipeline).Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt,
                     pictures: pictures);
@@ -401,6 +407,7 @@ public sealed class ServerImageGenerator : IDisposable
         if (Flux3KleinPipeline.IsFlux3File(path)) return Family.Flux3Klein;
         if (Krea2Pipeline.IsKrea2File(path)) return Family.Krea2;
         if (MageFlowPipeline.IsMageFlowFile(path)) return MageFlowPipeline.IsEditFile(path) ? Family.MageFlowEdit : Family.MageFlow;
+        if (H3ImagePipeline.IsH3ImageFile(path)) return Family.H3Image;
         if (n.Contains("flux") && !n.Contains("flux2") && !n.Contains("flux.2") && !n.Contains("flux-2")) return Family.Flux1;
         // The undistilled "base" ones need guidance passes the pipeline does not run.
         if (n.Contains("klein") && !n.Contains("base")) return Family.Flux2Klein;
@@ -452,6 +459,7 @@ public sealed class ServerImageGenerator : IDisposable
             Family.MageFlow => [.. MageFlowPipeline.Parts(modelPath)],
             Family.MageFlowEdit => WithEye(MageFlowPipeline.Parts(modelPath), missing: null),
             Family.QwenImage21 => WithEye(QwenImage21Pipeline.Parts(modelPath), missing: ""),
+            Family.H3Image => WithEye(H3ImagePipeline.AllParts(modelPath), missing: ""),
             Family.Sd3 =>
             [
                 ("text_encoder/model.safetensors (CLIP-L)", Sd3Part("text_encoder", "model.fp16.safetensors", "model.safetensors")),

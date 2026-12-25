@@ -91,6 +91,18 @@ public static class Flux2Vae
         return decoder.Decode(latent, latH, latW, scaleOverride: 1f, shiftOverride: 0f);
     }
 
+    /// <summary>Given pictures as patch tokens [height / 16 * width / 16, 128] in row order, the way <see cref="DecodeTokens"/> takes them.</summary>
+    /// <param name="vae">The VAE's tensors. Not disposed here.</param>
+    /// <param name="pictures">Red, green, blue in 0..1 [3, height, width].</param>
+    /// <param name="device">Where the encoder runs, or null for the processor.</param>
+    public static float[][] EncodeTokens(IWeightLoader vae, IReadOnlyList<float[]> pictures, int height, int width, IComputeBackend? device)
+    {
+        float[] mean = vae.ReadF32("bn.running_mean"), variance = vae.ReadF32("bn.running_var");
+        using var encoder = new VaeEncoder(vae, device);
+        return [.. pictures.Select(rgb => ShuffleAndNormalize(
+            encoder.Encode(rgb, height, width, latentChannels: mean.Length / 4, scaleOverride: 1f), height / 8, width / 8, mean, variance))];
+    }
+
     /// <summary>
     /// The way back, for a reference picture (<c>AutoEncoder.encode</c>): 2x2 pixels of the encoder's [32, h, w] mean become 128
     /// channels, normalized with the same running statistics, as tokens [h/2 * w/2, 128] in row order.

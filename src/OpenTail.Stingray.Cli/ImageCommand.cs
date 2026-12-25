@@ -52,7 +52,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
-        if (string.IsNullOrWhiteSpace(s.Prompt))
+        if (string.IsNullOrWhiteSpace(s.Prompt) && !IsSeedVr2(modelPath))
         {
             AnsiConsole.ErrorLine("[red]Error:[/] Prompt required. Use [yellow]-p \"your prompt\"[/]");
             return 1;
@@ -74,7 +74,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -90,6 +90,15 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return Fail(unusable);
         }
 
+        int result = DrawWith(s, modelPath, deviceIndex, deviceNone);
+        return result == 0 && s.SeedVr2Path is { } enlarger ? EnlargeDrawn(s, enlarger, deviceIndex, deviceNone) : result;
+    }
+
+    /// <summary>Picks the family by the model file's name and draws.</summary>
+    private static int DrawWith(Settings s, string modelPath, int deviceIndex, bool deviceNone)
+    {
+        if (IsSeedVr2(modelPath))
+            return RunSeedVr2(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux3(modelPath))
             return RunFlux3(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux2(modelPath))
@@ -102,6 +111,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return RunH3Image(s, modelPath, deviceIndex, deviceNone);
         if (IsMossImage(modelPath))
             return RunMossImage(s, modelPath, deviceIndex, deviceNone);
+        if (IsIdeogram(modelPath))
+            return RunIdeogram(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage21(modelPath))
             return RunQwenImage21(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage(modelPath))
@@ -126,11 +137,13 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file, in the same order, starts from <c>--init-image</c>.</summary>
     internal static bool ReadsInitImage(string modelPath)
     {
+        if (IsSeedVr2(modelPath)) return true;
         if (IsFlux3(modelPath)) return false;
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
         if (IsMageFlow(modelPath)) return Diffusion.MageFlow.MageFlowPipeline.IsEditFile(modelPath);
         if (IsH3Image(modelPath)) return true;
         if (IsMossImage(modelPath)) return false;
+        if (IsIdeogram(modelPath)) return true;
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
@@ -140,10 +153,10 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
-    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsSeedVr2(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes several <c>--init-image</c> pictures in one edit.</summary>
-    internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsH3Image(modelPath) || IsQwenImage21(modelPath));
+    internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsH3Image(modelPath) || IsIdeogram(modelPath) || IsQwenImage21(modelPath));
 
     private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
 
@@ -157,10 +170,12 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     internal static string? UnusableOptions(Settings s, string modelPath)
     {
         string name = Path.GetFileName(modelPath);
-        if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit take several pictures; {name} starts from one --init-image.";
+        if (s.Enlarge is not null && !IsSeedVr2(modelPath) && s.SeedVr2Path is null) return $"--enlarge works with SeedVR2, as the model or as the --upscaler, not with {name} alone.";
+        if (UnusableEnlarger(s, modelPath) is { } reason) return reason;
+        if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image take several pictures; {name} starts from one --init-image.";
         if (s.Loras is [_, ..])
         {
-            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
+            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
             if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
         }
         if (!string.IsNullOrWhiteSpace(s.MaskImagePath))

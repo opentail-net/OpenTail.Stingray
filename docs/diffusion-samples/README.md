@@ -27,7 +27,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
 on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
 
-FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5 and the full (not Turbo) Qwen-Image 2.1
+FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5, the full (not Turbo) Qwen-Image 2.1 and [MiniMax-H3-Image](#minimax-h3-image-for-compatibility) (2026-12-25)
 work and stay supported, but are not on the list. FLUX.1-dev runs too, but the owner decided against it (2026-12-24).
 
 ## A face, hands, writing and a place for everything
@@ -183,6 +183,16 @@ So: use it to look for an idea, a mood or a composition. When the number of thin
 | FLUX.2 Klein 4B | two bottles | three apples | one cat |
 | Mage-Flow Turbo | two bottles | three apples | one cat |
 
+## MiniMax-H3-Image, for compatibility
+
+The owner admitted it on 2026-12-25 for those who want this model, without a place on the list. At 1024x1024, seed 42, the first try, 160 s each:
+
+| The fisherman | Six friends around a dinner table |
+|---|---|
+| ![Fisherman by MiniMax-H3-Image](compare/fisherman-minimax-h3-image.jpg) | ![Friends by MiniMax-H3-Image](compare/friends-minimax-h3-image.jpg) |
+
+The sign, the light and the large faces are good; the fisherman's small face is blotched. It drew four of the six friends, and an odd thing on a fork. It also changes pictures as the words ask, all seven of seven, in 132 to 136 s; Mage-Flow Edit Turbo needs 33.3 s. More in [its notes](../models/minimax-h3-image.md).
+
 ## One easy subject
 
 "a red apple on a wooden table, soft window light", seed 42, 512x512. The same seed does not give the same scene in the two programs.
@@ -209,6 +219,8 @@ the disk and takes longer.
 | FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
 | Mage-Flow Turbo, half precision (2026-12-25) | 4 | **15.2 and 19.0 s** | 43 to 55% | 34.3 to 41.1 s | 8.3 GB | 8.3 GB |
 | The same at **1024x1024** (2026-12-24, files downloading beside it) | 4 | 48.2 and 48.8 s | 80% | not timed | 9.2 GB | - |
+| MiniMax-H3-Image Q4_K_M (2026-12-25) | 6 | **51.9 to 52.7 s** (5 prompts) | 84 to 85% | 126.7 s | 12.9 GB | 12.4 GB |
+| The same at **1024x1024** (2026-12-25) | 6 | 160.1 and 160.2 s (2 prompts) | 95% | not timed | 13.1 GB | - |
 | Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 96.8 s (2026-12-25) | 6.4 GB | 6.9 GB |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
@@ -274,6 +286,7 @@ Memory in this table is the peak in use, with the model file that is read straig
 | Qwen-Image 2.1 Turbo Q4_K_M, 8 steps | 118.1 to 118.6 s | 285.7 s | 12.3 GB / 9.0 GB |
 | Qwen-Image 2.1 Turbo Q5_K_M, 8 steps | 118.7 s | not timed | 14.6 GB |
 | Mage-Flow Edit Turbo, 4 steps (2026-12-25, one run each, PC in light use) | **33.3 s** | 74.0 s | 8.7 GB / 9.0 GB |
+| MiniMax-H3-Image Q4_K_M, 6 steps (2026-12-25) | 132.1 to 135.7 s (7 edits) | not timed | 13.7 GB |
 | FLUX.2 Klein 4B, 4 steps | 63.5 to 67.3 s | 176.8 s (2026-12-23) | 10.5 GB / - |
 
 **What Mage-Flow Edit Turbo is good and bad at** (seed 42, judged by eye, [all tries](../2-coverage/2026-12-24-comfyui-models-plan.md)):
