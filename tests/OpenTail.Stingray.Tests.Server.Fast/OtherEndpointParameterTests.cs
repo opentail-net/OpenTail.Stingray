@@ -298,6 +298,23 @@ public sealed class OtherEndpointParameterTests
         Assert.Equal(HttpStatusCode.BadRequest, maskedResponse.StatusCode);
         Assert.Contains("mask", await maskedResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
+        // Every picture sent is read, under both names clients use; none is dropped without a word.
+        using var png = new MemoryStream();
+        OpenTail.Stingray.Diffusion.PngWriter.Write(png, new float[3 * 256 * 256], 256, 256);
+        byte[] good = png.ToArray();
+        using var secondIsJunk = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" } };
+        secondIsJunk.Add(new ByteArrayContent(good), "image[]", "1.png");
+        secondIsJunk.Add(new ByteArrayContent("not an image"u8.ToArray()), "image[]", "2.png");
+        var junkResponse = await client.PostAsync("/v1/images/edits", secondIsJunk);
+        Assert.Equal(HttpStatusCode.BadRequest, junkResponse.StatusCode);
+        Assert.Contains("could not be read", await junkResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        using var tooMany = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" } };
+        for (int i = 0; i < 5; i++) tooMany.Add(new ByteArrayContent(good), i == 0 ? "image" : "image[]", $"{i}.png");
+        var tooManyResponse = await client.PostAsync("/v1/images/edits", tooMany);
+        Assert.Equal(HttpStatusCode.BadRequest, tooManyResponse.StatusCode);
+        Assert.Contains("At most 4", await tooManyResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
         using var noPrompt = new MultipartFormDataContent { { new StringContent("x"), "size" } };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/v1/images/edits", noPrompt)).StatusCode);
         using var notMultipart = new StringContent("{}", Encoding.UTF8, "application/json");

@@ -16,6 +16,9 @@ public static class OpenAiImageEndpoints
         "This server has no image model. Set STINGRAY_IMAGE_MODEL to a checkpoint and start it again, or draw pictures with the command line: `stingray image` " +
         "(see docs/WHAT-YOU-CAN-DO.md).";
 
+    /// <summary>How many pictures one edit may be given. Each adds to the memory and the time; tried with two.</summary>
+    internal const int MaxEditPictures = 4;
+
     public sealed class ImageGenerationRequest
     {
         [JsonPropertyName("prompt")]
@@ -189,10 +192,16 @@ public static class OpenAiImageEndpoints
             }
 
             // Image editing (features plan 6.1): see ServerImageGenerator.EditAsync for what each family does with it.
-            var image = form.Files.GetFile("image");
-            if (image is null || image.Length == 0)
+            // OpenAI's clients send several pictures as image[]; the first is "picture 1" and decides the size.
+            var images = form.Files.Where(file => file.Name is "image" or "image[]").ToList();
+            if (images.Count == 0 || images.Any(file => file.Length == 0))
             {
                 await WriteErrorAsync(ctx, 400, "'image' (a PNG or JPEG file) is required");
+                return;
+            }
+            if (images.Count > MaxEditPictures)
+            {
+                await WriteErrorAsync(ctx, 400, $"At most {MaxEditPictures} pictures can go into one edit.");
                 return;
             }
             if (form.Files.GetFile("mask") is not null)
@@ -229,13 +238,14 @@ public static class OpenAiImageEndpoints
                 return;
             }
 
-            byte[] rgb;
-            int width;
-            int height;
+            var read = new List<(byte[] Rgb, int Width, int Height)>();
             try
             {
-                using var stream = image.OpenReadStream();
-                rgb = OpenTail.Stingray.Vision.ImageIO.LoadRgb(stream, out width, out height);
+                foreach (var file in images)
+                {
+                    using var stream = file.OpenReadStream();
+                    read.Add((OpenTail.Stingray.Vision.ImageIO.LoadRgb(stream, out int w, out int h), w, h));
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -243,11 +253,13 @@ public static class OpenAiImageEndpoints
                 return;
             }
             // The model draws in blocks of 64 pixels: a picture of another size is scaled and trimmed to the nearest one.
-            if (!OpenTail.Stingray.Vision.EditPicture.TryFit(rgb, width, height, out rgb, out width, out height, out string? sizeError))
+            if (!OpenTail.Stingray.Vision.EditPicture.TryFit(read[0].Rgb, read[0].Width, read[0].Height, out byte[] rgb, out int width, out int height, out string? sizeError))
             {
                 await WriteErrorAsync(ctx, 400, sizeError!);
                 return;
             }
+            // The others are brought to the same size, trimmed at the edges where their shape differs.
+            byte[][] others = [.. read.Skip(1).Select(picture => OpenTail.Stingray.Vision.EditPicture.Cover(picture.Rgb, picture.Width, picture.Height, width, height))];
 
             var generator = ctx.RequestServices.GetService<ServerImageGenerator>();
             if (generator is null || !generator.Configured)
@@ -265,7 +277,7 @@ public static class OpenAiImageEndpoints
             try
             {
                 picture = await generator.EditAsync(form["prompt"].ToString(), rgb, width, height, strength, seed,
-                    steps: -1, guidance: -1f, ctx.RequestAborted);
+                    steps: -1, guidance: -1f, ctx.RequestAborted, others);
             }
             catch (NotSupportedException ex)
             {

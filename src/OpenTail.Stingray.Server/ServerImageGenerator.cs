@@ -273,10 +273,11 @@ public sealed class ServerImageGenerator : IDisposable
     /// One picture made from an input image (features plan 6.1, <c>POST /v1/images/edits</c>). SDXL-family checkpoints encode the image,
     /// noise it to <paramref name="strength"/> of the schedule, and denoise it under the prompt. FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit Turbo draw a new picture with
     /// the image beside it, so the prompt is an instruction and <paramref name="strength"/> has no effect. <paramref name="rgb"/> is the image's pixels,
-    /// row-major, three bytes per pixel, and must be <paramref name="width"/> x <paramref name="height"/>.
+    /// row-major, three bytes per pixel, and must be <paramref name="width"/> x <paramref name="height"/>. So must <paramref name="others"/>, further pictures
+    /// the instruction speaks of ("picture 2"), which an SDXL checkpoint has no use for.
     /// </summary>
     public async Task<byte[]> EditAsync(string prompt, byte[] rgb, int width, int height, float strength, int seed, int steps,
-        float guidance, CancellationToken ct)
+        float guidance, CancellationToken ct, IReadOnlyList<byte[]>? others = null)
     {
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
         var family = FamilyOf(_modelPath!);
@@ -285,9 +286,12 @@ public sealed class ServerImageGenerator : IDisposable
         var parts = Components(family, _modelPath!).Select(c => c.Path!).ToArray();
         if (family == Family.QwenImage21 && parts[2].Length == 0)
             throw new NotSupportedException("To change a picture, Qwen-Image 2.1 needs the mmproj*.gguf of its prompt reader, beside the reader.");
-        if (rgb.Length != checked(width * height * 3))
+        if (family == Family.Sdxl && others is { Count: > 0 })
+            throw new NotSupportedException("An SDXL checkpoint redraws one picture. Several work with FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit Turbo.");
+        byte[][] given = [rgb, .. others ?? []];
+        if (given.Any(picture => picture.Length != checked(width * height * 3)))
             throw new ArgumentException($"The image bytes do not match {width}x{height} RGB.");
-        float[] planar = ToPlanarRgb(rgb, width, height);
+        float[][] pictures = [.. given.Select(picture => ToPlanarRgb(picture, width, height))];
 
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
@@ -307,11 +311,11 @@ public sealed class ServerImageGenerator : IDisposable
                     // Same cap as for a new image, so an edit leaves cores for chat too (plan 7.7).
                     using var degree = DiffusionParallel.CapFor(ImageThreads);
                     if (family == Family.Flux2Klein)
-                        GenerateFlux2Klein(pipeline, prompt, width, height, steps > 0 ? steps : 4, seed, file, progress, planar);
+                        GenerateFlux2Klein(pipeline, prompt, width, height, steps > 0 ? steps : 4, seed, file, progress, pictures);
                     else if (family is Family.QwenImage21 or Family.MageFlowEdit)
-                        GenerateOwnDefaults(pipeline, prompt, null, width, height, steps, guidance, seed, file, progress, planar);
+                        GenerateOwnDefaults(pipeline, prompt, null, width, height, steps, guidance, seed, file, progress, pictures);
                     else
-                        GenerateSdxl(pipeline, _modelPath!, prompt, null, width, height, steps, guidance, seed, file, progress, planar, strength);
+                        GenerateSdxl(pipeline, _modelPath!, prompt, null, width, height, steps, guidance, seed, file, progress, pictures[0], strength);
                 }, ct);
                 return await File.ReadAllBytesAsync(file, ct);
             }
@@ -364,26 +368,26 @@ public sealed class ServerImageGenerator : IDisposable
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateFlux2Klein(IDisposable pipeline, string prompt, int width, int height, int steps, int seed, string file, Action<int, int> progress,
-        float[]? picture = null) =>
+        float[][]? pictures = null) =>
         ((Flux2Pipeline)pipeline).Generate(new Flux2GenerationRequest
         {
             Prompt = prompt, Width = width, Height = height, Steps = steps, Guidance = 1f, Seed = seed, OutputPath = file, Progress = progress,
-            ReferenceImagesRgb = picture is null ? null : [picture],
+            ReferenceImagesRgb = pictures,
         });
 
     /// <summary>The pipelines that know their own steps and guidance: a value below zero leaves the choice to them, and one they have no use for is ignored.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateOwnDefaults(IDisposable pipeline, string prompt, string? negativePrompt, int width, int height, int steps, float guidance, int seed, string file,
-        Action<int, int> progress, float[]? picture = null)
+        Action<int, int> progress, float[][]? pictures = null)
     {
         switch (pipeline)
         {
             case Krea2Pipeline krea: krea.Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt); break;
             case Flux3KleinPipeline flux: flux.Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt); break;
-            case MageFlowPipeline mage: mage.Generate(prompt, width, height, seed, file, progress, steps: steps, pictures: picture is null ? null : [picture]); break;
+            case MageFlowPipeline mage: mage.Generate(prompt, width, height, seed, file, progress, steps: steps, pictures: pictures); break;
             default:
                 ((QwenImage21Pipeline)pipeline).Generate(prompt, width, height, seed, file, progress, steps: steps, guidance: guidance, negativePrompt: negativePrompt,
-                    pictures: picture is null ? null : [picture]);
+                    pictures: pictures);
                 break;
         }
     }

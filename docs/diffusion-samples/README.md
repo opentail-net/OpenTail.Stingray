@@ -217,6 +217,7 @@ the disk and takes longer.
 | Qwen-Image 2.1 Turbo Q5_K_M | 8 | **86.0 s** | 87% | 237.1 s | 8.4 GB | 8.3 GB |
 | FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |
 | Krea-2 Turbo Q4_K_M | 6 | **98.4 s** | 94% | 278.3 s | 8.5 GB | 7.5 GB |
+| The same at **1024x1024** (2026-12-25, quiet PC; [the fisherman](compare/fisherman-krea-2-1024.jpg)) | 6 | 426.7 and 433.3 s (4 steps 288.2 s, 8 steps 565.1 s) | 96 to 98% | not timed | 9.5 GB | - |
 | Stable Diffusion 3.5 Medium Q4_K_M | 20 | **115.8 s** | 84% | 178.9 s | 6.9 GB | 14.1 GB |
 | SDXL base 1.0, two passes, **1024x1024** | 20 and 5 | 174 s (one run, files downloading beside it) | - | not timed | 12.3 GB | - |
 

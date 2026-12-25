@@ -539,7 +539,7 @@ What counts, written down before the first picture: **the era** (flat painted co
     (22 made for the variants, 87 of ours) are byte-identical to libjpeg-turbo 3.1.4.1, at about 40 megapixels a second. CMYK is refused by name. Real runs: a photo stored on its side, through Klein and Qwen3-VL.
   - [x] E1e. Several given pictures on the command line (2026-12-25): `-i a.png -i b.png` with FLUX.2 Klein, Qwen-Image 2.1 and Mage-Flow Edit; other models refuse a second one. The first decides the size, the others are trimmed to its shape, with a note.
     Two edits with two pictures each, by all three models, looked at ([samples](../../diffusion-samples/README.md#two-pictures-in-one-edit)): every model used both. The chat server has Qwen-Image 2.1 since 2026-12-25, with one given picture (B1a). An edit at 1024x1024 takes 590.3 s and 25.7 GB (Klein 4B 264.5 s, 16.3 GB): prompt and picture 110 s, eight steps at 54.4 s, decoding 21 s.
-  - [ ] E1h. Several given pictures in `POST /v1/images/edits` (`image[]`, as OpenAI's clients send them). Today it takes the first `image` and drops the others without a word.
+  - [x] E1h. Several given pictures in `POST /v1/images/edits` (`image[]`, as OpenAI's clients send them), since 2026-12-25; until then it took the first `image` and dropped the others without a word. At most four (our choice, for the memory; tried with two). SDXL redraws one and refuses more. Two pictures through Mage-Flow Edit over HTTP: the same as `stingray image`'s, byte for byte.
 - [x] T3. Fewer steps than 8, with tonight's build and Krea's noise levels, 512x512, seed 42 (scarves 43), one picture each:
 
   | Steps | Friends | Scarves | Fisherman | By eye, hands and faces enlarged |
@@ -562,7 +562,8 @@ What counts, written down before the first picture: **the era** (flat painted co
 
   - So over seven pictures 6 steps show no loss, and 4 steps lose fine texture but no hands, faces or letters. The default was left at 8, what the model was distilled for, until the owner decided.
   - The owner, 2026-12-23: "I cannot tell the difference between 4 steps and 8". Later the same night: "I'll trust that 6 steps on Krea-2 is actually good". **So 6 is the default now**; 8 and 4 through `--steps`.
-- [ ] T3a. Friends at 1024x1024 with 4, 6 and 8 steps, to confirm it there.
+- [x] T3a. Friends at 1024x1024 with 4, 6 and 8 steps, to confirm it there. 2026-12-25, seed 42, quiet PC, one run each: 288.2, 433.3 and 565.1 s, 9.5 to 9.9 GB. Six sound faces each time; 6 looks as good as 8, 4 is a little softer. **6 stays the default at this size too.**
+  The fisherman with 6 steps: 426.7 s, OPEN, both hands right. A step takes about 69 s, against 14 s at 512x512.
 - [ ] T4. Only then: reusing work between steps. Risky with so few steps.
 
 ## The full Qwen-Image 2.1 (not Turbo) in our own code

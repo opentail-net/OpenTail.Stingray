@@ -90,8 +90,20 @@ public sealed class ServerImageNewerModelsTests : IDisposable
         Write(1, "reader", "mmproj-Qwen3VL-4B-Instruct-F16.gguf");
         Assert.Null(generator.Unsupported());
         Assert.Equal([7], await generator.EditAsync("make it green", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None));
+        Assert.Equal([7], await generator.EditAsync("picture 1 with the hat of picture 2", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None, [new byte[64 * 64 * 3]]));
+        await Assert.ThrowsAsync<ArgumentException>(() => generator.EditAsync("another size", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None, [new byte[32 * 32 * 3]]));
         var refused = await Assert.ThrowsAsync<NotSupportedException>(() => generator.GenerateAsync("a cat", null, 64, 64, 1, 1, -1, -1f, CancellationToken.None));
         Assert.Contains("/v1/images/edits", refused.Message);
+    }
+
+    [Fact]
+    public async Task Sdxl_RedrawsOnePicture_AndRefusesASecond()
+    {
+        Write(1, "clip_tokenizer.json");
+        using var generator = new ServerImageGenerator(Write(100, "sd_xl_turbo_1.0_fp16.safetensors")) { LoadOverride = () => new MemoryStream(), DrawOverride = (file, _) => File.WriteAllBytes(file, [7]) };
+        Task<byte[]> Edit(params byte[][] others) => generator.EditAsync("in winter", new byte[64 * 64 * 3], 64, 64, 0.75f, 1, -1, -1f, CancellationToken.None, others);
+        Assert.Equal([7], await Edit());
+        Assert.Contains("one picture", (await Assert.ThrowsAsync<NotSupportedException>(() => Edit(new byte[64 * 64 * 3]))).Message);
     }
 
     [Fact]

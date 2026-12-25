@@ -62,7 +62,8 @@ stingray image -m models/krea-2-turbo/Krea-2-Turbo-Q4_K_M.gguf -p "a red fox in 
 The noise levels are those of Krea's own code and of diffusers: `--steps` of them evenly spaced from 1, shifted by e^1.15, then 0. stable-diffusion.cpp spreads its levels down to 1/1000, so the last
 of its 8 steps removes 0.3% of the noise: `--steps 7` here comes close to its picture with 8. Pictures made here before 2026-12-23 evening used its levels.
 
-Width and height must divide by 16.
+Width and height must divide by 16. A picture of 1024x1024 takes 426.7 to 433.3 s with 6 steps on the integrated graphics, 9.5 GB at the peak (2026-12-25; 4 steps 288.2 s, 8 steps 565.1 s). Six friends at a table came out with six sound faces each time; 6 steps
+looked as good as 8, 4 a little softer (seed 42, judged by eye).
 
 Parity hooks: `STINGRAY_KREA2_DUMP_COND_PATH`, `STINGRAY_KREA2_INJECT_NOISE_PATH`, `STINGRAY_KREA2_DUMP_LATENT_PATH`.
 
