@@ -79,7 +79,7 @@ rounding to the nearest where the driver offers it. The numbers are right now, a
     6.944 to 6.919 (2,048 tokens of wikitext, last half). `STINGRAY_CPU_PREFILL_FAST_GEMM=1` reaches 193 at 6.989. Qwen3-4B Q8_0: 54.6 to 64.0, where
     the other switch does nothing. Both can change the wording of an answer.
   - BERT-style search models (bge-m3, bge-reranker-v2-m3 and others share `TransformerEncoder`), 2026-12-25: bge-m3 Q8_0 from 603 to 862 tokens/s (1.43 times) with its
-    peak memory from 4,661 to 4,458 MB. Worst cosine between an old and a new vector 0.99999999999, largest difference in a value 5e-7. The 73 tests on the real files pass (6 skipped).
+    peak memory from 4,661 to 4,458 MB. Worst cosine between an old and a new vector 0.99999999999, largest difference in a value 5e-7. Of the 73 tests on the real files 67 ran and passed; 6 were skipped.
     - Attention was a loop of its own; it is `PackedAttention` now, which reads queries, keys and values side by side from one buffer.
     - The tanh form of GELU, which GGUF files use, went through `MathF.Tanh` one value at a time. It is `SimdKernels.GeluInPlace` now, for EmbeddingGemma too.
     - `PackedSgemmF32` copies the rows of a tile together where a product has at least 1,024 rows and a width that is a multiple of 1,024: the same bits, 2 to 10% faster.

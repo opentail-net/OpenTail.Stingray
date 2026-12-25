@@ -509,7 +509,7 @@ public static unsafe class SimdKernels
         Environment.GetEnvironmentVariable("STINGRAY_CPU_PREFILL_FAST_GEMM") == "1";
 
     /// <summary>
-    /// Opt-in (<c>STINGRAY_CPU_PREFILL_FLOAT=1</c>): dense chat models read prompts with weights unpacked to float a block at a
+    /// Opt-in (<c>STINGRAY_CPU_PREFILL_FLOAT=1</c>): dense chat models and Qwen4 read prompts with weights unpacked to float a block at a
     /// time and inputs left in float. Not bit-identical to decode. Where <see cref="Q8PrefillFastGemm"/> also covers a format, that
     /// one is used. Embedding and reranking models always read this way.
     /// </summary>

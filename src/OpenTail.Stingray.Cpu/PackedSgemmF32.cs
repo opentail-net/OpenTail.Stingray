@@ -31,6 +31,9 @@ public static unsafe class PackedSgemmF32
 
     /// <summary>Fewest rows for which <see cref="GemmQuant"/> makes another task.</summary>
     private const int QuantRows = 384;
+
+    /// <summary>A task of <see cref="GemmQuant"/> gets no fewer rows than this: below it, unpacking the weights again costs more than the threads gain.</summary>
+    private const int FewestRows = 96;
     /// <summary>Rows per work item: 96×256×4 = 96 KB activation slice (L2-resident across panels).</summary>
     public const int Mc = 96;
     /// <summary>Panels per work item (64 output columns).</summary>
@@ -238,6 +241,10 @@ public static unsafe class PackedSgemmF32
         return IsSupported && bs > 1 && Kc % bs == 0 && k % bs == 0;
     }
 
+    /// <summary>From this many tokens on, the float product was faster than int8 for Q8_0, Q4_K and Q6_K alike or level with it
+    /// (docs/4-performance/2026-12-22-cache-blocking-plan.md, step 4).</summary>
+    public const int MinTokensForReading = 24;
+
     /// <summary>
     /// <see cref="CanGemmQuant"/> plus F16 and BF16 weights (block size 1: the same per-panel dequantize path works
     /// unchanged). Separate so existing <see cref="CanGemmQuant"/> callers keep their F16 routing; used by the
@@ -264,6 +271,8 @@ public static unsafe class PackedSgemmF32
         // Each task unpacks its weights again, which costs little against so many rows. Measured: 1500 rows of 5120 inputs 20-25% faster, of 1280
         // the same, of 512 25% slower, so short rows stay whole. The bits do not change.
         int rowTasks = k < 1024 ? 1 : Math.Max(1, m / QuantRows);
+        // Few output rows (260 in Qwen4's mix) make too few tasks for the threads, so the input rows are cut finer then.
+        if (k >= 1024 && nBlocks * rowTasks < SimdKernels.CpuThreads) rowTasks = Math.Max(rowTasks, Math.Min(m / FewestRows, (2 * SimdKernels.CpuThreads + nBlocks - 1) / nBlocks));
         // Rounded up twice, so that the tasks always cover all m rows.
         int taskRows = ((m + rowTasks - 1) / rowTasks + Mr - 1) / Mr * Mr;
         // Long inputs: Mc rows at a time are copied next to each other, and so are the results. Rows of thousands of values lie pages apart, and a tile touches six of

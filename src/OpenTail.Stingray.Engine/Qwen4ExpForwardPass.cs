@@ -331,6 +331,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 double ms = System.Diagnostics.Stopwatch.GetElapsedTime(0, Ticks[i]).TotalMilliseconds;
                 w.WriteLine($"  {Names[i],-12} {ms,9:F0} ms  {100 * ms / Math.Max(total, 1e-9),5:F1}%  {ms / Tokens,7:F2} ms/token");
             }
+            string[] parts = [". mix norm", ". mix down+inject", ". mix up", ". mix collapse"];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                double ms = Stopwatch.GetElapsedTime(0, Qwen4ExpGatedResidual.PartTicks[i]).TotalMilliseconds;
+                w.WriteLine($"  {parts[i],-12} {ms,9:F0} ms  {100 * ms / Math.Max(total, 1e-9),5:F1}%  {ms / Tokens,7:F2} ms/token");
+            }
         }
     }
 
@@ -1918,11 +1924,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// Multi-token version of <see cref="MatVec(Qwen4ExpTensorRef, ReadOnlySpan{float}, Span{float})"/>, same numerics:
     /// Q5_K keeps MatVecLlamaNumerics per token, every other type goes through MultiTokenMatVec.
     /// </summary>
-    private static void DenseMulti(byte* w, DType dtype, float[] input, float[] output, int tokens, int rows, int cols)
+    /// <param name="inFloat">Leave the inputs in float where that is possible: <see cref="_readsInFloat"/>.</param>
+    private static void DenseMulti(byte* w, DType dtype, float[] input, float[] output, int tokens, int rows, int cols, bool inFloat = false)
     {
         fixed (float* pIn = input, pOut = output)
         {
-            if (dtype == DType.Q5_K)
+            if (inFloat && PackedSgemmF32.CanGemmQuant(dtype, cols))
+                PackedSgemmF32.GemmQuant(pOut, pIn, w, dtype, tokens, rows, cols);
+            else if (dtype == DType.Q5_K)
                 for (int t = 0; t < tokens; t++) MatVecLlamaNumerics(pOut + (long)t * rows, w, pIn + (long)t * cols, rows, cols, dtype);
             else if (dtype == DType.Q4_K && Q4KQ8K)
                 MultiTokenMatVec.MatVecQ4KQ8K(pOut, w, pIn, tokens, rows, cols);
@@ -1949,7 +1958,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             GdnMixSegment(layerIdx, layer, pre, outAll, total, segment);
         }
         if (layer.SsmOut is { } ow)
-            DenseMulti(ow.DataPtr, ow.DType, outAll, block, total, Rows(ow), Cols(ow));
+            DenseMulti(ow.DataPtr, ow.DType, outAll, block, total, Rows(ow), Cols(ow), _readsInFloat);
     }
 
     /// <summary>The conv, norms and recurrence of one sequence's tokens (rows from <c>segment.Row</c>) of a chunk.</summary>
@@ -2151,9 +2160,16 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private void RunChunk(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments, PictureInput? picture = null)
     {
         var bound = _seq;
+        _readsInFloat = segments.Length == 1 && n >= PackedSgemmF32.MinTokensForReading && SimdKernels.FloatPrefillEnabled;
         try { RunChunkCore(tokens, offset, n, segments, picture); }
-        finally { _seq = bound; }
+        finally { (_seq, _readsInFloat) = (bound, false); }
     }
+
+    /// <summary>
+    /// The chunk being read leaves the inputs of its large products in float (<see cref="SimdKernels.FloatPrefillEnabled"/>). Only for one text: where several sessions share a chunk, a
+    /// session's result must not depend on how many others there are.
+    /// </summary>
+    private bool _readsInFloat;
 
     private void RunChunkCore(IReadOnlyList<int> tokens, int offset, int n, ChunkSegment[] segments, PictureInput? picture)
     {
@@ -2208,8 +2224,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 }
                 else emb.AsSpan(0, n * E).CopyTo(pleEmbAll);
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
-                DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw));
-                DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw));
+                DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw), _readsInFloat);
+                DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw), _readsInFloat);
                 foreach (var segment in segments)
                 {
                     _seq = segment.State;
@@ -2239,7 +2255,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             {
                 if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
                 var buf = ChunkBuf(SlotPre0 + pre.Count, n * Rows(r));
-                DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r));
+                DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r), _readsInFloat);
                 pre[(nint)r.DataPtr] = buf;
             }
             if (layer.IsRecurrent)
@@ -2314,7 +2330,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             if (layer.AttnOut is { } ow && deferIn.TryGetValue((nint)ow.DataPtr, out var outIn))
             {
                 var outBuf = ChunkBuf(SlotMixerOut, n * E);
-                DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow));
+                DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow), _readsInFloat);
                 for (int t = 0; t < n; t++)
                     if (used[t]) outBuf.AsSpan(t * E, E).CopyTo(block.AsSpan(t * E, E));
             }
@@ -2432,7 +2448,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         Qwen4ExpGatedResidual.MixStoredMulti(res, AsFloatSpan(norm),
             down!.Value.DataPtr, down.Value.DType, up!.Value.DataPtr, up.Value.DType,
             injW is null ? null : injRef.DataPtr, injW is null ? DType.Float32 : injRef.DType,
-            mixed, injW is null ? null : inject, n, _hc, E, _hcLowRank, _eps, _lmXn!, _lmLo!, _lmGate!, _lmRound!);
+            mixed, injW is null ? null : inject, n, _hc, E, _hcLowRank, _eps, _lmXn!, _lmLo!, _lmGate!, _lmRound!, _readsInFloat);
     }
 
     /// <summary>
@@ -2552,8 +2568,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             int shExpDim = (int)dW.Info.Dimensions[0];
             EnsureLm(ref _shGate, n * shExpDim); EnsureLm(ref _shUp, n * shExpDim); EnsureLm(ref _shOut, n * E);
             float[] shGate = _shGate!, shUp = _shUp!, shOut = _shOut!;
-            DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E);
-            DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E);
+            DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E, _readsInFloat);
+            DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E, _readsInFloat);
             Parallel.For(0, n, t =>
             {
                 for (int i = t * shExpDim, e = i + shExpDim; i < e; i++)
@@ -2563,7 +2579,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     shGate[i] = (g * sig) * shUp[i];
                 }
             });
-            DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim);
+            DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim, _readsInFloat);
             float[]? wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp).ToArray() : null;
             Parallel.For(0, n, t =>
             {

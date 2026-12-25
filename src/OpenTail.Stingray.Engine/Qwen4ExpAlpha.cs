@@ -273,6 +273,19 @@ public sealed record Qwen4ExpHyperparams
 /// </summary>
 public static class Qwen4ExpGatedResidual
 {
+    // Where the time of a mix on stored weights goes, for the profile (STINGRAY_Q4E_PROFILE=1).
+    internal static readonly bool Timed = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
+    internal static readonly long[] PartTicks = new long[4];
+    internal const int NormPart = 0, DownPart = 1, UpPart = 2, CollapsePart = 3;
+
+    private static void AddPart(int part, ref long since)
+    {
+        if (!Timed) return;
+        long now = Stopwatch.GetTimestamp();
+        PartTicks[part] += now - since;
+        since = now;
+    }
+
     /// <summary>
     /// Performs grouped RMSNorm, low-rank bottleneck gating, stream averaging, and injection weight projection
     /// for a single token across <paramref name="hc"/> parallel residual streams.
@@ -422,7 +435,9 @@ public static class Qwen4ExpGatedResidual
         Span<float> xn, Span<float> lo, Span<float> gate, Span<float> rounded)
     {
         int hcDim = hc * embedDim;
+        long since = Timed ? Stopwatch.GetTimestamp() : 0;
         GroupedNorm(x, wNorm, xn, hc, embedDim, eps);
+        AddPart(NormPart, ref since);
 
         // The newer layout stores [down ; inject] rows in one tensor. When inject directly follows down, one matvec over
         // hcLowRank + hc rows replaces a parallel 256-row one plus a serial 4-row one that quantised xn a second time.
@@ -440,10 +455,13 @@ public static class Qwen4ExpGatedResidual
         }
         float invHc = 1.0f / hc;
         ScaledSiluInPlace(lo.Slice(0, hcLowRank), invHc);
+        AddPart(DownPart, ref since);
 
         StoredMatVec(up, upType, lo.Slice(0, hcLowRank), gate.Slice(0, hcDim), hcDim, hcLowRank, rounded);
+        AddPart(UpPart, ref since);
         if (mixed.Length > embedDim) mixed.Slice(embedDim).Clear();
         GatedCollapse(xn, gate, mixed, hc, embedDim, invHc);
+        AddPart(CollapsePart, ref since);
 
         if (!fused && inj != null && !inject.IsEmpty)
             StoredMatVec(inj, injType, xn, inject.Slice(0, hc), hc, hcDim, rounded);
@@ -457,18 +475,21 @@ public static class Qwen4ExpGatedResidual
     /// once for all tokens. Buffers are token-major: x, xn, gate and rounded hold tokens*hc*embedDim, lo tokens*hcLowRank,
     /// mixed tokens*embedDim, inject tokens*hc.
     /// </summary>
+    /// <param name="inFloat">Leave the inputs of the products with Q8_0 weights in float: faster, but no longer bit-identical.</param>
     public static unsafe void MixStoredMulti(
         float[] x, ReadOnlySpan<float> wNorm,
         byte* down, DType downType, byte* up, DType upType, byte* inj, DType injType,
         float[] mixed, float[]? inject, int tokens, int hc, int embedDim, int hcLowRank, float eps,
-        float[] xn, float[] lo, float[] gate, float[] rounded)
+        float[] xn, float[] lo, float[] gate, float[] rounded, bool inFloat = false)
     {
         int hcDim = hc * embedDim;
         // Per-token stages run as one parallel pass over the tokens (not one dispatch per token); each token's arithmetic
         // is the serial code's, so results are unchanged.
+        long since = Timed ? Stopwatch.GetTimestamp() : 0;
         float[] wn = wNorm.ToArray();
         Parallel.For(0, tokens, t =>
             GroupedNorm(x.AsSpan(t * hcDim, hcDim), wn, xn.AsSpan(t * hcDim, hcDim), hc, embedDim, eps));
+        AddPart(NormPart, ref since);
 
         // [down ; inject] stored as one tensor: one matvec over hcLowRank + hc rows, as MixStored does per token.
         bool fused = inj != null && inject != null && injType == downType
@@ -477,7 +498,7 @@ public static class Qwen4ExpGatedResidual
         {
             int r2 = hcLowRank + hc;
             var both = new float[tokens * r2];
-            StoredMatVecMulti(down, downType, xn, both, tokens, r2, hcDim, rounded);
+            StoredMatVecMulti(down, downType, xn, both, tokens, r2, hcDim, rounded, inFloat);
             Parallel.For(0, tokens, t =>
             {
                 both.AsSpan(t * r2, hcLowRank).CopyTo(lo.AsSpan(t * hcLowRank, hcLowRank));
@@ -485,11 +506,13 @@ public static class Qwen4ExpGatedResidual
             });
         }
         else
-            StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded);
+            StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded, inFloat);
         float invHc = 1.0f / hc;
         Parallel.For(0, tokens, t => ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc));
+        AddPart(DownPart, ref since);
 
-        StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
+        StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded, inFloat);
+        AddPart(UpPart, ref since);
         if (tokens < SimdKernels.CpuThreads)
         {
             // Fewer tokens than threads (verify blocks): one pass over pieces of all tokens' rows, so no thread idles. Every
@@ -508,9 +531,10 @@ public static class Qwen4ExpGatedResidual
             Parallel.For(0, tokens, t =>
                 GatedCollapseSerial(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc));
         }
+        AddPart(CollapsePart, ref since);
 
         if (!fused && inj != null && inject != null)
-            StoredMatVecMulti(inj, injType, xn, inject, tokens, hc, hcDim, rounded);
+            StoredMatVecMulti(inj, injType, xn, inject, tokens, hc, hcDim, rounded, inFloat);
     }
 
     /// <summary>lo[r] = SiLU(lo[r] * invHc), the low-rank activation of the HC mix.</summary>
@@ -523,10 +547,6 @@ public static class Qwen4ExpGatedResidual
         }
     }
 
-    /// <summary>
-    /// mixed[i] = sum over streams c (in order) of xn[c, i] * sigmoid(gate[c, i]) * invHc. Split over i across threads
-    /// (hc * embedDim exps per call, 80 calls per decode token); each output is computed exactly as serially.
-    /// </summary>
     /// <summary><see cref="GatedCollapse"/> on the calling thread, for callers that parallelise over tokens.</summary>
     private static void GatedCollapseSerial(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc) =>
         GatedCollapseRange(xn, gate, mixed, hc, embedDim, invHc, 0, embedDim);
@@ -546,6 +566,10 @@ public static class Qwen4ExpGatedResidual
         }
     }
 
+    /// <summary>
+    /// mixed[i] = sum over streams c (in order) of xn[c, i] * sigmoid(gate[c, i]) * invHc. Split over i across threads
+    /// (hc * embedDim exps per call, 80 calls per decode token); each output is computed exactly as serially.
+    /// </summary>
     private static unsafe void GatedCollapse(ReadOnlySpan<float> xn, ReadOnlySpan<float> gate, Span<float> mixed, int hc, int embedDim, float invHc)
     {
         fixed (float* pxn = xn, pg = gate, pm = mixed)
@@ -567,7 +591,7 @@ public static class Qwen4ExpGatedResidual
         }
     }
 
-    private static unsafe void StoredMatVecMulti(byte* w, DType type, float[] input, float[] output, int tokens, int rows, int cols, float[] scratch)
+    private static unsafe void StoredMatVecMulti(byte* w, DType type, float[] input, float[] output, int tokens, int rows, int cols, float[] scratch, bool inFloat)
     {
         fixed (float* pOut = output)
         {
@@ -581,7 +605,9 @@ public static class Qwen4ExpGatedResidual
             }
             else
             {
-                fixed (float* pIn = input) MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, type);
+                fixed (float* pIn = input)
+                    if (inFloat && PackedSgemmF32.CanGemmQuant(type, cols)) PackedSgemmF32.GemmQuant(pOut, pIn, w, type, tokens, rows, cols);
+                    else MultiTokenMatVec.MatVec(pOut, w, pIn, tokens, rows, cols, type);
             }
         }
     }

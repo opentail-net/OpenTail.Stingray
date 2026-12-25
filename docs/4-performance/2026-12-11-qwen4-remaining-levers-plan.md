@@ -121,7 +121,13 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   token, keeping each row's dot in the same order (check that the batched F32 path computes each output exactly as
   the per-token matvec; if it cannot, drop it).
 - [x] **Checked 2026-12-25: it does (`ExecuteMoeMulti` hands the whole chunk to `DenseMulti`); 0.78 ms now, so at most 0.16 to gain.** D2 Shared expert (0.9-1.0 against 0.62): check it uses the multi-token path with the chunk's full token count.
-- [ ] D3 HC mix (2.9 against ~2): profile which of down, inject, collapse dominates at 620 tokens.
+- [x] **Profiled 2026-12-25; no bit-identical lever left.** D3 HC mix (2.9 against ~2): profile which of down, inject, collapse dominates at 620 tokens.
+  - 2.70 ms per token at 1,309 tokens (`STINGRAY_Q4E_PROFILE=1` prints the parts now): down and inject 1.18, up 1.00, collapse 0.27, norm 0.24. The two products are most of it.
+  - Not kept: eight exponentials at a time in the collapse. 2.8 times as fast on their own, but two thirds of the values change in the last digit, for at most 1% of the prompt's time.
+  - Built, off by default: `STINGRAY_CPU_PREFILL_FLOAT=1` works for Qwen4 too. The large products of a prompt (HC mix, GDN and attention projections, shared expert, PLE) leave their inputs in float; the routed experts
+    and everything while writing stay as they were, and so do chunks that several conversations share. Neighbouring runs, three rounds: 219 tokens 0 to 2% faster, 926 tokens 1 to 9%, 3,710 tokens 4 and 25% (two pairs; the PC's own
+    speed varied by 15% between rounds). Perplexity on 2,048 tokens of wikitext 4.8447 against 4.8621, which is level. It changes numbers, so the default is the owner's decision; the gain is small.
+  - Kept, same bits: `PackedSgemmF32.GemmQuant` cuts the tokens finer where a product has fewer pieces than threads. The mix's 260-row product takes 1.3 to 1.4 times less time at 512 tokens; the search models' shapes are unchanged.
 - [x] **0.28 to 0.33 ms per token on 2026-12-25 (at 788 and 3,696 tokens; not timed at 8k).** D4 PLE (1.7 ms per token at 8k): not in llama.cpp's table; check what it does per token. Probably the disk waits removed
   in B19; still to be timed at 8k.
 

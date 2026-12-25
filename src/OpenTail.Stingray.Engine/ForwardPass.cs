@@ -1783,17 +1783,13 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     /// </summary>
     internal bool ReadsOnly { get; init; }
 
-    /// <summary>From this many tokens on, the float product was faster than int8 for Q8_0, Q4_K and Q6_K alike or level with it
-    /// (docs/4-performance/2026-12-22-cache-blocking-plan.md, step 4).</summary>
-    private const int MinBatchForFloatGemm = 24;
-
     /// <summary>
     /// Whether to multiply with weights unpacked to float a block at a time (<see cref="PackedSgemmF32.GemmQuant"/>) in place of
     /// int8 inputs. <paramref name="oneText"/> is false where the rows belong to separate sessions: the choice depends on the
     /// number of rows, and one session's result must not depend on how many others share the batch.
     /// </summary>
     private bool UsesFloatGemm(in TensorRef w, int N, int cols, bool oneText) =>
-        oneText && N >= MinBatchForFloatGemm && (ReadsOnly || SimdKernels.FloatPrefillEnabled)
+        oneText && N >= PackedSgemmF32.MinTokensForReading && (ReadsOnly || SimdKernels.FloatPrefillEnabled)
         && PackedSgemmF32.CanGemmQuant(w.DType, cols);
 
     private void MatMulBatchedDualCached(float* output1, in TensorRef w1, float* output2, in TensorRef w2,
