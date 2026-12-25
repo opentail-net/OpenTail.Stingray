@@ -204,10 +204,26 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
 - Euler with shift 5, 20 steps, guidance 3. For the empty prompt stable-diffusion.cpp leaves out block 22 (its script says `skip_layers = [22]`); ComfyUI's code for the model does not mention it.
 - **The add-on for 8 steps is simpler than thought.** Its page now says to load `lora.safetensors` at strength 1 like any other add-on; the sampler of its own, the replaced time embedding and the warning about BF16 stand under "deprecated, ignore this section".
   It calls itself work in progress, and was trained on prompts written as JSON scene descriptions.
-- Changing pictures needs a further add-on that we do not have.
+- Changing pictures needs a further add-on, which is here (`moss_image_edit_lora_rank_64_bf16.safetensors`), and Qwen3.5 9B's mmproj file, which is not.
 
-- [ ] O1. Prompt states of Qwen3.5 9B from our engine against the reference (its tokenizer differs from Qwen3's).
-- [ ] O2. Transformer (42 blocks, RMS norms, a gated unit called SiTU, two text blocks in front) and FLUX.2's converter.
+- [x] O1. Prompt states (2026-12-25): our own engine for Qwen3.5 now gives every token's state after the final norm (`HybridGdnForwardPass.ExtractHiddenStates`). The prompt's 17 tokens and the empty prompt's 10 have a cosine of at least
+  0.998 with the reference's, relative L2 0.029 and 0.039; the reference's own two backends are 0.032 and 0.045 apart. 5.9 s with loading, on the processor.
+- [x] O2. Transformer and FLUX.2's converter (2026-12-25). It is made of the shared `GatedBlocks/`, which learned the SiTU gate, products of their own for queries, keys and values, and leaving a block out.
+  - One step from the reference's noise and prompt states, prompt and empty prompt: relative L2 0.0003 on the processor, 0.0010 and 0.0005 on the chip.
+  - **That holds for the reference at full precision.** As it comes, it is 1.2 to 1.8% away from us: it joins queries, keys and values into one matrix stored as Q4_K, though 21 of the file's 42 blocks have the values as Q6_K, and it
+    rounds what goes into BF16 layers to BF16. With `tensor_type_rules` for both, the two programs agree to 0.00000 after every block tried. We read the file as it is.
+  - The time goes in as 1000 times the noise level. ComfyUI's code does not show it: its helper for the embedding multiplies.
+  - Its 20 noise levels end at 0.005, so its last step does next to nothing. Ours are the even ones shifted by 5, as for our other models, and end at 0.208.
+- [x] O2b. Pictures (2026-12-25): Q4_K_M, 512x512, 20 guided steps, seed 42, on the integrated GPU, whole run with loading.
+
+  | Prompt | Time | Peak memory | By eye |
+  |---|---|---|---|
+  | Fisherman with an OPEN sign | 270.4 s | 5.6 to 5.7 GB for all four | The word is right, face and hands natural |
+  | Six friends | 267.2 s | | All six there |
+  | Watercolour | 268.2 s | | Real watercolour, with the village, the river and the bridge |
+  | Menu | 270.0 s | | All three prices right (4.50, 2.00, 1.80); a garbled scribble at the top and the bottom |
+
+  The GPU was busy 95 to 96% of the time. 1024x1024 is not timed yet.
 - [ ] O3. The add-on for 8 steps, through the same code as other add-ons, without guidance, kept apart from the packed weights.
 - [ ] O4. Judge 8 steps against 20 guided ones, which cost five times as many passes. If only the long way is good, the owner decides whether it is worth having.
 

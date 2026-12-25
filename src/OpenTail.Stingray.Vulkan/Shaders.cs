@@ -14579,12 +14579,7 @@ internal static class Shaders
         }
         """;
 
-    /// <summary>FLUX.2's SiLU-gated FFN activation (docs/091): input is a `[nTokens, 2*mlpHidden]`
-    /// up-projection output; the FIRST half is the gate (SiLU'd), the SECOND half is the value --
-    /// confirmed against `Flux2DiT.cs`'s own CPU `GatedFfn` reference (`u1=SiLU'd gate,
-    /// u2=value, gated[c]=Silu(u1[c])*u2[c]`) and `examples/flux2/src/flux2/model.py`'s real
-    /// `SiLUActivation`. Output is `[nTokens, mlpHidden]`.</summary>
-    internal const string SiluGateMul = """
+    private const string GateMulHead = """
         #version 450
         layout(local_size_x = 256) in;
 
@@ -14602,8 +14597,25 @@ internal static class Shaders
             uint t = gl_WorkGroupID.z * 32768u + gl_WorkGroupID.y;
             if (i >= mlpHidden || t >= nTokens) return;
             uint inOff = t * mlpHidden * 2u + i;
+        """;
+
+    /// <summary>FLUX.2's SiLU-gated FFN activation (docs/091): input is a `[nTokens, 2*mlpHidden]`
+    /// up-projection output; the FIRST half is the gate (SiLU'd), the SECOND half is the value --
+    /// confirmed against `Flux2DiT.cs`'s own CPU `GatedFfn` reference (`u1=SiLU'd gate,
+    /// u2=value, gated[c]=Silu(u1[c])*u2[c]`) and `examples/flux2/src/flux2/model.py`'s real
+    /// `SiLUActivation`. Output is `[nTokens, mlpHidden]`.</summary>
+    internal const string SiluGateMul = GateMulHead + """
+
             float gate = inData[inOff];
             outData[t * mlpHidden + i] = gate / (1.0 + exp(-gate)) * inData[inOff + mlpHidden];
+        }
+        """;
+
+    /// <summary>MOSS-Image's SiTU: 25 tanh(v / 25) * 4 tanh(g / 4) * sigmoid(g), the value v in the first half, the gate g in the second. Far out, where GLSL's tanh may overflow, it is clamped.</summary>
+    internal const string SituGateMul = GateMulHead + """
+
+            float value = clamp(inData[inOff] / 25.0, -20.0, 20.0), gate = inData[inOff + mlpHidden];
+            outData[t * mlpHidden + i] = 100.0 * tanh(value) * tanh(clamp(gate / 4.0, -20.0, 20.0)) / (1.0 + exp(-gate));
         }
         """;
 

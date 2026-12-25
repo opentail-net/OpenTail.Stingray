@@ -773,6 +773,33 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         return logits;
     }
 
+    /// <inheritdoc />
+    public bool SupportsHiddenStateExtraction => true;
+
+    /// <inheritdoc />
+    public void ExtractHiddenStates(IReadOnlyList<int> tokens, Span<float> destination)
+    {
+        int n = tokens.Count;
+        if (n == 0) return;
+        if ((long)n * _embDim > destination.Length)
+            throw new ArgumentException($"Destination length ({destination.Length}) must be at least {(long)n * _embDim} (tokens: {n}, embDim: {_embDim})", nameof(destination));
+
+        ResetCache();
+        if (GdnChunkedPrefillEnabled && n > 1 && !_bypassGdn && !_bypassAttn && !_bypassMoe)
+        {
+            PrefillChunked(tokens, 0, destination);
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                Forward(tokens[i], i);
+                new ReadOnlySpan<float>(_hidden, _embDim).CopyTo(destination[(i * _embDim)..]);
+            }
+        }
+        ResetCache();
+    }
+
     /// <summary>
     /// Chunk-parallel prompt prefill: processes the prompt layer-major (all tokens
     /// through layer L before L+1 — provably equivalent to the token-major
@@ -795,7 +822,8 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
     /// <para>Gated behind <see cref="GdnChunkedPrefillEnabled"/> (default on). Requires the caches
     /// positioned at <paramref name="startPos"/>.</para>
     /// </summary>
-    private ReadOnlySpan<float> PrefillChunked(IReadOnlyList<int> tokens, int startPos)
+    /// <param name="allHidden">Takes every token's state after the final norm [tokens, embDim]. The logits are then not worked out, and the result is empty.</param>
+    private ReadOnlySpan<float> PrefillChunked(IReadOnlyList<int> tokens, int startPos, Span<float> allHidden = default)
     {
         int n = tokens.Count;
         int e = _embDim;
@@ -917,6 +945,12 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
 
             // Final norm + lm_head for the LAST token (prefill returns its logits).
             float* outNormW = GetNormWeight(_outputNorm);
+            if (!allHidden.IsEmpty)
+            {
+                fixed (float* all = allHidden[..checked(n * e)])
+                    for (int t = 0; t < n; t++) SimdKernels.RmsNorm(all + (long)t * e, hid + (long)t * e, outNormW, e, _hp.RmsNormEps);
+                return default;
+            }
             SimdKernels.RmsNorm(_hidden, hid + (long)(n - 1) * e, outNormW, e, _hp.RmsNormEps);
             FusedMatVec(_logits, _outputWeight, _hidden, _hp.VocabSize, e);
             return new ReadOnlySpan<float>(_logits, _hp.VocabSize);

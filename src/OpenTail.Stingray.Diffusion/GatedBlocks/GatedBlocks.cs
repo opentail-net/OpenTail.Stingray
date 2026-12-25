@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 using OpenTail.Stingray.Core;
 
 namespace OpenTail.Stingray.Diffusion.GatedBlocks;
@@ -13,16 +14,28 @@ internal interface IGatedBlocks : IDisposable
 {
     /// <param name="rope">From <see cref="GatedBlockShape.Rope"/>.</param>
     /// <param name="kinds">All rows, by kind.</param>
-    /// <param name="modulation">For a block, each kind's <see cref="GatedBlockShape.Modulation"/>.</param>
-    void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]> modulation);
+    /// <param name="modulation">For a block, each kind's <see cref="GatedBlockShape.Modulation"/>, or null to leave the block out.</param>
+    void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]?> modulation);
 }
 
-/// <summary>What a block of one of the three stacks looks like, and what its tensors are called.</summary>
+/// <summary>How the two halves of a block's gated MLP become one.</summary>
+internal enum BlockGate
+{
+    /// <summary>silu(first) * second.</summary>
+    Silu,
+
+    /// <summary>SiTU: 25 tanh(first / 25) * 4 tanh(second / 4) * sigmoid(second), so neither half can grow large.</summary>
+    Situ,
+}
+
+/// <summary>What a block of a stack looks like, and what its tensors are called.</summary>
 /// <param name="RotaryPairs">How many pairs of a head's values are rotated. The first half of the rotated values is paired with the second half; the values after them stay.</param>
+/// <param name="Qkv">The product that gives queries, keys and values together, or the three that give them one by one.</param>
+/// <param name="GateUp">The product that gives both halves of the gated MLP, or the two that give them one by one.</param>
 /// <param name="QkvByHead">Whether the joint product holds queries, keys and values head by head, rather than all queries first.</param>
 /// <param name="Bias">Whether every product has a bias.</param>
 internal sealed record GatedBlockShape(string Prefix, int Count, int Hidden, int Heads, int HeadDim, int MlpHidden, int RotaryPairs, float Eps,
-    string Qkv, string Out, string GateUp, string Down, string? NormQ, string? NormK, bool QkvByHead, bool Bias)
+    string[] Qkv, string Out, string[] GateUp, string Down, string? NormQ, string? NormK, bool QkvByHead, bool Bias, BlockGate Gate = BlockGate.Silu)
 {
     public const int Queries = 0, Keys = 1, Values = 2;
 
@@ -30,8 +43,11 @@ internal sealed record GatedBlockShape(string Prefix, int Count, int Hidden, int
 
     public string Name(int block, string layer) => $"{Prefix}.{block}.{layer}";
 
+    /// <summary>The product that holds the queries, the keys or the values.</summary>
+    public string ProductOf(int part) => Qkv.Length == 1 ? Qkv[0] : Qkv[part];
+
     /// <summary>
-    /// Which rows of the joint product are the queries, the keys or the values. Queries and keys come in an order that puts each rotated pair side by side, which is how
+    /// Which rows of that product are the queries, the keys or the values. Queries and keys come in an order that puts each rotated pair side by side, which is how
     /// the rotation here reads them. Both are reordered alike, so their products stay the same.
     /// </summary>
     public int[] RowsOf(int part)
@@ -39,7 +55,7 @@ internal sealed record GatedBlockShape(string Prefix, int Count, int Hidden, int
         var order = new int[Inner];
         for (int head = 0; head < Heads; head++)
         {
-            int start = QkvByHead ? (3 * head + part) * HeadDim : (part * Heads + head) * HeadDim;
+            int start = Qkv.Length > 1 ? head * HeadDim : QkvByHead ? (3 * head + part) * HeadDim : (part * Heads + head) * HeadDim;
             for (int i = 0; i < HeadDim; i++) order[head * HeadDim + i] = start + (part == Values ? i : InPairs(i));
         }
         return order;
@@ -70,6 +86,26 @@ internal sealed record GatedBlockShape(string Prefix, int Count, int Hidden, int
             for (int p = 0; p < RotaryPairs; p++) (sin[r * pairs + p], cos[r * pairs + p]) = MathF.SinCos(row[p]);
         }
         return (cos, sin);
+    }
+
+    /// <summary>The two halves of a row of the gated MLP as one. Both halves are overwritten.</summary>
+    public void Gated(Span<float> first, Span<float> second, Span<float> result)
+    {
+        if (Gate == BlockGate.Silu)
+        {
+            DiffusionOps.SiluInPlace(first);
+            TensorPrimitives.Multiply(first, second, result);
+            return;
+        }
+        const float ValueLimit = 25f, GateLimit = 4f;
+        TensorPrimitives.Sigmoid(second, result);
+        TensorPrimitives.Divide(second, GateLimit, second);
+        TensorPrimitives.Tanh(second, second);
+        TensorPrimitives.Multiply(result, second, result);
+        TensorPrimitives.Divide(first, ValueLimit, first);
+        TensorPrimitives.Tanh(first, first);
+        TensorPrimitives.Multiply(result, first, result);
+        TensorPrimitives.Multiply(result, ValueLimit * GateLimit, result);
     }
 
     /// <summary>

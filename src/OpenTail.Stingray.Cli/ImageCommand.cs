@@ -100,6 +100,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return RunMageFlow(s, modelPath, deviceIndex, deviceNone);
         if (IsH3Image(modelPath))
             return RunH3Image(s, modelPath, deviceIndex, deviceNone);
+        if (IsMossImage(modelPath))
+            return RunMossImage(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage21(modelPath))
             return RunQwenImage21(s, modelPath, deviceIndex, deviceNone);
         if (IsQwenImage(modelPath))
@@ -128,6 +130,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
         if (IsMageFlow(modelPath)) return Diffusion.MageFlow.MageFlowPipeline.IsEditFile(modelPath);
         if (IsH3Image(modelPath)) return true;
+        if (IsMossImage(modelPath)) return false;
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;

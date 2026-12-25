@@ -121,6 +121,13 @@ public interface IVisionOpsBackend : IComputeBackend
         => throw new NotSupportedException();
 
     /// <summary>
+    /// MOSS-Image's gated FFN activation (SiTU): input is [nTokens, 2*mlpHidden], output is [nTokens, mlpHidden]
+    /// = 25 tanh(v / 25) * 4 tanh(g / 4) * sigmoid(g), where v is the first half and g, the gate, the second.
+    /// </summary>
+    void SituGateMul(Tensor output, Tensor input, int nTokens, int mlpHidden)
+        => throw new NotSupportedException();
+
+    /// <summary>
     /// Fused SiLU-gated down-GEMM: C[M, N] = (silu(A[:, :K]) * A[:, K:2K]) × B[N, K]^T.
     /// A is [M, 2*K] activations (gate followed by value), B is [N, K] weights, C is [M, N] output.
     /// Eliminates materialization of the gated intermediate buffer.

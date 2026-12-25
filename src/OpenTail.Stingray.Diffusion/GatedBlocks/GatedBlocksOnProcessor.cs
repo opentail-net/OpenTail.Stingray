@@ -1,4 +1,3 @@
-using System.Numerics.Tensors;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Diffusion.QwenImage21;
@@ -16,15 +15,17 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
     /// <summary>Sees the rows after each block, to compare with a reference.</summary>
     public Action<int, float[]>? BlockOutput { get; set; }
 
-    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]> modulation)
+    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]?> modulation)
     {
         int d = shape.Hidden, rows = x.Length / d, inner = shape.Inner, mlp = shape.MlpHidden;
         for (int block = 0; block < shape.Count; block++)
         {
-            var values = modulation(block);
+            if (modulation(block) is not { } values) continue;
 
-            var qkv = Product(block, shape.Qkv, Normed(x, rows, kinds, values, 0), rows, d, 3 * inner);
-            var (q, k, v) = (Part(qkv, rows, GatedBlockShape.Queries), Part(qkv, rows, GatedBlockShape.Keys), Part(qkv, rows, GatedBlockShape.Values));
+            var normed = Normed(x, rows, kinds, values, 0);
+            var joint = shape.Qkv.Length == 1 ? Product(block, shape.Qkv[0], normed, rows, d, 3 * inner) : null;
+            float[] Part(int part) => Picked(joint ?? Product(block, shape.ProductOf(part), normed, rows, d, inner), rows, _parts[part]);
+            var (q, k, v) = (Part(GatedBlockShape.Queries), Part(GatedBlockShape.Keys), Part(GatedBlockShape.Values));
             DiffusionOps.RmsNorm(q, shape.HeadNorm(weights, block, shape.NormQ), shape.HeadDim, shape.Eps);
             DiffusionOps.RmsNorm(k, shape.HeadNorm(weights, block, shape.NormK), shape.HeadDim, shape.Eps);
             QwenImage21RoPE.Apply(q, rope.Cos, rope.Sin, rows, shape.Heads, shape.HeadDim);
@@ -33,14 +34,12 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
             PackedAttention.Run(q, k, v, attention, rows, rows, shape.Heads, shape.HeadDim, parallel: DiffusionParallel.Options());
             AddWeighted(x, Product(block, shape.Out, attention, rows, inner, d), kinds, values, 2 * d);
 
-            var gateUp = Product(block, shape.GateUp, Normed(x, rows, kinds, values, 3 * d), rows, d, 2 * mlp);
+            normed = Normed(x, rows, kinds, values, 3 * d);
+            int width = 2 * mlp / shape.GateUp.Length;
+            var first = Product(block, shape.GateUp[0], normed, rows, d, width);
+            var second = shape.GateUp.Length == 1 ? first : Product(block, shape.GateUp[1], normed, rows, d, width);
             var gated = new float[rows * mlp];
-            DiffusionParallel.For(0, rows, row =>
-            {
-                var gate = gateUp.AsSpan(2 * row * mlp, mlp);
-                DiffusionOps.SiluInPlace(gate);
-                TensorPrimitives.Multiply(gate, gateUp.AsSpan((2 * row + 1) * mlp, mlp), gated.AsSpan(row * mlp, mlp));
-            });
+            DiffusionParallel.For(0, rows, row => shape.Gated(first.AsSpan(row * width, mlp), second.AsSpan(row * width + width - mlp, mlp), gated.AsSpan(row * mlp, mlp)));
             AddWeighted(x, Product(block, shape.Down, gated, rows, mlp, d), kinds, values, 5 * d);
 
             BlockOutput?.Invoke(block, x);
@@ -67,14 +66,13 @@ internal sealed class GatedBlocksOnProcessor(IWeightLoader weights, GatedBlockSh
             DiffusionOps.ApplyGatedResidualRows(x.AsSpan(kinds[i].Start * d, kinds[i].Count * d), change.AsSpan(kinds[i].Start * d, kinds[i].Count * d), kinds[i].Count, d, values[i].AsSpan(weight, d));
     }
 
-    private float[] Part(float[] qkv, int rows, int part)
+    private float[] Picked(float[] product, int rows, int[] order)
     {
-        int inner = shape.Inner;
-        var order = _parts[part];
+        int inner = shape.Inner, width = product.Length / rows;
         var result = new float[rows * inner];
         DiffusionParallel.For(0, rows, row =>
         {
-            var from = qkv.AsSpan(3 * row * inner, 3 * inner);
+            var from = product.AsSpan(row * width, width);
             var to = result.AsSpan(row * inner, inner);
             for (int i = 0; i < order.Length; i++) to[i] = from[order[i]];
         });

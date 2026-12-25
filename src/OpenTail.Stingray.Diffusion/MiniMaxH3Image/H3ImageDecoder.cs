@@ -50,7 +50,7 @@ public sealed class H3ImageDecoder : IDisposable
         int hidden = _reader.Get("decoder.x_embedder.bias").Length, count = 0;
         while (weights.Contains($"{blocks}.{count}.scale1")) count++;
         _shape = new GatedBlockShape(blocks, count, hidden, hidden / HeadDim, HeadDim, _reader.Get(blocks + ".0.ff.w1.bias").Length / 2, 2 * AxisPairs, Eps,
-            "attn.to_qkv", "attn.to_out", "ff.w1", "ff.w2", NormQ: null, NormK: null, QkvByHead: true, Bias: true);
+            ["attn.to_qkv"], "attn.to_out", ["ff.w1"], "ff.w2", NormQ: null, NormK: null, QkvByHead: true, Bias: true);
         _modulation = [.. Enumerable.Range(0, count).Select(Modulation)];
         _blocks = GatedBlocksOnDevice.FitsOn(device, weights, _shape) ? new GatedBlocksOnDevice(device!, weights, _shape) : new GatedBlocksOnProcessor(weights, _shape);
 

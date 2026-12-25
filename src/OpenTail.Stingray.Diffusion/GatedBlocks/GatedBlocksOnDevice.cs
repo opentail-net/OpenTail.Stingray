@@ -14,9 +14,9 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
         public IEnumerable<CoreTensor> Tensors => new[] { Q, K, V, Out, GateUp, Down }.SelectMany(layer => new[] { layer.Weight, layer.Bias }).OfType<CoreTensor>().Append(NormQ).Append(NormK);
     }
 
-    private sealed record Buffers(int Rows, CoreTensor Normed, CoreTensor Q, CoreTensor K, CoreTensor V, CoreTensor Attention, CoreTensor GateUp, CoreTensor Out)
+    private sealed record Buffers(int Rows, CoreTensor Normed, CoreTensor Q, CoreTensor K, CoreTensor V, CoreTensor Attention, CoreTensor GateUp, CoreTensor? Gated, CoreTensor Out)
     {
-        public CoreTensor[] Tensors => [Normed, Q, K, V, Attention, GateUp, Out];
+        public IEnumerable<CoreTensor> Tensors => new[] { Normed, Q, K, V, Attention, GateUp, Gated, Out }.OfType<CoreTensor>();
     }
 
     private readonly IVisionOpsBackend _ops;
@@ -26,11 +26,10 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
     private Buffers? _buffers;
 
     public static bool FitsOn(IComputeBackend? device, IWeightLoader weights, GatedBlockShape s) =>
-        QuantizedGpuUpload.BlocksFitOn(device, weights, Enumerable.Range(0, s.Count).SelectMany(block => new[]
+        s.GateUp.Length == 1 && QuantizedGpuUpload.BlocksFitOn(device, weights, Enumerable.Range(0, s.Count).SelectMany(block => new[]
         {
-            (s.Name(block, s.Qkv) + ".weight", 3 * s.Inner, s.Hidden), (s.Name(block, s.Out) + ".weight", s.Hidden, s.Inner),
-            (s.Name(block, s.GateUp) + ".weight", 2 * s.MlpHidden, s.Hidden), (s.Name(block, s.Down) + ".weight", s.Hidden, s.MlpHidden),
-        }));
+            (s.Name(block, s.Out) + ".weight", s.Hidden, s.Inner), (s.Name(block, s.GateUp[0]) + ".weight", 2 * s.MlpHidden, s.Hidden), (s.Name(block, s.Down) + ".weight", s.Hidden, s.MlpHidden),
+        }.Concat(s.Qkv.Select(name => (s.Name(block, name) + ".weight", 3 * s.Inner / s.Qkv.Length, s.Hidden)))));
 
     public GatedBlocksOnDevice(IComputeBackend device, IWeightLoader file, GatedBlockShape s)
     {
@@ -43,16 +42,16 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
                 s.Bias ? Vector(file.ReadF32(s.Name(block, name) + ".bias")) : null);
             Layer Part(int part)
             {
-                string name = s.Name(block, s.Qkv);
+                string name = s.Name(block, s.ProductOf(part));
                 float[]? bias = s.Bias ? file.ReadF32(name + ".bias") : null;
                 return new(QuantizedGpuUpload.UploadRows(device, file, name + ".weight", parts[part], s.Hidden), bias is null ? null : Vector(Array.ConvertAll(parts[part], row => bias[row])));
             }
             return new Block(Part(GatedBlockShape.Queries), Part(GatedBlockShape.Keys), Part(GatedBlockShape.Values), Whole(s.Out, s.Hidden, s.Inner),
-                Whole(s.GateUp, 2 * s.MlpHidden, s.Hidden), Whole(s.Down, s.Hidden, s.MlpHidden), Vector(s.HeadNorm(file, block, s.NormQ)), Vector(s.HeadNorm(file, block, s.NormK)));
+                Whole(s.GateUp[0], 2 * s.MlpHidden, s.Hidden), Whole(s.Down, s.Hidden, s.MlpHidden), Vector(s.HeadNorm(file, block, s.NormQ)), Vector(s.HeadNorm(file, block, s.NormK)));
         }, block => Free(block.Tensors));
     }
 
-    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]> modulation)
+    public void Run(float[] x, (float[] Cos, float[] Sin) rope, IReadOnlyList<BlockRows> kinds, Func<int, float[][]?> modulation)
     {
         int d = _shape.Hidden, rows = x.Length / d, inner = _shape.Inner, mlp = _shape.MlpHidden, heads = _shape.Heads, headDim = _shape.HeadDim;
         var b = BuffersFor(rows);
@@ -72,8 +71,9 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
 
         for (int block = 0; block < _shape.Count; block++)
         {
+            if (modulation(block) is not { } kindValues) continue;
             var w = _blocks[block];
-            var values = Array.ConvertAll(modulation(block), kind => _ops.Upload(kind, TensorShape.D1(kind.Length), exact: true));
+            var values = Array.ConvertAll(kindValues, kind => _ops.Upload(kind, TensorShape.D1(kind.Length), exact: true));
 
             void Normed(int shift)
             {
@@ -99,8 +99,16 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
 
             Normed(3 * d);
             Product(b.GateUp, b.Normed, w.GateUp, d, 2 * mlp);
-            _ops.SgemmSiluGate(b.Out, b.GateUp, w.Down.Weight, rows, mlp, d);
-            AddBias(b.Out, w.Down, d);
+            if (b.Gated is null)
+            {
+                _ops.SgemmSiluGate(b.Out, b.GateUp, w.Down.Weight, rows, mlp, d);
+                AddBias(b.Out, w.Down, d);
+            }
+            else
+            {
+                _ops.SituGateMul(b.Gated, b.GateUp, rows, mlp);
+                Product(b.Out, b.Gated, w.Down, mlp, d);
+            }
             AddWeighted(5 * d);
             _images.EndBatch();
             Free(values);
@@ -115,7 +123,8 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
         Free(_buffers?.Tensors);
         CoreTensor Buffer(int size) => _ops.Allocate(TensorShape.D2(rows, size));
         int inner = _shape.Inner;
-        return _buffers = new Buffers(rows, Buffer(_shape.Hidden), Buffer(inner), Buffer(inner), Buffer(inner), Buffer(inner), Buffer(2 * _shape.MlpHidden), Buffer(_shape.Hidden));
+        return _buffers = new Buffers(rows, Buffer(_shape.Hidden), Buffer(inner), Buffer(inner), Buffer(inner), Buffer(inner), Buffer(2 * _shape.MlpHidden),
+            _shape.Gate == BlockGate.Situ ? Buffer(_shape.MlpHidden) : null, Buffer(_shape.Hidden));
     }
 
     private void Free(IEnumerable<CoreTensor>? tensors)

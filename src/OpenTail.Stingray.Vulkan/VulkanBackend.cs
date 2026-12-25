@@ -1996,6 +1996,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _adalnModulatePipeline;
     private ComputePipeline? _scaleGateAddPipeline;
     private ComputePipeline? _siluGateMulPipeline;
+    private ComputePipeline? _situGateMulPipeline;
     private ComputePipeline? _qkNormPipeline;
     private ComputePipeline? _rope3dPipeline;
     private ComputePipeline? _flux2DRoPEPipeline;
@@ -5168,11 +5169,17 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <c>[nTokens, mlpHidden]</c> = <c>silu(input[:, :mlpHidden]) * input[:, mlpHidden:]</c> --
     /// the first half is the gate, the second is the value (confirmed against
     /// <c>Flux2DiT.cs</c>'s own CPU <c>GatedFfn</c> reference).</summary>
-    public void SiluGateMul(Tensor output, Tensor input, int nTokens, int mlpHidden)
+    public void SiluGateMul(Tensor output, Tensor input, int nTokens, int mlpHidden) =>
+        GateMul(_siluGateMulPipeline ??= new ComputePipeline(this, Shaders.SiluGateMul, 2, pushConstantSize: sizeof(SiluGateMulParams)), output, input, nTokens, mlpHidden);
+
+    /// <inheritdoc />
+    public void SituGateMul(Tensor output, Tensor input, int nTokens, int mlpHidden) =>
+        GateMul(_situGateMulPipeline ??= new ComputePipeline(this, Shaders.SituGateMul, 2, pushConstantSize: sizeof(SiluGateMulParams)), output, input, nTokens, mlpHidden);
+
+    private void GateMul(ComputePipeline gate, Tensor output, Tensor input, int nTokens, int mlpHidden)
     {
-        _siluGateMulPipeline ??= new ComputePipeline(this, Shaders.SiluGateMul, 2, pushConstantSize: sizeof(SiluGateMulParams));
         var p = new SiluGateMulParams { nTokens = (uint)nTokens, mlpHidden = (uint)mlpHidden };
-        DispatchPerElement(_siluGateMulPipeline, [GetBuffer(input), GetBuffer(output)], &p, nTokens, mlpHidden);
+        DispatchPerElement(gate, [GetBuffer(input), GetBuffer(output)], &p, nTokens, mlpHidden);
     }
 
     /// <summary>
@@ -5834,6 +5841,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _adalnModulatePipeline?.Dispose();
         _scaleGateAddPipeline?.Dispose();
         _siluGateMulPipeline?.Dispose();
+        _situGateMulPipeline?.Dispose();
         _qkNormPipeline?.Dispose();
         _rope3dPipeline?.Dispose();
         _flux2DRoPEPipeline?.Dispose();

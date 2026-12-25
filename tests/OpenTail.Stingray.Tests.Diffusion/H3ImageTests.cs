@@ -7,7 +7,7 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 /// <summary>MiniMax-H3-Image without its files.</summary>
 public sealed class H3ImageTests
 {
-    private static GatedBlockShape Shape(bool byHead, int rotaryPairs = 3) => new("b", 1, Hidden: 8, Heads: 2, HeadDim: 8, MlpHidden: 4, rotaryPairs, 1e-5f, "qkv", "out", "up", "down", null, null, byHead, Bias: false);
+    private static GatedBlockShape Shape(bool byHead, int rotaryPairs = 3) => new("b", 1, Hidden: 8, Heads: 2, HeadDim: 8, MlpHidden: 4, rotaryPairs, 1e-5f, ["qkv"], "out", ["up"], "down", null, null, byHead, Bias: false);
 
     /// <summary>The six levels are the model's own; three steps take every other one, and twelve lie halfway between.</summary>
     [Fact]

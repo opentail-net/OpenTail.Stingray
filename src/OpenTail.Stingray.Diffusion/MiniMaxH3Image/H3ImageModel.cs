@@ -57,7 +57,7 @@ public sealed class H3ImageModel : IDisposable
     }
 
     private GatedBlockShape Blocks(string prefix, int count, int rotaryPairs) => new(prefix, count, _p.HiddenSize, _p.NumHeads, _p.HeadDim, _p.MlpHidden, rotaryPairs, _p.Eps,
-        "attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2", "attn.q_norm.weight", "attn.k_norm.weight", QkvByHead: false, Bias: false);
+        ["attn.qkv_proj"], "attn.out_proj", ["mlp.fc1"], "mlp.fc2", "attn.q_norm.weight", "attn.k_norm.weight", QkvByHead: false, Bias: false);
 
     public H3ImageParams Params => _p;
     public bool RunsOnDevice => _device is not null;
