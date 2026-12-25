@@ -190,24 +190,12 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
                 int endIdx = Math.Min(totalSamples, chunk.EndSample);
                 if (endIdx <= startIdx) continue;
 
-                var chunkSpan = samples.AsSpan(startIdx, endIdx - startIdx);
-                TimeSpan chunkOffset = TimeSpan.FromSeconds(chunk.StartSeconds);
-                ProcessAudioChunk(chunkSpan, chunkOffset, request, allSegments, fullTextBuilder);
+                ProcessSpan(samples.AsSpan(startIdx, endIdx - startIdx), TimeSpan.FromSeconds(chunk.StartSeconds), request, allSegments, fullTextBuilder);
             }
         }
         else
         {
-            // Standard 30s chunking
-            int offset = 0;
-            while (offset < totalSamples)
-            {
-                int len = Math.Min(ChunkSamples, totalSamples - offset);
-                var chunkSpan = samples.AsSpan(offset, len);
-                TimeSpan chunkTime = TimeSpan.FromSeconds((double)offset / SampleRate);
-
-                ProcessAudioChunk(chunkSpan, chunkTime, request, allSegments, fullTextBuilder);
-                offset += len;
-            }
+            ProcessSpan(samples, TimeSpan.Zero, request, allSegments, fullTextBuilder);
         }
 
         return new SpeechToTextResult(
@@ -217,96 +205,134 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
             segments: allSegments);
     }
 
-    private void ProcessAudioChunk(
-        ReadOnlySpan<float> chunkSpan,
-        TimeSpan chunkTimeOffset,
-        SpeechToTextRequest request,
-        List<SpeechSegment> allSegments,
-        StringBuilder fullTextBuilder)
+    private const int TimestampSamples = 320;             // one step of a timestamp token: 0.02 s
+    private const int ShortestSamples = 1600;             // 0.1 s: what is left at the end and not worth a window
+    private const float TemperatureStep = 0.2f;
+    private const float LowestAverageLogProb = -1f;       // below it a window is tried again
+    private const float LowestEntropy = 2.4f;             // of the last 32 tokens; below it they repeat themselves
+    private const float NoSpeechAbove = 0.6f;
+
+    /// <summary>What one try at a window gave. <paramref name="Consumed"/>: how many samples of the window are done.</summary>
+    private readonly record struct WindowTry(List<int> Tokens, float AverageLogProb, bool Repeats, int Consumed);
+
+    /// <summary>
+    /// Windows of 30 seconds. With timestamps, the next window starts where the last whole sentence of this one ended, so that no sentence is cut at an edge;
+    /// without them there is nothing to go by and it starts 30 seconds later. As whisper.cpp's <c>whisper_full</c>.
+    /// </summary>
+    private void ProcessSpan(ReadOnlySpan<float> samples, TimeSpan start, SpeechToTextRequest request, List<SpeechSegment> allSegments, StringBuilder fullTextBuilder)
     {
-        // 1. Extract Mel Spectrogram (padded to 30s)
-        float[] mel = _melExtractor.ExtractMel(chunkSpan, padTo30Seconds: true);
-        int numFrames = mel.Length / _config.NumMels;
-
-        // 2. Audio Encoder Forward Pass
-        float[] audioFeatures = _encoder.Forward(mel, numFrames);
-        int audioFrames = audioFeatures.Length / _config.AudioState;
-
-        // 3. Construct Initial Decoder Prompt
-        int[] initialPrompt = _tokenizer.BuildInitialPrompt(
-            request.Language,
-            request.Task,
-            request.EnableTimestamps);
-
-        // 4. Autoregressive Greedy Decoding with KV Cache
-        var generatedTokens = new List<int>(initialPrompt);
-        var kvCache = new WhisperKvCache(_config.TextLayer, _config.TextCtx, _config.TextState);
-
-        // Prime cross-attention cache over audio encoder frames
-        _decoder.PrimeCrossAttention(kvCache, audioFeatures, audioFrames);
-
-        int maxNewTokens = Math.Min(256, _config.TextCtx - initialPrompt.Length);
-        int currentPos = 0;
-
-        // Prefill initial prompt tokens into KV cache
-        for (int i = 0; i < initialPrompt.Length - 1; i++)
+        for (int offset = 0; offset == 0 || samples.Length - offset > ShortestSamples;)
         {
-            _decoder.ForwardStep(initialPrompt[i], currentPos++, kvCache, audioFeatures, audioFrames);
-        }
-
-        int lastToken = initialPrompt[^1];
-        int? prevGenerated = null;
-        int? prevPrevGenerated = null;
-
-        for (int step = 0; step < maxNewTokens; step++)
-        {
-            float[] logits = _decoder.ForwardStep(lastToken, currentPos++, kvCache, audioFeatures, audioFrames);
-
-            _tokenizer.ApplySamplingFilters(
-                logits,
-                isInitial: step == 0,
-                lastGeneratedToken: prevGenerated,
-                secondLastGeneratedToken: prevPrevGenerated);
-
-            // Suppress timestamps entirely if timestamps disabled
-            if (!request.EnableTimestamps)
-            {
-                for (int t = _tokenizer.TimestampBegin; t <= _tokenizer.TimestampEnd && t < logits.Length; t++)
-                {
-                    logits[t] = float.NegativeInfinity;
-                }
-            }
-
-            int nextToken = SampleNextToken(logits, request.Temperature);
-            generatedTokens.Add(nextToken);
-            prevPrevGenerated = prevGenerated;
-            prevGenerated = nextToken;
-            lastToken = nextToken;
-
-            if (nextToken == WhisperTokenizer.EndOfText || nextToken == 0)
-            {
-                break;
-            }
-        }
-
-        // 5. Decode Tokens to Text Segments with Timestamps
-        var (chunkText, chunkSegments) = _tokenizer.DecodeWithTimestamps(
-            generatedTokens.ToArray(),
-            chunkTimeOffset);
-
-        if (!string.IsNullOrWhiteSpace(chunkText))
-        {
-            if (fullTextBuilder.Length > 0) fullTextBuilder.Append(' ');
-            fullTextBuilder.Append(chunkText);
-        }
-
-        foreach (var seg in chunkSegments)
-        {
-            allSegments.Add(seg with { Id = allSegments.Count });
+            var window = samples.Slice(offset, Math.Min(ChunkSamples, samples.Length - offset));
+            offset += ProcessWindow(window, start + TimeSpan.FromSeconds((double)offset / SampleRate), request, allSegments, fullTextBuilder);
         }
     }
 
-    private static int SampleNextToken(float[] logits, float temperature)
+    /// <summary>Writes down one window and returns how many of its samples are done.</summary>
+    private int ProcessWindow(ReadOnlySpan<float> window, TimeSpan start, SpeechToTextRequest request, List<SpeechSegment> allSegments, StringBuilder fullTextBuilder)
+    {
+        float[] mel = _melExtractor.ExtractMel(window, padTo30Seconds: true);
+        float[] audioFeatures = _encoder.Forward(mel, mel.Length / _config.NumMels);
+        int audioFrames = audioFeatures.Length / _config.AudioState;
+
+        int[] prompt = _tokenizer.BuildInitialPrompt(request.Language, request.Task, request.EnableTimestamps);
+        var cache = new WhisperKvCache(_config.TextLayer, _config.TextCtx, _config.TextState);
+        _decoder.PrimeCrossAttention(cache, audioFeatures, audioFrames);
+        for (int i = 0; i < prompt.Length - 1; i++)
+            _decoder.ForwardStep(prompt[i], i, cache, audioFeatures, audioFrames);
+        float[] first = _decoder.ForwardStep(prompt[^1], prompt.Length - 1, cache, audioFeatures, audioFrames);
+        float noSpeech = _tokenizer.NoSpeechToken < first.Length ? MathF.Exp(LogProb(first, _tokenizer.NoSpeechToken)) : 0f;
+
+        // A window whose words are unlikely, or repeat themselves, is tried again at a higher temperature; the sound is not read again.
+        WindowTry? best = null;
+        var random = new Random(0);   // the same recording gives the same text
+        for (float temperature = request.Temperature; ; temperature += TemperatureStep)
+        {
+            var attempt = DecodeWindow((float[])first.Clone(), prompt.Length, window.Length, temperature, random, request.EnableTimestamps, cache, audioFeatures, audioFrames);
+            if (best is not { } b || (b.Repeats, -b.AverageLogProb).CompareTo((attempt.Repeats, -attempt.AverageLogProb)) > 0) best = attempt;
+            bool good = !attempt.Repeats && (attempt.AverageLogProb >= LowestAverageLogProb || noSpeech >= NoSpeechAbove);
+            if (good || temperature + TemperatureStep > 1f + 1e-4f) break;
+        }
+
+        var (tokens, averageLogProb, _, consumed) = best.Value;
+        if (noSpeech > NoSpeechAbove && averageLogProb < LowestAverageLogProb) return consumed;   // nobody speaks
+
+        var (text, segments) = _tokenizer.DecodeWithTimestamps(tokens.ToArray(), start);
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            if (fullTextBuilder.Length > 0) fullTextBuilder.Append(' ');
+            fullTextBuilder.Append(text);
+        }
+        foreach (var seg in segments) allSegments.Add(seg with { Id = allSegments.Count });
+        return consumed;
+    }
+
+    /// <summary>One try at a window, from the logits after the prompt. The cache is written from <paramref name="position"/> on, so a later try starts over by itself.</summary>
+    private WindowTry DecodeWindow(
+        float[] logits, int position, int windowSamples, float temperature, Random random, bool timestamps,
+        WhisperKvCache cache, float[] audioFeatures, int audioFrames)
+    {
+        int maxTokens = Math.Min(_config.TextCtx / 2 - 4, _config.TextCtx - position);
+        var tokens = new List<int>();
+        var logProbs = new List<float>();
+        int kept = 0;              // tokens up to the last timestamp: what follows it belongs to the next window
+        int reached = 0;           // that timestamp, in steps of 0.02 s
+        bool ended = false;
+
+        while (true)
+        {
+            if (temperature > 0f)
+                for (int i = 0; i < logits.Length; i++) logits[i] /= temperature;
+            _tokenizer.ApplySamplingFilters(logits, tokens.Count == 0, tokens.Count > 0 ? tokens[^1] : null, tokens.Count > 1 ? tokens[^2] : null);
+            _tokenizer.ApplyTimestampRules(logits, timestamps, tokens.Count == 0, reached);
+
+            int token = SampleNextToken(logits, temperature, random);
+            tokens.Add(token);
+            logProbs.Add(LogProb(logits, token));
+
+            if (timestamps && token > _tokenizer.TimestampBegin && _tokenizer.IsTimestampToken(token))
+            {
+                reached = token - _tokenizer.TimestampBegin;
+                kept = tokens.Count;
+            }
+            ended = token == WhisperTokenizer.EndOfText || (kept > 0 && reached * TimestampSamples + ShortestSamples >= windowSamples);
+            if (ended || tokens.Count == maxTokens) break;
+            logits = _decoder.ForwardStep(token, position + tokens.Count - 1, cache, audioFeatures, audioFrames);
+        }
+
+        bool whole = !timestamps || kept == 0;
+        bool stuck = !ended && (whole || reached * TimestampSamples < ChunkSamples / 2);
+        if (whole) kept = tokens.Count;
+        tokens.RemoveRange(kept, tokens.Count - kept);
+        logProbs.RemoveRange(kept, logProbs.Count - kept);
+
+        // One timestamp alone at the end, not the pair that opens the next sentence: nothing more is said in this window.
+        bool closed = tokens.Count > 1 && !_tokenizer.IsTimestampToken(tokens[^2]);
+        int consumed = whole || closed ? windowSamples : Math.Min(windowSamples, reached * TimestampSamples);
+        return new WindowTry(tokens, logProbs.Average(), stuck || (tokens.Count > 32 && Entropy(tokens) < LowestEntropy), consumed);
+    }
+
+    /// <summary>Of the last 32 tokens: low when a few of them come again and again.</summary>
+    internal static float Entropy(List<int> tokens)
+    {
+        int n = Math.Min(32, tokens.Count);
+        float entropy = 0f;
+        foreach (var same in tokens.TakeLast(n).CountBy(t => t))
+        {
+            float p = (float)same.Value / n;
+            entropy -= p * MathF.Log(p);
+        }
+        return entropy;
+    }
+
+    internal static float LogProb(ReadOnlySpan<float> logits, int token)
+    {
+        float max = TensorPrimitives.Max(logits), sum = 0f;
+        foreach (float l in logits) sum += MathF.Exp(l - max);
+        return logits[token] - max - MathF.Log(sum);
+    }
+
+    private static int SampleNextToken(float[] logits, float temperature, Random random)
     {
         if (temperature <= 0.0f)
         {
@@ -335,17 +361,17 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
         var probs = new float[logits.Length];
         for (int i = 0; i < logits.Length; i++)
         {
-            float p = MathF.Exp((logits[i] - maxL) / temperature);
+            float p = MathF.Exp(logits[i] - maxL);   // the caller has divided by the temperature
             probs[i] = p;
             sumExp += p;
         }
 
-        float r = (float)Random.Shared.NextDouble() * sumExp;
+        float r = (float)random.NextDouble() * sumExp;
         float accum = 0f;
         for (int i = 0; i < probs.Length; i++)
         {
             accum += probs[i];
-            if (accum >= r) return i;
+            if (accum >= r && probs[i] > 0f) return i;
         }
 
         return probs.Length - 1;

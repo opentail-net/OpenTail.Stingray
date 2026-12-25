@@ -46,6 +46,33 @@ public sealed class WhisperRealWeightsTests : HeavyTestBase
         Assert.Contains("ask what you can do for your country", text);
     }
 
+    /// <summary>The speech four times, 12 s apart: 30 s falls into the third one, which must come out whole all the same.</summary>
+    [Theory]
+    [InlineData("ggml-base.bin")]
+    [InlineData("ggml-small.bin")]
+    public void WhisperPipeline_RealModel_DoesNotCutASentenceAtAWindowsEdge(string modelFileName)
+    {
+        string? modelPath = FindModelPath(modelFileName);
+        string? wavPath = FindRepoFile("examples/whisper.cpp/samples/jfk.wav");
+        Assert.SkipUnless(modelPath is not null && wavPath is not null, "modelPath, wavPath not found");
+
+        using var pipeline = WhisperPipeline.Load(modelPath);
+        var (once, sampleRate, _) = WavReader.ReadWav(wavPath);
+        Assert.Equal(16000, sampleRate);
+        var samples = new float[4 * 12 * sampleRate];
+        for (int i = 0; i < 4; i++) once.CopyTo(samples, i * 12 * sampleRate);
+
+        var result = pipeline.Transcribe(new SpeechToTextRequest { AudioSamples = samples, SampleRate = sampleRate, Language = "en" });
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Join("\n", result.Segments.Select(s => $"{s.Start.TotalSeconds:F1}-{s.End.TotalSeconds:F1} {s.Text}")));
+
+        string text = result.Text.ToLowerInvariant();
+        Assert.Equal(4, text.Split("what your country can do for you").Length - 1);
+        Assert.Equal(4, text.Split("what you can do for your country").Length - 1);
+        Assert.Equal(4, text.Split("fellow americans").Length - 1);
+        Assert.True(result.Segments.Zip(result.Segments.Skip(1)).All(p => p.Second.Start >= p.First.Start), "a segment starts before the one it follows");
+        Assert.InRange(result.Segments[^1].End.TotalSeconds, 44, 49);
+    }
+
     [Fact]
     public void WhisperPipeline_LoadRealGgmlTiny_TranscribesAudioEndToEnd()
     {

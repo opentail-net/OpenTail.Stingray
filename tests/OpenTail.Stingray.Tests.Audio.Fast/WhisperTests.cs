@@ -103,6 +103,52 @@ public sealed class WhisperTests
         Assert.Equal(50360, yuePrompt[2]);
     }
 
+    /// <summary>The timestamp rules of whisper.cpp: none when not wanted, the first at most 1 s, never back, and one of them when together they beat the best word.</summary>
+    [Fact]
+    public void WhisperTokenizer_TimestampRules()
+    {
+        var tokenizer = new WhisperTokenizer();
+        int begin = tokenizer.TimestampBegin, length = begin + 1501;
+        float[] Logits(float word, float time)
+        {
+            var logits = new float[length];
+            Array.Fill(logits, -20f);
+            logits[7] = word;
+            logits.AsSpan(begin).Fill(time);
+            return logits;
+        }
+        static int Allowed(ReadOnlySpan<float> logits) { int n = 0; foreach (float l in logits) if (!float.IsNegativeInfinity(l)) n++; return n; }
+
+        var off = Logits(5, 5);
+        tokenizer.ApplyTimestampRules(off, wanted: false, isInitial: false, earliest: 0);
+        Assert.Equal((begin, 0), (Allowed(off.AsSpan(0, begin)), Allowed(off.AsSpan(begin))));
+
+        var initial = Logits(5, -9);
+        tokenizer.ApplyTimestampRules(initial, wanted: true, isInitial: true, earliest: 0);
+        Assert.Equal((begin, 51), (Allowed(initial.AsSpan(0, begin)), Allowed(initial.AsSpan(begin))));
+
+        var later = Logits(5, -9);
+        tokenizer.ApplyTimestampRules(later, wanted: true, isInitial: false, earliest: 100);
+        Assert.Equal((begin, 1401), (Allowed(later.AsSpan(0, begin)), Allowed(later.AsSpan(begin))));
+
+        var together = Logits(5, 0);   // each is less likely than the word, 1,501 of them are not
+        tokenizer.ApplyTimestampRules(together, wanted: true, isInitial: false, earliest: 0);
+        Assert.Equal((0, 1501), (Allowed(together.AsSpan(0, begin)), Allowed(together.AsSpan(begin))));
+    }
+
+    [Fact]
+    public void WhisperPipeline_EntropyAndLogProb_AreThoseOfTheirDefinitions()
+    {
+        Assert.Equal(0f, WhisperPipeline.Entropy([.. Enumerable.Repeat(9, 50)]), 5);
+        Assert.Equal(MathF.Log(32), WhisperPipeline.Entropy([.. Enumerable.Range(0, 50)]), 4);
+        Assert.Equal(MathF.Log(2), WhisperPipeline.Entropy([.. Enumerable.Range(0, 50).Select(i => i % 2)]), 4);
+
+        float[] logits = [1f, 2f, float.NegativeInfinity, 3f];
+        float sum = MathF.Exp(1) + MathF.Exp(2) + MathF.Exp(3);
+        Assert.Equal(2f - MathF.Log(sum), WhisperPipeline.LogProb(logits, 1), 5);
+        Assert.Equal(float.NegativeInfinity, WhisperPipeline.LogProb(logits, 2));
+    }
+
     [Fact]
     public void WhisperConfig_LargeV3AndTurbo_PreserveArchitectureAndLayers()
     {

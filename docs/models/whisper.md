@@ -10,7 +10,7 @@ Related: [qwen-audio](qwen-audio.md), [piper](piper.md), [kokoro](kokoro.md). Ve
 | **Model Formats** | GGML (`ggml-*.bin` / `ggml-*.gguf`) and HF SafeTensors |
 | **Engine Implementations** | `OpenTail.Stingray.Audio.Whisper.WhisperPipeline`, `WhisperEncoder`, `WhisperDecoder` |
 | **Audio Preprocessing** | Native 80 / 128 channel Log-Mel Spectrogram filterbanks (16 kHz audio) |
-| **Decoding Support** | Greedy argmax, temperature sampling, and word-level timestamp alignment |
+| **Decoding Support** | Greedy argmax, temperature sampling, sentence timestamps; the next window starts where the last sentence ended (with timestamps on), and a window whose words are unlikely or repeat themselves is tried again at a higher temperature, as in whisper.cpp |
 | **Status & Confidence** | 🟢 **Admitted & Golden-Verified** (`whisper-base` default transcribe catalogue bundle; word-exact transcription verified) |
 
 ---

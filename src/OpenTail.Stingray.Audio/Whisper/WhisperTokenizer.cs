@@ -217,6 +217,33 @@ public sealed class WhisperTokenizer
         }
     }
 
+    private const int LatestFirstTimestamp = 50;   // 1.0 s
+
+    /// <summary>
+    /// The other rules of whisper.cpp for timestamps, in place and after <see cref="ApplySamplingFilters"/>: none at all when they are not wanted; the first is at most 1 s; they never go back;
+    /// and when all of them together are more likely than the best word, the next token is one of them.
+    /// </summary>
+    /// <param name="earliest">The last timestamp so far, in steps of 0.02 s.</param>
+    public void ApplyTimestampRules(Span<float> logits, bool wanted, bool isInitial, int earliest)
+    {
+        if (TimestampBegin >= logits.Length) return;
+        var words = logits[..TimestampBegin];
+        var times = logits[TimestampBegin..];
+        if (!wanted)
+        {
+            times.Fill(float.NegativeInfinity);
+            return;
+        }
+        if (isInitial && times.Length > LatestFirstTimestamp + 1) times[(LatestFirstTimestamp + 1)..].Fill(float.NegativeInfinity);
+        times[..Math.Min(earliest, times.Length)].Fill(float.NegativeInfinity);
+
+        float bestTime = TensorPrimitives.Max(times), bestWord = TensorPrimitives.Max(words);
+        if (float.IsNegativeInfinity(bestTime)) return;
+        float sum = 0f;
+        foreach (float t in times) sum += MathF.Exp(t - bestTime);
+        if (bestTime + MathF.Log(sum) > bestWord) words.Fill(float.NegativeInfinity);
+    }
+
     /// <summary>
     /// Constructs initial decoder prompt tokens based on language, task, and timestamp options.
     /// Format: [&lt;|startoftranscript|&gt;, &lt;|lang|&gt;, &lt;|transcribe|translate|&gt;, (&lt;|notimestamps|&gt;)]
