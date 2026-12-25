@@ -23,6 +23,9 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
 | ✅ **Mage-Flow Turbo**, as a **quick preview** | A first look at an idea: faces, hands, writing, light and loose watercolour. **It does not count** ([why it is on the list, and what it gets wrong](#mage-flow-turbo-a-quick-preview); approved 2026-12-25) | 15.2 to 19.0 s | 34.3 to 41.1 s | 8.3 GB |
 | ✅ **Mage-Flow Edit Turbo**, the **quick editor** | Changing a picture with words in half a minute: colours, signs, seasons, backgrounds, style. Careful with numbers of things ([examples](#changing-a-picture-with-words); approved 2026-12-25) | an edit 33.3 s | an edit 74.0 s | 8.7 GB |
+| ✅ **MOSS-Image** with its 8-step add-on | Photos with little memory: people, hands and short writing. Not for watercolour ([pictures](#moss-image-for-photos); approved 2026-12-25) | 70.6 to 84.3 s | not timed | 5.7 GB |
+| ✅ **Ideogram 4.6** with a 2-step add-on, for **signs, menus and posters** | Lettering with a designer's layout. Weak at the number and ages of people ([pictures](#ideogram-46-for-signs-menus-and-posters); approved 2026-12-25) | 33.3 to 34.9 s | not timed | 8.4 GB |
+| ✅ **SeedVR2**, the **enlarger** | Makes any picture twice as large and sharper; does not repair a warped face ([side by side](#seedvr2-makes-a-picture-larger); approved 2026-12-25) | 35.7 to 36.5 s to 1024x1024 | not timed | 9.4 GB |
 
 Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
 on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
@@ -193,6 +196,34 @@ The owner admitted it on 2026-12-25 for those who want this model, without a pla
 
 The sign, the light and the large faces are good; the fisherman's small face is blotched. It drew four of the six friends, and an odd thing on a fork. It also changes pictures as the words ask, all seven of seven, in 132 to 136 s; Mage-Flow Edit Turbo needs 33.3 s. More in [its notes](../models/minimax-h3-image.md).
 
+## MOSS-Image, for photos
+
+8 steps with its add-on, 512x512, seed 42, our own code, first try, 70.6 to 84.3 s each. **Approved by the owner on 2026-12-25** ("impressive").
+
+| The fisherman | Six friends around a dinner table | A menu |
+|---|---|---|
+| ![Fisherman by MOSS-Image](compare/fisherman-moss-image.jpg) | ![Friends by MOSS-Image](compare/friends-moss-image.jpg) | ![Menu by MOSS-Image](compare/menu-moss-image.jpg) |
+
+Face, hands and writing are right, all six friends are there and all three prices are right; the line at the top of the menu makes no sense. Watercolour comes out like a printed illustration with 8 steps. More in [its notes](../models/moss-image.md).
+
+## Ideogram 4.6, for signs, menus and posters
+
+2 steps with a community add-on, 512x512, seed 42, our own code, first try, 33.3 to 34.9 s each. **Approved by the owner on 2026-12-25 for these purposes.**
+
+| A menu | A shop window | A poster |
+|---|---|---|
+| ![Menu by Ideogram 4.6](compare/menu-ideogram.jpg) | ![Shop window by Ideogram 4.6](compare/shop-ideogram.jpg) | ![Poster by Ideogram 4.6](compare/poster-ideogram.jpg) |
+
+The large lettering is right. The smallest print, the note in the shop window and the line under the train, is not readable at this size; the poster's line is right at 1024x1024 (147 s). More in [its notes](../models/ideogram.md).
+
+## SeedVR2 makes a picture larger
+
+The same 512x512 picture by Krea-2 Turbo, made larger by each and seen close up: SeedVR2 to 1024x1024, Real-ESRGAN to 2048x2048. **Approved by the owner on 2026-12-25.**
+
+![SeedVR2 on the left, Real-ESRGAN on the right](compare/seedvr2-beside-real-esrgan.jpg)
+
+SeedVR2 keeps the skin, the hairs of the beard and the rope; Real-ESRGAN smooths them, though its picture has more pixels. Drawing and enlarging in one command took 134.3 and 143.7 s with SeedVR2 (two pictures) and 135.0 s with Real-ESRGAN. From 1024x1024 to 2048x2048 SeedVR2 alone took 141.8 s. More in [its notes](../models/seedvr2.md).
+
 ## One easy subject
 
 "a red apple on a wooden table, soft window light", seed 42, 512x512. The same seed does not give the same scene in the two programs.
@@ -222,6 +253,11 @@ the disk and takes longer.
 | MiniMax-H3-Image Q4_K_M (2026-12-25) | 6 | **51.9 to 52.7 s** (5 prompts) | 84 to 85% | 126.7 s | 12.9 GB | 12.4 GB |
 | The same at **1024x1024** (2026-12-25) | 6 | 160.1 and 160.2 s (2 prompts) | 95% | not timed | 13.1 GB | - |
 | Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 96.8 s (2026-12-25) | 6.4 GB | 6.9 GB |
+| MOSS-Image Q4_K_M with its 8-step add-on (2026-12-25) | 8 | **70.6 to 84.3 s** (4 prompts) | not noted | not timed | 5.7 GB | - |
+| The same at **1024x1024** (2026-12-25, one run) | 8 | 322.9 s | not noted | not timed | 5.8 GB | - |
+| Ideogram 4.6 Q4_K_M with a 2-step add-on (2026-12-25) | 2 | **33.3 to 34.9 s** | not noted | not timed | 8.4 GB | - |
+| The same at **1024x1024** (2026-12-25) | 2 | 146.8 and 147.9 s | not noted | not timed | 8.4 GB | - |
+| SeedVR2 3B, half precision: 512x512 made **1024x1024** (2026-12-25) | 1 | **35.7 to 36.5 s** | not noted | not timed | 9.4 GB | - |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
 | FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 158.2 and 163.4 s (2026-12-25; about 45 s less until then, with rounded inputs, further from the GPU's picture) | 9.3 GB | 24.1 GB |

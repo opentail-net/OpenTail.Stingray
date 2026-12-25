@@ -9,6 +9,9 @@
 - **Changing a picture with words:** [Qwen-Image 2.1 Turbo](#qwen-image-21-turbo), a 512×512 edit in about two minutes. **Quick edits:** [Mage-Flow Edit Turbo](#mage-flow-edit-turbo), about half a minute. FLUX.2 Klein 4B takes about one.
 - **People, and groups of them, soon:** [DreamShaper XL Lightning](#sdxl-lightning-models), 1024×1024 in 54 s.
 - **Words in the picture:** FLUX.2 Klein 4B or Krea-2 Turbo. The SDXL and Stable Diffusion 1.5 models cannot be relied on to spell.
+- **Signs, menus and posters:** [Ideogram 4.6](#ideogram-46) with its 2-step add-on, 512×512 in 33 to 35 s.
+- **Photos with little memory:** [MOSS-Image](#moss-image) with its 8-step add-on, 5.7 GB.
+- **Making a picture larger:** [SeedVR2](#extras), after any of these models or for a picture you have.
 - **Fastest:** [SDXL-Turbo](#sdxl-turbo): 1024×1024 in 36 s, or a 512×512 draft in 12 s. Its hands are its weak point.
 - **A quick preview:** [Mage-Flow Turbo](#mage-flow-turbo), 512×512 in 15 to 19 s, with good faces, hands, writing and watercolour. It does not count: ask for three bottles and you get two.
 
@@ -22,6 +25,8 @@
 | [Z-Image-Turbo](#z-image-turbo) | ★★★★☆ | Nearly the same quality as the best, with less memory | 4 | 40.2 s | 96.8 s | 6.4 GB |
 | [FLUX.3 Klein, quick model](#flux3-klein-quick-model) | ★★★★☆ | Least memory; good faces and natural hands; watercolours drawn tightly | 16 | 97.3 s | 305.1 s | 6.5 GB |
 | [DreamShaper XL Lightning](#sdxl-lightning-models) | ★★★★☆ | People and groups at 1024×1024, in two passes. Weak at writing | 5 and 1 | 53.4 to 53.8 s | 126.8 s | 6.9 GB |
+| [MOSS-Image](#moss-image) | ★★★★☆ | Photos: people, hands and short writing, with little memory. Not for watercolour | 8, with the add-on | 70.6 to 84.3 s (2026-12-25) | not timed | 10.4 GB |
+| [Ideogram 4.6](#ideogram-46) | ★★★★☆ | **Signs, menus and posters**, approved for these. Weak at the number and ages of people | 2, with the add-on | 33.3 to 34.9 s (2026-12-25) | not timed | 14.9 GB |
 | [Juggernaut XL Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, with natural portraits and good hands. Not on the approved list | 5 and 1 | 53.7 to 53.8 s | not timed | 7.1 GB |
 | [RealVisXL 5.0 Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, like a photo, sometimes dark | 5 and 1 | 53.6 s | not timed | 6.9 GB |
 | [Mage-Flow Turbo](#mage-flow-turbo) | ★★★☆☆ | **Quick preview**, approved as that: good faces, hands, writing and loose watercolour. Cannot count | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s | 11.1 GB |
@@ -253,6 +258,40 @@ stingray image -m models/mage-flow/mage_flow_edit_turbo_bf16.safetensors -i phot
 
 Keep the eye in the text encoder's folder: the program looks for it there. To keep it somewhere else, add `--qwen-eye` and the path.
 
+## MOSS-Image
+
+**Stars:** ★★★★☆, approved for **photos on a PC with little memory** (owner, 2026-12-25). Maker: [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT); the add-on for 8 steps is a community file whose makers call it work in progress. Notes: [MOSS-Image](../models/moss-image.md).
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `moss-image/MOSS-Image-SFT-Q4_K_M.gguf` | The picture maker | 3.2 GB | [unsloth/MOSS-Image-SFT-GGUF](https://huggingface.co/unsloth/MOSS-Image-SFT-GGUF/resolve/main/MOSS-Image-SFT-Q4_K_M.gguf) |
+| `moss-image/Qwen3.5-9B-Q4_K_M.gguf` | Text encoder | 5.7 GB | [unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf) |
+| `moss-image/8-steps/lora.safetensors` | The add-on for 8 steps | 1.2 GB | [lodestones/MOSS-Image-SFT-8-steps-dmd](https://huggingface.co/lodestones/MOSS-Image-SFT-8-steps-dmd/resolve/main/lora.safetensors) |
+| `flux2-vae.safetensors` (in `models/`). Shared with FLUX.2 Klein 9B, FLUX.3 Klein and Ideogram 4.6 | VAE | 336 MB | [Comfy-Org/flux2-dev](https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors) |
+
+```
+stingray image -m models/moss-image/MOSS-Image-SFT-Q4_K_M.gguf --turbo models/moss-image/8-steps/lora.safetensors -p "a red fox in snow" -W 512 -H 512 -o out.png
+```
+
+Without `--turbo` it takes 20 steps with guidance, about four and a half minutes, and draws a better watercolour.
+
+## Ideogram 4.6
+
+**Stars:** ★★★★☆, approved for **signs, menus and posters** (owner, 2026-12-25). Maker: [ideogram-ai/Ideogram-4.6-dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev); the GGUF file and the add-on come from third parties. Notes: [Ideogram 4.6](../models/ideogram.md).
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `ideogram-4.6/ideogram_4.6-Q4_K_M.gguf` | The picture maker | 5.8 GB | [leejet/Ideogram-4.6-dev-GGUF](https://huggingface.co/leejet/Ideogram-4.6-dev-GGUF/resolve/main/ideogram_4.6-Q4_K_M.gguf) |
+| `ideogram-4.6/2-steps/dmd2-2steps-lora.safetensors` | The add-on for 2 steps. **Rename it like this:** the number of steps is read from the name | 80 MB | [linoyts/Ideogram-4.6-dev-DMD2-2steps](https://huggingface.co/linoyts/Ideogram-4.6-dev-DMD2-2steps/resolve/main/pytorch_lora_weights.safetensors) |
+| `qwen3-vl-8b-gguf/Qwen3VL-8B-Instruct-Q8_0.gguf` | Text encoder. Shared with Qwen-Image 2.1, so download it once | 8.7 GB | [Qwen/Qwen3-VL-8B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q8_0.gguf) |
+| `flux2-vae.safetensors` (in `models/`). Shared with FLUX.2 Klein 9B, FLUX.3 Klein and MOSS-Image | VAE | 336 MB | [Comfy-Org/flux2-dev](https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors) |
+
+```
+stingray image -m models/ideogram-4.6/ideogram_4.6-Q4_K_M.gguf --turbo models/ideogram-4.6/2-steps/dmd2-2steps-lora.safetensors -p "a chalkboard menu that says SOUP 4.50, BREAD 2.00, TEA 1.80, in a small cafe" -W 512 -H 512 -o out.png
+```
+
+For very small print draw at 1024x1024 (147 s).
+
 ## MiniMax-H3-Image
 
 **Stars:** ★★☆☆☆. Supported for compatibility, **not on the approved list**: Krea-2 Turbo draws better pictures, and Mage-Flow Edit Turbo edits in a quarter of the time. Use 512x512 or larger; smaller pictures fall apart. Maker: [MiniMaxAI/MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image). Notes: [MiniMax-H3-Image](../models/minimax-h3-image.md).
@@ -458,12 +497,17 @@ stingray image -m models/realistic-vision/Realistic_Vision_V5.1_fp16-no-ema.safe
 | File | What it is | Size | Download | Use |
 |---|---|---|---|---|
 | `RealESRGAN_x4plus.safetensors` (in `models/`) | Upscaler: makes the picture four times larger | 67 MB | [Comfy-Org/Real-ESRGAN](https://huggingface.co/Comfy-Org/Real-ESRGAN/resolve/main/RealESRGAN_x4plus.safetensors) | Add `--upscaler models/RealESRGAN_x4plus.safetensors` to a command above |
+| `seedvr2/seedvr2_3b_fp16.safetensors` | [SeedVR2](../models/seedvr2.md), the recommended enlarger: twice as large and sharper | 6.8 GB | [Comfy-Org/SeedVR2](https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_3b_fp16.safetensors) | Add `--upscaler models/seedvr2/seedvr2_3b_fp16.safetensors` to a command above |
+| `seedvr2/seedvr2_ema_vae_fp16.safetensors` | SeedVR2's converter, which it needs | 501 MB | [Comfy-Org/SeedVR2](https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors) | Found beside SeedVR2 |
 | `controlnet-sd15-canny/diffusion_pytorch_model.safetensors` | ControlNet Canny for Stable Diffusion 1.5: follows the edges of a picture you give it | 1.4 GB | [lllyasviel/sd-controlnet-canny](https://huggingface.co/lllyasviel/sd-controlnet-canny/resolve/main/diffusion_pytorch_model.safetensors) | `--control-net`, with `--control-image photo.jpg --canny` |
 | `lora/lcm-lora-sdv1-5.safetensors` | Add-on for Stable Diffusion 1.5 and Realistic Vision: 4 to 8 steps in place of 20 | 135 MB | [latent-consistency/lcm-lora-sdv1-5](https://huggingface.co/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors) (rename it) | `--lora`, with `--sampler lcm --steps 4 --cfg-scale 1` |
 | `lora/pixel-art-xl.safetensors` | Add-on for the SDXL models: pixel art | 171 MB | [nerijs/pixel-art-xl](https://huggingface.co/nerijs/pixel-art-xl/resolve/main/pixel-art-xl.safetensors) | `--lora`, and "pixel art" in the prompt |
 | `lora/krea-2-softwatercolor.safetensors` | Add-on for Krea-2 Turbo: soft Art Deco watercolour | 469 MB | [krea/Krea-2-LoRA-softwatercolor](https://huggingface.co/krea/Krea-2-LoRA-softwatercolor/resolve/main/softwatercolor.safetensors) (rename it) | `--lora`, with `--steps 8` and "Art Deco watercolor style" in the prompt |
 | `flux3-klein/flux-3-image-klein-base-Q4_K_M.gguf` | FLUX.3 Klein slow model, which the turbo add-on needs | 3.6 GB | [unsloth/flux-3-image-klein-base-GGUF](https://huggingface.co/unsloth/flux-3-image-klein-base-GGUF/resolve/main/flux-3-image-klein-base-Q4_K_M.gguf) | See the add-on command |
 | `flux3-klein/Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors` | FLUX.3 Klein turbo add-on: 8 steps with the slow model. Not on the approved list | 704 MB | [NoiseToNova/Flux-3-Klein-turbo-pdd-4_8-steps](https://huggingface.co/NoiseToNova/Flux-3-Klein-turbo-pdd-4_8-steps/resolve/main/Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors) | See the add-on command |
+
+SeedVR2 is the recommended enlarger (owner, 2026-12-25): skin, hair and cloth look real where Real-ESRGAN smooths them ([side by side](../diffusion-samples/README.md#seedvr2-makes-a-picture-larger)). Real-ESRGAN is a small download and makes the picture four times larger.
+To enlarge a picture you have: `stingray image -m models/seedvr2/seedvr2_3b_fp16.safetensors -i photo.png --enlarge 2 -o large.png`.
 
 Upscaler command, added to any command above:
 
@@ -491,7 +535,8 @@ The ControlNet and the add-ons work with Stable Diffusion 1.5 and Realistic Visi
 
 - `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf`: Krea-2 Turbo, FLUX.3 Klein (quick model), Mage-Flow Turbo, Mage-Flow Edit Turbo and MiniMax-H3-Image.
 - `mage-flow/mage_flow_vae_bf16.safetensors`: both Mage-Flow models.
-- `flux2-vae.safetensors`: FLUX.2 Klein 9B and FLUX.3 Klein (quick model).
+- `flux2-vae.safetensors`: FLUX.2 Klein 9B, FLUX.3 Klein (quick model), MOSS-Image and Ideogram 4.6.
+- `qwen3-vl-8b-gguf/Qwen3VL-8B-Instruct-Q8_0.gguf`: Qwen-Image 2.1 and Ideogram 4.6.
 - `clip_tokenizer.json`, `t5xxl_fp8_e4m3fn.safetensors`, `tokenizer_2/tokenizer.json` and `clip_l.safetensors`: FLUX.1-schnell and Stable Diffusion 3.5 Medium. The CLIP-L that Stable Diffusion 3.5 uses has the same SHA-256 as `clip_l.safetensors`, so you can copy one file to the other's path.
 
 **1. Click.** Open a link and press the download button on the file's page. Save the file at the path in the section's layout. Make the folder first if it does not exist.

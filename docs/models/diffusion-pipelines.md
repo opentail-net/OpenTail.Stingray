@@ -134,6 +134,9 @@ No separate graphics card has been measured.
 | **Mage-Flow Turbo**, a quick preview (2026-12-25) | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s |
 | **Mage-Flow Edit Turbo**, one edit (2026-12-25) | 4 | 33.3 s | 74.0 s |
 | **MiniMax-H3-Image**, for compatibility (2026-12-25) | 6 | 51.9 to 52.7 s | 126.7 s |
+| **MOSS-Image**, for photos (2026-12-25) | 8 | 70.6 to 84.3 s | not timed |
+| **Ideogram 4.6**, for signs, menus and posters (2026-12-25) | 2 | 33.3 to 34.9 s | not timed |
+| **SeedVR2**, 512×512 made 1024×1024 (2026-12-25) | 1 | 35.7 to 36.5 s | not timed |
 | **Z-Image-Turbo** | 4 | 40.2 s | 96.8 s |
 | **SD 1.5** | 20 | 55.9 s | 136.3 s |
 | **Realistic Vision 5.1** (SD 1.5) | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s |

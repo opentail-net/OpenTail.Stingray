@@ -5,7 +5,14 @@ Owner's request of 2026-12-24: look through what ComfyUI covers for pictures, vi
 
 Nothing below is built yet unless its box is ticked.
 
-## Recommendation on admission (2026-12-25, for the owner to decide)
+## The owner's decision (2026-12-25)
+
+- **Admitted:** SeedVR2 ("good", the recommended enlarger), MOSS-Image ("impressive", for photos) and Ideogram 4.6 with the 2-step add-on ("great for" the examples shown: signs, menus, posters).
+- **Not admitted yet:** YuE2 and ACE-Music. The songs are "amazing" and the instruments "superb", but the voice is "not crystal clear". What causes it is being looked for (V1 below).
+- [ ] The server does not draw with MOSS-Image and Ideogram or enlarge with SeedVR2 yet.
+- [ ] The three have no times on the processor.
+
+## Recommendation on admission (2026-12-25, before the decision above)
 
 All seven are built and match their references. Times: this PC's integrated graphics, 512x512, whole run with loading. For comparison, Krea-2 Turbo took 100 to 104 s in the same afternoon.
 Samples to look at and listen to: `F:\_models\diffusion\samples-for-review-2026-12-25\`.
@@ -115,7 +122,8 @@ Steps
     five apples and two cats with a dog never did (117 and 123 s). The ordinary prompt got people and boats right too, so the loop won one scene of five.
   - **Its eye is good:** Qwen3-VL's verdict, right or wrong, was correct for all 51 pictures (about 12 s each with loading). Twice it said eight candles where there are seven.
   - **Acting on what it sees:** Edit Turbo, told to add a cat, did so in both tries (30 s); told to go from three or four apples to five, it did not. Krea-2 Turbo drew cats and apples right at the first try (99 and 97 s).
-  - Not built. If it is taken up: check, then edit or hand over to Krea-2, rather than draw again.
+  - **Built (2026-12-25): `--check`, and `--redraw-with <model>`**, which hands the prompt to the other model when a number is wrong. Three bottles and two lemons, 512x512, seed 42, one run: Mage-Flow 29 s, check 12 s ("bottles 2 instead of 3"), Krea-2 99 s,
+    check 10 s ("bottles 3, lemons 2"); 150.2 s in all, 9.4 GB. Its count was right for all ten pictures looked at by eye. For "a lighthouse in a storm" it asked for one lighthouse and one storm, so a prompt that asks for no more than one of anything is not checked.
 - [x] M6. Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
   **Built and tried 2026-12-25; admitted by the owner the same day as the quick editor, with Qwen-Image 2.1 Turbo staying the recommended one.** Not done: a comparison with the reference in numbers (the owner wants no C++ runs for now). Seed 42, integrated GPU, with loading, PC in use, one run each, judged by eye:
 

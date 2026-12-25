@@ -29,6 +29,8 @@ the command to run it. The pictures they draw from the same prompts are in the [
 | A good picture soon, or to change a picture with words | **FLUX.2 Klein 4B** |
 | People and groups, 1024x1024 in 54 seconds | **DreamShaper XL Lightning** |
 | Words in the picture, such as a sign | **FLUX.2 Klein 4B** or **Krea-2 Turbo**; SDXL models misspell |
+| A sign, a menu or a poster, soon | **Ideogram 4.6** with its 2-step add-on: 512x512 in 33 to 35 s |
+| A photo with little memory | **MOSS-Image** with its 8-step add-on: 5.7 GB, 71 to 84 s |
 | Any picture at once | **SDXL-Turbo** with `--second-pass 1`: 512x512 in 12 seconds, with warped small faces |
 | Short video | **Wan 2.1 / 2.2**, `--video-frames N` |
 
@@ -46,9 +48,22 @@ Option names that apply to only some models are marked in `stingray image --help
 | Follow the outlines of a picture | `--control-net <ControlNet> --control-image photo.jpg --canny` with Stable Diffusion 1.5: see below |
 | Draw a picture over again | `-i start.png --strength 0.6` with Stable Diffusion 1.5 or SDXL (image-to-image) |
 | Repair small faces | SDXL does it by itself, `--second-pass 2` asks Stable Diffusion 1.5 for it: see below |
-| Make it larger | `--upscaler <Real-ESRGAN weights>` and `--upscale-blend` |
+| Make it larger | `--upscaler <SeedVR2>`: twice as large and sharper, after any picture model. For a picture you have: `-m <SeedVR2> -i photo.png --enlarge 2`. Real-ESRGAN works too, with `--upscale-blend` ([side by side](../diffusion-samples/README.md#seedvr2-makes-a-picture-larger)) |
+| Have the number of things checked | `--check`, and `--redraw-with <another model>` to draw again when it is wrong: see below |
 | Fix a result | `--seed 42` (same seed, same picture), `--negative-prompt "blurry"` |
 | Make a short video | Wan: `--video-frames 16` (see the Wan row in RUNNING.md) |
+
+**Counting what was drawn.** Quick models get numbers wrong: ask for three bottles and Mage-Flow Turbo draws two. `--check` lets Qwen3-VL 4B, which several picture models read their prompt with, count the things in the finished picture and says where it differs from the prompt.
+With `--redraw-with` the other model draws the picture again when the number is wrong; the first try is kept beside it.
+
+```bash
+stingray image -m models/mage-flow/mage_flow_turbo_bf16.safetensors -p "three green glass bottles and two yellow lemons on a wooden table" \
+  -W 512 -H 512 --check --redraw-with models/krea-2-turbo/Krea-2-Turbo-Q4_K_M.gguf -o out.png
+```
+
+- That command took 150 s with the drawing by both models (integrated graphics, 9.4 GB at the peak): 30 s for the first picture, "bottles 2 instead of 3", then three bottles by Krea-2 Turbo. The check itself takes 10 to 12 s, on the processor.
+- In ten pictures by eye its count was right every time (2026-12-25): seven with a wrong number, two with the right one and one whose prompt asks for no numbers. Larger numbers than five were not tried.
+- It needs `Qwen3-VL-4B-Instruct-Q4_K_M.gguf` and its `mmproj` file, in the model's folder or one beside it, or named with `--qwen-encoder` and `--qwen-eye`. It checks pictures drawn from words, not edits.
 
 **A second pass for faces.** In a small picture a face has only a few dozen pixels, and fast models warp it. The second pass draws the finished picture
 again, lightly, at a larger size, and the faces come out right. It does little for hands.
