@@ -112,24 +112,13 @@ namespace OpenTail.Stingray.Cpu
         /// <summary>Cache-blocking overrides for tuning (0 = the per-kernel default).</summary>
         internal static int OverrideKc, OverrideMc, OverrideNc;
 
-        // Logical cores, not SimdKernels' physical-core cap: GEMM is compute bound and SMT helps it,
-        // unlike the memory-bound matvecs. Measured 2026-10-03 (Ryzen 7 5700G, 8C/16T, KernelBench
-        // sgemm): 16 threads vs 8 was 1.04-1.24x on the DiT/T5/VAE shapes, and OpenBLAS's whole lead at
-        // those shapes came from running 16 threads to our 8. STINGRAY_CPU_THREADS still caps it.
-        private static readonly ParallelOptions s_gemmOpts = new()
-        {
-            MaxDegreeOfParallelism =
-                int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_CPU_THREADS"), out int t) && t > 0
-                    ? t : Environment.ProcessorCount,
-        };
-
-        private static int DegreeOfParallelism => s_gemmOpts.MaxDegreeOfParallelism;
+        private static int DegreeOfParallelism => SimdKernels.CpuThreads;
 
         private static void ParallelForBlocks(int blockCount, Action<int> body)
         {
             if (blockCount <= 0) return;
             if (blockCount == 1) { body(0); return; }
-            Parallel.For(0, blockCount, s_gemmOpts, body);
+            Parallel.For(0, blockCount, body);
         }
 
         private readonly struct Blocking

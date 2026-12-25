@@ -371,6 +371,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private ReadOnlySpan<float> ForwardCore(int token, int position, bool computeLogits)
     {
+        using var writing = SimdKernels.ForWriting();
         _dumpActive = _dumpDir != null && position == _dumpPos;
         _seq.TokensProcessed++;
 
@@ -1174,8 +1175,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 // Decode: one query, many pools. Each score is independent, so splitting the range changes nothing.
                 float[] q = idxQFull.ToArray();
                 int heads = _indexerHeadCount, keyLen = _indexerKeyLength;
-                int parts = Math.Min(Environment.ProcessorCount, (totalPools + QsaParallelScorePools / 2 - 1) / (QsaParallelScorePools / 2));
-                Parallel.For(0, parts, s_moeParallel, part =>
+                int parts = Math.Min(SimdKernels.CpuThreads, (totalPools + QsaParallelScorePools / 2 - 1) / (QsaParallelScorePools / 2));
+                Parallel.For(0, parts, part =>
                 {
                     int from = (int)((long)totalPools * part / parts), to = (int)((long)totalPools * (part + 1) / parts);
                     for (int p = from; p < to; p++)
@@ -1231,7 +1232,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // Deferred sparse selections, all tokens in parallel (each exactly as ExecuteQsaMixer would have made it).
         var pooled = _seq.QsaPooledKeys[layerIdx];
         int topKPools = Math.Max(1, _indexerTopK / Math.Max(1, _indexerKPool));
-        Parallel.For(row0, row0 + n, s_moeParallel, t =>
+        Parallel.For(row0, row0 + n, t =>
         {
             if (qd.IdxQ[t] is not { } idxQ) return;
             bool[] mask = System.Buffers.ArrayPool<bool>.Shared.Rent(qd.Count[t]);
@@ -1240,7 +1241,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         });
         Array.Clear(attnIn, row0 * qDim, n * qDim);
         int kvHeads = _numHeadsKv;
-        Parallel.For(row0 * kvHeads, (row0 + n) * kvHeads, s_moeParallel, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
+        Parallel.For(row0 * kvHeads, (row0 + n) * kvHeads, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
         {
             int t = j / kvHeads, kv = j - t * kvHeads;
             QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim, headDim, qd.Count[t], qd.Mask[t],
@@ -1419,7 +1420,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         var selected = selectedMask;
         var scoresAll = _qsaScores!;
         int headDim = _headDim;
-        Parallel.For(0, _numHeads, s_moeParallel, h =>
+        SimdKernels.ParallelForCapped(0, _numHeads, h =>
             QsaAttendHead(qArr.AsSpan(h * headDim, headDim), keys, vals, (h / headsPerKv) * headDim, headDim, numTokens, selected,
                 invSqrtD, scoresAll.AsSpan(h * numTokens, numTokens), outArr.AsSpan(h * headDim, headDim)));
 
@@ -1995,7 +1996,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // costs more than the work. The per-token arithmetic is the same either way.
             // Several requests with enough tokens in all do pay for it (three pairs, 2026-12-22: 275 against 359 ms per run).
             if (n < SmallChunkSerialTokens && total < SmallChunkSerialTokens) for (int t = 0; t < n; t++) PrepToken(t);
-            else Parallel.For(0, n, s_moeParallel, PrepToken);
+            else Parallel.For(0, n, PrepToken);
 
             void PrepToken(int t)
             {
@@ -2385,7 +2386,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private void CombineMulti(float[] res, float[] block, float[] inj, int n)
     {
         int E = _embedDim, H = _hcDim, hc = _hc;
-        Parallel.For(0, n, s_moeParallel, t =>
+        Parallel.For(0, n, t =>
             Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * hc, hc), hc, E));
     }
 
@@ -2470,12 +2471,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 float[] allLogits = _routerLogits!;
                 fixed (float* pl = allLogits, pin = input)
                     SimdKernels.MatVecF32Multi(pl, (float*)router.DataPtr, pin, n, numExperts, E);
-                Parallel.For(0, n, s_moeParallel, t =>
+                Parallel.For(0, n, t =>
                     Qwen4ExpMoeRouting.Route(allLogits.AsSpan(t * numExperts, numExperts), topK, wScale,
                         topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK)));
             }
             else
-            Parallel.For(0, n, s_moeParallel, () => new float[numExperts], (t, _, logits) =>
+            Parallel.For(0, n, () => new float[numExperts], (t, _, logits) =>
             {
                 MatVec(router, input.AsSpan(t * E, E), logits);
                 Qwen4ExpMoeRouting.Route(logits, topK, wScale, topIdx.AsSpan(t * topK, topK), topW.AsSpan(t * topK, topK));
@@ -2511,7 +2512,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             if (MoeGroupsPrefill && !Q4KQ8K)
                 RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, downOut, interDim, n);
             else
-            Parallel.For(0, usedExperts.Count, s_moeParallel,
+            Parallel.For(0, usedExperts.Count,
                 () => (gathered: new float[maxCnt * E], gate: new float[maxCnt * interDim], up: new float[maxCnt * interDim], down: new float[maxCnt * E]),
                 (ui, _, buf) =>
                 {
@@ -2534,7 +2535,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 _ => { });
 
             long ct = Prof.Now();
-            Parallel.For(0, n, s_moeParallel, t =>
+            Parallel.For(0, n, t =>
             {
                 var o = output.AsSpan(t * E, E);
                 for (int k = 0; k < topK; k++)
@@ -2553,7 +2554,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             float[] shGate = _shGate!, shUp = _shUp!, shOut = _shOut!;
             DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E);
             DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E);
-            Parallel.For(0, n, s_moeParallel, t =>
+            Parallel.For(0, n, t =>
             {
                 for (int i = t * shExpDim, e = i + shExpDim; i < e; i++)
                 {
@@ -2564,7 +2565,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             });
             DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim);
             float[]? wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp).ToArray() : null;
-            Parallel.For(0, n, s_moeParallel, t =>
+            Parallel.For(0, n, t =>
             {
                 var so = shOut.AsSpan(t * E, E);
                 if (wShexp != null)
@@ -2597,7 +2598,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // in the model the grouped kernels ran 1.25-1.7x slower than the same calls on reused buffers in the bench).
         EnsureLm(ref _exGathered, pairs * E); EnsureLm(ref _exGate, pairs * interDim); EnsureLm(ref _exUp, pairs * interDim); EnsureLm(ref _exDown, pairs * E);
         float[] gathered = _exGathered!, gate = _exGate!, up = _exUp!, down = _exDown!;
-        Parallel.For(0, pairs, s_moeParallel, q =>
+        Parallel.For(0, pairs, q =>
             input.AsSpan(pairOf[q] / topK * E, E).CopyTo(gathered.AsSpan(q * E, E)));
         Prof.Add(Prof.ExGather, ref xt);
 
@@ -2630,7 +2631,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Prof.Add(Prof.ExGateUp, ref xt);
 
             int chunkLen = 4096;
-            Parallel.For(0, (pairs * interDim + chunkLen - 1) / chunkLen, s_moeParallel, c =>
+            Parallel.For(0, (pairs * interDim + chunkLen - 1) / chunkLen, c =>
             {
                 int i0 = c * chunkLen, i1 = Math.Min(pairs * interDim, i0 + chunkLen);
                 for (int i = i0; i < i1; i++)
@@ -2653,7 +2654,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 MultiTokenMatVec.MatVecGroups((float**)po, (byte**)pw, (float**)pi, pt, u, E, interDim, downW.DType, q4kQ8k: Q4KQ8K);
         }
         Prof.Add(Prof.ExDown, ref xt);
-        Parallel.For(0, pairs, s_moeParallel, q =>
+        Parallel.For(0, pairs, q =>
             down.AsSpan(q * E, E).CopyTo(downOut.AsSpan(pairOf[q] * E, E)));
         Prof.Add(Prof.ExScatter, ref xt);
     }
@@ -2667,7 +2668,6 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private static readonly bool MoeGroupsPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MOE_GROUPS") != "0";
 
     /// <summary>Multi-token <see cref="ExpertMatVec"/>: rows [rowOffset, rowOffset + outDim) of expert <paramref name="expert"/>.</summary>
-    private static readonly ParallelOptions s_moeParallel = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
 
     private static void ExpertMulti(Qwen4ExpTensorRef tensor, int expert, int rowOffset, float[] input, float[] output, int tokens, int outDim, bool parallel = true)
     {
@@ -2907,6 +2907,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         int draftToken, ReadOnlySpan<float> hIn, int position, Qwen4ExpSequenceState sequence, Span<float> hOut, bool cacheOnly,
         bool draftVocabLimit = false)
     {
+        using var writing = SimdKernels.ForWriting();
         var head = _mtpHead ?? throw new InvalidOperationException("No MTP head attached (AttachMtpHead).");
         if (hIn.Length != _hcDim || hOut.Length != _hcDim)
             throw new ArgumentException($"MTP residual must have {_hcDim} values.");
@@ -3319,6 +3320,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     // chunk path is bit-identical to token-by-token Forward. Rollback starts at the nearest checkpoint.
     // Each checkpoint keeps the GDN states, PLE history and hasher, and residual. QSA rows are append-only.
     // Long blocks may replay one or two tokens after restoring. STINGRAY_Q4E_CHUNK_VERIFY=0 uses full replay.
+    private const int MaxWordsOnPool = 4;   // blocks of drafts this short are many short loops, like a single word
     private static readonly bool ChunkVerify = Environment.GetEnvironmentVariable("STINGRAY_Q4E_CHUNK_VERIFY") != "0";
     private VerifyCapture? _verifyCap;      // set only while a verify block runs through the chunk path
     private VerifyCapture? _verifyCapPool;  // the buffers, kept for the next block (grow-only)
@@ -3349,6 +3351,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private float[][] BatchVerifyChunk(int[] tokens, int startPos, (int Index, float Value)[]? winners = null)
     {
         int n = tokens.Length;
+        using var writing = SimdKernels.ForWriting(n <= MaxWordsOnPool);
         if (n == 0 || n > MaxBatchVerifyTokens)
             throw new ArgumentOutOfRangeException(nameof(tokens), $"a verify block takes 1 to {MaxBatchVerifyTokens} tokens.");
         if (_seq.TokensProcessed != startPos)

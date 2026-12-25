@@ -70,7 +70,7 @@ public sealed class WhisperLinearWeight
                     int inDim = _inDim, outDim = _outDim;
                     int numChunks = Math.Max(1, Math.Min(Environment.ProcessorCount, (outDim + 63) / 64));
                     int chunkSize = (outDim + numChunks - 1) / numChunks;
-                    System.Threading.Tasks.Parallel.For(0, numChunks, c =>
+                    Parallel.For(0, numChunks, c =>
                     {
                         int oStart = c * chunkSize;
                         int oCount = Math.Min(chunkSize, outDim - oStart);
@@ -86,7 +86,7 @@ public sealed class WhisperLinearWeight
                     int inDim = _inDim, outDim = _outDim;
                     int numChunks = Math.Max(1, Math.Min(Environment.ProcessorCount, (seqLen + 3) / 4));
                     int chunkSize = (seqLen + numChunks - 1) / numChunks;
-                    System.Threading.Tasks.Parallel.For(0, numChunks, threadIdx =>
+                    Parallel.For(0, numChunks, threadIdx =>
                     {
                         int tStart = threadIdx * chunkSize;
                         int tCount = Math.Min(chunkSize, seqLen - tStart);
@@ -107,7 +107,7 @@ public sealed class WhisperLinearWeight
             {
                 nint inAddr = (nint)pIn, wAddr = (nint)pW, outAddr = (nint)pOut;
                 int inDim = _inDim, outDim = _outDim;
-                System.Threading.Tasks.Parallel.For(0, seqLen, t =>
+                Parallel.For(0, seqLen, t =>
                 {
                     float* rowIn = (float*)inAddr + (nuint)t * (nuint)inDim;
                     float* rowOut = (float*)outAddr + (nuint)t * (nuint)outDim;

@@ -54,7 +54,7 @@ public static unsafe class MultiTokenMatVec
         {
             // The same per-token call either way; with several tokens they run concurrently (results do not depend on it).
             if (parallel && tokens > 1)
-                Parallel.For(0, tokens, SimdKernels.ParallelOpts, t =>
+                Parallel.For(0, tokens, t =>
                     SimdKernels.MatVec(output + (long)t * rows, weights, input + (long)t * cols, rows, cols, dtype));
             else
                 for (int t = 0; t < tokens; t++)

@@ -77,7 +77,7 @@ internal static unsafe class MoeBatchedExperts
         }
         long perWorker = (long)maxCnt * (Math.Max(embDim, expertDim) + 2L * expertDim + embDim);
 
-        Parallel.For(0, numExperts, s_opts,
+        Parallel.For(0, numExperts,
             () => (nint)NativeMemory.Alloc((nuint)(perWorker * sizeof(float))),
             (x, _, buf) =>
             {
@@ -148,7 +148,6 @@ internal static unsafe class MoeBatchedExperts
     }
 
     // Pinned to the kernels' thread cap (physical cores by default) so back-to-back per-layer sweeps don't grow the thread pool.
-    private static readonly ParallelOptions s_opts = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
 
     /// <summary>
     /// One expert's batched product. Q4_0 with the Q8 activation path off takes <see cref="SimdKernels.MatMulBatchedQ4_0"/>,

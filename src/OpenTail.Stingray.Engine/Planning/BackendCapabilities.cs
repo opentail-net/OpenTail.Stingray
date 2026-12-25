@@ -27,7 +27,7 @@ public sealed record BackendCapabilities(
                 CudaAvailable: false,
                 VulkanAvailable: false,
                 HardwareProfile: HardwareProfile.Detect(null as VulkanBackend),
-                RecommendedThreadCount: Environment.ProcessorCount);
+                RecommendedThreadCount: SimdKernels.CpuThreads);
         }
 
         // CUDA_VISIBLE_DEVICES is read at first CUDA init, so pin before the availability probe below.
@@ -72,7 +72,7 @@ public sealed record BackendCapabilities(
             HardwareProfile: hw,
             CudaDeviceName: cudaName,
             VulkanDeviceName: vulkanName,
-            RecommendedThreadCount: Environment.ProcessorCount);
+            RecommendedThreadCount: SimdKernels.CpuThreads);
     }
 
     private static VulkanBackend? TryCreateVulkan(int deviceIndex)

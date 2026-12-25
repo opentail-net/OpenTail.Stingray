@@ -14,7 +14,7 @@ public static unsafe class SimdKernels
         MaxDegreeOfParallelism = ResolveCpuThreads()
     };
 
-    /// <summary>The kernels' shared thread cap, for sibling kernel classes in this assembly.</summary>
+    /// <summary>The one thread limit (<see cref="CpuThreads"/>) as options. <see cref="LimitedParallel"/> applies it to every plain loop.</summary>
     internal static ParallelOptions ParallelOpts => s_parallelOpts;
 
     /// <summary>
@@ -27,24 +27,69 @@ public static unsafe class SimdKernels
     public static bool SpinPoolEnabled { get; set; } =
         Environment.GetEnvironmentVariable("STINGRAY_CPU_POOL") == "spin";
 
+    /// <summary>False with <c>STINGRAY_CPU_POOL=off</c>: <see cref="ForWriting"/> then changes nothing. Settable for tests and A/B runs.</summary>
+    public static bool PoolForWriting { get; set; } =
+        Environment.GetEnvironmentVariable("STINGRAY_CPU_POOL") != "off";
+
+    private const int AloneForMs = 1000;
+    [ThreadStatic] private static bool t_inWriting, t_writing;   // inside ForWriting; and with the pool to itself when it began
+    private static int s_writers;                                // threads inside ForWriting
+    private static long s_sharedUntil;                           // Environment.TickCount64
+
+    /// <summary>True where plain loops go to the pool too: inside <see cref="ForWriting"/>, and inside a job of the pool, where they run on the thread they are on.</summary>
+    internal static bool LoopsOnPool => (t_writing && Volatile.Read(ref s_writers) == 1) || SpinParkWorkerPool.InJob;
+
+    /// <summary>
+    /// Until it is disposed, every loop that this thread starts runs on the pool. For the steps that write a word or two, which start and end a few hundred loops of some ten microseconds each;
+    /// not for reading a prompt, whose long loops are faster on all logical processors. What is computed does not change.
+    /// While two models write at the same time, and for a second after, neither uses the pool: there is one, and its waiting threads would take the processors from the other model.
+    /// </summary>
+    /// <param name="when">False opens a scope that changes nothing.</param>
+    public static WritingScope ForWriting(bool when = true) => new(when && PoolForWriting);
+
+    /// <summary>See <see cref="ForWriting"/>.</summary>
+    public readonly ref struct WritingScope
+    {
+        private readonly bool _entered;
+
+        internal WritingScope(bool on)
+        {
+            _entered = on && !t_inWriting;
+            if (!_entered) return;
+            t_inWriting = true;
+            long now = Environment.TickCount64;
+            if (Interlocked.Increment(ref s_writers) > 1) Volatile.Write(ref s_sharedUntil, now + AloneForMs);
+            t_writing = now >= Volatile.Read(ref s_sharedUntil);
+        }
+
+        public void Dispose()
+        {
+            if (!_entered) return;
+            t_inWriting = t_writing = false;
+            Interlocked.Decrement(ref s_writers);
+        }
+    }
+
     private static SpinParkWorkerPool? s_spinPool;
     private static readonly object s_spinPoolLock = new();
 
     /// <summary>The spin pool, created on first use at the then-current <see cref="CpuThreads"/>
-    /// width (recreated if that width has changed since).</summary>
+    /// width (recreated if that width has changed since), but at most one thread per physical core: spinning
+    /// siblings take each other's time (Q8_0 products at 35 GB/s with 8 threads, 8 GB/s with 16, 2026-12-25).</summary>
     private static SpinParkWorkerPool SpinPool
     {
         get
         {
+            int width = Math.Min(CpuThreads, CpuTopology.PhysicalCores);
             var p = Volatile.Read(ref s_spinPool);
-            if (p != null && p.ThreadCount == s_parallelOpts.MaxDegreeOfParallelism) return p;
+            if (p != null && p.ThreadCount == width) return p;
             lock (s_spinPoolLock)
             {
                 p = s_spinPool;
-                if (p == null || p.ThreadCount != s_parallelOpts.MaxDegreeOfParallelism)
+                if (p == null || p.ThreadCount != width)
                 {
                     var old = p;
-                    p = new SpinParkWorkerPool(Math.Max(1, s_parallelOpts.MaxDegreeOfParallelism));
+                    p = new SpinParkWorkerPool(width);
                     Volatile.Write(ref s_spinPool, p);
                     old?.Dispose();
                 }
@@ -72,7 +117,7 @@ public static unsafe class SimdKernels
     /// </summary>
     internal static void KernelFor(int fromInclusive, int toExclusive, Action<int> body)
     {
-        if (SpinPoolEnabled)
+        if (SpinPoolEnabled || LoopsOnPool)
         {
             int n = toExclusive - fromInclusive;
             if (n <= 0) return; // Parallel.For treats an empty range as a no-op
@@ -104,7 +149,8 @@ public static unsafe class SimdKernels
 
     /// <summary>
     /// <see cref="KernelFor"/> for decode-path loops outside this class (MoE decode sweeps, hybrid
-    /// decode MoE) that use the <see cref="CpuThreads"/> cap: unchanged when the spin pool is off.
+    /// decode MoE) and attention heads: a plain loop when the spin pool is off, on the pool when it is on
+    /// (a spinning pool next to ThreadPool work starves that work, so per-token loops share one scheduler).
     /// Prefill/batched loops deliberately stay on <see cref="Parallel.For(int,int,ParallelOptions,Action{int})"/>:
     /// measured 2026-10-02, the pool loses there (it starves OpenBLAS's threads and runs nested loops inline).
     /// </summary>
@@ -112,24 +158,13 @@ public static unsafe class SimdKernels
         KernelFor(fromInclusive, toExclusive, body);
 
     /// <summary>
-    /// For decode-path loops that historically ran an UNcapped <see cref="Parallel.For(int,int,Action{int})"/>
-    /// (attention heads, row kernels): unchanged when the spin pool is off, on the pool when it is on
-    /// (a spinning pool next to ThreadPool work starves that work, so per-token loops share one scheduler).
+    /// Most threads that any loop on the processor uses: all logical processors, unless <c>STINGRAY_CPU_THREADS</c>, <c>--threads</c> or the server's option says otherwise
+    /// (the last two set it here, before a model is loaded). A smaller number helps when another heavy program shares the PC.
     /// </summary>
-    public static void ParallelForUncapped(int fromInclusive, int toExclusive, Action<int> body)
-    {
-        if (SpinPoolEnabled) KernelFor(fromInclusive, toExclusive, body);
-        else Parallel.For(fromInclusive, toExclusive, body);
-    }
-
-    /// <summary>
-    /// Number of worker threads used by the CPU SIMD kernels. Defaults to the physical core
-    /// count (<see cref="CpuTopology.PhysicalCores"/>; SMT siblings measured as no help, see there)
-    /// and can be set at process start with <c>STINGRAY_CPU_THREADS</c>.
-    /// A server option can override it before a model is loaded. This is particularly useful
-    /// when inference shares a machine with another CPU-heavy process: too many workers can
-    /// reduce token throughput through scheduling and memory-bandwidth contention.
-    /// </summary>
+    /// <remarks>
+    /// Measured on 2026-12-25 (Ryzen 7 5700G, 8 cores with 16 threads): with 16 threads instead of 8, prompts are read 1.4 to 1.5 times as fast (Qwen4 35B, Qwen3 4B, SmolLM2 1.7B) and
+    /// writing is level. In October 8 had been as fast; the kernels for prompts have changed much since.
+    /// </remarks>
     public static int CpuThreads
     {
         get => s_parallelOpts.MaxDegreeOfParallelism;
@@ -141,10 +176,7 @@ public static unsafe class SimdKernels
     }
 
     private static int ResolveCpuThreads() =>
-        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_CPU_THREADS"), out int threads)
-            && threads > 0
-            ? threads
-            : CpuTopology.PhysicalCores;
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_CPU_THREADS"), out int threads) && threads > 0 ? threads : Environment.ProcessorCount;
 
     // ================================================================
     //  Batched GEMM (for prefill)
@@ -748,7 +780,7 @@ public static unsafe class SimdKernels
 
             int rowBlocks = (rows + RowBlock - 1) / RowBlock;
             if (rows >= MinRowsForParallel)
-                Parallel.For(0, rowBlocks, s_parallelOpts, ProcessRowBlock);
+                Parallel.For(0, rowBlocks, ProcessRowBlock);
             else
                 for (int b = 0; b < rowBlocks; b++) ProcessRowBlock(b);
 
@@ -893,7 +925,7 @@ public static unsafe class SimdKernels
             }
 
             if (rows >= MinRowsForParallel)
-                Parallel.For(0, rows, s_parallelOpts, ProcessRowBoth);
+                Parallel.For(0, rows, ProcessRowBoth);
             else
                 for (int r = 0; r < rows; r++) ProcessRowBoth(r);
 
@@ -942,7 +974,7 @@ public static unsafe class SimdKernels
             nint inPtr = (nint)input;
             nint bPtr = (nint)bias;
 
-            Parallel.For(0, numChunks, s_parallelOpts, c =>
+            Parallel.For(0, numChunks, c =>
             {
                 int rStart = c * chunkSize;
                 int rEnd = Math.Min(rows, rStart + chunkSize);
@@ -2089,7 +2121,7 @@ public static unsafe class SimdKernels
             var w = weights; var inp = input; var outp = output;
             int bpr = bytesPerRow; int c = cols;
             var dt = dtype;
-            Parallel.For(0, rows, s_parallelOpts, () =>
+            Parallel.For(0, rows, () =>
                 (nint)NativeMemory.Alloc((nuint)(c * sizeof(float))),
                 (r, _, bufPtr) =>
                 {

@@ -18,6 +18,7 @@ public sealed unsafe partial class ForwardPass
     /// </summary>
     internal ReadOnlySpan<float> ForwardWithCache(int token, int position, PagedKvCache cache)
     {
+        using var writing = SimdKernels.ForWriting();
         _currentPos = position;
 
         // 1. Embedding lookup (single-row dequant, no full table materialization)

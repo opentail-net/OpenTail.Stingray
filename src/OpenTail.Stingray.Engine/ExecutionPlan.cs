@@ -389,7 +389,7 @@ public sealed record ExecutionPlan(
             DeviceIndex: 0,
             CudaAvailable: backend == ForwardPassBackend.Cuda,
             VulkanAvailable: backend == ForwardPassBackend.Vulkan,
-            ThreadCount: Environment.ProcessorCount);
+            ThreadCount: SimdKernels.CpuThreads);
 
         var placementPlan = new PlacementPlan(
             GpuLayers: gpuLayers,

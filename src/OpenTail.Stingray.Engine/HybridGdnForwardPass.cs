@@ -1259,6 +1259,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
     /// <summary>Run one token through the hybrid transformer.</summary>
     public ReadOnlySpan<float> Forward(int token, int position)
     {
+        using var writing = SimdKernels.ForWriting();
         // 1. Embedding lookup
         EmbedToken(token);
 
@@ -2300,7 +2301,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         var q = _q; var attnOut = _attnOut; var scores = _attnScores;
         var cache = _kvCache;
 
-        SimdKernels.ParallelForUncapped(0, _numHeads, h =>
+        SimdKernels.ParallelForCapped(0, _numHeads, h =>
         {
             int kvHead = h / hpkg;
             float* qHead = q + h * hd;
@@ -2495,7 +2496,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         int ctxLen = _ctxLen; int hd = _headDim; int hpkg = _headsPerKvGroup;
         var q = _q; var attnOut = _attnOut; var scores = _attnScores;
 
-        SimdKernels.ParallelForUncapped(0, _numHeads, h =>
+        SimdKernels.ParallelForCapped(0, _numHeads, h =>
         {
             int kvHead = h / hpkg;
             float* qHead = q + h * hd;
@@ -3158,7 +3159,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
             //    exactly as before, into its own sel/wts slice.
             var gateInp = _wGateInp[layer];
             bool normTopK = _hp.NormalizeMoeTopKWeights;
-            Parallel.For(0, n, s_moeParallelOpts,
+            Parallel.For(0, n,
                 () => (nint)NativeMemory.Alloc((nuint)(numExperts * sizeof(float))),
                 (t, _, rbuf) =>
                 {
@@ -3224,14 +3225,6 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
             NativeMemory.Free(partial);
         }
     }
-
-    // ParallelOptions for the routed-MoE sweeps. Pinning to the kernels' thread cap avoids
-    // the ThreadPool oversubscription that would otherwise add 8+ workers when
-    // these short-but-heavy parallel loops fire back-to-back per layer.
-    private static readonly ParallelOptions s_moeParallelOpts = new()
-    {
-        MaxDegreeOfParallelism = SimdKernels.CpuThreads
-    };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float DispatchDot(byte* row, float* input, int cols, DType dtype) =>

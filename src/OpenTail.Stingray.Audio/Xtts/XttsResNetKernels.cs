@@ -20,7 +20,7 @@ public static class XttsResNetKernels
         int outHLocal = outH, outWLocal = outW;
         var output = new float[outCh * outHLocal * outWLocal];
 
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
+        Parallel.For(0, outCh, oc =>
         {
             int wOcBase = oc * inCh * kernel * kernel;
             float b = bias?[oc] ?? 0f;

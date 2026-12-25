@@ -11,6 +11,7 @@ namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 /// park state. A pool that skips or repeats a block produces plausible numbers in the wrong rows, so
 /// "close enough" is not a pass.</para>
 /// </summary>
+[Collection(SpinPoolCollection.Name)]
 public sealed unsafe class SpinParkWorkerPoolTests
 {
     [Theory]
@@ -96,10 +97,80 @@ public sealed unsafe class SpinParkWorkerPoolTests
             {
                 SimdKernels.SpinPoolEnabled = spin;
                 SimdKernels.ParallelForCapped(5, 5, _ => throw new InvalidOperationException("ran"));
-                SimdKernels.ParallelForUncapped(0, 0, _ => throw new InvalidOperationException("ran"));
+                SimdKernels.ParallelForCapped(0, 0, _ => throw new InvalidOperationException("ran"));
             }
         }
         finally { SimdKernels.SpinPoolEnabled = prev; }
+    }
+
+    private static void WaitUntilAlone() =>
+        Assert.True(SpinWait.SpinUntil(() => { using (SimdKernels.ForWriting()) return SimdKernels.LoopsOnPool; }, TimeSpan.FromSeconds(10)));
+
+    /// <summary>Inside the scope a plain loop runs on the pool's threads, a loop within it on the thread it is on, and after it everything is as before.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForWriting_PutsPlainLoopsOnThePool_UntilItEnds(bool allowed)
+    {
+        static (int[] Hits, bool Pool, bool NestedStayed) Loop()
+        {
+            var hits = new int[1000];
+            int elsewhere = 0, moved = 0, caller = Environment.CurrentManagedThreadId;
+            LimitedParallel.For(0, hits.Length, i =>
+            {
+                Interlocked.Increment(ref hits[i]);
+                int here = Environment.CurrentManagedThreadId;
+                if (here != caller && Thread.CurrentThread.IsThreadPoolThread) Interlocked.Increment(ref elsewhere);
+                if (SpinParkWorkerPool.InJob) LimitedParallel.For(0, 3, _ => { if (Environment.CurrentManagedThreadId != here) Interlocked.Increment(ref moved); });
+                Thread.SpinWait(200);
+            });
+            return (hits, elsewhere == 0, moved == 0);
+        }
+
+        bool before = SimdKernels.PoolForWriting;
+        SimdKernels.PoolForWriting = allowed;
+        try
+        {
+            if (allowed) WaitUntilAlone();
+            using (SimdKernels.ForWriting())
+            {
+                using (SimdKernels.ForWriting(false)) { }
+                Assert.Equal(allowed, SimdKernels.LoopsOnPool);
+                var inside = Loop();
+                Assert.All(inside.Hits, h => Assert.Equal(1, h));
+                if (allowed) Assert.True(inside.Pool && inside.NestedStayed);
+            }
+            Assert.False(SimdKernels.LoopsOnPool);
+            Assert.All(Loop().Hits, h => Assert.Equal(1, h));
+        }
+        finally { SimdKernels.PoolForWriting = before; }
+    }
+
+    /// <summary>There is one pool: while a second model writes, and for a second after, neither uses it.</summary>
+    [Fact]
+    public void ForWriting_LeavesThePoolAlone_WhileAnotherThreadWrites()
+    {
+        bool before = SimdKernels.PoolForWriting;
+        SimdKernels.PoolForWriting = true;
+        try
+        {
+            WaitUntilAlone();
+            using (var entered = new ManualResetEventSlim())
+            using (var leave = new ManualResetEventSlim())
+            using (SimdKernels.ForWriting())
+            {
+                Assert.True(SimdKernels.LoopsOnPool);
+                var holder = new Thread(() => { using var second = SimdKernels.ForWriting(); entered.Set(); leave.Wait(); });
+                holder.Start();
+                entered.Wait();
+                Assert.False(SimdKernels.LoopsOnPool);
+                leave.Set();
+                holder.Join();
+            }
+            using (SimdKernels.ForWriting()) Assert.False(SimdKernels.LoopsOnPool);   // the next word: the other model is only between two of its own
+            WaitUntilAlone();
+        }
+        finally { SimdKernels.PoolForWriting = before; }
     }
 
     [Fact]
@@ -111,7 +182,7 @@ public sealed unsafe class SpinParkWorkerPoolTests
         {
             var hits = new int[1000];
             SimdKernels.ParallelForCapped(17, 1000, i => Interlocked.Increment(ref hits[i]));
-            SimdKernels.ParallelForUncapped(0, 17, i => Interlocked.Increment(ref hits[i]));
+            SimdKernels.ParallelForCapped(0, 17, i => Interlocked.Increment(ref hits[i]));
             Assert.All(hits, h => Assert.Equal(1, h));
         }
         finally { SimdKernels.SpinPoolEnabled = prev; }
@@ -315,4 +386,11 @@ public sealed unsafe class SpinParkWorkerPoolTests
         for (int i = 0; i < reference.Length; i++)
             Assert.Equal(BitConverter.SingleToInt32Bits(reference[i]), BitConverter.SingleToInt32Bits(spun[i]));
     }
+}
+
+/// <summary>Alone: whether a loop goes to the pool depends on how many threads of the process are writing, and other classes here run small models.</summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class SpinPoolCollection
+{
+    public const string Name = "SpinPool";
 }

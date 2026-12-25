@@ -506,14 +506,6 @@ public sealed unsafe partial class ForwardPass
         }
     }
 
-    // ParallelOptions for the routed-MoE sweeps. Pinning to the kernels' thread cap avoids
-    // the ThreadPool oversubscription that would otherwise add workers when these
-    // short-but-heavy parallel loops fire back-to-back per layer.
-    private static readonly ParallelOptions s_moeParallelOpts = new()
-    {
-        MaxDegreeOfParallelism = SimdKernels.CpuThreads
-    };
-
     private static bool IsFoldedDotDType(DType dtype) =>
         dtype is DType.IQ4_NL or DType.Q2_K or DType.Q3_K or DType.Q4_K or DType.Q5_0 or DType.Q5_K or DType.Q6_K or DType.Q8_0 or DType.Float32;
 
@@ -775,7 +767,7 @@ public sealed unsafe partial class ForwardPass
         // Tokens in parallel: each writes only its own router row and sel/wts slice.
         float* routerRows = _moeBatchRouter, normRows = batchNorm, wtsAll = _moeBatchWts;
         int* selAll = _moeBatchSel;
-        SimdKernels.ParallelForUncapped(0, n, t =>
+        SimdKernels.ParallelForCapped(0, n, t =>
         {
             float* logits = routerRows + (long)t * numExperts;
             FusedMatVec(logits, _wGateInp![layer], normRows + (long)t * _embDim, numExperts, _embDim);
@@ -892,7 +884,7 @@ public sealed unsafe partial class ForwardPass
             int* selAll = _moeBatchSel;
             TensorRef gateInp = _wGateInp![layer];
 
-            SimdKernels.ParallelForUncapped(0, n, t =>
+            SimdKernels.ParallelForCapped(0, n, t =>
             {
                 float* raw = rawRows + (long)t * _embDim;
                 float* rin = routerIn + (long)t * _embDim;

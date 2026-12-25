@@ -45,14 +45,13 @@ No audio.
 CLI:
 
 ```bash
-stingray -m C:/_models/qwen4-bartowski/Qwen4-35B-A3B-Q4_K_M.gguf -p "prompt" -t 12
+stingray -m C:/_models/qwen4-bartowski/Qwen4-35B-A3B-Q4_K_M.gguf -p "prompt"
 ```
 
 Server (OpenAI, Anthropic and Responses APIs on one port):
 
 ```bash
 STINGRAY_MODEL=C:/_models/qwen4-bartowski/Qwen4-35B-A3B-Q4_K_M.gguf \
-STINGRAY_CPU_THREADS=12 \
 ASPNETCORE_URLS=http://127.0.0.1:8080 \
 OpenTail.Stingray.Server.Host.exe
 ```

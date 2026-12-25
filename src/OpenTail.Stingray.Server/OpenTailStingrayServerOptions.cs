@@ -275,8 +275,8 @@ public sealed class OpenTailStingrayServerOptions
     public int MinBatchBlas { get; set; } = 0;
 
     /// <summary>
-    /// Worker threads for CPU SIMD matrix-vector kernels. <c>0</c> = use
-    /// <see cref="Environment.ProcessorCount"/> (or <c>STINGRAY_CPU_THREADS</c> when set).
+    /// Worker threads for CPU SIMD matrix-vector kernels. <c>0</c> = one per logical
+    /// processor (or <c>STINGRAY_CPU_THREADS</c> when set).
     /// Set this below the logical processor count when the server shares CPU or memory bandwidth
     /// with other work; it is applied before the model is loaded.
     /// </summary>

@@ -4,12 +4,10 @@ using OpenTail.Stingray.Cpu;
 namespace OpenTail.Stingray.Tests.ForwardPass;
 
 /// <summary>
-/// Plan 6 D1: is the opt-in spin-then-park CPU worker pool (<c>STINGRAY_CPU_POOL=spin</c>) safe to make the default for dense decode when more than one
-/// engine decodes in the same process? A single engine decodes on one thread at a time (the batcher thread), so the pool serves one caller. Two engines in
-/// one process (multi-model serving) are two callers of the one static pool: the second finds it busy and falls back to <c>Parallel.For</c>
-/// (<c>SimdKernels.SpinPoolBusyFallbacks</c>). This measures aggregate decode throughput with 1, 2 and 3 engines decoding at once, pool off against on,
-/// toggled in-process (<c>SimdKernels.SpinPoolEnabled</c>) so every pair is interleaved in the same run, and requires the generated tokens to be identical
-/// in every mode. It prints a table; the only assertion is equal output, because the verdict is a number to read, not a threshold to pass.
+/// Does the pool that writing steps run on by default (<see cref="SimdKernels.ForWriting"/>) cost anything when more than one engine writes in the same process? There is one pool, so two
+/// engines (multi-model serving) would get in each other's way; the scope therefore leaves it alone while a second one is open. This measures aggregate decode throughput with 1, 2 and 3 engines
+/// decoding at once, pool off against on, toggled in-process (<see cref="SimdKernels.PoolForWriting"/>) so every pair is interleaved in the same run, and requires the generated tokens to be
+/// identical in every mode. It prints a table; the only assertion is equal output, because the verdict is a number to read, not a threshold to pass.
 /// Prefill runs before the clock starts and only the concurrent generation is timed. Real weights, timed; needs a quiet machine (the interleaving removes drift, not a busy neighbour), so the background load is the reader's to check.
 /// </summary>
 public sealed class SpinPoolConcurrencyBenchTests : HeavyTestBase
@@ -65,7 +63,7 @@ public sealed class SpinPoolConcurrencyBenchTests : HeavyTestBase
             // One round: n engines each prefill (untimed), then generate NewTokens - 1 forward calls in their own thread, released together. Returns the wall time of the generation only and every engine's tokens.
             (TimeSpan Elapsed, int[][] Tokens) Round(int n, bool pool)
             {
-                SimdKernels.SpinPoolEnabled = pool;
+                SimdKernels.PoolForWriting = pool;
                 var results = new int[n][];
                 using var start = new Barrier(n + 1);
                 var threads = Enumerable.Range(0, n).Select(i => new Thread(() => { int first = StartDecode(engines[i]); start.SignalAndWait(); results[i] = Generate(engines[i], first); })).ToArray();
@@ -76,7 +74,7 @@ public sealed class SpinPoolConcurrencyBenchTests : HeavyTestBase
                 return (clock.Elapsed, results);
             }
 
-            bool original = SimdKernels.SpinPoolEnabled;
+            bool original = SimdKernels.PoolForWriting;
             try
             {
                 // Warm both modes (JIT, pool threads, caches) before anything is timed.
@@ -106,7 +104,7 @@ public sealed class SpinPoolConcurrencyBenchTests : HeavyTestBase
                 Console.Error.WriteLine($"  pool dispatches {SimdKernels.SpinPoolDispatches - dispatchedBefore}, busy fallbacks {SimdKernels.SpinPoolBusyFallbacks - busyBefore} during the timed rounds");
                 Assert.True(SimdKernels.SpinPoolDispatches - dispatchedBefore > 0, "the pool never ran: the 'on' rows measured nothing");   // not vacuous
             }
-            finally { SimdKernels.SpinPoolEnabled = original; }
+            finally { SimdKernels.PoolForWriting = original; }
         }
         finally { foreach (var e in engines) e.Dispose(); }
     }

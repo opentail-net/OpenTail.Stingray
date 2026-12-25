@@ -325,8 +325,8 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_CPU_MOE` | expert | Mirrors `OpenTailStingrayServerOptions.CpuMoe`. |
-| `STINGRAY_CPU_POOL` | experimental | `spin` runs the CPU decode-path loops (matvecs, decode attention, row kernels, MoE decode sweeps) on a persistent spin-then-park worker pool (`SpinParkWorkerPool`, ported from TensorSharp) instead of `Parallel.For`. Opt-in; outputs are bit-identical. **Do not enable it when more than one engine decodes in the same process** (multi-model serving): the engines share one static pool and the second finds it busy; measured 2026-11-01 with 2 engines on SmolLM2-1.7B, aggregate decode 0.70x with the pool on (0.80x before the 2026-11-03 rerun, which excluded prefill from the timer; see the tensorsharp plan). Measured 2026-10-02, interleaved: dense-model decode +19..27% (SmolLM2-135M 0.52x -> 0.66x, 360M 0.68x -> 0.81x, Qwen2.5-0.5B 0.73x -> 0.87x of llama.cpp); Mistral-7B tie. **Not for MoE**: OLMoE/LFM2 prefill -18..19%. Prefill/batched kernels always stay on `Parallel.For`. `docs/2-coverage/2026-10-02-tensorsharp-takeaways-plan.md` §1. |
-| `STINGRAY_CPU_POOL_BLOCKS` | experimental | With `STINGRAY_CPU_POOL=spin`: blocks handed to the pool per thread (default 4; 8 measured slightly better on small models, 2 worse; 0 = one block per index, which measured -25..35% decode). |
+| `STINGRAY_CPU_POOL` | experimental | Which loops run on the persistent spin-then-park worker pool (`SpinParkWorkerPool`, ported from TensorSharp) instead of `Parallel.For`; results are bit-identical either way. Unset (since 2026-12-25): the steps that write words, on one thread per physical core at most, and only while one model of the process writes; 4 to 15% faster on eight of nine models. `off`: none. `spin`: the kernels' loops of everything, prompt reading too, which is slower there (Qwen4 39 against 60 tokens a second). `docs/4-performance/2026-12-11-qwen4-remaining-levers-plan.md` E3. |
+| `STINGRAY_CPU_POOL_BLOCKS` | experimental | Blocks handed to the pool per thread (default 4; 8 measured slightly better on small models, 2 worse; 0 = one block per index, which measured -25..35% decode). |
 | `STINGRAY_DSPARK_PLACE` | experimental | Mirrors `OpenTailStingrayServerOptions.DSparkPlace`; DSpark itself is parked (docs/00-current-work.md), not scheduled. |
 | `STINGRAY_DIFFUSIONGEMMA_ENABLE_REAL` | experimental | `1` lets a real DiffusionGemma checkpoint (Gemma-4 MoE layout: fused gate/up experts, router scale, `self_cond_*` MLP) load; without it such files are refused. **Ported, not verified** (CLAUDE.md rule 14): real-weight execution stays guarded until independent verification passes. |
 | `STINGRAY_EXPERIMENTAL_PRISM` | experimental | `1` lets Bonsai2 PRISM GGUFs (PQ2_0/PTQ1_0 weights + `prism.hadamard.*` transforms) load on the CPU hybrid-GDN pass. **Ported, not verified** (CLAUDE.md rule 14): without it such files are refused. Not verified against the publisher reference (PrismML-Eng/llama.cpp). `docs/2-coverage/2026-10-02-tensorsharp-takeaways-plan.md` §3b. |
@@ -388,8 +388,8 @@ dynamically composed names.
 
 | Variable | Class | Notes |
 |---|---|---|
-| `STINGRAY_CPU_SPIN` | experimental | With `STINGRAY_CPU_POOL=spin`: spin rounds (`Thread.SpinWait(64)` each) a pool worker makes between jobs before parking (default 4096, TensorSharp's measured value). |
-| `STINGRAY_CPU_THREADS` | expert | Mirrors `OpenTailStingrayServerOptions.CpuThreads`. Default since 2026-10-02: physical core count (`CpuTopology.PhysicalCores`), not logical processors; measured never slower and up to ~7% faster on an 8-core/16-thread CPU (fcfb5c57). |
+| `STINGRAY_CPU_SPIN` | experimental | Spin rounds (`Thread.SpinWait(64)` each) a pool worker makes between jobs before parking (default 4096, TensorSharp's measured value). |
+| `STINGRAY_CPU_THREADS` | expert | Mirrors `OpenTailStingrayServerOptions.CpuThreads`: the most threads that any loop on the processor uses. Default since 2026-12-25: all logical processors, which read prompts 1.4 to 1.5 times as fast as one thread per core on an 8-core/16-thread CPU, with writing level. Until that day loading a model overwrote the number set here. |
 
 ## OpenTail.Stingray.Cuda
 

@@ -9,3 +9,5 @@ global using System.Runtime.Intrinsics;
 global using System.Runtime.InteropServices;
 global using System.Runtime.CompilerServices;
 global using OpenTail.Stingray.Core;
+// Every plain Parallel loop keeps to the thread limit the user set.
+global using Parallel = OpenTail.Stingray.Cpu.LimitedParallel;

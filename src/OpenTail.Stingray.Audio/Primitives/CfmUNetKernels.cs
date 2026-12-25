@@ -257,7 +257,7 @@ public static class CfmUNetKernels
         LayerNormChannelFirstToRowMajor(x, normed, dim, t, tw.Norm1Weight, tw.Norm1Bias);
         SelfAttention(normed, attnOut, t, dim, tw, heads, headDim, scratch, backend);
 
-        System.Threading.Tasks.Parallel.For(0, dim, c =>
+        Parallel.For(0, dim, c =>
         {
             int cOff = c * t;
             for (int ti = 0; ti < t; ti++)
@@ -283,7 +283,7 @@ public static class CfmUNetKernels
             }
         }
 
-        System.Threading.Tasks.Parallel.For(0, dim, c =>
+        Parallel.For(0, dim, c =>
         {
             int cOff = c * t;
             for (int ti = 0; ti < t; ti++)

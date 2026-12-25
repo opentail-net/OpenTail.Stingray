@@ -243,6 +243,7 @@ public sealed class RuntimeInstance : IDisposable
 
             // 9. Construct inference engine
             IInferenceEngine engine;
+            string name = ModelName.Of(model.ModelPath, model.Architecture);
             if (plan.Batching?.Mode == BatchingMode.Continuous)
             {
                 // qwen4exp runs under continuous batching through its adapter (one Qwen4ExpSequenceState per request, the
@@ -269,7 +270,7 @@ public sealed class RuntimeInstance : IDisposable
                 // The plan's KV budget (STINGRAY_KV_BUDGET_MB, or the automatic value from AutomaticMemoryBudget) reached no
                 // engine before 2026-12-17: the engine's kvBudgetBytes was never passed, so it always used total RAM / 2.
                 long kvBudgetBytes = plan.Batching.KvBudgetMb is { } kvMb ? (kvMb < 0 ? -1 : kvMb * 1024L * 1024L) : 0;
-                engine = new ContinuousBatchingEngine(batchedPass, tokenizer, model.Architecture, batchSize, thinkTokenId, endThinkTokenId,
+                engine = new ContinuousBatchingEngine(batchedPass, tokenizer, name, batchSize, thinkTokenId, endThinkTokenId,
                     prefillChunkTokens: prefillChunk, prefixCacheBytes: prefixCacheBytes, kvBudgetBytes: kvBudgetBytes, turnGate: turnGate);
             }
             else
@@ -280,7 +281,7 @@ public sealed class RuntimeInstance : IDisposable
                 var seen = new HashSet<IDisposable>(ReferenceEqualityComparer.Instance) { forwardPass };
                 for (int i = ownedDisposables.Count - 1; i >= 0; i--)
                     if (seen.Add(ownedDisposables[i])) engineOwned.Add(ownedDisposables[i]);
-                var single = new InferenceEngine(forwardPass, tokenizer, model.Architecture, thinkTokenId, endThinkTokenId, settings, owned: [.. engineOwned]);
+                var single = new InferenceEngine(forwardPass, tokenizer, name, thinkTokenId, endThinkTokenId, settings, owned: [.. engineOwned]);
                 // Several conversations held at once, with the same budget rule as the batching engine's prefix cache above.
                 if (forwardPass is Qwen4ExpForwardPass)
                 {

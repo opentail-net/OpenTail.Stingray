@@ -467,7 +467,7 @@ public static class Qwen4ExpGatedResidual
         // Per-token stages run as one parallel pass over the tokens (not one dispatch per token); each token's arithmetic
         // is the serial code's, so results are unchanged.
         float[] wn = wNorm.ToArray();
-        Parallel.For(0, tokens, s_parallel, t =>
+        Parallel.For(0, tokens, t =>
             GroupedNorm(x.AsSpan(t * hcDim, hcDim), wn, xn.AsSpan(t * hcDim, hcDim), hc, embedDim, eps));
 
         // [down ; inject] stored as one tensor: one matvec over hcLowRank + hc rows, as MixStored does per token.
@@ -478,7 +478,7 @@ public static class Qwen4ExpGatedResidual
             int r2 = hcLowRank + hc;
             var both = new float[tokens * r2];
             StoredMatVecMulti(down, downType, xn, both, tokens, r2, hcDim, rounded);
-            Parallel.For(0, tokens, s_parallel, t =>
+            Parallel.For(0, tokens, t =>
             {
                 both.AsSpan(t * r2, hcLowRank).CopyTo(lo.AsSpan(t * hcLowRank, hcLowRank));
                 both.AsSpan(t * r2 + hcLowRank, hc).CopyTo(inject!.AsSpan(t * hc, hc));
@@ -487,16 +487,16 @@ public static class Qwen4ExpGatedResidual
         else
             StoredMatVecMulti(down, downType, xn, lo, tokens, hcLowRank, hcDim, rounded);
         float invHc = 1.0f / hc;
-        Parallel.For(0, tokens, s_parallel, t => ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc));
+        Parallel.For(0, tokens, t => ScaledSiluInPlace(lo.AsSpan(t * hcLowRank, hcLowRank), invHc));
 
         StoredMatVecMulti(up, upType, lo, gate, tokens, hcDim, hcLowRank, rounded);
-        if (tokens < s_parallel.MaxDegreeOfParallelism)
+        if (tokens < SimdKernels.CpuThreads)
         {
             // Fewer tokens than threads (verify blocks): one pass over pieces of all tokens' rows, so no thread idles. Every
             // output is the same expression in the same order either way.
-            int piece = Math.Max(64, embedDim * tokens / (2 * s_parallel.MaxDegreeOfParallelism) + 15 & ~15);
+            int piece = Math.Max(64, embedDim * tokens / (2 * SimdKernels.CpuThreads) + 15 & ~15);
             int pieces = (embedDim + piece - 1) / piece;
-            Parallel.For(0, tokens * pieces, s_parallel, j =>
+            Parallel.For(0, tokens * pieces, j =>
             {
                 int t = j / pieces, from = (j - t * pieces) * piece;
                 GatedCollapseRange(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim),
@@ -505,7 +505,7 @@ public static class Qwen4ExpGatedResidual
         }
         else
         {
-            Parallel.For(0, tokens, s_parallel, t =>
+            Parallel.For(0, tokens, t =>
                 GatedCollapseSerial(xn.AsSpan(t * hcDim, hcDim), gate.AsSpan(t * hcDim, hcDim), mixed.AsSpan(t * embedDim, embedDim), hc, embedDim, invHc));
         }
 
@@ -573,7 +573,7 @@ public static class Qwen4ExpGatedResidual
         {
             if (type == DType.BFloat16)
             {
-                Parallel.For(0, tokens, s_parallel, t =>
+                Parallel.For(0, tokens, t =>
                 {
                     for (int i = t * cols, e = i + cols; i < e; i++) scratch[i] = RoundToBf16(input[i]);
                 });
@@ -616,7 +616,6 @@ public static class Qwen4ExpGatedResidual
         return BitConverter.UInt32BitsToSingle(h << 16);
     }
 
-    private static readonly ParallelOptions s_parallel = new() { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
     private const int MinRowsPerBlock = 32;
 
     /// <summary>
@@ -679,7 +678,7 @@ public static class Qwen4ExpGatedResidual
         int blocks = Math.Min(Math.Max(1, rows / MinRowsPerBlock), Math.Max(1, SimdKernels.CpuThreads * 4));
         if (blocks <= 1) { body(0, rows); return; }
         int chunk = (rows + blocks - 1) / blocks;
-        Parallel.For(0, (rows + chunk - 1) / chunk, s_parallel, b => body(b * chunk, Math.Min(rows, (b + 1) * chunk)));
+        SimdKernels.ParallelForCapped(0, (rows + chunk - 1) / chunk, b => body(b * chunk, Math.Min(rows, (b + 1) * chunk)));
     }
 
     /// <summary>

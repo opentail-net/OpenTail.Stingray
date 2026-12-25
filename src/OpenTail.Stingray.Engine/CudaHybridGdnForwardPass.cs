@@ -6825,7 +6825,7 @@ public sealed unsafe class CudaHybridGdnForwardPass : IForwardPass
         if (int.TryParse(v, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out int n) && n > 0)
             return n;
-        return Environment.ProcessorCount;
+        return SimdKernels.CpuThreads;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

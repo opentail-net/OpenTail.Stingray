@@ -62,20 +62,21 @@ diffusion pipelines themselves, and the CLI.
   written to `stingray-ref-*.wav` before the `try` whose `finally` deletes it. A client that disconnects during the write, or a
   failed write, can leave a partial or whole recording of someone's voice. Fix: move the write inside that `try`.
   **Done 2026-12-22.** The existing test covers removal after a normal request; a write cut short is not tested.
-- [ ] **R6. The CPU thread limit is not applied everywhere.** `STINGRAY_CPU_THREADS` and `--threads` set `SimdKernels.CpuThreads`,
-  but many loops call `Parallel.For` without it, so they may use every logical processor. Examples: `GdnKernels.GdnStepFast` (used
-  by Qwen4), `PackedSgemmF32`, `Q8_0BatchedLinear`, `RepackedGemm`, `BlockwiseQuant`, `SkipLayerNorm`, parts of `SimdKernels`, and
-  the encoders. Some are deliberate (`ParallelForUncapped`), and `MmapPrefault` waits on the disk, so do not change them in bulk.
-  Fix: go through them one by one and time each on the path that uses it, because a cap can also slow a loop down.
-  **Sites listed 2026-12-22 (by reading; nothing timed).** The cap is `SimdKernels.ParallelOpts`; a plain `Parallel.For` ignores it and
-  the spin pool as well. In this order:
-  - [x] (Capped 2026-12-23, `8eb95a01`; ticked 2026-12-25.) `GdnKernels.cs:825` (`GdnStepFast`): Qwen4, every token, every GDN layer.
-  - [x] (Capped 2026-12-23, `8eb95a01`; ticked 2026-12-25.) `GdnKernels.cs:850` (`GdnRecurrenceChunk`): Qwen4 prompt reading and draft checking, every GDN layer.
-  - [ ] `SimdKernels.cs:653` and `:794`: preparing batched matrix products, other text models.
-  - [ ] `ForwardPass.Attention.cs:1141` and `:1189`: attention at decode in other text models (`ParallelForUncapped`).
-  - [ ] `PackedSgemmF32.cs:109`: audio, vision, diffusion and encoders; time each user, one change moves all of them.
-  - Corrections to the examples above: Qwen4 does not use `PackedSgemmF32`, and `Q8_0BatchedLinear` serves audio only. Audio (about 325
-    loops) and vision (83) apply no cap at all; diffusion has its own (`DiffusionParallel`). `CpuSgemm` is deliberate: it was measured.
+- [x] **R6. The CPU thread limit is not applied everywhere (fixed 2026-12-25).** `STINGRAY_CPU_THREADS` and `--threads` set `SimdKernels.CpuThreads`, but several hundred loops called `Parallel.For` without it, most of
+  them in sound and vision.
+  - **Found with it, and worse:** a plan without a number of its own carried the number of logical processors (16 here), and loading a model wrote that over the limit. So `STINGRAY_CPU_THREADS` had no effect on `stingray run` and the server,
+    and the documented default (one thread per core, since October) was never what ran.
+  - **What the default should be was timed again** (Ryzen 7 5700G, 8 cores with 16 threads, quiet PC, rounds taking turns, prompts of 1,268 to 1,486 tokens; tokens a second):
+
+    | Model | Reading, 8 / 12 / 16 threads | Writing, 8 / 12 / 16 threads |
+    |---|---|---|
+    | Qwen4 35B Q4_K_M, 4 rounds | 39.2 / 48.4 / 54.0 | 9.3 / 8.9 / 8.8 |
+    | Qwen3 4B Q4_K_M, 2 rounds | 39.6 / 52.1 / 60.8 | 11.7 / 12.3 / 11.8 |
+    | SmolLM2 1.7B Q4_K_M, 2 rounds | 97.1 / 116.6 / 146.0 | 21.0 / 21.3 / 21.1 |
+
+    Qwen4's writing once more, order alternating, five runs each: 9.7 with 8 threads, 9.6 with 16. So October's result ("8 matches or beats 16") no longer holds for reading prompts.
+  - **Now there is one limit for every loop:** all logical processors unless the user says otherwise. The projects that compute on the processor use `LimitedParallel` under the name `Parallel`, so a new loop has the limit without asking.
+    Exceptions: `MmapPrefault` waits for the disk, and the ONNX sessions have threads of their own. Test: `ThreadLimitTests`.
 
 ## Notes
 

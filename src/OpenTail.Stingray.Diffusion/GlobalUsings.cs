@@ -14,3 +14,5 @@ global using OpenTail.Stingray.Diffusion.Primitives;
 global using System.Text;
 global using System.Text.Json;
 global using OpenTail.Stingray.Engine;
+// Every plain Parallel loop keeps to the thread limit the user set.
+global using Parallel = OpenTail.Stingray.Cpu.LimitedParallel;

@@ -15,3 +15,5 @@ global using System.Diagnostics;
 global using OpenTail.Stingray.Cuda;
 global using OpenTail.Stingray.Vulkan;
 global using OpenTail.Stingray.Pipeline;
+// Every plain Parallel loop keeps to the thread limit the user set.
+global using Parallel = OpenTail.Stingray.Cpu.LimitedParallel;

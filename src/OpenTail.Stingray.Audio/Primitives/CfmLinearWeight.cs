@@ -155,7 +155,7 @@ public sealed class CfmLinearWeight
             nint wAddr = (nint)wp, o0Addr = (nint)output0, o1Addr = (nint)output1,
                 i0Addr = (nint)input0, i1Addr = (nint)input1, bAddr = (nint)bias;
 
-            System.Threading.Tasks.Parallel.For(0, numThreads, t =>
+            Parallel.For(0, numThreads, t =>
             {
                 int start = t * chunkSize;
                 int end = Math.Min(outDim, start + chunkSize);
@@ -212,7 +212,7 @@ public sealed class CfmLinearWeight
             nint ko0Addr = (nint)kOut0, ko1Addr = (nint)kOut1;
             nint vo0Addr = (nint)vOut0, vo1Addr = (nint)vOut1;
 
-            System.Threading.Tasks.Parallel.For(0, numThreads, t =>
+            Parallel.For(0, numThreads, t =>
             {
                 int start = t * chunkSize;
                 int end = Math.Min(outDim, start + chunkSize);
@@ -282,7 +282,7 @@ public sealed class CfmLinearWeight
             nint i0Addr = (nint)input0, i1Addr = (nint)input1;
             nint o0Addr = (nint)output0, o1Addr = (nint)output1;
 
-            System.Threading.Tasks.Parallel.For(0, numThreads, t =>
+            Parallel.For(0, numThreads, t =>
             {
                 int start = t * chunkSize;
                 int end = Math.Min(outDim, start + chunkSize);
@@ -352,7 +352,7 @@ public sealed class CfmLinearWeight
                     int blocks = (outDim + RowBlock - 1) / RowBlock;
                     // Rows inside the block loop: each weight row is fetched once and reused, from cache, for every
                     // input row (CFG's two branches, batched by the caller, share one weight stream).
-                    System.Threading.Tasks.Parallel.For(0, blocks, blk =>
+                    Parallel.For(0, blocks, blk =>
                     {
                         int o0 = blk * RowBlock, o1 = Math.Min(outDim, o0 + RowBlock);
                         ushort* wBase = (ushort*)wAddr;
@@ -371,7 +371,7 @@ public sealed class CfmLinearWeight
                     return;
                 }
 
-                System.Threading.Tasks.Parallel.For(0, t, ti =>
+                Parallel.For(0, t, ti =>
                 {
                     float* inRow = (float*)inAddr + (nuint)ti * (nuint)inDim;
                     float* outRow = (float*)outAddr + (nuint)ti * (nuint)outDim;
@@ -433,7 +433,7 @@ public sealed class CfmLinearWeight
                 if (outDim >= 64)
                 {
                     nint inAddr = (nint)pIn, wAddr = (nint)wBase;
-                    System.Threading.Tasks.Parallel.For(0, outDim, o =>
+                    Parallel.For(0, outDim, o =>
                     {
                         ushort* wRow = (ushort*)wAddr + (nuint)o * (nuint)inDim;
                         output[o] = F16CNative.Dot((float*)inAddr, wRow, inDim);

@@ -148,7 +148,7 @@ public static class ParakeetConformerEncoder
         // FFN2 (macaron, half-step), same per-frame independence as FFN1 above.
         var afterFf2 = FeedForward(afterConv, l.NormFf2Weight, l.NormFf2Bias, l.Ff2Linear1, l.Ff2Linear2, dim);
         var output = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i => output[i] = LayerNorm(afterFf2[i], l.NormOutWeight, l.NormOutBias));
+        Parallel.For(0, t, i => output[i] = LayerNorm(afterFf2[i], l.NormOutWeight, l.NormOutBias));
         return output;
     }
 
@@ -158,12 +158,12 @@ public static class ParakeetConformerEncoder
     {
         int t = x.Length;
         var normed = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i => normed[i] = LayerNorm(x[i], normW, normB));
+        Parallel.For(0, t, i => normed[i] = LayerNorm(x[i], normW, normB));
         var h1 = Batched(normed, linear1);
-        System.Threading.Tasks.Parallel.For(0, t, i => SiluInPlace(h1[i]));
+        Parallel.For(0, t, i => SiluInPlace(h1[i]));
         var h2 = Batched(h1, linear2);
         var output = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
+        Parallel.For(0, t, i =>
         {
             var row = new float[dim];
             for (int d = 0; d < dim; d++) row[d] = x[i][d] + 0.5f * h2[i][d];
@@ -180,7 +180,7 @@ public static class ParakeetConformerEncoder
 
         // Q/K/V projection: T independent dim x dim matmuls -- parallelize across frames.
         var normed = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i => normed[i] = LayerNorm(x[i], l.NormAttnWeight, l.NormAttnBias));
+        Parallel.For(0, t, i => normed[i] = LayerNorm(x[i], l.NormAttnWeight, l.NormAttnBias));
         var q = Batched(normed, l.AttnQ);
         var k = Batched(normed, l.AttnK);
         var v = Batched(normed, l.AttnV);
@@ -202,13 +202,13 @@ public static class ParakeetConformerEncoder
 
         // pw1 (dim -> 2*dim matmul, T independent frames) dominates this stage's cost.
         var normedConv = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i => normedConv[i] = LayerNorm(x[i], l.NormConvWeight, l.NormConvBias));
+        Parallel.For(0, t, i => normedConv[i] = LayerNorm(x[i], l.NormConvWeight, l.NormConvBias));
         var pw1All = Batched(normedConv, l.ConvPw1);
         var glu = ConformerKernels.Glu(pw1All);
         var dwOut = ConformerKernels.DepthwiseRows(glu, l.ConvDwWeight, l.ConvDwBias, kernel, pad);
 
         // pw2 (dim -> dim matmul, T independent frames).
-        System.Threading.Tasks.Parallel.For(0, t, i => SiluInPlace(dwOut[i]));
+        Parallel.For(0, t, i => SiluInPlace(dwOut[i]));
         return Batched(dwOut, l.ConvPw2);
     }
 

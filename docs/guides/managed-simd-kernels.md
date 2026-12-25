@@ -40,7 +40,8 @@ CPU inference scalability depends on keeping CPU caches hot and avoiding thread 
 
 ### Thread Configuration
 - Controlled via the `-t, --threads` CLI argument or `ContextParams.ThreadCount`.
-- By default, Stingray detects physical performance cores and allocates one worker thread per physical core, avoiding SMT/hyperthreading contention.
+- By default, Stingray uses all logical processors. Measured on 2026-12-25 on a Ryzen 7 5700G (8 cores, 16 threads): prompts are read 1.4 to 1.5 times as fast with 16 threads as with 8, and writing is level.
+- The number you set is a limit for every loop, sound, vision and pictures included.
 
 ```bash
 # Pin execution to 8 worker threads
@@ -48,7 +49,7 @@ stingray -m model.gguf -p "Prompt" -t 8
 ```
 
 ### Environment Variable Tuning
-- `STINGRAY_CPU_THREADS`: Sets global default worker thread pool size.
+- `STINGRAY_CPU_THREADS`: the same limit for a whole process, for the server too.
 - `STINGRAY_CPU_VNNI=0`: Forces the AVX2 dot-product chain even where VNNI exists. This is a test seam for the bit-identical-branch checks, not a tuning knob.
 
 See [`docs/reference/env-var-inventory.md`](../reference/env-var-inventory.md) for full thread and SIMD configuration switches.

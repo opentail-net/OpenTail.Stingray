@@ -6,7 +6,7 @@ namespace OpenTail.Stingray.Tests.Server;
 /// <summary>
 /// Opt-in probe (STINGRAY_RUN_MEMORY_PROBE=1): does a parallel loop keep managed memory? Generation allocates about 8 MiB of
 /// parallel-loop machinery per request (TaskReplicator and RangeWorker objects, see the stage probe's type totals). Each cycle runs
-/// 1,000 parallel loops, either Parallel.For directly or the engine's SimdKernels.ParallelForUncapped, and reads managed memory
+/// 1,000 parallel loops, either Parallel.For directly or the engine's SimdKernels.ParallelForCapped, and reads managed memory
 /// after a compacting collection.
 /// </summary>
 public sealed class ParallelLoopRetentionProbeTests
@@ -33,7 +33,7 @@ public sealed class ParallelLoopRetentionProbeTests
             for (int call = 0; call < 1000; call++)
             {
                 if (engineHelper)
-                    SimdKernels.ParallelForUncapped(0, 16, i => sink[i] += call);
+                    SimdKernels.ParallelForCapped(0, 16, i => sink[i] += call);
                 else
                     Parallel.For(0, 16, i => sink[i] += call);
             }
@@ -50,8 +50,8 @@ public sealed class ParallelLoopRetentionProbeTests
     }
 
     [Fact]
-    public void EngineParallelForUncapped_1000PerCycle_RetainsNothing()
+    public void EngineParallelForCapped_1000PerCycle_RetainsNothing()
     {
-        Run(engineHelper: true, label: "ParallelForUncapped");
+        Run(engineHelper: true, label: "ParallelForCapped");
     }
 }

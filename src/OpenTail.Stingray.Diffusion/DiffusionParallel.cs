@@ -9,7 +9,7 @@ public static class DiffusionParallel
 {
     private static int _maxDegree;
 
-    /// <summary>Most loop iterations run at once; 0 or less means no cap (the default).</summary>
+    /// <summary>Most loop iterations run at once; 0 or less means only the general limit, <see cref="SimdKernels.CpuThreads"/> (the default).</summary>
     public static int MaxDegree
     {
         get => Volatile.Read(ref _maxDegree);
@@ -30,8 +30,8 @@ public static class DiffusionParallel
     /// <summary>The cap as options, for loops outside this project.</summary>
     internal static ParallelOptions Options()
     {
-        int cap = MaxDegree;
-        return cap > 0 ? new ParallelOptions { MaxDegreeOfParallelism = cap } : new ParallelOptions();
+        int cap = MaxDegree, limit = SimdKernels.CpuThreads;
+        return new ParallelOptions { MaxDegreeOfParallelism = cap > 0 ? Math.Min(cap, limit) : limit };
     }
 
     private sealed class DegreeScope : IDisposable

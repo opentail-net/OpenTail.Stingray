@@ -101,7 +101,7 @@ public static class OmniVoiceSemanticEncoder
         for (int first = 0; first < tOut; first += block)
         {
             int count = Math.Min(block, tOut - first);
-            System.Threading.Tasks.Parallel.For(0, count, r =>
+            Parallel.For(0, count, r =>
             {
                 int srcBase = (first + r) * stride;
                 for (int k = 0; k < kernel; k++)
@@ -122,7 +122,7 @@ public static class OmniVoiceSemanticEncoder
         int channels = weight.Length;
         var output = new float[t][];
         for (int i = 0; i < t; i++) output[i] = new float[channels];
-        System.Threading.Tasks.Parallel.For(0, channels, c =>
+        Parallel.For(0, channels, c =>
         {
             double sum = 0, sumSq = 0;
             for (int i = 0; i < t; i++) { double v = x[i][c]; sum += v; sumSq += v * v; }
@@ -144,7 +144,7 @@ public static class OmniVoiceSemanticEncoder
         int chPerGroup = channels / groups;
         int tConv = t + 1;
         var conv = new float[tConv][];
-        System.Threading.Tasks.Parallel.For(0, tConv, to =>
+        Parallel.For(0, tConv, to =>
         {
             var row = new float[channels];
             int cols = chPerGroup * kernel;

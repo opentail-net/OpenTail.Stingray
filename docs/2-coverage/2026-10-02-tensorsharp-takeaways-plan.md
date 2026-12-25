@@ -31,6 +31,10 @@ nothing about Stingray's pure-C# paths. Every item below is measured here before
     overhead (`2026-11-08-performance-plan.md`).
 - **Expect less than claimed:** this machine has 8 cores, not 122.
 
+### Since 2026-12-25: on by default for the steps that write words
+
+Numbers and reasons are in the [levers plan](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md), E3. `STINGRAY_CPU_POOL=spin` still puts the kernels' loops of everything on it, prompt reading too, and `off` switches it off.
+
 ### Result, 2026-10-02: shipped **opt-in** (`STINGRAY_CPU_POOL=spin`)
 
 - **Code:**

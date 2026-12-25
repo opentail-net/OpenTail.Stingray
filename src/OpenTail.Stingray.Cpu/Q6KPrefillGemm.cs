@@ -108,7 +108,7 @@ public static unsafe class Q6KPrefillGemm
         try
         {
             if (batchSize >= 4)
-                Parallel.For(0, batchSize, SimdKernels.ParallelOpts, n =>
+                Parallel.For(0, batchSize, n =>
                 {
                     SimdKernels.QuantizeRowToQ8K(input + (long)n * cols, cols, scratch + (long)n * stride);
                     PermuteActivationRow(scratch + (long)n * stride, cols);
@@ -124,13 +124,13 @@ public static unsafe class Q6KPrefillGemm
             if (batchSize == 1)
             {
                 if (rowBlocks > 1)
-                    Parallel.For(0, rowBlocks, SimdKernels.ParallelOpts, blk =>
+                    Parallel.For(0, rowBlocks, blk =>
                         RowBlockKernel1(output, weights, scratch, rows, cols, blk));
                 else
                     RowBlockKernel1(output, weights, scratch, rows, cols, 0);
             }
             else if (rowBlocks > 1)
-                Parallel.For(0, rowBlocks, SimdKernels.ParallelOpts, blk =>
+                Parallel.For(0, rowBlocks, blk =>
                     RowBlockKernel(output, weights, scratch, stride, batchSize, rows, cols, blk));
             else
                 RowBlockKernel(output, weights, scratch, stride, batchSize, rows, cols, 0);

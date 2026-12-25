@@ -130,7 +130,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         fixed (float* pMelSource = mel)
         {
             nint melSourceAddr = (nint)pMelSource;
-            System.Threading.Tasks.Parallel.For(0, numChunks, chunkIdx =>
+            Parallel.For(0, numChunks, chunkIdx =>
             {
                 float* pMelSrc = (float*)melSourceAddr;
                 int chunkStart = chunkIdx * chunkFrameLimit;

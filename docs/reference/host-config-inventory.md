@@ -51,7 +51,7 @@ parallel mechanism.
 | `TqMode` | `string` | | TurboQuant quantizer for . Mirrors the CLI's --tq-mode: "auto" (default) picks KVarN (4-bit K / 2-bit V, issue #180) wherever the resolved forward pass supports it and falls bac... |
 | `KvType` | `string?` | | KV-cache element type for the CUDA dense path. Mirrors the CLI's --kv-type / STINGRAY_KV_DTYPE: "fp32" (default), "bf16" (half the KV VRAM → ~2× context), or "q8_0" (block-qu... |
 | `MinBatchBlas` | `int` | | Minimum batch size before promotes the inner loop to OpenBLAS SGEMM. Mirrors --min-batch-blas / STINGRAY_MIN_BATCH_BLAS. 0 = leave the engine default. |
-| `CpuThreads` | `int` | | Worker threads for CPU SIMD matrix-vector kernels. 0 = use (or STINGRAY_CPU_THREADS when set). Set this below the logical processor count when the server shares CPU or memory... |
+| `CpuThreads` | `int` | | Worker threads for CPU SIMD matrix-vector kernels. 0 = one per logical processor (or STINGRAY_CPU_THREADS when set). Set this below the logical processor count when the server shares CPU or memory... |
 | `MaxBatchSize` | `int` | | Maximum concurrent decode sequences. Values &gt; 1 select ; ≤ 1 selects . |
 | `MaxQueuedRequests` | `int` | | Maximum number of requests allowed to wait behind the active inference batch. Together with , this bounds the server's generation work-in-flight at MaxBatchSize + MaxQueuedReque... |
 | `MaxConcurrentRequests` | `int?` | | Maximum number of generation requests allowed in flight at once before the server fast-rejects with HTTP 429 (issue #109). null (default) keeps the legacy behaviour: the single-... |

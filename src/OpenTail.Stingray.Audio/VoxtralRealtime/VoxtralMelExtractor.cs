@@ -40,7 +40,7 @@ public sealed class VoxtralMelExtractor
         var pcmArray = pcm.ToArray();
         float floorValue = GlobalLogMelMax - 8.0f;
 
-        System.Threading.Tasks.Parallel.For(0, numFrames,
+        Parallel.For(0, numFrames,
             () => (new float[NFft], new float[NFft / 2 + 1]),
             (f, _, buffers) =>
             {

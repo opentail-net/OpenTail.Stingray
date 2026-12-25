@@ -86,7 +86,7 @@ Do not repeat these without a new idea; each was measured.
 | Tried | Result | Where |
 |---|---|---|
 | All experts' matrices in one dispatch instead of 24 per layer | no change; decode is not dispatch-bound | P1 |
-| Spinning thread pool (`STINGRAY_CPU_POOL=spin`), twice | within noise, slower prompt reading | P1 |
+| Spinning thread pool (`STINGRAY_CPU_POOL=spin`), twice | within noise, slower prompt reading. **Overturned 2026-12-25:** for writing only it gives 4 to 8%, and is on (levers plan, E3) | P1 |
 | ggml's Q8_K activation for Q4_K (`STINGRAY_Q4E_Q4K_Q8K=1`) | no speed gain in the model, different numbers; left as a switch | P1, P2 A |
 | Q8_0 kernel with 2 rows x 4 tokens sharing loads | inside the run-to-run spread; per-output arithmetic is the limit without VNNI | P1 |
 | ggml's loop order (16 x 16 tiles) | slower: 95 against 160 G multiply-adds/s | P1 |

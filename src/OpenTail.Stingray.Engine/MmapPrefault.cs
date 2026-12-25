@@ -119,7 +119,8 @@ internal static unsafe class MmapPrefault
         }
 
         long touchSum = 0;
-        Parallel.ForEach(jobs, job =>
+        // Waits for the disk, not the processor, so the user's thread limit does not apply.
+        System.Threading.Tasks.Parallel.ForEach(jobs, job =>
         {
             byte* p = (byte*)job.Ptr;
             long localSum = 0;

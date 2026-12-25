@@ -124,7 +124,7 @@ public static class HiggsSemanticPostEncoder
         int t = x.Length;
         int pad = (kernel - 1) / 2;
         var output = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, ti =>
+        Parallel.For(0, t, ti =>
         {
             var row = new float[HiddenDim];
             for (int oc = 0; oc < HiddenDim; oc++)

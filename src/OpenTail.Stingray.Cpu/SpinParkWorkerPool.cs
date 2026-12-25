@@ -39,6 +39,9 @@ internal sealed class SpinParkWorkerPool : IDisposable
     // from the submitting thread would otherwise re-enter _submitLock and clobber the job in flight.
     [ThreadStatic] private static bool t_inJob;
 
+    /// <summary>True on a thread that is running a block of a job.</summary>
+    internal static bool InJob => t_inJob;
+
     private readonly object _submitLock = new();
     private readonly object _sleepLock = new();
     private readonly int _workers;

@@ -16,3 +16,5 @@ global using System.Runtime.InteropServices;
 global using System.Text.Json;
 global using System.Numerics;
 global using System.Buffers;
+// Every plain Parallel loop keeps to the thread limit the user set.
+global using Parallel = OpenTail.Stingray.Cpu.LimitedParallel;

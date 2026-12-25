@@ -1020,8 +1020,7 @@ public static class Dequantize
                 return;
             }
 
-            var options = new ParallelOptions { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
-            Parallel.For(0, numBlocks, options, b => DecodeIq3SBlock(srcPtr, dstPtr, b));
+            Parallel.For(0, numBlocks, b => DecodeIq3SBlock(srcPtr, dstPtr, b));
         }
     }
 
@@ -1098,8 +1097,7 @@ public static class Dequantize
                 return;
             }
 
-            var options = new ParallelOptions { MaxDegreeOfParallelism = SimdKernels.CpuThreads };
-            Parallel.For(0, numBlocks, options, b => DecodeIq4XsBlock(srcPtr, dstPtr, b));
+            Parallel.For(0, numBlocks, b => DecodeIq4XsBlock(srcPtr, dstPtr, b));
         }
     }
 

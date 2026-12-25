@@ -150,7 +150,7 @@ public static class S3GenConformerKernels
         int dim = heads * headDim;
 
         var normed = new float[t][];
-        System.Threading.Tasks.Parallel.For(0, t, i =>
+        Parallel.For(0, t, i =>
         {
             normed[i] = DenseKernels.LayerNorm(x[i], lw.NormMhaWeight, lw.NormMhaBias);
         });

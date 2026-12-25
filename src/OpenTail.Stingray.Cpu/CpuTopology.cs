@@ -3,12 +3,8 @@ using System.Runtime.InteropServices;
 namespace OpenTail.Stingray.Cpu;
 
 /// <summary>
-/// Physical core count, used as the default kernel thread cap (as llama.cpp's
-/// <c>cpu_get_num_physical_cores</c> does). Measured 2026-10-02 on a Ryzen 7 5700G (8 cores /
-/// 16 threads): 8 threads matched or beat 16 on decode and prefill for SmolLM2-135M/1.7B,
-/// Qwen2.5-0.5B, Granite-Vision-3.2-2B and Mistral-7B (docs/4-performance/perf-sweep-plan.md
-/// Phase 3). Falls back to <see cref="Environment.ProcessorCount"/> whenever the topology cannot
-/// be read, so the default is never lower-confidence than before.
+/// Physical core count, the most threads the spin pool uses. It was also the default of <see cref="SimdKernels.CpuThreads"/> from October to December 2026.
+/// Falls back to <see cref="Environment.ProcessorCount"/> whenever the topology cannot be read.
 /// </summary>
 public static partial class CpuTopology
 {

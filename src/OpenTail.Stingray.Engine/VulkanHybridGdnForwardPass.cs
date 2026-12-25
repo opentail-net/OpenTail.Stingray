@@ -2573,7 +2573,7 @@ public sealed unsafe class VulkanHybridGdnForwardPass : IForwardPass
 
     private static readonly ParallelOptions s_moeParallelOpts = new()
     {
-        MaxDegreeOfParallelism = Environment.ProcessorCount
+        MaxDegreeOfParallelism = SimdKernels.CpuThreads
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

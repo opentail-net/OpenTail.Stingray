@@ -3440,7 +3440,7 @@ public sealed unsafe class CudaForwardPass : IForwardPass, IBatchedForwardPass, 
             // within int — the int offsets below don't overflow at the chunk cap.
             int bpr = _pleBytesPerRow;
             var qhost = _bpPleQuantHost!;
-            System.Threading.Tasks.Parallel.For(0, N, i =>
+            Parallel.For(0, N, i =>
             {
                 byte* rowPtr = basePtr + (long)tokens[i] * bpr;
                 new ReadOnlySpan<byte>(rowPtr, bpr)
@@ -3459,7 +3459,7 @@ public sealed unsafe class CudaForwardPass : IForwardPass, IBatchedForwardPass, 
             int bytesPerRow = _pleBytesPerRow;
             var host = _bpPleRowHostAll!;
             var dtype = _pleDType;
-            System.Threading.Tasks.Parallel.For(0, N, i =>
+            Parallel.For(0, N, i =>
             {
                 byte* rowPtr = basePtr + (long)tokens[i] * bytesPerRow;
                 var dst = new Span<float>(host).Slice(i * stackedDim, stackedDim);

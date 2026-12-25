@@ -290,7 +290,7 @@ public static class HiFTVocoderKernels
             // fill available cores with on its own).
             var rbResults = new float[numKernels][];
             int stageIdx = i;
-            System.Threading.Tasks.Parallel.For(0, numKernels, j =>
+            Parallel.For(0, numKernels, j =>
             {
                 int rbIdx = stageIdx * numKernels + j;
                 rbResults[j] = HifiResBlockForward(w.ResBlocks[rbIdx], x, curCh, curT, w.ResblockKernels[j], w.IsCausal);
@@ -416,7 +416,7 @@ public static class HiFTVocoderKernels
         int pad = nFft / 2;
 
         var window = HannWindow(nFft);
-        System.Threading.Tasks.Parallel.For(0, frames, f =>
+        Parallel.For(0, frames, f =>
         {
             int start = f * hop - pad;
             for (int k = 0; k < specBins; k++)
@@ -457,7 +457,7 @@ public static class HiFTVocoderKernels
             nint cosAddr = (nint)cosPtr;
             nint sinAddr = (nint)sinPtr;
 
-            System.Threading.Tasks.Parallel.For(0, frames, f =>
+            Parallel.For(0, frames, f =>
             {
                 var rC = stackalloc float[specBins];
                 var iC = stackalloc float[specBins];
@@ -547,7 +547,7 @@ public static class HiFTVocoderKernels
     {
         int outT = Math.Max(1, (inT + 2 * padding - kernel) / stride + 1);
         var output = new float[outCh * outT];
-        System.Threading.Tasks.Parallel.For(0, outCh, oc =>
+        Parallel.For(0, outCh, oc =>
         {
             float b = bias[oc];
             int wOcBase = oc * inCh * kernel;
