@@ -20,34 +20,38 @@ public static unsafe class PackedAttention
     /// <paramref name="scale"/> multiplies the scores; left out, it is 1 / sqrt(headDim).
     /// <paramref name="range"/> gives the keys a query sees (from, to exclusive; at least one); left out, it sees all.
     /// <paramref name="edit"/> changes the scaled scores before the softmax, for a position bias or a soft cap.
+    /// <paramref name="stride"/> is the distance in floats between the rows of q, k and v, for a caller that has them side by side in one buffer; the output
+    /// has none.
     /// <paramref name="addValues"/> sees each query's weights after the softmax and may add to its result, for values that depend on the distance.
     /// </summary>
     public static void Run(ReadOnlySpan<float> q, ReadOnlySpan<float> k, ReadOnlySpan<float> v, Span<float> output,
         int qSeq, int kvSeq, int heads, int headDim, int kvHeads = 0, float? scale = null, ParallelOptions? parallel = null,
-        Func<int, (int From, int To)>? range = null, AttentionScoreEdit? edit = null, AttentionValueEdit? addValues = null)
+        Func<int, (int From, int To)>? range = null, AttentionScoreEdit? edit = null, AttentionValueEdit? addValues = null, int stride = 0)
     {
         if (kvHeads == 0) kvHeads = heads;
         if (heads % kvHeads != 0) throw new ArgumentException($"{heads} heads cannot share {kvHeads} key-value heads evenly.", nameof(kvHeads));
-        long queries = (long)qSeq * heads * headDim, keys = (long)kvSeq * kvHeads * headDim;
-        if (q.Length < queries || output.Length < queries || k.Length < keys || v.Length < keys)
+        int qStride = stride == 0 ? heads * headDim : stride, kvStride = stride == 0 ? kvHeads * headDim : stride;
+        if (stride != 0 && stride < heads * headDim) throw new ArgumentException("PackedAttention: the stride is shorter than a row.", nameof(stride));
+        long results = (long)qSeq * heads * headDim, queries = (qSeq - 1L) * qStride + heads * headDim, keys = (kvSeq - 1L) * kvStride + kvHeads * headDim;
+        if (output.Length < results || (qSeq > 0 && q.Length < queries) || (kvSeq > 0 && (k.Length < keys || v.Length < keys)))
             throw new ArgumentException("PackedAttention: a span is shorter than its shape.");
-        if (qSeq <= 0 || kvSeq <= 0) { output[..(int)queries].Clear(); return; }
+        if (qSeq <= 0 || kvSeq <= 0) { output[..(int)results].Clear(); return; }
         parallel ??= new ParallelOptions();
         float factor = scale ?? 1f / MathF.Sqrt(headDim);
         fixed (float* pQ = q, pK = k, pV = v, pO = output)
         {
-            if (PackedSgemmF32.IsSupported) Packed(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, factor, parallel, range, edit, addValues);
-            else Plain(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, factor, parallel, range, edit, addValues);
+            if (PackedSgemmF32.IsSupported) Packed(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, qStride, kvStride, factor, parallel, range, edit, addValues);
+            else Plain(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, qStride, kvStride, factor, parallel, range, edit, addValues);
         }
     }
 
-    private static void Packed(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, float scale,
+    private static void Packed(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, int qStride, int kvStride, float scale,
         ParallelOptions parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
     {
         const int nr = PackedSgemmF32.Nr;
         // Both products get whole panels: the keys are padded to kp tokens and the head to dp values, with zeros.
         int kp = (kvSeq + nr - 1) / nr * nr, dp = (headDim + nr - 1) / nr * nr;
-        int dim = heads * headDim, kvDim = kvHeads * headDim, share = heads / kvHeads;
+        int dim = heads * headDim, share = heads / kvHeads;
         long keyFloats = (long)kp * headDim, valueFloats = (long)dp * kp;
         float* packed = (float*)NativeMemory.AlignedAlloc((nuint)((keyFloats + valueFloats) * kvHeads * sizeof(float)), 64);
         try
@@ -61,7 +65,7 @@ public static unsafe class PackedAttention
                 for (int t = 0; t < kp; t++)
                 {
                     float* panel = keys + (long)(t / nr) * headDim * nr + t % nr;
-                    float* src = (float*)pk + (long)t * kvDim + h * headDim;
+                    float* src = (float*)pk + (long)t * kvStride + h * headDim;
                     for (int d = 0; d < headDim; d++) panel[d * nr] = t < kvSeq ? src[d] : 0f;
                 }
                 // Value panel p is [kp tokens][16 of the head's values].
@@ -72,7 +76,7 @@ public static unsafe class PackedAttention
                     {
                         var row = new Span<float>(values + ((long)p * kp + t) * nr, nr);
                         if (t >= kvSeq) { row.Clear(); continue; }
-                        new ReadOnlySpan<float>((float*)pv + (long)t * kvDim + h * headDim + p * nr, width).CopyTo(row);
+                        new ReadOnlySpan<float>((float*)pv + (long)t * kvStride + h * headDim + p * nr, width).CopyTo(row);
                         row[width..].Clear();
                     }
                 }
@@ -102,7 +106,7 @@ public static unsafe class PackedAttention
                 fixed (float* pIn = query, pS = scores, pR = result)
                 {
                     for (int r = 0; r < rows; r++)
-                        new ReadOnlySpan<float>((float*)pq + (long)(q0 + r) * dim + h * headDim, headDim).CopyTo(query.AsSpan(r * headDim));
+                        new ReadOnlySpan<float>((float*)pq + (long)(q0 + r) * qStride + h * headDim, headDim).CopyTo(query.AsSpan(r * headDim));
                     PackedSgemmF32.GemmSerial(pS, pIn, keys + (long)lo * headDim, null, rows, width, headDim);
                     for (int r = 0; r < rows; r++)
                     {
@@ -150,10 +154,10 @@ public static unsafe class PackedAttention
     }
 
     /// <summary>For processors without AVX2 and FMA.</summary>
-    private static void Plain(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, float scale,
+    private static void Plain(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, int qStride, int kvStride, float scale,
         ParallelOptions parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
     {
-        int dim = heads * headDim, kvDim = kvHeads * headDim, share = heads / kvHeads;
+        int dim = heads * headDim, share = heads / kvHeads;
         nint pq = (nint)q, pk = (nint)k, pv = (nint)v, po = (nint)o;
         Parallel.For(0, heads, parallel, h =>
         {
@@ -161,10 +165,10 @@ public static unsafe class PackedAttention
             int kvOffset = h / share * headDim;
             for (int i = 0; i < qSeq; i++)
             {
-                var query = new ReadOnlySpan<float>((float*)pq + (long)i * dim + h * headDim, headDim);
+                var query = new ReadOnlySpan<float>((float*)pq + (long)i * qStride + h * headDim, headDim);
                 (int from, int to) = range?.Invoke(i) ?? (0, kvSeq);
                 for (int j = from; j < to; j++)
-                    scores[j] = TensorPrimitives.Dot(query, new ReadOnlySpan<float>((float*)pk + (long)j * kvDim + kvOffset, headDim)) * scale;
+                    scores[j] = TensorPrimitives.Dot(query, new ReadOnlySpan<float>((float*)pk + (long)j * kvStride + kvOffset, headDim)) * scale;
                 var seen = scores.AsSpan(from..to);
                 edit?.Invoke(h, i, seen);
                 TensorPrimitives.Subtract(seen, TensorPrimitives.Max<float>(seen), seen);
@@ -174,7 +178,7 @@ public static unsafe class PackedAttention
                 var row = new Span<float>((float*)po + (long)i * dim + h * headDim, headDim);
                 row.Clear();
                 for (int j = from; j < to; j++)
-                    TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>((float*)pv + (long)j * kvDim + kvOffset, headDim), scores[j], row, row);
+                    TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>((float*)pv + (long)j * kvStride + kvOffset, headDim), scores[j], row, row);
                 addValues?.Invoke(h, i, seen, row);
             }
         });

@@ -42,4 +42,27 @@ public sealed unsafe class PackedSgemmF32Tests
             Assert.True(maxDiff <= 1e-4f * MathF.Max(1f, maxRef), $"m={m} k={k} n={n}: maxDiff={maxDiff:E2}");
         }
     }
+
+    /// <summary>From 1024 rows on, rows of 1024 values are copied next to each other first; the same rows in smaller calls are not.</summary>
+    [Fact]
+    public void Gemm_GivesTheSameBits_WhenRowsAreCopiedTogether()
+    {
+        if (!PackedSgemmF32.IsSupported) return;
+        const int m = 1100, k = 1024, n = 100, half = m / 2;
+        var rng = new Random(6);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => rng.NextSingle() - 0.5f)];
+        float[] x = Values(m * k), w = Values(n * k), b = Values(n), whole = new float[m * n], halves = new float[m * n];
+        fixed (float* px = x, pw = w, pb = b, pa = whole, pc = halves)
+        {
+            float* packed = PackedSgemmF32.PackWeights(pw, n, k);
+            try
+            {
+                PackedSgemmF32.Gemm(pa, px, packed, pb, m, n, k);
+                PackedSgemmF32.Gemm(pc, px, packed, pb, half, n, k);
+                PackedSgemmF32.Gemm(pc + half * n, px + half * k, packed, pb, m - half, n, k);
+            }
+            finally { NativeMemory.AlignedFree(packed); }
+        }
+        Assert.Equal(halves, whole);
+    }
 }

@@ -51,6 +51,23 @@ public sealed class PackedAttentionTests
             }
     }
 
+    /// <summary>The search models keep Q, K and V side by side in one buffer.</summary>
+    [Fact]
+    public void Queries_keys_and_values_may_lie_side_by_side()
+    {
+        const int seq = 37, heads = 3, headDim = 20, dim = heads * headDim;
+        var random = new Random(8);
+        float[] fused = [.. Enumerable.Range(0, seq * 3 * dim).Select(_ => random.NextSingle() * 2 - 1)];
+        float[] Part(int part) => [.. Enumerable.Range(0, seq).SelectMany(t => fused[((t * 3 + part) * dim)..((t * 3 + part + 1) * dim)])];
+        float[] expected = new float[seq * dim], actual = new float[seq * dim];
+
+        PackedAttention.Run(Part(0), Part(1), Part(2), expected, seq, seq, heads, headDim);
+        PackedAttention.Run(fused, fused.AsSpan(dim), fused.AsSpan(2 * dim), actual, seq, seq, heads, headDim, stride: 3 * dim);
+
+        Assert.Equal(expected, actual);
+        Assert.Throws<ArgumentException>(() => PackedAttention.Run(fused, fused.AsSpan(2 * dim), fused.AsSpan(3 * dim), actual, seq, seq, heads, headDim, stride: 3 * dim));
+    }
+
     /// <summary>VITS attention against the double loop it replaced (2026-12-23), window positions beyond both ends included.</summary>
     [Theory]
     [InlineData(1)]

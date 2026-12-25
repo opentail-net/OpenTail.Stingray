@@ -78,6 +78,11 @@ rounding to the nearest where the driver offers it. The numbers are right now, a
   - Chat models can choose it with `STINGRAY_CPU_PREFILL_FLOAT=1`; the default is unchanged. SmolLM2-1.7B Q4_K_M: 104 to 133 tokens/s, perplexity
     6.944 to 6.919 (2,048 tokens of wikitext, last half). `STINGRAY_CPU_PREFILL_FAST_GEMM=1` reaches 193 at 6.989. Qwen3-4B Q8_0: 54.6 to 64.0, where
     the other switch does nothing. Both can change the wording of an answer.
+  - BERT-style search models (bge-m3, bge-reranker-v2-m3 and others share `TransformerEncoder`), 2026-12-25: bge-m3 Q8_0 from 603 to 862 tokens/s (1.43 times) with its
+    peak memory from 4,661 to 4,458 MB. Worst cosine between an old and a new vector 0.99999999999, largest difference in a value 5e-7. The 73 tests on the real files pass (6 skipped).
+    - Attention was a loop of its own; it is `PackedAttention` now, which reads queries, keys and values side by side from one buffer.
+    - The tanh form of GELU, which GGUF files use, went through `MathF.Tanh` one value at a time. It is `SimdKernels.GeluInPlace` now, for EmbeddingGemma too.
+    - `PackedSgemmF32` copies the rows of a tile together where a product has at least 1,024 rows and a width that is a multiple of 1,024: the same bits, 2 to 10% faster.
 - [ ] 5. Qwen4: profile reading a prompt (many words at once share the weights, unlike writing). Writing stays with drafting.
   - Profile, 492 tokens, weights in memory: 10.4 s, of which experts 37% (gate and up 23%, down 11%), mixer projections 22%, mixer cores 16% (half of
     it the output projection), hyper-connection mixes 14%. All of these already run many tokens per pass. An expert sees about 17 tokens of such a

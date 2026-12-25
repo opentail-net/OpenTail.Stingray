@@ -82,14 +82,9 @@ public sealed class TransformerEncoder : IDisposable
     }
 
     /// <summary>In-place GELU, tanh form: <c>0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))</c> (ggml <c>gelu</c>, not the erf form).</summary>
-    internal static void GeluTanhInPlace(Span<float> x)
+    internal static unsafe void GeluTanhInPlace(Span<float> x)
     {
-        const float sqrt2OverPi = 0.7978845608028654f;
-        for (int i = 0; i < x.Length; i++)
-        {
-            float v = x[i];
-            x[i] = 0.5f * v * (1f + MathF.Tanh(sqrt2OverPi * (v + 0.044715f * v * v * v)));
-        }
+        fixed (float* p = x) SimdKernels.GeluInPlace(p, x.Length);
     }
 
     private static readonly string[] s_prefixes = ["", "bert.", "roberta.", "electra.", "mpnet.", "model."];
@@ -441,76 +436,36 @@ public sealed class TransformerEncoder : IDisposable
         return ret + Math.Min(maxExact + (int)scaled, numBuckets - 1);
     }
 
-    /// <summary>Softmax(QK^T/√d [+ relative bias])·V per sequence and head; qkv rows are [Q | K | V].</summary>
+    /// <summary>Softmax(QK^T/√d [+ position bias])·V per sequence and head; qkv rows are [Q | K | V].</summary>
     private void Attention(float[] qkv, float[] ctx, int[] offsets)
     {
-        int h = Config.HiddenSize, d = Config.HeadDim, heads = Config.NumHeads, stride = 3 * h;
-        float scale = 1f / MathF.Sqrt(d);
-        int seqs = offsets.Length - 1, maxLen = 0;
-        for (int s = 0; s < seqs; s++) maxLen = Math.Max(maxLen, offsets[s + 1] - offsets[s]);
-
-        // Bucket per relative distance (key - query) in [-(maxLen-1), maxLen-1].
-        int[]? bucketOf = null;
-        if (_relBias is not null)
+        int h = Config.HiddenSize, heads = Config.NumHeads, stride = 3 * h;
+        Parallel.For(0, offsets.Length - 1, s =>
         {
-            bucketOf = new int[2 * maxLen + 1];
-            for (int rel = -maxLen; rel <= maxLen; rel++)
-                bucketOf[rel + maxLen] = RelativePositionBucket(rel, Config.RelativeAttentionBuckets);
-        }
-
-        // Work items are (sequence, head, block of queries). Each item copies its head's K and V into
-        // [d, len] (transposed) so scores are d length-len AXPYs and the context d length-len dots,
-        // instead of len*len tiny head_dim dots.
-        const int QueryBlock = 32;
-        var work = new List<(int S, int Head, int Q0)>();
-        for (int s = 0; s < seqs; s++)
-            for (int hd = 0; hd < heads; hd++)
-                for (int q0 = 0; q0 < offsets[s + 1] - offsets[s]; q0 += QueryBlock)
-                    work.Add((s, hd, q0));
-
-        Parallel.For(0, work.Count, () => new float[maxLen * (2 * d + 1)], (wi, _, buf) =>
-        {
-            var (s, hd, q0) = work[wi];
             int o = offsets[s], len = offsets[s + 1] - o;
-            int q1 = Math.Min(len, q0 + QueryBlock);
-            var kt = buf.AsSpan(0, d * len);
-            var vt = buf.AsSpan(maxLen * d, d * len);
-            var sc = buf.AsSpan(2 * maxLen * d, len);
-            for (int j = 0; j < len; j++)
+            AttentionScoreEdit? edit = null;
+            if (_relBias is not null)
             {
-                var kRow = qkv.AsSpan((o + j) * stride + h + hd * d, d);
-                var vRow = qkv.AsSpan((o + j) * stride + 2 * h + hd * d, d);
-                for (int k = 0; k < d; k++)
+                // Bucket per relative distance (key - query) in [-(len-1), len-1].
+                var bucketOf = new int[2 * len + 1];
+                for (int rel = -len; rel <= len; rel++) bucketOf[rel + len] = RelativePositionBucket(rel, Config.RelativeAttentionBuckets);
+                edit = (hd, i, scores) =>
                 {
-                    kt[k * len + j] = kRow[k];
-                    vt[k * len + j] = vRow[k];
-                }
+                    for (int j = 0; j < scores.Length; j++) scores[j] += _relBias[bucketOf[j - i + len] * heads + hd];
+                };
             }
-            for (int i = q0; i < q1; i++)
+            else if (_alibiSlopes is not null)
             {
-                var q = qkv.AsSpan((o + i) * stride + hd * d, d);
-                sc.Clear();
-                for (int k = 0; k < d; k++)
-                    TensorPrimitives.MultiplyAdd(kt.Slice(k * len, len), q[k] * scale, sc, sc);
-                if (bucketOf is not null)
-                    for (int j = 0; j < len; j++)
-                        sc[j] += _relBias![bucketOf[j - i + maxLen] * heads + hd];
-                if (_alibiSlopes is not null)
+                // JinaBERT v2 (llama.cpp: the non-causal mask holds -|i - j|, and softmax adds slope · mask): both sides of i.
+                edit = (hd, i, scores) =>
                 {
-                    // JinaBERT v2 (llama.cpp: the non-causal mask holds -|i - j|, and softmax adds slope · mask): both sides of i.
                     float slope = _alibiSlopes[hd];
-                    for (int j = 0; j < len; j++) sc[j] -= slope * MathF.Abs(j - i);
-                }
-                float max = TensorPrimitives.Max(sc);
-                TensorPrimitives.Subtract(sc, max, sc);
-                TensorPrimitives.Exp(sc, sc);
-                TensorPrimitives.Divide(sc, TensorPrimitives.Sum(sc), sc);
-                var outRow = ctx.AsSpan((o + i) * h + hd * d, d);
-                for (int k = 0; k < d; k++)
-                    outRow[k] = TensorPrimitives.Dot(sc, vt.Slice(k * len, len));
+                    for (int j = 0; j < scores.Length; j++) scores[j] -= slope * MathF.Abs(j - i);
+                };
             }
-            return buf;
-        }, _ => { });
+            PackedAttention.Run(qkv.AsSpan(o * stride), qkv.AsSpan(o * stride + h), qkv.AsSpan(o * stride + 2 * h), ctx.AsSpan(o * h, len * h),
+                len, len, heads, Config.HeadDim, edit: edit, stride: stride);
+        });
     }
 
     public void Dispose()
