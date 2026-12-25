@@ -5,6 +5,23 @@ Owner's request of 2026-12-24: look through what ComfyUI covers for pictures, vi
 
 Nothing below is built yet unless its box is ticked.
 
+## Recommendation on admission (2026-12-25, for the owner to decide)
+
+All seven are built and match their references. Times: this PC's integrated graphics, 512x512, whole run with loading. For comparison, Krea-2 Turbo took 100 to 104 s in the same afternoon.
+Samples to look at and listen to: `F:\_models\diffusion\samples-for-review-2026-12-25\`.
+
+| Model | Advice | Why |
+|---|---|---|
+| Mage-Flow Turbo and Edit Turbo | already admitted | quick preview and quick editor (owner, 2026-12-25) |
+| MiniMax-H3-Image | leave as decided | runs, but not recommended (owner, 2026-12-25); 52 s, 12.9 GB |
+| SeedVR2 3B | **admit, and recommend it for enlarging** | clearly better than Real-ESRGAN on the same picture in about the same time and memory; works after every picture model. It does not repair a warped face |
+| MOSS-Image, with its add-on for 8 steps | **admit, for photos on a PC with little memory** | 71 to 84 s and 5.7 GB, so quicker than Krea-2 Turbo; people, hands and lettering are right. Not for watercolour. The add-on's makers call it work in progress |
+| Ideogram 4.6 | admit as supported, do not recommend | the cleanest menu of all and a good watercolour, but 152 to 158 s, one and a half times Krea-2 Turbo's time, and its signs are not better. Of two edits, one changed the wrong thing |
+| YuE2 3B | the owner's ear decides; if yes, for whole songs | a whole song with verses, choruses and an ending, words clear to Whisper; 17 minutes for 2 minutes of music, 13.9 GB |
+| ACE-Music V1 Flash | the owner's ear decides; if yes, for short pieces | words clear to Whisper; 30 seconds in 5 to 6 minutes, 10.2 GB. It did not keep the tempo asked for |
+
+Small samples: one or two seeds for a prompt and one to three pieces of music per model, judged by eye by the assistant, the songs only through Whisper and their spectrum.
+
 ## How they were chosen
 
 ComfyUI's `comfy/supported_models.py` (0.50.0, commit `934c2c6`) has 116 classes, 55 of them families of their own. Downloads are Hugging Face's figure for the last 30 days, read on 2026-12-24.
@@ -224,9 +241,14 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
   | Watercolour | 268.2 s | | Real watercolour, with the village, the river and the bridge |
   | Menu | 270.0 s | | All three prices right (4.50, 2.00, 1.80); a garbled scribble at the top and the bottom |
 
-  The GPU was busy 95 to 96% of the time. 1024x1024 is not timed yet.
-- [ ] O3. The add-on for 8 steps, through the same code as other add-ons, without guidance, kept apart from the packed weights.
-- [ ] O4. Judge 8 steps against 20 guided ones, which cost five times as many passes. If only the long way is good, the owner decides whether it is worth having.
+  The GPU was busy 95 to 96% of the time.
+- [x] O3. The add-on for 8 steps (2026-12-25), through the same code as other add-ons, without guidance, kept apart from the packed weights. `--turbo <8-steps/lora.safetensors>` sets the 8 steps and turns guidance off.
+- [x] O4. 8 steps against 20 guided ones (2026-12-25), the same four prompts, 512x512, seed 42, integrated GPU, whole run with loading: **70.6 to 84.3 s** against 267 to 270 s, 5.7 GB both ways.
+  - By eye the 8 steps are as good or better for photos: the word, face and hands of the fisherman, all six friends, and all three prices are right, with less scribble on the menu.
+  - They are worse for watercolour: strong colours and hard edges, more like a printed illustration. The 20 steps give a real watercolour.
+  - 1024x1024 in 8 steps: 322.9 s, 5.8 GB, one run; the picture is right and natural.
+  - Counting, 8 steps, 71.6 to 82.0 s each, seeds 42 and 43: five apples right twice, two cats and a dog right twice. Three bottles and three lemons were right for only one of the two in each picture: four bottles with seed 42, a cut fourth lemon with seed 43.
+- Not built: changing pictures. It needs 20 guided steps (over four minutes at 512x512 before the given picture's own rows), an add-on, and the eye of Qwen3.5 9B; Qwen-Image 2.1 Turbo and Mage-Flow Edit Turbo cover it.
 
 ## 4. Ideogram 4.6
 
@@ -235,8 +257,14 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
 - [x] I2. Against the reference on the real weights (`IdeogramRealWeightsTests`), relative L2: prompt states 0.0046, one step 0.0017 on the processor and 0.0047 on the chip.
 - [x] I3. The chip needed two things. Heads of 256 had no fast attention shader, and one block at 1024x1024 took longer than the two seconds after which Windows resets the graphics driver. There are shaders for heads of 256 now, and a block goes to the chip in parts.
 - [x] I4. Times (Q4_K_M, 12 steps, integrated GPU, whole run with loading): 512x512 in 151.6 to 157.8 s with 8.3 to 8.4 GB, **1024x1024 in 774 s** with 8.4 GB, one run.
-- [ ] I5. Signs beside Krea-2, its strength by its makers' account.
-- [ ] I6. Editing.
+- [x] I5. Signs beside Krea-2 Turbo (2026-12-25), its strength by its makers' account. Two prompts, 512x512, seed 42, one picture each: Ideogram 154.6 and 154.9 s, Krea-2 104.4 and 100.6 s.
+  - A shop window with a neon sign and a small note: both have the neon sign right; Krea-2 has the note right too, Ideogram's is unreadable.
+  - A travel poster with a title and a small line: both have every letter right. Ideogram's layout looks more like a designed poster; Krea-2's small line is larger and easier to read.
+  - So it is not better at signs than what we have, at one and a half times the time.
+- [x] I6. Editing (2026-12-25), `--init-image`, 512x512: 203.3 and 188.7 s, 9.4 GB.
+  - Against the reference (`OneEditStep_MatchesTheReference`), relative L2: given picture 0.0003, one step 0.0090.
+  - By eye, two edits of one picture. "Paint the boat blue and change the sign to CLOSED": the word is right, but the sign became blue and the boat stayed red. "As a watercolour": good.
+  - So it is slower than our editors, Qwen-Image 2.1 Turbo and Mage-Flow Edit Turbo, and was wrong once in two.
 
 ## 5. SeedVR2 3B
 
@@ -246,8 +274,10 @@ It draws nothing itself: it enlarges and sharpens a picture, in one step and wit
 - [x] S2. Against the reference on the real weights (`SeedVr2RealWeightsTests`), relative L2: converter at most 0.0035, the step 0.0022 on the processor and 0.0058 on the chip. A first difference of 0.09 was only the rule for enlarging the given picture: ours is ComfyUI's.
 - [x] S3. 512x512 to 1024x1024 on the integrated GPU: 35.7 to 36.5 s, 9.3 to 9.4 GB, whole run with loading.
 - [x] S4. By eye: it sharpens faithfully and is very good on pictures that are right already. **It does not repair warped faces**, so it is no replacement for the second pass.
-- [ ] S5. As `--upscaler` for every model. Ideogram at 512x512 and then SeedVR2 would take about 190 s, against 774 s for Ideogram at 1024x1024 (the sum of two measured runs, not a run of its own).
-- [ ] S6. 1024x1024 to 2048x2048, and the same picture with Real-ESRGAN.
+- [x] S5. As `--upscaler` for every model (2026-12-25), 512x512 drawn and enlarged to 1024x1024 in one command, integrated GPU, whole run with loading, 9.5 to 10.0 GB: MOSS-Image in 8 steps 107.5 s, Krea-2 Turbo 134.3 and 143.7 s, FLUX.2 Klein 89.8 s, Mage-Flow Turbo 63.8 s.
+  All five pictures are sharp and natural. Ideogram at 512x512 and then SeedVR2 takes 207.8 s with 9.5 GB in one command, against 774 s for Ideogram at 1024x1024, and the picture is sharp and natural.
+- [x] S6. 1024x1024 to 2048x2048: 141.8 s, 11.1 GB; sharper and faithful, a little hard, with more contrast.
+  - The same Krea-2 picture with Real-ESRGAN (four times the side, 9.7 GB) took 135.0 s in all, so the two cost about the same time. SeedVR2 is clearly better: skin, beard, eyes and ropes look real, where Real-ESRGAN smooths the face and smears the beard. One picture.
 
 ## 6. YuE2 3B
 
@@ -260,7 +290,9 @@ It draws nothing itself: it enlarges and sharpens a picture, in one step and wit
 - [x] Y4. A song of 20 seconds, one run: 183.9 s with loading, 9.5 GB; score 50 s, music 26 s, sound 94 s, converter 10 s. Other programs took 22% of the processor meanwhile.
 - [x] Y5. Can the words be made out? Our Whisper large-v3 and medium hear nearly all of the lyrics in the first song.
 - Choices: with `--score none` we use no guidance, where the reference uses 1.01; the score goes on to the music as the words that the model wrote, and is not turned into text and back.
-- [ ] Y6. A whole song that the model ends itself, with its time.
+- [x] Y6. A whole song that the model ends itself (2026-12-25, one run, seed 7): 119.6 s of music in **1017.2 s** (17 minutes), 13.9 GB. Score about 70 s, music 172 s, then 32 steps of sound of about 22 s each on the chip.
+  The score has an intro, two verses, two choruses and an outro, and the sound fades out by itself at about 117 s. Most of the time is the 32 steps, so fewer steps would be the lever.
+  Whisper (medium and large-v3, on pieces cut at the singing) hears nearly every line of both verses, both choruses and the outro.
 
 ## 7. ACE-Music V1 Flash
 
@@ -276,8 +308,10 @@ The same command as for YuE2, with `ace-music-v1-flash-q8_0.gguf`. Everything is
   - It found a fault in our tokenizer for Hugging Face files: words added after the vocabulary that are not marked "special", such as Qwen3's `<think>`, were cut into pieces. They are one word now, for every model that loads its tokenizer from `tokenizer.json`.
 - [x] A3. First song: 8 seconds without a score, 143.5 s with loading, 12.3 GB (7.1 GB of its own), all on the processor: plan 23 s, music 21 s, sound 62 s, converter 33 s. It is clean guitar music; the singing had not begun.
 - [x] A4. The converter on the chip (2026-12-25), with two new small shaders and otherwise the picture converters' blocks: 0.8 s for 0.4 s of sound where the processor takes 2.0 s, and as close to the reference (0.000004).
-- [ ] A5. **The score is slow**: for 20 seconds of music the model wrote more than 2000 words, 291 s at about 7 words a second. `--score none` leaves it out.
-- [ ] A6. A song with singing, with and without a score, and its time.
+- [x] A5. The score's time varies: for 20 seconds of music the model once wrote more than 2000 words, 291 s at about 7 words a second; for the 30 seconds of A6 it took 55 s. `--score none` leaves it out.
+- [x] A6. Songs with singing (2026-12-25, integrated GPU, whole runs with loading, one run each): 30 seconds, cut at the length asked for, **307.6 s without a score and 345.4 s with one**, 10.2 GB both.
+  With the score: plan 22 s, score 55 s, music 76 s, 15 steps of about 6.4 s on the processor, converter about 85 s on the chip. The words can be made out: Whisper medium hears the verse and the first lines of the chorus in both.
+  The score chose 120 beats a minute although the prompt asked for 92.
 
 ## Risks
 

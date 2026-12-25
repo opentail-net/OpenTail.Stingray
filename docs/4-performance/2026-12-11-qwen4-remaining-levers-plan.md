@@ -127,11 +127,39 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
 
 ## E. Decode internals (each bit-identical)
 
+- **The floor, measured 2026-12-25** (`kernel-bench-cs q8-bandwidth`, quiet PC): plain reading reaches 39 GB/s, the Q8_0 kernel 34, 37 and 38 GB/s with 8, 12 and 16 threads. One word reads about 3.1 GB: GDN 1.07, experts 0.63, logits 0.55, HC mix 0.37,
+  sparse attention 0.33, shared expert 0.14, router 0.09. That is about 80 ms, or 12 tokens a second at best on this PC. Profile the same day (160 words, 16 threads): 92.3 ms in the timed stages, 9.6 tokens a second.
+  | Stage | Now, ms | At 39 GB/s, ms |
+  |---|---|---|
+  | GDN mixer | 29.7 | 27.5 |
+  | Routed experts, with the router | 24.8 | 18.3 |
+  | HC mix | 13.0 | 9.4 |
+  | Logits | 10.9 | 14.1 (so this stage reads faster than the bench did) |
+  | Sparse attention | 8.6 | 8.5 |
+  | Shared expert | 4.1 | 3.6 |
+
+  What is left is about 6 ms in the experts and 4 ms in the HC mix, together a tenth of a word's time.
+- [x] **E3 Writing on the waiting threads (2026-12-25), on by default for every text model.** A word starts and ends a few hundred short loops; on the pool of [the TensorSharp plan](../2-coverage/2026-10-02-tensorsharp-takeaways-plan.md) its 8 threads stay awake between them.
+  The two earlier trials saw nothing, probably because the pool then ran 16 threads, its worst case (it now takes one per physical core at most). Used for all of Qwen4 it also slowed prompt reading from 60 to 39 tokens a second, so only the steps that write a word, a draft or a check of up to 4 drafts use it (`SimdKernels.ForWriting`).
+  | Model, processor only, tokens a second (mean of 3 each way, taking turns; texts identical) | Off | On |
+  |---|---|---|
+  | Qwen4 Q4_K_M, drafts on (the default) | 10.7 | 11.2 (+4%) |
+  | Qwen4 Q4_K_M, drafts off | 9.2 | 9.9 (+8%) |
+  | SmolLM2 1.7B Q4_K_M | 19.2 | 22.1 (+15%; its runs differ: 20.5 to 23.0) |
+  | Qwen2.5 0.5B Q4_K_M | 57.4 | 63.3 (+10%) |
+  | Qwen3 4B Q4_K_M | 11.1 | 11.6 (+5%) |
+  | Granite 4.0 H 1B Q8_0 | 21.0 | 22.1 (+5%) |
+  | Qwen3 0.6B Q8_0 | 34.8 | 36.2 (+4%) |
+  | OLMoE 7B Q4_K_M | 30.6 | 31.9 (+4%) |
+  | Qwen3.5 0.8B Q4_K_M | 44.6 | 45.0 (nothing) |
+
+  Prompt reading does not change. **Two models writing at the same time in one process lost 10%** in the first version, so the pool is left alone while a second one writes and for a second after: 0.99 to 1.03 times with two and three models (`SpinPoolConcurrencyBenchTests`). `STINGRAY_CPU_POOL=off` switches it off.
 - [ ] E1 Decode experts (26.1 ms against a bandwidth floor near 19.5) and HC mix (12.3 against about 9): both are
   read-bound kernels running below the machine's bandwidth; `kernel-bench-cs moe-decode` measured 33.5 GB/s for the
   expert pass in isolation. Logits are already at the floor (Q8_0, 515 MB, 10.7 ms).
-- [ ] E2 GDN decode (31 ms, near memory bandwidth at about 1 GB of Q8_0 per token): compare with llama.cpp's bytes per
+- [x] E2 GDN decode (31 ms, near memory bandwidth at about 1 GB of Q8_0 per token): compare with llama.cpp's bytes per
   token for the same tensors; if equal, there is no lever.
+  **Closed 2026-12-25: no lever.** It reads the file's two matrices per layer once (1.07 GB) at 36 GB/s, as fast as the kernel alone on such matrices. Only a file with smaller types for them would be quicker, at a cost in quality.
 
 ## Not doing
 
@@ -223,7 +251,7 @@ The [features plan](../done/2026-12-12-qwen4-features-plan.md) is done. These ar
   thinking-limit default above.
 - [x] Ask Qwen4 to edit an attached picture without naming the tool. **Done 2026-12-22:** 4 of 4 requests called it, and a plain question did not. The pictures were garbled (fixed the same day),
   and Qwen4 said they had worked; the tool result now tells it that it cannot see them. That wording has not been checked live.
-- [ ] `WanSpatialCoherenceDiagnosticTest` (Tests.Diffusion, heavy) was red on 2026-12-17: the checkpoint lacks a tensor. Correct
+- [x] **Green on 2026-12-25 with the files here (94 s), and a visible skip where they are missing.** `WanSpatialCoherenceDiagnosticTest` (Tests.Diffusion, heavy) was red on 2026-12-17: the checkpoint lacks a tensor. Correct
   checkpoint or a visible skip.
 - [ ] Smaller chunks for document collections are untested (they need the documents stored again).
 - Ideas, not scheduled: music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and
