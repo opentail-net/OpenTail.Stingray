@@ -83,6 +83,17 @@ rounding to the nearest where the driver offers it. The numbers are right now, a
     - Attention was a loop of its own; it is `PackedAttention` now, which reads queries, keys and values side by side from one buffer.
     - The tanh form of GELU, which GGUF files use, went through `MathF.Tanh` one value at a time. It is `SimdKernels.GeluInPlace` now, for EmbeddingGemma too.
     - `PackedSgemmF32` copies the rows of a tile together where a product has at least 1,024 rows and a width that is a multiple of 1,024: the same bits, 2 to 10% faster.
+  - The same models take a third of the memory at the same speed, bit for bit (2026-12-25, later). bge-reranker-v2-m3 Q8_0, 16 pieces of 1,200 characters, three rounds in turn: its own
+    memory 3,420 → 1,200 MB, 7.0 to 7.2 s before and 7.3 to 7.5 s after. bge-m3: 3,150 → 1,050 MB, a page 651 to 658 → 650 ms, a question 38 to 39 → 35 ms. jina-v2-base: 700 → 285 MB.
+    - Weights stay in the file's own type (`PackedLinearF32.Stored`), and so does the word table. Matrices under a million weights stay floats: unpacking them for a question of ten tokens took
+      all-MiniLM 7.7 ms instead of 2.6, to save 60 MB. ModernBERT and EmbeddingGemma load the same way.
+    - A reranker's candidates all went into one batch: 70 pieces, 50,000 tokens, 2 GB of working arrays a question, of which the server's garbage collector kept several (18.9 GB seen). A batch
+      now ends at 8,192 tokens and the arrays are used again. 2,048 is 10% slower, 4,096 3%, larger gains nothing.
+    - What made stored weights slower was not the unpacking (0.10 ns a weight for Q8_0) but how the work was shared: `Parallel.For` hands out ever longer runs of pieces, so with few, large
+      pieces some threads still had several to do when the others had none. `SimdKernels.TakeTurns` gives a thread the next piece when it is done with one. Products with 460 to 2,000 rows: stored
+      weights up to 25% faster, floats up to 23%; the same with 6,000 rows. Everything on `PackedSgemmF32` has it.
+    - BF16 weights were unpacked one value at a time: 0.75 → 0.07 ns a weight with AVX2.
+    - Tried and dropped: unpacking two or four blocks of weights before the rows are read (no difference), smaller pieces of 192 or 256 rows (no clear difference).
 - [ ] 5. Qwen4: profile reading a prompt (many words at once share the weights, unlike writing). Writing stays with drafting.
   - Profile, 492 tokens, weights in memory: 10.4 s, of which experts 37% (gate and up 23%, down 11%), mixer projections 22%, mixer cores 16% (half of
     it the output projection), hyper-connection mixes 14%. All of these already run many tokens per pass. An expert sees about 17 tokens of such a

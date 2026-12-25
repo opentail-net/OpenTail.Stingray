@@ -1,5 +1,6 @@
 using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
+using OpenTail.Stingray.Core;
 
 namespace OpenTail.Stingray.Cpu;
 
@@ -8,11 +9,13 @@ namespace OpenTail.Stingray.Cpu;
 /// [outDim, inDim]) whose weight is packed once into <see cref="PackedSgemmF32"/>'s panel layout, so
 /// every call runs the blocked GEMM over all <c>m</c> rows at once. The packed copy replaces the
 /// source array (only the native panels are kept). Without AVX2+FMA it keeps the plain weight and
-/// falls back to one mat-vec per row.
+/// falls back to one mat-vec per row. <see cref="Stored"/> keeps a file's own type instead, for a quarter of the memory with Q8_0.
 /// </summary>
 public sealed unsafe class PackedLinearF32 : IDisposable
 {
     private float* _packed;
+    private byte* _stored;
+    private readonly DType _storedType;
     private readonly float[]? _plain;
 
     public int OutDim { get; }
@@ -32,13 +35,41 @@ public sealed unsafe class PackedLinearF32 : IDisposable
             _plain = weight;
     }
 
+    private PackedLinearF32(DType type, byte* stored, float[]? bias, int outDim, int inDim)
+    {
+        _stored = stored;
+        (_storedType, Bias, OutDim, InDim) = (type, bias, outDim, inDim);
+    }
+
+    /// <summary>
+    /// A layer whose weight stays in the type it is stored in; <see cref="PackedSgemmF32.GemmQuant"/> unpacks it piece by piece in every call. The rows are copied, one
+    /// part after the other, so that a layer can be put together from several tensors and does not need the file afterwards.
+    /// </summary>
+    /// <param name="parts">Where each tensor's rows start, and how many it has. All are of <paramref name="type"/> and <paramref name="inDim"/> wide.</param>
+    public static PackedLinearF32 Stored(DType type, ReadOnlySpan<(nint Rows, int Count)> parts, float[]? bias, int inDim)
+    {
+        if (!PackedSgemmF32.CanGemmStreaming(type, inDim)) throw new NotSupportedException($"PackedLinearF32: {type} weights of {inDim} inputs cannot stay as they are stored.");
+        long rowBytes = (long)(inDim / DTypeInfo.BlockSize(type)) * DTypeInfo.BytesPerBlock(type);
+        int outDim = 0;
+        foreach (var part in parts) outDim += part.Count;
+        if (bias is not null && bias.Length != outDim)
+            throw new ArgumentException($"PackedLinearF32: bias has {bias.Length} floats, expected {outDim}.");
+        byte* stored = (byte*)NativeMemory.AlignedAlloc((nuint)(outDim * rowBytes), 64), to = stored;
+        foreach (var (rows, count) in parts)
+        {
+            Buffer.MemoryCopy((void*)rows, to, count * rowBytes, count * rowBytes);
+            to += count * rowBytes;
+        }
+        return new PackedLinearF32(type, stored, bias, outDim, inDim);
+    }
+
     /// <summary>output[m, OutDim] = input[m, InDim] @ W^T (+ bias).</summary>
     public void Forward(ReadOnlySpan<float> input, Span<float> output, int m)
     {
         if (m <= 0) return;
         if (input.Length < (long)m * InDim || output.Length < (long)m * OutDim)
             throw new ArgumentException("PackedLinearF32.Forward: input/output span too small.");
-        ObjectDisposedException.ThrowIf(_packed == null && _plain is null, this);
+        ObjectDisposedException.ThrowIf(_packed == null && _stored == null && _plain is null, this);
         fixed (float* xp = input, yp = output, bp = Bias)
         {
             if (_packed != null)
@@ -47,6 +78,12 @@ public sealed unsafe class PackedLinearF32 : IDisposable
                 // The finalizer frees _packed. Without this, `this` is unreachable once _packed has been read, so a GC
                 // during the parallel GEMM could free the panels it is still reading (use after free: garbage, NaN or an
                 // access violation in RunTile) whenever the caller holds no other reference.
+                GC.KeepAlive(this);
+                return;
+            }
+            if (_stored != null)
+            {
+                PackedSgemmF32.GemmQuant(yp, xp, _stored, _storedType, m, OutDim, InDim, bp);
                 GC.KeepAlive(this);
                 return;
             }
@@ -64,16 +101,17 @@ public sealed unsafe class PackedLinearF32 : IDisposable
 
     public void Dispose()
     {
-        if (_packed != null)
-        {
-            NativeMemory.AlignedFree(_packed);
-            _packed = null;
-        }
+        Free();
         GC.SuppressFinalize(this);
     }
 
-    ~PackedLinearF32()
+    ~PackedLinearF32() => Free();
+
+    private void Free()
     {
         if (_packed != null) NativeMemory.AlignedFree(_packed);
+        if (_stored != null) NativeMemory.AlignedFree(_stored);
+        _packed = null;
+        _stored = null;
     }
 }

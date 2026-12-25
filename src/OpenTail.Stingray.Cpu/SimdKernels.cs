@@ -148,6 +148,27 @@ public static unsafe class SimdKernels
     }
 
     /// <summary>
+    /// Runs <paramref name="body"/> for 0 up to <paramref name="count"/> on at most <see cref="CpuThreads"/> threads; each thread takes the next number that is left when it is
+    /// done with one. For few, large pieces of work: <see cref="Parallel.For(int,int,Action{int})"/> hands out ever longer runs of numbers, so that some threads
+    /// still have several pieces to do when the others have none.
+    /// </summary>
+    internal static void TakeTurns(int count, Action<int> body) => TakeTurns(count, static () => 0, (i, _) => body(i), static _ => { });
+
+    /// <summary>The same, with something each thread makes before its first piece and gives back after its last, such as a buffer.</summary>
+    internal static void TakeTurns<T>(int count, Func<T> begin, Action<int, T> body, Action<T> end)
+    {
+        int next = 0;
+        Parallel.For(0, Math.Min(count, CpuThreads), _ =>
+        {
+            int i = Interlocked.Increment(ref next) - 1;
+            if (i >= count) return;
+            T own = begin();
+            for (; i < count; i = Interlocked.Increment(ref next) - 1) body(i, own);
+            end(own);
+        });
+    }
+
+    /// <summary>
     /// <see cref="KernelFor"/> for decode-path loops outside this class (MoE decode sweeps, hybrid
     /// decode MoE) and attention heads: a plain loop when the spin pool is off, on the pool when it is on
     /// (a spinning pool next to ThreadPool work starves that work, so per-token loops share one scheduler).

@@ -51,6 +51,55 @@ public sealed unsafe class FloatPromptProductTests
         }
     }
 
+    /// <summary>A layer put together from two tensors in the file's own type, with its bias, against the same weights unpacked beforehand.</summary>
+    [Theory]
+    [InlineData(DType.Q8_0, 1024)]
+    [InlineData(DType.Q4_K, 1280)]
+    [InlineData(DType.Q6_K, 256)]
+    public void Layer_AsStored_GivesTheBitsOfTheUnpackedOne(DType dtype, int k)
+    {
+        const int n = 200, first = 130;
+        byte[] weights = Weights(dtype, n * k);
+        var plain = new float[n * k];
+        Dequantize.ToFloat32(weights, plain, dtype, plain.Length);
+        var random = new Random(7);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() - 0.5f)];
+        float[] bias = Values(n), input = Values(900 * k);
+        PackedLinearF32 stored;
+        fixed (byte* w = weights)
+            stored = PackedLinearF32.Stored(dtype, [((nint)w, first), ((nint)(w + weights.Length / n * first), n - first)], bias, k);
+        // The layer has its own copy.
+        weights.AsSpan().Clear();
+        using var asStored = stored;
+        using var asFloats = new PackedLinearF32(plain, bias, n, k);
+        Assert.Equal((n, k), (stored.OutDim, stored.InDim));
+        foreach (int m in new[] { 1, 7, 100, 520, 900 })
+        {
+            float[] expected = new float[m * n], actual = new float[m * n + 1];
+            actual[^1] = float.NaN;
+            asFloats.Forward(input, expected, m);
+            asStored.Forward(input, actual, m);
+            Assert.True(expected.AsSpan().SequenceEqual(actual.AsSpan(0, m * n)), $"{m} rows");
+            Assert.True(float.IsNaN(actual[^1]), $"{m} rows: written past the end");
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(1000)]
+    public void TakeTurns_DoesEachPieceOnce_AndGivesEveryBufferBack(int count)
+    {
+        var done = new int[count];
+        int open = 0, made = 0;
+        SimdKernels.TakeTurns(count, () => { Interlocked.Increment(ref open); Interlocked.Increment(ref made); return new int[1]; },
+            (i, own) => { own[0]++; Interlocked.Increment(ref done[i]); }, own => { Assert.True(own[0] > 0); Interlocked.Decrement(ref open); });
+        Assert.All(done, d => Assert.Equal(1, d));
+        Assert.Equal(0, open);
+        Assert.InRange(made, Math.Min(count, 1), Math.Min(count, SimdKernels.CpuThreads));
+    }
+
     [Theory]
     [InlineData(DType.Q8_0, 24, 70, 512)]
     [InlineData(DType.Q4_K, 31, 64, 768)]

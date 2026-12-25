@@ -112,7 +112,7 @@ public static unsafe class PackedSgemmF32
             RunTile(output, input, packedW, bias, m, n, k, 0, 0);
             return;
         }
-        Parallel.For(0, tasks, t =>
+        SimdKernels.TakeTurns(tasks, t =>
         {
             // n-block outer so neighbouring tasks share the same activation rows in L3.
             int mb = t % mBlocks, nb = t / mBlocks;
@@ -255,9 +255,9 @@ public static unsafe class PackedSgemmF32
 
     /// <summary>
     /// output[m, n] = input[m, k] * weights[n, k]^T for the types of <see cref="CanGemmStreaming"/>, and for plain FP32 weights that are
-    /// not worth keeping packed.
+    /// not worth keeping packed. <paramref name="bias"/>, n values or null, is added to every row.
     /// </summary>
-    public static void GemmQuant(float* output, float* input, byte* weights, DType dtype, int m, int n, int k)
+    public static void GemmQuant(float* output, float* input, byte* weights, DType dtype, int m, int n, int k, float* bias = null)
     {
         if (!CanGemmStreaming(dtype, k) && !(IsSupported && dtype == DType.Float32)) throw new NotSupportedException($"GemmQuant: {dtype} with k={k}");
         if (m <= 0 || n <= 0) return;
@@ -281,81 +281,87 @@ public static unsafe class PackedSgemmF32
         const int width = NcPanels * Nr, weightFloats = width * Kc;
         long buffer = weightFloats + (together ? Mc * Kc + (long)taskRows * width : 0);
 
-        nint o = (nint)output, x = (nint)input, w = (nint)weights;
-        Parallel.For(0, nBlocks * rowTasks,
-            () => (Buf: (nint)NativeMemory.AlignedAlloc((nuint)(buffer * sizeof(float)), 64),
-                   Row: new float[8 * Kc]),
-            (task, _, local) =>
+        nint o = (nint)output, x = (nint)input, w = (nint)weights, b = (nint)bias;
+        SimdKernels.TakeTurns(nBlocks * rowTasks,
+            () => System.Buffers.ArrayPool<float>.Shared.Rent(checked((int)buffer) + 8 * Kc + Nr),
+            (task, rented) =>
             {
-                int nb = task / rowTasks, r0 = task % rowTasks * taskRows, r1 = Math.Min(m, r0 + taskRows);
-                float* bufBase = (float*)local.Buf;
-                int p0 = nb * NcPanels, p1 = Math.Min(panels, p0 + NcPanels);
-                int c0 = p0 * Nr, c1 = Math.Min(n, p1 * Nr);
-                float* near = bufBase + weightFloats, results = near + Mc * Kc;
-                float* tmp = stackalloc float[Mr * Nr];
-                for (int k0 = 0; k0 < k; k0 += Kc)
+                fixed (float* start = rented)
                 {
-                    int kc = Math.Min(Kc, k - k0);
-                    int srcBytes = kc / bs * DTypeInfo.BytesPerBlock(dtype);
-                    // Dequantize rows [c0, c1) x [k0, k0+kc) straight into panel layout.
-                    for (int c = c0; c < p1 * Nr; c += 8)
+                    int nb = task / rowTasks, r0 = task % rowTasks * taskRows, r1 = Math.Min(m, r0 + taskRows);
+                    float* bufBase = (float*)(((nint)start + 63) & ~63), unpacked = bufBase + buffer;
+                    int p0 = nb * NcPanels, p1 = Math.Min(panels, p0 + NcPanels);
+                    int c0 = p0 * Nr, c1 = Math.Min(n, p1 * Nr);
+                    float* near = bufBase + weightFloats, results = near + Mc * Kc;
+                    float* tmp = stackalloc float[Mr * Nr];
+                    for (int k0 = 0; k0 < k; k0 += Kc)
                     {
-                        for (int j = 0; j < 8; j++)
+                        int kc = Math.Min(Kc, k - k0);
+                        int srcBytes = kc / bs * DTypeInfo.BytesPerBlock(dtype);
+                        // Dequantize rows [c0, c1) x [k0, k0+kc) straight into panel layout.
+                        for (int c = c0; c < p1 * Nr; c += 8)
                         {
-                            var row = local.Row.AsSpan(j * Kc, kc);
-                            if (c + j < c1)
-                                Dequantize.ToFloat32(new ReadOnlySpan<byte>((byte*)w + (c + j) * rowBytes + (long)k0 / bs * DTypeInfo.BytesPerBlock(dtype), srcBytes), row, dtype, kc);
-                            else
-                                row.Clear();
-                        }
-                        fixed (float* rows = local.Row)
-                            Interleave8(rows, bufBase + (long)(c / Nr - p0) * Kc * Nr + c % Nr, kc);
-                    }
-
-                    bool acc = k0 > 0;
-                    int step = together ? Mc : r1 - r0;
-                    for (int b0 = r0; b0 < r1; b0 += step)
-                    {
-                        int rows = Math.Min(step, r1 - b0), lda = k, ldc = n;
-                        float* from = (float*)x + (long)b0 * k + k0, to = (float*)o + (long)b0 * n;
-                        if (together)
-                        {
-                            for (int r = 0; r < rows; r++)
-                                new ReadOnlySpan<float>(from + (long)r * k, kc).CopyTo(new Span<float>(near + r * kc, kc));
-                            from = near;
-                            to = results + (long)(b0 - r0) * width - c0;
-                            (lda, ldc) = (kc, width);
-                        }
-                        for (int p = p0; p < p1; p++)
-                        {
-                            float* bp = bufBase + (long)(p - p0) * Kc * Nr, cp = to + p * Nr;
-                            int valid = Math.Min(Nr, n - p * Nr), r = 0;
-                            if (valid == Nr || together)
+                            for (int j = 0; j < 8; j++)
                             {
-                                for (; r + Mr <= rows; r += Mr)
-                                    Kernel6x16(from + (long)r * lda, lda, bp, kc, cp + (long)r * ldc, ldc, acc);
-                                for (; r < rows; r++)
-                                    Kernel1x16(from + (long)r * lda, bp, kc, cp + (long)r * ldc, acc);
+                                var row = new Span<float>(unpacked + j * Kc, kc);
+                                if (c + j < c1)
+                                    Dequantize.ToFloat32(new ReadOnlySpan<byte>((byte*)w + (c + j) * rowBytes + (long)k0 / bs * DTypeInfo.BytesPerBlock(dtype), srcBytes), row, dtype, kc);
+                                else
+                                    row.Clear();
                             }
-                            else
+                            Interleave8(unpacked, bufBase + (long)(c / Nr - p0) * Kc * Nr + c % Nr, kc);
+                        }
+
+                        bool acc = k0 > 0;
+                        int step = together ? Mc : r1 - r0;
+                        for (int b0 = r0; b0 < r1; b0 += step)
+                        {
+                            int rows = Math.Min(step, r1 - b0), lda = k, ldc = n;
+                            float* from = (float*)x + (long)b0 * k + k0, to = (float*)o + (long)b0 * n;
+                            if (together)
                             {
-                                for (; r < rows; r++)
+                                for (int r = 0; r < rows; r++)
+                                    new ReadOnlySpan<float>(from + (long)r * k, kc).CopyTo(new Span<float>(near + r * kc, kc));
+                                from = near;
+                                to = results + (long)(b0 - r0) * width - c0;
+                                (lda, ldc) = (kc, width);
+                            }
+                            for (int p = p0; p < p1; p++)
+                            {
+                                float* bp = bufBase + (long)(p - p0) * Kc * Nr, cp = to + p * Nr;
+                                int valid = Math.Min(Nr, n - p * Nr), r = 0;
+                                if (valid == Nr || together)
                                 {
-                                    float* orow = cp + (long)r * ldc;
-                                    if (acc) { for (int j = 0; j < valid; j++) tmp[j] = orow[j]; }
-                                    Kernel1x16(from + (long)r * lda, bp, kc, tmp, acc);
-                                    for (int j = 0; j < valid; j++) orow[j] = tmp[j];
+                                    for (; r + Mr <= rows; r += Mr)
+                                        Kernel6x16(from + (long)r * lda, lda, bp, kc, cp + (long)r * ldc, ldc, acc);
+                                    for (; r < rows; r++)
+                                        Kernel1x16(from + (long)r * lda, bp, kc, cp + (long)r * ldc, acc);
+                                }
+                                else
+                                {
+                                    for (; r < rows; r++)
+                                    {
+                                        float* orow = cp + (long)r * ldc;
+                                        if (acc) { for (int j = 0; j < valid; j++) tmp[j] = orow[j]; }
+                                        Kernel1x16(from + (long)r * lda, bp, kc, tmp, acc);
+                                        for (int j = 0; j < valid; j++) orow[j] = tmp[j];
+                                    }
                                 }
                             }
                         }
                     }
+                    if (together || b != 0)
+                        for (int r = r0; r < r1; r++)
+                        {
+                            var row = new Span<float>((float*)o + (long)r * n + c0, c1 - c0);
+                            var result = together ? new ReadOnlySpan<float>(results + (long)(r - r0) * width, c1 - c0) : row;
+                            // Here and not in a second pass over all results, which are far more than the caches hold.
+                            if (b != 0) System.Numerics.Tensors.TensorPrimitives.Add(result, new ReadOnlySpan<float>((float*)b + c0, c1 - c0), row);
+                            else result.CopyTo(row);
+                        }
                 }
-                if (together)
-                    for (int r = r0; r < r1; r++)
-                        new ReadOnlySpan<float>(results + (long)(r - r0) * width, c1 - c0).CopyTo(new Span<float>((float*)o + (long)r * n + c0, c1 - c0));
-                return local;
             },
-            local => NativeMemory.AlignedFree((void*)local.Buf));
+            rented => System.Buffers.ArrayPool<float>.Shared.Return(rented));
     }
 
     /// <summary>Writes 8 rows of <paramref name="kc"/> floats, <see cref="Kc"/> apart, as columns of a panel <see cref="Nr"/> wide.</summary>

@@ -47,6 +47,9 @@ In addition to generative autoregressive LLMs, OpenTail.Stingray provides native
 | **nomic-embed-text-v1.5** | Long-Context Embedding (8k) | 137M | ~540 MB | [nomic-ai/nomic-embed-text-v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) |
 | **flan-t5-small** | Seq2Seq Translation / Reasoning | 77M | ~300 MB | [google/flan-t5-small](https://huggingface.co/google/flan-t5-small) |
 
+**Memory:** a GGUF keeps its own weight type in memory. bge-m3 Q8_0 takes 1.05 GB and bge-reranker-v2-m3 Q8_0 1.2 GB, working memory included (3.2 and 3.4 GB before
+2026-12-25, at the same speed and with the same results). Safetensors files are unpacked to 32-bit floats.
+
 ---
 
 ## 3. Usage & Code Examples

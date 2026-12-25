@@ -23,7 +23,7 @@ namespace OpenTail.Stingray.Engine.Encoders;
 /// </summary>
 public sealed class TransformerEncoder : IDisposable
 {
-    private readonly float[] _wordEmb;
+    private readonly WordTable _words;
     private readonly float[]? _posEmb, _typeEmb;
     private readonly float[] _embLnW, _embLnB;
     private readonly float[]? _relBias;   // MPNet: [buckets, heads]
@@ -54,12 +54,38 @@ public sealed class TransformerEncoder : IDisposable
         }
     }
 
-    private TransformerEncoder(EncoderConfig config, string prefix, float[] word, float[]? pos, float[]? type,
+    /// <summary>A row of values for each word: as floats, or in the file's own type, unpacked when the word is met (a text meets a few hundred of 250,000).</summary>
+    private sealed unsafe class WordTable(int width, float[]? plain, byte[] stored, DType type)
+    {
+        private readonly int _rowBytes = width / DTypeInfo.BlockSize(type) * DTypeInfo.BytesPerBlock(type);
+
+        public static implicit operator WordTable(float[] plain) => new(1, plain, [], DType.Float32);
+
+        /// <summary>A copy of the tensor as it is stored, so that the file is not needed afterwards.</summary>
+        public static WordTable Of(GgufModel model, string name)
+        {
+            var t = model.FindTensor(name) ?? throw new InvalidDataException($"GGUF is missing tensor '{name}'.");
+            int width = (int)t.Dimensions[0], rowBytes = width / DTypeInfo.BlockSize(t.DType) * DTypeInfo.BytesPerBlock(t.DType);
+            var stored = GC.AllocateUninitializedArray<byte>(checked((int)(t.ElementCount / width * rowBytes)));
+            new ReadOnlySpan<byte>(model.GetTensorDataPtr(t), stored.Length).CopyTo(stored);
+            return new(width, null, stored, t.DType);
+        }
+
+        public void Read(int word, Span<float> row)
+        {
+            if (plain is not null) { plain.AsSpan(word * row.Length, row.Length).CopyTo(row); return; }
+            fixed (byte* from = stored)
+            fixed (float* to = row)
+                Cpu.SimdKernels.DequantRow(from + (long)word * _rowBytes, to, width, type);
+        }
+    }
+
+    private TransformerEncoder(EncoderConfig config, string prefix, WordTable words, float[]? pos, float[]? type,
         float[] lnW, float[] lnB, float[]? relBias, Layer[] layers)
     {
         Config = config;
         Prefix = prefix;
-        _wordEmb = word;
+        _words = words;
         _posEmb = pos;
         _typeEmb = type;
         _embLnW = lnW;
@@ -135,8 +161,8 @@ public sealed class TransformerEncoder : IDisposable
     }
 
     /// <summary>
-    /// Loads a GGUF <c>bert</c>-architecture encoder (llama.cpp tensor names), dequantising every tensor to F32 so the
-    /// same <see cref="PackedLinearF32"/> kernels serve safetensors and GGUF (a Q8_0 encoder expands about 4x in RAM).
+    /// Loads a GGUF <c>bert</c>-architecture encoder (llama.cpp tensor names). The word table and the large matrices are copied in the type
+    /// they are stored in, so a Q8_0 encoder takes about its file's size; both are unpacked to F32 as they are used.
     /// </summary>
     public static unsafe TransformerEncoder LoadGguf(EncoderConfig c, OpenTail.Stingray.Core.GgufModel m)
     {
@@ -153,7 +179,6 @@ public sealed class TransformerEncoder : IDisposable
         bool lenient = c.Family != EncoderFamily.Bert;
         float[] Bias(string name, int n) => lenient && !Has(name) ? new float[n] : R(name);
 
-        var word = R("token_embd.weight");
         var pos = Has("position_embd.weight") ? R("position_embd.weight") : null;
         float[]? type = c.TypeVocabSize > 0 && Has("token_types.weight") ? R("token_types.weight") : null;
         var lnW = R("token_embd_norm.weight");
@@ -163,41 +188,17 @@ public sealed class TransformerEncoder : IDisposable
         for (int i = 0; i < c.NumLayers; i++)
         {
             string l = $"blk.{i}.";
-            var qkvW = new float[3 * h * h];
-            var qkvB = new float[3 * h];
-            if (Has(l + "attn_qkv.weight"))
-            {
-                R(l + "attn_qkv.weight").CopyTo(qkvW, 0);
-                if (!nomic) R(l + "attn_qkv.bias").CopyTo(qkvB, 0);
-            }
-            else
-            {
-                string[] names = ["attn_q", "attn_k", "attn_v"];
-                for (int j = 0; j < 3; j++)
-                {
-                    R($"{l}{names[j]}.weight").CopyTo(qkvW, j * h * h);
-                    Bias($"{l}{names[j]}.bias", h).CopyTo(qkvB, j * h);
-                }
-            }
-            PackedLinearF32 ffn1;
-            if (nomic || jina)
-            {
-                // Gated FFN, gate first: [gate | up] rows (nomic: SwiGLU; jina: GELU(gate) * up). No gate or up bias in either family.
-                var gateUp = new float[2 * inter * h];
-                R(l + "ffn_gate.weight").CopyTo(gateUp, 0);
-                R(l + "ffn_up.weight").CopyTo(gateUp, inter * h);
-                ffn1 = new PackedLinearF32(gateUp, new float[2 * inter], 2 * inter, h);
-            }
-            else
-            {
-                ffn1 = new PackedLinearF32(R(l + "ffn_up.weight"), Bias(l + "ffn_up.bias", inter), inter, h);
-            }
+            bool fused = Has(l + "attn_qkv.weight");
+            float[] qkvBias = fused ? nomic ? new float[3 * h] : R(l + "attn_qkv.bias")
+                : [.. Bias(l + "attn_q.bias", h), .. Bias(l + "attn_k.bias", h), .. Bias(l + "attn_v.bias", h)];
             layers[i] = new Layer
             {
-                Qkv = new PackedLinearF32(qkvW, qkvB, 3 * h, h),
-                AttnOut = new PackedLinearF32(R(l + "attn_output.weight"), Bias(l + "attn_output.bias", h), h, h),
-                Ffn1 = ffn1,
-                Ffn2 = new PackedLinearF32(R(l + "ffn_down.weight"), Bias(l + "ffn_down.bias", h), h, inter),
+                Qkv = fused ? ReadGgufLinear(m, qkvBias, l + "attn_qkv.weight") : ReadGgufLinear(m, qkvBias, l + "attn_q.weight", l + "attn_k.weight", l + "attn_v.weight"),
+                AttnOut = ReadGgufLinear(m, Bias(l + "attn_output.bias", h), l + "attn_output.weight"),
+                // Gated FFN, gate first: [gate | up] rows (nomic: SwiGLU; jina: GELU(gate) * up). No gate or up bias in either family.
+                Ffn1 = nomic || jina ? ReadGgufLinear(m, null, l + "ffn_gate.weight", l + "ffn_up.weight")
+                    : ReadGgufLinear(m, Bias(l + "ffn_up.bias", inter), l + "ffn_up.weight"),
+                Ffn2 = ReadGgufLinear(m, Bias(l + "ffn_down.bias", h), l + "ffn_down.weight"),
                 AttnLnW = R(l + "attn_output_norm.weight"), AttnLnB = R(l + "attn_output_norm.bias"),
                 OutLnW = R(l + "layer_output_norm.weight"), OutLnB = R(l + "layer_output_norm.bias"),
                 Glu = c.Family switch
@@ -208,7 +209,23 @@ public sealed class TransformerEncoder : IDisposable
                 },
             };
         }
-        return new TransformerEncoder(c, "", word, pos, type, lnW, lnB, null, layers);
+        return new TransformerEncoder(c, "", WordTable.Of(m, "token_embd.weight"), pos, type, lnW, lnB, null, layers);
+    }
+
+    /// <summary>
+    /// One layer from the rows of one or more tensors, which have the same inputs: in the type they are stored in where the kernel can read that, else as floats. The
+    /// file is not needed afterwards.
+    /// </summary>
+    internal static unsafe PackedLinearF32 ReadGgufLinear(GgufModel m, float[]? bias, params string[] names)
+    {
+        var tensors = names.Select(n => m.FindTensor(n) ?? throw new InvalidDataException($"GGUF is missing tensor '{n}'.")).ToArray();
+        var (type, inputs) = (tensors[0].DType, (int)tensors[0].Dimensions[0]);
+        // Small matrices stay floats: they fit the caches, and a question of ten tokens took all-MiniLM 7.7 ms instead of 2.6 when they were unpacked for it.
+        bool large = tensors.Sum(t => t.ElementCount) >= 1_000_000;
+        if (large && PackedSgemmF32.CanGemmStreaming(type, inputs) && tensors.All(t => t.DType == type && t.Dimensions[0] == inputs))
+            return PackedLinearF32.Stored(type, [.. tensors.Select(t => ((nint)m.GetTensorDataPtr(t), (int)(t.ElementCount / inputs)))], bias, inputs);
+        float[] weights = [.. names.SelectMany(n => ReadGgufF32(m, n))];
+        return new PackedLinearF32(weights, bias, weights.Length / inputs, inputs);
     }
 
     internal static unsafe float[] ReadGgufF32(OpenTail.Stingray.Core.GgufModel m, string name)
@@ -273,29 +290,62 @@ public sealed class TransformerEncoder : IDisposable
     /// <summary>Last hidden state of one input, row-major [tokens, hidden].</summary>
     public float[] Encode(EncodedInput input) => EncodeBatch([input])[0];
 
+    /// <summary>
+    /// Inputs run together up to this many tokens. The working arrays take about 40 KB a token in a model of 1,024 values, so a reranker's 70 pieces of
+    /// 700 tokens would need 2 GB at once; no input's result depends on the others in its batch.
+    /// </summary>
+    internal int MostTokensTogether { get; set; } = 8192;
+
     /// <summary>Last hidden state per input, each row-major [tokens_i, hidden].</summary>
     public float[][] EncodeBatch(IReadOnlyList<EncodedInput> batch)
     {
-        int h = Config.HiddenSize, inter = Config.IntermediateSize;
-        var offsets = new int[batch.Count + 1];
         for (int s = 0; s < batch.Count; s++)
+            if (batch[s].Ids.Length > Config.MaxSequenceLength)
+                throw new ArgumentException($"Input {s} has {batch[s].Ids.Length} tokens; this model takes at most {Config.MaxSequenceLength}.");
+
+        var result = new float[batch.Count][];
+        Work? work = null;
+        for (int from = 0, to; from < batch.Count; from = to)
         {
-            int len = batch[s].Ids.Length;
-            if (len > Config.MaxSequenceLength)
-                throw new ArgumentException($"Input {s} has {len} tokens; this model takes at most {Config.MaxSequenceLength}.");
-            offsets[s + 1] = offsets[s] + len;
+            int tokens = 0;
+            for (to = from; to < batch.Count && (to == from || tokens + batch[to].Ids.Length <= MostTokensTogether); to++) tokens += batch[to].Ids.Length;
+            if (work is null || work.Tokens < tokens) work = new Work(this, to == batch.Count ? tokens : Math.Max(tokens, MostTokensTogether));
+            EncodeTogether(batch, from, to, work, result);
+        }
+        return result;
+    }
+
+    /// <summary>The working arrays of one call, for up to <see cref="Tokens"/> tokens at a time.</summary>
+    private sealed class Work
+    {
+        public readonly int Tokens;
+        public readonly float[] X, Qkv, Ctx, Tmp, Ffn, Act;
+
+        public Work(TransformerEncoder encoder, int tokens)
+        {
+            Tokens = tokens;
+            int h = encoder.Config.HiddenSize, inter = encoder.Config.IntermediateSize;
+            bool gated = encoder._layers.Length > 0 && encoder._layers[0].Glu != GluKind.None;
+            float[] Rows(int width) => GC.AllocateUninitializedArray<float>(checked(tokens * width));
+            (X, Qkv, Ctx, Tmp, Ffn) = (Rows(h), Rows(3 * h), Rows(h), Rows(h), Rows(gated ? 2 * inter : inter));
+            Act = gated ? Rows(inter) : Ffn;
+        }
+    }
+
+    /// <summary>Inputs <paramref name="from"/> up to <paramref name="to"/> in one batch.</summary>
+    private void EncodeTogether(IReadOnlyList<EncodedInput> inputs, int from, int to, Work work, float[][] result)
+    {
+        int h = Config.HiddenSize, inter = Config.IntermediateSize;
+        var batch = new EncodedInput[to - from];
+        var offsets = new int[batch.Length + 1];
+        for (int s = 0; s < batch.Length; s++)
+        {
+            batch[s] = inputs[from + s];
+            offsets[s + 1] = offsets[s] + batch[s].Ids.Length;
         }
         int t = offsets[^1];
-
-        var x = new float[t * h];
+        var (x, qkv, ctx, tmp, ffn, act) = (work.X, work.Qkv, work.Ctx, work.Tmp, work.Ffn, work.Act);
         Embed(batch, offsets, x);
-
-        var qkv = new float[t * 3 * h];
-        var ctx = new float[t * h];
-        var tmp = new float[t * h];
-        bool gated = _layers.Length > 0 && _layers[0].Glu != GluKind.None;
-        var ffn = new float[t * inter * (gated ? 2 : 1)];
-        var act = gated ? new float[t * inter] : ffn;
         foreach (var layer in _layers)
         {
             layer.Qkv.Forward(x, qkv, t);
@@ -331,16 +381,14 @@ public sealed class TransformerEncoder : IDisposable
             AddLayerNorm(tmp, x, layer.OutLnW, layer.OutLnB, t);    // x = LN(x + ffn)
         }
 
-        var result = new float[batch.Count][];
-        for (int s = 0; s < batch.Count; s++)
-            result[s] = x.AsSpan(offsets[s] * h, (offsets[s + 1] - offsets[s]) * h).ToArray();
-        return result;
+        for (int s = 0; s < batch.Length; s++)
+            result[from + s] = x.AsSpan(offsets[s] * h, (offsets[s + 1] - offsets[s]) * h).ToArray();
     }
 
-    private void Embed(IReadOnlyList<EncodedInput> batch, int[] offsets, float[] x)
+    private void Embed(EncodedInput[] batch, int[] offsets, float[] x)
     {
         int h = Config.HiddenSize;
-        Parallel.For(0, batch.Count, s =>
+        Parallel.For(0, batch.Length, s =>
         {
             var ids = batch[s].Ids;
             var types = batch[s].TypeIds;
@@ -349,7 +397,7 @@ public sealed class TransformerEncoder : IDisposable
                 if ((uint)ids[i] >= (uint)Config.VocabSize)
                     throw new ArgumentException($"Token id {ids[i]} is outside the vocab ({Config.VocabSize}).");
                 var row = x.AsSpan((offsets[s] + i) * h, h);
-                _wordEmb.AsSpan(ids[i] * h, h).CopyTo(row);
+                _words.Read(ids[i], row);
                 if (_posEmb is not null)
                     TensorPrimitives.Add(row, _posEmb.AsSpan((Config.PositionOffset + i) * h, h), row);
                 if (_typeEmb is not null)

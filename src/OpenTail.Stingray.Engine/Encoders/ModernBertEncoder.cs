@@ -81,11 +81,7 @@ public sealed unsafe class ModernBertEncoder : IDisposable
         byte* tokBase = m.GetTensorDataPtr(tok);
 
         float[] R(string name) => TransformerEncoder.ReadGgufF32(m, name);
-        PackedLinearF32 Lin(string name)
-        {
-            var t = m.FindTensor(name) ?? throw new InvalidDataException($"GGUF is missing tensor '{name}'.");
-            return new PackedLinearF32(R(name), null, (int)t.Dimensions[1], (int)t.Dimensions[0]);
-        }
+        PackedLinearF32 Lin(string name) => TransformerEncoder.ReadGgufLinear(m, null, name);
 
         var layers = new Layer[nLayers];
         for (int il = 0; il < nLayers; il++)

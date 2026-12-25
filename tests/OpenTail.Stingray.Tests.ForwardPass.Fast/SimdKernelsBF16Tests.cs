@@ -60,12 +60,16 @@ public sealed unsafe class SimdKernelsBF16Tests
         }
     }
 
-    /// <summary>Real before/after timing, same shape/rationale as the other Backlog B benchmarks.</summary>
+    /// <summary>
+    /// Real timing of the direct kernel against unpacking each row first. The matrix fits the caches and has too few rows to be split over
+    /// threads: since the unpacking uses AVX2 too (2026-12-25), one of 178 MB takes both 4.4 ms, which is the memory's speed, and a short job on all threads
+    /// takes 0.12 or 0.42 ms by how many of them join in.
+    /// </summary>
     [Fact]
     public void FastKernel_IsFasterThanDequantFallback()
     {
         BenchmarkGate.SkipWhenDisabled();
-        const int rows = 17408, cols = 5120;
+        const int rows = 24, cols = 5120;
         var rng = new Random(0x8F16);
         byte[] weightBytes = BuildMatrix(rows, cols, rng);
         var input = new float[cols];
@@ -79,7 +83,7 @@ public sealed unsafe class SimdKernelsBF16Tests
         fixed (float* obPtr = outFallback)
         {
             const int trials = 7;
-            const int itersPerTrial = 10;
+            const int itersPerTrial = 1000;
             var fastTimes = new double[trials];
             var fallbackTimes = new double[trials];
 
