@@ -55,7 +55,7 @@ Give `-i` twice to bring things from two pictures together, "the man from pictur
 * **Good:** faces, hands, short writing, light, loose watercolour. Quick enough to try an idea several times.
 * **Bad:** numbers of things. Three bottles come out as two and two cats as one, in stable-diffusion.cpp too. More steps, guidance or brackets do not help.
   Naming each thing ("a first bottle, a second bottle and a third bottle") helped with bottles, but not with apples or cats.
-* **When the number matters,** draw the final picture with [Krea-2 Turbo](krea-2.md), which got all three of these scenes right.
+* **When the number matters,** draw the final picture with [Krea-2 Turbo](krea-2.md), which got all three of these scenes right. Or let the program see to it: `--check` counts the things in the finished picture, and `--redraw-with <Krea-2 Turbo>` draws it again when the number is wrong ([how](../guides/images-and-video.md#more-things-to-do)).
 
 * **Edits:** colours, signs, seasons, backgrounds and styles come out as asked, with the rest of the picture kept. Numbers are weak here too: say what should stay ("remove one of the two lemons and keep the other one").
 

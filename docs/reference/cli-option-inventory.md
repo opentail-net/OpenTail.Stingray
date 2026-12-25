@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**331 option declarations** across 33 command files — the same count the
+**333 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -206,6 +206,7 @@ hoc at each read site rather than in one place.
 | `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, the first Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan |
 | `--canny` |  | Make the edge drawing for a Canny ControlNet from --control-image |
 | `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto) |
+| `--check` |  | Count in the finished picture what the prompt asks a number of (three bottles, two cats) and say where it differs. A Qwen3-VL looks at it: the model's own prompt reader, --qwen-encoder, or one in the folders beside the model, with its mmproj file |
 | `--clip-g` |  | (SD3/3.5) Path to OpenCLIP-bigG encoder safetensors -- when given together with --clip-l and --vae, -m is read as the standalone MMDiT transformer safetensors (the standard diffusers multi-file layout) instead of a single combined checkpoint |
 | `--clip-l` | stable | (FLUX) Path to CLIP-L encoder safetensors |
 | `--clip-tokenizer` | stable | (FLUX) Path to CLIP tokenizer.json |
@@ -227,6 +228,7 @@ hoc at each read site rather than in one place.
 | `--qwen-encoder` | stable | (Z-Image) Path to Qwen3-4B GGUF text encoder (from Qwen/Qwen3-4B-GGUF) |
 | `--qwen-eye <PATH>` |  | (Qwen-Image 2.1 with --init-image) Path to the mmproj GGUF of the Qwen3-VL text encoder; default: the mmproj file beside --qwen-encoder |
 | `--qwen-tokenizer` | stable | (Z-Image) Path to Qwen3 tokenizer.json |
+| `--redraw-with <MODEL>` |  | With --check, which it switches on: when a number is wrong, this picture model draws the prompt again, with its own defaults. The first picture is kept beside the new one as <name>-first-try |
 | `--sampler` |  | Diffusion scheduler algorithm: euler (default), euler-a (default for Turbo), ddim, dpm2m, dpm2m-karras, dpm-sde and dpm-sde-karras (two passes a step), lcm |
 | `--sd-cli` | expert | Path to sd-cli executable used when --use-sdcpp is set (overrides STINGRAY_SDCPP env var) |
 | `--second-pass <FACTOR>` |  | Draw the finished picture again, lightly, this many times larger on each side (above 1, up to 4; 1 = off): repairs small faces. SDXL and Stable Diffusion 1.5. Default: 2 for SDXL pictures from words up to 512x512, which come out at 1024x1024; otherwise off |

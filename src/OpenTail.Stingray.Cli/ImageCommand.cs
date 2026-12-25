@@ -91,6 +91,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         }
 
         int result = DrawWith(s, modelPath, deviceIndex, deviceNone);
+        if (result == 0 && s.Checks) result = CheckDrawn(s, modelPath, deviceIndex, deviceNone);
         return result == 0 && s.SeedVr2Path is { } enlarger ? EnlargeDrawn(s, enlarger, deviceIndex, deviceNone) : result;
     }
 
@@ -172,6 +173,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         string name = Path.GetFileName(modelPath);
         if (s.Enlarge is not null && !IsSeedVr2(modelPath) && s.SeedVr2Path is null) return $"--enlarge works with SeedVR2, as the model or as the --upscaler, not with {name} alone.";
         if (UnusableEnlarger(s, modelPath) is { } reason) return reason;
+        if (UnusableCheck(s, modelPath) is { } uncheckable) return uncheckable;
         if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image take several pictures; {name} starts from one --init-image.";
         if (s.Loras is [_, ..])
         {

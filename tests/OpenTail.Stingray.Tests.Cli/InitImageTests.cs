@@ -114,6 +114,39 @@ public sealed class InitImageTests : IDisposable
     }
 
     [Fact]
+    public void Check_IsRefusedWhereItCannotWork_BeforeAnythingIsDrawn()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_tmp, "models", "mage-flow")).FullName, model = Path.Combine(folder, "mage_flow_turbo_bf16.safetensors");
+        void Says(string? problem, ImageCommand.Settings settings)
+        {
+            string? found = ImageCommand.UnusableOptions(settings, model);
+            if (problem is null) Assert.Null(found);
+            else Assert.Contains(problem, found, StringComparison.Ordinal);
+        }
+        Says("--check needs a Qwen3-VL", new() { Check = true });
+        File.WriteAllBytes(Path.Combine(folder, "Qwen3-VL-4B-Instruct-Q4_K_M.gguf"), []);
+        Says("--check needs the mmproj file of Qwen3-VL-4B-Instruct-Q4_K_M.gguf", new() { Check = true });
+        File.WriteAllBytes(Path.Combine(folder, "mmproj-Qwen3VL-4B-Instruct-F16.gguf"), []);
+        Says(null, new() { Check = true });
+        Says("not in an edit or a video", new() { Check = true, InitImagePaths = ["start.png"] });
+        Says("--redraw-with: model not found: gone.gguf", new() { RedrawWith = "gone.gguf" });   // which switches --check on
+        Says(null, new() { InitImagePaths = ["start.png"] });
+    }
+
+    [Fact]
+    public void TheOtherModelOfACheck_GetsThePictureAndNotTheFirstModelsParts()
+    {
+        var first = new ImageCommand.Settings
+        {
+            ModelPath = "mage.safetensors", Prompt = "three bottles", Width = 768, Height = 512, Seed = 42, OutputPath = "a.png", Backend = "vulkan", Steps = 4, CfgScale = 3,
+            QwenEncoderPath = "reader.gguf", VaePath = "vae.safetensors", Loras = ["style.safetensors"], RedrawWith = "krea.gguf",
+        };
+        var other = first.ForOtherModel("krea.gguf");
+        Assert.Equal(("krea.gguf", "three bottles", 768, 512, 42, "a.png", "vulkan"), (other.ModelPath, other.Prompt, other.Width, other.Height, other.Seed, other.OutputPath, other.Backend));
+        Assert.Equal((0, -1f, null, null, null, false), (other.Steps, other.CfgScale, other.QwenEncoderPath, other.VaePath, other.Loras, other.Checks));
+    }
+
+    [Fact]
     public void AMissingControlNetOrAddOn_IsNamed()
     {
         Assert.Contains("style.safetensors", ImageCommand.UnusableOptions(new() { Loras = [Path.Combine(_tmp, "style.safetensors:0.5")] },

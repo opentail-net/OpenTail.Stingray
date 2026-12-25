@@ -129,6 +129,25 @@ public sealed partial class ImageCommand
         [Description("SeedVR2 only, as the model or the --upscaler: how many times larger the picture becomes on each side, 1 to 4 (default: 2). 1 keeps the size and only makes details")]
         public float? Enlarge { get; init; }
 
+        [CommandOption("--check")]
+        [Description("Count in the finished picture what the prompt asks a number of (three bottles, two cats) and say where it differs. A Qwen3-VL looks at it: the model's own prompt reader, --qwen-encoder, or one in the folders beside the model, with its mmproj file")]
+        [DefaultValue(false)]
+        public bool Check { get; init; }
+
+        [CommandOption("--redraw-with <MODEL>")]
+        [Description("With --check, which it switches on: when a number is wrong, this picture model draws the prompt again, with its own defaults. The first picture is kept beside the new one as <name>-first-try")]
+        public string? RedrawWith { get; init; }
+
+        internal bool Checks => Check || RedrawWith is not null;
+
+        /// <summary>These settings for the model of <c>--redraw-with</c>: what belongs to the picture, not what belongs to the first model.</summary>
+        internal Settings ForOtherModel(string modelPath) => new()
+        {
+            ModelPath = modelPath, Prompt = Prompt, NegativePrompt = NegativePrompt, Width = Width, Height = Height, Seed = Seed, OutputPath = OutputPath,
+            Upscaler = Upscaler, UpscaleBlend = UpscaleBlend, Enlarge = Enlarge, Backend = Backend, Device = Device, NGpuLayers = NGpuLayers, Verbose = Verbose,
+            CfgScale = -1, Strength = Strength, ControlStrength = ControlStrength, VideoFrames = 1,
+        };
+
         [CommandOption("-v|--verbose")]
         [Description("Show per-step timing and progress")]
         [DefaultValue(false)]
