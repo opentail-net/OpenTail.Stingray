@@ -85,6 +85,26 @@ internal static class QuantizedGpuUpload
     public static CoreTensor UploadAsHalf(IComputeBackend backend, float[] values, TensorShape shape) =>
         backend.UploadHalf(shape, (first, part) => TensorPrimitives.ConvertToHalf(values.AsSpan((int)first, part.Length), part));
 
+    /// <summary>Some rows of a matrix, in the order given, as a matrix of its own: a part of a joint product, or its values in another order.</summary>
+    public static unsafe CoreTensor UploadRows(IComputeBackend backend, IWeightLoader weights, string name, int[] rows, int cols)
+    {
+        var shape = TensorShape.D2(rows.Length, cols);
+        if (backend.SupportsQuantizedSgemm && cols % 256 == 0
+            && weights.TryGetRaw(name, out nint data, out long bytes, out DType type, out int stored, out int width) && IsSupported(type) && width == cols)
+        {
+            int row = checked((int)(bytes / stored));
+            var picked = new byte[checked(rows.Length * row)];
+            for (int i = 0; i < rows.Length; i++) new ReadOnlySpan<byte>((byte*)data + (long)rows[i] * row, row).CopyTo(picked.AsSpan(i * row));
+            int first = rows.Min();
+            MappedPages.Release((byte*)data + (long)first * row, (long)(rows.Max() + 1 - first) * row);
+            return backend.UploadRaw(picked, shape, type);
+        }
+        var all = weights.ReadF32(name);
+        var values = new float[checked(rows.Length * cols)];
+        for (int i = 0; i < rows.Length; i++) all.AsSpan(rows[i] * cols, cols).CopyTo(values.AsSpan(i * cols));
+        return UploadFloats(backend, values, shape);
+    }
+
     /// <summary>Two matrices of equal width as one, the second below the first, for products whose results are used together.</summary>
     public static unsafe CoreTensor UploadStacked(IComputeBackend backend, IWeightLoader weights, string upper, string lower, int rowsEach, int cols)
     {

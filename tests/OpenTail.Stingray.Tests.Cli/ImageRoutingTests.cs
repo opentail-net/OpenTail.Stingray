@@ -32,4 +32,10 @@ public sealed class ImageRoutingTests
     [InlineData("qwen-image-Q3_K_S.gguf", false)]   // "image" holds "mage"
     [InlineData("image_flow.safetensors", false)]
     public void MageFlow_IsToldByItsName(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsMageFlow("F:/models/mage-flow/" + file));
+
+    [Theory]
+    [InlineData("minimax_h3_image_pruned-Q4_K_M.gguf", true)]
+    [InlineData("MiniMax-H3-Image-Q5_K_M.gguf", true)]
+    [InlineData("minimax_h3_fl2va_pruned-Q4_K_M.gguf", false)]   // the one for video
+    public void H3Image_IsToldByItsName(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsH3Image("F:/models/minimax-h3-image/" + file));
 }

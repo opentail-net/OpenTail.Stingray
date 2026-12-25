@@ -142,7 +142,7 @@ Steps
 ## 2. MiniMax-H3-Image
 
 Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h3-port-plan.md) lists, with its own converter. Euler, six steps at the levels 1, 0.96752, 0.88755, 0.75, 0.53277, 0.23201, 0.
-**On hold since 2026-12-25:** of the next steps, the owner kept only Mage-Flow's editing. Code for drawing from text is written, but it was never built or run, and it is not in the repository.
+**Off hold since 2026-12-25 (owner), together with models 3 to 7.** It was on hold for a few hours that day.
 - [x] H1. Read (2026-12-25): stable-diffusion.cpp's `minimax_h3.hpp`, `minimax_h3_vae.hpp`, `ph3_image_connector.hpp`, the prompt's part of `llm_conditioner.cpp`, `tiling.cpp`.
   - The picture model gets code of its own, `MiniMaxH3Image/`. The foundation in `MiniMaxH3/` is for video, and it differs in ways that matter: the kinds of rows in another order (here picture, text, sound),
     time scaled to 1000 (here 1 - level, on a table of 1025 points), no refiner for the prompt, scalar products. It stays untouched: video is out of scope, and it is not this task's to delete.
@@ -153,9 +153,24 @@ Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h
   - The converter knows only squares of 256x256 pixels. The reference always works in tiles of that size, a quarter overlapping, and so do we.
   - The prompt is read as it is, without a template.
 - [x] H2. The GGUF holds them: `final_layer.video_out` has 576 outputs, six times 96. No tensors for sound.
-- [ ] H3. Memory and time before building the whole: one block on the chip at the real size.
-- [ ] H4. Prompt states with the 4B reader and the connector, transformer, converter, each against the reference.
-- [ ] H5. Pictures with the small reader. Its makers' reader is 32B (15.7 GB or more): try it only if the small one falls short.
+- [x] H3. Memory and time. The code for the whole was there already, so whole pictures were timed (2026-12-25, quiet PC, six steps, with loading; one run each):
+
+  | Size, where | Time | Peak memory |
+  |---|---|---|
+  | 512x512, integrated GPU | 51.9, 51.9, 52.3, 52.6 and 52.7 s (five prompts) | 12.9 GB |
+  | 1024x1024, integrated GPU | 160.1 and 160.2 s (two prompts) | 13.1 GB |
+  | 512x512, processor | 126.7 s | 12.4 GB, of which 0.7 GB its own (the rest is the file) |
+
+  For scale, Krea-2 Turbo needs 427 to 433 s at 1024x1024 on the same chip.
+- [x] H4. Prompt states with the 4B reader and the connector, transformer, converter, each against the reference (2026-12-25, `H3ImageRealWeightsTests`; "a red apple on a wooden table", 256x256, seed 42):
+  - Prompt: 7 tokens in both, relative L2 0.0005, each token's cosine at least 0.9999.
+  - First step from the reference's noise and prompt states: relative L2 under 0.0001 on the processor, 0.0045 on the chip.
+  - Converter, from the reference's last latent: 0.23 of 255 off on average on both, where the reference's picture is rounded to whole numbers.
+  - **At 256x256 the reference's own picture is broken**, squares that do not belong together, so this size is only good for comparing numbers.
+- [x] H5. Pictures with the small reader (2026-12-25, the four standard prompts, seed 42, judged by eye). Its makers' reader is 32B (15.7 GB or more) and was not tried.
+  - Good: the sign says OPEN in all three pictures of the fisherman, the watercolour, the light; at 1024x1024 the faces and hands of the people in front.
+  - Weak: four or five friends where six were asked for; at 512x512 their faces are warped; the menu has "TEA 1.90" for 1.80 and a line that makes no sense, and the cup of tea is missing.
+  - Made for 1024x1024 and up, it seems: 512x512 is the smallest size worth using, and 256x256 comes out broken in the reference too.
 - [ ] H6. Editing. H7. Speed, duplicate code, the owner's word.
 
 ## 3. MOSS-Image

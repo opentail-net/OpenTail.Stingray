@@ -38,8 +38,10 @@ public sealed class GgufWeightLoader : IWeightLoader
             model.Tensors.Select(t => t.Name), StringComparer.Ordinal);
     }
 
-    public static GgufWeightLoader Open(string path)
-        => new(GgufModel.Open(path));
+    public static GgufWeightLoader Open(string path) => Open(path, out _);
+
+    /// <param name="model">The file itself, open as long as the loader.</param>
+    public static GgufWeightLoader Open(string path, out GgufModel model) => new(model = GgufModel.Open(path));
 
     // ── IWeightLoader ─────────────────────────────────────────────────────
 

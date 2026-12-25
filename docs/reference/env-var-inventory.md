@@ -1,7 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-24 — `KnownEnvironmentVariables.All` now contains **391** names** (added `STINGRAY_FLUX3_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of FLUX.3 Klein; added `STINGRAY_MAGEFLOW_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Mage-Flow.)
+**Reconciled again 2026-12-25 — `KnownEnvironmentVariables.All` now contains **394** names** (added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
+
+**Reconciled again 2026-12-24 — `KnownEnvironmentVariables.All` now contained **391** names** (added `STINGRAY_FLUX3_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of FLUX.3 Klein; added `STINGRAY_MAGEFLOW_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Mage-Flow.)
 
 **Reconciled again 2026-12-23 — `KnownEnvironmentVariables.All` now contained **385** names** (added `STINGRAY_KREA2_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Krea-2; added `STINGRAY_QWENIMAGE21_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Qwen-Image 2.1; added `STINGRAY_IMAGE_BACKEND` (stable): where the server draws pictures; removed `STINGRAY_FLUX2_GPU_BATCH_SIZE`: FLUX.2 blocks are now one submission each, so nothing reads it; added `STINGRAY_ZIMAGE_GPU_FP16` (expert): Z-Image weights uploaded as FP16; and on 2026-12-22 `STINGRAY_CPU_PREFILL_FLOAT` (experimental): prompts of dense chat models read with float inputs.)
 
@@ -674,6 +676,9 @@ dynamically composed names.
 | `STINGRAY_LTX_DEBUG_STEPFRAMES` | diagnostic | `=1` decodes and saves a PNG after every LTX-Video denoising step (`ltx_stepframe_NN.png`), which makes a run much slower. Directory from `STINGRAY_LTX_DEBUG_STEPFRAMES_DIR`. |
 | `STINGRAY_LTX_DEBUG_STEPFRAMES_DIR` | diagnostic | Directory for the per-step PNGs written when `STINGRAY_LTX_DEBUG_STEPFRAMES=1`. Default `docs/diffusion-samples`, relative to the working directory. |
 | `STINGRAY_LTX_DEBUG_STEPSTATS` | diagnostic | `=1` prints per-step statistics of the LTX-Video latents and predicted velocity (sums, maximum absolute values). |
+| `STINGRAY_H3IMAGE_DUMP_COND_PATH` | diagnostic | Path. MiniMax-H3-Image writes its text conditioning there as raw float32 (parity debugging). |
+| `STINGRAY_H3IMAGE_DUMP_LATENT_PATH` | diagnostic | Path. MiniMax-H3-Image writes the final latent there as raw float32 (parity debugging). |
+| `STINGRAY_H3IMAGE_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces MiniMax-H3-Image's initial noise (parity hook); a size mismatch throws. |
 | `STINGRAY_MAGEFLOW_DUMP_COND_PATH` | diagnostic | Path. Mage-Flow writes its text conditioning there as raw float32 (parity debugging). |
 | `STINGRAY_MAGEFLOW_DUMP_LATENT_PATH` | diagnostic | Path. Mage-Flow writes the final latent there as raw float32 (parity debugging). |
 | `STINGRAY_MAGEFLOW_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces Mage-Flow's initial noise (parity hook); a size mismatch throws. |
