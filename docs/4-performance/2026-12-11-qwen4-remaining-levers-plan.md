@@ -99,10 +99,19 @@ Why: the file ships an MTP draft head. Measured 2026-12-11: greedy output identi
 7.9-8.0 against 9.3-9.4 tok/s plain, so Auto leaves it off. At 68% acceptance with one draft per step, a verify step
 that cost about one plain step would give roughly 1.3-1.5x; ours costs much more.
 
-- [ ] B2b Small-chunk efficiency (target: verify of 2 tokens about 120 ms, MTP near 11 tok/s).
+- [x] B2b Small-chunk efficiency (target: verify of 2 tokens about 120 ms, MTP near 11 tok/s). **Reached 2026-12-25.** Processor only, 12 threads, PC quiet, 200 tokens written at
+  temperature 0, three rounds taking turns, the same text in every round of a setting:
+
+  | Tokens a second | Drafts off | Drafts on (the default) | Accepted | One step (a draft and the check of 2 tokens) |
+  |---|---|---|---|---|
+  | Prose | 9.6 / 10.8 / 10.9 | 12.7 / 13.9 / 13.8 | 75% | 127 ms |
+  | Code | 10.6 / 10.8 / 10.8 | 14.3 / 14.4 / 14.4 | 80% | 122 ms |
+
+  The two settings write different words because plain writing applies the repeat penalty and drafting does not.
   - Tried 2026-12-19, no gain, not kept: smaller row blocks in MultiTokenMatVec for fewer than 32 tokens (about four
     blocks per thread, so the 260-row HC down gets 44 blocks instead of 17). Verify 17.3-17.5 s either way.
-  - [ ] HC down (260 rows, 9 row blocks of 32) at n = 2: too few work items for 12 threads.
+  - [x] HC down (260 rows, 9 row blocks of 32) at n = 2: too few work items for 12 threads. **Not worth more work (2026-12-25):** the whole mix, down and up, takes 12 ms of a step for
+    two tokens and 9.3 for one, so 3 ms of about 125 is the most there is to win.
   - Interleaved plain vs MTP (3 rounds, machine in use): plain 8.6 / 8.6 / 8.1, MTP 8.5 / 8.5 / 8.6. Level; Auto stays
     off until MTP wins on a quiet machine across three prompts (B4).
 - Done when: B4 decided from data.
@@ -170,9 +179,12 @@ that cost about one plain step would give roughly 1.3-1.5x; ours costs much more
   | Qwen3.5 0.8B Q4_K_M | 44.6 | 45.0 (nothing) |
 
   Prompt reading does not change. **Two models writing at the same time in one process lost 10%** in the first version, so the pool is left alone while a second one writes and for a second after: 0.99 to 1.03 times with two and three models (`SpinPoolConcurrencyBenchTests`). `STINGRAY_CPU_POOL=off` switches it off.
-- [ ] E1 Decode experts (26.1 ms against a bandwidth floor near 19.5) and HC mix (12.3 against about 9): both are
+- [x] E1 Decode experts (26.1 ms against a bandwidth floor near 19.5) and HC mix (12.3 against about 9): both are
   read-bound kernels running below the machine's bandwidth; `kernel-bench-cs moe-decode` measured 33.5 GB/s for the
   expert pass in isolation. Logits are already at the floor (Q8_0, 515 MB, 10.7 ms).
+  **Closed 2026-12-25: writing without drafts is at the memory's limit.** With the waiting threads (E3) a token takes 80.2 ms in the timed stages (12 threads, 252 tokens), and reading its
+  3.1 GB takes about 80. The experts read their 739 MB in 18.5 ms (40 GB/s), the mix its 361 MB in 9.3 ms (39 GB/s), the GDN its 1,070 MB in 27.0 ms (40 GB/s). More speed can only come from
+  more tokens per pass (drafts) or from a file with smaller types.
 - [x] E2 GDN decode (31 ms, near memory bandwidth at about 1 GB of Q8_0 per token): compare with llama.cpp's bytes per
   token for the same tensors; if equal, there is no lever.
   **Closed 2026-12-25: no lever.** It reads the file's two matrices per layer once (1.07 GB) at 36 GB/s, as fast as the kernel alone on such matrices. Only a file with smaller types for them would be quicker, at a cost in quality.
