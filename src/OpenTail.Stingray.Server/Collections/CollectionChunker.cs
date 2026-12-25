@@ -10,6 +10,12 @@ public static class CollectionChunker
     public const int DefaultChunkChars = 1200;
     public const int DefaultOverlapChars = DefaultChunkChars / 8;
 
+    /// <summary>
+    /// The size where a reranker orders the pieces. On 30 questions over 57 pages (levers plan K, 2026-12-25) it put the answer among the first five as often as
+    /// with 1,200 characters (28 of 30 both), in two thirds of the time and with a third less for the chat model to read. Without a reranker 800 is worse: 19 against 24.
+    /// </summary>
+    public const int DefaultChunkCharsForReranker = 800;
+
     /// <summary>What neighbours share for a chosen size: the same eighth as by default.</summary>
     public static int OverlapFor(int chunkChars) => chunkChars / 8;
 

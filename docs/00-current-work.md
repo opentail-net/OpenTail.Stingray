@@ -18,10 +18,10 @@ and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-
 | Tier | What belongs here | Items |
 |---|---|---|
 | **1. Now** | Anything that can hang, lose data or give a wrong answer | Nothing known. The [code review findings](1-correctness/2026-12-22-code-review-findings.md) are all fixed (the last, R6, on 2026-12-25) |
-| **2. Finish Qwen4** | What a user of the chat model notices | [Levers plan](4-performance/2026-12-11-qwen4-remaining-levers-plan.md): the thinking limit, the context size, the chat image model and the live checks are done (checked 2026-12-25). Left: smaller chunks for document collections (K); one fresh comparison with llama.cpp, which waits for the owner |
+| **2. Finish Qwen4** | What a user of the chat model notices | [Levers plan](4-performance/2026-12-11-qwen4-remaining-levers-plan.md): the thinking limit, the context size, the chat image model and the live checks are done (checked 2026-12-25). Smaller chunks for document collections (K) are done too (2026-12-25). Left: one fresh comparison with llama.cpp, which waits for the owner |
 | **3. Spread the gains** | Gains already proven on Qwen4 | [Lessons plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md) |
 | **4. Text to speech** | Any TTS work: quality, speed and new voices or engines | [Qwen4 with a voice](3-product-and-runtime/2026-12-22-qwen4-voice-plan.md) (listening with Parakeet v3, heard sooner, sharing the processor, a steady voice, a full voice chat); [Bark](3-product-and-runtime/2026-12-18-bark-tts-plan.md) (text over 256 tokens, the Q8 default, open findings); CosyVoice3 step count (item 10 below); new engines from the [uncovered TTS list](reference/tts-uncovered-candidates.md) and the [port wave](2-coverage/2026-11-28-llama-cpp-port-wave-plan.md) (18 to 21). TTS on a graphics card stays under Waiting ([checklist](4-performance/audio/080-tts-asr-gpu-residency-checklist.md)) |
-| **4b. Better document search for Qwen4** | Work on `/v1/embeddings` or `/v1/rerank` | [Qwen3-Embedding and Qwen3-Reranker](3-product-and-runtime/2026-12-22-qwen3-search-models-plan.md): add the reranker, compare both with bge-m3 and bge-reranker (owner, 2026-12-22) |
+| **4b. Better document search for Qwen4** | Work on `/v1/embeddings` or `/v1/rerank` | [Qwen3-Embedding and Qwen3-Reranker](3-product-and-runtime/2026-12-22-qwen3-search-models-plan.md): both built and compared with bge (2026-12-22; Qwen3 is the better pair). Left: a test for its rule that cuts long documents |
 | **5. Small speed gains** | Real, a few percent each | Levers plan A2, A3, D1 to D4, E1, E2 (order them after the fresh comparison); [performance plan](4-performance/2026-11-08-performance-plan.md) Part A |
 | **6. New ground** | One at a time, chosen by the owner | [Porting inventory](2-coverage/2026-11-29-porting-inventory.md), [coverage plan](2-coverage/2026-11-08-coverage-plan.md), [product plan](3-product-and-runtime/2026-11-08-product-plan.md), [Ollama API](3-product-and-runtime/2026-11-09-ollama-api-surface-plan.md) |
 | **Waiting** | Each names what it waits for | Owner: the near-tie rule (several ports), the repacked weights (levers A5). Hardware: [graphics card work](9-external-hardware/2026-11-24-hardware-blocked-plan.md). Part C below: missing files |
@@ -406,7 +406,7 @@ Ported families stay not admitted and not advertised until a real checkpoint and
 
 Each port's open boxes live in its parent. They are not copied here:
 
-0. **Pictures and music, first in line (owner, 2026-12-24)**: Mage-Flow Turbo, MiniMax-H3-Image, MOSS-Image, then Ideogram 4.6, SeedVR2, YuE2 and ACE-Music: [plan](2-coverage/2026-12-24-comfyui-models-plan.md).
+0. **Pictures and music (owner, 2026-12-24)**: all ported. Mage-Flow Turbo, MOSS-Image, Ideogram 4.6 and SeedVR2 are admitted, MiniMax-H3-Image is for compatibility only (2026-12-25); YuE2 and ACE-Music wait for the owner's ear: [plan](2-coverage/2026-12-24-comfyui-models-plan.md).
 1. **GLM-5.x**: parent is the [programme plan](2-coverage/2026-11-07-coverage-completion-programme-plan.md), Phase 2B.
 2. **DeepSeek V4**: parent is the programme plan, Phase 3.
 3. **DiffusionGemma**: parent is its [port plan](2-coverage/2026-10-03-diffusiongemma-port-plan.md), the Level 4 box.

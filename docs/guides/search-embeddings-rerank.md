@@ -72,6 +72,9 @@ curl http://127.0.0.1:8080/v1/collections/manuals/query -H "Content-Type: applic
 
 Add `"stingray_collection": "manuals"` to a `/v1/chat/completions` request and the model answers from those documents.
 
+Documents are cut into pieces of 800 characters when a reranker is set and 1,200 without one. To choose another size, send `"chunk_chars"` (200 to 8,000) with the first
+documents; later ones are cut the same way. With a reranker, smaller pieces are quicker to search and leave the chat model less to read; without one, larger pieces are found more often.
+
 ## Limits
 
 - Collections are for modest amounts of text: every search reads the whole collection. For more, keep the vectors in your own store.

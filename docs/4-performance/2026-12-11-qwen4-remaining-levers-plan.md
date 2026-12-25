@@ -269,6 +269,20 @@ The [features plan](../done/2026-12-12-qwen4-features-plan.md) is done. These ar
   and Qwen4 said they had worked; the tool result now tells it that it cannot see them. That wording has not been checked live.
 - [x] **Green on 2026-12-25 with the files here (94 s), and a visible skip where they are missing.** `WanSpatialCoherenceDiagnosticTest` (Tests.Diffusion, heavy) was red on 2026-12-17: the checkpoint lacks a tensor. Correct
   checkpoint or a visible skip.
-- [ ] Smaller chunks for document collections are untested (they need the documents stored again).
+- [x] **Smaller chunks for document collections (2026-12-25): 800 characters where a reranker is set, 1,200 still where none is.** 30 questions with known answers over the
+  57 pages of docs/models and docs/guides, bge-m3 and bge-reranker-v2-m3 (Q8_0) on the CPU. "In 5" is how often a piece holding the answer was among the first five, which is
+  what the chat model gets.
+
+  | Piece size | Reranked: first | in 5 | in 10 | Seconds a question | Characters in five pieces | No reranker: in 5 | in 10 |
+  |---|---|---|---|---|---|---|---|
+  | 2,400 | 22 | 29 | 30 | 30.9 | 11,286 | 27 | 28 |
+  | 1,200 (was the default) | 20 | 28 | 28 | 17.0 | 5,869 | 24 | 28 |
+  | **800** | 21 | 28 | 30 | **11.2** | **3,966** | 19 | 25 |
+  | 500 | 22 | 27 | 28 | not timed | 2,470 | 22 | 24 |
+
+  - Reranked with the 20 nearest pieces plus the 20 keyword matches (the default is 50 plus 20, which takes longer at every size). The 500 row is worked out from a run with
+    50 nearest (that run: 21, 28 and 30, in 15.0 s a question).
+  - The seconds were taken with other work on the machine at times, so read them as about right. One or two questions more or less is within chance for 30 questions.
+  - Collections that exist keep their size; `chunk_chars` still chooses any other.
 - Ideas, not scheduled: music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and
   spreadsheet documents with page citations.

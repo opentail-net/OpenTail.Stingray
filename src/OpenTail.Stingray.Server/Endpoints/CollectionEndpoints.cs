@@ -194,11 +194,11 @@ public static class CollectionEndpoints
         CollectionFile? existing;
         try { existing = store.DirectoryPath is null ? null : await store.ReadAsync(name, ctx.RequestAborted); }
         catch (CollectionFormatException ex) { await WriteErrorAsync(ctx, 500, ServerError, ex.Message); return; }
+        int usual = encoders.RerankerConfigured ? CollectionChunker.DefaultChunkCharsForReranker : CollectionChunker.DefaultChunkChars;
         var (chunkChars, overlapChars) = (req.ChunkChars, existing?.Header) switch
         {
             (null, { } header) => (header.ChunkChars, header.OverlapChars),
-            ({ } chosen, _) => (chosen, CollectionChunker.OverlapFor(chosen)),
-            _ => (CollectionChunker.DefaultChunkChars, CollectionChunker.DefaultOverlapChars),
+            var (chosen, _) => (chosen ?? usual, CollectionChunker.OverlapFor(chosen ?? usual)),
         };
 
         // Chunk and check every document before any embedding runs.

@@ -105,11 +105,22 @@ public sealed class CollectionEndpointTests : IDisposable
         Assert.Equal(1, after.GetProperty("document_names").GetArrayLength());
     }
 
+    [Theory]
+    [InlineData(true, 800, 100)]
+    [InlineData(false, 1200, 150)]
+    public async Task UsualPieceSize_IsSmallerWithAReranker(bool reranker, int size, int shared)
+    {
+        var client = CreateServer(new FakeCollectionEncoders(reranker: reranker));
+        await AddAsync(client, "usual", ("a.md", CatsDoc));
+        var made = await client.GetFromJsonAsync<JsonElement>("/v1/collections/usual");
+        Assert.Equal((size, shared), (made.GetProperty("chunk_chars").GetInt32(), made.GetProperty("overlap_chars").GetInt32()));
+    }
+
     [Fact]
     public async Task PieceSize_IsChosenWithTheFirstDocuments_AndLaterOnesFollowIt()
     {
         var client = CreateServer(new FakeCollectionEncoders());
-        string notes = string.Concat(Enumerable.Repeat(CatsDoc + " ", 12));   // about 950 characters: one piece by default
+        string notes = string.Concat(Enumerable.Repeat(CatsDoc + " ", 12));   // about 950 characters
         Task<HttpResponseMessage> Add(string name, int? size) =>
             client.PostAsJsonAsync("/v1/collections/small/documents", new { documents = new[] { new { name, text = notes } }, chunk_chars = size });
 
