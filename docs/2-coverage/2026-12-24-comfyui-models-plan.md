@@ -45,12 +45,12 @@ ComfyUI's `comfy/supported_models.py` (0.50.0, commit `934c2c6`) has 116 classes
 5. A speed pass and a pass for duplicate code are done.
 6. The owner has seen the pictures and said whether it is admitted. STATUS, README and stars follow after that.
 
-**Reference.** ComfyUI's source is in `C:\Git-Public\example\ComfyUI` (read only, not installed). Our checkout of stable-diffusion.cpp (`3c7d6a5`, 2026-12-12) has `mage_flow.hpp` and `minimax_h3.hpp`, but no `moss_image.hpp`.
+**Reference.** ComfyUI's source is in `C:\Git-Public\example\ComfyUI` (read only, not installed). Our checkout of stable-diffusion.cpp (upstream `de298c2`, 2026-08-12, with our own switches for writing numbers out) has `mage_flow.hpp` and `minimax_h3.hpp`, but no `moss_image.hpp`. (Corrected 2026-12-25: this said `3c7d6a5`, a local commit on top that only changes notes.) Upstream of 2026-12-25 (`0a45f1e`) reads MiniMax-H3-Image, MOSS-Image, Ideogram 4.6, SeedVR2, FLUX.3 and Qwen-Image 2.1 too; it is built outside the repository since that day and is the reference for the models below.
 - [x] R1. The `sd-cli.exe` built there was from 2026-09-27, older than the checkout; a current one is built outside the repository (Release, Vulkan, no BLAS). **For comparing numbers it is run with `GGML_VK_DISABLE_F16=1`:** with half precision, its default, one step of the first Qwen-Image is 3% too large, and its processor run rounds the inputs of products to 8 bits (0.996 from its own graphics path).
 
 ## Downloads
 
-- [ ] D1. 19 files, 69.1 GB, each checked against the checksum on its page. (Running since 2026-12-24.)
+- [x] D1. 19 files, 69.1 GB, each checked against the checksum on its page. Done 2026-12-24, 23:38.
 
 ## 1. Mage-Flow Turbo
 
@@ -72,7 +72,7 @@ Steps
 - [x] M3. One pass of the transformer from the reference's noise and prompt states, 256x256: **relative L2 0.0024 on the processor, 0.0069 on the chip** (`MageFlowRealWeightsTests.OneStep_MatchesTheReference`). The reference needs `--type f32` and `GGML_VK_DISABLE_F16=1` for this; its default is 1.5% off at 32 bits and draws grey noise at half precision on the Radeon 5700G.
   - **Found on the way:** this model's numbers are very large (up to 8e8 between blocks, 1e5 in the attention's values). Our attention kept values at half precision (at most 65,504) and overflowed from the sixth block on. Values are now stored divided by 16, and tiles with still larger ones go to the full-precision program. This holds for every model with heads of 64 or 128; test: `MultiHeadAttentionTiledGpuParityTests.ValuesOfAnySize_MatchCpuReference`.
 - [x] M4. (Encoder and decoder: a photo there and back, 32.5 dB. The decoder also gives clean pictures from the transformer.) Mage-VAE, decoder: a small decoder (three residual blocks, two attention layers in windows of 32), 21 convolution blocks modulated at time 0, then a small network per 16x16 patch. One pass, no noise.
-- [ ] M5. Pipeline, command line, tests, pictures, times. **First pictures 2026-12-24**, before any speed work, one run each with downloads running, files in memory, with loading, on the chip:
+- [x] M5. (Done 2026-12-25; 512x512 on a quiet PC: chip 15.2 and 19.0 s, 8.3 GB; processor 34.3 to 41.1 s, 8.3 GB.) Pipeline, command line, tests, pictures, times. **First pictures 2026-12-24**, before any speed work, one run each with downloads running, files in memory, with loading, on the chip:
 
   | Prompt | Size | Seed | Time | Peak memory | Seen |
   |---|---|---|---|---|---|
@@ -83,8 +83,24 @@ Steps
   | Bottles; friends | 1024x1024 | 42 | 48.8, 48.2 s | 9.2 GB | Two bottles, two lemons; five friends, faces very good |
 
   **It does not count.** Nor does it in stable-diffusion.cpp at full precision (two bottles, two lemons, five friends), so this is the model. That program took 37.3, 37.2 and 38.4 s for bottles, friends and fisherman at 512x512 the same evening (`GGML_VK_DISABLE_F16=1`; at its default, 36 s, the pictures are noise).
-- [ ] M6. Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
-- [ ] M7. Speed and duplicate-code passes, then the owner's word. **Speed, 2026-12-24**, friends at 512x512, seed 42, old and new program in turn, downloads running:
+- [x] M5a. **Can its counting be helped?** (2026-12-25, owner's questions; 512x512, bottles, four seeds for each row, counted by eye. Guidance was tried in a copy of the code outside the repository.)
+
+  | | Three bottles | Two lemons | Time |
+  |---|---|---|---|
+  | Ordinary prompt | 0 of 4 | 3 of 4 | 16 s |
+  | Guidance 2; guidance 3 | 0 of 4; 0 of 4 | 4 of 4; 4 of 4 | 26 s |
+  | Number spelled out ("exactly three ...: a first bottle, a second bottle and a third bottle") | 3 of 4 | 4 of 4 | 16 s |
+  | The same with guidance 2 | 3 of 4 | 4 of 4 | 26 s |
+  | `(three)`; `((three green glass bottles:1.5))` | 0 of 4; 0 of 4 | 3 of 4; 3 of 4 | 16 s |
+
+  Eight steps instead of four: two bottles, twice. **Guidance is not kept:** it costs 10 s, makes the colours harsher and does not add the bottle.
+  - **A loop** (Qwen3-VL 4B spells the prompt out, Mage-Flow draws, Qwen3-VL counts, the next seed if it is wrong, four tries), five new scenes: people on a bench, boats with ducks and candles came out right, after 37, 37 and 93 s;
+    five apples and two cats with a dog never did (117 and 123 s). The ordinary prompt got people and boats right too, so the loop won one scene of five.
+  - **Its eye is good:** Qwen3-VL's verdict, right or wrong, was correct for all 51 pictures (about 12 s each with loading). Twice it said eight candles where there are seven.
+  - **Acting on what it sees:** Edit Turbo, told to add a cat, did so in both tries (30 s); told to go from three or four apples to five, it did not. Krea-2 Turbo drew cats and apples right at the first try (99 and 97 s).
+  - Not built. If it is taken up: check, then edit or hand over to Krea-2, rather than draw again.
+- [ ] M6. (First edits on the real weights 2026-12-25, fisherman, 512x512, seed 42: blue boat and a sign saying CLOSED; a snowy day; a watercolour. All three as asked, by eye; 38.7, 29.2 and 29.7 s, 8.7 GB. Extras nobody asked for: a fur hood, orange hills. **Missing:** a comparison with the reference, several people, other sizes, the owner's word.) Edit Turbo: the converter's encoder, given pictures as extra tokens with a frame index of 1 and up, and the prompt reader with its eyes. Our Qwen-Image 2.1 editor already does the last two for its own model.
+- [ ] M7. **Owner, 2026-12-25: Turbo is admitted, with the caveat that it is a "quick preview" model** ("Water colour is good"). The reasons are on the [samples page](../diffusion-samples/README.md#mage-flow-turbo-a-quick-preview). Speed pass done, **the pass for duplicate code is still open**. **Speed, 2026-12-24**, friends at 512x512, seed 42, old and new program in turn, downloads running:
 
   | | Three runs | Middle | Peak memory |
   |---|---|---|---|
@@ -99,8 +115,17 @@ Steps
 ## 2. MiniMax-H3-Image
 
 Same family as the video model whose sizes the [older plan](2026-10-03-minimax-h3-port-plan.md) lists, with its own converter. Euler, six steps at the levels 1, 0.96752, 0.88755, 0.75, 0.53277, 0.23201, 0.
-- [ ] H1. Read ComfyUI's `ldm/minimax/model.py` and `vae.py` and stable-diffusion.cpp's `ph3_image_connector.hpp`; write the differences from the 2026-10-03 foundation here, and decide whether any of that code is kept.
-- [ ] H2. Check that the GGUF holds the last layers for the six steps; stable-diffusion.cpp requires them.
+**On hold since 2026-12-25:** of the next steps, the owner kept only Mage-Flow's editing. Code for drawing from text is written, but it was never built or run, and it is not in the repository.
+- [x] H1. Read (2026-12-25): stable-diffusion.cpp's `minimax_h3.hpp`, `minimax_h3_vae.hpp`, `ph3_image_connector.hpp`, the prompt's part of `llm_conditioner.cpp`, `tiling.cpp`.
+  - The picture model gets code of its own, `MiniMaxH3Image/`. The foundation in `MiniMaxH3/` is for video, and it differs in ways that matter: the kinds of rows in another order (here picture, text, sound),
+    time scaled to 1000 (here 1 - level, on a table of 1025 points), no refiner for the prompt, scalar products. It stays untouched: video is out of scope, and it is not this task's to delete.
+  - The transformer (50 blocks), the refiner (2) and the converter (24) are one kind of block: RMS norms, one joint product for queries, keys and values, a gated MLP, a weight on each result.
+    So there is one block for the processor and one for the chip (`H3Blocks*.cs`), used by all three.
+  - Rotation: the first half of the rotated values is paired with the second half, and a quarter of each head (in the converter half) is not rotated. Our chip operation turns neighbours.
+    No new shader: the rows of the query and key matrices are reordered while they go up, which leaves their products as they are.
+  - The converter knows only squares of 256x256 pixels. The reference always works in tiles of that size, a quarter overlapping, and so do we.
+  - The prompt is read as it is, without a template.
+- [x] H2. The GGUF holds them: `final_layer.video_out` has 576 outputs, six times 96. No tensors for sound.
 - [ ] H3. Memory and time before building the whole: one block on the chip at the real size.
 - [ ] H4. Prompt states with the 4B reader and the connector, transformer, converter, each against the reference.
 - [ ] H5. Pictures with the small reader. Its makers' reader is 32B (15.7 GB or more): try it only if the small one falls short.

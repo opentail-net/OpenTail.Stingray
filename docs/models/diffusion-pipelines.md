@@ -131,6 +131,7 @@ No separate graphics card has been measured.
 | **SDXL-Turbo**, one pass | 4 | 11.3 to 12.6 s | 30.7 to 32.9 s |
 | **SDXL Lightning** (DreamShaper, Juggernaut, RealVisXL), two passes, 1024×1024 | 5 and 1 | 53.4 to 53.8 s | 126.8 s |
 | **FLUX.2 Klein 4B** | 4 | 38.0 s | 97.1 s |
+| **Mage-Flow Turbo**, a quick preview (2026-12-25) | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s |
 | **Z-Image-Turbo** | 4 | 40.2 s | 99.5 s |
 | **SD 1.5** | 20 | 55.9 s | 136.3 s |
 | **Realistic Vision 5.1** (SD 1.5) | 20 | 53.9 to 57.6 s | 133.5 to 136.4 s |

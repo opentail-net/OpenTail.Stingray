@@ -10,6 +10,7 @@
 - **People, and groups of them, soon:** [DreamShaper XL Lightning](#sdxl-lightning-models), 1024×1024 in 54 s.
 - **Words in the picture:** FLUX.2 Klein 4B or Krea-2 Turbo. The SDXL and Stable Diffusion 1.5 models cannot be relied on to spell.
 - **Fastest:** [SDXL-Turbo](#sdxl-turbo): 1024×1024 in 36 s, or a 512×512 draft in 12 s. Its hands are its weak point.
+- **A quick preview:** [Mage-Flow Turbo](#mage-flow-turbo), 512×512 in 15 to 19 s, with good faces, hands, writing and watercolour. It does not count: ask for three bottles and you get two.
 
 ## The models
 
@@ -23,6 +24,7 @@
 | [DreamShaper XL Lightning](#sdxl-lightning-models) | ★★★★☆ | People and groups at 1024×1024, in two passes. Weak at writing | 5 and 1 | 53.4 to 53.8 s | 126.8 s | 6.9 GB |
 | [Juggernaut XL Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, with natural portraits and good hands. Not on the approved list | 5 and 1 | 53.7 to 53.8 s | not timed | 7.1 GB |
 | [RealVisXL 5.0 Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, like a photo, sometimes dark | 5 and 1 | 53.6 s | not timed | 6.9 GB |
+| [Mage-Flow Turbo](#mage-flow-turbo) | ★★★☆☆ | **Quick preview**, approved as that: good faces, hands, writing and loose watercolour. Cannot count | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s | 11.1 GB |
 | [SDXL-Turbo](#sdxl-turbo) | ★★★☆☆ | The fastest here, at 1024×1024 in two passes; good faces, weak hands | 4 and 1 | 36.0 to 36.9 s; one pass at 512×512 11.3 to 12.6 s | 79.7 s; one pass 30.7 to 32.9 s | 6.9 GB |
 | [Stable Diffusion 3.5 Medium](#stable-diffusion-35-medium) | ★★★☆☆ | The best light; slow | 20 | 115.8 s | 178.9 s | 3.6 GB, plus 4.9 GB for the optional T5 reader |
 | [FLUX.2 Klein 9B](#flux2-klein-9b) | ★★★☆☆ | Good pictures; weaker at counting (two bottles when asked for three) | 4 | 69.8 s | 190.2 s | 11.0 GB |
@@ -206,6 +208,31 @@ stingray image -m models/flux3-klein/flux-3-image-klein-Q4_K_M.gguf -p "a red fo
 ```
 
 The program finds the text encoder in the Krea-2 folder, which lies beside this one, and the VAE in `models/`. To keep the encoder somewhere else, add `--qwen-encoder` and the path.
+
+## Mage-Flow Turbo
+
+**Stars:** ★★★☆☆, approved as a **quick preview**. Good faces, hands, writing and watercolour in 15 to 19 s. It does not count: three bottles come out as two, two cats as one. For a picture in which the numbers matter, use Krea-2 Turbo. Maker: Microsoft; the files are Comfy-Org's copy: [Comfy-Org/Mage-Flow](https://huggingface.co/Comfy-Org/Mage-Flow). Notes: [Mage-Flow](../models/mage-flow.md).
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `mage-flow/mage_flow_turbo_bf16.safetensors` | The picture maker, half precision | 8.2 GB | [Comfy-Org/Mage-Flow](https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/diffusion_models/mage_flow_turbo_bf16.safetensors) |
+| `mage-flow/mage_flow_vae_bf16.safetensors` | VAE | 345 MB | [Comfy-Org/Mage-Flow](https://huggingface.co/Comfy-Org/Mage-Flow/resolve/main/vae/mage_flow_vae_bf16.safetensors) |
+| `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf` | Text encoder. Shared with Krea-2 Turbo and FLUX.3 Klein, so download it once | 2.5 GB | [unsloth/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3-VL-4B-Instruct-Q4_K_M.gguf) |
+
+```
+models/
+  krea-2-turbo/
+    Qwen3-VL-4B-Instruct-Q4_K_M.gguf
+  mage-flow/
+    mage_flow_turbo_bf16.safetensors
+    mage_flow_vae_bf16.safetensors
+```
+
+```
+stingray image -m models/mage-flow/mage_flow_turbo_bf16.safetensors -p "a red fox in snow" -W 512 -H 512 --steps 4 -o out.png
+```
+
+The program finds the text encoder in the Krea-2 folder, which lies beside this one. To keep it somewhere else, add `--qwen-encoder` and the path.
 
 ## SDXL-Turbo
 
@@ -427,7 +454,7 @@ The ControlNet and the add-ons work with Stable Diffusion 1.5 and Realistic Visi
 
 **Shared files: download each once.**
 
-- `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf`: Krea-2 Turbo and FLUX.3 Klein (quick model).
+- `krea-2-turbo/Qwen3-VL-4B-Instruct-Q4_K_M.gguf`: Krea-2 Turbo, FLUX.3 Klein (quick model) and Mage-Flow Turbo.
 - `flux2-vae.safetensors`: FLUX.2 Klein 9B and FLUX.3 Klein (quick model).
 - `clip_tokenizer.json`, `t5xxl_fp8_e4m3fn.safetensors`, `tokenizer_2/tokenizer.json` and `clip_l.safetensors`: FLUX.1-schnell and Stable Diffusion 3.5 Medium. The CLIP-L that Stable Diffusion 3.5 uses has the same SHA-256 as `clip_l.safetensors`, so you can copy one file to the other's path.
 

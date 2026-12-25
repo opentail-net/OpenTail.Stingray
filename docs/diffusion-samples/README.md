@@ -21,6 +21,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Qwen-Image 2.1 Turbo** | **The editor: changing a picture with words** (approved for that 2026-12-24). Natural light, counts and places things correctly | 86.0 s; an edit 118.7 s | 237.1 s; an edit 285.7 s | 8.4 GB; an edit 14.6 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 98.4 s | 278.3 s | 8.5 GB |
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
+| ✅ **Mage-Flow Turbo**, as a **quick preview** | A first look at an idea: faces, hands, writing, light and loose watercolour. **It does not count** ([why it is on the list, and what it gets wrong](#mage-flow-turbo-a-quick-preview); approved 2026-12-25) | 15.2 to 19.0 s | 34.3 to 41.1 s | 8.3 GB |
 
 Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
 on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
@@ -76,6 +77,7 @@ Marks from 0 to 5, given by eye by Claude, the AI that works on this code.
 | FLUX.2 Klein 9B | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Qwen-Image 2.1 Turbo | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Krea-2 Turbo | 5 | 5 | 5 | 5 | Nothing that stands out |
+| Mage-Flow Turbo | 5 | 5 | 5 | 5 | Nothing that stands out |
 | FLUX.1-schnell | 5 | 5 | 5 | 5 | Nothing that stands out |
 | Stable Diffusion 3.5 Medium | 5 | 4 | 5 | 5 | The fingers run together a little; the best light of all |
 | The same with T5 | 5 | 5 | 5 | 5 | Nothing that stands out |
@@ -145,6 +147,41 @@ Watercolour, the same prompts and seed for all four models (512x512, first try; 
 
 Peak memory: 3.6 GB for the quick model, 4.3 GB with the add-on. The friends prompt is "six friends laughing around a dinner table, all six faces clearly visible, candles, evening"; the other three are the prompts above.
 
+## Mage-Flow Turbo, a quick preview
+
+Microsoft's small picture model, drawn by our own code, 4 steps, 512x512, seed 42 (the bottles 43). **Approved by the owner on 2026-12-25 with a caveat: it is a quick-preview model.**
+
+| 16.2 s | 15.3 s | 15.4 s |
+|---|---|---|
+| ![Fisherman by Mage-Flow Turbo](compare/fisherman-mage-flow-turbo.jpg) | ![Hands by Mage-Flow Turbo](compare/hands-mage-flow-turbo.jpg) | ![Bottles by Mage-Flow Turbo](compare/bottles-mage-flow-turbo.jpg) |
+| Face, hands, writing and boat right | Natural hands | **Two bottles instead of three** |
+
+Watercolour, the same three prompts as above, 15 to 16 s each. Loose, wet washes; the painterly surround of the hare is faint:
+
+![Watercolours by Mage-Flow Turbo](compare/watercolour-mage-flow-turbo.jpg)
+
+**Why it is on the list**
+- It takes 15 to 19 s where the other models that spell and draw hands well take 38 s or more. SDXL-Turbo is quicker still (12 s), but its hands and its writing are weak.
+- Faces, hands, light, writing and watercolour are good at the first try ("Water colour is good", owner).
+
+**Why only as a preview**
+- It does not count. Three bottles came out as two with all four seeds tried, two cats and a dog as one cat and a dog, five apples as three, six friends as four.
+- This is the model and not our program: stable-diffusion.cpp draws two bottles too.
+- More steps (8), guidance (2 or 3) and brackets in the prompt did not change the number of bottles. Spelling the number out ("a first bottle, a second bottle and a third bottle") gave three bottles in 3 of 4 tries,
+  but did not help with the apples or the cats. Details: [the plan, M5a](../2-coverage/2026-12-24-comfyui-models-plan.md).
+
+So: use it to look for an idea, a mood or a composition. When the number of things matters, draw the final picture with Krea-2 Turbo.
+
+**The same three scenes by the models to move on to** (2026-12-25, Krea-2's bottles 2026-12-23; ordinary prompts, seed 42, 512x512, one picture each, counted by eye):
+
+| | Three bottles, two lemons | Five apples in a row | Two cats and one dog |
+|---|---|---|---|
+| Krea-2 Turbo | right | right | right |
+| Qwen-Image 2.1 Turbo | right | right | two cats, no dog |
+| Z-Image-Turbo | two bottles | right | one cat |
+| FLUX.2 Klein 4B | two bottles | three apples | one cat |
+| Mage-Flow Turbo | two bottles | three apples | one cat |
+
 ## One easy subject
 
 "a red apple on a wooden table, soft window light", seed 42, 512x512. The same seed does not give the same scene in the two programs.
@@ -169,6 +206,8 @@ the disk and takes longer.
 | The same in two passes, the default since later that day: the picture is **1024x1024** | 4 and 1 | **36.0 to 36.9 s** (3 prompts) | 77% | 79.7 s | 12.5 GB | 28.1 GB |
 | DreamShaper XL Lightning, two passes, **1024x1024**; Juggernaut and RealVisXL Lightning take the same on the GPU, and were not timed on the CPU | 5 and 1 | **53.4 to 53.8 s** (4 prompts) | 83% | 126.8 s | 12.5 GB | 27.0 GB |
 | FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
+| Mage-Flow Turbo, half precision (2026-12-25) | 4 | **15.2 and 19.0 s** | 43 to 55% | 34.3 to 41.1 s | 8.3 GB | 8.3 GB |
+| The same at **1024x1024** (2026-12-24, files downloading beside it) | 4 | 48.2 and 48.8 s | 80% | not timed | 9.2 GB | - |
 | Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 99.5 s | 6.4 GB | 7.2 GB |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
