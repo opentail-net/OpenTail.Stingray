@@ -100,7 +100,7 @@ public static class CfmUNetKernels
         CausalConv1d(upOut, channels, t, finalBlockConvWeight, finalBlockConvBias, channels, 3, finalConv);
         var finalNormed = scratch.FinalNormed;
         LayerNormChannelFirst(finalConv, finalNormed, channels, t, finalBlockLnWeight, finalBlockLnBias);
-        MishInPlace(finalNormed, channels * t);
+        SimdKernels.MishInPlace(finalNormed.AsSpan(0, channels * t));
 
         var finalOutput = new float[melDim * t];
         Conv1dK1(finalNormed, channels, t, finalProjWeight, finalProjBias, melDim, finalOutput);
@@ -132,9 +132,10 @@ public static class CfmUNetKernels
 
         CausalConv1d(x, dimIn, t, rw.Block1ConvWeight, rw.Block1ConvBias, dimOut, 3, h);
         LayerNormChannelFirstInPlace(h, dimOut, t, rw.Block1LnWeight, rw.Block1LnBias);
-        MishInPlace(h, dimOut * t);
+        SimdKernels.MishInPlace(h.AsSpan(0, dimOut * t));
 
-        for (int i = 0; i < timeEmb.Length; i++) mishTime[i] = Mish(timeEmb[i]);
+        timeEmb.CopyTo(mishTime.AsSpan());
+        SimdKernels.MishInPlace(mishTime.AsSpan(0, timeEmb.Length));
         var timeProj = Linear(mishTime, rw.MlpWeight, rw.MlpBias);
         for (int c = 0; c < dimOut; c++)
         {
@@ -145,7 +146,7 @@ public static class CfmUNetKernels
 
         CausalConv1d(h, dimOut, t, rw.Block2ConvWeight, rw.Block2ConvBias, dimOut, 3, h2);
         LayerNormChannelFirstInPlace(h2, dimOut, t, rw.Block2LnWeight, rw.Block2LnBias);
-        MishInPlace(h2, dimOut * t);
+        SimdKernels.MishInPlace(h2.AsSpan(0, dimOut * t));
 
         Conv1dK1(x, dimIn, t, rw.ResConvWeight, rw.ResConvBias, dimOut, resConv);
 
@@ -272,13 +273,13 @@ public static class CfmUNetKernels
             if (backend is not null)
             {
                 tw.FfUpWeight.GpuMatMul(backend, n3Ptr, t, ffUpPtr, ffUpBiasPtr);
-                GeluInPlace(ffUp, tFf);
+                SimdKernels.GeluInPlace(ffUp.AsSpan(0, tFf));
                 tw.FfDownWeight.GpuMatMul(backend, ffUpPtr, t, ffDownPtr, ffDownBiasPtr);
             }
             else
             {
                 tw.FfUpWeight.MatMul(n3Ptr, t, ffUpPtr, ffUpBiasPtr);
-                GeluInPlace(ffUp, tFf);
+                SimdKernels.GeluInPlace(ffUp.AsSpan(0, tFf));
                 tw.FfDownWeight.MatMul(ffUpPtr, t, ffDownPtr, ffDownBiasPtr);
             }
         }
@@ -370,25 +371,6 @@ public static class CfmUNetKernels
                 output[ti * ch + c] = (float)((x[c * t + ti] - mean) * invStd) * weight[c] + bias[c];
         }
     }
-
-    private static float Mish(float x) => x * MathF.Tanh(MathF.Log(1f + MathF.Exp(x)));
-
-    private static void MishInPlace(float[] x, int len)
-    {
-        for (int i = 0; i < len; i++) x[i] = Mish(x[i]);
-    }
-
-    private static void MishInPlace(float[] x) => MishInPlace(x, x.Length);
-
-    private static unsafe void GeluInPlace(float[] x, int len)
-    {
-        fixed (float* xp = x)
-        {
-            Cpu.SimdKernels.GeluInPlace(xp, len);
-        }
-    }
-
-    private static void GeluInPlace(float[] x) => GeluInPlace(x, x.Length);
 
     /// <summary>Linear layer via a <see cref="CfmLinearWeight"/> (real hardware F16C when available, F32 fallback otherwise) plus bias.</summary>
     private static float[] Linear(float[] input, CfmLinearWeight weight, float[] bias)

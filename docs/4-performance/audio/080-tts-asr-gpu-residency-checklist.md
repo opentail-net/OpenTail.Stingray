@@ -140,6 +140,7 @@ identical to the "confirmed 100% CPU" tier below. Real state, all 30 models: **2
 (pre-residency, MatQ-style) GPU code to build on -- no model in this entire stack has confirmed
 real GPU residency yet, unchanged from the original conclusion, but the "which 4 are worth auditing
 first" framing was half wrong.
+- [x] **F5TTS** — 2026-12-25: `Solve` runs every step on the graphics chip (`F5GpuModel`), which it never did although `ForwardVelocityGpu` had existed since 2026-09-14. 46.2 s against 43.5 s on the processor for a 9.6 s sentence on this PC; the text and input embeddings and the vocoder stay on the processor.
 - [ ] **AudioGen** — confirmed 100% CPU.
 - [ ] **FishSpeech** — confirmed 100% CPU.
 - [ ] **HiggsAudio** — **2026-09-14 correction: the "confirmed 100% CPU" grep finding above is

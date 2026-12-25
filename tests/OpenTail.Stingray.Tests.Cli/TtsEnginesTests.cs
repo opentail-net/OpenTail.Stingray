@@ -41,9 +41,9 @@ public sealed class TtsEnginesTests
     [Fact]
     public void OnlyEnginesWithASamplingStepHonourTheSeed()
     {
-        foreach (var e in new[] { "fishspeech", "parler", "qwentts", "xtts", "mms", "cosyvoice", "dia", "kyutai", "piper", "melo", "chatterbox", "orpheus" })
+        foreach (var e in new[] { "fishspeech", "parler", "qwentts", "xtts", "mms", "cosyvoice", "dia", "kyutai", "piper", "melo", "chatterbox", "orpheus", "f5tts" })
             Assert.True(TtsEngines.HonorsSeed(e), e);
-        foreach (var e in new[] { "kokoro", "f5tts" })
+        foreach (var e in new[] { "kokoro" })
             Assert.False(TtsEngines.HonorsSeed(e), e);
     }
 }

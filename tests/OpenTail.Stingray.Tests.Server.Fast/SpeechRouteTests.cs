@@ -213,7 +213,7 @@ public sealed class SpeechRouteTests : IDisposable
     [InlineData("piper", "{\"voice\":\"af_bella\"}", "'voice' is not supported by 'piper'")]
     [InlineData("orpheus", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'orpheus'")]
     [InlineData("chatterbox", "{\"speed\":1.5}", "'speed' is not supported by 'chatterbox'")]
-    [InlineData("chatterbox", "{\"seed\":7}", "'seed' is not supported by 'chatterbox'")]
+    [InlineData("kokoro", "{\"seed\":7}", "'seed' is not supported by 'kokoro'")]
     [InlineData("melo", "{\"instructions\":\"whisper\"}", "'instructions' is not supported by 'melo'")]
     [InlineData("xtts", "{}", "XTTS-v2 needs 'reference_audio'")]
     [InlineData("omnivoice", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'omnivoice'")]
@@ -235,6 +235,13 @@ public sealed class SpeechRouteTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, status);
         Assert.Contains(message, MessageOf(text), StringComparison.Ordinal);
         Assert.Empty(factory.Loaded);
+    }
+
+    [Fact]
+    public void The_engine_list_takes_a_seed_exactly_where_the_engine_uses_one()
+    {
+        foreach (string engine in TtsEngines.CanonicalNames)
+            Assert.True(TtsEngines.HonorsSeed(engine) == TtsEngineCatalog.For(engine).Seed, engine);
     }
 
     [Fact]

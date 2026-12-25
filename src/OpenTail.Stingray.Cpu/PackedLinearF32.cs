@@ -99,6 +99,16 @@ public sealed unsafe class PackedLinearF32 : IDisposable
             }
     }
 
+    /// <summary><see cref="Forward"/> on the calling thread, for callers that already spread their own rows over the threads.</summary>
+    public void ForwardSerial(ReadOnlySpan<float> input, Span<float> output, int m)
+    {
+        if (_packed == null) { Forward(input, output, m); return; }
+        if (input.Length < (long)m * InDim || output.Length < (long)m * OutDim)
+            throw new ArgumentException("PackedLinearF32.ForwardSerial: input/output span too small.");
+        fixed (float* xp = input, yp = output, bp = Bias) PackedSgemmF32.GemmSerial(yp, xp, _packed, bp, m, OutDim, InDim);
+        GC.KeepAlive(this);
+    }
+
     public void Dispose()
     {
         Free();

@@ -6,9 +6,7 @@ namespace OpenTail.Stingray.Audio.F5TTS;
 /// <summary>
 /// GPU-resident VRAM representation of F5-TTS's 22 DiT transformer blocks + final norm/proj layer
 /// -- the same playbook as <c>WanGpuWeights</c>/<c>FluxGpuWeights</c> (docs/069/072): upload every
-/// projection + bias once, reused across every ODE step and every block invocation, eliminating
-/// the per-op weight re-dequant this model's existing <see cref="F5Kernels.LinearGpuQ8_0"/> path
-/// otherwise avoids anyway (its own weight cache already persists) but never batches around.
+/// projection + bias once, reused across every ODE step and every block invocation.
 /// Input/text/time embedding stay CPU-side deliberately -- they run ONCE per generation (already
 /// cached/precomputed outside the ODE loop by <c>F5TtsPipeline</c>, unlike the 22-block loop which
 /// runs every single step), so their relative cost is small; the real win here is the per-block
@@ -41,41 +39,16 @@ public sealed class F5GpuWeights : IDisposable
         public BlockWeights(IComputeBackend backend, F5DiTBlockWeights bw)
         {
             _backend = backend;
-            int dim = F5TtsWeights.HiddenDim;
-            int ffn = F5TtsWeights.FfnDim;
-
-            // Dequantize from the SAME Q8_0 bytes the CPU reference path (F5DiTBlock.Forward's
-            // LinQ8 -- ALWAYS routes through F5Kernels.LinearQ8_0/LinearGpuQ8_0, never raw float32,
-            // regardless of backend nullness) uses, rather than the original float32 arrays --
-            // found 2026-09-14 via a real single-block parity test showing a ~12% discrepancy that
-            // turned out to be this precision mismatch (Q8_0 int8 quantization vs full float32),
-            // not a logic bug in any of the GPU ops themselves (all independently re-verified
-            // against their own shader source first). Using the identical dequantized values on
-            // both sides isolates GPU-vs-CPU compute correctness from quantization-scheme choice.
-            AttnNormLinearW = F5GpuWeights.UploadWeightQ8(backend, bw.AttnNormLinearQ8, dim * 6, dim);
-            AttnNormLinearB = backend.Upload(bw.AttnNormLinearBias, TensorShape.D1(dim * 6), exact: true);
-
-            ToQW = F5GpuWeights.UploadWeightQ8(backend, bw.ToQQ8, dim, dim);
-            ToQB = backend.Upload(bw.ToQBias, TensorShape.D1(dim), exact: true);
-            ToKW = F5GpuWeights.UploadWeightQ8(backend, bw.ToKQ8, dim, dim);
-            ToKB = backend.Upload(bw.ToKBias, TensorShape.D1(dim), exact: true);
-            ToVW = F5GpuWeights.UploadWeightQ8(backend, bw.ToVQ8, dim, dim);
-            ToVB = backend.Upload(bw.ToVBias, TensorShape.D1(dim), exact: true);
-            ToOutW = F5GpuWeights.UploadWeightQ8(backend, bw.ToOutQ8, dim, dim);
-            ToOutB = backend.Upload(bw.ToOutBias, TensorShape.D1(dim), exact: true);
-
-            FfInW = F5GpuWeights.UploadWeightQ8(backend, bw.FfInQ8, ffn, dim);
-            FfInB = backend.Upload(bw.FfInBias, TensorShape.D1(ffn), exact: true);
-            FfOutW = F5GpuWeights.UploadWeightQ8(backend, bw.FfOutQ8, dim, ffn);
-            FfOutB = backend.Upload(bw.FfOutBias, TensorShape.D1(dim), exact: true);
+            AttnNormLinearW = UploadWeight(backend, bw.AttnNormLinear); AttnNormLinearB = UploadBias(backend, bw.AttnNormLinear);
+            ToQW = UploadWeight(backend, bw.ToQ); ToQB = UploadBias(backend, bw.ToQ);
+            ToKW = UploadWeight(backend, bw.ToK); ToKB = UploadBias(backend, bw.ToK);
+            ToVW = UploadWeight(backend, bw.ToV); ToVB = UploadBias(backend, bw.ToV);
+            ToOutW = UploadWeight(backend, bw.ToOut); ToOutB = UploadBias(backend, bw.ToOut);
+            FfInW = UploadWeight(backend, bw.FfIn); FfInB = UploadBias(backend, bw.FfIn);
+            FfOutW = UploadWeight(backend, bw.FfOut); FfOutB = UploadBias(backend, bw.FfOut);
         }
 
-        /// <summary>Plain-float32 constructor for architecturally-identical models with no Q8_0
-        /// quantization of their own (e.g. CosyVoice3's DiT, tensor-for-tensor identical to F5-TTS
-        /// per <c>CosyVoice3DiTModel.cs</c>'s own doc comment -- its CPU reference path always uses
-        /// raw float32 <c>F5Kernels.Linear</c>, never Q8_0, so this constructor keeps GPU-vs-CPU
-        /// precision matched exactly, the same lesson the Q8_0 constructor above exists to apply
-        /// for F5 itself).</summary>
+        /// <summary>From plain arrays, for models of the same shape such as CosyVoice3's DiT.</summary>
         public BlockWeights(IComputeBackend backend, int dim, int ffn,
             float[] attnNormW, float[] attnNormB,
             float[] qW, float[] qB, float[] kW, float[] kB, float[] vW, float[] vB, float[] outW, float[] outB,
@@ -139,31 +112,19 @@ public sealed class F5GpuWeights : IDisposable
         return backend.Upload(f32Data, shape, exact: true);
     }
 
-    /// <summary>Dequantize a Q8_0 weight blob to float32 then upload (fp16/bf16-converted per the
-    /// backend's own preference, same as <see cref="UploadWeight"/>) -- matches the CPU reference
-    /// path's own precision exactly (see this class's <see cref="BlockWeights"/> constructor doc
-    /// comment for why this matters).</summary>
-    private static CoreTensor UploadWeightQ8(IComputeBackend backend, byte[] q8Weight, int outDim, int inDim)
-    {
-        int count = outDim * inDim;
-        var f32 = new float[count];
-        Cpu.Dequantize.ToFloat32(q8Weight, f32, DType.Q8_0, count);
-        return UploadWeight(backend, f32, TensorShape.D2(outDim, inDim));
-    }
+    private static CoreTensor UploadWeight(IComputeBackend backend, F5Linear layer) => UploadWeight(backend, layer.ReadWeight(), TensorShape.D2(layer.OutDim, layer.InDim));
+
+    private static CoreTensor UploadBias(IComputeBackend backend, F5Linear layer) => backend.Upload(layer.Bias, TensorShape.D1(layer.OutDim), exact: true);
 
     public F5GpuWeights(IComputeBackend backend, F5TtsWeights w)
     {
         _backend = backend;
-        int dim = F5TtsWeights.HiddenDim;
-
         Blocks = new BlockWeights[F5TtsWeights.NumLayers];
         for (int i = 0; i < F5TtsWeights.NumLayers; i++)
             Blocks[i] = new BlockWeights(backend, w.Blocks[i]);
 
-        NormOutLinearW = UploadWeightQ8(backend, w.NormOutLinearQ8, dim * 2, dim);
-        NormOutLinearB = backend.Upload(w.NormOutLinearBias, TensorShape.D1(dim * 2), exact: true);
-        ProjOutW = UploadWeightQ8(backend, w.ProjOutQ8, F5TtsWeights.MelDim, dim);
-        ProjOutB = backend.Upload(w.ProjOutBias, TensorShape.D1(F5TtsWeights.MelDim), exact: true);
+        NormOutLinearW = UploadWeight(backend, w.NormOutLinear); NormOutLinearB = UploadBias(backend, w.NormOutLinear);
+        ProjOutW = UploadWeight(backend, w.ProjOut); ProjOutB = UploadBias(backend, w.ProjOut);
     }
 
     public void Dispose()

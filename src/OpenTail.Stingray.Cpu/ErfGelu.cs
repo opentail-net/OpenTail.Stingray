@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -7,16 +6,19 @@ namespace OpenTail.Stingray.Cpu;
 /// <summary>
 /// Exact (erf) GELU, PyTorch <c>F.gelu</c> / HF <c>hidden_act: "gelu"</c>: <c>0.5·x·(1 + erf(x/√2))</c>.
 /// Not the tanh approximation (<see cref="SimdKernels.GeluInPlace"/>, HF "gelu_new"/"gelu_pytorch_tanh").
-/// erf uses Abramowitz-Stegun 7.1.26 (max abs error 1.5e-7), the same form as the audio ports' copies.
+/// erf uses Abramowitz-Stegun 7.1.26 (max abs error 1.5e-7).
 /// </summary>
-public static class ErfGelu
+public static unsafe class ErfGelu
 {
     public static float Apply(float x) => 0.5f * x * (1f + Erf(x * 0.70710678118654752f));
 
-    public static void InPlace(Span<float> x)
+    /// <summary>For any number of values, on all threads when there are many.</summary>
+    public static void InPlace(Span<float> x) => SimdKernels.InPieces(x, &InPlace);
+
+    private static void InPlace(float* x, int n)
     {
         int i = 0;
-        if (Avx2.IsSupported && Fma.IsSupported && x.Length >= 8)
+        if (Avx2.IsSupported && Fma.IsSupported)
         {
             // Same Abramowitz-Stegun form, 8 lanes at a time; exp via SimdKernels.ExpApprox256.
             var inv = Vector256.Create(0.70710678118654752f);
@@ -29,10 +31,9 @@ public static class ErfGelu
             var a4 = Vector256.Create(-1.453152027f);
             var a5 = Vector256.Create(1.061405429f);
             var signMask = Vector256.Create(-0f);
-            ref float start = ref MemoryMarshal.GetReference(x);
-            for (; i + 8 <= x.Length; i += 8)
+            for (; i + 8 <= n; i += 8)
             {
-                var v = Vector256.LoadUnsafe(ref start, (nuint)i);
+                var v = Avx.LoadVector256(x + i);
                 var z = Avx.Multiply(v, inv);
                 var a = Avx.AndNot(signMask, z);
                 var t = Avx.Divide(one, Fma.MultiplyAdd(p, a, one));
@@ -44,10 +45,10 @@ public static class ErfGelu
                 var e = SimdKernels.ExpApprox256(Avx.Xor(Avx.Multiply(a, a), signMask));
                 var y = Fma.MultiplyAddNegated(poly, e, one);           // 1 - poly * e
                 var erf = Avx.Or(y, Avx.And(z, signMask));              // copy the sign of z
-                Avx.Multiply(Avx.Multiply(half, v), Avx.Add(one, erf)).StoreUnsafe(ref start, (nuint)i);
+                Avx.Store(x + i, Avx.Multiply(Avx.Multiply(half, v), Avx.Add(one, erf)));
             }
         }
-        for (; i < x.Length; i++) x[i] = Apply(x[i]);
+        for (; i < n; i++) x[i] = Apply(x[i]);
     }
 
     public static float Erf(float x)

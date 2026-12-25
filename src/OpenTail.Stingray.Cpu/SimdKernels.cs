@@ -12016,6 +12016,59 @@ public static unsafe class SimdKernels
     /// </summary>
     public static void GeluInPlace(float* x, int n) => GeluF32(x, x, n);
 
+    /// <summary><see cref="GeluInPlace(float*, int)"/> over any number of values, on all threads when there are many.</summary>
+    public static void GeluInPlace(Span<float> x) => InPieces(x, &GeluInPlace);
+
+    /// <summary>SiLU (Swish): <c>x / (1 + exp(-x))</c>, on all threads when there are many values.</summary>
+    public static void SiluInPlace(Span<float> x) => InPieces(x, &SiluInPlace);
+
+    private static void SiluInPlace(float* x, int n)
+    {
+        int i = 0;
+        if (Fma.IsSupported)
+        {
+            var one = Vector256.Create(1f);
+            for (; i + 8 <= n; i += 8)
+            {
+                var v = Avx.LoadVector256(x + i);
+                Avx.Store(x + i, v / (one + ExpApprox256(-v)));
+            }
+        }
+        for (; i < n; i++) x[i] /= 1f + MathF.Exp(-x[i]);
+    }
+
+    /// <summary>Mish: <c>x * tanh(ln(1 + exp(x)))</c>, on all threads when there are many values. With e = exp(x) the tanh is 1 - 2 / (e (e + 2) + 2).</summary>
+    public static void MishInPlace(Span<float> x) => InPieces(x, &MishInPlace);
+
+    private static void MishInPlace(float* x, int n)
+    {
+        int i = 0;
+        if (Fma.IsSupported)
+        {
+            var one = Vector256.Create(1f); var two = Vector256.Create(2f);
+            for (; i + 8 <= n; i += 8)
+            {
+                var v = Avx.LoadVector256(x + i);
+                var e = ExpApprox256(v);
+                Avx.Store(x + i, v * (one - two / Fma.MultiplyAdd(e, e + two, two)));
+            }
+        }
+        for (; i < n; i++) x[i] *= MathF.Tanh(MathF.Log(1f + MathF.Exp(x[i])));
+    }
+
+    /// <summary>Runs a function of single values over all of them, in pieces on all threads when there are many. The result does not depend on the pieces.</summary>
+    internal static void InPieces(Span<float> x, delegate*<float*, int, void> body)
+    {
+        const int piece = 16384;
+        int n = x.Length;
+        fixed (float* start = x)
+        {
+            float* values = start;
+            if (n < 4 * piece) body(values, n);
+            else TakeTurns((n + piece - 1) / piece, i => body(values + i * piece, Math.Min(piece, n - i * piece)));
+        }
+    }
+
     /// <summary>
     /// "Quick" GELU (sigmoid/logistic approximation): <c>x * sigmoid(1.702*x)</c>. Distinct from
     /// <see cref="GeluInPlace"/>'s tanh approximation -- NOT interchangeable, they diverge by a

@@ -136,7 +136,7 @@ public static class QwenTtsCodecUpsample
         {
             var e = expanded.AsSpan(ti * hidden, hidden);
             TensorPrimitives.Add(e, w.PwConv1Bias, e);
-            for (int o = 0; o < e.Length; o++) e[o] = Gelu(e[o]);
+            Cpu.ErfGelu.InPlace(e);
         });
 
         var projected = new float[t * ch];
@@ -151,15 +151,4 @@ public static class QwenTtsCodecUpsample
         return output;
     }
 
-    private static float Gelu(float x) => 0.5f * x * (1f + Erf(x / 1.4142135f));
-
-    private static float Erf(float x)
-    {
-        float sign = MathF.Sign(x);
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float tt = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * tt + a4) * tt) + a3) * tt + a2) * tt + a1) * tt * MathF.Exp(-x * x);
-        return sign * y;
-    }
 }

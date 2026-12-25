@@ -375,9 +375,9 @@ public static class CosyVoice3DiTModel
         var h = Lin(backend, concatInput, numFrames, concatDim, w.InputProjWeight, w.InputProjBias, hidden);
 
         var pos = CausalGroupedConv1d(h, numFrames, hidden, w.ConvPos1Weight, w.ConvPos1Bias, CosyVoice3DiTWeights.ConvPosKernel, CosyVoice3DiTWeights.ConvPosGroups);
-        for (int i = 0; i < pos.Length; i++) pos[i] = F5Kernels.Mish(pos[i]);
+        Cpu.SimdKernels.MishInPlace(pos);
         pos = CausalGroupedConv1d(pos, numFrames, hidden, w.ConvPos2Weight, w.ConvPos2Bias, CosyVoice3DiTWeights.ConvPosKernel, CosyVoice3DiTWeights.ConvPosGroups);
-        for (int i = 0; i < pos.Length; i++) pos[i] = F5Kernels.Mish(pos[i]);
+        Cpu.SimdKernels.MishInPlace(pos);
 
         var output = new float[h.Length];
         for (int i = 0; i < output.Length; i++) output[i] = h[i] + pos[i];
@@ -487,45 +487,13 @@ public static class CosyVoice3DiTModel
         var h = Lin(backend, x, t, dim, bw.FfInWeight, bw.FfInBias, ffn);
         // EXPERIMENT (2026-09-05): examples/audio.cpp/src/models/cosyvoice3/flow.cpp explicitly
         // configures GeluApproximation::Tanh for this exact FeedForward, disagreeing with the
-        // older examples/cosyvoice.cpp reference this file's GeluErf was verified against.
+        // older examples/cosyvoice.cpp reference this file's exact form was verified against.
         // Gated behind an env var for A/B listening, not switched by default -- two independent
         // references disagreeing needs a real listen, not a coin flip.
         bool useTanhGelu = Environment.GetEnvironmentVariable("STINGRAY_COSYVOICE3_TANH_GELU") == "1";
-        Parallel.For(0, t, ti =>
-        {
-            int off = ti * ffn;
-            for (int d = 0; d < ffn; d++)
-                h[off + d] = useTanhGelu ? F5Kernels.GeluTanh(h[off + d]) : GeluErf(h[off + d]);
-        });
+        if (useTanhGelu) Cpu.SimdKernels.GeluInPlace(h);
+        else Cpu.ErfGelu.InPlace(h); // cosyvoice-graph.cpp:403, ggml_gelu_erf
         return Lin(backend, h, t, ffn, bw.FfOutWeight, bw.FfOutBias, dim);
-    }
-
-    /// <summary>
-    /// Exact erf-based GELU matching <c>cosyvoice-graph.cpp:403</c> (<c>ggml_gelu_erf</c>).
-    /// </summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static float GeluErf(float x)
-    {
-        return 0.5f * x * (1.0f + Erff(x * 0.7071067811865475f));
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static float Erff(float x)
-    {
-        float a1 = 0.254829592f;
-        float a2 = -0.284496736f;
-        float a3 = 1.421413741f;
-        float a4 = -1.453152027f;
-        float a5 = 1.061405429f;
-        float p = 0.3275911f;
-
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-
-        float t = 1.0f / (1.0f + p * x);
-        float y = 1.0f - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-
-        return sign * y;
     }
 
     /// <summary>See <see cref="F5Kernels.ApplyRotary"/>/<see cref="F5Kernels.MultiHeadSelfAttention"/> (shared with F5-TTS's tensor-for-tensor-identical DiT).</summary>

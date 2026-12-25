@@ -100,94 +100,6 @@ public static class F5Kernels
         return y;
     }
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], CoreTensor> GpuWeightCacheQ8 = new();
-
-    /// <summary>GPU-dispatched equivalent of <see cref="LinearQ8_0"/> via an <see cref="IComputeBackend"/>
-    /// (--backend vulkan). No Q8_0 GPU dequant exists on <see cref="IComputeBackend"/> (only Q4_K/
-    /// Q5_K, see <see cref="IComputeBackend.SupportsGpuDequant"/>), so the weight is dequantized to
-    /// F32 on the CPU once (cached by the raw Q8_0 array's own identity) and uploaded as F32 --
-    /// same one-time cost model as <see cref="LinearGpu"/>'s direct F32 upload.</summary>
-    public static unsafe float[] LinearGpuQ8_0(IComputeBackend backend, float[] x, int t, int inDim, byte[] q8Weight, float[]? bias, int outDim)
-    {
-        if (!GpuWeightCacheQ8.TryGetValue(q8Weight, out var wGpu))
-        {
-            int count = outDim * inDim;
-            var f32 = new float[count];
-            Cpu.Dequantize.ToFloat32(q8Weight, f32, DType.Q8_0, count);
-            wGpu = backend.Upload(f32, TensorShape.D1(count), exact: true);
-            GpuWeightCacheQ8.Add(q8Weight, wGpu);
-        }
-
-        var xGpu = backend.Upload(x, TensorShape.D1(t * inDim));
-        var cGpu = backend.Allocate(TensorShape.D1(t * outDim));
-        var y = new float[t * outDim];
-        try
-        {
-            backend.Sgemm(cGpu, xGpu, wGpu, t, inDim, outDim);
-            backend.Synchronize();
-            backend.Download(cGpu, y);
-        }
-        finally
-        {
-            backend.Free(xGpu);
-            backend.Free(cGpu);
-        }
-
-        if (bias is not null)
-        {
-            fixed (float* yp = y, bp = bias)
-            {
-                for (int row = 0; row < t; row++)
-                {
-                    float* yRow = yp + row * outDim;
-                    for (int o = 0; o < outDim; o++) yRow[o] += bp[o];
-                }
-            }
-        }
-        return y;
-    }
-
-    /// <summary>Per-timestep Linear with Q8_0 weights: y[t,o] = bias[o] + MatVecQ8_0(weight, x[t]).</summary>
-    public static unsafe float[] LinearQ8_0(float[] x, int t, int inDim, byte[] q8Weight, float[]? bias, int outDim)
-    {
-        var y = new float[t * outDim];
-        fixed (float* xp = x, yp = y, bp = bias)
-        fixed (byte* wp = q8Weight)
-        {
-            float* xpLocal = xp;
-            float* ypLocal = yp;
-            byte* wpLocal = wp;
-            float* bpLocal = bp;
-
-            if (t == 1)
-            {
-                OpenTail.Stingray.Cpu.SimdKernels.MatVecQ8_0(ypLocal, wpLocal, xpLocal, outDim, inDim);
-                if (bpLocal != null)
-                {
-                    var ySpan = new Span<float>(ypLocal, outDim);
-                    var bSpan = new ReadOnlySpan<float>(bpLocal, outDim);
-                    System.Numerics.Tensors.TensorPrimitives.Add(ySpan, bSpan, ySpan);
-                }
-            }
-            else
-            {
-                Parallel.For(0, t, ti =>
-                {
-                    float* xRow = xpLocal + ti * inDim;
-                    float* yRow = ypLocal + ti * outDim;
-                    OpenTail.Stingray.Cpu.SimdKernels.MatVecQ8_0(yRow, wpLocal, xRow, outDim, inDim);
-                    if (bpLocal != null)
-                    {
-                        var ySpan = new Span<float>(yRow, outDim);
-                        var bSpan = new ReadOnlySpan<float>(bpLocal, outDim);
-                        System.Numerics.Tensors.TensorPrimitives.Add(ySpan, bSpan, ySpan);
-                    }
-                });
-            }
-        }
-        return y;
-    }
-
     /// <summary>Per-timestep affine LayerNorm over the last (channel) dim.</summary>
     public static float[] LayerNorm(float[] x, int t, int dim, float[] gamma, float[] beta, float eps = 1e-6f)
     {
@@ -292,26 +204,6 @@ public static class F5Kernels
 
     public static float SiLU(float x) => x / (1f + MathF.Exp(-x));
 
-    public static float Mish(float x) => x * MathF.Tanh(MathF.Log(1f + MathF.Exp(x)));
-
-    /// <summary>Exact (erf-based) GELU -- nn.GELU()'s default approximate='none'. Used by ConvNeXtV2Block.</summary>
-    public static float GeluExact(float x) => 0.5f * x * (1f + Erf(x / 1.4142135f));
-
-    /// <summary>tanh-approximated GELU -- nn.GELU(approximate='tanh'). Used by the DiT block's FeedForward.</summary>
-    public static float GeluTanh(float x) =>
-        0.5f * x * (1f + MathF.Tanh(0.7978845608f * (x + 0.044715f * x * x * x)));
-
-    // Abramowitz-Stegun erf approximation (max error ~1.5e-7), sufficient for float32 GELU.
-    private static float Erf(float x)
-    {
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float tt = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * tt + a4) * tt) + a3) * tt + a2) * tt + a1) * tt * MathF.Exp(-x * x);
-        return sign * y;
-    }
-
     /// <summary>Standard (non-grouped) "same"-padded Conv1d, sequence-major [T,inCh]-&gt;[T,outCh]. weight is [outCh,inCh,kernel].</summary>
     public static float[] Conv1dSamePad(float[] x, int t, int inCh, float[] weight, float[] bias, int outCh, int kernel)
     {
@@ -355,37 +247,6 @@ public static class F5Kernels
                     if ((uint)src < (uint)t) sum += weight[wBase + k] * x[src * dim + d];
                 }
                 y[ti * dim + d] = sum;
-            }
-        });
-        return y;
-    }
-
-    /// <summary>Grouped "same"-padded Conv1d, sequence-major [T,dim] in/out. weight is [dim, dim/groups, kernel].</summary>
-    public static float[] GroupedConv1dSamePad(float[] x, int t, int dim, float[] weight, float[] bias, int kernel, int groups)
-    {
-        int pad = kernel / 2;
-        int inPerGroup = dim / groups;
-        int outPerGroup = dim / groups; // groups divide both in/out channels equally here
-        var y = new float[t * dim];
-        Parallel.For(0, dim, oc =>
-        {
-            int group = oc / outPerGroup;
-            int inBase = group * inPerGroup;
-            int wBase = oc * inPerGroup * kernel;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float sum = bias[oc];
-                for (int ic = 0; ic < inPerGroup; ic++)
-                {
-                    int wcBase = wBase + ic * kernel;
-                    int srcCh = inBase + ic;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int src = ti - pad + k;
-                        if ((uint)src < (uint)t) sum += weight[wcBase + k] * x[src * dim + srcCh];
-                    }
-                }
-                y[ti * dim + oc] = sum;
             }
         });
         return y;

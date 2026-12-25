@@ -198,7 +198,7 @@ public static class MossTtsAudioCodecDecoder
             var ffnNormed = new float[n][];
             for (int i = 0; i < n; i++) ffnNormed[i] = MossTtsGlobalTransformer.LayerNorm(hidden[i], layer.Norm2Weight, layer.Norm2Bias);
             var fcAll = MossTtsGlobalTransformer.LinearBatched(ffnNormed, layer.Fc1Weight, bias: new float[stage.IntermediateDim], dModel, stage.IntermediateDim);
-            for (int i = 0; i < n; i++) GeluExactErfInPlace(fcAll[i]);
+            for (int i = 0; i < n; i++) Cpu.ErfGelu.InPlace(fcAll[i]); // not the tanh form of the global and local transformers
             var projAll = MossTtsGlobalTransformer.LinearBatched(fcAll, layer.Fc2Weight, bias: new float[dModel], stage.IntermediateDim, dModel);
             for (int i = 0; i < n; i++)
             {
@@ -213,28 +213,4 @@ public static class MossTtsAudioCodecDecoder
         return hidden;
     }
 
-    /// <summary>Exact-erf GELU: 0.5*x*(1+erf(x/sqrt(2))) -- NOT the tanh approximation used by the
-    /// global/local transformers' `gelu_new` (a real, deliberate difference between the two model
-    /// families ported this session, confirmed by the reference's own `GeluApproximation::ExactErf`
-    /// vs `::Tanh`).</summary>
-    private static void GeluExactErfInPlace(float[] x)
-    {
-        const float invSqrt2 = 0.70710678118654752f;
-        for (int i = 0; i < x.Length; i++)
-        {
-            float v = x[i];
-            x[i] = 0.5f * v * (1f + Erf(v * invSqrt2));
-        }
-    }
-
-    /// <summary>Abramowitz-Stegun 7.1.26 rational erf approximation (max error ~1.5e-7).</summary>
-    private static float Erf(float x)
-    {
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        float t = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
-    }
 }

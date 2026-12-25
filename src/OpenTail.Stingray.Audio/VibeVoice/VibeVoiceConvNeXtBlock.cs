@@ -55,7 +55,7 @@ public static class VibeVoiceConvNeXtBlock
         {
             var row = h.AsSpan(t * ffnDim, ffnDim);
             if (w.FfnLinear1Bias is { } b1) System.Numerics.Tensors.TensorPrimitives.Add(row, b1, row);
-            for (int c = 0; c < ffnDim; c++) row[c] = GeluErf(row[c]);
+            Cpu.ErfGelu.InPlace(row);
         });
 
         var y = new float[frames * channels];
@@ -345,17 +345,6 @@ public static class VibeVoiceConvNeXtBlock
         return output;
     }
 
-    private static float GeluErf(float x) => 0.5f * x * (1f + Erf(x * 0.70710678f));
-
-    private static float Erf(float x)
-    {
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float t = 1f / (1f + p * x);
-        float y = 1f - ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
-    }
 }
 
 /// <summary>Weights for one <see cref="VibeVoiceConvNeXtBlock"/>. Depthwise mixer weight is

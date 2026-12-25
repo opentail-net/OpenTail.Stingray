@@ -39,6 +39,9 @@ public record AudioGenerationRequest
     /// <summary>RNG seed for engines that sample (see <see cref="TtsEngines.HonorsSeed"/>). Null keeps each engine's own default
     /// (some are fixed-seed, others random). Engines without a sampling step ignore it.</summary>
     public int? Seed { get; init; }
+
+    /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS). Null keeps the engine's default; other engines ignore it.</summary>
+    public int? Steps { get; init; }
 }
 
 /// <summary>

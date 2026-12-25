@@ -7,27 +7,23 @@ namespace OpenTail.Stingray.Audio.F5TTS;
 /// (real frames in its prefix, zero-padded to `numFrames` -- fixed for the whole trajectory, per
 /// `step_cond` in the reference: conditioning is NOT recomputed every step).
 ///
-/// SIMPLIFICATION vs. the reference (documented, not silently dropped): the reference defaults to
-/// "Empirically Pruned Step Sampling" (EPSS, `use_epss=True`), a precomputed non-uniform NFE-
-/// dependent step schedule loaded from a lookup table. This port uses the older, simpler
-/// `torch.linspace(0, 1, steps+1)` + optional `sway_sampling_coef` schedule instead (still a real,
-/// correct flow-matching schedule the reference explicitly supports as its non-EPSS path, just
-/// not the newer pruned-step optimization) -- reproducing EPSS's exact lookup table was judged
-/// out of scope for this iteration; revisit if audio quality at low step counts is insufficient.
+/// The steps are the reference's: "Empirically Pruned Step Sampling" (`use_epss=True`) for 5, 6, 7, 10, 12 and 16 steps, evenly spaced times for any other number,
+/// both bent by the sway coefficient of -1; the guidance is the 2.0 of its command line for every step (`utils_infer.py`).
 /// </summary>
 public static class F5FlowMatchingOde
 {
+    public const int DefaultSteps = 16;
+
     public static float[] Solve(
         F5TtsWeights w,
         float[] condMel,
         ReadOnlySpan<int> text,
         int numFrames,
-        int steps = 16,
-        float cfgStrength = 1.0f,
+        int steps = DefaultSteps,
+        float cfgStrength = 2.0f,
         float swaySamplingCoef = -1.0f,
-        float cfgDecayCutoff = 0.55f,
         int seed = 42,
-        Core.IComputeBackend? backend = null)
+        F5GpuModel? gpu = null)
     {
         int melDim = F5TtsWeights.MelDim;
         var rng = new Random(seed);
@@ -46,60 +42,50 @@ public static class F5FlowMatchingOde
 
         // Caching: textEmbed and rotaryCos/Sin are invariant across all ODE steps
         var (rotaryCos, rotarySin) = F5RotaryEmbedding.Precompute(w.RotaryInvFreq, numFrames);
-        float[] textEmbedCond = null!, textEmbedUncond = null!;
-        if (cfgStrength < 1e-5f)
-        {
-            textEmbedCond = F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: false, backend);
-        }
-        else if (backend is not null)
-        {
-            // Same reasoning as Chatterbox/CosyVoice3: IComputeBackend isn't verified thread-safe
-            // for concurrent dispatch from two threads onto one instance -- serialize instead of
-            // Parallel.Invoke when GPU-backed.
-            textEmbedCond = F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: false, backend);
-            textEmbedUncond = F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: true, backend);
-        }
-        else
-        {
-            Parallel.Invoke(
-                () => textEmbedCond = F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: false),
-                () => textEmbedUncond = F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: true)
-            );
-        }
+        bool guided = cfgStrength >= 1e-5f;
+        var textEmbedCond = F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: false);
+        float[] textEmbedUncond = guided ? F5TextEmbedding.Forward(w, tokenArray, numFrames, dropText: true) : [];
 
+        using var room = gpu?.Room(numFrames, rotaryCos, rotarySin);
+        float[] times = Times(steps);
         for (int step = 0; step < steps; step++)
         {
-            float t0 = (float)step / steps;
-            float t1 = (float)(step + 1) / steps;
-            float t = Sway(t0, swaySamplingCoef);
-            float dt = Sway(t1, swaySamplingCoef) - t;
+            float t = Sway(times[step], swaySamplingCoef);
+            float dt = Sway(times[step + 1], swaySamplingCoef) - t;
 
-            // Dynamic CFG Decay: guidance is applied during formative early trajectory (t < cfgDecayCutoff)
-            // and decays smoothly to pure conditional velocity for the final refinement passes.
-            float currentCfg = 0f;
-            if (cfgStrength >= 1e-5f && t < cfgDecayCutoff)
+            float[] v, unguided = [];
+            if (room is not null)
             {
-                currentCfg = cfgStrength * (1.0f - (t / cfgDecayCutoff) * 0.5f);
+                v = gpu!.Velocity(room, x, condMel, textEmbedCond, t, numFrames);
+                if (guided) unguided = gpu.Velocity(room, x, nullCond, textEmbedUncond, t, numFrames);
             }
-
-            float[] v;
-            if (currentCfg < 1e-5f)
-            {
-                v = F5DiTModel.ForwardVelocity(w, x, condMel, textEmbedCond, t, numFrames, rotaryCos, rotarySin, backend);
-            }
+            else if (guided)
+                (v, unguided) = F5DiTModel.ForwardVelocityBatch2(w, x, condMel, nullCond, textEmbedCond, textEmbedUncond, t, numFrames, rotaryCos, rotarySin);
             else
-            {
-                var (vCond, vUncond) = F5DiTModel.ForwardVelocityBatch2(
-                    w, x, condMel, nullCond, textEmbedCond, textEmbedUncond, t, numFrames, rotaryCos, rotarySin, backend);
-                v = new float[vCond.Length];
-                System.Numerics.Tensors.TensorPrimitives.Subtract(vCond, vUncond, v);
-                System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(v, currentCfg, vCond, v);
-            }
+                v = F5DiTModel.ForwardVelocity(w, x, condMel, textEmbedCond, t, numFrames, rotaryCos, rotarySin);
 
+            if (guided)
+                for (int i = 0; i < v.Length; i++) v[i] += (v[i] - unguided[i]) * cfgStrength;
             System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(v, dt, x, x);
         }
 
         return x;
+    }
+
+    /// <summary>The times between the steps, `steps` + 1 of them from 0 to 1 (`get_epss_timesteps`).</summary>
+    internal static float[] Times(int steps)
+    {
+        int[]? of32 = steps switch
+        {
+            5 => [0, 2, 4, 8, 16, 32],
+            6 => [0, 2, 4, 6, 8, 16, 32],
+            7 => [0, 2, 4, 6, 8, 16, 24, 32],
+            10 => [0, 2, 4, 6, 8, 12, 16, 20, 24, 28, 32],
+            12 => [0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32],
+            16 => [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32],
+            _ => null,
+        };
+        return of32 is not null ? [.. of32.Select(n => n / 32f)] : [.. Enumerable.Range(0, steps + 1).Select(n => (float)n / steps)];
     }
 
     private static float Sway(float t, float coef)

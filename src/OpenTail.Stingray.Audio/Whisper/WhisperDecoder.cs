@@ -430,7 +430,7 @@ public sealed class WhisperDecoder
         int hiddenDim = dModel * 4;
         Span<float> hidden = hiddenDim <= 8192 ? stackalloc float[hiddenDim] : new float[hiddenDim];
         LinearReal(input, 1, lw.Mlp0Weight, lw.Mlp0Bias, hiddenDim, hidden);
-        for (int i = 0; i < hidden.Length; i++) hidden[i] = Gelu(hidden[i]);
+        SimdKernels.GeluInPlace(hidden);
         LinearReal(hidden, 1, lw.Mlp2Weight, lw.Mlp2Bias, dModel, output);
     }
 
@@ -439,7 +439,7 @@ public sealed class WhisperDecoder
         int hiddenDim = _dModel * 4;
         float[] hidden = new float[seqLen * hiddenDim];
         LinearReal(input, seqLen, lw.Mlp0Weight, lw.Mlp0Bias, hiddenDim, hidden);
-        Parallel.For(0, hidden.Length, i => hidden[i] = Gelu(hidden[i]));
+        SimdKernels.GeluInPlace(hidden);
         LinearReal(hidden, seqLen, lw.Mlp2Weight, lw.Mlp2Bias, _dModel, output);
     }
 

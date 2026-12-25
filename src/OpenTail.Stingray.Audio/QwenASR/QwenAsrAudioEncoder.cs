@@ -258,7 +258,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         int qwenDim = Config.QwenHiddenDim;
         var projected = new float[t * qwenDim];
         w.Proj1.Forward(x, normed, t);
-        GeluInPlace(normed);
+        Cpu.ErfGelu.InPlace(normed);
         w.Proj2.Forward(normed, projected, t);
         long tAdapterMs = swEnc.ElapsedMilliseconds;
         if (Environment.GetEnvironmentVariable("STINGRAY_FORCEDALIGNER_PERF") == "1" || Environment.GetEnvironmentVariable("STINGRAY_FORCEDALIGNER_TRACE") == "1")
@@ -291,7 +291,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         Lap(ref tLn);
         l.FfnUp.Forward(normed, ffnUp, t);
         Lap(ref tFfnUp);
-        GeluInPlace(ffnUp);
+        Cpu.ErfGelu.InPlace(ffnUp);
         Lap(ref tGelu);
         l.FfnDown.Forward(ffnUp, attnOut, t);
         Lap(ref tFfnDown);
@@ -329,7 +329,6 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         wout = woutLocal;
 
         var output = new float[houtLocal * woutLocal * cout];
-        const float invSqrt2 = 0.70710678118654752f;
 
         fixed (float* pMel = chunkMel, pW = weightCL, pBias = bias, pOut = output)
         {
@@ -373,7 +372,7 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
                             s0 * wRow[0] + s1 * wRow[1] + s2 * wRow[2] +
                             s3 * wRow[3] + s4 * wRow[4] + s5 * wRow[5] +
                             s6 * wRow[6] + s7 * wRow[7] + s8 * wRow[8];
-                        oRow[co] = 0.5f * sum * (1f + Erf(sum * invSqrt2));
+                        oRow[co] = Cpu.ErfGelu.Apply(sum);
                     }
                 }
             }
@@ -403,7 +402,6 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
         int mTotal = houtLocal * woutLocal;
         int kDim = 9 * cin;
         var output = new float[mTotal * cout];
-        const float invSqrt2 = 0.70710678118654752f;
 
         fixed (float* pIn = inputCL, pW = weightCL, pBias = bias, pOut = output)
         {
@@ -477,15 +475,15 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
                             float v12 = r12 + pBiasLocal[co + 2];
                             float v13 = r13 + pBiasLocal[co + 3];
 
-                            o0[co]     = 0.5f * v00 * (1f + Erf(v00 * invSqrt2));
-                            o0[co + 1] = 0.5f * v01 * (1f + Erf(v01 * invSqrt2));
-                            o0[co + 2] = 0.5f * v02 * (1f + Erf(v02 * invSqrt2));
-                            o0[co + 3] = 0.5f * v03 * (1f + Erf(v03 * invSqrt2));
+                            o0[co]     = Cpu.ErfGelu.Apply(v00);
+                            o0[co + 1] = Cpu.ErfGelu.Apply(v01);
+                            o0[co + 2] = Cpu.ErfGelu.Apply(v02);
+                            o0[co + 3] = Cpu.ErfGelu.Apply(v03);
 
-                            o1[co]     = 0.5f * v10 * (1f + Erf(v10 * invSqrt2));
-                            o1[co + 1] = 0.5f * v11 * (1f + Erf(v11 * invSqrt2));
-                            o1[co + 2] = 0.5f * v12 * (1f + Erf(v12 * invSqrt2));
-                            o1[co + 3] = 0.5f * v13 * (1f + Erf(v13 * invSqrt2));
+                            o1[co]     = Cpu.ErfGelu.Apply(v10);
+                            o1[co + 1] = Cpu.ErfGelu.Apply(v11);
+                            o1[co + 2] = Cpu.ErfGelu.Apply(v12);
+                            o1[co + 3] = Cpu.ErfGelu.Apply(v13);
                         }
                     }
 
@@ -509,10 +507,10 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
                             float v02 = r02 + pBiasLocal[co + 2];
                             float v03 = r03 + pBiasLocal[co + 3];
 
-                            o0[co]     = 0.5f * v00 * (1f + Erf(v00 * invSqrt2));
-                            o0[co + 1] = 0.5f * v01 * (1f + Erf(v01 * invSqrt2));
-                            o0[co + 2] = 0.5f * v02 * (1f + Erf(v02 * invSqrt2));
-                            o0[co + 3] = 0.5f * v03 * (1f + Erf(v03 * invSqrt2));
+                            o0[co]     = Cpu.ErfGelu.Apply(v00);
+                            o0[co + 1] = Cpu.ErfGelu.Apply(v01);
+                            o0[co + 2] = Cpu.ErfGelu.Apply(v02);
+                            o0[co + 3] = Cpu.ErfGelu.Apply(v03);
                         }
                     }
                 }
@@ -525,156 +523,6 @@ public sealed unsafe class QwenAsrAudioEncoder : IDisposable
                     ProcessRow(ho);
         }
         return output;
-    }
-
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
-    private static Vector256<float> VectorExp(Vector256<float> x)
-    {
-        // Vector exp(x) for x <= 0 (where x = -ax*ax). Clamped to -88f for float underflow safety.
-        var vx = Avx.Max(x, Vector256.Create(-88.0f));
-        var log2e = Vector256.Create(1.4426950408889634f);
-        var ln2 = Vector256.Create(0.6931471805599453f);
-        var half = Vector256.Create(0.5f);
-
-        // k = round(x * log2(e))
-        var z = Avx.Multiply(vx, log2e);
-        var k = Avx.Floor(Avx.Add(z, half));
-        var f = Fma.MultiplyAdd(k, Avx.Subtract(Vector256<float>.Zero, ln2), vx); // f = vx - k * ln2
-
-        // Polynomial P(f) = 1 + f * (c1 + f * (c2 + f * (c3 + f * c4)))
-        var c4 = Vector256.Create(0.009618129f);
-        var c3 = Vector256.Create(0.055504108f);
-        var c2 = Vector256.Create(0.240226507f);
-        var c1 = Vector256.Create(0.693147180f);
-        var one = Vector256.Create(1.0f);
-
-        var p = Fma.MultiplyAdd(c4, f, c3);
-        p = Fma.MultiplyAdd(p, f, c2);
-        p = Fma.MultiplyAdd(p, f, c1);
-        p = Fma.MultiplyAdd(p, f, one);
-
-        // 2^k
-        var ki = Avx2.ConvertToVector256Int32(k);
-        var expScale = Avx2.ShiftLeftLogical(Avx2.Add(ki, Vector256.Create(127)), 23).AsSingle();
-
-        return Avx.Multiply(p, expScale);
-    }
-
-    /// <summary>
-    /// Real exact-erf GELU, corrected 2026-09-07 (see docs/audio-review-progress.md's audio-
-    /// encoder bisection entries): the reference's `GeluModule` default is
-    /// `GeluApproximation::ExactErf` (`0.5*x*(1+erf(x/sqrt(2)))`), used for every GELU in this
-    /// encoder (conv stem, FFN, projector) -- accelerated via AVX2/FMA vectorization.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void GeluInPlace(float[] x)
-    {
-        if (x.Length == 0) return;
-        int n = x.Length;
-        const float invSqrt2 = 0.70710678118654752f;
-
-        fixed (float* px = x)
-        {
-            nint xAddr = (nint)px;
-            if (Fma.IsSupported && Avx2.IsSupported)
-            {
-                void ProcessChunk(int start, int end)
-                {
-                    float* p = (float*)xAddr + start;
-                    int count = end - start;
-                    int d = 0;
-
-                    var vInvSqrt2 = Vector256.Create(invSqrt2);
-                    var vP = Vector256.Create(0.3275911f);
-                    var vA1 = Vector256.Create(0.254829592f);
-                    var vA2 = Vector256.Create(-0.284496736f);
-                    var vA3 = Vector256.Create(1.421413741f);
-                    var vA4 = Vector256.Create(-1.453152027f);
-                    var vA5 = Vector256.Create(1.061405429f);
-                    var vHalf = Vector256.Create(0.5f);
-                    var vOne = Vector256.Create(1.0f);
-                    var vZero = Vector256<float>.Zero;
-                    var vSignMask = Vector256.Create(-0.0f); // 0x80000000
-
-                    for (; d + 8 <= count; d += 8)
-                    {
-                        var vX = Avx.LoadVector256(p + d);
-                        var vScaled = Avx.Multiply(vX, vInvSqrt2);
-
-                        // sign and abs
-                        var vAx = Avx.AndNot(vSignMask, vScaled);
-                        var isNeg = Avx.Compare(vScaled, vZero, FloatComparisonMode.OrderedLessThanSignaling);
-                        var vSign = Avx.BlendVariable(vOne, Vector256.Create(-1.0f), isNeg);
-
-                        // t = 1 / (1 + p * ax)
-                        var vDenom = Fma.MultiplyAdd(vP, vAx, vOne);
-                        var vT = Avx.Divide(vOne, vDenom);
-
-                        // poly = (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t
-                        var poly = Fma.MultiplyAdd(vA5, vT, vA4);
-                        poly = Fma.MultiplyAdd(poly, vT, vA3);
-                        poly = Fma.MultiplyAdd(poly, vT, vA2);
-                        poly = Fma.MultiplyAdd(poly, vT, vA1);
-                        poly = Avx.Multiply(poly, vT);
-
-                        // exp(-ax * ax)
-                        var vNegAx2 = Avx.Subtract(vZero, Avx.Multiply(vAx, vAx));
-                        var vExp = VectorExp(vNegAx2);
-
-                        // y = 1 - poly * exp
-                        var vY = Avx.Subtract(vOne, Avx.Multiply(poly, vExp));
-                        var vErf = Avx.Multiply(vSign, vY);
-
-                        // gelu = 0.5 * x * (1 + erf)
-                        var vGelu = Avx.Multiply(Avx.Multiply(vHalf, vX), Avx.Add(vOne, vErf));
-                        Avx.Store(p + d, vGelu);
-                    }
-
-                    for (; d < count; d++)
-                    {
-                        float v = p[d];
-                        p[d] = 0.5f * v * (1f + Erf(v * invSqrt2));
-                    }
-                }
-
-                if (n >= 4096)
-                {
-                    int chunkSize = 2048;
-                    int numChunks = (n + chunkSize - 1) / chunkSize;
-                    Parallel.For(0, numChunks, c =>
-                    {
-                        int start = c * chunkSize;
-                        int end = Math.Min(n, start + chunkSize);
-                        ProcessChunk(start, end);
-                    });
-                }
-                else
-                {
-                    ProcessChunk(0, n);
-                }
-                return;
-            }
-
-            // Fallback for non-AVX2
-            for (int i = 0; i < n; i++)
-            {
-                float v = px[i];
-                px[i] = 0.5f * v * (1f + Erf(v * invSqrt2));
-            }
-        }
-    }
-
-    /// <summary>Abramowitz &amp; Stegun 7.1.26 erf approximation (max absolute error ~1.5e-7,
-    /// well within float32 precision) -- .NET's Math/MathF has no built-in erf.</summary>
-    private static float Erf(float x)
-    {
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float sign = x < 0f ? -1f : 1f;
-        float ax = MathF.Abs(x);
-        float t = 1f / (1f + p * ax);
-        float y = 1f - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * MathF.Exp(-ax * ax);
-        return sign * y;
     }
 
     /// <summary>

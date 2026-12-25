@@ -20,7 +20,8 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 | **Chatterbox-Turbo** | More expressive | About 2x |
 | **Parler-TTS** | Describe the voice in words | About 7x |
 | **Fish Speech S2 Pro** | Highest quality here | About 11x |
-| **F5-TTS, XTTS-v2** | **Clone a voice** from a short sample | See [RUNNING.md](../RUNNING.md) |
+| **F5-TTS** | **Clone a voice** from a short sample | About 4.5x, or 2x with `--nfe 7` |
+| **XTTS-v2** | **Clone a voice** from a short sample | See [RUNNING.md](../RUNNING.md) |
 
 "About 2x" means generating 1 second of audio takes about 2 seconds. A GPU (`-g`/`--backend`)
 changes this; measured rows are in [RUNNING.md](../RUNNING.md).

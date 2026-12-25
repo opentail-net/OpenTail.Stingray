@@ -155,14 +155,7 @@ public static class DenseKernels
     }
 
     /// <summary>In-place SiLU/Swish: x *= sigmoid(x).</summary>
-    public static void SiluInPlace(Span<float> x)
-    {
-        for (int i = 0; i < x.Length; i++)
-        {
-            float v = x[i];
-            x[i] = v / (1f + MathF.Exp(-v));
-        }
-    }
+    public static void SiluInPlace(Span<float> x) => SimdKernels.SiluInPlace(x);
 
     /// <summary>In-place softmax on Span, float-accumulated. Explicit max-subtraction, not
     /// <c>TensorPrimitives.SoftMax(x, x)</c> -- confirmed root cause (2026-09-05) of Chatterbox's

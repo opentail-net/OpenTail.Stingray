@@ -260,8 +260,8 @@ public static class T5Encoder
             }
         }
 
-        for (int i = 0; i < gate.Length; i++)
-            gate[i] = GeluNew(gate[i]) * up[i];
+        SimdKernels.GeluInPlace(gate); // "gelu_new", the tanh form (dense_act_fn)
+        TensorPrimitives.Multiply(gate, up, gate);
 
         var output = new float[t * dim];
         fixed (float* gp = gate, op = output)
@@ -271,10 +271,6 @@ public static class T5Encoder
         }
         return output;
     }
-
-    /// <summary>Real "gelu_new" (tanh approximation), matching Parler's real `dense_act_fn=gelu_new` config.</summary>
-    private static float GeluNew(float x) =>
-        0.5f * x * (1f + MathF.Tanh(0.7978845608f * (x + 0.044715f * x * x * x)));
 
     /// <summary>Real T5 relative position bucketing + bias lookup, computed once for the whole sequence and shared across all layers. Bidirectional (encoder, not decoder) -- confirmed from the real `compute_bias`/`_relative_position_bucket` source.</summary>
     private static float[][,] ComputeRelativePositionBias(T5EncoderWeights w, int t)

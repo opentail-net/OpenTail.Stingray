@@ -205,7 +205,7 @@ public static class XttsConditioningEncoder
             int rowBase = ti * 2 * inner;
             int outBase = ti * inner;
             for (int d = 0; d < inner; d++)
-                gated[outBase + d] = h[rowBase + d] * VitsDurationFlowKernels.Gelu(h[rowBase + inner + d]);
+                gated[outBase + d] = h[rowBase + d] * Cpu.ErfGelu.Apply(h[rowBase + inner + d]);
         }
         return LinearTokenMajor(gated, numTokens, inner, lw.Ffn2Weight, lw.Ffn2Bias, dim);
     }

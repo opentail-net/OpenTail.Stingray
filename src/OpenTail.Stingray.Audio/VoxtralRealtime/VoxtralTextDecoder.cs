@@ -82,7 +82,7 @@ public static class VoxtralTextDecoder
         int hidden = VoxtralTextDecoderWeights.HiddenSize;
         int adaDim = VoxtralTextDecoderWeights.AdaHiddenDim;
         var ada = LinearNoBias(tCond, layer.Ada1Weight, hidden, adaDim);
-        for (int i = 0; i < ada.Length; i++) ada[i] = GeluErf(ada[i]);
+        Cpu.ErfGelu.InPlace(ada);
         var gate = LinearNoBias(ada, layer.Ada2Weight, adaDim, hidden);
         for (int i = 0; i < gate.Length; i++) gate[i] += 1f;
         return gate;
@@ -226,17 +226,6 @@ public static class VoxtralTextDecoder
 
     private static float Silu(float x) => x / (1f + MathF.Exp(-x));
 
-    private static float GeluErf(float x) => 0.5f * x * (1f + Erf(x * 0.70710678f));
-
-    private static float Erf(float x)
-    {
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float t = 1f / (1f + p * x);
-        float y = 1f - ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * MathF.Exp(-x * x);
-        return sign * y;
-    }
 
     private static unsafe float[] LinearNoBias(float[] input, byte[] weightQ8_0, int inDim, int outDim)
     {

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
@@ -30,48 +31,33 @@ public static class Q8_0WeightQuantizer
         return bytesPerRow * rows;
     }
 
-    /// <summary>Quantizes a flat row-major [rows, cols] float32 matrix into real Q8_0 blocks, one row after another.</summary>
-    public static unsafe byte[] Quantize(float[] source, int rows, int cols)
+    /// <summary>Quantizes a flat row-major [rows, cols] float32 matrix into real Q8_0 blocks.</summary>
+    public static byte[] Quantize(float[] source, int rows, int cols)
     {
         if (cols % 32 != 0) throw new ArgumentException($"Q8_0 requires cols % 32 == 0, got {cols}.");
         int numBlocksPerRow = cols / 32;
         var dst = new byte[ByteSize(rows, cols)];
 
-        fixed (float* src = source)
-        fixed (byte* dstPtr = dst)
+        // Rows do not depend on each other: the bytes are the same for any number of threads.
+        const int Rows = 16;
+        Parallel.For(0, (rows + Rows - 1) / Rows, part =>
         {
-            for (int r = 0; r < rows; r++)
-            {
-                float* rowSrc = src + (long)r * cols;
-                byte* rowDst = dstPtr + (long)r * numBlocksPerRow * 34;
-
-                for (int b = 0; b < numBlocksPerRow; b++)
-                {
-                    float* x = rowSrc + b * 32;
-                    byte* block = rowDst + b * 34;
-
-                    float amax = 0f;
-                    for (int i = 0; i < 32; i++)
-                    {
-                        float a = MathF.Abs(x[i]);
-                        if (a > amax) amax = a;
-                    }
-
-                    float d = amax / 127f;
-                    float id = d != 0f ? 1f / d : 0f;
-
-                    var half = (Half)d;
-                    ushort halfBits = BitConverter.HalfToUInt16Bits(half);
-                    block[0] = (byte)(halfBits & 0xFF);
-                    block[1] = (byte)(halfBits >> 8);
-
-                    sbyte* qs = (sbyte*)(block + 2);
-                    for (int i = 0; i < 32; i++)
-                        qs[i] = (sbyte)Math.Clamp(MathF.Round(x[i] * id), -127f, 127f);
-                }
-            }
-        }
+            for (int r = part * Rows; r < Math.Min(rows, (part + 1) * Rows); r++)
+                QuantizeRow(source.AsSpan((int)((long)r * cols), cols), dst.AsSpan((int)(r * numBlocksPerRow * 34L), numBlocksPerRow * 34));
+        });
         return dst;
+    }
+
+    private static void QuantizeRow(ReadOnlySpan<float> row, Span<byte> blocks)
+    {
+        for (; row.Length > 0; row = row[32..], blocks = blocks[34..])
+        {
+            float amax = 0f;
+            for (int i = 0; i < 32; i++) amax = MathF.Max(amax, MathF.Abs(row[i]));
+            float d = amax / 127f, id = d != 0f ? 1f / d : 0f;
+            BinaryPrimitives.WriteHalfLittleEndian(blocks, (Half)d);
+            for (int i = 0; i < 32; i++) blocks[2 + i] = (byte)(sbyte)Math.Clamp(MathF.Round(row[i] * id), -127f, 127f);
+        }
     }
 
     /// <summary>Quantizes a plain float32 matrix to Q8_0 and wraps it as an <see cref="IQuantWeightRef"/>, for callers that want the shared interface instead of a raw <c>byte[]</c>.</summary>

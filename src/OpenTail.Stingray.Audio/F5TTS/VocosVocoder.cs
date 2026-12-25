@@ -36,7 +36,7 @@ public static class VocosVocoder
 
         int inter = VocosWeights.IntermediateDim;
         h = F5Kernels.Linear(h, t, dim, bw.PwConv1Weight, bw.PwConv1Bias, inter);
-        for (int i = 0; i < h.Length; i++) h[i] = F5Kernels.GeluExact(h[i]);
+        Cpu.ErfGelu.InPlace(h);
         h = F5Kernels.Linear(h, t, inter, bw.PwConv2Weight, bw.PwConv2Bias, dim);
 
         var output = new float[x.Length];

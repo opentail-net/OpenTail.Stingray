@@ -67,13 +67,8 @@ public static class CosyVoiceCfmDecoder
     {
         var raw = CfmUNetKernels.SinusoidalPosEmb(t, CosyVoiceCfmDecoderWeights.InChannels);
         var h = Linear(raw, w.TimeMlpLinear1Weight, w.TimeMlpLinear1Bias, CosyVoiceCfmDecoderWeights.InChannels, CosyVoiceCfmDecoderWeights.Channels * 4);
-        SiluInPlace(h);
+        DenseKernels.SiluInPlace(h);
         return Linear(h, w.TimeMlpLinear2Weight, w.TimeMlpLinear2Bias, CosyVoiceCfmDecoderWeights.Channels * 4, CosyVoiceCfmDecoderWeights.Channels * 4);
-    }
-
-    private static void SiluInPlace(float[] x)
-    {
-        for (int i = 0; i < x.Length; i++) x[i] = x[i] / (1f + MathF.Exp(-x[i]));
     }
 
     private static unsafe float[] Linear(float[] input, float[] weight, float[] bias, int inDim, int outDim)

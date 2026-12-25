@@ -64,57 +64,22 @@ internal static unsafe class DiffusionOps
     }
 
     /// <summary><see cref="GeluExact"/> for every number, eight at a time and on all processors.</summary>
-    public static unsafe void GeluExactInPlace(Span<float> x)
+    public static void GeluExactInPlace(Span<float> x) => InParts(x, static part => ErfGelu.InPlace(part));
+
+    /// <summary><see cref="Gelu"/> for every number, eight at a time and on all processors.</summary>
+    public static void GeluInPlace(Span<float> x) => InParts(x, static part => SimdKernels.GeluInPlace(part));
+
+    private delegate void OnPart(Span<float> part);
+
+    /// <summary>Parts of a fixed size, so that the numbers do not depend on the processors; on <see cref="DiffusionParallel"/>, which leaves room for a chat.</summary>
+    private static unsafe void InParts(Span<float> x, OnPart body)
     {
         const int part = 8192;
         int length = x.Length;
         fixed (float* start = x)
         {
             float* numbers = start;
-            DiffusionParallel.For(0, (length + part - 1) / part, p =>
-            {
-                int i = p * part, end = Math.Min(i + part, length);
-                for (; i <= end - 8; i += 8)
-                {
-                    var v = Vector256.Load(numbers + i);
-                    var z = Vector256.Abs(v) * 0.7071067811865476f;
-                    var t = Vector256<float>.One / (Vector256<float>.One + 0.3275911f * z);
-                    var poly = ((((1.061405429f * t + Vector256.Create(-1.453152027f)) * t + Vector256.Create(1.421413741f)) * t + Vector256.Create(-0.284496736f)) * t + Vector256.Create(0.254829592f)) * t;
-                    var erf = Vector256.CopySign(Vector256<float>.One - poly * Vector256.Exp(-z * z), v);
-                    (0.5f * v * (Vector256<float>.One + erf)).Store(numbers + i);
-                }
-                for (; i < end; i++) numbers[i] = GeluExact(numbers[i]);
-            });
-        }
-    }
-
-    public static void GeluInPlace(Span<float> x)
-    {
-        if (x.Length >= 4096)
-        {
-            unsafe
-            {
-                fixed (float* ptr = x)
-                {
-                    nint rawPtr = (nint)ptr;
-                    int len = x.Length;
-                    int chunkSize = Math.Max(2048, len / Environment.ProcessorCount);
-                    int numChunks = (len + chunkSize - 1) / chunkSize;
-                    DiffusionParallel.For(0, numChunks, c =>
-                    {
-                        float* p = (float*)rawPtr;
-                        int start = c * chunkSize;
-                        int end = Math.Min(start + chunkSize, len);
-                        for (int i = start; i < end; i++)
-                            p[i] = Gelu(p[i]);
-                    });
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < x.Length; i++)
-                x[i] = Gelu(x[i]);
+            DiffusionParallel.For(0, (length + part - 1) / part, p => body(new Span<float>(numbers + (long)p * part, Math.Min(part, length - p * part))));
         }
     }
 

@@ -34,7 +34,7 @@ public static class TtsEngines
     public static string? Canonical(string name) => Aliases.TryGetValue(name.Trim(), out var c) ? c : null;
 
     /// <summary>Whether <c>--seed</c> changes this engine's output (the engine has a sampling step wired to <c>AudioGenerationRequest.Seed</c>).</summary>
-    public static bool HonorsSeed(string canonical) => canonical is "fishspeech" or "parler" or "qwentts" or "xtts" or "mms" or "cosyvoice" or "omnivoice" or "bark" or "dia" or "kyutai" or "piper" or "melo" or "chatterbox" or "orpheus";
+    public static bool HonorsSeed(string canonical) => canonical is "fishspeech" or "parler" or "qwentts" or "xtts" or "mms" or "cosyvoice" or "omnivoice" or "bark" or "dia" or "kyutai" or "piper" or "melo" or "chatterbox" or "orpheus" or "f5tts";
 
     /// <summary>Every canonical name (without the "(default)" annotation), for tests and tooling.</summary>
     public static IReadOnlyList<string> CanonicalNames { get; } = Aliases.Values.Distinct().ToList();

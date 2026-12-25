@@ -171,7 +171,8 @@ public static class FishSpeechCodec
 
                 float* h = stackalloc float[hidden];
                 for (int o = 0; o < hidden; o++)
-                    h[o] = Gelu(b1Local[o] + SimdKernels.DotF32(row, pw1Local + o * channels, channels));
+                    h[o] = b1Local[o] + SimdKernels.DotF32(row, pw1Local + o * channels, channels);
+                ErfGelu.InPlace(new Span<float>(h, hidden));
 
                 for (int c = 0; c < channels; c++)
                 {
@@ -181,18 +182,6 @@ public static class FishSpeechCodec
             });
         }
         return output;
-    }
-
-    private static float Gelu(float x) => 0.5f * x * (1f + Erf(x / 1.4142135f));
-
-    private static float Erf(float x)
-    {
-        float sign = MathF.Sign(x);
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float tt = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * tt + a4) * tt) + a3) * tt + a2) * tt + a1) * tt * MathF.Exp(-x * x);
-        return sign * y;
     }
 
     private static float[] ResidualUnit(float[] x, int channels, int t, FishSpeechCodecResidualUnitWeights w, int dilation)

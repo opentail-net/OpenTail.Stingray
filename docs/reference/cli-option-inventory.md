@@ -544,12 +544,12 @@ hoc at each read site rather than in one place.
 | `--backend <BACKEND>` | stable | Compute backend: auto (default), vulkan, or cpu. |
 | `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
-| `--nfe <NFE>` | stable | Number of Function Evaluations / ODE solver steps for Flow-Matching DiT (default: 32). |
+| `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. |
 | `--output <PATH>` | stable | Output destination path (.wav). Default: speech.wav. |
 | `--prompt <TEXT>` | stable | Input text to synthesize into speech audio. |
 | `--ref-audio <PATH>` | stable | Reference audio path (.wav) for Zero-Shot Voice Cloning (F5-TTS). |
 | `--ref-text <TEXT>` | stable | Reference audio transcript text for Zero-Shot Voice Cloning (F5-TTS). |
-| `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
+| `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |
 | `--tokenizer <PATH>` |  | Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors). |
 | `--vocab <PATH>` | stable | Custom vocabulary / token file path (F5-TTS vocab.txt). |

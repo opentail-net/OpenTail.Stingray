@@ -67,11 +67,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? TokenizerPath { get; init; }
 
         [CommandOption("--nfe <NFE>")]
-        [Description("Number of Function Evaluations / ODE solver steps for Flow-Matching DiT (default: 32).")]
-        public int Nfe { get; init; } = 32;
+        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16.")]
+        public int? Nfe { get; init; }
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
@@ -155,7 +155,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                             ? s.ModelPath + ".json" : s.ModelPath)
                     : throw new ArgumentException("--model (-m) is required for the piper engine (the voice's .onnx, with its .onnx.json beside it)."),
                 "f5tts" => s.ModelPath is not null
-                    ? F5TtsPipeline.Load(s.ModelPath, backend: gpuBackend)
+                    ? F5TtsPipeline.Load(s.ModelPath, s.VocabPath, backend: gpuBackend)
                     : throw new ArgumentException("--model (-m) is required for the f5tts engine (path to .safetensors model file)."),
                 "chatterbox" => ChatterboxPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ChatterboxSearch), backend: gpuBackend),
                 "melo" => s.ModelPath is not null
@@ -231,6 +231,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 ReferenceAudioPath = s.ReferenceAudioPath,
                 ReferenceText = s.ReferenceText,
                 Seed = s.Seed,
+                Steps = s.Nfe,
             };
 
             var result = pipeline.Generate(req);

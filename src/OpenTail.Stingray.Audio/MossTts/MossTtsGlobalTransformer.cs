@@ -145,7 +145,7 @@ public static class MossTtsGlobalTransformer
             var ffnNormed = new float[n][];
             for (int i = 0; i < n; i++) ffnNormed[i] = LayerNorm(current[i], layer.Ln2Weight, layer.Ln2Bias);
             var fcAll = LinearBatched(ffnNormed, layer.FcInWeight, layer.FcInBias, dim, MossTtsGlobalTransformerWeights.IntermediateDim);
-            for (int i = 0; i < n; i++) GeluNewInPlace(fcAll[i]);
+            for (int i = 0; i < n; i++) SimdKernels.GeluInPlace(fcAll[i]);
             var projAll = LinearBatched(fcAll, layer.FcOutWeight, layer.FcOutBias, MossTtsGlobalTransformerWeights.IntermediateDim, dim);
             for (int i = 0; i < n; i++) TensorPrimitives.Add(current[i], projAll[i], current[i]);
         }
@@ -232,7 +232,7 @@ public static class MossTtsGlobalTransformer
 
             var ffnNormed = LayerNorm(current, layer.Ln2Weight, layer.Ln2Bias);
             var fcAll = Linear(ffnNormed, layer.FcInWeight, layer.FcInBias, dim, MossTtsGlobalTransformerWeights.IntermediateDim);
-            GeluNewInPlace(fcAll);
+            SimdKernels.GeluInPlace(fcAll);
             var projAll = Linear(fcAll, layer.FcOutWeight, layer.FcOutBias, MossTtsGlobalTransformerWeights.IntermediateDim, dim);
             TensorPrimitives.Add(current, projAll, current);
         }
@@ -350,7 +350,7 @@ public static class MossTtsGlobalTransformer
             var ffnNormed = new float[n][];
             for (int i = 0; i < n; i++) ffnNormed[i] = LayerNorm(current[i], layer.Ln2Weight, layer.Ln2Bias);
             var fcAll = LinearBatched(ffnNormed, layer.FcInWeight, layer.FcInBias, dim, MossTtsGlobalTransformerWeights.IntermediateDim);
-            for (int i = 0; i < n; i++) GeluNewInPlace(fcAll[i]);
+            for (int i = 0; i < n; i++) SimdKernels.GeluInPlace(fcAll[i]);
             var projAll = LinearBatched(fcAll, layer.FcOutWeight, layer.FcOutBias, MossTtsGlobalTransformerWeights.IntermediateDim, dim);
             for (int i = 0; i < n; i++) TensorPrimitives.Add(current[i], projAll[i], current[i]);
         }
@@ -455,14 +455,4 @@ public static class MossTtsGlobalTransformer
         for (int i = 0; i < scores.Length; i++) scores[i] *= invSum;
     }
 
-    private static void GeluNewInPlace(float[] x)
-    {
-        const float c = 0.7978845608028654f; // sqrt(2/pi)
-        for (int i = 0; i < x.Length; i++)
-        {
-            float v = x[i];
-            float inner = c * (v + 0.044715f * v * v * v);
-            x[i] = 0.5f * v * (1f + MathF.Tanh(inner));
-        }
-    }
 }

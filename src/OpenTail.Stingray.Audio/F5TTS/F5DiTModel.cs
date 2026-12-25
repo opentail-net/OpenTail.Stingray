@@ -25,9 +25,7 @@ public static class F5DiTModel
         return ForwardVelocity(w, x, cond, textEmbed, timestep, numFrames, rotaryCos, rotarySin);
     }
 
-    /// <summary>Optimized forward pass accepting precomputed/cached textEmbed, rotaryCos, and rotarySin to avoid redundant recomputations across ODE steps.
-    /// <paramref name="backend"/>, when supplied, routes every Sgemm-shaped op through it (--backend
-    /// vulkan, see docs/4-performance/audio/052-vulkan-backend-for-tts-engines-plan.md).</summary>
+    /// <summary>Optimized forward pass accepting precomputed/cached textEmbed, rotaryCos, and rotarySin to avoid redundant recomputations across ODE steps.</summary>
     public static float[] ForwardVelocity(
         F5TtsWeights w,
         float[] x,
@@ -36,42 +34,29 @@ public static class F5DiTModel
         float timestep,
         int numFrames,
         float[] rotaryCos,
-        float[] rotarySin,
-        Core.IComputeBackend? backend = null)
+        float[] rotarySin)
     {
-        var h = F5InputEmbedding.Forward(w, x, cond, textEmbed, numFrames, backend);
-        var tEmb = F5TimestepEmbedding.Forward(w, timestep, backend);
+        var h = F5InputEmbedding.Forward(w, x, cond, textEmbed, numFrames);
+        var tEmb = F5TimestepEmbedding.Forward(w, timestep);
 
         for (int layer = 0; layer < F5TtsWeights.NumLayers; layer++)
-            h = F5DiTBlock.Forward(w, w.Blocks[layer], h, tEmb, numFrames, rotaryCos, rotarySin, backend);
+            h = F5DiTBlock.Forward(w, w.Blocks[layer], h, tEmb, numFrames, rotaryCos, rotarySin);
 
         // norm_out: AdaLayerNorm_Final -- emb = linear(silu(t)) -> chunk2(scale,shift); x = LN_noaffine(x)*(1+scale)+shift.
         int dim = F5TtsWeights.HiddenDim;
         var siluT = new float[dim];
         for (int d = 0; d < dim; d++) siluT[d] = F5Kernels.SiLU(tEmb[d]);
-        var modulation = backend is not null
-            ? F5Kernels.LinearGpuQ8_0(backend, siluT, 1, dim, w.NormOutLinearQ8, w.NormOutLinearBias, dim * 2)
-            : F5Kernels.LinearQ8_0(siluT, 1, dim, w.NormOutLinearQ8, w.NormOutLinearBias, dim * 2);
+        var modulation = w.NormOutLinear.Forward(siluT, 1);
 
         var normOut = F5Kernels.LayerNormNoAffine(h, numFrames, dim);
         F5Kernels.ApplyAffineModulationSlice(normOut, normOut, modulation, scaleOffset: 0, shiftOffset: dim, numFrames, dim);
 
-        return backend is not null
-            ? F5Kernels.LinearGpuQ8_0(backend, normOut, numFrames, dim, w.ProjOutQ8, w.ProjOutBias, F5TtsWeights.MelDim)
-            : F5Kernels.LinearQ8_0(normOut, numFrames, dim, w.ProjOutQ8, w.ProjOutBias, F5TtsWeights.MelDim);
+        return w.ProjOut.Forward(normOut, numFrames);
     }
 
     /// <summary>
-    /// GPU-resident forward pass: real per-block VRAM-resident weights (<see cref="F5GpuWeights"/>)
-    /// + preallocated workspace (<see cref="F5GpuWorkspace"/>) + a real <see cref="F5DiTBlock.
-    /// ForwardGpu"/> per block, batched one <c>BeginBatch()</c>/<c>EndBatch()</c> per block
-    /// (mirroring <c>WanModel.ForwardGpu</c>'s own batching granularity) -- eliminates the ~10
-    /// synchronous round-trips per block the existing <see cref="ForwardVelocity"/>'s
-    /// <see cref="F5Kernels.LinearGpuQ8_0"/> per-op path pays (weights were already GPU-resident
-    /// there via its own cache, but every single op forced a `Synchronize()`+`Download()`).
-    /// <paramref name="x"/>/<paramref name="cond"/> are packed once by the caller exactly like
-    /// <see cref="ForwardVelocity"/>'s own `input_embed` step (kept CPU-side deliberately -- it
-    /// runs once per ODE step, not per-block, so its relative cost is small).
+    /// The same pass on the graphics card, with weights and working memory that stay there (<see cref="F5GpuWeights"/>, <see cref="F5GpuWorkspace"/>) and one batch
+    /// of commands per block. The input embedding is made on the processor, once per pass.
     /// </summary>
     public static float[] ForwardVelocityGpu(
         F5TtsWeights w,
@@ -85,8 +70,8 @@ public static class F5DiTModel
         Core.IImageOpsBackend imageOps)
     {
         int dim = F5TtsWeights.HiddenDim;
-        var h = F5InputEmbedding.Forward(w, x, cond, textEmbed, numFrames, null);
-        var tEmb = F5TimestepEmbedding.Forward(w, timestep, null);
+        var h = F5InputEmbedding.Forward(w, x, cond, textEmbed, numFrames);
+        var tEmb = F5TimestepEmbedding.Forward(w, timestep);
         var siluT = new float[dim];
         for (int d = 0; d < dim; d++) siluT[d] = F5Kernels.SiLU(tEmb[d]);
 
@@ -143,37 +128,32 @@ public static class F5DiTModel
         float timestep,
         int numFrames,
         float[] rotaryCos,
-        float[] rotarySin,
-        Core.IComputeBackend? backend = null)
+        float[] rotarySin)
     {
         int dim = F5TtsWeights.HiddenDim;
         int halfLen = numFrames * dim;
 
-        var hCond = F5InputEmbedding.Forward(w, x, condMel, textEmbedCond, numFrames, backend);
-        var hUncond = F5InputEmbedding.Forward(w, x, nullCond, textEmbedUncond, numFrames, backend);
+        var hCond = F5InputEmbedding.Forward(w, x, condMel, textEmbedCond, numFrames);
+        var hUncond = F5InputEmbedding.Forward(w, x, nullCond, textEmbedUncond, numFrames);
 
         var h2 = new float[2 * halfLen];
         hCond.CopyTo(h2.AsSpan(0, halfLen));
         hUncond.CopyTo(h2.AsSpan(halfLen, halfLen));
 
-        var tEmb = F5TimestepEmbedding.Forward(w, timestep, backend);
+        var tEmb = F5TimestepEmbedding.Forward(w, timestep);
 
         for (int layer = 0; layer < F5TtsWeights.NumLayers; layer++)
-            h2 = F5DiTBlock.ForwardBatch2(w, w.Blocks[layer], h2, tEmb, numFrames, rotaryCos, rotarySin, backend);
+            h2 = F5DiTBlock.ForwardBatch2(w, w.Blocks[layer], h2, tEmb, numFrames, rotaryCos, rotarySin);
 
         var siluT = new float[dim];
         for (int d = 0; d < dim; d++) siluT[d] = F5Kernels.SiLU(tEmb[d]);
-        var modulation = backend is not null
-            ? F5Kernels.LinearGpuQ8_0(backend, siluT, 1, dim, w.NormOutLinearQ8, w.NormOutLinearBias, dim * 2)
-            : F5Kernels.LinearQ8_0(siluT, 1, dim, w.NormOutLinearQ8, w.NormOutLinearBias, dim * 2);
+        var modulation = w.NormOutLinear.Forward(siluT, 1);
 
         int t2 = 2 * numFrames;
         var normOut = F5Kernels.LayerNormNoAffine(h2, t2, dim);
         F5Kernels.ApplyAffineModulationSlice(normOut, normOut, modulation, scaleOffset: 0, shiftOffset: dim, t2, dim);
 
-        var v2 = backend is not null
-            ? F5Kernels.LinearGpuQ8_0(backend, normOut, t2, dim, w.ProjOutQ8, w.ProjOutBias, F5TtsWeights.MelDim)
-            : F5Kernels.LinearQ8_0(normOut, t2, dim, w.ProjOutQ8, w.ProjOutBias, F5TtsWeights.MelDim);
+        var v2 = w.ProjOut.Forward(normOut, t2);
 
         int melLen = numFrames * F5TtsWeights.MelDim;
         var vCond = new float[melLen];

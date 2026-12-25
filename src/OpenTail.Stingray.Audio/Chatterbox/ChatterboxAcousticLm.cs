@@ -360,7 +360,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
                     // --- MLP Block ---
                     SimdKernels.LayerNorm(ffnNormed, hidden, fnw, fnb, dim, 1e-5f);
                     layer.FfnFc.MatVec(fc, ffnNormed);
-                    GeluNewInPlace(fc, intermediateSize);
+                    SimdKernels.GeluInPlace(fc, intermediateSize);
                     layer.FfnProj.MatVec(proj, fc);
                     TensorPrimitives.Add(new ReadOnlySpan<float>(hidden, dim), new ReadOnlySpan<float>(proj, dim), new Span<float>(hidden, dim));
                 }
@@ -638,7 +638,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
             {
                 fixed (float* fcp = fcAll[i])
                 {
-                    GeluNewInPlace(fcp, w.IntermediateSize);
+                    SimdKernels.GeluInPlace(fcp, w.IntermediateSize);
                 }
             }
             var projAll = LinearBatched(fcAll, layer.FfnProj);
@@ -722,103 +722,6 @@ public sealed class ChatterboxAcousticLm : IDisposable
         }
         float invSum = 1f / sum;
         for (int i = 0; i < scores.Length; i++) scores[i] *= invSum;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
-    private static Vector256<float> VectorExp(Vector256<float> x)
-    {
-        var vx = Avx.Min(Avx.Max(x, Vector256.Create(-88.0f)), Vector256.Create(88.0f));
-        var log2e = Vector256.Create(1.4426950408889634f);
-        var ln2 = Vector256.Create(0.6931471805599453f);
-        var half = Vector256.Create(0.5f);
-
-        // k = round(x * log2(e))
-        var z = Avx.Multiply(vx, log2e);
-        var k = Avx.Floor(Avx.Add(z, half));
-        var f = Fma.MultiplyAdd(k, Avx.Subtract(Vector256<float>.Zero, ln2), vx); // f = vx - k * ln2
-
-        // Polynomial P(f) = 1 + f * (c1 + f * (c2 + f * (c3 + f * c4)))
-        var c4 = Vector256.Create(0.009618129f);
-        var c3 = Vector256.Create(0.055504108f);
-        var c2 = Vector256.Create(0.240226507f);
-        var c1 = Vector256.Create(0.693147180f);
-        var one = Vector256.Create(1.0f);
-
-        var p = Fma.MultiplyAdd(c4, f, c3);
-        p = Fma.MultiplyAdd(p, f, c2);
-        p = Fma.MultiplyAdd(p, f, c1);
-        p = Fma.MultiplyAdd(p, f, one);
-
-        // 2^k
-        var ki = Avx2.ConvertToVector256Int32(k);
-        var expScale = Avx2.ShiftLeftLogical(Avx2.Add(ki, Vector256.Create(127)), 23).AsSingle();
-
-        return Avx.Multiply(p, expScale);
-    }
-
-    private static unsafe void GeluNewInPlace(float* x, int len)
-    {
-        // gelu_new: 0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3))) == x / (1 + exp(-2*sqrt(2/pi)*(x+0.044715*x^3)))
-        const float c2 = -1.595769121605731f; // -2 * sqrt(2/pi)
-        const float coeff = 0.044715f;
-
-        if (Avx2.IsSupported && Fma.IsSupported)
-        {
-            var vc2 = Vector256.Create(c2);
-            var vcoeff = Vector256.Create(coeff);
-            var vone = Vector256.Create(1.0f);
-            var v35 = Vector256.Create(35.0f);
-            var vneg35 = Vector256.Create(-35.0f);
-
-            int vecLen = len & ~7;
-            for (int i = 0; i < vecLen; i += 8)
-            {
-                var vx = Avx.LoadVector256(x + i);
-                var vx2 = Avx.Multiply(vx, vx);
-                var vpoly = Fma.MultiplyAdd(vcoeff, vx2, vone);
-                var varg = Avx.Multiply(Avx.Multiply(vc2, vx), vpoly);
-
-                var vExp = VectorExp(varg);
-                var vDenom = Avx.Add(vone, vExp);
-                var vRes = Avx.Divide(vx, vDenom);
-
-                var maskGt = Avx.Compare(varg, v35, FloatComparisonMode.OrderedGreaterThanSignaling);
-                var maskLt = Avx.Compare(varg, vneg35, FloatComparisonMode.OrderedLessThanSignaling);
-                vRes = Avx.BlendVariable(vRes, Vector256<float>.Zero, maskGt);
-                vRes = Avx.BlendVariable(vRes, vx, maskLt);
-
-                Avx.Store(x + i, vRes);
-            }
-
-            for (int i = vecLen; i < len; i++)
-            {
-                float v = x[i];
-                float arg = c2 * v * (1f + coeff * v * v);
-                if (arg > 35f) x[i] = 0f;
-                else if (arg < -35f) x[i] = v;
-                else x[i] = v / (1f + MathF.Exp(arg));
-            }
-        }
-        else
-        {
-            for (int i = 0; i < len; i++)
-            {
-                float v = x[i];
-                float arg = c2 * v * (1f + coeff * v * v);
-                if (arg > 35f)
-                {
-                    x[i] = 0f;
-                }
-                else if (arg < -35f)
-                {
-                    x[i] = v;
-                }
-                else
-                {
-                    x[i] = v / (1f + MathF.Exp(arg));
-                }
-            }
-        }
     }
 
     // -----------------------------------------------------------------------

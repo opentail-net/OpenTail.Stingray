@@ -50,7 +50,7 @@ public sealed class F5GpuResidencyParityTests
 
         float timestep = 0.5f;
 
-        var cpuResult = F5DiTModel.ForwardVelocity(w, x, cond, textEmbed, timestep, t, rotaryCos, rotarySin, backend: null);
+        var cpuResult = F5DiTModel.ForwardVelocity(w, x, cond, textEmbed, timestep, t, rotaryCos, rotarySin);
 
         using var gpuWeights = new F5GpuWeights(vulkan, w);
         using var ws = new F5GpuWorkspace(vulkan, t, rotaryCos, rotarySin);
@@ -102,7 +102,7 @@ public sealed class F5GpuResidencyParityTests
 
         var (rotaryCos, rotarySin) = F5RotaryEmbedding.Precompute(w.RotaryInvFreq, t);
 
-        var cpuOut = F5DiTBlock.Forward(w, w.Blocks[0], x, tEmb, t, rotaryCos, rotarySin, backend: null);
+        var cpuOut = F5DiTBlock.Forward(w, w.Blocks[0], x, tEmb, t, rotaryCos, rotarySin);
 
         using var gpuWeights = new F5GpuWeights(vulkan, w);
         using var ws = new F5GpuWorkspace(vulkan, t, rotaryCos, rotarySin);
@@ -163,7 +163,7 @@ public sealed class F5GpuResidencyParityTests
         using var gpuWeights = new F5GpuWeights(vulkan, w);
         using var ws = new F5GpuWorkspace(vulkan, t, rotaryCos, rotarySin);
         _ = F5DiTModel.ForwardVelocityGpu(w, gpuWeights, ws, x, cond, textEmbed, timestep, t, vulkan);
-        _ = F5DiTModel.ForwardVelocity(w, x, cond, textEmbed, timestep, t, rotaryCos, rotarySin, backend: null);
+        _ = F5DiTModel.ForwardVelocity(w, x, cond, textEmbed, timestep, t, rotaryCos, rotarySin);
 
         const int reps = 5;
         var swGpu = System.Diagnostics.Stopwatch.StartNew();
@@ -173,7 +173,7 @@ public sealed class F5GpuResidencyParityTests
 
         var swCpu = System.Diagnostics.Stopwatch.StartNew();
         for (int i = 0; i < reps; i++)
-            _ = F5DiTModel.ForwardVelocity(w, x, cond, textEmbed, timestep, t, rotaryCos, rotarySin, backend: null);
+            _ = F5DiTModel.ForwardVelocity(w, x, cond, textEmbed, timestep, t, rotaryCos, rotarySin);
         swCpu.Stop();
 
         double gpuMsPerCall = swGpu.Elapsed.TotalMilliseconds / reps;

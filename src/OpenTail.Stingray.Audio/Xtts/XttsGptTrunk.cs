@@ -242,10 +242,4 @@ public static class XttsGptTrunk
         return VitsAttentionKernels.Conv1x1(h, ffn, t, lw.MlpCProjWeight, lw.MlpCProjBias, dim);
     }
 
-    /// <summary>HF GPT2Config's real default `activation_function="gelu_new"` (tanh approximation), NOT overridden by XTTS's construction.</summary>
-    private static float GeluNew(float x)
-    {
-        const float c = 0.7978845608f; // sqrt(2/pi)
-        return 0.5f * x * (1f + MathF.Tanh(c * (x + 0.044715f * x * x * x)));
-    }
 }

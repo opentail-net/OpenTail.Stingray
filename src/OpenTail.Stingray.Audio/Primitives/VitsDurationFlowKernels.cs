@@ -182,10 +182,10 @@ public static class VitsDurationFlowKernels
             int dilation = (int)Math.Pow(3, layer); // kernel_size=3 per this DDSConv's config
             var y = DepthwiseConvDilated(x, ch, t, dds.ConvsSepWeight[layer], dds.ConvsSepBias[layer], dilation);
             y = VitsAttentionKernels.LayerNormChannelFirst(y, ch, t, dds.Norms1Gamma[layer], dds.Norms1Beta[layer]);
-            for (int i = 0; i < y.Length; i++) y[i] = Gelu(y[i]);
+            Cpu.ErfGelu.InPlace(y);
             y = VitsAttentionKernels.Conv1x1(y, ch, t, dds.Convs1x1Weight[layer], dds.Convs1x1Bias[layer], ch);
             y = VitsAttentionKernels.LayerNormChannelFirst(y, ch, t, dds.Norms2Gamma[layer], dds.Norms2Beta[layer]);
-            for (int i = 0; i < y.Length; i++) y[i] = Gelu(y[i]);
+            Cpu.ErfGelu.InPlace(y);
 
             var next = new float[ch * t];
             for (int i = 0; i < next.Length; i++) next[i] = x[i] + y[i];
@@ -216,19 +216,6 @@ public static class VitsDurationFlowKernels
             }
         });
         return output;
-    }
-
-    public static float Gelu(float x) => 0.5f * x * (1f + Erf(x / 1.4142135f));
-
-    // Abramowitz-Stegun erf approximation (max error ~1.5e-7), sufficient for float32 GELU.
-    public static float Erf(float x)
-    {
-        float sign = x < 0 ? -1f : 1f;
-        x = MathF.Abs(x);
-        const float a1 = 0.254829592f, a2 = -0.284496736f, a3 = 1.421413741f, a4 = -1.453152027f, a5 = 1.061405429f, p = 0.3275911f;
-        float tt = 1f / (1f + p * x);
-        float y = 1f - (((((a5 * tt + a4) * tt) + a3) * tt + a2) * tt + a1) * tt * MathF.Exp(-x * x);
-        return sign * y;
     }
 }
 
