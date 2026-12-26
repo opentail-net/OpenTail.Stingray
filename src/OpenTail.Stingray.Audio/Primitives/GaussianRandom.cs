@@ -12,6 +12,7 @@ public sealed class GaussianRandom
 
     public GaussianRandom() => _rng = new Random();
     public GaussianRandom(int seed) => _rng = new Random(seed);
+    public GaussianRandom(Random rng) => _rng = rng;
 
     public float[] NextArray(int count)
     {

@@ -36,6 +36,16 @@ public class AudioCppPackedTensorSource
         return dst;
     }
 
+    /// <summary>One row of a matrix, such as the embedding of one token.</summary>
+    public unsafe void ReadRow(string realName, int row, Span<float> values)
+    {
+        var info = GetRawInfo(realName);
+        ArgumentOutOfRangeException.ThrowIfNegative(row);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((long)row, info.ElementCount / values.Length, nameof(row));
+        long bytes = DTypeInfo.ByteSize(values.Length, info.DType);
+        Cpu.Dequantize.ToFloat32(new ReadOnlySpan<byte>(GetRawDataPtr(realName) + row * bytes, (int)bytes), values, info.DType, values.Length);
+    }
+
     /// <summary>A linear layer whose weights stay as they are stored when they are block-quantised: a quarter of the memory of a FP32 copy with Q8_0, and the same FP32 arithmetic.</summary>
     public unsafe Cpu.PackedLinearF32 GetMatrix(string realName, int outDim, int inDim)
     {

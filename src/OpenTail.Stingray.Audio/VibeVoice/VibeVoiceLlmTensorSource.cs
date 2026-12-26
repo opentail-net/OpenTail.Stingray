@@ -1,5 +1,3 @@
-using OpenTail.Stingray.Audio.Rvc;
-
 namespace OpenTail.Stingray.Audio.VibeVoice;
 
 /// <summary>
@@ -29,7 +27,7 @@ namespace OpenTail.Stingray.Audio.VibeVoice;
 /// </summary>
 public sealed unsafe class VibeVoiceLlmTensorSource : IModelTensorSource, IDisposable
 {
-    private readonly RvcPackedTensorSource _source;
+    private readonly AudioCppPackedTensorSource _source;
     private readonly Dictionary<string, GgufTensorInfo> _byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _sourceNameByCanonical = new(StringComparer.Ordinal);
     private readonly List<nint> _ownedPointers = [];
@@ -40,19 +38,20 @@ public sealed unsafe class VibeVoiceLlmTensorSource : IModelTensorSource, IDispo
     private bool _disposed;
 
     public VibeVoiceLlmTensorSource(
-        RvcPackedTensorSource source,
+        AudioCppPackedTensorSource source,
         int numLayers, int hiddenDim, int numHeads, int numKvHeads, int headDim,
-        int ffDim, int vocabSize, float ropeTheta, float rmsNormEps)
+        int ffDim, int vocabSize, float ropeTheta, float rmsNormEps, int[]? scoredTokens = null)
     {
         _source = source;
 
-        // Forced FP32: EnableSpeechConditioning memcpy-splices real float speech embeddings onto
-        // this tensor, so it must already be a plain float buffer.
-        MapIfPresent2D("model.language_model.embed_tokens.weight", "token_embd.weight", vocabSize, hiddenDim, forceFloat32: true);
+        // FP32 for speech recognition: EnableSpeechConditioning adds rows of float to it. A voice reads its embeddings itself, and the table stays as it is stored.
+        MapIfPresent2D(Embedding, "token_embd.weight", vocabSize, hiddenDim, forceFloat32: scoredTokens is null || _source.InPlaceMatrixType(Embedding, hiddenDim) is DType.Float32);
         MapIfPresent1D("model.language_model.norm.weight", "output_norm.weight", hiddenDim);
 
         bool hasSeparateLmHead = _source.HasTensor("model.language_model.lm_head.weight") || _source.HasTensor("lm_head.weight");
-        if (hasSeparateLmHead)
+        if (scoredTokens is not null)
+            ScoreOnly(scoredTokens, _source.HasTensor("model.language_model.lm_head.weight") ? "model.language_model.lm_head.weight" : hasSeparateLmHead ? "lm_head.weight" : Embedding, hiddenDim);
+        else if (hasSeparateLmHead)
         {
             string real = _source.HasTensor("model.language_model.lm_head.weight") ? "model.language_model.lm_head.weight" : "lm_head.weight";
             MapIfPresent2D(real, "output.weight", vocabSize, hiddenDim);
@@ -91,7 +90,7 @@ public sealed unsafe class VibeVoiceLlmTensorSource : IModelTensorSource, IDispo
             ["qwen2.feed_forward_length"] = ffDim,
             ["qwen2.attention.layer_norm_rms_epsilon"] = rmsNormEps,
             ["qwen2.rope.freq_base"] = ropeTheta,
-            ["qwen2.vocab_size"] = vocabSize,
+            ["qwen2.vocab_size"] = scoredTokens?.Length ?? vocabSize,
             ["qwen2.context_length"] = 32768,
         };
         if (_byName.ContainsKey("blk.0.attn_q.bias"))
@@ -100,6 +99,20 @@ public sealed unsafe class VibeVoiceLlmTensorSource : IModelTensorSource, IDispo
             _metadata["_opentailllm.has_attn_output_bias"] = true;
         if (_byName.ContainsKey("blk.0.attn_q_norm.weight"))
             _metadata["_opentailllm.has_qk_norm"] = true;
+    }
+
+    private const string Embedding = "model.language_model.embed_tokens.weight";
+
+    /// <summary>
+    /// Scores only these tokens, in this order, instead of the whole vocabulary: a voice chooses between four, and the other 152,000 rows would be read from memory at every step for nothing.
+    /// </summary>
+    private void ScoreOnly(int[] tokens, string sourceName, int hiddenDim)
+    {
+        float* rows = (float*)NativeMemory.Alloc((nuint)tokens.Length * (nuint)hiddenDim, sizeof(float));
+        for (int i = 0; i < tokens.Length; i++) _source.ReadRow(sourceName, tokens[i], new Span<float>(rows + i * hiddenDim, hiddenDim));
+        _ownedPointers.Add((nint)rows);
+        _syntheticBuffers["output.weight"] = (nint)rows;
+        _byName["output.weight"] = new GgufTensorInfo("output.weight", 2, [hiddenDim, tokens.Length], DType.Float32, DataOffset: 0);
     }
 
     // Real GGUF dimension convention: reference declares shapes numpy-style [out,in] (row-major,

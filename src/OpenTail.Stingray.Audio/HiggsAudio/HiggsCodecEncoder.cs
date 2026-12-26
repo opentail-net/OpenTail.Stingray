@@ -122,6 +122,24 @@ public static class HiggsCodecEncoder
         return codes;
     }
 
+    /// <summary>
+    /// A clip of one channel at any sample rate as codes, [frame][codebook]. It is filled up with silence to a second as in the reference, and cut to whole frames of 40 ms, for which the
+    /// two encoders give the same number of frames.
+    /// </summary>
+    public static int[][] EncodeClip(OmniVoiceAcousticEncoderWeights acoustic, OmniVoiceSemanticWeights semantic, HiggsSemanticPostEncoder.Weights after, HiggsCodecDecoderWeights codec,
+        float[] mono, int sampleRate)
+    {
+        const int minFrames = 25, sound = 960, meaning = 640, padding = 160; // samples per frame at 24 and at 16 kHz
+        float[] at24k = AudioResampler.Resample(mono, sampleRate, 24000), at16k = AudioResampler.Resample(mono, sampleRate, 16000);
+        int frames = Math.Max(minFrames, at24k.Length / sound);
+        var whole = new float[frames * sound];
+        at24k.AsSpan(0, Math.Min(at24k.Length, whole.Length)).CopyTo(whole);
+        var padded = new float[frames * meaning + 2 * padding];
+        at16k.AsSpan(0, Math.Min(at16k.Length, frames * meaning)).CopyTo(padded.AsSpan(padding));
+        int[][] codes = Encode(acoustic, semantic, after, codec, whole, padded);
+        return [.. Enumerable.Range(0, codes[0].Length).Select(f => codes.Select(book => book[f]).ToArray())];
+    }
+
     // Perf-sweep horizontal pass (docs/4-performance/perf-sweep-plan.md): was a naive O(outDim*inDim) scalar
     // loop, same anti-pattern found and fixed in Voxtral -- delegates to the shared SIMD/parallel
     // helper (OpenTail.Stingray.Audio.Primitives.DenseKernels).

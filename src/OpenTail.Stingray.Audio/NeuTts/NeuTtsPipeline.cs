@@ -110,21 +110,19 @@ public sealed class NeuTtsPipeline : ITextToSpeechPipeline
     {
         var rng = new Random(seed ?? DefaultSeed);
         foreach (string piece in pieces.Where(p => !string.IsNullOrWhiteSpace(p)))
-            foreach (int[] codes in Speak(piece, speaker, mood, rng, ct))
+            foreach (int[] codes in TtsStreamingHelper.SayWhole(piece, ShortestPiece, text => Speak(text, speaker, mood, rng, ct)))
                 if (codes.Length > 0) yield return NeuTtsAudioDecoder.Decode(_decoder, codes);
     }
 
-    /// <summary>The speech of one piece. When it does not end within the model's room, the piece is said again in two halves.</summary>
-    private IEnumerable<int[]> Speak(string piece, string speaker, string mood, Random rng, CancellationToken ct)
+    /// <summary>The speech of one piece, and whether it ended within the model's room.</summary>
+    private (int[] Codes, bool Ended) Speak(string piece, string speaker, string mood, Random rng, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var prompt = Prompt(speaker, mood, piece);
         int room = Context - prompt.TokenIds.Length;
         if (room <= MinTokens) throw new ArgumentException("A part of the text without a space is too long for NeuTTS.");
         _language.ResetCache();
-        var (codes, ended) = NeuTtsGenerator.GenerateSpeechCodes(_language, prompt, new NeuTtsGenerationOptions { MaxNewTokens = room, MinTokens = MinTokens, Sampling = Sampling, Rng = rng });
-        if (ended || piece.Length < ShortestPiece) return [codes];
-        return TtsStreamingHelper.SplitToFit(piece, text => text.Length <= piece.Length / 2 + 1).SelectMany(half => Speak(half, speaker, mood, rng, ct));
+        return NeuTtsGenerator.GenerateSpeechCodes(_language, prompt, new NeuTtsGenerationOptions { MaxNewTokens = room, MinTokens = MinTokens, Sampling = Sampling, Rng = rng });
     }
 
     private bool Fits(string speaker, string mood, string text) => Prompt(speaker, mood, text).TokenIds.Length + EnglishNumbers.WriteOut(text).Length * TokensPerCharacter <= Context;

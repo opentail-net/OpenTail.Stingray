@@ -30,26 +30,7 @@ public sealed class VibeVoiceTtsPerLayerBisectDebugTest : HeavyTestBase
         using var model = GgufModel.Open(path!);
         var source = new RvcPackedTensorSource(model);
 
-        string dir = Path.Combine(Path.GetTempPath(), "stingray-vibevoice-tts-tokenizer");
-        var result = HuggingFaceTokenizerSource.Load(dir);
-        if (result.Source is null)
-        {
-            // Extract tokenizer files from the packed GGUF (same convention as other VibeVoice tests).
-            var files = OpenTail.Stingray.Audio.AudioCppEmbeddedFiles.ReadAll(model);
-            Directory.CreateDirectory(dir);
-            string[] wanted = ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt"];
-            foreach (string name in wanted)
-            {
-                if (files.TryGetValue(name, out var slice))
-                    File.WriteAllBytes(Path.Combine(dir, name), slice);
-            }
-            result = HuggingFaceTokenizerSource.Load(dir);
-        }
-        var tokenizer = GgufTokenizer.FromSource(result.Source!);
-
-        const int SpeechStartId = 151652;
-        string script = "Speaker 1: Hello there, this is a real end to end test of speech synthesis.";
-        var promptTokenIds = VibeVoiceTtsPromptBuilder.BuildPrompt(text => [.. tokenizer.Encode(text)], script, SpeechStartId);
+        int[] promptTokenIds = VibeVoiceTtsPromptBuilderRealWeightsTests.Prompt(model, "Speaker 1: Hello there, this is a real end to end test of speech synthesis.");
 
         using var llm = new VibeVoiceLlmTensorSource(source, NumLayers, HiddenDim, NumHeads, NumKvHeads, HeadDim, FfDim, VocabSize, RopeTheta, RmsNormEps);
         var hp = OpenTail.Stingray.Engine.ArchitectureModelResolver.ResolveHyperparams(llm.Metadata);

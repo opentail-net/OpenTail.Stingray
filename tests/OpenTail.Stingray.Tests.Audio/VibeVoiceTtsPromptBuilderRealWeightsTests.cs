@@ -1,126 +1,29 @@
-using OpenTail.Stingray.Audio.Rvc;
+using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.VibeVoice;
 
 namespace OpenTail.Stingray.Tests.Audio;
 
-/// <summary>
-/// Real, live end-to-end smoke test wiring VibeVoice TTS's real prompt-template tokenizer
-/// (ported this session, previously "separate, unstarted work" per
-/// <see cref="VibeVoiceGeneratorRealWeightsTests"/>'s doc comment) into the full real generation
-/// loop -- the first real-script-driven (not raw-token-id) generation run for this model.
-/// </summary>
+/// <summary>The prompt with the released checkpoint's own tokenizer.</summary>
 public sealed class VibeVoiceTtsPromptBuilderRealWeightsTests : HeavyTestBase
 {
-    private static string? FindRepoFile(string relPath) => OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindRepoOrModel(relPath);
+    internal static GgufTokenizer Tokenizer(GgufModel model) => GgufTokenizer.FromSource(HuggingFaceTokenizerSource.FromJson(AudioCppEmbeddedFiles.Get(model, "tokenizer.json")).Source!);
 
-
-    private static GgufTokenizer LoadTokenizerFromPackedGguf(GgufModel model)
+    internal static int[] Prompt(GgufModel model, string script)
     {
-        var files = OpenTail.Stingray.Audio.AudioCppEmbeddedFiles.ReadAll(model);
-        string dir = Path.Combine(Path.GetTempPath(), "stingray-vibevoice-tts-tokenizer");
-        Directory.CreateDirectory(dir);
-        string[] wanted = ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt"];
-        bool anyFound = false;
-        foreach (string name in wanted)
-        {
-            if (files.TryGetValue(name, out var slice))
-            {
-                File.WriteAllBytes(Path.Combine(dir, name), slice);
-                anyFound = true;
-            }
-        }
-        if (!anyFound)
-            throw new InvalidOperationException("VibeVoice TTS packed GGUF has no embedded_files metadata.");
-
-        var result = HuggingFaceTokenizerSource.Load(dir);
-        if (result.Source is null)
-            throw new InvalidOperationException($"VibeVoice TTS tokenizer load failed: {string.Join("; ", result.Rejections)}");
-        return GgufTokenizer.FromSource(result.Source);
+        var tokenizer = Tokenizer(model);
+        return VibeVoiceTtsPromptBuilder.BuildPrompt(text => tokenizer.Encode(text), VibeVoiceTtsPromptBuilder.ParseScript(script));
     }
 
-    private const int NumLayers = 28, HiddenDim = 1536, NumHeads = 12, NumKvHeads = 2, HeadDim = 128;
-    private const int FfDim = 8960, VocabSize = 151936;
-    private const float RopeTheta = 1_000_000f, RmsNormEps = 1e-6f;
-
-    private const int DecoderNFilters = 32, AcousticVaeDim = 64, SemanticVaeDim = 128, Channels = 1;
-    private static readonly int[] TokenizerRatios = [8, 5, 5, 4, 2, 2];
-    private static readonly int[] EncoderDepths = [3, 3, 3, 3, 3, 3, 8];
-    private static readonly int[] DecoderDepths = [8, 3, 3, 3, 3, 3, 3];
-    private const float TokenizerLayerNormEps = 1e-5f;
-
-    private const int HeadLayers = 4;
-    private const float HeadFfnRatio = 3.0f, HeadRmsNormEps = 1e-5f;
-    private const int DdpmNumSteps = 1000;
-
-    private const int SpeechStartId = 151652, SpeechEndId = 151653, SpeechDiffusionId = 151654, EosId = 151643;
-
     [Fact]
-    public void BuildPrompt_ThenGenerate_OnRealCheckpoint_ProducesFiniteNonSilentAudio()
+    public void ThePrompt_IsTheTemplate_WithTheStartTokenAtItsEnd()
     {
-        string? path = FindRepoFile("models/_models/vibevoice-tts/VibeVoice-1.5B-GGUF/vibevoice-1.5b-q8_0.gguf");
+        string? path = AudioTestPaths.FindRepoOrModel("models/_models/vibevoice-tts/VibeVoice-1.5B-GGUF/vibevoice-1.5b-q8_0.gguf");
         Assert.SkipUnless(path != null, "vibevoice-1.5b-q8_0.gguf not found");
-
         using var model = GgufModel.Open(path!);
-        var source = new RvcPackedTensorSource(model);
-
-        var tokenizer = LoadTokenizerFromPackedGguf(model);
-        string script = "Speaker 1: Hello there, this is a real prompt template test.\nSpeaker 2: And this is the second speaker's real line.";
-        var promptTokenIds = VibeVoiceTtsPromptBuilder.BuildPrompt(text => [.. tokenizer.Encode(text)], script, SpeechStartId);
-        Assert.NotEmpty(promptTokenIds);
-        Assert.Equal(SpeechStartId, promptTokenIds[^1]);
-
-        using var llm = new VibeVoiceLlmTensorSource(source, NumLayers, HiddenDim, NumHeads, NumKvHeads, HeadDim, FfDim, VocabSize, RopeTheta, RmsNormEps);
-        var hp = OpenTail.Stingray.Engine.ArchitectureModelResolver.ResolveHyperparams(llm.Metadata);
-        using var backend = new CpuBackend();
-        using var fwd = new ForwardPass(llm, backend, hp);
-        using var negativeFwd = new ForwardPass(llm, backend, hp);
-
-        var textEmbeddingTable = source.GetTensor("model.language_model.embed_tokens.weight");
-        var diffusionHeadWeights = VibeVoiceDiffusionHeadWeights.Load(HiddenDim, AcousticVaeDim, HeadLayers, HeadFfnRatio, HeadRmsNormEps, source.GetTensor);
-
-        var acousticConfig = new VibeVoiceTokenizerConfig
-        {
-            Channels = Channels,
-            VaeDim = AcousticVaeDim,
-            EncoderNFilters = DecoderNFilters,
-            EncoderRatios = TokenizerRatios,
-            EncoderDepths = DecoderDepths,
-            DisableLastNorm = true,
-            LayerNormEps = TokenizerLayerNormEps,
-        };
-        var acousticDecoderWeights = VibeVoiceTokenizerDecoderWeights.Load(acousticConfig, DecoderNFilters, TokenizerRatios, DecoderDepths,
-            "model.acoustic_tokenizer.decoder", source.GetTensor);
-
-        var semanticConfig = new VibeVoiceTokenizerConfig
-        {
-            Channels = Channels,
-            VaeDim = SemanticVaeDim,
-            EncoderNFilters = DecoderNFilters,
-            EncoderRatios = TokenizerRatios,
-            EncoderDepths = EncoderDepths,
-            DisableLastNorm = true,
-            LayerNormEps = TokenizerLayerNormEps,
-        };
-        var semanticEncoderWeights = VibeVoiceTokenizerEncoderWeights.Load(semanticConfig, "model.semantic_tokenizer.encoder", source.GetTensor);
-
-        var acousticConnectorWeights = VibeVoiceConnectorWeights.Load("model.acoustic_connector", AcousticVaeDim, HiddenDim, source.GetTensor);
-        var semanticConnectorWeights = VibeVoiceConnectorWeights.Load("model.semantic_connector", SemanticVaeDim, HiddenDim, source.GetTensor);
-
-        float speechScalingFactor = source.GetTensor("model.speech_scaling_factor")[0];
-        float speechBiasFactor = source.GetTensor("model.speech_bias_factor")[0];
-
-        var result = VibeVoiceGenerator.Generate(
-            fwd, negativeFwd, promptTokenIds, textEmbeddingTable, HiddenDim,
-            SpeechStartId, SpeechEndId, SpeechDiffusionId, EosId,
-            diffusionHeadWeights, acousticDecoderWeights, semanticEncoderWeights,
-            acousticConnectorWeights, semanticConnectorWeights,
-            speechScalingFactor, speechBiasFactor, TokenizerLayerNormEps,
-            DdpmNumSteps, inferenceSteps: 4, guidanceScale: 1.5f,
-            maxSteps: 6, new Random(31));
-
-        Assert.NotEmpty(result.GeneratedTokens);
-        Assert.NotEmpty(result.AudioSamples);
-        Assert.All(result.AudioSamples, v => Assert.True(float.IsFinite(v)));
-        Assert.Contains(result.AudioSamples, v => v != 0f);
+        int[] prompt = Prompt(model, "Speaker 1: Hello there.");
+        Assert.Equal(15226, prompt[0]); // " Transform", as in the reference
+        Assert.Equal(VibeVoiceTtsWeights.SpeechStart, prompt[^1]);
+        Assert.Equal(" Transform the text provided by various speakers into speech output, utilizing the distinct voice of each respective speaker.\n Text input:\n Speaker 0: Hello there.\n Speech output:\n",
+            Tokenizer(model).Decode(prompt[..^1]));
     }
 }

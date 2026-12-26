@@ -40,7 +40,7 @@ public record AudioGenerationRequest
     /// (some are fixed-seed, others random). Engines without a sampling step ignore it.</summary>
     public int? Seed { get; init; }
 
-    /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS, VoxCPM2). Null keeps the engine's default; other engines ignore it.</summary>
+    /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS, VoxCPM2, VibeVoice). Null keeps the engine's default; other engines ignore it.</summary>
     public int? Steps { get; init; }
 }
 
@@ -80,6 +80,13 @@ public static class TtsStreamingHelper
             return pieces;
         }
         return [.. SplitToFit(text[..(text.Length / 2)], fits), .. SplitToFit(text[(text.Length / 2)..], fits)];
+    }
+
+    /// <summary>Says a piece of text. When its speech does not end within the model's room, the piece is said again in two halves, unless it is shorter than <paramref name="shortest"/>.</summary>
+    internal static IEnumerable<T> SayWhole<T>(string piece, int shortest, Func<string, (T Speech, bool Ended)> say)
+    {
+        var (speech, ended) = say(piece);
+        return ended || piece.Length < shortest ? [speech] : SplitToFit(piece, text => text.Length <= piece.Length / 2 + 1).SelectMany(half => SayWhole(half, shortest, say));
     }
 
     /// <summary>The sentences of a text, each on its own.</summary>

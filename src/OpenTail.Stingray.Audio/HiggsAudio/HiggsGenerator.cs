@@ -1,23 +1,13 @@
-using System.Numerics.Tensors;
 using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Audio.HiggsAudio;
 
+/// <summary>A voice to go on in: its speech as codes, [frame][codebook], and its words, or "" when they are not known.</summary>
+public sealed record HiggsVoice(int[][] Frames, string Text);
+
 /// <summary>
-/// Real, full zero-shot (no reference-audio conditioning) text-to-waveform generation loop for
-/// Higgs Audio TTS, ported from `generator.cpp`'s `HiggsGenerator::generate` (not guessed):
-/// prefill the real text prompt, sample the FIRST codes directly from the prefill's own last
-/// hidden state, then repeatedly embed the previous (delay-masked) codes and step forward until
-/// <see cref="HiggsCodebookSampler"/>'s real stop state machine signals done (or `maxTokens` is
-/// hit), reverse the real delay pattern, clamp any still-reserved id (`BocId`/`EocId`) to `0`
-/// (confirmed real: `generator.cpp` does exactly this, not an error), then decode through the
-/// real acoustic codec.
-///
-/// <para><see cref="GenerateWithReferenceAudio"/> extends this with real reference-audio
-/// conditioning (fused prompt positions carrying delayed reference codebook embeddings). Real,
-/// deliberate scope limit still remaining: KV-cache reuse across repeated calls with the SAME
-/// reference audio (`reference_prefix_cache_`/`reference_kv_ready_` in the reference) is a real
-/// perf optimization, not implemented -- every call re-runs the full reference prefix.</para>
+/// The loop of Higgs Audio TTS, ported from audio.cpp's <c>generator.cpp</c>: read the prompt, draw the codes of the first frame from its last position, then go on frame by frame until
+/// the model ends (<see cref="HiggsCodebookSampler"/>), and undo the delay between the codebooks. Reserved codes become 0, as in the reference.
 /// </summary>
 public static class HiggsGenerator
 {
@@ -34,124 +24,64 @@ public static class HiggsGenerator
         int maxTokens, SamplingParams? options = null, Random? rng = null)
     {
         var prompt = tokenizer.EncodePrompt(text, referenceText: "", delayedReferenceTokens: 0);
-        fwd.Prefill(prompt.TokenIds);
-        return DecodeFromPrefilledState(fwd, llm, codecWeights, prompt.TokenIds.Length, numCodebooks, audioVocabSize, maxTokens, options, rng);
+        var (frames, _) = Decode(fwd, llm, fwd.Prefill(prompt.TokenIds), prompt.TokenIds.Length, numCodebooks, audioVocabSize, maxTokens, options, rng);
+        return new Result(HiggsCodecDecoder.Decode(codecWeights, frames), frames);
     }
 
     /// <summary>
-    /// Real reference-audio-conditioned generation, ported from `generator.cpp`'s real
-    /// `make_prompt_input`/`make_prepared_prompt` prompt-fusion (not guessed): the reference
-    /// waveform is encoded to raw RVQ codes (<see cref="HiggsCodecEncoder"/>), delayed
-    /// (<see cref="HiggsCodebooks.ApplyDelayPattern"/>), and each delayed reference FRAME becomes
-    /// one PROMPT position (real `audio_token_id` placeholder, real config value `-100` --
-    /// confirmed via `assets.cpp`'s own validation, not a sentinel) whose embedding is the real
-    /// sum-of-per-codebook-modality-embedding formula (the SAME formula
-    /// <see cref="HiggsArStepper.Step"/> already uses for decode-step embedding, just applied to a
-    /// reference frame's codes instead of a just-generated one) rather than an ordinary text
-    /// lookup. Real, confirmed: prompt-position gating is STATIC (a position is either a text
-    /// token OR a full reference-code row, decided purely by `token_ids[position]==audio_token_id`
-    /// in `make_prompt_input`) -- no learned gate predictor is needed for prompt construction, only
-    /// for decode-step modality selection (already unconditional here, since generation only ever
-    /// emits audio codes after the prompt). Since some prompt positions now carry non-vocabulary
-    /// embeddings, prefills POSITION-BY-POSITION via `ForwardEmbedding` instead of the ordinary
-    /// token-id `Prefill` <see cref="Generate"/> uses.
+    /// The same in the voice of a clip. A prompt position is either a text token or a frame of the clip, whose embedding is the sum of its codes' embeddings.
     /// </summary>
     public static Result GenerateWithReferenceAudio(
-        IForwardPass fwd, HiggsLlmTensorSource llm, HiggsTtsTextTokenizer tokenizer,
-        HiggsCodecDecoderWeights codecWeights, float[] textEmbeddingTable,
-        string text, string referenceText, int[][] referenceRawCodes /* [frame][codebook] */,
-        int numCodebooks, int audioVocabSize, int audioTokenId,
-        int maxTokens, SamplingParams? options = null, Random? rng = null)
+        ForwardPass fwd, HiggsLlmTensorSource llm, HiggsTtsTextTokenizer tokenizer, HiggsCodecDecoderWeights codecWeights,
+        string text, HiggsVoice voice, int maxTokens, SamplingParams? options = null, Random? rng = null)
     {
-        int hiddenDim = llm.HiddenDim;
-        int rawFrames = referenceRawCodes.Length;
-        var rawFlat = new int[rawFrames * numCodebooks];
-        for (int t = 0; t < rawFrames; t++) Array.Copy(referenceRawCodes[t], 0, rawFlat, t * numCodebooks, numCodebooks);
-        var delayedFlat = HiggsCodebooks.ApplyDelayPattern(rawFlat, rawFrames, numCodebooks);
-        int delayedReferenceFrames = HiggsCodebooks.DelayedFrameCount(rawFrames, numCodebooks);
-
-        var prompt = tokenizer.EncodePrompt(text, referenceText, delayedReferenceFrames);
-        var modality = llm.ModalityEmbeddingWeight;
-
-        float[] EmbedTextToken(int token)
-        {
-            var row = new float[hiddenDim];
-            Array.Copy(textEmbeddingTable, (long)token * hiddenDim, row, 0, hiddenDim);
-            return row;
-        }
-
-        float[] EmbedReferenceFrame(int frame)
-        {
-            var embedding = new float[hiddenDim];
-            var embeddingSpan = embedding.AsSpan();
-            for (int cb = 0; cb < numCodebooks; cb++)
-            {
-                int code = delayedFlat[frame * numCodebooks + cb];
-                long rowBase = (long)(cb * audioVocabSize + code) * hiddenDim;
-                TensorPrimitives.Add(embeddingSpan, modality.AsSpan((int)rowBase, hiddenDim), embeddingSpan);
-            }
-            return embedding;
-        }
-
-        int referenceFrame = 0;
-        for (int pos = 0; pos < prompt.TokenIds.Length; pos++)
-        {
-            var embedding = prompt.TokenIds[pos] == audioTokenId
-                ? EmbedReferenceFrame(referenceFrame++)
-                : EmbedTextToken(prompt.TokenIds[pos]);
-            fwd.ForwardEmbedding(embedding, pos);
-        }
-        if (referenceFrame != delayedReferenceFrames)
-            throw new InvalidOperationException("Higgs TTS prompt did not consume every delayed reference frame.");
-
-        return DecodeFromPrefilledState(fwd, llm, codecWeights, prompt.TokenIds.Length, numCodebooks, audioVocabSize, maxTokens, options, rng);
+        var (frames, _) = Speak(fwd, llm, tokenizer, text, voice, inMemory: null, maxTokens, options, rng);
+        return new Result(HiggsCodecDecoder.Decode(codecWeights, frames), frames);
     }
 
-    private static Result DecodeFromPrefilledState(
-        IForwardPass fwd, HiggsLlmTensorSource llm, HiggsCodecDecoderWeights codecWeights,
-        int promptLength, int numCodebooks, int audioVocabSize,
+    /// <summary>The speech of a text as codes, [frame][codebook], and whether the model ended by itself.</summary>
+    /// <param name="inMemory">The voice of the call before with this model, which is then not read again.</param>
+    public static (int[][] Frames, bool Ended) Speak(ForwardPass fwd, HiggsLlmTensorSource llm, HiggsTtsTextTokenizer tokenizer, string text, HiggsVoice? voice, HiggsVoice? inMemory,
+        int maxFrames, SamplingParams? options, Random? rng)
+    {
+        const int codebooks = HiggsLlmTensorSource.NumCodebooks;
+        int[] delayed = voice is null ? [] : HiggsCodebooks.ApplyDelayPattern([.. voice.Frames.SelectMany(f => f)], voice.Frames.Length, codebooks);
+        int[] prompt = tokenizer.EncodePrompt(text, voice?.Text ?? "", delayed.Length / codebooks).TokenIds;
+        int start = Array.LastIndexOf(prompt, HiggsTtsTextTokenizer.AudioPlaceholder) + 1; // the clip and its words come first
+        if (start > 0 && ReferenceEquals(voice, inMemory)) fwd.TruncateTo(start);
+        else
+        {
+            fwd.ResetCache();
+            if (start > 0) fwd.PrefillEmbeddings(Embed(llm, prompt.AsSpan(0, start), delayed), start, 0);
+        }
+        return Decode(fwd, llm, fwd.Prefill(prompt[start..], start), prompt.Length, codebooks, HiggsLlmTensorSource.AudioVocabSize, maxFrames, options, rng);
+    }
+
+    private static float[] Embed(HiggsLlmTensorSource llm, ReadOnlySpan<int> prompt, ReadOnlySpan<int> delayed)
+    {
+        const int codebooks = HiggsLlmTensorSource.NumCodebooks;
+        var rows = new float[prompt.Length * llm.HiddenDim];
+        for (int i = 0, frame = 0; i < prompt.Length; i++)
+        {
+            var row = rows.AsSpan(i * llm.HiddenDim, llm.HiddenDim);
+            if (prompt[i] == HiggsTtsTextTokenizer.AudioPlaceholder) llm.EmbedCodes(delayed.Slice(frame++ * codebooks, codebooks), row);
+            else llm.EmbedText(prompt[i], row);
+        }
+        return rows;
+    }
+
+    private static (int[][] Frames, bool Ended) Decode(IForwardPass fwd, HiggsLlmTensorSource llm, ReadOnlySpan<float> scores, int position, int numCodebooks, int audioVocabSize,
         int maxTokens, SamplingParams? options, Random? rng)
     {
         var sampler = new HiggsCodebookSampler(numCodebooks);
-        var delayedFrames = new List<int[]>();
+        var first = llm.ScoresCodes ? HiggsArStepper.SampleScores(scores, numCodebooks, audioVocabSize, options, rng) : HiggsArStepper.SampleFromHidden(fwd.LastHidden, llm, numCodebooks, audioVocabSize, options, rng);
+        var delayed = new List<int[]> { sampler.Step(first) };
+        while (!sampler.GenerationDone && delayed.Count < maxTokens)
+            delayed.Add(sampler.Step(HiggsArStepper.Step(fwd, llm, sampler.LastCodes, position++, numCodebooks, audioVocabSize, options, rng)));
+        if (delayed.Count < numCodebooks)
+            throw new InvalidOperationException($"Higgs TTS did not generate enough frames (got {delayed.Count}, needed {numCodebooks}).");
 
-        var first = HiggsArStepper.SampleFromHidden(fwd.LastHidden, llm, numCodebooks, audioVocabSize, options, rng);
-        var maskedFirst = sampler.Step(first);
-        delayedFrames.Add(maskedFirst);
-
-        int position = promptLength;
-        while (!sampler.GenerationDone && delayedFrames.Count < maxTokens)
-        {
-            var raw = HiggsArStepper.Step(fwd, llm, sampler.LastCodes, position, numCodebooks, audioVocabSize, options, rng);
-            position++;
-            var masked = sampler.Step(raw);
-            if (masked.Length > 0 && masked[0] != HiggsCodebookSampler.StopCode)
-                delayedFrames.Add(masked);
-        }
-        if (delayedFrames.Count < numCodebooks)
-            throw new InvalidOperationException($"Higgs TTS did not generate enough frames (got {delayedFrames.Count}, needed {numCodebooks}).");
-
-        int delayedFrameCount = delayedFrames.Count;
-        var delayedFlat = new int[delayedFrameCount * numCodebooks];
-        for (int t = 0; t < delayedFrameCount; t++)
-            Array.Copy(delayedFrames[t], 0, delayedFlat, t * numCodebooks, numCodebooks);
-
-        var rawFlat = HiggsCodebooks.ReverseDelayPattern(delayedFlat, delayedFrameCount, numCodebooks);
-        int rawFrameCount = delayedFrameCount - (numCodebooks - 1);
-
-        int codecVocab = audioVocabSize - 2; // real: excludes BocId/EocId, matches HiggsCodecDecoderWeights.CodebookSize
-        for (int i = 0; i < rawFlat.Length; i++)
-            if (rawFlat[i] >= codecVocab) rawFlat[i] = 0;
-
-        var rawCodes = new int[rawFrameCount][];
-        for (int t = 0; t < rawFrameCount; t++)
-        {
-            var row = new int[numCodebooks];
-            Array.Copy(rawFlat, t * numCodebooks, row, 0, numCodebooks);
-            rawCodes[t] = row;
-        }
-
-        var waveform = HiggsCodecDecoder.Decode(codecWeights, rawCodes);
-        return new Result(waveform, rawCodes);
+        int[] raw = HiggsCodebooks.ReverseDelayPattern([.. delayed.SelectMany(f => f)], delayed.Count, numCodebooks);
+        return ([.. raw.Select(code => code < HiggsCodecDecoderWeights.CodebookSize ? code : 0).Chunk(numCodebooks)], sampler.GenerationDone);
     }
 }

@@ -77,7 +77,7 @@ public sealed class MossTtsPipeline : ITextToSpeechPipeline
         var rng = new Random(request.Seed ?? DefaultSeed);
         int[][]? voice = string.IsNullOrEmpty(request.ReferenceAudioPath) ? null : ReadClip(request.ReferenceAudioPath);
         foreach (string piece in pieces.Where(p => !string.IsNullOrWhiteSpace(p)))
-            foreach (int[][] codes in Speak(piece, () => voice, rng, ct))
+            foreach (int[][] codes in TtsStreamingHelper.SayWhole(piece, ShortestPiece, text => Speak(text, voice, rng, ct)))
             {
                 voice ??= [.. codes.Select(book => book[..Math.Min(book.Length, VoiceFrames)])];
                 var sound = MossTtsAudioCodecDecoder.Decode(_quantizer, _decoder, codes);
@@ -85,15 +85,13 @@ public sealed class MossTtsPipeline : ITextToSpeechPipeline
             }
     }
 
-    /// <summary>The speech of one piece as codes, [codebook][frame].</summary>
-    private IEnumerable<int[][]> Speak(string piece, Func<int[][]?> voice, Random rng, CancellationToken ct)
+    /// <summary>The speech of one piece as codes, [codebook][frame], and whether it ended.</summary>
+    private (int[][] Codes, bool Ended) Speak(string piece, int[][]? voice, Random rng, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var prompt = voice() is { } copied ? MossTtsPromptBuilder.BuildVoiceClonePrompt(_tokenizer, piece, copied) : MossTtsPromptBuilder.BuildZeroShotPrompt(_tokenizer, piece);
+        var prompt = voice is not null ? MossTtsPromptBuilder.BuildVoiceClonePrompt(_tokenizer, piece, voice) : MossTtsPromptBuilder.BuildZeroShotPrompt(_tokenizer, piece);
         var said = MossTtsGenerator.Generate(_global, _local, prompt, MossTtsGlobalTransformerWeights.NumCodebooks, MaxFrames, Sampling, rng);
-        if (!said.HitMaxNewFrames || piece.Length < ShortestPiece)
-            return [[.. Enumerable.Range(0, said.Codebooks).Select(q => Enumerable.Range(0, said.Frames).Select(f => said.TokenIds[f * said.Codebooks + q]).ToArray())]];
-        return TtsStreamingHelper.SplitToFit(piece, text => text.Length <= piece.Length / 2 + 1).SelectMany(half => Speak(half, voice, rng, ct));
+        return ([.. Enumerable.Range(0, said.Codebooks).Select(q => Enumerable.Range(0, said.Frames).Select(f => said.TokenIds[f * said.Codebooks + q]).ToArray())], !said.HitMaxNewFrames);
     }
 
     /// <summary>The clip to copy, as codes. Its two channels stay apart, and a mono clip fills both.</summary>

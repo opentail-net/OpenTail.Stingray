@@ -34,6 +34,8 @@ public static class ServerEnvironmentOverrides
             ["voxcpm2"] = ("STINGRAY_TTS_VOXCPM2", "STINGRAY_TTS_VOXCPM2_AUX"),
             ["neutts"] = ("STINGRAY_TTS_NEUTTS", "STINGRAY_TTS_NEUTTS_AUX"),
             ["moss"] = ("STINGRAY_TTS_MOSS", "STINGRAY_TTS_MOSS_AUX"),
+            ["higgs"] = ("STINGRAY_TTS_HIGGS", "STINGRAY_TTS_HIGGS_AUX"),
+            ["vibevoice"] = ("STINGRAY_TTS_VIBEVOICE", "STINGRAY_TTS_VIBEVOICE_AUX"),
             ["qwentts"] = ("STINGRAY_TTS_QWENTTS", "STINGRAY_TTS_QWENTTS_AUX"),
         };
 

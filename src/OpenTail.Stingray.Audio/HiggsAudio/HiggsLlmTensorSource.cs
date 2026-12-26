@@ -1,4 +1,4 @@
-using OpenTail.Stingray.Audio.Rvc;
+using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Audio.HiggsAudio;
 
@@ -31,7 +31,7 @@ namespace OpenTail.Stingray.Audio.HiggsAudio;
 /// </summary>
 public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposable
 {
-    private readonly RvcPackedTensorSource _source;
+    private readonly AudioCppPackedTensorSource _source;
     private readonly Dictionary<string, GgufTensorInfo> _byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _sourceNameByCanonical = new(StringComparer.Ordinal);
     private readonly HashSet<string> _zeroCopy = new(StringComparer.Ordinal);
@@ -44,19 +44,33 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     public int ModalityEmbeddingVocabSize { get; }
     public int HiddenDim { get; }
 
+    /// <summary>The released checkpoint's own shape (its <c>config.json</c>).</summary>
+    public const int NumLayers = 36, HiddenSize = 2560, NumHeads = 32, NumKvHeads = 8, HeadDim = 128, FfDim = 9728, VocabSize = 151936, NumCodebooks = 8, AudioVocabSize = 1026;
+
+    /// <summary>
+    /// Whether the scores of a step are those of the codes, [codebook][code], instead of those of the text tokens. The model never writes text, and scoring all 151,936 tokens takes far
+    /// longer than the 8,208 codes.
+    /// </summary>
+    public bool ScoresCodes { get; }
+
+    public HiggsLlmTensorSource(AudioCppPackedTensorSource source, bool scoresCodes)
+        : this(source, NumLayers, HiddenSize, NumHeads, NumKvHeads, HeadDim, FfDim, VocabSize, ropeTheta: 1_000_000f, rmsNormEps: 1e-6f, NumCodebooks, AudioVocabSize, scoresCodes) { }
+
     public HiggsLlmTensorSource(
-        RvcPackedTensorSource source,
+        AudioCppPackedTensorSource source,
         int numLayers, int hiddenDim, int numHeads, int numKvHeads, int headDim,
         int ffDim, int vocabSize, float ropeTheta, float rmsNormEps,
-        int numCodebooks, int audioVocabSize)
+        int numCodebooks, int audioVocabSize, bool scoresCodes = false)
     {
         _source = source;
+        ScoresCodes = scoresCodes;
         HiddenDim = hiddenDim;
         ModalityEmbeddingVocabSize = numCodebooks * audioVocabSize;
 
-        MapIfPresent2D("tied.embedding.text_embedding.weight", "token_embd.weight", vocabSize, hiddenDim);
+        MapIfPresent2D(TextEmbedding, "token_embd.weight", vocabSize, hiddenDim);
         MapIfPresent1D("body.norm.weight", "output_norm.weight", hiddenDim);
-        // No separate lm_head tensor -- tied embeddings, "output.weight" deliberately left unmapped.
+        // The text scores use the text embedding (tied, no tensor of its own), the code scores the codes' embedding.
+        if (scoresCodes) MapIfPresent2D(ModalityEmbedding, "output.weight", ModalityEmbeddingVocabSize, hiddenDim);
 
         int qOut = numHeads * headDim;
         int kvOut = numKvHeads * headDim;
@@ -91,7 +105,7 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
             ["qwen3.feed_forward_length"] = ffDim,
             ["qwen3.attention.layer_norm_rms_epsilon"] = rmsNormEps,
             ["qwen3.rope.freq_base"] = ropeTheta,
-            ["qwen3.vocab_size"] = vocabSize,
+            ["qwen3.vocab_size"] = scoresCodes ? ModalityEmbeddingVocabSize : vocabSize,
             ["qwen3.context_length"] = 32768,
         };
         if (_byName.ContainsKey("blk.0.attn_q.bias"))
@@ -106,7 +120,23 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     /// audioVocabSize, hiddenSize]`, row-major (row = combined codebook-offset id). Materialized
     /// on first access.</summary>
     private float[]? _cachedModalityEmbedding;
-    public float[] ModalityEmbeddingWeight => _cachedModalityEmbedding ??= _source.GetTensor("tied.embedding.modality_embeddings.0.embedding.weight");
+    public float[] ModalityEmbeddingWeight => _cachedModalityEmbedding ??= _source.GetTensor(ModalityEmbedding);
+    private const string ModalityEmbedding = "tied.embedding.modality_embeddings.0.embedding.weight", TextEmbedding = "tied.embedding.text_embedding.weight";
+
+    /// <summary>The embedding of one text token.</summary>
+    public void EmbedText(int token, Span<float> row) => _source.ReadRow(TextEmbedding, token, row);
+
+    /// <summary>The embedding of one frame: the sum of its codes' embeddings.</summary>
+    public void EmbedCodes(ReadOnlySpan<int> codes, Span<float> row)
+    {
+        int perCodebook = ModalityEmbeddingVocabSize / codes.Length;
+        row.Clear();
+        for (int c = 0; c < codes.Length; c++)
+        {
+            if ((uint)codes[c] >= (uint)perCodebook) throw new ArgumentOutOfRangeException(nameof(codes));
+            TensorPrimitives.Add(row, ModalityEmbeddingWeight.AsSpan((c * perCodebook + codes[c]) * HiddenDim, HiddenDim), row);
+        }
+    }
 
     /// <summary>Real output RMSNorm weight (`body.norm.weight`).</summary>
     public float[] NormWeight => _source.GetTensor("body.norm.weight");
@@ -114,7 +144,8 @@ public sealed unsafe class HiggsLlmTensorSource : IModelTensorSource, IDisposabl
     private void MapIfPresent2D(string sourceName, string canonicalName, int outDim, int inDim)
     {
         if (!_source.HasTensor(sourceName)) return;
-        var type = _source.InPlaceMatrixType(sourceName, inDim);
+        // The two embeddings are stored as FP16 and used as they are: a FP32 copy of the text one takes 1.5 GB.
+        var type = _source.GetRawInfo(sourceName).DType is DType.Float16 ? DType.Float16 : _source.InPlaceMatrixType(sourceName, inDim);
         if (type != DType.Float32) _zeroCopy.Add(canonicalName);
         _byName[canonicalName] = new GgufTensorInfo(canonicalName, 2, [inDim, outDim], type, DataOffset: 0);
         _sourceNameByCanonical[canonicalName] = sourceName;

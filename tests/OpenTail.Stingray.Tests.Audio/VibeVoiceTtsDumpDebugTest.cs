@@ -61,11 +61,7 @@ public sealed class VibeVoiceTtsDumpDebugTest : HeavyTestBase
         Console.Error.WriteLine($"[EMB CHECK] Token {tLast} emb[0]={eL_0} (ref: -0.013855), emb[39]={eL_39} (ref: -0.0032959)");
 
         // Compare prompt token ids
-        string dir = Path.Combine(Path.GetTempPath(), "stingray-vibevoice-tts-tokenizer");
-        var result = HuggingFaceTokenizerSource.Load(dir);
-        var tokenizer = GgufTokenizer.FromSource(result.Source!);
-        string script = "Speaker 1: Hello there, this is a real end to end test of speech synthesis.";
-        var promptTokenIds = VibeVoiceTtsPromptBuilder.BuildPrompt(text => [.. tokenizer.Encode(text)], script, 151652);
+        int[] promptTokenIds = VibeVoiceTtsPromptBuilderRealWeightsTests.Prompt(model, "Speaker 1: Hello there, this is a real end to end test of speech synthesis.");
         Console.Error.WriteLine($"[PROMPT] C# prompt length = {promptTokenIds.Length}");
         Console.Error.WriteLine($"[PROMPT] tokens = [{string.Join(", ", promptTokenIds)}]");
 

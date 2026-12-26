@@ -6,8 +6,9 @@ Five speech models were ported and checked on real weights, but only tests could
 - [x] **VoxCPM2** (2026-12-26), engine `voxcpm2`. Results below.
 - [x] **NeuTTS 2E** (2026-12-26), engine `neutts`: nine built-in speakers and moods, faster than real time. Results below.
 - [x] **MOSS-TTS-Nano** (2026-12-26), engine `moss`: the smallest file (193 MB) and the fastest of the five; plain and copying a clip. Results below.
-- [ ] **Higgs Audio v3 TTS 4B**: plain and copying a clip.
-- [ ] **VibeVoice 1.5B**: several speakers, copying clips.
+- [x] **Higgs Audio v3 TTS 4B** (2026-12-26), engine `higgs`: moods, whispering and laughter by tags, copying a clip. Results below.
+- [x] **VibeVoice 1.5B** (2026-12-26), engine `vibevoice`: several speakers, copying clips. Results below.
+- [ ] VibeVoice 7B (10.6 GB): the same code loads it, not tried.
 - [x] **Numbers** were skipped by five voices, the default one among them; now they are read (below).
 - [ ] NeuTTS beside Qwen4 in one server: time and memory of a spoken answer, with the real models.
 - [x] VoxCPM2 needed 11.5 GB of memory for a 3 GB file: now 7.0 GB, with the same sound byte for byte (below).
@@ -86,6 +87,41 @@ The file is audio.cpp's `moss-tts-nano-100m-q8_0.gguf` (193 MB). 48 kHz. The see
   the first.
 - **When to stop** is now drawn at temperature 1.5 as in the reference; before, the likelier of "go on" and "end" was taken.
 - Not tried: the other languages, clips of real people.
+
+## Higgs Audio v3 TTS 4B (2026-12-26)
+
+The file is `higgs-audio-v3-tts-4b-q8_0.gguf`. 24 kHz. Ryzen 7 5700G, processor only, Whisper medium for the words. **The PC was in use during these runs** (other programs took 22 to 40% of the
+processor), so the times are upper limits.
+
+| Try | Speech | Time | Words |
+|---|---|---|---|
+| A story of six sentences | 26.5 s | 86.9 s (3.3 times); 98.7 s with loading | exact |
+| Whispering, joy, laughter, a pause and shouting in one text, by tags | 13.0 s | 40.3 s (3.1 times) | exact |
+| Copying a clip | 5.0 s | 26.1 s (5.3 times) | exact |
+| One sentence plain and in 23 of the 32 manners (`-v`) | 2.9 to 5.3 s | | 24 of 24 exact |
+
+- **Memory:** 5.6 GB at its highest for the story, 6.8 GB with a clip.
+- **The manners are heard:** whispering has a voice in 64% of its length, plain speech in 94%. The speed tags change the length: 2.9 s very fast, 4.0 s plain, 4.7 s very slow. Whether a feeling
+  sounds like its name is for the ear.
+- **The voice is really copied:** the speaker recogniser finds a copy and its clip 0.87 alike; another voice scores 0.42.
+- Every piece after the first goes on in the voice of the first.
+- Not tried: nine feelings (enthusiasm, fear, helplessness, longing, pride, relief, sadness, shame, surprise), other languages, very long texts, clips of real people.
+
+## VibeVoice 1.5B (2026-12-26)
+
+The file is `vibevoice-1.5b-q8_0.gguf` (3.2 GB). 24 kHz, English and Chinese. Same PC and the same note about the times.
+
+| Try | Speech | Time | Words |
+|---|---|---|---|
+| A talk between two people, five turns | 28.0 s | 104.2 s (3.7 times); 108.6 s with loading | exact |
+| A short talk, two turns | 10.7 s | 41.5 s (3.9 times) | exact |
+| Two sentences, two seeds | 5.2 s, 5.5 s | 28.5 s, 21.5 s | 2 of 2 exact |
+| Copying a clip | 5.1 s | 22.5 s (4.4 times) | exact |
+
+- **Memory:** 10.5 GB at its highest for the talk, 14.0 GB with a clip. That is a lot for a 3.2 GB file: the noise model is unpacked to 32 bits.
+- **Where the time goes:** half in the noise model (20 steps for every 0.13 s of sound), the rest in the sound decoder, in listening to its own sound, and in the two passes of the language model. Keeping
+  the noise model's weights as stored could save time and memory; not done.
+- Not tried: Chinese, three or four people, the 7B file, clips of real people.
 
 ## Numbers (2026-12-26)
 

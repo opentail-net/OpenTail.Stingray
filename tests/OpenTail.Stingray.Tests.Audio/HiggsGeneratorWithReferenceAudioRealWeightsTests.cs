@@ -40,7 +40,6 @@ public sealed class HiggsGeneratorWithReferenceAudioRealWeightsTests : HeavyTest
 
         var tokenizer = HiggsTtsTextTokenizer.LoadFromPackedGguf(model, AudioTokenId);
         var codecWeights = HiggsCodecDecoderWeights.Load(source.GetTensor);
-        var textEmbeddingTable = source.GetTensor("tied.embedding.text_embedding.weight");
 
         // Real reference-audio encode chain (already real-weight verified this session).
         var acousticWeights = new OmniVoiceAcousticEncoderWeights(name => source.GetTensor(Codec(name)));
@@ -70,9 +69,8 @@ public sealed class HiggsGeneratorWithReferenceAudioRealWeightsTests : HeavyTest
         }
 
         var result = HiggsGenerator.GenerateWithReferenceAudio(
-            fwd, llm, tokenizer, codecWeights, textEmbeddingTable,
-            "Hi.", "This is the reference speaker.", referenceRawCodes,
-            NumCodebooks, AudioVocabSize, AudioTokenId,
+            fwd, llm, tokenizer, codecWeights,
+            "Hi.", new HiggsVoice(referenceRawCodes, "This is the reference speaker."),
             maxTokens: 200);
 
         Assert.NotEmpty(result.RawCodes);

@@ -34,6 +34,9 @@ public readonly struct HiggsTtsPromptEncoding(int[] tokenIds, int delayedReferen
 /// </summary>
 public sealed class HiggsTtsTextTokenizer
 {
+    /// <summary>What stands in a prompt where a frame of the clip goes (the checkpoint's <c>audio_token_id</c>).</summary>
+    public const int AudioPlaceholder = -100;
+
     private readonly GgufTokenizer _tokenizer;
     private readonly int _ttsId;
     private readonly int _refAudioId;
@@ -56,7 +59,7 @@ public sealed class HiggsTtsTextTokenizer
     /// <summary>Extracts `tokenizer.json`/`tokenizer_config.json`/`special_tokens_map.json` from
     /// a packed GGUF's embedded files metadata via AudioCppEmbeddedFiles into a scratch directory, then loads
     /// from there (same technique as `VoxCpm2TextTokenizer.LoadFromPackedGguf`).</summary>
-    public static HiggsTtsTextTokenizer LoadFromPackedGguf(GgufModel model, int audioTokenId)
+    public static HiggsTtsTextTokenizer LoadFromPackedGguf(GgufModel model, int audioTokenId = AudioPlaceholder)
     {
         string dir = Path.Combine(Path.GetTempPath(), "stingray-higgs-tts-tokenizer");
         Directory.CreateDirectory(dir);

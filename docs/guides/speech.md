@@ -12,7 +12,7 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 
 `-e` picks the engine. The available ones are `kokoro` (default), `piper`, `f5tts`, `chatterbox`,
 `melo`, `cosyvoice`, `parler`, `qwentts`, `fishspeech`, `orpheus`, `mms`, `xtts`, `omnivoice`, `bark`,
-`dia`, `kyutai`, `voxcpm2`, `neutts` and `moss`.
+`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs` and `vibevoice`.
 
 | Pick | When | Speed on the reference CPU (shorter is faster) |
 |---|---|---|
@@ -22,6 +22,10 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 | **NeuTTS 2E** | Nine English speakers with moods (`-v "paul happy"`) | About 0.8x |
 | **Chatterbox-Turbo** | More expressive | About 2x |
 | **VoxCPM2** | Describe the voice in words, or **clone a voice** from a short sample; 30 languages | About 3x, or 5x when it copies a sample |
+| **Higgs Audio v3** | **Moods, whispering, shouting, laughter and pauses** by tags, and it can clone a voice | About 3.3x |
+| **VibeVoice 1.5B** | A **conversation of up to four people** in one recording, and it can clone each voice | About 3.7x |
+| **Dia** | Two people talking, with `(laughs)` and the like | About 5x, and 12 s more for each piece |
+| **Bark** | Ten English speakers with a natural, chatty manner | About 5x |
 | **Parler-TTS** | Describe the voice in words | About 7x |
 | **Fish Speech S2 Pro** | Highest quality here | About 11x |
 | **F5-TTS** | **Clone a voice** from a short sample | About 4.5x, or 2x with `--nfe 7` |
@@ -33,6 +37,42 @@ changes this; measured rows are in [RUNNING.md](../RUNNING.md).
 Useful options: `-v` voice, `-s` speed multiplier, `--seed` for repeatable output on the engines
 that sample, and for F5-TTS voice cloning `--ref-audio clip.wav --ref-text "what the clip says"`.
 `stingray tts --help` has the full list.
+
+### A conversation
+
+VibeVoice takes up to four people, each on a line of their own:
+
+```bash
+stingray tts -e vibevoice -m models/_models/vibevoice-1.5b-q8_0.gguf -o talk.wav -t "Speaker 1: Did you see the boats go out?
+Speaker 2: I did. I counted seven of them."
+```
+
+Dia takes two, marked in the text: `[S1] Did you see the boats go out? [S2] I did. (laughs)`.
+
+### Moods, whispering and laughter
+
+**Higgs Audio v3** (`-e higgs`) takes a manner with `-v`, for the whole text:
+
+```bash
+stingray tts -e higgs -m models/_models/higgs-audio-v3-tts-4b-q8_0.gguf -v whispering -t "Come closer, I have a secret." -o secret.wav
+```
+
+| What | Names |
+|---|---|
+| Feelings | `affection` `amusement` `anger` `arousal` `awe` `bitterness` `confusion` `contemplation` `contentment` `determination` `disgust` `elation` `enthusiasm` `fear` `helplessness` `longing` `pride` `relief` `sadness` `shame` `surprise` |
+| Ways to speak | `whispering` `shouting` `singing` |
+| Speed and pitch | `speed_very_slow` `speed_slow` `speed_fast` `speed_very_fast` `pitch_low` `pitch_high` `expressive_low` `expressive_high` |
+
+Tags in the text do the same for one sentence, and put a pause or a sound where you want it:
+
+```
+<|emotion:elation|>Welcome aboard! <|style:whispering|>Come closer.
+Hello there <|prosody:pause|> and welcome to the show.
+<|sfx:laughter|>Haha, so glad you could make it!
+```
+
+A manner or a feeling goes at the start of its sentence; `<|prosody:pause|>` and `<|prosody:long_pause|>` go where the pause is. The sounds are `cough` `laughter` `crying` `screaming`
+`burping` `humming` `sigh` `sniff` `sneeze`, each followed at once by how it is written: `<|sfx:cough|>Ahem`.
 
 ## Speech to text
 

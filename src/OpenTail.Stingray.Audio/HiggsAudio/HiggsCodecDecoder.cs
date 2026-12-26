@@ -20,6 +20,26 @@ namespace OpenTail.Stingray.Audio.HiggsAudio;
 /// </summary>
 public static class HiggsCodecDecoder
 {
+    private const int SamplesPerFrame = 960, TailFrames = 8, WholeFrames = 512, WindowFrames = 128, ContextFrames = 32;
+
+    /// <summary>
+    /// The sound of a whole piece of speech. The decoder looks ahead, so the last frame is repeated after the end and cut off again; without that the end hisses. More than 20 s are decoded
+    /// in windows that overlap, which needs less memory. Both as in the reference.
+    /// </summary>
+    public static float[] DecodeWhole(HiggsCodecDecoderWeights w, int[][] codes)
+    {
+        int[][] all = [.. codes, .. Enumerable.Repeat(codes[^1], TailFrames)];
+        int window = all.Length <= WholeFrames ? all.Length : WindowFrames;
+        var sound = new float[codes.Length * SamplesPerFrame];
+        for (int at = 0; at < codes.Length; at += window)
+        {
+            int from = Math.Max(0, at - ContextFrames), to = Math.Min(all.Length, at + window + ContextFrames);
+            float[] part = Decode(w, all[from..to]);
+            Array.Copy(part, (at - from) * SamplesPerFrame, sound, at * SamplesPerFrame, Math.Min(window, codes.Length - at) * SamplesPerFrame);
+        }
+        return sound;
+    }
+
     /// <summary>Decodes `codes[frames][8]` (RVQ code ids per frame, each codebook a value in
     /// `[0, 1024)`) into a mono 24kHz waveform.</summary>
     public static float[] Decode(HiggsCodecDecoderWeights w, int[][] codes)

@@ -17,6 +17,8 @@ using OpenTail.Stingray.Audio.QwenTTS;
 using OpenTail.Stingray.Audio.VoxCpm2;
 using OpenTail.Stingray.Audio.NeuTts;
 using OpenTail.Stingray.Audio.MossTts;
+using OpenTail.Stingray.Audio.HiggsAudio;
+using OpenTail.Stingray.Audio.VibeVoice;
 using OpenTail.Stingray.Audio.Xtts;
 
 namespace OpenTail.Stingray.Cli;
@@ -30,11 +32,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss.")]
+        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy).")]
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9.")]
         public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
@@ -54,7 +56,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? VoicesDir { get; init; }
 
         [CommandOption("--ref-audio <PATH>")]
-        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, cosyvoice, xtts).")]
+        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts).")]
         public string? ReferenceAudioPath { get; init; }
 
         [CommandOption("--ref-text <TEXT>")]
@@ -86,11 +88,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? TokenizerPath { get; init; }
 
         [CommandOption("--nfe <NFE>")]
-        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10.")]
+        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 20.")]
         public int? Nfe { get; init; }
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
@@ -123,6 +125,10 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         ["models/neutts-2e-orig.gguf", "models/neutts/NeuTTS-2E-GGUF/neutts-2e-orig.gguf"]);
     private static readonly ModelSearch MossSearch = new("MOSS-TTS-Nano", "the packed MOSS-TTS-Nano .gguf checkpoint", "models/moss-tts-nano-100m-q8_0.gguf",
         ["models/moss-tts-nano-100m-q8_0.gguf", "models/moss-tts-nano/MOSS-TTS-Nano-100M-GGUF/moss-tts-nano-100m-q8_0.gguf"]);
+    private static readonly ModelSearch HiggsSearch = new("Higgs Audio v3 TTS", "the packed Higgs Audio .gguf checkpoint", "models/higgs-audio-v3-tts-4b-q8_0.gguf",
+        ["models/higgs-audio-v3-tts-4b-q8_0.gguf", "models/higgs_audio_tts/Higgs-Audio-v3-TTS-4B-GGUF/higgs-audio-v3-tts-4b-q8_0.gguf"]);
+    private static readonly ModelSearch VibeVoiceSearch = new("VibeVoice", "the packed VibeVoice .gguf checkpoint", "models/vibevoice-1.5b-q8_0.gguf",
+        ["models/vibevoice-1.5b-q8_0.gguf", "models/vibevoice-tts/VibeVoice-1.5B-GGUF/vibevoice-1.5b-q8_0.gguf"]);
     private static readonly ModelSearch MmsTtsSearch = new("MMS-TTS", "an MMS-TTS checkpoint directory", "models/mms-tts-eng",
         ["models/mms-tts-eng"], DirMarker: "model.safetensors",
         Extra: "The directory must contain config.json/vocab.json/model.safetensors (from huggingface.co/facebook/mms-tts-<lang>).");
@@ -213,6 +219,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "voxcpm2" => VoxCpm2Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(VoxCpm2Search)),
                 "neutts" => NeuTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(NeuTtsSearch)),
                 "moss" => MossTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MossSearch)),
+                "higgs" => HiggsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(HiggsSearch)),
+                "vibevoice" => VibeVoicePipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(VibeVoiceSearch)),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }

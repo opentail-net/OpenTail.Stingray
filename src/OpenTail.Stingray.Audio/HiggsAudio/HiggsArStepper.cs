@@ -49,7 +49,6 @@ public static class HiggsArStepper
         // Using hidden directly avoids double-normalization (same bug identified and resolved in PersonaPlex and VibeVoice).
         var normedHidden = hidden;
 
-        var codes = new int[numCodebooks];
         int totalRows = numCodebooks * audioVocabSize;
         var allLogits = new float[totalRows];
         fixed (float* outP = allLogits, matP = modality, inP = normedHidden)
@@ -57,9 +56,16 @@ public static class HiggsArStepper
             SimdKernels.MatVecF32(outP, matP, null, inP, totalRows, hiddenDim);
         }
 
+        return SampleScores(allLogits, numCodebooks, audioVocabSize, options, rng);
+    }
+
+    /// <summary>One code for each codebook from the scores of all of them, [codebook][code].</summary>
+    public static int[] SampleScores(ReadOnlySpan<float> scores, int numCodebooks, int audioVocabSize, SamplingParams? options, Random? rng)
+    {
+        var codes = new int[numCodebooks];
         for (int cb = 0; cb < numCodebooks; cb++)
         {
-            var row = allLogits.AsSpan(cb * audioVocabSize, audioVocabSize);
+            var row = scores.Slice(cb * audioVocabSize, audioVocabSize);
             codes[cb] = options is null
                 ? TensorPrimitives.IndexOfMax(row)
                 : Sampler.Sample(row, options, rng);
@@ -78,20 +84,9 @@ public static class HiggsArStepper
     {
         if (previousCodes.Length != numCodebooks) throw new ArgumentException("previousCodes length must equal numCodebooks.");
 
-        int hiddenDim = llm.HiddenDim;
-        var modality = llm.ModalityEmbeddingWeight;
-
-        var embedding = new float[hiddenDim];
-        var embeddingSpan = embedding.AsSpan();
-        for (int cb = 0; cb < numCodebooks; cb++)
-        {
-            int code = previousCodes[cb];
-            if ((uint)code >= (uint)audioVocabSize) throw new ArgumentOutOfRangeException(nameof(previousCodes));
-            long rowBase = (long)(cb * audioVocabSize + code) * hiddenDim;
-            TensorPrimitives.Add(embeddingSpan, modality.AsSpan((int)rowBase, hiddenDim), embeddingSpan);
-        }
-
-        fwd.ForwardEmbedding(embedding, position);
-        return SampleFromHidden(fwd.LastHidden, llm, numCodebooks, audioVocabSize, options, rng);
+        var embedding = new float[llm.HiddenDim];
+        llm.EmbedCodes(previousCodes, embedding);
+        var scores = fwd.ForwardEmbedding(embedding, position);
+        return llm.ScoresCodes ? SampleScores(scores, numCodebooks, audioVocabSize, options, rng) : SampleFromHidden(fwd.LastHidden, llm, numCodebooks, audioVocabSize, options, rng);
     }
 }
