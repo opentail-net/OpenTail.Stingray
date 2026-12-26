@@ -174,6 +174,7 @@ public sealed partial class GgufTokenizer : ITokenizer
         AddBosToken = addBosToken;
         EogTokenIds = eogTokenIds;
         ReasoningTokens = ResolveReasoningTokens(specialTokens);
+        _silentTokens = ResolveSilentTokens(specialTokens);
         _chatTemplate = new Lazy<JinjaChatTemplate?>(() =>
         {
             if (chatTemplateSource is null) return null;
@@ -212,7 +213,32 @@ public sealed partial class GgufTokenizer : ITokenizer
             && specialTokens.TryGetValue("<channel|>", out int ceid)
             && cid > 0 && ceid > 0)
             return (cid, ceid);
+        // Inkling 2: every part of a reply is a message of its own, and a thought is closed by the marker that closes any message. The engine drops a close
+        // without an open, so the end of the answer does no harm.
+        if (specialTokens.TryGetValue(InklingThought, out int mid)
+            && specialTokens.TryGetValue("<|end_message|>", out int meid)
+            && mid > 0 && meid > 0)
+            return (mid, meid);
+        if (AddressedReply.Markers(specialTokens) is { } addressed) return (addressed.Message, addressed.End);
         return (-1, -1);
+    }
+
+    private const string InklingThought = "<|content_thinking|>";
+
+    // Markers that only frame a reply and are never part of its text (DecodeBytes gives nothing for them).
+    private readonly HashSet<int> _silentTokens;
+
+    /// <summary>
+    /// The markers around Inkling 2's answers: <c>&lt;|message_model|&gt;&lt;|content_text|&gt;...&lt;|end_message|&gt;</c>. Other families have none: their
+    /// special tokens decode to their text, because the tool-call parsers read them.
+    /// </summary>
+    internal static HashSet<int> ResolveSilentTokens(IReadOnlyDictionary<string, int> specialTokens)
+    {
+        var ids = new HashSet<int>();
+        if (!specialTokens.ContainsKey(InklingThought)) return ids;
+        foreach (string marker in (string[])["<|message_model|>", "<|content_text|>", "<|end_message|>", "<|content_model_end_sampling|>"])
+            if (specialTokens.TryGetValue(marker, out int id)) ids.Add(id);
+        return ids;
     }
 
     /// <summary>
@@ -809,7 +835,10 @@ public sealed partial class GgufTokenizer : ITokenizer
         }
 
         foreach (var name in s_canonicalEosNames) TryAdd(name, requireControl: false);
-        foreach (var name in s_controlEogNames)   TryAdd(name, requireControl: true);
+        // Muse Glimmer ends each part of a reply with <|eom|> and the reply with <|eot|>: stopping at the first would end it after the thoughts.
+        bool addressed = AddressedReply.Markers(vocabLookup) is not null;
+        foreach (var name in s_controlEogNames)
+            if (!(addressed && name == "<|eom|>")) TryAdd(name, requireControl: true);
         return [.. eogIds];
     }
 
@@ -1345,6 +1374,7 @@ public sealed partial class GgufTokenizer : ITokenizer
     /// <inheritdoc/>
     public byte[] DecodeBytes(int token)
     {
+        if (_silentTokens.Contains(token)) return [];
         // Special tokens (control / user-defined) decode to their literal UTF-8 bytes.
         if (_specialTokensById.TryGetValue(token, out var specialStr))
             return Encoding.UTF8.GetBytes(specialStr);

@@ -1684,8 +1684,9 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     // block before the first sampled token. Without this scan the engine
                     // would route the model's "Here's a thinking process:" preamble into
                     // the content stream instead of the reasoning stream.
-                    bool inThinking = false;
-                    if (thinkingEnabled)
+                    var addressed = AddressedReply.For(_tokenizer, tokens);
+                    bool inThinking = addressed?.InThought ?? false;
+                    if (thinkingEnabled && addressed is null)
                     {
                         foreach (int tok in tokens)
                         {
@@ -1760,12 +1761,14 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             var sampleLogits = constraint is { IsConstraining: true }
                                 ? constraint.Filter(logits)
                                 : logits;
-                            if (choiceState is not null || (sp.ThinkingDisabled && thinkingEnabled && thinkId >= 0))
+                            // An addressed reply needs its message marker for the answer as well; there a thought is closed at once instead (above).
+                            bool banThought = sp.ThinkingDisabled && thinkingEnabled && thinkId >= 0 && addressed is null;
+                            if (choiceState is not null || banThought)
                             {
                                 // Mask on a copy: logits is the pass's scratch span.
                                 var masked = sampleLogits.ToArray();
                                 choiceState?.MaskLogits(masked);
-                                if (sp.ThinkingDisabled && thinkingEnabled && thinkId >= 0 && thinkId < masked.Length)
+                                if (banThought && thinkId < masked.Length)
                                     masked[thinkId] = float.NegativeInfinity;
                                 sampleLogits = masked;
                             }
@@ -1803,6 +1806,13 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // so N content tokens of reasoning trips the force-close on iteration N+1.
                         if (thinkingEnabled && next == thinkId) thinkingCount = 0;
                         else if (inThinking) thinkingCount++;
+
+                        if (addressed is not null && addressed.Hides(next))
+                        {
+                            if (useGpuArgmax) gpuNext = _fwd.ForwardArgmax(next, startPos + i).Token;
+                            else logits = _fwd.Forward(next, startPos + i);
+                            continue;
+                        }
 
                         // Reasoning boundary tokens are ALWAYS consumed and never emitted (the
                         // documented contract). State flips only on a valid transition, so a

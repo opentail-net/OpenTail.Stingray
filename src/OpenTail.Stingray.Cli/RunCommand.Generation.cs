@@ -80,7 +80,7 @@ public sealed partial class RunCommand
         else
         {
             (generated, totalDecoded) =
-                DecodeLoop(forward, logits, tokens.Count, tok, sp, rng, s.VerbosePrompt, s.HideThinking, s.MaxThinkingTokens, toolCapture, repeatLastN: s.RepeatLastN);
+                DecodeLoop(forward, logits, tokens.Count, tok, sp, rng, s.VerbosePrompt, s.HideThinking, s.MaxThinkingTokens, toolCapture, repeatLastN: s.RepeatLastN, prompt: tokens);
         }
         var decodeMs = sw.Elapsed.TotalMilliseconds;
 
@@ -143,7 +143,7 @@ public sealed partial class RunCommand
                 var (_, totalDecoded) = DecodeLoop(
                     forward, logits, tokens.Count, tok, turnSp, rng,
                     hideThinking: s.HideThinking, maxThinkingTokens: s.MaxThinkingTokens,
-                    sink: onText, cancellation: ct, repeatLastN: s.RepeatLastN);
+                    sink: onText, cancellation: ct, repeatLastN: s.RepeatLastN, prompt: tokens);
 
                 return totalDecoded;
             });
@@ -181,7 +181,7 @@ public sealed partial class RunCommand
             var logits = prefill(tokens);
 
             sw.Restart();
-            var (generated, totalDecoded) = DecodeLoop(forward, logits, tokens.Count, tok, turnSp, rng, hideThinking: s.HideThinking, maxThinkingTokens: s.MaxThinkingTokens, repeatLastN: s.RepeatLastN);
+            var (generated, totalDecoded) = DecodeLoop(forward, logits, tokens.Count, tok, turnSp, rng, hideThinking: s.HideThinking, maxThinkingTokens: s.MaxThinkingTokens, repeatLastN: s.RepeatLastN, prompt: tokens);
             var decodeMs = sw.Elapsed.TotalMilliseconds;
 
             Console.WriteLine();
@@ -208,9 +208,11 @@ public sealed partial class RunCommand
         Action<string>? sink = null,
         CancellationToken cancellation = default,
         int repeatLastN = 64,
-        bool graniteDiagnostic = false)
+        bool graniteDiagnostic = false,
+        IReadOnlyList<int>? prompt = null)
     {
         var logits = initialLogits;
+        var addressed = prompt is null ? null : AddressedReply.For(tok, prompt);
         int generated = 0;
         int totalDecoded = 0;
         bool inThinking = false;
@@ -295,7 +297,7 @@ public sealed partial class RunCommand
             // of reasoning content trip the force-close on iteration N+1.
             if (next == s_thinkTokenId) thinkingTokenCount = 0;
             else if (inThinking) thinkingTokenCount++;
-            if (EmitToken(next, tok, streamDec, ref inThinking, hideThinking, sink)) generated++;
+            if (addressed?.Hides(next) != true && EmitToken(next, tok, streamDec, ref inThinking, hideThinking, sink)) generated++;
             totalDecoded++;
             recentTokens.Add(next);
             if (recentTokens.Count > historyCap) recentTokens.RemoveAt(0);

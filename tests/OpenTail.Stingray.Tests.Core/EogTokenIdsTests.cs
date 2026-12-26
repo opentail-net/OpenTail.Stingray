@@ -80,6 +80,15 @@ public sealed class EogTokenIdsTests
     }
 
     [Fact]
+    public void AnAddressedReply_EndsAtItsLastMessageOnly()
+    {
+        // Muse Glimmer: <|eom|> ends the thoughts, <|eot|> the reply. Without the address markers <|eom|> stays a stop.
+        var vocab = Vocab(("<|start|>", 20), ("<|message|>", 21), ("<|eom|>", 22), ("<|eot|>", 23));
+        Assert.Equal(new[] { 1, 23 }, GgufTokenizer.BuildEogTokenIds(vocab, specialIds: new HashSet<int> { 20, 21, 22, 23 }, eosTokenId: 1));
+        Assert.Equal(new[] { 1, 22 }, GgufTokenizer.BuildEogTokenIds(Vocab(("<|eom|>", 22)), specialIds: new HashSet<int> { 22 }, eosTokenId: 1));
+    }
+
+    [Fact]
     public void CollectsMultipleControlMarkers()
     {
         var vocab = Vocab(("<|im_end|>", 10), ("<|eot_id|>", 11), ("<end_of_turn>", 12));

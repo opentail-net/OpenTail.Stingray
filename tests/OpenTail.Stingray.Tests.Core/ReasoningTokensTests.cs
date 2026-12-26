@@ -39,6 +39,23 @@ public sealed class ReasoningTokensTests
     }
 
     [Fact]
+    public void Inkling2Messages_ResolveToTheThought_AndTheirFramesAreSilent()
+    {
+        var vocab = Vocab(("<|message_model|>", 11), ("<|content_thinking|>", 12), ("<|content_text|>", 13), ("<|end_message|>", 14), ("<|content_xml|>", 15));
+        Assert.Equal((12, 14), GgufTokenizer.ResolveReasoningTokens(vocab));
+        Assert.Equal([11, 13, 14], GgufTokenizer.ResolveSilentTokens(vocab).Order());
+        // Another family keeps the text of its markers, also of one with the same name.
+        Assert.Empty(GgufTokenizer.ResolveSilentTokens(Vocab(("<think>", 50), ("<|end_message|>", 14))));
+    }
+
+    [Fact]
+    public void AddressedMessages_Resolved_ButNotGptOss()
+    {
+        Assert.Equal((21, 22), GgufTokenizer.ResolveReasoningTokens(Vocab(("<|start|>", 20), ("<|message|>", 21), ("<|eom|>", 22))));
+        Assert.Equal((-1, -1), GgufTokenizer.ResolveReasoningTokens(Vocab(("<|start|>", 20), ("<|message|>", 21), ("<|end|>", 22), ("<|channel|>", 23))));
+    }
+
+    [Fact]
     public void ThinkTokens_TakePrecedenceOverChannel()
     {
         var vocab = Vocab(("<think>", 50), ("</think>", 51), ("<|channel>", 100), ("<channel|>", 101));
