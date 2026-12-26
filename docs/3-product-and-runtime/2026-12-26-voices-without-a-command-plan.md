@@ -10,7 +10,9 @@ Five speech models were ported and checked on real weights, but only tests could
 - [x] **VibeVoice 1.5B** (2026-12-26), engine `vibevoice`: several speakers, copying clips. Results below.
 - [ ] VibeVoice 7B (10.6 GB): the same code loads it, not tried.
 - [x] **Numbers** were skipped by five voices, the default one among them; now they are read (below).
-- [ ] NeuTTS beside Qwen4 in one server: time and memory of a spoken answer, with the real models.
+- [x] The voices beside Qwen4 in one server (2026-12-26): all work. Results below.
+- [ ] The server keeps every voice it has used in memory until it stops. With Qwen4 and seven voices used one after another, 0.9 GB of 64 GB was left. Unload a voice that has not been used
+  for a while, or when memory runs short.
 - [x] VoxCPM2 needed 11.5 GB of memory for a 3 GB file: now 7.0 GB, with the same sound byte for byte (below).
 
 ## What each one needs
@@ -122,6 +124,24 @@ The file is `vibevoice-1.5b-q8_0.gguf` (3.2 GB). 24 kHz, English and Chinese. Sa
 - **Where the time goes:** half in the noise model (20 steps for every 0.13 s of sound), the rest in the sound decoder, in listening to its own sound, and in the two passes of the language model. Keeping
   the noise model's weights as stored could save time and memory; not done.
 - Not tried: Chinese, three or four people, the 7B file, clips of real people.
+
+## Beside Qwen4 (2026-12-26)
+
+One server with Qwen4-35B-A3B Q4_K_M. First three questions each to `/v1/audio/chat` with Kokoro and with NeuTTS, then "The boats are home now, and the harbour is quiet." to `/v1/audio/speech` by
+each of the others, a new voice loaded every time while Qwen4 and the earlier ones stayed. One run; nobody at the PC, another program at work now and then.
+
+| Voice | Speaking | Sound | Free memory after it |
+|---|---|---|---|
+| Kokoro, three answers | 5.0, 7.5, 5.6 s | 11.7, 21.6, 15.7 s (0.35 to 0.43 times) | 20.2 GB |
+| NeuTTS, three answers | 12.7 (with loading), 15.0, 9.9 s | 11.3, 19.4, 14.1 s (0.70 to 0.78 times once loaded) | 21.6 GB |
+| MOSS-TTS-Nano | 2.4 s with loading | 3.1 s | 21.3 GB |
+| Higgs | 20.2 s with loading | 3.6 s | 16.5 GB |
+| Bark | 25.6 s with loading | 5.9 s | 11.9 GB |
+| VibeVoice 1.5B | 25.0 s with loading | 4.5 s | 6.0 GB |
+| Dia | 46.2 s with loading | 4.0 s | 0.9 GB |
+
+Qwen4 needed 4.3 to 7.5 s for an answer after the first one (12.2 s), and 4.1 s at the very end, so a full memory did not slow it here. The words of the five single sentences are right by Whisper
+medium, but for one of VibeVoice's ("bolts" for "boats"). For a conversation take Kokoro or NeuTTS; the large voices suit single recordings.
 
 ## Numbers (2026-12-26)
 
