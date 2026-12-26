@@ -216,6 +216,25 @@ Face, hands and writing are right, all six friends are there and all three price
 
 The large lettering is right. The smallest print, the note in the shop window and the line under the train, is not readable at this size; the poster's line is right at 1024x1024 (147 s). More in [its notes](../models/ideogram.md).
 
+## Chroma1, new on 2026-12-26
+
+512x512, seed 42, our own code on the graphics chip, first try, on a busy PC. **Not judged by the owner yet.** The fisherman and the bottles have the prompts of the sections above; the friends are "six friends laughing around a dinner table, all six faces clearly visible, candles, evening", the hare "a watercolour painting of a hare and a tortoise, with a painterly surround fading to white paper".
+
+| HD, 26 guided steps, 566.8 s | Flash, 8 Heun steps, 178.1 s | Radiance of 1 April, 28 guided steps, 685.5 s | Base, 26 guided steps, 518.6 s |
+|---|---|---|---|
+| ![Fisherman by Chroma1 HD](compare/fisherman-chroma1-hd.jpg) | ![Fisherman by Chroma1 Flash](compare/fisherman-chroma1-flash.jpg) | ![Fisherman by Chroma1 Radiance](compare/fisherman-chroma1-radiance.jpg) | ![Fisherman by Chroma1 Base](compare/fisherman-chroma1-base.jpg) |
+
+| | Three bottles, two lemons | Six friends around a dinner table | A watercolour of a hare and a tortoise |
+|---|---|---|---|
+| **HD**, 515.4 to 520.3 s | ![Bottles by Chroma1 HD](compare/bottles-chroma1-hd.jpg) | ![Friends by Chroma1 HD](compare/friends-chroma1-hd.jpg) | ![Hare by Chroma1 HD](compare/hare-chroma1-hd.jpg) |
+| **Flash**, 155.7 to 159.3 s | ![Bottles by Chroma1 Flash](compare/bottles-chroma1-flash.jpg) | ![Friends by Chroma1 Flash](compare/friends-chroma1-flash.jpg) | ![Hare by Chroma1 Flash](compare/hare-chroma1-flash.jpg) |
+
+HD's bottles are exactly as asked; Flash adds a slice of lemon. Both draw five friends instead of six, and HD's tortoise has the ears of a hare. Flash at 1024x1024, 708.5 s:
+
+![Fisherman by Chroma1 Flash at 1024x1024](compare/fisherman-chroma1-flash-1024.jpg)
+
+More in [its notes](../models/chroma.md).
+
 ## SeedVR2 makes a picture larger
 
 The same 512x512 picture by Krea-2 Turbo, made larger by each and seen close up: SeedVR2 to 1024x1024, Real-ESRGAN to 2048x2048. **Approved by the owner on 2026-12-25.**
@@ -257,6 +276,10 @@ the disk and takes longer.
 | The same at **1024x1024** (2026-12-25, one run) | 8 | 322.9 s | not noted | not timed | 5.8 GB | - |
 | Ideogram 4.6 Q4_K_M with a 2-step add-on (2026-12-25) | 2 | **33.3 to 34.9 s** | not noted | not timed | 8.4 GB | - |
 | The same at **1024x1024** (2026-12-25) | 2 | 146.8 and 147.9 s | not noted | not timed | 8.4 GB | - |
+| Chroma1 Flash Q4_K_M (2026-12-26, busy PC) | 8 | 155.7 to 178.1 s (6 prompts) | 86 to 90% | 381.4 s | 6.6 GB | 5.9 GB |
+| The same at **1024x1024** (2026-12-26, one run) | 8 | 708.5 s | 97% | not timed | 7.4 GB | - |
+| Chroma1 HD Q4_K_M (2026-12-26, busy PC) | 26 | 515.4 to 566.8 s (6 prompts) | 89 to 94% | not timed | 6.5 GB | - |
+| Chroma1 Radiance Q4_K_L (2026-12-26, busy PC) | 28 | 639.9 to 685.5 s (4 prompts) | 83 to 88% | not timed | 8.5 GB | - |
 | SeedVR2 3B, half precision: 512x512 made **1024x1024** (2026-12-25) | 1 | **35.7 to 36.5 s** | not noted | not timed | 9.4 GB | - |
 | Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |

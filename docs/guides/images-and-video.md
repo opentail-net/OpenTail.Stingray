@@ -122,8 +122,8 @@ To integrate text-to-image generation directly into a .NET application, see the 
 
 ## Over HTTP
 
-Set `STINGRAY_IMAGE_MODEL` to a checkpoint (Krea-2, FLUX.2 Klein 4B or 9B, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow Turbo or Edit Turbo, MiniMax-H3-Image, MOSS-Image, Ideogram 4.6, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1)
-and the server draws pictures with `POST /v1/images/generations`. The other files a model needs are looked for beside it, and for Krea-2, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow, MiniMax-H3-Image, MOSS-Image and Ideogram also in the folders next to its own; a missing one is named in the answer.
+Set `STINGRAY_IMAGE_MODEL` to a checkpoint (Krea-2, FLUX.2 Klein 4B or 9B, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow Turbo or Edit Turbo, MiniMax-H3-Image, MOSS-Image, Ideogram 4.6, Chroma1, Z-Image Turbo, SDXL-Turbo, another SDXL checkpoint, Stable Diffusion 3.5 or FLUX.1)
+and the server draws pictures with `POST /v1/images/generations`. The other files a model needs are looked for beside it, and for Krea-2, FLUX.3 Klein, Qwen-Image 2.1, Mage-Flow, MiniMax-H3-Image, MOSS-Image, Ideogram and Chroma1 also in the folders next to its own; a missing one is named in the answer.
 MOSS-Image and Ideogram draw in few steps when their add-on lies where the [download page](download-diffusion-models.md#moss-image) puts it (`8-steps/` and `2-steps/` beside the model), and in their usual 20 and 12 steps without it.
 `POST /v1/images/edits` changes a picture you send, with an SDXL checkpoint (it is redrawn from `strength` of the way), FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image or Mage-Flow Edit Turbo (the prompt is an instruction, such as "make it night"; `strength` has no effect). Mage-Flow Edit Turbo draws nothing from words alone, so the first route refuses it. Up to four pictures can be sent as `image[]` (the first is "picture 1" and decides the size), except with SDXL. It does not take a `mask` and says so. Without that setting both routes
 answer `501`. The picture always has the `size` you ask for (1024x1024 if you say nothing); SDXL-Turbo

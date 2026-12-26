@@ -27,6 +27,7 @@
 | [DreamShaper XL Lightning](#sdxl-lightning-models) | ★★★★☆ | People and groups at 1024×1024, in two passes. Weak at writing | 5 and 1 | 53.4 to 53.8 s | 126.8 s | 6.9 GB |
 | [MOSS-Image](#moss-image) | ★★★★☆ | Photos: people, hands and short writing, with little memory. Not for watercolour | 8, with the add-on | 70.6 to 84.3 s (2026-12-25) | not timed | 10.4 GB |
 | [Ideogram 4.6](#ideogram-46) | ★★★★☆ | **Signs, menus and posters**, approved for these. Weak at the number and ages of people | 2, with the add-on | 33.3 to 34.9 s (2026-12-25) | not timed | 14.9 GB |
+| [Chroma1](#chroma1) | not judged yet | Natural photos of people, short writing and watercolour. Flash is the quick one, HD the full one. Weak at hands | Flash 8; HD 26 | Flash 155.7 to 178.1 s; HD 515.4 to 566.8 s (2026-12-26, busy PC) | Flash 381.4 s | 10.8 GB |
 | [Juggernaut XL Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, with natural portraits and good hands. Not on the approved list | 5 and 1 | 53.7 to 53.8 s | not timed | 7.1 GB |
 | [RealVisXL 5.0 Lightning](#sdxl-lightning-models) | ★★★☆☆ | The same, like a photo, sometimes dark | 5 and 1 | 53.6 s | not timed | 6.9 GB |
 | [Mage-Flow Turbo](#mage-flow-turbo) | ★★★☆☆ | **Quick preview**, approved as that: good faces, hands, writing and loose watercolour. Cannot count | 4 | 15.2 to 19.0 s | 34.3 to 41.1 s | 11.1 GB |
@@ -308,6 +309,28 @@ For very small print draw at 1024x1024 (147 s).
 stingray image -m models/minimax-h3-image/minimax_h3_image_pruned-Q4_K_M.gguf -p "a red fox in snow" -W 512 -H 512 -o out.png
 ```
 
+## Chroma1
+
+**Stars:** not given yet; the owner has not judged its pictures. Maker: lodestones ([HD](https://huggingface.co/lodestones/Chroma1-HD), [Flash](https://huggingface.co/lodestones/Chroma1-Flash), [Base](https://huggingface.co/lodestones/Chroma1-Base), [Radiance](https://huggingface.co/lodestones/Chroma1-Radiance)). The GGUF files come from third parties. Notes: [Chroma1](../models/chroma.md).
+
+Take one of the four picture makers. **Flash** draws in a third of the time of **HD**. **Base** is meant for further training. **Radiance** draws pixels itself and needs no VAE; its makers are still training it.
+
+| File (save it as) | What it is | Size | Download |
+|---|---|---|---|
+| `chroma1/Chroma1-HD-Flash-Q4_K_M.gguf` | The picture maker, Flash: 8 steps | 5.6 GB | [silveroxides/Chroma1-Flash-GGUF](https://huggingface.co/silveroxides/Chroma1-Flash-GGUF/resolve/main/Chroma1-HD-Flash-Q4_K_M.gguf) |
+| `chroma1/Chroma1-HD-Q4_K_M.gguf` | The picture maker, HD: 26 steps with guidance | 5.6 GB | [silveroxides/Chroma1-HD-GGUF](https://huggingface.co/silveroxides/Chroma1-HD-GGUF/resolve/main/Chroma1-HD-Q4_K_M.gguf) |
+| `chroma1/Chroma1-Base-Q4_K_M.gguf` | The picture maker, Base: as HD | 5.6 GB | [silveroxides/Chroma1-Base-GGUF](https://huggingface.co/silveroxides/Chroma1-Base-GGUF/resolve/main/Chroma1-Base-Q4_K_M.gguf) |
+| `chroma1/Chroma1-Radiance-latest_x0_0401-Q4_K_L.gguf` | The picture maker, Radiance of 1 April 2026: 28 steps with guidance | 6.2 GB | [stduhpf/Chroma1-Radiance-gguf](https://huggingface.co/stduhpf/Chroma1-Radiance-gguf/resolve/main/Chroma1-Radiance-latest_x0_0401-Q4_K_L.gguf) |
+| `t5xxl_fp8_e4m3fn.safetensors` (in `models/`). Shared with FLUX.1-schnell | Text encoder (T5-XXL) | 4.9 GB | [comfyanonymous/flux_text_encoders](https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors) |
+| `tokenizer_2/tokenizer.json` (in `models/`). Shared with FLUX.1-schnell | Tokenizer for T5 | 2.4 MB | [black-forest-labs/FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell/resolve/main/tokenizer_2/tokenizer.json) (gated) |
+| `ae.safetensors` (in `models/`). Shared with FLUX.1-schnell; not for Radiance | VAE | 335 MB | [black-forest-labs/FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell/resolve/main/ae.safetensors) (gated) |
+
+```
+stingray image -m models/chroma1/Chroma1-HD-Flash-Q4_K_M.gguf -p "a red fox in snow" -W 512 -H 512 -o out.png
+```
+
+Keep "Flash" or "Base" in the file's name: HD, Flash and Base are alike inside, and the name decides the steps and the guidance.
+
 ## SDXL-Turbo
 
 **Stars:** ★★★☆☆. The fastest model on this list. Hands are its weak point. Maker's page: [stabilityai/sdxl-turbo](https://huggingface.co/stabilityai/sdxl-turbo). Notes: [Stable Diffusion](../models/stable-diffusion.md).
@@ -537,7 +560,7 @@ The ControlNet and the add-ons work with Stable Diffusion 1.5 and Realistic Visi
 - `mage-flow/mage_flow_vae_bf16.safetensors`: both Mage-Flow models.
 - `flux2-vae.safetensors`: FLUX.2 Klein 9B, FLUX.3 Klein (quick model), MOSS-Image and Ideogram 4.6.
 - `qwen3-vl-8b-gguf/Qwen3VL-8B-Instruct-Q8_0.gguf`: Qwen-Image 2.1 and Ideogram 4.6.
-- `clip_tokenizer.json`, `t5xxl_fp8_e4m3fn.safetensors`, `tokenizer_2/tokenizer.json` and `clip_l.safetensors`: FLUX.1-schnell and Stable Diffusion 3.5 Medium. The CLIP-L that Stable Diffusion 3.5 uses has the same SHA-256 as `clip_l.safetensors`, so you can copy one file to the other's path.
+- `clip_tokenizer.json`, `t5xxl_fp8_e4m3fn.safetensors`, `tokenizer_2/tokenizer.json` and `clip_l.safetensors`: FLUX.1-schnell and Stable Diffusion 3.5 Medium. Chroma1 uses the second and third of these, and FLUX.1-schnell's `ae.safetensors`. The CLIP-L that Stable Diffusion 3.5 uses has the same SHA-256 as `clip_l.safetensors`, so you can copy one file to the other's path.
 
 **1. Click.** Open a link and press the download button on the file's page. Save the file at the path in the section's layout. Make the folder first if it does not exist.
 

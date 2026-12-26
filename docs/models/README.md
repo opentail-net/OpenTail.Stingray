@@ -70,6 +70,7 @@
 |---|---|---|---|
 | **Overview (Diffusion)** | Multi-Modality Media | Tier classification, Euler flow-matching schedulers, tiled VAE decoding | [diffusion-pipelines.md](diffusion-pipelines.md) |
 | **FLUX** | FLUX.1 schnell/dev, FLUX.2 | 12B Rectified Flow DiT, joint text-image attention (MMDiT), 4-step generation | [flux.md](flux.md) |
+| **Chroma1** | HD, Flash (8 steps), Base and Radiance, which draws pixels itself | FLUX.1's blocks with one small network for all their settings, T5 alone as text conditioning; Radiance ends in four small networks for each 16x16 pixels | [chroma.md](chroma.md) |
 | **Stable Diffusion** | SD 1.5, SDXL, SD 3/3.5 | Classic UNet 2D, Dual-CLIP micro-conditioning, MMDiT triple encoders | [stable-diffusion.md](stable-diffusion.md) |
 | **Z-Image-Turbo** | Distilled DiT | Ultra-fast 4-step high-detail 512×512 generation, Qwen text conditioning | [z-image-turbo.md](z-image-turbo.md) |
 | **Qwen-Image 2.1** | Turbo (8 steps) and the full model (40 steps) | 32 equal blocks, prompt computed once per picture, Qwen3-VL 8B text conditioning | [qwen-image-2.1.md](qwen-image-2.1.md) |

@@ -136,6 +136,9 @@ No separate graphics card has been measured.
 | **MiniMax-H3-Image**, for compatibility (2026-12-25) | 6 | 51.9 to 52.7 s | 126.7 s |
 | **MOSS-Image**, for photos (2026-12-25) | 8 | 70.6 to 84.3 s | not timed |
 | **Ideogram 4.6**, for signs, menus and posters (2026-12-25) | 2 | 33.3 to 34.9 s | not timed |
+| **Chroma1 Flash**, busy PC (2026-12-26) | 8 | 155.7 to 178.1 s | 381.4 s |
+| **Chroma1 HD**, busy PC (2026-12-26) | 26, guided | 515.4 to 566.8 s | not timed |
+| **Chroma1 Radiance**, busy PC (2026-12-26) | 28, guided | 639.9 to 685.5 s | not timed |
 | **SeedVR2**, 512×512 made 1024×1024 (2026-12-25) | 1 | 35.7 to 36.5 s | not timed |
 | **Z-Image-Turbo** | 4 | 40.2 s | 96.8 s |
 | **SD 1.5** | 20 | 55.9 s | 136.3 s |

@@ -61,9 +61,9 @@ HD, Flash and Base have the same tensors and shapes, so **only the file's name t
 - [x] C2. The table, beta levels, Heun steps, the pipeline (text, guidance, both backends).
 - [x] C3. HD against stable-diffusion.cpp with the same noise: text, one step, whole picture. Then Flash and Base.
 - [x] C4. Radiance: patches, the pixel head, picture prediction, numbered text. The 1 April file against stable-diffusion.cpp.
-- [ ] C5. The makers' newest Radiance file (safetensors, numbered text).
-- [ ] C6. Command line, server, settings list, guides, samples.
-- [ ] C7. Duplicate code out; time and peak memory; processor against graphics chip.
+- [x] C5. The makers' newest Radiance file (safetensors, numbered text). It runs, whole and as our compressed copy. Its numbered words have no independent check: the reference does not know them.
+- [x] C6. Command line, server, settings list, guides, samples. The server drew a 256x256 picture with Flash on 2026-12-26 (`POST /v1/images/generations`, 200, 56.5 s with loading the picture model).
+- [x] C7. Duplicate code out; time and peak memory; processor against graphics chip. Figures: [the model's page](../models/chroma.md#time-and-memory).
 - [ ] C8. The owner looks at the pictures; then STATUS, the approved list and Bullshark.
 
 ## Results
@@ -81,6 +81,13 @@ Q4_K_M on a Ryzen 7 5700G and its integrated graphics, 2026-12-26. "Difference" 
 | Radiance (1 April), velocity of one step, 128x128 | the same | 0.004 processor and graphics chip |
 | Radiance (the makers' newest, 19 GB), velocity of one step, 128x128, our numbering of the words off | the same | 0.0007 processor |
 | Radiance (1 April), whole guided picture, 256x256, 4 steps | the same program on the graphics chip | 0.023 (cosine 0.9997) |
+| Radiance (1 April), whole guided picture, 128x128, 28 steps, the reference's empty text (below) | the same program on the graphics chip, with its 16-bit arithmetic off | 0.060 processor, 0.062 graphics chip (cosine 0.998) |
+| The same picture, our graphics chip | our processor | 0.0067 |
+| Radiance (1 April), one step, 512x512, full noise and level 0.6 | the same program, 16-bit arithmetic off | 0.0008 and 0.0005 processor, 0.0009 and 0.0005 graphics chip |
+| Radiance (1 April), one step, 1024x1024 | the same | 0.0033 processor, 0.0042 graphics chip |
+| Radiance (newest, compressed), one step, 512x512 and 1024x1024, graphics chip | our processor | 0.0001 and 0.0001 |
+| Radiance (newest), our compressed copy, one step at three levels, 128x128 | the 19 GB file, our processor | 0.008, 0.003, 0.004 |
+| The same, 28 guided steps | the same | 0.22 (cosine 0.977): the same scene |
 | Flash, whole picture, 256x256, 3 Heun steps | the same, with its 16-bit arithmetic off | 0.056 (cosine 0.998) |
 | HD, whole guided picture, 256x256, 6 steps | the same, in 16 bits | 0.159 (cosine 0.992): the same picture to the eye |
 | Radiance's levels for 4 and 28 steps | the makers' lines in PyTorch | 0.00001 |
@@ -93,7 +100,13 @@ The one-step rows are tests: `ChromaRealWeightsTests` (heavy, all passed on 2026
 - **Radiance's settings matter.** The same prompt and seed gave a burnt, over-red picture with ComfyUI's schedule and negative text, and a natural one with the makers' own.
 - **HD with 26 steps or the makers' 40** gives nearly the same picture (539 s against 890 s, busy PC), so 26 is the default.
 
-Two traps in the reference, neither of them ours:
+- **Radiance's fisherman fades to black at the bottom**, with both files, at 512x512 and 1024x1024. It looked like a mistake of ours and is not one that these checks can find: the first picture that the April file predicts at 512x512 has
+  the mean brightness 0.08, -0.10, -0.25, -0.36 by quarters from the top, in the reference and in ours. The newest file goes further (0.21 to -0.46), without a reference for its numbered words. HD and Flash do not do it.
+
+Four traps in the reference, none of them ours:
 
 - **On this graphics chip its T5 is 5.8% off** the makers' code, as it reckons in 16 bits there. Use `--backend te=cpu` for any comparison. This also explains the 0.998 for T5 noted for SD 3.5 on 2026-09-24.
 - **Its `--flow-shift 1` is not "no shift"** for Chroma: the number is an exponent, so 1 means 2.72 times. No shift is `--flow-shift 0`.
+- **In 16 bits on this graphics chip its long Radiance pictures are wrong**, with burnt contrast: after 28 guided steps at 128x128 it is 0.38 from its own 32-bit run, where ours is 0.06. Set `GGML_VK_DISABLE_F16=1` for any whole
+  picture. At 256x256 its 16-bit picture was 0.51 from ours, which first looked like our mistake.
+- **It reads an empty negative text as a space** (tokens 3 and 1). The makers' tokenizer gives only the end mark (1), and so do we. One guided step is 0.053 apart for that reason alone, and 0.017 with the same tokens.
