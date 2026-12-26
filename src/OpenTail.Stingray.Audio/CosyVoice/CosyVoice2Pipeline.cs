@@ -9,12 +9,8 @@ namespace OpenTail.Stingray.Audio.CosyVoice;
 /// review-progress.md's CosyVoice section) into one call -- the same pattern already used for
 /// <see cref="CosyVoice3Pipeline"/>.
 ///
-/// <para>Real, deliberate simplification (documented, not silently dropped): no reference/prompt
-/// audio (zero-shot voice cloning) support yet -- speaker conditioning uses a zero 192-dim vector
-/// (a real, non-fabricated affine-layer bias contribution, just not a real per-speaker embedding,
-/// same CamPlus-x-vector gap already documented for CosyVoice3Pipeline) and no prompt speech
-/// tokens are injected into the LLM prefix (plain/cross-lingual synthesis mode, not zero-shot).
-/// </para>
+/// <para>Reference-conditioned synthesis uses the CamPlus speaker encoder and speech tokenizer v2.
+/// Unconditioned synthesis uses a zero speaker embedding and can produce garbled words.</para>
 /// </summary>
 public sealed class CosyVoice2Pipeline : IDisposable
 {
@@ -57,7 +53,8 @@ public sealed class CosyVoice2Pipeline : IDisposable
     /// `flowSafetensorsPath` (`models/cosyvoice2_flow.safetensors`), `hiftSafetensorsPath`
     /// (`models/cosyvoice2_hift.safetensors`).
     /// </summary>
-    public static CosyVoice2Pipeline Load(string llmSafetensorsPath, string tokenizerDir, string flowSafetensorsPath, string hiftSafetensorsPath)
+    public static CosyVoice2Pipeline Load(string llmSafetensorsPath, string tokenizerDir, string flowSafetensorsPath, string hiftSafetensorsPath,
+        string? campplusPath = null, string? speechTokenizerPath = null)
     {
         if (!File.Exists(llmSafetensorsPath))
             throw new FileNotFoundException($"CosyVoice2 LLM model not found: {llmSafetensorsPath}");
@@ -74,8 +71,8 @@ public sealed class CosyVoice2Pipeline : IDisposable
         var hiftWeights = new CosyVoiceHiftWeights(hiftSafetensorsPath);
 
         return new CosyVoice2Pipeline(llmSource, tokenizerDir, flowWeights, cfmWeights, hiftWeights,
-            ResolveModelFile(llmSafetensorsPath, "campplus.onnx"),
-            ResolveModelFile(llmSafetensorsPath, "cosyvoice_speech_tokenizer_v2.onnx"));
+            campplusPath ?? ResolveModelFile(llmSafetensorsPath, "campplus.onnx"),
+            speechTokenizerPath ?? ResolveModelFile(llmSafetensorsPath, "cosyvoice_speech_tokenizer_v2.onnx"));
     }
 
     /// <summary>
@@ -87,6 +84,9 @@ public sealed class CosyVoice2Pipeline : IDisposable
     /// the LLM continues the prompt speech tokens, the flow encodes prompt+generated tokens, the CFM
     /// is conditioned on the prompt mel (`cond`), and the prompt frames are trimmed before HiFT.
     /// </summary>
+    public bool CanConditionOnReference => _campplusOnnxPath is not null && File.Exists(_campplusOnnxPath) &&
+        _speechTokenizerOnnxPath is not null && File.Exists(_speechTokenizerOnnxPath);
+
     public float[] Generate(string text, int maxNewSpeechTokens = 200, int odeSteps = 10, int? seed = null,
         string? referenceAudioPath = null, string? referenceText = null)
     {
@@ -98,22 +98,28 @@ public sealed class CosyVoice2Pipeline : IDisposable
         float[] refMel = []; // frame-major [frames, 80]
         if (!string.IsNullOrEmpty(referenceAudioPath))
         {
+            if (!CanConditionOnReference) throw new FileNotFoundException("CosyVoice 2 reference audio requires campplus.onnx and the speech tokenizer v2 ONNX.");
+            if (string.IsNullOrWhiteSpace(referenceText)) throw new ArgumentException("CosyVoice 2 reference audio requires its transcript.", nameof(referenceText));
             var (samples, sr, _) = WavReader.ReadWav(referenceAudioPath);
             if (_campplusOnnxPath is not null)
             {
                 var s16 = sr == CamPlusSpeakerEncoder.SampleRate ? samples : AudioResampler.Resample(samples, sr, CamPlusSpeakerEncoder.SampleRate);
-                if (CamPlusSpeakerEncoder.Extract(_campplusOnnxPath, s16) is { } emb && emb.Length == xvector.Length) xvector = emb;
+                if (CamPlusSpeakerEncoder.Extract(_campplusOnnxPath, s16) is not { } emb || emb.Length != xvector.Length)
+                    throw new InvalidOperationException("Could not extract the CosyVoice 2 speaker embedding.");
+                xvector = emb;
             }
             if (_speechTokenizerOnnxPath is not null)
             {
                 var s16 = sr == CosyVoiceSpeechTokenizer.SampleRate ? samples : AudioResampler.Resample(samples, sr, CosyVoiceSpeechTokenizer.SampleRate);
                 promptTokens = CosyVoiceSpeechTokenizer.Extract(_speechTokenizerOnnxPath, s16) ?? [];
+                if (promptTokens.Length == 0) throw new InvalidOperationException("Could not extract CosyVoice 2 reference speech tokens.");
             }
             var s24 = sr == CosyVoiceMelExtractor.SampleRate ? samples : AudioResampler.Resample(samples, sr, CosyVoiceMelExtractor.SampleRate);
             refMel = CosyVoiceMelExtractor.Shared.ExtractMel(s24);
 
             // Align prompt tokens and prompt mel to a common length (reference frontend truncates both).
             int alignedTokens = Math.Min(refMel.Length / melDim / tokenMelRatio, promptTokens.Length);
+            if (alignedTokens == 0) throw new ArgumentException("The reference audio is too short.", nameof(referenceAudioPath));
             promptTokens = promptTokens[..alignedTokens];
             refMel = refMel[..(alignedTokens * tokenMelRatio * melDim)];
         }

@@ -59,6 +59,22 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         [Description("The words spoken in that clip. f5tts needs them; voxcpm2 copies more closely with them.")]
         public string? ReferenceText { get; init; }
 
+        [CommandOption("--cosy-flow <PATH>")]
+        [Description("CosyVoice 2 flow safetensors.")]
+        public string? CosyFlowPath { get; init; }
+
+        [CommandOption("--cosy-hift <PATH>")]
+        [Description("CosyVoice 2 HiFT safetensors.")]
+        public string? CosyHiftPath { get; init; }
+
+        [CommandOption("--cosy-campplus <PATH>")]
+        [Description("CosyVoice 2 speaker encoder ONNX for reference audio.")]
+        public string? CosyCampplusPath { get; init; }
+
+        [CommandOption("--cosy-speech-tokenizer <PATH>")]
+        [Description("CosyVoice 2 speech tokenizer ONNX for reference audio.")]
+        public string? CosySpeechTokenizerPath { get; init; }
+
         [CommandOption("--vocab <PATH>")]
         [Description("Custom vocabulary / token file path (F5-TTS vocab.txt).")]
         public string? VocabPath { get; init; }
@@ -164,9 +180,10 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "melo" => s.ModelPath is not null
                     ? MeloPipeline.Load(s.ModelPath)
                     : throw new ArgumentException("--model (-m) is required for the melo engine (path to model file)."),
-                // A .safetensors CosyVoice checkpoint is CosyVoice 2 (CosyVoicePipeline); the .gguf is CosyVoice 3.
+                // CosyVoice 2 has separate LLM, flow, HiFT and text tokenizer weights.
                 "cosyvoice" => (s.ModelPath ?? "").EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)
-                    ? CosyVoicePipeline.Load(s.ModelPath!)
+                    ? CosyVoice2CliPipeline.Load(s.ModelPath!, s.TokenizerPath, s.CosyFlowPath, s.CosyHiftPath,
+                        s.CosyCampplusPath, s.CosySpeechTokenizerPath)
                     : CosyVoice3Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(CosyVoiceSearch), backend: gpuBackend),
                 "parler" => ParlerFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ParlerSearch), s.TokenizerPath, backend: gpuBackend),
                 "qwentts" => QwenTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(QwenTtsSearch)),

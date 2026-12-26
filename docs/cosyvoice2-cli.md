@@ -1,0 +1,18 @@
+# CosyVoice 2 CLI
+
+The native CosyVoice 2 pipeline accepts separate LLM, flow and HiFT safetensors, a Qwen text tokenizer directory, and optional ONNX helpers for reference conditioning. The `cosyvoice` engine selects version 2 for a safetensors LLM and version 3 for a GGUF.
+
+```powershell
+stingray tts --engine cosyvoice -m C:\models\cosyvoice2_llm.safetensors `
+  --tokenizer C:\models\cosyvoice2-tokenizer `
+  --cosy-flow C:\models\cosyvoice2_flow.safetensors `
+  --cosy-hift C:\models\cosyvoice2_hift.safetensors `
+  --cosy-campplus C:\models\campplus.onnx `
+  --cosy-speech-tokenizer C:\models\cosyvoice_speech_tokenizer_v2.onnx `
+  --ref-audio C:\voices\reference.wav --ref-text "Exact reference transcript." `
+  -t "Hello world, this is a speech test." -o output.wav --backend cpu
+```
+
+The tokenizer directory contains `vocab.json`, `merges.txt` and `tokenizer_config.json` from the official CosyVoice2-0.5B CosyVoice-BlankEN directory. The ONNX helpers may be supplied explicitly or found beside the checkpoint using the existing resolver.
+
+A local CPU smoke test on 2026-12-26 generated a 2.52-second reference-conditioned WAV. Whisper medium transcribed the opening correctly and misheard the last words. Unconditioned synthesis also lost words. Speech-token generation quality remains under investigation, so use a reference WAV and its exact transcript and review the output.
