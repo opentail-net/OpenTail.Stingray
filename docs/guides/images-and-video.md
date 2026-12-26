@@ -1,6 +1,6 @@
 # Guide: generate images and short video
 
-**You get:** a PNG from a text prompt, plus changing a picture you have, upscaling, and short video clips with Wan.
+**You get:** a PNG from a text prompt, plus changing a picture you have, and upscaling. Video with Wan is unfinished: it gives loosely joined pictures, not a smooth clip.
 
 **Be ready for:** most of these models need **several files each**, and a picture takes from half a minute to a few minutes on a PC without a graphics
 card. The program uses the graphics chip if there is one, the integrated kind included; `--backend cpu` uses the processor.
@@ -32,7 +32,7 @@ the command to run it. The pictures they draw from the same prompts are in the [
 | A sign, a menu or a poster, soon | **Ideogram 4.6** with its 2-step add-on: 512x512 in 33 to 35 s |
 | A photo with little memory | **MOSS-Image** with its 8-step add-on: 5.7 GB, 71 to 84 s |
 | Any picture at once | **SDXL-Turbo** with `--second-pass 1`: 512x512 in 12 seconds, with warped small faces |
-| Short video | **Wan 2.1 / 2.2**, `--video-frames N` |
+| Short video | Not ready: **Wan 2.1 / 2.2** with `--video-frames N` gives loosely joined pictures ([why](../models/wan-video.md)) |
 
 Option names that apply to only some models are marked in `stingray image --help` (for example `--clip-l` is for FLUX.1, `--clip-g` for SD3/3.5,
 `--qwen-encoder` for Z-Image and Qwen-Image, `--umt5-encoder` for Wan).
@@ -51,7 +51,7 @@ Option names that apply to only some models are marked in `stingray image --help
 | Make it larger | `--upscaler <SeedVR2>`: twice as large and sharper, after any picture model. For a picture you have: `-m <SeedVR2> -i photo.png --enlarge 2`. Real-ESRGAN works too, with `--upscale-blend` ([side by side](../diffusion-samples/README.md#seedvr2-makes-a-picture-larger)) |
 | Have the number of things checked | `--check`, and `--redraw-with <another model>` to draw again when it is wrong: see below |
 | Fix a result | `--seed 42` (same seed, same picture), `--negative-prompt "blurry"` |
-| Make a short video | Wan: `--video-frames 16` (see the Wan row in RUNNING.md) |
+| Try a short video (unfinished) | Wan: `--video-frames 16` (see the Wan row in RUNNING.md) |
 
 **Counting what was drawn.** Quick models get numbers wrong: ask for three bottles and Mage-Flow Turbo draws two. `--check` lets Qwen3-VL 4B, which several picture models read their prompt with, count the things in the finished picture and says where it differs from the prompt.
 With `--redraw-with` the other model draws the picture again when the number is wrong; the first try is kept beside it.

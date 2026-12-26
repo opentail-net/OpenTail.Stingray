@@ -11,12 +11,14 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Wan.WanPipeline`, `WanVaeDecoder3D` |
 | **Modalities** | Text-to-Video. Image-to-Video does not work yet: Wan's own picture encoder is not ported (checked 2026-12-22) |
 | **Architecture** | 3D Spatio-Temporal Diffusion Transformer (3D DiT) |
-| **Video Exporter** | Pure C# animated GIF & animated PNG sequence writer with Floyd-Steinberg dithering |
+| **Video Exporter** | One PNG for each picture. The GIF writer that other models use is not connected to Wan yet |
 | **Status & Confidence** | 🟢 **Admitted & Golden-Verified** (`Wan 2.1 1.3B & 14B`, VAE 3D and 3D DiT components Level 2 Proven) |
 
 ---
 
 ## 1. Overview & Architectural Highlights
+
+**Clips are not real clips yet (found 2026-12-26):** single pictures work, but the decoder turns each compressed frame into one still picture by itself, without the memory from frame to frame that makes four pictures of each. `--video-frames 16` gives 16 loosely joined pictures, saved as PNG files. The fix is part of [the Wan 2.2 plan](../4-performance/diffusion/2026-12-23-wan22-5b-plan.md).
 
 **Backends:** CPU, Vulkan and CUDA (see [STATUS](../STATUS.md)). Measured 2026-10-10 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): single frame, 256×256, 20 steps, Vulkan: 100 s (soft output at that size).
 
@@ -28,7 +30,7 @@ Wan 2.1 and 2.2 are cutting-edge open video generation models based on a 3D Spat
 * **3D Causal VAE Decoder (`WanVaeDecoder3D`):**
   Decodes compressed 16-channel spatio-temporal latents back to video frames using 3D causal convolutions that prevent future-frame leakage.
 * **Self-Contained Video Animation Exporter:**
-  Stingray writes generated video frame sequences directly into compressed `.gif` and `.png` sequence files with Floyd-Steinberg dithering without calling `ffmpeg` or external binaries.
+  Stingray has its own GIF writer, without `ffmpeg` or other programs. Wan does not use it yet: it writes one PNG for each picture, whatever the output's name.
 
 ---
 
@@ -46,11 +48,11 @@ Wan 2.1 and 2.2 are cutting-edge open video generation models based on a 3D Spat
 ### CLI Video Generation
 
 ```bash
-# Generate a 16-frame animated GIF from prompt
+# 16 pictures from a prompt, as ocean_waves.png and ocean_waves_frame_000.png to _015.png (not a smooth clip yet, see above)
 stingray image \
   -m models/wan2.1-t2v-1.3B-Q4_K_M.gguf \
   -p "Ocean waves crashing against jagged rocks at sunset, dramatic spray, slow motion" \
   --video-frames 16 \
   -W 480 -H 480 \
-  -o ocean_waves.gif
+  -o ocean_waves.png
 ```
