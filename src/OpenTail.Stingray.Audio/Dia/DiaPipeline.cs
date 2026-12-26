@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Audio.Parler;
 
 namespace OpenTail.Stingray.Audio.Dia;
@@ -7,28 +8,27 @@ namespace OpenTail.Stingray.Audio.Dia;
 /// select the speakers. Audio is 44.1 kHz, decoded from nine DAC codebooks.
 /// <para>
 /// STATUS 2026-12-19: verified and registered as the speech engine <c>dia</c> (CLI <c>-e dia</c>, server <c>STINGRAY_TTS_DIA</c>).
-/// The network and the DAC decoder match transformers' reference. The input must be dialogue with <c>[S1]</c>/<c>[S2]</c> tags:
-/// a one-line <c>[S1]</c> prompt gives non-speech in the reference as well. Not timed for quality. The evidence is in
+/// The network and the DAC decoder match transformers' reference. The model reads dialogue with <c>[S1]</c>/<c>[S2]</c> tags; text without them is said by <c>[S1]</c>. The evidence is in
 /// docs/reference/tts-uncovered-candidates.md (Dia section).
 /// </para>
 /// <para>
-/// The generation loop follows <c>nari-labs/dia</c> <c>Dia.generate</c> with its defaults: guidance 3.0, temperature 1.2,
-/// top-p 0.95, top-k 45, and at most <see cref="MaxTokens"/> frames (3072, the reference's limit). Each frame is one step of
+/// The generation loop follows <c>nari-labs/dia</c> <c>Dia.generate</c> with this checkpoint's own <c>generation_config.json</c>: guidance 3.0, temperature 1.8,
+/// top-p 0.90, top-k 50 (the function's defaults, 1.2, 0.95 and 45, are for the first Dia and make this one drone), and at most <see cref="MaxTokens"/> frames (3072, the reference's limit). Each frame is one step of
 /// the autoregressive decoder. A frame is about 1/86 s of audio.
 /// </para>
 /// <para>
-/// Two things are not in the port yet: audio-prompt conditioning (voice cloning from a clip), and the speed control (Dia has
-/// none, so <see cref="AudioGenerationRequest.Speed"/> must be 1.0). The named voice and <see cref="AudioGenerationRequest.Instructions"/>
-/// are ignored.
+/// Every request goes on from <see cref="DiaVoice.Standard"/>, so the two speakers are always the same people and a short line comes out as speech. Not in the port yet: copying a voice from a
+/// clip, which needs the codec's encoder. Dia has no speed control, so <see cref="AudioGenerationRequest.Speed"/> must be 1.0. The named voice and
+/// <see cref="AudioGenerationRequest.Instructions"/> are ignored.
 /// </para>
 /// </summary>
 public sealed class DiaPipeline : ITextToSpeechPipeline
 {
     public const int SampleRate = 44100;
     public const float DefaultCfgScale = 3.0f;
-    public const float DefaultTemperature = 1.2f;
-    public const float DefaultTopP = 0.95f;
-    public const int DefaultTopK = 45;
+    public const float DefaultTemperature = 1.8f;
+    public const float DefaultTopP = 0.90f;
+    public const int DefaultTopK = 50;
     public const int DefaultMaxTokens = 3072;
     public const int DefaultSeed = 1;
 
@@ -82,30 +82,75 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
         }
     }
 
+    /// <summary>The voice that a request goes on from; null leaves the model to make up its speakers, as the reference does.</summary>
+    internal DiaVoice? Voice { get; set; } = DiaVoice.Standard;
+
+    /// <summary>Characters said in one go, about 15 seconds. The makers advise 5 to 20.</summary>
+    private const int LongestPiece = 240;
+
+    /// <summary>A piece whose speech does not end is drawn again this many times at most.</summary>
+    private const int Draws = 3;
+
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Speed != 1.0f)
-            throw new NotSupportedException("Dia has no speed control; use a speed of 1.0.");
-
-        int[] ids = DiaTokenizer.Encode(request.Text ?? string.Empty);
-        if (ids.Length == 0)
-            return new AudioGenerationResult([], SampleRate);
-
-        var rng = new Random(request.Seed ?? DefaultSeed);
-        int[][]? codes = Synthesize(ids, rng);
-        if (codes is null || codes[0].Length == 0)
-            return new AudioGenerationResult([], SampleRate);
-
-        float[] wav = DacDecoder.Decode(_dac, codes);
-        var result = new AudioGenerationResult(wav, SampleRate);
+        var result = new AudioGenerationResult([.. Say(request).SelectMany(sound => sound)], SampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
             result.SaveWav(request.OutputPath);
         return result;
     }
 
-    public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, CancellationToken ct = default) =>
-        TtsStreamingHelper.SplitAndGenerateAsync(request, Generate, ct);
+    /// <summary>One piece at a time, by the same speakers.</summary>
+    public async IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        foreach (float[] sound in Say(request))
+        {
+            yield return sound;
+            await Task.Yield();
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    private IEnumerable<float[]> Say(AudioGenerationRequest request)
+    {
+        if (request.Speed != 1.0f)
+            throw new NotSupportedException("Dia has no speed control; use a speed of 1.0.");
+        var rng = new Random(request.Seed ?? DefaultSeed);
+        foreach (string piece in Pieces(request.Text ?? string.Empty, LongestPiece))
+        {
+            int[] ids = DiaTokenizer.Encode(Voice is null ? piece : $"{Voice.Text} {piece}");
+            (int[][] Codes, bool Ended)? speech = null;
+            for (int draw = 0; draw < Draws && speech is not { Ended: true }; draw++)
+                speech = Synthesize(ids, rng, Voice?.Codes ?? [], Math.Min(MaxTokens, MostFrames(piece)));
+            if (speech is { } said) yield return Decode(said.Codes);
+        }
+    }
+
+    /// <summary>The sound of codes, [codebook][frame].</summary>
+    internal float[] Decode(int[][] codes) => DacDecoder.Decode(_dac, codes);
+
+    /// <summary>
+    /// The text in pieces of at most <paramref name="longest"/> characters, each as the model was trained on it: it begins with a speaker's tag, <c>[S1]</c> when the text names nobody, and ends
+    /// with the other speaker's, which tells the model that the last words are over.
+    /// </summary>
+    internal static IEnumerable<string> Pieces(string text, int longest)
+    {
+        if (string.IsNullOrWhiteSpace(text)) yield break;
+        string speaker = First;
+        foreach (string part in TtsStreamingHelper.SplitToFit(text, piece => piece.Length <= longest))
+        {
+            string piece = part.StartsWith(First, StringComparison.Ordinal) || part.StartsWith(Second, StringComparison.Ordinal) ? part : $"{speaker} {part}";
+            speaker = piece.LastIndexOf(First, StringComparison.Ordinal) > piece.LastIndexOf(Second, StringComparison.Ordinal) ? First : Second;
+            yield return piece.EndsWith(speaker, StringComparison.Ordinal) ? piece : $"{piece} {(speaker == First ? Second : First)}";
+        }
+    }
+
+    private const string First = "[S1]", Second = "[S2]";
+
+    /// <summary>More frames than anybody needs to say <paramref name="text"/>: 8 characters a second and 3 seconds more. Speech that has not ended by then has gone wrong.</summary>
+    internal static int MostFrames(string text) => (int)((text.Length / 8f + 3) * FramesPerSecond);
+
+    private const float FramesPerSecond = SampleRate / 512f;
 
     /// <summary>
     /// The reference's generation loop. Returns the codebooks as [9][frames], or null when nothing was generated. The loop is
@@ -113,12 +158,14 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
     /// <see cref="DiaArchitecture.MaxDelay"/> steps once EOS or the length limit is reached, and finally a revert of the
     /// delay pattern.
     /// </summary>
-    internal int[][]? Synthesize(int[] textIds, Random rng)
+    /// <param name="voice">Speech to go on from, [frame][codebook]; the text then starts with the words of it. It is not part of the result.</param>
+    /// <param name="mostFrames">The longest speech to make.</param>
+    internal (int[][] Codes, bool Ended)? Synthesize(int[] textIds, Random rng, int[][] voice, int mostFrames)
     {
         const int C = DiaArchitecture.Channels;
         const int MaxDelay = DiaArchitecture.MaxDelay;
         int[] delay = DiaArchitecture.DelayPattern;
-        int maxTokens = MaxTokens;
+        int maxTokens = Math.Min(DefaultMaxTokens, voice.Length + mostFrames + MaxDelay);
 
         float[][] encoded = _network.EncodeText(textIds);
         DiaNetwork.CrossCache cross = _network.PrecomputeCross(encoded, textIds.Length);
@@ -132,17 +179,17 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
             Array.Fill(gen[t], -1);
         }
 
-        // Prefill with no audio prompt: a BOS in frame 0 becomes a delayed BOS on each channel, up to its delay.
-        // Frames 0..MaxDelay-1 are set; channel c shows BOS for t <= delay[c], and -1 after that.
-        const int prefillStep = 1;
-        for (int t = 0; t < MaxDelay; t++)
+        // The start: a BOS in frame 0, then the voice's frames, each channel later by its delay. What follows them stays unset.
+        int prefillStep = voice.Length + 1;
+        for (int t = 0; t < voice.Length + MaxDelay; t++)
             for (int c = 0; c < C; c++)
-                gen[t][c] = t <= delay[c] ? DiaArchitecture.BosToken : -1;
+                gen[t][c] = t <= delay[c] ? DiaArchitecture.BosToken : t - delay[c] <= voice.Length ? voice[t - delay[c] - 1][c] : -1;
 
-        int decStep = 0;
+        int decStep = prefillStep - 1;
+        if (decStep > 0) _network.Decode(gen.AsSpan(0, decStep), 0, state);
         int countdown = -1;
         int finished = -1;
-        bool eosDetected = false;
+        bool eosDetected = false, ended = false;
         bool bosOver = false;
 
         while (decStep < maxTokens)
@@ -161,6 +208,7 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
                 bool isEos = !eosDetected && pred[0] == DiaArchitecture.EosToken;
                 bool isMax = current >= maxTokens - MaxDelay;
                 trigger = isEos || isMax;
+                ended |= isEos;
             }
             eosDetected |= trigger;
             if (trigger && countdown < 0)
@@ -215,7 +263,7 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
                 codes[c][t] = v < 0 || v > 1023 ? 0 : v;
             }
         }
-        return codes;
+        return (codes, ended);
     }
 
     public void Dispose()

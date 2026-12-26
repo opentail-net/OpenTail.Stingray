@@ -129,33 +129,36 @@ public sealed class BarkVoicePresetTests
         }
     }
 
+    /// <summary>The checkpoint's speaker_embeddings folder, as Hugging Face keeps it: three files for a speaker.</summary>
     [Fact]
-    public void Resolve_FindsNamesUnderTheFolder()
+    public void Choose_TakesTheNamedSpeakerOrTheDefaultOne()
     {
         string dir = NewTempDir();
         try
         {
-            string folder = Path.Combine(dir, "presets");
-            Directory.CreateDirectory(Path.Combine(folder, "v2"));
-            WriteNpz(Path.Combine(folder, "v2", "voice.npz"),
-                ("semantic_prompt", Npy("<i8", "False", [1], [7])),
-                ("coarse_prompt", Npy("<i8", "False", [2, 1], [1, 2])),
-                ("fine_prompt", Npy("<i8", "False", [8, 1], [1, 2, 3, 4, 5, 6, 7, 8])));
+            Assert.Null(BarkVoicePreset.Choose(null, dir));                 // none installed: the model makes one up
+            Assert.Contains("speaker_embeddings", Assert.Throws<ArgumentException>(() => BarkVoicePreset.Choose("v2/voice", dir)).Message);
 
-            Assert.NotNull(BarkVoicePreset.Resolve("v2/voice", folder));
-            Assert.NotNull(BarkVoicePreset.Resolve("v2/voice.npz", folder));
-            Assert.Null(BarkVoicePreset.Resolve("v2/missing", folder));
-            Assert.Null(BarkVoicePreset.Resolve("af_heart", folder));       // the request default is not a Bark preset
-            Assert.Null(BarkVoicePreset.Resolve("v2/voice", null));         // no folder configured: unprompted
-            Assert.Null(BarkVoicePreset.Resolve("  ", folder));
-            Assert.Null(BarkVoicePreset.Resolve(null, folder));
-            Assert.Throws<ArgumentException>(() => BarkVoicePreset.Resolve("../voice", folder));
-            // A path is never opened as given (voices come from HTTP requests); see Resolve_OnlyReadsInsideThePresetsFolder.
-            Assert.Throws<ArgumentException>(() => BarkVoicePreset.Resolve(Path.Combine(folder, "v2", "voice.npz"), null));
+            Directory.CreateDirectory(Path.Combine(dir, "v2"));
+            Speaker(BarkVoicePreset.DefaultSpeaker, 5);
+            Speaker("v2/voice", 7);
+            foreach (string? none in new[] { null, " ", "af_heart" }) Assert.Equal([5], BarkVoicePreset.Choose(none, dir)!.Semantic);
+            foreach (string name in new[] { "v2/voice", "voice", "voice.npz" }) Assert.Equal([7], BarkVoicePreset.Choose(name, dir)!.Semantic);
+            Assert.Equal([2], BarkVoicePreset.Choose("voice", dir)!.Coarse[1]);
+            Assert.Null(BarkVoicePreset.Choose("random", dir));
+            Assert.Contains($"{BarkVoicePreset.DefaultSpeaker}, v2/voice", Assert.Throws<ArgumentException>(() => BarkVoicePreset.Choose("missing", dir)).Message);
         }
         finally
         {
             Directory.Delete(dir, recursive: true);
+        }
+
+        void Speaker(string name, int semantic)
+        {
+            string at = Path.Combine(dir, name);
+            File.WriteAllBytes(at + "_semantic_prompt.npy", Npy("<i8", "False", [1], [semantic]));
+            File.WriteAllBytes(at + "_coarse_prompt.npy", Npy("<i8", "False", [2, 1], [1, 2]));
+            File.WriteAllBytes(at + "_fine_prompt.npy", Npy("<i8", "False", [8, 1], [1, 2, 3, 4, 5, 6, 7, 8]));
         }
     }
 
@@ -325,7 +328,7 @@ public sealed class BarkVoicePresetTests
 
             Assert.Equal(new[] { 7 }, BarkVoicePreset.Resolve("v2/voice", dir)!.Semantic);
             Assert.Equal(new[] { 7 }, BarkVoicePreset.Resolve("v2/voice.npz", dir)!.Semantic);
-            Assert.Null(BarkVoicePreset.Resolve("af_heart", dir));
+            foreach (string? missing in new[] { null, "  ", "af_heart", "v2/missing" }) Assert.Null(BarkVoicePreset.Resolve(missing, dir));
             Assert.Null(BarkVoicePreset.Resolve("v2/voice", null));
 
             string absolute = Path.Combine(dir, "v2", "voice.npz");

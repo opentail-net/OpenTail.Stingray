@@ -40,6 +40,34 @@ public sealed class DiaLogicTests
         Assert.Equal(DiaArchitecture.MaxTextLength, long_.Length);
     }
 
+    /// <summary>Text without tags gave half a minute of drone (2026-12-26): the model only knows dialogue. Every piece names its speaker.</summary>
+    [Theory]
+    [InlineData(" Hello, how are you today? ", "[S1] Hello, how are you today? [S2]")]
+    [InlineData("[S1] Hello. [S2] Good morning.", "[S1] Hello. [S2] Good morning. [S1]")]
+    [InlineData("[S2] Hello. [S1]", "[S2] Hello. [S1]")]
+    [InlineData("  ", "")]
+    [InlineData("[S1] It rained all day. [S2] It was very wet. The boats stayed home. [S1] Yes.", "[S1] It rained all day. [S2]|[S2] It was very wet. [S1]|[S2] The boats stayed home. [S1]|[S1] Yes. [S2]")]
+    public void Pieces_NameTheirSpeakers(string text, string expected) => Assert.Equal(expected, string.Join('|', DiaPipeline.Pieces(text, 30)));
+
+    [Fact]
+    public void Voice_IsReadAsWritten()
+    {
+        var voice = new DiaVoice("[S1] Héllo.", [[1, 2, 3, 4, 5, 6, 7, 8, 1023], [0, 0, 0, 0, 0, 0, 0, 0, 9]]);
+        using var file = new MemoryStream();
+        voice.Write(file);
+        file.Position = 0;
+        DiaVoice read = DiaVoice.Read(file);
+        Assert.Equal(voice.Text, read.Text);
+        Assert.Equal(voice.Codes, read.Codes);
+    }
+
+    [Fact]
+    public void MostFrames_GrowWithTheText()
+    {
+        Assert.InRange(DiaPipeline.MostFrames("[S1] Hello, how are you today? [S2]"), 500, 700);   // 86 frames a second
+        Assert.True(DiaPipeline.MostFrames(new string('x', 1000)) > DiaPipeline.DefaultMaxTokens);
+    }
+
     [Fact]
     public void Constants_MatchTheCheckpointConfig()
     {

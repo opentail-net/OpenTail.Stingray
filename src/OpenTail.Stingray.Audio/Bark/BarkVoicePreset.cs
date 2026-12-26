@@ -17,7 +17,7 @@ namespace OpenTail.Stingray.Audio.Bark;
 /// </summary>
 public sealed class BarkVoicePreset
 {
-    /// <summary>Environment variable with the folder of presets. <c>name</c> and <c>v2/name</c> resolve to <c>name.npz</c> under it.</summary>
+    /// <summary>Environment variable with the folder of presets. <c>name</c> and <c>v2/name</c> resolve to <c>name.npz</c> under it. Without it the checkpoint's own <c>speaker_embeddings</c> folder is used.</summary>
     public const string PresetsFolderVariable = "STINGRAY_TTS_BARK_VOICES";
 
     private const int SemanticMax = 9999;   // semantic ids are 0..9999 (suno: SEMANTIC_VOCAB_SIZE - 1)
@@ -57,15 +57,23 @@ public sealed class BarkVoicePreset
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(npzPath);
         using ZipArchive zip = ZipFile.OpenRead(npzPath);
-        var (semanticShape, semantic) = ReadMember(zip, "semantic_prompt", npzPath, 0, SemanticMax);
+        return Read(npzPath, (name, max) => ReadMember(zip, name, npzPath, 0, max));
+    }
+
+    /// <summary>The same from the three files that Hugging Face's suno/bark-small keeps for a speaker: <c>v2/en_speaker_6_semantic_prompt.npy</c>, <c>_coarse_prompt</c> and <c>_fine_prompt</c>.</summary>
+    private static BarkVoicePreset LoadFiles(string speaker) => Read(speaker, (name, max) => ParseNpy(File.ReadAllBytes($"{speaker}_{name}.npy"), name, 0, max));
+
+    private static BarkVoicePreset Read(string npzPath, Func<string, int, (int[] Shape, int[] Values)> member)
+    {
+        var (semanticShape, semantic) = member("semantic_prompt", SemanticMax);
         if (semanticShape.Length != 1 || semantic.Length == 0)
             throw new ArgumentException($"Bark preset '{npzPath}': semantic_prompt must be a non-empty 1-D array (shape {FormatShape(semanticShape)}).");
 
-        var (coarseShape, coarse) = ReadMember(zip, "coarse_prompt", npzPath, 0, CodeMax);
+        var (coarseShape, coarse) = member("coarse_prompt", CodeMax);
         if (coarseShape.Length != 2 || coarseShape[0] != CoarseRows)
             throw new ArgumentException($"Bark preset '{npzPath}': coarse_prompt must be [2, n] (shape {FormatShape(coarseShape)}).");
 
-        var (fineShape, fine) = ReadMember(zip, "fine_prompt", npzPath, 0, CodeMax);
+        var (fineShape, fine) = member("fine_prompt", CodeMax);
         if (fineShape.Length != 2 || fineShape[0] != FineRows)
             throw new ArgumentException($"Bark preset '{npzPath}': fine_prompt must be [8, n] (shape {FormatShape(fineShape)}).");
 
@@ -74,14 +82,11 @@ public sealed class BarkVoicePreset
 
     /// <summary>
     /// The preset for a request's voice, or null for the unprompted voice. The name (with an optional folder, such as
-    /// <c>v2/en_speaker_6</c>, and an optional <c>.npz</c>) is looked up as <c>name.npz</c> in the folder named by
-    /// <c>STINGRAY_TTS_BARK_VOICES</c>. Voices come from HTTP requests, so a file path is never opened as given: only files
+    /// <c>v2/en_speaker_6</c>, and an optional <c>.npz</c>) is looked up in <paramref name="presetsFolder"/>, as
+    /// <c>name.npz</c> or as the three files of Hugging Face's checkpoint. Voices come from HTTP requests, so a file path is never opened as given: only files
     /// inside that folder can be read (rooted names, <c>..</c> segments and anything resolving outside it are refused). A name that is not found gives null: every request carries a voice, and the default
     /// one (<c>af_heart</c>) is a Kokoro name, not a Bark preset.
     /// </summary>
-    public static BarkVoicePreset? Resolve(string? voice) =>
-        Resolve(voice, Environment.GetEnvironmentVariable(PresetsFolderVariable));
-
     internal static BarkVoicePreset? Resolve(string? voice, string? presetsFolder)
     {
         if (string.IsNullOrWhiteSpace(voice)) return null;
@@ -96,8 +101,36 @@ public sealed class BarkVoicePreset
         string rootWithSep = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         if (!candidate.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"Bark voice '{voice}' resolves outside the presets folder.");
-        return File.Exists(candidate) ? Load(candidate) : null;
+        if (File.Exists(candidate)) return Load(candidate);
+        string speaker = candidate[..^4];
+        return File.Exists(speaker + SemanticFile) ? LoadFiles(speaker) : null;
     }
+
+    private const string SemanticFile = "_semantic_prompt.npy";
+
+    /// <summary>The speaker of a request that names none: of the ten English ones the one with the cleanest pauses, 62 dB below the speech (2026-12-26).</summary>
+    public const string DefaultSpeaker = "v2/en_speaker_0";
+
+    /// <summary>
+    /// The speaker for a request. <paramref name="voice"/> is a preset's name, with or without <c>v2/</c>. Nothing, or the request's default <c>af_heart</c> (a Kokoro name), is
+    /// <see cref="DefaultSpeaker"/> when it is installed, and <c>random</c> is no preset at all: the model then makes up a speaker, often a noisy one. A name that is not
+    /// installed is refused with those that are.
+    /// </summary>
+    internal static BarkVoicePreset? Choose(string? voice, string? presetsFolder)
+    {
+        if (voice is "random") return null;
+        if (string.IsNullOrWhiteSpace(voice) || voice is "af_heart") return Resolve(DefaultSpeaker, presetsFolder);
+        return Resolve(voice, presetsFolder) ?? Resolve($"v2/{voice.Trim()}", presetsFolder) ?? throw new ArgumentException(Installed(presetsFolder) is { Length: > 0 } names
+            ? $"Bark has no speaker '{voice}'. Installed: {string.Join(", ", names)}; or 'random' for a voice that the model makes up."
+            : $"Bark has no speaker '{voice}': none are installed. Put the speaker_embeddings folder of huggingface.co/suno/bark-small beside the checkpoint.");
+    }
+
+    private static string[] Installed(string? folder) => !Directory.Exists(folder) ? [] :
+    [
+        .. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+            .Select(file => file.EndsWith(SemanticFile, StringComparison.OrdinalIgnoreCase) ? file[..^SemanticFile.Length] : file.EndsWith(".npz", StringComparison.OrdinalIgnoreCase) ? file[..^4] : null)
+            .Where(name => name is not null).Select(name => Path.GetRelativePath(folder, name!).Replace('\\', '/')).Distinct().Order(StringComparer.Ordinal),
+    ];
 
     private static (int[] Shape, int[] Values) ReadMember(ZipArchive zip, string name, string path, int min, int max)
     {

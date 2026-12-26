@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Primitives\cmudict.dict.gz" LogicalName="OpenTail.Stingray.Audio.Primitives.cmudict.dict.gz" />
+    <EmbeddedResource Include="Dia\voice.bin" LogicalName="OpenTail.Stingray.Audio.Dia.voice.bin" />
   </ItemGroup>
 
   <ItemGroup>

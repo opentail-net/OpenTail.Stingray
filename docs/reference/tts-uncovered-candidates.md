@@ -103,9 +103,29 @@ precompute and the embeddings stay F32. `STINGRAY_DIA_Q8=0` restores F32. `DiaDe
 (RTF 21.1), Q8 11.15 s in 138.9 s (RTF 12.5; the sampled path differs, so the lengths differ). Whisper base on the Q8
 clip: "Dia is an open weights text to dialogue model. / You get full control over scripts and voices. / Wow. Amazing. /
 Try it now on GitHub or Hugging Face." Golden: F32 unchanged (max abs 6.8e-5, no argmax mismatches); Q8 max abs logit
-diff 0.42, relative RMS 2.1%, 6 argmax flips of 108, all near-ties (reference margin 0.009 to 0.025); the bound is no
-flip at a margin of 0.05 or more. Not timed: the DAC decode and the sampler (the end-to-end gain is 1.7x against the
+diff 0.42, relative RMS 2.1%, 6 argmax flips of 108, all near-ties (reference margin 0.009 to 0.025); the bound was no
+flip at a margin of 0.05 or more (0.1 since 2026-12-26: a faster, equally exact activation gave 4 flips, one at 0.08). Not timed: the DAC decode and the sampler (the end-to-end gain is 1.7x against the
 decoder's 2.6x).
+
+### Short lines and droning (fixed 2026-12-26)
+
+The owner's "Hello, how are you today?" came back as 29 s of a drone. Two causes, both fixed:
+
+1. **Wrong sampling.** The port used the defaults of `Dia.generate` (temperature 1.2, top-p 0.95, top-k 45), which are for the first Dia. This checkpoint's own `generation_config.json`
+   says 1.8, 0.90 and 50. With the old ones a proper two-speaker conversation of 9 s could drone for 30 s too (seed 1); with the new ones 8 of 8 seeds said it and ended by themselves
+   (the six checked by Whisper medium are word for word).
+2. **Too little text.** The makers advise 5 to 20 s of speech. A line of five words alone gave noise in 4 of 4 seeds even with the right sampling, and it did in the reference. Every request now
+   goes on from `Dia/voice.bin`, 7 s of conversation that this port made itself (`DiaVoiceMakerDebugTest`, seed 5, the cleanest of the eight), as the makers' `voice_clone.py` goes on from a clip.
+
+| Said after the stored conversation, two seeds each | Whisper medium |
+|---|---|
+| "Hello, how are you today?" | exact, exact (and again twice through the CLI) |
+| "Yes, of course." | exact, exact |
+| "The boats are home, and the harbour is quiet." | exact, exact |
+| A story of 270 characters, in two pieces | exact; one word missing at the end of a sentence |
+
+The two speakers are now the same people every time. Text without a tag is said by `[S1]`. A long text is said in pieces of up to 240 characters, so it no longer stops at 36 s. A piece that does not
+end in a sensible time is drawn again, three times at most. The price is about 12 s for each piece, in which the model reads the stored conversation: 2 s of speech take about 22 s.
 
 ## Dia 1.6B: the design notes (kept)
 

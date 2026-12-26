@@ -55,12 +55,14 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     private readonly BarkCausalGpt _coarse;
     private readonly BarkFineModel _fine;
     private readonly EncodecDecoderWeights _codec;
+    private readonly string _speakers;
 
     /// <summary>The codec weights, exposed to the benchmark (BarkPerfBenchmarkTests) for per-stage timing.</summary>
     internal EncodecDecoderWeights CodecWeights => _codec;
 
-    private BarkPipeline(BertWordPieceTokenizer tokenizer, BarkCausalGpt semantic, BarkCausalGpt coarse, BarkFineModel fine, EncodecDecoderWeights codec)
+    private BarkPipeline(BertWordPieceTokenizer tokenizer, BarkCausalGpt semantic, BarkCausalGpt coarse, BarkFineModel fine, EncodecDecoderWeights codec, string speakers)
     {
+        _speakers = speakers;
         _tokenizer = tokenizer;
         _semantic = semantic;
         _coarse = coarse;
@@ -80,7 +82,8 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
             BarkCausalGpt.Load(Read, Has, "semantic.", BarkArchitecture.SemanticInputVocab, BarkArchitecture.SemanticOutputVocab),
             BarkCausalGpt.Load(Read, Has, "coarse_acoustics.", BarkArchitecture.CoarseInputVocab, BarkArchitecture.CoarseOutputVocab),
             BarkFineModel.Load(Read, Has),
-            BarkCodec.Load(tensors));
+            BarkCodec.Load(tensors),
+            Environment.GetEnvironmentVariable(BarkVoicePreset.PresetsFolderVariable) is { Length: > 0 } folder ? folder : Path.Combine(dir, "speaker_embeddings"));
     }
 
     /// <summary>
@@ -147,15 +150,15 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     public int DefaultSampleRate => BarkCodec.SampleRate;
 
     /// <summary>
-    /// Generates speech. The request's <c>Voice</c> selects a speaker preset (<see cref="BarkVoicePreset.Resolve(string?)"/>):
-    /// a name under the folder in <c>STINGRAY_TTS_BARK_VOICES</c>. A voice that is not a preset is unprompted.
+    /// Generates speech. The request's <c>Voice</c> names a speaker preset (<see cref="BarkVoicePreset.Choose"/>) in the checkpoint's <c>speaker_embeddings</c> folder, or in the one that
+    /// <c>STINGRAY_TTS_BARK_VOICES</c> names.
     /// </summary>
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.Text))
             return new AudioGenerationResult([], BarkCodec.SampleRate);
-        BarkVoicePreset? voice = BarkVoicePreset.Resolve(request.Voice);
+        BarkVoicePreset? voice = BarkVoicePreset.Choose(request.Voice, _speakers);
         var result = new AudioGenerationResult(Synthesize(request.Text, request.Seed ?? DefaultSeed, voice), BarkCodec.SampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
             result.SaveWav(request.OutputPath);
@@ -168,7 +171,7 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         if (string.IsNullOrWhiteSpace(request.Text)) yield break;
         var rng = new Random(request.Seed ?? DefaultSeed);
         var pieces = TtsStreamingHelper.Sentences(request.Text).SelectMany(s => TtsStreamingHelper.SplitToFit(s, Fits));
-        foreach (float[] samples in SayPieces(pieces, BarkVoicePreset.Resolve(request.Voice),
+        foreach (float[] samples in SayPieces(pieces, BarkVoicePreset.Choose(request.Voice, _speakers),
                      (piece, speaker) => { ct.ThrowIfCancellationRequested(); return GenerateSemantic(piece, rng, speaker); }, (semantic, speaker) => Speak(semantic, rng, speaker)))
         {
             yield return samples;

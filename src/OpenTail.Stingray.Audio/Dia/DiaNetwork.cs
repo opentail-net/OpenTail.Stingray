@@ -225,76 +225,75 @@ public sealed class DiaNetwork
     /// of the previous frame, the same for both branches. Returns the logits as [2, 9, 1028] flattened: index
     /// <c>branch * 9252 + channel * 1028 + value</c>; branch 0 is unconditional and branch 1 conditional.
     /// </summary>
-    public float[] DecodeStep(int[] tokens, int position, DecodeState st)
+    public float[] DecodeStep(int[] tokens, int position, DecodeState st) => Decode([tokens], position, st);
+
+    /// <summary>The same for several frames in a row, which reads every weight once for all of them. Returns the logits after the last one.</summary>
+    public float[] Decode(ReadOnlySpan<int[]> frames, int position, DecodeState st)
     {
-        ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(st);
-        if (tokens.Length != Channels)
-            throw new ArgumentException($"Expected {Channels} channel tokens.", nameof(tokens));
-        if (position < 0 || position >= st.Capacity)
+        if (position < 0 || frames.Length == 0 || position + frames.Length > st.Capacity)
             throw new ArgumentOutOfRangeException(nameof(position), position, "Position is past the decode capacity.");
         if (position != st.Self[0][0].Count)
-            throw new ArgumentOutOfRangeException(nameof(position), position, $"Steps go one at a time; the next position is {st.Self[0][0].Count}.");
+            throw new ArgumentOutOfRangeException(nameof(position), position, $"Steps go in order; the next position is {st.Self[0][0].Count}.");
 
-        const int Rows = 2;
-        var x = new float[Rows * DecD];
-        for (int c = 0; c < Channels; c++)
+        // Rows: all frames without the text, then all frames with it.
+        int count = frames.Length, rows = 2 * count;
+        var x = new float[rows * DecD];
+        for (int t = 0; t < count; t++)
         {
-            int row = c * Vocab + tokens[c];
-            for (int d = 0; d < DecD; d++)
-            {
-                float e = _decEmbed[row * DecD + d];
-                x[d] += e;
-                x[DecD + d] += e;
-            }
+            if (frames[t].Length != Channels) throw new ArgumentException($"Expected {Channels} channel tokens.", nameof(frames));
+            var row = x.AsSpan(t * DecD, DecD);
+            for (int c = 0; c < Channels; c++) TensorPrimitives.Add(row, _decEmbed.AsSpan((c * Vocab + frames[t][c]) * DecD, DecD), row);
         }
+        x.AsSpan(0, count * DecD).CopyTo(x.AsSpan(count * DecD));
 
-        var q = new float[Rows * QDim];
-        var kNew = new float[Rows * KvDim];
-        var vNew = new float[Rows * KvDim];
-        var attn = new float[Rows * QDim];
-        var proj = new float[Rows * DecD];
-        var gate = new float[Rows * DiaArchitecture.DecoderMlp * 2];
-        var act = new float[Rows * DiaArchitecture.DecoderMlp];
+        var q = new float[rows * QDim];
+        var kNew = new float[rows * KvDim];
+        var vNew = new float[rows * KvDim];
+        var attn = new float[rows * QDim];
+        var proj = new float[rows * DecD];
+        var gate = new float[rows * DiaArchitecture.DecoderMlp * 2];
+        var act = new float[rows * DiaArchitecture.DecoderMlp];
 
         for (int l = 0; l < DiaArchitecture.DecoderLayers; l++)
         {
             DecLayer w = _dec[l];
 
             // Self-attention with RoPE, grouped-query, causal through the KV cache.
-            float[] xn = RmsNorm(x, Rows, DecD, w.PreSaNorm);
-            w.SaQ.ApplyRows(xn, q, Rows);
-            w.SaK.ApplyRows(xn, kNew, Rows);
-            w.SaV.ApplyRows(xn, vNew, Rows);
-            for (int b = 0; b < Rows; b++)
+            float[] xn = RmsNorm(x, rows, DecD, w.PreSaNorm);
+            w.SaQ.ApplyRows(xn, q, rows);
+            w.SaK.ApplyRows(xn, kNew, rows);
+            w.SaV.ApplyRows(xn, vNew, rows);
+            for (int r = 0; r < rows; r++)
             {
-                Rope(q, b * QDim, DiaArchitecture.QueryHeads, position);
-                Rope(kNew, b * KvDim, DiaArchitecture.KvHeads, position);
-                st.Self[l][b].Append(kNew.AsSpan(b * KvDim, KvDim), vNew.AsSpan(b * KvDim, KvDim));
-                st.Self[l][b].Attend(q, attn, b * QDim);
+                HeadKvCache cache = st.Self[l][r / count];
+                Rope(q, r * QDim, DiaArchitecture.QueryHeads, position + r % count);
+                Rope(kNew, r * KvDim, DiaArchitecture.KvHeads, position + r % count);
+                cache.Append(kNew.AsSpan(r * KvDim, KvDim), vNew.AsSpan(r * KvDim, KvDim));
+                cache.Attend(q, attn, r * QDim);
             }
-            w.SaO.ApplyRows(attn, proj, Rows);
+            w.SaO.ApplyRows(attn, proj, rows);
             AddInPlace(x, proj);
 
             // Cross-attention over the encoder output (no RoPE).
-            xn = RmsNorm(x, Rows, DecD, w.PreCaNorm);
-            w.CaQ.ApplyRows(xn, q, Rows);
-            for (int b = 0; b < Rows; b++)
-                st.Cross.Layers[l][b].Attend(q, attn, b * QDim);
-            w.CaO.ApplyRows(attn, proj, Rows);
+            xn = RmsNorm(x, rows, DecD, w.PreCaNorm);
+            w.CaQ.ApplyRows(xn, q, rows);
+            for (int r = 0; r < rows; r++)
+                st.Cross.Layers[l][r / count].Attend(q, attn, r * QDim);
+            w.CaO.ApplyRows(attn, proj, rows);
             AddInPlace(x, proj);
 
             // SwiGLU MLP.
-            xn = RmsNorm(x, Rows, DecD, w.PreMlpNorm);
-            w.GateUp.ApplyRows(xn, gate, Rows);
-            SwiGlu(gate, act, Rows, DiaArchitecture.DecoderMlp);
-            w.Down.ApplyRows(act, proj, Rows);
+            xn = RmsNorm(x, rows, DecD, w.PreMlpNorm);
+            w.GateUp.ApplyRows(xn, gate, rows);
+            SwiGlu(gate, act, rows, DiaArchitecture.DecoderMlp);
+            w.Down.ApplyRows(act, proj, rows);
             AddInPlace(x, proj);
         }
 
-        float[] final = RmsNorm(x, Rows, DecD, _decNorm);
-        var logits = new float[Rows * StepLogits];
-        _logits.ApplyRows(final, logits, Rows);
+        float[] last = [.. x.AsSpan((count - 1) * DecD, DecD), .. x.AsSpan((rows - 1) * DecD, DecD)];
+        var logits = new float[2 * StepLogits];
+        _logits.ApplyRows(RmsNorm(last, 2, DecD, _decNorm), logits, 2);
         return logits;
     }
 
@@ -342,17 +341,17 @@ public sealed class DiaNetwork
     /// <summary>RoPE on a [heads, 128] block at <paramref name="offset"/>, half-split convention.</summary>
     private void Rope(float[] buf, int offset, int heads, int position)
     {
-        int half = Hd / 2;
+        const int half = Hd / 2;
+        Span<float> cos = stackalloc float[half], sin = stackalloc float[half];
+        for (int i = 0; i < half; i++) (sin[i], cos[i]) = MathF.SinCos(position * _invFreq[i]);
         for (int h = 0; h < heads; h++)
         {
             int b = offset + h * Hd;
             for (int i = 0; i < half; i++)
             {
-                float angle = position * _invFreq[i];
-                float c = MathF.Cos(angle), s = MathF.Sin(angle);
                 float x1 = buf[b + i], x2 = buf[b + half + i];
-                buf[b + i] = x1 * c - x2 * s;
-                buf[b + half + i] = x2 * c + x1 * s;
+                buf[b + i] = x1 * cos[i] - x2 * sin[i];
+                buf[b + half + i] = x2 * cos[i] + x1 * sin[i];
             }
         }
     }
@@ -375,25 +374,23 @@ public sealed class DiaNetwork
         return y;
     }
 
-    /// <summary>gate/up layout per row: [gate (inter values), up (inter values)] -> act = silu(gate) * up.</summary>
-    private static void SwiGlu(float[] fused, float[] act, int rows, int inter)
+    /// <summary>gate/up layout per row: [gate (inter values), up (inter values)] -> act = silu(gate) * up. Overwrites the gates.</summary>
+    private static void SwiGlu(float[] fused, float[] act, int rows, int inter) => ForRows(rows, r =>
     {
-        for (int r = 0; r < rows; r++)
-        {
-            int src = r * 2 * inter, dst = r * inter;
-            for (int j = 0; j < inter; j++)
-            {
-                float g = fused[src + j];
-                act[dst + j] = g / (1f + MathF.Exp(-g)) * fused[src + inter + j];
-            }
-        }
+        var gate = fused.AsSpan(r * 2 * inter, inter);
+        DenseKernels.SiluInPlace(gate);
+        TensorPrimitives.Multiply(gate, fused.AsSpan((r * 2 + 1) * inter, inter), act.AsSpan(r * inter, inter));
+    });
+
+    /// <summary>One step has two rows, too few to share between threads; a text or a voice has hundreds.</summary>
+    private static void ForRows(int rows, Action<int> row)
+    {
+        if (rows > 8) Parallel.For(0, rows, row);
+        else
+            for (int r = 0; r < rows; r++) row(r);
     }
 
-    private static void AddInPlace(float[] x, float[] y)
-    {
-        for (int i = 0; i < x.Length; i++)
-            x[i] += y[i];
-    }
+    private static void AddInPlace(float[] x, float[] y) => TensorPrimitives.Add(x, y, x);
 
     /// <summary>Numerically stable softmax in place (max subtraction; -inf entries become 0).</summary>
     internal static void Softmax(Span<float> scores)

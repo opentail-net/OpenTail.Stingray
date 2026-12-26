@@ -195,3 +195,21 @@ with that gap, switch the default off (one line in `BarkCausalGpt.Load`), or cha
   window of this reference run.
 - Resolved in review (2026-12-19): the explicit `.npz` path form the coder added was removed, so a request cannot reach
   files outside the presets folder.
+
+## Speakers by default (2026-12-26)
+
+The owner's first try in Bullshark sounded wrong: the words were right, but no speaker was installed, so the model made one up, with hiss between the words. The ten English speakers of
+[suno/bark-small](https://huggingface.co/suno/bark-small/tree/main/speaker_embeddings) (three small `.npy` files each, 280 KB together) are now read from `speaker_embeddings/v2` in the checkpoint
+folder, without a setting. `STINGRAY_TTS_BARK_VOICES` is only needed for another folder. A name that is not installed is refused with those that are; `random` is the old behaviour.
+
+One line of 14 words with each speaker, seed 0, Whisper medium. "Pauses" is how far the quiet moments lie below the loud ones; the owner's recording had 29 dB, Kokoro 42 dB.
+
+| Speaker | Words | Pauses | | Speaker | Words | Pauses |
+|---|---|---|---|---|---|---|
+| **0 (default)** | exact | **62 dB** | | 5 | one wrong | 36 dB |
+| 1 | exact | 38 dB | | 6 | exact | 55 dB |
+| 2 | exact | 42 dB | | 7 | exact | 52 dB |
+| 3 | exact | 54 dB | | 8 | exact | 51 dB |
+| 4 | exact | 51 dB | | 9 | exact | 45 dB |
+
+The time was 4.5 to 4.8 times the length of the speech, with other work running now and then. Not checked: other languages' speakers, and the owner's ear.
