@@ -59,6 +59,8 @@
 | **Kokoro-82M** | Compact StyleTTS 2 | 24 kHz studio voice synthesis, 82M parameters, swappable speaker vectors | [kokoro.md](kokoro.md) |
 | **Coqui XTTS-v2** | GPT-2 Codec + HiFi-GAN | Zero-shot voice cloning from 3–6s reference audio, 13 golden stages | [xtts2.md](xtts2.md) |
 | **Qwen Audio** | Qwen3-TTS & Qwen3-ASR | 12Hz discrete audio codec, ERes2NetV2 192-dim speaker cloning, ForcedAligner | [qwen-audio.md](qwen-audio.md) |
+| **YuE2** | 3B, songs with singing | Writes a score, then the music as words, then the sound in 32 steps; whole songs, 48 kHz stereo | [yue2.md](yue2.md) |
+| **ACE-Music** | V1 Flash, short songs with singing | Hybrid Qwen3.5 layers of which 8 run twice, 15 steps, a converter that ends in an inverse transform | [ace-music.md](ace-music.md) |
 
 ---
 

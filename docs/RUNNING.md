@@ -230,12 +230,14 @@ The picture times are whole pictures with loading, the files already in memory; 
 
 ### 2. Text-to-Music Audio Diffusion
 
-Playable sample clips for every music and sound-effect engine (ACE-Step, Stable Audio 3, MiniMax-Music3, MusicGen, AudioGen) are in [audio-samples](audio-samples/README.md).
+Playable sample clips for every music and sound-effect engine (YuE2, ACE-Music, ACE-Step, Stable Audio 3, MiniMax-Music3, MusicGen, AudioGen) are in [audio-samples](audio-samples/README.md).
 
 | Model and file | Command / Invocation | RAM / VRAM needed | Speed on the reference machine | Notes |
 |---|---|---|---|---|
 | ACE-Step 1.5 Turbo (GPU), `models/acestep-v15/` | `dotnet test --filter Bench_Generate_2sAudio_VulkanGpu` | 1.9 GB peak | 10s audio in 17.3-17.8s (2026-09-28) | DiT runs on Vulkan GPU; VAE decode 6.5s via tiled GEMM. |
 | ACE-Step 1.5 Turbo (CPU Fallback), `models/acestep-v15/` | `cmd /c "set STINGRAY_BACKEND=cpu && dotnet test --filter Bench_Generate_2sAudio"` | 1.9 GB peak | 2s audio in 31.2s (15.6x RTF) (2026-09-28) | Pure CPU SIMD execution via `STINGRAY_BACKEND=cpu`. |
+| [YuE2 3B](models/yue2.md), `yue2_3b_bf16.safetensors` | `stingray audio -m models/yue2/yue2_3b_bf16.safetensors -p "City Pop, upbeat, groovy bass, bright female lead vocal" --lyrics-file words.txt -o song.wav` | 13.9 GB for two minutes of music, 9.5 GB for 20 seconds | GPU: 119.6 s of music in 1017.2 s, 20 s in 183.9 s (2026-12-25) | Whole songs with singing. The sound model runs on the GPU, the rest on the CPU |
+| [ACE-Music V1 Flash](models/ace-music.md), `ace-music-v1-flash-q8_0.gguf` | `stingray audio -m models/ace-music-v1-flash/ace-music-v1-flash-q8_0.gguf -p "warm acoustic folk song, female voice" --lyrics-file words.txt --duration 30 --score none -o song.wav` | 10.2 GB | 30 s of music in 307.6 s (2026-12-25) | Short pieces with singing. The converter runs on the GPU, the rest on the CPU |
 
 ### 3. Large Language & Vision Models (GPU Offload vs CPU)
 

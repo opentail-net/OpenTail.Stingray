@@ -294,7 +294,11 @@ The [features plan](../done/2026-12-12-qwen4-features-plan.md) is done. These ar
 
   - Reranked with the 20 nearest pieces plus the 20 keyword matches (the default is 50 plus 20, which takes longer at every size). The 500 row is worked out from a run with
     50 nearest (that run: 21, 28 and 30, in 15.0 s a question).
+  - The larger pair, Qwen3-Embedding 0.6B and Qwen3-Reranker 0.6B (both Q8_0), on the same questions: 800 characters 18 first, 29 in five, 29 in ten, 15.3 s a question; 1,200 characters 22, 27 and 29, 23.4 s.
+    Within chance of the bge pair and slower, so bge-m3 with bge-reranker-v2-m3 stays the one to take, and 800 holds for both.
   - The seconds were taken with other work on the machine at times, so read them as about right. One or two questions more or less is within chance for 30 questions.
   - Collections that exist keep their size; `chunk_chars` still chooses any other.
+- Later (owner, 2026-12-25: "not sure I care that much, something for later"): let Qwen4 answer the same 30 questions from the collection, to see whether its final answers are right and
+  not only whether the search finds the piece. Not run.
 - Ideas, not scheduled: music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and
   spreadsheet documents with page citations.

@@ -8,7 +8,7 @@ Nothing below is built yet unless its box is ticked.
 ## The owner's decision (2026-12-25)
 
 - **Admitted:** SeedVR2 ("good", the recommended enlarger), MOSS-Image ("impressive", for photos) and Ideogram 4.6 with the 2-step add-on ("great for" the examples shown: signs, menus, posters).
-- **Not admitted yet:** YuE2 and ACE-Music. The songs are "amazing" and the instruments "superb", but the voice is "not crystal clear". What causes it is being looked for (V1 below).
+- **Admitted the same evening:** YuE2 (for whole songs) and ACE-Music (for short pieces): "both awesome really now", "yes, put YuE2 and ACE-Music on the approved list". At first the voice was "not crystal clear"; that turned out to be the style asked for and not our engine (V1 below).
 - [x] V1. **Why is the singing not crystal clear?** (2026-12-25; YuE2, 30 seconds each unless noted, 32 steps.) "Clarity" is the level of 2 to 5 kHz against the whole sound.
 
   | Song | Clarity | Words, by Whisper medium |
@@ -40,8 +40,8 @@ Samples to look at and listen to: `F:\_models\diffusion\samples-for-review-2026-
 | SeedVR2 3B | **admit, and recommend it for enlarging** | clearly better than Real-ESRGAN on the same picture in about the same time and memory; works after every picture model. It does not repair a warped face |
 | MOSS-Image, with its add-on for 8 steps | **admit, for photos on a PC with little memory** | 71 to 84 s and 5.7 GB, so quicker than Krea-2 Turbo; people, hands and lettering are right. Not for watercolour. The add-on's makers call it work in progress |
 | Ideogram 4.6, with the add-on for 2 steps | **admit, for signs, menus and posters** (changed on 2026-12-25 after I7; before: supported, not recommended) | 33 to 35 s, a third of Krea-2 Turbo's time, and 147 s at 1024x1024; 8.4 GB. Lettering right except very small print at 512x512. Weak at the number and ages of people. Of two edits, one changed the wrong thing, so it is not an editor to recommend. The add-on is a community file |
-| YuE2 3B | the owner's ear decides; if yes, for whole songs | a whole song with verses, choruses and an ending, words clear to Whisper; 17 minutes for 2 minutes of music, 13.9 GB |
-| ACE-Music V1 Flash | the owner's ear decides; if yes, for short pieces | words clear to Whisper; 30 seconds in 5 to 6 minutes, 10.2 GB. It did not keep the tempo asked for |
+| YuE2 3B | the owner's ear decides (**admitted**); if yes, for whole songs | a whole song with verses, choruses and an ending, words clear to Whisper; 17 minutes for 2 minutes of music, 13.9 GB |
+| ACE-Music V1 Flash | the owner's ear decides (**admitted**); if yes, for short pieces | words clear to Whisper; 30 seconds in 5 to 6 minutes, 10.2 GB. It did not keep the tempo asked for |
 
 Small samples: one or two seeds for a prompt and one to three pieces of music per model, judged by eye by the assistant, the songs only through Whisper and their spectrum.
 

@@ -1,6 +1,6 @@
 # Audio proof samples: speech, music and sound effects
 
-Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python, no cloud). Regenerated **2026-10-10** on a Ryzen 5700G with integrated graphics (no discrete GPU), one model at a time. Click a link to play the WAV. Times are wall-clock for the generation step only, and a discrete GPU will be much faster.
+Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python, no cloud). Regenerated **2026-10-10**, unless a row has a date of its own, on a Ryzen 5700G with integrated graphics (no discrete GPU), one model at a time. Click a link to play the file. Times are wall-clock for the generation step only, and a discrete GPU will be much faster.
 
 ## Music (text to music)
 
@@ -10,6 +10,7 @@ Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python,
 | **Stable Audio 3 Small (music)** | "A smooth lo-fi jazz beat with soft electric piano and mellow vinyl crackle" (16 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-small-lofi.wav](music-stableaudio3-small-lofi.wav) |
 | **Stable Audio 3 Medium** | "A cinematic orchestral crescendo with sweeping strings and timpani" (12 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-medium-orchestral.wav](music-stableaudio3-medium-orchestral.wav) |
 | **MiniMax-Music3** (with vocals) | "Intimate acoustic folk, male vocal, fingerpicked guitar", lyrics "[Verse] Walking through the morning rain" (200 frames, seed 42) | 8s, 44.1kHz stereo | 564s (CPU) | [music-minimax-music3-folk-verse.wav](music-minimax-music3-folk-verse.wav) |
+| **[YuE2 3B](../models/yue2.md)** (a song with singing; the first 45 s of 1:47) | "City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, bright female lead vocal", our own lyrics "The harbour wakes in silver light ..." (32 steps, seed 7, 2026-12-25) | 45s, 48kHz stereo | about 18 minutes for the whole song | [music-yue2-harbour-song.mp3](music-yue2-harbour-song.mp3) |
 | **MusicGen Small** | "upbeat acoustic guitar melody, happy" (seed 42) | 5s, 32kHz | see note | [music-musicgen-small.wav](music-musicgen-small.wav) |
 
 Note: the Stable Audio 3 checkpoints on this machine are the pre-trained `-base` models, which sound rougher than the released post-trained ones. The three test runs (ACE-Step, SA3 Small, SA3 Medium) took 92s together, including model loads.
@@ -57,7 +58,7 @@ stingray tts -e fish -m F:/_models/tts/s2-pro-q8_0.gguf -t "..." -o tts-fish-spe
 stingray stt -m base --model-file models/ggml-base.bin -i tts-qwen3-tts.wav
 ```
 
-Music and sound-effect generation has no CLI command yet. These samples come from the sample-writing tests, run with `STINGRAY_RUN_HEAVY_TESTS=1` against the built test executables:
+Songs, and Stable Audio 3 Small, run with `stingray audio`: the commands for songs are on the pages of [YuE2](../models/yue2.md#usage) and [ACE-Music](../models/ace-music.md#usage). The other samples come from the sample-writing tests, run with `STINGRAY_RUN_HEAVY_TESTS=1` against the built test executables:
 
 | Samples | Test class |
 |---|---|

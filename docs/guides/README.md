@@ -11,6 +11,7 @@ the options that matter, and the limits. For the overview of everything Stingray
 | Ask about a picture or read a document | [vision.md](vision.md) |
 | Get JSON out of a model, or let it call my functions | [structured-output-and-tools.md](structured-output-and-tools.md) |
 | Turn text into speech, or transcribe audio | [speech.md](speech.md) |
+| Make a song from my lyrics | [YuE2](../models/yue2.md) for whole songs, [ACE-Music](../models/ace-music.md) for short ones |
 | Search by meaning (embeddings and reranking) | [search-embeddings-rerank.md](search-embeddings-rerank.md) |
 | Talk with a model and hear it answer | [voice-chat.md](voice-chat.md) |
 | Generate images or short video | [images-and-video.md](images-and-video.md) |
