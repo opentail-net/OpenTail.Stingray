@@ -40,7 +40,7 @@ public record AudioGenerationRequest
     /// (some are fixed-seed, others random). Engines without a sampling step ignore it.</summary>
     public int? Seed { get; init; }
 
-    /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS). Null keeps the engine's default; other engines ignore it.</summary>
+    /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS, VoxCPM2). Null keeps the engine's default; other engines ignore it.</summary>
     public int? Steps { get; init; }
 }
 
@@ -82,6 +82,9 @@ public static class TtsStreamingHelper
         return [.. SplitToFit(text[..(text.Length / 2)], fits), .. SplitToFit(text[(text.Length / 2)..], fits)];
     }
 
+    /// <summary>The sentences of a text, each on its own.</summary>
+    internal static IEnumerable<string> Sentences(string text) => SentenceSplit.Split(text).Select(s => s.Trim()).Where(s => s.Length > 0);
+
     public static async IAsyncEnumerable<float[]> SplitAndGenerateAsync(
         AudioGenerationRequest request,
         Func<AudioGenerationRequest, AudioGenerationResult> generate,
@@ -89,11 +92,8 @@ public static class TtsStreamingHelper
     {
         if (string.IsNullOrWhiteSpace(request.Text)) yield break;
 
-        var sentences = SentenceSplit.Split(request.Text);
-        foreach (var s in sentences)
+        foreach (string trimmed in Sentences(request.Text))
         {
-            var trimmed = s.Trim();
-            if (string.IsNullOrEmpty(trimmed)) continue;
             ct.ThrowIfCancellationRequested();
 
             var req = request with { Text = trimmed, OutputPath = null };

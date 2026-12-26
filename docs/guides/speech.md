@@ -11,13 +11,15 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 ```
 
 `-e` picks the engine. The available ones are `kokoro` (default), `piper`, `f5tts`, `chatterbox`,
-`melo`, `cosyvoice`, `parler`, `qwentts`, `fishspeech`, `orpheus`, `mms` and `xtts`.
+`melo`, `cosyvoice`, `parler`, `qwentts`, `fishspeech`, `orpheus`, `mms`, `xtts`, `omnivoice`, `bark`,
+`dia`, `kyutai` and `voxcpm2`.
 
 | Pick | When | Speed on the reference CPU (shorter is faster) |
 |---|---|---|
 | **Piper** | You want it fast and light | Faster than real time (about 0.4x of the audio length) |
 | **Kokoro** | Good quality, many voices | About 1.3x the audio length |
 | **Chatterbox-Turbo** | More expressive | About 2x |
+| **VoxCPM2** | Describe the voice in words, or **clone a voice** from a short sample; 30 languages | About 3x, or 5x when it copies a sample |
 | **Parler-TTS** | Describe the voice in words | About 7x |
 | **Fish Speech S2 Pro** | Highest quality here | About 11x |
 | **F5-TTS** | **Clone a voice** from a short sample | About 4.5x, or 2x with `--nfe 7` |

@@ -2,15 +2,18 @@ namespace OpenTail.Stingray.Audio.VoxCpm2;
 
 /// <summary>
 /// Real VoxCPM2 AudioVAE config fields (`audio_vae_config` in the checkpoint's `config.json`),
-/// parsed the same way `assets.cpp`'s `parse_audio_vae_config` does (not guessed). Decode-only
-/// fields; the encoder-side (`sample_rate`, `encoder_rates`, `encoder_dim`) are captured too since
-/// they appear in the same JSON block, but this pipeline's decoder never needs them (TTS only
-/// ever DECODES generated latent features into audio, never re-encodes a reference clip inline --
-/// see <see cref="VoxCpm2AudioVaeDecoder"/>'s doc comment for the analogous MOSS-TTS-Nano scoping
-/// decision).
+/// parsed the same way `assets.cpp`'s `parse_audio_vae_config` does (not guessed). The encoder-side
+/// fields are for a clip to copy the voice from.
 /// </summary>
 public sealed class VoxCpm2AudioVaeConfig
 {
+    /// <summary>The values in the released checkpoint's <c>config.json</c>. Clips go in at 16 kHz (640 samples a frame), speech comes out at 48 kHz (1920 samples a frame).</summary>
+    public static VoxCpm2AudioVaeConfig VoxCpm2 => new()
+    {
+        LatentDim = 64, DecoderDim = 2048, DecoderRates = [8, 6, 5, 2, 2, 2], OutputSampleRate = 48000, SampleRateBinBoundaries = [20000, 30000, 40000],
+        EncoderDim = 128, EncoderRates = [2, 5, 8, 8],
+    };
+
     public required int LatentDim { get; init; }
     public required int DecoderDim { get; init; }
     public required int[] DecoderRates { get; init; }

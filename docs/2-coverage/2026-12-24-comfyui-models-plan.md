@@ -21,9 +21,10 @@ Nothing below is built yet unless its box is ticked.
   | **Harbour, "City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, bright female lead vocal"**, seed 7 | **-11.4 dB** | every word it wrote right |
   | The same with the whole lyrics, 1:47 | -14.4 dB | most lines right; "waves are crawling" for "gulls are calling", "mountain sings" for "lantern swings", once "grow" for "row" |
   | ACE-Music, the "crystal clear" prompt, seed 7 | -24.4 dB | nothing understood |
+  | **ACE-Music, the City Pop prompt**, the same lyrics and seed (2026-12-26) | **-12.4 dB** | most lines right; "girls" for "gulls", "roll" for "row", "over the foam" misheard |
 
   - So it is not our engine: with the makers' prompt we are as clear as they are, our sampling values and steps are the ones in their `yue2_generation_config.json`, and the converter in our file has the numbers of the one they recommend (`YuE2-Vae`; compared on eight tensors, the older `YuE2-Vae-legacy` differs).
-  - It is the style: a quiet acoustic song stays mellow, guitar and voice alike, whatever the prompt says about the voice; a full band comes out crisper, though not every word is clear. Two full-band songs so far, the same lyrics and seed.
+  - It is the style: a quiet acoustic song stays mellow, guitar and voice alike, whatever the prompt says about the voice; a full band comes out crisper, with both models, though not every word is clear. Three full-band songs so far, the same lyrics and seed.
 - [x] The server draws with MOSS-Image and Ideogram (2026-12-25), with the add-on for fewer steps when it lies beside the model. One picture each, 256x256, integrated GPU, beside a small chat model: the same as `stingray image`'s, byte for byte; 31 and 20 s with loading.
 - SeedVR2 stays with the command line: OpenAI's routes have none for enlarging.
 - [ ] The three have no times on the processor.

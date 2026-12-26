@@ -2,7 +2,7 @@
 
 > Finished items moved to [../done/2026-12-18-bark-tts-plan-completed-items-2026-12.md](../done/2026-12-18-bark-tts-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
 
-Status (corrected 2026-12-22): engine `bark` is ported, registered and golden-checked per stage. Open: long text (B7c), the Q8 coarse golden, and the notes under "Not done". Owner asked for the models to be added one at a time (2026-12-18).
+Status (corrected 2026-12-22): engine `bark` is ported, registered and golden-checked per stage. Open: the Q8 coarse golden, and the notes under "Not done". Owner asked for the models to be added one at a time (2026-12-18).
 Licence (HF tag, read 2026-12-18): MIT. Downloads 14,481 (suno/bark-small), likes 265; suno/bark 12,024 downloads, 1,582 likes.
 
 ## What the checkpoint is (HF `suno/bark-small`, read 2026-12-18)
@@ -56,10 +56,11 @@ exactly with Whisper ("Hello there, this is a short test of speech synthesis.").
 
 ## Open
 
-- [ ] **Long text (B7c), found by reading 2026-12-22, not run:** one call makes at most 768 semantic tokens at 49.9 per second, about
-  15 s of speech, so text well under the 256-token limit can already be cut off. Streaming without a voice generates each
-  sentence unprompted, so the speaker can change between sentences. Idea for both: split into short pieces at sentence ends, and
-  use the first piece's own tokens as the voice history of the rest. Text that fits one piece must keep its exact output.
+- [x] **Long text (B7c), done 2026-12-26.** One call makes at most 768 semantic tokens, about 15 s of speech. A text over 200 characters is now cut at sentence ends, and the
+  first piece's own tokens are the voice of the rest, also when streaming. A piece that is cut off is said again in smaller ones. Text that fits one piece gives the same bytes as before.
+  A 314-character text came whole in 14.99 s before the cut; one of 524 characters lost half its words and still ended as if it were finished (12.7 s), which no check on the tokens
+  shows, hence the fixed length. In pieces: 55.6 s of speech in 242 s, every sentence there, one line misheard by Whisper medium. Over its three thirds the speaker stays 0.73 alike
+  on average (0.63 at the lowest; CAM++).
 - Resolved in B1: the `.bin` holds the codec (`codec_model.*`) as well as the three GPTs.
 - Licence of the `facebook/encodec_24khz` weights (B5 checks it; the tag and card are read then).
 

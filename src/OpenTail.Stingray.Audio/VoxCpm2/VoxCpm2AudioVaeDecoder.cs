@@ -90,71 +90,6 @@ public static class VoxCpm2AudioVaeDecoder
         return h;
     }
 
-    /// <summary>Real general causal conv1d WITH stride/output_padding support, ported from
-    /// `causal_conv1d`'s real formula (not guessed): `leftPad = 2*padding - outputPadding`,
-    /// left-pad by that amount (zeros), then a STANDARD (no extra padding) strided/dilated
-    /// convolution. The existing zero-stride <see cref="CausalConv1d"/> is the `stride=1,
-    /// outputPadding=0` special case of this same formula (`leftPad = 2*padding = (kernel-1)*
-    /// dilation` there), kept separate since it's the hot decode-time path.</summary>
-    private static float[] CausalConv1dStrided(float[] x, int t, VoxCpm2Conv1dWeights w, int stride, int padding, int dilation, int outputPadding, out int outT)
-    {
-        int inCh = w.InChannels;
-        int outCh = w.OutChannels;
-        int kernel = w.Kernel;
-        int leftPad = 2 * padding - outputPadding;
-        int effectiveKernel = (kernel - 1) * dilation + 1;
-        int outTLocal = (t + leftPad - effectiveKernel) / stride + 1;
-        outT = outTLocal;
-
-        var output = new float[outCh * outTLocal];
-        if (w.Depthwise)
-        {
-            Parallel.For(0, outCh, c =>
-            {
-                float b = w.Bias[c];
-                int xBase = c * t;
-                int wBase = c * kernel;
-                int outBase = c * outTLocal;
-                for (int ti = 0; ti < outTLocal; ti++)
-                {
-                    float sum = b;
-                    int start = ti * stride - leftPad;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int src = start + k * dilation;
-                        if ((uint)src < (uint)t) sum += w.Weight[wBase + k] * x[xBase + src];
-                    }
-                    output[outBase + ti] = sum;
-                }
-            });
-            return output;
-        }
-
-        Parallel.For(0, outCh, oc =>
-        {
-            float b = w.Bias[oc];
-            int wBaseOc = oc * inCh * kernel;
-            int outBase = oc * outTLocal;
-            for (int ti = 0; ti < outTLocal; ti++)
-            {
-                float sum = b;
-                int start = ti * stride - leftPad;
-                for (int ic = 0; ic < inCh; ic++)
-                {
-                    int xBase = ic * t;
-                    int wBase = wBaseOc + ic * kernel;
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int src = start + k * dilation;
-                        if ((uint)src < (uint)t) sum += w.Weight[wBase + k] * x[xBase + src];
-                    }
-                }
-                output[outBase + ti] = sum;
-            }
-        });
-        return output;
-    }
-
     private static (float[] Data, int T) EncoderBlock(float[] x, int t, VoxCpm2EncoderBlockWeights w)
     {
         var h = ResidualUnit(x, w.InputChannels, t, w.Res[0], dilation: 1);
@@ -162,15 +97,15 @@ public static class VoxCpm2AudioVaeDecoder
         h = ResidualUnit(h, w.InputChannels, t, w.Res[2], dilation: 9);
         h = Snake(h, w.InputChannels, t, w.SnakeAlpha);
 
-        int padding = (w.Stride + 1) / 2;
-        int outputPadding = w.Stride % 2;
-        h = CausalConv1dStrided(h, t, w.Downsample, w.Stride, padding, dilation: 1, outputPadding, out int outT);
+        // The reference pads a causal convolution on the left by 2 * padding - output padding, with padding = (stride + 1) / 2 and output padding = stride % 2.
+        int leftPad = (w.Stride + 1) / 2 * 2 - w.Stride % 2, outT = (t + leftPad - w.Downsample.Kernel) / w.Stride + 1;
+        h = HifiGanKernels.Conv1dStrided(h, w.Downsample.InChannels, t, w.Downsample.Weight, w.Downsample.Bias, w.Downsample.OutChannels, w.Downsample.Kernel, w.Stride, 1, leftPad, outT);
         return (h, outT);
     }
 
     /// <summary>
-    /// Encodes mono float32 PCM (real `[1, samples]`, at the checkpoint's real
-    /// `output_sample_rate`) into `[LatentDim, frames]` channel-major continuous latent features
+    /// Encodes mono float32 PCM (real `[1, samples]`, at the
+    /// 16 kHz the encoder takes) into `[LatentDim, frames]` channel-major continuous latent features
     /// -- real `encoder.block.0` (first conv, k=7) -&gt; N encoder blocks (3x residual units
     /// (dilations 1/3/9) -&gt; Snake -&gt; causal STRIDED conv downsample, kernel `2*stride`) -&gt;
     /// `encoder.fc_mu` (k=3) -- the real deterministic mean-only path (`encode_prompt_audio`'s

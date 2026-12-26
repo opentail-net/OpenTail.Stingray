@@ -68,54 +68,8 @@ public static class VoxCpm2Generator
         Random noiseRng)
     {
         if (promptTokenIds.Length == 0) throw new ArgumentException("Prompt must be non-empty.", nameof(promptTokenIds));
-
-        var zeroHidden = new float[HiddenDim];
-        float[] lastBaseHidden = zeroHidden;
-        float[] lastResidualHidden = zeroHidden;
-        for (int i = 0; i < promptTokenIds.Length; i++)
-        {
-            baseLmFwd.Prefill([promptTokenIds[i]], startPos: i);
-            lastBaseHidden = baseLmFwd.LastHidden.ToArray();
-            var concat = new float[HiddenDim * 2];
-            Array.Copy(lastBaseHidden, concat, HiddenDim);
-            var residualInput = Linear(concat, projWeights.FusionConcatProjWeight, projWeights.FusionConcatProjBias, HiddenDim * 2, HiddenDim);
-            lastResidualHidden = residualLm.Step(residualInput);
-        }
-
-        var lmHidden = lastBaseHidden;
-        var residualHidden = lastResidualHidden;
-        var prefixCond = new float[PatchSize][];
-        for (int p = 0; p < PatchSize; p++) prefixCond[p] = new float[FeatDim];
-
-        var patches = new List<float[][]>();
-        bool stoppedEarly = false;
-        int textPosition = promptTokenIds.Length;
-        for (int index = 0; index < maxPatches; index++)
-        {
-            var projected = VoxCpm2StepProjection.Run(projWeights, lmHidden, residualHidden, zeroHidden,
-                HiddenDim, DitHiddenDim, latentDim: projWeights.FsqInProjBias.Length, scalarQuantizationScale: 1000);
-            var mu = new float[2][] { projected.CurrentLmDitHidden, projected.ResidualDitHidden };
-
-            var patch = VoxCpm2CfmSolver.GeneratePatch(ditWeights, mu, prefixCond, cfmTimesteps, cfgValue, meanMode: false, noiseRng);
-            patches.Add(patch);
-            prefixCond = patch;
-
-            if (index > minTokens && StopClass(projected.CurrentStopLogits) == 1)
-            {
-                stoppedEarly = true;
-                break;
-            }
-
-            var currEmbed = VoxCpm2LocalEncoder.EncodePatch(encoderWeights, patch, HiddenDim);
-            baseLmFwd.ForwardEmbedding(currEmbed, textPosition++);
-            var nextLm = baseLmFwd.LastHidden.ToArray();
-            var nextProjected = VoxCpm2StepProjection.Run(projWeights, nextLm, residualHidden, currEmbed,
-                HiddenDim, DitHiddenDim, latentDim: projWeights.FsqInProjBias.Length, scalarQuantizationScale: 1000);
-            lmHidden = nextProjected.FsqHidden;
-            residualHidden = residualLm.Step(nextProjected.ResidualInput);
-        }
-
-        return new Result([.. patches], stoppedEarly);
+        return GenerateWithPrompt(baseLmFwd, residualLm, projWeights, ditWeights, encoderWeights, [.. promptTokenIds.Select(PrefillRow.Text)],
+            maxPatches, cfmTimesteps, cfgValue, minTokens, noiseRng);
     }
 
     /// <summary>Real prefill row: either a TEXT token, or an AUDIO patch (real continuous
@@ -195,9 +149,8 @@ public static class VoxCpm2Generator
                 baseHidden = baseLmFwd.LastHidden.ToArray();
             }
 
-            var fsq = VoxCpm2StepProjection.Run(projWeights, baseHidden, zeroHidden, zeroHidden,
+            lmHidden = !row.IsAudio ? baseHidden : VoxCpm2StepProjection.Run(projWeights, baseHidden, zeroHidden, zeroHidden,
                 HiddenDim, DitHiddenDim, latentDim, scalarQuantizationScale: 1000).FsqHidden;
-            lmHidden = row.IsAudio ? fsq : baseHidden;
 
             var maskedCurrent = row.IsAudio ? row.AudioEmbedding! : zeroHidden;
             var concat = new float[HiddenDim * 2];

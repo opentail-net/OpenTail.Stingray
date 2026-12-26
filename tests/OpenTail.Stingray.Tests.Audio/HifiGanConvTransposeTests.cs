@@ -56,6 +56,27 @@ public sealed class HifiGanConvTransposeTests
             }
     }
 
+    [Theory]
+    [InlineData(6, 10, 4, 2, 200, 1, 2)]   // causal, halves the rate
+    [InlineData(5, 3, 10, 5, 503, 1, 5)]   // odd stride, a length that is no multiple of it
+    [InlineData(4, 7, 3, 1, 70, 3, 6)]     // dilated, every time
+    public void Strided_matches_the_definition(int inCh, int outCh, int kernel, int stride, int t, int dilation, int pad)
+    {
+        var (x, weight, bias) = Values(inCh, outCh, kernel, t);
+        int outT = (t + pad - (kernel - 1) * dilation - 1) / stride + 1;
+        float[] actual = HifiGanKernels.Conv1dStrided(x, inCh, t, weight, bias, outCh, kernel, stride, dilation, pad, outT);
+        Assert.Equal(outCh * outT, actual.Length);
+        for (int oc = 0; oc < outCh; oc++)
+            for (int ti = 0; ti < outT; ti++)
+            {
+                double expected = bias[oc];
+                for (int ic = 0; ic < inCh; ic++)
+                    for (int k = 0; k < kernel; k++)
+                        if ((uint)(ti * stride + k * dilation - pad) < (uint)t) expected += (double)x[ic * t + ti * stride + k * dilation - pad] * weight[(oc * inCh + ic) * kernel + k];
+                Assert.Equal(expected, actual[oc * outT + ti], 1e-5);
+            }
+    }
+
     private static (float[] X, float[] Weight, float[] Bias) Values(int inCh, int outCh, int kernel, int t)
     {
         var random = new Random(5);

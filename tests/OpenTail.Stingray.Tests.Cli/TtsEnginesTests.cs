@@ -31,6 +31,7 @@ public sealed class TtsEnginesTests
     [InlineData("xttsv2", "xtts")]
     [InlineData("Dia-1.6B", "dia")]
     [InlineData("Kyutai-TTS", "kyutai")]
+    [InlineData("VoxCPM", "voxcpm2")]
     [InlineData(" kokoro ", "kokoro")]
     public void Aliases_MapToTheCanonicalName_CaseInsensitively(string alias, string canonical) =>
         Assert.Equal(canonical, TtsEngines.Canonical(alias));
@@ -41,7 +42,7 @@ public sealed class TtsEnginesTests
     [Fact]
     public void OnlyEnginesWithASamplingStepHonourTheSeed()
     {
-        foreach (var e in new[] { "fishspeech", "parler", "qwentts", "xtts", "mms", "cosyvoice", "dia", "kyutai", "piper", "melo", "chatterbox", "orpheus", "f5tts" })
+        foreach (var e in new[] { "fishspeech", "parler", "qwentts", "xtts", "mms", "cosyvoice", "dia", "kyutai", "voxcpm2", "piper", "melo", "chatterbox", "orpheus", "f5tts" })
             Assert.True(TtsEngines.HonorsSeed(e), e);
         foreach (var e in new[] { "kokoro" })
             Assert.False(TtsEngines.HonorsSeed(e), e);

@@ -11,6 +11,7 @@ Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python,
 | **Stable Audio 3 Medium** | "A cinematic orchestral crescendo with sweeping strings and timpani" (12 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-medium-orchestral.wav](music-stableaudio3-medium-orchestral.wav) |
 | **MiniMax-Music3** (with vocals) | "Intimate acoustic folk, male vocal, fingerpicked guitar", lyrics "[Verse] Walking through the morning rain" (200 frames, seed 42) | 8s, 44.1kHz stereo | 564s (CPU) | [music-minimax-music3-folk-verse.wav](music-minimax-music3-folk-verse.wav) |
 | **[YuE2 3B](../models/yue2.md)** (a song with singing; the first 45 s of 1:47) | "City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, bright female lead vocal", our own lyrics "The harbour wakes in silver light ..." (32 steps, seed 7, 2026-12-25) | 45s, 48kHz stereo | about 18 minutes for the whole song | [music-yue2-harbour-song.mp3](music-yue2-harbour-song.mp3) |
+| **[ACE-Music V1 Flash](../models/ace-music.md)** (a song with singing) | The same style, lyrics and seed (15 steps, 2026-12-26) | 30s, 48kHz stereo | about 6 minutes, with other work on the PC | [music-ace-music-harbour-song.mp3](music-ace-music-harbour-song.mp3) |
 | **MusicGen Small** | "upbeat acoustic guitar melody, happy" (seed 42) | 5s, 32kHz | see note | [music-musicgen-small.wav](music-musicgen-small.wav) |
 
 Note: the Stable Audio 3 checkpoints on this machine are the pre-trained `-base` models, which sound rougher than the released post-trained ones. The three test runs (ACE-Step, SA3 Small, SA3 Medium) took 92s together, including model loads.
@@ -27,7 +28,7 @@ Note: the Stable Audio 3 checkpoints on this machine are the pre-trained `-base`
 
 ## Speech (text to speech)
 
-Every clip says **"Hello from {model} on OpenTail Stingray."** (the Chatterbox clip is the original, which set the pattern). Times are for this iGPU-only machine; RTF is generation time divided by audio length, so under 1x is faster than real time.
+Every clip but the last says **"Hello from {model} on OpenTail Stingray."** (the Chatterbox clip is the original, which set the pattern). Times are for this iGPU-only machine; RTF is generation time divided by audio length, so under 1x is faster than real time.
 
 | Engine | Audio | Time (RTF) |
 |---|---|---|
@@ -41,6 +42,7 @@ Every clip says **"Hello from {model} on OpenTail Stingray."** (the Chatterbox c
 | Orpheus 3B + SNAC | [tts-orpheus.wav](tts-orpheus.wav) | 3.24s in 19.7s (6.1x) |
 | Parler-TTS Mini | [tts-parler.wav](tts-parler.wav) | 2.98s in 23.4s (7.9x) |
 | Fish Speech S2 Pro (Q8_0) | [tts-fish-speech-s2-pro.wav](tts-fish-speech-s2-pro.wav) | 3.07s in 32.7s (10.7x) |
+| [VoxCPM2](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of its own; voice: "a calm middle-aged woman, warm storyteller voice"; 2026-12-26) | [voxcpm2-harbour-story.mp3](voxcpm2-harbour-story.mp3) | 33.28s in 99.3s (3.0x) |
 
 **Speech-to-text check.** Whisper Base transcribes "Hello from" correctly in every clip, but "OpenTail Stingray" is a coined word that it often mis-hears (for example "Open Tail Stingray" or "OpenTale"). Fish Speech comes back as "Hello from Fish Speech on Open Tail Stingray." and Orpheus as "Hello from Orpheus on OpenTalestingRay.". An earlier run with the plain sentence "Hello world, this is a speech synthesis test." gave a word-exact Whisper transcript for Qwen3-TTS, CosyVoice 3, Orpheus, Parler and Fish Speech (MMS dropped one word), and Parakeet CTC 0.6B agreed on the Qwen3-TTS clip. Those earlier clips were replaced by these ones.
 

@@ -14,6 +14,7 @@ using OpenTail.Stingray.Audio.Orpheus;
 using OpenTail.Stingray.Audio.Parler;
 using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.QwenTTS;
+using OpenTail.Stingray.Audio.VoxCpm2;
 using OpenTail.Stingray.Audio.Xtts;
 
 namespace OpenTail.Stingray.Cli;
@@ -27,11 +28,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai.")]
+        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler and omnivoice the text is the style caption (instruction) instead.")]
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead.")]
         public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
@@ -51,11 +52,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? VoicesDir { get; init; }
 
         [CommandOption("--ref-audio <PATH>")]
-        [Description("Reference audio path (.wav) for Zero-Shot Voice Cloning (F5-TTS).")]
+        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, cosyvoice, xtts).")]
         public string? ReferenceAudioPath { get; init; }
 
         [CommandOption("--ref-text <TEXT>")]
-        [Description("Reference audio transcript text for Zero-Shot Voice Cloning (F5-TTS).")]
+        [Description("The words spoken in that clip. f5tts needs them; voxcpm2 copies more closely with them.")]
         public string? ReferenceText { get; init; }
 
         [CommandOption("--vocab <PATH>")]
@@ -67,11 +68,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? TokenizerPath { get; init; }
 
         [CommandOption("--nfe <NFE>")]
-        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16.")]
+        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10.")]
         public int? Nfe { get; init; }
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
@@ -98,6 +99,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         ["models/s2-pro-q8_0.gguf", "models/s2-pro-q4_k_m.gguf"]);
     private static readonly ModelSearch OrpheusSearch = new("Orpheus", "an Orpheus .gguf checkpoint", "models/orpheus-3b-0.1-ft.Q4_K_M.gguf",
         ["models/orpheus-3b-0.1-ft.Q4_K_M.gguf", "models/orpheus-3b.gguf"]);
+    private static readonly ModelSearch VoxCpm2Search = new("VoxCPM2", "the packed VoxCPM2 .gguf checkpoint", "models/voxcpm2-q8_0.gguf",
+        ["models/voxcpm2-q8_0.gguf", "models/voxcpm2/VoxCPM2-GGUF/voxcpm2-q8_0.gguf"]);
     private static readonly ModelSearch MmsTtsSearch = new("MMS-TTS", "an MMS-TTS checkpoint directory", "models/mms-tts-eng",
         ["models/mms-tts-eng"], DirMarker: "model.safetensors",
         Extra: "The directory must contain config.json/vocab.json/model.safetensors (from huggingface.co/facebook/mms-tts-<lang>).");
@@ -184,6 +187,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 // Kyutai is the tts-1.6b-en_fr folder (LM, Mimi, text tokenizer, and voice files under voices/).
                 "kyutai" => KyutaiTtsPipeline.Load(s.ModelPath ?? throw new ArgumentException(
                     "--model (-m) is required for the kyutai engine: the kyutai/tts-1.6b-en_fr folder.")),
+                "voxcpm2" => VoxCpm2Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(VoxCpm2Search)),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }
@@ -223,9 +227,9 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             {
                 Text = s.Text,
                 Voice = s.Voice ?? "af_heart",
-                // Parler's and OmniVoice's voice is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
+                // The voice of these three is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
                 // Only when -v is given: no default, so Parler is not captioned "af_heart" by accident.
-                Instructions = engine is "parler" or "omnivoice" ? s.Voice : null,
+                Instructions = engine is "parler" or "omnivoice" or "voxcpm2" ? s.Voice : null,
                 Speed = s.Speed,
                 OutputPath = s.OutputPath,
                 ReferenceAudioPath = s.ReferenceAudioPath,

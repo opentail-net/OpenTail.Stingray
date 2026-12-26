@@ -26,15 +26,16 @@ Related: [yue2](yue2.md), [audio samples](../audio-samples/README.md#music-text-
 ## Usage
 
 ```bash
-stingray audio -m models/ace-music-v1-flash/ace-music-v1-flash-q8_0.gguf -p "warm acoustic folk song, female voice, fingerpicked guitar, gentle" --lyrics-file words.txt --duration 30 --score none --seed 7 -o song.wav
+stingray audio -m models/ace-music-v1-flash/ace-music-v1-flash-q8_0.gguf -p "City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, bright female lead vocal" --lyrics-file words.txt --duration 30 --seed 7 -o song.wav
 ```
 
-`words.txt` holds the lyrics, with `[verse]` and `[chorus]` on lines of their own. `--score none` leaves the score out: writing it takes a minute, and once took five. With the command line and as a C# library so far, not on the server.
+`words.txt` holds the lyrics, with `[verse]` and `[chorus]` on lines of their own. `--score none` leaves out the score, which takes a minute to write, and once took five. With the command line and as a C# library so far, not on the server.
 
 ## What it is good and bad at
 
 * **Good:** the instruments, and short pieces: Whisper hears the verse and the first lines of the chorus in both songs of 30 seconds.
-* **Bad:** it does not keep the tempo you ask for (120 beats a minute where 92 were asked). A long description of the voice made it worse: with "crystal clear bright female lead vocal, close-up, crisp diction" Whisper understood nothing.
+* **The style decides how clear the voice is,** as with YuE2: a full band (the command above) gave a crisp voice of which Whisper followed most words. An acoustic one with "crystal clear bright female lead vocal, close-up, crisp diction" was mellow, and Whisper understood nothing.
+* **Bad:** it does not keep the tempo you ask for (120 beats a minute where 92 were asked), and some words are unclear.
 
 ## Checked against
 

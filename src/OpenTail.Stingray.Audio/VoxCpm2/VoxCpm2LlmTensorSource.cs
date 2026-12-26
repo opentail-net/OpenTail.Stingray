@@ -32,7 +32,7 @@ namespace OpenTail.Stingray.Audio.VoxCpm2;
 /// </summary>
 public sealed unsafe class VoxCpm2LlmTensorSource : IModelTensorSource, IDisposable
 {
-    private readonly Rvc.RvcPackedTensorSource _source;
+    private readonly AudioCppPackedTensorSource _source;
     private readonly Dictionary<string, GgufTensorInfo> _byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _sourceNameByCanonical = new(StringComparer.Ordinal);
     private readonly HashSet<string> _zeroCopy = new(StringComparer.Ordinal);
@@ -44,7 +44,7 @@ public sealed unsafe class VoxCpm2LlmTensorSource : IModelTensorSource, IDisposa
     private bool _disposed;
 
     public VoxCpm2LlmTensorSource(
-        Rvc.RvcPackedTensorSource source,
+        AudioCppPackedTensorSource source,
         int numLayers, int hiddenDim, int numHeads, int numKvHeads, int headDim,
         int ffDim, int vocabSize, float ropeTheta, float rmsNormEps,
         float embeddingScale, float residualScale, float logitScale)

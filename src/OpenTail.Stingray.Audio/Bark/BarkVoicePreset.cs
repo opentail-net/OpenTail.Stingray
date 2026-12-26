@@ -42,6 +42,13 @@ public sealed class BarkVoicePreset
         Fine = fine;
     }
 
+    /// <summary>The voice of something Bark has just said, so the next piece of a longer text sounds like the same speaker (suno's <c>output_full</c>). Null when nothing was said.</summary>
+    internal static BarkVoicePreset? FromSpeech(int[] semantic, int[][] fine)
+    {
+        int[] said = [.. semantic.Where(t => t <= SemanticMax)]; // without the token that ends it
+        return said.Length == 0 || fine[0].Length == 0 ? null : new BarkVoicePreset(said, fine[..CoarseRows], fine);
+    }
+
     /// <summary>
     /// Reads a preset from an .npz file. Throws <see cref="InvalidDataException"/> for a file that is not a preset (missing member,
     /// not an .npy array, an unsupported dtype or order) and <see cref="ArgumentException"/> for values or shapes outside the rules.

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Core;
 
@@ -14,9 +15,16 @@ namespace OpenTail.Stingray.Audio.Bark;
 public sealed class BarkPipeline : ITextToSpeechPipeline
 {
     // Constants from the checkpoint's generation_config.json.
-    /// <summary>Most text tokens one call takes (the reference's max_input_semantic_length). Longer text is refused, not cut.</summary>
+    /// <summary>Most text tokens the model reads at once (the reference's max_input_semantic_length). Longer text is said in pieces.</summary>
     public const int MaxTextTokens = 256;
     private const int DefaultSeed = 0;
+    /// <summary>
+    /// Characters that are said in one go. The model has room for 15 seconds, and it does not say when a text is too long for that: 524 characters came out as 12.7 seconds with half of the
+    /// words missing and a proper end (2026-12-26).
+    /// </summary>
+    private const int LongestWhole = 200;
+    /// <summary>Characters to say at once when a text has to be cut, about 8 seconds of speech, and the length below which a piece is not cut again.</summary>
+    private const int PieceLength = 110, ShortestPiece = 20;
     private const int TextEncodingOffset = 10048;
     private const int TextPadToken = 129595;
     private const int SemanticInferToken = 129599;
@@ -77,16 +85,61 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
 
     /// <summary>
     /// Speech for <paramref name="text"/> as mono float PCM at 24 kHz. The same seed gives the same audio. A <paramref name="voice"/>
-    /// (a speaker preset) conditions every stage on its history; null is the unprompted voice.
+    /// (a speaker preset) conditions every stage on its history; null is the unprompted voice. A text too long for the model, which speaks at most
+    /// 15 seconds at a time, is said in pieces (<see cref="SayPieces"/>).
     /// </summary>
     public float[] Synthesize(string text, int seed, BarkVoicePreset? voice = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         var rng = new Random(seed);
-        int[] semantic = GenerateSemantic(text, rng, voice);
+        if (text.Length <= LongestWhole && Fits(text))
+        {
+            int[] semantic = GenerateSemantic(text, rng, voice);
+            if (IsWhole(semantic)) return Speak(semantic, rng, voice).Samples;
+            rng = new Random(seed); // cut off: again, in pieces
+        }
+        var pieces = TtsStreamingHelper.SplitToFit(text, piece => piece.Length <= PieceLength && Fits(piece));
+        return [.. SayPieces(pieces, voice, (piece, speaker) => GenerateSemantic(piece, rng, speaker), (semantic, speaker) => Speak(semantic, rng, speaker)).SelectMany(s => s)];
+    }
+
+    private bool Fits(string text) => _tokenizer.EncodeIds(text).Count <= MaxTextTokens;
+
+    /// <summary>The model ends what it has finished saying with a token of its own. Without it, it ran out of room (768 tokens, about 15 seconds) and the rest of the text is missing.</summary>
+    internal static bool IsWhole(int[] semantic) => semantic.Length > 0 && semantic[^1] == SemanticEosToken;
+
+    private (float[] Samples, BarkVoicePreset? Speaker) Speak(int[] semantic, Random rng, BarkVoicePreset? voice)
+    {
         int[] coarse = GenerateCoarse(semantic, rng, voice);
         int[][] fine = GenerateFine(coarse, rng, voice);
-        return BarkCodec.Decode(_codec, fine);
+        return (BarkCodec.Decode(_codec, fine), BarkVoicePreset.FromSpeech(semantic, fine));
+    }
+
+    /// <summary>
+    /// Says a text piece by piece, with a quarter of a second of silence between them, as suno's notebook on long texts does. Without a preset the speaker of the first piece says the
+    /// others too. A piece that turns out too long is said again in smaller ones.
+    /// </summary>
+    internal static IEnumerable<float[]> SayPieces(IEnumerable<string> pieces, BarkVoicePreset? voice,
+        Func<string, BarkVoicePreset?, int[]> think, Func<int[], BarkVoicePreset?, (float[] Samples, BarkVoicePreset? Speaker)> speak)
+    {
+        bool first = true;
+        foreach (string piece in pieces)
+        {
+            var parts = new Stack<string>([piece]);
+            while (parts.TryPop(out string? part))
+            {
+                int[] semantic = think(part, voice);
+                if (!IsWhole(semantic) && part.Length > ShortestPiece)
+                {
+                    foreach (string smaller in TtsStreamingHelper.SplitToFit(part, p => p.Length <= part.Length * 2 / 3).AsEnumerable().Reverse()) parts.Push(smaller);
+                    continue;
+                }
+                var (samples, speaker) = speak(semantic, voice);
+                if (samples.Length == 0) continue;
+                yield return first ? samples : [.. new float[BarkCodec.SampleRate / 4], .. samples];
+                first = false;
+                voice ??= speaker;
+            }
+        }
     }
 
     /// <summary>The speech engine entry point. Seed null uses the default seed (0), so output is repeatable by default.</summary>
@@ -109,8 +162,19 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         return result;
     }
 
-    public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, CancellationToken ct = default) =>
-        TtsStreamingHelper.SplitAndGenerateAsync(request, Generate, ct);
+    /// <summary>One sentence at a time, all by the same speaker.</summary>
+    public async IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Text)) yield break;
+        var rng = new Random(request.Seed ?? DefaultSeed);
+        var pieces = TtsStreamingHelper.Sentences(request.Text).SelectMany(s => TtsStreamingHelper.SplitToFit(s, Fits));
+        foreach (float[] samples in SayPieces(pieces, BarkVoicePreset.Resolve(request.Voice),
+                     (piece, speaker) => { ct.ThrowIfCancellationRequested(); return GenerateSemantic(piece, rng, speaker); }, (semantic, speaker) => Speak(semantic, rng, speaker)))
+        {
+            yield return samples;
+            await Task.Yield();
+        }
+    }
 
     /// <summary>Nothing unmanaged is held: the checkpoint arrays are managed memory.</summary>
     public void Dispose()

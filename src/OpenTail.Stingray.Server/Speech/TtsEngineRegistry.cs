@@ -15,6 +15,7 @@ using OpenTail.Stingray.Audio.Orpheus;
 using OpenTail.Stingray.Audio.Parler;
 using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.QwenTTS;
+using OpenTail.Stingray.Audio.VoxCpm2;
 using OpenTail.Stingray.Audio.Xtts;
 
 namespace OpenTail.Stingray.Server.Speech;
@@ -63,7 +64,7 @@ public static class TtsEngineCatalog
             "so speed scales it. Voice cloning from a reference clip is not wired yet."),
         "bark" => new(true, false, true, false, false,
             "Seed and speaker presets: 'voice' names a suno preset under STINGRAY_TTS_BARK_VOICES (for example v2/en_speaker_6); only files inside that folder are read. " +
-            "A voice that is not a preset, such as the default af_heart, is unprompted. Up to 256 text tokens per request; longer text is refused."),
+            "A voice that is not a preset, such as the default af_heart, is unprompted. More than about 15 s of speech is said in pieces by the same speaker."),
         "dia" => new(false, false, true, false, false,
             "Seed only: no named voices, no speed control, no voice cloning. Write the text as dialogue with [S1] and [S2] tags; a single line " +
             "with one tag may give no speech (the reference does the same). The DAC codec file is the companion (STINGRAY_TTS_DIA_AUX). " +
@@ -72,6 +73,9 @@ public static class TtsEngineCatalog
             "English and French. 'voice' names a voice file of kyutai/tts-voices kept under voices/ in the checkpoint folder (for example " +
             "alba-mackenna/casual); the first installed one by default, and a name that is not installed is refused. Seed; no speed control and no " +
             "cloning from a clip. <break time=\"1s\"/> in the text makes a pause."),
+        "voxcpm2" => new(false, false, true, true, true,
+            "30 languages, 48 kHz. 'instructions' describes the voice (\"a young woman, gentle and sweet voice\"); without it the model picks one. Copies the voice of a reference clip, more " +
+            "closely with its transcript (reference_text)."),
         "qwentts" => new(false, false, true, false, false,
             "Seed only. Named speakers and voice design are not wired in this port."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
@@ -107,6 +111,7 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
         "dia" => DiaPipeline.Load(modelPath, auxiliaryPath ?? throw new InvalidOperationException(
             "Dia needs its DAC codec file: set STINGRAY_TTS_DIA_AUX to parler-tts-mini-v1.safetensors.")),
         "kyutai" => KyutaiTtsPipeline.Load(modelPath),
+        "voxcpm2" => VoxCpm2Pipeline.Load(modelPath),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine the server loads from a path."),
     };
 }
