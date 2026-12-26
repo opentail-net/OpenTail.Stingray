@@ -24,12 +24,14 @@ public sealed class VoxCpm2DiTEstimatorWeights
     public required float[] OutProjWeight { get; init; } // [featDim, hiddenDim]
     public required float[] OutProjBias { get; init; }
 
-    public static VoxCpm2DiTEstimatorWeights Load(int numLayers, Func<string, float[]> get)
+    public static VoxCpm2DiTEstimatorWeights Load(int numLayers, AudioCppPackedTensorSource source)
     {
+        Func<string, float[]> get = source.GetTensor;
         var layers = new VoxCpm2MiniCpmLayerWeights[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_decoder.estimator.decoder.layers.{i}.";
+            // Unpacked, unlike the patch encoder's: kept as stored they save 0.6 GB, but a patch took 7% longer (290 against 271 ms, 2026-12-26).
             layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name));
         }
 

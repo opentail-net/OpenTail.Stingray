@@ -43,6 +43,37 @@ public sealed unsafe class PackedSgemmF32Tests
         }
     }
 
+    /// <summary>Two to five rows that are left over go through a kernel of their own. The bits are those of one row at a time, and nothing is written beside a last, narrow panel.</summary>
+    [Fact]
+    public void Gemm_GivesTheSameBits_ForEveryNumberOfRows()
+    {
+        if (!PackedSgemmF32.IsSupported) return;
+        const int most = 13, k = 300, room = 40;
+        var rng = new Random(7);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => rng.NextSingle() - 0.5f)];
+        foreach (int n in new[] { 32, 37, 5 })
+        {
+            float[] x = Values(most * k), w = Values(n * k), b = Values(n), single = new float[most * n];
+            fixed (float* px = x, pw = w, pb = b, ps = single)
+            {
+                float* packed = PackedSgemmF32.PackWeights(pw, n, k);
+                try
+                {
+                    for (int r = 0; r < most; r++) PackedSgemmF32.Gemm(ps + r * n, px + r * k, packed, pb, 1, n, k);
+                    for (int m = 1; m <= most; m++)
+                    {
+                        var together = new float[m * n + room];
+                        together.AsSpan(m * n).Fill(7f);
+                        fixed (float* pt = together) PackedSgemmF32.Gemm(pt, px, packed, pb, m, n, k);
+                        Assert.Equal(single[..(m * n)], together[..(m * n)]);
+                        Assert.All(together[(m * n)..], v => Assert.Equal(7f, v));
+                    }
+                }
+                finally { NativeMemory.AlignedFree(packed); }
+            }
+        }
+    }
+
     /// <summary>From 1024 rows on, rows of 1024 values are copied next to each other first; the same rows in smaller calls are not.</summary>
     [Fact]
     public void Gemm_GivesTheSameBits_WhenRowsAreCopiedTogether()

@@ -53,8 +53,8 @@ public sealed partial class VoxCpm2Pipeline : ITextToSpeechPipeline
         _language = new ForwardPass(language, _backend, ArchitectureModelResolver.ResolveHyperparams(language.Metadata));
         _residual = VoxCpm2ResidualLm.Load(source);
         _projection = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
-        _estimator = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source.GetTensor);
-        _patchEncoder = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source.GetTensor);
+        _estimator = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source);
+        _patchEncoder = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source);
         _vae = VoxCpm2AudioVaeDecoderWeights.Load(_vaeConfig, name => source.GetTensor($"audiovae_weights/{name}"));
     }
 

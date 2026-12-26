@@ -33,44 +33,30 @@ namespace OpenTail.Stingray.Audio.VoxCpm2;
 /// </summary>
 public static class VoxCpm2AudioVaeDecoder
 {
-    /// <summary>Real exact Snake activation: x + (1/(alpha+eps)) * sin(alpha*x)^2, per-channel alpha.</summary>
-    private static float[] Snake(float[] x, int channels, int t, float[] alpha)
-    {
-        var output = new float[x.Length];
-        SnakeKernels.Channels(x, output, alpha, channels, t);
-        return output;
-    }
-
-    private static float[] ApplySrCondition(float[] x, int channels, int t, float[] scale, float[] bias)
-    {
-        var output = new float[x.Length];
+    private static void ApplySrCondition(float[] x, int channels, int t, float[] scale, float[] bias) =>
         Parallel.For(0, channels, c =>
         {
             float s = scale[c];
             float b = bias[c];
             int baseIdx = c * t;
-            for (int i = 0; i < t; i++) output[baseIdx + i] = x[baseIdx + i] * s + b;
+            for (int i = 0; i < t; i++) x[baseIdx + i] = x[baseIdx + i] * s + b;
         });
-        return output;
-    }
 
     /// <summary>Real causal-padded Conv1d: left-pads by `(kernel-1)*dilation` (stride is always 1 in this decode-only path), then a
     /// standard valid convolution. Output length equals input length. The full (non-depthwise) form runs on the shared kernel.</summary>
     private static float[] CausalConv1d(float[] x, int t, VoxCpm2Conv1dWeights w, int dilation)
     {
-        int inCh = w.InChannels;
-        int outCh = w.OutChannels;
-        int kernel = w.Kernel;
-        int leftPad = (kernel - 1) * dilation;
+        var output = new float[w.OutChannels * t];
+        CausalConv1d(x, t, w, dilation, output);
+        return output;
+    }
 
-        if (w.Depthwise)
-        {
-            var output = new float[outCh * t];
-            HifiGanKernels.DepthwiseConv1dPadded(x, outCh, t, w.Weight, w.Bias, kernel, dilation, leftPad, output);
-            return output;
-        }
-
-        return HifiGanKernels.Conv1dPadded(x, inCh, t, w.Weight, w.Bias, outCh, kernel, dilation, leftPad);
+    /// <summary>As the allocating form, into the start of <paramref name="output"/>.</summary>
+    private static void CausalConv1d(float[] x, int t, VoxCpm2Conv1dWeights w, int dilation, float[] output)
+    {
+        int leftPad = (w.Kernel - 1) * dilation;
+        if (w.Depthwise) HifiGanKernels.DepthwiseConv1dPadded(x, w.OutChannels, t, w.Weight, w.Bias, w.Kernel, dilation, leftPad, output);
+        else HifiGanKernels.Conv1dPadded(x, w.InChannels, t, w.Weight, w.Bias, w.OutChannels, w.Kernel, dilation, leftPad, output);
     }
 
     /// <summary>Real causal ConvTranspose1d: computes the full (unclamped) transpose-conv output
@@ -79,28 +65,39 @@ public static class VoxCpm2AudioVaeDecoder
     private static float[] CausalConvTranspose1d(float[] x, int t, VoxCpm2ConvTranspose1dWeights w, int stride) =>
         HifiGanKernels.ConvTranspose1dWindow(x, w.InChannels, t, w.Weight, w.Bias, w.OutChannels, w.Kernel, stride, skip: 0, outT: t * stride);
 
-    private static float[] ResidualUnit(float[] x, int channels, int t, VoxCpm2ResidualUnitWeights w, int dilation)
+    /// <summary>Two arrays as large as the largest step, used by every residual unit: with a new array for each step seven seconds of sound took 3 GB of them.</summary>
+    private sealed class Scratch
     {
-        var h = Snake(x, channels, t, w.Snake1Alpha);
-        h = CausalConv1d(h, t, w.Conv1, dilation);
-        h = Snake(h, channels, t, w.Snake2Alpha);
-        h = CausalConv1d(h, t, w.Conv2, dilation: 1);
-
-        TensorPrimitives.Add(x, h, h);
-        return h;
+        private float[] _a = [], _b = [];
+        public (float[] A, float[] B) Get(int length)
+        {
+            if (_a.Length < length) (_a, _b) = (new float[length], new float[length]);
+            return (_a, _b);
+        }
     }
 
-    private static (float[] Data, int T) EncoderBlock(float[] x, int t, VoxCpm2EncoderBlockWeights w)
+    /// <summary>Adds the unit's output to <paramref name="x"/> in place.</summary>
+    private static void ResidualUnit(float[] x, int channels, int t, VoxCpm2ResidualUnitWeights w, int dilation, Scratch scratch)
     {
-        var h = ResidualUnit(x, w.InputChannels, t, w.Res[0], dilation: 1);
-        h = ResidualUnit(h, w.InputChannels, t, w.Res[1], dilation: 3);
-        h = ResidualUnit(h, w.InputChannels, t, w.Res[2], dilation: 9);
-        h = Snake(h, w.InputChannels, t, w.SnakeAlpha);
+        var (a, b) = scratch.Get(channels * t);
+        SnakeKernels.Channels(x, a, w.Snake1Alpha, channels, t);
+        CausalConv1d(a, t, w.Conv1, dilation, b);
+        SnakeKernels.Channels(b, b, w.Snake2Alpha, channels, t);
+        CausalConv1d(b, t, w.Conv2, dilation: 1, a);
+        TensorPrimitives.Add(x.AsSpan(0, channels * t), a.AsSpan(0, channels * t), x);
+    }
+
+    private static (float[] Data, int T) EncoderBlock(float[] x, int t, VoxCpm2EncoderBlockWeights w, Scratch scratch)
+    {
+        ResidualUnit(x, w.InputChannels, t, w.Res[0], dilation: 1, scratch);
+        ResidualUnit(x, w.InputChannels, t, w.Res[1], dilation: 3, scratch);
+        ResidualUnit(x, w.InputChannels, t, w.Res[2], dilation: 9, scratch);
+        SnakeKernels.Channels(x, x, w.SnakeAlpha, w.InputChannels, t);
 
         // The reference pads a causal convolution on the left by 2 * padding - output padding, with padding = (stride + 1) / 2 and output padding = stride % 2.
         int leftPad = (w.Stride + 1) / 2 * 2 - w.Stride % 2, outT = (t + leftPad - w.Downsample.Kernel) / w.Stride + 1;
-        h = HifiGanKernels.Conv1dStrided(h, w.Downsample.InChannels, t, w.Downsample.Weight, w.Downsample.Bias, w.Downsample.OutChannels, w.Downsample.Kernel, w.Stride, 1, leftPad, outT);
-        return (h, outT);
+        x = HifiGanKernels.Conv1dStrided(x, w.Downsample.InChannels, t, w.Downsample.Weight, w.Downsample.Bias, w.Downsample.OutChannels, w.Downsample.Kernel, w.Stride, 1, leftPad, outT);
+        return (x, outT);
     }
 
     /// <summary>
@@ -117,26 +114,27 @@ public static class VoxCpm2AudioVaeDecoder
         int samples = pcm.Length;
         var x = CausalConv1d(pcm, samples, w.EncoderFirst, dilation: 1);
         int curT = samples;
+        var scratch = new Scratch();
         foreach (var block in w.EncoderBlocks)
         {
-            (x, curT) = EncoderBlock(x, curT, block);
+            (x, curT) = EncoderBlock(x, curT, block, scratch);
         }
         // Real fc_mu: kernel=3, stride=1 causal conv (padding = (kernel-1)/2 = 1, no output
         // padding) -- same formula as the residual units' own convs, output length unchanged.
         return CausalConv1d(x, curT, w.EncoderFcMu, dilation: 1);
     }
 
-    private static (float[] Data, int T) DecoderBlock(float[] x, int t, VoxCpm2DecoderBlockWeights w)
+    private static (float[] Data, int T) DecoderBlock(float[] x, int t, VoxCpm2DecoderBlockWeights w, Scratch scratch)
     {
-        var h = ApplySrCondition(x, w.InputChannels, t, w.SrCondScale, w.SrCondBias);
-        h = Snake(h, w.InputChannels, t, w.SnakeAlpha);
-        h = CausalConvTranspose1d(h, t, w.Upsample, w.Stride);
+        ApplySrCondition(x, w.InputChannels, t, w.SrCondScale, w.SrCondBias);
+        SnakeKernels.Channels(x, x, w.SnakeAlpha, w.InputChannels, t);
+        x = CausalConvTranspose1d(x, t, w.Upsample, w.Stride);
         int outT = t * w.Stride;
 
-        h = ResidualUnit(h, w.OutputChannels, outT, w.Res[0], dilation: 1);
-        h = ResidualUnit(h, w.OutputChannels, outT, w.Res[1], dilation: 3);
-        h = ResidualUnit(h, w.OutputChannels, outT, w.Res[2], dilation: 9);
-        return (h, outT);
+        ResidualUnit(x, w.OutputChannels, outT, w.Res[0], dilation: 1, scratch);
+        ResidualUnit(x, w.OutputChannels, outT, w.Res[1], dilation: 3, scratch);
+        ResidualUnit(x, w.OutputChannels, outT, w.Res[2], dilation: 9, scratch);
+        return (x, outT);
     }
 
     /// <summary>
@@ -149,11 +147,12 @@ public static class VoxCpm2AudioVaeDecoder
         x = CausalConv1d(x, frames, w.DecoderFirstPointwise, dilation: 1);
 
         int curT = frames;
+        var scratch = new Scratch();
         foreach (var block in w.DecoderBlocks)
-            (x, curT) = DecoderBlock(x, curT, block);
+            (x, curT) = DecoderBlock(x, curT, block, scratch);
 
         int finalChannels = config.DecoderDim >> config.DecoderRates.Length;
-        x = Snake(x, finalChannels, curT, w.DecoderFinalSnakeAlpha);
+        SnakeKernels.Channels(x, x, w.DecoderFinalSnakeAlpha, finalChannels, curT);
         var pcm = CausalConv1d(x, curT, w.DecoderFinalConv, dilation: 1);
 
         for (int i = 0; i < pcm.Length; i++) pcm[i] = MathF.Tanh(pcm[i]);

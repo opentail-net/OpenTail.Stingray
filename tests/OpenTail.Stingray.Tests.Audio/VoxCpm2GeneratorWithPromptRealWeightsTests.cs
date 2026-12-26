@@ -44,7 +44,7 @@ public sealed class VoxCpm2GeneratorWithPromptRealWeightsTests : HeavyTestBase
         var vaeWeights = VoxCpm2AudioVaeDecoderWeights.Load(vaeConfig, name => source.GetTensor($"audiovae_weights/{name}"));
 
         var tokenizer = VoxCpm2TextTokenizer.LoadFromPackedGguf(model);
-        var encoderWeights = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source.GetTensor);
+        var encoderWeights = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source);
 
         // Real reference-audio conditioning path: encode a synthetic waveform (stand-in for a
         // real reference clip) through the real AudioVAE encoder, chunk into real
@@ -87,7 +87,7 @@ public sealed class VoxCpm2GeneratorWithPromptRealWeightsTests : HeavyTestBase
 
         var residualLm = VoxCpm2ResidualLm.Load(source);
         var projWeights = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
-        var ditWeights = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source.GetTensor);
+        var ditWeights = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source);
 
         var result = VoxCpm2Generator.GenerateWithPrompt(
             fwd, residualLm, projWeights, ditWeights, encoderWeights,

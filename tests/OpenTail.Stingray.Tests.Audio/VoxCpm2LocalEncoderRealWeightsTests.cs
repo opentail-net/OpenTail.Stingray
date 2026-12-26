@@ -17,7 +17,7 @@ public sealed class VoxCpm2LocalEncoderRealWeightsTests : HeavyTestBase
 
         using var model = GgufModel.Open(path!);
         var source = new RvcPackedTensorSource(model);
-        var w = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source.GetTensor);
+        var w = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source);
 
         var rng = new Random(4);
         var patch = new float[VoxCpm2LocalEncoder.PatchSize][];

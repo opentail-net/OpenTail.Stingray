@@ -21,9 +21,11 @@ public sealed class VoxCpm2MiniCpmLayerWeights
     public PackedLinearF32 Down { get; }
 
     /// <summary>Reads the layer's tensors by their names inside it, such as <c>self_attn.q_proj.weight</c>.</summary>
-    public VoxCpm2MiniCpmLayerWeights(Func<string, float[]> get)
+    /// <param name="get">A tensor of this layer by its own name.</param>
+    /// <param name="matrix">The same for a linear layer (name, outputs, inputs), which can then keep its weights as they are stored. Without it they are made from <paramref name="get"/>.</param>
+    public VoxCpm2MiniCpmLayerWeights(Func<string, float[]> get, Func<string, int, int, PackedLinearF32>? matrix = null)
     {
-        PackedLinearF32 Matrix(string name, int outDim, int inDim) => new(get(name), null, outDim, inDim);
+        PackedLinearF32 Matrix(string name, int outDim, int inDim) => matrix?.Invoke(name, outDim, inDim) ?? new(get(name), null, outDim, inDim);
         InputNorm = get("input_layernorm.weight");
         Q = Matrix("self_attn.q_proj.weight", Query, Hidden);
         K = Matrix("self_attn.k_proj.weight", KeyValue, Hidden);
@@ -54,13 +56,15 @@ public sealed class VoxCpm2LocalEncoderWeights
     public required float[] EncToLmProjWeight { get; init; } // [lmHiddenDim, encoderHiddenDim]
     public required float[] EncToLmProjBias { get; init; }
 
-    public static VoxCpm2LocalEncoderWeights Load(int numLayers, Func<string, float[]> get)
+    public static VoxCpm2LocalEncoderWeights Load(int numLayers, AudioCppPackedTensorSource source)
     {
+        Func<string, float[]> get = source.GetTensor;
         var layers = new VoxCpm2MiniCpmLayerWeights[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_encoder.encoder.layers.{i}.";
-            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name));
+            // Five rows at a time: kept as stored they are faster (19 against 24 ms, 2026-12-26) and take 0.6 GB less.
+            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name), (name, outDim, inDim) => source.GetMatrix(p + name, outDim, inDim));
         }
 
         return new VoxCpm2LocalEncoderWeights

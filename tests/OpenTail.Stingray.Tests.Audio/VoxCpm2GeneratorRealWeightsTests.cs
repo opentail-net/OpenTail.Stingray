@@ -54,8 +54,8 @@ public sealed class VoxCpm2GeneratorRealWeightsTests : HeavyTestBase
 
         var residualLm = VoxCpm2ResidualLm.Load(source);
         var projWeights = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
-        var ditWeights = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source.GetTensor);
-        var encoderWeights = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source.GetTensor);
+        var ditWeights = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source);
+        var encoderWeights = VoxCpm2LocalEncoderWeights.Load(numLayers: 12, source);
 
         var result = VoxCpm2Generator.Generate(
             fwd, residualLm, projWeights, ditWeights, encoderWeights,

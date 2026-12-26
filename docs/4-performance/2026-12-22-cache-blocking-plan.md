@@ -105,8 +105,11 @@ rounding to the nearest where the driver offers it. The numbers are right now, a
   (`PackedAttention`), conformer and HuBERT blocks, codec transformer. FLUX, HunyuanVideo, LTX and Qwen-Image already use the shared linear layer.
   Not worth changing: MOSS-TTS's prompt (short, and it would need a second copy of the weights), and Parakeet's Q5_K and Q6_K weights (no such file here to check with).
 - [ ] 7. More models, found by reading the code and the records (2026-12-23). Measure each before changing it; the order is by expected gain.
-  - [ ] VoxCPM2: its Q8_0 language model was copied to FP32, as Higgs's was. Changed on the branch `speed-voices`, not yet run. Its second language model
-    (`VoxCpm2ResidualLm`) also uses FP32 copies.
+  - [x] VoxCPM2 (2026-12-26): both language models read their Q8_0 weights in place, the converter reuses its arrays and the patch encoder keeps its weights as
+    stored: 11.5 → 7.0 GB of memory with the same sound ([results](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md)).
+  - [x] Leftover rows in the shared FP32 product (2026-12-26): it takes six rows at a time and did the rest one by one. Now two to five go together, with the same bits.
+    Four runs each by turns, medians: 4 rows 28 to 67% faster, 5 rows 28 to 89%, 11 rows 27 to 38%, 22 rows 9 to 19%; 6, 96 and 600 rows unchanged. Every model
+    whose number of rows is no multiple of six gains a little.
   - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25, before the faster audio stages.
   - [x] RVC: 9.2-9.7 s to 7.5 s, level with audio.cpp (7.7 s); it was 19.8 s in September, and shared changes since then had already halved it.
   - [x] VITS voices (Piper, MeloTTS, MMS-TTS, RVC): their relative attention is on the shared one (2026-12-23): 1,400 frames 850-990 → 7-9 ms a call. Time small kernels with `DOTNET_TieredCompilation=0`: before .NET has optimised them, vector calls looked 10 times slower than they are.

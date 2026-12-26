@@ -36,6 +36,17 @@ public class AudioCppPackedTensorSource
         return dst;
     }
 
+    /// <summary>A linear layer whose weights stay as they are stored when they are block-quantised: a quarter of the memory of a FP32 copy with Q8_0, and the same FP32 arithmetic.</summary>
+    public unsafe Cpu.PackedLinearF32 GetMatrix(string realName, int outDim, int inDim)
+    {
+        var info = GetRawInfo(realName);
+        if (info.ElementCount != (long)outDim * inDim)
+            throw new InvalidDataException($"audio.cpp packed GGUF tensor '{realName}' has {info.ElementCount} values, not {outDim} x {inDim}.");
+        return Cpu.PackedSgemmF32.CanGemmQuant(info.DType, inDim)
+            ? Cpu.PackedLinearF32.Stored(info.DType, [((nint)GetRawDataPtr(realName), outDim)], null, inDim)
+            : new Cpu.PackedLinearF32(GetTensor(realName), null, outDim, inDim);
+    }
+
     public bool HasTensor(string realName) => _byRealName.ContainsKey(realName);
 
     public GgufTensorInfo GetRawInfo(string realName)

@@ -140,8 +140,6 @@ public static unsafe class PackedSgemmF32
             RunTileTogether(output, input, packedW, bias, n, k, r0, r1, p0, p1);
             return;
         }
-        float* tmp = stackalloc float[Mr * Nr];
-
         for (int k0 = 0; k0 < k; k0 += Kc)
         {
             int kc = Math.Min(Kc, k - k0);
@@ -151,25 +149,7 @@ public static unsafe class PackedSgemmF32
                 int c0 = p * Nr;
                 int valid = Math.Min(Nr, n - c0);
                 float* bp = packedW + (long)p * k * Nr + (long)k0 * Nr;
-                int r = r0;
-                if (valid == Nr)
-                {
-                    for (; r + Mr <= r1; r += Mr)
-                        Kernel6x16(input + (long)r * k + k0, k, bp, kc, output + (long)r * n + c0, n, acc);
-                    for (; r < r1; r++)
-                        Kernel1x16(input + (long)r * k + k0, bp, kc, output + (long)r * n + c0, acc);
-                }
-                else
-                {
-                    // Ragged last panel: compute a full 16-wide row into scratch, copy the valid part.
-                    for (; r < r1; r++)
-                    {
-                        float* orow = output + (long)r * n + c0;
-                        if (acc) { for (int j = 0; j < valid; j++) tmp[j] = orow[j]; }
-                        Kernel1x16(input + (long)r * k + k0, bp, kc, tmp, acc);
-                        for (int j = 0; j < valid; j++) orow[j] = tmp[j];
-                    }
-                }
+                Panel(input + (long)r0 * k + k0, k, bp, kc, output + (long)r0 * n + c0, n, r1 - r0, valid, acc);
             }
         }
 
@@ -210,10 +190,7 @@ public static unsafe class PackedSgemmF32
                     new ReadOnlySpan<float>(input + (long)(r0 + r) * k + k0, kc).CopyTo(new Span<float>(near + r * Kc, kc));
                 for (int p = p0; p < p1; p++)
                 {
-                    float* bp = packedW + (long)p * k * Nr + (long)k0 * Nr, cp = results + (p - p0) * Nr;
-                    int r = 0;
-                    for (; r + Mr <= rows; r += Mr) Kernel6x16(near + r * Kc, Kc, bp, kc, cp + r * width, width, acc);
-                    for (; r < rows; r++) Kernel1x16(near + r * Kc, bp, kc, cp + r * width, acc);
+                    Panel(near, Kc, packedW + (long)p * k * Nr + (long)k0 * Nr, kc, results + (p - p0) * Nr, width, rows, Nr, acc);
                 }
             }
             for (int r = 0; r < rows; r++)
@@ -293,7 +270,6 @@ public static unsafe class PackedSgemmF32
                     int p0 = nb * NcPanels, p1 = Math.Min(panels, p0 + NcPanels);
                     int c0 = p0 * Nr, c1 = Math.Min(n, p1 * Nr);
                     float* near = bufBase + weightFloats, results = near + Mc * Kc;
-                    float* tmp = stackalloc float[Mr * Nr];
                     for (int k0 = 0; k0 < k; k0 += Kc)
                     {
                         int kc = Math.Min(Kc, k - k0);
@@ -328,25 +304,8 @@ public static unsafe class PackedSgemmF32
                             }
                             for (int p = p0; p < p1; p++)
                             {
-                                float* bp = bufBase + (long)(p - p0) * Kc * Nr, cp = to + p * Nr;
-                                int valid = Math.Min(Nr, n - p * Nr), r = 0;
-                                if (valid == Nr || together)
-                                {
-                                    for (; r + Mr <= rows; r += Mr)
-                                        Kernel6x16(from + (long)r * lda, lda, bp, kc, cp + (long)r * ldc, ldc, acc);
-                                    for (; r < rows; r++)
-                                        Kernel1x16(from + (long)r * lda, bp, kc, cp + (long)r * ldc, acc);
-                                }
-                                else
-                                {
-                                    for (; r < rows; r++)
-                                    {
-                                        float* orow = cp + (long)r * ldc;
-                                        if (acc) { for (int j = 0; j < valid; j++) tmp[j] = orow[j]; }
-                                        Kernel1x16(from + (long)r * lda, bp, kc, tmp, acc);
-                                        for (int j = 0; j < valid; j++) orow[j] = tmp[j];
-                                    }
-                                }
+                                int valid = together ? Nr : Math.Min(Nr, n - p * Nr);
+                                Panel(from, lda, bufBase + (long)(p - p0) * Kc * Nr, kc, to + p * Nr, ldc, rows, valid, acc);
                             }
                         }
                     }
@@ -392,25 +351,69 @@ public static unsafe class PackedSgemmF32
             for (int j = 0; j < 8; j++) panel[j] = rows[j * Kc + k];
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Kernel6x16(float* a, int lda, float* bp, int kc, float* c, int ldc, bool accumulate)
+    /// <summary>All rows of one panel: six at a time, then what is left in one go, which takes hardly longer than a single row. The bits are those of row by row.</summary>
+    /// <param name="valid">Columns of the panel that exist. Fewer than <see cref="Nr"/> go through a buffer, so that nothing is written beside them.</param>
+    private static void Panel(float* a, int lda, float* bp, int kc, float* c, int ldc, int rows, int valid, bool accumulate)
     {
-        float* a0 = a, a1 = a + lda, a2 = a + 2 * lda, a3 = a + 3 * lda, a4 = a + 4 * lda, a5 = a + 5 * lda;
-        float* c0 = c, c1 = c + ldc, c2 = c + 2 * ldc, c3 = c + 3 * ldc, c4 = c + 4 * ldc, c5 = c + 5 * ldc;
+        if (valid == Nr)
+        {
+            for (; rows >= Mr; rows -= Mr, a += (long)Mr * lda, c += (long)Mr * ldc) Kernel<Six>(a, lda, bp, kc, c, ldc, accumulate);
+            KernelFor(rows, a, lda, bp, kc, c, ldc, accumulate);
+            return;
+        }
+        float* tmp = stackalloc float[Mr * Nr];
+        for (; rows > 0; rows -= Mr, a += (long)Mr * lda, c += (long)Mr * ldc)
+        {
+            int now = Math.Min(Mr, rows);
+            if (accumulate)
+                for (int r = 0; r < now; r++) new ReadOnlySpan<float>(c + (long)r * ldc, valid).CopyTo(new Span<float>(tmp + r * Nr, valid));
+            KernelFor(now, a, lda, bp, kc, tmp, Nr, accumulate);
+            for (int r = 0; r < now; r++) new ReadOnlySpan<float>(tmp + r * Nr, valid).CopyTo(new Span<float>(c + (long)r * ldc, valid));
+        }
+    }
 
+    private static void KernelFor(int rows, float* a, int lda, float* bp, int kc, float* c, int ldc, bool accumulate)
+    {
+        switch (rows)
+        {
+            case 1: Kernel<One>(a, lda, bp, kc, c, ldc, accumulate); break;
+            case 2: Kernel<Two>(a, lda, bp, kc, c, ldc, accumulate); break;
+            case 3: Kernel<Three>(a, lda, bp, kc, c, ldc, accumulate); break;
+            case 4: Kernel<Four>(a, lda, bp, kc, c, ldc, accumulate); break;
+            case 5: Kernel<Five>(a, lda, bp, kc, c, ldc, accumulate); break;
+            case 6: Kernel<Six>(a, lda, bp, kc, c, ldc, accumulate); break;
+        }
+    }
+
+    /// <summary>A number of rows the compiler knows: it makes one kernel for each, without the rows that are not there.</summary>
+    private interface IRows { static abstract int Count { get; } }
+    private readonly struct One : IRows { public static int Count => 1; }
+    private readonly struct Two : IRows { public static int Count => 2; }
+    private readonly struct Three : IRows { public static int Count => 3; }
+    private readonly struct Four : IRows { public static int Count => 4; }
+    private readonly struct Five : IRows { public static int Count => 5; }
+    private readonly struct Six : IRows { public static int Count => 6; }
+
+    /// <remarks>Optimised at once: the first thousands of calls ran several times slower while the runtime was still warming it up.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Kernel<TRows>(float* a, int lda, float* bp, int kc, float* c, int ldc, bool accumulate) where TRows : struct, IRows
+    {
+        float* a0 = a + 0 * (long)lda, c0 = c + 0 * (long)ldc;
+        float* a1 = a + 1 * (long)lda, c1 = c + 1 * (long)ldc;
+        float* a2 = a + 2 * (long)lda, c2 = c + 2 * (long)ldc;
+        float* a3 = a + 3 * (long)lda, c3 = c + 3 * (long)ldc;
+        float* a4 = a + 4 * (long)lda, c4 = c + 4 * (long)ldc;
+        float* a5 = a + 5 * (long)lda, c5 = c + 5 * (long)ldc;
         Vector256<float> x00, x01, x10, x11, x20, x21, x30, x31, x40, x41, x50, x51;
+        x00 = x01 = x10 = x11 = x20 = x21 = x30 = x31 = x40 = x41 = x50 = x51 = Vector256<float>.Zero;
         if (accumulate)
         {
             x00 = Avx.LoadVector256(c0); x01 = Avx.LoadVector256(c0 + 8);
-            x10 = Avx.LoadVector256(c1); x11 = Avx.LoadVector256(c1 + 8);
-            x20 = Avx.LoadVector256(c2); x21 = Avx.LoadVector256(c2 + 8);
-            x30 = Avx.LoadVector256(c3); x31 = Avx.LoadVector256(c3 + 8);
-            x40 = Avx.LoadVector256(c4); x41 = Avx.LoadVector256(c4 + 8);
-            x50 = Avx.LoadVector256(c5); x51 = Avx.LoadVector256(c5 + 8);
-        }
-        else
-        {
-            x00 = x01 = x10 = x11 = x20 = x21 = x30 = x31 = x40 = x41 = x50 = x51 = Vector256<float>.Zero;
+            if (TRows.Count > 1) { x10 = Avx.LoadVector256(c1); x11 = Avx.LoadVector256(c1 + 8); }
+            if (TRows.Count > 2) { x20 = Avx.LoadVector256(c2); x21 = Avx.LoadVector256(c2 + 8); }
+            if (TRows.Count > 3) { x30 = Avx.LoadVector256(c3); x31 = Avx.LoadVector256(c3 + 8); }
+            if (TRows.Count > 4) { x40 = Avx.LoadVector256(c4); x41 = Avx.LoadVector256(c4 + 8); }
+            if (TRows.Count > 5) { x50 = Avx.LoadVector256(c5); x51 = Avx.LoadVector256(c5 + 8); }
         }
 
         float* bk = bp;
@@ -420,38 +423,38 @@ public static unsafe class PackedSgemmF32
             var b1 = Avx.LoadAlignedVector256(bk + 8);
             var q = Avx.BroadcastScalarToVector256(a0 + kk);
             x00 = Fma.MultiplyAdd(q, b0, x00); x01 = Fma.MultiplyAdd(q, b1, x01);
-            q = Avx.BroadcastScalarToVector256(a1 + kk);
-            x10 = Fma.MultiplyAdd(q, b0, x10); x11 = Fma.MultiplyAdd(q, b1, x11);
-            q = Avx.BroadcastScalarToVector256(a2 + kk);
-            x20 = Fma.MultiplyAdd(q, b0, x20); x21 = Fma.MultiplyAdd(q, b1, x21);
-            q = Avx.BroadcastScalarToVector256(a3 + kk);
-            x30 = Fma.MultiplyAdd(q, b0, x30); x31 = Fma.MultiplyAdd(q, b1, x31);
-            q = Avx.BroadcastScalarToVector256(a4 + kk);
-            x40 = Fma.MultiplyAdd(q, b0, x40); x41 = Fma.MultiplyAdd(q, b1, x41);
-            q = Avx.BroadcastScalarToVector256(a5 + kk);
-            x50 = Fma.MultiplyAdd(q, b0, x50); x51 = Fma.MultiplyAdd(q, b1, x51);
+            if (TRows.Count > 1)
+            {
+                q = Avx.BroadcastScalarToVector256(a1 + kk);
+                x10 = Fma.MultiplyAdd(q, b0, x10); x11 = Fma.MultiplyAdd(q, b1, x11);
+            }
+            if (TRows.Count > 2)
+            {
+                q = Avx.BroadcastScalarToVector256(a2 + kk);
+                x20 = Fma.MultiplyAdd(q, b0, x20); x21 = Fma.MultiplyAdd(q, b1, x21);
+            }
+            if (TRows.Count > 3)
+            {
+                q = Avx.BroadcastScalarToVector256(a3 + kk);
+                x30 = Fma.MultiplyAdd(q, b0, x30); x31 = Fma.MultiplyAdd(q, b1, x31);
+            }
+            if (TRows.Count > 4)
+            {
+                q = Avx.BroadcastScalarToVector256(a4 + kk);
+                x40 = Fma.MultiplyAdd(q, b0, x40); x41 = Fma.MultiplyAdd(q, b1, x41);
+            }
+            if (TRows.Count > 5)
+            {
+                q = Avx.BroadcastScalarToVector256(a5 + kk);
+                x50 = Fma.MultiplyAdd(q, b0, x50); x51 = Fma.MultiplyAdd(q, b1, x51);
+            }
         }
 
         Avx.Store(c0, x00); Avx.Store(c0 + 8, x01);
-        Avx.Store(c1, x10); Avx.Store(c1 + 8, x11);
-        Avx.Store(c2, x20); Avx.Store(c2 + 8, x21);
-        Avx.Store(c3, x30); Avx.Store(c3 + 8, x31);
-        Avx.Store(c4, x40); Avx.Store(c4 + 8, x41);
-        Avx.Store(c5, x50); Avx.Store(c5 + 8, x51);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Kernel1x16(float* a, float* bp, int kc, float* c, bool accumulate)
-    {
-        var x0 = accumulate ? Avx.LoadVector256(c) : Vector256<float>.Zero;
-        var x1 = accumulate ? Avx.LoadVector256(c + 8) : Vector256<float>.Zero;
-        float* bk = bp;
-        for (int kk = 0; kk < kc; kk++, bk += Nr)
-        {
-            var q = Avx.BroadcastScalarToVector256(a + kk);
-            x0 = Fma.MultiplyAdd(q, Avx.LoadAlignedVector256(bk), x0);
-            x1 = Fma.MultiplyAdd(q, Avx.LoadAlignedVector256(bk + 8), x1);
-        }
-        Avx.Store(c, x0); Avx.Store(c + 8, x1);
+        if (TRows.Count > 1) { Avx.Store(c1, x10); Avx.Store(c1 + 8, x11); }
+        if (TRows.Count > 2) { Avx.Store(c2, x20); Avx.Store(c2 + 8, x21); }
+        if (TRows.Count > 3) { Avx.Store(c3, x30); Avx.Store(c3 + 8, x31); }
+        if (TRows.Count > 4) { Avx.Store(c4, x40); Avx.Store(c4 + 8, x41); }
+        if (TRows.Count > 5) { Avx.Store(c5, x50); Avx.Store(c5 + 8, x51); }
     }
 }

@@ -16,7 +16,7 @@ public sealed class VoxCpm2DiTEstimatorRealWeightsTests : HeavyTestBase
         if (path == null) return null;
         var model = GgufModel.Open(path);
         var source = new RvcPackedTensorSource(model);
-        var w = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source.GetTensor);
+        var w = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source);
         return (w, source, model);
     }
 
