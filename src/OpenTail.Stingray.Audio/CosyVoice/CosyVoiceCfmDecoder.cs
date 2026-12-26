@@ -15,10 +15,8 @@ namespace OpenTail.Stingray.Audio.CosyVoice;
 /// all -- standard single-timestep flow matching, confirmed by the real checkpoint's tensor
 /// list (only `time_mlp.linear_1/2`, no `time_embed_mixer`).
 ///
-/// No `cond` conditioning tensor is used here (CosyVoice2's `CausalConditionalCFM.forward`
-/// passes `cond=None` for non-streaming zero-shot synthesis -- there is no separate prompt-mel
-/// conditioning channel beyond what's already folded into `mu`), so the 4th concat slot the
-/// shared kernel expects is filled with zeros.
+/// The prompt mel occupies the fourth input channel group. Inference uses the checkpoint's
+/// classifier-free guidance rate of 0.7, combining conditional and unconditional estimates.
 /// </summary>
 public static class CosyVoiceCfmDecoder
 {
@@ -35,8 +33,10 @@ public static class CosyVoiceCfmDecoder
         cond ??= new float[mel * t];
         if (cond.Length != mel * t) throw new ArgumentException($"cond must be [{mel}, {t}] channel-first.");
 
-        var tSpan = new float[nSteps + 1];
-        for (int i = 0; i <= nSteps; i++) tSpan[i] = 1f - MathF.Cos(0.05f * MathF.PI * i);
+        var tSpan = CosineSchedule(nSteps);
+        var zeroMu = new float[mu.Length];
+        var zeroCond = new float[cond.Length];
+        var zeroSpeaker = new float[spkEmbed.Length];
 
         for (int step = 0; step < nSteps; step++)
         {
@@ -48,11 +48,35 @@ public static class CosyVoiceCfmDecoder
                 w.FinalProjWeight, w.FinalProjBias,
                 x, mu, cond, spkEmbed, timeEmb,
                 t, mel, CosyVoiceCfmDecoderWeights.Channels, CosyVoiceCfmDecoderWeights.NumHeads, CosyVoiceCfmDecoderWeights.HeadDim);
+            var unconditional = CfmUNetKernels.RunEstimator(
+                w.DownStage, (IUnetStageWeights[])w.MidStages, w.UpStage,
+                w.FinalBlockConvWeight, w.FinalBlockConvBias, w.FinalBlockLnWeight, w.FinalBlockLnBias,
+                w.FinalProjWeight, w.FinalProjBias,
+                x, zeroMu, zeroCond, zeroSpeaker, timeEmb,
+                t, mel, CosyVoiceCfmDecoderWeights.Channels, CosyVoiceCfmDecoderWeights.NumHeads, CosyVoiceCfmDecoderWeights.HeadDim);
+            ApplyGuidance(dxdt, unconditional);
             float dt = tSpan[step + 1] - tCur;
             for (int i = 0; i < x.Length; i++) x[i] += dt * dxdt[i];
         }
 
         return x;
+    }
+
+    internal static float[] CosineSchedule(int steps)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(steps, 1);
+        var times = new float[steps + 1];
+        for (int i = 0; i <= steps; i++)
+            times[i] = 1f - MathF.Cos(0.5f * MathF.PI * i / steps);
+        return times;
+    }
+
+    internal static void ApplyGuidance(float[] conditional, float[] unconditional)
+    {
+        const float rate = 0.7f;
+        if (conditional.Length != unconditional.Length) throw new ArgumentException("Estimator shapes must match.");
+        for (int i = 0; i < conditional.Length; i++)
+            conditional[i] = (1f + rate) * conditional[i] - rate * unconditional[i];
     }
 
     private static float SampleGaussian(Random rng)

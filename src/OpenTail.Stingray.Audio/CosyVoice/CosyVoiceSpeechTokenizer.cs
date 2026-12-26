@@ -8,7 +8,7 @@ namespace OpenTail.Stingray.Audio.CosyVoice;
 /// <list type="bullet">
 /// <item><description>Sample rate: 16000 Hz</description></item>
 /// <item><description>N_FFT: 400, WinLength: 400, HopLength: 160</description></item>
-/// <item><description>Replicate (edge) padding of 200 samples on each side, PyTorch stft center=True convention</description></item>
+/// <item><description>Reflect padding of 200 samples on each side, matching Whisper's centered PyTorch STFT</description></item>
 /// <item><description>Frame count: floor(len / hop_length) -- matches the reference's own <c>[..., :-1]</c> trim</description></item>
 /// <item><description>Periodic Hann window</description></item>
 /// <item><description>128-bin mel filterbank via the same librosa-style basis as <see cref="CosyVoiceMelExtractor"/>, params (16000, 400, 128, 0, 8000)</description></item>
@@ -58,15 +58,14 @@ public static class CosyVoiceSpeechTokenizer
     {
         int len = pcm16k.Length;
         int numFrames = len / HopLength;
-        if (numFrames <= 0) return ([], 0);
+        // PyTorch's reflect padding requires the input to exceed the padding size.
+        if (numFrames <= 0 || len <= Nfft / 2) return ([], 0);
 
         var padded = new float[len + Nfft];
-        float left = pcm16k[0];
-        float right = pcm16k[len - 1];
         for (int i = 0; i < Nfft / 2; i++)
         {
-            padded[i] = left;
-            padded[i + len + Nfft / 2] = right;
+            padded[i] = pcm16k[Nfft / 2 - i];
+            padded[i + len + Nfft / 2] = pcm16k[len - 2 - i];
         }
         pcm16k.CopyTo(padded.AsSpan(Nfft / 2, len));
 
@@ -97,7 +96,7 @@ public static class CosyVoiceSpeechTokenizer
             }
         }
 
-        float maxValue = 1e-10f;
+        float maxValue = float.NegativeInfinity;
         for (int i = 0; i < mel.Length; i++)
         {
             float v = MathF.Log10(MathF.Max(1e-10f, mel[i]));
