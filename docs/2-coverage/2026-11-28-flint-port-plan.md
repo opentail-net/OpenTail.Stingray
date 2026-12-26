@@ -2,7 +2,7 @@
 
 > Finished items moved to [../done/2026-11-28-flint-port-plan-completed-items-2026-12.md](../done/2026-11-28-flint-port-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
 
-Status (corrected 2026-12-22): **ported, not admitted.** Engine code, tests, mutants and the full-checkpoint run are done. Step 10 is NearTie on the Q8_0 slice and Exact on F16; admission waits for the near-tie decision. Target: CPU text generation (NotAdmitted until the golden and the mutants pass). Wave-plan item 16.
+Status (2026-12-26): **admitted for text on the processor**, by the perplexity route of [adding an architecture](../reference/adding-an-architecture.md) (step 4) and an exact recording on the F16 slice. See [Evidence for the admission](#evidence-for-the-admission-2026-12-26).
 
 ## Checkpoint
 
@@ -57,7 +57,7 @@ Tests (step 6 deliverable): a hand-computed softmax-with-sink vector; a generic-
 
 ## Steps
 
-- [~] 10. Golden: capture the reference on the slice, prompt `The capital of France is`, 16 greedy tokens, teacher-forced. Record Exact, NearTie or Diverged with margins. Run 2026-11-29: `stingray capture-golden` with the pinned 36d818e16 `llama-server` and `llama-tokenize` (the tool's default is the b10306 tree, so the paths are given explicitly); slice SHA-256 `dcf0b49f453b52f6165df422a4ec5b9e90e750f2b9b1879959d4297c494b4e1d`; prompt ids `[630, 6963, 297, 9865, 332]`, equal to ours. `stingray admit-arch --golden`: **PASS (NearTie), 14 of 16 matched, 10 confident (need 8).** Mismatch @2: expected 104378, ours 54536, gap 0.416, reference margin 0.31. Mismatch @10: expected 110960, ours 71444, gap 2.988, reference margin 0.146. Stepwise and prefill agree (max |diff| 0). The golden is kept in the scratchpad and not committed: it belongs with the descriptor only once the verdict is understood. Verdict caveat, read in `Engine/Verification/GoldenParityRunner.cs` 198: a mismatch is a near-tie when its gap is at most 0.02, or when the reference margin is below 1.5 logits. So @10 counts as a near-tie although our top token is 2.99 logits above the reference's token; that is the owner's open NearTie decision, and it is not a float tie. Next: routing parity on the slice, to see whether an expert flip at @2 or @10 explains the gap.
+- [x] 10. (Closed 2026-12-26 with an F16 slice, see [the evidence](#evidence-for-the-admission-2026-12-26).) Golden: capture the reference on the slice, prompt `The capital of France is`, 16 greedy tokens, teacher-forced. Record Exact, NearTie or Diverged with margins. Run 2026-11-29: `stingray capture-golden` with the pinned 36d818e16 `llama-server` and `llama-tokenize` (the tool's default is the b10306 tree, so the paths are given explicitly); slice SHA-256 `dcf0b49f453b52f6165df422a4ec5b9e90e750f2b9b1879959d4297c494b4e1d`; prompt ids `[630, 6963, 297, 9865, 332]`, equal to ours. `stingray admit-arch --golden`: **PASS (NearTie), 14 of 16 matched, 10 confident (need 8).** Mismatch @2: expected 104378, ours 54536, gap 0.416, reference margin 0.31. Mismatch @10: expected 110960, ours 71444, gap 2.988, reference margin 0.146. Stepwise and prefill agree (max |diff| 0). The golden is kept in the scratchpad and not committed: it belongs with the descriptor only once the verdict is understood. Verdict caveat, read in `Engine/Verification/GoldenParityRunner.cs` 198: a mismatch is a near-tie when its gap is at most 0.02, or when the reference margin is below 1.5 logits. So @10 counts as a near-tie although our top token is 2.99 logits above the reference's token; that is the owner's open NearTie decision, and it is not a float tie. Next: routing parity on the slice, to see whether an expert flip at @2 or @10 explains the gap.
 
 - Found in step 7 (shared sigmoid path, not flint): (a) llama normalises the weights when `n_expert_used == 1` too (the sum is 1, so the weight is 1); OpenTail's `NormalizeMoeTopKWeights && k > 1` leaves it at the raw sigmoid. Owner decision: fix in the shared path with a k=1 test, or keep. (b) llama skips the weights scale when it is 0; OpenTail multiplies by 0. flint has scale 1.0, so neither affects this port.
 
@@ -65,7 +65,35 @@ Tests (step 6 deliverable): a hand-computed softmax-with-sink vector; a generic-
 
 - The slice verifies the code path, not answer quality. Full-model verification is step 12.
 - Quant provenance is third-party (Unsloth). Record the revision; no official GGUF exists.
-- If the golden reads NearTie, the owner's near-tie policy decides admission (see the wave plan's owner decisions).
+- First speed figures (Ryzen 7 5700G, other programs running): a prompt of 1,227 tokens at 20.7 tokens a second, answers at 4.2 to 5.7 (13.6 to 13.9 on the short recording), loaded in 5 to 7 s once the file is in memory. Highest memory 24.0 GB with the mapped file, 0.9 GB without.
+- Not done: tool calls (Flint writes them in a form we have no adapter for), the graphics chip, several requests in one batch, a speed pass (rule 7).
+
+## Evidence for the admission (2026-12-26)
+
+The file: `flint-UD-Q4_K_XL.gguf` (25,054,688,704 bytes, SHA-256 `63c2ecc4...072f`), "Flint Preview", on a processor without BLAS.
+
+1. **F16 slice, word by word.** llama.cpp 36d818e16 with its cache in 32 bits and plain attention: 16 of 16 and 48 of 48 places the same, 11 and 33 of them confident. PASS (Exact). With llama.cpp's
+   default cache 2 of the 48 places differ, and those are the places where llama.cpp itself changes its choice between the two settings. Committed as `Goldens/flint.golden.json`.
+2. **The whole file, word by word, cannot decide.** Stingray gives 15 of 16 and 41 of 48 places of llama.cpp's recording. Fed its own recorded words, llama.cpp gives 14 or 15 of 16 and 43 of 48,
+   whichever setting is used. A choice of 6 from 256 experts in 47 layers turns small rounding differences into other experts.
+3. **The whole file, perplexity.** wiki.test, one window, the second half scored, no different token ids:
+
+   | Words | llama.cpp | llama.cpp, exact cache | Stingray |
+   |---|---|---|---|
+   | 512 | 18.02 | 17.79 | 18.22 |
+   | 2,048 (the sliding window is 513) | 18.39 | 17.78 | 17.76 |
+   | 512, without the 4 words the reference file cannot hold | 14.53 | 14.34 | 13.97 |
+   | 2,048, without 12 such words | 15.03 | 14.69 | 14.58 |
+
+   The median difference for one word is 0.06 to 0.07 between Stingray and llama.cpp, and 0.07 between llama.cpp's own two settings.
+4. **Talking to it.** Three questions, all right: the capital of France, a detail from a note 1,200 words back, a Fibonacci function. It thinks first, and the thoughts are kept apart from the answer.
+
+Found by talking to it, not by the comparisons, and fixed the same day:
+
+- Flint ends its turn with `<|user|>` or `<|observation|>`. We now read the file's own list, `tokenizer.ggml.eog_token_ids`.
+- Its chat template needs the filter `replace`, which ours let through unchanged, so a marker typed by the user stayed a marker.
+- `--tq` would have dropped the attention sinks without a word; it now refuses.
+- The server with `STINGRAY_MAX_BATCH` above 1 stopped for good at the first question to any mixture-of-experts model (since 2026-10-06). It now answers such models one request after the other.
 
 ## Log
 

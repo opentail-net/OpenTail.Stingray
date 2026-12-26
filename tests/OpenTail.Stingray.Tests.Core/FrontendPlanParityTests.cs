@@ -23,7 +23,7 @@ public sealed class FrontendPlanParityTests : IDisposable
         }
     }
 
-    private string CreateTestGguf(int layers = 2, int contextLength = 2048)
+    private string CreateTestGguf(int layers = 2, int contextLength = 2048, int experts = 0)
     {
         var metadata = new Dictionary<string, (GgufValueType, object)>
         {
@@ -38,6 +38,12 @@ public sealed class FrontendPlanParityTests : IDisposable
             ["tokenizer.ggml.model"] = (GgufValueType.String, "llama"),
             ["tokenizer.ggml.tokens"] = (GgufValueType.Array, new string[] { "<unk>", "<s>", "</s>", "foo", "bar" })
         };
+
+        if (experts > 0)
+        {
+            metadata["llama.expert_count"] = (GgufValueType.UInt32, (uint)experts);
+            metadata["llama.expert_used_count"] = (GgufValueType.UInt32, 1u);
+        }
 
         var tensors = new List<(string name, long[] dims, DType dtype, byte[] data)>
         {
@@ -54,6 +60,14 @@ public sealed class FrontendPlanParityTests : IDisposable
             tensors.Add(($"blk.{i}.attn_v.weight", [64, 64], DType.Float32, new byte[64 * 64 * 4]));
             tensors.Add(($"blk.{i}.attn_output.weight", [64, 64], DType.Float32, new byte[64 * 64 * 4]));
             tensors.Add(($"blk.{i}.ffn_norm.weight", [64], DType.Float32, new byte[64 * 4]));
+            if (experts > 0)
+            {
+                tensors.Add(($"blk.{i}.ffn_gate_inp.weight", [64, experts], DType.Float32, new byte[64 * experts * 4]));
+                tensors.Add(($"blk.{i}.ffn_gate_exps.weight", [64, 128, experts], DType.Float32, new byte[64 * 128 * experts * 4]));
+                tensors.Add(($"blk.{i}.ffn_up_exps.weight", [64, 128, experts], DType.Float32, new byte[64 * 128 * experts * 4]));
+                tensors.Add(($"blk.{i}.ffn_down_exps.weight", [128, 64, experts], DType.Float32, new byte[128 * 64 * experts * 4]));
+                continue;
+            }
             tensors.Add(($"blk.{i}.ffn_gate.weight", [64, 128], DType.Float32, new byte[64 * 128 * 4]));
             tensors.Add(($"blk.{i}.ffn_up.weight", [64, 128], DType.Float32, new byte[64 * 128 * 4]));
             tensors.Add(($"blk.{i}.ffn_down.weight", [128, 64], DType.Float32, new byte[128 * 64 * 4]));
@@ -81,6 +95,33 @@ public sealed class FrontendPlanParityTests : IDisposable
             fs.Write(data);
 
         return path;
+    }
+
+    /// <summary>
+    /// Several requests at once asked for (<c>STINGRAY_MAX_BATCH</c>): a model that cannot share a batch gets the engine that answers one after the
+    /// other. From 2026-10-06 to 2026-12-26 it got the batching engine, and its first question stopped the server's engine (seen with OLMoE and Flint).
+    /// </summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    public void BatchingAskedFor_IsGivenOnlyToAModelThatCan(int experts, bool batches)
+    {
+        string modelPath = CreateTestGguf(experts: experts);
+        var plan = ExecutionPlanner.Plan(ModelDescription.FromPackage(LooseGgufModelPackage.Open(modelPath)), new ExecutionRequest
+        {
+            ModelPath = modelPath,
+            Goal = "balanced",
+            PinnedBackend = "cpu",
+            PinnedGpuLayers = 0,
+            PinnedContextSize = 256,
+            NoGpuProbe = true,
+            BatchingMode = BatchingMode.Continuous,
+            MaxBatchSize = 2,
+        }, BackendCapabilities.Detect(noGpuProbe: true));
+
+        using var instance = RuntimeInstance.Create(plan);
+        Assert.Equal(batches, instance.Engine is ContinuousBatchingEngine);
+        Assert.Equal(!batches, instance.Engine is InferenceEngine);
     }
 
     [Fact]

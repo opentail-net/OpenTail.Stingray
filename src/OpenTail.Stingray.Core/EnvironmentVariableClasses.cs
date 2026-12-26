@@ -188,6 +188,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_FLASH64_STRIDED_GEMM"] = "experimental",
         ["STINGRAY_FORCE_CPU_EMBED"] = "experimental",
         ["STINGRAY_USE_OPENBLAS"] = "experimental",
+        ["STINGRAY_GATED_BATCHED_PREFILL"] = "experimental",
         ["STINGRAY_GDN_CHUNKED_PREFILL"] = "expert",
         ["STINGRAY_GDN_DECODE_FAST"] = "experimental",
         ["STINGRAY_GDN_PREFILL_COMPUTE"] = "experimental",

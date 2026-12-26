@@ -73,10 +73,9 @@ Metadata: `muse-glimmer.attention.sliding_window_pattern` (scalar period 4),
 
 ## New work
 
-- [ ] Prefill:
+- [x] Prefill (done 2026-12-26, figures in [the 1.5 check](#muse-glimmer-15-checked-2026-12-26)):
   - Note: attention gate `sigmoid(Wgate @ norm_in) * attn` is inherently batchable (standard GEMM).
-  - Current initial restriction: gated models take the per-token path in `PrefillDispatch` as a safe initial boundary.
-  - Follow-up: wire `_attnGate` into `PrefillCore` batched GEMM path for full prefill speed.
+  - The gate, the norm on the input and the post-norm epsilon are now part of `PrefillCore`.
 
 ## Deferred (not in the initial port)
 
@@ -91,13 +90,24 @@ The vision tower (50-layer ViT, 1536 hidden width, merge size 2, erf-GELU, Lancz
    metadata, so llama cannot load its file as is. Also unchecked: how to get logits out of the pinned binary
    (`llama-eval-callback.exe` exists in `build-ref/bin`; its options are not confirmed yet). Next: a llama-loadable variant of
    the writer (tokenizer keys, the keys in `src/models/muse-glimmer.cpp`), then one logit comparison.
-- [ ] **Follow-up (rule 7 performance pass):** wire `attn_gate` and the embedding norm into the batched `PrefillCore` GEMM path;
-   the gate is a plain GEMM, so this should close most of the 10x prefill gap. Not started.
+- [x] **Follow-up (rule 7 performance pass):** wire `attn_gate` and the embedding norm into the batched `PrefillCore` GEMM path.
+   Done 2026-12-26, see [the 1.5 check](#muse-glimmer-15-checked-2026-12-26).
 
 **Effort:** port + specification test ~2-4 hours; level-4 text check done 2026-10-03. Remaining:
 closeout performance + DRY pass, batched prefill, and admission are separate.
 
 ---
+
+## Muse Glimmer 1.5, checked 2026-12-26
+
+`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (15,686,273,440 bytes, checksum as on Hugging Face). Same family, same code; the window pattern is written as a list in this file.
+
+- **Perplexity**, first 512 tokens of wiki.test, 255 scored, 0 different token ids: llama.cpp 4.7593 with its default cache and 4.7697 with an exact one, Stingray 4.7774. No word differs from llama.cpp by more than 0.40 (llama.cpp's own two runs: 0.69).
+- **Recording** (llama-server `36d818e16`, exact cache): 15 of 16 and 46 of 48. Two of the three misses are near ties. The third (long text, word 2) is outside our tolerance: our gap is 0.127 where llama.cpp's own margin was 0.073. So this file is accepted on its perplexity, not on the recording.
+- **Prompts in batches.** 512 tokens took 338 s one at a time and 90 s in batches, with other programs running, and every one of the 511 scores is the same to the last printed digit. LFM3-Omni 2B: 168 s and 15 s, again all 511 scores the same, its golden exact both ways. Spark-X2.6 4B (not admitted; its perplexity of 170 on this text is not explained): 125 s and 27 s, all 511 scores the same. On by default. Trinity (`afmoe`) does not gain: experts with post norms still go one by one.
+- **Chat.** The reply showed the model's thoughts and markers as text; they are now kept apart (`c6c8d176`).
+- **Seen on the way:** Trinity's golden (21 of 22, 30 of 32, unchanged since October) no longer passes since the near-tie rule was tightened on 2026-11-29 (`ab551760`): two of its three misses have gaps of 0.13 and 0.15. Open.
+- **Not done:** pictures (`mmproj` file), the DFlash drafter, tool calls, the graphics chip.
 
 ## Research findings (2026-10-31)
 

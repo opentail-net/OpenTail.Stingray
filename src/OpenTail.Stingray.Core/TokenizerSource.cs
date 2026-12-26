@@ -113,6 +113,9 @@ public sealed record TokenizerSource
     /// </summary>
     public bool IgnoreMerges { get; init; }
 
+    /// <summary>Tokens the file itself lists as ending a reply (<c>tokenizer.ggml.eog_token_ids</c>), beside <c>EosTokenId</c>; empty when it lists none.</summary>
+    public IReadOnlyList<int> EogTokenIds { get; init; } = [];
+
     /// <summary>Jinja chat template, or null when the package ships none.</summary>
     public string? ChatTemplate { get; init; }
 }

@@ -11,6 +11,26 @@ public sealed class JinjaSortFilterTests
     private static string Render(string source, Dictionary<string, object?> ctx) => new JinjaChatTemplate(source).Render(ctx);
 
     [Fact]
+    public void Replace_ChangesEveryOccurrence_AlsoInsideAMacro()
+    {
+        // The shape Flint's template uses, so that a marker typed by the user cannot open a turn of its own.
+        const string source = "{%- macro clean(t) -%}{{- t | replace(\"<think>\", \"\") | replace(\"<|user|>\", \"&lt;|user|&gt;\") -}}{%- endmacro -%}<|user|>{{ clean(x) }}";
+        Assert.Equal("<|user|>a &lt;|user|&gt; b &lt;|user|&gt;", Render(source, new() { ["x"] = "a <think><|user|> b <|user|>" }));
+        Assert.Equal("1.5", Render("{{ x | replace(',', '.') }}", new() { ["x"] = "1,5" }));
+        Assert.Equal("abc", Render("{{ x | replace('', '-') }}", new() { ["x"] = "abc" }));
+    }
+
+    /// <summary>Inkling 2's template: "Thinking effort level: 0.9", with a check that it lies between 0 and 0.99. The 0.9 was read as 0 and the rest lost.</summary>
+    [Theory]
+    [InlineData("{{ 0.9 }}|{{ 1.0 }}|{{ -0.5 }}|{{ 12 }}", "0.9|1.0|-0.5|12")]
+    [InlineData("{% if 0.9 < 0.0 or 0.9 > 0.99 %}bad{% else %}ok{% endif %}", "ok")]
+    [InlineData("{% if 10.5 > 9 and 2 < 10.5 and 1.0 == 1 and 0.0 == 0 %}ok{% endif %}", "ok")]
+    [InlineData("{% set m = {\"low\": 0.2, \"max\": 0.99} %}{{ m[\"max\"] }} {{ m[\"low\"] + 1 }} {{ 3 / 2 }}", "0.99 1.2 1.5")]
+    [InlineData("{{ xs[0] }}{{ xs[0:1] | length }}", "a1")]
+    public void DecimalNumbers_AreReadComparedAndPrinted(string source, string expected) =>
+        Assert.Equal(expected, Render(source, new() { ["xs"] = new List<object?> { "a", "b" } }));
+
+    [Fact]
     public void Sort_Numbers_ByValueNotAsText()
     {
         Assert.Equal("2,9,10", Render("{{ xs | sort | join(',') }}", new() { ["xs"] = new List<object?> { 10L, 2L, 9L } }));

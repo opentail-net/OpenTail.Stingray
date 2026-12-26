@@ -94,6 +94,43 @@ public sealed class MuseGlimmerSyntheticTests : IDisposable
         }
     }
 
+    [Fact]
+    public void BatchedPrompt_GivesTheSameAsOneTokenAtATime_AtEveryPosition()
+    {
+        Environment.SetEnvironmentVariable("STINGRAY_DIAGNOSTIC_ALLOW_UNSUPPORTED_ARCH", "1");
+        try
+        {
+            var (path, _) = WriteSyntheticMuseGlimmerGguf(seed: 42);
+            using var model = GgufModel.Open(path);
+            var hp = ArchitectureModelResolver.ResolveHyperparams(model);
+            using var backend = new CpuBackend();
+            int[] prompt = [.. Enumerable.Range(0, 40).Select(i => (i * 37 + 5) % Vocab)];
+
+            var expected = new float[prompt.Length][];
+            using (var single = new Engine.ForwardPass(model, backend, hp) { GatedBatchedPrefill = false })
+                for (int i = 0; i < prompt.Length; i++) expected[i] = single.Forward(prompt[i], i).ToArray();
+
+            using var batched = new Engine.ForwardPass(model, backend, hp) { GatedBatchedPrefill = true };
+            float worst = 0f;
+            int positions = 0;
+            // Two chunks, so the second one reads keys and values the first one wrote.
+            foreach (var (from, to) in new[] { (0, 25), (25, 39) })
+                batched.PrefillWithPerPositionLogits(prompt[from..to], from, (i, logits) =>
+                {
+                    positions++;
+                    for (int v = 0; v < Vocab; v++) worst = MathF.Max(worst, MathF.Abs(logits[v] - expected[from + i][v]));
+                });
+            var next = batched.Forward(prompt[39], 39);
+            for (int v = 0; v < Vocab; v++) worst = MathF.Max(worst, MathF.Abs(next[v] - expected[39][v]));
+            Assert.Equal(39, positions);
+            Assert.True(worst < 1e-3f, $"largest difference {worst}");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STINGRAY_DIAGNOSTIC_ALLOW_UNSUPPORTED_ARCH", null);
+        }
+    }
+
     private (string Path, Dictionary<string, float[]> Tensors) WriteSyntheticMuseGlimmerGguf(int seed)
     {
         var tensorDict = new Dictionary<string, float[]>(StringComparer.Ordinal);

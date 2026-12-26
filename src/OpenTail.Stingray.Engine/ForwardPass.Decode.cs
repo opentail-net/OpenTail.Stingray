@@ -497,31 +497,7 @@ public sealed unsafe partial class ForwardPass
                 new ReadOnlySpan<float>(_attnOut, qDimL));
 
             // Attention output gate: attn *= sigmoid(gate) before Wo.
-            if (_attnGate is not null)
-            {
-                if (_attnGatePerHead)
-                {
-                    // Spark-X (spark2-5.cpp) / Laguna XS: one gate value per head, applied to all headDim values of that head.
-                    // Activation: sigmoid (Spark-X) or softplus (Laguna, laguna.cpp).
-                    int headDimG = qDimL / layerHeads;
-                    if (_attnGateSoftplus)
-                        SoftplusInPlace(_attnGateBuf, layerHeads);
-                    else
-                        SimdKernels.SigmoidInPlace(_attnGateBuf, layerHeads);
-                    for (int h = 0; h < layerHeads; h++)
-                    {
-                        float g = _attnGateBuf[h];
-                        int off = h * headDimG;
-                        for (int j = 0; j < headDimG; j++) _attnOut[off + j] *= g;
-                    }
-                }
-                else
-                {
-                    // Muse-Glimmer / afmoe: one sigmoid per element (muse-glimmer.cpp).
-                    SimdKernels.SigmoidInPlace(_attnGateBuf, qDimL);
-                    for (int j = 0; j < qDimL; j++) _attnOut[j] *= _attnGateBuf[j];
-                }
-            }
+            if (_attnGate is not null) ApplyAttentionGate(_attnOut, _attnGateBuf, layerHeads, qDimL);
 
             if (_isMla)
             {
@@ -772,6 +748,25 @@ public sealed unsafe partial class ForwardPass
     }
 
     /// <summary>In-place softplus, log(1 + exp(x)), with the usual overflow cut-off (Laguna's attention output gate).</summary>
+    /// <summary>Multiplies one position's attention output by its gate; <paramref name="gate"/> holds the projection and is overwritten.</summary>
+    private void ApplyAttentionGate(float* attnOut, float* gate, int heads, int qDim)
+    {
+        if (!_attnGatePerHead)
+        {
+            // Muse-Glimmer / afmoe: one sigmoid per element (muse-glimmer.cpp).
+            SimdKernels.SigmoidInPlace(gate, qDim);
+            for (int j = 0; j < qDim; j++) attnOut[j] *= gate[j];
+            return;
+        }
+        // Spark-X (spark2-5.cpp) / Laguna XS: one gate value per head, applied to all headDim values of that head.
+        // Activation: sigmoid (Spark-X) or softplus (Laguna, laguna.cpp).
+        int headDim = qDim / heads;
+        if (_attnGateSoftplus) SoftplusInPlace(gate, heads);
+        else SimdKernels.SigmoidInPlace(gate, heads);
+        for (int h = 0; h < heads; h++)
+            for (int j = 0; j < headDim; j++) attnOut[h * headDim + j] *= gate[h];
+    }
+
     private static void SoftplusInPlace(float* x, int n)
     {
         for (int i = 0; i < n; i++)

@@ -89,6 +89,18 @@ public sealed class EogTokenIdsTests
     }
 
     [Fact]
+    public void TokensTheFileListsAsEndings_AreTakenWhenTheyAreControlTokens()
+    {
+        // Flint ends its turn with <|user|> or <|observation|>, names no other model stops at, and lists them in the file.
+        var vocab = Vocab(("<|user|>", 30), ("<|observation|>", 31), ("word", 32));
+        Assert.Equal(new[] { 1, 30, 31 }, GgufTokenizer.BuildEogTokenIds(vocab, new HashSet<int> { 1, 30, 31 }, eosTokenId: 1, declared: [1, 30, 31, 32]));
+        Assert.Equal(new[] { 1 }, GgufTokenizer.BuildEogTokenIds(vocab, new HashSet<int> { 1, 30, 31 }, eosTokenId: 1));
+
+        var muse = Vocab(("<|start|>", 20), ("<|message|>", 21), ("<|eom|>", 22), ("<|eot|>", 23));
+        Assert.Equal(new[] { 1, 23 }, GgufTokenizer.BuildEogTokenIds(muse, new HashSet<int> { 20, 21, 22, 23 }, eosTokenId: 1, declared: [22, 23]));
+    }
+
+    [Fact]
     public void CollectsMultipleControlMarkers()
     {
         var vocab = Vocab(("<|im_end|>", 10), ("<|eot_id|>", 11), ("<end_of_turn>", 12));

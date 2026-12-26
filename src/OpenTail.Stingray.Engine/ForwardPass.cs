@@ -413,6 +413,13 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     private readonly int[]? _layerNumHeads; // Laguna-XS: per-layer query head count (null = _numHeads everywhere)
     private readonly float _postNormEps;
     private readonly bool _perTokenTrunkOnly;
+
+    /// <summary>
+    /// Reads the prompt of a gated or embedding-normed model (Muse-Glimmer, LFM3, Spark-X) in batches like every other model's.
+    /// <c>STINGRAY_GATED_BATCHED_PREFILL=0</c>: one token at a time. MLA, per-layer head counts (Laguna), TurboQuant and AFMoE (experts with post norms,
+    /// see <see cref="MoeBatchedPrefillSupported"/>) always go one by one.
+    /// </summary>
+    internal bool GatedBatchedPrefill { get; set; } = Environment.GetEnvironmentVariable("STINGRAY_GATED_BATCHED_PREFILL") != "0";
     private readonly float[]? _layerOutputScale;
 
     // Gemma 4 Per-Layer-Embedding (PLE) injection. Non-null only when
@@ -1441,6 +1448,10 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
                 "SnapKV eviction (STINGRAY_SNAPKV_BUDGET) is not yet supported with the KVarN quantizer " +
                 "(issue #180 follow-up: Compact-time re-quantization needs whole-tile re-assembly). " +
                 "Unset STINGRAY_SNAPKV_BUDGET or use the Lloyd-Max quantizer.");
+        // TqAttention has no sink term: it would drop it without a word.
+        foreach (float* sinks in _attnSinks)
+            if (sinks != null)
+                throw new NotSupportedException("--tq (TurboQuant) is not supported for models with attention sinks (flint).");
 
         _tqKvCache = new TurboQuantKvCache(
             _hp.NumLayers, _ctxLen, _numKvHeads, _headDim,
@@ -1573,8 +1584,8 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         // the sequential path reuses RunTrunk's fix instead of teaching PrefillCore a third norm
         // mode for a single architecture.
         bool unweightedNormUnsupported = _usesUnweightedNorm;
-        // Muse-Glimmer (attention output gate, embedding norm): PrefillCore doesn't apply either yet.
-        if (moeUnsupported || unweightedNormUnsupported || _perTokenTrunkOnly)
+        bool gatedPerToken = _perTokenTrunkOnly && !(GatedBatchedPrefill && !_isMla && _layerNumHeads is null && _tqKvCache is null);
+        if (moeUnsupported || unweightedNormUnsupported || gatedPerToken)
         {
             ReadOnlySpan<float> logits = default;
             for (int i = 0; i < N; i++)

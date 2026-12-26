@@ -326,6 +326,7 @@ public sealed partial class GgufTokenizer : ITokenizer
             MergesAreRankPriority = modelFamily == "gemma4",
             ModelFamily = modelFamily,
             TokenizerPre = model.Metadata.TryGetValue("tokenizer.ggml.pre", out var tpObj) ? (string)tpObj : "",
+            EogTokenIds = ModelHyperparams.GetIntArray(model.Metadata, "tokenizer.ggml.eog_token_ids") ?? [],
             ChatTemplate = model.Metadata.TryGetValue("tokenizer.chat_template", out var tmpl) && tmpl is string t ? t : null,
         };
         return FromSource(source);
@@ -580,7 +581,7 @@ public sealed partial class GgufTokenizer : ITokenizer
             idToToken[i] = source.Tokens[i];
 
         var vocabLookup = BuildVocabLookup(source.Tokens);
-        var eogIds = BuildEogTokenIds(vocabLookup, new HashSet<int>(specialTokens.Values), eosTokenId);
+        var eogIds = BuildEogTokenIds(vocabLookup, new HashSet<int>(specialTokens.Values), eosTokenId, source.EogTokenIds);
 
         // Chat-template parsing is deferred to first access (see the ChatTemplate property) rather
         // than done here. Some real-world templates are large enough (Granite 3.3: nested loops,
@@ -820,10 +821,11 @@ public sealed partial class GgufTokenizer : ITokenizer
     /// when typed NORMAL (Gemma 4's <c>&lt;eos&gt;</c> is id 1, NORMAL-typed); the bracket-style
     /// markers are accepted only when the vocab types them as control (id present in
     /// <paramref name="specialIds"/>) so an ordinary token that happens to share the string isn't
-    /// silently turned into a stop. Always contains <paramref name="eosTokenId"/>.
+    /// silently turned into a stop. Always contains <paramref name="eosTokenId"/>. <paramref name="declared"/>: control tokens the file
+    /// itself lists as ending a reply; Flint ends its turn with <c>&lt;|user|&gt;</c> or <c>&lt;|observation|&gt;</c>.
     /// </summary>
     internal static ImmutableArray<int> BuildEogTokenIds(
-        IReadOnlyDictionary<string, int> vocabLookup, IReadOnlySet<int> specialIds, int eosTokenId)
+        IReadOnlyDictionary<string, int> vocabLookup, IReadOnlySet<int> specialIds, int eosTokenId, IReadOnlyList<int>? declared = null)
     {
         var eogIds = new List<int> { eosTokenId };
 
@@ -839,6 +841,8 @@ public sealed partial class GgufTokenizer : ITokenizer
         bool addressed = AddressedReply.Markers(vocabLookup) is not null;
         foreach (var name in s_controlEogNames)
             if (!(addressed && name == "<|eom|>")) TryAdd(name, requireControl: true);
+        foreach (int id in declared ?? [])
+            if (specialIds.Contains(id) && !eogIds.Contains(id) && !(addressed && vocabLookup.TryGetValue("<|eom|>", out int eom) && id == eom)) eogIds.Add(id);
         return [.. eogIds];
     }
 

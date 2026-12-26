@@ -60,6 +60,11 @@ public sealed unsafe partial class ForwardPass
                         SimdKernels.ScaleInPlace(batchHidden + (long)n * _embDim, _hp.EmbeddingScale, _embDim);
             }
 
+            // Muse-Glimmer: unweighted RMSNorm on the embedding before layer 0, as Forward does.
+            if (_hp.InputEmbeddingRmsNorm)
+                for (int n = 0; n < N; n++)
+                    SimdKernels.PureRmsNorm(batchHidden + (long)n * _embDim, batchHidden + (long)n * _embDim, _embDim, _hp.RmsNormEps);
+
             // Diagnostic (STINGRAY_LAYER_DUMP_DIR): embedding after the sqrt(EmbeddingDim) scale = llama.cpp inp_scaled.
             if (LayerDump.Enabled) LayerDump.Write("inp_scaled", batchHidden, N, _embDim, append: startPos > 0);
 
@@ -73,6 +78,8 @@ public sealed unsafe partial class ForwardPass
             var batchK = (float*)NativeMemory.AllocZeroed((nuint)((long)N * kvDimMax * sizeof(float)));
             var batchV = (float*)NativeMemory.AllocZeroed((nuint)((long)N * kvDimMax * sizeof(float)));
             var batchAttnOut = (float*)NativeMemory.AllocZeroed((nuint)((long)N * qDimMax * sizeof(float)));
+            int attnGateDim = _attnGate is null ? 0 : _attnGatePerHead ? _numHeads : qDimMax;
+            var batchAttnGate = _attnGate is null ? null : (float*)NativeMemory.AllocZeroed((nuint)((long)N * attnGateDim * sizeof(float)));
             var batchFfnGate = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _intermDim * sizeof(float)));
             var batchFfnUp = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _intermDim * sizeof(float)));
             // MoE needs a separate FFN output buffer: the dense path writes the down projection
@@ -253,6 +260,9 @@ public sealed unsafe partial class ForwardPass
                             }
                         }
                     }
+
+                    // The gate reads the same input as Q, K and V; it is applied to the attention output below.
+                    if (batchAttnGate != null) MatMulBatchedCached(batchAttnGate, in _attnGate![layer], batchNorm, N, attnGateDim, _embDim);
 
                     // Diagnostic (STINGRAY_LAYER_DUMP_DIR, layer 0 only): input norm and raw Q/K/V projections, to localise a cross-engine gap.
 if (LayerDump.Enabled && layer == 0)
@@ -471,7 +481,10 @@ if (LayerDump.Enabled && layer == 0)
     if (!kvShared) LayerDump.Write("Kcur_pos-0", batchK, N, kvDim, append: startPos > 0);
     LayerDump.Write("kqv_out-0", batchNorm, N, qDim, append: startPos > 0); LayerDump.Write("kqv_attnout-0", batchAttnOut, N, qDim, append: startPos > 0);
 }
-MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
+                        if (batchAttnGate != null)
+                            for (int n = 0; n < N; n++)
+                                ApplyAttentionGate(batchAttnOut + (long)n * qDim, batchAttnGate + (long)n * attnGateDim, _numHeads, qDim);
+                        MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
                     }
 
                     // Apply output projection bias (Qwen models)
@@ -499,7 +512,7 @@ MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
                     {
                         var paNormW = GetNormWeight(_postAttnNorm[layer]);
                         for (int n = 0; n < N; n++)
-                            FastRmsNorm(batchNorm + (long)n * _embDim, batchNorm + (long)n * _embDim, paNormW, _embDim, _hp.RmsNormEps);
+                            FastRmsNorm(batchNorm + (long)n * _embDim, batchNorm + (long)n * _embDim, paNormW, _embDim, _postNormEps);
                     }
 
                     // Diagnostic (STINGRAY_LAYER_DUMP_DIR, layer 0 only): attention output projection after the post-attention norm = llama.cpp attn_post_norm-0.
@@ -607,7 +620,7 @@ MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
                     {
                         var pfNormW = GetNormWeight(_postFfwNorm[layer]);
                         for (int n = 0; n < N; n++)
-                            FastRmsNorm(ffnOut + (long)n * _embDim, ffnOut + (long)n * _embDim, pfNormW, _embDim, _hp.RmsNormEps);
+                            FastRmsNorm(ffnOut + (long)n * _embDim, ffnOut + (long)n * _embDim, pfNormW, _embDim, _postNormEps);
                     }
 
                     // Residual add
@@ -707,6 +720,7 @@ MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
                 NativeMemory.Free(batchK);
                 NativeMemory.Free(batchV);
                 NativeMemory.Free(batchAttnOut);
+                if (batchAttnGate != null) NativeMemory.Free(batchAttnGate);
                 NativeMemory.Free(batchFfnGate);
                 NativeMemory.Free(batchFfnUp);
                 if (batchMoeOut != null) NativeMemory.Free(batchMoeOut);

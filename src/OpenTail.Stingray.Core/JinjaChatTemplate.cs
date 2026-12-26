@@ -852,7 +852,7 @@ public sealed class JinjaChatTemplate
                 return new LiteralExpr(ReadString());
 
             if (char.IsDigit(c))
-                return new LiteralExpr((long)ReadInt());
+                return new LiteralExpr(ReadNumber());
 
             string ident = ReadIdent();
             if (ident.Length == 0) return new LiteralExpr(null);
@@ -1046,11 +1046,14 @@ public sealed class JinjaChatTemplate
             return sb.ToString();
         }
 
-        private long ReadInt()
+        /// <summary>A whole number, or a decimal one when a digit follows the point (Inkling 2's template sets its thinking effort to 0.9).</summary>
+        private object ReadNumber()
         {
             int start = Pos;
             while (Pos < _s.Length && char.IsDigit(_s[Pos])) Pos++;
-            return long.Parse(_s[start..Pos]);
+            if (Pos + 1 >= _s.Length || _s[Pos] != '.' || !char.IsDigit(_s[Pos + 1])) return long.Parse(_s[start..Pos]);
+            for (Pos++; Pos < _s.Length && char.IsDigit(_s[Pos]);) Pos++;
+            return double.Parse(_s[start..Pos], System.Globalization.CultureInfo.InvariantCulture);
         }
 
         private void ExpectChar(char c) { Skip(); if (Pos < _s.Length && _s[Pos] == c) Pos++; }
@@ -1199,7 +1202,7 @@ public sealed class JinjaChatTemplate
             case UnaryExpr { Op: "not" } u: return !Truthy(Eval(u.Operand, ctx));
             case UnaryExpr { Op: "-"   } u:
                 var ov = Eval(u.Operand, ctx);
-                return ov is long il ? -il : -(long)Convert.ToInt64(ov);
+                return ov is long il ? -il : ov is double dl ? -dl : -(long)Convert.ToInt64(ov);
 
             case IsTestExpr it:
                 bool r = it.Arg is null
@@ -1237,14 +1240,14 @@ public sealed class JinjaChatTemplate
             // list + list concatenates (Jinja/Python): Muse-Glimmer's template builds `rns.recipients + ['"user"']`.
             "+"  => (l is List<object?> ll && r is List<object?> rl) ? new List<object?>(ll.Concat(rl))
                     : (l is string || r is string) ? Stringify(l) + Stringify(r)
-                    : (object)(ToLong(l) + ToLong(r)),
-            "-"  => (object)(ToLong(l) - ToLong(r)),
-            "*"  => (object)(ToLong(l) * ToLong(r)),
+                    : l is double || r is double ? ToDouble(l) + ToDouble(r) : (object)(ToLong(l) + ToLong(r)),
+            "-"  => l is double || r is double ? ToDouble(l) - ToDouble(r) : (object)(ToLong(l) - ToLong(r)),
+            "*"  => l is double || r is double ? ToDouble(l) * ToDouble(r) : (object)(ToLong(l) * ToLong(r)),
             // Python/Jinja semantics: `%` and `//` floor toward negative infinity, unlike C#'s
             // truncating `%` and `/`. Matters for the negative-index arithmetic templates do.
             "%"  => ToLong(r) == 0 ? null : (object)FloorMod(ToLong(l), ToLong(r)),
             "//" => ToLong(r) == 0 ? null : (object)FloorDiv(ToLong(l), ToLong(r)),
-            "/"  => ToLong(r) == 0 ? null : (object)((double)ToLong(l) / ToLong(r)),
+            "/"  => ToDouble(r) == 0 ? null : (object)(ToDouble(l) / ToDouble(r)),
             "~"  => Stringify(l) + Stringify(r),
             "==" => EqValues(l, r),
             "!=" => !EqValues(l, r),
@@ -1432,10 +1435,15 @@ public sealed class JinjaChatTemplate
         // sort(reverse=False, case_sensitive=False, attribute=None). Keyword names are dropped by the arg parser, so
         // classify by type as for tojson: a string can only be the attribute, bools are reverse then case_sensitive.
         "sort" => SortWithArgs(val, args),
+        // replace(old, new): Flint's template uses it to neutralise its own markers in what the user wrote.
+        "replace" when args.Count >= 2 => ReplaceFilter(val, Stringify(args[0]), Stringify(args[1])),
         "selectattr" => AttrFilter(val, args, keep: true),
         "rejectattr" => AttrFilter(val, args, keep: false),
         _ => UnknownArgFilter(val, filter),
     };
+
+    private static object? ReplaceFilter(object? val, string old, string @new) =>
+        old.Length == 0 ? val : Stringify(val).Replace(old, @new, StringComparison.Ordinal);
 
     private static object? SortWithArgs(object? val, List<object?> args)
     {
@@ -1804,8 +1812,20 @@ public sealed class JinjaChatTemplate
         null    => "",
         string s => s,
         bool b  => b ? "True" : "False",
+        double d => FormatDouble(d),
         _       => val.ToString() ?? ""
     };
+
+    /// <summary>As Python prints it: the shortest digits that read back the same, and 1.0 rather than 1.</summary>
+    private static string FormatDouble(double d)
+    {
+        string s = d.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        return double.IsFinite(d) && !s.Contains('.') && !s.Contains('E') ? s + ".0" : s;
+    }
+
+    private static bool IsNumber(object? val) => val is long or int or double;
+
+    private static double ToDouble(object? val) => val is double d ? d : ToLong(val);
 
     private static long ToLong(object? val) => val switch
     {
@@ -1824,6 +1844,7 @@ public sealed class JinjaChatTemplate
         if (a is bool   ba && b is bool   bb) return ba == bb;
         if (a is bool bba) return bba == Truthy(b);
         if (b is bool bbb) return Truthy(a) == bbb;
+        if ((a is double || b is double) && IsNumber(a) && IsNumber(b)) return ToDouble(a) == ToDouble(b);
         if (a is long || b is long) return ToLong(a) == ToLong(b);
         return a.Equals(b);
     }
@@ -1831,6 +1852,7 @@ public sealed class JinjaChatTemplate
     private static int Compare(object? a, object? b)
     {
         if (a is long la && b is long lb) return la.CompareTo(lb);
+        if (IsNumber(a) && IsNumber(b)) return ToDouble(a).CompareTo(ToDouble(b));
         return string.Compare(Stringify(a), Stringify(b), StringComparison.Ordinal);
     }
 

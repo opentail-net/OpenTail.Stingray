@@ -50,6 +50,10 @@ public sealed class RuntimeInstance : IDisposable
         _ownedDisposables = ownedDisposables;
     }
 
+    /// <summary>The descriptor's word on batching: the fine rule (experts, gate, compressed cache) is about the dense processor pass; Qwen4 has its own adapter.</summary>
+    private static bool CanBatch(ArchitectureDescriptor descriptor, IForwardPass pass, ModelHyperparams hp, bool turboQuant) =>
+        pass is Qwen4ExpForwardPass || (pass is ForwardPass ? descriptor.CanBatch(hp, turboQuant) : descriptor.SupportsContinuousBatching);
+
     /// <summary>
     /// Constructs a RuntimeInstance from a pre-loaded, caller-owned Model and ExecutionPlan.
     /// Strictly validates plan invariants, backend operational status, and architecture admission.
@@ -244,7 +248,15 @@ public sealed class RuntimeInstance : IDisposable
             // 9. Construct inference engine
             IInferenceEngine engine;
             string name = ModelName.Of(model.ModelPath, model.Architecture);
-            if (plan.Batching?.Mode == BatchingMode.Continuous)
+            // The descriptor's rule was dropped on 2026-10-06 (69550a8d): a mixture-of-experts or gated model then got the batching engine, whose first
+            // decode step threw and stopped the server's engine for good. As before that, such a model answers one request after the other.
+            bool batching = plan.Batching?.Mode == BatchingMode.Continuous;
+            if (batching && !CanBatch(descriptor, forwardPass, effectiveHp, plan.State?.TurboQuant ?? false))
+            {
+                batching = false;
+                Console.Error.WriteLine($"[RuntimeInstance] '{model.Architecture}' cannot answer several requests in one batch here; it answers them one after the other.");
+            }
+            if (batching)
             {
                 // qwen4exp runs under continuous batching through its adapter (one Qwen4ExpSequenceState per request, the
                 // weights shared). The server never wrapped it, so STINGRAY_MAX_BATCH > 1 failed to load qwen4exp at all.
@@ -256,7 +268,7 @@ public sealed class RuntimeInstance : IDisposable
                     throw new PlanNotExecutableException(
                         $"Continuous batching planned but forward pass '{forwardPass.GetType().Name}' does not implement IBatchedForwardPass.", plan);
                 }
-                int batchSize = plan.Batching.MaxBatchSize > 0 ? plan.Batching.MaxBatchSize : 8;
+                int batchSize = plan.Batching!.MaxBatchSize > 0 ? plan.Batching.MaxBatchSize : 8;
                 // The plan's chunk size (STINGRAY_PREFILL_CHUNK or the server option) was never handed to this engine, so the setting was dead;
                 // 0 means "not specified" in the plan and must stay the engine's automatic size (-1), not "chunking off".
                 int prefillChunk = settings.Prefill.ChunkTokens > 0 ? settings.Prefill.ChunkTokens : -1;

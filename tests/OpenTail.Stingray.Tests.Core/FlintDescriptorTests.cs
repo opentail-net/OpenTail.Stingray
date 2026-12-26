@@ -5,7 +5,7 @@ using OpenTail.Stingray.Engine;
 namespace OpenTail.Stingray.Tests.Core;
 
 /// <summary>
-/// The flint descriptor (step 8): NotAdmitted, CPU only (the sink term exists only on the CPU attention paths), and the layer-pattern rule.
+/// The flint descriptor (step 8): admitted 2026-12-26, CPU only (the sink term exists only on the CPU attention paths), and the layer-pattern rule.
 /// The no-RoPE list is the HF config's <c>no_rope_layer_indices</c> (RecursiveSI/flint config.json, revision main, 2026-11-28); the slice
 /// test reads the same pattern from the GGUF and compares it with that list.
 /// </summary>
@@ -18,11 +18,11 @@ public sealed class FlintDescriptorTests
         ?? @"H:\_models\llm\flint-slice-l6-e32\flint-slice-l6-e32.gguf";
 
     [Fact]
-    public void Descriptor_IsNotAdmitted_CpuOnly_NeoxRope()
+    public void Descriptor_IsAdmitted_CpuOnly_NeoxRope()
     {
         var d = FlintArchitecture.Descriptor;
         Assert.Equal("flint", d.Id);
-        Assert.Equal(AdmissionStatus.NotAdmitted, d.Status);
+        Assert.Equal(AdmissionStatus.Admitted, d.Status);
         Assert.Equal(SupportedBackends.Cpu, d.SupportedBackends);
         Assert.True(d.UsesNeoxRope);
         Assert.False(string.IsNullOrWhiteSpace(d.EvidenceDoc));

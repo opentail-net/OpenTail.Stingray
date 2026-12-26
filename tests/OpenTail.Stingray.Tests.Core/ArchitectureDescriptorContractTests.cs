@@ -135,6 +135,8 @@ public sealed class ArchitectureDescriptorContractTests
             "openelm", // admitted 2026-11-28, CPU text generation, OpenELM-270M Q8_0 (see STATUS.md)
             "bitnet", // admitted 2026-11-29, CPU text generation, BitNet b1.58 large F16 (see STATUS.md)
             "seed_oss", // admitted 2026-11-29, CPU text generation, Seed-OSS-36B IQ4_XS (see STATUS.md)
+            "flint", // admitted 2026-12-26, CPU text generation, Flint Preview UD-Q4_K_XL (see STATUS.md)
+            "inkling2_loop", // admitted 2026-12-26, CPU text generation, Inkling 2 Mini Q4_K_M (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)

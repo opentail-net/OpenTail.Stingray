@@ -443,6 +443,17 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
             fwd = new Qwen4ExpForwardPass(model, q4hp, Qwen4ExpTensorSet.Load(model, q4hp, totalLayers));
             backendLabel = "[blue]CPU[/] (qwen4exp)";
         }
+        else if (ArchitectureRegistry.Find(Convert.ToString(model.Metadata["general.architecture"])) is { CreateGoldenPass: { } ownPass } family)
+        {
+            // A family with a forward pass of its own (Inkling 2, BitNet): the generic pass below misses its tensors.
+            if (settings.Batched || settings.TurboQuant)
+            {
+                AnsiConsole.ErrorLine($"[red]Error:[/] {family.Id} perplexity supports neither --batched nor --tq.");
+                return 1;
+            }
+            fwd = ownPass(model, ctx);
+            backendLabel = $"[blue]CPU[/] ({family.Id})";
+        }
         else if (hp.IsHybridSsm)
         {
             // Hybrid Gated-DeltaNet (qwen35 / Ornith): its own CPU pass, token by token. It used to

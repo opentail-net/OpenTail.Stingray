@@ -147,6 +147,21 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void SeedOss_IQ4XS_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("seed_oss.golden.json", requireExact: false);
 
     /// <summary>
+    /// Named entry for Inkling 2 Mini (Q4_K_M, 17.5 GB) against llama.cpp 36d818e16 with a 32-bit cache: 16 of 16 and 47 of 48 teacher-forced positions,
+    /// the miss being a near tie. Runs on <c>Inkling2ForwardPass</c>, the class the command line and the server use.
+    /// </summary>
+    [Fact]
+    public void Inkling2Mini_Q4KM_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("inkling2_loop.golden.json");
+
+    /// <summary>
+    /// Named entry for flint: a 6-block, 32-expert F16 slice (2.5 GB, made for this check; the golden's notes say how) against llama.cpp 36d818e16 with a
+    /// 32-bit cache, 16 and 48 teacher-forced positions, all matching. The whole model is too sensitive to rounding for a word-by-word
+    /// recording (llama.cpp misses 5 of 48 positions of its own): there the evidence is perplexity, see docs/STATUS.md.
+    /// </summary>
+    [Fact]
+    public void Flint_F16Slice_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("flint.golden.json", requireExact: true);
+
+    /// <summary>
     /// Named entry for the GLM-4.5-Air receipt (glm4moe, Q2_K, 45.3 GB, llama-server 10306 (6b5c2efb4)): the recorded golden has
     /// 54 teacher-forced positions, all matching llama-server. The checkpoint does not fit in RAM, so it is mapped and paged;
     /// run this one method alone with <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>, with free RAM checked first.

@@ -32,15 +32,33 @@ Dmitri's target list of 26 December: Flint, Inkling 2 Mini, Muse Glimmer 1.5. Th
 
 ## Steps
 
-- [ ] 1. Pre-tokenizer entry; token ids equal to `llama-tokenize`.
+- [x] 1. Pre-tokenizer entry; token ids equal to `llama-tokenize`.
 - [x] 2. Settings, tensors, forward pass (`Inkling2ForwardPass`), prompts in chunks.
 - [x] 3. Tests on a small made-up model: chunk equals token by token, snapshots, window edge, a hand-made convolution, clip and mix.
-- [ ] 4. Golden against llama.cpp on the real file, short and long.
-- [ ] 5. Mutants on the golden.
+- [x] 4. Golden against llama.cpp on the real file, short and long.
+- [x] 5. Mutants on the golden.
 - [ ] 6. Chat through the command line and the server; speed and peak memory.
 - [ ] 7. Performance and DRY pass (rule 7).
 - [ ] 8. Admission: Dmitri's word.
 
 ## Log
 
-- 2026-12-26: steps 2 and 3 written (`Inkling2Model`, `Inkling2ForwardPass`, 8 tests on a made-up model, all passing). Nothing has been compared with llama.cpp yet: the real file is still downloading.
+- 2026-12-26: steps 2 and 3 written (`Inkling2Model`, `Inkling2ForwardPass`, 8 tests on a made-up model, all passing).
+- 2026-12-26: step 1. 54,166 token ids over five texts (wiki.test, C# code, a Markdown page, odd spacing with ten scripts and emoji, a chat with the family's markers) equal to `llama-tokenize` `36d818e16`.
+- 2026-12-26: the file's own chat template failed ("reasoning_effort must be in [0.0, 0.99]"): the template engine read `0.9` as `0`. Decimal numbers are now read, compared, calculated and printed as in Python (`DecimalNumbers_AreReadComparedAndPrinted`).
+- 2026-12-26: step 4, on the first run with the real file (checksum right). Teacher-forced against llama-server `36d818e16` with an exact cache: 16 of 16 and 47 of 48. The one miss is a near tie (gap 0.024; llama.cpp's own margin 0.26).
+- 2026-12-26: perplexity, first 512 tokens of wiki.test, 255 scored, 0 different token ids: llama.cpp 5.3228 (default cache) and 5.3175 (exact), Stingray 5.3241. The largest difference in one word is 0.51 against llama.cpp's default and 0.35 against its exact run; its own two runs differ by 0.41.
+- 2026-12-26: step 5. Each part broken in turn on the golden (right answers of 16 and 48; 16 and 47 when whole):
+
+  | Broken part | Short | Long | Broken part | Short | Long |
+  |---|---|---|---|---|---|
+  | position bias | 7 | 9 | block start keeps the residual | 4 | 5 |
+  | sink | 4 | 38 | message into the FFN | 10 | 41 |
+  | gate | 0 | 1 | messages into Q, K, V | 11 | 37 |
+  | convolution of K | 11 | 32 | convolution of the FFN output | 6 | 5 |
+  | clip of Q | 15 | 47 | norm of V | 9 | 22 |
+  | clip of R | 12 | 42 | **expert weights with the bias** | **16** | **48** |
+
+  The last one is not noticed: the bias is small in this file. The reference leaves the weights unbiased (`build_moe_ffn`: "leave probs unbiased"), and `Route_ChoosesWithTheBias_AndWeighsWithoutIt` holds that. The clip of Q is only just noticed. The output cap (`30 tanh(x / 30)`) never changes the order of the words, so only the perplexity sees it.
+- 2026-12-26: chat through the command line, greedy: the capital of France, a note at the start of a 1,433-token prompt, a Fibonacci function, all right; thoughts and answer apart. With other programs running: prompts 7.4 to 10.8 tokens a second, answers 1.4 to 3.4; highest memory 16.5 GB with the mapped file, 1.1 GB without.
+- 2026-12-26: `stingray perplexity` chose its engine from a list of its own, without Inkling 2 or BitNet. It now takes a family's own pass from the descriptor (`CreateGoldenPass`).
