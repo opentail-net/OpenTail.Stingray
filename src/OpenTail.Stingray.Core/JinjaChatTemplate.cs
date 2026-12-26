@@ -615,6 +615,7 @@ public sealed class JinjaChatTemplate
                     var testArgs = ParseArgList(')');
                     if (testArgs.Count > 0) testArg = testArgs[0];
                 }
+                else if (test is "sameas" or "equalto" or "eq" or "ne" or "divisibleby") testArg = ParsePostfix(); // `x is sameas false` (Muse Glimmer 1.5)
                 return new IsTestExpr(left, test, negated, testArg);
             }
 
@@ -1531,6 +1532,7 @@ public sealed class JinjaChatTemplate
         "ne" or "!=" => !EqValues(val, operand),
         "gt" or "greaterthan" or ">" => Compare(val, operand) > 0,
         "ge" or ">=" => Compare(val, operand) >= 0,
+        "sameas" => val is bool vb && operand is bool ob ? vb == ob : ReferenceEquals(val, operand),
         "lt" or "lessthan" or "<" => Compare(val, operand) < 0,
         "le" or "<=" => Compare(val, operand) <= 0,
         "in" => ContainsOp(val, operand),

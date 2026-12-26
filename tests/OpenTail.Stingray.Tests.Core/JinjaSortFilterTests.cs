@@ -20,6 +20,14 @@ public sealed class JinjaSortFilterTests
         Assert.Equal("abc", Render("{{ x | replace('', '-') }}", new() { ["x"] = "abc" }));
     }
 
+    /// <summary>Muse Glimmer 1.5's list of tools: <c>flags.t or d is not sameas false</c>, without brackets. Only false itself is the same as false.</summary>
+    [Theory]
+    [InlineData("{% if a is sameas false %}y{% else %}n{% endif %}{% if a is not sameas false or a %}y{% else %}n{% endif %}", "yn")]
+    [InlineData("{% if n is sameas false %}y{% else %}n{% endif %}{% if s is defined and s is sameas(true) %}y{% else %}n{% endif %}", "nn")]
+    [InlineData("{% if a is sameas false and s == \"x\" %}y{% endif %}{% if s is equalto \"x\" %}y{% endif %}", "yy")]
+    public void Sameas_IsReadWithAndWithoutBrackets(string source, string expected) =>
+        Assert.Equal(expected, Render(source, new() { ["a"] = false, ["n"] = 0L, ["s"] = "x" }));
+
     /// <summary>Inkling 2's template: "Thinking effort level: 0.9", with a check that it lies between 0 and 0.99. The 0.9 was read as 0 and the rest lost.</summary>
     [Theory]
     [InlineData("{{ 0.9 }}|{{ 1.0 }}|{{ -0.5 }}|{{ 12 }}", "0.9|1.0|-0.5|12")]

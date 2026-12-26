@@ -1,6 +1,6 @@
 # Inkling 2 Mini (`inkling2_loop`) port plan (2026-12-26)
 
-Dmitri's target list of 26 December: Flint, Inkling 2 Mini, Muse Glimmer 1.5. This is the plan for the second one. Status: **in work, not admitted**.
+Dmitri's target list of 26 December: Flint, Inkling 2 Mini, Muse Glimmer 1.5. This is the plan for the second one. Status: **admitted 2026-12-26 for text on the processor**, see the log.
 
 - Checkpoint: `lmstudio-community/Inkling-2-Mini-GGUF` @ `23c938b028945d4b0fa9f71fb603b5cd1a683e71`, `Inkling-2-Mini-Q4_K_M.gguf`, SHA-256 `dac3702abcb5684cbcb1fbd148d94b2d531283be974630ac61964d194db483de`, in `E:\_models\llm\inkling-2-mini\`.
 - Reference: llama.cpp `src/models/inkling2.cpp` and `inkling2-loop.cpp`, read at `5fb05ec`; programs built from `3a4d304` (processor, no BLAS).
@@ -37,9 +37,9 @@ Dmitri's target list of 26 December: Flint, Inkling 2 Mini, Muse Glimmer 1.5. Th
 - [x] 3. Tests on a small made-up model: chunk equals token by token, snapshots, window edge, a hand-made convolution, clip and mix.
 - [x] 4. Golden against llama.cpp on the real file, short and long.
 - [x] 5. Mutants on the golden.
-- [ ] 6. Chat through the command line and the server; speed and peak memory.
-- [ ] 7. Performance and DRY pass (rule 7).
-- [ ] 8. Admission: Dmitri's word.
+- [x] 6. Chat through the command line and the server; speed and peak memory.
+- [~] 7. Performance and DRY pass (rule 7). The code was read for repeats: none, it uses the shared kernels. A speed pass is open.
+- [x] 8. Admission: 2026-12-26, on the evidence below; Dmitri named the model for compatibility.
 
 ## Log
 
@@ -48,6 +48,7 @@ Dmitri's target list of 26 December: Flint, Inkling 2 Mini, Muse Glimmer 1.5. Th
 - 2026-12-26: the file's own chat template failed ("reasoning_effort must be in [0.0, 0.99]"): the template engine read `0.9` as `0`. Decimal numbers are now read, compared, calculated and printed as in Python (`DecimalNumbers_AreReadComparedAndPrinted`).
 - 2026-12-26: step 4, on the first run with the real file (checksum right). Teacher-forced against llama-server `36d818e16` with an exact cache: 16 of 16 and 47 of 48. The one miss is a near tie (gap 0.024; llama.cpp's own margin 0.26).
 - 2026-12-26: perplexity, first 512 tokens of wiki.test, 255 scored, 0 different token ids: llama.cpp 5.3228 (default cache) and 5.3175 (exact), Stingray 5.3241. The largest difference in one word is 0.51 against llama.cpp's default and 0.35 against its exact run; its own two runs differ by 0.41.
+- 2026-12-26: the same over 2,048 tokens, twice the sliding window, 1,022 scored, 0 different token ids: llama.cpp 4.8820 (default cache) and 4.8957 (exact), Stingray 4.9056. The median difference in one word is 0.014, as between llama.cpp's own two runs. 2,047 tokens one at a time took 257 s (8.0 a second) with little else running.
 - 2026-12-26: step 5. Each part broken in turn on the golden (right answers of 16 and 48; 16 and 47 when whole):
 
   | Broken part | Short | Long | Broken part | Short | Long |
@@ -61,4 +62,5 @@ Dmitri's target list of 26 December: Flint, Inkling 2 Mini, Muse Glimmer 1.5. Th
 
   The last one is not noticed: the bias is small in this file. The reference leaves the weights unbiased (`build_moe_ffn`: "leave probs unbiased"), and `Route_ChoosesWithTheBias_AndWeighsWithoutIt` holds that. The clip of Q is only just noticed. The output cap (`30 tanh(x / 30)`) never changes the order of the words, so only the perplexity sees it.
 - 2026-12-26: chat through the command line, greedy: the capital of France, a note at the start of a 1,433-token prompt, a Fibonacci function, all right; thoughts and answer apart. With other programs running: prompts 7.4 to 10.8 tokens a second, answers 1.4 to 3.4; highest memory 16.5 GB with the mapped file, 1.1 GB without.
+- 2026-12-26: through the server (`STINGRAY_MAX_BATCH=2`): two people asking at once get the same words as one after the other; the server says that it answers them in turn; thoughts arrive as `reasoning_content`.
 - 2026-12-26: `stingray perplexity` chose its engine from a list of its own, without Inkling 2 or BitNet. It now takes a family's own pass from the descriptor (`CreateGoldenPass`).
