@@ -60,4 +60,6 @@ To change a picture, add `-i photo.jpg` (a JPEG or PNG) and say in the prompt wh
 
 Width and height must divide by 32. `QwenImage21Pipeline.Generate` takes several given pictures of the result's size, the command line and the [server](../guides/images-and-video.md#over-http) one. Not built: transparent pictures.
 
+To apply a matching Qwen-Image 2.1 LoRA, add `--lora path/to/adapter.safetensors`. The adapter is applied to the transformer blocks. Blocks run on the processor while an adapter is active, so generation can be substantially slower than the device path. LoRA tensor names and shapes are checked when loading.
+
 Parity hooks: the `STINGRAY_QWENIMAGE21_*` variables in [env-var-inventory.md](../reference/env-var-inventory.md).

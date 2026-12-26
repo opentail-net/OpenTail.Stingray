@@ -202,7 +202,7 @@ public sealed partial class ImageCommand
         public string? ControlImagePath { get; init; }
 
         [CommandOption("--lora <PATH>")]
-        [Description("Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5, SDXL and Krea-2. Its strength may follow after a colon (style.safetensors:0.8). Repeatable")]
+        [Description("Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image, Ideogram and Qwen-Image 2.1. Its strength may follow after a colon (style.safetensors:0.8). Repeatable")]
         public string[]? Loras { get; init; }
 
         [CommandOption("--canny")]

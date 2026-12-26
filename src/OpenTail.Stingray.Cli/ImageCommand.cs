@@ -177,7 +177,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image take several pictures; {name} starts from one --init-image.";
         if (s.Loras is [_, ..])
         {
-            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath) && !IsIdeogram(modelPath)) return $"--lora works with Stable Diffusion 1.5, SDXL and Krea-2, not with {name}.";
+            if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath))
+                return $"--lora works with Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image and Qwen-Image 2.1, not with {name}.";
             if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
         }
         if (!string.IsNullOrWhiteSpace(s.MaskImagePath))
