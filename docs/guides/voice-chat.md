@@ -41,6 +41,8 @@ session keeps its voice. The default is `af_heart`; without Kokoro it is Piper.
 
   Kokoro here reads English; voices made for other languages have not been tried.
 - **Piper:** `stingray setup piper-lessac` installs one voice, listed as `piper-lessac`. The voice is for research use only; setup shows the terms.
+- **NeuTTS 2E:** set `STINGRAY_TTS_NEUTTS` to its file before the server starts. It adds nine English speakers, `neutts-emily` to `neutts-mateo`. The model loads with the first
+  sentence and stays loaded.
 
 Bark and the other engines are not offered in a conversation: the answer is spoken one sentence at a time, and only voices that stay the same
 between sentences belong there.

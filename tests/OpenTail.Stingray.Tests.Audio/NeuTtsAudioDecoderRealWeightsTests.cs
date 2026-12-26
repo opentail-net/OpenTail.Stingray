@@ -85,7 +85,7 @@ public sealed class NeuTtsAudioDecoderRealWeightsTests : HeavyTestBase
         using var backend = new CpuBackend();
         using var fwd = new ForwardPass(llm, backend, hp);
 
-        var codes = NeuTtsGenerator.GenerateSpeechCodes(fwd, prompt, new NeuTtsGenerationOptions
+        var (codes, _) = NeuTtsGenerator.GenerateSpeechCodes(fwd, prompt, new NeuTtsGenerationOptions
         {
             MaxNewTokens = 300,
             Sampling = new SamplingParams { Temperature = 0.8f, TopK = 50, TopP = 0.95f },

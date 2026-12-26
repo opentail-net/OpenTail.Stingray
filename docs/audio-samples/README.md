@@ -43,6 +43,8 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."** (the
 | Parler-TTS Mini | [tts-parler.wav](tts-parler.wav) | 2.98s in 23.4s (7.9x) |
 | Fish Speech S2 Pro (Q8_0) | [tts-fish-speech-s2-pro.wav](tts-fish-speech-s2-pro.wav) | 3.07s in 32.7s (10.7x) |
 | [VoxCPM2](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of its own; voice: "a calm middle-aged woman, warm storyteller voice"; 2026-12-26) | [voxcpm2-harbour-story.mp3](voxcpm2-harbour-story.mp3) | 33.28s in 99.3s (3.0x) |
+| [NeuTTS 2E](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of seven sentences, speaker paul; 2026-12-26) | [neutts-harbour-story.mp3](neutts-harbour-story.mp3) | 28.60s in 19.4s (0.68x) |
+| [MOSS-TTS-Nano](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (the same story, seed 1; 2026-12-26) | [moss-tts-nano-harbour-story.mp3](moss-tts-nano-harbour-story.mp3) | 34.88s in 21.0s (0.60x) |
 
 **Speech-to-text check.** Whisper Base transcribes "Hello from" correctly in every clip, but "OpenTail Stingray" is a coined word that it often mis-hears (for example "Open Tail Stingray" or "OpenTale"). Fish Speech comes back as "Hello from Fish Speech on Open Tail Stingray." and Orpheus as "Hello from Orpheus on OpenTalestingRay.". An earlier run with the plain sentence "Hello world, this is a speech synthesis test." gave a word-exact Whisper transcript for Qwen3-TTS, CosyVoice 3, Orpheus, Parler and Fish Speech (MMS dropped one word), and Parakeet CTC 0.6B agreed on the Qwen3-TTS clip. Those earlier clips were replaced by these ones.
 

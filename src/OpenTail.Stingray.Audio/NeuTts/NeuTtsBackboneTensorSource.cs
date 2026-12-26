@@ -1,4 +1,3 @@
-using OpenTail.Stingray.Audio.Rvc;
 
 namespace OpenTail.Stingray.Audio.NeuTts;
 
@@ -25,25 +24,36 @@ public sealed unsafe class NeuTtsBackboneTensorSource : IModelTensorSource, IDis
     public const int NumKvHeads = 4;
     public const int HeadDim = 128;
     public const int VocabSize = 217232;
+    /// <summary>The first token that is scored: the end of the speech. The 65,536 speech tokens follow it closely, and all text comes before it.</summary>
+    public const int FirstScoredToken = 151674;
     public const float RopeTheta = 10000.0f;
     public const float RmsNormEps = 1e-6f;
 
-    private readonly RvcPackedTensorSource _source;
+    private readonly AudioCppPackedTensorSource _source;
     private readonly Dictionary<string, GgufTensorInfo> _byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _sourceNameByCanonical = new(StringComparer.Ordinal);
     private readonly List<nint> _ownedPointers = [];
     private readonly Dictionary<string, nint> _resolvedPointers = new(StringComparer.Ordinal);
     private readonly List<GgufTensorInfo> _tensors;
     private readonly Dictionary<string, object> _metadata;
+    private readonly int _firstOutputRow;
     private bool _disposed;
 
-    public NeuTtsBackboneTensorSource(RvcPackedTensorSource source)
+    /// <param name="speechOnly">Score only the tokens from <see cref="FirstScoredToken"/> on, so that the first score is that token's. The others are never speech, and scoring them
+    /// takes a third of the time of a step.</param>
+    public NeuTtsBackboneTensorSource(AudioCppPackedTensorSource source, bool speechOnly = false)
     {
         _source = source;
+        int first = speechOnly ? FirstScoredToken : 0;
 
         MapIfPresent2D("backbone/model.embed_tokens.weight", "token_embd.weight", VocabSize, HiddenSize);
         MapIfPresent1D("backbone/model.norm.weight", "output_norm.weight", HiddenSize);
-        // No separate lm_head tensor -- tied embeddings, "output.weight" deliberately left unmapped.
+        // The scores use the embedding's own rows (tied embeddings), or the rows from the first scored token on.
+        if (speechOnly)
+        {
+            MapIfPresent2D("backbone/model.embed_tokens.weight", "output.weight", VocabSize - first, HiddenSize);
+            _firstOutputRow = first;
+        }
 
         int qOut = NumHeads * HeadDim;
         int kvOut = NumKvHeads * HeadDim;
@@ -78,7 +88,7 @@ public sealed unsafe class NeuTtsBackboneTensorSource : IModelTensorSource, IDis
             ["qwen3.feed_forward_length"] = IntermediateSize,
             ["qwen3.attention.layer_norm_rms_epsilon"] = RmsNormEps,
             ["qwen3.rope.freq_base"] = RopeTheta,
-            ["qwen3.vocab_size"] = VocabSize,
+            ["qwen3.vocab_size"] = VocabSize - first,
             ["qwen3.context_length"] = 32768,
         };
         if (_byName.ContainsKey("blk.0.attn_q.bias"))
@@ -129,7 +139,7 @@ public sealed unsafe class NeuTtsBackboneTensorSource : IModelTensorSource, IDis
 
         string sourceName = _sourceNameByCanonical[tensor.Name];
         if (tensor.DType != DType.Float32)
-            return _source.GetRawDataPtr(sourceName);
+            return _source.GetRawDataPtr(sourceName) + (tensor.Name == "output.weight" ? DTypeInfo.ByteSize((long)_firstOutputRow * HiddenSize, tensor.DType) : 0);
 
         var data = _source.GetTensor(sourceName);
         long byteCount = (long)data.Length * sizeof(float);

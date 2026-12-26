@@ -1784,13 +1784,20 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     internal bool ReadsOnly { get; init; }
 
     /// <summary>
+    /// Read long prompts with the float product, F16 and BF16 weights included. For a caller that needs no agreement to the last bit between a prompt and the same tokens read one by
+    /// one, such as a voice that reads its prompt once and then speaks.
+    /// </summary>
+    public bool PromptsInFloat { get; init; }
+
+    /// <summary>
     /// Whether to multiply with weights unpacked to float a block at a time (<see cref="PackedSgemmF32.GemmQuant"/>) in place of
     /// int8 inputs. <paramref name="oneText"/> is false where the rows belong to separate sessions: the choice depends on the
     /// number of rows, and one session's result must not depend on how many others share the batch.
     /// </summary>
     private bool UsesFloatGemm(in TensorRef w, int N, int cols, bool oneText) =>
-        oneText && N >= PackedSgemmF32.MinTokensForReading && (ReadsOnly || SimdKernels.FloatPrefillEnabled)
-        && PackedSgemmF32.CanGemmQuant(w.DType, cols);
+        oneText && N >= PackedSgemmF32.MinTokensForReading
+        && (PromptsInFloat ? PackedSgemmF32.CanGemmStreaming(w.DType, cols)
+            : (ReadsOnly || SimdKernels.FloatPrefillEnabled) && PackedSgemmF32.CanGemmQuant(w.DType, cols));
 
     private void MatMulBatchedDualCached(float* output1, in TensorRef w1, float* output2, in TensorRef w2,
         float* input, int N, int rows, int cols, bool allowBlas = true)

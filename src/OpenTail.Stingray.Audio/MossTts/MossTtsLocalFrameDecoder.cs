@@ -20,22 +20,24 @@ namespace OpenTail.Stingray.Audio.MossTts;
 /// reference's own `HfSampler` implements: temperature scaling, top-k, softmax, top-p) --
 /// `options: null` (the default everywhere this was already called) preserves the exact previous
 /// argmax-only behavior byte-for-byte. The text-side 2-way choice (<see cref="PredictTextChoice"/>)
-/// is left as its existing restricted argmax-of-2 -- the reference's real sampling there is a
-/// genuinely separate, still-unported "restricted vocabulary" HfSampler call, lower value than
-/// the 16-codebook-per-frame audio path this update targets.</para>
+/// is drawn as in the reference when a random source is given, at its temperature of 1.5.</para>
 /// </summary>
 public static class MossTtsLocalFrameDecoder
 {
+    /// <summary>The reference's temperature for the choice between going on and ending.</summary>
+    private const double TextTemperature = 1.5;
+
     /// <summary>
     /// Runs the text-side sub-decision for one frame: returns
     /// <see cref="MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId"/> (continue) or
     /// <see cref="MossTtsGlobalTransformerWeights.AudioEndTokenId"/> (stop), by argmax over just
-    /// those two candidate logits -- matches the reference's real 2-way restricted sampling.
+    /// those two candidate logits, or drawn between them when <paramref name="rng"/> is given.
     /// </summary>
     public static unsafe int PredictTextChoice(
         MossTtsGlobalTransformerWeights g,
         MossTtsLocalTransformerWeights l,
-        float[] globalHidden)
+        float[] globalHidden,
+        Random? rng = null)
     {
         var hiddenOut = MossTtsGlobalTransformer.RunTransformerStack(
             [globalHidden],
@@ -55,7 +57,8 @@ public static class MossTtsLocalFrameDecoder
             endLogit = SimdKernels.DotF32(h, w + (long)endIdx * dim, dim);
         }
 
-        return assistantLogit >= endLogit
+        bool goesOn = rng is null ? assistantLogit >= endLogit : rng.NextDouble() * (1 + Math.Exp((endLogit - assistantLogit) / TextTemperature)) < 1;
+        return goesOn
             ? MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId
             : MossTtsGlobalTransformerWeights.AudioEndTokenId;
     }
@@ -77,7 +80,7 @@ public static class MossTtsLocalFrameDecoder
         if (activeCodebooks <= 0 || activeCodebooks > MossTtsGlobalTransformerWeights.NumCodebooks)
             throw new ArgumentOutOfRangeException(nameof(activeCodebooks));
 
-        int bestText = PredictTextChoice(g, l, globalHidden);
+        int bestText = PredictTextChoice(g, l, globalHidden, options is null ? null : rng);
         if (bestText == MossTtsGlobalTransformerWeights.AudioEndTokenId)
             return null;
 

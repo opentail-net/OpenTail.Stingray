@@ -51,7 +51,7 @@ public sealed class MeloPhonemizer
         }
 
         var rawPhones = new List<int>();
-        var tokens = Regex.Split(text.Trim(), @"(\s+|[.,!?;:\-'])");
+        var tokens = Regex.Split(langId == 0 ? EnglishNumbers.WriteOut(text.Trim()) : text.Trim(), @"(\s+|[.,!?;:\-'])");
 
         foreach (var tok in tokens)
         {

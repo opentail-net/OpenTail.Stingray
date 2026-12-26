@@ -224,6 +224,9 @@ public sealed class SpeechRouteTests : IDisposable
     [InlineData("kyutai", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'kyutai'")]
     [InlineData("voxcpm2", "{\"voice\":\"tara\"}", "'voice' is not supported by 'voxcpm2'")]
     [InlineData("voxcpm2", "{\"speed\":1.5}", "'speed' is not supported by 'voxcpm2'")]
+    [InlineData("neutts", "{\"speed\":1.5}", "'speed' is not supported by 'neutts'")]
+    [InlineData("moss", "{\"instructions\":\"calm\"}", "'instructions' is not supported by 'moss'")]
+    [InlineData("neutts", "{\"reference_audio\":\"UklGRg==\"}", "'reference_audio' (voice cloning) is not supported by 'neutts'")]
     [InlineData("dia", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'dia'")]
     public async Task A_control_the_engine_cannot_use_is_refused_before_anything_is_loaded(string engine, string extraJson, string message)
     {

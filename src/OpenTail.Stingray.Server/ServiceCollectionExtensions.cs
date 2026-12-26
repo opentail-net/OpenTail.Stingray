@@ -127,7 +127,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IWhisperPipelineProvider>(_ => new InstalledWhisperPipelineProvider());
         services.TryAddSingleton(_ => new VoiceConversations());
         services.TryAddSingleton<Voice.VoiceDetectors>();
-        services.TryAddSingleton<IVoiceEngines>(sp => new CatalogVoiceEngines(sp.GetRequiredService<IWhisperPipelineProvider>()));
+        services.TryAddSingleton<IVoiceEngines>(sp => new CatalogVoiceEngines(sp.GetRequiredService<IWhisperPipelineProvider>(), sp.GetRequiredService<OpenTail.Stingray.Server.Speech.TtsEngineRegistry>()));
         // Speech engines loaded from their configured checkpoints; each one stays resident once loaded (features plan 8.x).
         services.TryAddSingleton<OpenTail.Stingray.Server.Speech.ITtsEngineFactory, OpenTail.Stingray.Server.Speech.DefaultTtsEngineFactory>();
         services.TryAddSingleton<OpenTail.Stingray.Server.Speech.TtsEngineRegistry>();

@@ -32,6 +32,8 @@ public static class ServerEnvironmentOverrides
             ["dia"] = ("STINGRAY_TTS_DIA", "STINGRAY_TTS_DIA_AUX"),
             ["kyutai"] = ("STINGRAY_TTS_KYUTAI", "STINGRAY_TTS_KYUTAI_AUX"),
             ["voxcpm2"] = ("STINGRAY_TTS_VOXCPM2", "STINGRAY_TTS_VOXCPM2_AUX"),
+            ["neutts"] = ("STINGRAY_TTS_NEUTTS", "STINGRAY_TTS_NEUTTS_AUX"),
+            ["moss"] = ("STINGRAY_TTS_MOSS", "STINGRAY_TTS_MOSS_AUX"),
             ["qwentts"] = ("STINGRAY_TTS_QWENTTS", "STINGRAY_TTS_QWENTTS_AUX"),
         };
 

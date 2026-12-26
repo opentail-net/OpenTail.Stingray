@@ -1,27 +1,28 @@
+using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
+
 namespace OpenTail.Stingray.Audio.NeuTts;
 
 public sealed class NeuTtsResnetBlockWeights
 {
     public required float[] Norm1Weight { get; init; }
     public required float[] Norm1Bias { get; init; }
-    public required float[] Conv1Weight { get; init; } // [C,C,3]
-    public required float[] Conv1Bias { get; init; }
+    public required GroupedConv1d Conv1 { get; init; }
     public required float[] Norm2Weight { get; init; }
     public required float[] Norm2Bias { get; init; }
-    public required float[] Conv2Weight { get; init; } // [C,C,3]
-    public required float[] Conv2Bias { get; init; }
+    public required GroupedConv1d Conv2 { get; init; }
 }
 
 public sealed class NeuTtsCodecTransformerLayerWeights
 {
     public required float[] AttnNormWeight { get; init; }
-    public required float[] QWeight { get; init; }
-    public required float[] KWeight { get; init; }
-    public required float[] VWeight { get; init; }
-    public required float[] OutWeight { get; init; }
+    public required PackedLinearF32 Q { get; init; }
+    public required PackedLinearF32 K { get; init; }
+    public required PackedLinearF32 V { get; init; }
+    public required PackedLinearF32 Out { get; init; }
     public required float[] FfnNormWeight { get; init; }
-    public required float[] Fc1Weight { get; init; }
-    public required float[] Fc2Weight { get; init; }
+    public required PackedLinearF32 Fc1 { get; init; }
+    public required PackedLinearF32 Fc2 { get; init; }
 }
 
 /// <summary>
@@ -56,19 +57,15 @@ public sealed class NeuTtsAudioDecoderWeights
     public const int SampleRate = 24000;
     public const int NFft = HopLength * 4;
 
-    public required float[] QuantizerProjectOutWeight { get; init; } // [QuantizationDim, NumLevels]
-    public required float[] QuantizerProjectOutBias { get; init; }
-    public required float[] AcousticFcWeight { get; init; } // [HiddenSize, QuantizationDim]
-    public required float[] AcousticFcBias { get; init; }
-    public required float[] EmbedConvWeight { get; init; } // [HiddenSize, HiddenSize, 7]
-    public required float[] EmbedConvBias { get; init; }
+    public required PackedLinearF32 QuantizerProjectOut { get; init; }
+    public required PackedLinearF32 AcousticFc { get; init; }
+    public required GroupedConv1d EmbedConv { get; init; }
     public required NeuTtsResnetBlockWeights[] PriorNet { get; init; }
     public required NeuTtsCodecTransformerLayerWeights[] Layers { get; init; }
     public required NeuTtsResnetBlockWeights[] PostNet { get; init; }
     public required float[] FinalNormWeight { get; init; }
     public required float[] FinalNormBias { get; init; }
-    public required float[] IstftHeadWeight { get; init; } // [HopLength*4+2, HiddenSize]
-    public required float[] IstftHeadBias { get; init; }
+    public required PackedLinearF32 IstftHead { get; init; }
 
     public static NeuTtsAudioDecoderWeights Load(Func<string, float[]> get)
     {
@@ -76,12 +73,10 @@ public sealed class NeuTtsAudioDecoderWeights
         {
             Norm1Weight = get($"{p}.norm1.weight"),
             Norm1Bias = get($"{p}.norm1.bias"),
-            Conv1Weight = get($"{p}.conv1.weight"),
-            Conv1Bias = get($"{p}.conv1.bias"),
+            Conv1 = new GroupedConv1d(get($"{p}.conv1.weight"), get($"{p}.conv1.bias"), groups: 1, kernel: 3),
             Norm2Weight = get($"{p}.norm2.weight"),
             Norm2Bias = get($"{p}.norm2.bias"),
-            Conv2Weight = get($"{p}.conv2.weight"),
-            Conv2Bias = get($"{p}.conv2.bias"),
+            Conv2 = new GroupedConv1d(get($"{p}.conv2.weight"), get($"{p}.conv2.bias"), groups: 1, kernel: 3),
         };
 
         var priorNet = new NeuTtsResnetBlockWeights[PriorBlocks];
@@ -97,31 +92,27 @@ public sealed class NeuTtsAudioDecoderWeights
             layers[i] = new NeuTtsCodecTransformerLayerWeights
             {
                 AttnNormWeight = get($"{p}.input_layernorm.weight"),
-                QWeight = get($"{p}.self_attn.q_proj.weight"),
-                KWeight = get($"{p}.self_attn.k_proj.weight"),
-                VWeight = get($"{p}.self_attn.v_proj.weight"),
-                OutWeight = get($"{p}.self_attn.o_proj.weight"),
+                Q = new PackedLinearF32(get($"{p}.self_attn.q_proj.weight"), null, HiddenSize, HiddenSize),
+                K = new PackedLinearF32(get($"{p}.self_attn.k_proj.weight"), null, HiddenSize, HiddenSize),
+                V = new PackedLinearF32(get($"{p}.self_attn.v_proj.weight"), null, HiddenSize, HiddenSize),
+                Out = new PackedLinearF32(get($"{p}.self_attn.o_proj.weight"), null, HiddenSize, HiddenSize),
                 FfnNormWeight = get($"{p}.post_attention_layernorm.weight"),
-                Fc1Weight = get($"{p}.mlp.fc1.weight"),
-                Fc2Weight = get($"{p}.mlp.fc2.weight"),
+                Fc1 = new PackedLinearF32(get($"{p}.mlp.fc1.weight"), null, IntermediateSize, HiddenSize),
+                Fc2 = new PackedLinearF32(get($"{p}.mlp.fc2.weight"), null, HiddenSize, IntermediateSize),
             };
         }
 
         return new NeuTtsAudioDecoderWeights
         {
-            QuantizerProjectOutWeight = get("codec/quantizer.project_out.weight"),
-            QuantizerProjectOutBias = get("codec/quantizer.project_out.bias"),
-            AcousticFcWeight = get("codec/acoustic_decoder.fc.weight"),
-            AcousticFcBias = get("codec/acoustic_decoder.fc.bias"),
-            EmbedConvWeight = get("codec/acoustic_decoder.embed.weight"),
-            EmbedConvBias = get("codec/acoustic_decoder.embed.bias"),
+            QuantizerProjectOut = new PackedLinearF32(get("codec/quantizer.project_out.weight"), get("codec/quantizer.project_out.bias"), QuantizationDim, QuantizationLevels.Length),
+            AcousticFc = new PackedLinearF32(get("codec/acoustic_decoder.fc.weight"), get("codec/acoustic_decoder.fc.bias"), HiddenSize, QuantizationDim),
+            EmbedConv = new GroupedConv1d(get("codec/acoustic_decoder.embed.weight"), get("codec/acoustic_decoder.embed.bias"), groups: 1, kernel: 7),
             PriorNet = priorNet,
             Layers = layers,
             PostNet = postNet,
             FinalNormWeight = get("codec/acoustic_decoder.norm.weight"),
             FinalNormBias = get("codec/acoustic_decoder.norm.bias"),
-            IstftHeadWeight = get("codec/acoustic_decoder.head.linear.weight"),
-            IstftHeadBias = get("codec/acoustic_decoder.head.linear.bias"),
+            IstftHead = new PackedLinearF32(get("codec/acoustic_decoder.head.linear.weight"), get("codec/acoustic_decoder.head.linear.bias"), HopLength * 4 + 2, HiddenSize),
         };
     }
 }

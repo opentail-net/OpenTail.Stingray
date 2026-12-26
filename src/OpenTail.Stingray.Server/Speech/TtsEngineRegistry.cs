@@ -16,6 +16,8 @@ using OpenTail.Stingray.Audio.Parler;
 using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.QwenTTS;
 using OpenTail.Stingray.Audio.VoxCpm2;
+using OpenTail.Stingray.Audio.NeuTts;
+using OpenTail.Stingray.Audio.MossTts;
 using OpenTail.Stingray.Audio.Xtts;
 
 namespace OpenTail.Stingray.Server.Speech;
@@ -76,6 +78,11 @@ public static class TtsEngineCatalog
         "voxcpm2" => new(false, false, true, true, true,
             "30 languages, 48 kHz. 'instructions' describes the voice (\"a young woman, gentle and sweet voice\"); without it the model picks one. Copies the voice of a reference clip, more " +
             "closely with its transcript (reference_text)."),
+        "neutts" => new(true, false, true, false, true,
+            "English, 24 kHz. 'voice' names a speaker (emily, paul, sophie or steven; also dave, greta, jo, juliette and mateo). 'instructions' names a mood: neutral, angry, disgusted, fearful, " +
+            "happy, sad or surprised."),
+        "moss" => new(false, false, true, true, false,
+            "48 kHz, from a 193 MB file. The seed picks the voice, or it copies the voice of a reference clip; the transcript is not needed."),
         "qwentts" => new(false, false, true, false, false,
             "Seed only. Named speakers and voice design are not wired in this port."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
@@ -112,6 +119,8 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
             "Dia needs its DAC codec file: set STINGRAY_TTS_DIA_AUX to parler-tts-mini-v1.safetensors.")),
         "kyutai" => KyutaiTtsPipeline.Load(modelPath),
         "voxcpm2" => VoxCpm2Pipeline.Load(modelPath),
+        "neutts" => NeuTtsPipeline.Load(modelPath),
+        "moss" => MossTtsPipeline.Load(modelPath),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine the server loads from a path."),
     };
 }

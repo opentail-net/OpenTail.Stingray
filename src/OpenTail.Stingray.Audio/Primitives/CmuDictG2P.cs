@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
@@ -24,8 +25,10 @@ namespace OpenTail.Stingray.Audio.Primitives;
 /// exactly as before this class existed -- this only replaces the previous ~16-word hardcoded
 /// pronunciation table, which covered a vanishing fraction of real English text.</para>
 /// </summary>
-public static class CmuDictG2P
+public static partial class CmuDictG2P
 {
+    [GeneratedRegex(@"(\s+|[.,!?;:""“”()\[\]{}—–…*`])")] private static partial Regex Breaks();
+
     // Lazy, not a plain field initializer: Load() reaches into VowelIpa/ConsonantIpaTable below,
     // and C# runs field initializers in textual declaration order within the static constructor --
     // a plain `= Load()` here (declared first) would run before those tables' own initializers,
@@ -43,6 +46,46 @@ public static class CmuDictG2P
     public static bool TryLookupArpabet(string word, out string[] phones)
     {
         return DictLazy.Value.Arpabet.TryGetValue(word.ToLowerInvariant(), out phones!);
+    }
+
+    /// <summary>
+    /// An English text as words, spaces and punctuation marks, in order. Numbers are written out (<see cref="EnglishNumbers"/>), and "state-of-the-art" becomes separate words unless
+    /// the dictionary has it as one.
+    /// </summary>
+    public static IEnumerable<string> Words(string text)
+    {
+        foreach (string word in Breaks().Split(EnglishNumbers.WriteOut(text.Trim()).Replace('’', '\'')))
+        {
+            if (word.Length < 2 || word.AsSpan().IndexOfAny('-', '/') < 0 || TryLookup(word, out _)) { yield return word; continue; }
+            bool first = true;
+            foreach (string part in word.Split('-', '/'))
+            {
+                if (part.Length == 0) continue;
+                if (!first) yield return " ";
+                yield return part;
+                first = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <see cref="TryLookup"/>, and what follows from it for a word that is not in the dictionary itself: one in single quotes, a name with 's, and an abbreviation in capitals, which
+    /// is spelled ("GPU").
+    /// </summary>
+    public static bool TryPronounce(string word, out string ipa)
+    {
+        if (TryLookup(word, out ipa)) return true;
+        string bare = word.Trim('\'');
+        if (bare.Length == 0) return false;
+        if (bare.Length < word.Length && TryLookup(bare, out ipa)) return true;
+        if (bare.EndsWith("'s", StringComparison.OrdinalIgnoreCase) && TryPronounce(bare[..^2], out string name))
+        {
+            ipa = name + name[^1] switch { 's' or 'z' or 'ʃ' or 'ʒ' or 'ʧ' or 'ʤ' => "ɪz", 'p' or 't' or 'k' or 'f' or 'θ' => "s", _ => "z" };
+            return true;
+        }
+        if (bare.Length is < 2 or > 5 || !bare.All(char.IsAsciiLetterUpper)) return false;
+        ipa = string.Concat(bare.Select(letter => letter == 'A' ? ArpabetToIpa("EY1") : DictLazy.Value.Ipa[char.ToLowerInvariant(letter).ToString()]));
+        return true;
     }
 
     private static (Dictionary<string, string> Ipa, Dictionary<string, string[]> Arpabet) Load()

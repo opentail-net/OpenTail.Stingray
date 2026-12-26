@@ -1,4 +1,6 @@
 using OpenTail.Stingray.Audio.F5TTS;
+using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.NeuTts;
 
@@ -14,7 +16,7 @@ namespace OpenTail.Stingray.Audio.NeuTts;
 /// Linear(hidden-&gt;hop*4+2) -&gt; Vocos-style log-magnitude/phase ISTFT (reuses
 /// `VocosVocoder`'s real formula, same technique, different real n_fft/hop for this checkpoint).
 /// Channel-last `[T,D]` throughout -- unlike the reference's ggml graph, no transpose choreography
-/// is needed since every kernel here (`F5Kernels.Conv1dSamePad` included) already works in that
+/// is needed since every kernel here (`GroupedConv1d` included) already works in that
 /// layout directly.
 /// </summary>
 public static class NeuTtsAudioDecoder
@@ -43,9 +45,9 @@ public static class NeuTtsAudioDecoder
             }
         }
 
-        var x = F5Kernels.Linear(levels, frames, numLevels, w.QuantizerProjectOutWeight, w.QuantizerProjectOutBias, NeuTtsAudioDecoderWeights.QuantizationDim);
-        x = F5Kernels.Linear(x, frames, NeuTtsAudioDecoderWeights.QuantizationDim, w.AcousticFcWeight, w.AcousticFcBias, NeuTtsAudioDecoderWeights.HiddenSize);
-        x = F5Kernels.Conv1dSamePad(x, frames, NeuTtsAudioDecoderWeights.HiddenSize, w.EmbedConvWeight, w.EmbedConvBias, NeuTtsAudioDecoderWeights.HiddenSize, kernel: 7);
+        var x = Linear(w.QuantizerProjectOut, levels, frames);
+        x = Linear(w.AcousticFc, x, frames);
+        x = w.EmbedConv.Forward(x, frames);
 
         foreach (var block in w.PriorNet) x = ResnetBlock(x, frames, block);
 
@@ -57,20 +59,27 @@ public static class NeuTtsAudioDecoder
         x = F5Kernels.LayerNorm(x, frames, NeuTtsAudioDecoderWeights.HiddenSize, w.FinalNormWeight, w.FinalNormBias, eps: 1e-6f);
 
         int outDim = NeuTtsAudioDecoderWeights.HopLength * 4 + 2;
-        var head = F5Kernels.Linear(x, frames, NeuTtsAudioDecoderWeights.HiddenSize, w.IstftHeadWeight, w.IstftHeadBias, outDim);
+        var head = Linear(w.IstftHead, x, frames);
 
         return IstftHead(head, frames, outDim);
+    }
+
+    private static float[] Linear(PackedLinearF32 layer, float[] x, int t)
+    {
+        var y = new float[t * layer.OutDim];
+        layer.Forward(x, y, t);
+        return y;
     }
 
     private static float[] ResnetBlock(float[] x, int t, NeuTtsResnetBlockWeights b)
     {
         int c = NeuTtsAudioDecoderWeights.HiddenSize;
         var h = GroupNorm(x, t, c, b.Norm1Weight, b.Norm1Bias);
-        for (int i = 0; i < h.Length; i++) h[i] = F5Kernels.SiLU(h[i]);
-        h = F5Kernels.Conv1dSamePad(h, t, c, b.Conv1Weight, b.Conv1Bias, c, kernel: 3);
+        SimdKernels.SiluInPlace(h);
+        h = b.Conv1.Forward(h, t);
         h = GroupNorm(h, t, c, b.Norm2Weight, b.Norm2Bias);
-        for (int i = 0; i < h.Length; i++) h[i] = F5Kernels.SiLU(h[i]);
-        h = F5Kernels.Conv1dSamePad(h, t, c, b.Conv2Weight, b.Conv2Bias, c, kernel: 3);
+        SimdKernels.SiluInPlace(h);
+        h = b.Conv2.Forward(h, t);
         var output = new float[x.Length];
         for (int i = 0; i < output.Length; i++) output[i] = x[i] + h[i];
         return output;
@@ -174,20 +183,20 @@ public static class NeuTtsAudioDecoder
     {
         int dim = NeuTtsAudioDecoderWeights.HiddenSize, heads = NeuTtsAudioDecoderWeights.NumHeads, headDim = NeuTtsAudioDecoderWeights.HeadDim;
         var normed = RmsNorm(x, t, dim, layer.AttnNormWeight);
-        var q = F5Kernels.Linear(normed, t, dim, layer.QWeight, null, dim);
-        var k = F5Kernels.Linear(normed, t, dim, layer.KWeight, null, dim);
-        var v = F5Kernels.Linear(normed, t, dim, layer.VWeight, null, dim);
+        var q = Linear(layer.Q, normed, t);
+        var k = Linear(layer.K, normed, t);
+        var v = Linear(layer.V, normed, t);
         ApplyNeoxRope(q, t, heads, headDim, cos, sin);
         ApplyNeoxRope(k, t, heads, headDim, cos, sin);
         var context = F5Kernels.MultiHeadSelfAttention(q, k, v, t, heads, headDim);
-        var attnOut = F5Kernels.Linear(context, t, dim, layer.OutWeight, null, dim);
+        var attnOut = Linear(layer.Out, context, t);
         var hidden = new float[x.Length];
         for (int i = 0; i < hidden.Length; i++) hidden[i] = x[i] + attnOut[i];
 
         var ffnNormed = RmsNorm(hidden, t, dim, layer.FfnNormWeight);
-        var ff = F5Kernels.Linear(ffnNormed, t, dim, layer.Fc1Weight, null, NeuTtsAudioDecoderWeights.IntermediateSize);
-        for (int i = 0; i < ff.Length; i++) ff[i] = F5Kernels.SiLU(ff[i]);
-        ff = F5Kernels.Linear(ff, t, NeuTtsAudioDecoderWeights.IntermediateSize, layer.Fc2Weight, null, dim);
+        var ff = Linear(layer.Fc1, ffnNormed, t);
+        SimdKernels.SiluInPlace(ff);
+        ff = Linear(layer.Fc2, ff, t);
         var output = new float[hidden.Length];
         for (int i = 0; i < output.Length; i++) output[i] = hidden[i] + ff[i];
         return output;

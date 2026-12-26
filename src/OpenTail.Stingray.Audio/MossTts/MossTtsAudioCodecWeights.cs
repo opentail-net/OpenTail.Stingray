@@ -1,5 +1,3 @@
-using OpenTail.Stingray.Audio.Rvc;
-
 namespace OpenTail.Stingray.Audio.MossTts;
 
 /// <summary>
@@ -39,7 +37,7 @@ public sealed class MossTtsAudioCodecQuantizerWeights
     public float[][] CodebookOutWeight { get; } = new float[NumQuantizers][]; // [RvqDim, CodebookDim]
     public float[][] CodebookOutBias { get; } = new float[NumQuantizers][]; // [RvqDim]
 
-    public MossTtsAudioCodecQuantizerWeights(RvcPackedTensorSource source)
+    public MossTtsAudioCodecQuantizerWeights(AudioCppPackedTensorSource source)
     {
         float[] outputWeight = ReconstructWeightNorm(
             source.GetTensor("audio_tokenizer_weights/quantizer.output_proj.parametrizations.weight.original0"),
@@ -284,7 +282,7 @@ public sealed class MossTtsAudioCodecDecoderWeights
 
     public MossTtsAudioCodecTransformerStageWeights[] Stages { get; } = new MossTtsAudioCodecTransformerStageWeights[StageSpecs.Length];
 
-    public MossTtsAudioCodecDecoderWeights(RvcPackedTensorSource source)
+    public MossTtsAudioCodecDecoderWeights(AudioCppPackedTensorSource source)
     {
         for (int s = 0; s < StageSpecs.Length; s++)
             Stages[s] = LoadStage(source, "decoder", ModuleIndices[s], StageSpecs[s]);
@@ -294,7 +292,7 @@ public sealed class MossTtsAudioCodecDecoderWeights
     /// naming convention under a different top-level prefix ("decoder"/"encoder"), confirmed via a
     /// real tensor-name dump (`MossTtsCodecTensorNameDumpDebugTest`).</summary>
     internal static MossTtsAudioCodecTransformerStageWeights LoadStage(
-        RvcPackedTensorSource source, string stackPrefix, int moduleIndex,
+        AudioCppPackedTensorSource source, string stackPrefix, int moduleIndex,
         (int Input, int Output, int DModel, int Heads, int Layers, int Intermediate, int Context, int Patch) spec)
     {
         string p = $"audio_tokenizer_weights/{stackPrefix}.{moduleIndex}";
@@ -363,7 +361,7 @@ public sealed class MossTtsAudioCodecEncoderWeights
 
     public MossTtsAudioCodecTransformerStageWeights[] Stages { get; } = new MossTtsAudioCodecTransformerStageWeights[StageSpecs.Length];
 
-    public MossTtsAudioCodecEncoderWeights(RvcPackedTensorSource source)
+    public MossTtsAudioCodecEncoderWeights(AudioCppPackedTensorSource source)
     {
         for (int s = 0; s < StageSpecs.Length; s++)
             Stages[s] = MossTtsAudioCodecDecoderWeights.LoadStage(source, "encoder", ModuleIndices[s], StageSpecs[s]);

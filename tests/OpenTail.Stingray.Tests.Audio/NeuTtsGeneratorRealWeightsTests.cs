@@ -71,7 +71,7 @@ public sealed class NeuTtsGeneratorRealWeightsTests : HeavyTestBase
         using var backend = new CpuBackend();
         using var fwd = new ForwardPass(llm, backend, hp);
 
-        var codes = NeuTtsGenerator.GenerateSpeechCodes(fwd, prompt, new NeuTtsGenerationOptions { MaxNewTokens = 32 });
+        var (codes, _) = NeuTtsGenerator.GenerateSpeechCodes(fwd, prompt, new NeuTtsGenerationOptions { MaxNewTokens = 32 });
         sw.Stop();
 
         Assert.All(codes, c => Assert.InRange(c, 0, 65535));

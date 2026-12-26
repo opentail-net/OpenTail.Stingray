@@ -53,4 +53,41 @@ public sealed class CmuDictG2PTests
             if (CmuDictG2P.TryLookup(w, out _)) found++;
         Assert.Equal(sample.Length, found);
     }
+
+    [Fact]
+    public void Words_AreCutAtMarks_WithNumbersWrittenOut()
+    {
+        Assert.Equal(["\"", "It", " ", "costs", " ", "forty", " ", "five", " ", "dollars", "\"", "."], CmuDictG2P.Words("\"It costs $45\".").Where(w => w.Length > 0));
+        Assert.Equal(["a", " ", "well-known", " ", "low", " ", "memory", " ", "mode"], CmuDictG2P.Words("a well-known low-memory mode")); // the dictionary has the first as one word
+        Assert.Equal(["don't"], CmuDictG2P.Words("don’t"));
+    }
+
+    [Theory]
+    [InlineData("'hello'", "hello")]
+    [InlineData("hello", "hello")]
+    public void TryPronounce_FindsAWordInQuotes(string word, string same)
+    {
+        Assert.True(CmuDictG2P.TryPronounce(word, out string ipa));
+        Assert.True(CmuDictG2P.TryLookup(same, out string expected));
+        Assert.Equal(expected, ipa);
+    }
+
+    [Fact]
+    public void TryPronounce_SpellsAbbreviations_AndAddsThePossessive()
+    {
+        Assert.True(CmuDictG2P.TryPronounce("GPU", out string gpu));
+        Assert.Equal("ʤˈipˈijˈu", gpu.Replace("ː", ""));
+        Assert.True(CmuDictG2P.TryLookup("lighthouse", out string lighthouse));
+        Assert.True(CmuDictG2P.TryPronounce("lighthouse's", out string possessive));
+        Assert.Equal(lighthouse + "ɪz", possessive);
+        Assert.False(CmuDictG2P.TryPronounce("zzqxnotaword", out _));
+    }
+
+    [Fact]
+    public void EveryVoiceWithThisDictionary_SaysNumbers()
+    {
+        const string digits = "The ticket costs 45 dollars at 7:30.", words = "The ticket costs forty five dollars at seven thirty.";
+        Assert.Equal(new OpenTail.Stingray.Audio.Kokoro.KokoroPhonemizer().TextToPhonemes(words), new OpenTail.Stingray.Audio.Kokoro.KokoroPhonemizer().TextToPhonemes(digits));
+        Assert.Equal(new OpenTail.Stingray.Audio.MeloTTS.MeloPhonemizer().Phonemize(words).Phones, new OpenTail.Stingray.Audio.MeloTTS.MeloPhonemizer().Phonemize(digits).Phones);
+    }
 }

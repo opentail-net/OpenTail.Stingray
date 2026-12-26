@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Parler;
 
@@ -103,7 +104,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         // Parler's voice is its caption (Instructions). Null keeps DefaultDescription. Voice is not read here: its default name would be a caption.
-        var pcm = Synthesize(request.Text, request.Instructions, MaxSteps(request.Text), seed: request.Seed ?? -1);
+        var pcm = Synthesize(request.Text, request.Instructions, MaxSteps(EnglishNumbers.WriteOut(request.Text)), seed: request.Seed ?? -1);
         var result = new AudioGenerationResult(pcm, DefaultSampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
@@ -113,7 +114,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
     }
 
     public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, System.Threading.CancellationToken ct = default)
-        => SynthesizeStreamAsync(request.Text, request.Instructions, MaxSteps(request.Text), seed: request.Seed ?? -1, ct: ct);
+        => SynthesizeStreamAsync(request.Text, request.Instructions, MaxSteps(EnglishNumbers.WriteOut(request.Text)), seed: request.Seed ?? -1, ct: ct);
 
     public ParlerFullPipeline(string tokenizerJsonPath, SafetensorsLoader loader, IDisposable? ownedLoader = null, IComputeBackend? backend = null)
     {
@@ -188,7 +189,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
             encoderHidden = T5Encoder.Forward(_t5Weights, [.. descriptionIds], _backend);
         }
 
-        var promptIds = _tokenizer.Encode(text);
+        var promptIds = _tokenizer.Encode(EnglishNumbers.WriteOut(text));
         promptIds.Add(1); // same real T5 EOS convention, matching the real `tokenizer(text).input_ids` call
         int promptLen = promptIds.Count;
         bool hasPrompt = _decoderWeights.EmbedPrompts is not null;
@@ -335,7 +336,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
         descriptionIds.Add(1);
         var encoderHidden = T5Encoder.Forward(_t5Weights, [.. descriptionIds], _backend);
 
-        var promptIds = _tokenizer.Encode(text);
+        var promptIds = _tokenizer.Encode(EnglishNumbers.WriteOut(text));
         promptIds.Add(1);
         int promptLen = promptIds.Count;
         bool hasPrompt = _decoderWeights.EmbedPrompts is not null;

@@ -18,16 +18,18 @@ public sealed class NeuTtsGenerationOptions
 /// see `NeuTtsPromptBuilder`'s doc comment for why: speech tokens are plain vocabulary ids here).
 /// Prefills the full prompt, then greedily (or, with real sampling params, via the shared
 /// `Sampler`) decodes one token at a time until `SpeechGenerationEnd` or `maxNewTokens`. Returns
-/// the real codec codes (each generated token minus `SpeechTokenStart`) for the downstream FSQ
-/// audio-codec decoder (not yet ported this session).
+/// the codec codes (each speech token minus `SpeechTokenStart`) for <see cref="NeuTtsAudioDecoder"/>,
+/// and whether the model ended by itself. As in the reference, any other token is read on but makes no sound.
 /// </summary>
 public static class NeuTtsGenerator
 {
-    public static int[] GenerateSpeechCodes(IForwardPass fwd, NeuTtsPrompt prompt, NeuTtsGenerationOptions options)
+    public static (int[] Codes, bool Ended) GenerateSpeechCodes(IForwardPass fwd, NeuTtsPrompt prompt, NeuTtsGenerationOptions options)
     {
         var codes = new List<int>();
+        bool ended = false;
         var logits = fwd.Prefill(prompt.TokenIds, startPos: 0);
         int pos = prompt.TokenIds.Length;
+        int first = NeuTtsBackboneTensorSource.VocabSize - logits.Length, end = prompt.SpeechGenerationEnd - first; // the scores may leave out the tokens before the speech
 
         float[]? rentedLogits = null;
         try
@@ -37,29 +39,25 @@ public static class NeuTtsGenerator
                 int next;
                 if (options.Sampling is null)
                 {
-                    int maskedIndex = (step < options.MinTokens && prompt.SpeechGenerationEnd < logits.Length)
-                        ? prompt.SpeechGenerationEnd
-                        : -1;
+                    int maskedIndex = step < options.MinTokens ? end : -1;
                     next = Argmax(logits, maskedIndex);
                 }
                 else
                 {
                     ReadOnlySpan<float> activeLogits = logits;
-                    if (step < options.MinTokens && prompt.SpeechGenerationEnd < logits.Length)
+                    if (step < options.MinTokens)
                     {
                         rentedLogits ??= ArrayPool<float>.Shared.Rent(logits.Length);
                         logits.CopyTo(rentedLogits.AsSpan(0, logits.Length));
-                        rentedLogits[prompt.SpeechGenerationEnd] = float.NegativeInfinity;
+                        rentedLogits[end] = float.NegativeInfinity;
                         activeLogits = rentedLogits.AsSpan(0, logits.Length);
                     }
                     next = Sampler.Sample(activeLogits, options.Sampling, options.Rng);
                 }
 
-                if (next == prompt.SpeechGenerationEnd && step >= options.MinTokens) break;
-                if (next < prompt.SpeechTokenStart || next > prompt.SpeechTokenEnd)
-                    throw new InvalidOperationException($"NeuTTS generated an out-of-range token {next} (expected a speech token or the stop token).");
-
-                codes.Add(next - prompt.SpeechTokenStart);
+                next += first;
+                if (next == prompt.SpeechGenerationEnd && step >= options.MinTokens) { ended = true; break; }
+                if (next >= prompt.SpeechTokenStart && next <= prompt.SpeechTokenEnd) codes.Add(next - prompt.SpeechTokenStart);
                 logits = fwd.Forward(next, pos);
                 pos++;
             }
@@ -70,7 +68,7 @@ public static class NeuTtsGenerator
                 ArrayPool<float>.Shared.Return(rentedLogits);
         }
 
-        return [.. codes];
+        return ([.. codes], ended);
     }
 
     private static int Argmax(ReadOnlySpan<float> logits, int maskedIndex = -1)

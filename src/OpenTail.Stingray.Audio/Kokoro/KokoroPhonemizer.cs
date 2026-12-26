@@ -80,9 +80,7 @@ public sealed class KokoroPhonemizer
         if (string.IsNullOrWhiteSpace(text)) return "$";
 
         var sb = new StringBuilder();
-        var words = Regex.Split(text.Trim(), @"(\s+|[.,!?;:])");
-
-        foreach (var word in words)
+        foreach (var word in CmuDictG2P.Words(text))
         {
             if (string.IsNullOrWhiteSpace(word))
             {
@@ -90,13 +88,14 @@ public sealed class KokoroPhonemizer
                 continue;
             }
 
-            if (word.Length == 1 && ",.!?;:".Contains(word[0]))
+            if (word.Length == 1 && !char.IsLetter(word[0]))
             {
-                sb.Append(word);
+                if (_charVocab.ContainsKey(word[0])) sb.Append(word);
+                else if (word[0] == '–') sb.Append(' ');
                 continue;
             }
 
-            if (CmuDictG2P.TryLookup(word, out var ipa))
+            if (CmuDictG2P.TryPronounce(word, out var ipa))
             {
                 sb.Append(ipa);
             }

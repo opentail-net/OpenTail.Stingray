@@ -78,13 +78,11 @@ public sealed class PiperPhonemizer
         if (string.IsNullOrWhiteSpace(text)) return "";
 
         var sb = new StringBuilder();
-        var words = Regex.Split(text.Trim(), @"(\s+|[.,!?;:])");
-
-        foreach (var word in words)
+        foreach (var word in CmuDictG2P.Words(text))
         {
             if (word.Length == 0) continue;
 
-            if (CmuDictG2P.TryLookup(word, out var ipa))
+            if (CmuDictG2P.TryPronounce(word, out var ipa))
             {
                 // Decompose affricate ligatures (ʧ -> tʃ, ʤ -> dʒ) for models using espeak IPA representation
                 if (!_charVocab.ContainsKey('ʧ') && ipa.Contains('ʧ'))

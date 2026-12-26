@@ -1,5 +1,7 @@
 using System.Text;
+using Microsoft.Extensions.Options;
 using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Server.Speech;
 
 namespace OpenTail.Stingray.Tests.Server.Fast;
 
@@ -120,6 +122,41 @@ public sealed class VoiceChoiceTests
             Assert.Empty(VoiceChoice.Installed(null, null));
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    private sealed class SpeechModel : ITtsEngineFactory, ITextToSpeechPipeline
+    {
+        public List<string> Did { get; } = [];
+        public string Architecture => "stand-in";
+        public int DefaultSampleRate => 24000;
+        public ITextToSpeechPipeline Create(string engine, string modelPath, string? auxiliaryPath) { Did.Add("load " + engine); return this; }
+        public AudioGenerationResult Generate(AudioGenerationRequest request) { Did.Add($"{request.Voice}: {request.Text}"); return new AudioGenerationResult(new float[2400], 24000); }
+        public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, CancellationToken ct = default) => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void NeuTts_BringsItsSpeakers_OnceItsCheckpointIsSet_AndStaysLoadedBetweenSentences()
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            var model = new SpeechModel();
+            var options = new OpenTailStingrayServerOptions();
+            using var registry = new TtsEngineRegistry(model, Options.Create(options));
+            var voices = new CatalogVoiceEngines(null!, registry);
+            Assert.DoesNotContain("neutts-emily", voices.InstalledVoices);
+            options.TtsModelPaths["neutts"] = file + ".missing";
+            Assert.DoesNotContain("neutts-emily", voices.InstalledVoices);
+            options.TtsModelPaths["neutts"] = file;
+            Assert.Contains("neutts-emily", voices.InstalledVoices);
+            Assert.Contains("neutts-steven", voices.InstalledVoices);
+
+            Assert.Equal(0.1, voices.Speak("One.", "neutts-paul").Seconds, 3);
+            voices.Speak("Two.", "neutts-paul");
+            Assert.Equal(["load neutts", "paul: One.", "paul: Two."], model.Did);
+        }
+        finally { File.Delete(file); }
     }
 
     [Theory]

@@ -1,5 +1,3 @@
-using OpenTail.Stingray.Audio.Rvc;
-
 namespace OpenTail.Stingray.Audio.MossTts;
 
 /// <summary>
@@ -66,7 +64,7 @@ public sealed class MossTtsGlobalTransformerWeights
     public float[] FinalNormBias { get; }
     public float[] TextLmHeadWeight { get; }      // [VocabSize, HiddenDim], no bias (tied embedding checkpoint)
 
-    public MossTtsGlobalTransformerWeights(RvcPackedTensorSource source) : this(source.GetTensor)
+    public MossTtsGlobalTransformerWeights(AudioCppPackedTensorSource source) : this(source.GetTensor)
     {
     }
 

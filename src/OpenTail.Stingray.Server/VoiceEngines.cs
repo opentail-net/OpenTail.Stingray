@@ -1,9 +1,11 @@
 using System.Text.RegularExpressions;
 using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.Kokoro;
+using OpenTail.Stingray.Audio.NeuTts;
 using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.Whisper;
 using OpenTail.Stingray.Core.Catalog;
+using OpenTail.Stingray.Server.Speech;
 
 namespace OpenTail.Stingray.Server;
 
@@ -32,6 +34,9 @@ internal static partial class VoiceChoice
     /// <summary>The installed Piper voice, by its catalog id. It is one speaker, so it is one voice.</summary>
     internal const string Piper = "piper-lessac";
 
+    /// <summary>What a NeuTTS speaker is called here ("neutts-emily"), so that no two engines share a name.</summary>
+    internal const string NeuTtsPrefix = "neutts-";
+
     /// <summary>Kokoro's default voice; its file is part of the catalog bundle.</summary>
     internal const string DefaultKokoro = "af_heart";
 
@@ -41,9 +46,9 @@ internal static partial class VoiceChoice
 
     /// <summary>
     /// The voices of the installed models, given their main files (null: not installed): af_heart, the other Kokoro voices whose file is beside
-    /// the model, then Piper.
+    /// the model, then Piper, then the speakers of NeuTTS.
     /// </summary>
-    internal static IReadOnlyList<string> Installed(string? kokoroModel, string? piperModel)
+    internal static IReadOnlyList<string> Installed(string? kokoroModel, string? piperModel, bool neuTts = false)
     {
         const string prefix = "kokoro-voice-", suffix = ".gguf";
         var voices = new List<string>();
@@ -58,6 +63,7 @@ internal static partial class VoiceChoice
                 .ThenBy(name => name, StringComparer.Ordinal));
         }
         if (piperModel is not null) voices.Add(Piper);
+        if (neuTts) voices.AddRange(NeuTtsPipeline.Speakers.Select(speaker => NeuTtsPrefix + speaker));
         return voices;
     }
 
@@ -110,8 +116,11 @@ internal static class KokoroSpeech
     }
 }
 
-/// <summary>The default engines: an installed catalog transcription model (Parakeet v3, else Whisper) and Kokoro or Piper for speech.</summary>
-internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper) : IVoiceEngines
+/// <summary>
+/// The default engines: an installed catalog transcription model (Parakeet v3, else Whisper), and Kokoro, Piper or NeuTTS for speech. NeuTTS is the one that <paramref name="speech"/>
+/// keeps loaded for <c>/v1/audio/speech</c>: loading it for every sentence would take longer than saying it.
+/// </summary>
+internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper, TtsEngineRegistry? speech = null) : IVoiceEngines
 {
     public string Transcribe(float[] samples, int sampleRate)
     {
@@ -126,7 +135,7 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper) : IV
         }).Text.Trim();
     }
 
-    public IReadOnlyList<string> InstalledVoices => VoiceChoice.Installed(PathOf(KokoroSpeech.ModelId), PathOf(VoiceChoice.Piper));
+    public IReadOnlyList<string> InstalledVoices => VoiceChoice.Installed(PathOf(KokoroSpeech.ModelId), PathOf(VoiceChoice.Piper), File.Exists(speech?.ConfiguredModel("neutts")));
 
     private static string? PathOf(string modelId) => ModelHome.TryResolveModelPath(modelId, out string? path) ? path : null;
 
@@ -140,6 +149,12 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper) : IV
 
     public VoiceClip Speak(string text, string voice)
     {
+        if (speech is not null && voice.StartsWith(VoiceChoice.NeuTtsPrefix, StringComparison.Ordinal))
+        {
+            using var lease = speech.Acquire("neutts");
+            var said = lease.Pipeline.Generate(new AudioGenerationRequest { Text = text, Voice = voice[VoiceChoice.NeuTtsPrefix.Length..], Speed = 1f });
+            return new VoiceClip(said.ToWavBytes(), said.Duration.TotalSeconds);
+        }
         using var tts = Open(voice);
         var result = tts.Generate(new AudioGenerationRequest { Text = text, Voice = voice, Speed = 1f });
         return new VoiceClip(result.ToWavBytes(), result.Duration.TotalSeconds);
