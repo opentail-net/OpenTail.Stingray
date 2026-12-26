@@ -1,5 +1,7 @@
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.QwenImage21;
+using System.Runtime.InteropServices;
 using Xunit;
 
 namespace OpenTail.Stingray.Tests.Diffusion;
@@ -69,6 +71,41 @@ public sealed class QwenImage21FastTests
     }
 
     private static float Difference(float[] a, float[] b) => a.Zip(b, (x, y) => MathF.Abs(x - y)).Max();
+
+    [Fact]
+    public void Adapter_MatchesWeightsWithTheSameChangesApplied()
+    {
+        var plain = TinyWeights();
+        var merged = TinyWeights();
+        var tensors = new List<(string Name, int[] Shape, byte[] Bytes)>();
+        var random = new Random(43);
+        const int rank = 2;
+        foreach (var layer in QwenImage21Model.LoraLayers(Tiny).Where(l => l.Name.StartsWith("transformer_blocks.0.", StringComparison.Ordinal)))
+        {
+            float[] down = [.. Enumerable.Range(0, rank * layer.Columns).Select(_ => random.NextSingle() * 0.1f)];
+            float[] up = [.. Enumerable.Range(0, layer.Rows * rank).Select(_ => random.NextSingle() * 0.1f)];
+            tensors.Add(($"diffusion_model.{layer.Name}.lora_A.weight", [rank, layer.Columns], MemoryMarshal.AsBytes<float>(down).ToArray()));
+            tensors.Add(($"diffusion_model.{layer.Name}.lora_B.weight", [layer.Rows, rank], MemoryMarshal.AsBytes<float>(up).ToArray()));
+            var matrix = merged.Tensors[layer.Name + ".weight"];
+            for (int row = 0; row < layer.Rows; row++)
+                for (int col = 0; col < layer.Columns; col++)
+                    for (int r = 0; r < rank; r++)
+                        matrix[row * layer.Columns + col] += 0.5f * up[row * rank + r] * down[r * layer.Columns + col];
+        }
+        string path = Flux3TurboTests.WriteSafetensors(null, tensors);
+        try
+        {
+            using var with = new QwenImage21Model(plain, Tiny, loras: [new(path, 0.5f)]);
+            using var expected = new QwenImage21Model(merged, Tiny);
+            float[] text = plain.Floats(30), latent = plain.Floats(12);
+            Close(expected.Forward(latent, 2, 2, 0.7f, expected.ReadPrompt(text)),
+                with.Forward(latent, 2, 2, 0.7f, with.ReadPrompt(text)), 2e-5f);
+            using var original = new QwenImage21Model(plain, Tiny);
+            Assert.True(Difference(original.Forward(latent, 2, 2, 0.7f, original.ReadPrompt(text)),
+                with.Forward(latent, 2, 2, 0.7f, with.ReadPrompt(text))) > 1e-5f);
+        }
+        finally { File.Delete(path); }
+    }
 
     [Fact]
     public void Positions_OfTwoTextTokensAndATwoByThreePicture()

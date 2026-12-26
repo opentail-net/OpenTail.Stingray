@@ -37,21 +37,39 @@ public sealed class QwenImage21Model : IDisposable
     private readonly IComputeBackend? _device;
     private readonly CachedWeightReader _reader;
     private readonly QuantizedWeightCache _linear;
+    private readonly LowRankPairs? _addOns;
     private QwenImage21GpuBlocks? _gpuBlocks;
 
     /// <summary>Sees the picture tokens [tokens, hidden] after each block on the processor, to compare with a reference.</summary>
     public Action<int, float[]>? BlockOutput { get; set; }
 
     /// <param name="device">Runs the blocks of every step there when it can (see <see cref="QwenImage21GpuBlocks.FitsOn"/>).</param>
-    public QwenImage21Model(IWeightLoader weights, QwenImage21Params? parameters = null, IComputeBackend? device = null)
+    public QwenImage21Model(IWeightLoader weights, QwenImage21Params? parameters = null, IComputeBackend? device = null,
+        IReadOnlyList<LoraFile>? loras = null)
     {
         _p = parameters ?? new QwenImage21Params();
         _p.Validate();
         _weights = weights;
-        _device = QwenImage21GpuBlocks.FitsOn(device, weights, _p) ? device : null;
+        // The device block path has no LoRA products yet. Keep all blocks on the processor
+        // when adapters are supplied, so prompt and image blocks use the same weights.
+        _device = loras is not [_, ..] && QwenImage21GpuBlocks.FitsOn(device, weights, _p) ? device : null;
         _reader = new CachedWeightReader(weights, "");
         // Budget 0: no unpacked or repacked copy of any matrix is kept.
         _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
+        if (loras is [_, ..]) _addOns = new LowRankPairs(loras, LoraLayers(_p));
+    }
+
+    internal static IEnumerable<LoraLayer> LoraLayers(QwenImage21Params p)
+    {
+        int d = p.HiddenSize;
+        for (int i = 0; i < p.NumLayers; i++)
+        {
+            string block = $"transformer_blocks.{i}.";
+            foreach (string name in new[] { "attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0" })
+                yield return new(block + name, block + name, d, d);
+            yield return new(block + "img_mlp.gate_up", block + "img_mlp.gate_up", 2 * p.MlpHidden, d);
+            yield return new(block + "img_mlp.out", block + "img_mlp.out", d, p.MlpHidden);
+        }
     }
 
     public bool RunsOnDevice => _device is not null;
@@ -249,12 +267,17 @@ public sealed class QwenImage21Model : IDisposable
     }
 
     // Activations stay in FP32: the int8 ones are too coarse for diffusion modulation.
-    private float[] Linear(string name, float[] x, int n, int inDim, int outDim) =>
-        _linear.Linear(name, x, default, n, inDim, outDim);
+    private float[] Linear(string name, float[] x, int n, int inDim, int outDim)
+    {
+        var y = _linear.Linear(name, x, default, n, inDim, outDim);
+        if (_addOns is not null) _addOns.AddTo(y, name[..^".weight".Length], x, n);
+        return y;
+    }
 
     public void Dispose()
     {
         _gpuBlocks?.Dispose();
+        _addOns?.Dispose();
         _linear.Dispose();
         _reader.Clear();
     }

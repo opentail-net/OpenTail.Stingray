@@ -20,10 +20,10 @@ namespace OpenTail.Stingray.Audio.Primitives;
 public static class S3GenConformerKernels
 {
     /// <summary>tokenEmb is per-position input-embedding rows, already looked up by the caller (different pipelines source their embedding table differently -- Chatterbox concatenates prompt+generated S3 tokens, CosyVoice concatenates prompt+LLM speech tokens, but the lookup itself isn't part of the shared math).</summary>
-    public static (float[] Mu, int TotalFrames) Forward(IS3GenFlowEncoderWeights w, float[][] tokenEmb)
+    public static (float[] Mu, int TotalFrames) Forward(IS3GenFlowEncoderWeights w, float[][] tokenEmb, bool relativePositions = false)
     {
         int dim = w.HiddenDim;
-        var (x, posEmb) = EmbedAndScale(tokenEmb, w.EmbedLinearWeight, w.EmbedLinearBias, w.EmbedLnWeight, w.EmbedLnBias, dim);
+        var (x, posEmb) = EmbedAndScale(tokenEmb, w.EmbedLinearWeight, w.EmbedLinearBias, w.EmbedLnWeight, w.EmbedLnBias, dim, relativePositions);
 
         x = PreLookahead(x, w.PlaConv1Weight, w.PlaConv1Bias, w.PlaConv2Weight, w.PlaConv2Bias, dim);
 
@@ -33,7 +33,7 @@ public static class S3GenConformerKernels
         var upsampled = Upsample1D(x, w.UlConvWeight, w.UlConvBias, dim);
         int t2 = upsampled.Length;
 
-        var (x2, posEmb2) = EmbedAndScale(upsampled, w.UpEmbedLinearWeight, w.UpEmbedLinearBias, w.UpEmbedLnWeight, w.UpEmbedLnBias, dim);
+        var (x2, posEmb2) = EmbedAndScale(upsampled, w.UpEmbedLinearWeight, w.UpEmbedLinearBias, w.UpEmbedLnWeight, w.UpEmbedLnBias, dim, relativePositions);
 
         foreach (var layer in w.UpEncLayers)
             x2 = ConformerLayer(x2, posEmb2, layer, w.NumHeads, w.HeadDim, w.FfnDim);
@@ -67,7 +67,7 @@ public static class S3GenConformerKernels
         return DenseKernels.Linear(normalized, spkEmbedAffineWeight, spkEmbedAffineBias, spkEmbedDim, melChannels);
     }
 
-    private static (float[][] X, float[][] PosEmb) EmbedAndScale(float[][] input, float[] linW, float[] linB, float[] lnW, float[] lnB, int dim)
+    private static (float[][] X, float[][] PosEmb) EmbedAndScale(float[][] input, float[] linW, float[] linB, float[] lnW, float[] lnB, int dim, bool relativePositions)
     {
         int t = input.Length;
         float xscale = MathF.Sqrt(dim);
@@ -78,10 +78,22 @@ public static class S3GenConformerKernels
             TensorPrimitives.Multiply(x[i], xscale, x[i]);
         });
 
+        if (relativePositions) return (x, RelativePositionEncoding(t, dim));
         var posEmb = new float[t][];
         for (int pos = 0; pos < t; pos++)
             posEmb[pos] = SinusoidalPositionEncoding(pos, dim);
         return (x, posEmb);
+    }
+
+    // CosyVoice 2 uses ESPnet relative positions in descending order from t-1 to -(t-1).
+    // ConformerKernels.RelPosAttention applies the corresponding relative shift.
+    internal static float[][] RelativePositionEncoding(int t, int dim)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(t, 1);
+        var positions = new float[2 * t - 1][];
+        for (int i = 0; i < positions.Length; i++)
+            positions[i] = SinusoidalPositionEncoding(t - 1 - i, dim);
+        return positions;
     }
 
     private static float[] SinusoidalPositionEncoding(int position, int dim)

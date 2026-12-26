@@ -29,16 +29,20 @@ public sealed class CosyVoiceMelExtractor
 
     private static readonly Lazy<CosyVoiceMelExtractor> s_instance = new(() => new CosyVoiceMelExtractor());
     public static CosyVoiceMelExtractor Shared => s_instance.Value;
+    private static readonly Lazy<CosyVoiceMelExtractor> s_cosyVoice2 = new(() => new CosyVoiceMelExtractor(8000f));
+    public static CosyVoiceMelExtractor ForCosyVoice2 => s_cosyVoice2.Value;
 
-    public CosyVoiceMelExtractor()
+    public CosyVoiceMelExtractor(float maxFrequency = 12000f)
     {
+        if (maxFrequency <= 0 || maxFrequency > SampleRate / 2f)
+            throw new ArgumentOutOfRangeException(nameof(maxFrequency));
         _hannWindow = new float[WinLength];
         for (int i = 0; i < WinLength; i++)
         {
             _hannWindow[i] = 0.5f * (1.0f - MathF.Cos(2.0f * MathF.PI * i / WinLength));
         }
 
-        _melBasis = BuildMelBasis(SampleRate, Nfft, NumMels, 0.0f, 12000.0f);
+        _melBasis = BuildMelBasis(SampleRate, Nfft, NumMels, 0.0f, maxFrequency);
     }
 
     /// <summary>
@@ -56,11 +60,10 @@ public sealed class CosyVoiceMelExtractor
         // Reflect padding (mode='reflect' matching PyTorch / cosyvoice.cpp)
         for (int i = 0; i < Pad; i++)
         {
-            int leftIdx = (Pad - 1 - i) % len;
+            int leftIdx = ReflectIndex(i - Pad, len);
             signal[i] = pcm[leftIdx];
 
-            int rightIdx = (len - 1 - i) % len;
-            if (rightIdx < 0) rightIdx += len;
+            int rightIdx = ReflectIndex(len + i, len);
             signal[i + len + Pad] = pcm[rightIdx];
         }
         pcm.CopyTo(signal.AsSpan(Pad, len));
@@ -85,7 +88,8 @@ public sealed class CosyVoiceMelExtractor
             SpectralKernels.ComputePowerSpectrum(windowed, magSpec);
             for (int k = 0; k < numBins; k++)
             {
-                magSpec[k] = MathF.Sqrt(magSpec[k]);
+                // Match Matcha's mel_spectrogram magnitude stabilization.
+                magSpec[k] = MathF.Sqrt(magSpec[k] + 1e-9f);
             }
 
             int melOff = f * NumMels;
@@ -103,6 +107,14 @@ public sealed class CosyVoiceMelExtractor
         }
 
         return mels;
+    }
+
+    private static int ReflectIndex(int index, int length)
+    {
+        if (length == 1) return 0;
+        int period = 2 * (length - 1);
+        int wrapped = ((index % period) + period) % period;
+        return wrapped < length ? wrapped : period - wrapped;
     }
 
     private static float HzToMel(float freq)

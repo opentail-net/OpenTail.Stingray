@@ -26,7 +26,7 @@ public static class CosyVoiceFlowEncoder
         for (int i = 0; i < speechTokens.Length; i++)
             tokenEmb[promptTokens.Length + i] = S3GenConformerKernels.EmbedRow(w.InputEmbeddingWeight, speechTokens[i], w.HiddenDim);
 
-        return S3GenConformerKernels.Forward(w, tokenEmb);
+        return S3GenConformerKernels.Forward(w, tokenEmb, relativePositions: true);
     }
 
     public static float[] ProjectSpeakerEmbedding(CosyVoiceFlowWeights w, float[] xvector) =>

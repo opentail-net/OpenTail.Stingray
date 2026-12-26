@@ -31,6 +31,7 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     private readonly string _transformerPath, _encoderPath, _vaePath;
     private readonly string? _eyePath;
     private readonly IComputeBackend? _device;
+    private readonly IReadOnlyList<LoraFile>? _loras;
 
     public bool IsTurbo { get; }
 
@@ -53,18 +54,21 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     /// <summary>Whether a file is Turbo, which only its name tells: the tensors are named and shaped alike.</summary>
     public static bool IsTurboFile(string path) => Path.GetFileName(path).Contains("turbo", StringComparison.OrdinalIgnoreCase);
 
-    private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, string? eyePath)
+    private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, string? eyePath,
+        IReadOnlyList<LoraFile>? loras)
     {
         (_transformerPath, _encoderPath, _vaePath, _device, _eyePath) = (transformerPath, encoderPath, vaePath, device, eyePath);
+        _loras = loras;
         IsTurbo = IsTurboFile(transformerPath);
     }
 
     /// <param name="eyePath">The prompt encoder's mmproj file, only read to change given pictures.</param>
-    public static QwenImage21Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null, string? eyePath = null)
+    public static QwenImage21Pipeline Load(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device = null,
+        string? eyePath = null, IReadOnlyList<LoraFile>? loras = null)
     {
         foreach (var path in new[] { transformerPath, encoderPath, vaePath, eyePath })
             if (path is not null && !File.Exists(path)) throw new FileNotFoundException($"Qwen-Image 2.1: file not found: {path}", path);
-        return new QwenImage21Pipeline(transformerPath, encoderPath, vaePath, device, eyePath);
+        return new QwenImage21Pipeline(transformerPath, encoderPath, vaePath, device, eyePath, loras);
     }
 
     /// <summary>
@@ -123,7 +127,7 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         DiffusionParityHooks.TryLoadNoise("STINGRAY_QWENIMAGE21_INJECT_NOISE_PATH", latent);
 
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new QwenImage21Model(weights, device: _device))
+        using (var model = new QwenImage21Model(weights, device: _device, loras: _loras))
         {
             if (given.Length > 0) status?.Invoke("Reading the prompt and the picture");
             QwenImage21Prompt Read((float[] Embeds, int[] PictureStarts) state) =>

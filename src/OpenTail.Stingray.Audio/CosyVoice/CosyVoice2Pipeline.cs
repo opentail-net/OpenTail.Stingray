@@ -115,7 +115,8 @@ public sealed class CosyVoice2Pipeline : IDisposable
                 if (promptTokens.Length == 0) throw new InvalidOperationException("Could not extract CosyVoice 2 reference speech tokens.");
             }
             var s24 = sr == CosyVoiceMelExtractor.SampleRate ? samples : AudioResampler.Resample(samples, sr, CosyVoiceMelExtractor.SampleRate);
-            refMel = CosyVoiceMelExtractor.Shared.ExtractMel(s24);
+            // CosyVoice 2's frontend uses feat_extractor.fmax=8000 in cosyvoice2.yaml.
+            refMel = CosyVoiceMelExtractor.ForCosyVoice2.ExtractMel(s24);
 
             // Align prompt tokens and prompt mel to a common length (reference frontend truncates both).
             int alignedTokens = Math.Min(refMel.Length / melDim / tokenMelRatio, promptTokens.Length);

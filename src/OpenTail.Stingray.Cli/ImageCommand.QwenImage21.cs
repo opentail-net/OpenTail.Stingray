@@ -24,7 +24,7 @@ public sealed partial class ImageCommand
         NoteUnusedGuidance(s, turbo ? null : s.CfgScale);
         PrintHeader(s, $"Qwen-Image 2.1{(turbo ? " Turbo" : "")} (32-layer DiT + Qwen3-VL)", modelPath,
             $"{width}×{height}  steps={steps}  guidance={(turbo || s.CfgScale <= 1 ? "none" : $"{s.CfgScale:0.0#}")}", output, pictures.Length == 0 ? null : string.Join(", ", s.InitImagePaths!));
-        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => QwenImage21Pipeline.Load(modelPath, encoder, vae, gpu, eye),
+        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => QwenImage21Pipeline.Load(modelPath, encoder, vae, gpu, eye, LorasOf(s)),
             (pipeline, upscaler, progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output, progress, upscaler, s.UpscaleBlend, status,
                 steps: steps, guidance: s.CfgScale, negativePrompt: s.NegativePrompt, pictures: pictures.Length == 0 ? null : pictures));
     }
