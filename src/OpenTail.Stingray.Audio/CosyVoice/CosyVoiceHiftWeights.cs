@@ -51,7 +51,9 @@ public sealed class CosyVoiceHiftWeights : IDisposable, IHiFTVocoderWeights
 
     public CosyVoiceF0PredictorWeights F0Predictor { get; }
     IF0PredictorWeights IHiFTVocoderWeights.F0Predictor => F0Predictor;
-    bool IHiFTVocoderWeights.IsCausal => true;
+    // CosyVoice 2 uses HiFTGenerator and ConvRNNF0Predictor with symmetric padding.
+    // The causal generator belongs to the CosyVoice 3 architecture.
+    bool IHiFTVocoderWeights.IsCausal => false;
     public float[] MSourceLinearWeight { get; }
     public float[] MSourceLinearBias { get; }
 

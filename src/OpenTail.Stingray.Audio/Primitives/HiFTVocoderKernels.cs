@@ -268,13 +268,11 @@ public static class HiFTVocoderKernels
             }
             else
             {
-                // Real reference (`CausalConv1dDownSample::build_cgraph` in
-                // examples/cosyvoice.cpp/src/cosyvoice-graph.cpp): left-causal zero-pad by
-                // (stride-1), THEN a stride-`u`, padding-0 conv -- NOT a centered/symmetric
-                // padding. `kernel` is read from the real loaded weight, not derived from `u`
-                // (it happens to equal `2*u` in this checkpoint, but that's incidental).
+                // The causal generator pads by stride-1. Classic HiFT uses symmetric
+                // padding of stride/2. Read the kernel size from the loaded weight.
                 int kernel = w.SourceDownWeight[i].Length / (stftCh * curCh);
-                si = Conv1dStrided(sStft, stftCh, stftFrames, w.SourceDownWeight[i], w.SourceDownBias[i], curCh, kernel, u, padding: u - 1);
+                si = Conv1dStrided(sStft, stftCh, stftFrames, w.SourceDownWeight[i], w.SourceDownBias[i], curCh, kernel, u,
+                    padding: w.IsCausal ? u - 1 : u / 2);
             }
             int siT = si.Length / curCh;
             si = AlignTimeLength(si, curCh, siT, curT);
