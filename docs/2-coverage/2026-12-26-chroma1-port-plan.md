@@ -79,13 +79,14 @@ Q4_K_M on a Ryzen 7 5700G and its integrated graphics, 2026-12-26. "Difference" 
 | Flash, velocity of one step, 128x128 | the same | 0.011 graphics chip |
 | Base, velocity of one step, 128x128 | the same | 0.007 graphics chip |
 | Radiance (1 April), velocity of one step, 128x128 | the same | 0.004 processor and graphics chip |
+| Radiance (the makers' newest, 19 GB), velocity of one step, 128x128, our numbering of the words off | the same | 0.0007 processor |
 | Radiance (1 April), whole guided picture, 256x256, 4 steps | the same program on the graphics chip | 0.023 (cosine 0.9997) |
 | Flash, whole picture, 256x256, 3 Heun steps | the same, with its 16-bit arithmetic off | 0.056 (cosine 0.998) |
 | HD, whole guided picture, 256x256, 6 steps | the same, in 16 bits | 0.159 (cosine 0.992): the same picture to the eye |
 | Radiance's levels for 4 and 28 steps | the makers' lines in PyTorch | 0.00001 |
 | FLUX.1-schnell before and after all changes | itself | the same bytes, on both |
 
-The one-step rows are tests: `ChromaRealWeightsTests` (heavy, 7 passed on 2026-12-26, 83 to 105 s).
+The one-step rows are tests: `ChromaRealWeightsTests` (heavy, all passed on 2026-12-26, about 170 s).
 
 - **Empty marker tensors.** Radiance's file holds `__x0__` with a length of 0, which our GGUF reader refused as damaged. A length of 0 is now allowed for a tensor of one dimension, as ggml does; a zero in any larger shape is still refused.
 - **The pixel head's weights are made on the graphics device.** 512x512, one pass, quiet PC: 3.3 s with everything on the processor, 2.75 s with the weights made on the device 256 patches at a time, **1.6 s** with 1024 at a time and no fresh buffers for every patch (three runs each; the processor alone went to 2.5 s). With half-precision weights the device's product is 0.0009 off (3E-7 with full ones), as for every block of the transformer; with this file's 8-bit ones the check above gives the processor's figure.

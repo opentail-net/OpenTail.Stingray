@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
+using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Diffusion;
 using OpenTail.Stingray.Diffusion.Chroma;
 using OpenTail.Stingray.Diffusion.TextEncoders;
@@ -41,6 +42,19 @@ public sealed class ChromaRealWeightsTests(ITestOutputHelper output) : HeavyTest
         return Math.Sqrt(off / all);
     }
 
+    private static IWeightLoader Open(string path) => path.EndsWith(".gguf", StringComparison.Ordinal) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
+
+    /// <summary>A file without its mark that the words are numbered (only the newest Radiance has it), as the reference does not know that.</summary>
+    private sealed class Unnumbered(IWeightLoader file) : IWeightLoader
+    {
+        public bool Contains(string name) => name != "__sequential__" && file.Contains(name);
+        public float[] ReadF32(string name) => file.ReadF32(name);
+        public bool TryGetRaw(string name, out nint dataPtr, out long byteLen, out DType dtype, out int rows, out int cols) => file.TryGetRaw(name, out dataPtr, out byteLen, out dtype, out rows, out cols);
+        public bool TryGetHalf(string name, out nint data, out long count) => file.TryGetHalf(name, out data, out count);
+        public void ReleasePages() => file.ReleasePages();
+        public void Dispose() => file.Dispose();
+    }
+
     /// <summary>The words, their end mark and one row of padding.</summary>
     [Fact]
     public void PromptStates_MatchTheReference()
@@ -63,11 +77,12 @@ public sealed class ChromaRealWeightsTests(ITestOutputHelper output) : HeavyTest
     [InlineData("Chroma1-Base-Q4_K_M.gguf", "base", true)]
     [InlineData("Chroma1-Radiance-latest_x0_0401-Q4_K_L.gguf", "radiance", false)]
     [InlineData("Chroma1-Radiance-latest_x0_0401-Q4_K_L.gguf", "radiance", true)]
+    [InlineData("latest_x0_full_20M_dataset_run_1024.safetensors", "radiance_newest", false)]
     public void OneStep_MatchesTheReference(string file, string name, bool onTheChip)
     {
         const int side = 128;
         using var device = onTheChip ? new VulkanBackend() : null;
-        using var model = new ChromaModel(GgufWeightLoader.Open(Require(file)), device);
+        using var model = new ChromaModel(new Unnumbered(Open(Require(file))), device);
         Assert.Equal(onTheChip, model.RunsOnDevice);
         int size = side / model.Params.VaeScaleFactor;
         var watch = Stopwatch.StartNew();

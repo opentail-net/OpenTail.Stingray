@@ -181,7 +181,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (s.Loras is [_, ..])
         {
             if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath))
-                return $"--lora works with Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image and Qwen-Image 2.1, not with {name}.";
+                return $"--lora works with Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image, Ideogram and Qwen-Image 2.1, not with {name}.";
             if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
         }
         if (!string.IsNullOrWhiteSpace(s.MaskImagePath))
