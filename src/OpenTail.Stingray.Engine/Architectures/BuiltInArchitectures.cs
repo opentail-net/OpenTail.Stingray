@@ -106,5 +106,6 @@ internal static class BuiltInArchitectures
         yield return MambaArchitecture.Descriptor;
         yield return NanbeigeArchitecture.Descriptor;
         yield return OpenElmArchitecture.Descriptor;
+        yield return Inkling2Architecture.Descriptor;
     }
 }

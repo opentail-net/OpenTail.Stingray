@@ -363,6 +363,8 @@ public static partial class PreTokenizerPatterns
             case "llama4":
             case "kanana2":
             case "talkie":
+            // llama.cpp maps "inkling2" to the same rule, with ignore_merges set.
+            case "inkling2":
                 patterns = [Gpt4o()];
                 return true;
 
@@ -384,7 +386,7 @@ public static partial class PreTokenizerPatterns
     /// </summary>
     public static bool IgnoresMerges(string? pre) => pre is
         "llama3" or "llama-v3" or "llama-bpe" or "falcon3" or "falcon-h1" or "pixtral" or "midm-2.0" or "lfm2"
-        or "jina-v5-nano" or "tekken" or "minicpm5" or "youtu" or "granite-embed-multi-97m" or "qwen4";
+        or "jina-v5-nano" or "tekken" or "minicpm5" or "youtu" or "granite-embed-multi-97m" or "qwen4" or "inkling2";
 
     /// <summary>
     /// Applies a cascade to <paramref name="text"/>, returning the pieces in order. Mirrors
@@ -440,6 +442,6 @@ public static partial class PreTokenizerPatterns
         "qwen35", "qwen4",
         "tekken",
         "spark2_5", "laguna",
-        "hunyuan-dense", "deepseek3-llm", "joyai-llm", "flint", "modern-bert",
+        "hunyuan-dense", "deepseek3-llm", "joyai-llm", "flint", "modern-bert", "inkling2",
     ];
 }
