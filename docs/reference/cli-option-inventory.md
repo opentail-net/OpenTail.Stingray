@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**333 option declarations** across 33 command files — the same count the
+**337 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -544,6 +544,10 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--backend <BACKEND>` | stable | Compute backend: auto (default), vulkan, or cpu. |
+| `--cosy-campplus <PATH>` | stable | CosyVoice 2 speaker encoder ONNX for reference audio. |
+| `--cosy-flow <PATH>` | stable | CosyVoice 2 flow safetensors. |
+| `--cosy-hift <PATH>` | stable | CosyVoice 2 HiFT safetensors. |
+| `--cosy-speech-tokenizer <PATH>` | stable | CosyVoice 2 speech tokenizer ONNX for reference audio. |
 | `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
 | `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10. |
