@@ -13,9 +13,10 @@ public sealed class FluxGpuWorkspace : IDisposable
     private readonly IComputeBackend _backend;
     private bool _disposed;
 
-    public int NumSeq { get; }
+    public int NumSeq => NumTxt + NumImg;
     public int NumImg { get; }
-    public int NumTxt { get; }
+    /// <summary>The prompt's rows in this pass; see <see cref="Read"/>.</summary>
+    public int NumTxt { get; private set; }
     public int Dim { get; }
 
     public CoreTensor ImgHidden { get; }
@@ -41,26 +42,20 @@ public sealed class FluxGpuWorkspace : IDisposable
     public CoreTensor FinalMod { get; }
     public CoreTensor FinalOut { get; }
     public CoreTensor Latent { get; }
+    /// <summary>The conditioning vector, or the table of settings of a model that has one.</summary>
     public CoreTensor VecGpu { get; }
 
-    public CoreTensor ImgRopeCos { get; }
-    public CoreTensor ImgRopeSin { get; }
-    public CoreTensor AllRopeCos { get; }
-    public CoreTensor AllRopeSin { get; }
+    /// <summary>The turns [rows, 64] of the prompt's rows, then the picture's.</summary>
+    public CoreTensor RopeCos { get; private set; }
+    public CoreTensor RopeSin { get; private set; }
+    private readonly CoreTensor[] _ownRope;
 
-    public FluxGpuWorkspace(
-        IComputeBackend backend,
-        int nSeq,
-        int nImg,
-        int nTxt,
-        int d,
-        ReadOnlySpan<float> imgRopeCos,
-        ReadOnlySpan<float> imgRopeSin,
-        ReadOnlySpan<float> allRopeCos,
-        ReadOnlySpan<float> allRopeSin)
+    /// <param name="nTxt">The most rows that a prompt will have.</param>
+    /// <param name="ropeCos">Of <paramref name="nTxt"/> text rows, then the picture's, as is <paramref name="ropeSin"/>.</param>
+    public FluxGpuWorkspace(IComputeBackend backend, FluxParams p, int nImg, int nTxt, ReadOnlySpan<float> ropeCos, ReadOnlySpan<float> ropeSin)
     {
         _backend = backend;
-        NumSeq = nSeq;
+        int nSeq = nTxt + nImg, d = p.HiddenSize;
         NumImg = nImg;
         NumTxt = nTxt;
         Dim = d;
@@ -88,14 +83,20 @@ public sealed class FluxGpuWorkspace : IDisposable
         TxtMod = backend.Allocate(TensorShape.D1(d * 6));
         SingleMod = backend.Allocate(TensorShape.D1(d * 3));
         FinalMod = backend.Allocate(TensorShape.D1(d * 2));
-        FinalOut = backend.Allocate(TensorShape.D2(nImg, 64));
-        Latent = backend.Allocate(TensorShape.D2(nImg, 64));
-        VecGpu = backend.AllocatePinned(TensorShape.D1(d));
+        FinalOut = backend.Allocate(TensorShape.D2(nImg, p.OutChannels));
+        Latent = backend.Allocate(TensorShape.D2(nImg, p.InChannels));
+        VecGpu = backend.AllocatePinned(TensorShape.D1(p.HasModulationTable ? p.ModulationRows * d : d));
 
-        ImgRopeCos = backend.Upload(imgRopeCos, TensorShape.D2(nImg, 64), exact: true);
-        ImgRopeSin = backend.Upload(imgRopeSin, TensorShape.D2(nImg, 64), exact: true);
-        AllRopeCos = backend.Upload(allRopeCos, TensorShape.D2(nSeq, 64), exact: true);
-        AllRopeSin = backend.Upload(allRopeSin, TensorShape.D2(nSeq, 64), exact: true);
+        RopeCos = backend.Upload(ropeCos, TensorShape.D2(nSeq, 64), exact: true);
+        RopeSin = backend.Upload(ropeSin, TensorShape.D2(nSeq, 64), exact: true);
+        _ownRope = [RopeCos, RopeSin];
+    }
+
+    /// <summary>Makes the next passes read a prompt of another length, with the turns that go with it. They stay the caller's.</summary>
+    public void Read(int nTxt, CoreTensor ropeCos, CoreTensor ropeSin)
+    {
+        if (nTxt * Dim > TxtHidden.ElementCount) throw new ArgumentOutOfRangeException(nameof(nTxt), $"There is room for {TxtHidden.ElementCount / Dim} rows of text, not for {nTxt}.");
+        (NumTxt, RopeCos, RopeSin) = (nTxt, ropeCos, ropeSin);
     }
 
     public void Dispose()
@@ -127,9 +128,6 @@ public sealed class FluxGpuWorkspace : IDisposable
         _backend.Free(FinalOut);
         _backend.Free(Latent);
         _backend.Free(VecGpu);
-        _backend.Free(ImgRopeCos);
-        _backend.Free(ImgRopeSin);
-        _backend.Free(AllRopeCos);
-        _backend.Free(AllRopeSin);
+        foreach (var turns in _ownRope) _backend.Free(turns);
     }
 }

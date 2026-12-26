@@ -130,6 +130,9 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return RunHunyuanVideo(s, modelPath, deviceIndex, deviceNone);
         if (IsLtxVideo(modelPath))
             return RunLtxVideo(s, modelPath, deviceIndex, deviceNone);
+        // Late, as it may have to open the file: the makers' Radiance is told by its tensors, not by its name.
+        if (IsChroma(modelPath))
+            return RunChroma(s, modelPath, deviceIndex, deviceNone);
         if (IsStableDiffusion(modelPath))
             return RunStableDiffusion(s, modelPath, deviceIndex, deviceNone);
         return RunFlux(s, modelPath, deviceIndex, deviceNone);
@@ -150,7 +153,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsSdxl(modelPath)) return true;
         if (IsWan(modelPath)) return false;
         if (IsHunyuanVideo(modelPath)) return true;
-        return !IsLtxVideo(modelPath) && IsStableDiffusion(modelPath);
+        return !IsLtxVideo(modelPath) && !IsChroma(modelPath) && IsStableDiffusion(modelPath);
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>

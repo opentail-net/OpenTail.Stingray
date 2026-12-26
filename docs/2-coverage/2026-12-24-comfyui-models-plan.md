@@ -61,7 +61,8 @@ ComfyUI's `comfy/supported_models.py` (0.50.0, commit `934c2c6`) has 116 classes
 | 7 | ACE-Music V1 Flash, songs | 198 K, GGUF 166 K | 6.8 GB Q8_0, all in one file | in the file | in the file | not read yet |
 
 **Left out**
-- Chroma, HiDream, Lumina 2, OmniGen2, Hunyuan Image 2.1, Mochi, CogVideoX: older, and little used now.
+- Chroma: left out here as "older, and little used now", which was wrong (Chroma1-HD: about 353,000 downloads in 30 days, 2026-12-26). It has [its own plan](2026-12-26-chroma1-port-plan.md).
+- HiDream, Lumina 2, OmniGen2, Hunyuan Image 2.1, Mochi, CogVideoX: older, and little used now.
 - FLUX.1 Kontext, Qwen-Image-Edit 2509 and 2511: the editors we have are newer.
 - MiniMax H3 (video with sound, 38 M downloads): video is out of scope for now (owner). A foundation from 2026-10-03 is in `src/OpenTail.Stingray.Diffusion/MiniMaxH3`; it was never run on real weights.
 - Ming-Image: uses Z-Image's blocks, but its prompt reader is 12.8 GB or more.

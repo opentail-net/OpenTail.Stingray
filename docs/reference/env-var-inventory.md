@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-26 — `KnownEnvironmentVariables.All` now contains **405** names** (added `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
+**Reconciled again 2026-12-26 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
 
 **Reconciled again 2026-12-24 — `KnownEnvironmentVariables.All` now contained **391** names** (added `STINGRAY_FLUX3_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of FLUX.3 Klein; added `STINGRAY_MAGEFLOW_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Mage-Flow.)
 
@@ -466,6 +466,9 @@ dynamically composed names.
 | `STINGRAY_FLUX3_DUMP_COND_PATH` | diagnostic | Path. FLUX.3 Klein writes its text conditioning there as raw float32 (parity debugging). |
 | `STINGRAY_FLUX3_DUMP_LATENT_PATH` | diagnostic | Path. FLUX.3 Klein writes the final latent there as raw float32 (parity debugging). |
 | `STINGRAY_FLUX3_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces the FLUX.3 Klein initial noise (parity hook); a size mismatch throws. |
+| `STINGRAY_CHROMA_DUMP_COND_PATH` | diagnostic | Path. Chroma1 writes the prompt's T5 states there as raw float32 (parity debugging). |
+| `STINGRAY_CHROMA_DUMP_LATENT_PATH` | diagnostic | Path. Chroma1 writes the final latent (Radiance: the picture, from -1 to 1) there as raw float32 (parity debugging). |
+| `STINGRAY_CHROMA_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces Chroma1's initial noise (parity hook); a size mismatch throws. |
 | `STINGRAY_KREA2_DUMP_COND_PATH` | diagnostic | Path. Krea-2 writes its text conditioning there as raw float32 (parity debugging). |
 | `STINGRAY_KREA2_DUMP_LATENT_PATH` | diagnostic | Path. Krea-2 writes the final latent there as raw float32 (parity debugging). |
 | `STINGRAY_KREA2_INJECT_NOISE_PATH` | diagnostic | Path to a raw float32 file that replaces the Krea-2 initial noise (parity hook); a size mismatch throws. |

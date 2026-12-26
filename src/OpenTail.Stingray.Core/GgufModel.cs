@@ -467,8 +467,10 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
 
             // Validate the geometry here, at the only place the raw header is still in scope.
             // (The rank limit is checked above, before the dimension array is allocated.)
+            // An empty list is allowed, as in ggml: Chroma Radiance's files tell how they were trained by the names of such tensors ("__x0__"). A matrix without rows or columns is a mistake.
+            bool isMarker = nDims == 1 && dims[0] == 0;
             for (uint d = 0; d < nDims; d++)
-                if (dims[d] <= 0)
+                if (dims[d] <= 0 && !isMarker)
                     throw new InvalidDataException(
                         $"Tensor '{tName}' has non-positive dimension {d} ({dims[d]}).");
 

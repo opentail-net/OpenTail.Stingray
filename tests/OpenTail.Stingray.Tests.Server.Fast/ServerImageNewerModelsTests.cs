@@ -3,7 +3,7 @@ using System.Text;
 
 namespace OpenTail.Stingray.Tests.Server.Fast;
 
-/// <summary>Krea-2, FLUX.3 Klein, Mage-Flow, MiniMax-H3-Image, MOSS-Image, Ideogram 4.6 and Qwen-Image 2.1 in the server: told by their files, with the reader and decoder found beside them.</summary>
+/// <summary>Krea-2, FLUX.3 Klein, Mage-Flow, MiniMax-H3-Image, MOSS-Image, Ideogram 4.6, Chroma1 and Qwen-Image 2.1 in the server: told by their files, with the reader and decoder found beside them.</summary>
 public sealed class ServerImageNewerModelsTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("stingray-newer-models-").FullName;
@@ -20,8 +20,10 @@ public sealed class ServerImageNewerModelsTests : IDisposable
 
     private string Write(int bytes, params string[] parts) => Write(new byte[bytes], parts);
 
-    /// <summary>A GGUF of three one-value tensors, named as only Qwen-Image 2.1 names them.</summary>
-    private static byte[] QwenImage21File()
+    private static byte[] QwenImage21File() => TinyFile("txt_in.text_norm.weight", "modulation.1.weight", "transformer_blocks.0.img_mlp.gate_up.weight");
+
+    /// <summary>A GGUF of one-value tensors with the names by which a model is told.</summary>
+    private static byte[] TinyFile(params string[] names)
     {
         using var file = new MemoryStream();
         void Number(ulong value, int bytes)
@@ -30,7 +32,6 @@ public sealed class ServerImageNewerModelsTests : IDisposable
             BinaryPrimitives.WriteUInt64LittleEndian(all, value);
             file.Write(all[..bytes]);
         }
-        string[] names = ["txt_in.text_norm.weight", "modulation.1.weight", "transformer_blocks.0.img_mlp.gate_up.weight"];
         Number(0x46554747, 4); Number(3, 4); Number((ulong)names.Length, 8); Number(0, 8);
         for (int i = 0; i < names.Length; i++)
         {
@@ -59,6 +60,27 @@ public sealed class ServerImageNewerModelsTests : IDisposable
         Write(5, decoder);
         Assert.Null(generator.Unsupported());
         Assert.Equal(115L, ServerImageGenerator.FootprintBytes(model));
+    }
+
+    /// <summary>The makers' own Radiance files do not have "chroma" in their names, and Radiance needs no decoder.</summary>
+    [Theory]
+    [InlineData("Chroma1-HD-Q4_K_M.gguf", "Chroma1 HD", false)]
+    [InlineData("Chroma1-HD-Flash-Q4_K_M.gguf", "Chroma1 Flash", false)]
+    [InlineData("Chroma1-Base-Q4_K_M.gguf", "Chroma1 Base", false)]
+    [InlineData("latest_x0_full.gguf", "Chroma1 Radiance", true)]
+    public void Chroma_FindsFlux1sFilesBesideIt(string file, string family, bool drawsPixels)
+    {
+        string model = Write(TinyFile("distilled_guidance_layer.in_proj.weight", drawsPixels ? "img_in_patch.weight" : "img_in.weight"), "diffusion", "chroma1", file);
+        using var generator = new ServerImageGenerator(model);
+        Assert.Equal(family, generator.FamilyName);
+        string why = generator.Unsupported()!;
+        Assert.Contains("t5xxl_fp8_e4m3fn.safetensors, tokenizer_2/tokenizer.json", why);
+        Assert.Equal(!drawsPixels, why.Contains("ae.safetensors", StringComparison.Ordinal));
+
+        Write(10, "diffusion", "t5xxl_fp8_e4m3fn.safetensors");
+        Write(4, "diffusion", "tokenizer_2", "tokenizer.json");
+        if (!drawsPixels) Write(5, "diffusion", "ae.safetensors");
+        Assert.Null(generator.Unsupported());
     }
 
     [Fact]

@@ -236,8 +236,8 @@ hoc at each read site rather than in one place.
 | `--seed` | stable | RNG seed (-1 = random, default: -1) |
 | `--steps` | stable | Denoising steps (default: 4 for Z-Image-Turbo, 4 for FLUX schnell, 20 for dev) |
 | `--strength` |  | Strength for img2img generation (0.0 to 1.0, default: 0.75). Higher values add more variation from the initial image. |
-| `--t5-tokenizer` | stable | (FLUX, SD3/3.5) Path to T5 tokenizer.json |
-| `--t5xxl` | stable | (FLUX, SD3/3.5) Path to T5-XXL encoder safetensors; optional for SD3/3.5 |
+| `--t5-tokenizer` | stable | (FLUX, SD3/3.5, Chroma) Path to T5 tokenizer.json |
+| `--t5xxl` | stable | (FLUX, SD3/3.5, Chroma) Path to T5-XXL encoder safetensors; optional for SD3/3.5 |
 | `--text-encoder` | stable | Path to the LLM-style text encoder GGUF (FLUX.2: Mistral-Small; also used by sd-cli mode) |
 | `--turbo` | expert | An add-on that draws in few steps without guidance: FLUX.3 Klein's slow model with Flux-3-Klein-turbo-pdd-4_8-steps-comfy.safetensors (8 or 4 steps), MOSS-Image (8 steps) and Ideogram 4.6 (2, 3 or 4 steps, as the file's name says) |
 | `--umt5-encoder` | stable | (Wan) Path to the real UMT5-XXL text encoder safetensors (converted from Wan-AI/Wan2.1-T2V-1.3B's models_t5_umt5-xxl-enc-bf16.pth) |

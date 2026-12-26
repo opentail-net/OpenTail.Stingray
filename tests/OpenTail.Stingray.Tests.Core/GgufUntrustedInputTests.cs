@@ -107,6 +107,22 @@ public sealed class GgufUntrustedInputTests : IDisposable
 
     // ── A25: general.alignment and general.architecture types ──────────────────
 
+    /// <summary>Chroma Radiance's files say how they were trained by the names of such tensors.</summary>
+    [Fact]
+    public void Open_AnEmptyListIsAMarker_ButAMatrixWithoutRowsIsRefused()
+    {
+        using (var model = GgufModel.Open(WriteSingleFile(SyntheticGguf.Build(3, [], [new("__x0__", [0], F32, 0), new("f32.weight", [1, 100], F32, 0)], dataBytes: 400))))
+        {
+            Assert.Equal(["__x0__", "f32.weight"], model.Tensors.Select(t => t.Name));
+            Assert.Equal(0L, model.Tensors[0].ByteSize);
+        }
+        foreach (long[] shape in new long[][] { [0, 100], [100, 0], [-1] })
+        {
+            var ex = Assert.Throws<InvalidDataException>(() => GgufModel.Open(WriteSingleFile(SyntheticGguf.Build(3, [], [new("bad.weight", shape, F32, 0)], dataBytes: 400))));
+            Assert.Contains("bad.weight", ex.Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void Alignment_Zero_IsRefused()
     {

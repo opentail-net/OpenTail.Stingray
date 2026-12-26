@@ -4,7 +4,7 @@ namespace OpenTail.Stingray.Diffusion;
 /// Architecture constants for FLUX.1 models (schnell and dev share the same transformer shape).
 /// Values are derived from the GGUF metadata where present; hard-coded defaults match FLUX.1.
 /// </summary>
-public sealed class FluxParams
+public sealed record FluxParams
 {
     // Transformer dims
     public int HiddenSize    { get; init; } = 3072;   // image stream dim
@@ -34,6 +34,25 @@ public sealed class FluxParams
 
     // Whether the model has guidance conditioning (dev=yes, schnell=no)
     public bool HasGuidanceIn { get; init; } = false;
+
+    /// <summary>
+    /// Chroma: every shift, scale and gate comes from one table [<see cref="ModulationRows"/>, <see cref="HiddenSize"/>], made from the noise level alone, instead of a layer in each
+    /// block. The table takes the place of the conditioning vector.
+    /// </summary>
+    public bool HasModulationTable { get; init; }
+
+    /// <summary>Chroma Radiance: patches of pixels go in, and the picture's rows come out as they leave the last block.</summary>
+    public bool IsPixelSpace { get; init; }
+
+    /// <summary>The layer that reads the picture's patches.</summary>
+    internal string PictureInput => IsPixelSpace ? "img_in_patch" : "img_in";
+
+    // The table's order: 3 rows for each single block, 6 for the picture's side of each double block, 6 for the text's side, 2 for the last layer.
+    internal int SingleModulation(int block) => 3 * block;
+    internal int PictureModulation(int block) => 3 * SingleBlocks + 6 * block;
+    internal int TextModulation(int block) => 3 * SingleBlocks + 6 * (DoubleBlocks + block);
+    internal int FinalModulation => 3 * SingleBlocks + 12 * DoubleBlocks;
+    public int ModulationRows => FinalModulation + 2;
 
     // VAE spatial compression factor
     public int VaeScaleFactor { get; init; } = 8;

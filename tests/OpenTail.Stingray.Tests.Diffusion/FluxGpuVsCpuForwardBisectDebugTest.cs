@@ -105,9 +105,8 @@ public sealed class FluxGpuVsCpuForwardBisectDebugTest
         var allIds = new int[nSeq * 2];
         imgIds.CopyTo(allIds, nTxt * 2);
         var (ropeC, ropeS) = Flux2DRoPE.BuildFreqs(allIds, nSeq, p.HeadDim);
-        var (imgRopeC, imgRopeS) = Flux2DRoPE.BuildFreqs(imgIds, nImg, p.HeadDim);
 
-        using var ws = new FluxGpuWorkspace(vulkan, nSeq, nImg, nTxt, d, imgRopeC, imgRopeS, ropeC, ropeS);
+        using var ws = new FluxGpuWorkspace(vulkan, p, nImg, nTxt, ropeC, ropeS);
         using var initNoiseGpu = vulkan.Upload(noise, TensorShape.D2(nImg, p.InChannels), exact: true);
         imageOps.ScaleInPlace(ws.Latent, 0f);
         vulkan.AddInPlace(ws.Latent, initNoiseGpu);

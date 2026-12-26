@@ -47,8 +47,9 @@ internal static class Flux2DRoPE
     /// asserted, not silently handled for other sizes, since the 16/56/56 axis split is a real
     /// FLUX architecture constant, not derived from head_dim.
     /// </summary>
+    /// <param name="first">Places on the first axis of the first rows, for a model that numbers its words (the later Chroma Radiance). The other rows stay at 0.</param>
     public static (float[] cos, float[] sin) BuildFreqs(
-        ReadOnlySpan<int> positions, int nPatches, int headDim, float theta = 10000f)
+        ReadOnlySpan<int> positions, int nPatches, int headDim, float theta = 10000f, ReadOnlySpan<int> first = default)
     {
         if (headDim != TimeAxisDim + SpatialAxisDim * 2)
             throw new ArgumentException(
@@ -75,6 +76,9 @@ internal static class Flux2DRoPE
             // array's zero-initialized default for sin; cos must be explicitly set to 1.
             for (int i = 0; i < timeAxisPairs; i++)
                 cos[outBase + i] = 1f;
+            if (p < first.Length && first[p] != 0)
+                for (int i = 0; i < timeAxisPairs; i++)
+                    (sin[outBase + i], cos[outBase + i]) = MathF.SinCos(first[p] / MathF.Pow(theta, 2f * i / TimeAxisDim));
 
             int rowBase = outBase + timeAxisPairs;
             for (int i = 0; i < SpatialAxisPairs; i++)

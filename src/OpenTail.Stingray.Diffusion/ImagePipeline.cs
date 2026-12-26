@@ -174,16 +174,7 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         var t5Tokens = FitT5Tokens(_t5Tok.Tokenize(prompt), t5Length, out int t5Dropped);
         if (t5Dropped > 0)
             Console.Error.WriteLine($"[FLUX] warning: the prompt is longer than the {t5Length} T5 tokens this model takes; the last {t5Dropped} tokens were dropped.");
-        // T5 device: on an integrated GPU the CPU encode is faster (measured 2026-09-24, FLUX.1 512²:
-        // 14.8s CPU vs 32.4s on the Vega 8 iGPU, which has to take ~9.5 GB of T5 weights out of the
-        // same shared RAM for a single encode). A discrete GPU keeps the GPU encode. Override with
-        // STINGRAY_FLUX_T5_DEVICE=cpu|gpu.
-        string? t5Device = Environment.GetEnvironmentVariable("STINGRAY_FLUX_T5_DEVICE");
-        bool t5OnGpu = _backend is not CpuBackend && _backend is IVisionOpsBackend
-            && (t5Device == "gpu" || (t5Device != "cpu" && _backend is not OpenTail.Stingray.Vulkan.VulkanBackend { IsIntegratedGpu: true }));
-        var txtEmbeds = t5OnGpu
-            ? _t5.EncodeGpu(t5Tokens, (IVisionOpsBackend)_backend)
-            : _t5.Encode(t5Tokens);             // [seq, 4096]
+        var txtEmbeds = _t5.EncodeOn(_backend, t5Tokens, t5Tokens.Length);             // [seq, 4096]
         // Parity hook (AFK loop 2026-11-30): STINGRAY_FLUX_DUMP_TXT_PATH writes these T5 embeddings for comparison with sd.cpp's
         // SD_DUMP_COND_PATH (c_crossattn, same layout). No-op unless set.
         DiffusionParityHooks.DumpToFile("STINGRAY_FLUX_DUMP_TXT_PATH", txtEmbeds);
@@ -226,14 +217,12 @@ public sealed class ImagePipeline : IDisposable, IDiffusionPipeline
         float[] denoised;
         if (_backend is not CpuBackend && _backend is IVisionOpsBackend visionOps && _backend is IImageOpsBackend imageOps)
         {
-            int d = _params.HiddenSize;
             int nSeq = nTxt + nImg;
             var allIds = new int[nSeq * 2];
             imgIds.CopyTo(allIds, nTxt * 2);
             var (ropeC, ropeS) = Flux2DRoPE.BuildFreqs(allIds, nSeq, _params.HeadDim);
-            var (imgRopeC, imgRopeS) = Flux2DRoPE.BuildFreqs(imgIds, nImg, _params.HeadDim);
 
-            using var ws = new FluxGpuWorkspace(_backend, nSeq, nImg, nTxt, d, imgRopeC, imgRopeS, ropeC, ropeS);
+            using var ws = new FluxGpuWorkspace(_backend, _params, nImg, nTxt, ropeC, ropeS);
             var weights = _dit.GetOrCreateGpuWeights();
 
             // Upload initial noise to ws.Latent

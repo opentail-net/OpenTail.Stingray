@@ -190,6 +190,20 @@ public sealed class T5Encoder : IDisposable
     }
 
     /// <summary>
+    /// Encodes where that is quicker. On an integrated GPU the CPU encode is faster (measured 2026-09-24, FLUX.1 512²:
+    /// 14.8s CPU vs 32.4s on the Vega 8 iGPU, which has to take ~9.5 GB of T5 weights out of the
+    /// same shared RAM for a single encode). A discrete GPU keeps the GPU encode. Override with
+    /// STINGRAY_FLUX_T5_DEVICE=cpu|gpu.
+    /// </summary>
+    /// <param name="validLen">See <see cref="EncodeGpu(int[],IVisionOpsBackend,int)"/>.</param>
+    internal float[] EncodeOn(IComputeBackend? device, int[] tokens, int validLen)
+    {
+        string? asked = Environment.GetEnvironmentVariable("STINGRAY_FLUX_T5_DEVICE");
+        return device is IVisionOpsBackend ops && (asked == "gpu" || asked != "cpu" && device is not Vulkan.VulkanBackend { IsIntegratedGpu: true })
+            ? EncodeGpu(tokens, ops, validLen) : Encode(tokens, validLen);
+    }
+
+    /// <summary>
     /// Encode token ids → context embeddings [seq, 4096].
     /// </summary>
     public float[] Encode(int[] tokens) => Encode(tokens, tokens.Length);

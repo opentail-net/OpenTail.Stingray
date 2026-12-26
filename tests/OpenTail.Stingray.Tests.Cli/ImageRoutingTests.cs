@@ -39,6 +39,20 @@ public sealed class ImageRoutingTests
     [InlineData("minimax_h3_fl2va_pruned-Q4_K_M.gguf", false)]   // the one for video
     public void H3Image_IsToldByItsName(string file, bool expected) => Assert.Equal(expected, ImageCommand.IsH3Image("F:/models/minimax-h3-image/" + file));
 
+    /// <summary>Chroma has no "flux" in its name and must not fall to Stable Diffusion, which takes every name it does not know.</summary>
+    [Theory]
+    [InlineData("Chroma1-HD-Q4_K_M.gguf", true)]
+    [InlineData("Chroma1-Radiance-latest_x0_0401-Q4_K_L.gguf", true)]
+    [InlineData("chroma_flash.safetensors", true)]
+    [InlineData("flux1-dev-Q4_K_S.gguf", false)]
+    [InlineData("dreamshaper_8.safetensors", false)]
+    public void Chroma_IsToldByItsName(string file, bool expected)
+    {
+        string path = "F:/models/diffusion/chroma1/" + file;
+        Assert.Equal(expected, ImageCommand.IsChroma(path));
+        if (expected) Assert.False(ImageCommand.ReadsInitImage(path) || ImageCommand.DrawsTwice(path) || ImageCommand.TakesSeveralPictures(path));
+    }
+
     /// <summary>MOSS-Image draws from words only; Ideogram 4.6 also changes pictures, several at once, and takes no second pass.</summary>
     [Fact]
     public void MossImageAndIdeogram_SayWhatTheyCanDo()

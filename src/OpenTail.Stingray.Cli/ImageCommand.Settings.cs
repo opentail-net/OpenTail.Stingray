@@ -72,11 +72,11 @@ public sealed partial class ImageCommand
         public string? ClipTokenizerPath { get; init; }
 
         [CommandOption("--t5xxl")]
-        [Description("(FLUX, SD3/3.5) Path to T5-XXL encoder safetensors; optional for SD3/3.5")]
+        [Description("(FLUX, SD3/3.5, Chroma) Path to T5-XXL encoder safetensors; optional for SD3/3.5")]
         public string? T5XXLPath { get; init; }
 
         [CommandOption("--t5-tokenizer")]
-        [Description("(FLUX, SD3/3.5) Path to T5 tokenizer.json")]
+        [Description("(FLUX, SD3/3.5, Chroma) Path to T5 tokenizer.json")]
         public string? T5TokenizerPath { get; init; }
 
         // ── Common options ────────────────────────────────────────────────

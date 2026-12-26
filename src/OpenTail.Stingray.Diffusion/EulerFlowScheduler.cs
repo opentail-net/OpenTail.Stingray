@@ -9,6 +9,9 @@ public enum FlowSteps
     /// <summary>The one half way, in the logarithm of the level: two forward passes for each step but the last. k-diffusion's dpm_2.</summary>
     Midpoint,
 
+    /// <summary>The mean of the ones at both ends: two forward passes for each step but the last. k-diffusion's heun.</summary>
+    Heun,
+
     /// <summary>The mean of a curve through this and the last two; the first step takes the one half way. Adams-Bashforth of third order, ComfyUI's ab3.</summary>
     Adams,
 }
@@ -64,6 +67,22 @@ public sealed class EulerFlowScheduler
     {
         if (levels.Length < 2 || levels[^1] != 0f) throw new ArgumentException("The noise levels need at least one step and a 0 at the end.", nameof(levels));
         return new EulerFlowScheduler(levels[..^1].ToArray());
+    }
+
+    /// <summary>
+    /// The "beta" schedule: levels close together at both ends and far apart in the middle, as a beta distribution's quantiles are. ComfyUI's <c>beta_scheduler</c> over a
+    /// model with 1000 unshifted levels: rounded to thousandths, and one that comes twice is left out, so many steps may become fewer.
+    /// </summary>
+    public static EulerFlowScheduler Beta(int numSteps, double alpha = 0.6, double beta = 0.6)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(numSteps, 1);
+        var levels = new List<float>(numSteps);
+        for (int i = 0; i < numSteps; i++)
+        {
+            float level = (float)((Math.Round(BetaDistribution.Quantile(1.0 - (double)i / numSteps, alpha, beta) * 999) + 1) / 1000);
+            if (levels.Count == 0 || level != levels[^1]) levels.Add(level);
+        }
+        return new EulerFlowScheduler([.. levels]);
     }
 
     /// <summary>
@@ -136,6 +155,14 @@ public sealed class EulerFlowScheduler
                 for (int j = 0; j < x.Length; j++) there[j] = x[j] + sign * (t - half) * v[j];
                 if (steps == FlowSteps.Adams) before.Add((t, v));
                 v = ditForward(there, half);
+            }
+            else if (steps == FlowSteps.Heun && tNext > 0f)
+            {
+                var there = new float[x.Length];
+                for (int j = 0; j < x.Length; j++) there[j] = x[j] + sign * dt * v[j];
+                var end = ditForward(there, tNext);
+                for (int j = 0; j < x.Length; j++) there[j] = (v[j] + end[j]) / 2;
+                v = there;
             }
             else if (steps == FlowSteps.Adams)
             {
