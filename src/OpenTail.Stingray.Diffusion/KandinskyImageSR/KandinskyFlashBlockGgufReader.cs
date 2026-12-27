@@ -34,6 +34,18 @@ internal sealed class KandinskyFlashBlockGgufReader : IDisposable
     /// <summary>Number of Flash visual blocks described by the validated GGUF.</summary>
     internal int BlockCount => _inventory.Config.NumVisualBlocks;
 
+    /// <summary>Loads the small input projection used to patchify a channel-last latent image.</summary>
+    internal KandinskyFlashPatchEmbedding LoadPatchEmbedding()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        KandinskyImageSrGguf.Config config = _inventory.Config;
+        if (config.PatchSize.Length != 3 || config.PatchSize[0] != 1)
+            throw new NotSupportedException("Kandinsky ImageSR patch embedding requires a single-frame patch.");
+        return new KandinskyFlashPatchEmbedding(config.PatchSize[1], config.PatchSize[2], config.InVisualDim,
+            config.ModelDim, ReadFloatTensor("visual_embeddings.in_layer.weight"),
+            ReadFloatTensor("visual_embeddings.in_layer.bias"));
+    }
+
     /// <summary>
     /// Loads exactly one selected Flash block. The returned arrays are F32 and independent of the
     /// GGUF mapping. Callers can discard them before loading another block to bound expanded weight
