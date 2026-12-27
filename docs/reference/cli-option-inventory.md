@@ -553,7 +553,7 @@ hoc at each read site rather than in one place.
 | `--cosy-speech-tokenizer <PATH>` | stable | CosyVoice 2 speech tokenizer ONNX for reference audio. |
 | `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
-| `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 20. |
+| `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 10. |
 | `--output <PATH>` | stable | Output destination path (.wav). Default: speech.wav. |
 | `--prompt <TEXT>` | stable | Input text to synthesize into speech audio. |
 | `--ref-audio <PATH>` | stable | A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts). |
@@ -562,7 +562,7 @@ hoc at each read site rather than in one place.
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |
 | `--tokenizer <PATH>` |  | Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors). |
 | `--vocab <PATH>` | stable | Custom vocabulary / token file path (F5-TTS vocab.txt). |
-| `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. |
+| `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. |
 | `--voices-dir <PATH>` | stable | Kokoro voice directory containing .bin / .gguf voice vectors. |
 
 ## VerifyGoldensCommand

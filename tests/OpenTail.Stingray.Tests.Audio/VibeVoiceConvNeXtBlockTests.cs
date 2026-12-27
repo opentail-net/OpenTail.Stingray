@@ -25,9 +25,9 @@ public sealed class VibeVoiceConvNeXtBlockTests
             MixerBias = null,
             Gamma = MakeOnes(channels),
             FfnNormWeight = MakeOnes(channels),
-            FfnLinear1Weight = MakeRandomFlat(4 * channels * channels, rng),
+            FfnLinear1Weight = new(MakeRandomFlat(4 * channels * channels, rng), null, 4 * channels, channels),
             FfnLinear1Bias = null,
-            FfnLinear2Weight = MakeRandomFlat(channels * 4 * channels, rng),
+            FfnLinear2Weight = new(MakeRandomFlat(channels * 4 * channels, rng), null, channels, 4 * channels),
             FfnLinear2Bias = null,
             FfnGamma = MakeOnes(channels),
         };

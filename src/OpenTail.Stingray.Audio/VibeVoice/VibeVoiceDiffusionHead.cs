@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.VibeVoice;
 
@@ -10,16 +11,17 @@ namespace OpenTail.Stingray.Audio.VibeVoice;
 public sealed class VibeVoiceDiffusionHeadLayerWeights
 {
     public required float[] NormWeight { get; init; }
-    public required float[] AdaLnWeight { get; init; } // [3*hidden, hidden], no bias
-    public required float[] GateProjWeight { get; init; } // [ffn, hidden]
-    public required float[] UpProjWeight { get; init; } // [ffn, hidden]
-    public required float[] DownProjWeight { get; init; } // [hidden, ffn]
+    public required PackedLinearF32 AdaLnWeight { get; init; } // [3*hidden, hidden], no bias
+    public required PackedLinearF32 GateProjWeight { get; init; } // [ffn, hidden]
+    public required PackedLinearF32 UpProjWeight { get; init; } // [ffn, hidden]
+    public required PackedLinearF32 DownProjWeight { get; init; } // [hidden, ffn]
 }
 
 /// <summary>Real weights for the whole diffusion head, ported from `diffusion_head.cpp`'s
 /// `load_vibevoice_diffusion_head_weights` (not guessed). No biases anywhere in this module --
 /// every Linear is bias-free, matching the real reference's `linear_config(..., false)` calls
-/// throughout.</summary>
+/// throughout. The matrices stay in the type the file stores them in (<see cref="AudioCppPackedTensorSource.GetMatrix"/>):
+/// every step of every 0.13 s of sound reads all of them, so their size in memory is most of the time it takes.</summary>
 public sealed class VibeVoiceDiffusionHeadWeights
 {
     public required int HiddenSize { get; init; }
@@ -27,16 +29,16 @@ public sealed class VibeVoiceDiffusionHeadWeights
     public required int FfnDim { get; init; }
     public required float RmsNormEps { get; init; }
 
-    public required float[] NoisyImagesProjWeight { get; init; } // [hidden, latent]
-    public required float[] CondProjWeight { get; init; } // [hidden, hidden]
-    public required float[] TimestepFc1Weight { get; init; } // [hidden, 256]
-    public required float[] TimestepFc2Weight { get; init; } // [hidden, hidden]
+    public required PackedLinearF32 NoisyImagesProjWeight { get; init; } // [hidden, latent]
+    public required PackedLinearF32 CondProjWeight { get; init; } // [hidden, hidden]
+    public required PackedLinearF32 TimestepFc1Weight { get; init; } // [hidden, 256]
+    public required PackedLinearF32 TimestepFc2Weight { get; init; } // [hidden, hidden]
     public required VibeVoiceDiffusionHeadLayerWeights[] Layers { get; init; }
-    public required float[] FinalAdaLnWeight { get; init; } // [2*hidden, hidden], no bias
-    public required float[] FinalLinearWeight { get; init; } // [latent, hidden]
+    public required PackedLinearF32 FinalAdaLnWeight { get; init; } // [2*hidden, hidden], no bias
+    public required PackedLinearF32 FinalLinearWeight { get; init; } // [latent, hidden]
 
     public static VibeVoiceDiffusionHeadWeights Load(int hiddenSize, int latentSize, int headLayers,
-        float headFfnRatio, float rmsNormEps, Func<string, float[]> get)
+        float headFfnRatio, float rmsNormEps, Func<string, float[]> get, Func<string, int, int, PackedLinearF32> matrix)
     {
         int ffnDim = (int)(hiddenSize * (double)headFfnRatio);
         var layers = new VibeVoiceDiffusionHeadLayerWeights[headLayers];
@@ -46,10 +48,10 @@ public sealed class VibeVoiceDiffusionHeadWeights
             layers[i] = new VibeVoiceDiffusionHeadLayerWeights
             {
                 NormWeight = get(p + "norm.weight"),
-                AdaLnWeight = get(p + "adaLN_modulation.1.weight"),
-                GateProjWeight = get(p + "ffn.gate_proj.weight"),
-                UpProjWeight = get(p + "ffn.up_proj.weight"),
-                DownProjWeight = get(p + "ffn.down_proj.weight"),
+                AdaLnWeight = matrix(p + "adaLN_modulation.1.weight", 3 * hiddenSize, hiddenSize),
+                GateProjWeight = matrix(p + "ffn.gate_proj.weight", ffnDim, hiddenSize),
+                UpProjWeight = matrix(p + "ffn.up_proj.weight", ffnDim, hiddenSize),
+                DownProjWeight = matrix(p + "ffn.down_proj.weight", hiddenSize, ffnDim),
             };
         }
 
@@ -59,13 +61,13 @@ public sealed class VibeVoiceDiffusionHeadWeights
             LatentSize = latentSize,
             FfnDim = ffnDim,
             RmsNormEps = rmsNormEps,
-            NoisyImagesProjWeight = get("model.prediction_head.noisy_images_proj.weight"),
-            CondProjWeight = get("model.prediction_head.cond_proj.weight"),
-            TimestepFc1Weight = get("model.prediction_head.t_embedder.mlp.0.weight"),
-            TimestepFc2Weight = get("model.prediction_head.t_embedder.mlp.2.weight"),
+            NoisyImagesProjWeight = matrix("model.prediction_head.noisy_images_proj.weight", hiddenSize, latentSize),
+            CondProjWeight = matrix("model.prediction_head.cond_proj.weight", hiddenSize, hiddenSize),
+            TimestepFc1Weight = matrix("model.prediction_head.t_embedder.mlp.0.weight", hiddenSize, VibeVoiceDiffusionHead.TimestepFreqEmbedSize),
+            TimestepFc2Weight = matrix("model.prediction_head.t_embedder.mlp.2.weight", hiddenSize, hiddenSize),
             Layers = layers,
-            FinalAdaLnWeight = get("model.prediction_head.final_layer.adaLN_modulation.1.weight"),
-            FinalLinearWeight = get("model.prediction_head.final_layer.linear.weight"),
+            FinalAdaLnWeight = matrix("model.prediction_head.final_layer.adaLN_modulation.1.weight", 2 * hiddenSize, hiddenSize),
+            FinalLinearWeight = matrix("model.prediction_head.final_layer.linear.weight", latentSize, hiddenSize),
         };
     }
 }
@@ -81,7 +83,7 @@ public sealed class VibeVoiceDiffusionHeadWeights
 /// </summary>
 public static class VibeVoiceDiffusionHead
 {
-    private const int TimestepFreqEmbedSize = 256;
+    internal const int TimestepFreqEmbedSize = 256;
     private const float TimestepMaxPeriod = 10000.0f;
 
     /// <summary>Runs the head for `frames` independent rows: `noisy[frames][latent]`,
@@ -96,14 +98,13 @@ public static class VibeVoiceDiffusionHead
     {
         int m = condition.Length, h = w.HiddenSize;
         var projected = new float[m * h];
-        DenseKernels.LinearBatchedNoBias(Flatten(condition, h), w.CondProjWeight, projected, m, h, h);
+        w.CondProjWeight.Forward(Flatten(condition, h), projected, m);
         return projected;
     }
 
     /// <summary>
     /// Same math as the per-row version, with all rows (the CFG cond/uncond pair) batched through every
-    /// Linear so each weight matrix is read once per solver step instead of once per row
-    /// (<see cref="DenseKernels.LinearBatchedNoBias"/>; 2026-09-25 perf pass).
+    /// Linear so each weight matrix is read once per solver step instead of once per row.
     /// </summary>
     public static float[][] PredictProjected(VibeVoiceDiffusionHeadWeights w, float[][] noisy, float[] projectedCondition, float timestep)
     {
@@ -120,7 +121,7 @@ public static class VibeVoiceDiffusionHead
         DenseKernels.SiluInPlace(siluC);
 
         var x = new float[m * h];
-        DenseKernels.LinearBatchedNoBias(Flatten(noisy, lat), w.NoisyImagesProjWeight, x, m, lat, h);
+        w.NoisyImagesProjWeight.Forward(Flatten(noisy, lat), x, m);
 
         var modulation = new float[m * 3 * h];
         var modulated = new float[m * h];
@@ -129,17 +130,17 @@ public static class VibeVoiceDiffusionHead
         var ffnOut = new float[m * h];
         foreach (var layer in w.Layers)
         {
-            DenseKernels.LinearBatchedNoBias(siluC, layer.AdaLnWeight, modulation, m, h, 3 * h);
+            layer.AdaLnWeight.Forward(siluC, modulation, m);
             for (int r = 0; r < m; r++)
             {
                 var mod = modulation.AsSpan(r * 3 * h, 3 * h);
                 RmsNormModulateRow(x.AsSpan(r * h, h), layer.NormWeight, mod[..h], mod.Slice(h, h), w.RmsNormEps, modulated.AsSpan(r * h, h));
             }
-            DenseKernels.LinearBatchedNoBias(modulated, layer.GateProjWeight, gate, m, h, f);
+            layer.GateProjWeight.Forward(modulated, gate, m);
             DenseKernels.SiluInPlace(gate);
-            DenseKernels.LinearBatchedNoBias(modulated, layer.UpProjWeight, up, m, h, f);
+            layer.UpProjWeight.Forward(modulated, up, m);
             System.Numerics.Tensors.TensorPrimitives.Multiply(gate, up, gate);
-            DenseKernels.LinearBatchedNoBias(gate, layer.DownProjWeight, ffnOut, m, f, h);
+            layer.DownProjWeight.Forward(gate, ffnOut, m);
             for (int r = 0; r < m; r++)
             {
                 var xr = x.AsSpan(r * h, h);
@@ -150,14 +151,14 @@ public static class VibeVoiceDiffusionHead
 
         // Final layer: 2-way AdaLN, RMSNorm with NO learnable scale, Linear(hidden -> latent).
         var finalMod = new float[m * 2 * h];
-        DenseKernels.LinearBatchedNoBias(siluC, w.FinalAdaLnWeight, finalMod, m, h, 2 * h);
+        w.FinalAdaLnWeight.Forward(siluC, finalMod, m);
         for (int r = 0; r < m; r++)
         {
             var mod = finalMod.AsSpan(r * 2 * h, 2 * h);
             RmsNormModulateRow(x.AsSpan(r * h, h), null, mod[..h], mod.Slice(h, h), w.RmsNormEps, modulated.AsSpan(r * h, h));
         }
         var outFlat = new float[m * lat];
-        DenseKernels.LinearBatchedNoBias(modulated, w.FinalLinearWeight, outFlat, m, h, lat);
+        w.FinalLinearWeight.Forward(modulated, outFlat, m);
 
         var output = new float[m][];
         for (int r = 0; r < m; r++) output[r] = outFlat.AsSpan(r * lat, lat).ToArray();
@@ -196,9 +197,11 @@ public static class VibeVoiceDiffusionHead
             embedding[i] = MathF.Cos(arg);
             embedding[half + i] = MathF.Sin(arg);
         }
-        var hidden = DenseKernels.LinearNoBias(embedding, w.TimestepFc1Weight, TimestepFreqEmbedSize, w.HiddenSize);
+        float[] hidden = new float[w.HiddenSize], output = new float[w.HiddenSize];
+        w.TimestepFc1Weight.Forward(embedding, hidden, 1);
         DenseKernels.SiluInPlace(hidden);
-        return DenseKernels.LinearNoBias(hidden, w.TimestepFc2Weight, w.HiddenSize, w.HiddenSize);
+        w.TimestepFc2Weight.Forward(hidden, output, 1);
+        return output;
     }
 
 }

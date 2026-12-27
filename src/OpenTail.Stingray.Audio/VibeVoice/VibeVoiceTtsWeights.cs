@@ -24,13 +24,11 @@ public sealed class VibeVoiceTtsWeights : IDisposable
     private VibeVoiceTokenizerEncoderWeights? _acousticEncoder;
 
     public int HiddenSize { get; }
-    /// <summary>Steps of the noise model that the checkpoint asks for, and the length of its noise schedule.</summary>
-    public int DefaultSteps { get; }
+    /// <summary>The length of the noise schedule that the noise model was trained on.</summary>
     public int NoiseSchedule { get; }
     /// <summary>The positions that the language model was made for.</summary>
     public int MaxPositions { get; }
     public float LayerNormEps => _acoustic.LayerNormEps;
-    public float FixStd => _acoustic.FixStd;
     public float ScalingFactor { get; }
     public float BiasFactor { get; }
 
@@ -43,7 +41,7 @@ public sealed class VibeVoiceTtsWeights : IDisposable
 
     /// <summary>Listens to a clip whose voice is to be copied. Loaded when the first clip comes.</summary>
     public VibeVoiceTokenizerEncoderWeights AcousticEncoder =>
-        _acousticEncoder ??= VibeVoiceTokenizerEncoderWeights.Load(_acoustic, "model.acoustic_tokenizer.encoder", _source.GetTensor);
+        _acousticEncoder ??= VibeVoiceTokenizerEncoderWeights.Load(_acoustic, "model.acoustic_tokenizer.encoder", _source.GetTensor, _source.GetMatrix);
 
     public VibeVoiceTtsWeights(GgufModel model)
     {
@@ -59,14 +57,13 @@ public sealed class VibeVoiceTtsWeights : IDisposable
         Language = new VibeVoiceLlmTensorSource(_source, Int(language, "num_hidden_layers"), HiddenSize, heads, Int(language, "num_key_value_heads"), HiddenSize / heads,
             Int(language, "intermediate_size"), Int(language, "vocab_size"), Float(language, "rope_theta"), Float(language, "rms_norm_eps"), ControlTokens);
 
-        DefaultSteps = Int(noise, "ddpm_num_inference_steps");
         NoiseSchedule = Int(noise, "ddpm_num_steps");
-        NoiseModel = VibeVoiceDiffusionHeadWeights.Load(HiddenSize, Int(noise, "latent_size"), Int(noise, "head_layers"), Float(noise, "head_ffn_ratio"), Float(noise, "rms_norm_eps"), _source.GetTensor);
+        NoiseModel = VibeVoiceDiffusionHeadWeights.Load(HiddenSize, Int(noise, "latent_size"), Int(noise, "head_layers"), Float(noise, "head_ffn_ratio"), Float(noise, "rms_norm_eps"), _source.GetTensor, _source.GetMatrix);
 
         _acoustic = Tokenizer(root.GetProperty("acoustic_tokenizer_config"));
         var semantic = Tokenizer(root.GetProperty("semantic_tokenizer_config"));
-        Decoder = VibeVoiceTokenizerDecoderWeights.Load(_acoustic, _acoustic.EncoderNFilters, _acoustic.EncoderRatios, [.. _acoustic.EncoderDepths.Reverse()], "model.acoustic_tokenizer.decoder", _source.GetTensor);
-        SemanticEncoder = VibeVoiceTokenizerEncoderWeights.Load(semantic, "model.semantic_tokenizer.encoder", _source.GetTensor);
+        Decoder = VibeVoiceTokenizerDecoderWeights.Load(_acoustic, _acoustic.EncoderNFilters, _acoustic.EncoderRatios, [.. _acoustic.EncoderDepths.Reverse()], "model.acoustic_tokenizer.decoder", _source.GetTensor, _source.GetMatrix);
+        SemanticEncoder = VibeVoiceTokenizerEncoderWeights.Load(semantic, "model.semantic_tokenizer.encoder", _source.GetTensor, _source.GetMatrix);
         AcousticConnector = VibeVoiceConnectorWeights.Load("model.acoustic_connector", _acoustic.VaeDim, HiddenSize, _source.GetTensor);
         SemanticConnector = VibeVoiceConnectorWeights.Load("model.semantic_connector", semantic.VaeDim, HiddenSize, _source.GetTensor);
         ScalingFactor = _source.GetTensor("model.speech_scaling_factor")[0];
@@ -81,7 +78,6 @@ public sealed class VibeVoiceTtsWeights : IDisposable
             EncoderDepths = [.. of.GetProperty("encoder_depths").GetString()!.Split('-').Select(int.Parse)],
             DisableLastNorm = of.GetProperty("disable_last_norm").GetBoolean(),
             LayerNormEps = Float(of, "layernorm_eps"),
-            FixStd = Float(of, "fix_std"),
         };
     }
 

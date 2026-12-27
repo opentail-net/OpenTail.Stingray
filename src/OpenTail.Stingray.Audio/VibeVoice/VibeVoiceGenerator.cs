@@ -13,14 +13,23 @@ namespace OpenTail.Stingray.Audio.VibeVoice;
 public static class VibeVoiceGenerator
 {
     /// <summary>
-    /// A clip as embeddings, [frame * hidden]. As in the reference, the voice's features are blurred a little, by an amount that is drawn once for each clip.
+    /// Music or a hum under the voice is there from the first moment, or not at all, and it is a matter of luck: the makers call it spontaneous. Of 24 clips (2026-12-27) the clean ones had
+    /// a frame under -61 dB among their first two, and those with a noise under them none under -53 dB. So the first two frames are drawn again until one of them is quieter than this.
     /// </summary>
-    public static float[] ReadVoice(VibeVoiceTtsWeights w, float[] sound, Random rng)
+    private const double QuietStart = 0.0018; // -55 dB
+    private const int StartFrames = 2, MostStarts = 6;
+
+    /// <summary>A clip as embeddings, [frame * hidden].</summary>
+    public static float[] ReadVoice(VibeVoiceTtsWeights w, float[] sound) => ReadVoice(w, VibeVoiceTokenizerEncoder.Encode(w.AcousticEncoder, sound, w.LayerNormEps));
+
+    /// <summary>
+    /// The same from what the acoustic encoder makes of a clip, [latent][frame]. The reference blurs it with noise, by an amount that is drawn once for each clip. That is
+    /// left out: on the 7B, with six voices and two texts, the average is about the same without it (4.3 of 5 for naturalness, 4.2 with), but the worst clip is far better (3.97, 3.11 with) and
+    /// fewer have a noise under the voice (2026-12-27).
+    /// </summary>
+    public static float[] ReadVoice(VibeVoiceTtsWeights w, float[][] latents)
     {
-        float[][] mean = VibeVoiceTokenizerEncoder.Encode(w.AcousticEncoder, sound, w.LayerNormEps);
-        float[][] features = VibeVoiceAcousticLatentSampler.Sample(mean, w.FixStd, rng);
-        foreach (float[] row in features)
-            for (int t = 0; t < row.Length; t++) row[t] = (row[t] + w.BiasFactor) * w.ScalingFactor;
+        float[][] features = [.. latents.Select(row => row.Select(x => (x + w.BiasFactor) * w.ScalingFactor).ToArray())];
         float[][] projected = VibeVoiceConnector.Project(w.AcousticConnector, features);
         int frames = projected[0].Length;
         var rows = new float[frames * w.HiddenSize];
@@ -48,15 +57,18 @@ public static class VibeVoiceGenerator
         positive.ResetCache();
         float[] scores = positive.PrefillEmbeddings(Embed(w, prompt, clips), prompt.Length, 0).ToArray();
         float[] led = positive.LastHidden.ToArray();
+        float[] firstScores = scores, firstLed = led;
+        var start = new List<float[]>(StartFrames); // held back until it is known to be good
+        int starts = 1;
         var embedding = new float[w.HiddenSize];
         int unled = 0; // what the negative pass has read
         float[] free = [];
         void Restart()
         {
-            var start = new float[w.HiddenSize];
-            w.Embed(VibeVoiceTtsWeights.SpeechStart, start);
+            var first = new float[w.HiddenSize];
+            w.Embed(VibeVoiceTtsWeights.SpeechStart, first);
             negative.ResetCache();
-            negative.ForwardEmbedding(start, 0);
+            negative.ForwardEmbedding(first, 0);
             free = negative.LastHidden.ToArray();
             unled = 1;
         }
@@ -75,7 +87,25 @@ public static class VibeVoiceGenerator
                 Spent(1);
                 float[] sound = VibeVoiceTokenizerDecoder.DecodeStreaming(w.Decoder, decoder, [.. drawn.Select(v => new[] { v / w.ScalingFactor - w.BiasFactor })], w.LayerNormEps)[0];
                 Spent(2);
-                yield return sound;
+                if (start.Count < StartFrames)
+                {
+                    start.Add(sound);
+                    if (start.Count == StartFrames && starts < MostStarts && start.TrueForAll(frame => Loudness(frame) > QuietStart))
+                    {
+                        if (profile) Console.WriteLine($"[VibeVoice] start {starts} has a noise under it ({string.Join(", ", start.Select(frame => $"{20 * Math.Log10(Loudness(frame)):F0} dB"))}): drawn again");
+                        starts++;
+                        start.Clear();
+                        positive.TruncateTo(prompt.Length);
+                        (scores, led) = (firstScores, firstLed);
+                        decoder.ResetToZero();
+                        listener.ResetToZero();
+                        Restart();
+                        step = -1;
+                        continue;
+                    }
+                    if (start.Count == StartFrames) foreach (float[] frame in start) yield return frame;
+                }
+                else yield return sound;
                 clock.Restart();
                 float[][] heard = VibeVoiceTokenizerEncoder.EncodeStreaming(w.SemanticEncoder, listener, sound, w.LayerNormEps);
                 float[][] asDrawn = VibeVoiceConnector.Project(w.AcousticConnector, [.. drawn.Select(v => new[] { v })]), asHeard = VibeVoiceConnector.Project(w.SemanticConnector, heard);
@@ -100,9 +130,12 @@ public static class VibeVoiceGenerator
             led = positive.LastHidden.ToArray();
             Spent(5);
         }
+        if (start.Count < StartFrames) foreach (float[] frame in start) yield return frame;
         if (profile)
             Console.WriteLine($"[VibeVoice] {step} steps: prompt {spent[0]:F2}s, noise model {spent[1]:F2}s, sound {spent[2]:F2}s, listening {spent[3]:F2}s, negative pass {spent[4]:F2}s, positive pass {spent[5]:F2}s");
     }
+
+    private static double Loudness(float[] sound) => Math.Sqrt(TensorPrimitives.SumOfSquares(sound) / sound.Length);
 
     private static float[] Embed(VibeVoiceTtsWeights w, ReadOnlySpan<int> prompt, ReadOnlySpan<float> clips)
     {

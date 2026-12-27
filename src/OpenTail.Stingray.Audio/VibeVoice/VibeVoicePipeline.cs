@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Engine;
@@ -7,12 +8,17 @@ namespace OpenTail.Stingray.Audio.VibeVoice;
 
 /// <summary>
 /// VibeVoice (1.5B or 7B) as one <see cref="ITextToSpeechPipeline"/>, from the one packed GGUF file. 24 kHz, English and Chinese. It says a conversation of up to four speakers in one go:
-/// <c>Speaker 1: Hello.</c> on a line, <c>Speaker 2: Hi!</c> on the next. A text without speakers has one. The voices are the model's own choice for each seed, or copy a clip each
-/// (<see cref="AudioGenerationRequest.ReferenceAudioPath"/>, several paths separated by a semicolon, no transcript needed). Limits follow audio.cpp's <c>vibevoice/session.cpp</c>.
+/// <c>Speaker 1: Hello.</c> on a line, <c>Speaker 2: Hi!</c> on the next. A text without speakers has one. The voices are the built-in ones (<see cref="VibeVoiceSpeaker"/>), or copy a clip
+/// each (<see cref="AudioGenerationRequest.ReferenceAudioPath"/>, several paths separated by a semicolon, no transcript needed). Limits follow audio.cpp's <c>vibevoice/session.cpp</c>.
 /// </summary>
 public sealed class VibeVoicePipeline : ITextToSpeechPipeline
 {
     public const int DefaultSeed = 1234, MaxSpeakers = 4;
+    /// <summary>
+    /// Steps of the noise model for each 0.13 s. The makers' demo and transformers take 10; the 20 in the checkpoint's own settings sound no better on the 7B (4.53 against 4.53 and 4.36
+    /// against 4.37 of 5 for naturalness, 2026-12-27) and take twice as long.
+    /// </summary>
+    public const int DefaultSteps = 10;
 
     private const float Guidance = 1.3f;
     /// <summary>A step for every token of the prompt, twice: more is a model that does not end.</summary>
@@ -79,16 +85,22 @@ public sealed class VibeVoicePipeline : ITextToSpeechPipeline
         if (Math.Max(speakers, paths.Length) > MaxSpeakers) throw new ArgumentException($"VibeVoice speaks with up to {MaxSpeakers} voices, not {Math.Max(speakers, paths.Length)}.");
 
         var rng = new Random(request.Seed ?? DefaultSeed);
-        float[][] clips = [.. paths.Take(speakers).Select(path => VibeVoiceGenerator.ReadVoice(_weights, ReadClip(path), rng))];
+        VibeVoiceSpeaker?[] builtIn = VibeVoiceSpeaker.Choose(request.Voice, speakers, paths.Length);
+        float[][] clips = [.. Enumerable.Range(0, speakers)
+            .Select(i => i < paths.Length ? VibeVoiceGenerator.ReadVoice(_weights, ReadClip(paths[i])) : builtIn[i] is { } speaker ? VibeVoiceGenerator.ReadVoice(_weights, speaker.Latents) : [])
+            .TakeWhile(clip => clip.Length > 0)];
         int[] prompt = VibeVoiceTtsPromptBuilder.BuildPrompt(text => _tokenizer.Encode(text), script, [.. clips.Select(clip => clip.Length / _weights.HiddenSize)]);
         if (prompt.Length > _context / 3) // speech takes up to twice as many steps as its text
             throw new ArgumentException($"The text is too long for VibeVoice: {prompt.Length} tokens leave no room for their speech. Send it in parts.");
         int most = Math.Min(StepsPerPromptToken * prompt.Length, _context - prompt.Length);
-        foreach (float[] sound in VibeVoiceGenerator.Speak(_weights, _positive, _negative, prompt, [.. clips.SelectMany(c => c)], request.Steps ?? _weights.DefaultSteps, Guidance, most, rng))
+        float[] last = [];
+        foreach (float[] sound in VibeVoiceGenerator.Speak(_weights, _positive, _negative, prompt, [.. clips.SelectMany(c => c)], request.Steps ?? DefaultSteps, Guidance, most, rng))
         {
             ct.ThrowIfCancellationRequested();
-            yield return sound;
+            if (last.Length > 0) yield return last;
+            last = sound;
         }
+        yield return SpeechLevel.End(last, DefaultSampleRate); // the model often stops on the last sound itself
     }
 
     private static string[] Clips(string? paths) => string.IsNullOrEmpty(paths) ? [] : File.Exists(paths) ? [paths] : paths.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);

@@ -15,7 +15,7 @@ public sealed class VibeVoiceTtsVoiceCloningRealWeightsTests : HeavyTestBase
         using var model = GgufModel.Open(path!);
         using var weights = new VibeVoiceTtsWeights(model);
         var rng = new Random(41);
-        float[] rows = VibeVoiceGenerator.ReadVoice(weights, [.. Enumerable.Range(0, samples).Select(_ => rng.NextSingle() * 0.2f - 0.1f)], rng);
+        float[] rows = VibeVoiceGenerator.ReadVoice(weights, [.. Enumerable.Range(0, samples).Select(_ => rng.NextSingle() * 0.2f - 0.1f)]);
         Assert.Equal(frames * weights.HiddenSize, rows.Length);
         Assert.All(rows, v => Assert.True(float.IsFinite(v)));
         Assert.Contains(rows, v => v != 0f);

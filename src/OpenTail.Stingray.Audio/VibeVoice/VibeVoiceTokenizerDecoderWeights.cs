@@ -27,9 +27,11 @@ public sealed class VibeVoiceTokenizerDecoderWeights
     public required float[][][] HeadWeight { get; init; } // [channels][decoderNFilters][kernel]
     public required float[] HeadBias { get; init; }
 
+    /// <param name="matrix">As for <see cref="VibeVoiceTokenizerEncoderWeights.Load"/>.</param>
     public static VibeVoiceTokenizerDecoderWeights Load(VibeVoiceTokenizerConfig config, int decoderNFilters,
-        int[] decoderRatios, int[] decoderDepths, string prefix, Func<string, float[]> get)
+        int[] decoderRatios, int[] decoderDepths, string prefix, Func<string, float[]> get, Func<string, int, int, Cpu.PackedLinearF32>? matrix = null)
     {
+        matrix ??= (name, outDim, inDim) => new Cpu.PackedLinearF32(get(name), null, outDim, inDim);
         const int kernelSize = 7;
         const int lastKernelSize = 7;
 
@@ -69,9 +71,9 @@ public sealed class VibeVoiceTokenizerDecoderWeights
                     MixerBias = get($"{bp}.mixer.conv.conv.conv.bias"),
                     Gamma = get($"{bp}.gamma"),
                     FfnNormWeight = get($"{bp}.ffn_norm.weight"),
-                    FfnLinear1Weight = get($"{bp}.ffn.linear1.weight"),
+                    FfnLinear1Weight = matrix($"{bp}.ffn.linear1.weight", 4 * channels, channels),
                     FfnLinear1Bias = get($"{bp}.ffn.linear1.bias"),
-                    FfnLinear2Weight = get($"{bp}.ffn.linear2.weight"),
+                    FfnLinear2Weight = matrix($"{bp}.ffn.linear2.weight", channels, 4 * channels),
                     FfnLinear2Bias = get($"{bp}.ffn.linear2.bias"),
                     FfnGamma = get($"{bp}.ffn_gamma"),
                 };

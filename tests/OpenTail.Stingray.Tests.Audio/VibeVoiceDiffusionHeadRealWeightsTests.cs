@@ -21,7 +21,7 @@ public sealed class VibeVoiceDiffusionHeadRealWeightsTests : HeavyTestBase
         if (path == null) return null;
         var model = GgufModel.Open(path);
         var source = new RvcPackedTensorSource(model);
-        var w = VibeVoiceDiffusionHeadWeights.Load(HiddenSize, LatentSize, HeadLayers, HeadFfnRatio, RmsNormEps, source.GetTensor);
+        var w = VibeVoiceDiffusionHeadWeights.Load(HiddenSize, LatentSize, HeadLayers, HeadFfnRatio, RmsNormEps, source.GetTensor, source.GetMatrix);
         return (w, model);
     }
 

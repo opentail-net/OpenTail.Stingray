@@ -36,12 +36,12 @@ public static class VibeVoiceConvNeXtBlock
     }
 
     /// <summary>The pointwise FFN (Linear → GELU(erf) → Linear, weights row-major [out, in]) over all
-    /// frames at once: two batched GEMMs through <see cref="Primitives.DenseKernels.LinearBatchedNoBias"/>
+    /// frames at once: two batched GEMMs through <see cref="Cpu.PackedLinearF32"/>
     /// instead of one mat-vec per frame, which re-streamed both weight matrices for every frame
     /// (2026-09-25 perf pass). Input and output are channels-major.</summary>
     private static float[][] FfnBatched(float[][] normedChannelsMajor, VibeVoiceConvNeXtBlockWeights w, int channels, int frames)
     {
-        int ffnDim = w.FfnLinear1Weight.Length / channels;
+        int ffnDim = w.FfnLinear1Weight.OutDim;
         var x = new float[frames * channels];
         Parallel.For(0, channels, c =>
         {
@@ -50,7 +50,7 @@ public static class VibeVoiceConvNeXtBlock
         });
 
         var h = new float[frames * ffnDim];
-        Primitives.DenseKernels.LinearBatchedNoBias(x, w.FfnLinear1Weight, h, frames, channels, ffnDim);
+        w.FfnLinear1Weight.Forward(x, h, frames);
         Parallel.For(0, frames, t =>
         {
             var row = h.AsSpan(t * ffnDim, ffnDim);
@@ -59,7 +59,7 @@ public static class VibeVoiceConvNeXtBlock
         });
 
         var y = new float[frames * channels];
-        Primitives.DenseKernels.LinearBatchedNoBias(h, w.FfnLinear2Weight, y, frames, ffnDim, channels);
+        w.FfnLinear2Weight.Forward(h, y, frames);
         var output = new float[channels][];
         Parallel.For(0, channels, c =>
         {
@@ -357,9 +357,9 @@ public sealed class VibeVoiceConvNeXtBlockWeights
     public float[]? MixerBias { get; set; }
     public float[] Gamma { get; set; } = [];
     public float[] FfnNormWeight { get; set; } = [];
-    public float[] FfnLinear1Weight { get; set; } = []; // [4*dim, dim]
+    public required Cpu.PackedLinearF32 FfnLinear1Weight { get; init; } // [4*dim, dim]
     public float[]? FfnLinear1Bias { get; set; }
-    public float[] FfnLinear2Weight { get; set; } = []; // [dim, 4*dim]
+    public required Cpu.PackedLinearF32 FfnLinear2Weight { get; init; } // [dim, 4*dim]
     public float[]? FfnLinear2Bias { get; set; }
     public float[] FfnGamma { get; set; } = [];
 }
