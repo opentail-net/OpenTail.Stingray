@@ -85,6 +85,15 @@ public sealed class QwenImage21FastTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData("qwen-image-2.1-turbo.gguf", "adapter.safetensors", true)]
+    [InlineData("qwen-image-2.1.gguf", "chatrlabs-omni-turbo-v0.2-8step-fp32.safetensors", true)]
+    [InlineData("qwen-image-2.1.gguf", "style-adapter.safetensors", false)]
+    public void TurboSchedule_IsSelectedForTurboTransformerOrEightStepAdapter(string model, string adapter, bool expected)
+    {
+        Assert.Equal(expected, QwenImage21Pipeline.UsesTurboSchedule(model, [new(adapter)]));
+    }
+
     [Fact]
     public void SeparateMlpProjections_MatchTheFusedLayout()
     {

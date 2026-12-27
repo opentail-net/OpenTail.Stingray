@@ -56,15 +56,20 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
     /// <summary>The prompt reader and the picture decoder this model needs, found beside it. A null path is missing.</summary>
     public static (string Needed, string? Path)[] Parts(string modelPath) => ModelFiles.ReaderAndDecoder(modelPath, ModelFiles.Reader8B, "qwen_image_2.1_vae_bf16.safetensors");
 
-    /// <summary>Whether a file is Turbo, which only its name tells: the tensors are named and shaped alike.</summary>
-    public static bool IsTurboFile(string path) => Path.GetFileName(path).Contains("turbo", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether to use the fixed Turbo schedule, identified by the transformer or its named eight-step Turbo adapter.</summary>
+    public static bool UsesTurboSchedule(string path, IReadOnlyList<LoraFile>? loras = null) =>
+        Path.GetFileName(path).Contains("turbo", StringComparison.OrdinalIgnoreCase)
+        || loras is not null && loras.Any(lora =>
+            Path.GetFileName(lora.Path).Contains("turbo", StringComparison.OrdinalIgnoreCase)
+            && (Path.GetFileName(lora.Path).Contains("8step", StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(lora.Path).Contains("8-step", StringComparison.OrdinalIgnoreCase)));
 
     private QwenImage21Pipeline(string transformerPath, string encoderPath, string vaePath, IComputeBackend? device, string? eyePath,
         IReadOnlyList<LoraFile>? loras)
     {
         (_transformerPath, _encoderPath, _vaePath, _device, _eyePath) = (transformerPath, encoderPath, vaePath, device, eyePath);
         _loras = loras;
-        IsTurbo = IsTurboFile(transformerPath);
+        IsTurbo = UsesTurboSchedule(transformerPath, loras);
     }
 
     /// <param name="eyePath">The prompt encoder's mmproj file, only read to change given pictures.</param>

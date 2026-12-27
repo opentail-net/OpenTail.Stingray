@@ -17,14 +17,15 @@ public sealed partial class ImageCommand
         string? eye = null;
         if (pictures.Length > 0 && !FindEye(s, encoder, "mmproj-Qwen3VL-8B-Instruct-F16.gguf", out eye)) return 1;
 
-        bool turbo = QwenImage21Pipeline.IsTurboFile(modelPath);
+        IReadOnlyList<OpenTail.Stingray.Diffusion.LoraFile> loras = LorasOf(s);
+        bool turbo = QwenImage21Pipeline.UsesTurboSchedule(modelPath, loras);
         int steps = turbo ? QwenImage21Pipeline.TurboSteps : s.Steps > 0 ? s.Steps : QwenImage21Pipeline.DefaultSteps;
         if (turbo && s.Steps > 0 && s.Steps != steps)
             AnsiConsole.MarkupLine($"[yellow]Note:[/] Turbo has a fixed schedule of {steps} steps; --steps is not used.");
         NoteUnusedGuidance(s, turbo ? null : s.CfgScale);
         PrintHeader(s, $"Qwen-Image 2.1{(turbo ? " Turbo" : "")} (32-layer DiT + Qwen3-VL)", modelPath,
             $"{width}×{height}  steps={steps}  guidance={(turbo || s.CfgScale <= 1 ? "none" : $"{s.CfgScale:0.0#}")}", output, pictures.Length == 0 ? null : string.Join(", ", s.InitImagePaths!));
-        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => QwenImage21Pipeline.Load(modelPath, encoder, vae, gpu, eye, LorasOf(s)),
+        return LoadAndDraw(s, output, deviceIndex, deviceNone, gpu => QwenImage21Pipeline.Load(modelPath, encoder, vae, gpu, eye, loras),
             (pipeline, upscaler, progress, status) => pipeline.Generate(s.Prompt!, width, height, s.Seed, output, progress, upscaler, s.UpscaleBlend, status,
                 steps: steps, guidance: s.CfgScale, negativePrompt: s.NegativePrompt, pictures: pictures.Length == 0 ? null : pictures));
     }
