@@ -64,15 +64,17 @@ public sealed class ClipLEncoder : IDisposable
 
     /// <summary>
     /// Encode a list of token ids (length ≤ 77, padded to 77 with 0).
-    /// Returns (finalHidden [77,768], penultimateHidden [77,768], projectedPooledOutput [768]).
+    /// Returns (finalHidden [77,768], selected conditioning hidden [77,768], projectedPooledOutput [768]).
     /// Both hidden states are real, distinct consumer requirements -- NOT a redundant pair: SD1.5's
     /// plain <c>CLIPTextModel</c> cross-attention conditioning uses the standard FINAL (post-final-
     /// LayerNorm) hidden state, while SD3/3.5's joint context tensor specifically requires the
     /// PENULTIMATE state (see this class's own doc comment). Callers pick whichever their real
     /// reference pipeline uses -- do not assume one is "the" hidden state for every caller.
     /// </summary>
-    public (float[] finalHidden, float[] penultimateHidden, float[] pooled) Encode(int[] tokens)
+    /// <param name="clipSkip">How many final transformer blocks to skip for the selected hidden state. 1 keeps the SDXL penultimate-state behavior.</param>
+    public (float[] finalHidden, float[] penultimateHidden, float[] pooled) Encode(int[] tokens, int clipSkip = 1)
     {
+        int conditioningLayer = OpenTail.Stingray.Diffusion.SDXL.SdxlClipSkip.LayerIndex(Layers, clipSkip);
         int seq = MaxSeqLen;
         // Pad/truncate to MaxSeqLen
         var ids = new int[seq];
@@ -100,7 +102,7 @@ public sealed class ClipLEncoder : IDisposable
         for (int i = 0; i < Layers; i++)
         {
             x = EncoderLayer(x, seq, i);
-            if (i == Layers - 2)
+            if (i == conditioningLayer)
                 penultimateState = (float[])x.Clone();
         }
 

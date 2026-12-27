@@ -41,6 +41,26 @@ public sealed class AudioCommandTests
     }
 
     [Fact]
+    public void AceStepTurboResolvesItsVaeAndQwenEncoderWithoutT5Gemma()
+    {
+        using var folder = new TempAudioFolder();
+        string modelDir = Path.Combine(folder.Path, "acestep-v15");
+        string embedDir = Path.Combine(folder.Path, "embed");
+        Directory.CreateDirectory(modelDir);
+        Directory.CreateDirectory(embedDir);
+        string model = Path.Combine(modelDir, "turbo.safetensors");
+        File.WriteAllText(model, "");
+        File.WriteAllText(Path.Combine(modelDir, "vae.safetensors"), "");
+        File.WriteAllText(Path.Combine(embedDir, "Qwen3-Embedding-0.6B-Q8_0.gguf"), "");
+
+        Assert.Null(new AudioCommand.Settings { Prompt = "warm instrumental", Model = model }.Validate());
+        Assert.Null(new AudioCommand.Settings { Prompt = "warm instrumental", Model = model, Shift = 2f, Steps = 8 }.Validate());
+        Assert.NotNull(new AudioCommand.Settings { Prompt = "warm instrumental", Model = model, Steps = 4 }.Validate());
+        Assert.NotNull(new AudioCommand.Settings { Prompt = "warm instrumental", Model = model, Shift = 4f }.Validate());
+        Assert.NotNull(new AudioCommand.Settings { Prompt = "warm instrumental", Model = model, EncoderDirectory = folder.Path }.Validate());
+    }
+
+    [Fact]
     public void PackedWeightsResolveTheNativeNameAndMatrixShape()
     {
         using var folder = new TempAudioFolder();

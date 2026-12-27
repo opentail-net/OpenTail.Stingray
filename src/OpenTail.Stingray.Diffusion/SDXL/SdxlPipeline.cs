@@ -98,7 +98,8 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         TimestepSpacing timestepSpacing = TimestepSpacing.Linspace,
         Action<string>? log = null,
         SecondPass? secondPass = null,
-        InpaintMask? mask = null)
+        InpaintMask? mask = null,
+        int clipSkip = 1)
     {
         if (width % 8 != 0 || height % 8 != 0)
             throw new ArgumentException($"Width and height must be divisible by 8 (got {width}x{height})");
@@ -132,7 +133,8 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         // encode_prompt`) uses `hidden_states[-2]` (penultimate, pre-final-LayerNorm) for BOTH
         // CLIP-L and CLIP-G -- this call site was taking CLIP-L's FINAL hidden state (the first
         // tuple element), the same asymmetry ClipLEncoder itself had internally, now fixed there.
-        var (condContext, condPooledG) = EncodePrompt(prompt);
+        SdxlClipSkip.Validate(clipSkip, nameof(clipSkip));
+        var (condContext, condPooledG) = EncodePrompt(prompt, clipSkip);
 
         float[]? uncondContext = null;
         float[]? uncondPooledG = null;
@@ -146,7 +148,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             }
             else
             {
-                (uncondContext, uncondPooledG) = EncodePrompt(negativePrompt);
+                (uncondContext, uncondPooledG) = EncodePrompt(negativePrompt, clipSkip);
             }
             LogStage("Text encode (CLIP-L + CLIP-G, cond + uncond)");
         }
@@ -253,14 +255,14 @@ public sealed class SdxlPipeline : IDiffusionPipeline
     }
 
     /// <summary>The whole prompt, 77 tokens at a time: rows of 2048 for every block, and the pooled vector of the first (stable-diffusion.cpp).</summary>
-    private (float[] Context, float[] Pooled) EncodePrompt(string prompt)
+    private (float[] Context, float[] Pooled) EncodePrompt(string prompt, int clipSkip)
     {
         var rows = new List<float[]>();
         float[]? pooled = null;
         foreach (int[] tokens in _clipTokenizer.TokenizeChunks(prompt))
         {
-            var (_, hiddenL, _) = _clipL.Encode(tokens);
-            var (hiddenG, pooledG) = _clipG.Encode(tokens);
+            var (_, hiddenL, _) = _clipL.Encode(tokens, clipSkip);
+            var (hiddenG, pooledG) = _clipG.Encode(tokens, clipSkip);
             pooled ??= pooledG;
             rows.Add(ConcatContext(hiddenL, hiddenG));
         }
@@ -327,7 +329,8 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             outputPath: request.OutputPath,
             progress: request.Progress,
             upscaler: request.Upscaler,
-            upscaleBlend: request.UpscaleBlend);
+            upscaleBlend: request.UpscaleBlend,
+            clipSkip: request.ClipSkip);
     }
 
     public void Dispose()

@@ -101,6 +101,11 @@ public sealed partial class ImageCommand
         [DefaultValue(-1f)]
         public float CfgScale { get; init; }
 
+        [CommandOption("--clip-skip")]
+        [Description("(SDXL) Number of final CLIP blocks to skip (1 = current/default penultimate hidden state, 2 = one block earlier)")]
+        [DefaultValue(1)]
+        public int ClipSkip { get; init; } = 1;
+
         [CommandOption("-s|--seed")]
         [Description("RNG seed (-1 = random, default: -1)")]
         [DefaultValue(-1)]

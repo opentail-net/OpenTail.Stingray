@@ -29,6 +29,8 @@ public sealed record ImageGenerationRequest
     public int Steps { get; init; } = -1;
 
     public float Guidance { get; init; } = 1.0f;
+    /// <summary>SDXL CLIP skip count. 1 selects the penultimate hidden state (the current/default behavior); other pipelines ignore it.</summary>
+    public int ClipSkip { get; init; } = 1;
     public int Seed { get; init; } = -1;
     public required string OutputPath { get; init; }
     public RRDBNet? Upscaler { get; init; }

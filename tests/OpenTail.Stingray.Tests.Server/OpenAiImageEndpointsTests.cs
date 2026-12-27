@@ -15,7 +15,8 @@ public sealed class OpenAiImageEndpointsTests
             "n": 2,
             "size": "1024x1024",
             "response_format": "b64_json",
-            "quality": "hd"
+            "quality": "hd",
+            "clip_skip": 2
         }
         """;
 
@@ -26,6 +27,7 @@ public sealed class OpenAiImageEndpointsTests
         Assert.Equal("1024x1024", req.Size);
         Assert.Equal("b64_json", req.ResponseFormat);
         Assert.Equal("hd", req.Quality);
+        Assert.Equal(2, req.ClipSkip);
     }
 
     [Fact]

@@ -35,6 +35,33 @@ public static class QwenTtsTalkerPromptBuilder
         int TtsBosId, int TtsEosId, int TtsPadId,
         int CodecNothinkId, int CodecThinkId, int CodecThinkBosId, int CodecThinkEosId, int CodecPadId, int CodecBosId, int CodecEosId);
 
+    /// <summary>A named CustomVoice speaker and its codec embedding row.</summary>
+    public sealed record SpeakerEntry(string Name, int CodecId, string Dialect);
+
+    internal sealed record PromptLayout(int[] InstructionIds, int[] RoleIds, int[] HeadIds, int[] CodecLeft, int[] TextIds, int NumRows);
+
+    /// <summary>Builds the token/codec row ordering shared by Base, CustomVoice and VoiceDesign.</summary>
+    internal static PromptLayout CreateLayout(IReadOnlyList<int> utteranceIds, IReadOnlyList<int> instructionIds,
+        IReadOnlyList<int> codecLeft, int? speakerCodecId = null)
+    {
+        int nText = utteranceIds.Count - 3 - 5;
+        if (nText <= 0)
+            throw new InvalidOperationException($"QwenTTS prompt: tokenized prompt too short (N={utteranceIds.Count}) for any utterance text.");
+
+        var codec = codecLeft.ToList();
+        if (speakerCodecId.HasValue)
+        {
+            if (codec.Count == 0)
+                throw new InvalidOperationException("QwenTTS prompt: speaker codec row requires a codec prefix.");
+            codec.Insert(codec.Count - 1, speakerCodecId.Value);
+        }
+
+        int[] instruction = instructionIds.ToArray();
+        int[] role = utteranceIds.Take(3).ToArray();
+        return new PromptLayout(instruction, role, instruction.Concat(role).ToArray(), codec.ToArray(),
+            utteranceIds.Skip(3).Take(nText).ToArray(), instructionIds.Count + 3 + codec.Count + nText + 2);
+    }
+
     /// <summary>Real Talker weights needed for prompt composition, loaded once (the text embedding table alone is ~300M elements -- must not be re-dequantized per call).</summary>
     public sealed class Weights
     {
@@ -125,6 +152,30 @@ public static class QwenTtsTalkerPromptBuilder
         return table;
     }
 
+    /// <summary>Reads the optional CustomVoice speaker table from the talker GGUF.</summary>
+    public static IReadOnlyList<SpeakerEntry> ReadSpeakerTable(GgufModel model) => ReadSpeakerTable(model.Metadata);
+
+    internal static IReadOnlyList<SpeakerEntry> ReadSpeakerTable(IReadOnlyDictionary<string, object> metadata)
+    {
+        if (!metadata.TryGetValue("qwen3-tts.codec.speaker_names", out var namesObj) || namesObj is not object[] names ||
+            !metadata.TryGetValue("qwen3-tts.codec.speaker_ids", out var idsObj) || idsObj is not object[] ids)
+            return [];
+        if (names.Length != ids.Length)
+            throw new InvalidDataException($"QwenTTS speaker metadata length mismatch (names={names.Length}, ids={ids.Length}).");
+
+        object[] dialects = metadata.TryGetValue("qwen3-tts.codec.speaker_dialects", out var dialectsObj) && dialectsObj is object[] values
+            ? values
+            : [];
+        if (dialects.Length != 0 && dialects.Length != names.Length)
+            throw new InvalidDataException($"QwenTTS speaker dialect metadata length mismatch (names={names.Length}, dialects={dialects.Length}).");
+
+        var speakers = new SpeakerEntry[names.Length];
+        for (int i = 0; i < names.Length; i++)
+            speakers[i] = new SpeakerEntry(Convert.ToString(names[i]) ?? string.Empty, Convert.ToInt32(ids[i]),
+                dialects.Length == 0 ? string.Empty : Convert.ToString(dialects[i]) ?? string.Empty);
+        return speakers;
+    }
+
     /// <summary>
     /// Builds the full real prompt embedding matrix [T,1024] for the base case (no speaker, no
     /// voice-design instruct, no ICL reference audio) -- with real language selection: `language`
@@ -133,7 +184,9 @@ public static class QwenTtsTalkerPromptBuilder
     /// with `languageId` resolved from <paramref name="languageTable"/> (see
     /// <see cref="ReadLanguageTable"/>).
     /// </summary>
-    public static (float[] Embedding, int NumRows) BuildBasePrompt(Weights w, GgufTokenizer tokenizer, string utteranceText, string? language = null, IReadOnlyDictionary<string, int>? languageTable = null)
+    public static (float[] Embedding, int NumRows) BuildBasePrompt(Weights w, GgufTokenizer tokenizer, string utteranceText,
+        string? language = null, IReadOnlyDictionary<string, int>? languageTable = null, string? instruction = null,
+        string? speakerName = null, IReadOnlyList<SpeakerEntry>? speakerTable = null)
     {
         string fullText = "<|im_start|>assistant\n" + utteranceText + "<|im_end|>\n<|im_start|>assistant\n";
         var ids = tokenizer.Encode(fullText);
@@ -143,7 +196,7 @@ public static class QwenTtsTalkerPromptBuilder
             throw new InvalidOperationException($"QwenTTS prompt: tokenized prompt too short (N={n}) for any utterance text.");
 
         var specials = w.Specials;
-        int[] codecLeft;
+        List<int> codecLeft;
         if (string.IsNullOrEmpty(language) || string.Equals(language, "auto", StringComparison.OrdinalIgnoreCase))
         {
             codecLeft = [specials.CodecNothinkId, specials.CodecThinkBosId, specials.CodecThinkEosId, specials.CodecPadId];
@@ -155,31 +208,59 @@ public static class QwenTtsTalkerPromptBuilder
             codecLeft = [specials.CodecThinkId, specials.CodecThinkBosId, languageId, specials.CodecThinkEosId, specials.CodecPadId];
         }
 
-        int tCtx = 3 + codecLeft.Length + nText + 1 + 1;
+        int? speakerId = null;
+        if (!string.IsNullOrWhiteSpace(speakerName))
+        {
+            SpeakerEntry? speaker = speakerTable?.FirstOrDefault(entry => string.Equals(entry.Name, speakerName, StringComparison.OrdinalIgnoreCase));
+            if (speaker is null)
+                throw new ArgumentException($"QwenTTS speaker '{speakerName}' is not present in this model's CustomVoice speaker table.", nameof(speakerName));
+            speakerId = speaker.CodecId;
+
+            // The reference applies a preset dialect only when language was auto or Chinese.
+            if (!string.IsNullOrEmpty(speaker.Dialect) &&
+                (string.IsNullOrEmpty(language) || string.Equals(language, "auto", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(language, "chinese", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (languageTable is null || !languageTable.TryGetValue(speaker.Dialect, out int dialectId))
+                    throw new InvalidDataException($"QwenTTS speaker dialect '{speaker.Dialect}' is absent from the model language table.");
+                codecLeft = [specials.CodecThinkId, specials.CodecThinkBosId, dialectId, specials.CodecThinkEosId, specials.CodecPadId];
+            }
+        }
+
+        List<int> instructionIds = [];
+        if (!string.IsNullOrWhiteSpace(instruction))
+        {
+            string wrappedInstruction = "<|im_start|>user\n" + instruction + "<|im_end|>\n";
+            instructionIds.AddRange(tokenizer.Encode(wrappedInstruction));
+        }
+
+        PromptLayout layout = CreateLayout(ids, instructionIds, codecLeft, speakerId);
+        codecLeft = layout.CodecLeft.ToList();
+        int tCtx = layout.NumRows;
         var embed = new float[tCtx * TalkerHiddenDim];
         int row = 0;
 
-        // Role: text_proj(ids[0:3]), no codec contribution.
-        var roleEmb = ProjectTextIds(w, [ids[0], ids[1], ids[2]]);
-        Array.Copy(roleEmb, 0, embed, 0, roleEmb.Length);
-        row += 3;
+        // VoiceDesign/CustomVoice instruction text is projected as standalone rows before role.
+        // Both are a single text-only head, in the same order as the reference builder.
+        var headEmb = ProjectTextIds(w, layout.HeadIds);
+        Array.Copy(headEmb, 0, embed, 0, headEmb.Length);
+        row += layout.HeadIds.Length;
 
         // Codec prefix: tts_pad x(n-1) + tts_bos, summed with codec_embd(codecLeft[i]).
-        for (int i = 0; i < codecLeft.Length; i++)
+        for (int i = 0; i < codecLeft.Count; i++)
         {
             int rowOff = (row + i) * TalkerHiddenDim;
-            int specialId = i == codecLeft.Length - 1 ? specials.TtsBosId : specials.TtsPadId;
+            int specialId = i == codecLeft.Count - 1 ? specials.TtsBosId : specials.TtsPadId;
             var textSpecial = ProjectTextIds(w, [specialId]);
             Array.Copy(textSpecial, 0, embed, rowOff, TalkerHiddenDim);
 
             var codecVec = CodecEmbedRow(w, codecLeft[i]);
             for (int d = 0; d < TalkerHiddenDim; d++) embed[rowOff + d] += codecVec[d];
         }
-        row += codecLeft.Length;
+        row += codecLeft.Count;
 
         // Trailing utterance text + codec_pad.
-        var textIds = new List<int>(nText);
-        for (int i = 0; i < nText; i++) textIds.Add(ids[3 + i]);
+        var textIds = layout.TextIds;
         var textEmb = ProjectTextIds(w, textIds);
         var codecPadVec = CodecEmbedRow(w, specials.CodecPadId);
         for (int i = 0; i < nText; i++)

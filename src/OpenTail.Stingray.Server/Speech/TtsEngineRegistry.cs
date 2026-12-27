@@ -95,8 +95,8 @@ public static class TtsEngineCatalog
         "vibevoice" => new(true, false, true, true, false,
             "English and Chinese. Says a conversation of up to four speakers in one go: 'Speaker 1: Hello.' on a line, 'Speaker 2: Hi!' on the next. 'voice' names the built-in voice of the " +
             "first speaker, or is 'random' for voices that the model makes up; or the first speaker copies the voice of a reference clip; the transcript is not needed."),
-        "qwentts" => new(false, false, true, false, false,
-            "Seed only. Named speakers and voice design are not wired in this port."),
+        "qwentts" => new(true, false, true, false, true,
+            "Speaker presets are read from CustomVoice checkpoints; VoiceDesign checkpoints accept free-text instructions. Base checkpoints accept neither option."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
     };
 }

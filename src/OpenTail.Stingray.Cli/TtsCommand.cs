@@ -263,10 +263,15 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             var req = new AudioGenerationRequest
             {
                 Text = s.Text,
-                Voice = s.Voice ?? "af_heart",
+                // Qwen3-TTS uses named CustomVoice presets only when explicitly supplied. Its
+                // model-provided speaker table is unrelated to the generic af_heart default.
+                Voice = engine == "qwentts" && pipeline is QwenTtsPipeline { ModelType: "voice_design" }
+                    ? string.Empty
+                    : engine == "qwentts" ? s.Voice ?? string.Empty : s.Voice ?? "af_heart",
                 // The voice of these three is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
                 // Only when -v is given: no default, so Parler is not captioned "af_heart" by accident.
-                Instructions = engine is "parler" or "omnivoice" or "voxcpm2" ? s.Voice : null,
+                Instructions = engine is "parler" or "omnivoice" or "voxcpm2" ||
+                    engine == "qwentts" && pipeline is QwenTtsPipeline { ModelType: "voice_design" } ? s.Voice : null,
                 Speed = s.Speed,
                 OutputPath = s.OutputPath,
                 ReferenceAudioPath = s.ReferenceAudioPath,
