@@ -94,11 +94,17 @@ public sealed class WanPipeline : IDiffusionPipeline
             throw new ArgumentException($"Wan high/low transformer shapes must match. Low is {lowNoise.NumLayers}×{lowNoise.Dim}d/{lowNoise.InputChannels}→{lowNoise.Channels} channels; high is {highNoise.NumLayers}×{highNoise.Dim}d/{highNoise.InputChannels}→{highNoise.Channels} channels.", nameof(highNoise));
     }
 
-    public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null, string? highNoiseModelPath = null)
+    public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null, string? highNoiseModelPath = null,
+        LoraFile? lowNoiseLora = null, LoraFile? highNoiseLora = null)
     {
-        static IWeightLoader Open(string path) => path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
+        static IWeightLoader Open(string path, LoraFile? lora = null) => lora is not null
+            ? WanLoraWeights.Open(path, lora)
+            : path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
 
-        var weights = Open(modelPath);
+        if (highNoiseLora is not null && string.IsNullOrWhiteSpace(highNoiseModelPath))
+            throw new ArgumentException("A high-noise Wan LoRA requires its matching --high-noise-model checkpoint.", nameof(highNoiseLora));
+
+        var weights = Open(modelPath, lowNoiseLora);
         IWeightLoader? converter = null;
         WanModel? transformer = null, highTransformer = null;
         try
@@ -106,7 +112,7 @@ public sealed class WanPipeline : IDiffusionPipeline
             converter = !string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath) ? Open(vaePath) : weights;
             transformer = new WanModel(weights, prefix: "", backend: backend);
             if (!string.IsNullOrWhiteSpace(highNoiseModelPath))
-                highTransformer = new WanModel(Open(highNoiseModelPath), prefix: "", backend: backend);
+                highTransformer = new WanModel(Open(highNoiseModelPath, highNoiseLora), prefix: "", backend: backend);
             var pipeline = new WanPipeline(weights, converter, transformer, new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath), highTransformer);
             return pipeline;
         }

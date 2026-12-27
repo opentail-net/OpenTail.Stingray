@@ -24,6 +24,14 @@ public sealed partial class ImageCommand
         [Description("(Wan 2.2 A14B) High-noise transformer checkpoint. Use --model for the low-noise checkpoint and pass both from the same release")]
         public string? WanHighNoiseModelPath { get; init; }
 
+        [CommandOption("--wan-low-noise-lora")]
+        [Description("(Wan 2.2 A14B) LoRA for the low-noise transformer, optionally followed by :strength")]
+        public string? WanLowNoiseLoraPath { get; init; }
+
+        [CommandOption("--wan-high-noise-lora")]
+        [Description("(Wan 2.2 A14B) LoRA for the high-noise transformer, optionally followed by :strength")]
+        public string? WanHighNoiseLoraPath { get; init; }
+
         // ── Z-Image options ───────────────────────────────────────────────
 
         [CommandOption("--qwen-encoder")]

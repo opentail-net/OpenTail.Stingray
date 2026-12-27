@@ -419,8 +419,16 @@ public sealed class InitImageTests : IDisposable
     [Fact]
     public void WanHighNoiseModel_SettingsRetainTheConfiguredPath()
     {
-        var settings = new ImageCommand.Settings { WanHighNoiseModelPath = @"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf" };
+        var settings = new ImageCommand.Settings
+        {
+            WanHighNoiseModelPath = @"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf",
+            WanHighNoiseLoraPath = @"F:\_models\video\wan2.2-a14b\NSFW-22-H-e8.safetensors:0.8",
+            WanLowNoiseLoraPath = @"F:\_models\video\wan2.2-a14b\NSFW-22-L-e8.safetensors",
+        };
 
         Assert.Equal(@"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf", settings.WanHighNoiseModelPath);
+        Assert.Equal(@"F:\_models\video\wan2.2-a14b\NSFW-22-H-e8.safetensors:0.8", settings.WanHighNoiseLoraPath);
+        Assert.Equal(@"F:\_models\video\wan2.2-a14b\NSFW-22-L-e8.safetensors", settings.WanLowNoiseLoraPath);
+        Assert.Equal(0.8f, LoraFile.Parse(settings.WanHighNoiseLoraPath!).Strength);
     }
 }

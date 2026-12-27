@@ -92,7 +92,9 @@ public sealed partial class ImageCommand
             var sw = Stopwatch.StartNew();
             string? modelDir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
             using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu,
-                highNoiseModelPath: s.WanHighNoiseModelPath);
+                highNoiseModelPath: s.WanHighNoiseModelPath,
+                lowNoiseLora: string.IsNullOrWhiteSpace(s.WanLowNoiseLoraPath) ? null : LoraFile.Parse(s.WanLowNoiseLoraPath),
+                highNoiseLora: string.IsNullOrWhiteSpace(s.WanHighNoiseLoraPath) ? null : LoraFile.Parse(s.WanHighNoiseLoraPath));
             pipeline.Log = line => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(line)}[/]");
             var defaults = pipeline.Defaults;
             int steps = s.Steps > 0 ? s.Steps : defaults.Steps;

@@ -38,3 +38,50 @@ public sealed class WanA14BImageEncoderRealWeightsTests : HeavyTestBase
         Assert.Contains(latent, value => MathF.Abs(value) > 1e-6f);
     }
 }
+
+public sealed class WanA14BLoRAWeightsTests : HeavyTestBase
+{
+    private const string Root = @"F:\_models\video\wan2.2-a14b";
+
+    [Theory]
+    [InlineData(@"LowNoise\Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", "NSFW-22-L-e8.safetensors")]
+    [InlineData(@"HighNoise\Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf", "NSFW-22-H-e8.safetensors")]
+    public void WanLora_MapsAllFourHundredMatricesToItsMatchingExpert(string checkpoint, string adapter)
+    {
+        using var weights = WanLoraWeights.Open(Path.Combine(Root, checkpoint), new LoraFile(Path.Combine(Root, adapter)));
+        Assert.Equal(400, ((WanLoraWeights)weights).AdaptedWeightCount);
+        Assert.False(weights.TryGetRaw("blocks.0.self_attn.q.weight", out _, out _, out _, out _, out _));
+        Assert.True(weights.TryGetRaw("blocks.0.modulation", out _, out _, out _, out _, out _));
+    }
+
+    [Fact]
+    public void WanLora_ReadAddsItsLowRankDeltaToTheMatchingQuantizedWeight()
+    {
+        string checkpoint = Path.Combine(Root, @"LowNoise\Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf");
+        string adapter = Path.Combine(Root, "NSFW-22-L-e8.safetensors");
+        const string target = "blocks.0.self_attn.q.weight";
+        using var originalWeights = GgufWeightLoader.Open(checkpoint);
+        using var loraWeights = WanLoraWeights.Open(checkpoint, new LoraFile(adapter));
+
+        float[] original = originalWeights.ReadF32(target);
+        float[] adapted = loraWeights.ReadF32(target);
+
+        Assert.Equal(original.Length, adapted.Length);
+        Assert.All(adapted, value => Assert.True(float.IsFinite(value), "LoRA-applied Wan weight contains NaN or infinity"));
+        Assert.Contains(Enumerable.Range(0, adapted.Length), i => original[i] != adapted[i]);
+    }
+
+    [Fact]
+    public void WanA14B_LoadsThePairedExpertsWithTheirSeparateLoras()
+    {
+        string low = Path.Combine(Root, @"LowNoise\Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf");
+        string high = Path.Combine(Root, @"HighNoise\Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf");
+        string vae = @"F:\_models\diffusion\wan2.1\Wan2.1_VAE.safetensors";
+        using var pipeline = WanPipeline.Load(low, vae, highNoiseModelPath: high,
+            lowNoiseLora: new LoraFile(Path.Combine(Root, "NSFW-22-L-e8.safetensors")),
+            highNoiseLora: new LoraFile(Path.Combine(Root, "NSFW-22-H-e8.safetensors")));
+
+        Assert.True(pipeline.HasHighNoiseTransformer);
+        Assert.Equal((40, 3.5f, 5f), pipeline.Defaults);
+    }
+}
