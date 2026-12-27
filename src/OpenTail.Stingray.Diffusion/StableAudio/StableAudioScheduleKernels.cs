@@ -25,6 +25,22 @@ namespace OpenTail.Stingray.Diffusion.StableAudio;
 /// </summary>
 public static class StableAudioScheduleKernels
 {
+    /// <summary>Advance a rectified-flow latent with the post-trained ping-pong sampler.
+    /// The caller supplies fresh standard-normal noise for each step.</summary>
+    public static void ApplyPingPong(Span<float> latent, ReadOnlySpan<float> velocity,
+        ReadOnlySpan<float> noise, float sigma, float nextSigma)
+    {
+        if (velocity.Length != latent.Length || noise.Length != latent.Length)
+            throw new ArgumentException("Latent, velocity and noise lengths must match.");
+        if (!float.IsFinite(sigma) || !float.IsFinite(nextSigma) || sigma < 0f || sigma > 1f || nextSigma < 0f || nextSigma > sigma)
+            throw new ArgumentOutOfRangeException(nameof(nextSigma));
+        for (int i = 0; i < latent.Length; i++)
+        {
+            float denoised = latent[i] - sigma * velocity[i];
+            latent[i] = (1f - nextSigma) * denoised + nextSigma * noise[i];
+        }
+    }
+
     private const float DurationPaddingSeconds = 6.0f; // real `duration_padding_sec` default
     private const int MinLatentLength = 256;  // real `distribution_shift_options.min_length`
     private const int MaxLatentLength = 4096; // real `distribution_shift_options.max_length`

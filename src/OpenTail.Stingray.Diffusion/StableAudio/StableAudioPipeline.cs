@@ -19,6 +19,7 @@ public sealed record StableAudioRequest
     public float DurationSeconds { get; init; } = 10.0f;
     public int Steps { get; init; } = 25;
     public int Seed { get; init; } = -1;
+    public StableAudioSampler Sampler { get; init; } = StableAudioSampler.Euler;
 
     /// <summary>Real classifier-free guidance scale (`cfg_scale` in the reference). Default 6.0
     /// matches the real Gradio demo interface's own default (the `DiffusionTransformer` class-level
@@ -34,6 +35,12 @@ public sealed record StableAudioRequest
 
     public required string OutputPath { get; init; }
     public Action<int, int>? Progress { get; init; }
+}
+
+public enum StableAudioSampler
+{
+    Euler,
+    PingPong,
 }
 
 /// <summary>
@@ -113,7 +120,7 @@ public sealed class StableAudioPipeline : IDisposable
         float[] pcm = GenerateFromLatent(
             latent, seqLen, promptTokenIds, duration,
             Math.Max(1, request.Steps), request.CfgScale, request.Progress, effectiveSeqLen,
-            request.GuidanceSchedule, request.Rescale);
+            request.GuidanceSchedule, request.Rescale, request.Sampler, rng);
 
         // Real `generate_diffusion_cond` trims the padded-headroom decode back to the requested
         // duration's real sample count before returning/writing.
@@ -145,8 +152,15 @@ public sealed class StableAudioPipeline : IDisposable
     internal float[] GenerateFromLatent(
         float[] initialLatent, int seqLen, int[] promptTokenIds, float durationSeconds,
         int steps, float cfgScale, Action<int, int>? progress = null, int? effectiveSeqLen = null,
-        string guidanceSchedule = "flat", float rescale = 0.0f)
+        string guidanceSchedule = "flat", float rescale = 0.0f,
+        StableAudioSampler sampler = StableAudioSampler.Euler, Random? stepNoiseRng = null)
     {
+        if (sampler is not (StableAudioSampler.Euler or StableAudioSampler.PingPong))
+            throw new ArgumentOutOfRangeException(nameof(sampler));
+        if (sampler == StableAudioSampler.PingPong && _backend is IVisionOpsBackend && _backend is IImageOpsBackend)
+            throw new NotSupportedException("Stable Audio ping-pong currently requires the CPU backend.");
+        if (sampler == StableAudioSampler.PingPong && stepNoiseRng is null)
+            throw new ArgumentNullException(nameof(stepNoiseRng));
         var (condTokens, secondsTotalRaw) = BuildConditioning(promptTokenIds, durationSeconds);
         int nCond = condTokens.Length / CondTokenDim;
         var nullCondTokens = new float[condTokens.Length]; // real `null_embed = torch.zeros_like(...)`
@@ -292,9 +306,15 @@ public sealed class StableAudioPipeline : IDisposable
             var v = PredictVelocity(latent, seqLen, condTokens, nullCondTokens, nCond, secondsTotalRaw, t, stepCfg, validTokens, rescale);
             if (step == 0) StableAudioDebugHooks.Dump("out0", v);
 
-            for (int i = 0; i < latent.Length; i++)
+            if (sampler == StableAudioSampler.PingPong)
             {
-                latent[i] += dt * v[i];
+                var noise = SampleGaussian(latent.Length, stepNoiseRng!);
+                StableAudioScheduleKernels.ApplyPingPong(latent, v, noise, t, nextT);
+            }
+            else
+            {
+                for (int i = 0; i < latent.Length; i++)
+                    latent[i] += dt * v[i];
             }
 
             progress?.Invoke(step + 1, steps);

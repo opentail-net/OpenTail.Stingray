@@ -30,6 +30,10 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
         [Description("Stable Audio classifier-free guidance scale. Default 6; use 1 to disable guidance")]
         public float? CfgScale { get; init; }
 
+        [CommandOption("--sampler <NAME>")]
+        [Description("Stable Audio sampler: euler (default) or pingpong (CPU only)")]
+        public string? Sampler { get; init; }
+
         [CommandOption("--lyrics <TEXT>")]
         [Description("The words of a song, with [verse] and [chorus] on lines of their own (YuE2, ACE-Music). The prompt gives the style")]
         public string? Lyrics { get; init; }
@@ -70,8 +74,10 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
             if (CfgScale is { } cfgScale && (!float.IsFinite(cfgScale) || cfgScale < 1f || cfgScale > 20f))
                 return "--cfg-scale must be a finite value from 1 to 20.";
             if (Backend is not ("auto" or "cpu" or "vulkan")) return "--backend must be auto, cpu or vulkan.";
+            if (Sampler is not (null or "euler" or "pingpong")) return "--sampler must be euler or pingpong.";
+            if (Sampler == "pingpong" && Backend != "cpu") return "--sampler pingpong requires --backend cpu.";
             if (SongPipelines.IsSongModel(Model))
-                return CfgScale is not null ? "--cfg-scale is only for Stable Audio 3." : ValidateSong();
+                return CfgScale is not null || Sampler is not null ? "--cfg-scale and --sampler are only for Stable Audio 3." : ValidateSong();
             if (Lyrics is not null || LyricsFile is not null || Score is not null || ScoreFile is not null)
                 return "--lyrics and --score are for a song model (YuE2, ACE-Music).";
             if (string.IsNullOrWhiteSpace(EncoderDirectory) ||
@@ -105,6 +111,7 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
                 DurationSeconds = settings.Duration ?? 5,
                 Steps = settings.Steps ?? 25,
                 CfgScale = settings.CfgScale ?? 6.0f,
+                Sampler = settings.Sampler == "pingpong" ? StableAudioSampler.PingPong : StableAudioSampler.Euler,
                 Seed = settings.Seed,
                 OutputPath = settings.Output,
                 Progress = (step, total) =>
