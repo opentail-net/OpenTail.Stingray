@@ -319,11 +319,17 @@ public sealed record StaticPlanReport(
     internal static StaticPlanReport Create(string path, GgufModel model, EffectiveConfigurationSnapshot config,
         StaticPlanRuntimeFacts runtimeFacts, bool includePlacement)
     {
-        string arch = model.Metadata.TryGetValue("general.architecture", out var a) ? Convert.ToString(a) ?? "unknown" : "llama";
+        bool hasDeclaredArchitecture = model.Metadata.TryGetValue("general.architecture", out var architectureValue);
+        string arch = hasDeclaredArchitecture ? Convert.ToString(architectureValue) ?? "unknown" : "unknown";
         ModelHyperparams hp = ArchitectureModelResolver.ResolveHyperparams(model);
         StaticPlanDecision compatibility;
-        try { ModelCompatibility.ValidateForTextGeneration(model); compatibility = new("gguf_compatibility", true, "Architecture and tensor storage types are supported."); }
-        catch (NotSupportedException ex) { compatibility = new("gguf_compatibility", false, ex.Message); }
+        if (!hasDeclaredArchitecture)
+            compatibility = new("gguf_compatibility", false, "GGUF metadata is missing general.architecture; architecture cannot be assumed.");
+        else
+        {
+            try { ModelCompatibility.ValidateForTextGeneration(model); compatibility = new("gguf_compatibility", true, "Architecture and tensor storage types are supported."); }
+            catch (NotSupportedException ex) { compatibility = new("gguf_compatibility", false, ex.Message); }
+        }
 
         var backends = runtimeFacts.Backends;
         bool cuda = backends.Any(x => x.Name == "cuda" && x.Status == "available");

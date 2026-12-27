@@ -106,6 +106,30 @@ public sealed class StaticPlanGoldenDecisionTests : IDisposable
         Assert.DoesNotContain(report.EffectiveConfiguration.Diagnostics, d => d.Field == "gpu_layers" && d.Kind == "ignored");
     }
 
+    [Fact]
+    public void MissingArchitectureMetadata_IsNotAssumedToBeLlama()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"opentail-plan-no-arch-{Guid.NewGuid():N}.gguf");
+        _files.Add(path);
+        using (var stream = File.Create(path))
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: false))
+        {
+            writer.Write(0x46554747u);
+            writer.Write(3u);
+            writer.Write(0UL); // tensors
+            writer.Write(0UL); // metadata
+        }
+
+        var config = StaticPlanConfiguration.Resolve(new StaticPlanCommand.Settings(), new StaticPlanProfile(), _ => null);
+        using var model = GgufModel.Open(path);
+        StaticPlanReport report = StaticPlanReport.Create(path, model, config,
+            StaticPlanRuntimeFacts.Detect(noGpuProbe: true), includePlacement: false);
+
+        Assert.Equal("unknown", report.Model.Architecture);
+        Assert.False(report.Compatibility.Selected);
+        Assert.Contains("missing general.architecture", report.Compatibility.Why, StringComparison.Ordinal);
+    }
+
     public void Dispose()
     {
         foreach (string path in _files)
