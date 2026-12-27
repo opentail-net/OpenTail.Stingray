@@ -20,6 +20,7 @@ using OpenTail.Stingray.Audio.MossTts;
 using OpenTail.Stingray.Audio.HiggsAudio;
 using OpenTail.Stingray.Audio.VibeVoice;
 using OpenTail.Stingray.Audio.Xtts;
+using OpenTail.Stingray.Audio.Phonon;
 
 namespace OpenTail.Stingray.Cli;
 
@@ -32,11 +33,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice.")]
+        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random.")]
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random.")]
         public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
@@ -107,6 +108,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
     private static readonly ModelSearch KokoroSearch = new("Kokoro", "a Kokoro .gguf checkpoint", "models/kokoro-82m-q8_0.gguf",
         ["models/kokoro-82m-q8_0.gguf", "models/kokoro-82m.gguf",
          Path.Combine(OpenTail.Stingray.Core.Catalog.ModelHome.DefaultRoot(), "kokoro-82m-q8_0.gguf")]);
+    private static readonly ModelSearch PhononSearch = new("Phonon 31M", "a Phonon model.q8.gguf checkpoint", "models/model.q8.gguf",
+        ["models/model.q8.gguf", Path.Combine(OpenTail.Stingray.Core.Catalog.ModelHome.DefaultRoot(), "model.q8.gguf")]);
     private static readonly ModelSearch ChatterboxSearch = new("Chatterbox", "a Chatterbox T3 .gguf checkpoint", "models/chatterbox-turbo-t3-q4_k.gguf",
         ["models/chatterbox-turbo-t3-q4_k.gguf", "models/chatterbox-turbo-t3.gguf", "models/chatterbox_t3.gguf"]);
     private static readonly ModelSearch CosyVoiceSearch = new("CosyVoice3", "a CosyVoice .gguf checkpoint", "models/cosyvoice3/CosyVoice3-2512_F16.gguf",
@@ -178,6 +181,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             pipeline = engine switch
             {
                 "kokoro" => LoadKokoro(s),
+                "phonon" => PhononPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(PhononSearch), s.Voice ?? "default"),
                 // Accept the voice's .onnx (what people naturally pass) as well as its .onnx.json
                 // config, which piper-voices always ships beside it.
                 "piper" => s.ModelPath is not null
@@ -242,7 +246,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         using (pipeline)
         {
             Console.WriteLine($"{pipeline.Architecture} Native Text-to-Speech");
-            Console.WriteLine($"Voice:    {s.Voice ?? "af_heart"}");
+            Console.WriteLine($"Voice:    {s.Voice ?? (engine == "phonon" ? "default" : "af_heart")}");
             Console.WriteLine($"Speed:    {s.Speed:F2}x");
             if (s.Seed is not null)
             {
