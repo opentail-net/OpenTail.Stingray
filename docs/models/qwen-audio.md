@@ -45,6 +45,20 @@ The Qwen Audio family delivers studio-quality speech generation, neural voice cl
 
 ## 3. Usage & Code Examples
 
+### Qwen3-TTS variants
+
+The Qwen TTS prompt path reads `qwen3-tts.model_type` and the optional CustomVoice speaker arrays from the talker GGUF. It supports the Base prompt, named CustomVoice speakers with optional style instructions, and VoiceDesign instructions. VoiceDesign uses the CLI `-v` value as its style description. For CustomVoice, `-v` selects a speaker from the model's embedded speaker table. Base takes neither option. The 1.7B checkpoints use the same variant-specific prompt path, while the loaded GGUF continues to provide the model dimensions.
+
+```bash
+# CustomVoice preset, with the speaker name from that checkpoint's metadata
+stingray tts -e qwentts -m models/qwen3-tts-1.7b-custom-voice.gguf -v Vivian -t "Hello there."
+
+# VoiceDesign style description
+stingray tts -e qwentts -m models/qwen3-tts-1.7b-voice-design.gguf -v "A calm, warm, mid-range narrator." -t "Hello there."
+```
+
+These options implement the Base / CustomVoice / VoiceDesign prompt-prefix rules from the local reference checkout `qwentts-ref` at revision `f7e9ad5`. Reference-audio cloning and ICL prompting remain outside this variant-support slice. Numeric parity and end-to-end checkpoint verification are still required before claiming verified quality.
+
 ### C# Voice Cloning with Qwen3-TTS
 
 ```csharp
