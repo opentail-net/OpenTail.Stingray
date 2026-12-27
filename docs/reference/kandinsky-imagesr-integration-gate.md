@@ -41,6 +41,7 @@ After parity closes, use the same three approved source images for SeedVR2, Kand
 - Checkpoint candidate: **selected** — Flash Q8_0, 2.2 GB transformer, MIT.
 - PC memory fit: **plausible by checkpoint size**; full working-set and latency are unmeasured.
 - CPU/Vulkan Stingray support: **not implemented**.
+- First native milestone: **implemented locally, awaiting root-run verification** — internal C# window/index/mask helper for exact 31×31 shifted neighborhoods and bounded 16×16 query tiles, with synthetic shape, coverage, ordering, and edge tests. This is attention geometry only and does not constitute a runnable model route.
 - Official runtime dependency: **not accepted as a product workaround**. The target is native Stingray support.
 - License: upstream model card states MIT for ImageSR and Apache-2.0 for the bundled FLUX VAE. Preserve notices and verify exact files before a paid offering.
-- Next code milestone: tensor inventory and config parser, then synthetic shape/layout and 2D-window parity tests before any inference run.
+- Next code milestone after this helper: tensor inventory and config parser, then per-layer synthetic layout and 2D-window parity tests before any inference run.
