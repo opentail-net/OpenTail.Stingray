@@ -40,8 +40,10 @@ public sealed class OpenClipGEncoder : IDisposable
         _isOpenClipFormat = st.Contains($"{prefix}token_embedding.weight") || st.Contains($"{prefix}transformer.resblocks.0.ln_1.weight");
     }
 
-    public (float[] penultimateHidden, float[] pooled) Encode(int[] tokens)
+    /// <param name="clipSkip">How many final transformer blocks to skip for the selected hidden state. 1 keeps the SDXL penultimate-state behavior.</param>
+    public (float[] penultimateHidden, float[] pooled) Encode(int[] tokens, int clipSkip = 1)
     {
+        int conditioningLayer = OpenTail.Stingray.Diffusion.SDXL.SdxlClipSkip.LayerIndex(Layers, clipSkip);
         int seq = MaxSeqLen;
         var ids = new int[seq];
         int copy = Math.Min(tokens.Length, seq);
@@ -88,7 +90,7 @@ public sealed class OpenClipGEncoder : IDisposable
         for (int i = 0; i < Layers; i++)
         {
             x = _isOpenClipFormat ? OpenClipLayer(x, seq, i) : HuggingFaceLayer(x, seq, i);
-            if (i == Layers - 2) // Layer 30 (penultimate)
+            if (i == conditioningLayer)
             {
                 penultimateState = (float[])x.Clone();
             }

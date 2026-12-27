@@ -58,6 +58,10 @@ public static class OpenAiImageEndpoints
         [JsonPropertyName("guidance_scale")]
         public float? GuidanceScale { get; set; }
 
+        /// <summary>SDXL only. Number of final CLIP blocks to skip; 1 preserves current/default conditioning.</summary>
+        [JsonPropertyName("clip_skip")]
+        public int? ClipSkip { get; set; }
+
         /// <summary>Draw the picture again, lightly, this many times larger on each side (<see cref="Diffusion.SecondPass"/>). 1 is one pass; without it SDXL-Turbo and the Lightning models draw a picture of about 1024 x 1024 in two, and every other picture is drawn once.</summary>
         [JsonPropertyName("second_pass")]
         public float? SecondPass { get; set; }
@@ -128,6 +132,11 @@ public static class OpenAiImageEndpoints
                 await WriteErrorAsync(ctx, 400, "'n' must be between 1 and 4.");
                 return;
             }
+            if (generator.UsesSdxl && req.ClipSkip is { } clipSkip && clipSkip is < 1 or > 11)
+            {
+                await WriteErrorAsync(ctx, 400, "'clip_skip' must be from 1 to 11 for SDXL.");
+                return;
+            }
             if (req.ResponseFormat is { } fmt && fmt != "b64_json")
             {
                 await WriteErrorAsync(ctx, 400, "Only response_format 'b64_json' is supported (the server does not host image URLs).");
@@ -153,7 +162,7 @@ public static class OpenAiImageEndpoints
             try
             {
                 images = await generator.GenerateAsync(req.Prompt!, req.NegativePrompt, width, height, req.N,
-                    req.Seed ?? -1, req.Steps ?? -1, req.GuidanceScale ?? -1f, ctx.RequestAborted, secondPass);
+                    req.Seed ?? -1, req.Steps ?? -1, req.GuidanceScale ?? -1f, ctx.RequestAborted, secondPass, req.ClipSkip ?? 1);
             }
             catch (NotSupportedException ex)
             {

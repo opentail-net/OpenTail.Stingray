@@ -105,6 +105,9 @@ public sealed class ServerImageGenerator : IDisposable
     /// <summary>True when an image model is configured.</summary>
     public bool Configured => _modelPath is not null;
 
+    /// <summary>Whether the selected image pipeline supports the SDXL-only clip skip request option.</summary>
+    internal bool UsesSdxl => FamilyOf(_modelPath) == Family.Sdxl;
+
     /// <summary>
     /// The bytes the configured checkpoint and the files its family needs beside it take on disk (plan 7.5: the figure the
     /// automatic memory budgets subtract). An estimate by file size, not a measured allocation. 0 when no checkpoint of a
@@ -175,7 +178,7 @@ public sealed class ServerImageGenerator : IDisposable
 
     /// <summary>One PNG per seed. <paramref name="steps"/> and <paramref name="guidance"/> below zero take the model's defaults.</summary>
     public async Task<List<byte[]>> GenerateAsync(string prompt, string? negativePrompt, int width, int height, int count,
-        int seed, int steps, float guidance, CancellationToken ct, SecondPass? secondPass = null)
+        int seed, int steps, float guidance, CancellationToken ct, SecondPass? secondPass = null, int clipSkip = 1)
     {
         if (Unsupported() is { } why) throw new InvalidOperationException(why);
         if (secondPass is not null && RefusesSecondPass(secondPass, width, height) is { } refusal) throw new ArgumentException(refusal);
@@ -209,7 +212,7 @@ public sealed class ServerImageGenerator : IDisposable
                         switch (family)
                         {
                             case Family.Sdxl:
-                                GenerateSdxl(pipeline, _modelPath!, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress, secondPass: secondPass);
+                                GenerateSdxl(pipeline, _modelPath!, prompt, negativePrompt, width, height, steps, guidance, imageSeed, file, progress, secondPass: secondPass, clipSkip: clipSkip);
                                 break;
                             case Family.ZImage:
                                 GenerateZImage(pipeline, prompt, width, height, steps > 0 ? steps : -1, imageSeed, file, progress);
@@ -366,11 +369,11 @@ public sealed class ServerImageGenerator : IDisposable
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void GenerateSdxl(IDisposable pipeline, string model, string prompt, string? negativePrompt, int width, int height,
-        int steps, float guidance, int seed, string file, Action<int, int> progress, float[]? initRgb = null, float strength = 0.75f, SecondPass? secondPass = null)
+        int steps, float guidance, int seed, string file, Action<int, int> progress, float[]? initRgb = null, float strength = 0.75f, SecondPass? secondPass = null, int clipSkip = 1)
     {
         var defaults = SdxlCheckpoint.DefaultsFor(model);
         ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps > 0 ? steps : defaults.Steps, guidance >= 0f ? guidance : defaults.Guidance, seed,
-            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress, secondPass: secondPass);
+            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress, secondPass: secondPass, clipSkip: clipSkip);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

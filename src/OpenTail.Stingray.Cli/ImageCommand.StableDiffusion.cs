@@ -178,6 +178,8 @@ public sealed partial class ImageCommand
 
         int width = s.Width > 0 ? s.Width : 1024;
         int height = s.Height > 0 ? s.Height : 1024;
+        if (s.ClipSkip < 1 || s.ClipSkip > 11)
+            return Fail("--clip-skip must be from 1 to 11 for SDXL.");
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage) || !TryLoadMask(s, width, height, out var mask)) return 1;
         var secondPass = s.SecondPassForSdxl(modelPath, width, height);
 
@@ -230,7 +232,8 @@ public sealed partial class ImageCommand
                         timestepSpacing: schedulerType == DiffusionSchedulerType.Lcm ? TimestepSpacing.Trailing : defaults.Spacing,
                         log: s.Verbose ? msg => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(msg)}[/]") : null,
                         secondPass: secondPass,
-                        mask: mask);
+                        mask: mask,
+                        clipSkip: s.ClipSkip);
                 });
             if (gpu is VulkanBackend)
             {
