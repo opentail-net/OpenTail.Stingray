@@ -7,6 +7,8 @@ Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python,
 | Engine | Prompt | Length | Time | Sample |
 |---|---|---|---|---|
 | **ACE-Step 1.5 Turbo** (Vulkan DiT) | "An upbeat electronic synthwave track with retro bass and energetic drums" (seed 1234) | ~2.7s | 12.6s | [music-acestep15-turbo-synthwave.wav](music-acestep15-turbo-synthwave.wav) |
+| **ACE-Step 1.5 Turbo** (CLI, CPU) | "soft acoustic folk, gentle nylon guitar, restrained percussion" (seed 42) | 2s | 27.5s including load | [music-acestep15-cli-cpu-instrumental.wav](music-acestep15-cli-cpu-instrumental.wav) |
+| **ACE-Step 1.5 Turbo** (CLI, CPU, lyrics) | "gentle piano pop, soft lead vocal"; short verse and chorus (seed 43) | 2s | 31.8s including load | [music-acestep15-cli-cpu-lyrics.wav](music-acestep15-cli-cpu-lyrics.wav) |
 | **Stable Audio 3 Small (music, base)** | "A smooth lo-fi jazz beat with soft electric piano and mellow vinyl crackle" (16 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-small-lofi.wav](music-stableaudio3-small-lofi.wav) |
 | **Stable Audio 3 Small (music, post-trained F16 GGUF)** | Same prompt (16 steps, CFG 6, seed 42; Stingray CLI) | 4s, 44.1kHz stereo | not recorded | [music-stableaudio3-small-posttrained-16step-cfg6-seed42.wav](music-stableaudio3-small-posttrained-16step-cfg6-seed42.wav) |
 | **Stable Audio 3 Small (music, post-trained F16 GGUF)** | Same prompt (8 steps, CFG 1, seed 42; Stingray CLI, 2026-12-27) | 4s, 44.1kHz stereo | ~61s CPU including model load | [music-stableaudio3-small-posttrained-8step-cfg1-seed42.wav](music-stableaudio3-small-posttrained-8step-cfg1-seed42.wav) |
