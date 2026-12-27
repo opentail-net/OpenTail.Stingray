@@ -37,8 +37,8 @@ and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech, and Dia's DAC
 | Piper | `en_US-lessac-medium.onnx` | verified by ear on 2026-09-03; route answers 503 when unconfigured | the model is the voice | speed, seed | no |
 | Parler-TTS mini v1 | `parler-tts-mini-v1-Q8_0.gguf` + tokenizer + the full `parler-tts-mini-v1.safetensors` beside it | **intelligible** (2026-12-23): Whisper medium transcribes a 7 s and a 21 s text word for word. The GGUF holds no table for the words to speak, so that table is read from the full checkpoint; before this fix the sound had nothing to do with the text | the caption (`instructions`, which the CLI sends as `-v` when given) | caption, seed | no |
 | CosyVoice 3 | not on this machine | unverified | none | seed | reference clip |
-| CosyVoice 2 (`.safetensors`) | present | **refused**: its LLM, flow and vocoder are not loaded from the file, so it returned a fixed-length placeholder. Refused until wired | | | |
-| FishSpeech S2-Pro | `s2-pro-q4_k_m.gguf` | needs its tokenizer folder (`--tokenizer`); not run | none | seed | not wired here |
+| CosyVoice 2 (`.safetensors`) | present, with its flow, HiFT, tokenizer and the two ONNX helpers | runs in the CLI since 2026-12-26 ([how](../cosyvoice2-cli.md)), about 3 times the length of the speech; checked with a reference clip in English only. The server still refuses it | none | seed | **yes**, in the CLI: a reference clip and its exact transcript |
+| FishSpeech S2-Pro | `s2-pro-q8_0.gguf` and its tokenizer folder (`--tokenizer`) | runs (2026-12-27): the sample sentence exact, about 6 times the length of the speech | none | seed | not wired here |
 | XTTS-v2 | not on this machine | unverified | none | seed | reference clip (required) |
 | Qwen3-TTS | not on this machine | unverified | named speakers and voice design not wired | seed | not wired here (the docs describe speaker cloning; not checked here) |
 | MMS-TTS | not on this machine | unverified | one voice per language | speed, seed | no |
@@ -91,14 +91,12 @@ CustomVoice (about 2.36M downloads in one snapshot). Their speakers and voice de
   `instructions`.
 - The CLI's `-v` defaulted to `af_heart`, so Parler was captioned with that name whenever `-v` was left out. `-v` is now
   sent only when given, and it is the caption for Parler and OmniVoice.
-- CosyVoice 2 returned fixed-length placeholder audio. It is refused with the reason.
+- CosyVoice 2 returned fixed-length placeholder audio. It was refused with the reason; since 2026-12-26 the CLI runs it, the server does not.
 - OmniVoice was in the code but reachable from no entry point. It is now a speech engine (CLI and server).
 - The CLI's `--tokenizer` option supplies Parler's and FishSpeech's companion file.
 
 ## Open
 
-- Parler: find out whether its audio is speech that Whisper-base cannot hear, or music. A larger speech recogniser would settle it.
-- FishSpeech: its tokenizer folder is not on this machine.
 - Chatterbox: its exaggeration and cfg controls are not in this port.
 - OmniVoice: the length estimate is a text-length rule, not the reference's duration rule; voice cloning from a clip is not wired.
 - PersonaPlex needs a speech adapter to reach the server.

@@ -107,7 +107,7 @@ Fish Speech's narration is 17 dB louder than Kokoro's. ffmpeg counts 2,708 of it
 ## When a voice is done
 
 - [x] Its results here, its row in [STATUS](../STATUS.md) and in the [voice table](../reference/tts-voices-and-controls.md).
-- [ ] New example clips in Bullshark, and its card scores measured again with that repository's own script. That is a change in Bullshark, by its rules (own branch and pull request).
+- [x] (OpenTail.Bullshark PR 64, 2026-12-27, open: merging is the owner's) New example clips in Bullshark, and its card scores measured again with that repository's own script. That is a change in Bullshark, by its rules (own branch and pull request).
 
 ### Times before and after (2026-12-27)
 
