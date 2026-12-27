@@ -3,6 +3,17 @@ using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Diffusion.Wan;
 
+/// <summary>The versions of Wan 2.2 5B that draw in a few steps.</summary>
+public enum WanFewSteps
+{
+    /// <summary>Any other Wan.</summary>
+    None,
+    /// <summary>FastWan 2.2: three steps at fixed noise levels.</summary>
+    FastWan,
+    /// <summary>Wan2.2-TI2V-5B-Turbo: four steps, made for clips that start from a picture.</summary>
+    Turbo,
+}
+
 /// <summary>
 /// Clips and pictures with Wan 2.1 and 2.2: from words, and with Wan 2.2 5B also from a picture that the clip starts with. The A14B pair of Wan 2.2 shares the steps between two
 /// transformers. Reference: stable-diffusion.cpp, checkout 3c7d6a5.
@@ -15,6 +26,9 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <summary>The noise levels that FastWan was trained for, its makers' times 1000, 757 and 522.</summary>
     private static readonly float[] s_fastLevels = [1f, 0.757f, 0.522f, 0f];
 
+    /// <summary>What Turbo was trained with. Its makers' own script leaves it out and so draws with 8, which gives clips of the same quality (2026-12-27).</summary>
+    private const float TurboShift = 5f;
+
     private readonly IWeightLoader _weights, _converterWeights;
     private readonly WanModel _transformer;
     private readonly WanVaeDecoder3D _vae;
@@ -22,8 +36,8 @@ public sealed class WanPipeline : IDiffusionPipeline
 
     public string Architecture => "WanVideo";
 
-    /// <summary>A FastWan file: three steps at fixed noise levels, without guidance and with fresh noise after each step.</summary>
-    public bool IsFast { get; }
+    /// <summary>The 5B in a version for a few steps, told by the file's name. Both draw without guidance and get fresh noise after each step.</summary>
+    public WanFewSteps FewSteps { get; }
 
     /// <summary>Wan 2.2 5B, which can start from a picture and makes 24 pictures a second; the other models make 16.</summary>
     public bool Is5B => _transformer.Channels == 48;
@@ -34,14 +48,28 @@ public sealed class WanPipeline : IDiffusionPipeline
     public int PicturesPerSecond => Is5B ? 24 : 16;
 
     /// <summary>What the makers use for this model; for Wan 2.1 this project's own choice of 20 steps.</summary>
-    public (int Steps, float Guidance, float Shift) Defaults => IsFast ? (s_fastLevels.Length - 1, 1f, 5f) : Is5B ? (50, 5f, 5f) : (20, 6f, 3f);
+    public (int Steps, float Guidance, float Shift) Defaults => DefaultsOf(FewSteps, Is5B);
+
+    internal static (int Steps, float Guidance, float Shift) DefaultsOf(WanFewSteps fewSteps, bool is5B) => fewSteps switch
+    {
+        WanFewSteps.FastWan => (s_fastLevels.Length - 1, 1f, 5f), // its levels are fixed, so the shift says nothing
+        WanFewSteps.Turbo => (4, 1f, TurboShift),
+        _ => is5B ? (50, 5f, 5f) : (20, 6f, 3f),
+    };
+
+    internal static WanFewSteps FewStepsOf(string fileName, bool is5B) =>
+        !is5B ? WanFewSteps.None
+        : fileName.Contains("fastwan", StringComparison.OrdinalIgnoreCase) ? WanFewSteps.FastWan
+        : fileName.Contains("turbo", StringComparison.OrdinalIgnoreCase) ? WanFewSteps.Turbo
+        : WanFewSteps.None;
 
     /// <summary>Told how long each part took.</summary>
     public Action<string>? Log { get; set; }
 
-    private WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, bool isFast)
+    private WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name)
     {
-        (_weights, _converterWeights, _transformer, _vae, IsFast) = (weights, converterWeights, transformer, vae, isFast);
+        (_weights, _converterWeights, _transformer, _vae) = (weights, converterWeights, transformer, vae);
+        FewSteps = FewStepsOf(name, Is5B);
         if (_transformer.Channels != _vae.LatentChannels)
             throw new InvalidOperationException($"This Wan model has {_transformer.Channels} channels, its converter {_vae.LatentChannels}. Wan 2.2 5B needs wan2.2_vae.safetensors, the other models Wan2.1_VAE.safetensors.");
     }
@@ -52,8 +80,7 @@ public sealed class WanPipeline : IDiffusionPipeline
 
         var weights = Open(modelPath);
         var converter = !string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath) ? Open(vaePath) : weights;
-        return new WanPipeline(weights, converter, new WanModel(weights, prefix: "", backend: backend), new WanVaeDecoder3D(converter, backend),
-            isFast: Path.GetFileName(modelPath).Contains("fastwan", StringComparison.OrdinalIgnoreCase));
+        return new WanPipeline(weights, converter, new WanModel(weights, prefix: "", backend: backend), new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath));
     }
 
     /// <summary>The pictures of a clip, each [3, height, width] in 0..1. They are also written to <paramref name="outputPath"/>, if there is one.</summary>
@@ -86,7 +113,7 @@ public sealed class WanPipeline : IDiffusionPipeline
             throw new ArgumentException($"Width and height must be divisible by {SizeStep} (got {width}x{height})");
         if (numFrames < 1 || (numFrames - 1) % WanVaeDecoder3D.TemporalScale != 0)
             throw new ArgumentException($"A clip has 4 n + 1 pictures, such as 49 or 121 (got {numFrames})");
-        if (IsFast && steps != s_fastLevels.Length - 1)
+        if (FewSteps == WanFewSteps.FastWan && steps != s_fastLevels.Length - 1)
             throw new ArgumentException($"FastWan draws in {s_fastLevels.Length - 1} steps (got {steps})");
         if (initImageRgb is not null && !Is5B)
             throw new NotSupportedException("Only Wan 2.2 5B starts from a picture; this Wan model draws from words alone.");
@@ -106,7 +133,7 @@ public sealed class WanPipeline : IDiffusionPipeline
             Took("Start picture");
         }
 
-        float[] levels = Levels(steps, flowShift);
+        float[] levels = LevelsOf(FewSteps, steps, flowShift);
         var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, frames, h, w, guidance,
             textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary);
         Took($"{steps} steps");
@@ -132,17 +159,13 @@ public sealed class WanPipeline : IDiffusionPipeline
         return pictures;
     }
 
-    private float[] Levels(int steps, float shift)
-    {
-        if (IsFast) return s_fastLevels;
-        var levels = new float[steps + 1];
-        for (int i = 0; i <= steps; i++)
-        {
-            float even = 1f - (float)i / steps;
-            levels[i] = shift * even / (1f + (shift - 1f) * even);
-        }
-        return levels;
-    }
+    /// <summary>
+    /// What the transformer is told for a noise level. The versions for a few steps were trained at whole times, and a time of 521 instead of 522 already moves FastWan's result by 13%.
+    /// </summary>
+    internal static float TimeOf(WanFewSteps fewSteps, float level) => fewSteps == WanFewSteps.None ? level * 1000f : MathF.Floor(level * 1000f + 0.01f);
+
+    /// <summary>The noise level that each step starts from, and the 0 at the end.</summary>
+    internal static float[] LevelsOf(WanFewSteps fewSteps, int steps, float shift) => fewSteps == WanFewSteps.FastWan ? s_fastLevels : [.. EulerFlowScheduler.Linear(steps, shift).Timesteps, 0f];
 
     /// <summary>Follows the transformer from noise to the clip's compressed frames.</summary>
     /// <param name="start">The compressed start picture: it stays the first frame throughout, and the transformer is told that it has no noise.</param>
@@ -166,9 +189,9 @@ public sealed class WanPipeline : IDiffusionPipeline
                 _transformer.PrecomputeCrossKvCache(context, made);
                 return made;
             }
-            var velocity = model.Forward(latent, level * 1000f, text, frames, h, w, forText ??= Prepare(text), start is not null);
+            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, forText ??= Prepare(text), start is not null);
             if (guidance <= 1f) return velocity;
-            var without = model.Forward(latent, level * 1000f, negative, frames, h, w, forNegative ??= Prepare(negative), start is not null);
+            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, forNegative ??= Prepare(negative), start is not null);
             for (int i = 0; i < velocity.Length; i++) velocity[i] = without[i] + guidance * (velocity[i] - without[i]);
             return velocity;
         }
@@ -177,8 +200,8 @@ public sealed class WanPipeline : IDiffusionPipeline
         for (int step = 0; step < steps; step++)
         {
             float level = levels[step], next = levels[step + 1];
-            var velocity = device?.Step(latent, level, guidance) ?? OnProcessor(level);
-            if (IsFast && next > 0f)
+            var velocity = device?.Step(latent, TimeOf(FewSteps, level), guidance) ?? OnProcessor(level);
+            if (FewSteps != WanFewSteps.None && next > 0f)
             {
                 // To the finished clip as this step sees it, and from there back to the next level with new noise.
                 var noise = EulerFlowScheduler.SampleNoise(latent.Length, seed < 0 ? -1 : (seed + 1_000_003 * (step + 1)) & int.MaxValue);
@@ -218,7 +241,7 @@ public sealed class WanPipeline : IDiffusionPipeline
             _negative = negative is null ? null : Prepare(negative);
         }
 
-        public float[] Step(float[] latent, float level, float guidance) => _model.ForwardGpuStep(latent, level * 1000f, _frames, _h, _w, _text, _negative, guidance, _weights, _ops);
+        public float[] Step(float[] latent, float time, float guidance) => _model.ForwardGpuStep(latent, time, _frames, _h, _w, _text, _negative, guidance, _weights, _ops);
 
         public void Dispose()
         {

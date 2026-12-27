@@ -75,7 +75,7 @@ public sealed class WanClipDecoderTests
         {
             Assert.Equal(3 * 64 * Height * Width, want[i].Length);
             double error = WanConverterOnDeviceTests.RelativeError(want[i], got[i]);
-            Assert.True(error < 1e-4, $"picture {i}: relative error {error:E2}");
+            Assert.True(error < 1e-2, $"picture {i}: relative error {error:E2}"); // the device's quicker convolutions
         }
     }
 
@@ -145,7 +145,8 @@ public sealed class WanClipDecoderRealWeightsTests(ITestOutputHelper output) : H
             for (int j = 0; j < picture.Length; j++) most = Math.Max(most, Math.Abs(picture[j] - Math.Clamp((want[i * picture.Length + j] + 1f) / 2f, 0f, 1f)) * 255);
         }
         output.WriteLine($"{seconds:F1} s, at most {most:F4} of 255 off");
-        Assert.True(most < 0.08, $"{most:F4} of 255 off"); // the reference is stored in half precision: up to 0.06
+        // The reference is stored in half precision: up to 0.06. The device adds up a clip's convolutions partly in half precision, which video coding outweighs.
+        Assert.True(most < (onDevice ? 1.2 : 0.08), $"{most:F4} of 255 off");
     }
 
     /// <summary>The picture that a clip starts from: the first of the 13, encoded alone.</summary>

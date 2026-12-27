@@ -30,13 +30,19 @@ public interface IImageOpsBackend : IComputeBackend
                               int inCh, int outCh, int h, int w, int ksize, int padding = -1, int stride = 1);
 
     /// <summary>
+    /// A 3x3 convolution like <see cref="Conv2dImplicitGemm"/>, or a quicker one whose results are off by about a thousandth of their size. For the pictures of a clip,
+    /// where coding them as video changes more than that.
+    /// </summary>
+    Tensor Conv3x3Quick(Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w) => Conv2dImplicitGemm(input, weight, bias, inCh, outCh, h, w, 3);
+
+    /// <summary>
     /// A 3x3 convolution over the channels of three pictures [inCh, h, w] side by side, oldest first: weight [outCh, 3 * inCh, 3, 3]. It is one output picture of a
-    /// 3x3x3 convolution that looks back in time, as the video converters have them.
+    /// 3x3x3 convolution that looks back in time, as the video converters have them. As exact as <see cref="Conv3x3Quick"/>.
     /// </summary>
     Tensor Conv3x3OverTime(Tensor older, Tensor newer, Tensor x, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
     {
         var joined = JoinThree(older, newer, x, inCh, h * w);
-        var y = Conv2dImplicitGemm(joined, weight, bias, 3 * inCh, outCh, h, w, 3);
+        var y = Conv3x3Quick(joined, weight, bias, 3 * inCh, outCh, h, w);
         Free(joined);
         return y;
     }

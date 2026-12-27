@@ -99,7 +99,7 @@ public sealed partial class ImageCommand
             int frames = Math.Max(1, s.VideoFrames), whole = (frames + 1) / 4 * 4 + 1;
             if (frames != whole) AnsiConsole.MarkupLine($"[yellow]Note:[/] a clip has 4 n + 1 pictures, so {whole} instead of {frames}.");
 
-            AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : "2.1 / 2.2")}{(pipeline.IsFast ? ", FastWan" : "")}[/]");
+            AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : "2.1 / 2.2")}{(pipeline.FewSteps == WanFewSteps.None ? "" : ", " + pipeline.FewSteps)}[/]");
             AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
             AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}, {whole} pictures ({(whole - 1f) / pipeline.PicturesPerSecond:0.#} s)  steps={steps}  guidance={guidance}  seed={s.Seed}");
             if (start is not null) AnsiConsole.MarkupLine($"[dim]Starts from:[/] {Markup.Escape(s.InitImagePath!)}");

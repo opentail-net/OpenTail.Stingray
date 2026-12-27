@@ -168,7 +168,9 @@ internal sealed class WanClipLayersOnDevice(IWeightLoader? weights, IImageOpsBac
 
     public CoreTensor Conv(CoreTensor x, string name, int inCh, int outCh, int h, int w, int kernel, bool keep = false)
     {
-        var y = device.Conv2dImplicitGemm(x, Matrix(name + ".weight", () => _file.Read(name + ".weight", outCh * inCh * kernel * kernel)), Vector(name + ".bias", outCh), inCh, outCh, h, w, kernel);
+        var weight = Matrix(name + ".weight", () => _file.Read(name + ".weight", outCh * inCh * kernel * kernel));
+        var bias = Vector(name + ".bias", outCh);
+        var y = kernel == 3 ? device.Conv3x3Quick(x, weight, bias, inCh, outCh, h, w) : device.Conv2dImplicitGemm(x, weight, bias, inCh, outCh, h, w, kernel);
         if (!keep) device.Free(x);
         return y;
     }

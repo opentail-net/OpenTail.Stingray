@@ -1934,7 +1934,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _conv2dImplicitGemmPipeline;
     private ComputePipeline? _conv2dImplicitGemmF16Pipeline;
     private ComputePipeline? _conv2dImplicitGemmF16B64Pipeline;
-    private ComputePipeline? _packPixelsPipeline, _turnWeights3x3Pipeline, _conv3x3AheadPipeline;   // Conv3x3Ahead
+    private ComputePipeline? _packPixelsPipeline, _turnWeights3x3Pipeline, _conv3x3AheadPipeline, _conv3x3AheadHalfPipeline;   // Conv3x3Ahead
     // 64x64-tile F16 implicit-GEMM convolution, used for outputs of at least 1024 pixels (bit-identical to the 32-tile kernel;
     // 1.1x at 320@64x64 and 640@32x32, but slower at 1280@16x16 where it under-fills the GPU). STINGRAY_CONV_TILE64=0 disables it.
     private static readonly bool s_convTile64 = Environment.GetEnvironmentVariable("STINGRAY_CONV_TILE64") != "0";
@@ -4618,13 +4618,21 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private bool RunsConv3x3Ahead(Tensor input, Tensor weight, int inCh, int pixels) => s_convTile64 && inCh % 4 == 0 && weight.DType == DType.Float16
         && input.DType == DType.Float32 && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && (pixels + 63) / 64 <= 65535;
 
+    public Tensor Conv3x3Quick(Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
+    {
+        if (!RunsConv3x3Ahead(input, weight, inCh, h * w)) return Conv2dImplicitGemm(input, weight, bias, inCh, outCh, h, w, 3);
+        var output = Allocate(TensorShape.D1(outCh * h * w));
+        Conv3x3Ahead(output, [input], weight, bias, inCh, outCh, h, w, halfSteps: true);
+        return output;
+    }
+
     // The three pictures go straight into the order in which the kernel reads them, so they are never copied side by side.
     public Tensor Conv3x3OverTime(Tensor older, Tensor newer, Tensor x, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
     {
         if (RunsConv3x3Ahead(x, weight, inCh, h * w))
         {
             var output = Allocate(TensorShape.D1(outCh * h * w));
-            Conv3x3Ahead(output, [older, newer, x], weight, bias, inCh, outCh, h, w);
+            Conv3x3Ahead(output, [older, newer, x], weight, bias, inCh, outCh, h, w, halfSteps: true);
             return output;
         }
         var joined = ((IImageOpsBackend)this).JoinThree(older, newer, x, inCh, h * w);
@@ -4635,12 +4643,13 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
     /// <summary>A 3x3 convolution with half-precision weights (Shaders.Conv3x3Ahead) over the channels of one or more pictures of <paramref name="each"/> channels: pixels and weights
     /// are first put in the order in which the kernel reads them, in scratch buffers.</summary>
-    private void Conv3x3Ahead(Tensor output, ReadOnlySpan<Tensor> pictures, Tensor weight, Tensor bias, int each, int outCh, int h, int w)
+    private void Conv3x3Ahead(Tensor output, ReadOnlySpan<Tensor> pictures, Tensor weight, Tensor bias, int each, int outCh, int h, int w, bool halfSteps = false)
     {
         int inCh = each * pictures.Length;
         _packPixelsPipeline ??= new ComputePipeline(this, Shaders.PackPixels, 2, pushConstantSize: sizeof(PackPixelsParams));
         _turnWeights3x3Pipeline ??= new ComputePipeline(this, Shaders.TurnWeights3x3, 2, pushConstantSize: sizeof(Conv3x3Params));
-        _conv3x3AheadPipeline ??= new ComputePipeline(this, Shaders.Conv3x3Ahead, 4, pushConstantSize: sizeof(Conv3x3Params));
+        var sums = halfSteps ? _conv3x3AheadHalfPipeline ??= new ComputePipeline(this, Shaders.Conv3x3AheadHalf, 4, pushConstantSize: sizeof(Conv3x3Params))
+            : _conv3x3AheadPipeline ??= new ComputePipeline(this, Shaders.Conv3x3Ahead, 4, pushConstantSize: sizeof(Conv3x3Params));
         int pixelTiles = (h * w + 63) / 64, outBlocks = (outCh + 127) / 128;
         Tensor pixels = Allocate(TensorShape.D2(pixelTiles * 64, inCh)), weights = Allocate(TensorShape.D2(outBlocks * 128, inCh * 9), DType.Float16);
         var p = new Conv3x3Params { inCh = (uint)inCh, outCh = (uint)outCh, height = (uint)h, width = (uint)w };
@@ -4650,7 +4659,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             DispatchOrRecord(_packPixelsPipeline, [GetBuffer(pictures[i]), GetBuffer(pixels)], (uint)(each + 15) / 16, &part, (uint)pixelTiles);
         }
         DispatchOrRecord(_turnWeights3x3Pipeline, [GetBuffer(weight), GetBuffer(weights)], (uint)(inCh * 9 + 7) / 8, &p, (uint)outBlocks);
-        DispatchOrRecord(_conv3x3AheadPipeline, [GetBuffer(pixels), GetBuffer(weights), GetBuffer(bias), GetBuffer(output)], (uint)outBlocks, &p, (uint)pixelTiles);
+        DispatchOrRecord(sums, [GetBuffer(pixels), GetBuffer(weights), GetBuffer(bias), GetBuffer(output)], (uint)outBlocks, &p, (uint)pixelTiles);
         Free(pixels);
         Free(weights);
     }
@@ -5878,6 +5887,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _packPixelsPipeline?.Dispose();
         _turnWeights3x3Pipeline?.Dispose();
         _conv3x3AheadPipeline?.Dispose();
+        _conv3x3AheadHalfPipeline?.Dispose();
         _groupNormSiluPipeline?.Dispose();
         _groupNormGpuPipeline?.Dispose();
         _addChannelBroadcastPipeline?.Dispose();

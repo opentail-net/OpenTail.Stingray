@@ -9483,8 +9483,16 @@ internal static class Shaders
     /// Radeon 5700G, with both packings, against Conv2dImplicitGemmF16B64: 512 to 512 channels at 64x64 30 -> 19 ms, at 256x256 496 -> 285; 256 to 256 at 512x512
     /// 565 -> 291; 1280 to 1280 at 16x16 15 -> 13. Dispatch (ceil(outCh / 128), ceil(pixels / 64)).
     /// </summary>
-    internal const string Conv3x3Ahead = """
-        #version 450
+    internal const string Conv3x3Ahead = "#version 450\n" + Conv3x3AheadBody;
+
+    /// <summary>
+    /// <see cref="Conv3x3Ahead"/> with the 36 products of a step added up in half precision and the steps in fp32: 1.3 to 1.4 times as fast on a Radeon 5700G (three pictures of 256 to 256
+    /// channels at 176x320 175 -> 135 ms, 1024 to 1024 at 88x160 208 -> 149), and results about 1e-3 of their size off. Sums kept in half precision throughout are no
+    /// faster and seven times as far off. Wan 2.2's converter on a photograph: 0.05 of 255 off as a rule, 0.7 at most (2026-12-27). For values up to some thousands: a step's sum must stay below 65504.
+    /// </summary>
+    internal const string Conv3x3AheadHalf = "#version 450\n#define HALF_STEPS\n" + Conv3x3AheadBody;
+
+    private const string Conv3x3AheadBody = """
         #extension GL_EXT_control_flow_attributes : enable
         #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
         #extension GL_EXT_shader_16bit_storage : require
@@ -9494,7 +9502,15 @@ internal static class Shaders
         layout(binding = 1) readonly  buffer WeightBuf { f16vec4 w_data[]; };   // from TurnWeights3x3
         layout(binding = 2) readonly  buffer BiasBuf   { float bias_data[]; };
         layout(binding = 3) writeonly buffer OutBuf    { float out_data[]; };
-        shared vec4 tileA[36][16];   // [input channel of four * 9 + place in the 3x3][group of 4 pixels]
+        // The sums in half precision need an explicit fma: written as + and *, the Radeon's driver does not put two of them into one instruction, and nothing is won.
+        #ifdef HALF_STEPS
+        #define NUMBER4 f16vec4
+        #define ADD_PRODUCT(sum, x, y) sum = fma(f16vec4(x), y, sum)
+        #else
+        #define NUMBER4 vec4
+        #define ADD_PRODUCT(sum, x, y) sum += x * y
+        #endif
+        shared NUMBER4 tileA[36][16];   // [input channel of four * 9 + place in the 3x3][group of 4 pixels]
         shared f16vec4 tileB[36][32];   // the same weights, [..][group of 4 output channels]
         void main() {
             uint tid = gl_LocalInvocationIndex, tx = gl_LocalInvocationID.x, ty = gl_LocalInvocationID.y;   // 4 pixels, 8 output channels
@@ -9518,15 +9534,15 @@ internal static class Shaders
             uint wAt = (inStrip / high) * groups * 1152u + tid;
             vec4 a; f16vec4 w[5];
             #define FETCH(g) { a = in_data[inAt + (g) * 64u]; [[unroll]] for (uint i = 0u; i < 4u; i++) w[i] = w_data[wAt + (g) * 1152u + i * 256u]; if (tid < 128u) w[4] = w_data[wAt + (g) * 1152u + 1024u]; }
-            #define STORE { \
-                [[unroll]] for (int dx = 0; dx < 3; dx++) if (counts[dx]) { uint o = uint(col - dx); [[unroll]] for (uint c = 0u; c < 4u; c++) tileA[c * 9u + row * 3u + uint(dx)][o >> 2][o & 3u] = a[c]; } \
+            #define STORE { NUMBER4 n = NUMBER4(a); \
+                [[unroll]] for (int dx = 0; dx < 3; dx++) if (counts[dx]) { uint o = uint(col - dx); [[unroll]] for (uint c = 0u; c < 4u; c++) tileA[c * 9u + row * 3u + uint(dx)][o >> 2][o & 3u] = n[c]; } \
                 [[unroll]] for (uint i = 0u; i < 4u; i++) tileB[i * 8u + (tid >> 5)][tid & 31u] = w[i]; \
                 if (tid < 128u) tileB[32u + (tid >> 5)][tid & 31u] = w[4]; }
 
             vec4 acc[4][2];
             [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
             // Places outside the picture are never written after this.
-            [[unroll]] for (uint i = tid; i < 576u; i += 256u) tileA[i >> 4][i & 15u] = vec4(0.0);
+            [[unroll]] for (uint i = tid; i < 576u; i += 256u) tileA[i >> 4][i & 15u] = NUMBER4(0.0);
             FETCH(0u)
             barrier();
             STORE
@@ -9534,10 +9550,19 @@ internal static class Shaders
             for (uint t = 0u; t < groups; t++) {
                 uint next = min(t + 1u, groups - 1u);
                 FETCH(next)
+                #ifdef HALF_STEPS
+                f16vec4 sum[4][2];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { sum[i][0] = f16vec4(0.0); sum[i][1] = f16vec4(0.0); }
+                #else
+                #define sum acc
+                #endif
                 [[unroll]] for (uint k = 0u; k < 36u; k++) {
-                    vec4 p = tileA[k][tx], b0 = vec4(tileB[k][ty * 2u]), b1 = vec4(tileB[k][ty * 2u + 1u]);
-                    [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += p[i] * b0; acc[i][1] += p[i] * b1; }
+                    NUMBER4 p = tileA[k][tx], b0 = NUMBER4(tileB[k][ty * 2u]), b1 = NUMBER4(tileB[k][ty * 2u + 1u]);
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) { ADD_PRODUCT(sum[i][0], p[i], b0); ADD_PRODUCT(sum[i][1], p[i], b1); }
                 }
+                #ifdef HALF_STEPS
+                [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += vec4(sum[i][0]); acc[i][1] += vec4(sum[i][1]); }
+                #endif
                 barrier();
                 STORE
                 barrier();

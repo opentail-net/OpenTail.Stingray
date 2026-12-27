@@ -18,11 +18,11 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 
 ## 1. Overview & Architectural Highlights
 
-**Which file:** FastWan 2.2 5B is the one to start with: three steps, from words or from a picture, 24 pictures a second. Measured 2026-12-27 with Q8_0 on a Ryzen 5700G's integrated graphics, busy PC, 49 pictures (2 s), whole runs with loading: 640×352 from words 298.4 s and 18.4 GB, 512×512 from a picture 353.6 s and 18.3 GB. At 256×256 it draws nothing sensible, in the reference program either. What was checked and how is in [the plan](../4-performance/diffusion/2026-12-23-wan22-5b-plan.md).
+**Which file:** for a clip from words FastWan 2.2 5B (three steps), for one that starts from a picture Wan 2.2 5B Turbo (four steps), both 24 pictures a second. Measured 2026-12-27 with Q8_0 on a Ryzen 5700G's integrated graphics, busy PC, whole runs with loading: FastWan 640×352 from words, 49 pictures (2 s) 298.4 s and 18.4 GB, before the decoder became faster; Turbo 512×512 from a picture, 49 pictures 314.4 s and 18.4 GB; Turbo 640×352 from a picture, 121 pictures (5 s) 609.7 s and 19.5 GB. At 256×256 FastWan draws nothing sensible, in the reference program either. What was checked and how is in [the plan](../4-performance/diffusion/2026-12-23-wan22-5b-plan.md).
 
 ![Six pictures from the two-second fox clip](../diffusion-samples/wan22-5b-fox-clip.jpg)
 
-Six pictures from the clip made from words. From a picture two weaknesses show, in the reference program too, so they are FastWan's: the contrast jumps after the first picture, and movements come out larger than asked.
+Six pictures from the clip made from words. From a picture FastWan has two weaknesses, in the reference program too: the contrast jumps after the first picture, and movements come out larger than asked. Turbo keeps the picture's light and colours, but in a five-second clip it drew a grid of posts on open water, in the reference program too.
 
 **Backends:** CPU, Vulkan and CUDA (see [STATUS](../STATUS.md)). Measured 2026-10-10 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): single frame, 256×256, 20 steps, Vulkan: 100 s (soft output at that size).
 
@@ -44,6 +44,7 @@ Wan 2.1 and 2.2 are cutting-edge open video generation models based on a 3D Spat
 |---|---|---|---|---|---|---|
 | **Wan2.1-T2V-1.3B** | 1.3B | 480p / 720p | 16–81 frames | `Q4_K_M` | ~1.1 GB | [Wan-AI/Wan2.1-T2V-1.3B](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B) *(no verified public GGUF repo)* |
 | **FastWan2.2-TI2V-5B** | 5B | sides divisible by 32; 640×352 and larger | 49 (2 s) to 121 (5 s) | `Q8_0` | 5.4 GB, and 1.4 GB for `wan2.2_vae.safetensors` | see the plan |
+| **Wan2.2-TI2V-5B-Turbo** | 5B | the same | 49 (2 s) to 121 (5 s) | `Q8_0` | 5.4 GB, and the same `wan2.2_vae.safetensors` | [hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF](https://huggingface.co/hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF) |
 | **Wan2.1-T2V-14B** | 14.2B | 720p | 16–81 frames | `Q4_K_M` | ~9.2 GB | [Wan-AI/Wan2.1-T2V-14B](https://huggingface.co/Wan-AI/Wan2.1-T2V-14B) *(GGUF: [city96/Wan2.1-T2V-14B-gguf](https://huggingface.co/city96/Wan2.1-T2V-14B-gguf))* |
 
 ---
@@ -64,6 +65,6 @@ stingray image \
   -o fox.mp4
 ```
 
-Add `--init-image photo.jpg` and the clip begins with that picture, in its shape and with about as many points as `-W` and `-H` ask for. Say in the prompt what should move.
+Add `--init-image photo.jpg` and the clip begins with that picture, in its shape and with about as many points as `-W` and `-H` ask for. Say in the prompt what should move. The Turbo file is the better one for this. The number of steps follows from the file's name ("fastwan" or "turbo"), so keep it.
 
 A clip has 4 n + 1 pictures (49, 81, 121); other numbers are rounded up. The first files the command looks for are the ones beside the model, so `--vae` and the two `umt5` options can be left out there.
