@@ -133,6 +133,7 @@ public sealed class WhisperDecoder
 
     private float[] ForwardStepReal(int tokenId, int position, WhisperKvCache cache, WhisperDecoderWeights w)
     {
+        using var writing = SimdKernels.ForWriting();
         Span<float> x = stackalloc float[_dModel];
         int posOffset = position * _dModel;
         int tokOffset = tokenId * _dModel;

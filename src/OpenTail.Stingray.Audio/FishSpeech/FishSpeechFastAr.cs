@@ -146,6 +146,7 @@ public static class FishSpeechFastAr
     /// </summary>
     public static float[] ForwardStep(FishSpeechWeights w, FishSpeechFastArCache cache, ReadOnlySpan<float> inputVec, bool computeLogits = true)
     {
+        using var writing = SimdKernels.ForWriting();
         ReadOnlySpan<float> x = inputVec;
         for (int i = 0; i < w.FastLayers.Length; i++)
         {

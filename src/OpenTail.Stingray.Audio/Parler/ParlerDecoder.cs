@@ -94,6 +94,7 @@ public static class ParlerDecoder
     /// </summary>
     public static float[] ForwardStep(ParlerDecoderWeights w, ParlerDecoderKvCache cache, float[] inputEmbed, float[][] encoderHidden)
     {
+        using var writing = SimdKernels.ForWriting();
         var x = inputEmbed;
         for (int layerIdx = 0; layerIdx < w.Layers.Length; layerIdx++)
             x = DecoderLayerStep(x, encoderHidden, w.Layers[layerIdx], cache, layerIdx);

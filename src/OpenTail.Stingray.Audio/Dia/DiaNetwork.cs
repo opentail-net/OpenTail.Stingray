@@ -230,6 +230,7 @@ public sealed class DiaNetwork
     /// <summary>The same for several frames in a row, which reads every weight once for all of them. Returns the logits after the last one.</summary>
     public float[] Decode(ReadOnlySpan<int[]> frames, int position, DecodeState st)
     {
+        using var writing = SimdKernels.ForWriting(frames.Length == 1);
         ArgumentNullException.ThrowIfNull(st);
         if (position < 0 || frames.Length == 0 || position + frames.Length > st.Capacity)
             throw new ArgumentOutOfRangeException(nameof(position), position, "Position is past the decode capacity.");

@@ -342,6 +342,41 @@ public sealed class SafetensorsLoader : IWeightLoader
         ? packed.Unpack(name, () => ReadRaw(name, out _), ending => ReadStored(name + ending))
         : ReadStored(name);
 
+    /// <summary>What becomes of one row of a matrix.</summary>
+    public delegate void RowReader(int row, ReadOnlySpan<float> values);
+
+    /// <summary>Gives a matrix to <paramref name="read"/> row by row, from several threads, for a caller that makes something smaller of it: the whole of it is never in memory as float32.</summary>
+    public void ReadRows(string name, int columns, RowReader read)
+    {
+        if (!_tensors.TryGetValue(name, out var info))
+            throw new KeyNotFoundException($"Safetensors tensor not found: '{name}'");
+        int elements = checked((int)info.ElementCount);
+        if (elements % columns != 0) throw new ArgumentException($"'{name}' has {elements} values, which are not rows of {columns}.", nameof(columns));
+        ToFloats? convert = TryGetPacked(name, out _) ? null : info.Dtype switch
+        {
+            "F32" => (stored, to) => MemoryMarshal.Cast<byte, float>(stored).CopyTo(to),
+            "F16" => (stored, to) => TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<byte, Half>(stored), to),
+            "BF16" => FastVectorTypeConverter.ConvertBf16ToF32,
+            _ => null,
+        };
+        if (convert is null)
+        {
+            var whole = ReadF32(name);
+            Parallel.For(0, elements / columns, r => read(r, whole.AsSpan(r * columns, columns)));
+            return;
+        }
+        FileParts.Read(_handles[info.ShardIndex], _shards[info.ShardIndex].dataOffset + info.Start, elements, BytesPerElement(info.Dtype), (stored, first, count) =>
+        {
+            float[] rows = System.Buffers.ArrayPool<float>.Shared.Rent(count);
+            try
+            {
+                convert(stored, rows.AsSpan(0, count));
+                for (int at = 0; at < count; at += columns) read((first + at) / columns, rows.AsSpan(at, columns));
+            }
+            finally { System.Buffers.ArrayPool<float>.Shared.Return(rows); }
+        }, columns);
+    }
+
     private float[] ReadStored(string name)
     {
         if (!_tensors.TryGetValue(name, out var info))

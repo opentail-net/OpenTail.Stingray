@@ -53,24 +53,24 @@ public sealed class VoxtralAudioEncoderWeights
             Layers[i] = new VoxtralAudioLayerWeights
             {
                 AttnNorm = loader.ReadF32($"{p}.self_attn_layer_norm.weight"),
-                QWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.self_attn.q_proj.weight"), HiddenSize),
+                QWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.self_attn.q_proj.weight", HiddenSize),
                 QBias = loader.ReadF32($"{p}.self_attn.q_proj.bias"),
-                KWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.self_attn.k_proj.weight"), HiddenSize), // no bias -- real checkpoint has none
-                VWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.self_attn.v_proj.weight"), HiddenSize),
+                KWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.self_attn.k_proj.weight", HiddenSize), // no bias -- real checkpoint has none
+                VWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.self_attn.v_proj.weight", HiddenSize),
                 VBias = loader.ReadF32($"{p}.self_attn.v_proj.bias"),
-                OWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.self_attn.o_proj.weight"), NumHeads * HeadDim),
+                OWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.self_attn.o_proj.weight", NumHeads * HeadDim),
                 OBias = loader.ReadF32($"{p}.self_attn.o_proj.bias"),
                 FinalNorm = loader.ReadF32($"{p}.final_layer_norm.weight"),
-                GateWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.mlp.gate_proj.weight"), HiddenSize),
-                UpWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.mlp.up_proj.weight"), HiddenSize),
-                DownWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32($"{p}.mlp.down_proj.weight"), IntermediateSize),
+                GateWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.mlp.gate_proj.weight", HiddenSize),
+                UpWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.mlp.up_proj.weight", HiddenSize),
+                DownWeight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, $"{p}.mlp.down_proj.weight", IntermediateSize),
                 DownBias = loader.ReadF32($"{p}.mlp.down_proj.bias"),
             };
         }
 
         NormWeight = loader.ReadF32("audio_tower.norm.weight");
-        Projector1Weight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32("multi_modal_projector.linear_1.weight"), HiddenSize * DownsampleFactor);
-        Projector2Weight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader.ReadF32("multi_modal_projector.linear_2.weight"), TextHiddenSize);
+        Projector1Weight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, "multi_modal_projector.linear_1.weight", HiddenSize * DownsampleFactor);
+        Projector2Weight = VoxtralTextDecoderWeights.QuantizeQ8_0(loader, "multi_modal_projector.linear_2.weight", TextHiddenSize);
     }
 
     public VoxtralAudioEncoderWeights(AudioCppPackedTensorSource source)

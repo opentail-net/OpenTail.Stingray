@@ -84,6 +84,12 @@ public sealed class WeightsInPartsTests
             for (int i = 0; i < 4; i++) SameBits(i % 2 == 0 ? expected.AsSpan(3) : expected.AsSpan(0, 3), read[i]);
             Assert.True(stored.AsSpan(3 * size).SequenceEqual(loader.ReadRaw("large", out string kind)));
             Assert.Equal(dtype, kind);
+
+            const int Row = Elements / 256; // the parts of a file are not a whole number of these
+            float[] rows = new float[Elements];
+            Assert.Throws<ArgumentException>(() => loader.ReadRows("large", 7, (_, _) => { })); // not a whole number of rows of 7
+            loader.ReadRows("large", Row, (row, values) => values.CopyTo(rows.AsSpan(row * Row, Row)));
+            SameBits(expected.AsSpan(3), rows);
         }
         finally { File.Delete(path); }
     }

@@ -31,7 +31,7 @@ public sealed class VoxtralPipeline : ISpeechToTextPipeline
     private const int BosTokenId = 1;
     private const int PadTokenId = 32;
     private const int EosTokenId = 2;
-    private const int MaxNewTokens = 448; // generous headroom over the 200 used in tests' short clip
+    private const int Guesses = 3;
 
     private readonly VoxtralAudioEncoderWeights _audioWeights;
     private readonly VoxtralTextDecoderWeights _textWeights;
@@ -142,27 +142,28 @@ public sealed class VoxtralPipeline : ISpeechToTextPipeline
 
         var (prefillLogits, cache) = VoxtralTextDecoder.PrefillWithCache(_textWeights, tokenIds, prefillAudio, DefaultNumDelayTokens);
 
-        int nextToken = ArgMax(prefillLogits[^1]);
-        var generated = new List<int> { nextToken };
-        int position = tokenIds.Length;
+        var generated = new List<int> { ArgMax(prefillLogits[^1]) };
         int nextAudioRow = copyTokens;
 
-        for (int step = 0; step < MaxNewTokens && nextToken != EosTokenId; step++)
+        // Reference (`voxtral_realtime/session.cpp`): one decoder step per audio-embedding row, and "only the audio source running dry ends the stream". Stepping on past the last row with no
+        // audio made the model invent a tail (e.g. a trailing "ished." on 3/4 LibriSpeech clips, fixed 2026-09-25).
+        while (generated[^1] != EosTokenId && nextAudioRow < audioEmbeddings.Length)
         {
-            // Reference (`voxtral_realtime/session.cpp`): one decoder step per audio-embedding row, and
-            // "only the audio source running dry ends the stream". Stepping on past the last row with no
-            // audio made the model invent a tail (e.g. a trailing "ished." on 3/4 LibriSpeech clips,
-            // fixed 2026-09-25).
-            if (nextAudioRow >= audioEmbeddings.Length) break;
-            float[] audioRow = audioEmbeddings[nextAudioRow++];
-
-            var stepLogits = VoxtralTextDecoder.Step(_textWeights, cache, nextToken, audioRow, position, DefaultNumDelayTokens);
-            nextToken = ArgMax(stepLogits);
-            position++;
-            if (nextToken == EosTokenId) break;
-            generated.Add(nextToken);
-            request.Progress?.Invoke(step + 1, MaxNewTokens);
+            // Most words are pauses, and the sound of the next steps is known. So it reads the last word and a few guessed pauses at once, for little more than the time of one word, and keeps
+            // what it would have written one by one: up to the first word that is not the guess after it.
+            int rows = Math.Min(1 + Guesses, audioEmbeddings.Length - nextAudioRow), from = cache.Count;
+            var words = new int[rows];
+            Array.Fill(words, PadTokenId);
+            words[0] = generated[^1];
+            var logits = VoxtralTextDecoder.Run(_textWeights, cache, words, audioEmbeddings.AsSpan(nextAudioRow, rows));
+            int read = 0;
+            do generated.Add(ArgMax(logits[read++]));
+            while (read < rows && generated[^1] == PadTokenId);
+            cache.Truncate(from + read);
+            nextAudioRow += read;
+            request.Progress?.Invoke(nextAudioRow, audioEmbeddings.Length);
         }
+        if (generated[^1] == EosTokenId) generated.RemoveAt(generated.Count - 1);
 
         string rawText = _vocab.Decode(generated);
         string plain = System.Text.RegularExpressions.Regex.Replace(rawText, @"\[STREAMING_(PAD|WORD)\]", "").Trim();

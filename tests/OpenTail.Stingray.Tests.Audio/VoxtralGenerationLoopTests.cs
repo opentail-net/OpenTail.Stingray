@@ -75,7 +75,7 @@ public sealed class VoxtralGenerationLoopTests : HeavyTestBase
             float[]? audioRow = nextAudioRow < audioEmbeddings.Length ? audioEmbeddings[nextAudioRow] : null;
             if (audioRow != null) nextAudioRow++;
 
-            var stepLogits = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Step(textWeights, cache, nextToken, audioRow, position, defaultNumDelayTokens);
+            var stepLogits = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Step(textWeights, cache, nextToken, audioRow, position);
             nextToken = ArgMax(stepLogits);
             position++;
             if (nextToken == eosTokenId) break;
@@ -99,6 +99,29 @@ public sealed class VoxtralGenerationLoopTests : HeavyTestBase
         Console.Error.WriteLine($"[VoxtralGenerateCS] plain_text=\"{plain}\"");
         Console.Error.WriteLine($"[VoxtralGenerateCS] reference_text=\"{referenceText}\"");
         Assert.Equal(referenceText, plain);
+    }
+
+    /// <summary>The pipeline reads the last word and a few guessed pauses at once, and forgets what it guessed wrong. That is only right if the numbers are those of single steps, to the last digit.</summary>
+    [Fact]
+    public void SeveralWordsAtOnce_GiveTheNumbersOfSingleSteps_AndForgettingLeavesNoTrace()
+    {
+        string? path = FindRepoFile("models/_models/voxtral-mini-realtime/model.safetensors");
+        Assert.SkipUnless(path != null, "voxtral model.safetensors not found");
+        using var loader = OpenTail.Stingray.Core.SafetensorsLoader.Open(path!);
+        var weights = new OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoderWeights(loader);
+        var rng = new Random(1);
+        var sound = Enumerable.Range(0, 12).Select(_ => Enumerable.Range(0, OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoderWeights.HiddenSize).Select(_ => (rng.NextSingle() - 0.5f) * 0.1f).ToArray()).ToArray();
+        int[] prompt = [1, 32, 32, 32, 32, 32], next = [33, 32, 32, 32, 1593, 32];
+        var (_, single) = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.PrefillWithCache(weights, prompt, sound[..6], 6);
+        var (_, several) = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.PrefillWithCache(weights, prompt, sound[..6], 6);
+        var expected = next.Select((word, i) => OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Step(weights, single, word, sound[6 + i], 6 + i)).ToArray();
+
+        var first = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Run(weights, several, next.AsSpan(0, 4), sound.AsSpan(6, 4));
+        for (int i = 0; i < 4; i++) Assert.True(expected[i].AsSpan().SequenceEqual(first[i]), $"word {i} differs");
+
+        several.Truncate(8); // the last two were wrong guesses
+        var again = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Run(weights, several, next.AsSpan(2, 4), sound.AsSpan(8, 4));
+        for (int i = 0; i < 4; i++) Assert.True(expected[2 + i].AsSpan().SequenceEqual(again[i]), $"word {2 + i} differs after forgetting");
     }
 
     private static int ArgMax(float[] logits)

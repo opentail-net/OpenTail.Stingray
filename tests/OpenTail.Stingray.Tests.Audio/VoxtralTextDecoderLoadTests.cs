@@ -20,7 +20,9 @@ public sealed class VoxtralTextDecoderLoadTests : HeavyTestBase
         using var loader = OpenTail.Stingray.Core.SafetensorsLoader.Open(path!);
         var w = new OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoderWeights(loader);
 
-        AssertFinite(w.EmbedTokensWeight, "EmbedTokensWeight");
+        var word = new float[OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoderWeights.HiddenSize];
+        w.ReadWord(1234, word);
+        AssertFinite(word, "word 1234");
         AssertFinite(w.NormWeight, "NormWeight");
         for (int i = 0; i < OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoderWeights.NumLayers; i++)
         {

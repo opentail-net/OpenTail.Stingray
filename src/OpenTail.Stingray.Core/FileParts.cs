@@ -26,8 +26,9 @@ public static class FileParts
     }
 
     /// <summary>Reads <paramref name="elements"/> elements of <paramref name="size"/> bytes and gives them to <paramref name="convert"/>, a part at a time and from several threads.</summary>
-    public static void Read(SafeFileHandle file, long offset, int elements, int size, Convert convert) =>
-        InParts(elements, PartBytes / size, (first, count) =>
+    /// <param name="whole">A part begins at a multiple of so many elements, such as a row.</param>
+    public static void Read(SafeFileHandle file, long offset, int elements, int size, Convert convert, int whole = 1) =>
+        InParts(elements, Math.Max(1, PartBytes / size / whole) * whole, (first, count) =>
         {
             byte[] stored = ArrayPool<byte>.Shared.Rent(count * size);
             try

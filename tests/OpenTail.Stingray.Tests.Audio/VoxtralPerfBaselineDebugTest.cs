@@ -88,7 +88,7 @@ public sealed class VoxtralPerfBaselineDebugTest : HeavyTestBase
                 float[]? audioRow = nextAudioRow < audioEmbeddings.Length ? audioEmbeddings[nextAudioRow] : null;
                 if (audioRow != null) nextAudioRow++;
 
-                var stepLogits = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Step(textWeights, cache, nextToken, audioRow, position, defaultNumDelayTokens);
+                var stepLogits = OpenTail.Stingray.Audio.VoxtralRealtime.VoxtralTextDecoder.Step(textWeights, cache, nextToken, audioRow, position);
                 nextToken = ArgMax(stepLogits);
                 position++;
                 if (nextToken == eosTokenId) break;
