@@ -2,8 +2,8 @@
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
-`[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-10-09**, recording
-**337 option declarations** across 33 command files — the same count the
+`[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-12-27**, recording
+**338 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -13,6 +13,8 @@ rows are unclassified**, as are 8 `ImageCommand` rows (`--control-image`, `--con
 that were already blank; they need the classification pass described below. 2026-09-28: `ModelsCommand` and
 `SetupCommand` added, docs/103 item 16; 2026-10-01: `GgufTransplantCommand` (6 rows, classified `expert`; docs/1-correctness/08); the script's attribute regex now also matches named arguments such as
 `Positional = true`. 2026-10-05, reconciled by hand because the generator needs PowerShell: `CalibrateCommand` added (4 rows, unclassified: `--no-gpu`, `--no-save`, `--seconds`, `--tokens`), and the `SttCommand --model` description refreshed to include `citrinet`.)
+
+2026-12-27: `AudioCommand --cfg-scale` added for Stable Audio guidance comparisons and classified `stable`.
 
 The tables below are no longer hand-maintained. Regenerate with the script rather than editing rows
 by hand; `-Check` exits non-zero when they are stale.
@@ -88,6 +90,7 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--backend <NAME>` |  |  |
+| `--cfg-scale <VALUE>` | stable | Stable Audio classifier-free guidance scale. Default 6; use 1 to disable guidance |
 | `--duration <SECONDS>` |  | Length of the sound. Default 5. A song: the most it may take, default 120; it usually ends by itself |
 | `--encoder-dir <PATH>` |  |  |
 | `--lyrics <TEXT>` |  | The words of a song, with [verse] and [chorus] on lines of their own (YuE2, ACE-Music). The prompt gives the style |

@@ -30,6 +30,14 @@ public sealed class AudioCommandTests
             { Prompt = "music", Model = model, EncoderDirectory = folder.Path, Duration = float.NaN }.Validate());
         Assert.NotNull(new AudioCommand.Settings
             { Prompt = "music", Model = model, EncoderDirectory = folder.Path, Steps = 0 }.Validate());
+        Assert.Null(new AudioCommand.Settings
+            { Prompt = "music", Model = model, EncoderDirectory = folder.Path, CfgScale = 1f }.Validate());
+        Assert.NotNull(new AudioCommand.Settings
+            { Prompt = "music", Model = model, EncoderDirectory = folder.Path, CfgScale = float.NaN }.Validate());
+        Assert.NotNull(new AudioCommand.Settings
+            { Prompt = "music", Model = model, EncoderDirectory = folder.Path, CfgScale = 0.5f }.Validate());
+        Assert.NotNull(new AudioCommand.Settings
+            { Prompt = "music", Model = model, EncoderDirectory = folder.Path, CfgScale = 20.1f }.Validate());
     }
 
     [Fact]

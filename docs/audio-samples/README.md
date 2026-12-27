@@ -1,20 +1,22 @@
 # Audio proof samples: speech, music and sound effects
 
-Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python, no cloud). Regenerated **2026-10-10**, unless a row has a date of its own, on a Ryzen 5700G with integrated graphics (no discrete GPU), one model at a time. Click a link to play the file. Times are wall-clock for the generation step only, and a discrete GPU will be much faster.
+Real, weight-driven audio from OpenTail Stingray's native C# engines (no Python, no cloud). Regenerated **2026-10-10**, unless a row has a date of its own, on a Ryzen 5700G with integrated graphics (no discrete GPU), one model at a time. Click a link to play the file. Times are wall-clock, with load scope stated where known. Hardware differences affect them.
 
 ## Music (text to music)
 
 | Engine | Prompt | Length | Time | Sample |
 |---|---|---|---|---|
 | **ACE-Step 1.5 Turbo** (Vulkan DiT) | "An upbeat electronic synthwave track with retro bass and energetic drums" (seed 1234) | ~2.7s | 12.6s | [music-acestep15-turbo-synthwave.wav](music-acestep15-turbo-synthwave.wav) |
-| **Stable Audio 3 Small (music)** | "A smooth lo-fi jazz beat with soft electric piano and mellow vinyl crackle" (16 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-small-lofi.wav](music-stableaudio3-small-lofi.wav) |
+| **Stable Audio 3 Small (music, base)** | "A smooth lo-fi jazz beat with soft electric piano and mellow vinyl crackle" (16 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-small-lofi.wav](music-stableaudio3-small-lofi.wav) |
+| **Stable Audio 3 Small (music, post-trained F16 GGUF)** | Same prompt (16 steps, CFG 6, seed 42; Stingray CLI) | 4s, 44.1kHz stereo | not recorded | [music-stableaudio3-small-posttrained-16step-cfg6-seed42.wav](music-stableaudio3-small-posttrained-16step-cfg6-seed42.wav) |
+| **Stable Audio 3 Small (music, post-trained F16 GGUF)** | Same prompt (8 steps, CFG 1, seed 42; Stingray CLI, 2026-12-27) | 4s, 44.1kHz stereo | ~61s CPU including model load | [music-stableaudio3-small-posttrained-8step-cfg1-seed42.wav](music-stableaudio3-small-posttrained-8step-cfg1-seed42.wav) |
 | **Stable Audio 3 Medium** | "A cinematic orchestral crescendo with sweeping strings and timpani" (12 steps, seed 42) | 4s, 44.1kHz stereo | see note | [music-stableaudio3-medium-orchestral.wav](music-stableaudio3-medium-orchestral.wav) |
 | **MiniMax-Music3** (with vocals) | "Intimate acoustic folk, male vocal, fingerpicked guitar", lyrics "[Verse] Walking through the morning rain" (200 frames, seed 42) | 8s, 44.1kHz stereo | 564s (CPU) | [music-minimax-music3-folk-verse.wav](music-minimax-music3-folk-verse.wav) |
 | **[YuE2 3B](../models/yue2.md)** (a song with singing; the first 45 s of 1:47) | "City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, bright female lead vocal", our own lyrics "The harbour wakes in silver light ..." (32 steps, seed 7, 2026-12-25) | 45s, 48kHz stereo | about 18 minutes for the whole song | [music-yue2-harbour-song.mp3](music-yue2-harbour-song.mp3) |
 | **[ACE-Music V1 Flash](../models/ace-music.md)** (a song with singing) | The same style, lyrics and seed (15 steps, 2026-12-26) | 30s, 48kHz stereo | about 6 minutes, with other work on the PC | [music-ace-music-harbour-song.mp3](music-ace-music-harbour-song.mp3) |
 | **MusicGen Small** | "upbeat acoustic guitar melody, happy" (seed 42) | 5s, 32kHz | see note | [music-musicgen-small.wav](music-musicgen-small.wav) |
 
-Note: the Stable Audio 3 checkpoints on this machine are the pre-trained `-base` models, which sound rougher than the released post-trained ones. The three test runs (ACE-Step, SA3 Small, SA3 Medium) took 92s together, including model loads.
+Note: the original Stable Audio 3 Small sample above uses the pre-trained `-base` checkpoint. Both post-trained samples use `F:\_models\audio\sa3-posttrained\stable-audio-3-small-music-f16.gguf` with the T5Gemma encoder in `F:\_models\diffusion\stable-audio-3-t5gemma`, the same 4-second prompt, and seed 42. The 8-step run used CPU and CFG 1. Its ~61s wall time includes model loading. The 16-step run used CFG 6, the former CLI default. The current C# path uses its Euler schedule, so neither reproduces the `audiocpp_cli` pingpong sampler recipe exactly. These paired settings are available for listening and are not a subjective quality verdict.
 
 ## Sound effects (text to sound)
 
@@ -65,6 +67,13 @@ stingray stt -m base --model-file models/ggml-base.bin -i tts-qwen3-tts.wav
 ```
 
 Songs, and Stable Audio 3 Small, run with `stingray audio`: the commands for songs are on the pages of [YuE2](../models/yue2.md#usage) and [ACE-Music](../models/ace-music.md#usage). The other samples come from the sample-writing tests, run with `STINGRAY_RUN_HEAVY_TESTS=1` against the built test executables:
+
+The post-trained Stable Audio 3 sample above can be regenerated with:
+
+```powershell
+stingray audio --prompt "A smooth lo-fi jazz beat with soft electric piano and mellow vinyl crackle" --model "F:/_models/audio/sa3-posttrained/stable-audio-3-small-music-f16.gguf" --encoder-dir "F:/_models/diffusion/stable-audio-3-t5gemma" --duration 4 --steps 8 --cfg-scale 1 --seed 42 --backend cpu --output music-stableaudio3-small-posttrained-8step-cfg1-seed42.wav
+stingray audio --prompt "A smooth lo-fi jazz beat with soft electric piano and mellow vinyl crackle" --model "F:/_models/audio/sa3-posttrained/stable-audio-3-small-music-f16.gguf" --encoder-dir "F:/_models/diffusion/stable-audio-3-t5gemma" --duration 4 --steps 16 --cfg-scale 6 --seed 42 --backend cpu --output music-stableaudio3-small-posttrained-16step-cfg6-seed42.wav
+```
 
 | Samples | Test class |
 |---|---|
