@@ -158,7 +158,7 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B makes a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
+        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B and Wan 2.2 A14B I2V (with --high-noise-model) make a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
         public string[]? InitImagePaths { get; init; }
 
         /// <summary>The first <c>--init-image</c>, or null: what the families that take one picture start from.</summary>

@@ -124,7 +124,7 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <param name="prompt">Not read: <paramref name="textContext"/> is what counts, and without it the clip follows nothing. The same goes for <paramref name="negativePrompt"/>.</param>
     /// <param name="numFrames">Pictures: 1, or 4 n + 1.</param>
     /// <param name="textContext">The encoder's rows for the prompt [<see cref="TextRows"/>, 4096].</param>
-    /// <param name="initImageRgb">The picture the clip starts from, [3, height, width] in 0..1. Wan 2.2 5B only.</param>
+    /// <param name="initImageRgb">The picture the clip starts from, [3, height, width] in 0..1. Supported by Wan 2.2 5B and A14B I2V transformer pairs.</param>
     /// <param name="highNoiseTransformer">Optional A14B high-noise model override for the levels from <paramref name="highNoiseBoundary"/> up. It uses the same compute backend configured on this pipeline.</param>
     public List<float[]> Generate(
         string prompt,
@@ -156,8 +156,9 @@ public sealed class WanPipeline : IDiffusionPipeline
         WanModel? activeHighNoiseTransformer = highNoiseTransformer ?? _highNoiseTransformer;
         float activeHighNoiseBoundary = highNoiseTransformer is null && _highNoiseTransformer is not null ? HighNoiseBoundary : highNoiseBoundary;
         if (activeHighNoiseTransformer is not null) ValidateTransformerPair(_transformer, activeHighNoiseTransformer);
-        if (initImageRgb is not null && !Is5B)
-            throw new NotSupportedException("Only Wan 2.2 5B starts from a picture; this Wan model draws from words alone.");
+        bool isA14BI2V = activeHighNoiseTransformer is not null && _transformer.InputChannels == 36;
+        if (initImageRgb is not null && !Is5B && !isA14BI2V)
+            throw new NotSupportedException("This Wan model draws from words alone. A start picture needs Wan 2.2 5B or an A14B I2V transformer pair.");
         if (initImageRgb is not null && imageConditioning is not null)
             throw new ArgumentException("Use either the Wan 2.2 5B start picture or pre-encoded Wan A14B image conditioning, not both.");
         if (imageConditioning is not null && activeHighNoiseTransformer is null)
@@ -176,7 +177,14 @@ public sealed class WanPipeline : IDiffusionPipeline
         float[]? start = null;
         if (initImageRgb is not null)
         {
-            start = new WanPictureEncoder(_converterWeights).Encode(initImageRgb, height, width);
+            if (Is5B)
+                start = new WanPictureEncoder(_converterWeights).Encode(initImageRgb, height, width);
+            else
+            {
+                using var imageEncoder = new WanA14BImageEncoder(_converterWeights);
+                float[] vaeLatent = imageEncoder.Encode(initImageRgb, height, width, numFrames);
+                imageConditioning = WanA14BConditioning.Pack(vaeLatent, numFrames, h, w);
+            }
             Took("Start picture");
         }
 

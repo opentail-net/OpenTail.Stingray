@@ -176,8 +176,20 @@ public sealed partial class ImageCommand
     private static string? FindForWan(string? modelDir, params string[] names)
     {
         string dir = modelDir ?? ".";
-        string[] folders = [dir, Path.Combine(dir, "wan2.1"), "models/wan2.1", Path.Combine(dir, "..", "..", "diffusion", "wan2.1")];
-        return folders.SelectMany(folder => names.Select(name => Path.Combine(folder, name))).FirstOrDefault(File.Exists);
+        var folders = new List<string> { dir, Path.Combine(dir, "wan2.1"), "models/wan2.1" };
+        // Check each ancestor for a shared diffusion/wan2.1 companion folder. Model files are
+        // commonly nested as _models/video/wan2.2-a14b/LowNoise, while the VAE and UMT5 files
+        // live under _models/diffusion/wan2.1.
+        string? ancestor = Path.GetFullPath(dir);
+        for (int depth = 0; depth < 6 && ancestor is not null; depth++)
+        {
+            folders.Add(Path.Combine(ancestor, "diffusion", "wan2.1"));
+            folders.Add(Path.Combine(ancestor, "wan2.1"));
+            ancestor = Directory.GetParent(ancestor)?.FullName;
+        }
+        return folders.Distinct(StringComparer.OrdinalIgnoreCase)
+            .SelectMany(folder => names.Select(name => Path.Combine(folder, name)))
+            .FirstOrDefault(File.Exists);
     }
 
     private static int RunLtxVideo(Settings s, string modelPath, int deviceIndex, bool deviceNone)
