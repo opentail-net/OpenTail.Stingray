@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **406** names** (removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
+**Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_TTS_PHONON` and `STINGRAY_TTS_PHONON_AUX` (stable), which the server already read for the Phonon voice. Before that 406: removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
 
 **Reconciled again 2026-12-24 — `KnownEnvironmentVariables.All` now contained **391** names** (added `STINGRAY_FLUX3_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of FLUX.3 Klein; added `STINGRAY_MAGEFLOW_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Mage-Flow.)
 
@@ -577,6 +577,8 @@ dynamically composed names.
 | `STINGRAY_MAX_QUEUE` | stable | Mirrors `OpenTailStingrayServerOptions.MaxQueuedRequests`. See the `STINGRAY_MAX_QUEUED_REQUESTS` dead-name note above. |
 | `STINGRAY_MODEL` | stable | Mirrors `OpenTailStingrayServerOptions.ModelPath`. |
 | `STINGRAY_MODEL_HOME` | stable | Where `stingray setup` stores catalog models (`ModelHome`); default `%LOCALAPPDATA%\stingray\models` / `~/.cache/stingray/models`. |
+| `STINGRAY_TTS_PHONON` | stable | Checkpoint path for the `phonon` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-27. |
+| `STINGRAY_TTS_PHONON_AUX` | stable | Optional companion file for the `phonon` speech engine, for an engine that takes one. Added 2026-12-27. |
 | `STINGRAY_TTS_PIPER` | stable | Checkpoint path for the `piper` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
 | `STINGRAY_TTS_PIPER_AUX` | stable | Optional companion file for the `piper` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
 | `STINGRAY_TTS_MELO` | stable | Checkpoint path for the `melo` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
@@ -748,7 +750,7 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_PROFILE_TOKENIZE` | diagnostic | `=1` prints a `[TokenizeProfile]` line to stderr for every tokenizer `Encode` call: characters in, tokens out and elapsed milliseconds. |
-| `STINGRAY_PROFILE_WEIGHT_READ` | diagnostic | `=1` accumulates and reports where SafeTensors weight reading spends its time (tensor lookup, disk read, conversion) and how many bytes and floats were produced. |
+| `STINGRAY_PROFILE_WEIGHT_READ` | diagnostic | `=1` accumulates and reports where SafeTensors weight reading spends its time (disk read and conversion, each summed over all threads, and the time on the clock) and how many bytes and floats were produced. |
 
 ## Owner-review candidates, 2026-11-24
 

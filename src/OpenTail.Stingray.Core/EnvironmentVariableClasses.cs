@@ -271,6 +271,8 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_IMAGE_THREADS"] = "stable",
         ["STINGRAY_MAX_THINKING_TOKENS"] = "stable",
         ["STINGRAY_SESSION_DIR"] = "expert",
+        ["STINGRAY_TTS_PHONON"] = "stable",
+        ["STINGRAY_TTS_PHONON_AUX"] = "stable",
         ["STINGRAY_TTS_PIPER"] = "stable",
         ["STINGRAY_TTS_PIPER_AUX"] = "stable",
         ["STINGRAY_TTS_MELO"] = "stable",

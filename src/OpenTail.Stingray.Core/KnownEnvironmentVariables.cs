@@ -199,6 +199,8 @@ public static class KnownEnvironmentVariables
         "STINGRAY_IMAGE_THREADS",
         "STINGRAY_MAX_THINKING_TOKENS",
         "STINGRAY_SESSION_DIR",
+        "STINGRAY_TTS_PHONON",
+        "STINGRAY_TTS_PHONON_AUX",
         "STINGRAY_TTS_PIPER",
         "STINGRAY_TTS_PIPER_AUX",
         "STINGRAY_TTS_MELO",
