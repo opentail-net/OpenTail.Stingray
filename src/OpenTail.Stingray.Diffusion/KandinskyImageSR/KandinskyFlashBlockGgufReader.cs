@@ -47,6 +47,30 @@ internal sealed class KandinskyFlashBlockGgufReader : IDisposable
     }
 
     /// <summary>
+    /// Loads the shared projections and time table. Visual blocks are decoded on demand during
+    /// each forward pass. The reader must remain open until the pass completes.
+    /// </summary>
+    internal KandinskyFlashTransformer LoadStreamingTransformer()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        KandinskyImageSrGguf.Config config = _inventory.Config;
+        if (config.PatchSize.Length != 3 || config.PatchSize[0] != 1)
+            throw new NotSupportedException("Kandinsky ImageSR requires a single-frame patch.");
+        return new KandinskyFlashTransformer([], config.ModelDim, config.TimeDim, config.BakedTimesteps,
+            ReadFloatTensor("time_embed_table"), ReadFloatTensor("bridge.weight"), ReadFloatTensor("bridge_bias"),
+            ReadFloatTensor("out_layer.modulation.out_layer.weight"), ReadFloatTensor("out_layer.modulation.out_layer.bias"),
+            ReadFloatTensor("out_layer.out_layer.weight"), ReadFloatTensor("out_layer.out_layer.bias"),
+            config.PatchSize[1], config.PatchSize[2], config.OutVisualDim, LoadLayer);
+    }
+
+    private KandinskyFlashLayer LoadLayer(int blockIndex)
+    {
+        string prefix = $"visual_transformer_blocks.{blockIndex}";
+        return new KandinskyFlashLayer(new KandinskyFlashBlock(LoadBlock(blockIndex)),
+            ReadFloatTensor($"{prefix}.visual_modulation_table"), ReadFloatTensor($"{prefix}.xattn_bias_table"));
+    }
+
+    /// <summary>
     /// Loads exactly one selected Flash block. The returned arrays are F32 and independent of the
     /// GGUF mapping. Callers can discard them before loading another block to bound expanded weight
     /// memory to one layer.

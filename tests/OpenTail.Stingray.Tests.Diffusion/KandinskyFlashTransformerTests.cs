@@ -41,6 +41,35 @@ public sealed class KandinskyFlashTransformerTests
         Assert.Throws<InvalidDataException>(() => model.Forward(input, TokenHeight, TokenWidth, 6f));
     }
 
+    [Fact]
+    public void Forward_StreamsLayersInOrderForEveryPass()
+    {
+        KandinskyFlashTransformer eager = CreateModel(out KandinskyFlashBlock block, out float[] input,
+            out float[] timeTable, out float[] modulations, out float[] biases, out float[] bridgeWeight,
+            out float[] bridgeBias, out float[] finalModWeight, out float[] finalModBias,
+            out float[] outputWeight, out float[] outputBias);
+        var requested = new List<int>();
+        KandinskyFlashLayer Load(int index)
+        {
+            requested.Add(index);
+            return new KandinskyFlashLayer(block, modulations.AsSpan(index * 2 * 6 * Hidden, 2 * 6 * Hidden).ToArray(),
+                biases.AsSpan(index * 2 * Hidden, 2 * Hidden).ToArray());
+        }
+        var streaming = new KandinskyFlashTransformer([], Hidden, TimeDim, [0.005, 0.01], timeTable,
+            bridgeWeight, bridgeBias, finalModWeight, finalModBias, outputWeight, outputBias, 2, 2, 2, Load);
+
+        Assert.Equal(eager.Forward(input, TokenHeight, TokenWidth, 10f).Values,
+            streaming.Forward(input, TokenHeight, TokenWidth, 10f).Values);
+        Assert.Equal(Enumerable.Range(0, 47), requested);
+        streaming.Forward(input, TokenHeight, TokenWidth, 5f);
+        Assert.Equal(Enumerable.Range(0, 47).Concat(Enumerable.Range(0, 47)), requested);
+
+        var invalid = new KandinskyFlashTransformer([], Hidden, TimeDim, [0.005, 0.01], timeTable,
+            bridgeWeight, bridgeBias, finalModWeight, finalModBias, outputWeight, outputBias, 2, 2, 2,
+            _ => new KandinskyFlashLayer(block, [], []));
+        Assert.Throws<ArgumentException>(() => invalid.Forward(input, TokenHeight, TokenWidth, 5f));
+    }
+
     private static KandinskyFlashTransformer CreateModel(out KandinskyFlashBlock block, out float[] input,
         out float[] timeTable, out float[] modulationTables, out float[] biasTables, out float[] bridgeWeight,
         out float[] bridgeBias, out float[] finalModWeight, out float[] finalModBias, out float[] outputWeight,
@@ -119,7 +148,8 @@ public sealed class KandinskyFlashTransformerTests
         {
             float value = finalModBias[output];
             for (int channel = 0; channel < TimeDim; channel++)
-                value += timeEmbedding[channel] * finalModWeight[output * TimeDim + channel];
+                value += (timeEmbedding[channel] / (1f + MathF.Exp(-timeEmbedding[channel]))) *
+                    finalModWeight[output * TimeDim + channel];
             finalModulation[output] = value;
         }
 

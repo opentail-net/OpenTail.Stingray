@@ -13,7 +13,9 @@ internal sealed record KandinskyFlashGrid(float[] Values, int Duration, int Heig
 internal sealed class KandinskyFlashTransformer
 {
     private const int BridgeLayerIndex = 35;
+    private const int LayerCount = 47;
     private readonly KandinskyFlashLayer[] _layers;
+    private readonly Func<int, KandinskyFlashLayer>? _layerLoader;
     private readonly int _hiddenDim;
     private readonly int _timeDim;
     private readonly double[] _bakedTimesteps;
@@ -31,10 +33,11 @@ internal sealed class KandinskyFlashTransformer
     internal KandinskyFlashTransformer(IReadOnlyList<KandinskyFlashLayer> layers, int hiddenDim, int timeDim,
         double[] bakedTimesteps, float[] timeEmbeddingTable, float[] bridgeWeight, float[] bridgeBias,
         float[] outputModulationWeight, float[] outputModulationBias, float[] outputWeight, float[] outputBias,
-        int patchHeight, int patchWidth, int outputChannels)
+        int patchHeight, int patchWidth, int outputChannels, Func<int, KandinskyFlashLayer>? layerLoader = null)
     {
         ArgumentNullException.ThrowIfNull(layers);
-        if (layers.Count != 47) throw new ArgumentException("Kandinsky ImageSR Flash requires exactly 47 visual blocks.", nameof(layers));
+        if (layerLoader is null ? layers.Count != LayerCount : layers.Count != 0)
+            throw new ArgumentException("Provide either 47 visual blocks or a layer loader.", nameof(layers));
         if (hiddenDim <= 0 || timeDim <= 0 || patchHeight <= 0 || patchWidth <= 0 || outputChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(hiddenDim), "Kandinsky transformer dimensions must be positive.");
         if (bakedTimesteps.Length == 0 || bakedTimesteps.Any(value => !double.IsFinite(value) || value <= 0))
@@ -49,11 +52,10 @@ internal sealed class KandinskyFlashTransformer
             throw new ArgumentException("Kandinsky transformer tensor lengths do not match the configured dimensions.");
 
         foreach (KandinskyFlashLayer layer in layers)
-            if (layer.Block is null || layer.ModulationTable.Length != checked(bakedTimesteps.Length * 6 * hiddenDim) ||
-                layer.AttentionBiasTable.Length != checked(bakedTimesteps.Length * hiddenDim))
-                throw new ArgumentException("Kandinsky layer tables do not match the baked timestep and hidden dimensions.", nameof(layers));
+            ValidateLayer(layer, bakedTimesteps.Length, hiddenDim);
 
         _layers = layers.ToArray();
+        _layerLoader = layerLoader;
         _hiddenDim = hiddenDim;
         _timeDim = timeDim;
         _bakedTimesteps = bakedTimesteps.ToArray();
@@ -85,24 +87,36 @@ internal sealed class KandinskyFlashTransformer
         ReadOnlySpan<float> timeEmbedding = _timeEmbeddingTable.AsSpan(timestepIndex * _timeDim, _timeDim);
         float[] output = embeddedTokens.ToArray();
 
-        for (int blockIndex = 0; blockIndex < _layers.Length; blockIndex++)
+        for (int blockIndex = 0; blockIndex < LayerCount; blockIndex++)
         {
             if (blockIndex == BridgeLayerIndex)
                 InjectBridge(output);
 
-            KandinskyFlashLayer layer = _layers[blockIndex];
+            KandinskyFlashLayer layer = _layerLoader is null ? _layers[blockIndex] :
+                _layerLoader(blockIndex) ?? throw new InvalidDataException($"Kandinsky layer {blockIndex} was not loaded.");
+            if (_layerLoader is not null) ValidateLayer(layer, _bakedTimesteps.Length, _hiddenDim);
             ReadOnlySpan<float> modulation = layer.ModulationTable.AsSpan(timestepIndex * 6 * _hiddenDim, 6 * _hiddenDim);
             ReadOnlySpan<float> attentionBias = layer.AttentionBiasTable.AsSpan(timestepIndex * _hiddenDim, _hiddenDim);
             output = layer.Block.Forward(output, tokenHeight, tokenWidth, modulation, attentionBias);
         }
 
-        float[] finalModulation = Linear(timeEmbedding, _outputModulationWeight, _outputModulationBias, 2 * _hiddenDim, _timeDim);
+        float[] activatedTime = new float[_timeDim];
+        for (int i = 0; i < _timeDim; i++)
+            activatedTime[i] = timeEmbedding[i] / (1f + MathF.Exp(-timeEmbedding[i]));
+        float[] finalModulation = Linear(activatedTime, _outputModulationWeight, _outputModulationBias, 2 * _hiddenDim, _timeDim);
         float[] normalized = LayerNormAndModulate(output, finalModulation.AsSpan(0, _hiddenDim), finalModulation.AsSpan(_hiddenDim, _hiddenDim));
         float[] projected = Linear(normalized, _outputWeight, _outputBias, tokenCount, _hiddenDim,
             _patchHeight * _patchWidth * _outputChannels);
         float[] unpatchified = Unpatchify(projected, tokenHeight, tokenWidth);
         return new KandinskyFlashGrid(unpatchified, 1, tokenHeight * _patchHeight, tokenWidth * _patchWidth,
             _outputChannels, timestepIndex);
+    }
+
+    private static void ValidateLayer(KandinskyFlashLayer layer, int timesteps, int hiddenDim)
+    {
+        if (layer is null || layer.Block is null || layer.ModulationTable.Length != checked(timesteps * 6 * hiddenDim) ||
+            layer.AttentionBiasTable.Length != checked(timesteps * hiddenDim))
+            throw new ArgumentException("Kandinsky layer tables do not match the baked timestep and hidden dimensions.", nameof(layer));
     }
 
     private int SelectTimestep(float timestep)
