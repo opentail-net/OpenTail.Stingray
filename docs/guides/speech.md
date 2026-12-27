@@ -23,7 +23,7 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 | **Chatterbox-Turbo** | More expressive | About 2x |
 | **VoxCPM2** | Describe the voice in words, or **clone a voice** from a short sample; 30 languages | About 3x, or 5x when it copies a sample |
 | **Higgs Audio v3** | **Moods, whispering, shouting, laughter and pauses** by tags, and it can clone a voice | About 3.3x |
-| **VibeVoice 1.5B** | A **conversation of up to four people** in one recording, and it can clone each voice | About 3.7x |
+| **VibeVoice** (1.5B or 7B) | A **conversation of up to four people** in one recording, with six built-in voices (`-v michael`), and it can clone each voice | About 3.7x |
 | **Dia** | Two people talking, with `(laughs)` and the like | About 5x, and 12 s more for each piece |
 | **Bark** | Ten English speakers with a natural, chatty manner | About 5x |
 | **Parler-TTS** | Describe the voice in words | About 7x |

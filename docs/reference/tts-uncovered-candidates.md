@@ -109,6 +109,8 @@ decoder's 2.6x).
 
 ### Short lines and droning (fixed 2026-12-26)
 
+> The stored conversation and the temperature are others since 2026-12-27, for a steadier voice: [Dia, the repair by ear](../3-product-and-runtime/2026-12-27-voices-by-ear-repair-plan.md#4-dia-2026-12-27).
+
 The owner's "Hello, how are you today?" came back as 29 s of a drone. Two causes, both fixed:
 
 1. **Wrong sampling.** The port used the defaults of `Dia.generate` (temperature 1.2, top-p 0.95, top-k 45), which are for the first Dia. This checkpoint's own `generation_config.json`

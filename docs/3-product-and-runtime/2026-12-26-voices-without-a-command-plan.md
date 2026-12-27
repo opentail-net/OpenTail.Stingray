@@ -8,7 +8,7 @@ Five speech models were ported and checked on real weights, but only tests could
 - [x] **MOSS-TTS-Nano** (2026-12-26), engine `moss`: the smallest file (193 MB) and the fastest of the five; plain and copying a clip. Results below.
 - [x] **Higgs Audio v3 TTS 4B** (2026-12-26), engine `higgs`: moods, whispering and laughter by tags, copying a clip. Results below.
 - [x] **VibeVoice 1.5B** (2026-12-26), engine `vibevoice`: several speakers, copying clips. Results below.
-- [ ] VibeVoice 7B (10.6 GB): the same code loads it, not tried.
+- [x] VibeVoice 7B (10.6 GB): the same code runs it. It got built-in voices on 2026-12-27, and the 1.5B with it: [results](2026-12-27-voices-by-ear-repair-plan.md#1-vibevoice-2026-12-27).
 - [x] **Numbers** were skipped by five voices, the default one among them; now they are read (below).
 - [x] The voices beside Qwen4 in one server (2026-12-26): all work. Results below.
 - [ ] The server keeps every voice it has used in memory until it stops. With Qwen4 and seven voices used one after another, 0.9 GB of 64 GB was left. Unload a voice that has not been used
@@ -126,7 +126,7 @@ The file is `vibevoice-1.5b-q8_0.gguf` (3.2 GB). 24 kHz, English and Chinese. Sa
 - **Weak on very short talks** (found 2026-12-26 while making example clips): a talk of only two short lines came out with one line missing in 4 of 6 tries (the default and seeds 1, 2 and 5) and right with
   seeds 3 and 4. The same words by one person were wrong in 1 of 3 tries (seed 1). The longer talks above were exact. So listen to a two-line talk before using it, and try another seed. Not known whether this
   is the model itself or our port: the maker's program was not run on the same text.
-- Not tried: Chinese, three or four people, the 7B file, clips of real people.
+- Not tried: Chinese, three or four people, clips of real people.
 
 ## Beside Qwen4 (2026-12-26)
 
