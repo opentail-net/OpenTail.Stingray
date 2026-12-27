@@ -39,6 +39,7 @@ internal static partial class VoiceChoice
 
     /// <summary>Kokoro's default voice; its file is part of the catalog bundle.</summary>
     internal const string DefaultKokoro = "af_heart";
+    internal const string PhononDefault = "phonon-default";
 
     /// <summary>A Kokoro voice name is part of a file name, so it holds nothing that could name another folder.</summary>
     [GeneratedRegex(@"^[a-z0-9_]{1,40}\z")]
@@ -135,7 +136,16 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper, TtsE
         }).Text.Trim();
     }
 
-    public IReadOnlyList<string> InstalledVoices => VoiceChoice.Installed(PathOf(KokoroSpeech.ModelId), PathOf(VoiceChoice.Piper), File.Exists(speech?.ConfiguredModel("neutts")));
+    public IReadOnlyList<string> InstalledVoices
+    {
+        get
+        {
+            var voices = VoiceChoice.Installed(PathOf(KokoroSpeech.ModelId), PathOf(VoiceChoice.Piper), File.Exists(speech?.ConfiguredModel("neutts"))).ToList();
+            string? phonon = speech?.ConfiguredModel("phonon");
+            if (phonon is not null && (File.Exists(phonon) || Directory.Exists(phonon))) voices.Add(VoiceChoice.PhononDefault);
+            return voices;
+        }
+    }
 
     private static string? PathOf(string modelId) => ModelHome.TryResolveModelPath(modelId, out string? path) ? path : null;
 
@@ -153,6 +163,12 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper, TtsE
         {
             using var lease = speech.Acquire("neutts");
             var said = lease.Pipeline.Generate(new AudioGenerationRequest { Text = text, Voice = voice[VoiceChoice.NeuTtsPrefix.Length..], Speed = 1f });
+            return new VoiceClip(said.ToWavBytes(), said.Duration.TotalSeconds);
+        }
+        if (speech is not null && voice is VoiceChoice.PhononDefault or "default")
+        {
+            using var lease = speech.Acquire("phonon");
+            var said = lease.Pipeline.Generate(new AudioGenerationRequest { Text = text, Voice = VoiceChoice.PhononDefault, Speed = 1f });
             return new VoiceClip(said.ToWavBytes(), said.Duration.TotalSeconds);
         }
         using var tts = Open(voice);
