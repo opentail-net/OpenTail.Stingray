@@ -73,6 +73,44 @@ public sealed class QwenImage21FastTests
     private static float Difference(float[] a, float[] b) => a.Zip(b, (x, y) => MathF.Abs(x - y)).Max();
 
     [Fact]
+    public void SafetensorsTransformer_IsRecognizedByItsTensorNames()
+    {
+        string path = Flux3TurboTests.WriteSafetensors(null,
+        [
+            ("txt_in.text_norm.weight", [1], new byte[4]),
+            ("modulation.1.weight", [1], new byte[4]),
+            ("transformer_blocks.0.img_mlp.gate_up.weight", [1], new byte[4])
+        ]);
+        try { Assert.True(QwenImage21Pipeline.IsQwenImage21File(path)); }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void SeparateMlpProjections_MatchTheFusedLayout()
+    {
+        var fused = TinyWeights();
+        var split = TinyWeights();
+        for (int layer = 0; layer < Tiny.NumLayers; layer++)
+        {
+            string prefix = $"transformer_blocks.{layer}.img_mlp.";
+            float[] gateUp = split.Tensors[prefix + "gate_up.weight"];
+            int half = Tiny.MlpHidden * Tiny.HiddenSize;
+            split.Tensors.Remove(prefix + "gate_up.weight");
+            split.Tensors[prefix + "gate_layer.weight"] = gateUp[..half];
+            split.Tensors[prefix + "proj.weight"] = gateUp[half..];
+        }
+        Assert.True(QwenImage21Model.UsesSplitMlp(split));
+        Assert.False(QwenImage21Model.UsesSplitMlp(fused));
+        using var a = new QwenImage21Model(fused, Tiny);
+        using var b = new QwenImage21Model(split, Tiny);
+        float[] text = fused.Floats(30), latent = fused.Floats(12);
+        Close(a.Forward(latent, 2, 2, 0.7f, a.ReadPrompt(text)),
+            b.Forward(latent, 2, 2, 0.7f, b.ReadPrompt(text)), 2e-5f);
+        Assert.Contains(QwenImage21Model.LoraLayers(Tiny, true), l => l.Name.EndsWith("img_mlp.gate_layer", StringComparison.Ordinal));
+        Assert.Contains(QwenImage21Model.LoraLayers(Tiny, true), l => l.Name.EndsWith("img_mlp.proj", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Adapter_MatchesWeightsWithTheSameChangesApplied()
     {
         var plain = TinyWeights();

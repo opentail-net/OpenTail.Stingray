@@ -38,6 +38,12 @@ public sealed class QwenImage21Model : IDisposable
     private readonly CachedWeightReader _reader;
     private readonly QuantizedWeightCache _linear;
     private readonly LowRankPairs? _addOns;
+    private readonly bool _splitMlp;
+
+    internal static bool UsesSplitMlp(IWeightLoader weights) =>
+        !weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight")
+        && weights.Contains("transformer_blocks.0.img_mlp.gate_layer.weight")
+        && weights.Contains("transformer_blocks.0.img_mlp.proj.weight");
     private QwenImage21GpuBlocks? _gpuBlocks;
 
     /// <summary>Sees the picture tokens [tokens, hidden] after each block on the processor, to compare with a reference.</summary>
@@ -50,16 +56,17 @@ public sealed class QwenImage21Model : IDisposable
         _p = parameters ?? new QwenImage21Params();
         _p.Validate();
         _weights = weights;
+        _splitMlp = UsesSplitMlp(weights);
         // The device block path has no LoRA products yet. Keep all blocks on the processor
         // when adapters are supplied, so prompt and image blocks use the same weights.
         _device = loras is not [_, ..] && QwenImage21GpuBlocks.FitsOn(device, weights, _p) ? device : null;
         _reader = new CachedWeightReader(weights, "");
         // Budget 0: no unpacked or repacked copy of any matrix is kept.
         _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
-        if (loras is [_, ..]) _addOns = new LowRankPairs(loras, LoraLayers(_p));
+        if (loras is [_, ..]) _addOns = new LowRankPairs(loras, LoraLayers(_p, _splitMlp));
     }
 
-    internal static IEnumerable<LoraLayer> LoraLayers(QwenImage21Params p)
+    internal static IEnumerable<LoraLayer> LoraLayers(QwenImage21Params p, bool splitMlp = false)
     {
         int d = p.HiddenSize;
         for (int i = 0; i < p.NumLayers; i++)
@@ -67,7 +74,12 @@ public sealed class QwenImage21Model : IDisposable
             string block = $"transformer_blocks.{i}.";
             foreach (string name in new[] { "attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0" })
                 yield return new(block + name, block + name, d, d);
-            yield return new(block + "img_mlp.gate_up", block + "img_mlp.gate_up", 2 * p.MlpHidden, d);
+            if (splitMlp)
+            {
+                yield return new(block + "img_mlp.gate_layer", block + "img_mlp.gate_layer", p.MlpHidden, d);
+                yield return new(block + "img_mlp.proj", block + "img_mlp.proj", p.MlpHidden, d);
+            }
+            else yield return new(block + "img_mlp.gate_up", block + "img_mlp.gate_up", 2 * p.MlpHidden, d);
             yield return new(block + "img_mlp.out", block + "img_mlp.out", d, p.MlpHidden);
         }
     }
@@ -200,14 +212,25 @@ public sealed class QwenImage21Model : IDisposable
             _p.NumHeads, _p.HeadDim, parallel: DiffusionParallel.Options(), range: seesAll ? null : row => (0, before.Tokens + row + 1));
         DiffusionOps.ApplyGatedResidualRows(x, Linear(block + "attn.to_out.0.weight", attention, rows, d, d), rows, d, modulation[1]);
 
-        var gateUp = Linear(block + "img_mlp.gate_up.weight", NormScale(x, modulation[2]), rows, d, 2 * mlp);
         var up = new float[rows * mlp];
-        DiffusionParallel.For(0, rows, row =>
+        var norm = NormScale(x, modulation[2]);
+        if (_splitMlp)
         {
-            var gate = gateUp.AsSpan(row * 2 * mlp, mlp);
+            var gate = Linear(block + "img_mlp.gate_layer.weight", norm, rows, d, mlp);
+            var projected = Linear(block + "img_mlp.proj.weight", norm, rows, d, mlp);
             DiffusionOps.SiluInPlace(gate);
-            TensorPrimitives.Multiply(gate, gateUp.AsSpan(row * 2 * mlp + mlp, mlp), up.AsSpan(row * mlp, mlp));
-        });
+            TensorPrimitives.Multiply(gate, projected, up);
+        }
+        else
+        {
+            var gateUp = Linear(block + "img_mlp.gate_up.weight", norm, rows, d, 2 * mlp);
+            DiffusionParallel.For(0, rows, row =>
+            {
+                var gate = gateUp.AsSpan(row * 2 * mlp, mlp);
+                DiffusionOps.SiluInPlace(gate);
+                TensorPrimitives.Multiply(gate, gateUp.AsSpan(row * 2 * mlp + mlp, mlp), up.AsSpan(row * mlp, mlp));
+            });
+        }
         DiffusionOps.ApplyGatedResidualRows(x, Linear(block + "img_mlp.out.weight", up, rows, mlp, d), rows, d, modulation[3]);
         return (k, v);
     }
