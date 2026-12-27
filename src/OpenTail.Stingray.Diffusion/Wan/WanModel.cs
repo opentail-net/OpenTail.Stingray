@@ -40,9 +40,13 @@ public sealed class WanModel : IDisposable
     private const int HeadSize = 128;   // in every Wan
     public const int TextDim = 4096;    // UMT5 / T5-XXL text dimension
 
-    /// <summary>Channels of the compressed picture, as this file has them.</summary>
+    /// <summary>Channels emitted by the transformer, and used by its latent and output head.</summary>
     public int Channels { get; }
-    /// <summary>What one token takes in and gives out: a 2x2 patch of all channels.</summary>
+    /// <summary>Channels supplied to the patch embedding. I2V checkpoints include image conditioning here.</summary>
+    public int InputChannels { get; }
+    /// <summary>What one token takes in: a 2x2 patch of all input channels.</summary>
+    public int InputPatchValues => InputChannels * 4;
+    /// <summary>What one token gives out: a 2x2 patch of all latent channels.</summary>
     public int PatchValues => Channels * 4;
     public int NumLayers => _numLayers;
     public int Dim => _dim;
@@ -78,14 +82,14 @@ public sealed class WanModel : IDisposable
         _quantizedCache = new QuantizedWeightCache(weights, budgetBytes: 0);
         _prefix = prefix;
         _backend = backend;
-        (_numLayers, _dim, _numHeads, Channels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
+        (_numLayers, _dim, _numHeads, InputChannels, Channels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
         _headDim = _dim / _numHeads;
         _ffnDim = TryGetWeightDirect(Resolve("blocks.0.ffn.0.bias"))?.Length ?? (_dim == 1536 ? 8960 : (_dim == 5120 ? 13824 : _dim * 4));
         if (backend is not null)
             _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
     }
 
-    private static (int numLayers, int dim, int numHeads, int channels) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
+    private static (int numLayers, int dim, int numHeads, int inputChannels, int outputChannels) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
     {
         int detectedLayers = defLayers;
         for (int i = 60; i >= 0; i--)
@@ -98,19 +102,27 @@ public sealed class WanModel : IDisposable
             }
         }
 
-        int detectedDim = defDim, channels = OutChannels;
+        int detectedDim = defDim, inputChannels = InChannels / 4;
         string patchKey = $"{prefix}patch_embedding.weight";
         if (!weights.Contains(patchKey)) patchKey = "model.diffusion_model." + patchKey;
         if (weights.Contains(patchKey))
         {
             int length = weights.ReadF32(patchKey).Length;
             string biasKey = patchKey.Replace(".weight", ".bias", StringComparison.Ordinal);
-            detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length : length / InChannels;
-            channels = length / detectedDim / 4;
+            string headModulationKey = $"{prefix}head.modulation";
+            if (!weights.Contains(headModulationKey)) headModulationKey = "model.diffusion_model." + headModulationKey;
+            detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length
+                : weights.Contains(headModulationKey) ? weights.ReadF32(headModulationKey).Length / 2
+                : length / InChannels;
+            inputChannels = length / detectedDim / 4;
         }
 
+        string headKey = $"{prefix}head.head.weight";
+        if (!weights.Contains(headKey)) headKey = "model.diffusion_model." + headKey;
+        int outputChannels = weights.Contains(headKey) ? weights.ReadF32(headKey).Length / detectedDim / 4 : inputChannels;
+
         int detectedHeads = detectedDim is 1536 or 3072 or 5120 ? detectedDim / HeadSize : defHeads;
-        return (detectedLayers, detectedDim, detectedHeads, channels);
+        return (detectedLayers, detectedDim, detectedHeads, inputChannels, outputChannels);
     }
 
     // 2026-09-21: Resolve() used to re-do the full prefix-candidate probing (string concat +
