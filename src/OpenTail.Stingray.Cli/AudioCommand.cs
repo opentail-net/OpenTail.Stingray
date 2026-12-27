@@ -18,24 +18,32 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
         [CommandOption("--encoder-dir <PATH>")]
         public string? EncoderDirectory { get; init; }
 
+        [CommandOption("--text-encoder <PATH>")]
+        [Description("ACE-Step Qwen3-Embedding GGUF (auto-found beside the model when available)")]
+        public string? TextEncoderFile { get; init; }
+
         [CommandOption("--duration <SECONDS>")]
-        [Description("Length of the sound. Default 5. A song: the most it may take, default 120; it usually ends by itself")]
+        [Description("Length of sound/music. Default 5 seconds; a song: max duration, default 120 seconds")]
         public float? Duration { get; init; }
 
         [CommandOption("--steps <N>")]
-        [Description("Steps from noise to sound. Default 25; a song: 32 with YuE2, 15 with ACE-Music")]
+        [Description("Steps from noise to sound. Default 25; a song: 32 with YuE2, 15 with ACE-Music; ACE-Step Turbo is fixed at 8")]
         public int? Steps { get; init; }
 
         [CommandOption("--cfg-scale <VALUE>")]
         [Description("Stable Audio classifier-free guidance scale. Default 6; use 1 to disable guidance")]
         public float? CfgScale { get; init; }
 
+        [CommandOption("--shift <VALUE>")]
+        [Description("ACE-Step Turbo schedule shift: 1, 2, or 3 (default 1)")]
+        public float? Shift { get; init; }
+
         [CommandOption("--sampler <NAME>")]
         [Description("Stable Audio sampler: euler (default) or pingpong (CPU only)")]
         public string? Sampler { get; init; }
 
         [CommandOption("--lyrics <TEXT>")]
-        [Description("The words of a song, with [verse] and [chorus] on lines of their own (YuE2, ACE-Music). The prompt gives the style")]
+        [Description("Lyrics (YuE2, ACE-Music, or ACE-Step Turbo); the prompt describes the style")]
         public string? Lyrics { get; init; }
 
         [CommandOption("--lyrics-file <PATH>")]
@@ -67,7 +75,7 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
             if (string.IsNullOrWhiteSpace(Prompt)) return "An audio prompt is required.";
             if (string.IsNullOrWhiteSpace(Model) || !File.Exists(Model) ||
                 !(Model.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase) || Model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)))
-                return "--model requires YuE2 safetensors, ACE-Music packed GGUF, or Stable Audio 3 Small safetensors or audio.cpp-packed GGUF.";
+            return "--model requires YuE2/ACE-Music, ACE-Step Turbo safetensors, Stable Audio 3, or compatible packed audio weights.";
             if (string.IsNullOrWhiteSpace(Output) || !Output.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
                 return "--output must be a WAV file.";
             if (Steps is < 1 or > 100 || Seed < -1) return "Choose 1 to 100 steps and a seed of -1 or greater.";
@@ -76,6 +84,8 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
             if (Backend is not ("auto" or "cpu" or "vulkan")) return "--backend must be auto, cpu or vulkan.";
             if (Sampler is not (null or "euler" or "pingpong")) return "--sampler must be euler or pingpong.";
             if (Sampler == "pingpong" && Backend != "cpu") return "--sampler pingpong requires --backend cpu.";
+            if (AceStepModelFiles.IsTurboCheckpoint(Model)) return ValidateAceStep();
+            if (TextEncoderFile is not null || Shift is not null) return "--text-encoder and --shift are only for ACE-Step Turbo.";
             if (SongPipelines.IsSongModel(Model))
                 return CfgScale is not null || Sampler is not null ? "--cfg-scale and --sampler are only for Stable Audio 3." : ValidateSong();
             if (Lyrics is not null || LyricsFile is not null || Score is not null || ScoreFile is not null)
@@ -92,6 +102,7 @@ public sealed partial class AudioCommand : Command<AudioCommand.Settings>
     protected override int Execute(Settings settings, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        if (AceStepModelFiles.IsTurboCheckpoint(settings.Model!)) return GenerateAceStep(settings, cancellation);
         if (SongPipelines.IsSongModel(settings.Model!)) return Sing(settings, cancellation);
         // The process is dedicated to this request. StableAudioPipeline's resolver honors this
         // environment override when no explicit backend is passed.
