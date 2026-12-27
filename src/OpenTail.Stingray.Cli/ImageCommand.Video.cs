@@ -175,7 +175,7 @@ public sealed partial class ImageCommand
     }
 
     /// <summary>A file of Wan's: beside the model, in a folder wan2.1 there, or in one of the usual model folders.</summary>
-    private static string? FindForWan(string? modelDir, params string[] names)
+    internal static string? FindForWan(string? modelDir, params string[] names)
     {
         string dir = modelDir ?? ".";
         var folders = new List<string> { dir, Path.Combine(dir, "wan2.1"), "models/wan2.1" };

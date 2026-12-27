@@ -431,4 +431,17 @@ public sealed class InitImageTests : IDisposable
         Assert.Equal(@"F:\_models\video\wan2.2-a14b\NSFW-22-L-e8.safetensors", settings.WanLowNoiseLoraPath);
         Assert.Equal(0.8f, LoraFile.Parse(settings.WanHighNoiseLoraPath!).Strength);
     }
+
+    [Fact]
+    public void WanCompanionSearch_FindsVaeInSharedDiffusionFolderFromNestedModelPath()
+    {
+        string modelDir = Path.Combine(_tmp, "video", "wan2.2-a14b", "LowNoise");
+        string companionDir = Path.Combine(_tmp, "diffusion", "wan2.1");
+        Directory.CreateDirectory(modelDir);
+        Directory.CreateDirectory(companionDir);
+        string vae = Path.Combine(companionDir, "Wan2.1_VAE.safetensors");
+        File.WriteAllBytes(vae, []);
+
+        Assert.Equal(vae, ImageCommand.FindForWan(modelDir, "Wan2.1_VAE.safetensors"));
+    }
 }
