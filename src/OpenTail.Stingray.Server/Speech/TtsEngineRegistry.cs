@@ -21,6 +21,8 @@ using OpenTail.Stingray.Audio.MossTts;
 using OpenTail.Stingray.Audio.HiggsAudio;
 using OpenTail.Stingray.Audio.VibeVoice;
 using OpenTail.Stingray.Audio.Xtts;
+using OpenTail.Stingray.Audio.Phonon;
+using OpenTail.Stingray.Core.Catalog;
 
 namespace OpenTail.Stingray.Server.Speech;
 
@@ -43,6 +45,8 @@ public static class TtsEngineCatalog
     {
         "kokoro" => new(true, true, false, false, false,
             "Named voice packs (kokoro-voice-<name>.gguf beside the model); af_heart by default."),
+        "phonon" => new(true, false, true, false, false,
+            "English, 24 kHz. One bundled default voice; no voice cloning, free-text voice instructions, or speed control."),
         "piper" => new(false, true, true, false, false,
             "One voice per model file: the model is the voice."),
         "melo" => new(true, true, true, false, false,
@@ -109,6 +113,7 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
     {
         "piper" => PiperPipeline.FromConfigFile(modelPath.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase) && File.Exists(modelPath + ".json")
             ? modelPath + ".json" : modelPath),
+        "phonon" => PhononPipeline.Load(modelPath, "default"),
         "melo" => MeloPipeline.Load(modelPath),
         "chatterbox" => ChatterboxPipeline.Load(modelPath),
         "f5tts" => F5TtsPipeline.Load(modelPath, auxiliaryPath),
@@ -151,7 +156,9 @@ public sealed class TtsEngineRegistry(ITtsEngineFactory factory, IOptions<OpenTa
 
     /// <summary>The configured checkpoint path of an engine, or null when none is set.</summary>
     public string? ConfiguredModel(string engine) =>
-        options.Value.TtsModelPaths.TryGetValue(engine, out string? path) && !string.IsNullOrWhiteSpace(path) ? path : null;
+        options.Value.TtsModelPaths.TryGetValue(engine, out string? path) && !string.IsNullOrWhiteSpace(path)
+            ? path
+            : engine == "phonon" && ModelHome.TryResolveModelPath("phonon-31m-en", out string? installed) ? installed : null;
 
     /// <summary>The configured companion path (tokenizer or vocabulary) of an engine, or null.</summary>
     public string? ConfiguredAuxiliary(string engine) =>

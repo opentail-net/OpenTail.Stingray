@@ -192,6 +192,29 @@ public static class ModelCatalog
             Engine: "piper"),
 
         new(
+            Id: "phonon-31m-en",
+            Task: "speak",
+            Why: "A compact English voice model that rendered a 5.6-second sample in about one second through Stingray's C# wrapper on a Ryzen 7 5700G CPU.",
+            Files:
+            [
+                new("gradium/phonon-31m-en", "a924866d9e6e2ad91fc3c797d3ef28587f021026", "model.q8.gguf",
+                    "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae", 64_512_352),
+                new("gradium/phonon-31m-en", "a924866d9e6e2ad91fc3c797d3ef28587f021026", "config.json",
+                    "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85", 4_634),
+                new("gradium/phonon-31m-en", "a924866d9e6e2ad91fc3c797d3ef28587f021026", "tokenizer.json",
+                    "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936", 277_967),
+                new("gradium/phonon-31m-en", "a924866d9e6e2ad91fc3c797d3ef28587f021026", "default-voice.safetensors",
+                    "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a", 256_136),
+            ],
+            Licence: "Apache-2.0 for Phonon 31M English weights; runtime code is MIT OR Apache-2.0",
+            LicenceNeedsConsent: false,
+            Hardware: "about 65 MB of Q8 weights, CPU only; process peak RAM not measured",
+            Speed: "5.60 s of audio in 1.04 s total on a Ryzen 7 5700G CPU (one x86-64-v3 C# interop run, 2026-12-27)",
+            Evidence: "Local Phonon C# interop smoke on the exact pinned files (2026-12-27); subjective quality review pending",
+            RunTemplate: "stingray tts --text \"Hello from Stingray.\" --engine phonon --model {0}",
+            Engine: "phonon"),
+
+        new(
             Id: "whisper-base",
             Task: "transcribe",
             Why: "Accurate multilingual transcription at a small size.",

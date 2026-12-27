@@ -159,6 +159,26 @@ public sealed class VoiceChoiceTests
         finally { File.Delete(file); }
     }
 
+    [Fact]
+    public void Phonon_IsListedAndTheInstalledPipelineStaysLoaded()
+    {
+        string model = Path.GetTempFileName();
+        try
+        {
+            var factory = new SpeechModel();
+            var options = new OpenTailStingrayServerOptions();
+            options.TtsModelPaths["phonon"] = model;
+            using var registry = new TtsEngineRegistry(factory, Options.Create(options));
+            var voices = new CatalogVoiceEngines(null!, registry);
+
+            Assert.Contains("phonon-default", voices.InstalledVoices);
+            Assert.Equal(0.1, voices.Speak("First.", "phonon-default").Seconds, 3);
+            Assert.Equal(0.1, voices.Speak("Second.", "phonon-default").Seconds, 3);
+            Assert.Equal(["load phonon", "phonon-default: First.", "phonon-default: Second."], factory.Did);
+        }
+        finally { File.Delete(model); }
+    }
+
     [Theory]
     [InlineData("../secret")]
     [InlineData("x\\..\\..\\secret")]

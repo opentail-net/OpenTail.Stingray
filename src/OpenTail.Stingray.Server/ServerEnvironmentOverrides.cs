@@ -18,6 +18,7 @@ public static class ServerEnvironmentOverrides
         new Dictionary<string, (string Model, string Auxiliary)>(StringComparer.Ordinal)
         {
             ["piper"] = ("STINGRAY_TTS_PIPER", "STINGRAY_TTS_PIPER_AUX"),
+            ["phonon"] = ("STINGRAY_TTS_PHONON", "STINGRAY_TTS_PHONON_AUX"),
             ["melo"] = ("STINGRAY_TTS_MELO", "STINGRAY_TTS_MELO_AUX"),
             ["chatterbox"] = ("STINGRAY_TTS_CHATTERBOX", "STINGRAY_TTS_CHATTERBOX_AUX"),
             ["f5tts"] = ("STINGRAY_TTS_F5TTS", "STINGRAY_TTS_F5TTS_AUX"),
