@@ -32,7 +32,15 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     private readonly QwenTtsTalkerPromptBuilder.Weights _talkerWeights;
     private readonly GgufTokenizer _tokenizer;
     private readonly IReadOnlyDictionary<string, int> _languageTable;
+    private readonly IReadOnlyList<QwenTtsTalkerPromptBuilder.SpeakerEntry> _speakerTable;
+    private readonly string _modelType;
     private readonly QwenTtsCodePredictorGeneration.Weights _codePredWeights;
+
+    /// <summary>Variant metadata read from the talker GGUF.</summary>
+    public string ModelType => _modelType;
+
+    /// <summary>Speaker names available in a CustomVoice checkpoint, in model metadata order.</summary>
+    public IReadOnlyList<string> Speakers => _speakerTable.Select(speaker => speaker.Name).ToArray();
 
     private QwenTtsPipeline(GgufModel talkerModel, GgufModel codecModel)
     {
@@ -49,6 +57,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         _talkerWeights = QwenTtsTalkerPromptBuilder.Weights.Load(_talkerModel);
         _tokenizer = GgufTokenizer.FromGgufModel(_talkerModel);
         _languageTable = QwenTtsTalkerPromptBuilder.ReadLanguageTable(_talkerModel);
+        _speakerTable = QwenTtsTalkerPromptBuilder.ReadSpeakerTable(_talkerModel);
+        _modelType = _talkerModel.GetMetadata("qwen3-tts.model_type", "base");
         _codePredWeights = QwenTtsCodePredictorGeneration.Weights.Load(_talkerModel);
     }
 
@@ -65,12 +75,47 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         return new QwenTtsPipeline(talkerModel, codecModel);
     }
 
+    private string? ResolveSpeaker(string? voice)
+    {
+        if (string.IsNullOrWhiteSpace(voice) || string.Equals(voice, "af_heart", StringComparison.OrdinalIgnoreCase))
+            return null; // af_heart is the generic request default, not a Qwen preset.
+        return voice;
+    }
+
+    private void ValidateVariantOptions(string? instruction, string? speaker)
+    {
+        bool hasInstruction = !string.IsNullOrWhiteSpace(instruction);
+        bool hasSpeaker = !string.IsNullOrWhiteSpace(speaker);
+        switch (_modelType.ToLowerInvariant())
+        {
+            case "base":
+                if (hasInstruction || hasSpeaker)
+                    throw new ArgumentException("Qwen3-TTS Base does not accept style instructions or named speakers.");
+                break;
+            case "custom_voice":
+                if (hasSpeaker && _speakerTable.Count == 0)
+                    throw new ArgumentException("This Qwen3-TTS CustomVoice model has no speaker metadata.");
+                break;
+            case "voice_design":
+                if (!hasInstruction)
+                    throw new ArgumentException("Qwen3-TTS VoiceDesign requires a style instruction.", nameof(instruction));
+                if (hasSpeaker)
+                    throw new ArgumentException("Qwen3-TTS VoiceDesign does not accept a named speaker.", nameof(speaker));
+                break;
+            default:
+                throw new NotSupportedException($"Qwen3-TTS model variant '{_modelType}' is not supported by this prompt path.");
+        }
+    }
+
     /// <summary>12.5 frames a second; 2048 is the reference's own limit.</summary>
     private static int MaxFrames(string text) => Primitives.SpeechLength.MaxSteps(text, 12.5, 2048);
 
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
-        var pcm = Generate(request.Text, maxFrames: MaxFrames(request.Text), seed: request.Seed ?? 42);
+        string? speaker = ResolveSpeaker(request.Voice);
+        ValidateVariantOptions(request.Instructions, speaker);
+        var pcm = Generate(request.Text, maxFrames: MaxFrames(request.Text), seed: request.Seed ?? 42,
+            instruction: request.Instructions, speaker: speaker);
         var result = new AudioGenerationResult(pcm, DefaultSampleRate);
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
@@ -81,7 +126,10 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
 
     public async IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
     {
-        await foreach (var chunk in GenerateStreamAsync(request.Text, chunkFrames: 3, maxFrames: MaxFrames(request.Text), seed: request.Seed ?? 42, ct: ct))
+        string? speaker = ResolveSpeaker(request.Voice);
+        ValidateVariantOptions(request.Instructions, speaker);
+        await foreach (var chunk in GenerateStreamAsync(request.Text, chunkFrames: 3, maxFrames: MaxFrames(request.Text), seed: request.Seed ?? 42,
+            instruction: request.Instructions, speaker: speaker, ct: ct))
         {
             yield return chunk;
         }
@@ -92,9 +140,11 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     /// <paramref name="chunkFrames"/> (default 3 frames = ~240ms of 24kHz audio) is generated.
     /// Time-To-First-Audio (TTFA) is sub-second (&lt;500ms).
     /// </summary>
-    public async IAsyncEnumerable<float[]> GenerateStreamAsync(string text, int chunkFrames = 3, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
+    public async IAsyncEnumerable<float[]> GenerateStreamAsync(string text, int chunkFrames = 3, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42, string? instruction = null, string? speaker = null, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
     {
-        var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language, _languageTable);
+        ValidateVariantOptions(instruction, speaker);
+        var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language,
+            _languageTable, instruction, speaker, _speakerTable);
 
         using var talkerSource = new QwenTtsTalkerTensorSource(_talkerModel, talkerNumLayers);
 
@@ -226,9 +276,10 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     }
 
     /// <summary>Synthesizes real 24kHz PCM audio for the given text.</summary>
-    public float[] Generate(string text, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42)
+    public float[] Generate(string text, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42, string? instruction = null, string? speaker = null)
     {
-        var frames = GenerateFrames(text, talkerNumLayers, codePredNumLayers, maxFrames, language, seed);
+        ValidateVariantOptions(instruction, speaker);
+        var frames = GenerateFrames(text, talkerNumLayers, codePredNumLayers, maxFrames, language, seed, instruction, speaker);
         return DecodeFrames(frames);
     }
 
@@ -237,9 +288,10 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     /// decode loop, with a real Code Predictor acoustic-expansion pass run per frame using that
     /// frame's real `LastHidden`.
     /// </summary>
-    private List<int[]> GenerateFrames(string text, int talkerNumLayers, int codePredNumLayers, int maxFrames, string? language, int seed)
+    private List<int[]> GenerateFrames(string text, int talkerNumLayers, int codePredNumLayers, int maxFrames, string? language, int seed, string? instruction, string? speaker)
     {
-        var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language, _languageTable);
+        var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language,
+            _languageTable, instruction, speaker, _speakerTable);
 
         using var talkerSource = new QwenTtsTalkerTensorSource(_talkerModel, talkerNumLayers);
 

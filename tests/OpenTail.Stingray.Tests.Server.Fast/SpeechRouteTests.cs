@@ -183,6 +183,19 @@ public sealed class SpeechRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task QwenTts_forwards_custom_voice_and_style_instruction_separately()
+    {
+        var (client, factory) = CreateClient(("qwentts", Checkpoint()));
+
+        var (status, _) = await Speak(client, new { model = "qwentts", input = "Hi.", voice = "Vivian", instructions = "Warm and measured." });
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        var request = Assert.Single(factory.Requests).Request;
+        Assert.Equal("Vivian", request.Voice);
+        Assert.Equal("Warm and measured.", request.Instructions);
+    }
+
+    [Fact]
     public async Task A_reference_clip_reaches_the_engine_as_a_file_and_is_removed_after_the_request()
     {
         var (client, factory) = CreateClient(("f5tts", Checkpoint()));
@@ -264,6 +277,8 @@ public sealed class SpeechRouteTests : IDisposable
         Assert.True(list["f5tts"].GetProperty("reference_audio").GetBoolean());
         Assert.False(list["piper"].GetProperty("configured").GetBoolean());
         Assert.True(list["parler"].GetProperty("instructions").GetBoolean());
+        Assert.True(list["qwentts"].GetProperty("named_voices").GetBoolean());
+        Assert.True(list["qwentts"].GetProperty("instructions").GetBoolean());
         Assert.False(list["chatterbox"].GetProperty("reference_audio").GetBoolean());
     }
 }

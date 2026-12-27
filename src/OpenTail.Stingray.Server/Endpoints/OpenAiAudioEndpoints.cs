@@ -133,11 +133,12 @@ public static class OpenAiAudioEndpoints
                     {
                         Text = req.Input,
                         // Parler's voice text is its caption (Instructions), so Voice stays empty for it.
+                        // Qwen3-TTS keeps CustomVoice preset names in Voice and accepts style text separately.
                         Voice = engine == "parler" ? "" : voice ?? "",
                         Speed = speed,
                         Seed = req.Seed,
                         // Parler's voice is its caption: 'instructions' when given, else the voice text.
-                        Instructions = engine == "parler" ? (req.Instructions ?? req.Voice) : null,
+                        Instructions = engine == "parler" ? (req.Instructions ?? req.Voice) : engine == "qwentts" ? req.Instructions : null,
                         ReferenceAudioPath = referencePath,
                         ReferenceText = req.ReferenceText,
                     }, ctx);
