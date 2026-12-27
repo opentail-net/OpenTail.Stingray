@@ -145,7 +145,7 @@ public sealed class KandinskyFlashTransformerTests
         for (int channel = 0; channel < 2; channel++)
         {
             int token = tokenRow * TokenWidth + tokenColumn;
-            int patchValue = (patchRow * 2 + patchColumn) * 2 + channel;
+            int patchValue = (channel * 2 + patchRow) * 2 + patchColumn;
             int gridOffset = ((tokenRow * 2 + patchRow) * 4 + tokenColumn * 2 + patchColumn) * 2 + channel;
             grid[gridOffset] = projected[token * 8 + patchValue];
         }

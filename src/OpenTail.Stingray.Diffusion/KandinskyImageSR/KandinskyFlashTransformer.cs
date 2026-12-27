@@ -163,7 +163,8 @@ internal sealed class KandinskyFlashTransformer
             for (int patchColumn = 0; patchColumn < _patchWidth; patchColumn++)
             for (int channel = 0; channel < _outputChannels; channel++)
             {
-                int patchOffset = (patchRow * _patchWidth + patchColumn) * _outputChannels + channel;
+                // Upstream projects channels first, followed by the patch's spatial axes.
+                int patchOffset = (channel * _patchHeight + patchRow) * _patchWidth + patchColumn;
                 int outputOffset = ((row * _patchHeight + patchRow) * outputWidth + column * _patchWidth + patchColumn) * _outputChannels + channel;
                 output[outputOffset] = projected[tokenOffset + patchOffset];
             }
