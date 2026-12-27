@@ -143,12 +143,22 @@ public sealed class WanA14BLoRAWeightsTests : HeavyTestBase
         var rgb = new float[3 * 128 * 128];
         for (int i = 0; i < rgb.Length; i++) rgb[i] = (i % 251) / 250f;
         var text = new float[WanPipeline.TextRows * WanModel.TextDim];
+        string outputPath = Path.Combine(Path.GetTempPath(), "wan-a14b-smoke-" + Guid.NewGuid().ToString("N"), "smoke.mp4");
 
-        var frames = pipeline.Generate("synthetic pipeline smoke", width: 128, height: 128, numFrames: 5, steps: 2,
-            guidance: 1f, flowShift: 5f, seed: 11, textContext: text, initImageRgb: rgb);
+        try
+        {
+            var frames = pipeline.Generate("synthetic pipeline smoke", width: 128, height: 128, numFrames: 5, steps: 2,
+                guidance: 1f, flowShift: 5f, seed: 11, outputPath: outputPath, textContext: text, initImageRgb: rgb);
 
-        Assert.Equal(5, frames.Count);
-        Assert.All(frames.SelectMany(frame => frame), value =>
-            Assert.True(float.IsFinite(value), "Wan A14B emitted NaN or infinity"));
+            Assert.Equal(5, frames.Count);
+            Assert.All(frames.SelectMany(frame => frame), value =>
+                Assert.True(float.IsFinite(value), "Wan A14B emitted NaN or infinity"));
+            Assert.True(File.Exists(outputPath), "Wan A14B smoke did not export its video file");
+        }
+        finally
+        {
+            string? directory = Path.GetDirectoryName(outputPath);
+            if (directory is not null && Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
     }
 }
