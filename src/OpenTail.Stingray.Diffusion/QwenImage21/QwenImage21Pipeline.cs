@@ -35,15 +35,20 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
 
     public bool IsTurbo { get; }
 
+    private static IWeightLoader OpenTransformer(string path) => path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)
+        ? SafetensorsLoader.Open(path) : GgufWeightLoader.Open(path);
+
     /// <summary>A Qwen-Image 2.1 transformer is told by its tensor names: the older Qwen-Image files carry similar file names.</summary>
     public static bool IsQwenImage21File(string path)
     {
-        if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+        if ((!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)) || !File.Exists(path)) return false;
         try
         {
-            using var weights = GgufWeightLoader.Open(path);
+            using var weights = OpenTransformer(path);
             return weights.Contains("txt_in.text_norm.weight") && weights.Contains("modulation.1.weight")
-                && weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight");
+                && (weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight")
+                    || (weights.Contains("transformer_blocks.0.img_mlp.gate_layer.weight")
+                        && weights.Contains("transformer_blocks.0.img_mlp.proj.weight")));
         }
         catch { return false; }
     }
@@ -126,7 +131,7 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         var latent = EulerFlowScheduler.SampleNoise(new QwenImage21Params().LatentChannels * h * w, NoiseSeed(seed, pictures));
         DiffusionParityHooks.TryLoadNoise("STINGRAY_QWENIMAGE21_INJECT_NOISE_PATH", latent);
 
-        using (var weights = GgufWeightLoader.Open(_transformerPath))
+        using (var weights = OpenTransformer(_transformerPath))
         using (var model = new QwenImage21Model(weights, device: _device, loras: _loras))
         {
             if (given.Length > 0) status?.Invoke("Reading the prompt and the picture");
