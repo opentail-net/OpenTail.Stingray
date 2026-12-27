@@ -258,12 +258,7 @@ public static class CfmUNetKernels
         LayerNormChannelFirstToRowMajor(x, normed, dim, t, tw.Norm1Weight, tw.Norm1Bias);
         SelfAttention(normed, attnOut, t, dim, tw, heads, headDim, scratch, backend);
 
-        Parallel.For(0, dim, c =>
-        {
-            int cOff = c * t;
-            for (int ti = 0; ti < t; ti++)
-                afterAttn[cOff + ti] = x[cOff + ti] + attnOut[ti * dim + c];
-        });
+        AddRowMajor(x, attnOut, afterAttn, dim, t);
 
         LayerNormChannelFirstToRowMajor(afterAttn, normed3, dim, t, tw.Norm3Weight, tw.Norm3Bias);
 
@@ -284,13 +279,24 @@ public static class CfmUNetKernels
             }
         }
 
-        Parallel.For(0, dim, c =>
-        {
-            int cOff = c * t;
-            for (int ti = 0; ti < t; ti++)
-                output[cOff + ti] = afterAttn[cOff + ti] + ffDown[ti * dim + c];
-        });
+        AddRowMajor(afterAttn, ffDown, output, dim, t);
     }
+
+    /// <summary>Adds a [time, channels] array to a [channels, time] one, a stretch of frames at a time so that the rows it reads stay in the cache.</summary>
+    internal static void AddRowMajor(float[] x, float[] rows, float[] output, int ch, int t) =>
+        Parallel.For(0, (t + Stretch - 1) / Stretch, s =>
+        {
+            int first = s * Stretch, n = Math.Min(Stretch, t - first);
+            for (int c = 0; c < ch; c++)
+            {
+                var from = x.AsSpan(c * t + first, n);
+                var to = output.AsSpan(c * t + first, n);
+                for (int i = 0; i < to.Length; i++) to[i] = from[i] + rows[(first + i) * ch + c];
+            }
+        });
+
+    /// <summary>Frames taken together when an array is read in one layout and written in the other.</summary>
+    private const int Stretch = 32;
 
     private static unsafe void SelfAttention(float[] inputRowMajor, float[] output, int t, int dim, IUnetTransformerBlockWeights tw, int heads, int headDim, UnetScratchBuffers scratch, IComputeBackend? backend = null)
     {
@@ -334,42 +340,61 @@ public static class CfmUNetKernels
     private static void Conv1dK1(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh, float[] output) =>
         HifiGanKernels.Conv1dPadded(input, inCh, t, weight, bias, outCh, kernel: 1, dilation: 1, pad: 0, output);
 
-    private static void LayerNormChannelFirstInPlace(float[] x, int ch, int t, float[] weight, float[] bias, float eps = 1e-5f)
-    {
-        for (int ti = 0; ti < t; ti++)
-        {
-            double mean = 0;
-            for (int c = 0; c < ch; c++) mean += x[c * t + ti];
-            mean /= ch;
-            double var = 0;
-            for (int c = 0; c < ch; c++) { double d = x[c * t + ti] - mean; var += d * d; }
-            var /= ch;
-            float invStd = (float)(1.0 / Math.Sqrt(var + eps));
-            for (int c = 0; c < ch; c++)
-                x[c * t + ti] = (float)((x[c * t + ti] - mean) * invStd) * weight[c] + bias[c];
-        }
-    }
+    private static void LayerNormChannelFirstInPlace(float[] x, int ch, int t, float[] weight, float[] bias) =>
+        LayerNormChannelFirst(x, x, ch, t, weight, bias);
 
-    private static void LayerNormChannelFirst(float[] x, float[] output, int ch, int t, float[] weight, float[] bias, float eps = 1e-5f)
-    {
-        Array.Copy(x, output, ch * t);
-        LayerNormChannelFirstInPlace(output, ch, t, weight, bias, eps);
-    }
+    /// <summary>Layer norm over the channels of a [channels, time] array; <paramref name="output"/> may be <paramref name="x"/>.</summary>
+    internal static void LayerNormChannelFirst(float[] x, float[] output, int ch, int t, float[] weight, float[] bias) =>
+        LayerNormByColumns(x, ch, t, weight, bias, (c, first, values) => values.CopyTo(output.AsSpan(c * t + first)));
 
-    private static void LayerNormChannelFirstToRowMajor(float[] x, float[] output, int ch, int t, float[] weight, float[] bias, float eps = 1e-5f)
-    {
-        for (int ti = 0; ti < t; ti++)
+    /// <summary>The same with the result as [time, channels].</summary>
+    internal static void LayerNormChannelFirstToRowMajor(float[] x, float[] output, int ch, int t, float[] weight, float[] bias) =>
+        LayerNormByColumns(x, ch, t, weight, bias, (c, first, values) =>
         {
-            double mean = 0;
-            for (int c = 0; c < ch; c++) mean += x[c * t + ti];
-            mean /= ch;
-            double var = 0;
-            for (int c = 0; c < ch; c++) { double d = x[c * t + ti] - mean; var += d * d; }
-            var /= ch;
-            float invStd = (float)(1.0 / Math.Sqrt(var + eps));
+            for (int i = 0; i < values.Length; i++) output[(first + i) * ch + c] = values[i];
+        });
+
+    private delegate void NormedChannel(int channel, int firstFrame, ReadOnlySpan<float> values);
+
+    /// <summary>
+    /// Reads the array the way it lies in memory, a stretch of frames at a time, instead of one frame down all the channels. Every frame's
+    /// mean and variance are still summed channel after channel in double, so the result is the same to the bit.
+    /// </summary>
+    private static void LayerNormByColumns(float[] x, int ch, int t, float[] weight, float[] bias, NormedChannel write)
+    {
+        const double eps = 1e-5f;
+        Parallel.For(0, (t + Stretch - 1) / Stretch, s =>
+        {
+            int first = s * Stretch, n = Math.Min(Stretch, t - first);
+            Span<double> values = stackalloc double[n], mean = stackalloc double[n], scale = stackalloc double[n];
+            Span<float> normed = stackalloc float[n];
+            mean.Clear();
+            scale.Clear();
             for (int c = 0; c < ch; c++)
-                output[ti * ch + c] = (float)((x[c * t + ti] - mean) * invStd) * weight[c] + bias[c];
-        }
+            {
+                TensorPrimitives.ConvertTruncating<float, double>(x.AsSpan(c * t + first, n), values);
+                TensorPrimitives.Add(mean, values, mean);
+            }
+            TensorPrimitives.Divide(mean, ch, mean);
+            for (int c = 0; c < ch; c++)
+            {
+                TensorPrimitives.ConvertTruncating<float, double>(x.AsSpan(c * t + first, n), values);
+                TensorPrimitives.Subtract(values, mean, values);
+                TensorPrimitives.Multiply(values, values, values);
+                TensorPrimitives.Add(scale, values, scale);
+            }
+            for (int i = 0; i < n; i++) scale[i] = (float)(1.0 / Math.Sqrt(scale[i] / ch + eps));
+            for (int c = 0; c < ch; c++)
+            {
+                TensorPrimitives.ConvertTruncating<float, double>(x.AsSpan(c * t + first, n), values);
+                TensorPrimitives.Subtract(values, mean, values);
+                TensorPrimitives.Multiply(values, scale, values);
+                TensorPrimitives.ConvertTruncating<double, float>(values, normed);
+                TensorPrimitives.Multiply(normed, weight[c], normed);
+                TensorPrimitives.Add(normed, bias[c], normed);
+                write(c, first, normed);
+            }
+        });
     }
 
     /// <summary>Linear layer via a <see cref="CfmLinearWeight"/> (real hardware F16C when available, F32 fallback otherwise) plus bias.</summary>

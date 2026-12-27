@@ -13,6 +13,9 @@ public sealed class PackedAttentionTests
     [InlineData(40, 33, 8, 128, 2, 0)]   // four heads to one key-value head
     [InlineData(330, 330, 2, 24, 1, 20)] // each query sees the 20 keys on either side of it
     [InlineData(20, 20, 2, 32, 2, 3)]
+    [InlineData(1, 300, 4, 64, 4, 0)]    // one query, as in writing word by word: nothing is packed
+    [InlineData(1, 45, 8, 24, 2, 0, true)]
+    [InlineData(3, 50, 2, 20, 2, 2, true)]
     public void Matches_the_definition(int qSeq, int kvSeq, int heads, int headDim, int kvHeads, int window, bool biased = false)
     {
         var random = new Random(5);

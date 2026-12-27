@@ -106,8 +106,20 @@ Fish Speech's narration is 17 dB louder than Kokoro's. ffmpeg counts 2,708 of it
 
 ## When a voice is done
 
-- [ ] Its results here, its row in [STATUS](../STATUS.md) and in the [voice table](../reference/tts-voices-and-controls.md).
+- [x] Its results here, its row in [STATUS](../STATUS.md) and in the [voice table](../reference/tts-voices-and-controls.md).
 - [ ] New example clips in Bullshark, and its card scores measured again with that repository's own script. That is a change in Bullshark, by its rules (own branch and pull request).
+
+### Times before and after (2026-12-27)
+
+"The meeting starts at nine tomorrow morning. Please bring your notes.", seed 1, old and new in turn, three pairs each, on the processor of a Ryzen 5700G with another program at work now and then. Average time without loading, the lowest and highest in brackets. Old is `d0267e7e`, the revision before the repairs.
+
+| Voice | Before | After | |
+|---|---|---|---|
+| VibeVoice 7B | 78.8 s (78.1 to 79.8) for 5.3 s of sound | **32.7 s** (32.5 to 32.8) for 4.6 s | half as long for each second: 10 noise steps, not 20 |
+| Fish Speech | 32.8 s (31.9 to 33.6) | 32.6 s (25.7 to 36.1) | the same work and the same length; the spread is the other program |
+| Bark Small | 17.9 s (17.8 to 17.9) | 16.9 s (16.7 to 17.2) | Vocos is quicker than the makers' decoder |
+| Dia | 30.2 s (29.8 to 30.5) for 4.2 s | 25.3 s (25.2 to 25.5) for 3.3 s | the clip ends with the text; a second of sound costs the same |
+| Parler | 10.6 s (10.4 to 11.1) | 10.7 s (10.4 to 11.1) | |
 
 ## Performance pass: pictures, clips and sound (after the voices)
 
@@ -120,11 +132,81 @@ Points 9 and 10 above. It starts when the voices are done, and covers the diffus
 - The output must be the same, or as near to the reference as before. The peak memory is written down too: a real saving at the same speed is worth keeping.
 
 **Steps:**
-- [ ] Look first: one short run of every picture, clip and sound model that is on this PC, with the time per stage. *Why: the slow ones are found by measuring, not by guessing.*
-- [ ] Mark what is slower than it should be: a stage that takes much longer per calculation than the same kind of stage in another model here, a stage on one thread, work that is done twice, weights that are unpacked for every use, a slow transform. *Why: "slow" alone may just be a large model.*
+- [x] Look first (sound models; the pictures and clips are below): one short run of every picture, clip and sound model that is on this PC, with the time per stage. *Why: the slow ones are found by measuring, not by guessing.*
+- [x] Mark what is slower than it should be: a stage that takes much longer per calculation than the same kind of stage in another model here, a stage on one thread, work that is done twice, weights that are unpacked for every use, a slow transform. *Why: "slow" alone may just be a large model.*
 - [ ] Put the finds in order here: expected gain, how many models gain, risk. Existing open items are in [the diffusion performance plan](../4-performance/diffusion/diffusion-performance.md) and [the sound checklist](../4-performance/audio/080-tts-asr-gpu-residency-checklist.md); they are linked, not copied.
 - [ ] Do them one at a time, shared code before one model's own. Each gets its pairs, its output check and its tests; what does not gain is taken out again and written down as tried.
 - [ ] A table at the end: model, vanilla, tuned, ratio, memory, and whether the output is identical.
+
+### What the look found (sound, 2026-12-27)
+
+One run of each of 25 sound models with the number of busy threads over time, then a sampling profiler on those with long stretches on one thread. The PC has 8 cores and 16 threads.
+
+| Find | Models | State |
+|---|---|---|
+| Weights are read by one thread under a lock, copied, and converted on the same thread | every safetensors model (sound, picture, clip); the same for unpacking GGUF tensors to FP32 | done |
+| Whisper unpacks all of its half-precision weights to FP32 and then multiplies the stored ones | Whisper | done |
+| The LSTM works through its numbers one by one, on one thread, one direction after the other | Kokoro, EnCodec (MusicGen, AudioGen, Bark) | done |
+| The engine writes words on a pool of its own (8 threads that stay awake); the decoders of the sound models started a plain parallel loop hundreds of times per step | Whisper, Voxtral, Bark, Dia, Parler, Kyutai, Fish and others | done where it gains |
+| Voxtral reads 3.6 GB of weights for every word, as fast as the memory allows, and most words are pauses | Voxtral | done: it guesses pauses |
+| Nearly the whole first half on one thread: a table of 545 MB copied, two networks loaded one after the other; later the layer norms of its sound model, number by number | CosyVoice 2 | done |
+| 4 of 16 threads busy in 581 s for 15 s of music (other programs were at work; 267 s without them) | ACE-Music | writing done; the sound model and the converter are not changed |
+| Waits for the graphics chip nearly all the time | Orpheus | nothing to gain, see below |
+
+Voxtral also stopped after 448 words, which is 36 s of sound, and dropped the rest without a word. The end of the sound ends it now.
+
+### Measured (medians of alternating pairs, the same seed; "in all" has loading in it)
+
+Vanilla is `cb5b16fd`, the revision with the five repaired voices and before this pass; tuned is `8967e8a1`. Three pairs each.
+
+| Model | Vanilla, in all | Tuned, in all | | Peak memory | Same output? |
+|---|---|---|---|---|---|
+| Whisper large-v3 | 21.9 s | **12.4 s** | -44% | 9.7 to 4.0 GB | yes |
+| Whisper base | 1.78 s | 1.55 s | -13% | 0.63 to 0.43 GB | yes |
+| Kokoro | 3.18 s | **2.21 s** | -30% | 1.0 GB | no: rounding, 60 dB below the sound |
+| Voxtral, 19 s of speech | 47.3 s | **35.5 s** | -25% | 9.5 to 7.8 GB | yes |
+| Fish Speech | 28.8 s | 27.9 s | -3%, and 14% less processor time | 11.5 GB | yes |
+| Parler | 12.2 s | **10.9 s** | -10% | 4.2 to 4.1 GB | yes |
+| Kyutai | 14.9 s | 13.9 s | -7%, all of it loading | 6.3 to 6.2 GB | yes |
+| Dia | 28.9 s | 27.1 s | -6%, and 12% less processor time | 6.4 to 6.3 GB | yes |
+| VibeVoice 1.5B | 13.7 s | 13.3 s | -3% | 6.8 GB | yes |
+| Bark | 17.8 s | 17.7 s | -1%, no real change | 4.2 GB | yes |
+| VoxCPM2 | 13.5 s | 13.6 s | +1%, no real change | 5.3 GB | yes |
+
+From Parler on, a run that another program overlapped was done again (`pair2.ps1`).
+
+The second round (attention for a few queries, exact products of 8-bit weights, CosyVoice 2) against the same vanilla, three pairs each:
+
+| Model | Vanilla, in all | Tuned, in all | | Peak memory | Same output? |
+|---|---|---|---|---|---|
+| CosyVoice 2, with a reference clip | 17.6 s | **16.0 s** | -9% | 3.8 to 3.4 GB | yes |
+| Qwen3-TTS 0.6B | 5.1 s | 4.6 s | -10%, most of it loading | 4.3 GB | yes |
+| Chatterbox Turbo | 11.4 s | 11.0 s | -3% | 2.2 GB | cannot be told, see below |
+| MOSS-TTS Nano | 2.9 s | 2.9 s | no real change | 1.0 GB | yes |
+
+ACE-Music, a song of 15 s with its score, one pair, against `8967e8a1` and not against vanilla:
+
+| | Before | After | |
+|---|---|---|---|
+| Plan, score and music (the language model) | 162.8 s | **135.4 s** | -17% |
+| Sound model, 15 steps on the processor | 56.0 s | 56.5 s | |
+| Converter, on the integrated graphics | 44.5 s | 44.2 s | |
+| In all | 266.5 s | **239.6 s** | -10%, the same output |
+
+A song of 8 s without a score did not gain (109.8 and 112.2 s, one pair, measured before the exact products were changed).
+
+What was changed for it:
+- **Attention with one to four queries** no longer packs all the keys and values first: with one query the packing cost more than the product (0.18 to 0.49 of the time without it, 512 and 2048 keys). From about eight queries on, packing wins.
+- **Exact products of 8-bit weights for one to four rows** unpack and multiply in one go: 12.1 to 8.0 ms for one row over 0.32 GB, about 40 GB/s, which is what the memory gives.
+- **CosyVoice 2:** the table is read from the file on all threads, the two networks that read the reference clip run side by side, and the layer norms work on 32 frames at a time with the same sums in the same order (a test holds them to the old loops, bit for bit).
+
+**Orpheus is limited by the memory, not by waiting.** It reads 2.2 GB for every word. The processor writes 17.7 words a second, which is 39 GB/s. For a second of sound the integrated graphics take 5.5 s and the processor 4.8 s, two runs each; the two do not write the same words. The processor would be 13% quicker and keep every core busy for it, so the default stays.
+
+**Chatterbox ignores its seed for the sound.** Its ONNX decoder draws its own noise, so every run differs, in vanilla too. Open; not a matter of speed.
+
+Voxtral on 56 s of speech (the same clip three times): vanilla stops after 448 words and loses the end, tuned writes all of it. In the part that both wrote, one comma differs. Reading four words at once is not the cause: a test with the real weights shows the digits of single steps. The rewritten decoder rounds differently from the old one (a table for the turning, the shared attention), which is the likely cause; it was not traced further.
+
+Tried and taken out again, because it did not gain: the pool for writing in VibeVoice (3 and 23% slower), VoxCPM2 (1 and 6% slower), Kyutai (13 and 24% slower, then 5% faster), Bark (pairs from 2% faster to 27% slower), Qwen3-TTS, MOSS and Chatterbox (within the noise, and more processor time). MusicGen, AudioGen, XTTS and PersonaPlex have no checkpoint on this PC, so they were left alone.
 
 ## Results
 
@@ -156,7 +238,7 @@ A clip that is louder than -18 dB while somebody speaks is turned down to that, 
 | Bullshark's narration | **-9.2 dB** | 4.44 |
 | Six new clips, three seeds | -17.7 to -17.9 dB | 4.00 to 4.53 |
 
-**Streaming was rough, and is not any more.** It made sound of one frame at a time with 8 earlier frames as context, and drifted from the whole clip after half a second: 3.46 for naturalness, where the whole clip of the same seed has 4.45. Four frames at a time with 32 of context give 4.46. The first four still come one by one. (Qwen3-TTS streams with 8 frames of context too; its checkpoint is not on this PC, so that is not checked.)
+**Streaming was rough, and is not any more.** It made sound of one frame at a time with 8 earlier frames as context, and drifted from the whole clip after half a second: 3.46 for naturalness, where the whole clip of the same seed has 4.45. Four frames at a time with 32 of context give 4.46. The first four still come one by one. (Qwen3-TTS streams with 8 frames of context too; that is not checked yet.)
 
 Parler and CosyVoice 3 share the helper that raises a quiet clip; it does what their own copies did.
 

@@ -267,9 +267,11 @@ public sealed unsafe class MatMulBatchedEquivalenceTests : IDisposable
     [InlineData(DType.Q4_K)]
     [InlineData(DType.Q6_K)]
     [InlineData(DType.Q8_0)]
-    public void FloatActivations_GiveTheProductOfTheUnpackedWeights(DType dtype)
+    [InlineData(DType.Q8_0, 1, 100)] // few tokens: the rows are not unpacked first
+    [InlineData(DType.Q8_0, 4)]
+    public void FloatActivations_GiveTheProductOfTheUnpackedWeights(DType dtype, int batch = 7, int rows = 40)
     {
-        const int batch = 7, rows = 40, cols = 512;
+        const int cols = 512;
         byte[] weights = MakeWeights(rows, cols, dtype, seed: 5);
         var unpacked = new float[rows * cols];
         Dequantize.ToFloat32(weights, unpacked, dtype, unpacked.Length);

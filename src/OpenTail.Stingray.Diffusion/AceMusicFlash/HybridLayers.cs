@@ -148,7 +148,7 @@ internal sealed class HybridLayers : IDisposable
         }
         int before = memory is null ? 0 : from;
         var seen = new float[rows * width];
-        PackedAttention.Run(q, k, v, seen, rows, before + rows, _heads, _headWidth, _keyHeads, parallel: DiffusionParallel.Options(),
+        PackedAttention.Run(q, k, v, seen, rows, before + rows, _heads, _headWidth, _keyHeads, parallel: DiffusionParallel.OptionsIfCapped(),
             range: causal && rows > 1 ? t => (0, before + t + 1) : null);
         TensorPrimitives.Sigmoid(gate, gate);
         TensorPrimitives.Multiply(seen, gate, seen);

@@ -26,6 +26,9 @@ internal sealed class AceMusicLanguageModel : IDisposable
     /// <summary>Words read at a time.</summary>
     private const int Stretch = 512;
 
+    /// <summary>Up to this many rows are steps of writing, not the reading of a text.</summary>
+    private const int WritingRows = 8;
+
     private readonly IWeightLoader _weights;
     private readonly HybridLayers _layers;
     private readonly QuantizedWeightCache _products;
@@ -75,6 +78,7 @@ internal sealed class AceMusicLanguageModel : IDisposable
         List<int> made = [];
         while (made.Count < most)
         {
+            using var writing = SimdKernels.ForWriting();
             WeightRows.Scores(_weights, Words, _state, first, scores);
             for (int i = 0; i < ends.Length; i++) WeightRows.Scores(_weights, Words, _state, ends[i], endScores.AsSpan(i, 1));
             int place = choice.Next(scores, endScores);
@@ -105,6 +109,7 @@ internal sealed class AceMusicLanguageModel : IDisposable
 
     private void Step(ReadOnlySpan<int> words)
     {
+        using var writing = SimdKernels.ForWriting(words.Length <= WritingRows);
         int rows = words.Length, from = _read.Count, d = _layers.Hidden;
         var x = WeightRows.Read(_weights, Words, words, d);
         float[] write = [];

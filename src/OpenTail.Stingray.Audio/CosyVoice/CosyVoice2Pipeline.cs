@@ -98,22 +98,18 @@ public sealed class CosyVoice2Pipeline : IDisposable
         float[] refMel = []; // frame-major [frames, 80]
         if (!string.IsNullOrEmpty(referenceAudioPath))
         {
-            if (!CanConditionOnReference) throw new FileNotFoundException("CosyVoice 2 reference audio requires campplus.onnx and the speech tokenizer v2 ONNX.");
+            if (!CanConditionOnReference || _campplusOnnxPath is not { } speakerModel || _speechTokenizerOnnxPath is not { } tokenModel)
+                throw new FileNotFoundException("CosyVoice 2 reference audio requires campplus.onnx and the speech tokenizer v2 ONNX.");
             if (string.IsNullOrWhiteSpace(referenceText)) throw new ArgumentException("CosyVoice 2 reference audio requires its transcript.", nameof(referenceText));
             var (samples, sr, _) = WavReader.ReadWav(referenceAudioPath);
-            if (_campplusOnnxPath is not null)
-            {
-                var s16 = sr == CamPlusSpeakerEncoder.SampleRate ? samples : AudioResampler.Resample(samples, sr, CamPlusSpeakerEncoder.SampleRate);
-                if (CamPlusSpeakerEncoder.Extract(_campplusOnnxPath, s16) is not { } emb || emb.Length != xvector.Length)
-                    throw new InvalidOperationException("Could not extract the CosyVoice 2 speaker embedding.");
-                xvector = emb;
-            }
-            if (_speechTokenizerOnnxPath is not null)
-            {
-                var s16 = sr == CosyVoiceSpeechTokenizer.SampleRate ? samples : AudioResampler.Resample(samples, sr, CosyVoiceSpeechTokenizer.SampleRate);
-                promptTokens = CosyVoiceSpeechTokenizer.Extract(_speechTokenizerOnnxPath, s16) ?? [];
-                if (promptTokens.Length == 0) throw new InvalidOperationException("Could not extract CosyVoice 2 reference speech tokens.");
-            }
+            // Two separate networks, and most of their time is loading, which takes one thread each: both at once.
+            float[] At(int rate) => sr == rate ? samples : AudioResampler.Resample(samples, sr, rate);
+            var tokens = Task.Run(() => CosyVoiceSpeechTokenizer.Extract(tokenModel, At(CosyVoiceSpeechTokenizer.SampleRate)));
+            var embedding = CamPlusSpeakerEncoder.Extract(speakerModel, At(CamPlusSpeakerEncoder.SampleRate));
+            promptTokens = tokens.GetAwaiter().GetResult() ?? [];
+            if (embedding is null || embedding.Length != xvector.Length) throw new InvalidOperationException("Could not extract the CosyVoice 2 speaker embedding.");
+            if (promptTokens.Length == 0) throw new InvalidOperationException("Could not extract CosyVoice 2 reference speech tokens.");
+            xvector = embedding;
             var s24 = sr == CosyVoiceMelExtractor.SampleRate ? samples : AudioResampler.Resample(samples, sr, CosyVoiceMelExtractor.SampleRate);
             // CosyVoice 2's frontend uses feat_extractor.fmax=8000 in cosyvoice2.yaml.
             refMel = CosyVoiceMelExtractor.ForCosyVoice2.ExtractMel(s24);

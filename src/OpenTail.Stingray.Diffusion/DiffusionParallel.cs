@@ -16,9 +16,12 @@ public static class DiffusionParallel
         set => Volatile.Write(ref _maxDegree, value);
     }
 
-    /// <summary>The loop with the degree cap applied.</summary>
-    public static void For(int fromInclusive, int toExclusive, Action<int> body) =>
-        Parallel.For(fromInclusive, toExclusive, Options(), body);
+    /// <summary>The loop with the degree cap applied. Without a cap it runs on the pool inside <see cref="SimdKernels.ForWriting"/>, like the kernels' loops.</summary>
+    public static void For(int fromInclusive, int toExclusive, Action<int> body)
+    {
+        if (MaxDegree <= 0) Parallel.For(fromInclusive, toExclusive, body);
+        else Parallel.For(fromInclusive, toExclusive, Options(), body);
+    }
 
     /// <summary>The enumeration with the degree cap applied.</summary>
     public static void ForEach<T>(IEnumerable<T> source, Action<T> body) =>
@@ -26,6 +29,9 @@ public static class DiffusionParallel
 
     /// <summary>Sets <see cref="MaxDegree"/> until the returned scope is disposed, then restores the value it replaced.</summary>
     public static IDisposable CapFor(int maxDegree) => new DegreeScope(maxDegree);
+
+    /// <summary><see cref="Options"/> when there is a cap; without one null, which leaves the choice of threads to the loop.</summary>
+    internal static ParallelOptions? OptionsIfCapped() => MaxDegree > 0 ? Options() : null;
 
     /// <summary>The cap as options, for loops outside this project.</summary>
     internal static ParallelOptions Options()

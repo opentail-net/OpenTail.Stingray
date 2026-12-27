@@ -199,9 +199,6 @@ public sealed unsafe class CosyVoiceLlmTensorSource : IModelTensorSource, IDispo
         if (SpeechEmbeddingWeight is null || LlmDecoderWeight is null)
             throw new InvalidOperationException("CosyVoiceLlmTensorSource has no real speech_embedding/llm_decoder tensors to switch into speech-generation mode with.");
 
-        var textEmbedInfo = _byCanonicalName["token_embd.weight"];
-        byte* textEmbedPtr = GetTensorDataPtr(textEmbedInfo);
-
         int speechVocab = SpeechEmbeddingWeight.Length / _hiddenDim;
         // Real Qwen2LM.inference (cosyvoice/llm/llm.py) sources sos/task_id embeddings from a
         // SEPARATE 2-row `self.llm_embedding` table (row 0 = sos, row 1 = task_id) -- NOT from
@@ -213,7 +210,9 @@ public sealed unsafe class CosyVoiceLlmTensorSource : IModelTensorSource, IDispo
         int combinedVocab = _textVocabSize + speechVocab + extraVocab;
         long combinedElementCount = (long)combinedVocab * _hiddenDim;
         float* combined = (float*)NativeMemory.Alloc((nuint)(combinedElementCount * sizeof(float)));
-        Buffer.MemoryCopy(textEmbedPtr, combined, combinedElementCount * sizeof(float), (long)_textVocabSize * _hiddenDim * sizeof(float));
+        _ownedPointers.Add((nint)combined);
+        // 545 MB: straight from the file, on all threads.
+        _loader.ReadRows(_sourceNameByCanonicalName["token_embd.weight"], _hiddenDim, (row, values) => values.CopyTo(new Span<float>(combined + (long)row * _hiddenDim, _hiddenDim)));
         fixed (float* speechPtr = SpeechEmbeddingWeight)
         {
             Buffer.MemoryCopy(speechPtr, combined + (long)_textVocabSize * _hiddenDim,
@@ -227,7 +226,6 @@ public sealed unsafe class CosyVoiceLlmTensorSource : IModelTensorSource, IDispo
                     2L * _hiddenDim * sizeof(float), 2L * _hiddenDim * sizeof(float));
             }
         }
-        _ownedPointers.Add((nint)combined);
         _syntheticBuffers["token_embd.weight"] = (nint)combined;
         _byCanonicalName["token_embd.weight"] = new GgufTensorInfo("token_embd.weight", 2, [_hiddenDim, combinedVocab], DType.Float32, DataOffset: 0);
         SosTaskTokenIdBase = hasLlmEmbedding ? _textVocabSize + speechVocab : -1;

@@ -15,6 +15,13 @@ public static unsafe class PackedAttention
     private const int QueryBlock = 96;
 
     /// <summary>
+    /// Up to this many queries for each key-value head read the keys and values where they are. Packing them takes as long as several queries do, and a model that writes
+    /// word by word would pack all it has read again for every word. One query over 512 or 2048 keys takes 0.2 to 0.4 of the time that way, 4 take 0.3 to 0.7, and with 8 to 16
+    /// packing begins to win (Ryzen 5700G, 2026-12-27). Settable for tests and A/B runs.
+    /// </summary>
+    internal static int FewQueries { get; set; } = 4;
+
+    /// <summary>
     /// <paramref name="q"/> and <paramref name="output"/> are [qSeq, heads * headDim], <paramref name="k"/> and <paramref name="v"/>
     /// [kvSeq, kvHeads * headDim]. Fewer key-value heads than heads means that each serves the same number of neighbouring heads.
     /// <paramref name="scale"/> multiplies the scores; left out, it is 1 / sqrt(headDim).
@@ -36,17 +43,16 @@ public static unsafe class PackedAttention
         if (output.Length < results || (qSeq > 0 && q.Length < queries) || (kvSeq > 0 && (k.Length < keys || v.Length < keys)))
             throw new ArgumentException("PackedAttention: a span is shorter than its shape.");
         if (qSeq <= 0 || kvSeq <= 0) { output[..(int)results].Clear(); return; }
-        parallel ??= new ParallelOptions();
         float factor = scale ?? 1f / MathF.Sqrt(headDim);
         fixed (float* pQ = q, pK = k, pV = v, pO = output)
         {
-            if (PackedSgemmF32.IsSupported) Packed(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, qStride, kvStride, factor, parallel, range, edit, addValues);
+            if (PackedSgemmF32.IsSupported && (long)qSeq * (heads / kvHeads) > FewQueries) Packed(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, qStride, kvStride, factor, parallel, range, edit, addValues);
             else Plain(pQ, pK, pV, pO, qSeq, kvSeq, heads, headDim, kvHeads, qStride, kvStride, factor, parallel, range, edit, addValues);
         }
     }
 
     private static void Packed(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, int qStride, int kvStride, float scale,
-        ParallelOptions parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
+        ParallelOptions? parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
     {
         const int nr = PackedSgemmF32.Nr;
         // Both products get whole panels: the keys are padded to kp tokens and the head to dp values, with zeros.
@@ -57,7 +63,7 @@ public static unsafe class PackedAttention
         try
         {
             nint pq = (nint)q, pk = (nint)k, pv = (nint)v, po = (nint)o, pp = (nint)packed;
-            Parallel.For(0, kvHeads, parallel, h =>
+            Each(kvHeads, parallel, h =>
             {
                 float* keys = (float*)pp + h * (keyFloats + valueFloats);
                 float* values = keys + keyFloats;
@@ -83,7 +89,7 @@ public static unsafe class PackedAttention
             });
 
             int blocks = (qSeq + QueryBlock - 1) / QueryBlock;
-            Parallel.For(0, heads * blocks, parallel, task =>
+            Each(heads * blocks, parallel, task =>
             {
                 int h = task / blocks, q0 = task % blocks * QueryBlock, rows = Math.Min(QueryBlock, qSeq - q0);
                 float* keys = (float*)pp + h / share * (keyFloats + valueFloats);
@@ -153,13 +159,20 @@ public static unsafe class PackedAttention
         }
     }
 
-    /// <summary>For processors without AVX2 and FMA.</summary>
+    /// <summary>Without options the loop runs on the pool inside <see cref="SimdKernels.ForWriting"/>, like the kernels' loops.</summary>
+    private static void Each(int count, ParallelOptions? parallel, Action<int> body)
+    {
+        if (parallel is null) Parallel.For(0, count, body);
+        else Parallel.For(0, count, parallel, body);
+    }
+
+    /// <summary>Without packing: for <see cref="FewQueries"/>, and for processors without AVX2 and FMA.</summary>
     private static void Plain(float* q, float* k, float* v, float* o, int qSeq, int kvSeq, int heads, int headDim, int kvHeads, int qStride, int kvStride, float scale,
-        ParallelOptions parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
+        ParallelOptions? parallel, Func<int, (int From, int To)>? range, AttentionScoreEdit? edit, AttentionValueEdit? addValues)
     {
         int dim = heads * headDim, share = heads / kvHeads;
         nint pq = (nint)q, pk = (nint)k, pv = (nint)v, po = (nint)o;
-        Parallel.For(0, heads, parallel, h =>
+        Each(heads, parallel, h =>
         {
             var scores = new float[kvSeq];
             int kvOffset = h / share * headDim;

@@ -1103,12 +1103,21 @@ public static unsafe class SimdKernels
         }
     }
 
+    /// <summary>Up to this many tokens go through Q8_0 weights without unpacking the rows first: a third less time for 1 and 2, an eighth for 4 (2026-12-27).</summary>
+    private const int FusedFloatInputs = 4;
+
     /// <summary>A few tokens through weights whose <see cref="MatVec"/> rounds the input to int8, with the input kept in F32. Each weight row is unpacked once.</summary>
     private static void MatMulFloatInputs(float* output, byte* weights, float* input, int batchSize, int rows, int cols, DType dtype)
     {
         int bytesPerRow = (int)DTypeInfo.ByteSize(cols, dtype);
+        bool fused = dtype == DType.Q8_0 && batchSize <= FusedFloatInputs && cols % 32 == 0;
         void Row(int r)
         {
+            if (fused)
+            {
+                for (int t = 0; t < batchSize; t++) output[(long)t * rows + r] = DotQ8_0(weights + (long)r * bytesPerRow, input + (long)t * cols, cols);
+                return;
+            }
             float[] rented = System.Buffers.ArrayPool<float>.Shared.Rent(cols);
             var row = rented.AsSpan(0, cols);
             Dequantize.ToFloat32(new ReadOnlySpan<byte>(weights + (long)r * bytesPerRow, bytesPerRow), row, dtype, cols);
@@ -7762,31 +7771,20 @@ public static unsafe class SimdKernels
         if (!Fma.IsSupported)
             return DotQ8_0_Scalar(row, input, cols, numBlocks);
 
-        var acc = Vector256<float>.Zero;
+        // Four sums side by side: with one, each addition waits for the one before it (24 matrices of 6144 x 2048: 8.4 ms, 8.0 with four; 2 rows 15.7 and 11.9).
+        Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
         for (int b = 0; b < numBlocks; b++)
         {
             byte* block = row + b * bytesPerBlock;
-            float d = HalfConv.ToFloat(block);
-            var dvec = Vector256.Create(d);
+            var scale = Vector256.Create(HalfConv.ToFloat(block));
             sbyte* qs = (sbyte*)(block + 2);
             float* inp = input + b * QK;
-
-            // Two halves of 16 sbytes each. Each half: low 8 → 8 i32 → 8 f32,
-            // high 8 → 8 i32 → 8 f32. FMA scaled-qs × input into the accumulator.
-            for (int half = 0; half < 2; half++)
-            {
-                var qs16 = Sse2.LoadVector128((byte*)(qs + half * 16)).AsSByte();
-                var lo32 = Avx2.ConvertToVector256Int32(qs16);
-                var hi32 = Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(qs16.AsByte(), 8).AsSByte());
-                var loF  = Avx.ConvertToVector256Single(lo32);
-                var hiF  = Avx.ConvertToVector256Single(hi32);
-                var inpLo = Avx.LoadVector256(inp + half * 16);
-                var inpHi = Avx.LoadVector256(inp + half * 16 + 8);
-                acc = Fma.MultiplyAdd(Avx.Multiply(loF, dvec), inpLo, acc);
-                acc = Fma.MultiplyAdd(Avx.Multiply(hiF, dvec), inpHi, acc);
-            }
+            acc0 = Fma.MultiplyAdd(Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs)), scale), Avx.LoadVector256(inp), acc0);
+            acc1 = Fma.MultiplyAdd(Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 8)), scale), Avx.LoadVector256(inp + 8), acc1);
+            acc2 = Fma.MultiplyAdd(Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 16)), scale), Avx.LoadVector256(inp + 16), acc2);
+            acc3 = Fma.MultiplyAdd(Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 24)), scale), Avx.LoadVector256(inp + 24), acc3);
         }
-        return HSum256(acc);
+        return HSum256(Avx.Add(Avx.Add(acc0, acc1), Avx.Add(acc2, acc3)));
     }
 
     private static float DotQ8_0_Scalar(byte* row, float* input, int cols, int numBlocks)
