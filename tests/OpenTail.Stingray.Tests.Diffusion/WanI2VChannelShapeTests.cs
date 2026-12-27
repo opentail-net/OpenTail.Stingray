@@ -20,5 +20,16 @@ public sealed class WanI2VChannelShapeTests
         Assert.Equal(144, model.InputPatchValues);
         Assert.Equal(16, model.Channels);
         Assert.Equal(64, model.PatchValues);
+
+        var latent = Enumerable.Range(0, 16 * 2 * 2).Select(i => (float)i).ToArray();
+        var condition = Enumerable.Range(0, 20 * 2 * 2).Select(i => (float)(1000 + i)).ToArray();
+        var packedLatent = WanModel.PackLatents(latent, 1, 2, 2, 16);
+        var packedCondition = WanModel.PackLatents(condition, 1, 2, 2, 20);
+        var packedInput = model.PackModelInput(latent, condition, 1, 2, 2);
+
+        Assert.Equal(144, packedInput.Length);
+        Assert.Equal(packedLatent, packedInput[..64]);
+        Assert.Equal(packedCondition, packedInput[64..]);
+        Assert.Throws<ArgumentException>(() => model.PackModelInput(latent, null, 1, 2, 2));
     }
 }

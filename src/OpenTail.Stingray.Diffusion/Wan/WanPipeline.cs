@@ -107,7 +107,8 @@ public sealed class WanPipeline : IDiffusionPipeline
         float[]? negativeTextContext = null,
         float[]? initImageRgb = null,
         WanModel? highNoiseTransformer = null,
-        float highNoiseBoundary = 0.5f)
+        float highNoiseBoundary = 0.5f,
+        float[]? imageConditioning = null)
     {
         if (width % SizeStep != 0 || height % SizeStep != 0)
             throw new ArgumentException($"Width and height must be divisible by {SizeStep} (got {width}x{height})");
@@ -117,8 +118,14 @@ public sealed class WanPipeline : IDiffusionPipeline
             throw new ArgumentException($"FastWan draws in {s_fastLevels.Length - 1} steps (got {steps})");
         if (initImageRgb is not null && !Is5B)
             throw new NotSupportedException("Only Wan 2.2 5B starts from a picture; this Wan model draws from words alone.");
+        if (initImageRgb is not null && imageConditioning is not null)
+            throw new ArgumentException("Use either the Wan 2.2 5B start picture or pre-encoded Wan A14B image conditioning, not both.");
+        if (imageConditioning is not null && highNoiseTransformer is null)
+            throw new ArgumentException("Wan A14B image conditioning requires the high- and low-noise transformer pair.", nameof(imageConditioning));
 
         int h = height / _vae.SpatialScale, w = width / _vae.SpatialScale, frames = (numFrames - 1) / WanVaeDecoder3D.TemporalScale + 1;
+        if (imageConditioning is not null && imageConditioning.Length != (_transformer.InputChannels - _transformer.Channels) * frames * h * w)
+            throw new ArgumentException($"Image conditioning has {imageConditioning.Length} values, expected {(_transformer.InputChannels - _transformer.Channels) * frames * h * w} for this Wan model and clip.", nameof(imageConditioning));
         var clock = Stopwatch.StartNew();
         void Took(string part)
         {
@@ -135,7 +142,7 @@ public sealed class WanPipeline : IDiffusionPipeline
 
         float[] levels = LevelsOf(FewSteps, steps, flowShift);
         var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, frames, h, w, guidance,
-            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary);
+            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary, imageConditioning);
         Took($"{steps} steps");
 
         // The clip's converter needs the room more than the transformer does, which has nothing left to do.
@@ -170,7 +177,7 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <summary>Follows the transformer from noise to the clip's compressed frames.</summary>
     /// <param name="start">The compressed start picture: it stays the first frame throughout, and the transformer is told that it has no noise.</param>
     private float[] Denoise(float[] latent, float[] levels, float[]? start, int frames, int h, int w, float guidance, float[] text, float[] negative, int seed,
-        Action<int, int>? progress, WanModel? highNoiseTransformer, float highNoiseBoundary)
+        Action<int, int>? progress, WanModel? highNoiseTransformer, float highNoiseBoundary, float[]? imageConditioning)
     {
         int channels = _transformer.Channels, places = h * w, steps = levels.Length - 1, tokens = frames * places / 4;
         void PutStart()
@@ -189,9 +196,9 @@ public sealed class WanPipeline : IDiffusionPipeline
                 _transformer.PrecomputeCrossKvCache(context, made);
                 return made;
             }
-            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, forText ??= Prepare(text), start is not null);
+            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, forText ??= Prepare(text), start is not null, imageConditioning);
             if (guidance <= 1f) return velocity;
-            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, forNegative ??= Prepare(negative), start is not null);
+            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, forNegative ??= Prepare(negative), start is not null, imageConditioning);
             for (int i = 0; i < velocity.Length; i++) velocity[i] = without[i] + guidance * (velocity[i] - without[i]);
             return velocity;
         }

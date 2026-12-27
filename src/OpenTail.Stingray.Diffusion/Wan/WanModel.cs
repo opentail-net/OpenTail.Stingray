@@ -691,7 +691,8 @@ public sealed class WanModel : IDisposable
         int latH,
         int latW,
         WanWorkspace? ws = null,
-        bool cleanFirstFrame = false)
+        bool cleanFirstFrame = false,
+        float[]? imageConditioning = null)
     {
         int patchH = latH / 2;
         int patchW = latW / 2;
@@ -736,11 +737,11 @@ public sealed class WanModel : IDisposable
             PrecomputeCrossKvCache(textContext, ws);
         }
 
-        // 1. Pack 16-channel video latent into 64-channel patches [numTokens, 64]
-        var packed = PackLatents(latent, numFrames, latH, latW, Channels);
+        // Pack the noised latent and optional image condition in the patch-embedding channel order.
+        var packed = PackModelInput(latent, imageConditioning, numFrames, latH, latW);
 
         // 2. Patch input projection
-        var x = Linear("patch_embedding", packed, PatchValues, _dim);
+        var x = Linear("patch_embedding", packed, InputPatchValues, _dim);
         if (debugCrossRef) WriteCrossRefBin(crossRefDir, "wandbg_patchembed", x);
         OnStageCpu?.Invoke("patchembed", (float[])x.Clone());
 
@@ -1224,6 +1225,42 @@ public sealed class WanModel : IDisposable
         var outF = new float[rows * outDim];
         Linear(name, x, outF.AsSpan(), inDim, outDim);
         return outF;
+    }
+
+    /// <summary>Combines a noised latent with optional per-frame image-conditioning channels, then packs the 2x2 patches for Wan's input convolution.</summary>
+    /// <param name="latent">Noised latent channels in channel-major [channels, frames, height, width] order.</param>
+    /// <param name="imageConditioning">Conditioning channels in the same order, or null for a text-to-video model.</param>
+    public float[] PackModelInput(float[] latent, float[]? imageConditioning, int numFrames, int latH, int latW)
+    {
+        if (InputChannels < Channels)
+            throw new InvalidOperationException($"Wan input has {InputChannels} channels, fewer than its {Channels} output latent channels.");
+
+        if (imageConditioning is null)
+        {
+            if (InputChannels != Channels)
+                throw new ArgumentException($"This Wan model needs {InputChannels - Channels} image-conditioning channels in addition to its {Channels} latent channels.", nameof(imageConditioning));
+            return PackLatents(latent, numFrames, latH, latW, Channels);
+        }
+
+        int conditionChannels = InputChannels - Channels;
+        if (conditionChannels == 0)
+            throw new ArgumentException("This Wan model has no image-conditioning input channels.", nameof(imageConditioning));
+        int expectedConditionValues = conditionChannels * numFrames * latH * latW;
+        if (imageConditioning.Length != expectedConditionValues)
+            throw new ArgumentException($"Image conditioning has {imageConditioning.Length} values, expected {expectedConditionValues} for {conditionChannels} channels across {numFrames} frames at {latH}x{latW}.", nameof(imageConditioning));
+
+        var latentPatches = PackLatents(latent, numFrames, latH, latW, Channels);
+        var conditionPatches = PackLatents(imageConditioning, numFrames, latH, latW, conditionChannels);
+        int numTokens = numFrames * (latH / 2) * (latW / 2);
+        var packed = new float[numTokens * InputPatchValues];
+        int latentPatchValues = Channels * 4, conditionPatchValues = conditionChannels * 4;
+        for (int token = 0; token < numTokens; token++)
+        {
+            int dest = token * InputPatchValues;
+            latentPatches.AsSpan(token * latentPatchValues, latentPatchValues).CopyTo(packed.AsSpan(dest, latentPatchValues));
+            conditionPatches.AsSpan(token * conditionPatchValues, conditionPatchValues).CopyTo(packed.AsSpan(dest + latentPatchValues, conditionPatchValues));
+        }
+        return packed;
     }
 
     public static float[] PackLatents(float[] latents, int numFrames, int latH, int latW, int channels = OutChannels)
