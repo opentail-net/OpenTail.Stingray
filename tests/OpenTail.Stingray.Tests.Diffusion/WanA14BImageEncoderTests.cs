@@ -148,6 +148,7 @@ public sealed class WanA14BLoRAWeightsTests : HeavyTestBase
             guidance: 1f, flowShift: 5f, seed: 11, textContext: text, initImageRgb: rgb);
 
         Assert.Equal(5, frames.Count);
-        Assert.All(frames.SelectMany(frame => frame), value =>\n            Assert.True(float.IsFinite(value), "Wan A14B emitted NaN or infinity"));
+        Assert.All(frames.SelectMany(frame => frame), value =>
+            Assert.True(float.IsFinite(value), "Wan A14B emitted NaN or infinity"));
     }
 }
