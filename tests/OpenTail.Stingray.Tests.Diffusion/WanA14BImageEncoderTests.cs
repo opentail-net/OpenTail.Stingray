@@ -130,4 +130,24 @@ public sealed class WanA14BLoRAWeightsTests : HeavyTestBase
         Assert.True(pipeline.HasHighNoiseTransformer);
         Assert.Equal((40, 3.5f, 5f), pipeline.Defaults);
     }
+
+    [Fact]
+    public void WanA14B_I2VPair_GeneratesFinitePicturesFromAStartImage()
+    {
+        string low = Path.Combine(Root, @"LowNoise\Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf");
+        string high = Path.Combine(Root, @"HighNoise\Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf");
+        string vae = @"F:\_models\diffusion\wan2.1\Wan2.1_VAE.safetensors";
+        using var pipeline = WanPipeline.Load(low, vae, highNoiseModelPath: high,
+            lowNoiseLora: new LoraFile(Path.Combine(Root, "NSFW-22-L-e8.safetensors")),
+            highNoiseLora: new LoraFile(Path.Combine(Root, "NSFW-22-H-e8.safetensors")));
+        var rgb = new float[3 * 128 * 128];
+        for (int i = 0; i < rgb.Length; i++) rgb[i] = (i % 251) / 250f;
+        var text = new float[WanPipeline.TextRows * WanModel.TextDim];
+
+        var frames = pipeline.Generate("synthetic pipeline smoke", width: 128, height: 128, numFrames: 5, steps: 2,
+            guidance: 1f, flowShift: 5f, seed: 11, textContext: text, initImageRgb: rgb);
+
+        Assert.Equal(5, frames.Count);
+        Assert.All(frames.SelectMany(frame => frame), value =>\n            Assert.True(float.IsFinite(value), "Wan A14B emitted NaN or infinity"));
+    }
 }
