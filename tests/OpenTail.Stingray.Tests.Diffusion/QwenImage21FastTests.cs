@@ -73,6 +73,19 @@ public sealed class QwenImage21FastTests
     private static float Difference(float[] a, float[] b) => a.Zip(b, (x, y) => MathF.Abs(x - y)).Max();
 
     [Fact]
+    public void SafetensorsTransformer_IsRecognizedByItsTensorNames()
+    {
+        string path = Flux3TurboTests.WriteSafetensors(null,
+        [
+            ("txt_in.text_norm.weight", [1], new byte[4]),
+            ("modulation.1.weight", [1], new byte[4]),
+            ("transformer_blocks.0.img_mlp.gate_up.weight", [1], new byte[4])
+        ]);
+        try { Assert.True(QwenImage21Pipeline.IsQwenImage21File(path)); }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void SeparateMlpProjections_MatchTheFusedLayout()
     {
         var fused = TinyWeights();
