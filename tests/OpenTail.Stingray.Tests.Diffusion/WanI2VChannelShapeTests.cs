@@ -6,6 +6,14 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class WanI2VChannelShapeTests
 {
     [Fact]
+    public void WanA14B_UsesItsPublishedSamplingDefaults() =>
+        Assert.Equal((40, 3.5f, 5f), WanPipeline.DefaultsOf(WanFewSteps.None, is5B: false, isA14B: true, isI2V: true));
+
+    [Fact]
+    public void WanA14BTextToVideo_UsesItsPublishedSamplingDefaults() =>
+        Assert.Equal((40, 3f, 12f), WanPipeline.DefaultsOf(WanFewSteps.None, is5B: false, isA14B: true));
+
+    [Fact]
     public void WanModel_DetectsI2VInputAndOutputChannelWidthsSeparately()
     {
         const int dim = 5120;
@@ -31,6 +39,23 @@ public sealed class WanI2VChannelShapeTests
         Assert.Equal(packedLatent, packedInput[..64]);
         Assert.Equal(packedCondition, packedInput[64..]);
         Assert.Throws<ArgumentException>(() => model.PackModelInput(latent, null, 1, 2, 2));
+    }
+
+    [Fact]
+    public void WanModel_RejectsHighLowTransformerPairsWithDifferentShapes()
+    {
+        using var lowWeights = new MadeUpWeights(
+            ("patch_embedding.weight", 5120 * 36 * 4, 0.01f),
+            ("head.modulation", 5120 * 2, 0.01f),
+            ("head.head.weight", 5120 * 16 * 4, 0.01f));
+        using var highWeights = new MadeUpWeights(
+            ("patch_embedding.weight", 4096 * 36 * 4, 0.01f),
+            ("head.modulation", 4096 * 2, 0.01f),
+            ("head.head.weight", 4096 * 16 * 4, 0.01f));
+        using var low = new WanModel(lowWeights, numLayers: 1, dim: 5120, numHeads: 40);
+        using var high = new WanModel(highWeights, numLayers: 1, dim: 4096, numHeads: 32);
+
+        Assert.Throws<ArgumentException>(() => WanPipeline.ValidateTransformerPair(low, high));
     }
 
     [Fact]

@@ -415,4 +415,12 @@ public sealed class InitImageTests : IDisposable
         Assert.Equal(1, exit);
         Assert.Contains("gone.png", stderr.ToString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void WanHighNoiseModel_SettingsRetainTheConfiguredPath()
+    {
+        var settings = new ImageCommand.Settings { WanHighNoiseModelPath = @"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf" };
+
+        Assert.Equal(@"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf", settings.WanHighNoiseModelPath);
+    }
 }

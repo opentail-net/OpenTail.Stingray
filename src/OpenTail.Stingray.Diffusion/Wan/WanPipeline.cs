@@ -31,6 +31,7 @@ public sealed class WanPipeline : IDiffusionPipeline
 
     private readonly IWeightLoader _weights, _converterWeights;
     private readonly WanModel _transformer;
+    private readonly WanModel? _highNoiseTransformer;
     private readonly WanVaeDecoder3D _vae;
     private bool _disposed;
 
@@ -48,14 +49,16 @@ public sealed class WanPipeline : IDiffusionPipeline
     public int PicturesPerSecond => Is5B ? 24 : 16;
 
     /// <summary>What the makers use for this model; for Wan 2.1 this project's own choice of 20 steps.</summary>
-    public (int Steps, float Guidance, float Shift) Defaults => DefaultsOf(FewSteps, Is5B);
+    public (int Steps, float Guidance, float Shift) Defaults => DefaultsOf(FewSteps, Is5B, _highNoiseTransformer is not null, _transformer.InputChannels == 36);
 
-    internal static (int Steps, float Guidance, float Shift) DefaultsOf(WanFewSteps fewSteps, bool is5B) => fewSteps switch
-    {
-        WanFewSteps.FastWan => (s_fastLevels.Length - 1, 1f, 5f), // its levels are fixed, so the shift says nothing
-        WanFewSteps.Turbo => (4, 1f, TurboShift),
-        _ => is5B ? (50, 5f, 5f) : (20, 6f, 3f),
-    };
+    internal static (int Steps, float Guidance, float Shift) DefaultsOf(WanFewSteps fewSteps, bool is5B, bool isA14B = false, bool isI2V = false) => isA14B
+        ? isI2V ? (40, 3.5f, 5f) : (40, 3f, 12f)
+        : fewSteps switch
+        {
+            WanFewSteps.FastWan => (s_fastLevels.Length - 1, 1f, 5f), // its levels are fixed, so the shift says nothing
+            WanFewSteps.Turbo => (4, 1f, TurboShift),
+            _ => is5B ? (50, 5f, 5f) : (20, 6f, 3f),
+        };
 
     internal static WanFewSteps FewStepsOf(string fileName, bool is5B) =>
         !is5B ? WanFewSteps.None
@@ -66,21 +69,55 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <summary>Told how long each part took.</summary>
     public Action<string>? Log { get; set; }
 
-    private WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name)
+    private WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name, WanModel? highNoiseTransformer = null)
     {
-        (_weights, _converterWeights, _transformer, _vae) = (weights, converterWeights, transformer, vae);
+        (_weights, _converterWeights, _transformer, _vae, _highNoiseTransformer) = (weights, converterWeights, transformer, vae, highNoiseTransformer);
         FewSteps = FewStepsOf(name, Is5B);
         if (_transformer.Channels != _vae.LatentChannels)
             throw new InvalidOperationException($"This Wan model has {_transformer.Channels} channels, its converter {_vae.LatentChannels}. Wan 2.2 5B needs wan2.2_vae.safetensors, the other models Wan2.1_VAE.safetensors.");
+        if (highNoiseTransformer is not null) ValidateTransformerPair(_transformer, highNoiseTransformer);
     }
 
-    public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null)
+    /// <summary>Whether this pipeline owns a Wan 2.2 A14B high-noise/low-noise pair.</summary>
+    public bool HasHighNoiseTransformer => _highNoiseTransformer is not null;
+
+    /// <summary>The A14B model switch boundary, as a fraction of the 0..1000 training timestep.</summary>
+    public const float A14BHighNoiseBoundary = 0.9f;
+    private const float A14BTextToVideoBoundary = 0.875f;
+    public float HighNoiseBoundary => _transformer.InputChannels == 36 ? A14BHighNoiseBoundary : A14BTextToVideoBoundary;
+
+    /// <summary>Rejects mismatched high/low transformer pairs before denoising starts.</summary>
+    internal static void ValidateTransformerPair(WanModel lowNoise, WanModel highNoise)
+    {
+        if (lowNoise.Channels != highNoise.Channels || lowNoise.InputChannels != highNoise.InputChannels || lowNoise.Dim != highNoise.Dim
+            || lowNoise.NumLayers != highNoise.NumLayers || lowNoise.NumHeads != highNoise.NumHeads || lowNoise.FfnDim != highNoise.FfnDim)
+            throw new ArgumentException($"Wan high/low transformer shapes must match. Low is {lowNoise.NumLayers}×{lowNoise.Dim}d/{lowNoise.InputChannels}→{lowNoise.Channels} channels; high is {highNoise.NumLayers}×{highNoise.Dim}d/{highNoise.InputChannels}→{highNoise.Channels} channels.", nameof(highNoise));
+    }
+
+    public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null, string? highNoiseModelPath = null)
     {
         static IWeightLoader Open(string path) => path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
 
         var weights = Open(modelPath);
-        var converter = !string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath) ? Open(vaePath) : weights;
-        return new WanPipeline(weights, converter, new WanModel(weights, prefix: "", backend: backend), new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath));
+        IWeightLoader? converter = null;
+        WanModel? transformer = null, highTransformer = null;
+        try
+        {
+            converter = !string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath) ? Open(vaePath) : weights;
+            transformer = new WanModel(weights, prefix: "", backend: backend);
+            if (!string.IsNullOrWhiteSpace(highNoiseModelPath))
+                highTransformer = new WanModel(Open(highNoiseModelPath), prefix: "", backend: backend);
+            var pipeline = new WanPipeline(weights, converter, transformer, new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath), highTransformer);
+            return pipeline;
+        }
+        catch
+        {
+            if (highTransformer is not null) highTransformer.Dispose();
+            transformer?.Dispose();
+            if (converter is not null && !ReferenceEquals(converter, weights)) converter.Dispose();
+            weights.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The pictures of a clip, each [3, height, width] in 0..1. They are also written to <paramref name="outputPath"/>, if there is one.</summary>
@@ -88,7 +125,7 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <param name="numFrames">Pictures: 1, or 4 n + 1.</param>
     /// <param name="textContext">The encoder's rows for the prompt [<see cref="TextRows"/>, 4096].</param>
     /// <param name="initImageRgb">The picture the clip starts from, [3, height, width] in 0..1. Wan 2.2 5B only.</param>
-    /// <param name="highNoiseTransformer">The A14B pair's model for the levels from <paramref name="highNoiseBoundary"/> up. It runs on the processor only.</param>
+    /// <param name="highNoiseTransformer">Optional A14B high-noise model override for the levels from <paramref name="highNoiseBoundary"/> up. It uses the same compute backend configured on this pipeline.</param>
     public List<float[]> Generate(
         string prompt,
         string? negativePrompt = null,
@@ -116,11 +153,14 @@ public sealed class WanPipeline : IDiffusionPipeline
             throw new ArgumentException($"A clip has 4 n + 1 pictures, such as 49 or 121 (got {numFrames})");
         if (FewSteps == WanFewSteps.FastWan && steps != s_fastLevels.Length - 1)
             throw new ArgumentException($"FastWan draws in {s_fastLevels.Length - 1} steps (got {steps})");
+        WanModel? activeHighNoiseTransformer = highNoiseTransformer ?? _highNoiseTransformer;
+        float activeHighNoiseBoundary = highNoiseTransformer is null && _highNoiseTransformer is not null ? HighNoiseBoundary : highNoiseBoundary;
+        if (activeHighNoiseTransformer is not null) ValidateTransformerPair(_transformer, activeHighNoiseTransformer);
         if (initImageRgb is not null && !Is5B)
             throw new NotSupportedException("Only Wan 2.2 5B starts from a picture; this Wan model draws from words alone.");
         if (initImageRgb is not null && imageConditioning is not null)
             throw new ArgumentException("Use either the Wan 2.2 5B start picture or pre-encoded Wan A14B image conditioning, not both.");
-        if (imageConditioning is not null && highNoiseTransformer is null)
+        if (imageConditioning is not null && activeHighNoiseTransformer is null)
             throw new ArgumentException("Wan A14B image conditioning requires the high- and low-noise transformer pair.", nameof(imageConditioning));
 
         int h = height / _vae.SpatialScale, w = width / _vae.SpatialScale, frames = (numFrames - 1) / WanVaeDecoder3D.TemporalScale + 1;
@@ -142,7 +182,7 @@ public sealed class WanPipeline : IDiffusionPipeline
 
         float[] levels = LevelsOf(FewSteps, steps, flowShift);
         var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, frames, h, w, guidance,
-            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary, imageConditioning);
+            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, activeHighNoiseTransformer, activeHighNoiseBoundary, imageConditioning);
         Took($"{steps} steps");
 
         // The clip's converter needs the room more than the transformer does, which has nothing left to do.
@@ -279,6 +319,7 @@ public sealed class WanPipeline : IDiffusionPipeline
     {
         if (_disposed) return;
         _disposed = true;
+        _highNoiseTransformer?.Dispose();
         _transformer.Dispose();
         _vae.Dispose();
         if (_converterWeights != _weights) _converterWeights.Dispose();

@@ -20,6 +20,10 @@ public sealed partial class ImageCommand
         [Description("Path to VAE safetensors file or directory (ae.safetensors or vae/ dir)")]
         public string? VaePath { get; init; }
 
+        [CommandOption("--high-noise-model")]
+        [Description("(Wan 2.2 A14B) High-noise transformer checkpoint. Use --model for the low-noise checkpoint and pass both from the same release")]
+        public string? WanHighNoiseModelPath { get; init; }
+
         // ── Z-Image options ───────────────────────────────────────────────
 
         [CommandOption("--qwen-encoder")]

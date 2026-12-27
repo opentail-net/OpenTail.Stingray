@@ -91,7 +91,8 @@ public sealed partial class ImageCommand
         {
             var sw = Stopwatch.StartNew();
             string? modelDir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
-            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu);
+            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu,
+                highNoiseModelPath: s.WanHighNoiseModelPath);
             pipeline.Log = line => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(line)}[/]");
             var defaults = pipeline.Defaults;
             int steps = s.Steps > 0 ? s.Steps : defaults.Steps;
@@ -101,6 +102,8 @@ public sealed partial class ImageCommand
 
             AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : "2.1 / 2.2")}{(pipeline.FewSteps == WanFewSteps.None ? "" : ", " + pipeline.FewSteps)}[/]");
             AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
+            if (pipeline.HasHighNoiseTransformer)
+                AnsiConsole.MarkupLine($"[dim]High noise:[/] {Markup.Escape(s.WanHighNoiseModelPath!)} (A14B pair, boundary={pipeline.HighNoiseBoundary:F3})");
             AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}, {whole} pictures ({(whole - 1f) / pipeline.PicturesPerSecond:0.#} s)  steps={steps}  guidance={guidance}  seed={s.Seed}");
             if (start is not null) AnsiConsole.MarkupLine($"[dim]Starts from:[/] {Markup.Escape(s.InitImagePath!)}");
 
