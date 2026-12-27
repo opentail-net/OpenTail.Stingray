@@ -62,4 +62,8 @@ Width and height must divide by 32. `QwenImage21Pipeline.Generate` takes several
 
 To apply a matching Qwen-Image 2.1 LoRA, add `--lora path/to/adapter.safetensors`. The adapter is applied to the transformer blocks. Blocks run on the processor while an adapter is active, so generation can be substantially slower than the device path. LoRA tensor names and shapes are checked when loading.
 
+### Separate MLP projections
+
+The loader also accepts Qwen-Image 2.1 GGUFs with separate `img_mlp.gate_layer` and `img_mlp.proj` matrices. It applies SiLU to the gate and multiplies by the projection before the output matrix. Fused `gate_up` files remain supported. LoRA targets follow the checkpoint's layout.
+
 Parity hooks: the `STINGRAY_QWENIMAGE21_*` variables in [env-var-inventory.md](../reference/env-var-inventory.md).

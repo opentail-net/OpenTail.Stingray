@@ -43,7 +43,9 @@ public sealed class QwenImage21Pipeline : IDiffusionPipeline
         {
             using var weights = GgufWeightLoader.Open(path);
             return weights.Contains("txt_in.text_norm.weight") && weights.Contains("modulation.1.weight")
-                && weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight");
+                && (weights.Contains("transformer_blocks.0.img_mlp.gate_up.weight")
+                    || (weights.Contains("transformer_blocks.0.img_mlp.gate_layer.weight")
+                        && weights.Contains("transformer_blocks.0.img_mlp.proj.weight")));
         }
         catch { return false; }
     }
