@@ -29,14 +29,14 @@ public sealed class WanConverterOnDeviceTests
         return Math.Sqrt(errors / squares);
     }
 
-    private static float[] Values(int count, int seed, float size = 1f)
+    internal static float[] Values(int count, int seed, float size = 1f)
     {
         var random = new Random(seed);
         return [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() * 2 - 1) * size)];
     }
 
     /// <summary>Weights that half precision holds exactly, as the device keeps them.</summary>
-    private sealed class Weights : IWeightLoader
+    internal sealed class Weights : IWeightLoader
     {
         private readonly Dictionary<string, float[]> _tensors = new(StringComparer.Ordinal);
 

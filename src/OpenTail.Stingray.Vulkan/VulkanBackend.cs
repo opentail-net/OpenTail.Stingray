@@ -2164,6 +2164,13 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             pipe.DispatchWith(_transferCmd, buffers, groupX, groupY, groupZ, push);
     }
 
+    // One invocation per number, 256 per group. Beyond the 65535 groups that Vulkan guarantees per axis they go over two; the shader must count along both.
+    private void DispatchPerNumber(ComputePipeline pipe, ReadOnlySpan<GpuBuffer> buffers, void* push, long numbers)
+    {
+        long groups = (numbers + 255) / 256, rows = (groups + 65534) / 65535;
+        DispatchOrRecord(pipe, buffers, (uint)((groups + rows - 1) / rows), push, (uint)rows);
+    }
+
     // Vulkan guarantees 65535 groups per axis, so row-indexed dispatches wrap to the next axis every 32768 rows (the shaders do too).
     private const uint RowsPerGroupAxis = 32768;
 
@@ -2852,7 +2859,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         _addInPlacePipeline ??= new ComputePipeline(this, Shaders.AddInPlace, 2, pushConstantSize: sizeof(CountParams));
         var p = new CountParams { n = (uint)dst.ElementCount };
-        DispatchOrRecord(_addInPlacePipeline, [GetBuffer(dst), GetBuffer(src)], ((uint)dst.ElementCount + 255) / 256, &p);
+        DispatchPerNumber(_addInPlacePipeline, [GetBuffer(dst), GetBuffer(src)], &p, dst.ElementCount);
     }
 
     public void AddScaledInPlace(Tensor dst, Tensor src, float scale)
@@ -4559,10 +4566,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private Tensor Conv2dImplicitGemm(Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w, int ksize, int padding, int stride, int outH, int outW)
     {
         var output = Allocate(TensorShape.D1(outCh * outH * outW));
-        if (s_convTile64 && ksize == 3 && padding == 1 && stride == 1 && inCh % 4 == 0 && weight.DType == DType.Float16 && input.DType == DType.Float32
-            && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && (h * w + 63) / 64 <= 65535)
+        if (ksize == 3 && padding == 1 && stride == 1 && RunsConv3x3Ahead(input, weight, inCh, h * w))
         {
-            Conv3x3Ahead(output, input, weight, bias, inCh, outCh, h, w);
+            Conv3x3Ahead(output, [input], weight, bias, inCh, outCh, h, w);
             return output;
         }
         ComputePipeline pipeline;
@@ -4607,16 +4613,42 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
     private struct Conv3x3Params { public uint inCh; public uint outCh; public uint height; public uint width; }
 
-    /// <summary>A 3x3 convolution with half-precision weights (Shaders.Conv3x3Ahead): pixels and weights are first put in the order in which the kernel reads them, in scratch buffers.</summary>
-    private void Conv3x3Ahead(Tensor output, Tensor input, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
+    private struct PackPixelsParams { public uint inCh; public uint allCh; public uint firstCh; public uint pixels; }
+
+    private bool RunsConv3x3Ahead(Tensor input, Tensor weight, int inCh, int pixels) => s_convTile64 && inCh % 4 == 0 && weight.DType == DType.Float16
+        && input.DType == DType.Float32 && HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && (pixels + 63) / 64 <= 65535;
+
+    // The three pictures go straight into the order in which the kernel reads them, so they are never copied side by side.
+    public Tensor Conv3x3OverTime(Tensor older, Tensor newer, Tensor x, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
     {
-        _packPixelsPipeline ??= new ComputePipeline(this, Shaders.PackPixels, 2, pushConstantSize: sizeof(Conv3x3Params));
+        if (RunsConv3x3Ahead(x, weight, inCh, h * w))
+        {
+            var output = Allocate(TensorShape.D1(outCh * h * w));
+            Conv3x3Ahead(output, [older, newer, x], weight, bias, inCh, outCh, h, w);
+            return output;
+        }
+        var joined = ((IImageOpsBackend)this).JoinThree(older, newer, x, inCh, h * w);
+        var y = Conv2dImplicitGemm(joined, weight, bias, 3 * inCh, outCh, h, w, 3);
+        Free(joined);
+        return y;
+    }
+
+    /// <summary>A 3x3 convolution with half-precision weights (Shaders.Conv3x3Ahead) over the channels of one or more pictures of <paramref name="each"/> channels: pixels and weights
+    /// are first put in the order in which the kernel reads them, in scratch buffers.</summary>
+    private void Conv3x3Ahead(Tensor output, ReadOnlySpan<Tensor> pictures, Tensor weight, Tensor bias, int each, int outCh, int h, int w)
+    {
+        int inCh = each * pictures.Length;
+        _packPixelsPipeline ??= new ComputePipeline(this, Shaders.PackPixels, 2, pushConstantSize: sizeof(PackPixelsParams));
         _turnWeights3x3Pipeline ??= new ComputePipeline(this, Shaders.TurnWeights3x3, 2, pushConstantSize: sizeof(Conv3x3Params));
         _conv3x3AheadPipeline ??= new ComputePipeline(this, Shaders.Conv3x3Ahead, 4, pushConstantSize: sizeof(Conv3x3Params));
         int pixelTiles = (h * w + 63) / 64, outBlocks = (outCh + 127) / 128;
         Tensor pixels = Allocate(TensorShape.D2(pixelTiles * 64, inCh)), weights = Allocate(TensorShape.D2(outBlocks * 128, inCh * 9), DType.Float16);
         var p = new Conv3x3Params { inCh = (uint)inCh, outCh = (uint)outCh, height = (uint)h, width = (uint)w };
-        DispatchOrRecord(_packPixelsPipeline, [GetBuffer(input), GetBuffer(pixels)], (uint)(inCh + 15) / 16, &p, (uint)pixelTiles);
+        for (int i = 0; i < pictures.Length; i++)
+        {
+            var part = new PackPixelsParams { inCh = (uint)each, allCh = (uint)inCh, firstCh = (uint)(i * each), pixels = (uint)(h * w) };
+            DispatchOrRecord(_packPixelsPipeline, [GetBuffer(pictures[i]), GetBuffer(pixels)], (uint)(each + 15) / 16, &part, (uint)pixelTiles);
+        }
         DispatchOrRecord(_turnWeights3x3Pipeline, [GetBuffer(weight), GetBuffer(weights)], (uint)(inCh * 9 + 7) / 8, &p, (uint)outBlocks);
         DispatchOrRecord(_conv3x3AheadPipeline, [GetBuffer(pixels), GetBuffer(weights), GetBuffer(bias), GetBuffer(output)], (uint)outBlocks, &p, (uint)pixelTiles);
         Free(pixels);
@@ -4932,8 +4964,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var output = Allocate(TensorShape.D1((aCh + bCh) * hw));
         _catChannelsPipeline ??= new ComputePipeline(this, Shaders.CatChannels, 3, pushConstantSize: sizeof(CatChannelsParams));
         var p = new CatChannelsParams { aCh = (uint)aCh, bCh = (uint)bCh, hw = (uint)hw };
-        uint groups = ((uint)((aCh + bCh) * hw) + 255u) / 256u;
-        DispatchOrRecord(_catChannelsPipeline, [GetBuffer(a), GetBuffer(b), GetBuffer(output)], groups, &p);
+        DispatchPerNumber(_catChannelsPipeline, [GetBuffer(a), GetBuffer(b), GetBuffer(output)], &p, output.ElementCount);
         return output;
     }
 
@@ -4968,8 +4999,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var output = Allocate(TensorShape.D1(ch * h * 2 * w * 2));
         _upsample2xPipeline ??= new ComputePipeline(this, Shaders.Upsample2xNearest, 2, pushConstantSize: sizeof(SpatialParams));
         var p = new SpatialParams { ch = (uint)ch, h = (uint)h, w = (uint)w };
-        uint groups = ((uint)(ch * h * 2 * w * 2) + 255u) / 256u;
-        DispatchOrRecord(_upsample2xPipeline, [GetBuffer(input), GetBuffer(output)], groups, &p);
+        DispatchPerNumber(_upsample2xPipeline, [GetBuffer(input), GetBuffer(output)], &p, output.ElementCount);
         return output;
     }
 

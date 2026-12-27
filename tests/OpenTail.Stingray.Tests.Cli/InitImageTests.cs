@@ -49,12 +49,25 @@ public sealed class InitImageTests : IDisposable
     [InlineData("flux-2-klein-4b.safetensors", true)]
     [InlineData("flux2-dev-Q4_K_S.gguf", false)]
     [InlineData("minimax_h3_image_pruned-Q4_K_M.gguf", true)]
+    [InlineData("FastWan2.2-TI2V-5B-q8_0.gguf", true)]
+    [InlineData("wan2.2_t2v_high_noise_14B_Q4_K_S.gguf", false)]
+    [InlineData("Wan2.1-T2V-1.3B-Q4_0.gguf", false)]
     public void OnlyFamiliesThatStartFromAPicture_TakeTheOption(string file, bool reads)
     {
         string path = Path.Combine(_tmp, file);
         File.WriteAllBytes(path, new byte[16]);
         Assert.Equal(reads, ImageCommand.ReadsInitImage(path));
     }
+
+    /// <summary>A clip that starts from a picture has the picture's shape and about as many points as asked for.</summary>
+    [Theory]
+    [InlineData(1024, 1024, 512, 512, 512, 512)]
+    [InlineData(1920, 1080, 640, 352, 640, 352)]
+    [InlineData(1920, 1080, 512, 512, 672, 384)]
+    [InlineData(1080, 1920, 640, 352, 352, 640)]
+    [InlineData(4000, 10, 64, 64, 1280, 32)]
+    public void Clip_TakesTheShapeOfItsStartPicture(int pictureWidth, int pictureHeight, int width, int height, int expectedWidth, int expectedHeight) =>
+        Assert.Equal((expectedWidth, expectedHeight), ImageCommand.SizeOfClip(pictureWidth, pictureHeight, width, height));
 
     [Theory]
     [InlineData("v1-5-pruned-emaonly.safetensors", true)]

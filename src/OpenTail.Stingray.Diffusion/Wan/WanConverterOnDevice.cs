@@ -11,7 +11,8 @@ internal static class WanConverterOnDevice
 {
     /// <summary>Residual blocks, and after them a doubling of the picture's size unless <paramref name="Resample"/> is null.</summary>
     /// <param name="ShortcutFrames">0: the up stage has no shortcut around it; else the frames over which it deals out the channels.</param>
-    internal readonly record struct Stage(string[] Blocks, int InChannels, int Channels, string? Resample, int ResampledChannels, int ShortcutFrames);
+    /// <param name="TimeConv">In a clip, the convolution that makes two pictures of each before the doubling of the size. <see cref="WanClipDecoder{T}"/> uses it.</param>
+    internal readonly record struct Stage(string[] Blocks, int InChannels, int Channels, string? Resample, int ResampledChannels, int ShortcutFrames, string? TimeConv = null);
 
     /// <summary>Reads a tensor of the given length; for a 3D convolution the weights that a single frame uses.</summary>
     internal delegate float[] ReadWeight(string name, int length);
@@ -22,7 +23,8 @@ internal static class WanConverterOnDevice
     private readonly record struct Step(string Prefix, (string Name, int Length, bool Matrix)[] Weights);
 
     /// <summary>Whether the device has the operations, and room for a picture from a latent of h x w: its largest tensor in one buffer, and four of that size in all.</summary>
-    public static bool RunsOn(IComputeBackend? device, Stage[] stages, int h, int w)
+    /// <param name="times">How many pictures a convolution reads together.</param>
+    public static bool RunsOn(IComputeBackend? device, Stage[] stages, int h, int w, int times = 1)
     {
         if (device is not IImageOpsBackend { HasChannelNorm: true }) return false;
         long largest = 0, places = (long)h * w;
@@ -33,7 +35,7 @@ internal static class WanConverterOnDevice
             places *= 4;
             largest = Math.Max(largest, Math.Max(stage.Channels, stage.ResampledChannels) * places);
         }
-        return VaeGpuBlocks.HasRoom(device, largest);
+        return VaeGpuBlocks.HasRoom(device, times * largest);
     }
 
     /// <summary>A latent [latentChannels, h, w] to the network's output [outChannels, H, W], before clamping.</summary>

@@ -217,7 +217,7 @@ hoc at each read site rather than in one place.
 | `--enlarge <FACTOR>` |  | SeedVR2 only, as the model or the --upscaler: how many times larger the picture becomes on each side, 1 to 4 (default: 2). 1 keeps the size and only makes details |
 | `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
-| `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size |
+| `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B makes a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size |
 | `--lora <PATH>` |  | Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image, Ideogram and Qwen-Image 2.1. Its strength may follow after a colon (style.safetensors:0.8). Repeatable |
 | `--mask-image` |  | Path to a black and white picture (PNG or JPEG) of the size of --init-image: only its white part is drawn anew, the rest stays as it is. Stable Diffusion 1.5 and SDXL. To replace something altogether, add --strength 1 |
 | `--model` | stable | Path to diffusion model GGUF or safetensors directory (FLUX.1, Z-Image-Turbo, …) |
@@ -247,7 +247,7 @@ hoc at each read site rather than in one place.
 | `--use-sdcpp` | expert | Delegate to stable-diffusion.cpp sd-cli instead of native pipeline (for comparison) |
 | `--vae` | stable | Path to VAE safetensors file or directory (ae.safetensors or vae/ dir) |
 | `--verbose` | stable | Show per-step timing and progress |
-| `--video-frames` |  | Number of video frames to generate for Wan video diffusion models (default: 1) |
+| `--video-frames` |  | (Wan) Pictures in the clip: 4 n + 1, such as 49 or 121; Wan 2.2 5B shows 24 a second, the others 16. With more than one, -o clip.mp4 or .gif gives one file, .png a file for each (default: 1) |
 | `--width` | stable | Output image width in pixels — must be divisible by 16 (default: 512) |
 
 ## InspectKvCommand

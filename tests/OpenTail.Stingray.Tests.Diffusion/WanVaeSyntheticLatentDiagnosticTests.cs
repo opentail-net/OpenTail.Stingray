@@ -58,15 +58,15 @@ public sealed class WanVaeSyntheticLatentDiagnosticTests : HeavyTestBase
         string? vaePath = FindVaePath();
         if (vaePath is null) Assert.Skip("vaePath not found (checkpoint or fixture missing).");
 
-        const int latH = 16, latW = 16, t = 1, c = WanVaeDecoder3D.LatentChannels;
+        const int latH = 16, latW = 16, t = 1, c = 16;
         var zeroLatent = new float[c * t * latH * latW];
 
         using var loader = SafetensorsLoader.Open(vaePath);
         using var vae = new WanVaeDecoder3D(loader);
 
         List<float[]> frames = vae.Decode(zeroLatent, t, latH, latW);
-        int width = latW * WanVaeDecoder3D.SpatialScale;
-        int height = latH * WanVaeDecoder3D.SpatialScale;
+        int width = latW * 8;
+        int height = latH * 8;
 
         string outDir = FindDocsDiffusionSamplesDir();
         string outPath = Path.Combine(outDir, "wan-vae-synthetic-dc-latent-16x16-diagnostic.png");
@@ -85,7 +85,7 @@ public sealed class WanVaeSyntheticLatentDiagnosticTests : HeavyTestBase
         string? vaePath = FindVaePath();
         if (vaePath is null) Assert.Skip("vaePath not found (checkpoint or fixture missing).");
 
-        const int latH = 32, latW = 32, t = 1, c = WanVaeDecoder3D.LatentChannels;
+        const int latH = 32, latW = 32, t = 1, c = 16;
 
         // All-zero latent -> after the decoder's own `z = latent * std + mean` un-normalization,
         // every spatial position in every channel becomes exactly `mean` -- a perfectly flat, DC
@@ -100,8 +100,8 @@ public sealed class WanVaeSyntheticLatentDiagnosticTests : HeavyTestBase
         List<float[]> frames = vae.Decode(zeroLatent, t, latH, latW);
         Assert.Single(frames);
 
-        int width = latW * WanVaeDecoder3D.SpatialScale;
-        int height = latH * WanVaeDecoder3D.SpatialScale;
+        int width = latW * 8;
+        int height = latH * 8;
         Assert.Equal(3 * width * height, frames[0].Length);
 
         string outDir = FindDocsDiffusionSamplesDir();

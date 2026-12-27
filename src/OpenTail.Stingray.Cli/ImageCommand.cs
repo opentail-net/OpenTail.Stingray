@@ -74,7 +74,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image and HunyuanVideo, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image, HunyuanVideo and Wan 2.2 5B, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -151,7 +151,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
-        if (IsWan(modelPath)) return false;
+        if (IsWan(modelPath)) return IsWan5B(modelPath);
         if (IsHunyuanVideo(modelPath)) return true;
         return !IsLtxVideo(modelPath) && !IsChroma(modelPath) && IsStableDiffusion(modelPath);
     }

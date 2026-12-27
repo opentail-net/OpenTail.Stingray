@@ -59,6 +59,13 @@ public sealed class WanModel : IDisposable
         return _gpuWeightsResident ??= new WanGpuWeights(_backend, _weights, _prefix, _numLayers, _dim, _ffnDim);
     }
 
+    /// <summary>Gives the weights' memory on the device back; the next step uploads them again.</summary>
+    public void ReleaseGpuWeights()
+    {
+        _gpuWeightsResident?.Dispose();
+        _gpuWeightsResident = null;
+    }
+
     public Action<string, float[]>? OnStageCpu { get; set; }
     public Action<string, float[]>? OnStageGpu { get; set; }
     public Action<int, float[]>? OnBlockOutputCpu { get; set; }
@@ -324,7 +331,7 @@ public sealed class WanModel : IDisposable
                 for (int b = chunkStart; b < chunkEnd; b++)
                 {
                     var bw = gpuWeights.Blocks[b];
-                    TransformerBlockGpu(b, bw, gpuWs, gpuWs.LayerMods[b], numTokens, imageOps, visionOps);
+                    TransformerBlockGpu(b, bw, gpuWs, gpuWs.Modulations, numTokens, imageOps, visionOps);
                 }
                 imageOps.EndBatch();
 
@@ -349,7 +356,7 @@ public sealed class WanModel : IDisposable
                 }
             }
 
-            visionOps.AdaLNModulate(gpuWs.Normed1, gpuWs.X, gpuWs.HeadMod, numTokens, _dim, shiftOffset: 0, scaleOffset: _dim, isRmsNorm: false, eps: 1e-6f);
+            ModulateGpu(visionOps, gpuWs.Normed1, gpuWs.X, gpuWs.Modulations.Head, gpuWs.Modulations.CleanHead, gpuWs.Modulations.CleanTokens, numTokens, 0, _dim);
             imageOps.Sgemm(gpuWs.OutPacked, gpuWs.Normed1, gpuWeights.HeadWeight, numTokens, _dim, PatchValues);
             if (gpuWeights.HeadBias is not null)
                 imageOps.AddRowBroadcastInPlace(gpuWs.OutPacked, gpuWeights.HeadBias, numTokens, PatchValues);
@@ -390,6 +397,12 @@ public sealed class WanModel : IDisposable
         WanGpuWeights gpuWeights,
         IImageOpsBackend imageOps)
     {
+        WriteModulations(timestep, gpuWs.Modulations.Head, gpuWs.Modulations.Layers, gpuWeights, imageOps);
+        if (gpuWs.Modulations is { CleanHead: { } head, CleanLayers: { } layers }) WriteModulations(0f, head, layers, gpuWeights, imageOps);
+    }
+
+    private void WriteModulations(float timestep, CoreTensor head, CoreTensor[] layers, WanGpuWeights gpuWeights, IImageOpsBackend imageOps)
+    {
         var tEmb = ComputeTimestepEmbedding(timestep);
         var timeProjSilu = (float[])tEmb.Clone();
         DiffusionOps.SiluInPlace(timeProjSilu);
@@ -401,7 +414,7 @@ public sealed class WanModel : IDisposable
             var bw = gpuWeights.Blocks[b];
             var modParam = bw.HostModulation;
             for (int i = 0; i < hostMod.Length; i++) hostMod[i] = modParam[i] + timestepProj[i];
-            imageOps.WritePinned(gpuWs.LayerMods[b], hostMod);
+            imageOps.WritePinned(layers[b], hostMod);
         }
 
         var headModParam = gpuWeights.HostHeadModulation;
@@ -411,7 +424,7 @@ public sealed class WanModel : IDisposable
             headMod[d] = headModParam[d] + tEmb[d];
             headMod[_dim + d] = headModParam[_dim + d] + tEmb[d];
         }
-        imageOps.WritePinned(gpuWs.HeadMod, headMod);
+        imageOps.WritePinned(head, headMod);
     }
 
     /// <summary>
@@ -424,7 +437,7 @@ public sealed class WanModel : IDisposable
         WanGpuWeights gpuWeights,
         IImageOpsBackend imageOps)
     {
-        ForwardGpuCore(inPacked, gpuWs.HeadMod, gpuWs.LayerMods, gpuWs, gpuWeights, imageOps);
+        ForwardGpuCore(inPacked, gpuWs.Modulations, gpuWs, gpuWeights, imageOps);
     }
 
     /// <summary>
@@ -432,8 +445,7 @@ public sealed class WanModel : IDisposable
     /// </summary>
     public void ForwardGpuCore(
         CoreTensor inPacked,
-        CoreTensor headMod,
-        CoreTensor[] layerMods,
+        WanStepModulations mods,
         WanGpuWorkspace gpuWs,
         WanGpuWeights gpuWeights,
         IImageOpsBackend imageOps)
@@ -450,11 +462,14 @@ public sealed class WanModel : IDisposable
         for (int b = 0; b < _numLayers; b++)
         {
             var bw = gpuWeights.Blocks[b];
-            TransformerBlockGpu(b, bw, gpuWs, layerMods[b], numTokens, imageOps, visionOps);
+            TransformerBlockGpu(b, bw, gpuWs, mods, numTokens, imageOps, visionOps);
+            // A submission per block: all of them in one kept the device busy for seconds on a clip, and Windows resets a device after two.
+            imageOps.EndBatch();
+            imageOps.BeginBatch();
         }
 
         // 3. Final Head Layer
-        visionOps.AdaLNModulate(gpuWs.Normed1, gpuWs.X, headMod, numTokens, _dim, shiftOffset: 0, scaleOffset: _dim, isRmsNorm: false, eps: 1e-6f);
+        ModulateGpu(visionOps, gpuWs.Normed1, gpuWs.X, mods.Head, mods.CleanHead, mods.CleanTokens, numTokens, 0, _dim);
         imageOps.Sgemm(gpuWs.OutPacked, gpuWs.Normed1, gpuWeights.HeadWeight, numTokens, _dim, PatchValues);
         if (gpuWeights.HeadBias is not null)
             imageOps.AddRowBroadcastInPlace(gpuWs.OutPacked, gpuWeights.HeadBias, numTokens, PatchValues);
@@ -500,12 +515,12 @@ public sealed class WanModel : IDisposable
 
         // 3. Pass 1: Conditional (30 layers, single batch)
         imageOps.BeginBatch();
-        ForwardGpuCore(condGpuWs.InPacked, condGpuWs.HeadMod, condGpuWs.LayerMods, condGpuWs, gpuWeights, imageOps);
+        ForwardGpuCore(condGpuWs.InPacked, condGpuWs, gpuWeights, imageOps);
         imageOps.EndBatch();
 
         // 4. Pass 2: Unconditional (30 layers) + on-device CFG combination
         imageOps.BeginBatch();
-        ForwardGpuCore(condGpuWs.InPacked, condGpuWs.HeadMod, condGpuWs.LayerMods, uncondGpuWs, gpuWeights, imageOps);
+        ForwardGpuCore(condGpuWs.InPacked, condGpuWs.Modulations, uncondGpuWs, gpuWeights, imageOps);
         imageOps.ScaleInPlace(uncondGpuWs.OutPacked, 1.0f - guidance);
         imageOps.ScaleInPlace(condGpuWs.OutPacked, guidance);
         imageOps.AddInPlace(uncondGpuWs.OutPacked, condGpuWs.OutPacked);
@@ -520,22 +535,24 @@ public sealed class WanModel : IDisposable
     /// <summary>
     /// GPU-resident equivalent of <see cref="TransformerBlock"/> -- same math, every op dispatched
     /// on <paramref name="imageOps"/>/<paramref name="visionOps"/> against <paramref name="ws"/>'s
-    /// preallocated device buffers, zero host round-trips. <paramref name="modTensor"/> holds this layer's
+    /// preallocated device buffers, zero host round-trips. <paramref name="mods"/> holds each layer's
     /// `modulation + timestepProj`.
     /// </summary>
     private void TransformerBlockGpu(
         int layerIdx,
         WanGpuWeights.BlockWeights bw,
         WanGpuWorkspace ws,
-        CoreTensor modTensor,
+        WanStepModulations mods,
         int numTokens,
         IImageOpsBackend imageOps,
         IVisionOpsBackend visionOps)
     {
-        int d = _dim;
+        int d = _dim, clean = mods.CleanTokens;
+        CoreTensor modTensor = mods.Layers[layerIdx];
+        var cleanMod = mods.CleanLayers?[layerIdx];
 
         // 1. Self-attention: affine-free LayerNorm -> AdaLN modulate -> fused QKV GEMM -> fused Norm+RoPE -> self-attn -> gated residual.
-        visionOps.AdaLNModulate(ws.Normed1, ws.X, modTensor, numTokens, d, shiftOffset: 0, scaleOffset: d, isRmsNorm: false, eps: 1e-6f);
+        ModulateGpu(visionOps, ws.Normed1, ws.X, modTensor, cleanMod, clean, numTokens, 0, d);
 
         // Fused QKV GEMM [numTokens, d] x [d, d*3] -> [numTokens, d*3]
         imageOps.Sgemm(ws.Qkv, ws.Normed1, bw.SelfAttnQkv, numTokens, d, d * 3);
@@ -550,7 +567,7 @@ public sealed class WanModel : IDisposable
         imageOps.Sgemm(ws.CrossAttnOut, ws.AttnOut, bw.SelfAttnO, numTokens, d, d);
         if (bw.SelfAttnOBias is not null)
             imageOps.AddRowBroadcastInPlace(ws.CrossAttnOut, bw.SelfAttnOBias, numTokens, d);
-        visionOps.ScaleGateAdd(ws.X, ws.CrossAttnOut, modTensor, numTokens, d, gateOffset: 2 * d);
+        AddGatedGpu(visionOps, ws.X, ws.CrossAttnOut, modTensor, cleanMod, clean, numTokens, 2 * d);
 
         bool debugBlock0Gpu = layerIdx == 0 && (Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_CROSSREF") == "1" || OnStageGpu != null);
         string debugBlock0GpuDir = Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_CROSSREF_DIR") ?? "examples/stable-diffusion.cpp";
@@ -608,7 +625,7 @@ public sealed class WanModel : IDisposable
         }
 
         // 3. Modulated FeedForward (GELU approx tanh): affine-free LayerNorm -> AdaLN modulate -> FFN -> gated residual.
-        visionOps.AdaLNModulate(ws.Normed2, ws.X, modTensor, numTokens, d, shiftOffset: 3 * d, scaleOffset: 4 * d, isRmsNorm: false, eps: 1e-6f);
+        ModulateGpu(visionOps, ws.Normed2, ws.X, modTensor, cleanMod, clean, numTokens, 3 * d, 4 * d);
         imageOps.Sgemm(ws.Ffn1, ws.Normed2, bw.Ffn0, numTokens, d, _ffnDim);
         if (bw.Ffn0Bias is not null)
             imageOps.AddRowBroadcastInPlace(ws.Ffn1, bw.Ffn0Bias, numTokens, _ffnDim);
@@ -616,7 +633,7 @@ public sealed class WanModel : IDisposable
         imageOps.Sgemm(ws.FfnOut, ws.Ffn1, bw.Ffn2, numTokens, _ffnDim, d);
         if (bw.Ffn2Bias is not null)
             imageOps.AddRowBroadcastInPlace(ws.FfnOut, bw.Ffn2Bias, numTokens, d);
-        visionOps.ScaleGateAdd(ws.X, ws.FfnOut, modTensor, numTokens, d, gateOffset: 5 * d);
+        AddGatedGpu(visionOps, ws.X, ws.FfnOut, modTensor, cleanMod, clean, numTokens, 5 * d);
         if (debugBlock0Gpu)
         {
             imageOps.EndBatch();
@@ -627,9 +644,33 @@ public sealed class WanModel : IDisposable
         }
     }
 
+    // The rows of a clean first frame take the values for time zero, the rows after them those of the step.
+    private void ModulateGpu(IVisionOpsBackend ops, CoreTensor to, CoreTensor from, CoreTensor mod, CoreTensor? cleanMod, int clean, int rows, int shift, int scale)
+    {
+        if (cleanMod is null)
+        {
+            ops.AdaLNModulate(to, from, mod, rows, _dim, shiftOffset: shift, scaleOffset: scale, isRmsNorm: false, eps: 1e-6f);
+            return;
+        }
+        ops.AdaLNModulate(to, from, cleanMod, clean, _dim, shift, scale, isRmsNorm: false, eps: 1e-6f, startToken: 0);
+        if (rows > clean) ops.AdaLNModulate(to, from, mod, rows - clean, _dim, shift, scale, isRmsNorm: false, eps: 1e-6f, startToken: clean);
+    }
+
+    private void AddGatedGpu(IVisionOpsBackend ops, CoreTensor x, CoreTensor branch, CoreTensor mod, CoreTensor? cleanMod, int clean, int rows, int gate)
+    {
+        if (cleanMod is null)
+        {
+            ops.ScaleGateAdd(x, branch, mod, rows, _dim, gateOffset: gate);
+            return;
+        }
+        ops.ScaleGateAdd(x, branch, cleanMod, clean, _dim, gate, startToken: 0);
+        if (rows > clean) ops.ScaleGateAdd(x, branch, mod, rows - clean, _dim, gate, startToken: clean);
+    }
+
     /// <summary>
     /// Executes the forward pass of the Wan DiT model.
     /// </summary>
+    /// <param name="cleanFirstFrame">The first compressed frame is a given picture without noise, so its time is zero (Wan 2.2 5B, picture to video).</param>
     public float[] Forward(
         float[] latent,
         float timestep,
@@ -637,7 +678,8 @@ public sealed class WanModel : IDisposable
         int numFrames,
         int latH,
         int latW,
-        WanWorkspace? ws = null)
+        WanWorkspace? ws = null,
+        bool cleanFirstFrame = false)
     {
         int patchH = latH / 2;
         int patchW = latW / 2;
@@ -691,10 +733,16 @@ public sealed class WanModel : IDisposable
         OnStageCpu?.Invoke("patchembed", (float[])x.Clone());
 
         // 3. Timestep embedding (sinusoidal 256 -> linear dim -> silu -> linear dim)
-        var tEmb = ComputeTimestepEmbedding(timestep);
-        var timeProjSilu = (float[])tEmb.Clone();
-        DiffusionOps.SiluInPlace(timeProjSilu);
-        var timestepProj = Linear("time_projection.1", timeProjSilu, _dim, _dim * 6);
+        (float[] Embedding, float[] Projection) Time(float at)
+        {
+            var embedding = ComputeTimestepEmbedding(at);
+            var activated = (float[])embedding.Clone();
+            DiffusionOps.SiluInPlace(activated);
+            return (embedding, Linear("time_projection.1", activated, _dim, _dim * 6));
+        }
+        var (tEmb, timestepProj) = Time(timestep);
+        int cleanTokens = cleanFirstFrame ? patchH * patchW : 0;
+        var (cleanEmb, cleanProj) = cleanFirstFrame ? Time(0f) : (null, null);
 
         // 4. 3D-RoPE positional frequencies (cached across steps -- see _cachedRope's own doc
         //    comment; cos/sin are read-only inputs to ApplyRoPE below, never mutated, so sharing
@@ -720,7 +768,7 @@ public sealed class WanModel : IDisposable
         for (int b = 0; b < _numLayers; b++)
         {
             string p = $"blocks.{b}";
-            TransformerBlock(b, p, x, timestepProj, cos, sin, numTokens, numTxtTokens, ws);
+            TransformerBlock(b, p, x, timestepProj, cleanProj, cleanTokens, cos, sin, numTokens, numTxtTokens, ws);
             OnBlockOutputCpu?.Invoke(b, (float[])x.Clone());
 
             if (debugCrossRef && b == 0) WriteCrossRefBin(crossRefDir, "wandbg_block0", x);
@@ -752,6 +800,13 @@ public sealed class WanModel : IDisposable
 
         DiffusionOps.LayerNormNoAffine(x.AsSpan(0, numTokens * _dim), ws.Norm1.AsSpan(0, numTokens * _dim), _dim);
         DiffusionOps.ModulateRows(ws.Norm1.AsSpan(0, numTokens * _dim), ws.Normed1.AsSpan(0, numTokens * _dim), numTokens, _dim, ws.HeadShift, ws.HeadScale);
+        if (cleanEmb is not null)
+        {
+            float[] shift = new float[_dim], scale = new float[_dim];
+            TensorPrimitives.Add(headModParam.AsSpan(0, _dim), cleanEmb, shift);
+            TensorPrimitives.Add(headModParam.AsSpan(_dim, _dim), cleanEmb, scale);
+            DiffusionOps.ModulateRows(ws.Norm1.AsSpan(0, cleanTokens * _dim), ws.Normed1.AsSpan(0, cleanTokens * _dim), cleanTokens, _dim, shift, scale);
+        }
 
         var outPacked = Linear("head.head", ws.Normed1, _dim, PatchValues);
         if (debugCrossRef) WriteCrossRefBin(crossRefDir, "wandbg_head", outPacked);
@@ -783,6 +838,8 @@ public sealed class WanModel : IDisposable
         string prefix,
         float[] x,
         float[] timestepProj,
+        float[]? cleanProj,
+        int cleanTokens,
         float[] cos,
         float[] sin,
         int numTokens,
@@ -791,18 +848,32 @@ public sealed class WanModel : IDisposable
     {
         var modParam = GetWeight($"{prefix}.modulation");
         for (int i = 0; i < ws.Mod.Length; i++) ws.Mod[i] = modParam[i] + timestepProj[i];
-        var s1 = ws.Mod.AsSpan(0 * _dim, _dim);
-        var sc1 = ws.Mod.AsSpan(1 * _dim, _dim);
-        var g1 = ws.Mod.AsSpan(2 * _dim, _dim);
-        var s2 = ws.Mod.AsSpan(3 * _dim, _dim);
-        var sc2 = ws.Mod.AsSpan(4 * _dim, _dim);
-        var g2 = ws.Mod.AsSpan(5 * _dim, _dim);
+        float[]? cleanMod = null;
+        if (cleanProj is not null) TensorPrimitives.Add(modParam, cleanProj, cleanMod = new float[_dim * 6]);
+
+        // The rows of a clean first frame take the values for time zero, the rows after them those of the step.
+        void ModulateParts(float[] from, float[] to, int shift, int scale)
+        {
+            int first = cleanMod is null ? 0 : cleanTokens;
+            if (cleanMod is not null) Rows(cleanMod, 0, first);
+            Rows(ws.Mod, first, numTokens - first);
+            void Rows(float[] mod, int start, int rows) => DiffusionOps.ModulateRows(from.AsSpan(start * _dim, rows * _dim), to.AsSpan(start * _dim, rows * _dim), rows, _dim,
+                mod.AsSpan(shift * _dim, _dim), mod.AsSpan(scale * _dim, _dim));
+        }
+        void AddGatedParts(float[] branch, int gate)
+        {
+            int first = cleanMod is null ? 0 : cleanTokens;
+            if (cleanMod is not null) Rows(cleanMod, 0, first);
+            Rows(ws.Mod, first, numTokens - first);
+            void Rows(float[] mod, int start, int rows) =>
+                DiffusionOps.ApplyGatedResidualRows(x.AsSpan(start * _dim, rows * _dim), branch.AsSpan(start * _dim, rows * _dim), rows, _dim, mod.AsSpan(gate * _dim, _dim));
+        }
 
         // 1. Self-attention: affine-free LayerNorm -> AdaLN modulate -> self-attn (3D-RoPE) -> gated residual.
         DiffusionOps.LayerNormNoAffine(x.AsSpan(0, numTokens * _dim), ws.Norm1.AsSpan(0, numTokens * _dim), _dim);
-        DiffusionOps.ModulateRows(ws.Norm1.AsSpan(0, numTokens * _dim), ws.Normed1.AsSpan(0, numTokens * _dim), numTokens, _dim, s1, sc1);
+        ModulateParts(ws.Norm1, ws.Normed1, 0, 1);
         SelfAttention($"{prefix}.self_attn", ws.Normed1, ws, cos, sin, numTokens);
-        DiffusionOps.ApplyGatedResidualRows(x.AsSpan(0, numTokens * _dim), ws.CrossAttnOut.AsSpan(0, numTokens * _dim), numTokens, _dim, g1);
+        AddGatedParts(ws.CrossAttnOut, 2);
         if (layerIdx == 0) OnStageCpu?.Invoke("block0_selfattn", (float[])x.Clone());
         if (layerIdx == 0 && Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_CROSSREF") == "1")
         {
@@ -827,12 +898,12 @@ public sealed class WanModel : IDisposable
 
         // 3. Modulated FeedForward (GELU approx tanh): affine-free LayerNorm -> AdaLN modulate -> FFN -> gated residual.
         DiffusionOps.LayerNormNoAffine(x.AsSpan(0, numTokens * _dim), ws.Norm2.AsSpan(0, numTokens * _dim), _dim);
-        DiffusionOps.ModulateRows(ws.Norm2.AsSpan(0, numTokens * _dim), ws.Normed2.AsSpan(0, numTokens * _dim), numTokens, _dim, s2, sc2);
+        ModulateParts(ws.Norm2, ws.Normed2, 3, 4);
         bool debugFfn0 = layerIdx == 0 && Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_CROSSREF") == "1";
         string debugFfnDir = Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_CROSSREF_DIR") ?? "examples/stable-diffusion.cpp";
         if (debugFfn0) WriteCrossRefBin(debugFfnDir, "wandbg_block0_ffnin", ws.Normed2.AsSpan(0, numTokens * _dim).ToArray());
         FeedForward($"{prefix}.ffn", ws.Normed2, ws, numTokens, debugFfn0 ? debugFfnDir : null);
-        DiffusionOps.ApplyGatedResidualRows(x.AsSpan(0, numTokens * _dim), ws.FfnOut.AsSpan(0, numTokens * _dim), numTokens, _dim, g2);
+        AddGatedParts(ws.FfnOut, 5);
         if (layerIdx == 0) OnStageCpu?.Invoke("block0_ffn", (float[])x.Clone());
     }
 

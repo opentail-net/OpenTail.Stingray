@@ -81,7 +81,7 @@
 | **MOSS-Image** | SFT with an add-on for 8 steps, for photos | 42 gated blocks with a gate of their own, FLUX.2's converter, Qwen3.5 9B text conditioning; 5.7 GB at the peak | [moss-image.md](moss-image.md) |
 | **Ideogram 4.6** | dev with an add-on for 2 steps, for signs, menus and posters | 34 gated blocks with heads of 256, FLUX.2's converter, 13 layers of Qwen3-VL 8B as text conditioning | [ideogram.md](ideogram.md) |
 | **SeedVR2** | 3B, makes a picture larger | One step without a prompt, attention in windows that shift from block to block, up to 2048x2048 | [seedvr2.md](seedvr2.md) |
-| **Wan Video** | 3D Spatio-Temporal DiT | Text-to-video / image-to-video, 3D causal VAE, native animated GIF writer | [wan-video.md](wan-video.md) |
+| **Wan Video** | 3D Spatio-Temporal DiT | Text-to-video; image-to-video with Wan 2.2 5B; 3D causal VAE; own MP4 and GIF writers | [wan-video.md](wan-video.md) |
 | **Text Encoders & Embeddings** | Bidirectional Transformers | BERT, MiniLM, BGE, E5, NomicBERT, BGE-M3 (dense/sparse/ColBERT), T5 | [embeddings-encoders.md](embeddings-encoders.md) |
 
 ---

@@ -3,6 +3,10 @@ using CoreTensor = OpenTail.Stingray.Core.Tensor;
 
 namespace OpenTail.Stingray.Diffusion.Wan;
 
+/// <summary>A step's shift, scale and gate values on the device: for the head and for each layer, and once more for time zero where the first compressed frame is a given picture.</summary>
+/// <param name="CleanTokens">How many of the first rows take the values for time zero.</param>
+public readonly record struct WanStepModulations(CoreTensor Head, CoreTensor[] Layers, CoreTensor? CleanHead, CoreTensor[]? CleanLayers, int CleanTokens);
+
 /// <summary>
 /// Preallocated zero-allocation GPU memory workspace for Wan 2.1 DiT inference.
 /// Holds all activation tensors and precomputed text cross-attention K/V buffers in device-local VRAM
@@ -31,14 +35,16 @@ public sealed class WanGpuWorkspace : IDisposable
     public CoreTensor Ones { get; }
     public CoreTensor Zeros { get; }
     public CoreTensor Mod { get; }
-    public CoreTensor HeadMod { get; }
     public CoreTensor RopeCos { get; }
     public CoreTensor RopeSin { get; }
 
     public (CoreTensor K, CoreTensor V)[] CrossKvCache { get; }
 
+    public WanStepModulations Modulations { get; }
+
+    /// <param name="cleanTokens">Rows of a first compressed frame that is a given picture; 0 without one.</param>
     public WanGpuWorkspace(IComputeBackend backend, int numTokens, int dim, int ffnDim, int numLayers, int numTxtTokens,
-        ReadOnlySpan<float> ropeCos = default, ReadOnlySpan<float> ropeSin = default, int headDim = 128, int patchValues = WanModel.InChannels)
+        ReadOnlySpan<float> ropeCos = default, ReadOnlySpan<float> ropeSin = default, int headDim = 128, int patchValues = WanModel.InChannels, int cleanTokens = 0)
     {
         _backend = backend;
 
@@ -58,12 +64,9 @@ public sealed class WanGpuWorkspace : IDisposable
         OutPacked = backend.Allocate(TensorShape.D2(numTokens, patchValues));
         InPacked = backend.AllocatePinned(TensorShape.D2(numTokens, patchValues));
         Mod = backend.AllocatePinned(TensorShape.D1(dim * 6));
-        HeadMod = backend.AllocatePinned(TensorShape.D1(dim * 2));
-        LayerMods = new CoreTensor[numLayers];
-        for (int i = 0; i < numLayers; i++)
-        {
-            LayerMods[i] = backend.AllocatePinned(TensorShape.D1(dim * 6));
-        }
+        CoreTensor HeadValues() => backend.AllocatePinned(TensorShape.D1(dim * 2));
+        CoreTensor[] LayerValues() => [.. Enumerable.Range(0, numLayers).Select(_ => backend.AllocatePinned(TensorShape.D1(dim * 6)))];
+        Modulations = cleanTokens > 0 ? new(HeadValues(), LayerValues(), HeadValues(), LayerValues(), cleanTokens) : new(HeadValues(), LayerValues(), null, null, 0);
 
         if (!ropeCos.IsEmpty)
         {
@@ -92,8 +95,6 @@ public sealed class WanGpuWorkspace : IDisposable
         }
     }
 
-    public CoreTensor[] LayerMods { get; }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -117,8 +118,10 @@ public sealed class WanGpuWorkspace : IDisposable
         _backend.Free(Ones);
         _backend.Free(Zeros);
         _backend.Free(Mod);
-        _backend.Free(HeadMod);
-        foreach (var lm in LayerMods) _backend.Free(lm);
+        _backend.Free(Modulations.Head);
+        foreach (var values in Modulations.Layers) _backend.Free(values);
+        if (Modulations.CleanHead is { } cleanHead) _backend.Free(cleanHead);
+        foreach (var values in Modulations.CleanLayers ?? []) _backend.Free(values);
         _backend.Free(RopeCos);
         _backend.Free(RopeSin);
 

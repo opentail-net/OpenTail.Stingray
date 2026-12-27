@@ -5,9 +5,11 @@ public sealed class WanVae3DTests
     [Fact]
     public void WanVaeDecoder3D_Constants_MatchWanReference()
     {
-        Assert.Equal(16, WanVaeDecoder3D.LatentChannels);
+        using var decoder = new WanVaeDecoder3D();
+        Assert.Equal(16, decoder.LatentChannels);
         Assert.Equal(4, WanVaeDecoder3D.TemporalScale);
-        Assert.Equal(8, WanVaeDecoder3D.SpatialScale);
+        Assert.Equal(8, decoder.SpatialScale);
+        Assert.Equal(13, WanVaeDecoder3D.PicturesOf(4));
     }
 
     [Fact]

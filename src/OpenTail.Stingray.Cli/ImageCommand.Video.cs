@@ -1,4 +1,6 @@
 using OpenTail.Stingray.Diffusion;
+using OpenTail.Stingray.Diffusion.TextEncoders;
+using OpenTail.Stingray.Diffusion.Wan;
 
 namespace OpenTail.Stingray.Cli;
 
@@ -73,101 +75,55 @@ public sealed partial class ImageCommand
 
     private static int RunWan(Settings s, string modelPath, int deviceIndex, bool deviceNone)
     {
-        string output = s.OutputPath ?? "output.png";
-        int steps = s.Steps > 0 ? s.Steps : 20;
-        float guidance = s.CfgScale >= 0 ? s.CfgScale : 6.0f;
-        int frames = s.VideoFrames > 0 ? s.VideoFrames : 1;
-
-        string? modelDir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
-        string? umt5EncoderPath = s.Umt5EncoderPath ?? ResolveWanUmt5Encoder(modelDir);
-        string? umt5TokenizerPath = s.Umt5TokenizerPath ?? ResolveWanUmt5Tokenizer(modelDir);
-        string? vaePath = s.VaePath ?? ResolveWanVae(modelDir);
-        if (vaePath is null)
-            AnsiConsole.MarkupLine("[yellow]Note:[/] No real Wan VAE found (--vae) -- decode will fail with a missing-tensor error once denoising completes.");
+        string output = s.OutputPath ?? (s.VideoFrames > 1 ? "output.mp4" : "output.png");
+        int width = s.Width, height = s.Height;
+        float[]? start = null;
+        if (!string.IsNullOrWhiteSpace(s.InitImagePath))
+        {
+            if (!TryReadPicture(s.InitImagePath, out byte[] rgb, out int w, out int h)) return 1;
+            (width, height) = SizeOfClip(w, h, s.Width, s.Height);
+            if ((width, height) != (s.Width, s.Height)) AnsiConsole.MarkupLine($"[yellow]Note:[/] the start picture is {w}x{h}, so the clip has its shape: {width}x{height}, not {s.Width}x{s.Height}.");
+            start = Planar(Vision.EditPicture.Cover(rgb, w, h, width, height), width * height);
+        }
 
         IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
-
-        AnsiConsole.MarkupLine("[bold]Wan 2.1 / 2.2 Video Diffusion (DiT + UMT5)[/]");
-        AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {s.Width}×{s.Height} (frames={frames})  steps={steps}  guidance={guidance}  seed={s.Seed}");
-        if (umt5EncoderPath is not null && umt5TokenizerPath is not null)
-            AnsiConsole.MarkupLine($"[dim]UMT5:[/]     {Markup.Escape(umt5EncoderPath)}");
-        else
-            AnsiConsole.MarkupLine("[yellow]Note:[/] No real UMT5 encoder/tokenizer found (--umt5-encoder/--umt5-tokenizer) -- text conditioning will be all-zero (unconditional generation only).");
-        if (s.UpscalerPath is not null)
-            AnsiConsole.MarkupLine($"[dim]Upscaler:[/] {Markup.Escape(s.UpscalerPath)}");
-        AnsiConsole.MarkupLine($"[dim]Output:[/]   {Markup.Escape(output)}");
-        AnsiConsole.WriteLine();
-
         try
         {
             var sw = Stopwatch.StartNew();
-            RRDBNet? upscaler = null;
-            if (s.UpscalerPath is not null)
-                upscaler = RRDBNet.Load(s.UpscalerPath, gpu);
+            string? modelDir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
+            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu);
+            pipeline.Log = line => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(line)}[/]");
+            var defaults = pipeline.Defaults;
+            int steps = s.Steps > 0 ? s.Steps : defaults.Steps;
+            float guidance = s.CfgScale >= 0 ? s.CfgScale : defaults.Guidance;
+            int frames = Math.Max(1, s.VideoFrames), whole = (frames + 1) / 4 * 4 + 1;
+            if (frames != whole) AnsiConsole.MarkupLine($"[yellow]Note:[/] a clip has 4 n + 1 pictures, so {whole} instead of {frames}.");
 
-            float[]? condContext = null, uncondContext = null;
-            if (umt5EncoderPath is not null && umt5TokenizerPath is not null)
-            {
-                AnsiConsole.MarkupLine("[dim]Encoding prompt with real UMT5-XXL…[/]");
-                var tokenizer = OpenTail.Stingray.Diffusion.TextEncoders.T5Tokenizer.FromFile(umt5TokenizerPath, maxLen: 512);
-                using var umt5 = new OpenTail.Stingray.Diffusion.TextEncoders.UMT5Encoder(umt5EncoderPath);
+            AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : "2.1 / 2.2")}{(pipeline.IsFast ? ", FastWan" : "")}[/]");
+            AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
+            AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}, {whole} pictures ({(whole - 1f) / pipeline.PicturesPerSecond:0.#} s)  steps={steps}  guidance={guidance}  seed={s.Seed}");
+            if (start is not null) AnsiConsole.MarkupLine($"[dim]Starts from:[/] {Markup.Escape(s.InitImagePath!)}");
 
-                // The encoder reads the words alone; the rows after them are zeros, 512 in all, as the makers and the reference have it.
-                const int fixedTxtLen = OpenTail.Stingray.Diffusion.Wan.WanPipeline.TextRows;
-                const int txtDim = 4096;
-                static float[] ZeroPadEmbedding(float[] raw)
-                {
-                    var padded = new float[fixedTxtLen * txtDim];
-                    Array.Copy(raw, padded, Math.Min(raw.Length, fixedTxtLen * txtDim));
-                    return padded;
-                }
+            string? encoderPath = s.Umt5EncoderPath ?? FindForWan(modelDir, "models_t5_umt5-xxl-enc-bf16.safetensors");
+            string? tokenizerPath = s.Umt5TokenizerPath ?? FindForWan(modelDir, "umt5-tokenizer.json");
+            if (encoderPath is null || tokenizerPath is null)
+                return Fail("Wan needs its text encoder: --umt5-encoder models_t5_umt5-xxl-enc-bf16.safetensors and --umt5-tokenizer umt5-tokenizer.json, or both beside the model.");
+            AnsiConsole.MarkupLine($"[dim]Text:[/]     {Markup.Escape(encoderPath)}");
+            AnsiConsole.WriteLine();
+            var (text, negative) = EncodeForWan(encoderPath, tokenizerPath, s.Prompt!, guidance > 1f ? s.NegativePrompt ?? "" : null, gpu);
+            AnsiConsole.MarkupLine($"[dim]Prompt read: {sw.Elapsed.TotalSeconds:F1} s[/]");
 
-                if (gpu is IVisionOpsBackend vBackend)
-                {
-                    // One pass over the 24 streamed layers for both prompts (EncodePairGpu), not
-                    // two full EncodeGpu passes that each re-read and re-upload every layer.
-                    var (condRaw, uncondRaw) = umt5.EncodePairGpu(
-                        tokenizer.Tokenize(s.Prompt!), tokenizer.Tokenize(s.NegativePrompt ?? ""), vBackend);
-                    condContext = ZeroPadEmbedding(condRaw);
-                    uncondContext = ZeroPadEmbedding(uncondRaw);
-                }
-                else
-                {
-                    condContext = ZeroPadEmbedding(umt5.Encode(tokenizer.Tokenize(s.Prompt!)));
-                    uncondContext = ZeroPadEmbedding(umt5.Encode(tokenizer.Tokenize(s.NegativePrompt ?? "")));
-                }
-                Console.Error.WriteLine($"[WanPipeline Profile] UMT5 encode (cond+uncond) took {sw.ElapsedMilliseconds} ms");
-            }
-
-            using var pipeline = OpenTail.Stingray.Diffusion.Wan.WanPipeline.Load(modelPath, vaePath, gpu);
-
+            var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, gpu);
             string target = gpu is not null ? gpu.Name : "CPU";
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
                 .SpinnerStyle(Style.Parse("blue"))
-                .Start($"Denoising ({steps} steps on {target})…", ctx =>
-                {
-                    pipeline.Generate(
-                        prompt: s.Prompt!,
-                        negativePrompt: s.NegativePrompt,
-                        width: s.Width,
-                        height: s.Height,
-                        numFrames: frames,
-                        steps: steps,
-                        guidance: guidance,
-                        flowShift: 3.0f,
-                        seed: s.Seed,
-                        outputPath: output,
-                        progress: StepReport(ctx, s, target),
-                        upscaler: upscaler,
-                        upscaleBlend: s.UpscaleBlend,
-                        textContext: condContext,
-                        negativeTextContext: uncondContext);
-                });
+                .Start($"Denoising ({steps} steps on {target})…", ctx => pipeline.Generate(
+                    s.Prompt!, width: width, height: height, numFrames: whole, steps: steps, guidance: guidance, flowShift: defaults.Shift, seed: s.Seed, outputPath: output,
+                    progress: StepReport(ctx, s, target), upscaler: upscaler, upscaleBlend: s.UpscaleBlend, textContext: text, negativeTextContext: negative, initImageRgb: start));
 
-            sw.Stop();
-            AnsiConsole.MarkupLine($"[green]✓[/] Output saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/] in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
+            bool oneFile = whole == 1 || output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || output.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+            AnsiConsole.MarkupLine($"[green]✓[/] Output saved: [cyan]{Markup.Escape(Path.GetFullPath(output))}[/]{(oneFile ? "" : $" as {whole} numbered pictures")} in [yellow]{sw.Elapsed.TotalSeconds:F1}s[/]");
             return 0;
         }
         catch (Exception ex)
@@ -180,25 +136,45 @@ public sealed partial class ImageCommand
         }
     }
 
-    private static string? ResolveWanUmt5Encoder(string? modelDir)
+    /// <summary>Told by the makers' name for it, TI2V, or by its size. The file itself decides once it is open.</summary>
+    internal static bool IsWan5B(string modelPath)
     {
-        foreach (var c in new[] { Path.Combine(modelDir ?? ".", "wan2.1", "models_t5_umt5-xxl-enc-bf16.safetensors"), "models/wan2.1/models_t5_umt5-xxl-enc-bf16.safetensors" })
-            if (File.Exists(c)) return c;
-        return null;
+        string name = Path.GetFileName(modelPath);
+        return name.Contains("ti2v", StringComparison.OrdinalIgnoreCase) || name.Contains("5b", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? ResolveWanUmt5Tokenizer(string? modelDir)
+    /// <summary>A clip's size: as many points as asked for in the start picture's shape, both sides divisible by 32.</summary>
+    internal static (int Width, int Height) SizeOfClip(int pictureWidth, int pictureHeight, int width, int height)
     {
-        foreach (var c in new[] { Path.Combine(modelDir ?? ".", "wan2.1", "umt5-tokenizer.json"), "models/wan2.1/umt5-tokenizer.json" })
-            if (File.Exists(c)) return c;
-        return null;
+        double shape = (double)pictureWidth / pictureHeight, points = (double)width * height;
+        static int Whole(double side) => Math.Max(32, (int)Math.Round(side / 32) * 32);
+        return (Whole(Math.Sqrt(points * shape)), Whole(Math.Sqrt(points / shape)));
     }
 
-    private static string? ResolveWanVae(string? modelDir)
+    /// <summary>The text encoder's rows for the prompt and, where there is guidance, for the negative one. It reads the words alone; the rows after them are zeros, as the makers and the reference have it.</summary>
+    private static (float[] Text, float[]? Negative) EncodeForWan(string encoderPath, string tokenizerPath, string prompt, string? negativePrompt, IComputeBackend? gpu)
     {
-        foreach (var c in new[] { Path.Combine(modelDir ?? ".", "wan2.1", "Wan2.1_VAE.safetensors"), "models/wan2.1/Wan2.1_VAE.safetensors" })
-            if (File.Exists(c)) return c;
-        return null;
+        var tokenizer = T5Tokenizer.FromFile(tokenizerPath, maxLen: WanPipeline.TextRows);
+        using var encoder = new UMT5Encoder(encoderPath);
+        static float[] Pad(float[] rows)
+        {
+            Array.Resize(ref rows, WanPipeline.TextRows * WanModel.TextDim);
+            return rows;
+        }
+        int[] words = tokenizer.Tokenize(prompt);
+        if (negativePrompt is null) return (Pad(gpu is IVisionOpsBackend one ? encoder.EncodeGpu(words, one) : encoder.Encode(words)), null);
+        int[] others = tokenizer.Tokenize(negativePrompt);
+        if (gpu is not IVisionOpsBackend device) return (Pad(encoder.Encode(words)), Pad(encoder.Encode(others)));
+        var (text, negative) = encoder.EncodePairGpu(words, others, device); // one pass over the layers for both
+        return (Pad(text), Pad(negative));
+    }
+
+    /// <summary>A file of Wan's: beside the model, in a folder wan2.1 there, or in one of the usual model folders.</summary>
+    private static string? FindForWan(string? modelDir, params string[] names)
+    {
+        string dir = modelDir ?? ".";
+        string[] folders = [dir, Path.Combine(dir, "wan2.1"), "models/wan2.1", Path.Combine(dir, "..", "..", "diffusion", "wan2.1")];
+        return folders.SelectMany(folder => names.Select(name => Path.Combine(folder, name))).FirstOrDefault(File.Exists);
     }
 
     private static int RunLtxVideo(Settings s, string modelPath, int deviceIndex, bool deviceNone)

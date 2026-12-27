@@ -27,7 +27,7 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 | **Stable Audio 3** | Continuous MMDiT Audio Transformer | T5-XXL + Continuous Timing Fourier Features | Rectified Flow-Matching | 64 | Semantic-Acoustic Latent Decoder | Variable-Length Audio (1s-6min), 44.1kHz Stereo, TPDF Dithered WAV |
 | **Z-Image-Turbo** | S3-DiT Scaled Transformer | Qwen3-4B LLM Text Encoder | Rectified Flow-Matching (4 steps) | 16 | 16-ch AutoencoderKL | Distilled Text-to-Image |
 | **Qwen Image & Edit** | 60-layer MM-DiT + 3D-RoPE {16,56,56} | Qwen2.5-VL (3584d) | Rectified Flow-Matching (s=3.0) | 16 | 16-ch Qwen/Wan VAE | Text-to-Image, Image-to-Image Edit |
-| **Wan 2.1 / 2.2** | Video DiT (1.3B / 14B) + 3D-RoPE {44,42,42} | UMT5-XXL (4096d) | Rectified Flow-Matching (s=3.0/5.0) | 16 | 16-ch Causal Wan VAE | Text-to-Video, Image-to-Video, Dual-Model A14B, Video Sequences |
+| **Wan 2.1 / 2.2** | Video DiT (1.3B / 5B / 14B) + 3D-RoPE {44,42,42} | UMT5-XXL (4096d) | Rectified Flow-Matching (s=3.0/5.0) | 16; 48 for the 5B | Causal Wan VAE (2.1: 16-ch, 2.2: 48-ch) | Text-to-Video, Image-to-Video (2.2 5B only), Dual-Model A14B |
 | **HunyuanVideo / 1.5** | 54-layer Dual/Single DiT + 3D-RoPE {16,56,56} | Dual: LLaMA-3/Qwen-VL + CLIP-L/ByT5 | Rectified Flow-Matching (s=7.0) | 16 | 16-ch Causal VAE | Text-to-Video, Image-to-Video, Video Sequences |
 
 ---
@@ -36,9 +36,10 @@ Supports the entire modern image, video, and acoustic diffusion landscape: **Sta
 
 * **100% Native C# Engine:** Every tensor operation, cross-attention layer, normalization kernel, scheduler step, 3D/4D RoPE calculation, and VAE decode runs directly inside the .NET 10 CLR / NativeAOT runtime.
 * **Unified Abstractions (`IDiffusionPipeline`):** Consistent API across UNet, DiT, MMDiT, and Video DiT model families with standardized generation requests (`InitImagePath`, `MaskImagePath`, `Strength`, `ControlImagePath`, `VideoFrames`) and progress reporting.
-* **Video Generation & Animated GIF Exporters:**
+* **Video Generation & Exporters:**
+  * `Mp4Writer`: MP4 clips without other programs: H.264 (constrained baseline, every picture coded on its own).
   * `GifWriter`: Standalone zero-dependency GIF89a streaming animator with 256-color uniform palette quantization, Netscape 2.0 infinite looping, and variable-length LZW compression.
-  * `VideoFrameExporter`: Automatically saves output directly to looping `.gif` animations or numbered 24-bit PNG frame sequences (`_frame_0001.png`).
+  * `VideoFrameExporter`: Saves `.mp4` clips, looping `.gif` animations or numbered 24-bit PNG frame sequences (`_frame_0001.png`).
 * **FLUX.2 (`Flux2/`):**
   * `Flux2Pipeline.Load` runs FLUX.2 dev; `Flux2Pipeline.LoadKlein` runs the distilled Klein 4B and 9B, and also changes a picture as the prompt asks.
 * **FLUX.3 Klein (`Flux3Klein/`), Krea-2 (`Krea2/`), Qwen-Image 2.1 (`QwenImage21/`):** text to picture; Qwen-Image 2.1 also changes given pictures. The folder `Flux3/` was written before FLUX.3 came out and is not used.

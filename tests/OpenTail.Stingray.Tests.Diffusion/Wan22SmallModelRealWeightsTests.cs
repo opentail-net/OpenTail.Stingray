@@ -62,26 +62,37 @@ public sealed class Wan22SmallModelRealWeightsTests(ITestOutputHelper output) : 
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OneStep_MatchesTheReference(bool onDevice)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void OneStep_MatchesTheReference(bool onDevice, bool fromPicture)
     {
         using var device = onDevice ? new VulkanBackend() : null;
         using var model = new WanModel(GgufWeightLoader.Open(Require("video/wan2.2-5b/FastWan2.2-TI2V-5B-q8_0.gguf")), backend: device);
         var (noise, text, watch) = (Golden("noise.f32"), Text(), Stopwatch.StartNew());
+        var reference = Golden(fromPicture ? "from_picture.f16" : "one_step.f16");
+        // The reference's result holds the start picture as its first frame, unchanged, and that is what the step was given.
+        void PutStart(float[] to)
+        {
+            const int Places = Side * Side;
+            for (int c = 0; fromPicture && c < model.Channels; c++) reference.AsSpan(c * Frames * Places, Places).CopyTo(to.AsSpan(c * Frames * Places));
+        }
+        PutStart(noise);
         float[] velocity;
-        if (device is null) velocity = model.Forward(noise, 1000f, text, Frames, Side, Side);
+        if (device is null) velocity = model.Forward(noise, 1000f, text, Frames, Side, Side, cleanFirstFrame: fromPicture);
         else
         {
             var weights = model.GetOrCreateGpuWeights();
             var (cos, sin) = WanRoPE.Compute3DRoPECompact(Frames, Side / 2, Side / 2, headDim: model.HeadDim);
-            using var space = new WanGpuWorkspace(device, Frames * Side * Side / 4, model.Dim, model.FfnDim, model.NumLayers, WanPipeline.TextRows, cos, sin, headDim: model.HeadDim, patchValues: model.PatchValues);
+            using var space = new WanGpuWorkspace(device, Frames * Side * Side / 4, model.Dim, model.FfnDim, model.NumLayers, WanPipeline.TextRows, cos, sin, headDim: model.HeadDim, patchValues: model.PatchValues, cleanTokens: fromPicture ? Side * Side / 4 : 0);
             model.PrecomputeCrossKvCacheGpu(text, space, weights, device);
             velocity = model.ForwardGpu(noise, 1000f, text, Frames, Side, Side, space, weights, device);
         }
         var picture = new float[noise.Length];
         for (int i = 0; i < picture.Length; i++) picture[i] = noise[i] - velocity[i];
-        double distance = Distance(picture, Golden("one_step.f16"));
+        PutStart(picture);
+        double distance = Distance(picture, reference);
         output.WriteLine($"{watch.Elapsed.TotalSeconds:F1} s, relative L2 {distance:F5}");
         Assert.True(distance < 0.006, $"relative L2 {distance:F5}");
     }

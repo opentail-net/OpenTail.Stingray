@@ -1,64 +1,67 @@
+using System.Diagnostics;
+using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Diffusion.Wan;
 
 /// <summary>
-/// Native C# Wan 2.1 / 2.2 Video and Image Diffusion pipeline.
-/// Supports Text-to-Video (T2V), Image-to-Video (I2V), and Dual-Model Low/High Noise swapping (Wan2.2 A14B).
-/// Reference: stable-diffusion.cpp:src/stable-diffusion.cpp:sd_type_t::WAN
+/// Clips and pictures with Wan 2.1 and 2.2: from words, and with Wan 2.2 5B also from a picture that the clip starts with. The A14B pair of Wan 2.2 shares the steps between two
+/// transformers. Reference: stable-diffusion.cpp, checkout 3c7d6a5.
 /// </summary>
 public sealed class WanPipeline : IDiffusionPipeline
 {
-    private readonly IWeightLoader _weights;
-    private readonly WanModel _transformer;
-    // Real Wan VAE: a proper 3D causal VAE (decoder.conv1, decoder.middle.*.residual,
-    // decoder.upsamples.*, gamma-based norm, 3D conv kernels [C,C,3,3,3]) -- NOT the generic
-    // 2D Stable-Diffusion-style VaeDecoder (decoder.conv_in.weight etc.) this pipeline used to
-    // construct for its single-frame path only, while the multi-frame path already (correctly)
-    // used this same WanVaeDecoder3D class. Unified onto one decoder for both paths -- numFrames=1
-    // is just the degenerate case of the same real 3D decode, not a special path needing its own
-    // (wrong) decoder.
-    private readonly WanVaeDecoder3D _vae;
-    private bool _disposed;
-
     /// <summary>Rows of text the transformer reads, the empty ones as zeros. They count: with 226, as here until 2026-12-26, one step of the 5B is 2.9% off instead of 0.15%.</summary>
     public const int TextRows = 512;
 
+    /// <summary>The noise levels that FastWan was trained for, its makers' times 1000, 757 and 522.</summary>
+    private static readonly float[] s_fastLevels = [1f, 0.757f, 0.522f, 0f];
+
+    private readonly IWeightLoader _weights, _converterWeights;
+    private readonly WanModel _transformer;
+    private readonly WanVaeDecoder3D _vae;
+    private bool _disposed;
+
     public string Architecture => "WanVideo";
 
-    public WanPipeline(
-        IWeightLoader weights,
-        WanModel transformer,
-        WanVaeDecoder3D vae)
+    /// <summary>A FastWan file: three steps at fixed noise levels, without guidance and with fresh noise after each step.</summary>
+    public bool IsFast { get; }
+
+    /// <summary>Wan 2.2 5B, which can start from a picture and makes 24 pictures a second; the other models make 16.</summary>
+    public bool Is5B => _transformer.Channels == 48;
+
+    /// <summary>Width and height must be multiples of this.</summary>
+    public int SizeStep => 2 * _vae.SpatialScale;
+
+    public int PicturesPerSecond => Is5B ? 24 : 16;
+
+    /// <summary>What the makers use for this model; for Wan 2.1 this project's own choice of 20 steps.</summary>
+    public (int Steps, float Guidance, float Shift) Defaults => IsFast ? (s_fastLevels.Length - 1, 1f, 5f) : Is5B ? (50, 5f, 5f) : (20, 6f, 3f);
+
+    /// <summary>Told how long each part took.</summary>
+    public Action<string>? Log { get; set; }
+
+    private WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, bool isFast)
     {
-        _weights = weights;
-        _transformer = transformer;
-        _vae = vae;
+        (_weights, _converterWeights, _transformer, _vae, IsFast) = (weights, converterWeights, transformer, vae, isFast);
+        if (_transformer.Channels != _vae.LatentChannels)
+            throw new InvalidOperationException($"This Wan model has {_transformer.Channels} channels, its converter {_vae.LatentChannels}. Wan 2.2 5B needs wan2.2_vae.safetensors, the other models Wan2.1_VAE.safetensors.");
     }
 
     public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null)
     {
-        IWeightLoader weights = modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-            ? GgufWeightLoader.Open(modelPath)
-            : SafetensorsLoader.Open(modelPath);
+        static IWeightLoader Open(string path) => path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
 
-        var transformer = new WanModel(weights, prefix: "", backend: backend);
-
-        IWeightLoader vaeLoader = weights;
-        if (!string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath))
-        {
-            vaeLoader = vaePath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-                ? GgufWeightLoader.Open(vaePath)
-                : SafetensorsLoader.Open(vaePath);
-        }
-
-        var vae = new WanVaeDecoder3D(vaeLoader, backend: backend);
-
-        return new WanPipeline(weights, transformer, vae);
+        var weights = Open(modelPath);
+        var converter = !string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath) ? Open(vaePath) : weights;
+        return new WanPipeline(weights, converter, new WanModel(weights, prefix: "", backend: backend), new WanVaeDecoder3D(converter, backend),
+            isFast: Path.GetFileName(modelPath).Contains("fastwan", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// Generates image or multi-frame video using Wan Flow-Matching DiT.
-    /// </summary>
+    /// <summary>The pictures of a clip, each [3, height, width] in 0..1. They are also written to <paramref name="outputPath"/>, if there is one.</summary>
+    /// <param name="prompt">Not read: <paramref name="textContext"/> is what counts, and without it the clip follows nothing. The same goes for <paramref name="negativePrompt"/>.</param>
+    /// <param name="numFrames">Pictures: 1, or 4 n + 1.</param>
+    /// <param name="textContext">The encoder's rows for the prompt [<see cref="TextRows"/>, 4096].</param>
+    /// <param name="initImageRgb">The picture the clip starts from, [3, height, width] in 0..1. Wan 2.2 5B only.</param>
+    /// <param name="highNoiseTransformer">The A14B pair's model for the levels from <paramref name="highNoiseBoundary"/> up. It runs on the processor only.</param>
     public List<float[]> Generate(
         string prompt,
         string? negativePrompt = null,
@@ -69,7 +72,7 @@ public sealed class WanPipeline : IDiffusionPipeline
         float guidance = 6.0f,
         float flowShift = 3.0f,
         int seed = -1,
-        string outputPath = "output.png",
+        string? outputPath = "output.png",
         Action<int, int>? progress = null,
         RRDBNet? upscaler = null,
         float upscaleBlend = 1.0f,
@@ -79,233 +82,162 @@ public sealed class WanPipeline : IDiffusionPipeline
         WanModel? highNoiseTransformer = null,
         float highNoiseBoundary = 0.5f)
     {
-        if (width % 16 != 0 || height % 16 != 0)
-            throw new ArgumentException($"Width and height must be divisible by 16 (got {width}x{height})");
+        if (width % SizeStep != 0 || height % SizeStep != 0)
+            throw new ArgumentException($"Width and height must be divisible by {SizeStep} (got {width}x{height})");
+        if (numFrames < 1 || (numFrames - 1) % WanVaeDecoder3D.TemporalScale != 0)
+            throw new ArgumentException($"A clip has 4 n + 1 pictures, such as 49 or 121 (got {numFrames})");
+        if (IsFast && steps != s_fastLevels.Length - 1)
+            throw new ArgumentException($"FastWan draws in {s_fastLevels.Length - 1} steps (got {steps})");
+        if (initImageRgb is not null && !Is5B)
+            throw new NotSupportedException("Only Wan 2.2 5B starts from a picture; this Wan model draws from words alone.");
 
-        int latH = height / 8;
-        int latW = width / 8;
-        int latC = 16;
+        int h = height / _vae.SpatialScale, w = width / _vae.SpatialScale, frames = (numFrames - 1) / WanVaeDecoder3D.TemporalScale + 1;
+        var clock = Stopwatch.StartNew();
+        void Took(string part)
+        {
+            Log?.Invoke($"{part}: {clock.Elapsed.TotalSeconds:F1} s");
+            clock.Restart();
+        }
 
-        // 1. Text conditioning context [seqLen, 4096] (or dummy context for conformance).
-        // `prompt`/`negativePrompt` are NOT re-encoded here -- real text encoding (real UMT5,
-        // see TextEncoders/UMT5Encoder.cs) is the caller's responsibility, matching this class's
-        // existing `textContext` pre-computed-embedding pattern; `negativeTextContext` follows
-        // the same convention (falls back to an all-zero context, the prior behavior, if the
-        // caller doesn't supply a real negative-prompt encoding -- `negativePrompt` itself was
-        // previously accepted but silently discarded entirely).
-        int seqLen = TextRows;
-        var condContext = textContext ?? new float[seqLen * WanModel.TextDim];
-        var uncondContext = negativeTextContext ?? new float[seqLen * WanModel.TextDim];
-
-        // 2. Initial Gaussian noise in video latent space [16, numFrames, latH, latW]
-        var latent = EulerFlowScheduler.SampleNoise(latC * numFrames * latH * latW, seed);
-
-        // If initial image provided (I2V), blend encoded image into starting frame
+        float[]? start = null;
         if (initImageRgb is not null)
         {
-            using var vaeEnc = new VaeEncoder(_weights);
-            var initLatent = vaeEnc.Encode(initImageRgb, height, width, latentChannels: 16, seed: seed);
-            int frameLen = latC * latH * latW;
-            for (int i = 0; i < Math.Min(frameLen, initLatent.Length); i++)
-                latent[i] = initLatent[i] + 0.1f * latent[i];
+            start = new WanPictureEncoder(_converterWeights).Encode(initImageRgb, height, width);
+            Took("Start picture");
         }
 
-        // 3. Rectified Flow-Matching Timesteps with Flow Shift s = 3.0:
-        var timesteps = new float[steps + 1];
-        for (int i = 0; i <= steps; i++)
-        {
-            float linearT = 1.0f - (float)i / steps;
-            timesteps[i] = (flowShift * linearT) / (1.0f + (flowShift - 1.0f) * linearT);
-        }
+        float[] levels = Levels(steps, flowShift);
+        var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, frames, h, w, guidance,
+            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary);
+        Took($"{steps} steps");
 
-        int patchH = latH / 2;
-        int patchW = latW / 2;
-        int numTokens = numFrames * patchH * patchW;
+        // The clip's converter needs the room more than the transformer does, which has nothing left to do.
+        if (frames > 1) _transformer.ReleaseGpuWeights();
+        var pictures = _vae.Decode(latent, frames, h, w);
+        Took($"{pictures.Count} pictures from the result");
 
-        // GPU-resident path: only for the common single-model case (no dual-model Low/High Noise
-        // switching, which would need its own GPU weights/workspace pair -- not built yet, fall
-        // back to CPU there rather than silently doing the wrong thing).
-        bool useGpu = highNoiseTransformer is null && _transformer.Backend is not null
-            && _transformer.Backend is IImageOpsBackend
-            && Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_ATTNMAP") != "1";
-
-        if (useGpu)
-        {
-            var imageOps = (IImageOpsBackend)_transformer.Backend!;
-            var gpuWeights = _transformer.GetOrCreateGpuWeights();
-            var (ropeCos, ropeSin) = WanRoPE.Compute3DRoPECompact(numFrames, patchH, patchW, headDim: _transformer.HeadDim);
-
-            // As long as the text that was given: a longer one than the workspace was made for would run over its end.
-            var swPrecompute = System.Diagnostics.Stopwatch.StartNew();
-            int condTxtTokens = condContext.Length / WanModel.TextDim;
-            using var condGpuWs = new WanGpuWorkspace(_transformer.Backend!, numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers, condTxtTokens, ropeCos, ropeSin, headDim: _transformer.HeadDim, patchValues: _transformer.PatchValues);
-            _transformer.PrecomputeCrossKvCacheGpu(condContext, condGpuWs, gpuWeights, imageOps);
-
-            WanGpuWorkspace? uncondGpuWs = null;
-            if (guidance > 1.0f)
-            {
-                int uncondTxtTokens = uncondContext.Length / WanModel.TextDim;
-                uncondGpuWs = new WanGpuWorkspace(_transformer.Backend!, numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers, uncondTxtTokens, ropeCos, ropeSin, headDim: _transformer.HeadDim, patchValues: _transformer.PatchValues);
-                _transformer.PrecomputeCrossKvCacheGpu(uncondContext, uncondGpuWs, gpuWeights, imageOps);
-            }
-            swPrecompute.Stop();
-            Console.WriteLine($"[WanPipeline Profile] Precompute Cross-KV Cache took {swPrecompute.ElapsedMilliseconds} ms");
-
-            var swLoop = System.Diagnostics.Stopwatch.StartNew();
-            int sign = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_WAN_SIGN"), out var sVal) ? sVal : -1;
-            try
-            {
-                for (int step = 0; step < steps; step++)
-                {
-                    float t = timesteps[step];
-                    float tNext = timesteps[step + 1];
-                    float dt = t - tNext;
-
-                    var velocity = _transformer.ForwardGpuStep(
-                        latent,
-                        t * 1000.0f,
-                        numFrames,
-                        latH,
-                        latW,
-                        condGpuWs,
-                        uncondGpuWs,
-                        guidance,
-                        gpuWeights,
-                        imageOps);
-
-                    for (int i = 0; i < latent.Length; i++)
-                        latent[i] += sign * dt * velocity[i];
-
-                    progress?.Invoke(step + 1, steps);
-                }
-            }
-            finally
-            {
-                swLoop.Stop();
-                Console.WriteLine($"[WanPipeline Profile] DiT 20-step loop took {swLoop.ElapsedMilliseconds} ms ({swLoop.ElapsedMilliseconds / (float)steps:F1} ms/step)");
-                uncondGpuWs?.Dispose();
-            }
-        }
-        else
-        {
-            var condWs = new WanWorkspace(numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers);
-            _transformer.PrecomputeCrossKvCache(condContext, condWs);
-
-            WanWorkspace? uncondWs = null;
-            if (guidance > 1.0f)
-            {
-                uncondWs = new WanWorkspace(numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers);
-                _transformer.PrecomputeCrossKvCache(uncondContext, uncondWs);
-            }
-
-            // 4. Euler Flow trajectory loop with optional Dual-Model Low/High Noise switching
-            for (int step = 0; step < steps; step++)
-            {
-                float t = timesteps[step];
-                float tNext = timesteps[step + 1];
-                float dt = t - tNext;
-
-                var activeModel = (highNoiseTransformer is not null && t >= highNoiseBoundary)
-                    ? highNoiseTransformer
-                    : _transformer;
-
-                var condVelocity = activeModel.Forward(latent, t * 1000.0f, condContext, numFrames, latH, latW, condWs);
-                float[] velocity;
-
-                if (guidance > 1.0f)
-                {
-                    var uncondVelocity = activeModel.Forward(latent, t * 1000.0f, uncondContext, numFrames, latH, latW, uncondWs);
-                    velocity = new float[condVelocity.Length];
-                    for (int i = 0; i < velocity.Length; i++)
-                        velocity[i] = uncondVelocity[i] + guidance * (condVelocity[i] - uncondVelocity[i]);
-                }
-                else
-                {
-                    velocity = condVelocity;
-                }
-
-                for (int i = 0; i < latent.Length; i++)
-                    latent[i] -= dt * velocity[i];
-
-                if (Environment.GetEnvironmentVariable("STINGRAY_WAN_DEBUG_VELOCITY") == "1")
-                {
-                    double lMean = 0, lSumSq = 0;
-                    float lMaxAbs = 0f;
-                    for (int i = 0; i < latent.Length; i++)
-                    {
-                        lMean += latent[i]; lSumSq += (double)latent[i] * latent[i];
-                        float a = MathF.Abs(latent[i]);
-                        if (a > lMaxAbs) lMaxAbs = a;
-                    }
-                    lMean /= latent.Length;
-                    double lStd = Math.Sqrt(Math.Max(0, lSumSq / latent.Length - lMean * lMean));
-                    Console.WriteLine($"[WanDebug] step={step} t={t:F4} dt={dt:F4} latent mean={lMean:F6} std={lStd:F6} maxAbs={lMaxAbs:F6}");
-                }
-
-                progress?.Invoke(step + 1, steps);
-            }
-        }
-
-        float latMean = 0, latSumSq = 0;
-        for (int i = 0; i < latent.Length; i++) { latMean += latent[i]; latSumSq += latent[i] * latent[i]; }
-        latMean /= latent.Length;
-        float latStd = MathF.Sqrt(latSumSq / latent.Length - latMean * latMean);
-        Console.WriteLine($"[Wan Denoise Done] latent mean={latMean:F4}, std={latStd:F4}");
-
-        // 5. Decode 3D latents to full RGB video frames via the real 3D causal VAE
-        var swVae = System.Diagnostics.Stopwatch.StartNew();
-        List<float[]> allFrames = _vae.Decode(latent, numFrames, latH, latW);
-        swVae.Stop();
-        Console.WriteLine($"[WanPipeline Profile] VAE decode took {swVae.ElapsedMilliseconds} ms");
-
-        // Optional super-resolution upscaling per frame
         if (upscaler is not null)
         {
-            for (int f = 0; f < allFrames.Count; f++)
+            for (int i = 0; i < pictures.Count; i++)
             {
-                var preUpscale = allFrames[f];
-                var (up, uw, uh) = upscaler.Upscale(allFrames[f], width, height);
-                allFrames[f] = up;
-                if (upscaleBlend < 1f)
-                {
-                    var bicubic = DiffusionOps.UpsampleBicubic(preUpscale, 3, height, width, uh, uw);
-                    allFrames[f] = DiffusionOps.BlendRgb(allFrames[f], bicubic, upscaleBlend);
-                }
+                var before = pictures[i];
+                var (larger, largerWidth, largerHeight) = upscaler.Upscale(before, width, height);
+                pictures[i] = upscaleBlend < 1f ? DiffusionOps.BlendRgb(larger, DiffusionOps.UpsampleBicubic(before, 3, height, width, largerHeight, largerWidth), upscaleBlend) : larger;
+                if (i == pictures.Count - 1) (width, height) = (largerWidth, largerHeight);
             }
         }
+        if (outputPath is null) return pictures;
+        if (pictures.Count == 1) PngWriter.Write(outputPath, pictures[0], width, height);
+        else VideoFrameExporter.Export(outputPath, pictures, width, height, PicturesPerSecond);
+        return pictures;
+    }
 
-        // 6. Save primary anchor frame
-        PngWriter.Write(outputPath, allFrames[0], width, height);
-
-        // 7. If video sequence (numFrames > 1), save all frames alongside
-        if (numFrames > 1)
+    private float[] Levels(int steps, float shift)
+    {
+        if (IsFast) return s_fastLevels;
+        var levels = new float[steps + 1];
+        for (int i = 0; i <= steps; i++)
         {
-            string dir = Path.GetDirectoryName(outputPath) ?? ".";
-            string stem = Path.GetFileNameWithoutExtension(outputPath);
-            string ext = Path.GetExtension(outputPath);
-            if (string.IsNullOrEmpty(ext)) ext = ".png";
+            float even = 1f - (float)i / steps;
+            levels[i] = shift * even / (1f + (shift - 1f) * even);
+        }
+        return levels;
+    }
 
-            for (int f = 0; f < numFrames; f++)
-            {
-                string framePath = Path.Combine(dir, $"{stem}_frame_{f:D3}{ext}");
-                PngWriter.Write(framePath, allFrames[f], width, height);
-            }
+    /// <summary>Follows the transformer from noise to the clip's compressed frames.</summary>
+    /// <param name="start">The compressed start picture: it stays the first frame throughout, and the transformer is told that it has no noise.</param>
+    private float[] Denoise(float[] latent, float[] levels, float[]? start, int frames, int h, int w, float guidance, float[] text, float[] negative, int seed,
+        Action<int, int>? progress, WanModel? highNoiseTransformer, float highNoiseBoundary)
+    {
+        int channels = _transformer.Channels, places = h * w, steps = levels.Length - 1, tokens = frames * places / 4;
+        void PutStart()
+        {
+            for (int c = 0; start is not null && c < channels; c++) start.AsSpan(c * places, places).CopyTo(latent.AsSpan(c * frames * places));
         }
 
-        return allFrames;
+        using var device = highNoiseTransformer is null && _transformer.Backend is IImageOpsBackend ops ? new OnDevice(_transformer, ops, text, guidance > 1f ? negative : null, frames, h, w, start is not null) : null;
+        WanWorkspace? forText = null, forNegative = null;
+        float[] OnProcessor(float level)
+        {
+            var model = highNoiseTransformer is not null && level >= highNoiseBoundary ? highNoiseTransformer : _transformer;
+            WanWorkspace Prepare(float[] context)
+            {
+                var made = new WanWorkspace(tokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers);
+                _transformer.PrecomputeCrossKvCache(context, made);
+                return made;
+            }
+            var velocity = model.Forward(latent, level * 1000f, text, frames, h, w, forText ??= Prepare(text), start is not null);
+            if (guidance <= 1f) return velocity;
+            var without = model.Forward(latent, level * 1000f, negative, frames, h, w, forNegative ??= Prepare(negative), start is not null);
+            for (int i = 0; i < velocity.Length; i++) velocity[i] = without[i] + guidance * (velocity[i] - without[i]);
+            return velocity;
+        }
+
+        PutStart();
+        for (int step = 0; step < steps; step++)
+        {
+            float level = levels[step], next = levels[step + 1];
+            var velocity = device?.Step(latent, level, guidance) ?? OnProcessor(level);
+            if (IsFast && next > 0f)
+            {
+                // To the finished clip as this step sees it, and from there back to the next level with new noise.
+                var noise = EulerFlowScheduler.SampleNoise(latent.Length, seed < 0 ? -1 : (seed + 1_000_003 * (step + 1)) & int.MaxValue);
+                for (int i = 0; i < latent.Length; i++) latent[i] = (1f - next) * (latent[i] - level * velocity[i]) + next * noise[i];
+            }
+            else TensorPrimitives.MultiplyAdd(velocity, next - level, latent, latent);
+            PutStart();
+            progress?.Invoke(step + 1, steps);
+        }
+        return latent;
+    }
+
+    /// <summary>The transformer on the graphics device, with room for one clip's size and text.</summary>
+    private sealed class OnDevice : IDisposable
+    {
+        private readonly WanModel _model;
+        private readonly IImageOpsBackend _ops;
+        private readonly WanGpuWeights _weights;
+        private readonly WanGpuWorkspace _text;
+        private readonly WanGpuWorkspace? _negative;
+        private readonly int _frames, _h, _w;
+
+        public OnDevice(WanModel model, IImageOpsBackend ops, float[] text, float[]? negative, int frames, int h, int w, bool startsFromPicture)
+        {
+            (_model, _ops, _frames, _h, _w, _weights) = (model, ops, frames, h, w, model.GetOrCreateGpuWeights());
+            int perFrame = h * w / 4;
+            var (cos, sin) = WanRoPE.Compute3DRoPECompact(frames, h / 2, w / 2, headDim: model.HeadDim);
+            WanGpuWorkspace Prepare(float[] context)
+            {
+                // As long as the text that was given: a longer one than the workspace was made for would run over its end.
+                var made = new WanGpuWorkspace(ops, frames * perFrame, model.Dim, model.FfnDim, model.NumLayers, context.Length / WanModel.TextDim, cos, sin, headDim: model.HeadDim,
+                    patchValues: model.PatchValues, cleanTokens: startsFromPicture ? perFrame : 0);
+                model.PrecomputeCrossKvCacheGpu(context, made, _weights, ops);
+                return made;
+            }
+            _text = Prepare(text);
+            _negative = negative is null ? null : Prepare(negative);
+        }
+
+        public float[] Step(float[] latent, float level, float guidance) => _model.ForwardGpuStep(latent, level * 1000f, _frames, _h, _w, _text, _negative, guidance, _weights, _ops);
+
+        public void Dispose()
+        {
+            _text.Dispose();
+            _negative?.Dispose();
+        }
     }
 
     public void Generate(ImageGenerationRequest request)
     {
+        var (steps, guidance, shift) = Defaults;
         Generate(
             request.Prompt,
-            negativePrompt: null,
             width: request.Width <= 0 ? 832 : request.Width,
             height: request.Height <= 0 ? 480 : request.Height,
-            numFrames: 1,
-            steps: request.Steps <= 0 ? 20 : request.Steps,
-            guidance: request.Guidance == 1.0f ? 6.0f : request.Guidance,
-            flowShift: 3.0f,
+            numFrames: Math.Max(1, request.VideoFrames),
+            steps: request.Steps <= 0 ? steps : request.Steps,
+            guidance: request.Guidance == 1.0f ? guidance : request.Guidance,
+            flowShift: shift,
             seed: request.Seed,
             outputPath: request.OutputPath,
             progress: request.Progress,
@@ -315,12 +247,11 @@ public sealed class WanPipeline : IDiffusionPipeline
 
     public void Dispose()
     {
-        if (!_disposed)
-        {
-            _disposed = true;
-            _weights.Dispose();
-            _transformer.Dispose();
-            _vae.Dispose();
-        }
+        if (_disposed) return;
+        _disposed = true;
+        _transformer.Dispose();
+        _vae.Dispose();
+        if (_converterWeights != _weights) _converterWeights.Dispose();
+        _weights.Dispose();
     }
 }

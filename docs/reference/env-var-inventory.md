@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled again 2026-12-26 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
+**Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **406** names** (removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
 
 **Reconciled again 2026-12-24 — `KnownEnvironmentVariables.All` now contained **391** names** (added `STINGRAY_FLUX3_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of FLUX.3 Klein; added `STINGRAY_MAGEFLOW_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Mage-Flow.)
 
@@ -717,14 +717,12 @@ dynamically composed names.
 | `STINGRAY_SD3_POSEMBED_LEFT` | diagnostic | Integer. Overrides the left origin of the SD3 positional-embedding crop, used to investigate a left-shift in generated images. No effect unless set. |
 | `STINGRAY_SD3_POSEMBED_TOP` | diagnostic | Integer. Overrides the top origin of the SD3 positional-embedding crop, used to investigate a left-shift in generated images. No effect unless set. |
 | `STINGRAY_T5_DUMP_PREFIX` | diagnostic | File-name prefix. The T5 text encoder writes diagnostic checkpoint tensors to `<prefix>_<checkpoint>_<call number>.bin`, with a call counter that separates the conditional and unconditional passes (parity debugging). |
-| `STINGRAY_WAN_DEBUG_ATTNMAP` | diagnostic | `=1` runs the Wan self-attention map inspection (`InspectSelfAttentionMap`) in each self-attention layer and forces the CPU path (the GPU path is not used while it is set). |
+| `STINGRAY_WAN_DEBUG_ATTNMAP` | diagnostic | `=1` runs the Wan self-attention map inspection (`InspectSelfAttentionMap`) in each self-attention layer. On the processor only (`--device none`). |
 | `STINGRAY_WAN_DEBUG_CROSSREF` | diagnostic | `=1` loads reference dumps produced by the stable-diffusion.cpp Wan implementation and compares the Wan model's intermediate tensors with them. The dump directory comes from `STINGRAY_WAN_DEBUG_CROSSREF_DIR`. |
 | `STINGRAY_WAN_DEBUG_CROSSREF_DIR` | diagnostic | Directory holding the reference dumps read when `STINGRAY_WAN_DEBUG_CROSSREF=1`. Default `examples/stable-diffusion.cpp`, relative to the working directory. |
 | `STINGRAY_WAN_DEBUG_EXACT_GELU` | diagnostic | `=1` uses the exact erf-based GELU in the Wan text-embedding projection instead of the default variant, to test empirically which one the reference model uses. |
 | `STINGRAY_WAN_DEBUG_PERBLOCK` | diagnostic | `=1` prints per-block debug output while the Wan transformer blocks run. |
-| `STINGRAY_WAN_DEBUG_VELOCITY` | diagnostic | `=1` prints statistics (mean, mean square, maximum absolute value) of the predicted velocity at each Wan denoising step. |
 | `STINGRAY_WAN_PROFILE` | diagnostic | `=1` prints Wan DiT stage timings (latent packing, uploads and the rest of the forward pass). |
-| `STINGRAY_WAN_SIGN` | experimental | Integer (default -1). The sign applied to the predicted velocity in the Wan latent update (`latent += sign * dt * velocity`). A debugging handle for the sampler direction; leave unset. |
 | `STINGRAY_ZIMAGE_DUMP_LATENT` | diagnostic | `=1` prints statistics (minimum, maximum, sum, sum of squares) of the Z-Image latent. |
 
 ## OpenTail.Stingray.Server
@@ -754,7 +752,7 @@ dynamically composed names.
 
 ## Owner-review candidates, 2026-11-24
 
-A mechanical pass over the 296 names in `src/OpenTail.Stingray.Core/KnownEnvironmentVariables.cs`. Each name was counted in `src/**/*.cs` (the registry excluded), in `tests/**/*.cs` and in `docs/**/*.md`. The 33 names below appear in source at most twice: one read site or dump hook, plus one entry in the classification table `src/OpenTail.Stingray.Core/EnvironmentVariableClasses.cs`. They have no test reference and at most two documentation mentions. **Checked 2026-11-24 by reading each line: every one is a live read (`Environment.GetEnvironmentVariable`) or a `DiffusionParityHooks` dump hook, and none is comment-only.** They are candidates for the owner's retirement decision. **They are not verdicts:** a person must read each read site before removal, and some may be operator-facing despite the counts. **Nothing was removed.**
+A mechanical pass over the 296 names in `src/OpenTail.Stingray.Core/KnownEnvironmentVariables.cs`. Each name was counted in `src/**/*.cs` (the registry excluded), in `tests/**/*.cs` and in `docs/**/*.md`. The names below (33; `STINGRAY_WAN_SIGN` was removed 2026-12-27) appear in source at most twice: one read site or dump hook, plus one entry in the classification table `src/OpenTail.Stingray.Core/EnvironmentVariableClasses.cs`. They have no test reference and at most two documentation mentions. **Checked 2026-11-24 by reading each line: every one is a live read (`Environment.GetEnvironmentVariable`) or a `DiffusionParityHooks` dump hook, and none is comment-only.** They are candidates for the owner's retirement decision. **They are not verdicts:** a person must read each read site before removal, and some may be operator-facing despite the counts. **Nothing was removed.**
 
 - `STINGRAY_ASR_PROFILE`: source 2, docs 2
 - `STINGRAY_COSYVOICE3_TANH_GELU`: source 2, docs 1
@@ -786,7 +784,6 @@ A mechanical pass over the 296 names in `src/OpenTail.Stingray.Core/KnownEnviron
 - `STINGRAY_TRACE_SNAPSHOT`: source 2, docs 1
 - `STINGRAY_TTS_PROFILE`: source 2, docs 2
 - `STINGRAY_WAN_PROFILE`: source 2, docs 2
-- `STINGRAY_WAN_SIGN`: source 2, docs 2
 - `STINGRAY_XTTS_LAYER_TRACE`: source 2, docs 1
 - `STINGRAY_XTTS_TRACE`: source 2, docs 1
 

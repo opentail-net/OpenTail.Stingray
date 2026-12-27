@@ -65,16 +65,19 @@ public sealed class Wan22SmallModelTests
         Assert.Equal(1f, unpacked.Sum());
     }
 
-    [Fact]
-    public void ChipAndProcessorAgree()
+    /// <summary>With a clean first frame its rows take the values for time zero, so the result must also differ from the one without.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChipAndProcessorAgree(bool cleanFirstFrame)
     {
         VulkanBackend? found = null;
         try { found = new VulkanBackend(); } catch (Exception) { }
         Assert.SkipWhen(found is null, "no Vulkan device");
         using var device = found!;
         const int dim = 256, heads = 2, feedForward = 512, frames = 2, h = 8, w = 8, tokens = frames * 4 * 4, words = 6;
-        var file = new MadeUp().Add("patch_embedding.weight", dim * Channels * 4).Add("patch_embedding.bias", dim).Add("time_embedding.0.weight", dim * 256).Add("time_embedding.2.weight", dim * dim)
-            .Add("time_projection.1.weight", dim * 6 * dim).Add("text_embedding.0.weight", dim * WanModel.TextDim).Add("text_embedding.2.weight", dim * dim)
+        var file = new MadeUp().Add("patch_embedding.weight", dim * Channels * 4).Add("patch_embedding.bias", dim).Add("time_embedding.0.weight", dim * 256, 0.1f).Add("time_embedding.2.weight", dim * dim, 0.1f)
+            .Add("time_projection.1.weight", dim * 6 * dim, 0.1f).Add("text_embedding.0.weight", dim * WanModel.TextDim).Add("text_embedding.2.weight", dim * dim)
             .Add("head.modulation", dim * 2).Add("head.head.weight", Channels * 4 * dim, 0.1f).Add("head.head.bias", Channels * 4);
         const string b = "blocks.0.";
         file.Add(b + "modulation", dim * 6, 0.5f).Add(b + "norm3.weight", dim).Add(b + "norm3.bias", dim).Add(b + "ffn.0.weight", feedForward * dim).Add(b + "ffn.0.bias", feedForward).Add(b + "ffn.2.weight", dim * feedForward).Add(b + "ffn.2.bias", dim);
@@ -88,16 +91,22 @@ public sealed class Wan22SmallModelTests
 
         var latent = new MadeUp().Add("x", Channels * frames * h * w, 2f).ReadF32("x");
         var text = new MadeUp().Add("x", words * WanModel.TextDim, 1f).ReadF32("x");
-        var processor = model.Forward(latent, 500f, text, frames, h, w);
+        var processor = model.Forward(latent, 500f, text, frames, h, w, cleanFirstFrame: cleanFirstFrame);
+        if (cleanFirstFrame) Assert.True(Off(model.Forward(latent, 500f, text, frames, h, w), processor) > 0.01);
         var weights = model.GetOrCreateGpuWeights();
         var (cos, sin) = WanRoPE.Compute3DRoPECompact(frames, h / 2, w / 2, headDim: model.HeadDim);
-        using var space = new WanGpuWorkspace(device, tokens, dim, feedForward, 1, words, cos, sin, headDim: model.HeadDim, patchValues: model.PatchValues);
+        using var space = new WanGpuWorkspace(device, tokens, dim, feedForward, 1, words, cos, sin, headDim: model.HeadDim, patchValues: model.PatchValues, cleanTokens: cleanFirstFrame ? tokens / frames : 0);
         model.PrecomputeCrossKvCacheGpu(text, space, weights, device);
         var chip = model.ForwardGpu(latent, 500f, text, frames, h, w, space, weights, device);
 
         Assert.Equal(latent.Length, processor.Length);
+        Assert.True(Off(chip, processor) < 0.002, $"relative L2 {Off(chip, processor):F5}");
+    }
+
+    private static double Off(float[] got, float[] want)
+    {
         double off = 0, all = 0;
-        for (int i = 0; i < processor.Length; i++) (off, all) = (off + Math.Pow(processor[i] - chip[i], 2), all + Math.Pow(processor[i], 2));
-        Assert.True(all > 0 && Math.Sqrt(off / all) < 0.002, $"relative L2 {Math.Sqrt(off / all):F5}");
+        for (int i = 0; i < want.Length; i++) (off, all) = (off + Math.Pow(got[i] - want[i], 2), all + Math.Pow(want[i], 2));
+        return Math.Sqrt(off / all); // not a number for an empty result, which fails every comparison
     }
 }

@@ -9439,20 +9439,20 @@ internal static class Shaders
         }
         """;
 
-    // The input of Conv3x3Ahead: fp32 [channel][pixel] to [64 pixels][four channels][pixel]. Neighbours then lie together; in the original, the channels of one
+    // The input of Conv3x3Ahead, or some of its channels: fp32 [channel][pixel] to [64 pixels][four channels][pixel]. Neighbours then lie together; in the original, the channels of one
     // pixel are a power of two apart, and pictures of 256 pixels and more ran at half the speed. Dispatch (ceil(inCh / 16), ceil(pixels / 64)).
     internal const string PackPixels = """
         #version 450
         layout(local_size_x = 256) in;
-        layout(push_constant) uniform PC { uint inCh; uint outCh; uint height; uint width; } pc;
+        layout(push_constant) uniform PC { uint inCh; uint allCh; uint firstCh; uint pixels; } pc;   // allCh: channels of the whole output; firstCh: where these begin
         layout(binding = 0) readonly  buffer InBuf  { float in_data[]; };
         layout(binding = 1) writeonly buffer OutBuf { vec4 packed_data[]; };
         void main() {
-            uint pixels = pc.height * pc.width, groups = pc.inCh / 4u, tile = gl_WorkGroupID.y, group = gl_WorkGroupID.x * 4u + (gl_LocalInvocationID.x >> 6), p = gl_LocalInvocationID.x & 63u;
+            uint pixels = pc.pixels, tile = gl_WorkGroupID.y, group = gl_WorkGroupID.x * 4u + (gl_LocalInvocationID.x >> 6), p = gl_LocalInvocationID.x & 63u;
             uint at = tile * 64u + p;
-            if (at >= pixels || group >= groups) return;
+            if (at >= pixels || group >= pc.inCh / 4u) return;
             uint c = group * 4u;
-            packed_data[(tile * groups + group) * 64u + p] = vec4(in_data[c * pixels + at], in_data[(c + 1u) * pixels + at], in_data[(c + 2u) * pixels + at], in_data[(c + 3u) * pixels + at]);
+            packed_data[(tile * (pc.allCh / 4u) + pc.firstCh / 4u + group) * 64u + p] = vec4(in_data[c * pixels + at], in_data[(c + 1u) * pixels + at], in_data[(c + 2u) * pixels + at], in_data[(c + 3u) * pixels + at]);
         }
         """;
 

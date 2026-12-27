@@ -154,7 +154,7 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
+        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B makes a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
         public string[]? InitImagePaths { get; init; }
 
         /// <summary>The first <c>--init-image</c>, or null: what the families that take one picture start from.</summary>
@@ -215,7 +215,7 @@ public sealed partial class ImageCommand
         public float ControlStrength { get; init; } = 1.0f;
 
         [CommandOption("--video-frames|--frames")]
-        [Description("Number of video frames to generate for Wan video diffusion models (default: 1)")]
+        [Description("(Wan) Pictures in the clip: 4 n + 1, such as 49 or 121; Wan 2.2 5B shows 24 a second, the others 16. With more than one, -o clip.mp4 or .gif gives one file, .png a file for each (default: 1)")]
         [DefaultValue(1)]
         public int VideoFrames { get; init; } = 1;
 

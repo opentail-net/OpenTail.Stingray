@@ -30,6 +30,27 @@ public interface IImageOpsBackend : IComputeBackend
                               int inCh, int outCh, int h, int w, int ksize, int padding = -1, int stride = 1);
 
     /// <summary>
+    /// A 3x3 convolution over the channels of three pictures [inCh, h, w] side by side, oldest first: weight [outCh, 3 * inCh, 3, 3]. It is one output picture of a
+    /// 3x3x3 convolution that looks back in time, as the video converters have them.
+    /// </summary>
+    Tensor Conv3x3OverTime(Tensor older, Tensor newer, Tensor x, Tensor weight, Tensor bias, int inCh, int outCh, int h, int w)
+    {
+        var joined = JoinThree(older, newer, x, inCh, h * w);
+        var y = Conv2dImplicitGemm(joined, weight, bias, 3 * inCh, outCh, h, w, 3);
+        Free(joined);
+        return y;
+    }
+
+    /// <summary>The channels of three pictures [channels, places], one after the other.</summary>
+    Tensor JoinThree(Tensor a, Tensor b, Tensor c, int channels, int places)
+    {
+        var two = CatChannels(a, channels, b, channels, places);
+        var three = CatChannels(two, 2 * channels, c, channels, places);
+        Free(two);
+        return three;
+    }
+
+    /// <summary>
     /// A 3x3 convolution of stride 2 that pads one row at the bottom and one column at the right only: [inCh, H, W] to [outCh, H/2, W/2] for even H and W.
     /// The picture converters halve a picture with it. Only where <see cref="HasGroupNorm"/>.
     /// </summary>

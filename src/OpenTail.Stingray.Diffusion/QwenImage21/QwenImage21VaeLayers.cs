@@ -3,7 +3,7 @@ using OpenTail.Stingray.Core;
 
 namespace OpenTail.Stingray.Diffusion.QwenImage21;
 
-/// <summary>The layers that both halves of the Qwen-Image 2.1 converter are made of, for one picture on the processor.</summary>
+/// <summary>The layers that both halves of the Qwen-Image 2.1 converter are made of, for one picture on the processor. Wan 2.2's encoder has the same.</summary>
 internal sealed class QwenImage21VaeLayers(IWeightLoader weights)
 {
     public float[] ResidualBlock(float[] x, string prefix, int inCh, int outCh, int h, int w)
@@ -58,12 +58,5 @@ internal sealed class QwenImage21VaeLayers(IWeightLoader weights)
         Wan.WanVaeDecoder3D.ChannelRmsNorm(x, Read(prefix + ".gamma", ch), ch, 1, h, w, 1e-12f);
 
     // Read for each use: the file is mapped and small beside the pictures' activations.
-    public float[] Read(string name, int length)
-    {
-        if (!weights.Contains(name))
-            throw new InvalidOperationException($"Qwen-Image 2.1 converter tensor not found: '{name}'.");
-        var data = weights.ReadF32(name);
-        return data.Length == length ? data
-            : throw new InvalidOperationException($"Qwen-Image 2.1 converter tensor '{name}' has {data.Length} values, expected {length}.");
-    }
+    public float[] Read(string name, int length) => Wan.WanClipWeights.ReadForOnePicture(weights, name, length);
 }
