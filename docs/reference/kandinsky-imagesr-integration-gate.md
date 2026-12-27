@@ -38,10 +38,10 @@ After parity closes, use the same three approved source images for SeedVR2, Kand
 
 ## Gate status
 
-- Checkpoint candidate: **selected** — Flash Q8_0, 2.2 GB transformer, MIT.
+- Checkpoint candidate: **selected and downloaded** — Flash Q8_0, 2.2 GB transformer, MIT. The transformer SHA-256 is `44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9`. Matching Flash configs, 168 MB FLUX VAE, and repository license file are also downloaded under `F:/_models/diffusion/kandinsky-imagesr-flash-q8_0/bundle`.
 - PC memory fit: **plausible by checkpoint size**; full working-set and latency are unmeasured.
 - CPU/Vulkan Stingray support: **not implemented**.
-- First native milestone: **implemented locally, awaiting root-run verification** — internal C# window/index/mask helper for exact 31×31 shifted neighborhoods and bounded 16×16 query tiles, with synthetic shape, coverage, ordering, and edge tests. This is attention geometry only and does not constitute a runnable model route.
+- First native milestone: **verified** — internal C# window/index/mask helper for exact 31×31 shifted neighborhoods and bounded 16×16 query tiles; 9 synthetic tests pass for shape, coverage, ordering, and edge behavior. This is attention geometry only and does not constitute a runnable model route.
 - Official runtime dependency: **not accepted as a product workaround**. The target is native Stingray support.
 - License: upstream model card states MIT for ImageSR and Apache-2.0 for the bundled FLUX VAE. Preserve notices and verify exact files before a paid offering.
 - Next code milestone after this helper: tensor inventory and config parser, then per-layer synthetic layout and 2D-window parity tests before any inference run.
