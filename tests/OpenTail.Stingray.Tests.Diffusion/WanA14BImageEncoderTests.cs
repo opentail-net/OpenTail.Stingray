@@ -66,7 +66,7 @@ public sealed class WanA14BLoRAWeightsTests : HeavyTestBase
     {
         using var weights = WanLoraWeights.Open(Path.Combine(Root, checkpoint), new LoraFile(Path.Combine(Root, adapter)));
         Assert.Equal(400, ((WanLoraWeights)weights).AdaptedWeightCount);
-        Assert.False(weights.TryGetRaw("blocks.0.self_attn.q.weight", out _, out _, out _, out _, out _));
+        Assert.True(weights.TryGetRaw("blocks.0.self_attn.q.weight", out _, out _, out _, out _, out _));
         Assert.True(weights.TryGetRaw("blocks.0.modulation", out _, out _, out _, out _, out _));
     }
 
@@ -85,6 +85,36 @@ public sealed class WanA14BLoRAWeightsTests : HeavyTestBase
         Assert.Equal(original.Length, adapted.Length);
         Assert.All(adapted, value => Assert.True(float.IsFinite(value), "LoRA-applied Wan weight contains NaN or infinity"));
         Assert.Contains(Enumerable.Range(0, adapted.Length), i => original[i] != adapted[i]);
+    }
+
+    [Fact]
+    public void WanLora_AddsItsDeltaAfterTheBaseQuantizedLinear()
+    {
+        string checkpoint = Path.Combine(Root, @"LowNoise\Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf");
+        using var originalWeights = GgufWeightLoader.Open(checkpoint);
+        using var loraWeights = WanLoraWeights.Open(checkpoint, new LoraFile(Path.Combine(Root, "NSFW-22-L-e8.safetensors")));
+        using var originalCache = new QuantizedWeightCache(originalWeights, budgetBytes: 0);
+        using var loraCache = new QuantizedWeightCache(loraWeights, budgetBytes: 0);
+        const string target = "blocks.0.self_attn.q.weight";
+        const int dim = 5120;
+        var input = Enumerable.Range(0, dim).Select(i => (i % 13 - 6) / 13f).ToArray();
+
+        var original = originalCache.Linear(target, input, [], 1, dim, dim);
+        var adapted = loraCache.Linear(target, input, [], 1, dim, dim);
+        var mergedWeight = loraWeights.ReadF32(target);
+        var expected = new float[dim];
+        DiffusionOps.Linear(input, mergedWeight, [], expected, 1, dim, dim);
+
+        Assert.Equal(original.Length, adapted.Length);
+        Assert.Contains(Enumerable.Range(0, adapted.Length), i => original[i] != adapted[i]);
+        double error = 0, energy = 0;
+        for (int i = 0; i < adapted.Length; i++)
+        {
+            double delta = adapted[i] - expected[i];
+            error += delta * delta;
+            energy += (double)expected[i] * expected[i];
+        }
+        Assert.True(Math.Sqrt(error / energy) < 1e-3, $"LoRA linear relative RMS error {Math.Sqrt(error / energy):G6}");
     }
 
     [Fact]

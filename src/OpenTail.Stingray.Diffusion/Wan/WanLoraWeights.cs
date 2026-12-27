@@ -1,16 +1,18 @@
 using OpenTail.Stingray.Core;
 using System.Numerics.Tensors;
+using System.Collections.Concurrent;
 
 namespace OpenTail.Stingray.Diffusion.Wan;
 
 /// <summary>Applies a Wan transformer LoRA when its GGUF weight is read, leaving untouched tensors quantized and mapped.</summary>
-internal sealed class WanLoraWeights : IWeightLoader
+internal sealed class WanLoraWeights : IWeightLoader, IWeightLinearDelta
 {
     private sealed record Pair(LoraPart Part, int Rows, int Columns);
 
     private readonly IWeightLoader _checkpoint;
     private readonly SafetensorsLoader _lora;
     private readonly Dictionary<string, List<Pair>> _pairs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<LoraPart, (float[] Down, float[] Up)> _factorCache = new();
     private bool _disposed;
 
     internal int AdaptedWeightCount => _pairs.Count;
@@ -75,8 +77,7 @@ internal sealed class WanLoraWeights : IWeightLoader
         if (!_pairs.TryGetValue(name, out var pairs)) return weight;
         foreach (var pair in pairs)
         {
-            float[] down = pair.Part.File.ReadF32(pair.Part.Down);
-            float[] up = pair.Part.File.ReadF32(pair.Part.Up);
+            var (down, up) = Factors(pair.Part);
             Parallel.For(0, pair.Rows, row =>
             {
                 var target = weight.AsSpan(row * pair.Columns, pair.Columns);
@@ -89,18 +90,43 @@ internal sealed class WanLoraWeights : IWeightLoader
         return weight;
     }
 
+    public void AddLinearDelta(string weightName, ReadOnlySpan<float> input, Span<float> output, int rows, int inDim, int outDim)
+    {
+        if (!_pairs.TryGetValue(weightName, out var pairs)) return;
+        if (pairs.Count != 1) throw new InvalidDataException($"Multiple Wan LoRAs target '{weightName}', which this adapter does not support.");
+        var pair = pairs[0];
+        if (pair.Rows != outDim || pair.Columns != inDim || input.Length != rows * inDim || output.Length != rows * outDim)
+            throw new InvalidDataException($"Wan LoRA '{pair.Part.Layer}' does not fit a {rows} x {inDim} to {outDim} linear operation.");
+
+        var (down, up) = Factors(pair.Part);
+        int rank = pair.Part.Rank;
+        var reduced = new float[rows * rank];
+        for (int row = 0; row < rows; row++)
+        {
+            var values = input.Slice(row * inDim, inDim);
+            for (int r = 0; r < rank; r++)
+                reduced[row * rank + r] = TensorPrimitives.Dot(down.AsSpan(r * inDim, inDim), values);
+        }
+
+        for (int row = 0; row < rows; row++)
+        {
+            var values = reduced.AsSpan(row * rank, rank);
+            for (int channel = 0; channel < outDim; channel++)
+                output[row * outDim + channel] += pair.Part.Scale * TensorPrimitives.Dot(up.AsSpan(channel * rank, rank), values);
+        }
+    }
+
+    private (float[] Down, float[] Up) Factors(LoraPart part) => _factorCache.GetOrAdd(part,
+        static item => (item.File.ReadF32(item.Down), item.File.ReadF32(item.Up)));
+
     public bool TryGetRaw(string name, out nint dataPtr, out long byteLen, out DType dtype, out int rows, out int cols)
     {
-        if (!_pairs.ContainsKey(name)) return _checkpoint.TryGetRaw(name, out dataPtr, out byteLen, out dtype, out rows, out cols);
-        (dataPtr, byteLen, dtype, rows, cols) = (0, 0, default, 0, 0);
-        return false;
+        return _checkpoint.TryGetRaw(name, out dataPtr, out byteLen, out dtype, out rows, out cols);
     }
 
     public bool TryGetHalf(string name, out nint data, out long count)
     {
-        if (!_pairs.ContainsKey(name)) return _checkpoint.TryGetHalf(name, out data, out count);
-        (data, count) = (0, 0);
-        return false;
+        return _checkpoint.TryGetHalf(name, out data, out count);
     }
 
     public void ReleasePages() => _checkpoint.ReleasePages();
@@ -109,6 +135,7 @@ internal sealed class WanLoraWeights : IWeightLoader
     {
         if (_disposed) return;
         _disposed = true;
+        _factorCache.Clear();
         _lora.Dispose();
         _checkpoint.Dispose();
     }

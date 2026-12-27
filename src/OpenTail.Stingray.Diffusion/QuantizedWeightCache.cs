@@ -5,6 +5,12 @@ using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Diffusion;
 
+/// <summary>A low-rank delta that can be applied after the base matrix multiply without unpacking a quantized checkpoint.</summary>
+internal interface IWeightLinearDelta
+{
+    void AddLinearDelta(string weightName, ReadOnlySpan<float> input, Span<float> output, int rows, int inDim, int outDim);
+}
+
 /// <summary>
 /// Bounded weight-repacking cache and direct quantized matmul dispatcher for diffusion models.
 /// Tensors in Q4_K with compatible dimensions are repacked once into Q4Kx8 layout and cached up to
@@ -90,7 +96,7 @@ public sealed class QuantizedWeightCache : IDisposable
                         byte* packed = GetOrCreateRepackedQ4Kx8(resolved, (byte*)dataPtr, rows, cols);
                         if (packed != null && SimdKernels.TryMatMulBatchedQ4Kx8(po, packed, px, n, rows, cols))
                         {
-                            ApplyBias(output, bias, n, outDim);
+                            AddDeltaAndBias(weightName, x, output, bias, n, inDim, outDim);
                             return;
                         }
                     }
@@ -108,7 +114,7 @@ public sealed class QuantizedWeightCache : IDisposable
                         if (packedF32 != null)
                         {
                             PackedSgemmF32.Gemm(po, px, packedF32, null, n, rows, cols);
-                            ApplyBias(output, bias, n, outDim);
+                            AddDeltaAndBias(weightName, x, output, bias, n, inDim, outDim);
                             return;
                         }
                     }
@@ -121,13 +127,13 @@ public sealed class QuantizedWeightCache : IDisposable
                     if (PackedProductPays(dtype, n, cols))
                     {
                         PackedSgemmF32.GemmQuant(po, px, (byte*)dataPtr, dtype, n, rows, cols);
-                        ApplyBias(output, bias, n, outDim);
+                        AddDeltaAndBias(weightName, x, output, bias, n, inDim, outDim);
                         return;
                     }
 
                     // 4. Direct raw-quantized MatMulBatched (small batches: fused MatVec)
                     SimdKernels.MatMulBatched(po, (byte*)dataPtr, px, n, rows, cols, dtype, allowQ8: allowQ8, floatActivations: !allowQ8, allowBlas: true);
-                    ApplyBias(output, bias, n, outDim);
+                    AddDeltaAndBias(weightName, x, output, bias, n, inDim, outDim);
                     return;
                 }
             }
@@ -163,6 +169,13 @@ public sealed class QuantizedWeightCache : IDisposable
         // 6. Fallback: ReadF32 + DiffusionOps.Linear
         float[] w = _weights.ReadF32(resolved);
         DiffusionOps.Linear(x, w, bias, output, n, inDim, outDim);
+    }
+
+    private void AddDeltaAndBias(string weightName, ReadOnlySpan<float> input, Span<float> output, ReadOnlySpan<float> bias, int rows, int inDim, int outDim)
+    {
+        if (_weights is IWeightLinearDelta delta)
+            delta.AddLinearDelta(Resolve(weightName), input, output, rows, inDim, outDim);
+        ApplyBias(output, bias, rows, outDim);
     }
 
     /// <summary>
