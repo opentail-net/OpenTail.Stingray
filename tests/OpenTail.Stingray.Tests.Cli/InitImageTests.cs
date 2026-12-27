@@ -51,6 +51,8 @@ public sealed class InitImageTests : IDisposable
     [InlineData("minimax_h3_image_pruned-Q4_K_M.gguf", true)]
     [InlineData("FastWan2.2-TI2V-5B-q8_0.gguf", true)]
     [InlineData("wan2.2_t2v_high_noise_14B_Q4_K_S.gguf", false)]
+    [InlineData("Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", true)]
+    [InlineData("Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf", false)]
     [InlineData("Wan2.1-T2V-1.3B-Q4_0.gguf", false)]
     public void OnlyFamiliesThatStartFromAPicture_TakeTheOption(string file, bool reads)
     {
