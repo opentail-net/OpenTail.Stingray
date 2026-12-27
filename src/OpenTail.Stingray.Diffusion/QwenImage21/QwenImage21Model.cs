@@ -57,13 +57,11 @@ public sealed class QwenImage21Model : IDisposable
         _p.Validate();
         _weights = weights;
         _splitMlp = UsesSplitMlp(weights);
-        // The device block path has no LoRA products yet. Keep all blocks on the processor
-        // when adapters are supplied, so prompt and image blocks use the same weights.
-        _device = loras is not [_, ..] && QwenImage21GpuBlocks.FitsOn(device, weights, _p) ? device : null;
         _reader = new CachedWeightReader(weights, "");
         // Budget 0: no unpacked or repacked copy of any matrix is kept.
         _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
         if (loras is [_, ..]) _addOns = new LowRankPairs(loras, LoraLayers(_p, _splitMlp));
+        _device = QwenImage21GpuBlocks.FitsOn(device, weights, _p, _addOns) ? device : null;
     }
 
     internal static IEnumerable<LoraLayer> LoraLayers(QwenImage21Params p, bool splitMlp = false)
@@ -146,7 +144,7 @@ public sealed class QwenImage21Model : IDisposable
         if (_gpuBlocks?.Fits(prompt, height, width) == true) return _gpuBlocks;
         var (weights, old) = (_gpuBlocks?.TakeWeights(), _gpuBlocks);
         old?.Dispose();
-        return _gpuBlocks = new QwenImage21GpuBlocks(_device!, _weights, _p, prompt, height, width, rope, weights);
+        return _gpuBlocks = new QwenImage21GpuBlocks(_device!, _weights, _p, prompt, height, width, rope, weights, _addOns);
     }
 
     private (float[] Cos, float[] Sin) Rope(int[] positions) => QwenImage21RoPE.Build(positions, _p.AxesDim, _p.RopeTheta);

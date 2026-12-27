@@ -158,11 +158,11 @@ internal static class QuantizedGpuUpload
     private const long WorkingMemory = 2_000_000_000;
 
     /// <summary>Whether a transformer whose blocks have these matrices runs on the device with room for its working buffers.</summary>
-    public static bool BlocksFitOn(IComputeBackend? device, IWeightLoader weights, IEnumerable<(string Name, int Rows, int Cols)> matrices)
+    public static bool BlocksFitOn(IComputeBackend? device, IWeightLoader weights, IEnumerable<(string Name, int Rows, int Cols)> matrices, long extraBytes = 0)
     {
         if (device is not (IVisionOpsBackend and IImageOpsBackend)) return false;
         if (device is not Vulkan.VulkanBackend vulkan) return true;
         double bytes = matrices.Sum(m => weights.TryGetRaw(m.Name, out _, out long stored, out DType type, out _, out _) && IsSupported(type) ? stored : 2.0 * m.Rows * m.Cols);
-        return bytes + WorkingMemory <= vulkan.VramBytes;
+        return bytes + WorkingMemory + extraBytes <= vulkan.VramBytes;
     }
 }

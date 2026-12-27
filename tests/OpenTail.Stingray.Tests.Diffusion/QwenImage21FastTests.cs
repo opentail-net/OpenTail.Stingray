@@ -188,6 +188,52 @@ public sealed class QwenImage21FastTests
     }
 
     /// <summary>The chip against the processor, with sizes its shaders take: heads of 128 and rows of 256.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeviceAddOns_MatchProcessorForFusedAndSplitMlp(bool split)
+    {
+        OpenTail.Stingray.Vulkan.VulkanBackend device;
+        try { device = new OpenTail.Stingray.Vulkan.VulkanBackend(); }
+        catch (Exception e) { Assert.Skip($"no Vulkan device: {e.Message}"); return; }
+        using var _ = device;
+        var p = new QwenImage21Params { LatentChannels = 4, HiddenSize = 256, NumHeads = 2, NumLayers = 2, MlpHidden = 512, TextDim = 10, TimeSinusoidDim = 8, AxesDim = [16, 56, 56] };
+        var weights = WeightsFor(p, 0.05f);
+        if (split)
+            for (int layer = 0; layer < p.NumLayers; layer++)
+            {
+                string prefix = $"transformer_blocks.{layer}.img_mlp.";
+                float[] fused = weights.Tensors[prefix + "gate_up.weight"];
+                int half = p.MlpHidden * p.HiddenSize;
+                weights.Tensors.Remove(prefix + "gate_up.weight");
+                weights.Tensors[prefix + "gate_layer.weight"] = fused[..half];
+                weights.Tensors[prefix + "proj.weight"] = fused[half..];
+            }
+        var tensors = new List<(string Name, int[] Shape, byte[] Bytes)>();
+        const int rank = 2;
+        foreach (var layer in QwenImage21Model.LoraLayers(p, split))
+        {
+            float[] down = [.. weights.Floats(rank * layer.Columns).Select(x => x * 0.03f)];
+            float[] up = [.. weights.Floats(layer.Rows * rank).Select(x => x * 0.03f)];
+            tensors.Add(($"diffusion_model.{layer.Name}.lora_A.weight", [rank, layer.Columns], MemoryMarshal.AsBytes<float>(down).ToArray()));
+            tensors.Add(($"diffusion_model.{layer.Name}.lora_B.weight", [layer.Rows, rank], MemoryMarshal.AsBytes<float>(up).ToArray()));
+        }
+        string path = Flux3TurboTests.WriteSafetensors(null, tensors);
+        try
+        {
+            using var cpu = new QwenImage21Model(weights, p, loras: [new(path, 0.5f)]);
+            using var gpu = new QwenImage21Model(weights, p, device, [new(path, 0.5f)]);
+            Assert.True(gpu.RunsOnDevice);
+            var (text, pictures) = TwoPictures(weights, p);
+            var latent = weights.Floats(4 * 4 * 6);
+            var expected = cpu.Forward(latent, 4, 6, 0.8f, cpu.ReadPrompt(text, pictures));
+            var actual = gpu.Forward(latent, 4, 6, 0.8f, gpu.ReadPrompt(text, pictures));
+            Assert.True(Difference(expected, actual) < 2e-3f * expected.Max(MathF.Abs), $"difference {Difference(expected, actual)}");
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>The chip against the processor, with sizes its shaders take: heads of 128 and rows of 256.</summary>
     [Fact]
     public void BlocksOnTheDevice_GiveTheProcessorsVelocity()
     {
