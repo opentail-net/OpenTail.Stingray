@@ -734,6 +734,26 @@ RTF = wall-clock ÷ audio duration (lower is better; <1.0x is faster than real t
 > RTF < 1.0x = faster than real time. Piper (0.19x), MMS-TTS (0.38x) and Kokoro (0.89x) are faster than real time on CPU. Autoregressive pipelines (QwenTTS, CosyVoice3, Chatterbox, Parler, FishSpeech) are compute-bound on CPU.
 > Harness: `scripts/bench-audio.ps1`, `scripts/bench-cpp.ps1 -Suite Tts`.
 
+### Speech and music, before and after the pass of 2026-12-27
+
+Ryzen 5700G, command line with loading, medians of three alternating pairs (ACE-Music one pair), same seed, same output unless noted. How it was measured, what was tried and dropped: [the plan](docs/3-product-and-runtime/2026-12-27-voices-by-ear-repair-plan.md#performance-pass-pictures-clips-and-sound-after-the-voices).
+
+| Model | Before | After | |
+|---|---:|---:|---|
+| Whisper large-v3 | 21.9 s | **12.4 s** | 9.7 to 4.0 GB |
+| Whisper base | 1.78 s | 1.55 s | |
+| Kokoro-82M | 3.18 s | **2.21 s** | output differs by rounding, 60 dB below the sound |
+| Voxtral Realtime, 19 s of speech | 47.3 s | **35.5 s** | 9.5 to 7.8 GB |
+| ACE-Music V1 Flash, 15 s with a score | 266.5 s | **239.6 s** | before is a later revision than for the others |
+| Parler-TTS Mini | 12.2 s | 10.9 s | |
+| Qwen3-TTS 0.6B | 5.1 s | 4.6 s | mostly loading |
+| CosyVoice 2, with a reference clip | 15.2 s | 13.9 s | 3.8 to 3.4 GB |
+| Stable Audio 3 Small, 6 s | 13.2 s | 12.2 s | |
+| Kyutai TTS 1.6B | 14.9 s | 13.9 s | loading |
+| Dia 1.6B | 28.9 s | 27.1 s | |
+| Fish Speech S2 Pro, VibeVoice 1.5B, Chatterbox Turbo | 28.8, 13.7, 11.4 s | 27.9, 13.3, 11.0 s | Chatterbox's sound differs on every run, before too |
+| Bark Small, VoxCPM2, MOSS-TTS Nano | 17.8, 13.5, 2.9 s | 17.7, 13.6, 2.9 s | no real change |
+
 ## TTS Streaming Latency (TTFA)
 
 Time-to-first-audio is the latency from prompt ingestion to the first playable chunk. No C++ streaming reference was available for any family in this table (`audiocpp_cli` refuses `--mode streaming` for these families).

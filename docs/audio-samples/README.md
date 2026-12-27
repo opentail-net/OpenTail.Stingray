@@ -42,8 +42,11 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."** (the
 | Qwen3-TTS 0.6B | [tts-qwen3-tts.wav](tts-qwen3-tts.wav) | 3.92s in 11.2s (2.9x) |
 | CosyVoice 3 | [tts-cosyvoice3.wav](tts-cosyvoice3.wav) | 4.68s in 20.2s (4.3x) |
 | Orpheus 3B + SNAC | [tts-orpheus.wav](tts-orpheus.wav) | 3.24s in 19.7s (6.1x) |
-| Parler-TTS Mini | [tts-parler.wav](tts-parler.wav) | 2.98s in 23.4s (7.9x) |
-| Fish Speech S2 Pro (Q8_0) | [tts-fish-speech-s2-pro.wav](tts-fish-speech-s2-pro.wav) | 3.07s in 32.7s (10.7x) |
+| Parler-TTS Mini (2026-12-27, the last sound is whole) | [tts-parler.wav](tts-parler.wav) | 2.73s in 6.3s (2.3x) |
+| Fish Speech S2 Pro (Q8_0; 2026-12-27, as loud as the others) | [tts-fish-speech-s2-pro.wav](tts-fish-speech-s2-pro.wav) | 2.74s in 18.8s (6.9x, PC in use) |
+| Bark Small, with the Vocos decoder (2026-12-27) | [tts-bark-small.wav](tts-bark-small.wav) | 2.63s in 22.2s (8.4x, PC in use) |
+| Dia 1.6B (2026-12-27) | [tts-dia.wav](tts-dia.wav) | 2.56s in 23.9s (9.3x, PC in use) |
+| VibeVoice 7B, voice heart (2026-12-27) | [tts-vibevoice-7b.wav](tts-vibevoice-7b.wav) | 3.35s in 32.5s (9.7x, PC in use) |
 | [VoxCPM2](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of its own; voice: "a calm middle-aged woman, warm storyteller voice"; 2026-12-26) | [voxcpm2-harbour-story.mp3](voxcpm2-harbour-story.mp3) | 33.28s in 99.3s (3.0x) |
 | [NeuTTS 2E](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of seven sentences, speaker paul; 2026-12-26) | [neutts-harbour-story.mp3](neutts-harbour-story.mp3) | 28.60s in 19.4s (0.68x) |
 | [MOSS-TTS-Nano](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (the same story, seed 1; 2026-12-26) | [moss-tts-nano-harbour-story.mp3](moss-tts-nano-harbour-story.mp3) | 34.88s in 21.0s (0.60x) |
@@ -60,7 +63,7 @@ Speech and ASR use the CLI (`-o` sets the output file):
 stingray tts -e qwentts -t "Hello from Qwen3 TTS on OpenTail Stingray." -o tts-qwen3-tts.wav
 stingray tts -e cosyvoice -t "Hello from CosyVoice 3 on OpenTail Stingray." -o tts-cosyvoice3.wav
 stingray tts -e orpheus -t "Hello from Orpheus on OpenTail Stingray." -o tts-orpheus.wav
-stingray tts -e parler -t "Hello from Parler TTS on OpenTail Stingray." -o tts-parler.wav
+stingray tts -e parler -t "Hello from Parler on OpenTail Stingray." --seed 1 -o tts-parler.wav
 stingray tts -e mms -t "Hello from MMS on OpenTail Stingray." -o tts-mms.wav
 stingray tts -e fish -m F:/_models/tts/s2-pro-q8_0.gguf -t "..." -o tts-fish-speech-s2-pro.wav
 stingray stt -m base --model-file models/ggml-base.bin -i tts-qwen3-tts.wav

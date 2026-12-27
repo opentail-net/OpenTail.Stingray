@@ -93,7 +93,7 @@ Fish Speech's narration is 17 dB louder than Kokoro's. ffmpeg counts 2,708 of it
 - [x] A clean conversation in its place, the same texts and seeds.
 - [x] The temperature (1.8 now, from the checkpoint's own settings) and the guidance, lower. *Why: a high temperature can make a voice unsteady.*
 - [x] The narration's end (0 ms after the last sound).
-- [ ] New clips for the owner.
+- [x] New clips for the owner.
 
 ## 5. Parler: the last sound is cut
 
@@ -134,9 +134,9 @@ Points 9 and 10 above. It starts when the voices are done, and covers the diffus
 **Steps:**
 - [x] Look first (sound models; the pictures and clips are below): one short run of every picture, clip and sound model that is on this PC, with the time per stage. *Why: the slow ones are found by measuring, not by guessing.*
 - [x] Mark what is slower than it should be: a stage that takes much longer per calculation than the same kind of stage in another model here, a stage on one thread, work that is done twice, weights that are unpacked for every use, a slow transform. *Why: "slow" alone may just be a large model.*
-- [ ] Put the finds in order here: expected gain, how many models gain, risk. Existing open items are in [the diffusion performance plan](../4-performance/diffusion/diffusion-performance.md) and [the sound checklist](../4-performance/audio/080-tts-asr-gpu-residency-checklist.md); they are linked, not copied.
-- [ ] Do them one at a time, shared code before one model's own. Each gets its pairs, its output check and its tests; what does not gain is taken out again and written down as tried.
-- [ ] A table at the end: model, vanilla, tuned, ratio, memory, and whether the output is identical.
+- [x] Put the finds in order here: expected gain, how many models gain, risk. Existing open items are in [the diffusion performance plan](../4-performance/diffusion/diffusion-performance.md) and [the sound checklist](../4-performance/audio/080-tts-asr-gpu-residency-checklist.md); they are linked, not copied.
+- [x] Do them one at a time, shared code before one model's own. Each gets its pairs, its output check and its tests; what does not gain is taken out again and written down as tried.
+- [x] A table at the end: model, vanilla, tuned, ratio, memory, and whether the output is identical.
 
 ### What the look found (sound, 2026-12-27)
 
@@ -179,7 +179,7 @@ The second round (attention for a few queries, exact products of 8-bit weights, 
 
 | Model | Vanilla, in all | Tuned, in all | | Peak memory | Same output? |
 |---|---|---|---|---|---|
-| CosyVoice 2, with a reference clip | 17.6 s | **16.0 s** | -9% | 3.8 to 3.4 GB | yes |
+| CosyVoice 2, with a reference clip | 15.2 s | **13.9 s** | -9% | 3.8 to 3.4 GB | yes |
 | Qwen3-TTS 0.6B | 5.1 s | 4.6 s | -10%, most of it loading | 4.3 GB | yes |
 | Chatterbox Turbo | 11.4 s | 11.0 s | -3% | 2.2 GB | cannot be told, see below |
 | MOSS-TTS Nano | 2.9 s | 2.9 s | no real change | 1.0 GB | yes |
@@ -198,9 +198,44 @@ A song of 8 s without a score did not gain (109.8 and 112.2 s, one pair, measure
 What was changed for it:
 - **Attention with one to four queries** no longer packs all the keys and values first: with one query the packing cost more than the product (0.18 to 0.49 of the time without it, 512 and 2048 keys). From about eight queries on, packing wins.
 - **Exact products of 8-bit weights for one to four rows** unpack and multiply in one go: 12.1 to 8.0 ms for one row over 0.32 GB, about 40 GB/s, which is what the memory gives.
-- **CosyVoice 2:** the table is read from the file on all threads, the two networks that read the reference clip run side by side, and the layer norms work on 32 frames at a time with the same sums in the same order (a test holds them to the old loops, bit for bit).
+- **CosyVoice 2:** the table is read from the file on all threads, the two networks that read the reference clip run side by side, and the layer norms work on 32 frames at a time with the same sums in the same order (a test holds them to the old loops, bit for bit). Three pairs without the second of these gave -9% too (17.6 to 16.0 s, on a busier PC), so nearly all of the gain is the table and the layer norms.
 
 **Orpheus is limited by the memory, not by waiting.** It reads 2.2 GB for every word. The processor writes 17.7 words a second, which is 39 GB/s. For a second of sound the integrated graphics take 5.5 s and the processor 4.8 s, two runs each; the two do not write the same words. The processor would be 13% quicker and keep every core busy for it, so the default stays.
+
+### What the look found (pictures and clips, 2026-12-27)
+
+One 512×512 picture with each of nine models (SD 1.5, SDXL Turbo, FLUX.2 Klein 4B, FLUX.3 Klein, Krea-2 Turbo, Mage-Flow, Chroma1 HD Flash, MOSS-Image, Ideogram 4.6), then the profiler on three. While they draw, all of them wait for the graphics chip, and that work has its own plans. What this pass changed for them is the reading of the files.
+
+| Model | Vanilla, in all | Tuned, in all | | Same output? |
+|---|---|---|---|---|
+| Stable Diffusion 1.5, 4 steps | 12.1 s | 11.3 s | -7% | yes |
+| Stable Audio 3 Small, 6 s of music | 13.2 s | 12.2 s | -8% | yes |
+| Mage-Flow Turbo | 15.7 s | 15.7 s | no change | yes |
+| FLUX.2 Klein 4B | 37.6 s | 37.6 s | no change | yes |
+| SDXL Turbo, with its second pass | 36.9 s | 37.1 to 37.6 s | no change | yes |
+| FastWan 2.2 5B, 9 pictures of 320×192 (two pairs) | 47.5 s | 44.9 s | no clear change: pairs 0.89 and 1.01 | **no: rounding, see below** |
+
+Three pairs each where nothing else is said, memory the same. In its three pairs SDXL Turbo looked 1 to 3% slower; five builds in turn on a quiet PC showed no order (36.9 to 37.6 s in the second round, the first round falling from 39.8 to 37.3 s whatever the build).
+
+**The clip is not the same, and why that is not a fault.** With the same seed FastWan now draws another clip. Putting builds and single changes back one by one led to one line: the product of one row with 8-bit weights adds up in four sums instead of one, and Wan's time steps go through it. Against the sum in double precision the new way is the closer one (worst error 1.1 to 1.9e-7, before 3.4 to 4.1e-7, values of about 0.3). As a check the old code got every value of that row moved by the smallest step a float has, up or down at random: the clip then differs from its own by 37 and 38 levels of 255 on average (two draws), and the new sum by 49. One value moved gives 2. So this model at this tiny size (far below what it was made for, and rough in every one of these clips) turns any rounding into another picture. Not checked: how much of that is left at its normal size.
+
+That line is used by every picture model with 8-bit weights in a GGUF file; the ones in the table gave the same picture to the last bit. The pair script said "the same" for a single pair whatever came out; all saved pairs were compared again, and the clip was the only wrong one. ACE-Music's single pair is the same, song and score.
+
+**Considered and not built: a larger pool of graphics buffers.** SDXL Turbo makes 14 GB of new buffers for one picture, which takes 3.8 s of 43, because the pool keeps 2 GB and the converter has buffers of up to 1 GB. The log of one run, replayed with other rules: at best (4 GB kept, a buffer of up to twice the size accepted) 7 GB less to make, about 3 s, for 2.4 GB more memory at the peak. That is a poor trade on a PC with little memory.
+
+### Finds in order
+
+| | Gain | Models | Risk |
+|---|---|---|---|
+| Files read and unpacked on all threads | up to 44% of a run, mostly less than 10% | all that read safetensors, and GGUF tensors that are unpacked | low: the same numbers |
+| Whisper multiplies the stored weights only | in the row above | Whisper | low |
+| One fast LSTM | Kokoro -30% | Kokoro, EnCodec | low: rounding |
+| The pool for writing | -6 to -10% | Whisper, Voxtral, Dia, Parler, Fish, ACE-Music | low; taken out where it did not gain |
+| Voxtral guesses pauses | -25% | Voxtral | medium: held to single steps by a test |
+| Attention with few queries, exact 8-bit products | ACE-Music's words -17% | those that write word by word this way | low: rounding, which FastWan shows |
+| CosyVoice 2's table and layer norms | -9% | CosyVoice 2, Chatterbox without ONNX | low: bit for bit |
+
+Open, for another time: ACE-Music's sound model (56 s of 240) and its converter (44 s, limited by the graphics chip); Chatterbox's seed.
 
 **Chatterbox ignores its seed for the sound.** Its ONNX decoder draws its own noise, so every run differs, in vanilla too. Open; not a matter of speed.
 
@@ -211,6 +246,8 @@ Tried and taken out again, because it did not gain: the pool for writing in Vibe
 ## Results
 
 The score is UTMOS, a prediction of how natural people find a clip (1 to 5). It sorts clips; it does not replace the owner's ear. Whisper small.en heard the right words unless it says so.
+
+**The owner's verdict (2026-12-27):** "I'd say that all the models now sound much better!"
 
 ### 1. VibeVoice (2026-12-27)
 
