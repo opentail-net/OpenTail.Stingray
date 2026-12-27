@@ -98,7 +98,8 @@ internal sealed class KandinskyFlashTransformer
 
         float[] finalModulation = Linear(timeEmbedding, _outputModulationWeight, _outputModulationBias, 2 * _hiddenDim, _timeDim);
         float[] normalized = LayerNormAndModulate(output, finalModulation.AsSpan(0, _hiddenDim), finalModulation.AsSpan(_hiddenDim, _hiddenDim));
-        float[] projected = Linear(normalized, _outputWeight, _outputBias, _patchHeight * _patchWidth * _outputChannels, _hiddenDim);
+        float[] projected = Linear(normalized, _outputWeight, _outputBias, tokenCount, _hiddenDim,
+            _patchHeight * _patchWidth * _outputChannels);
         float[] unpatchified = Unpatchify(projected, tokenHeight, tokenWidth);
         return new KandinskyFlashGrid(unpatchified, 1, tokenHeight * _patchHeight, tokenWidth * _patchWidth,
             _outputChannels, timestepIndex);
