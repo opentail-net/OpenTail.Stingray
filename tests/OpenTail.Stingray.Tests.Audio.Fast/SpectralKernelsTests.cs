@@ -18,6 +18,7 @@ public sealed class SpectralKernelsTests
     [InlineData(6)]
     [InlineData(64)]
     [InlineData(400)]
+    [InlineData(1280)] // Vocos for EnCodec's codes
     [InlineData(1024)]
     public void InverseRealFft_IsTheDefinition(int n)
     {

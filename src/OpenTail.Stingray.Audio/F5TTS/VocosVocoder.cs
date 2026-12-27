@@ -12,16 +12,32 @@ namespace OpenTail.Stingray.Audio.F5TTS;
 /// </summary>
 public static class VocosVocoder
 {
-    /// <summary>mel is channel-last [numFrames, MelDim] (100 channels). Returns mono waveform samples, length (numFrames-1)*HopLength.</summary>
+    /// <summary>The sound of EnCodec codes, [codebook][frame]: <see cref="VocosWeights.Hop"/> samples for every frame.</summary>
+    public static float[] DecodeCodes(VocosWeights w, int[][] codes)
+    {
+        int frames = codes[0].Length, dim = w.Inputs;
+        if (frames == 0) return [];
+        const int bookSize = 1024;
+        var features = new float[frames * dim];
+        for (int c = 0; c < codes.Length; c++)
+            for (int t = 0; t < frames; t++)
+            {
+                var row = features.AsSpan(t * dim, dim);
+                TensorPrimitives.Add(row, w.Codebooks.AsSpan((c * bookSize + codes[c][t]) * dim, dim), row);
+            }
+        return Decode(w, features, frames);
+    }
+
+    /// <summary>mel is channel-last [numFrames, MelDim] (100 channels). Returns mono waveform samples, length (numFrames-1)*HopLength, or a hop more when the frames are not centred.</summary>
     public static float[] Decode(VocosWeights w, float[] mel, int numFrames)
     {
-        int dim = VocosWeights.HiddenDim;
+        int dim = w.Hidden;
 
-        var x = F5Kernels.Conv1dSamePad(mel, numFrames, VocosWeights.MelDim, w.EmbedWeight, w.EmbedBias, dim, kernel: 7);
+        var x = F5Kernels.Conv1dSamePad(mel, numFrames, w.Inputs, w.EmbedWeight, w.EmbedBias, dim, kernel: 7);
         x = F5Kernels.LayerNorm(x, numFrames, dim, w.NormWeight, w.NormBias);
 
         for (int i = 0; i < w.Blocks.Length; i++)
-            x = ConvNeXtBlock(x, numFrames, dim, w.Blocks[i]);
+            x = ConvNeXtBlock(x, numFrames, dim, w.Intermediate, w.Blocks[i]);
 
         x = F5Kernels.LayerNorm(x, numFrames, dim, w.FinalNormWeight, w.FinalNormBias);
 
@@ -29,12 +45,11 @@ public static class VocosVocoder
     }
 
     /// <summary>ConvNeXtBlock.forward: residual + gamma * pwconv2(gelu(pwconv1(layernorm(dwconv(x))))).</summary>
-    private static float[] ConvNeXtBlock(float[] x, int t, int dim, VocosConvNeXtBlockWeights bw)
+    private static float[] ConvNeXtBlock(float[] x, int t, int dim, int inter, VocosConvNeXtBlockWeights bw)
     {
         var h = F5Kernels.DepthwiseConv1dSamePad(x, t, dim, bw.DwConvWeight, bw.DwConvBias, kernel: 7);
         h = F5Kernels.LayerNorm(h, t, dim, bw.NormWeight, bw.NormBias);
 
-        int inter = VocosWeights.IntermediateDim;
         h = F5Kernels.Linear(h, t, dim, bw.PwConv1Weight, bw.PwConv1Bias, inter);
         Cpu.ErfGelu.InPlace(h);
         h = F5Kernels.Linear(h, t, inter, bw.PwConv2Weight, bw.PwConv2Bias, dim);
@@ -50,15 +65,15 @@ public static class VocosVocoder
 
     /// <summary>
     /// ISTFTHead.forward: out = Linear(dim, n_fft+2); split into mag/phase (n_fft/2+1 each);
-    /// mag = clip(exp(mag), max=100); S = mag*(cos(phase) + i*sin(phase)); audio = centered ISTFT(S).
+    /// mag = clip(exp(mag), max=100); S = mag*(cos(phase) + i*sin(phase)); audio = ISTFT(S), centered or not.
     /// </summary>
     private static float[] IstftHead(VocosWeights w, float[] x, int t)
     {
-        int nFft = VocosWeights.NFft;
-        int numBins = VocosWeights.NumBins;
+        int nFft = w.Fft;
+        int numBins = nFft / 2 + 1;
         int outDim = nFft + 2;
 
-        var proj = F5Kernels.Linear(x, t, VocosWeights.HiddenDim, w.HeadOutWeight, w.HeadOutBias, outDim);
+        var proj = F5Kernels.Linear(x, t, w.Hidden, w.HeadOutWeight, w.HeadOutBias, outDim);
 
         // proj is channel-last [T, n_fft+2]; first half (numBins) = magnitude logits, second half = phase.
         var specReal = new float[t * numBins];
@@ -76,8 +91,8 @@ public static class VocosVocoder
             }
         }
 
-        var audio = new float[(t - 1) * VocosWeights.HopLength];
-        SpectralKernels.InverseStft(specReal, specImag, t, nFft, VocosWeights.HopLength, skip: nFft / 2, audio);
+        var audio = new float[(w.Centered ? t - 1 : t) * w.Hop];
+        SpectralKernels.InverseStft(specReal, specImag, t, nFft, w.Hop, skip: w.Centered ? nFft / 2 : (nFft - w.Hop) / 2, audio);
         return audio;
     }
 }

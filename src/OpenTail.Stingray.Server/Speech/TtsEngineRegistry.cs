@@ -68,7 +68,8 @@ public static class TtsEngineCatalog
             "so speed scales it. Voice cloning from a reference clip is not wired yet."),
         "bark" => new(true, false, true, false, false,
             "'voice' names one of suno's speakers (for example en_speaker_0), kept in the checkpoint's speaker_embeddings folder or in STINGRAY_TTS_BARK_VOICES; a name that is not installed is refused, " +
-            "and 'random' lets the model make one up. Seed. More than about 15 s of speech is said in pieces by the same speaker."),
+            "and 'random' lets the model make one up. Seed. More than about 15 s of speech is said in pieces by the same speaker. " +
+            "With vocos-encodec-24khz/pytorch_model.bin (huggingface.co/charactr/vocos-encodec-24khz) in the checkpoint folder the voice loses its metallic buzz."),
         "dia" => new(false, false, true, false, false,
             "English. Two speakers, [S1] and [S2] in the text; text without tags is said by the first. Seed only: no named voices, no speed control, no voice cloning. " +
             "The DAC codec file is the companion (STINGRAY_TTS_DIA_AUX)."),
@@ -87,9 +88,9 @@ public static class TtsEngineCatalog
         "higgs" => new(false, false, true, true, true,
             "The seed picks the voice, or it copies the voice of a reference clip (its transcript is optional). 'instructions' names a manner of speaking, such as whispering, " +
             "elation or speed_slow. The text may hold the makers' tags, such as <|prosody:pause|> or <|sfx:laughter|>Haha."),
-        "vibevoice" => new(false, false, true, true, false,
-            "English and Chinese. Says a conversation of up to four speakers in one go: 'Speaker 1: Hello.' on a line, 'Speaker 2: Hi!' on the next. The seed picks the voices, or the " +
-            "first speaker copies the voice of a reference clip; the transcript is not needed."),
+        "vibevoice" => new(true, false, true, true, false,
+            "English and Chinese. Says a conversation of up to four speakers in one go: 'Speaker 1: Hello.' on a line, 'Speaker 2: Hi!' on the next. 'voice' names the built-in voice of the " +
+            "first speaker, or is 'random' for voices that the model makes up; or the first speaker copies the voice of a reference clip; the transcript is not needed."),
         "qwentts" => new(false, false, true, false, false,
             "Seed only. Named speakers and voice design are not wired in this port."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),

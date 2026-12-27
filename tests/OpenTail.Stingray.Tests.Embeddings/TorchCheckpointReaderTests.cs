@@ -28,4 +28,34 @@ public sealed class TorchCheckpointReaderTests
         Console.WriteLine($"[TorchReader] {compared} tensors identical to model.safetensors ({torch.Count} read)");
         Assert.True(compared > 100);
     }
+
+    /// <summary>A checkpoint of one tensor "w" = (1, -2), which <paramref name="wrapper"/> wraps: {'w': wrapper(tensor, True, OrderedDict())}.</summary>
+    private static string Checkpoint(string wrapper)
+    {
+        const string ordered = "ccollections\nOrderedDict\n)R";
+        const string tensor = "ctorch._utils\n_rebuild_tensor_v2\n((X\x07\0\0\0storagectorch\nFloatStorage\nX\x01\0\0\00X\x03\0\0\0cpuK\x02tQK\0K\x02\x85K\x01\x85\x89" + ordered + "tR";
+        string path = Path.Combine(Path.GetTempPath(), $"torch-{Guid.NewGuid():N}.pt");
+        using var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create);
+        using (var pickle = zip.CreateEntry("m/data.pkl").Open()) pickle.Write(System.Text.Encoding.Latin1.GetBytes($"\x80\x02}}X\x01\0\0\0w{wrapper}({tensor}\x88{ordered}tRs."));
+        using (var data = zip.CreateEntry("m/data/0").Open()) data.Write([0, 0, 0x80, 0x3f, 0, 0, 0, 0xc0]);
+        return path;
+    }
+
+    [Fact]
+    public void AParameter_IsTheTensorInIt_AndNothingElseIsCalled()
+    {
+        string good = Checkpoint("ctorch._utils\n_rebuild_parameter\n"), bad = Checkpoint("cos\nsystem\n");
+        try
+        {
+            TorchTensor w = Assert.Single(TorchCheckpointReader.Read(good)).Value;
+            Assert.Equal([2], w.Shape);
+            Assert.Equal([1f, -2f], w.Data);
+            Assert.Contains("os.system", Assert.Throws<NotSupportedException>(() => TorchCheckpointReader.Read(bad)).Message);
+        }
+        finally
+        {
+            File.Delete(good);
+            File.Delete(bad);
+        }
+    }
 }

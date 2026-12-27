@@ -14,7 +14,7 @@ public sealed record TorchTensor(int[] Shape, float[] Data);
 ///
 /// This is not a general unpickler and never executes anything: it interprets only the opcodes
 /// <c>torch.save</c> emits for nested dicts of tensors, and the only callables it accepts are
-/// <c>collections.OrderedDict</c> and <c>torch._utils._rebuild_tensor_v2</c> (storages: Float/Half/BFloat16, plus Long/Int such as BatchNorm's <c>num_batches_tracked</c>, converted to float).
+/// <c>collections.OrderedDict</c>, <c>torch._utils._rebuild_parameter</c> (the tensor in it) and <c>torch._utils._rebuild_tensor_v2</c> (storages: Float/Half/BFloat16, plus Long/Int such as BatchNorm's <c>num_batches_tracked</c>, converted to float).
 /// Anything else (another global, a non-contiguous view, the legacy tar format) is refused with the name of what
 /// was found. Nested dicts are flattened with dotted keys.
 /// </summary>
@@ -258,8 +258,10 @@ public static class TorchCheckpointReader
                     return new List<KeyValuePair<object, object>>();
                 case ("torch._utils", "_rebuild_tensor_v2"):
                     return RebuildTensor(args);
+                case ("torch._utils", "_rebuild_parameter"): // (data, requires_grad, backward_hooks): the tensor, marked as one to train
+                    return args is [TorchTensor data, ..] ? data : throw new NotSupportedException("_rebuild_parameter: its first argument is not a tensor.");
                 default:
-                    throw new NotSupportedException($"pickle: refusing to call {g.Module}.{g.Name} (only OrderedDict and _rebuild_tensor_v2 are allowed).");
+                    throw new NotSupportedException($"pickle: refusing to call {g.Module}.{g.Name} (only OrderedDict, _rebuild_tensor_v2 and _rebuild_parameter are allowed).");
             }
         }
 

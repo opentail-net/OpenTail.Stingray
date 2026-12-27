@@ -110,18 +110,14 @@ internal static unsafe class SpectralKernels
         }
         int half = n / 2 + 1;
         var (cosTable, sinTable) = GetTwiddleTables(n);
-        float invN = 1f / n;
 
-        for (int t = 0; t < n; t++)
+        for (int t = 0; t < n; t++) output[t] = real[0] + ((t & 1) == 0 ? real[half - 1] : -real[half - 1]);
+        for (int k = 1; k < half - 1; k++)
         {
-            float sum = real[0] + ((t & 1) == 0 ? real[half - 1] : -real[half - 1]);
-            for (int k = 1; k < half - 1; k++)
-            {
-                int idx = k * n + t;
-                sum += 2f * (real[k] * cosTable[idx] + imag[k] * sinTable[idx]);
-            }
-            output[t] = sum * invN;
+            TensorPrimitives.MultiplyAdd(cosTable.AsSpan(k * n, n), 2f * real[k], output, output);
+            TensorPrimitives.MultiplyAdd(sinTable.AsSpan(k * n, n), 2f * imag[k], output, output);
         }
+        TensorPrimitives.Divide(output, n, output);
     }
 
     private static readonly ConcurrentDictionary<int, (float[] Cos, float[] Sin)> RootCache = new();
