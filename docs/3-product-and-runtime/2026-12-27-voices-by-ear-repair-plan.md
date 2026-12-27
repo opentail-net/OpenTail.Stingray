@@ -10,14 +10,18 @@ The owner listened to the example clips in Bullshark on 2026-12-27 and named fiv
 4. "dia is a bit "wobbly" on every clip", "also needs work"
 5. "parler tts is good, but cuts off the clip just a touch before it should, the last sound gets cut off a bit."
 6. "Can you make a plan to correct stuff, and add all my prompts from here to that plan? In the order I gave plz"
+7. "Another AI model is working through adding changes too. Don't panic, it has new work. Don;t stop what you are doing."
+8. "This round is more about correctness that timings, we djsut don't want timings to drop really."
+9. "add to the end of the plan - once all this done - do a performance pass. look for opportunities first, where performance is slower than it should be. make it comparative - the work of the other AI may slow the speeds down, but you should be able to tell the increase / decrease relative to vanilla run vs performance-tuned run - the actual time when quiet may be faster than recorded, that's ok to keep in mind."
+10. "the performance pass is on diffusion, video, audio models"
 
-The work goes in the same order: VibeVoice 7B, Fish Speech, Bark Small, Dia, Parler. Point 6 is this file.
+(Two requests for a status report in between are left out.) The work goes in the same order: VibeVoice 7B, Fish Speech, Bark Small, Dia, Parler, then the performance pass. Point 6 is this file.
 
 ## Contracts this must satisfy
 
 - `ITextToSpeechPipeline.Generate` returns the whole text's sound at `DefaultSampleRate`; `GenerateStreamAsync` gives the same speech in parts. A repair to the end or the loudness of a clip must hold in both.
 - `AudioGenerationRequest.Seed`: the same seed gives the same clip. `Steps`: null is the engine's own default. `ReferenceAudioPath`: a caller's own clip always wins over a built-in voice.
-- `WavWriter` writes 16-bit samples, so anything above full scale is cut flat there. The engine has to stay below it.
+- `WavWriter` turns a whole clip down to a peak of 0.95 when it goes above full scale, so a file is not cut flat. That limits the peak, not how loud the clip is as a whole, and it does not hold for streamed parts, which are each written or played alone.
 - The golden tests of each model compare with its makers' reference. A repair may change what happens around the model, not make the model differ from its reference.
 
 ## How each repair is judged
@@ -61,7 +65,7 @@ Fish Speech's narration is 17 dB louder than Kokoro's. ffmpeg counts 2,708 of it
 
 ## 2. Fish Speech: too loud
 
-**Known:** `FishSpeechFullPipeline` makes a quiet clip louder (peak below 0.8) but never a loud one softer, so whatever the model shouts goes out as it is and is cut flat above full scale.
+**Known:** `FishSpeechFullPipeline` makes a quiet clip louder (peak below 0.8) but never a loud one softer. `WavWriter` only keeps the peak below full scale. So a clip that is loud from start to end stays 17 dB above the others.
 
 **Steps:**
 - [ ] See how far above full scale the raw sound goes for the narration text, and whether its copied or default voice makes it loud. *Why: sound that the model itself distorted cannot be repaired by turning it down.*
@@ -104,6 +108,23 @@ Fish Speech's narration is 17 dB louder than Kokoro's. ffmpeg counts 2,708 of it
 
 - [ ] Its results here, its row in [STATUS](../STATUS.md) and in the [voice table](../reference/tts-voices-and-controls.md).
 - [ ] New example clips in Bullshark, and its card scores measured again with that repository's own script. That is a change in Bullshark, by its rules (own branch and pull request).
+
+## Performance pass: pictures, clips and sound (after the voices)
+
+Points 9 and 10 above. It starts when the voices are done, and covers the diffusion, video and audio models, not the chat models.
+
+**How it is measured, with another AI at work on the same PC:**
+- Every claim is a comparison, never a time on its own: "vanilla" (the revision at the start of the pass, built in a folder of its own) against "tuned", in turns (A B A B A B), three pairs or more, the same model, prompt, seed and settings. The ratio within each pair counts, and all pairs must agree on the direction.
+- The processor time that each run used is written down beside the clock time: it suffers less from what others do.
+- The times on the clock may be better on a quiet PC. They are recorded as "measured while busy", and nothing is called faster because of them alone.
+- The output must be the same, or as near to the reference as before. The peak memory is written down too: a real saving at the same speed is worth keeping.
+
+**Steps:**
+- [ ] Look first: one short run of every picture, clip and sound model that is on this PC, with the time per stage. *Why: the slow ones are found by measuring, not by guessing.*
+- [ ] Mark what is slower than it should be: a stage that takes much longer per calculation than the same kind of stage in another model here, a stage on one thread, work that is done twice, weights that are unpacked for every use, a slow transform. *Why: "slow" alone may just be a large model.*
+- [ ] Put the finds in order here: expected gain, how many models gain, risk. Existing open items are in [the diffusion performance plan](../4-performance/diffusion/diffusion-performance.md) and [the sound checklist](../4-performance/audio/080-tts-asr-gpu-residency-checklist.md); they are linked, not copied.
+- [ ] Do them one at a time, shared code before one model's own. Each gets its pairs, its output check and its tests; what does not gain is taken out again and written down as tried.
+- [ ] A table at the end: model, vanilla, tuned, ratio, memory, and whether the output is identical.
 
 ## Results
 
