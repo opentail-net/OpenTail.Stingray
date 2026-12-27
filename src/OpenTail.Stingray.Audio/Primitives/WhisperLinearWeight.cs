@@ -31,13 +31,13 @@ public sealed class WhisperLinearWeight
     /// <summary>
     /// Builds from a Whisper ggml/GGUF model tensor: uses the real F16C path when the tensor's
     /// on-disk dtype was F16 and the native shim is available, otherwise falls back to the
-    /// already-dequantized F32 copy (Safetensors, or F16C unavailable on this machine).
+    /// F32 copy (Safetensors, or F16C unavailable on this machine).
     /// </summary>
-    public static WhisperLinearWeight FromTensor(Whisper.WhisperGgmlModel model, string name, int outDim, int inDim, float[] f32Fallback)
+    public static WhisperLinearWeight FromTensor(Whisper.WhisperGgmlModel model, string name, int outDim, int inDim)
     {
         if (F16CNative.IsAvailable && model.TryGetTensorRawF16(name, out var f16Bits))
             return new WhisperLinearWeight(f16Bits, null, outDim, inDim);
-        return new WhisperLinearWeight(null, f32Fallback, outDim, inDim);
+        return new WhisperLinearWeight(null, model.GetTensor(name), outDim, inDim);
     }
 
     /// <summary>

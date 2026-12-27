@@ -73,7 +73,7 @@ public sealed class WhisperGgmlModel
     /// matrix in the legacy ggml/.bin format and its GGUF repackaging -- Whisper releases only ever
     /// use F16 or F32; false for the Safetensors loader, which always supplies plain F32 from HF).
     /// Lets a caller use a real hardware F16C-based kernel directly against the on-disk bytes
-    /// instead of the eagerly-expanded <see cref="GetTensor"/> float32 copy -- see
+    /// instead of the <see cref="GetTensor"/> float32 copy, which is only made when it is asked for -- see
     /// docs/audio-review-progress.md's ggml/F16C investigation for why this matters (ggml's own
     /// F16 dot-product kernel never expands weights to F32 at all, for exactly this bandwidth
     /// reason). Returns false (not an exception) when the tensor's real dtype wasn't F16, so
@@ -92,7 +92,7 @@ public sealed class WhisperGgmlModel
 
     public static WhisperGgmlModel Load(string path)
     {
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 20);
+        using var fs = FileParts.Open(path);
         using var br = new BinaryReader(fs);
 
         var model = new WhisperGgmlModel();
@@ -154,8 +154,20 @@ public sealed class WhisperGgmlModel
 
             string name = System.Text.Encoding.UTF8.GetString(ReadExact(br, nameLen, "tensor name"));
 
-            float[] data = ReadTensorData(br, ggmlType, nElements, out short[]? rawF16);
-            model._tensors[name] = new WhisperGgmlTensor(ne[..nDims], data, rawF16);
+            // ggml_type enum: 0=F32, 1=F16, 6=Q5_0, 7=Q5_1, 8=Q8_0, ... (Whisper ggml releases use F16 or F32 only).
+            int size = ggmlType switch
+            {
+                0 => sizeof(float),
+                1 => sizeof(short),
+                _ => throw new NotSupportedException($"ggml tensor type {ggmlType} is not supported (expected F32=0 or F16=1). Quantized whisper.cpp model files are not yet supported."),
+            };
+            RequireBytes(fs, nElements * size, "tensor data");
+            float[]? data = null;
+            short[]? halves = null;
+            if (ggmlType == 0) FileParts.Fill(fs.SafeFileHandle, fs.Position, data = GC.AllocateUninitializedArray<float>(checked((int)nElements)));
+            else FileParts.Fill(fs.SafeFileHandle, fs.Position, halves = GC.AllocateUninitializedArray<short>(checked((int)nElements)));
+            model._tensors[name] = new WhisperGgmlTensor(ne[..nDims], data, halves);
+            fs.Seek(nElements * size, SeekOrigin.Current);
         }
 
         return model;
@@ -193,19 +205,12 @@ public sealed class WhisperGgmlModel
         if (gguf.Metadata.TryGetValue("tokenizer.ggml.tokens", out var tokensRaw) && tokensRaw is object[] tokensArr)
             model.TokenById = Array.ConvertAll(tokensArr, o => (string)o);
 
-        foreach (var info in gguf.Tensors)
+        var tensors = gguf.Tensors.ToArray();
+        var loaded = new WhisperGgmlTensor[tensors.Length];
+        Parallel.For(0, tensors.Length, i =>
         {
+            var info = tensors[i];
             var bytes = gguf.GetTensorData(info);
-            var data = new float[info.ElementCount];
-            Dequantize.ToFloat32(bytes, data, info.DType, info.ElementCount);
-
-            // Preserve raw F16 bits too when the on-disk dtype really is F16 (see
-            // TryGetTensorRawF16's doc comment) -- GGUF F16 storage is bit-identical IEEE754
-            // half-floats, so the tensor's raw byte span can be reinterpreted directly, no
-            // reconversion needed.
-            short[]? rawF16 = info.DType == DType.Float16
-                ? MemoryMarshal.Cast<byte, short>(bytes[..checked((int)(info.ElementCount * 2))]).ToArray()
-                : null;
 
             // GgufModel reports shape in reversed/displayed (GGUF) order; WhisperGgmlTensor's
             // Shape field is only used for byte-layout bookkeeping elsewhere, not indexed by
@@ -213,8 +218,18 @@ public sealed class WhisperGgmlModel
             // other real usages (all downstream consumers only call GetTensor by name).
             var shape = new int[info.NDimensions];
             for (int d = 0; d < info.NDimensions; d++) shape[d] = checked((int)info.Dimensions[d]);
-            model._tensors[info.Name] = new WhisperGgmlTensor(shape, data, rawF16);
-        }
+
+            // F16 stays as it is stored (see TryGetTensorRawF16); GGUF's halves are the same IEEE754 bits.
+            if (info.DType == DType.Float16)
+            {
+                loaded[i] = new WhisperGgmlTensor(shape, null, MemoryMarshal.Cast<byte, short>(bytes[..checked((int)(info.ElementCount * 2))]).ToArray());
+                return;
+            }
+            var data = new float[info.ElementCount];
+            Dequantize.ToFloat32(bytes, data, info.DType, info.ElementCount);
+            loaded[i] = new WhisperGgmlTensor(shape, data, null);
+        });
+        for (int i = 0; i < tensors.Length; i++) model._tensors[tensors[i].Name] = loaded[i];
 
         return model;
     }
@@ -281,7 +296,7 @@ public sealed class WhisperGgmlModel
             if (!loader.Contains(realName)) return;
             var data = loader.ReadF32(realName);
             var shape = loader.GetShape(realName);
-            model._tensors[canonicalName] = new WhisperGgmlTensor(shape, data);
+            model._tensors[canonicalName] = new WhisperGgmlTensor(shape, data, null);
         }
 
         MapTensor("model.encoder.conv1.weight", "encoder.conv1.weight");
@@ -355,41 +370,33 @@ public sealed class WhisperGgmlModel
     /// which would leave a truncated tensor silently zero-filled.</summary>
     private static byte[] ReadExact(BinaryReader br, long count, string what)
     {
-        long remaining = br.BaseStream.Length - br.BaseStream.Position;
-        if (count < 0 || count > remaining)
-            throw new InvalidDataException($"Truncated whisper ggml file: {what} needs {count} byte(s), {remaining} left.");
+        RequireBytes(br.BaseStream, count, what);
         return br.ReadBytes(checked((int)count));
     }
 
-    private static float[] ReadTensorData(BinaryReader br, int ggmlType, long nElements, out short[]? rawF16)
+    private static void RequireBytes(Stream file, long count, string what)
     {
-        // ggml_type enum: 0=F32, 1=F16, 6=Q5_0, 7=Q5_1, 8=Q8_0, ... (Whisper ggml releases use F16 or F32 only).
-        switch (ggmlType)
-        {
-            case 0: // F32
-            {
-                var raw = ReadExact(br, nElements * sizeof(float), "F32 tensor data");
-                var f32 = new float[nElements];
-                Buffer.BlockCopy(raw, 0, f32, 0, raw.Length);
-                rawF16 = null;
-                return f32;
-            }
-            case 1: // F16
-            {
-                var raw = ReadExact(br, nElements * 2, "F16 tensor data");
-                var f32 = new float[nElements];
-                var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(raw);
-                for (int i = 0; i < f32.Length; i++) f32[i] = (float)halves[i];
-                rawF16 = new short[nElements];
-                Buffer.BlockCopy(raw, 0, rawF16, 0, raw.Length);
-                return f32;
-            }
-            default:
-                throw new NotSupportedException(
-                    $"ggml tensor type {ggmlType} is not supported (expected F32=0 or F16=1). " +
-                    "Quantized whisper.cpp model files are not yet supported.");
-        }
+        long remaining = file.Length - file.Position;
+        if (count < 0 || count > remaining)
+            throw new InvalidDataException($"Truncated whisper ggml file: {what} needs {count} byte(s), {remaining} left.");
     }
 
-    private sealed record WhisperGgmlTensor(int[] Shape, float[] Data, short[]? RawF16Bits = null);
+    /// <summary>A tensor as the file stores it, in FP32 or half precision. The half-precision matrices, nearly the whole file, are multiplied as they are; unpacking all of them took 11 s and 6 GB with large-v3.</summary>
+    private sealed class WhisperGgmlTensor(int[] shape, float[]? data, short[]? halves)
+    {
+        private float[]? _data = data;
+
+        public int[] Shape => shape;
+        public short[]? RawF16Bits => halves;
+
+        /// <summary>In FP32. A half-precision tensor is unpacked the first time, and the copy is kept.</summary>
+        public float[] Data => Volatile.Read(ref _data) ?? Interlocked.CompareExchange(ref _data, Unpack(halves!), null) ?? _data!;
+
+        private static float[] Unpack(short[] halves)
+        {
+            var data = new float[halves.Length];
+            TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<short, Half>(halves), data);
+            return data;
+        }
+    }
 }

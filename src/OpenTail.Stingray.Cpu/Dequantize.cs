@@ -17,6 +17,36 @@ public static class Dequantize
     /// </summary>
     public static void ToFloat32(ReadOnlySpan<byte> src, Span<float> dst, DType dtype, long elementCount)
     {
+        if (elementCount >= 4 * PartElements && CanSplit(src.Length, dst.Length, dtype, elementCount)) InParts(src, dst, dtype, elementCount);
+        else OnOneThread(src, dst, dtype, elementCount);
+    }
+
+    private static bool CanSplit(int bytes, int room, DType dtype, long elementCount) =>
+        dtype is not (DType.PQ2_0 or DType.PTQ1_0) && DTypeInfo.BlockSize(dtype) is var block && PartElements % block == 0 && elementCount % block == 0
+        && bytes >= DTypeInfo.ByteSize(elementCount, dtype) && room >= elementCount;
+
+    // A multiple of every block size. Blocks do not depend on each other, so the numbers are the same in parts.
+    private const int PartElements = 1 << 18;
+
+    // Not inlined: the pinned regions must stay in this frame while the threads run (see DenseKernels.LinearBatchedNoBias).
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe void InParts(ReadOnlySpan<byte> src, Span<float> dst, DType dtype, long elementCount)
+    {
+        fixed (byte* s = src)
+        fixed (float* d = dst)
+        {
+            nint from = (nint)s, to = (nint)d;
+            long partBytes = DTypeInfo.ByteSize(PartElements, dtype);
+            Parallel.For(0, checked((int)((elementCount + PartElements - 1) / PartElements)), SimdKernels.ParallelOpts, i =>
+            {
+                int count = (int)Math.Min(PartElements, elementCount - (long)i * PartElements);
+                OnOneThread(new ReadOnlySpan<byte>((byte*)from + i * partBytes, (int)DTypeInfo.ByteSize(count, dtype)), new Span<float>((float*)to + (long)i * PartElements, count), dtype, count);
+            });
+        }
+    }
+
+    private static void OnOneThread(ReadOnlySpan<byte> src, Span<float> dst, DType dtype, long elementCount)
+    {
         switch (dtype)
         {
             case DType.Float32:

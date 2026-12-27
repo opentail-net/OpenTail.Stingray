@@ -32,7 +32,7 @@ public sealed class WhisperDecoderWeights
 
         int dModel = LnBias.Length;
         int vocabSize = TokenEmbeddingWeight.Length / dModel;
-        TokenEmbeddingWeightLinear = WhisperLinearWeight.FromTensor(model, "decoder.token_embedding.weight", vocabSize, dModel, TokenEmbeddingWeight);
+        TokenEmbeddingWeightLinear = WhisperLinearWeight.FromTensor(model, "decoder.token_embedding.weight", vocabSize, dModel);
 
         Layers = new WhisperDecoderLayerWeights[model.TextLayer];
         for (int i = 0; i < Layers.Length; i++)
@@ -52,29 +52,29 @@ public sealed class WhisperDecoderWeights
             {
                 AttnLnWeight = model.GetTensor($"decoder.blocks.{i}.attn_ln.weight"),
                 AttnLnBias = model.GetTensor($"decoder.blocks.{i}.attn_ln.bias"),
-                QueryWeight = WhisperLinearWeight.FromTensor(model, qName, dModel, dModel, model.GetTensor(qName)),
+                QueryWeight = WhisperLinearWeight.FromTensor(model, qName, dModel, dModel),
                 QueryBias = model.GetTensor($"decoder.blocks.{i}.attn.query.bias"),
-                KeyWeight = WhisperLinearWeight.FromTensor(model, kName, dModel, dModel, model.GetTensor(kName)),
-                ValueWeight = WhisperLinearWeight.FromTensor(model, vName, dModel, dModel, model.GetTensor(vName)),
+                KeyWeight = WhisperLinearWeight.FromTensor(model, kName, dModel, dModel),
+                ValueWeight = WhisperLinearWeight.FromTensor(model, vName, dModel, dModel),
                 ValueBias = model.GetTensor($"decoder.blocks.{i}.attn.value.bias"),
-                OutWeight = WhisperLinearWeight.FromTensor(model, oName, dModel, dModel, model.GetTensor(oName)),
+                OutWeight = WhisperLinearWeight.FromTensor(model, oName, dModel, dModel),
                 OutBias = model.GetTensor($"decoder.blocks.{i}.attn.out.bias"),
 
                 CrossAttnLnWeight = model.GetTensor($"decoder.blocks.{i}.cross_attn_ln.weight"),
                 CrossAttnLnBias = model.GetTensor($"decoder.blocks.{i}.cross_attn_ln.bias"),
-                CrossQueryWeight = WhisperLinearWeight.FromTensor(model, cqName, dModel, dModel, model.GetTensor(cqName)),
+                CrossQueryWeight = WhisperLinearWeight.FromTensor(model, cqName, dModel, dModel),
                 CrossQueryBias = model.GetTensor($"decoder.blocks.{i}.cross_attn.query.bias"),
-                CrossKeyWeight = WhisperLinearWeight.FromTensor(model, ckName, dModel, dModel, model.GetTensor(ckName)),
-                CrossValueWeight = WhisperLinearWeight.FromTensor(model, cvName, dModel, dModel, model.GetTensor(cvName)),
+                CrossKeyWeight = WhisperLinearWeight.FromTensor(model, ckName, dModel, dModel),
+                CrossValueWeight = WhisperLinearWeight.FromTensor(model, cvName, dModel, dModel),
                 CrossValueBias = model.GetTensor($"decoder.blocks.{i}.cross_attn.value.bias"),
-                CrossOutWeight = WhisperLinearWeight.FromTensor(model, coName, dModel, dModel, model.GetTensor(coName)),
+                CrossOutWeight = WhisperLinearWeight.FromTensor(model, coName, dModel, dModel),
                 CrossOutBias = model.GetTensor($"decoder.blocks.{i}.cross_attn.out.bias"),
 
                 MlpLnWeight = model.GetTensor($"decoder.blocks.{i}.mlp_ln.weight"),
                 MlpLnBias = model.GetTensor($"decoder.blocks.{i}.mlp_ln.bias"),
-                Mlp0Weight = WhisperLinearWeight.FromTensor(model, m0Name, dModel * 4, dModel, model.GetTensor(m0Name)),
+                Mlp0Weight = WhisperLinearWeight.FromTensor(model, m0Name, dModel * 4, dModel),
                 Mlp0Bias = model.GetTensor($"decoder.blocks.{i}.mlp.0.bias"),
-                Mlp2Weight = WhisperLinearWeight.FromTensor(model, m2Name, dModel, dModel * 4, model.GetTensor(m2Name)),
+                Mlp2Weight = WhisperLinearWeight.FromTensor(model, m2Name, dModel, dModel * 4),
                 Mlp2Bias = model.GetTensor($"decoder.blocks.{i}.mlp.2.bias"),
             };
         }

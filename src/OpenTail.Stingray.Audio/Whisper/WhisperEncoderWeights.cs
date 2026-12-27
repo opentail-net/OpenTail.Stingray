@@ -7,7 +7,7 @@ namespace OpenTail.Stingray.Audio.Whisper;
 /// The big per-layer attention/MLP matrices are wrapped as <see cref="WhisperLinearWeight"/>,
 /// which dispatches to a real hardware F16C kernel when available (see its own doc comment and
 /// docs/audio-review-progress.md's ggml/F16C investigation) instead of always going through the
-/// eagerly-dequantized float32 copy. Small vectors (biases, LayerNorm weight/bias, positional
+/// float32 copy. Small vectors (biases, LayerNorm weight/bias, positional
 /// embedding, conv weights) stay plain float32.
 /// </summary>
 public sealed class WhisperEncoderWeights
@@ -47,18 +47,18 @@ public sealed class WhisperEncoderWeights
             {
                 AttnLnWeight = model.GetTensor($"encoder.blocks.{i}.attn_ln.weight"),
                 AttnLnBias = model.GetTensor($"encoder.blocks.{i}.attn_ln.bias"),
-                QueryWeight = WhisperLinearWeight.FromTensor(model, qName, dModel, dModel, model.GetTensor(qName)),
+                QueryWeight = WhisperLinearWeight.FromTensor(model, qName, dModel, dModel),
                 QueryBias = model.GetTensor($"encoder.blocks.{i}.attn.query.bias"),
-                KeyWeight = WhisperLinearWeight.FromTensor(model, kName, dModel, dModel, model.GetTensor(kName)),
-                ValueWeight = WhisperLinearWeight.FromTensor(model, vName, dModel, dModel, model.GetTensor(vName)),
+                KeyWeight = WhisperLinearWeight.FromTensor(model, kName, dModel, dModel),
+                ValueWeight = WhisperLinearWeight.FromTensor(model, vName, dModel, dModel),
                 ValueBias = model.GetTensor($"encoder.blocks.{i}.attn.value.bias"),
-                OutWeight = WhisperLinearWeight.FromTensor(model, oName, dModel, dModel, model.GetTensor(oName)),
+                OutWeight = WhisperLinearWeight.FromTensor(model, oName, dModel, dModel),
                 OutBias = model.GetTensor($"encoder.blocks.{i}.attn.out.bias"),
                 MlpLnWeight = model.GetTensor($"encoder.blocks.{i}.mlp_ln.weight"),
                 MlpLnBias = model.GetTensor($"encoder.blocks.{i}.mlp_ln.bias"),
-                Mlp0Weight = WhisperLinearWeight.FromTensor(model, m0Name, dModel * 4, dModel, model.GetTensor(m0Name)),
+                Mlp0Weight = WhisperLinearWeight.FromTensor(model, m0Name, dModel * 4, dModel),
                 Mlp0Bias = model.GetTensor($"encoder.blocks.{i}.mlp.0.bias"),
-                Mlp2Weight = WhisperLinearWeight.FromTensor(model, m2Name, dModel, dModel * 4, model.GetTensor(m2Name)),
+                Mlp2Weight = WhisperLinearWeight.FromTensor(model, m2Name, dModel, dModel * 4),
                 Mlp2Bias = model.GetTensor($"encoder.blocks.{i}.mlp.2.bias"),
             };
         }

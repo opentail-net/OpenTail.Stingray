@@ -217,48 +217,13 @@ public static class EncodecDecoderKernels
             for (int ti = 0; ti < t; ti++)
                 xt[ti * channels + c] = x[c * t + ti];
 
-        var l0 = LstmLayer(xt, w.WeightIhL0, w.WeightHhL0, w.BiasIhL0, w.BiasHhL0, t, channels, channels);
-        var l1 = LstmLayer(l0, w.WeightIhL1, w.WeightHhL1, w.BiasIhL1, w.BiasHhL1, t, channels, channels);
+        var l0 = LstmKernels.Layer(xt, w.WeightIhL0, w.WeightHhL0, w.BiasIhL0, w.BiasHhL0, t, channels, channels);
+        var l1 = LstmKernels.Layer(l0, w.WeightIhL1, w.WeightHhL1, w.BiasIhL1, w.BiasHhL1, t, channels, channels);
 
         var output = new float[x.Length]; // back to [channels, t], with residual add
         for (int c = 0; c < channels; c++)
             for (int ti = 0; ti < t; ti++)
                 output[c * t + ti] = x[c * t + ti] + l1[ti * channels + c];
-        return output;
-    }
-
-    private static float[] LstmLayer(float[] input, float[] weightIh, float[] weightHh, float[] biasIh, float[] biasHh, int t, int inputSize, int hiddenSize)
-    {
-        var h = new float[hiddenSize];
-        var c = new float[hiddenSize];
-        var gates = new float[4 * hiddenSize];
-        var output = new float[t * hiddenSize];
-
-        for (int ti = 0; ti < t; ti++)
-        {
-            for (int g = 0; g < 4 * hiddenSize; g++)
-            {
-                float sum = biasIh[g] + biasHh[g];
-                int ihRow = g * inputSize;
-                for (int d = 0; d < inputSize; d++) sum += weightIh[ihRow + d] * input[ti * inputSize + d];
-                int hhRow = g * hiddenSize;
-                for (int d = 0; d < hiddenSize; d++) sum += weightHh[hhRow + d] * h[d];
-                gates[g] = sum;
-            }
-
-            // PyTorch LSTM gate order: input, forget, cell(g), output.
-            for (int j = 0; j < hiddenSize; j++)
-            {
-                float i_g = Sigmoid(gates[j]);
-                float f_g = Sigmoid(gates[hiddenSize + j]);
-                float g_g = MathF.Tanh(gates[2 * hiddenSize + j]);
-                float o_g = Sigmoid(gates[3 * hiddenSize + j]);
-                float cNew = f_g * c[j] + i_g * g_g;
-                c[j] = cNew;
-                h[j] = o_g * MathF.Tanh(cNew);
-            }
-            Array.Copy(h, 0, output, ti * hiddenSize, hiddenSize);
-        }
         return output;
     }
 
@@ -269,6 +234,4 @@ public static class EncodecDecoderKernels
             output[i] = x[i] > 0f ? x[i] : MathF.Exp(x[i]) - 1f;
         return output;
     }
-
-    private static float Sigmoid(float x) => 1f / (1f + MathF.Exp(-x));
 }

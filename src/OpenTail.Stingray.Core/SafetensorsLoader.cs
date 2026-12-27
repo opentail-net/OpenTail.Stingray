@@ -1,5 +1,6 @@
 using System.IO.MemoryMappedFiles;
 using System.Buffers.Binary;
+using Microsoft.Win32.SafeHandles;
 using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Core;
@@ -31,6 +32,7 @@ public sealed class SafetensorsLoader : IWeightLoader
     private const int MaxHeaderBytes = 100 * 1024 * 1024;
 
     private readonly List<(FileStream file, long dataOffset)> _shards;
+    private readonly SafeFileHandle[] _handles; // taken once: the stream's property empties its buffer, which two threads must not do together
     private readonly Dictionary<string, TensorInfo> _tensors;
 
     // Lazily created, one per shard, released only at Dispose. See TryGetMappedPointer.
@@ -47,6 +49,7 @@ public sealed class SafetensorsLoader : IWeightLoader
     private SafetensorsLoader(List<(FileStream, long)> shards, Dictionary<string, TensorInfo> tensors)
     {
         _shards  = shards;
+        _handles = [.. shards.Select(s => s.Item1.SafeFileHandle)];
         _tensors = tensors;
         _maps    = new MemoryMappedFile?[shards.Count];
         _views   = new MemoryMappedViewAccessor?[shards.Count];
@@ -318,29 +321,20 @@ public sealed class SafetensorsLoader : IWeightLoader
         return TryGetPacked(name, out var packed) ? packed.Format : info.Dtype;
     }
 
-    // Real, permanent, env-var-gated profiling (2026-09-12, docs/068 Stage A1) -- splits ReadF32
-    // into its 3 real phases instead of treating "cold weight read" as one opaque cost. Answers
-    // the real question the CPU-side overhead plan needs before choosing a fix: is the SDXL-Turbo
-    // cold-cache cost (measured ~14-16s on denoise step 1) dominated by disk I/O, dequant compute,
-    // or allocation -- each implies a different real fix, and guessing wrong wastes the rest of
-    // that plan on the wrong track.
-    private static bool s_profWeightRead = Environment.GetEnvironmentVariable("STINGRAY_PROFILE_WEIGHT_READ") == "1";
-    private static double s_profLookupMs, s_profDiskMs, s_profConvertMs;
-    private static long s_profReadCount, s_profBytesRead, s_profFloatsProduced;
+    // STINGRAY_PROFILE_WEIGHT_READ=1 splits reading weights into waiting for the file and converting the numbers (docs/068 Stage A1).
+    private static readonly bool s_profWeightRead = Environment.GetEnvironmentVariable("STINGRAY_PROFILE_WEIGHT_READ") == "1";
+    private static long s_profClockTicks, s_profDiskTicks, s_profConvertTicks, s_profReadCount, s_profBytesRead, s_profFloatsProduced;
 
-    /// <summary>Prints the accumulated real weight-read profile (metadata lookup / disk I/O /
-    /// dtype conversion, each timed separately) if <c>STINGRAY_PROFILE_WEIGHT_READ=1</c> is set;
-    /// a no-op otherwise. Static and cumulative across every <see cref="SafetensorsLoader"/>
-    /// instance in the process (matches this codebase's other <c>STINGRAY_PROFILE_*</c> counters).</summary>
+    /// <summary>Prints the accumulated weight-read profile if <c>STINGRAY_PROFILE_WEIGHT_READ=1</c> is set; a no-op otherwise. "disk" and "convert" are the time of all threads together, "total" is the
+    /// clock's. Cumulative over every <see cref="SafetensorsLoader"/> in the process (matches this codebase's other <c>STINGRAY_PROFILE_*</c> counters).</summary>
     public static void PrintWeightReadProfile(string label)
     {
         if (!s_profWeightRead) return;
-        double totalMs = s_profLookupMs + s_profDiskMs + s_profConvertMs;
-        double gb = s_profBytesRead / (1024.0 * 1024.0 * 1024.0);
+        double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency, totalMs = s_profClockTicks * ms, gb = s_profBytesRead / (1024.0 * 1024.0 * 1024.0);
         Console.Error.WriteLine(
             $"[WeightRead:{label}] reads={s_profReadCount} bytes={gb:F3}GB floats={s_profFloatsProduced:N0} " +
-            $"lookup={s_profLookupMs:F1}ms disk={s_profDiskMs:F1}ms convert={s_profConvertMs:F1}ms total={totalMs:F1}ms " +
-            $"({(totalMs > 0 ? gb / (totalMs / 1000.0) : 0):F2}GB/s disk-equiv, {(totalMs > 0 ? s_profFloatsProduced / (totalMs / 1000.0) / 1e6 : 0):F1}M floats/s)");
+            $"disk={s_profDiskTicks * ms:F1}ms convert={s_profConvertTicks * ms:F1}ms total={totalMs:F1}ms " +
+            $"({(totalMs > 0 ? gb / (totalMs / 1000.0) : 0):F2}GB/s, {(totalMs > 0 ? s_profFloatsProduced / (totalMs / 1000.0) / 1e6 : 0):F1}M floats/s)");
     }
 
     /// <summary>Read a tensor as float32. Handles F32, F16, BF16, F8_E4M3, F8_E5M2, and weights packed by ComfyUI's tools.</summary>
@@ -350,69 +344,49 @@ public sealed class SafetensorsLoader : IWeightLoader
 
     private float[] ReadStored(string name)
     {
-        var swLookup = s_profWeightRead ? System.Diagnostics.Stopwatch.StartNew() : null;
         if (!_tensors.TryGetValue(name, out var info))
             throw new KeyNotFoundException($"Safetensors tensor not found: '{name}'");
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var file = _handles[info.ShardIndex];
+        long offset = _shards[info.ShardIndex].dataOffset + info.Start;
+        var result = GC.AllocateUninitializedArray<float>(checked((int)info.ElementCount));
 
-        long byteLen = info.End - info.Start;
-        var raw = new byte[checked((int)byteLen)];
-        var (file, dataOffset) = _shards[info.ShardIndex];
-        if (swLookup is not null) { s_profLookupMs += swLookup.Elapsed.TotalMilliseconds; swLookup.Restart(); }
-
-        lock (file)
-        {
-            file.Seek(dataOffset + info.Start, SeekOrigin.Begin);
-            file.ReadExactly(raw);
-        }
-        if (swLookup is not null) { s_profDiskMs += swLookup.Elapsed.TotalMilliseconds; swLookup.Restart(); }
-
-        int count  = checked((int)info.ElementCount);
-        var result = new float[count];
-
+        // E4M3FN and E5M2 have non-finite encodings (0x7F is NaN in the first, exponent 31 is Inf or NaN in the second), which the tables behind these two converters know.
         switch (info.Dtype)
         {
-            case "F32":
-                MemoryMarshal.Cast<byte, float>(raw).CopyTo(result);
-                break;
-            case "F16":
-                // Real fix (2026-09-12, docs/068 Stage A1): this scalar per-element loop was
-                // confirmed (not assumed) to be the dominant cost in SDXL-Turbo's cold-weight-read
-                // path -- STINGRAY_PROFILE_WEIGHT_READ=1 measured 11.4s of a 13.4s total weight-read
-                // cost as F16->F32 "convert" (dequant), 6.4x more than the 1.8s disk read itself,
-                // for a real checkpoint's worth of weights (6.4GB, ~3.4B floats @ 256.5M floats/s
-                // scalar). TensorPrimitives.ConvertToSingle is real, vectorized (SIMD-widening)
-                // .NET, the direct mirror of TensorPrimitives.ConvertToHalf already used elsewhere
-                // in this codebase for the opposite direction -- same real win pattern, not a new
-                // technique.
-                var f16 = MemoryMarshal.Cast<byte, Half>(raw);
-                TensorPrimitives.ConvertToSingle(f16, result);
-                break;
-            case "BF16":
-                FastVectorTypeConverter.ConvertBf16ToF32(raw.AsSpan(0, checked(count * 2)), result);
-                break;
-            // The per-byte helpers these replaced were not merely slower, they were wrong: neither
-            // decoded the formats' non-finite encodings. E4M3FN reserves S.1111.111 for NaN and tops
-            // out at 448, so the old code returned +480 — a value the format cannot represent — for
-            // 0x7F; E5M2 exponent 31 is Inf/NaN, and the old code returned finite values near 2^16.
-            case "F8_E4M3":
-                FastVectorTypeConverter.ConvertFp8E4M3ToF32(raw.AsSpan(0, count), result);
-                break;
-            case "F8_E5M2":
-                FastVectorTypeConverter.ConvertFp8E5M2ToF32(raw.AsSpan(0, count), result);
-                break;
-            default:
-                throw new NotSupportedException($"Safetensors dtype '{info.Dtype}' not supported.");
+            case "F32": FileParts.Fill(file, offset, result); break;
+            case "F16": Convert(2, (stored, to) => TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<byte, Half>(stored), to)); break;
+            case "BF16": Convert(2, FastVectorTypeConverter.ConvertBf16ToF32); break;
+            case "F8_E4M3": Convert(1, FastVectorTypeConverter.ConvertFp8E4M3ToF32); break;
+            case "F8_E5M2": Convert(1, FastVectorTypeConverter.ConvertFp8E5M2ToF32); break;
+            default: throw new NotSupportedException($"Safetensors dtype '{info.Dtype}' not supported.");
         }
 
-        if (swLookup is not null)
+        if (s_profWeightRead)
         {
-            s_profConvertMs += swLookup.Elapsed.TotalMilliseconds;
+            long clock = System.Diagnostics.Stopwatch.GetTimestamp() - started;
+            Interlocked.Add(ref s_profClockTicks, clock);
+            if (info.Dtype == "F32") Interlocked.Add(ref s_profDiskTicks, clock);
             Interlocked.Increment(ref s_profReadCount);
-            Interlocked.Add(ref s_profBytesRead, byteLen);
-            Interlocked.Add(ref s_profFloatsProduced, count);
+            Interlocked.Add(ref s_profBytesRead, info.End - info.Start);
+            Interlocked.Add(ref s_profFloatsProduced, result.Length);
         }
         return result;
+
+        void Convert(int size, ToFloats convert)
+        {
+            long mark = 0;
+            FileParts.Read(file, offset, result.Length, size, (stored, first, count) =>
+            {
+                long at = s_profWeightRead ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                convert(stored, result.AsSpan(first, count));
+                if (s_profWeightRead) Interlocked.Add(ref mark, System.Diagnostics.Stopwatch.GetTimestamp() - at);
+            });
+            Interlocked.Add(ref s_profConvertTicks, mark);
+        }
     }
+
+    private delegate void ToFloats(ReadOnlySpan<byte> stored, Span<float> to);
 
     /// <summary>
     /// Read a tensor's raw (unconverted) bytes plus its safetensors dtype string
@@ -426,15 +400,8 @@ public sealed class SafetensorsLoader : IWeightLoader
             throw new KeyNotFoundException($"Safetensors tensor not found: '{name}'");
 
         long byteLen = info.End - info.Start;
-        var raw = new byte[checked((int)byteLen)];
-        var (file, dataOffset) = _shards[info.ShardIndex];
-
-        lock (file)
-        {
-            file.Seek(dataOffset + info.Start, SeekOrigin.Begin);
-            file.ReadExactly(raw);
-        }
-
+        var raw = GC.AllocateUninitializedArray<byte>(checked((int)byteLen));
+        FileParts.Fill(_handles[info.ShardIndex], _shards[info.ShardIndex].dataOffset + info.Start, raw);
         dtype = info.Dtype;
         return raw;
     }
@@ -451,8 +418,7 @@ public sealed class SafetensorsLoader : IWeightLoader
 
     private static ((FileStream file, long dataOffset), Dictionary<string, TensorInfo>) ParseFile(string path, int shardIdx)
     {
-        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                                  bufferSize: 65536, useAsync: false);
+        var file = FileParts.Open(path);
         try
         {
             if (file.Length < sizeof(ulong))
