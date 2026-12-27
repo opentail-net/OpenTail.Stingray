@@ -62,6 +62,34 @@ public sealed class DiaLogicTests
     }
 
     [Fact]
+    public void APause_IsDrawnMoreFreelyThanSpeech()
+    {
+        const float speech = DiaPipeline.DefaultTemperature;
+        Assert.Equal(speech, DiaPause.TemperatureAfter(0, speech));
+        Assert.Equal(speech, DiaPause.TemperatureAfter(DiaPause.Shortest - 1, speech));
+        Assert.Equal(DiaPause.Temperature, DiaPause.TemperatureAfter(DiaPause.Shortest, speech));
+        Assert.Equal(2f, DiaPause.TemperatureAfter(100, 2f)); // a caller's own is never lowered
+        static int[] Frame(int first) => [first, 1, 1, 1, 1, 1, 1, 1, 1];
+        const int silent = 568, murmur = 698, vowel = 9;
+        Assert.Equal(0, DiaPause.AtTheEnd([]));
+        Assert.Equal(2, DiaPause.AtTheEnd([Frame(silent), Frame(vowel), Frame(murmur), Frame(silent)]));
+        Assert.Equal(0, DiaPause.AtTheEnd([Frame(silent), Frame(vowel)]));
+        Assert.InRange(DiaPause.AtTheEnd(DiaVoice.Standard.Codes), DiaPause.Shortest, DiaPause.Lost / 2); // the built-in conversation ends with a short pause
+    }
+
+    /// <summary>Logits where the end has the given place among 1024 codes, with guidance (0 is first) and without.</summary>
+    [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(0, 4, true)]   // the reference goes on here, and babbles
+    [InlineData(0, 5, false)]  // still in the last word
+    [InlineData(1, 0, false)]
+    public void TheEnd_ComesWhenGuidanceAsksForIt_AndItIsLikely(int guidedPlace, int place, bool over)
+    {
+        static float[] With(int above) => [.. Enumerable.Range(0, Vocab).Select(v => v == DiaArchitecture.EosToken ? 5f : v < above ? 6f : 1f)];
+        Assert.Equal(over, DiaSampler.IsOver(With(guidedPlace), With(place)));
+    }
+
+    [Fact]
     public void MostFrames_GrowWithTheText()
     {
         Assert.InRange(DiaPipeline.MostFrames("[S1] Hello, how are you today? [S2]"), 500, 700);   // 86 frames a second

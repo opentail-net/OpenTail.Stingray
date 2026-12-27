@@ -16,7 +16,11 @@ internal sealed record DiaVoice(string Text, int[][] Codes)
         return Read(file);
     });
 
-    /// <summary>The two speakers of a request that brings none, made by the model itself.</summary>
+    /// <summary>
+    /// The two speakers of a request that brings none: 7 s, made with Kokoro-82M (Apache-2.0; its voices af_heart and am_michael) and turned into codes with the encoder of Dia's codec. The model
+    /// takes over the quality of what it goes on from: after a conversation of its own, as before 2026-12-27, everything it said was rougher. One line is an excited one on purpose. Without it
+    /// calm speech was as good as now, and excited speech came out shrill.
+    /// </summary>
     public static DiaVoice Standard => s_standard.Value;
 
     /// <summary>The length of the text in bytes, the text, then nine 16-bit codes for every frame, all little-endian.</summary>

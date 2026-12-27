@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Audio.Parler;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Dia;
 
@@ -12,9 +13,9 @@ namespace OpenTail.Stingray.Audio.Dia;
 /// docs/reference/tts-uncovered-candidates.md (Dia section).
 /// </para>
 /// <para>
-/// The generation loop follows <c>nari-labs/dia</c> <c>Dia.generate</c> with this checkpoint's own <c>generation_config.json</c>: guidance 3.0, temperature 1.8,
-/// top-p 0.90, top-k 50 (the function's defaults, 1.2, 0.95 and 45, are for the first Dia and make this one drone), and at most <see cref="MaxTokens"/> frames (3072, the reference's limit). Each frame is one step of
-/// the autoregressive decoder. A frame is about 1/86 s of audio.
+/// The generation loop follows <c>nari-labs/dia</c> <c>Dia.generate</c> with this checkpoint's own <c>generation_config.json</c>: guidance 3.0, top-p 0.90, top-k 50, and at most
+/// <see cref="MaxTokens"/> frames (3072, the reference's limit). Each frame is one step of the autoregressive decoder. A frame is about 1/86 s of audio. Its temperature, 1.8, is kept for pauses
+/// only (<see cref="DiaPause"/>); speech is drawn at <see cref="DefaultTemperature"/>.
 /// </para>
 /// <para>
 /// Every request goes on from <see cref="DiaVoice.Standard"/>, so the two speakers are always the same people and a short line comes out as speech. Not in the port yet: copying a voice from a
@@ -26,7 +27,8 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
 {
     public const int SampleRate = 44100;
     public const float DefaultCfgScale = 3.0f;
-    public const float DefaultTemperature = 1.8f;
+    /// <summary>For speech. With the checkpoint's 1.8 the voice wobbles: its pitch strays by 15.6 cents from one hundredth of a second to the next, now by 10.8 (2026-12-27).</summary>
+    public const float DefaultTemperature = 1.3f;
     public const float DefaultTopP = 0.90f;
     public const int DefaultTopK = 50;
     public const int DefaultMaxTokens = 3072;
@@ -51,6 +53,9 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
 
     /// <summary>Guidance scale for the classifier-free guidance (the reference default is 3.0).</summary>
     public float CfgScale { get; set; } = DefaultCfgScale;
+
+    /// <summary>How freely each sound is drawn (<see cref="DefaultTemperature"/>).</summary>
+    public float Temperature { get; set; } = DefaultTemperature;
 
     /// <summary>
     /// Loads a Dia checkpoint folder (<c>model-0000x-of-00002.safetensors</c> with its index) and the DAC decoder.
@@ -122,7 +127,7 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
             (int[][] Codes, bool Ended)? speech = null;
             for (int draw = 0; draw < Draws && speech is not { Ended: true }; draw++)
                 speech = Synthesize(ids, rng, Voice?.Codes ?? [], Math.Min(MaxTokens, MostFrames(piece)));
-            if (speech is { } said) yield return Decode(said.Codes);
+            if (speech is { } said) yield return SpeechLevel.Trim(Decode(said.Codes), SampleRate);
         }
     }
 
@@ -191,6 +196,7 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
         int finished = -1;
         bool eosDetected = false, ended = false;
         bool bosOver = false;
+        int quiet = DiaPause.AtTheEnd(voice);
 
         while (decStep < maxTokens)
         {
@@ -199,7 +205,9 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
             int current = decStep + 1;
             int[] tokens = gen[decStep];
             float[] logits = _network.DecodeStep(tokens, decStep, state);
-            int[] pred = DiaSampler.SampleFrame(logits, rng, CfgScale, DefaultTemperature, DefaultTopP, DefaultTopK);
+            int[] pred = DiaSampler.SampleFrame(logits, rng, CfgScale, DiaPause.TemperatureAfter(quiet, Temperature), DefaultTopP, DefaultTopK);
+            quiet = DiaPause.Count(quiet, pred[0]);
+            if (quiet > DiaPause.Lost && countdown < 0) break;
 
             // Trigger the end: EOS in channel 0, or the length limit.
             bool trigger = false;

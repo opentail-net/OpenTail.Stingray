@@ -4,7 +4,7 @@ namespace OpenTail.Stingray.Audio.Dia;
 /// Classifier-free guidance and token sampling for one Dia audio frame. Follows the reference's <c>_decoder_step</c> and
 /// <c>_sample_next_token</c> in <c>nari-labs/dia</c> <c>dia/model.py</c>, in the same order: CFG, a top-k filter that picks
 /// which conditional logits survive, the EOS and PAD masks, then temperature, the channel-0 EOS rule, top-k again, top-p,
-/// and a draw. The random draw uses the caller's <see cref="Random"/>, so a seed fixes the output, though not to torch's bits.
+/// and a draw. One thing is added: when the text is over (<see cref="IsOver"/>). The random draw uses the caller's <see cref="Random"/>, so a seed fixes the output, though not to torch's bits.
 /// </summary>
 public static class DiaSampler
 {
@@ -35,6 +35,12 @@ public static class DiaSampler
             for (int v = 0; v < Vocab; v++)
                 cfg[v] = k[v] + cfgScale * (k[v] - u[v]);
 
+            if (c == 0 && IsOver(cfg, k))
+            {
+                pred[c] = Eos;
+                continue;
+            }
+
             // The top-k is chosen on the guided logits, and the conditional logits are kept for those indices.
             bool[] keep = TopKMask(cfg, topK);
             for (int v = 0; v < Vocab; v++)
@@ -49,6 +55,21 @@ public static class DiaSampler
             pred[c] = SampleRow(row, rng, temperature, topP, topK);
         }
         return pred;
+    }
+
+    /// <summary>
+    /// Whether the text has been said. The reference ends only when the end is the likeliest without guidance. The model often misses that moment, and babbles or drones on for seconds. With
+    /// guidance, which asks for what the text calls for, the end comes first from about 0.1 s after the last word on, and never before in the clips that were traced (2026-12-27). It must also be
+    /// among the likely ones without guidance, or the end of the last word could be lost.
+    /// </summary>
+    internal static bool IsOver(ReadOnlySpan<float> guided, ReadOnlySpan<float> conditional)
+    {
+        const int likely = 5;
+        if (guided[..Eos].ContainsAnyExceptInRange(float.NegativeInfinity, guided[Eos])) return false;
+        int before = 0;
+        foreach (float logit in conditional[..Eos])
+            if (logit > conditional[Eos]) before++;
+        return before < likely;
     }
 
     /// <summary>One channel's draw after the masks above. Works on a copy of <paramref name="logits"/> in place.</summary>

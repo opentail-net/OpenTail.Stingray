@@ -6,7 +6,7 @@ using Xunit;
 namespace OpenTail.Stingray.Tests.Audio.Dia;
 
 /// <summary>
-/// How <c>Dia/voice.bin</c> was made: draws the same short conversation with several seeds and writes each as sound and as a <see cref="DiaVoice"/>, to choose from by ear and by transcription.
+/// Conversations for Dia to go on from, made by the model itself, as <c>Dia/voice.bin</c> was until 2026-12-27 (<see cref="DiaVoice.Standard"/>): draws the same short conversation with several seeds and writes each as sound and as a <see cref="DiaVoice"/>, to choose from by ear and by transcription.
 /// Runs only with <c>DIA_VOICES_OUT</c> set to a folder; <c>DIA_VOICES_SEEDS</c> is how many (8) and <c>DIA_VOICES_TEXT</c> is what they say.
 /// </summary>
 public sealed class DiaVoiceMakerDebugTest
