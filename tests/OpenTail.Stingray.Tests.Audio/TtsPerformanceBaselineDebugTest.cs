@@ -160,14 +160,14 @@ public sealed class TtsPerformanceBaselineDebugTest : HeavyTestBase
         using var pipeline = new FishSpeechFullPipeline(modelPath!, tokDir!, modelPath!);
 
         // Warmup (not timed): JIT and tensor allocations
-        await foreach (var _ in pipeline.GenerateStreamAsync(Prompt, chunkFrames: 1, seed: 42)) { }
+        await foreach (var _ in pipeline.GenerateStreamAsync(Prompt, seed: 42)) { }
 
         var sw = Stopwatch.StartNew();
         double ttfaSec = 0;
         var chunks = new List<float[]>();
         int totalSamples = 0;
 
-        await foreach (var chunk in pipeline.GenerateStreamAsync(Prompt, chunkFrames: 1, seed: 42))
+        await foreach (var chunk in pipeline.GenerateStreamAsync(Prompt, seed: 42))
         {
             if (chunks.Count == 0)
             {

@@ -290,29 +290,8 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
         if (unDelayed[0].Length == 0) return [];
         var pcm = DacDecoder.Decode(_dacWeights, unDelayed);
 
-        // Peak normalize to 0.85 full scale
-        float peak = 0f;
-        for (int i = 0; i < pcm.Length; i++)
-        {
-            float a = MathF.Abs(pcm[i]);
-            if (a > peak) peak = a;
-        }
-        if (peak > 1e-4f && peak < 0.8f)
-        {
-            float gain = 0.85f / peak;
-            for (int i = 0; i < pcm.Length; i++) pcm[i] *= gain;
-        }
-
-        // Gentle 50ms trailing cosine fade-out so ending decay is smooth and natural
-        int fadeLen = Math.Min(2205, pcm.Length);
-        for (int i = 0; i < fadeLen; i++)
-        {
-            int idx = pcm.Length - fadeLen + i;
-            float fade = 0.5f * (1f + MathF.Cos(MathF.PI * i / fadeLen));
-            pcm[idx] *= fade;
-        }
-
-        return pcm;
+        SpeechLevel.RaiseQuiet(pcm);
+        return SpeechLevel.End(pcm, DefaultSampleRate);
     }
 
     /// <summary>
@@ -507,17 +486,7 @@ public sealed class ParlerFullPipeline : ITextToSpeechPipeline
             if (pcmRaw.Length >= pcmStart)
             {
                 int actualCount = Math.Min(pcmCount, pcmRaw.Length - pcmStart);
-                var pcmTail = new float[actualCount];
-                Array.Copy(pcmRaw, pcmStart, pcmTail, 0, actualCount);
-
-                int fadeLen = Math.Min(2205, pcmTail.Length);
-                for (int i = 0; i < fadeLen; i++)
-                {
-                    int idx = pcmTail.Length - fadeLen + i;
-                    float fade = 0.5f * (1f + MathF.Cos(MathF.PI * i / fadeLen));
-                    pcmTail[idx] *= fade;
-                }
-                yield return pcmTail;
+                yield return SpeechLevel.End(pcmRaw.AsSpan(pcmStart, actualCount), DefaultSampleRate);
             }
         }
     }

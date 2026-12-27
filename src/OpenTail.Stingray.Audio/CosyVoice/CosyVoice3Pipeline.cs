@@ -258,18 +258,7 @@ public sealed class CosyVoice3Pipeline : ITextToSpeechPipeline
             ? CosyVoiceSineGenFrameHoldExperiment.Generate(_hiftWeights, melChannelFirst, targetFrames, rng, pitchScale: pitchScale)
             : CosyVoiceHiftVocoder.Generate(_hiftWeights, melChannelFirst, targetFrames, rng, pitchScale: pitchScale);
 
-        // Peak normalize to 0.85 full scale
-        float peak = 0f;
-        for (int i = 0; i < wav.Length; i++)
-        {
-            float a = MathF.Abs(wav[i]);
-            if (a > peak) peak = a;
-        }
-        if (peak > 1e-4f && peak < 0.8f)
-        {
-            float gain = 0.85f / peak;
-            for (int i = 0; i < wav.Length; i++) wav[i] *= gain;
-        }
+        SpeechLevel.RaiseQuiet(wav);
 
         return wav;
     }
