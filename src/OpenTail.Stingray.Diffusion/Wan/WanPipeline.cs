@@ -20,6 +20,9 @@ public sealed class WanPipeline : IDiffusionPipeline
     private readonly WanVaeDecoder3D _vae;
     private bool _disposed;
 
+    /// <summary>Rows of text the transformer reads, the empty ones as zeros. They count: with 226, as here until 2026-12-26, one step of the 5B is 2.9% off instead of 0.15%.</summary>
+    public const int TextRows = 512;
+
     public string Architecture => "WanVideo";
 
     public WanPipeline(
@@ -90,7 +93,7 @@ public sealed class WanPipeline : IDiffusionPipeline
         // the same convention (falls back to an all-zero context, the prior behavior, if the
         // caller doesn't supply a real negative-prompt encoding -- `negativePrompt` itself was
         // previously accepted but silently discarded entirely).
-        int seqLen = 512;
+        int seqLen = TextRows;
         var condContext = textContext ?? new float[seqLen * WanModel.TextDim];
         var uncondContext = negativeTextContext ?? new float[seqLen * WanModel.TextDim];
 
@@ -132,22 +135,17 @@ public sealed class WanPipeline : IDiffusionPipeline
             var gpuWeights = _transformer.GetOrCreateGpuWeights();
             var (ropeCos, ropeSin) = WanRoPE.Compute3DRoPECompact(numFrames, patchH, patchW, headDim: _transformer.HeadDim);
 
-            // Size the cross-KV cache from the REAL text context length, not the local `seqLen`
-            // default (only used for the all-zero fallback context) -- the real UMT5 encoder used
-            // by the CLI (ImageCommand.RunWan) tokenizes at maxLen=226, not 512; sizing the GPU
-            // workspace from the wrong constant would either waste VRAM (harmless here, since
-            // 226 < 512) or, for a longer real context, silently overflow the preallocated
-            // cross-KV buffers -- always derive it from the actual array.
+            // As long as the text that was given: a longer one than the workspace was made for would run over its end.
             var swPrecompute = System.Diagnostics.Stopwatch.StartNew();
             int condTxtTokens = condContext.Length / WanModel.TextDim;
-            using var condGpuWs = new WanGpuWorkspace(_transformer.Backend!, numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers, condTxtTokens, ropeCos, ropeSin, headDim: _transformer.HeadDim);
+            using var condGpuWs = new WanGpuWorkspace(_transformer.Backend!, numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers, condTxtTokens, ropeCos, ropeSin, headDim: _transformer.HeadDim, patchValues: _transformer.PatchValues);
             _transformer.PrecomputeCrossKvCacheGpu(condContext, condGpuWs, gpuWeights, imageOps);
 
             WanGpuWorkspace? uncondGpuWs = null;
             if (guidance > 1.0f)
             {
                 int uncondTxtTokens = uncondContext.Length / WanModel.TextDim;
-                uncondGpuWs = new WanGpuWorkspace(_transformer.Backend!, numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers, uncondTxtTokens, ropeCos, ropeSin, headDim: _transformer.HeadDim);
+                uncondGpuWs = new WanGpuWorkspace(_transformer.Backend!, numTokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers, uncondTxtTokens, ropeCos, ropeSin, headDim: _transformer.HeadDim, patchValues: _transformer.PatchValues);
                 _transformer.PrecomputeCrossKvCacheGpu(uncondContext, uncondGpuWs, gpuWeights, imageOps);
             }
             swPrecompute.Stop();

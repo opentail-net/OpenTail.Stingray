@@ -38,7 +38,7 @@ public sealed class WanGpuWorkspace : IDisposable
     public (CoreTensor K, CoreTensor V)[] CrossKvCache { get; }
 
     public WanGpuWorkspace(IComputeBackend backend, int numTokens, int dim, int ffnDim, int numLayers, int numTxtTokens,
-        ReadOnlySpan<float> ropeCos = default, ReadOnlySpan<float> ropeSin = default, int headDim = 128)
+        ReadOnlySpan<float> ropeCos = default, ReadOnlySpan<float> ropeSin = default, int headDim = 128, int patchValues = WanModel.InChannels)
     {
         _backend = backend;
 
@@ -55,8 +55,8 @@ public sealed class WanGpuWorkspace : IDisposable
         Normed2 = backend.Allocate(TensorShape.D2(numTokens, dim));
         Ffn1 = backend.Allocate(TensorShape.D2(numTokens, ffnDim));
         FfnOut = backend.Allocate(TensorShape.D2(numTokens, dim));
-        OutPacked = backend.Allocate(TensorShape.D2(numTokens, WanModel.InChannels));
-        InPacked = backend.AllocatePinned(TensorShape.D2(numTokens, WanModel.InChannels));
+        OutPacked = backend.Allocate(TensorShape.D2(numTokens, patchValues));
+        InPacked = backend.AllocatePinned(TensorShape.D2(numTokens, patchValues));
         Mod = backend.AllocatePinned(TensorShape.D1(dim * 6));
         HeadMod = backend.AllocatePinned(TensorShape.D1(dim * 2));
         LayerMods = new CoreTensor[numLayers];

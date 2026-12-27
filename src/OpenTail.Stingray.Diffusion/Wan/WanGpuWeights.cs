@@ -204,7 +204,9 @@ public sealed class WanGpuWeights : IDisposable
     {
         _backend = backend;
 
-        PatchEmbedding = UploadWeight(backend, weights.ReadF32($"{prefix}patch_embedding.weight"), TensorShape.D2(dim, WanModel.InChannels));
+        var patches = weights.ReadF32($"{prefix}patch_embedding.weight");
+        int patchValues = patches.Length / dim;
+        PatchEmbedding = UploadWeight(backend, patches, TensorShape.D2(dim, patchValues));
         string patchBiasKey = $"{prefix}patch_embedding.bias";
         if (weights.Contains(patchBiasKey))
             PatchEmbeddingBias = backend.Upload(weights.ReadF32(patchBiasKey), TensorShape.D1(dim), exact: true);
@@ -223,10 +225,10 @@ public sealed class WanGpuWeights : IDisposable
 
         HostHeadModulation = weights.ReadF32($"{prefix}head.modulation");
         HeadModulation = backend.Upload(HostHeadModulation, TensorShape.D1(dim * 2), exact: true);
-        HeadWeight = UploadWeight(backend, weights.ReadF32($"{prefix}head.head.weight"), TensorShape.D2(WanModel.InChannels, dim));
+        HeadWeight = UploadWeight(backend, weights.ReadF32($"{prefix}head.head.weight"), TensorShape.D2(patchValues, dim));
         string headBKey = $"{prefix}head.head.bias";
         if (weights.Contains(headBKey))
-            HeadBias = backend.Upload(weights.ReadF32(headBKey), TensorShape.D1(WanModel.InChannels), exact: true);
+            HeadBias = backend.Upload(weights.ReadF32(headBKey), TensorShape.D1(patchValues), exact: true);
     }
 
     public void Dispose()

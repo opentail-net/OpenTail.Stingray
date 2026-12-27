@@ -35,10 +35,15 @@ public sealed class WanModel : IDisposable
     private readonly int _ffnDim;
     private bool _disposed;
 
-    public const int InChannels = 64;   // 16 * 2 * 2
-    public const int OutChannels = 16;
+    /// <summary>The compressed picture's channels in Wan 2.1 and the 14B pairs of 2.2, and what a 2x2 patch of them holds. The 5B has 48: see <see cref="Channels"/>.</summary>
+    public const int OutChannels = 16, InChannels = OutChannels * 4;
+    private const int HeadSize = 128;   // in every Wan
     public const int TextDim = 4096;    // UMT5 / T5-XXL text dimension
 
+    /// <summary>Channels of the compressed picture, as this file has them.</summary>
+    public int Channels { get; }
+    /// <summary>What one token takes in and gives out: a 2x2 patch of all channels.</summary>
+    public int PatchValues => Channels * 4;
     public int NumLayers => _numLayers;
     public int Dim => _dim;
     public int NumHeads => _numHeads;
@@ -66,14 +71,14 @@ public sealed class WanModel : IDisposable
         _quantizedCache = new QuantizedWeightCache(weights, budgetBytes: 0);
         _prefix = prefix;
         _backend = backend;
-        (_numLayers, _dim, _numHeads) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
+        (_numLayers, _dim, _numHeads, Channels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
         _headDim = _dim / _numHeads;
-        _ffnDim = _dim == 1536 ? 8960 : (_dim == 5120 ? 13824 : _dim * 4);
+        _ffnDim = TryGetWeightDirect(Resolve("blocks.0.ffn.0.bias"))?.Length ?? (_dim == 1536 ? 8960 : (_dim == 5120 ? 13824 : _dim * 4));
         if (backend is not null)
             _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
     }
 
-    private static (int numLayers, int dim, int numHeads) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
+    private static (int numLayers, int dim, int numHeads, int channels) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
     {
         int detectedLayers = defLayers;
         for (int i = 60; i >= 0; i--)
@@ -86,17 +91,19 @@ public sealed class WanModel : IDisposable
             }
         }
 
-        int detectedDim = defDim;
+        int detectedDim = defDim, channels = OutChannels;
         string patchKey = $"{prefix}patch_embedding.weight";
         if (!weights.Contains(patchKey)) patchKey = "model.diffusion_model." + patchKey;
         if (weights.Contains(patchKey))
         {
-            var w = weights.ReadF32(patchKey);
-            detectedDim = w.Length / InChannels;
+            int length = weights.ReadF32(patchKey).Length;
+            string biasKey = patchKey.Replace(".weight", ".bias", StringComparison.Ordinal);
+            detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length : length / InChannels;
+            channels = length / detectedDim / 4;
         }
 
-        int detectedHeads = detectedDim == 1536 ? 12 : (detectedDim == 5120 ? 40 : defHeads);
-        return (detectedLayers, detectedDim, detectedHeads);
+        int detectedHeads = detectedDim is 1536 or 3072 or 5120 ? detectedDim / HeadSize : defHeads;
+        return (detectedLayers, detectedDim, detectedHeads, channels);
     }
 
     // 2026-09-21: Resolve() used to re-do the full prefix-candidate probing (string concat +
@@ -282,7 +289,7 @@ public sealed class WanModel : IDisposable
         var sw = (profile || OnProfileLog != null) ? System.Diagnostics.Stopwatch.StartNew() : null;
 
         // 1. Pack latents [16, numFrames, latH, latW] -> [numTokens, 64] and write pinned
-        var packed = PackLatents(latent, numFrames, latH, latW);
+        var packed = PackLatents(latent, numFrames, latH, latW, Channels);
         imageOps.WritePinned(gpuWs.InPacked, packed);
         long tPack = sw?.ElapsedMilliseconds ?? 0;
 
@@ -297,7 +304,7 @@ public sealed class WanModel : IDisposable
 
         if (debugCrossRefGpu || OnStageGpu != null || OnBlockOutputGpu != null)
         {
-            imageOps.Sgemm(gpuWs.X, gpuWs.InPacked, gpuWeights.PatchEmbedding, numTokens, InChannels, _dim);
+            imageOps.Sgemm(gpuWs.X, gpuWs.InPacked, gpuWeights.PatchEmbedding, numTokens, PatchValues, _dim);
             if (gpuWeights.PatchEmbeddingBias is not null)
                 imageOps.AddRowBroadcastInPlace(gpuWs.X, gpuWeights.PatchEmbeddingBias, numTokens, _dim);
 
@@ -343,9 +350,9 @@ public sealed class WanModel : IDisposable
             }
 
             visionOps.AdaLNModulate(gpuWs.Normed1, gpuWs.X, gpuWs.HeadMod, numTokens, _dim, shiftOffset: 0, scaleOffset: _dim, isRmsNorm: false, eps: 1e-6f);
-            imageOps.Sgemm(gpuWs.OutPacked, gpuWs.Normed1, gpuWeights.HeadWeight, numTokens, _dim, InChannels);
+            imageOps.Sgemm(gpuWs.OutPacked, gpuWs.Normed1, gpuWeights.HeadWeight, numTokens, _dim, PatchValues);
             if (gpuWeights.HeadBias is not null)
-                imageOps.AddRowBroadcastInPlace(gpuWs.OutPacked, gpuWeights.HeadBias, numTokens, InChannels);
+                imageOps.AddRowBroadcastInPlace(gpuWs.OutPacked, gpuWeights.HeadBias, numTokens, PatchValues);
         }
         else
         {
@@ -356,12 +363,12 @@ public sealed class WanModel : IDisposable
         }
         long tBlocks = sw?.ElapsedMilliseconds ?? 0;
 
-        var outPacked = new float[numTokens * InChannels];
+        var outPacked = new float[numTokens * PatchValues];
         imageOps.Download(gpuWs.OutPacked, outPacked);
         long tHead = sw?.ElapsedMilliseconds ?? 0;
 
         // 6. Unpack patches [numTokens, 64] -> [16, numFrames, latH, latW]
-        var res = UnpackLatents(outPacked, numFrames, latH, latW);
+        var res = UnpackLatents(outPacked, numFrames, latH, latW, Channels);
         long tTotal = sw?.ElapsedMilliseconds ?? 0;
 
         if (profile || OnProfileLog != null)
@@ -435,7 +442,7 @@ public sealed class WanModel : IDisposable
         var visionOps = (IVisionOpsBackend)imageOps;
 
         // 1. Patch input projection
-        imageOps.Sgemm(gpuWs.X, inPacked, gpuWeights.PatchEmbedding, numTokens, InChannels, _dim);
+        imageOps.Sgemm(gpuWs.X, inPacked, gpuWeights.PatchEmbedding, numTokens, PatchValues, _dim);
         if (gpuWeights.PatchEmbeddingBias is not null)
             imageOps.AddRowBroadcastInPlace(gpuWs.X, gpuWeights.PatchEmbeddingBias, numTokens, _dim);
 
@@ -448,9 +455,9 @@ public sealed class WanModel : IDisposable
 
         // 3. Final Head Layer
         visionOps.AdaLNModulate(gpuWs.Normed1, gpuWs.X, headMod, numTokens, _dim, shiftOffset: 0, scaleOffset: _dim, isRmsNorm: false, eps: 1e-6f);
-        imageOps.Sgemm(gpuWs.OutPacked, gpuWs.Normed1, gpuWeights.HeadWeight, numTokens, _dim, InChannels);
+        imageOps.Sgemm(gpuWs.OutPacked, gpuWs.Normed1, gpuWeights.HeadWeight, numTokens, _dim, PatchValues);
         if (gpuWeights.HeadBias is not null)
-            imageOps.AddRowBroadcastInPlace(gpuWs.OutPacked, gpuWeights.HeadBias, numTokens, InChannels);
+            imageOps.AddRowBroadcastInPlace(gpuWs.OutPacked, gpuWeights.HeadBias, numTokens, PatchValues);
     }
 
     /// <summary>
@@ -474,7 +481,7 @@ public sealed class WanModel : IDisposable
         int numTokens = numFrames * patchH * patchW;
 
         // 1. Pack latents [16, numFrames, latH, latW] -> [numTokens, 64] and write pinned
-        var packed = PackLatents(latent, numFrames, latH, latW);
+        var packed = PackLatents(latent, numFrames, latH, latW, Channels);
         imageOps.WritePinned(condGpuWs.InPacked, packed);
 
         // 2. Prepare timestep modulations once for both passes
@@ -486,9 +493,9 @@ public sealed class WanModel : IDisposable
             ForwardGpuCore(condGpuWs.InPacked, condGpuWs, gpuWeights, imageOps);
             imageOps.EndBatch();
 
-            var outPacked = new float[numTokens * InChannels];
+            var outPacked = new float[numTokens * PatchValues];
             imageOps.Download(condGpuWs.OutPacked, outPacked);
-            return UnpackLatents(outPacked, numFrames, latH, latW);
+            return UnpackLatents(outPacked, numFrames, latH, latW, Channels);
         }
 
         // 3. Pass 1: Conditional (30 layers, single batch)
@@ -505,9 +512,9 @@ public sealed class WanModel : IDisposable
         imageOps.EndBatch();
 
         // 5. Download only the final blended velocity
-        var combinedPacked = new float[numTokens * InChannels];
+        var combinedPacked = new float[numTokens * PatchValues];
         imageOps.Download(uncondGpuWs.OutPacked, combinedPacked);
-        return UnpackLatents(combinedPacked, numFrames, latH, latW);
+        return UnpackLatents(combinedPacked, numFrames, latH, latW, Channels);
     }
 
     /// <summary>
@@ -676,10 +683,10 @@ public sealed class WanModel : IDisposable
         }
 
         // 1. Pack 16-channel video latent into 64-channel patches [numTokens, 64]
-        var packed = PackLatents(latent, numFrames, latH, latW);
+        var packed = PackLatents(latent, numFrames, latH, latW, Channels);
 
         // 2. Patch input projection
-        var x = Linear("patch_embedding", packed, InChannels, _dim);
+        var x = Linear("patch_embedding", packed, PatchValues, _dim);
         if (debugCrossRef) WriteCrossRefBin(crossRefDir, "wandbg_patchembed", x);
         OnStageCpu?.Invoke("patchembed", (float[])x.Clone());
 
@@ -746,11 +753,11 @@ public sealed class WanModel : IDisposable
         DiffusionOps.LayerNormNoAffine(x.AsSpan(0, numTokens * _dim), ws.Norm1.AsSpan(0, numTokens * _dim), _dim);
         DiffusionOps.ModulateRows(ws.Norm1.AsSpan(0, numTokens * _dim), ws.Normed1.AsSpan(0, numTokens * _dim), numTokens, _dim, ws.HeadShift, ws.HeadScale);
 
-        var outPacked = Linear("head.head", ws.Normed1, _dim, InChannels);
+        var outPacked = Linear("head.head", ws.Normed1, _dim, PatchValues);
         if (debugCrossRef) WriteCrossRefBin(crossRefDir, "wandbg_head", outPacked);
 
         // 7. Unpack patches [numTokens, 64] -> [16, numFrames, latH, latW]
-        return UnpackLatents(outPacked, numFrames, latH, latW);
+        return UnpackLatents(outPacked, numFrames, latH, latW, Channels);
     }
 
     private static float[] ReadCrossRefBin(string path)
@@ -1136,12 +1143,12 @@ public sealed class WanModel : IDisposable
         return outF;
     }
 
-    public static float[] PackLatents(float[] latents, int numFrames, int latH, int latW)
+    public static float[] PackLatents(float[] latents, int numFrames, int latH, int latW, int channels = OutChannels)
     {
         int patchH = latH / 2;
         int patchW = latW / 2;
         int numTokens = numFrames * patchH * patchW;
-        var packed = new float[numTokens * InChannels];
+        var packed = new float[numTokens * channels * 4];
 
         for (int f = 0; f < numFrames; f++)
         {
@@ -1150,7 +1157,7 @@ public sealed class WanModel : IDisposable
                 for (int pw = 0; pw < patchW; pw++)
                 {
                     int tokenIdx = (f * patchH + ph) * patchW + pw;
-                    int tokenOff = tokenIdx * InChannels;
+                    int tokenOff = tokenIdx * channels * 4;
                     // patch_embedding is a real Conv3d(in_dim=16, kernel=patch_size=(1,2,2)) in the
                     // reference (wan.hpp:537), NOT a hand-rolled pixel-major pack -- reinterpreting
                     // its [out_dim, in_dim, kt, kh, kw] weight as a flat Linear matrix means the
@@ -1166,7 +1173,7 @@ public sealed class WanModel : IDisposable
                     {
                         for (int dx = 0; dx < 2; dx++)
                         {
-                            for (int c = 0; c < OutChannels; c++)
+                            for (int c = 0; c < channels; c++)
                             {
                                 int y = ph * 2 + dy;
                                 int x = pw * 2 + dx;
@@ -1182,11 +1189,11 @@ public sealed class WanModel : IDisposable
         return packed;
     }
 
-    public static float[] UnpackLatents(float[] packed, int numFrames, int latH, int latW)
+    public static float[] UnpackLatents(float[] packed, int numFrames, int latH, int latW, int channels = OutChannels)
     {
         int patchH = latH / 2;
         int patchW = latW / 2;
-        var unpacked = new float[OutChannels * numFrames * latH * latW];
+        var unpacked = new float[channels * numFrames * latH * latW];
 
         for (int f = 0; f < numFrames; f++)
         {
@@ -1195,7 +1202,7 @@ public sealed class WanModel : IDisposable
                 for (int pw = 0; pw < patchW; pw++)
                 {
                     int tokenIdx = (f * patchH + ph) * patchW + pw;
-                    int tokenOff = tokenIdx * InChannels;
+                    int tokenOff = tokenIdx * channels * 4;
 
                     // 2026-09-14 correction: head.head is a plain Linear (NOT a Conv3d like
                     // patch_embedding), and the reference's own `unpatchify` (wan.hpp:610-625)
@@ -1210,7 +1217,7 @@ public sealed class WanModel : IDisposable
                     // are independent design choices in the original model. Keep PackLatents at
                     // channel-outer (c*4+dy*2+dx) but UnpackLatents at spatial-outer
                     // ((dy*2+dx)*OutChannels+c), matching each side's own real reference.
-                    for (int c = 0; c < OutChannels; c++)
+                    for (int c = 0; c < channels; c++)
                     {
                         for (int dy = 0; dy < 2; dy++)
                         {
@@ -1218,7 +1225,7 @@ public sealed class WanModel : IDisposable
                             {
                                 int y = ph * 2 + dy;
                                 int x = pw * 2 + dx;
-                                int offset = (dy * 2 + dx) * OutChannels + c;
+                                int offset = (dy * 2 + dx) * channels + c;
                                 int dstIdx = ((c * numFrames + f) * latH + y) * latW + x;
                                 unpacked[dstIdx] = packed[tokenOff + offset];
                             }
