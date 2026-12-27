@@ -73,6 +73,19 @@ public sealed class KandinskyFlashBlockGgufReaderTests
         Assert.All(block.QkvWeight, value => Assert.True(float.IsFinite(value)));
     }
 
+    [Fact]
+    public void RealGguf_OptInLoadsSharedTransformerWeightsWithoutLoadingBlocks()
+    {
+        string? path = Environment.GetEnvironmentVariable("OPENTAIL_KANDINSKY_IMAGESR_GGUF");
+        Assert.SkipUnless(!string.IsNullOrWhiteSpace(path) && File.Exists(path),
+            "Set OPENTAIL_KANDINSKY_IMAGESR_GGUF to load the shared transformer weights.");
+        var reader = new KandinskyFlashBlockGgufReader(path!);
+        KandinskyFlashTransformer transformer;
+        try { transformer = reader.LoadStreamingTransformer(); }
+        finally { reader.Dispose(); }
+        Assert.Throws<ObjectDisposedException>(() => transformer.Forward(new float[2560], 1, 1, 5f));
+    }
+
     private static GgufTensorInfo Tensor(string name, DType dtype, long elementCount)
         => new(name, 1, [elementCount], dtype, 0);
 }
