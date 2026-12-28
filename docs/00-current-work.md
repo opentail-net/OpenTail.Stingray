@@ -27,6 +27,22 @@ and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-
 
 Items deferred by the owner (for example A4 below, non-finite logits) stay deferred.
 
+## Current performance follow-up
+
+| Priority | Opportunity | Next check |
+| --- | --- | --- |
+| 1 | Qwen3-TTS acoustic prediction | Profile the 15-step codebook loop for repeated weight reads, allocations and costly output projections. The 1.7B synthesis profile found about 1.96 s in single-token forwards and 0.32 s in input projection. A four-slot cache per table would have hit 10 of 840 codec lookups. Inspect the FFN gate/up and QKV matrix-vector kernels first. |
+| 2 | Qwen3-TTS codec | Measure convolution and SnakeBeta separately after DAC residual fusion. Retain a change only if paired runs show a gain and output stays equivalent. |
+| 3 | Diffusion and video | Follow the [diffusion performance plan](4-performance/diffusion/diffusion-performance.md). Start with measured bottlenecks on checkpoints and hardware that fit, and run one GPU job at a time. |
+| 4 | Model coverage | Return to the [TensorSharp porting plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) after the performance pass. |
+
+An isolated 1.7B predictor run with real weights and synthetic conditioning
+profiled 784 single-token forwards. FFN took 53% of measured trunk time,
+including 35% in gate/up. QKV took 25% and output projections 19%,
+including attention output and the final head. This single run guides
+where to measure next. The [performance log](4-performance/PerformanceLeague-LOG.md)
+records synthesis comparisons and the shared codec table.
+
 ## After the performance pass
 
 The [TensorSharp comparison plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) ranks feasible coverage gaps and records existing ports, verification work and deferred candidates. Follow the current performance queue first.

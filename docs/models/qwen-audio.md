@@ -9,21 +9,21 @@ Related: [whisper](whisper.md), [kokoro](kokoro.md), [xtts2](xtts2.md). Verifica
 | **Provider** | Alibaba Cloud (Qwen Team) |
 | **Model Formats** | SafeTensors & GGUF |
 | **Engine Implementations** | `OpenTail.Stingray.Audio.QwenTTS.QwenTtsPipeline`, `OpenTail.Stingray.Audio.QwenASR` |
-| **Speech Generation (TTS)** | Qwen3-TTS 12Hz with ERes2NetV2 192-dim voice cloning speaker encoder |
+| **Speech Generation (TTS)** | Qwen3-TTS 12Hz Base, CustomVoice presets and VoiceDesign style instructions |
 | **Speech Recognition (ASR)** | Qwen3-ASR 0.6B / 1.7B and Qwen3-ForcedAligner (word timestamps) |
 | **Output Sample Rate** | 24,000 Hz studio audio (TTS) / 16,000 Hz input (ASR) |
-| **Status & Confidence** | 🟢 **Admitted & Verified** (Exact word-for-word correct ASR transcriptions verified on test phrases) |
+| **Status & Confidence** | See [verification by model](../STATUS.md). Qwen3-TTS real-weight smokes cover speech generation and basic intelligibility. Listening review remains open. |
 
 ---
 
 ## 1. Overview & Architectural Highlights
 
-The Qwen Audio family delivers studio-quality speech generation, neural voice cloning, and high-accuracy speech recognition built upon Alibaba's unified multimodal architecture.
+The Qwen Audio family includes models for speech generation, speech recognition and word-level alignment.
 
 ### Key Architectural Characteristics
 * **Qwen3-TTS 12Hz:**
   * Uses a high-compression discrete neural audio codec operating at only 12 frames per second (12Hz), enabling fast autoregressive token generation.
-  * Incorporates an **ERes2NetV2 192-dimensional speaker encoder**, allowing high-fidelity zero-shot voice cloning from a reference recording.
+  * The upstream architecture includes an ERes2NetV2 192-dimensional speaker encoder. Reference-audio cloning is outside Stingray's current Qwen3-TTS pipeline.
 * **Qwen3-ASR (Speech-to-Text):**
   * Transformer encoder-decoder architecture handling diverse accents, background noise, and multi-speaker overlapping speech.
   * Parameter sizes from 0.6B up to 1.7B.
@@ -36,7 +36,7 @@ The Qwen Audio family delivers studio-quality speech generation, neural voice cl
 
 | Model | Task | Parameters | Typical Size | Hugging Face Repository |
 |---|---|---|---|---|
-| **Qwen3-TTS-12Hz** | Voice Synthesis & Cloning | ~800M | ~1.6 GB | [Qwen/Qwen3-TTS-12Hz-0.6B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) |
+| **Qwen3-TTS-12Hz Base** | Voice synthesis | 0.6B talker | ~1.6 GB | [Qwen/Qwen3-TTS-12Hz-0.6B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) |
 | **Qwen3-ASR-0.6B** | Speech Recognition | 0.6B | ~1.2 GB | [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
 | **Qwen3-ASR-1.7B** | Speech Recognition | 1.7B | ~3.4 GB | [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) |
 | **Qwen3-ForcedAligner** | Word-Level Timestamps | 0.6B | ~1.2 GB | [Qwen/Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) |
@@ -51,33 +51,40 @@ The Qwen TTS prompt path reads `qwen3-tts.model_type` and the optional CustomVoi
 
 ```bash
 # CustomVoice preset, with the speaker name from that checkpoint's metadata
-stingray tts -e qwentts -m models/qwen-talker-0.6b-customvoice-Q8_0.gguf -v Vivian -t "Hello there."
+stingray tts -e qwentts -m models/qwen-talker-1.7b-customvoice-Q8_0.gguf -v Serena -t "Hello there." --seed 42 -o qwen-customvoice.wav
 
 # VoiceDesign style description (requires a 1.7B VoiceDesign checkpoint)
-stingray tts -e qwentts -m models/qwen3-tts-1.7b-voice-design.gguf -v "A calm, warm, mid-range narrator." -t "Hello there."
+stingray tts -e qwentts -m models/qwen-talker-1.7b-voicedesign-Q8_0.gguf -v "A calm, warm, mid-range narrator." -t "Hello there." --seed 42 -o qwen-voicedesign.wav
 ```
 
-These options implement the Base / CustomVoice / VoiceDesign prompt-prefix rules from the local reference checkout `qwentts-ref` at revision `f7e9ad5`. Reference-audio cloning and ICL prompting remain outside this variant-support slice. Numeric parity and end-to-end checkpoint verification are still required before claiming verified quality.
+Place `qwen-tokenizer-12hz-Q8_0.gguf` beside the talker checkpoint.
+The prompt layout follows the local `qwentts-ref` checkout at `f7e9ad5`.
+In-context prompting remains outside the current pipeline.
 
-### C# Voice Cloning with Qwen3-TTS
+### C# CustomVoice with Qwen3-TTS
+
+Pass the 1.7B CustomVoice GGUF path as the first program argument. The
+example selects Serena and writes a 24 kHz WAV.
 
 ```csharp
 using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.QwenTTS;
 
-// 1. Initialize Qwen3-TTS pipeline
-using var tts = new QwenTtsPipeline();
-
-// 2. Generate speech with reference voice cloning
+using var tts = QwenTtsPipeline.Load(args[0]);
 var result = tts.Generate(new AudioGenerationRequest
 {
-    Text = "OpenTail Stingray is the unified, native .NET 10 multimodal AI engine.",
-    ReferenceAudioPath = "samples/speaker_reference.wav",
-    OutputPath = "qwen_output.wav"
+    Text = "Hello there.",
+    Voice = "Serena",
+    Seed = 42,
+    OutputPath = "qwen-customvoice.wav"
 });
 
-Console.WriteLine($"Synthesized {result.Duration.TotalSeconds:F2}s of 24kHz audio.");
+Console.WriteLine($"Generated {result.Duration.TotalSeconds:F2}s at {result.SampleRate} Hz.");
 ```
+
+Both CLI examples and the C# example ran on CPU on 2026-12-28.
+CustomVoice wrote 0.96 s of audio through each interface, with identical
+WAV hashes. VoiceDesign wrote 0.80 s of audio through the CLI.
 
 ### CLI Speech Recognition
 
