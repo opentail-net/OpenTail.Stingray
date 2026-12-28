@@ -1,5 +1,15 @@
 # Correctness items resolved — December 2026
 
+## 31. External-cache sequential prefill mishandles leading dense layers in MoE models
+
+Commit `93a3e7e0` moved `ForwardCore` onto the shared `ForwardWithCache`
+decoder. The generic trunk calls `FfnBlock(layer)`, whose dispatch uses
+`IsMoeLayer(layer)` and leaves the leading dense layers on the dense FFN.
+`BailingMoe2LeadingDenseSyntheticTests` covers a leading dense layer and
+compares the sequential external-cache path with token-by-token decode.
+The focused synthetic test passed on 2026-12-28. A real DeepSeek model
+comparison was outside this verification.
+
 ## 30. IQ4_XS AVX2 kernel vs scalar: CI mismatch on the Linux runner
 
 **Resolution (2026-12-01):** the cause was in the scalar path, not the AVX2 path. `DotIq4Xs_Q8K_Scalar` rounded a float product for every 32-value group, and `DotIq4Xs_Q8K_Avx2` keeps the integer sums exact and rounds once per 256-value superblock. Against an exact double-precision reference, the scalar path was the less accurate one.
