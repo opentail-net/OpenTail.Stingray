@@ -2551,3 +2551,68 @@ streams gave process-wall medians of 18.86 s control and 18.80 s candidate.
 Batching the CPU input embeddings gave 18.73 s control and 18.93 s candidate.
 All WAVs matched. Neither experiment showed a meaningful gain, so both were
 dropped.
+
+
+## Qwen3-TTS width verification, 2026-12-28
+
+CPU smoke on Ryzen 7 5700G, Q8_0 GGUF, seed 42, maxFrames 60. Text was
+"Hello, this is OpenTail. You can use me to turn text into speech."
+These are single runs and do not establish a speed comparison.
+
+| Variant | Load | Generation | Audio |
+| --- | --- | --- | --- |
+| 1.7B CustomVoice, Serena | 0.85 s | 10.18 s | 4.48 s |
+| 1.7B VoiceDesign, calm warm clear voice instruction | 1.71 s | 10.74 s | 4.16 s |
+| 0.6B Base | 0.73 s | 5.06 s | 4.48 s |
+
+Shared codec: qwen-tokenizer-12hz-Q8_0.gguf. SHA-256 values from local files
+match Serveurperso/Qwen3-TTS-GGUF revision
+b7ee2e8c7459c3bea99da23e3d178125a7d1713c.
+
+- 1.7B CustomVoice: CAB2CFF67A0A557310FEBE558DC83076B28ED790E491867EB2751759F4CD89FA
+- 1.7B VoiceDesign: 575610AB1DDCCA4DCA6BD9A64BCD859D93BBAD8764F9CAB24E1DBC0C51F62276
+- 0.6B Base: D54DBAF10591421FA764ED630D764EFA717AE40CD959BD48C66D4EB1AF226426
+- Codec: 1883BEEED99348FC35E23DD225E9082F93F6F8C109330A33D935BAA8ACDBFD94
+
+Whisper base recovered the sentence in all three, with spelling variations
+for OpenTail. This is intelligibility evidence for one prompt. Naturalness,
+artifacts and shipping approval require listening review. Peak memory was not
+captured. The upstream 1.7B model cards and GGUF conversion card declare
+Apache 2.0. Streaming is checked separately by the opt-in smoke test.
+
+### Stage profile, 0.6B Base
+
+A separate exploratory CPU run used the same text, Q8_0 files and seed 42,
+with the filesystem already warm. Temporary stopwatch instrumentation on
+commit 420a4b88 reported 56 frames. Preparation including prompt and initial
+forward took 0.683 s, acoustic prediction 2.392 s, subsequent talker forwards
+0.846 s, and the entire frame loop including preparation 3.985 s. Codec decode
+took 2.247 s. The smoke reported 0.89 s model load and 6.31 s generation for
+4.48 s of audio. Small remaining loop and setup costs are included in the
+totals. Instrumentation was removed after the run.
+
+Prediction and codec decode are the largest measured stages in this run.
+The next investigation should profile predictor projection and per-codebook
+forward work, or break down codec decode by stage, before changing either.
+One instrumented run does not establish a speedup or general bottleneck.
+
+### Codec stage breakdown
+
+A second exploratory 0.6B Base CPU run used the same prompt, seed and Q8_0
+files. Temporary instrumentation measured RVQ 0.003 s, pre-convolution 0.013 s,
+transformer 0.107 s, upsample stages 0.021 s and 0.022 s, and DAC 2.220 s.
+The run produced 4.48 s of audio. Generation took 6.76 s including the
+instrumentation overhead. The source was restored after profiling.
+
+DAC dominates the codec time in this run. The next useful experiment is to
+split its convolution and SnakeBeta work by block and compare numerical output
+before retaining any change. These are single-run observations.
+
+### DAC block breakdown
+
+One further 0.6B Base run with the same settings measured DAC pre-convolution
+at 0.023 s, decoder blocks 0 through 3 at 0.275, 0.384, 0.547 and 0.774 s,
+and final activation/convolution at 0.048 s. Output was 4.48 s. The source
+was restored after timing. The last block was the largest individual block,
+with substantial time in the preceding blocks. Next investigate convolution
+and SnakeBeta costs within the blocks before proposing a change.

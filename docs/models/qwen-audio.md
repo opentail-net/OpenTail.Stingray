@@ -47,13 +47,13 @@ The Qwen Audio family delivers studio-quality speech generation, neural voice cl
 
 ### Qwen3-TTS variants
 
-The Qwen TTS prompt path reads `qwen3-tts.model_type` and the optional CustomVoice speaker arrays from the talker GGUF. It supports the Base prompt, named CustomVoice speakers with optional style instructions, and VoiceDesign instructions. VoiceDesign uses the CLI `-v` value as its style description. For CustomVoice, `-v` selects a speaker from the model's embedded speaker table. Base takes neither option. The current runtime supports the 1024-wide 0.6B talker. The 2048-wide 1.7B CustomVoice and VoiceDesign checkpoints require additional prompt and code-predictor work and are rejected at load time.
+The Qwen TTS prompt path reads `qwen3-tts.model_type` and the optional CustomVoice speaker arrays from the talker GGUF. It supports the Base prompt, named CustomVoice speakers with optional style instructions, and VoiceDesign instructions. VoiceDesign uses the CLI `-v` value as its style description. For CustomVoice, `-v` selects a speaker from the model's embedded speaker table. Base takes neither option. The runtime supports 1024-wide 0.6B and 2048-wide 1.7B talkers with a 1024-wide code predictor. Both streaming and offline generation use the loaded talker width. The 1.7B CustomVoice and VoiceDesign Q8_0 CPU smokes passed on 2026-12-28. Whisper recovered the sentence with spelling variation in the product name. Listening review and shipping approval remain open.
 
 ```bash
 # CustomVoice preset, with the speaker name from that checkpoint's metadata
 stingray tts -e qwentts -m models/qwen-talker-0.6b-customvoice-Q8_0.gguf -v Vivian -t "Hello there."
 
-# VoiceDesign style description (requires 1.7B support, currently unavailable)
+# VoiceDesign style description (requires a 1.7B VoiceDesign checkpoint)
 stingray tts -e qwentts -m models/qwen3-tts-1.7b-voice-design.gguf -v "A calm, warm, mid-range narrator." -t "Hello there."
 ```
 
