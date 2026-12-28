@@ -6,6 +6,68 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class KandinskyFlashImagePreparationTests
 {
     [Fact]
+    public void Resize_MatchesTorchBicubicWithoutAlignedCorners()
+    {
+        // torch 2.11 CPU, F.interpolate(scale_factor=2, mode="bicubic",
+        // align_corners=False).clamp(0, 1). The three planes also check channel layout.
+        float[] input = [0, .25f, .75f, 1, 1, .75f, .25f, 0, .5f, .5f, .5f, .5f];
+        float[] expected = [0, 0, .1142578125f, .197265625f,
+            .1435546875f, .2265625f, .36328125f, .4462890625f,
+            .5537109375f, .63671875f, .7734375f, .8564453125f,
+            .802734375f, .8857421875f, 1, 1];
+        var (pixels, height, width) = KandinskyFlashImagePreparation.Resize(input, 2, 2, 2);
+        Assert.Equal((4, 4), (height, width));
+        for (int i = 0; i < 16; i++)
+        {
+            Assert.InRange(MathF.Abs(pixels[i] - expected[i]), 0, 1e-6f);
+            Assert.InRange(MathF.Abs(pixels[16 + i] - expected[15 - i]), 0, 1e-6f);
+            Assert.InRange(MathF.Abs(pixels[32 + i] - .5f), 0, 1e-6f);
+        }
+    }
+
+    [Fact]
+    public void Resize_FourfoldMatchesTorchAtBordersAndInterior()
+    {
+        float[] input = [0, .25f, .75f, 1, 0, .25f, .75f, 1, 0, .25f, .75f, 1];
+        var (pixels, height, width) = KandinskyFlashImagePreparation.Resize(input, 2, 2, 4);
+        Assert.Equal((8, 8), (height, width));
+        // Selected values from the same PyTorch reference at the listed coordinates.
+        (int Y, int X, float Value)[] points = [(0, 0, 0), (0, 3, .007690430f),
+            (0, 7, .195068359f), (2, 5, .302246094f), (3, 3, .360351562f),
+            (4, 4, .639648438f), (6, 1, .785888672f), (7, 7, 1)];
+        foreach (var (y, x, value) in points)
+            Assert.InRange(MathF.Abs(pixels[y * width + x] - value), 0, 1e-6f);
+    }
+
+    [Fact]
+    public void Resize_NonSquareMatchesTorch()
+    {
+        float[] input = [.1f, .8f, .3f, .9f, .2f, .6f, .1f, .8f, .3f, .9f, .2f, .6f,
+            .1f, .8f, .3f, .9f, .2f, .6f];
+        var (pixels, height, width) = KandinskyFlashImagePreparation.Resize(input, 2, 3, 2);
+        Assert.Equal((4, 6), (height, width));
+        (int Y, int X, float Value)[] points = [(0, 0, 0), (0, 2, .733979821f),
+            (0, 5, .205613703f), (1, 3, .637353539f), (2, 1, .625125170f),
+            (3, 0, 1), (3, 5, .683839440f)];
+        foreach (var (y, x, value) in points)
+            Assert.InRange(MathF.Abs(pixels[y * width + x] - value), 0, 1e-6f);
+    }
+
+    [Fact]
+    public void Resize_HandlesIdentitySingletonAndInvalidInputs()
+    {
+        float[] input = [.25f, .5f, .75f];
+        Assert.Same(input, KandinskyFlashImagePreparation.Resize(input, 1, 1, 1).Pixels);
+        var (pixels, height, width) = KandinskyFlashImagePreparation.Resize(input, 1, 1, 4);
+        Assert.Equal((4, 4), (height, width));
+        for (int c = 0; c < 3; c++)
+        for (int i = 0; i < 16; i++)
+            Assert.InRange(MathF.Abs(pixels[c * 16 + i] - input[c]), 0, 1e-6f);
+        Assert.Throws<ArgumentOutOfRangeException>(() => KandinskyFlashImagePreparation.Resize(input, 1, 1, 3));
+        Assert.Throws<ArgumentException>(() => KandinskyFlashImagePreparation.Resize([0], 1, 1, 2));
+    }
+
+    [Fact]
     public void Pad_ReplicatesRightAndBottomEdgesForEachChannel()
     {
         float[] rgb = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
