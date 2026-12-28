@@ -18,7 +18,7 @@ public static class QwenTtsCodecDac
         for (int b = 0; b < 4; b++)
             x = DecoderBlock(x, w.Blocks[b], QwenTtsCodecDacWeights.Channels[b], QwenTtsCodecDacWeights.Channels[b + 1], QwenTtsCodecDacWeights.Rates[b]);
 
-        SnakeBeta(x, w.FinalSnakeAlpha, w.FinalSnakeBeta, inPlace: true);
+        SnakeBeta(x, w.FinalSnakeAlpha, w.FinalSnakeBeta, output: x);
         var wav2d = CausalConv1d(x, w.FinalConvWeightT, w.FinalConvBias, inCh: 96, outCh: 1, kernel: 7, dilation: 1);
 
         var wav = new float[wav2d.Length];
@@ -39,25 +39,27 @@ public static class QwenTtsCodecDac
         var snaked = SnakeBeta(x, w.SnakeAlpha, w.SnakeBeta);
         var up = CausalConvTranspose1d(snaked, w.ConvTWeightT, w.ConvTBias, inCh, outCh, kernel: 2 * rate, stride: rate);
 
-        var r = up;
+        float[][]? activation = null;
         int[] dilations = [1, 3, 9];
         for (int i = 0; i < 3; i++)
-            r = ResidualUnit(r, w.Res[i], outCh, dilations[i]);
-        return r;
+        {
+            var unit = w.Res[i];
+            activation = SnakeBeta(up, unit.Act1Alpha, unit.Act1Beta, output: activation);
+            ResidualUnit(up, activation, unit, outCh, dilations[i]);
+        }
+        return up;
     }
 
-    private static float[][] ResidualUnit(float[][] x, QwenTtsCodecResidualUnitWeights w, int ch, int dilation)
+    private static void ResidualUnit(float[][] x, float[][] activation, QwenTtsCodecResidualUnitWeights w, int ch, int dilation)
     {
-        var y = SnakeBeta(x, w.Act1Alpha, w.Act1Beta);
-        y = CausalConv1d(y, w.Conv1WeightT, w.Conv1Bias, inCh: ch, outCh: ch, kernel: 7, dilation: dilation);
-        // The first convolution owns y. The skip connection only needs x.
-        SnakeBeta(y, w.Act2Alpha, w.Act2Beta, inPlace: true);
-        return QwenTtsCodecConv.Causal(y, w.Conv2WeightT, w.Conv2Bias,
+        var y = CausalConv1d(activation, w.Conv1WeightT, w.Conv1Bias, inCh: ch, outCh: ch, kernel: 7, dilation: dilation);
+        SnakeBeta(y, w.Act2Alpha, w.Act2Beta, output: y);
+        QwenTtsCodecConv.Causal(y, w.Conv2WeightT, w.Conv2Bias,
             inCh: ch, outCh: ch, kernel: 1, dilation: 1, residual: x);
     }
 
     /// <summary>Real SnakeBeta: stored alpha/beta are EXPONENTIATED before use (known porting trap): x + (1/beta_exp) * sin(alpha_exp*x)^2.</summary>
-    private static float[][] SnakeBeta(float[][] x, float[] alpha, float[] beta, bool inPlace = false)
+    private static float[][] SnakeBeta(float[][] x, float[] alpha, float[] beta, float[][]? output = null)
     {
         int t = x.Length;
         int ch = alpha.Length;
@@ -69,12 +71,11 @@ public static class QwenTtsCodecDac
             scale[c] = 1f / (MathF.Exp(beta[c]) + 1e-9f);
         }
 
-        var output = inPlace ? x : new float[t][];
+        output ??= new float[t][];
         Parallel.For(0, t, ti =>
         {
-            var row = inPlace ? x[ti] : new float[ch];
+            var row = output[ti] ??= new float[ch];
             Cpu.SnakeKernels.Run(x[ti].AsSpan(0, ch), row, alphaExp, scale);
-            output[ti] = row;
         });
         return output;
     }

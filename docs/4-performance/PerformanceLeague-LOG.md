@@ -2730,3 +2730,20 @@ bytes allocated across the whole isolated decode.
 
 All raw waveform hashes matched. The 0.6B Base synthesis produced the
 same WAV hash 52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4.
+
+
+### Qwen3-TTS DAC activation workspace, 2026-12-28
+
+The three residual units inside a DAC block now share the workspace for
+their first SnakeBeta activation. The first convolution consumes that
+workspace before the next unit writes it. The skip connection keeps its
+own rows.
+
+The Q8_0 tokenizer DAC comparison used the same 224 latent rows and
+seed 7, with three alternating process pairs, one warmup and three
+samples per process. Against the preceding residual output change,
+median allocated bytes per isolated decode fell from 717,345,056 to
+531,208,064 (25.9%). Median time was 1116.59 and 1097.44 ms, with mixed
+pair results. The retained improvement is lower allocation. All raw
+waveform hashes matched, and the 0.6B Base WAV reproduced its earlier
+checksum.

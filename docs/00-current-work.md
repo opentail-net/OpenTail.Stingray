@@ -32,7 +32,7 @@ Items deferred by the owner (for example A4 below, non-finite logits) stay defer
 | Priority | Opportunity | Next check |
 | --- | --- | --- |
 | 1 | Qwen3-TTS acoustic prediction | Profile the 15-step codebook loop for repeated weight reads, allocations and costly output projections. The 1.7B synthesis profile found about 1.96 s in single-token forwards and 0.32 s in input projection. A four-slot cache per table would have hit 10 of 840 codec lookups. Inspect the FFN gate/up and QKV matrix-vector kernels first. |
-| 2 | Qwen3-TTS codec | Measure convolution and SnakeBeta separately after DAC residual fusion. Retain a change only if paired runs show a gain and output stays equivalent. |
+| 2 | Qwen3-TTS codec | The DAC now reuses output and activation buffers. Measure the remaining convolution and SnakeBeta costs separately before further tuning. Retain gains verified with paired runs and equivalent output. |
 | 3 | Diffusion and video | Follow the [diffusion performance plan](4-performance/diffusion/diffusion-performance.md). Start with measured bottlenecks on checkpoints and hardware that fit, and run one GPU job at a time. |
 | 4 | Model coverage | Return to the [TensorSharp porting plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) after the performance pass. |
 
