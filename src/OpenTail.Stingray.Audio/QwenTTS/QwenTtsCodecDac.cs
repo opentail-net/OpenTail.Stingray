@@ -51,16 +51,8 @@ public static class QwenTtsCodecDac
         var y = SnakeBeta(x, w.Act1Alpha, w.Act1Beta);
         y = CausalConv1d(y, w.Conv1WeightT, w.Conv1Bias, inCh: ch, outCh: ch, kernel: 7, dilation: dilation);
         y = SnakeBeta(y, w.Act2Alpha, w.Act2Beta);
-        y = CausalConv1d(y, w.Conv2WeightT, w.Conv2Bias, inCh: ch, outCh: ch, kernel: 1, dilation: 1);
-
-        var output = new float[x.Length][];
-        for (int t = 0; t < x.Length; t++)
-        {
-            var row = new float[ch];
-            System.Numerics.Tensors.TensorPrimitives.Add(x[t].AsSpan(0, ch), y[t].AsSpan(0, ch), row);
-            output[t] = row;
-        }
-        return output;
+        return QwenTtsCodecConv.Causal(y, w.Conv2WeightT, w.Conv2Bias,
+            inCh: ch, outCh: ch, kernel: 1, dilation: 1, residual: x);
     }
 
     /// <summary>Real SnakeBeta: stored alpha/beta are EXPONENTIATED before use (known porting trap): x + (1/beta_exp) * sin(alpha_exp*x)^2.</summary>
