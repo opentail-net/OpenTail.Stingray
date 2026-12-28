@@ -185,57 +185,51 @@ internal sealed class KandinskyFlashBlock
         }
     }
 
-    private float[] NeighborhoodAttention(ReadOnlySpan<float> queries, ReadOnlySpan<float> keys,
-        ReadOnlySpan<float> values, int height, int width)
+    private float[] NeighborhoodAttention(float[] queries, float[] keys, float[] values, int height, int width)
     {
         int attentionDim = _weights.AttentionDim;
         int headDim = _weights.HeadDim;
-        int tokenCount = height * width;
-        var output = new float[tokenCount * attentionDim];
+        var output = new float[queries.Length];
+        float scale = 1f / MathF.Sqrt(headDim);
         foreach (KandinskyNeighborhoodTile tile in KandinskyNeighborhoodAttention.QueryTiles(height, width))
         {
             bool[] mask = tile.CreateMask();
             int keyCount = tile.KeyCount;
-            for (int queryRow = 0; queryRow < tile.QueryHeight; queryRow++)
-            for (int queryColumn = 0; queryColumn < tile.QueryWidth; queryColumn++)
+            var keyOffsets = new int[keyCount];
+            for (int i = 0; i < keyCount; i++)
+                keyOffsets[i] = ((tile.KeyTop + i / tile.KeyWidth) * width + tile.KeyLeft + i % tile.KeyWidth) * attentionDim;
+            DiffusionParallel.For(0, tile.QueryCount, queryIndex =>
             {
-                int imageRow = tile.QueryTop + queryRow;
-                int imageColumn = tile.QueryLeft + queryColumn;
-                int queryToken = imageRow * width + imageColumn;
-                int queryLocal = queryRow * tile.QueryWidth + queryColumn;
+                int row = tile.QueryTop + queryIndex / tile.QueryWidth;
+                int col = tile.QueryLeft + queryIndex % tile.QueryWidth;
+                int offset = (row * width + col) * attentionDim;
+                ReadOnlySpan<bool> allowed = mask.AsSpan(queryIndex * keyCount, keyCount);
+                Span<float> scores = stackalloc float[keyCount];
                 for (int head = 0; head < _weights.Heads; head++)
                 {
                     int headOffset = head * headDim;
+                    ReadOnlySpan<float> query = queries.AsSpan(offset + headOffset, headDim);
+                    Span<float> result = output.AsSpan(offset + headOffset, headDim);
                     float maxScore = float.NegativeInfinity;
-                    for (int keyRow = 0; keyRow < tile.KeyHeight; keyRow++)
-                    for (int keyColumn = 0; keyColumn < tile.KeyWidth; keyColumn++)
+                    for (int i = 0; i < keyCount; i++)
                     {
-                        int keyLocal = keyRow * tile.KeyWidth + keyColumn;
-                        if (!mask[queryLocal * keyCount + keyLocal]) continue;
-                        int keyToken = (tile.KeyTop + keyRow) * width + tile.KeyLeft + keyColumn;
-                        float score = Dot(queries, queryToken * attentionDim + headOffset,
-                            keys, keyToken * attentionDim + headOffset, headDim) / MathF.Sqrt(headDim);
-                        if (score > maxScore) maxScore = score;
+                        if (!allowed[i]) continue;
+                        float score = TensorPrimitives.Dot(query, keys.AsSpan(keyOffsets[i] + headOffset, headDim)) * scale;
+                        scores[i] = score;
+                        maxScore = MathF.Max(maxScore, score);
                     }
-                    float denominator = 0f;
-                    int outOffset = queryToken * attentionDim + headOffset;
-                    for (int keyRow = 0; keyRow < tile.KeyHeight; keyRow++)
-                    for (int keyColumn = 0; keyColumn < tile.KeyWidth; keyColumn++)
+
+                    float sum = 0f;
+                    for (int i = 0; i < keyCount; i++)
                     {
-                        int keyLocal = keyRow * tile.KeyWidth + keyColumn;
-                        if (!mask[queryLocal * keyCount + keyLocal]) continue;
-                        int keyToken = (tile.KeyTop + keyRow) * width + tile.KeyLeft + keyColumn;
-                        float score = Dot(queries, queryToken * attentionDim + headOffset,
-                            keys, keyToken * attentionDim + headOffset, headDim) / MathF.Sqrt(headDim);
-                        float probability = MathF.Exp(score - maxScore);
-                        denominator += probability;
-                        int valueOffset = keyToken * attentionDim + headOffset;
-                        for (int channel = 0; channel < headDim; channel++)
-                            output[outOffset + channel] += probability * values[valueOffset + channel];
+                        if (!allowed[i]) continue;
+                        float probability = MathF.Exp(scores[i] - maxScore);
+                        sum += probability;
+                        TensorPrimitives.MultiplyAdd(values.AsSpan(keyOffsets[i] + headOffset, headDim), probability, result, result);
                     }
-                    for (int channel = 0; channel < headDim; channel++) output[outOffset + channel] /= denominator;
+                    TensorPrimitives.Divide(result, sum, result);
                 }
-            }
+            });
         }
         return output;
     }
@@ -252,24 +246,7 @@ internal sealed class KandinskyFlashBlock
         ReadOnlySpan<float> bias, int rows, int inputDim, int outputDim)
     {
         var result = new float[checked(rows * outputDim)];
-        for (int row = 0; row < rows; row++)
-        for (int output = 0; output < outputDim; output++)
-        {
-            float sum = bias.IsEmpty ? 0f : bias[output];
-            int weightOffset = output * inputDim;
-            int inputOffset = row * inputDim;
-            for (int inputIndex = 0; inputIndex < inputDim; inputIndex++)
-                sum += input[inputOffset + inputIndex] * weight[weightOffset + inputIndex];
-            result[row * outputDim + output] = sum;
-        }
+        DiffusionOps.Linear(input, weight, bias, result, rows, inputDim, outputDim);
         return result;
-    }
-
-    private static float Dot(ReadOnlySpan<float> left, int leftOffset, ReadOnlySpan<float> right,
-        int rightOffset, int count)
-    {
-        float sum = 0f;
-        for (int i = 0; i < count; i++) sum += left[leftOffset + i] * right[rightOffset + i];
-        return sum;
     }
 }

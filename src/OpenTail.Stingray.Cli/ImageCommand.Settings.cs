@@ -131,7 +131,7 @@ public sealed partial class ImageCommand
         public float UpscaleBlend { get; init; } = 1.0f;
 
         [CommandOption("--enlarge <FACTOR>")]
-        [Description("SeedVR2 only, as the model or the --upscaler: how many times larger the picture becomes on each side, 1 to 4 (default: 2). 1 keeps the size and only makes details")]
+        [Description("Enlarge each side by this factor (default: 2). Kandinsky Flash takes 1, 2 or 4. SeedVR2 takes 1 to 4 as the model or --upscaler. A factor of 1 keeps the size")]
         public float? Enlarge { get; init; }
 
         [CommandOption("--check")]
