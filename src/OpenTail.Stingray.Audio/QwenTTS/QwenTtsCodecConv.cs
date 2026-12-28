@@ -15,13 +15,18 @@ internal static class QwenTtsCodecConv
 
     private static readonly ConditionalWeakTable<float[], float[]> s_phaseWeights = new();
 
-    /// <summary>Causal Conv1d with weight [outCh, kernel, inCh], the output as long as the input.</summary>
+    /// <summary>
+    /// Causal Conv1d with weight [outCh, kernel, inCh], the output as long as the input.
+    /// An optional residual supplies the output rows and is updated in place. It must not share rows with input.
+    /// </summary>
     public static float[][] Causal(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int dilation, float[][]? residual = null)
     {
         int t = input.Length, cols = kernel * inCh, padLeft = (kernel - 1) * dilation;
         if (residual is not null && residual.Length != t)
             throw new ArgumentException("Residual length must match the convolution output.", nameof(residual));
-        var output = new float[t][];
+        if (ReferenceEquals(input, residual))
+            throw new ArgumentException("Residual and convolution input must use different rows.", nameof(residual));
+        var output = residual ?? new float[t][];
         int block = Math.Clamp(PatchFloats / cols, 1, Math.Max(1, t));
         var pool = System.Buffers.ArrayPool<float>.Shared;
         float[] patches = pool.Rent(block * cols), y = pool.Rent(block * outCh);
@@ -41,11 +46,19 @@ internal static class QwenTtsCodecConv
             DenseKernels.LinearBatchedNoBias(patches, weightT, y, count, cols, outCh);
             for (int r = 0; r < count; r++)
             {
-                var row = new float[outCh];
-                TensorPrimitives.Add(y.AsSpan(r * outCh, outCh), bias, row);
-                if (residual is not null)
-                    TensorPrimitives.Add(residual[first + r].AsSpan(0, outCh), row, row);
-                output[first + r] = row;
+                var product = y.AsSpan(r * outCh, outCh);
+                if (residual is null)
+                {
+                    var row = new float[outCh];
+                    TensorPrimitives.Add(product, bias, row);
+                    output[first + r] = row;
+                }
+                else
+                {
+                    var row = residual[first + r].AsSpan(0, outCh);
+                    TensorPrimitives.Add(product, bias, product);
+                    TensorPrimitives.Add(row, product, row);
+                }
             }
         }
         pool.Return(patches);

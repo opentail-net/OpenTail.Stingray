@@ -2712,3 +2712,21 @@ projection matched two separate calls bit for bit. Medians across five
 alternating pairs were 0.238 to 0.222 ms for the predictor and 0.120 to
 0.106 ms for the talker. One pair regressed in each shape. The measured
 gain was small in absolute terms, so the production path stays as it was.
+
+
+### Qwen3-TTS DAC residual output rows, 2026-12-28
+
+The DAC's residual convolution now writes the sum into the existing skip
+connection rows. Its convolution input is a separate buffer. The biased
+product stays in the temporary matrix, preserving the addition order
+and audio samples.
+
+Against the preceding SnakeBeta change, the same 224-row Q8_0 DAC test
+used three alternating process pairs, one warmup and three timed decodes
+per process. The median isolated decode time was 1320.80 to 1170.42 ms
+(11.4% less time). Managed allocation fell from 996,393,592 to
+717,236,616 bytes per decode (28.0%). The allocation figure counts
+bytes allocated across the whole isolated decode.
+
+All raw waveform hashes matched. The 0.6B Base synthesis produced the
+same WAV hash 52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4.

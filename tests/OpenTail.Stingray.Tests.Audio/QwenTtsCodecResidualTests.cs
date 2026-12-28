@@ -20,10 +20,21 @@ public sealed class QwenTtsCodecResidualTests
         var expected = QwenTtsCodecConv.Causal(input, weights, bias, inputChannels, outputChannels, kernel, dilation);
         for (int t = 0; t < frames; t++)
             TensorPrimitives.Add(residual[t], expected[t], expected[t]);
+        var originalRows = residual.ToArray();
         var actual = QwenTtsCodecConv.Causal(input, weights, bias, inputChannels, outputChannels, kernel, dilation, residual);
+        Assert.Same(residual, actual);
+        for (int t = 0; t < frames; t++)
+            Assert.Same(originalRows[t], actual[t]);
         for (int t = 0; t < frames; t++)
             for (int c = 0; c < outputChannels; c++)
                 Assert.Equal(BitConverter.SingleToInt32Bits(expected[t][c]), BitConverter.SingleToInt32Bits(actual[t][c]));
+    }
+
+    [Fact]
+    public void RejectsInputAsResidual()
+    {
+        float[][] input = [[1f]];
+        Assert.Throws<ArgumentException>(() => QwenTtsCodecConv.Causal(input, [1f], [0f], 1, 1, 1, 1, input));
     }
 
     [Fact]
