@@ -30,6 +30,16 @@ public sealed class KandinskyFlashVaeTests
         float[] latent = encoder.Encode(rgb, side, side, latentChannels: 16, scaleOverride: ScalingFactor);
         Assert.Equal(16 * (side / 8) * (side / 8), latent.Length);
         Assert.All(latent, value => Assert.True(float.IsFinite(value)));
+        // PyTorch 2.11 and Diffusers 0.40 CPU reference for this input, using the bundled
+        // AutoencoderKL, latent_dist.mean and Kandinsky's 0.3611 scaling factor.
+        (int Channel, int Y, int X, float Value)[] reference =
+        [
+            (0, 0, 0, 0.950311422f), (0, 3, 4, 1.173268318f), (3, 7, 7, 1.022137523f),
+            (7, 2, 5, 1.069203019f), (15, 4, 1, 2.682912588f)
+        ];
+        int latentPlane = (side / 8) * (side / 8);
+        foreach (var (channel, y, x, value) in reference)
+            Assert.InRange(MathF.Abs(latent[channel * latentPlane + y * (side / 8) + x] - value), 0f, 5e-4f);
 
         float[] decoded = decoder.Decode(latent, side / 8, side / 8,
             scaleOverride: 1f / ScalingFactor, shiftOverride: 0f);
