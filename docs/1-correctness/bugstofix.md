@@ -1,6 +1,6 @@
 # Correctness backlog — open items only
 
-Last updated 2026-12-28. See [December resolutions](../done/bugstofix-resolved-2026-12.md) for items 30–32. **Open items only.** When an item closes, move its entry (and its plan, if any) to
+Last updated 2026-12-28. See [December resolutions](../done/bugstofix-resolved-2026-12.md) for items 30–32 and 35. **Open items only.** When an item closes, move its entry (and its plan, if any) to
 [../done/](../done) — everything closed so far is in
 [../done/bugstofix-resolved-2026-11.md](../done/bugstofix-resolved-2026-11.md),
 [../done/bugstofix-resolved-2026-10.md](../done/bugstofix-resolved-2026-10.md) and
@@ -15,7 +15,6 @@ State key: 🔴 open defect · 🟡 open investigation · 🔵 blocked on an ass
 | 28 | CUDA tests that return early when CUDA is absent or the config is unsupported, reporting a pass (CLAUDE.md rule 12) | 🔵 | Needs a CUDA machine to see the real run. This machine has no CUDA, so these guards cannot be checked here. Convert the hardware-gated early returns to `Assert.SkipUnless` with the reason. The `CudaHybrid*` files print `SKIP:` and return; `CudaDSparkE2ETests` and `CudaHybridGdnSnapKvTests` return on an environment variable or a caught exception. | 2026-11-29: found by a final sweep of the tracked tests after the model-file guards (item 27) were converted. |
 | 33 | FunASR streaming timestamps restart at zero | 🔴 | Offset segments by the samples already consumed, including windows that return no speech. Cover two full windows and a trailing partial window. | Confirmed by source on 2026-12-28. The iterator changes only the segment ID while `Transcribe` reports times relative to the supplied buffer. |
 | 34 | Legacy public `QwenTtsDacDecoder` presents synthetic output as codec decoding | 🔴 | Make the API and its documentation explicit about the synthetic output. Preserve compatibility when deciding how to deprecate or replace it. | Confirmed by source on 2026-12-28. The legacy type uses code-derived harmonics without checkpoint weights. `QwenTtsPipeline` uses the separate real codec. |
-| 35 | Qwen3-TTS RNG differs between streaming and offline generation | 🟡 | Compare real-weight RVQ frames for a seeded prompt before decoding. Check the generator state consumed by the initial semantic token and subsequent acoustic sampling. | Source checked 2026-12-28. The streaming path starts a second RNG from the same seed after the first semantic draw. Offline generation continues with the original RNG. Frame parity has not been measured. |
 
 (Items 19, 20, 21, 22, 23, 24 and 25 are closed; see the resolved files.)
 

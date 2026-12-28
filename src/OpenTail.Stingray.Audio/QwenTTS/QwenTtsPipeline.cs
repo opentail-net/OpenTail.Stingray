@@ -162,74 +162,17 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     /// <summary>
     /// Real-time low-latency audio streaming: yields audio chunks as each group of
     /// <paramref name="chunkFrames"/> (default 3 frames = ~240ms of 24kHz audio) is generated.
-    /// Time-To-First-Audio (TTFA) is sub-second (&lt;500ms).
     /// </summary>
     public async IAsyncEnumerable<float[]> GenerateStreamAsync(string text, int chunkFrames = 3, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42, string? instruction = null, string? speaker = null, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkFrames);
         ValidateVariantOptions(instruction, speaker);
-        var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language,
-            _languageTable, instruction, speaker, _speakerTable);
-
-        using var talkerSource = new QwenTtsTalkerTensorSource(_talkerModel, talkerNumLayers);
-
-        var prefillRows = new float[(tRows - 1) * _talkerWeights.HiddenDim];
-        Array.Copy(promptEmbed, prefillRows, prefillRows.Length);
-        talkerSource.SetPromptEmbedding(prefillRows, tRows - 1);
-
-        var hp = ArchitectureModelResolver.ResolveHyperparams(talkerSource);
-        using var backend = new CpuBackend();
-        using var fwd = new ForwardPass(talkerSource, backend, hp);
-
-        var prefillIds = new int[tRows - 1];
-        for (int i = 0; i < prefillIds.Length; i++) prefillIds[i] = i;
-        if (prefillIds.Length > 0) _ = fwd.Prefill(prefillIds);
-
-        var lastRow = new float[_talkerWeights.HiddenDim];
-        Array.Copy(promptEmbed, (tRows - 1) * _talkerWeights.HiddenDim, lastRow, 0, _talkerWeights.HiddenDim);
-        talkerSource.SetPromptEmbedding(lastRow, 1);
-        int c0 = SampleTopK(fwd.Forward(0, tRows - 1), [], temperature: 0.9f, topK: 50, repetitionPenalty: 1.05f, new Random(seed));
-        int pos = tRows;
-
-        using var codePredSession = new QwenTtsCodePredictorGeneration.CodePredictorSession(_talkerModel, _codePredWeights, codePredNumLayers);
-        var specials = _talkerWeights.Specials;
         var frames = new List<int[]>();
-        var c0History = new List<int>();
-        var rng = new Random(seed);
-
-        var padEmbed = QwenTtsTalkerPromptBuilder.ProjectTextIds(_talkerWeights, [specials.TtsPadId]);
-        var stepRow = new float[_talkerWeights.HiddenDim];
-
         int lastDecodedFrame = 0;
 
-        for (int frame = 0; frame < maxFrames; frame++)
+        foreach (var frame in GenerateFrames(text, talkerNumLayers, codePredNumLayers, maxFrames, language, seed, instruction, speaker, ct))
         {
-            if (ct.IsCancellationRequested) yield break;
-            if (c0 == specials.CodecEosId) break;
-            c0History.Add(c0);
-
-            var acoustic = codePredSession.GenerateAcousticCodes(c0, fwd.LastHidden, rng);
-
-            var frameCodes = new int[16];
-            frameCodes[0] = c0;
-            Array.Copy(acoustic, 0, frameCodes, 1, 15);
-            frames.Add(frameCodes);
-
-            Array.Copy(padEmbed, stepRow, stepRow.Length);
-            var codecVec = QwenTtsTalkerPromptBuilder.CodecEmbedRow(_talkerWeights, c0);
-            for (int d = 0; d < stepRow.Length; d++) stepRow[d] += codecVec[d];
-            for (int g = 0; g < acoustic.Length; g++)
-            {
-                int acCode = acoustic[g];
-                int acOffset = acCode * _talkerWeights.HiddenDim;
-                var acTable = _codePredWeights.CodecEmbd[g];
-                for (int d = 0; d < stepRow.Length; d++) stepRow[d] += acTable[acOffset + d];
-            }
-
-            talkerSource.SetPromptEmbedding(stepRow, 1);
-            c0 = SampleTopK(fwd.Forward(0, pos), c0History, temperature: 0.9f, topK: 50, repetitionPenalty: 1.05f, rng);
-            pos++;
-
+            frames.Add(frame);
             if (frames.Count - lastDecodedFrame >= chunkFrames)
             {
                 int newFrames = frames.Count - lastDecodedFrame;
@@ -239,11 +182,10 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
             }
         }
 
-        if (frames.Count > lastDecodedFrame)
+        if (!ct.IsCancellationRequested && frames.Count > lastDecodedFrame)
         {
             int newFrames = frames.Count - lastDecodedFrame;
-            var chunk = DecodeChunk(frames, newFrames, contextFrames: 8);
-            yield return chunk;
+            yield return DecodeChunk(frames, newFrames, contextFrames: 8);
         }
     }
 
@@ -316,17 +258,19 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     public float[] Generate(string text, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42, string? instruction = null, string? speaker = null)
     {
         ValidateVariantOptions(instruction, speaker);
-        var frames = GenerateFrames(text, talkerNumLayers, codePredNumLayers, maxFrames, language, seed, instruction, speaker);
+        var frames = GenerateFrames(text, talkerNumLayers, codePredNumLayers, maxFrames, language, seed, instruction, speaker).ToArray();
         return DecodeFrames(frames);
     }
 
     /// <summary>
     /// Generates real 16-codebook frames (`[c0, c1..c15]` per frame): the Talker's semantic
     /// decode loop, with a real Code Predictor acoustic-expansion pass run per frame using that
-    /// frame's real `LastHidden`.
+    /// frame's real `LastHidden`. Both output modes use this loop and its single random sequence.
     /// </summary>
-    private List<int[]> GenerateFrames(string text, int talkerNumLayers, int codePredNumLayers, int maxFrames, string? language, int seed, string? instruction, string? speaker)
+    private IEnumerable<int[]> GenerateFrames(string text, int talkerNumLayers, int codePredNumLayers,
+        int maxFrames, string? language, int seed, string? instruction, string? speaker, CancellationToken ct = default)
     {
+        if (ct.IsCancellationRequested) yield break;
         var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language,
             _languageTable, instruction, speaker, _speakerTable);
 
@@ -347,12 +291,10 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         var lastRow = new float[_talkerWeights.HiddenDim];
         Array.Copy(promptEmbed, (tRows - 1) * _talkerWeights.HiddenDim, lastRow, 0, _talkerWeights.HiddenDim);
         talkerSource.SetPromptEmbedding(lastRow, 1);
-        var logitsSpan = fwd.Forward(0, tRows - 1);
-        int pos = tRows;
+        int pos = tRows - 1;
 
         using var codePredSession = new QwenTtsCodePredictorGeneration.CodePredictorSession(_talkerModel, _codePredWeights, codePredNumLayers);
         var specials = _talkerWeights.Specials;
-        var frames = new List<int[]>();
         var c0History = new List<int>();
         var rng = new Random(seed);
 
@@ -361,7 +303,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
 
         for (int frame = 0; frame < maxFrames; frame++)
         {
-            int c0 = SampleTopK(logitsSpan, c0History, temperature: 0.9f, topK: 50, repetitionPenalty: 1.05f, rng);
+            if (ct.IsCancellationRequested) yield break;
+            int c0 = SampleTopK(fwd.Forward(0, pos++), c0History, temperature: 0.9f, topK: 50, repetitionPenalty: 1.05f, rng);
             if (c0 == specials.CodecEosId) break;
             c0History.Add(c0);
 
@@ -370,8 +313,6 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
             var frameCodes = new int[16];
             frameCodes[0] = c0;
             Array.Copy(acoustic, 0, frameCodes, 1, 15);
-            frames.Add(frameCodes);
-
             Array.Copy(padEmbed, stepRow, stepRow.Length);
             var codecVec = QwenTtsTalkerPromptBuilder.CodecEmbedRow(_talkerWeights, c0);
             for (int d = 0; d < stepRow.Length; d++) stepRow[d] += codecVec[d];
@@ -384,11 +325,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
             }
 
             talkerSource.SetPromptEmbedding(stepRow, 1);
-            logitsSpan = fwd.Forward(0, pos);
-            pos++;
+            yield return frameCodes;
         }
-
-        return frames;
     }
 
     /// <summary>

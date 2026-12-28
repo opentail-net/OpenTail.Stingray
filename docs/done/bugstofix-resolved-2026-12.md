@@ -1,5 +1,26 @@
 # Correctness items resolved — December 2026
 
+## 35. Qwen3-TTS seeded streaming and offline generation diverge
+
+Streaming restarted its random generator after drawing the first
+semantic code. Offline continued with the same generator for the
+acoustic codebooks. Both paths now use the same frame generation loop
+and draw semantic and acoustic codes from one seeded sequence.
+
+On 2026-12-28, a temporary trace compared seven frames with all
+16 codebooks per frame, seed 42, and the prompt used by the public
+variant smoke test. On 73ddfb19, the first differing frame was frame
+one in 0.6B Base and frame two in 1.7B CustomVoice Serena (both Q8_0).
+With the shared loop, all seven frames matched for both checkpoints
+and their offline frames matched 73ddfb19. Both streams emitted 3,
+3 and 1 frames, with 1,920 samples per frame. The trace was removed.
+
+Five public API smoke cases passed. The two seeded parity cases
+matched the offline waveform bit for bit when streamed as one chunk,
+which gives both decoders the same codec history. Multi-chunk decoding
+uses bounded history. The existing 0.6B Base and 1.7B CustomVoice
+offline WAV hashes also matched. VoiceDesign was outside this run.
+
 ## 32. Streaming ASR window overlap
 
 Citrinet, Parakeet, QwenASR and Whisper used to transcribe the entire

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using OpenTail.Stingray.Audio.QwenTTS;
 
 namespace OpenTail.Stingray.Tests.Audio;
@@ -48,5 +49,33 @@ public sealed class QwenTtsVariantSmokeTests
             samples += chunk.Length;
         }
         Assert.True(samples > 0);
+    }
+
+    [Theory]
+    [InlineData("STINGRAY_TEST_QWEN_TTS_BASE", null)]
+    [InlineData("STINGRAY_TEST_QWEN_TTS_17B", "Serena")]
+    public async Task StreamingAndOfflineMatchForTheSameSeed(string modelVariable, string? speaker)
+    {
+        string? model = Environment.GetEnvironmentVariable(modelVariable);
+        string? codec = Environment.GetEnvironmentVariable("STINGRAY_TEST_QWEN_TTS_CODEC");
+        Assert.SkipUnless(model is not null && File.Exists(model) && codec is not null && File.Exists(codec),
+            "Set the talker and codec paths to run seeded streaming parity.");
+
+        const string prompt = "Hello, this is OpenTail. You can use me to turn text into speech.";
+        const int maxFrames = 7;
+        const int seed = 42;
+        using var pipeline = QwenTtsPipeline.Load(model!, codec!);
+        var offline = pipeline.Generate(prompt, maxFrames: maxFrames, seed: seed, speaker: speaker);
+        Assert.Equal(maxFrames * 1920, offline.Length);
+
+        var chunks = new List<float[]>();
+        await foreach (var chunk in pipeline.GenerateStreamAsync(prompt, chunkFrames: maxFrames + 1,
+            maxFrames: maxFrames, seed: seed, speaker: speaker, ct: TestContext.Current.CancellationToken))
+            chunks.Add(chunk);
+
+        // One chunk gives the codec the same full frame history as offline decoding.
+        var streamed = Assert.Single(chunks);
+        Assert.True(MemoryMarshal.AsBytes(offline.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(streamed.AsSpan())),
+            "The same seed and codec history must produce identical PCM.");
     }
 }
