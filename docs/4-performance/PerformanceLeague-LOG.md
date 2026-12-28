@@ -2482,3 +2482,33 @@ Chroma1 HD Flash at 8 steps and CFG 1 used the same prompt, seed, resolution,
 T5, VAE and Vulkan device. The current Release CLI completed in 167.9 s
 including load and decode. Its image was coherent on inspection, with a
 different teapot shape. This is a separate checkpoint and a quality tradeoff.
+
+AtomicChat Qwen-Image 2.1 encoder at 8 steps took 99.5 s and Noct-Q V4 at
+16 steps, CFG 3 took 334.8 s. Both were coherent coastal watercolor samples.
+These are full-picture Vulkan runs at 512 × 512 on the same Ryzen 5700G.
+The [diffusion owner file](diffusion/diffusion-performance.md#local-timing-recheck-2026-12-28) has the component details. Both samples remain local pending review of the applicable research terms.
+
+The local stable-diffusion.cpp Flash run took 469.9 s wall versus 168.3 s for Stingray. T5 ran on CPU in C++ and Vulkan in Stingray, with different seeded noise. See the [diffusion comparison](diffusion/diffusion-performance.md#c-reference-chroma1-flash) for settings and visual differences.
+
+## Qwen3-TTS CPU comparison, 28 December 2026
+
+Two alternating runs used the narration prompt above, seed 42 and CPU.
+The audio.cpp 0.6B Base Q8 package took 10.54 and 10.81 s process wall time
+and produced 3.44 s of audio. Its reported generation metrics were 7.62 and
+7.66 s, or 2.21 and 2.23 RTF. Stingray took 6.67 and 5.45 s process wall
+time and reported 4.76 and 4.31 s for 4.00 s of speech.
+
+The C++ package requires a voice reference and used the Phonon recording.
+Stingray's current Base path ran without reference conditioning. The GGUF
+packages also have different tensor layouts and sizes. Both first outputs
+transcribed to the requested sentence with Whisper base. The differences
+limit any conclusion about model parity or the speed of the same task.
+## Additional speech check, 28 December 2026
+
+Two serial CPU CLI runs used the same narration prompt and seed 42.
+Piper Lessac took 0.82 and 0.79 s for 3.52 s of audio. MOSS Nano took
+2.05 and 1.94 s for 3.92 s. NeuTTS 2E with Emily took 5.29 s in both
+runs for 7.83 s. Times exclude model loading. Whisper base recovered
+the requested words for Piper and NeuTTS. It heard “beating” for
+“meeting” in the MOSS sample. This single transcription does not
+establish general voice quality.

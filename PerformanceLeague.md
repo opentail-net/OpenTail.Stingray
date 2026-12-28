@@ -1346,13 +1346,20 @@ for settings, scope and limitations.
 | CosyVoice 2 | Reference-conditioned, 3.92 s audio, warm median of 5 | 10.32 s with reference cache, 11.86 s before |
 | F5-TTS Base | Reference-conditioned, 4.01 s audio, warm median of 2 | 24.10 s at 16 steps, 10.24 s at 7 steps |
 | Phonon-31M | CPU, 4.32 s audio, CLI generation | 0.60 s |
+| Piper Lessac | CPU, 3.52 s audio, two CLI generations | 0.79 to 0.82 s |
+| MOSS-TTS Nano | CPU, 3.92 s audio, two CLI generations | 1.94 to 2.05 s |
+| NeuTTS 2E Emily | CPU, 7.83 s audio, two CLI generations | 5.29 s each |
 | Kokoro-82M | CPU, 4.33 s audio, CLI generation | 1.51 s |
 | Qwen3-TTS 0.6B Base | CPU, 4.00 s audio, CLI generation | 4.58 s |
 | VibeVoice 1.5B | CPU, 4.15 s audio, CLI generation | 9.44 s |
 | Higgs Audio v3 4B | CPU, 4.80 s audio, CLI generation | 13.65 s |
 | Chroma1 HD Q4_K_M | 512 × 512, 26 steps, CFG 3.5, Vulkan | 529.1 s including load and decode |
 | Chroma1 HD Flash Q4_K_M | 512 × 512, 8 steps, CFG 1, Vulkan | 167.9 s including load and decode |
+| AtomicChat Qwen-Image 2.1 encoder | 512 × 512, 8 steps, Vulkan | 99.5 s including load and decode |
+| Noct-Q V4 | 512 × 512, 16 steps, CFG 3, Vulkan | 334.8 s including load and decode |
 
 CosyVoice 2 now reuses the most recent reference's extracted features within a
 pipeline instance. F5's 7-step schedule remains an explicit speed and quality
 tradeoff. The default stays at 16 steps.
+
+The [diffusion owner file](docs/4-performance/diffusion/diffusion-performance.md#local-timing-recheck-2026-12-28) records the checkpoint settings and limitations. Each image result is a single run and serves as a timing lead.
