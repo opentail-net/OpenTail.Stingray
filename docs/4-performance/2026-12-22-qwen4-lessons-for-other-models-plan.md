@@ -96,6 +96,26 @@ speed comparison or proof of token-level parity. The next step is to profile
 2, 4 and 8 token checks on this 4B checkpoint; it does not replace the planned
 Qwen3.6 measurement.
 
+**4B draft-check stage profile, 2026-12-28:** On the checkpoint above, a
+short fixed prompt and deterministic token blocks were run on CPU with eight
+threads. After one warmup, four measurements per size gave median total times
+of 85.20 ms for one sequential token, 101.78 ms for a two-token verification,
+128.14 ms for four, and 247.99 ms for eight. The default verification limit is
+four; the eight-token run explicitly raised it to eight. Instrumentation split
+the four warm measurements as follows (median milliseconds):
+
+| Tokens | GDN | Attention | FFN | Output projection |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 30.47 | 10.08 | 48.71 | 12.23 |
+| 4 | 41.24 | 20.15 | 53.12 | 12.81 |
+| 8 | 79.84 | 35.13 | 106.40 | 25.99 |
+
+These timings exclude model load and preceding prefill, and omit a small
+amount of bookkeeping. They are an instrumented stage profile, not an A/B
+speed comparison. FFN is the largest measured stage at two and four tokens.
+The next investigation is its gate, up and down kernels. The Qwen3.6 profile
+remains open. Temporary instrumentation was removed after measurement.
+
 Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
 matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
 Use the real layer-0 FFN gate (Q4_K, 9216 × 2560) and down (Q6_K,
