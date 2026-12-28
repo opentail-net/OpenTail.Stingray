@@ -2775,3 +2775,48 @@ seed 42 and 60-frame cap match the width smoke test. Each run produced
 4.99 and 7.95 seconds. All WAV hashes matched the prior builds. These
 figures describe the short offline prompt. Sustained streaming and
 longer passages still need separate measurements.
+
+### Qwen3-TTS seven-tap DAC convolution, 2026-12-28
+
+At 741ecb65, timed the patch copy and padding loop, the call to
+`DenseKernels.LinearBatchedNoBias`, and the bias and output row loop
+separately inside each seven-tap causal convolution. On the Ryzen 7 5700G
+the real 12 Hz Q8_0 codec took one warmup and three timed decodes of
+224 rows with 1024 channels. The fixture uses .NET Random seed 7 and
+casts `NextDouble() * 0.6 - 0.3` to float for each input value.
+
+| Wall time per DAC decode | Median | Timed runs, ms |
+| --- | ---: | --- |
+| Patch gathering and zero padding | 81.21 ms | 81.21, 80.97, 83.22 |
+| Batched matrix multiplication | 447.65 ms | 473.79, 447.65, 444.95 |
+| Bias and output row allocation and writes | 207.45 ms | 247.77, 207.45, 176.49 |
+| Sum of the three measured stages | 736.07 ms | 802.77, 736.07, 704.66 |
+| Entire instrumented DAC call | 1118.41 ms | 1215.34, 1118.41, 1112.97 |
+
+Matrix multiplication accounted for 59–63% of the three measured
+stages. Patch gathering accounted for 10–12%. The bias and output pass
+varied more across the three decodes. Its largest measured cost was in
+the two later residual blocks.
+
+| Time rows | Input → output channels | Patch, ms | Multiply, ms | Bias and output, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 224 | 1024 → 1536 | 0.32 | 11.46 | 0.82 |
+| 1792 | 768 → 768 | 4.70 | 99.54 | 5.17 |
+| 8960 | 384 → 384 | 11.50 | 113.05 | 12.34 |
+| 35840 | 192 → 192 | 23.00 | 121.79 | 79.08 |
+| 107520 | 96 → 96 | 34.82 | 92.14 | 116.23 |
+| 107520 | 96 → 1 | 6.18 | 9.79 | 2.06 |
+
+Each residual-block row sums the three dilations within each decode
+before taking the median. Timings include scheduling in the measured
+calls and any GC pauses that landed inside them. The profile does not
+separate GC time from allocation and writes. The isolated timings
+describe one latent fixture, with no before-and-after speed claim.
+
+The warmup and all three measured outputs matched raw F32 waveform
+SHA-256
+`F17FBA00958957DC4F16069902CC426C06395275FD5AE8C9464CDA480C8626FB`
+from the uninstrumented baseline. The temporary instrumentation was
+removed. Next, test reusing the seven-tap result rows across residual
+units in the 192- and 96-channel blocks. Compare full DAC time and
+allocation volume with the same fixture before tuning the shared GEMM.
