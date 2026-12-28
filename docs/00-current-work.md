@@ -27,6 +27,10 @@ and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-
 
 Items deferred by the owner (for example A4 below, non-finite logits) stay deferred.
 
+## After the performance pass
+
+The [TensorSharp comparison plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) ranks feasible coverage gaps and records existing ports, verification work and deferred candidates. Follow the current performance queue first.
+
 ## How to use this file
 
 1. Take the tier from **Focus** first; within a tier, work the **Queue** top to bottom. Do not reorder because another item looks more interesting.

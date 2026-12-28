@@ -273,23 +273,25 @@ architecture is not admitted yet, [docs/reference/adding-an-architecture.md](doc
 and [CONTRIBUTING.md](CONTRIBUTING.md) describe the evidence a new architecture needs (a real
 checkpoint, an independent reference, timed runs) before a support claim is made.
 
-## What else it can do
+## What you can do
 
-The recipes above are the verified starting points. The engine covers much more, at varying
-levels of polish:
+Stingray exposes local inference through the CLI, .NET APIs and an HTTP server. Availability varies by model, checkpoint and backend. The links below lead to commands and examples. The [verification matrix](docs/STATUS.md) records the evidence for each route.
 
-- **Language models**: Llama, Qwen, Gemma, Mistral, Phi, DeepSeek, gpt-oss, GLM-4, Granite 4.0-H, Nemotron-H, LFM2 and many more GGUF
-  architectures, on CPU, Vulkan or CUDA. Tool calling, JSON-schema constrained output, speculative
-  decoding. How each family works: [model architecture cards](docs/models/README.md).
-- **Vision**: images in, text out. Gemma, Qwen-VL, LLaVA, Pixtral, InternVL, OCR models such as dots.ocr. How it works: [vision card](docs/models/multimodal-vision.md).
-- **Speech**: text-to-speech engines that ran here: Kokoro, F5-TTS (voice cloning from a reference clip), VoxCPM2 (a voice described in words, or cloned), NeuTTS (nine speakers with moods), MOSS-TTS-Nano (193 MB, clones too), Higgs Audio v3 (moods, whispering and laughter by tags, clones too), VibeVoice (a conversation of up to four, clones too), Dia, Bark, OmniVoice, Chatterbox, Orpheus and MeloTTS; speech recognition with Whisper, Parakeet and Qwen3-ASR. Which engines are checked, and how: [voices and controls](docs/reference/tts-voices-and-controls.md) and the [audio card](docs/models/audio-pipelines.md).
-- **Songs, music and sound effects**: songs with singing from your lyrics with [YuE2](docs/models/yue2.md) (whole songs) and [ACE-Music](docs/models/ace-music.md) (short ones); ACE-Step 1.5, Stable Audio 3 (music and SFX), MiniMax-Music3 (with vocals), MusicGen and AudioGen. YuE2, ACE-Music and Stable Audio 3 Small run with `stingray audio`. **Listen to real clips in [docs/audio-samples](docs/audio-samples/README.md).**
-- **Image and video generation**: FLUX.1 / FLUX.2, Stable Diffusion 1.5 / XL / 3.5, Z-Image-Turbo, Qwen Image, Wan, LTX-Video,
-  HunyuanVideo. These need several model files each; a guided setup is on the way. See the [image and video samples](docs/diffusion-samples/README.md); how it works: [diffusion card](docs/models/diffusion-pipelines.md).
+| Task | Examples and limits | Start here |
+|---|---|---|
+| Chat, reasoning and code | Llama, Qwen, Gemma, Mistral, Phi, Granite, gpt-oss, DeepSeek, LFM and others. Streaming, tool calls and JSON-schema output are available on supported paths. | [Chat](docs/guides/chat.md) · [Tools and structured output](docs/guides/structured-output-and-tools.md) |
+| Understand images and documents | Qwen-VL, Gemma vision, LLaVA, Pixtral, InternVL and OCR families. Many models need a matching projector; server and backend coverage varies. | [Vision](docs/guides/vision.md) |
+| Speak and clone voices | Piper, Kokoro, Qwen3-TTS, F5-TTS, Fish Speech, VoxCPM2, Chatterbox, VibeVoice and more. Reference clips, named voices and style controls depend on the engine. | [Speech](docs/guides/speech.md) · [Voice controls and limitations](docs/reference/tts-voices-and-controls.md) |
+| Transcribe and align audio | Whisper, Parakeet, Qwen3-ASR and other recognizers; Qwen3-ForcedAligner aligns speech to text. | [Speech guide](docs/guides/speech.md) · [Audio architecture](docs/models/audio-pipelines.md) |
+| Have a spoken conversation | A browser voice interface combines recognition, chat, synthesis and voice activity detection. Check the guide for tested configurations and latency. | [Voice chat](docs/guides/voice-chat.md) |
+| Search and rerank | Text embeddings and rerankers including BGE, MiniLM and Qwen embedding models. BGE-M3 also offers sparse and ColBERT outputs through the library. | [Search and reranking](docs/guides/search-embeddings-rerank.md) |
+| Generate and edit pictures | Stable Diffusion, FLUX, Qwen-Image, Z-Image, Krea-2, Mage-Flow, MOSS-Image and MiniMax-H3-Image. Editing and upscaling depend on the pipeline; SeedVR2 is an upscaler. Most routes require multiple component files. | [Images and video](docs/guides/images-and-video.md) · [Model files](docs/guides/download-diffusion-models.md) |
+| Generate video | Wan 2.1/2.2, LTX-Video and HunyuanVideo. Wan 2.2 5B can start from an image. Clip quality and runtime depend strongly on checkpoint and settings. | [Video guide](docs/guides/images-and-video.md) · [Sample clips](docs/diffusion-samples/README.md) |
+| Make music, songs and sound effects | YuE2 and ACE-Music generate singing from lyrics; ACE-Step, Stable Audio 3, MiniMax-Music3, MusicGen and AudioGen cover additional audio tasks. Some routes are library-only. | [Audio pipelines](docs/models/audio-pipelines.md) · [Listen to samples](docs/audio-samples/README.md) |
+| Convert voices, forecast series or classify images | RVC voice conversion, Chronos forecasting, and image classifiers are available through library APIs. | [Verification matrix](docs/STATUS.md) · [Architecture cards](docs/models/README.md) |
+| Serve local models | OpenAI- and Anthropic-compatible endpoints for supported chat, embedding and audio workflows. Endpoint capabilities depend on the loaded model. | [Serve an API](docs/guides/serve-an-api.md) · [Server reference](src/OpenTail.Stingray.Server/README.md) |
 
-What is verified, what is partial and what is experimental is tracked per model, with dated
-evidence, in **[docs/STATUS.md](docs/STATUS.md)**. Speed comparisons between the speech engines
-are in the same file.
+For exact commands, memory and measured speeds, use [RUNNING.md](docs/RUNNING.md). For recommended downloads, use [MODELS.md](docs/MODELS.md). Some architectures have only CPU or partial verification. Check the status row for the specific checkpoint, modality and backend before deploying.
 
 ## Hardware and speed
 
