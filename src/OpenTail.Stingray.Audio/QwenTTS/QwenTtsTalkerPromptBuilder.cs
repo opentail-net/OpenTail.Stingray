@@ -29,6 +29,7 @@ namespace OpenTail.Stingray.Audio.QwenTTS;
 public static class QwenTtsTalkerPromptBuilder
 {
     public const int TextEmbedDim = 2048;
+    /// <summary>Default 0.6B width used by the current generation path.</summary>
     public const int TalkerHiddenDim = 1024;
 
     public sealed record SpecialTokenIds(
@@ -68,10 +69,13 @@ public static class QwenTtsTalkerPromptBuilder
         public required float[] TextEmbd { get; init; } // [151936,2048] native
         public required float[] Fc1Weight { get; init; } // [2048,2048] native [out,in]
         public required float[] Fc1Bias { get; init; }
-        public required float[] Fc2Weight { get; init; } // [1024,2048] native [out,in]
+        public required float[] Fc2Weight { get; init; } // [talker width,2048] native [out,in]
         public required float[] Fc2Bias { get; init; }
-        public required float[] CodecEmbd { get; init; } // [3072,1024] native
+        public required float[] CodecEmbd { get; init; } // [3072,talker width] native
         public required SpecialTokenIds Specials { get; init; }
+
+        /// <summary>Talker width from the text projection output bias.</summary>
+        public int HiddenDim => Fc2Bias.Length;
 
         public static Weights Load(GgufModel model) => new()
         {
@@ -97,11 +101,11 @@ public static class QwenTtsTalkerPromptBuilder
         CodecBosId: model.GetMetadata("qwen3-tts.codec.bos_id", 0),
         CodecEosId: model.GetMetadata("qwen3-tts.codec.eos_id", 0));
 
-    /// <summary>Real text-side projection: text_embedding lookup -&gt; fc1 (2048-&gt;2048) -&gt; SiLU -&gt; fc2 (2048-&gt;1024).</summary>
+    /// <summary>Text embedding lookup, fc1, SiLU, then fc2 to the talker width.</summary>
     public static float[] ProjectTextIds(Weights w, IReadOnlyList<int> ids)
     {
         int n = ids.Count;
-        var output = new float[n * TalkerHiddenDim];
+        var output = new float[n * w.HiddenDim];
         for (int i = 0; i < n; i++)
         {
             var embed = new float[TextEmbedDim];
@@ -116,12 +120,12 @@ public static class QwenTtsTalkerPromptBuilder
                 h[o] = sum / (1f + MathF.Exp(-sum)); // SiLU
             }
 
-            for (int o = 0; o < TalkerHiddenDim; o++)
+            for (int o = 0; o < w.HiddenDim; o++)
             {
                 float sum = w.Fc2Bias[o];
                 int wBase = o * TextEmbedDim;
                 for (int k = 0; k < TextEmbedDim; k++) sum += w.Fc2Weight[wBase + k] * h[k];
-                output[i * TalkerHiddenDim + o] = sum;
+                output[i * w.HiddenDim + o] = sum;
             }
         }
         return output;
@@ -129,8 +133,8 @@ public static class QwenTtsTalkerPromptBuilder
 
     public static float[] CodecEmbedRow(Weights w, int codecId)
     {
-        var row = new float[TalkerHiddenDim];
-        Array.Copy(w.CodecEmbd, (long)codecId * TalkerHiddenDim, row, 0, TalkerHiddenDim);
+        var row = new float[w.HiddenDim];
+        Array.Copy(w.CodecEmbd, (long)codecId * w.HiddenDim, row, 0, w.HiddenDim);
         return row;
     }
 
@@ -237,7 +241,7 @@ public static class QwenTtsTalkerPromptBuilder
         PromptLayout layout = CreateLayout(ids, instructionIds, codecLeft, speakerId);
         codecLeft = layout.CodecLeft.ToList();
         int tCtx = layout.NumRows;
-        var embed = new float[tCtx * TalkerHiddenDim];
+        var embed = new float[tCtx * w.HiddenDim];
         int row = 0;
 
         // VoiceDesign/CustomVoice instruction text is projected as standalone rows before role.
@@ -249,13 +253,13 @@ public static class QwenTtsTalkerPromptBuilder
         // Codec prefix: tts_pad x(n-1) + tts_bos, summed with codec_embd(codecLeft[i]).
         for (int i = 0; i < codecLeft.Count; i++)
         {
-            int rowOff = (row + i) * TalkerHiddenDim;
+            int rowOff = (row + i) * w.HiddenDim;
             int specialId = i == codecLeft.Count - 1 ? specials.TtsBosId : specials.TtsPadId;
             var textSpecial = ProjectTextIds(w, [specialId]);
-            Array.Copy(textSpecial, 0, embed, rowOff, TalkerHiddenDim);
+            Array.Copy(textSpecial, 0, embed, rowOff, w.HiddenDim);
 
             var codecVec = CodecEmbedRow(w, codecLeft[i]);
-            for (int d = 0; d < TalkerHiddenDim; d++) embed[rowOff + d] += codecVec[d];
+            for (int d = 0; d < w.HiddenDim; d++) embed[rowOff + d] += codecVec[d];
         }
         row += codecLeft.Count;
 
@@ -265,28 +269,28 @@ public static class QwenTtsTalkerPromptBuilder
         var codecPadVec = CodecEmbedRow(w, specials.CodecPadId);
         for (int i = 0; i < nText; i++)
         {
-            int rowOff = (row + i) * TalkerHiddenDim;
-            Array.Copy(textEmb, i * TalkerHiddenDim, embed, rowOff, TalkerHiddenDim);
-            for (int d = 0; d < TalkerHiddenDim; d++) embed[rowOff + d] += codecPadVec[d];
+            int rowOff = (row + i) * w.HiddenDim;
+            Array.Copy(textEmb, i * w.HiddenDim, embed, rowOff, w.HiddenDim);
+            for (int d = 0; d < w.HiddenDim; d++) embed[rowOff + d] += codecPadVec[d];
         }
         row += nText;
 
         // tts_eos + codec_pad
         {
             var e = ProjectTextIds(w, [specials.TtsEosId]);
-            int rowOff = row * TalkerHiddenDim;
-            Array.Copy(e, 0, embed, rowOff, TalkerHiddenDim);
-            for (int d = 0; d < TalkerHiddenDim; d++) embed[rowOff + d] += codecPadVec[d];
+            int rowOff = row * w.HiddenDim;
+            Array.Copy(e, 0, embed, rowOff, w.HiddenDim);
+            for (int d = 0; d < w.HiddenDim; d++) embed[rowOff + d] += codecPadVec[d];
             row++;
         }
 
         // tts_pad + codec_bos
         {
             var e = ProjectTextIds(w, [specials.TtsPadId]);
-            int rowOff = row * TalkerHiddenDim;
-            Array.Copy(e, 0, embed, rowOff, TalkerHiddenDim);
+            int rowOff = row * w.HiddenDim;
+            Array.Copy(e, 0, embed, rowOff, w.HiddenDim);
             var codecBosVec = CodecEmbedRow(w, specials.CodecBosId);
-            for (int d = 0; d < TalkerHiddenDim; d++) embed[rowOff + d] += codecBosVec[d];
+            for (int d = 0; d < w.HiddenDim; d++) embed[rowOff + d] += codecBosVec[d];
             row++;
         }
 
