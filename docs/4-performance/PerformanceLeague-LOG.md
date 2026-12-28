@@ -2482,3 +2482,10 @@ Chroma1 HD Flash at 8 steps and CFG 1 used the same prompt, seed, resolution,
 T5, VAE and Vulkan device. The current Release CLI completed in 167.9 s
 including load and decode. Its image was coherent on inspection, with a
 different teapot shape. This is a separate checkpoint and a quality tradeoff.
+
+AtomicChat Qwen-Image 2.1 encoder at 8 steps took 99.5 s and Noct-Q V4 at
+16 steps, CFG 3 took 334.8 s. Both were coherent coastal watercolor samples.
+These are full-picture Vulkan runs at 512 × 512 on the same Ryzen 5700G.
+The [diffusion owner file](diffusion/diffusion-performance.md#local-timing-recheck-2026-12-28) has the component details. Both samples remain local pending review of the applicable research terms.
+
+The local stable-diffusion.cpp Flash run took 469.9 s wall versus 168.3 s for Stingray. T5 ran on CPU in C++ and Vulkan in Stingray, with different seeded noise. See the [diffusion comparison](diffusion/diffusion-performance.md#c-reference-chroma1-flash) for settings and visual differences.

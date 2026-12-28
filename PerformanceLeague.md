@@ -1352,7 +1352,11 @@ for settings, scope and limitations.
 | Higgs Audio v3 4B | CPU, 4.80 s audio, CLI generation | 13.65 s |
 | Chroma1 HD Q4_K_M | 512 × 512, 26 steps, CFG 3.5, Vulkan | 529.1 s including load and decode |
 | Chroma1 HD Flash Q4_K_M | 512 × 512, 8 steps, CFG 1, Vulkan | 167.9 s including load and decode |
+| AtomicChat Qwen-Image 2.1 encoder | 512 × 512, 8 steps, Vulkan | 99.5 s including load and decode |
+| Noct-Q V4 | 512 × 512, 16 steps, CFG 3, Vulkan | 334.8 s including load and decode |
 
 CosyVoice 2 now reuses the most recent reference's extracted features within a
 pipeline instance. F5's 7-step schedule remains an explicit speed and quality
 tradeoff. The default stays at 16 steps.
+
+The [diffusion owner file](docs/4-performance/diffusion/diffusion-performance.md#local-timing-recheck-2026-12-28) records the checkpoint settings and limitations. Each image result is a single run and serves as a timing lead.
