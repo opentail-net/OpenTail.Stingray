@@ -45,5 +45,15 @@ public sealed class KandinskyFlashVaeTests
             scaleOverride: 1f / ScalingFactor, shiftOverride: 0f);
         Assert.Equal(rgb.Length, decoded.Length);
         Assert.All(decoded, value => Assert.True(float.IsFinite(value) && value >= 0f && value <= 1f));
+        // PyTorch 2.11 / Diffusers 0.40 CPU reference from decode(latent / 0.3611),
+        // converted from [-1, 1] to RGB [0, 1] and clamped as Stingray does.
+        (int Channel, int Y, int X, float Value)[] decodedReference =
+        [
+            (0, 0, 0, 0f), (0, 31, 32, 0.242315173f), (1, 17, 9, 0.133769244f),
+            (2, 63, 63, 0.630570412f), (2, 40, 21, 0.363475502f), (1, 0, 63, 0.334948301f)
+        ];
+        int rgbPlane = side * side;
+        foreach (var (channel, y, x, value) in decodedReference)
+            Assert.InRange(MathF.Abs(decoded[channel * rgbPlane + y * side + x] - value), 0f, 1e-3f);
     }
 }
