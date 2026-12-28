@@ -53,6 +53,9 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
         if (!Directory.Exists(modelDirectory)) throw new DirectoryNotFoundException($"Phonon model directory does not exist: {modelDirectory}");
         modelDirectory = Path.GetFullPath(modelDirectory);
 
+        if (!PhononCpuSupport.IsSupported)
+            throw new PlatformNotSupportedException("Phonon requires a 64-bit x86 CPU and operating system supporting x86-64-v3 (including AVX2, FMA and F16C).");
+
         nint handle = Native.ptts_new(modelDirectory, Cpu, "en");
         if (handle == 0) throw new InvalidOperationException($"Phonon could not load '{modelDirectory}': {LastError(0)}");
         try
