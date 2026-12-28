@@ -118,6 +118,35 @@ public sealed class KandinskyImageSrTilingTests
     }
 
     [Fact]
+    public void CorrectLowFrequencies_MatchesPinnedTorchReferenceAtEdgesAndInterior()
+    {
+        // Captured from PyTorch 2.11 CPU using the pinned upstream fast.py wavelet path.
+        // The input has distinct smooth RGB patterns and exercises all five dilations.
+        const int height = 35, width = 37;
+        int planeSize = height * width;
+        var sr = new float[3 * planeSize];
+        var reference = new float[3 * planeSize];
+        for (int channel = 0; channel < 3; channel++)
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int index = channel * planeSize + y * width + x;
+            sr[index] = 0.35f + 0.08f * MathF.Sin(x * 0.13f + y * 0.07f + channel);
+            reference[index] = 0.5f + 0.1f * MathF.Cos(x * 0.17f - y * 0.11f + channel * 0.4f);
+        }
+
+        float[] corrected = KandinskyImageSrTiling.CorrectLowFrequencies(sr, reference, height, width);
+        (int Channel, int Y, int X, float Expected)[] points =
+        [
+            (0, 0, 0, 0.499641806f), (0, 17, 18, 0.474565327f), (0, 34, 36, 0.541834950f),
+            (1, 8, 11, 0.521660864f), (1, 28, 29, 0.511274815f),
+            (2, 3, 33, 0.532168269f), (2, 20, 4, 0.490981698f), (2, 34, 0, 0.467185616f)
+        ];
+        foreach (var (channel, y, x, expected) in points)
+            Assert.InRange(MathF.Abs(corrected[channel * planeSize + y * width + x] - expected), 0f, 2e-6f);
+    }
+
+    [Fact]
     public void CorrectLowFrequencies_ClampsOutputAndChecksPlanarShape()
     {
         float[] sr = Enumerable.Repeat(0.98f, 3 * 2 * 3).ToArray();
