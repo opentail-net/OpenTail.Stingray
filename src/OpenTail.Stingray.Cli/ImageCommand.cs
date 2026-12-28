@@ -74,7 +74,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image, HunyuanVideo and Wan 2.2 5B, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image, HunyuanVideo, Wan 2.2 5B and Wan 2.2 A14B I2V, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -151,7 +151,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
-        if (IsWan(modelPath)) return IsWan5B(modelPath);
+        if (IsWan(modelPath)) return IsWan5B(modelPath) || IsWanA14BI2V(modelPath);
         if (IsHunyuanVideo(modelPath)) return true;
         return !IsLtxVideo(modelPath) && !IsChroma(modelPath) && IsStableDiffusion(modelPath);
     }
@@ -161,6 +161,13 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes several <c>--init-image</c> pictures in one edit.</summary>
     internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsH3Image(modelPath) || IsIdeogram(modelPath) || IsQwenImage21(modelPath));
+
+    /// <summary>Whether this checkpoint is from the paired Wan 2.2 A14B image-to-video family.</summary>
+    internal static bool IsWanA14BI2V(string modelPath)
+    {
+        string name = Path.GetFileName(modelPath);
+        return name.Contains("a14b", StringComparison.OrdinalIgnoreCase) && name.Contains("i2v", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
 

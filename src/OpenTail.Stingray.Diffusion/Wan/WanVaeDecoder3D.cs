@@ -125,6 +125,16 @@ public sealed class WanVaeDecoder3D : IDisposable
         return latent;
     }
 
+    /// <summary>Wan 2.1's per-channel latent mean/std normalisation, matching its encoder scale.</summary>
+    internal static float[] Normalize21(float[] z)
+    {
+        int spatial = z.Length / Mean21.Length;
+        if (z.Length != Mean21.Length * spatial) throw new ArgumentException("Wan 2.1 latent must have 16 channels.", nameof(z));
+        var latent = new float[z.Length];
+        for (int i = 0; i < z.Length; i++) latent[i] = (z[i] - Mean21[i / spatial]) / Std21[i / spatial];
+        return latent;
+    }
+
     /// <summary>The way back of <see cref="FromSquares"/>: a picture [3, height, width] to [12, height / 2, width / 2].</summary>
     internal static float[] ToSquares(float[] picture, int height, int width)
     {

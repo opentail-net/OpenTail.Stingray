@@ -40,9 +40,13 @@ public sealed class WanModel : IDisposable
     private const int HeadSize = 128;   // in every Wan
     public const int TextDim = 4096;    // UMT5 / T5-XXL text dimension
 
-    /// <summary>Channels of the compressed picture, as this file has them.</summary>
+    /// <summary>Channels emitted by the transformer, and used by its latent and output head.</summary>
     public int Channels { get; }
-    /// <summary>What one token takes in and gives out: a 2x2 patch of all channels.</summary>
+    /// <summary>Channels supplied to the patch embedding. I2V checkpoints include image conditioning here.</summary>
+    public int InputChannels { get; }
+    /// <summary>What one token takes in: a 2x2 patch of all input channels.</summary>
+    public int InputPatchValues => InputChannels * 4;
+    /// <summary>What one token gives out: a 2x2 patch of all latent channels.</summary>
     public int PatchValues => Channels * 4;
     public int NumLayers => _numLayers;
     public int Dim => _dim;
@@ -78,14 +82,14 @@ public sealed class WanModel : IDisposable
         _quantizedCache = new QuantizedWeightCache(weights, budgetBytes: 0);
         _prefix = prefix;
         _backend = backend;
-        (_numLayers, _dim, _numHeads, Channels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
+        (_numLayers, _dim, _numHeads, InputChannels, Channels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
         _headDim = _dim / _numHeads;
         _ffnDim = TryGetWeightDirect(Resolve("blocks.0.ffn.0.bias"))?.Length ?? (_dim == 1536 ? 8960 : (_dim == 5120 ? 13824 : _dim * 4));
         if (backend is not null)
             _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
     }
 
-    private static (int numLayers, int dim, int numHeads, int channels) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
+    private static (int numLayers, int dim, int numHeads, int inputChannels, int outputChannels) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
     {
         int detectedLayers = defLayers;
         for (int i = 60; i >= 0; i--)
@@ -98,19 +102,27 @@ public sealed class WanModel : IDisposable
             }
         }
 
-        int detectedDim = defDim, channels = OutChannels;
+        int detectedDim = defDim, inputChannels = InChannels / 4;
         string patchKey = $"{prefix}patch_embedding.weight";
         if (!weights.Contains(patchKey)) patchKey = "model.diffusion_model." + patchKey;
         if (weights.Contains(patchKey))
         {
             int length = weights.ReadF32(patchKey).Length;
             string biasKey = patchKey.Replace(".weight", ".bias", StringComparison.Ordinal);
-            detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length : length / InChannels;
-            channels = length / detectedDim / 4;
+            string headModulationKey = $"{prefix}head.modulation";
+            if (!weights.Contains(headModulationKey)) headModulationKey = "model.diffusion_model." + headModulationKey;
+            detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length
+                : weights.Contains(headModulationKey) ? weights.ReadF32(headModulationKey).Length / 2
+                : length / InChannels;
+            inputChannels = length / detectedDim / 4;
         }
 
+        string headKey = $"{prefix}head.head.weight";
+        if (!weights.Contains(headKey)) headKey = "model.diffusion_model." + headKey;
+        int outputChannels = weights.Contains(headKey) ? weights.ReadF32(headKey).Length / detectedDim / 4 : inputChannels;
+
         int detectedHeads = detectedDim is 1536 or 3072 or 5120 ? detectedDim / HeadSize : defHeads;
-        return (detectedLayers, detectedDim, detectedHeads, channels);
+        return (detectedLayers, detectedDim, detectedHeads, inputChannels, outputChannels);
     }
 
     // 2026-09-21: Resolve() used to re-do the full prefix-candidate probing (string concat +
@@ -679,7 +691,8 @@ public sealed class WanModel : IDisposable
         int latH,
         int latW,
         WanWorkspace? ws = null,
-        bool cleanFirstFrame = false)
+        bool cleanFirstFrame = false,
+        float[]? imageConditioning = null)
     {
         int patchH = latH / 2;
         int patchW = latW / 2;
@@ -724,11 +737,11 @@ public sealed class WanModel : IDisposable
             PrecomputeCrossKvCache(textContext, ws);
         }
 
-        // 1. Pack 16-channel video latent into 64-channel patches [numTokens, 64]
-        var packed = PackLatents(latent, numFrames, latH, latW, Channels);
+        // Pack the noised latent and optional image condition in the patch-embedding channel order.
+        var packed = PackModelInput(latent, imageConditioning, numFrames, latH, latW);
 
         // 2. Patch input projection
-        var x = Linear("patch_embedding", packed, PatchValues, _dim);
+        var x = Linear("patch_embedding", packed, InputPatchValues, _dim);
         if (debugCrossRef) WriteCrossRefBin(crossRefDir, "wandbg_patchembed", x);
         OnStageCpu?.Invoke("patchembed", (float[])x.Clone());
 
@@ -1212,6 +1225,42 @@ public sealed class WanModel : IDisposable
         var outF = new float[rows * outDim];
         Linear(name, x, outF.AsSpan(), inDim, outDim);
         return outF;
+    }
+
+    /// <summary>Combines a noised latent with optional per-frame image-conditioning channels, then packs the 2x2 patches for Wan's input convolution.</summary>
+    /// <param name="latent">Noised latent channels in channel-major [channels, frames, height, width] order.</param>
+    /// <param name="imageConditioning">Conditioning channels in the same order, or null for a text-to-video model.</param>
+    public float[] PackModelInput(float[] latent, float[]? imageConditioning, int numFrames, int latH, int latW)
+    {
+        if (InputChannels < Channels)
+            throw new InvalidOperationException($"Wan input has {InputChannels} channels, fewer than its {Channels} output latent channels.");
+
+        if (imageConditioning is null)
+        {
+            if (InputChannels != Channels)
+                throw new ArgumentException($"This Wan model needs {InputChannels - Channels} image-conditioning channels in addition to its {Channels} latent channels.", nameof(imageConditioning));
+            return PackLatents(latent, numFrames, latH, latW, Channels);
+        }
+
+        int conditionChannels = InputChannels - Channels;
+        if (conditionChannels == 0)
+            throw new ArgumentException("This Wan model has no image-conditioning input channels.", nameof(imageConditioning));
+        int expectedConditionValues = conditionChannels * numFrames * latH * latW;
+        if (imageConditioning.Length != expectedConditionValues)
+            throw new ArgumentException($"Image conditioning has {imageConditioning.Length} values, expected {expectedConditionValues} for {conditionChannels} channels across {numFrames} frames at {latH}x{latW}.", nameof(imageConditioning));
+
+        var latentPatches = PackLatents(latent, numFrames, latH, latW, Channels);
+        var conditionPatches = PackLatents(imageConditioning, numFrames, latH, latW, conditionChannels);
+        int numTokens = numFrames * (latH / 2) * (latW / 2);
+        var packed = new float[numTokens * InputPatchValues];
+        int latentPatchValues = Channels * 4, conditionPatchValues = conditionChannels * 4;
+        for (int token = 0; token < numTokens; token++)
+        {
+            int dest = token * InputPatchValues;
+            latentPatches.AsSpan(token * latentPatchValues, latentPatchValues).CopyTo(packed.AsSpan(dest, latentPatchValues));
+            conditionPatches.AsSpan(token * conditionPatchValues, conditionPatchValues).CopyTo(packed.AsSpan(dest + latentPatchValues, conditionPatchValues));
+        }
+        return packed;
     }
 
     public static float[] PackLatents(float[] latents, int numFrames, int latH, int latW, int channels = OutChannels)

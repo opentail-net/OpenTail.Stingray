@@ -20,6 +20,18 @@ public sealed partial class ImageCommand
         [Description("Path to VAE safetensors file or directory (ae.safetensors or vae/ dir)")]
         public string? VaePath { get; init; }
 
+        [CommandOption("--high-noise-model")]
+        [Description("(Wan 2.2 A14B) High-noise transformer checkpoint. Use --model for the low-noise checkpoint and pass both from the same release")]
+        public string? WanHighNoiseModelPath { get; init; }
+
+        [CommandOption("--wan-low-noise-lora")]
+        [Description("(Wan 2.2 A14B) LoRA for the low-noise transformer, optionally followed by :strength")]
+        public string? WanLowNoiseLoraPath { get; init; }
+
+        [CommandOption("--wan-high-noise-lora")]
+        [Description("(Wan 2.2 A14B) LoRA for the high-noise transformer, optionally followed by :strength")]
+        public string? WanHighNoiseLoraPath { get; init; }
+
         // ── Z-Image options ───────────────────────────────────────────────
 
         [CommandOption("--qwen-encoder")]
@@ -159,7 +171,7 @@ public sealed partial class ImageCommand
         public bool Verbose { get; init; }
 
         [CommandOption("-i|--init-image|--init-img")]
-        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B makes a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
+        [Description("Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B and Wan 2.2 A14B I2V (with --high-noise-model) make a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size")]
         public string[]? InitImagePaths { get; init; }
 
         /// <summary>The first <c>--init-image</c>, or null: what the families that take one picture start from.</summary>

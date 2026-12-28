@@ -51,6 +51,8 @@ public sealed class InitImageTests : IDisposable
     [InlineData("minimax_h3_image_pruned-Q4_K_M.gguf", true)]
     [InlineData("FastWan2.2-TI2V-5B-q8_0.gguf", true)]
     [InlineData("wan2.2_t2v_high_noise_14B_Q4_K_S.gguf", false)]
+    [InlineData("Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", true)]
+    [InlineData("Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf", false)]
     [InlineData("Wan2.1-T2V-1.3B-Q4_0.gguf", false)]
     public void OnlyFamiliesThatStartFromAPicture_TakeTheOption(string file, bool reads)
     {
@@ -414,5 +416,34 @@ public sealed class InitImageTests : IDisposable
         finally { Console.SetOut(originalOut); Console.SetError(originalErr); }
         Assert.Equal(1, exit);
         Assert.Contains("gone.png", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WanHighNoiseModel_SettingsRetainTheConfiguredPath()
+    {
+        var settings = new ImageCommand.Settings
+        {
+            WanHighNoiseModelPath = @"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf",
+            WanHighNoiseLoraPath = @"F:\_models\video\wan2.2-a14b\NSFW-22-H-e8.safetensors:0.8",
+            WanLowNoiseLoraPath = @"F:\_models\video\wan2.2-a14b\NSFW-22-L-e8.safetensors",
+        };
+
+        Assert.Equal(@"F:\_models\video\wan2.2-a14b\HighNoise\high.gguf", settings.WanHighNoiseModelPath);
+        Assert.Equal(@"F:\_models\video\wan2.2-a14b\NSFW-22-H-e8.safetensors:0.8", settings.WanHighNoiseLoraPath);
+        Assert.Equal(@"F:\_models\video\wan2.2-a14b\NSFW-22-L-e8.safetensors", settings.WanLowNoiseLoraPath);
+        Assert.Equal(0.8f, LoraFile.Parse(settings.WanHighNoiseLoraPath!).Strength);
+    }
+
+    [Fact]
+    public void WanCompanionSearch_FindsVaeInSharedDiffusionFolderFromNestedModelPath()
+    {
+        string modelDir = Path.Combine(_tmp, "video", "wan2.2-a14b", "LowNoise");
+        string companionDir = Path.Combine(_tmp, "diffusion", "wan2.1");
+        Directory.CreateDirectory(modelDir);
+        Directory.CreateDirectory(companionDir);
+        string vae = Path.Combine(companionDir, "Wan2.1_VAE.safetensors");
+        File.WriteAllBytes(vae, []);
+
+        Assert.Equal(vae, ImageCommand.FindForWan(modelDir, "Wan2.1_VAE.safetensors"));
     }
 }

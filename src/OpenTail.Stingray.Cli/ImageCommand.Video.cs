@@ -91,7 +91,10 @@ public sealed partial class ImageCommand
         {
             var sw = Stopwatch.StartNew();
             string? modelDir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
-            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu);
+            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu,
+                highNoiseModelPath: s.WanHighNoiseModelPath,
+                lowNoiseLora: string.IsNullOrWhiteSpace(s.WanLowNoiseLoraPath) ? null : LoraFile.Parse(s.WanLowNoiseLoraPath),
+                highNoiseLora: string.IsNullOrWhiteSpace(s.WanHighNoiseLoraPath) ? null : LoraFile.Parse(s.WanHighNoiseLoraPath));
             pipeline.Log = line => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(line)}[/]");
             var defaults = pipeline.Defaults;
             int steps = s.Steps > 0 ? s.Steps : defaults.Steps;
@@ -101,6 +104,8 @@ public sealed partial class ImageCommand
 
             AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : "2.1 / 2.2")}{(pipeline.FewSteps == WanFewSteps.None ? "" : ", " + pipeline.FewSteps)}[/]");
             AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
+            if (pipeline.HasHighNoiseTransformer)
+                AnsiConsole.MarkupLine($"[dim]High noise:[/] {Markup.Escape(s.WanHighNoiseModelPath!)} (A14B pair, boundary={pipeline.HighNoiseBoundary:F3})");
             AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}, {whole} pictures ({(whole - 1f) / pipeline.PicturesPerSecond:0.#} s)  steps={steps}  guidance={guidance}  seed={s.Seed}");
             if (start is not null) AnsiConsole.MarkupLine($"[dim]Starts from:[/] {Markup.Escape(s.InitImagePath!)}");
 
@@ -170,11 +175,23 @@ public sealed partial class ImageCommand
     }
 
     /// <summary>A file of Wan's: beside the model, in a folder wan2.1 there, or in one of the usual model folders.</summary>
-    private static string? FindForWan(string? modelDir, params string[] names)
+    internal static string? FindForWan(string? modelDir, params string[] names)
     {
         string dir = modelDir ?? ".";
-        string[] folders = [dir, Path.Combine(dir, "wan2.1"), "models/wan2.1", Path.Combine(dir, "..", "..", "diffusion", "wan2.1")];
-        return folders.SelectMany(folder => names.Select(name => Path.Combine(folder, name))).FirstOrDefault(File.Exists);
+        var folders = new List<string> { dir, Path.Combine(dir, "wan2.1"), "models/wan2.1" };
+        // Check each ancestor for a shared diffusion/wan2.1 companion folder. Model files are
+        // commonly nested as _models/video/wan2.2-a14b/LowNoise, while the VAE and UMT5 files
+        // live under _models/diffusion/wan2.1.
+        string? ancestor = Path.GetFullPath(dir);
+        for (int depth = 0; depth < 6 && ancestor is not null; depth++)
+        {
+            folders.Add(Path.Combine(ancestor, "diffusion", "wan2.1"));
+            folders.Add(Path.Combine(ancestor, "wan2.1"));
+            ancestor = Directory.GetParent(ancestor)?.FullName;
+        }
+        return folders.Distinct(StringComparer.OrdinalIgnoreCase)
+            .SelectMany(folder => names.Select(name => Path.Combine(folder, name)))
+            .FirstOrDefault(File.Exists);
     }
 
     private static int RunLtxVideo(Settings s, string modelPath, int deviceIndex, bool deviceNone)
