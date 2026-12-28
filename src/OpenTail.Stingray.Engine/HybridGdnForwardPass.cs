@@ -64,6 +64,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
 
     private readonly GgufModel _model;
     private readonly ModelHyperparams _hp;
+    private readonly bool _twoTokenPrefillTier4096;
     private readonly PrismHadamardMetadata? _prism;              // Bonsai2 PRISM transforms; null for ordinary GGUFs
     private readonly List<nint> _ownedWeightBuffers = new();    // PQ2_0/PTQ1_0 transcoded to Q2_0 (freed in Dispose)
     private readonly GdnConfig _gdn;
@@ -375,6 +376,8 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(hp);
+        _twoTokenPrefillTier4096 = !hp.IsMoE && model.Metadata.TryGetValue("general.architecture", out var arch)
+            && arch is string name && ArchitectureRegistry.Find(name)?.TwoTokenPrefillTier4096 == true;
         if (!hp.IsHybridSsm)
             throw new ArgumentException("HybridGdnForwardPass requires hp.IsHybridSsm=true (hybrid GDN+attention model).", nameof(hp));
         if (hp.Gdn is null)
@@ -2263,13 +2266,14 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
             PackedSgemmF32.GemmQuant(output, input, w.DataPtr, w.DType, n, rows, cols);
         else
         {
-            // The shared matvec tier helps two-token prefill on Qwen3.5-4B
-            // (width 2560). The 0.8B checkpoint regressed on one fixture.
-            bool useTwoInputTier = n == 2 && _embDim == 2560 && SimdKernels.BatchedMatVecTierEnabled
-                && w.DType is (DType.Q4_K or DType.Q6_K);
+            bool useTwoInputTier = UseTwoInputPrefillTier(n, _embDim, w.DType, SimdKernels.BatchedMatVecTierEnabled, _twoTokenPrefillTier4096, SimdKernels.Q8PrefillFastGemm);
             SimdKernels.MatMulBatched(output, w.DataPtr, input, n, rows, cols, w.DType, allowQ8: !useTwoInputTier);
         }
     }
+
+    // The 4B and 9B checkpoints benefit; the 0.8B checkpoint regressed on one fixture.
+    internal static bool UseTwoInputPrefillTier(int n, int embeddingDim, DType dtype, bool tierEnabled, bool isDenseQwen35, bool fastGemm) =>
+        n == 2 && (embeddingDim == 2560 || (embeddingDim == 4096 && isDenseQwen35 && !fastGemm)) && tierEnabled && dtype is (DType.Q4_K or DType.Q6_K);
 
     /// <summary>Chunked-prefill attention layer: Q-gate / K / V and output projections batched over the
     /// <paramref name="n"/> tokens; norm, RoPE, KV append and attention per token in position order via

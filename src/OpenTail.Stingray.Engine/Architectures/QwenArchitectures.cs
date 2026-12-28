@@ -93,6 +93,7 @@ internal static class QwenArchitectures
     public static readonly ArchitectureDescriptor Qwen35 = new()
     {
         Id = "qwen35",
+        TwoTokenPrefillTier4096 = true,
         ForwardPassFamily = ForwardPassFamily.HybridGdn,
         UsesNeoxRope = true,
         Status = AdmissionStatus.Admitted,

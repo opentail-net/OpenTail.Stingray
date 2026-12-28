@@ -87,6 +87,9 @@ public sealed class ArchitectureDescriptor
     /// <summary>Reasoning stays off unless a request opts in (e.g. Gemma 4).</summary>
     public bool ThinkingDefaultOff { get; init; }
 
+    /// <summary>Two-token CPU prefill at width 4096 has been measured with the matvec tier.</summary>
+    public bool TwoTokenPrefillTier4096 { get; init; }
+
     /// <summary>
     /// The family can think for longer than the whole reply allows. The server then ends the thinking early enough to leave room
     /// for an answer, unless the request or the operator sets a limit.

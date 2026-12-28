@@ -230,6 +230,46 @@ shape, which covers the tested 4B checkpoint. Other widths use the
 original prefill dispatch. The final guarded build matched all four
 logit hashes on both checkpoints.
 
+### Follow-up on Qwen3.5-9B, 2026-12-28
+
+The same two-token Q4_K/Q6_K prefill route was tested on the local dense
+Qwen3.5-9B Q4_K_M checkpoint (4096-wide). Three alternating baseline and
+candidate process pairs each measured three warm calls after one warmup.
+Timings exclude model load and four subsequent greedy decode steps.
+
+| CPU workload | Baseline median | Candidate median | Time reduction |
+| --- | ---: | ---: | ---: |
+| Fresh two-token input A | 243.60 ms | 189.56 ms | 22.2% |
+| Fresh two-token input B | 247.19 ms | 200.47 ms | 18.9% |
+| Two-token append | 252.95 ms | 183.38 ms | 27.5% |
+
+All corresponding prefill and four-step continuation hashes matched. A
+separate three-pair 32-token control, which takes the same path in both
+builds, gave median 1905.58 ms baseline and 1900.70 ms candidate. One
+additional process per build measured peak working sets of 6,016,331,776 B
+and 6,015,864,832 B respectively. These are short-input CPU measurements on
+one checkpoint and do not imply a general generation-speed improvement.
+
+The production dispatch keeps the existing 2560-wide case and adds the
+4096-wide case only for dense `qwen35` models when the experimental fast-GEMM
+option is off. Other widths, architectures and the opt-in fast-GEMM path
+retain their previous dispatch. A local real-weight test compared the old
+and new paths for fresh and appended two-token inputs, including four
+subsequent greedy steps, with bit-identical logits. Dispatch tests cover the
+width, dtype, token count and tier gate. Removing the new width made a test
+fail. The scout estimated 5.9 GiB peak plus an 8 GiB reserve at 512-token
+context, within the 18 GiB budget used for the run.
+
+After moving the architecture flag to its descriptor and preserving the
+fast-GEMM opt-in, three further alternating pairs on fresh input A gave
+baseline/candidate medians of 362.37/269.44, 354.48/269.70 and 372.39/329.41
+ms, with matching hashes. The machine was slower overall in these runs.
+The full Core suite initially passed 2,007 tests and skipped 54, with one
+architecture-boundary failure caused by the first guard. After moving the
+flag to the descriptor, all 23 affected architecture and dispatch checks
+passed, as did the final real-weight 9B test. The full suite was not rerun
+after that focused correction.
+
 ## 4. Shared block for parallel requests
 
 What the code does today: `HybridGdnForwardPass` has a draft head and implements only `IForwardPass`, so it is not driven by the batching
