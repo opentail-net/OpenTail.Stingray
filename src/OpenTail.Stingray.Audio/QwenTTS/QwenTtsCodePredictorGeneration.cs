@@ -31,7 +31,9 @@ public static class QwenTtsCodePredictorGeneration
         public required float[][] CodecEmbd { get; init; } // 15x [2048,talker width] native, code_pred.codec_embd.{0..14}.weight
         public required float[][] LmHead { get; init; } // 15x [2048,1024] native, code_pred.lm_head.{0..14}.weight
 
-        public static Weights Load(GgufModel model)
+        public static Weights Load(GgufModel model) => Load(model, talkerCodecEmbedding: null);
+
+        internal static Weights Load(GgufModel model, float[]? talkerCodecEmbedding)
         {
             var codecEmbd = new float[NumAcousticCodebooks][];
             var lmHead = new float[NumAcousticCodebooks][];
@@ -43,7 +45,7 @@ public static class QwenTtsCodePredictorGeneration
             return new Weights
             {
                 InputProjection = QwenTtsPredictorInputProjection.Load(model),
-                TalkerCodecEmbd = GetTensorF32(model, "talker.codec_embd.weight"),
+                TalkerCodecEmbd = talkerCodecEmbedding ?? GetTensorF32(model, "talker.codec_embd.weight"),
                 CodecEmbd = codecEmbd,
                 LmHead = lmHead,
             };

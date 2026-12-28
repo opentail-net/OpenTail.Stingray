@@ -2658,3 +2658,29 @@ All six 4.48 s WAV files had SHA-256
 3171be85fb5da5bd666576bc2a6e04caf3908f836ed02eede51525ef53a016dc.
 This is one prompt and one checkpoint on this CPU. It does not measure
 other voices, hardware or concurrent serving.
+
+
+### Qwen3-TTS predictor profile and shared codec table
+
+One instrumented CPU run of the same 1.7B CustomVoice test produced 56
+frames. Code predictor single-token forwards took 1,961 ms, two-row
+prefill 235 ms, input projection 319 ms and sampling 12 ms. These sums
+exclude setup and cache reset. A simulated four-slot cache per table
+would have hit 10 of the 840 codec embedding lookups. The projection
+of the changing talker hidden state was outside that count. Results
+are exploratory. Break down the single-token forwards before changing
+the predictor's math. Instrumentation was removed after the run.
+
+The pipeline now shares the dequantized talker codec embedding between
+the talker and predictor, removing one 3072-row FP32 table per loaded
+pipeline. The removed array held 12 MiB for the 1024-wide 0.6B model
+and 24 MiB for the 2048-wide 1.7B model, calculated from tensor shape.
+This is retained array size. Process peak and load-time gains were
+not measured.
+
+The CPU smoke suite passed 0.6B Base synthesis, 1.7B CustomVoice
+synthesis and 1.7B CustomVoice streaming. VoiceDesign skipped with no
+checkpoint path configured for this run. Both offline WAVs matched
+their pre-change checksums:
+- Base: 52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4
+- CustomVoice: 3171BE85FB5DA5BD666576BC2A6E04CAF3908F836ED02EEDE51525EF53A016DC

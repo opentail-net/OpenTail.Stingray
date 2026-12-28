@@ -59,7 +59,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         _languageTable = QwenTtsTalkerPromptBuilder.ReadLanguageTable(_talkerModel);
         _speakerTable = QwenTtsTalkerPromptBuilder.ReadSpeakerTable(_talkerModel);
         _modelType = _talkerModel.GetMetadata("qwen3-tts.model_type", "base");
-        _codePredWeights = QwenTtsCodePredictorGeneration.Weights.Load(_talkerModel);
+        // Both stages read the same codec table from this checkpoint.
+        _codePredWeights = QwenTtsCodePredictorGeneration.Weights.Load(_talkerModel, _talkerWeights.CodecEmbd);
         int width = _talkerWeights.HiddenDim;
         ValidateTalkerWidth(width);
         var projection = _codePredWeights.InputProjection;
