@@ -2852,3 +2852,42 @@ Base smoke produced 4.48 seconds of audio with the same WAV SHA-256
 `52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4`
 as the earlier runs. The CustomVoice and VoiceDesign cases were
 excluded from this check.
+
+### Qwen3-TTS sustained CPU streaming, 2026-12-28
+
+Measured one run per checkpoint on e892058c, Ryzen 7 5700G, with a
+three-sentence passage, seed 42, a 320-frame limit and the 12 Hz Q8_0
+codec. Streamed first with the default three-frame chunks, then
+generated the same text offline on the same loaded pipeline. Timings
+are descriptive for this passage and run order.
+
+> On Friday morning, we opened the windows and let the cool air into the house.
+> Before lunch, we packed a small bag and walked to the station.
+> By the time the train arrived, the sky had cleared, and the hills were bright in the sun.
+
+| Q8_0 model | Load | First audio after load | Stream wall time | Audio duration | Offline generation | Chunks | Gap p95 / max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.6B Base | 0.85 s | 1.70 s | 19.91 s | 13.68 s | 11.70 s | 57 | 0.35 / 0.82 s |
+| 1.7B CustomVoice Serena | 0.72 s | 1.96 s | 28.75 s | 16.48 s | 19.93 s | 69 | 0.41 / 0.66 s |
+
+Every chunk held finite 24 kHz samples and whole codec frames. All
+full chunks held 5,760 samples. Base ended on a full chunk and
+CustomVoice flushed a two-frame tail. Total streamed sample counts
+matched offline for each model (328,320 and 395,520).
+Whisper medium recovered all 45 prompt words in all four WAVs after
+normalizing punctuation and case. This checked intelligibility for
+the fixture. Listening quality remains outside the measurement.
+
+The 240 ms chunks arrived slower than playback on this CPU. The
+stream wall-time-to-audio ratios were 1.46 and 1.74. A simulation
+that starts playback on the first chunk would underrun. For these
+recorded arrival times, continuous playback would have required an
+extra startup delay of 4.75 s and 10.48 s, respectively. This models
+the stream producer only. It was run without an application player.
+Managed allocation volume in the streaming runs was 3.52 GB and
+4.31 GB, including the harness collecting the PCM. Peak memory
+was outside the measurement.
+
+Next, compare larger streaming chunks on the same passage and measure
+the trade-off between first audio, delivery gaps and repeated codec
+work.
