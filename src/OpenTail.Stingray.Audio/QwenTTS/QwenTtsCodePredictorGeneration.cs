@@ -26,8 +26,9 @@ public static class QwenTtsCodePredictorGeneration
 
     public sealed class Weights
     {
-        public required float[] TalkerCodecEmbd { get; init; } // [3072,1024] native, real talker.codec_embd.weight
-        public required float[][] CodecEmbd { get; init; } // 15x [2048,1024] native, code_pred.codec_embd.{0..14}.weight
+        internal QwenTtsPredictorInputProjection InputProjection { get; init; } = null!;
+        public required float[] TalkerCodecEmbd { get; init; } // [3072,talker width] native, real talker.codec_embd.weight
+        public required float[][] CodecEmbd { get; init; } // 15x [2048,talker width] native, code_pred.codec_embd.{0..14}.weight
         public required float[][] LmHead { get; init; } // 15x [2048,1024] native, code_pred.lm_head.{0..14}.weight
 
         public static Weights Load(GgufModel model)
@@ -41,6 +42,7 @@ public static class QwenTtsCodePredictorGeneration
             }
             return new Weights
             {
+                InputProjection = QwenTtsPredictorInputProjection.Load(model),
                 TalkerCodecEmbd = GetTensorF32(model, "talker.codec_embd.weight"),
                 CodecEmbd = codecEmbd,
                 LmHead = lmHead,
@@ -75,6 +77,8 @@ public static class QwenTtsCodePredictorGeneration
 
         public CodePredictorSession(GgufModel rawModel, Weights weights, int numLayers)
         {
+            if (weights.InputProjection.OutputDim != HiddenDim)
+                throw new NotSupportedException($"Qwen TTS predictor width {weights.InputProjection.OutputDim} is unsupported.");
             _weights = weights;
             _source = new QwenTtsCodePredictorTensorSource(rawModel, numLayers);
             var hp = ArchitectureModelResolver.ResolveHyperparams(_source);
@@ -97,8 +101,10 @@ public static class QwenTtsCodePredictorGeneration
         {
             _fwd.ResetKvCache();
 
-            talkerLastHidden.CopyTo(_promptRowsBuffer.AsSpan(0, HiddenDim));
-            Array.Copy(_weights.TalkerCodecEmbd, (long)c0 * HiddenDim, _promptRowsBuffer, HiddenDim, HiddenDim);
+            var projection = _weights.InputProjection;
+            projection.Project(talkerLastHidden, _promptRowsBuffer.AsSpan(0, HiddenDim));
+            projection.Project(_weights.TalkerCodecEmbd.AsSpan(checked(c0 * projection.InputDim), projection.InputDim),
+                _promptRowsBuffer.AsSpan(HiddenDim, HiddenDim));
             _source.SetPromptEmbedding(_promptRowsBuffer, 2);
             _fwd.SetOutputWeightDataPtr(_lmHeadPointers[0]);
 
@@ -111,7 +117,7 @@ public static class QwenTtsCodePredictorGeneration
             for (int g = 1; g < NumAcousticCodebooks; g++)
             {
                 int prevCode = codes[g - 1]; // codes[g] in the real 1-indexed doc numbering
-                Array.Copy(_weights.CodecEmbd[g - 1], (long)prevCode * HiddenDim, _inputEmbBuffer, 0, HiddenDim);
+                projection.Project(_weights.CodecEmbd[g - 1].AsSpan(checked(prevCode * projection.InputDim), projection.InputDim), _inputEmbBuffer);
 
                 _source.SetPromptEmbedding(_inputEmbBuffer, 1);
                 _fwd.SetOutputWeightDataPtr(_lmHeadPointers[g]);
