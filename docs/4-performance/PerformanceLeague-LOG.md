@@ -2503,3 +2503,12 @@ Stingray's current Base path ran without reference conditioning. The GGUF
 packages also have different tensor layouts and sizes. Both first outputs
 transcribed to the requested sentence with Whisper base. The differences
 limit any conclusion about model parity or the speed of the same task.
+## Additional speech check, 28 December 2026
+
+Two serial CPU CLI runs used the same narration prompt and seed 42.
+Piper Lessac took 0.82 and 0.79 s for 3.52 s of audio. MOSS Nano took
+2.05 and 1.94 s for 3.92 s. NeuTTS 2E with Emily took 5.29 s in both
+runs for 7.83 s. Times exclude model loading. Whisper base recovered
+the requested words for Piper and NeuTTS. It heard “beating” for
+“meeting” in the MOSS sample. This single transcription does not
+establish general voice quality.

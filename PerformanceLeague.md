@@ -1346,6 +1346,9 @@ for settings, scope and limitations.
 | CosyVoice 2 | Reference-conditioned, 3.92 s audio, warm median of 5 | 10.32 s with reference cache, 11.86 s before |
 | F5-TTS Base | Reference-conditioned, 4.01 s audio, warm median of 2 | 24.10 s at 16 steps, 10.24 s at 7 steps |
 | Phonon-31M | CPU, 4.32 s audio, CLI generation | 0.60 s |
+| Piper Lessac | CPU, 3.52 s audio, two CLI generations | 0.79 to 0.82 s |
+| MOSS-TTS Nano | CPU, 3.92 s audio, two CLI generations | 1.94 to 2.05 s |
+| NeuTTS 2E Emily | CPU, 7.83 s audio, two CLI generations | 5.29 s each |
 | Kokoro-82M | CPU, 4.33 s audio, CLI generation | 1.51 s |
 | Qwen3-TTS 0.6B Base | CPU, 4.00 s audio, CLI generation | 4.58 s |
 | VibeVoice 1.5B | CPU, 4.15 s audio, CLI generation | 9.44 s |
