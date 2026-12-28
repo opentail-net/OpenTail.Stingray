@@ -148,7 +148,13 @@ public sealed class StaticPlanConfigurationTests
     public void CliOptionInventory_DeclaredCountMatchesSource()
     {
         string root = FindRepositoryRoot();
-        int sourceCount = Directory.EnumerateFiles(Path.Combine(root, "src", "OpenTail.Stingray.Cli"), "*.cs", SearchOption.AllDirectories)
+        string cliRoot = Path.Combine(root, "src", "OpenTail.Stingray.Cli");
+        // Build outputs may contain generated C# with option attributes. The inventory
+        // generator scans checked-in source and excludes bin/obj as well.
+        int sourceCount = Directory.EnumerateFiles(cliRoot, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !Path.GetRelativePath(cliRoot, path)
+                .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .Any(part => part is "bin" or "obj"))
             .Sum(path => File.ReadLines(path).Count(line => line.Contains("[CommandOption", StringComparison.Ordinal)));
 
         string inventory = File.ReadAllText(Path.Combine(root, "docs", "reference", "cli-option-inventory.md"));
