@@ -60,6 +60,12 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         _speakerTable = QwenTtsTalkerPromptBuilder.ReadSpeakerTable(_talkerModel);
         _modelType = _talkerModel.GetMetadata("qwen3-tts.model_type", "base");
         _codePredWeights = QwenTtsCodePredictorGeneration.Weights.Load(_talkerModel);
+        int width = _talkerWeights.HiddenDim;
+        ValidateTalkerWidth(width);
+        var projection = _codePredWeights.InputProjection;
+        if (projection.InputDim != width || projection.OutputDim != QwenTtsCodePredictorGeneration.HiddenDim ||
+            _codePredWeights.CodecEmbd.Any(table => table.LongLength != (long)width * QwenTtsCodePredictorGeneration.AcousticVocabSize))
+            throw new InvalidDataException("Qwen3-TTS talker and code predictor dimensions do not agree.");
     }
 
     public static QwenTtsPipeline Load(string modelPath, string? codecGgufPath = null)
@@ -87,9 +93,9 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
 
     internal static void ValidateTalkerWidth(long width)
     {
-        if (width != QwenTtsTalkerPromptBuilder.TalkerHiddenDim)
+        if (width is not (1024 or 2048))
             throw new NotSupportedException(
-                $"Qwen3-TTS talker width {width} is not supported. This runtime currently supports the 1024-wide 0.6B models; 1.7B requires a separate prompt and code-predictor implementation.");
+                $"Qwen3-TTS talker width {width} is not supported. Supported widths are 1024 and 2048.");
     }
 
     private string? ResolveSpeaker(string? voice)
@@ -165,7 +171,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
 
         using var talkerSource = new QwenTtsTalkerTensorSource(_talkerModel, talkerNumLayers);
 
-        var prefillRows = new float[(tRows - 1) * QwenTtsTalkerPromptBuilder.TalkerHiddenDim];
+        var prefillRows = new float[(tRows - 1) * _talkerWeights.HiddenDim];
         Array.Copy(promptEmbed, prefillRows, prefillRows.Length);
         talkerSource.SetPromptEmbedding(prefillRows, tRows - 1);
 
@@ -177,8 +183,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         for (int i = 0; i < prefillIds.Length; i++) prefillIds[i] = i;
         if (prefillIds.Length > 0) _ = fwd.Prefill(prefillIds);
 
-        var lastRow = new float[QwenTtsTalkerPromptBuilder.TalkerHiddenDim];
-        Array.Copy(promptEmbed, (tRows - 1) * QwenTtsTalkerPromptBuilder.TalkerHiddenDim, lastRow, 0, QwenTtsTalkerPromptBuilder.TalkerHiddenDim);
+        var lastRow = new float[_talkerWeights.HiddenDim];
+        Array.Copy(promptEmbed, (tRows - 1) * _talkerWeights.HiddenDim, lastRow, 0, _talkerWeights.HiddenDim);
         talkerSource.SetPromptEmbedding(lastRow, 1);
         int c0 = SampleTopK(fwd.Forward(0, tRows - 1), [], temperature: 0.9f, topK: 50, repetitionPenalty: 1.05f, new Random(seed));
         int pos = tRows;
@@ -190,7 +196,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         var rng = new Random(seed);
 
         var padEmbed = QwenTtsTalkerPromptBuilder.ProjectTextIds(_talkerWeights, [specials.TtsPadId]);
-        var stepRow = new float[QwenTtsTalkerPromptBuilder.TalkerHiddenDim];
+        var stepRow = new float[_talkerWeights.HiddenDim];
 
         int lastDecodedFrame = 0;
 
@@ -213,7 +219,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
             for (int g = 0; g < acoustic.Length; g++)
             {
                 int acCode = acoustic[g];
-                int acOffset = acCode * QwenTtsTalkerPromptBuilder.TalkerHiddenDim;
+                int acOffset = acCode * _talkerWeights.HiddenDim;
                 var acTable = _codePredWeights.CodecEmbd[g];
                 for (int d = 0; d < stepRow.Length; d++) stepRow[d] += acTable[acOffset + d];
             }
@@ -312,7 +318,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
 
         using var talkerSource = new QwenTtsTalkerTensorSource(_talkerModel, talkerNumLayers);
 
-        var prefillRows = new float[(tRows - 1) * QwenTtsTalkerPromptBuilder.TalkerHiddenDim];
+        var prefillRows = new float[(tRows - 1) * _talkerWeights.HiddenDim];
         Array.Copy(promptEmbed, prefillRows, prefillRows.Length);
         talkerSource.SetPromptEmbedding(prefillRows, tRows - 1);
 
@@ -324,8 +330,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         for (int i = 0; i < prefillIds.Length; i++) prefillIds[i] = i;
         if (prefillIds.Length > 0) _ = fwd.Prefill(prefillIds);
 
-        var lastRow = new float[QwenTtsTalkerPromptBuilder.TalkerHiddenDim];
-        Array.Copy(promptEmbed, (tRows - 1) * QwenTtsTalkerPromptBuilder.TalkerHiddenDim, lastRow, 0, QwenTtsTalkerPromptBuilder.TalkerHiddenDim);
+        var lastRow = new float[_talkerWeights.HiddenDim];
+        Array.Copy(promptEmbed, (tRows - 1) * _talkerWeights.HiddenDim, lastRow, 0, _talkerWeights.HiddenDim);
         talkerSource.SetPromptEmbedding(lastRow, 1);
         var logitsSpan = fwd.Forward(0, tRows - 1);
         int pos = tRows;
@@ -337,7 +343,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         var rng = new Random(seed);
 
         var padEmbed = QwenTtsTalkerPromptBuilder.ProjectTextIds(_talkerWeights, [specials.TtsPadId]);
-        var stepRow = new float[QwenTtsTalkerPromptBuilder.TalkerHiddenDim];
+        var stepRow = new float[_talkerWeights.HiddenDim];
 
         for (int frame = 0; frame < maxFrames; frame++)
         {
@@ -358,7 +364,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
             for (int g = 0; g < acoustic.Length; g++)
             {
                 int acCode = acoustic[g];
-                int acOffset = acCode * QwenTtsTalkerPromptBuilder.TalkerHiddenDim;
+                int acOffset = acCode * _talkerWeights.HiddenDim;
                 var acTable = _codePredWeights.CodecEmbd[g];
                 for (int d = 0; d < stepRow.Length; d++) stepRow[d] += acTable[acOffset + d];
             }

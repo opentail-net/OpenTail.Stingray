@@ -110,7 +110,14 @@ public sealed unsafe class QwenTtsTalkerTensorSource : IModelTensorSource, IDisp
             _tensors.Add(info.Value);
         }
 
-        _hiddenDim = _metadata.TryGetValue("qwen3-tts.embedding_length", out var hd) ? Convert.ToInt32(hd) : 1024;
+        var codec = inner.FindTensor("talker.codec_embd.weight")
+            ?? throw new InvalidDataException("Qwen3-TTS talker has no codec embedding.");
+        if (codec.NDimensions != 2)
+            throw new InvalidDataException("Qwen3-TTS codec embedding must be a matrix.");
+        _hiddenDim = checked((int)codec.Dimensions[0]);
+        if (_metadata.TryGetValue("qwen3-tts.embedding_length", out var hd) && Convert.ToInt32(hd) != _hiddenDim)
+            throw new InvalidDataException("Qwen3-TTS talker metadata and codec embedding widths disagree.");
+        _metadata["qwen3-tts.embedding_length"] = _hiddenDim;
     }
 
     public IReadOnlyList<GgufTensorInfo> Tensors => _tensors;

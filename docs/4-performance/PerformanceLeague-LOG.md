@@ -2551,3 +2551,31 @@ streams gave process-wall medians of 18.86 s control and 18.80 s candidate.
 Batching the CPU input embeddings gave 18.73 s control and 18.93 s candidate.
 All WAVs matched. Neither experiment showed a meaningful gain, so both were
 dropped.
+
+
+## Qwen3-TTS width verification, 2026-12-28
+
+CPU smoke on Ryzen 7 5700G, Q8_0 GGUF, seed 42, maxFrames 60. Text was
+"Hello, this is OpenTail. You can use me to turn text into speech."
+These are single runs and do not establish a speed comparison.
+
+| Variant | Load | Generation | Audio |
+| --- | --- | --- | --- |
+| 1.7B CustomVoice, Serena | 0.85 s | 10.18 s | 4.48 s |
+| 1.7B VoiceDesign, calm warm clear voice instruction | 1.71 s | 10.74 s | 4.16 s |
+| 0.6B Base | 0.73 s | 5.06 s | 4.48 s |
+
+Shared codec: qwen-tokenizer-12hz-Q8_0.gguf. SHA-256 values from local files
+match Serveurperso/Qwen3-TTS-GGUF revision
+b7ee2e8c7459c3bea99da23e3d178125a7d1713c.
+
+- 1.7B CustomVoice: CAB2CFF67A0A557310FEBE558DC83076B28ED790E491867EB2751759F4CD89FA
+- 1.7B VoiceDesign: 575610AB1DDCCA4DCA6BD9A64BCD859D93BBAD8764F9CAB24E1DBC0C51F62276
+- 0.6B Base: D54DBAF10591421FA764ED630D764EFA717AE40CD959BD48C66D4EB1AF226426
+- Codec: 1883BEEED99348FC35E23DD225E9082F93F6F8C109330A33D935BAA8ACDBFD94
+
+Whisper base recovered the sentence in all three, with spelling variations
+for OpenTail. This is intelligibility evidence for one prompt. Naturalness,
+artifacts and shipping approval require listening review. Peak memory was not
+captured. The upstream 1.7B model cards and GGUF conversion card declare
+Apache 2.0. Streaming is checked separately by the opt-in smoke test.
