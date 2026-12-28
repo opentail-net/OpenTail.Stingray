@@ -2684,3 +2684,31 @@ checkpoint path configured for this run. Both offline WAVs matched
 their pre-change checksums:
 - Base: 52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4
 - CustomVoice: 3171BE85FB5DA5BD666576BC2A6E04CAF3908F836ED02EEDE51525EF53A016DC
+
+
+### Qwen3-TTS DAC SnakeBeta buffers, 2026-12-28
+
+The second SnakeBeta in each residual unit reuses the convolution's
+output rows. The final SnakeBeta also reuses its input rows. The first
+SnakeBeta in a residual unit keeps a separate output so the skip
+connection can still read its original input.
+
+On the Ryzen 7 5700G, the Q8_0 tokenizer DAC decoded 224 deterministic
+1024-channel latent rows (seed 7). Three alternating pairs of Release
+builds used one warmup and three timed decodes per process. Medians
+over the nine samples were 1465.65 and 1298.10 ms, 11.4% less time.
+Managed allocation measured across threads fell from 1,320,259,336 to
+996,579,928 bytes per decode, a 24.5% reduction. These are allocation
+totals, not process peak memory. All raw waveform hashes matched, and
+the 0.6B Base synthesis reproduced the earlier WAV checksum
+52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4.
+The timing result applies to the isolated decoder on this host.
+
+### Qwen3-TTS attention key and value projections, exploratory
+
+An isolated Q8_0 check used layer 0 of the 1.7B CustomVoice checkpoint
+and 16 synthetic activation rows per call. Existing dual matrix-vector
+projection matched two separate calls bit for bit. Medians across five
+alternating pairs were 0.238 to 0.222 ms for the predictor and 0.120 to
+0.106 ms for the talker. One pair regressed in each shape. The measured
+gain was small in absolute terms, so the production path stays as it was.

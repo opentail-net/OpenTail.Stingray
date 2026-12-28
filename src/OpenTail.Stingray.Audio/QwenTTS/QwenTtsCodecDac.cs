@@ -18,7 +18,7 @@ public static class QwenTtsCodecDac
         for (int b = 0; b < 4; b++)
             x = DecoderBlock(x, w.Blocks[b], QwenTtsCodecDacWeights.Channels[b], QwenTtsCodecDacWeights.Channels[b + 1], QwenTtsCodecDacWeights.Rates[b]);
 
-        x = SnakeBeta(x, w.FinalSnakeAlpha, w.FinalSnakeBeta);
+        SnakeBeta(x, w.FinalSnakeAlpha, w.FinalSnakeBeta, inPlace: true);
         var wav2d = CausalConv1d(x, w.FinalConvWeightT, w.FinalConvBias, inCh: 96, outCh: 1, kernel: 7, dilation: 1);
 
         var wav = new float[wav2d.Length];
@@ -50,13 +50,14 @@ public static class QwenTtsCodecDac
     {
         var y = SnakeBeta(x, w.Act1Alpha, w.Act1Beta);
         y = CausalConv1d(y, w.Conv1WeightT, w.Conv1Bias, inCh: ch, outCh: ch, kernel: 7, dilation: dilation);
-        y = SnakeBeta(y, w.Act2Alpha, w.Act2Beta);
+        // The first convolution owns y. The skip connection only needs x.
+        SnakeBeta(y, w.Act2Alpha, w.Act2Beta, inPlace: true);
         return QwenTtsCodecConv.Causal(y, w.Conv2WeightT, w.Conv2Bias,
             inCh: ch, outCh: ch, kernel: 1, dilation: 1, residual: x);
     }
 
     /// <summary>Real SnakeBeta: stored alpha/beta are EXPONENTIATED before use (known porting trap): x + (1/beta_exp) * sin(alpha_exp*x)^2.</summary>
-    private static float[][] SnakeBeta(float[][] x, float[] alpha, float[] beta)
+    private static float[][] SnakeBeta(float[][] x, float[] alpha, float[] beta, bool inPlace = false)
     {
         int t = x.Length;
         int ch = alpha.Length;
@@ -68,10 +69,10 @@ public static class QwenTtsCodecDac
             scale[c] = 1f / (MathF.Exp(beta[c]) + 1e-9f);
         }
 
-        var output = new float[t][];
+        var output = inPlace ? x : new float[t][];
         Parallel.For(0, t, ti =>
         {
-            var row = new float[ch];
+            var row = inPlace ? x[ti] : new float[ch];
             Cpu.SnakeKernels.Run(x[ti].AsSpan(0, ch), row, alphaExp, scale);
             output[ti] = row;
         });
