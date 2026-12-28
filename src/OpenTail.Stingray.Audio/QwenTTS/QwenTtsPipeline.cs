@@ -165,6 +165,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     /// </summary>
     public async IAsyncEnumerable<float[]> GenerateStreamAsync(string text, int chunkFrames = 3, int talkerNumLayers = 28, int codePredNumLayers = 5, int maxFrames = 50, string? language = null, int seed = 42, string? instruction = null, string? speaker = null, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkFrames);
         ValidateVariantOptions(instruction, speaker);
         var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(_talkerWeights, _tokenizer, text, language,
             _languageTable, instruction, speaker, _speakerTable);
@@ -251,7 +252,8 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
     public float[] DecodeChunk(IReadOnlyList<int[]> frames, int chunkCount, int contextFrames = 8)
     {
         int totalFrames = frames.Count;
-        int sliceStart = Math.Max(0, totalFrames - contextFrames);
+        int sliceStart = DecodeWindowStart(totalFrames, chunkCount, contextFrames);
+        if (chunkCount == 0) return [];
         int sliceLen = totalFrames - sliceStart;
 
         var sliceCodes = new int[16][];
@@ -276,6 +278,17 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         var chunk = new float[targetSamples];
         Array.Copy(wav, availableSamples - targetSamples, chunk, 0, targetSamples);
         return chunk;
+    }
+
+    // The window includes all new frames, even when a chunk exceeds the usual context window.
+    internal static int DecodeWindowStart(int totalFrames, int chunkCount, int contextFrames)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(totalFrames);
+        ArgumentOutOfRangeException.ThrowIfNegative(chunkCount);
+        ArgumentOutOfRangeException.ThrowIfNegative(contextFrames);
+        if (chunkCount > totalFrames)
+            throw new ArgumentOutOfRangeException(nameof(chunkCount));
+        return Math.Max(0, totalFrames - Math.Max(chunkCount, contextFrames));
     }
 
     /// <summary>Decodes 16-codebook acoustic frames into a continuous 24kHz PCM waveform.</summary>
