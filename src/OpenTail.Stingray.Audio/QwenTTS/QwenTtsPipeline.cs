@@ -71,8 +71,25 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
             codecGgufPath = Path.Combine(dir, "qwen-tokenizer-12hz.gguf");
         }
         var talkerModel = GgufModel.Open(modelPath);
-        var codecModel = GgufModel.Open(codecGgufPath);
-        return new QwenTtsPipeline(talkerModel, codecModel);
+        try
+        {
+            var embedding = talkerModel.FindTensor("talker.codec_embd.weight")
+                ?? throw new InvalidDataException("Qwen3-TTS talker has no codec embedding.");
+            if (embedding.NDimensions < 2 || embedding.Dimensions.Length < 2)
+                throw new InvalidDataException("Qwen3-TTS codec embedding must be a matrix.");
+            ValidateTalkerWidth(embedding.Dimensions[0]);
+            var codecModel = GgufModel.Open(codecGgufPath);
+            try { return new QwenTtsPipeline(talkerModel, codecModel); }
+            catch { codecModel.Dispose(); throw; }
+        }
+        catch { talkerModel.Dispose(); throw; }
+    }
+
+    internal static void ValidateTalkerWidth(long width)
+    {
+        if (width != QwenTtsTalkerPromptBuilder.TalkerHiddenDim)
+            throw new NotSupportedException(
+                $"Qwen3-TTS talker width {width} is not supported. This runtime currently supports the 1024-wide 0.6B models; 1.7B requires a separate prompt and code-predictor implementation.");
     }
 
     private string? ResolveSpeaker(string? voice)
