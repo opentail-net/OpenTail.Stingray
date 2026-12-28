@@ -2595,3 +2595,15 @@ Prediction and codec decode are the largest measured stages in this run.
 The next investigation should profile predictor projection and per-codebook
 forward work, or break down codec decode by stage, before changing either.
 One instrumented run does not establish a speedup or general bottleneck.
+
+### Codec stage breakdown
+
+A second exploratory 0.6B Base CPU run used the same prompt, seed and Q8_0
+files. Temporary instrumentation measured RVQ 0.003 s, pre-convolution 0.013 s,
+transformer 0.107 s, upsample stages 0.021 s and 0.022 s, and DAC 2.220 s.
+The run produced 4.48 s of audio. Generation took 6.76 s including the
+instrumentation overhead. The source was restored after profiling.
+
+DAC dominates the codec time in this run. The next useful experiment is to
+split its convolution and SnakeBeta work by block and compare numerical output
+before retaining any change. These are single-run observations.
