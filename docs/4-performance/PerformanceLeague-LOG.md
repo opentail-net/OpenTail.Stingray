@@ -2579,3 +2579,19 @@ for OpenTail. This is intelligibility evidence for one prompt. Naturalness,
 artifacts and shipping approval require listening review. Peak memory was not
 captured. The upstream 1.7B model cards and GGUF conversion card declare
 Apache 2.0. Streaming is checked separately by the opt-in smoke test.
+
+### Stage profile, 0.6B Base
+
+A separate exploratory CPU run used the same text, Q8_0 files and seed 42,
+with the filesystem already warm. Temporary stopwatch instrumentation on
+commit 420a4b88 reported 56 frames. Preparation including prompt and initial
+forward took 0.683 s, acoustic prediction 2.392 s, subsequent talker forwards
+0.846 s, and the entire frame loop including preparation 3.985 s. Codec decode
+took 2.247 s. The smoke reported 0.89 s model load and 6.31 s generation for
+4.48 s of audio. Small remaining loop and setup costs are included in the
+totals. Instrumentation was removed after the run.
+
+Prediction and codec decode are the largest measured stages in this run.
+The next investigation should profile predictor projection and per-codebook
+forward work, or break down codec decode by stage, before changing either.
+One instrumented run does not establish a speedup or general bottleneck.
