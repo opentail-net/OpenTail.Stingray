@@ -148,6 +148,23 @@ checked verification winners, retained rows, rollback, and a greedy-to-sampled
 continuation; 2 tests passed. Mutating the winning index made the test fail.
 These checks are limited to the 4B checkpoint and this implementation.
 
+**Two-token FFN split and worker-pool trial, 2026-12-28:** Temporary
+instrumentation of `DenseFfn2` on the 4B checkpoint measured 62 groups of
+32 calls during one-draft greedy decoding. Excluding the first five groups,
+the median times per group were gate 13.34 ms, up 13.12 ms, SiLU 0.26 ms,
+and down 15.90 ms. The down projection is the largest individual stage;
+the two Q4_K gate/up projections together are larger. Instrumentation was
+removed after the run.
+
+Qwen4 uses `ForWriting` for short verification blocks. A trial added that
+scope to hybrid verification of at most four tokens. Three alternating
+baseline/candidate process pairs on the 4B model, with one draft and 32
+generated tokens, had warmed median decode times of 2181.04/2139.02,
+2081.91/2111.04 and 2140.90/2133.51 ms. All token hashes matched. Median
+managed allocation fell from about 47.3 MB to 33.9 MB, but the time results
+were mixed and allocation is not peak resident memory. The scope was removed
+because a repeatable speed gain was not established.
+
 
 Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
 matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
