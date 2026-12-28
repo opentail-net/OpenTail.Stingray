@@ -1,0 +1,48 @@
+# TensorSharp comparison — post-performance coverage plan
+
+## Purpose
+
+Use the supplied TensorSharp comparison as a source of candidates for Stingray after the performance pass. Prioritize useful, feasible gaps on the Ryzen 7 5700G host. The comparison is a family-level inventory, so verify each checkpoint and route before making a support claim.
+
+This is a proposed sequence. Existing admission and performance plans remain authoritative for their work. See the [current work queue](../00-current-work.md), [Qwen4 lessons](../4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md), [porting inventory](2026-11-29-porting-inventory.md) and [admission guide](../reference/architecture-admission-agent-playbook.md).
+
+## Entry gate
+
+Finish or explicitly record the blockers for the current performance pass. Work one candidate at a time. Check existing code, STATUS, plans, local files and active owners before starting. Use scout on the exact GGUF with the host memory budget and intended context. Check license, free disk, peak working set and reference availability. For non-GGUF pipelines use their component inventory workflow. Keep large inference runs serial and avoid downloading weights that cannot fit.
+
+## Proposed order
+
+| Order | Candidate | Current position | Next evidence and exit |
+| --- | --- | --- | --- |
+| 1 | EmbeddingGemma 2 | Encoder track has an open gemma-embedding2 variant in the [encoder plan](2026-11-28-embeddinggemma-port-plan.md). | Inspect a real checkpoint and pooling/tokenization semantics against the reference. Add only missing behavior, compare embeddings and retrieval ranking, record context and timing. |
+| 2 | LFM3-Omni image/audio | [LFM3 text](2026-11-24-lfm3-omni-2b-port-plan.md) is admitted on CPU; multimodal inputs and speech output need separate evidence. | Inventory projector, audio encoder and decoder components. Start with one image-input route if feasible, then assess audio independently. Verify end-to-end against upstream before exposing each route. |
+| 3 | Muse-Glimmer vision | [Text path](2026-10-03-muse-glimmer-port-plan.md) is admitted on CPU; vision remains open. | Check real projector availability and license, compare preprocessing and projected tokens, then run a grounded image prompt with an independent reference. |
+| 4 | GLM-5.x | [GLM-5 port](2026-10-03-glm5-port-plan.md) has code with incomplete numeric evidence. Large checkpoints constrain this host. | Resolve sparse selection parity with a fitting, licensed checkpoint and pinned reference. Keep unverified variants internal. Record a memory blocker if no suitable checkpoint exists. |
+| 5 | DeepSeek V4 / V4.1 | [Review plan](2026-10-03-deepseek-v4-review-plan.md) records alpha V4 and partial V4.1. | Inventory actual compressed attention, routing and V4.1 state. Validate each architecture independently with reference traces before admission; defer if no feasible real checkpoint exists. |
+| 6 | MiniMax H3 video/audio | [H3 plan](2026-10-03-minimax-h3-port-plan.md) describes the integrated pipeline foundation. Image support has separate evidence. | Check licensing and component fit first. Validate conditioning, video and stereo audio separately, then check a short synchronized clip. Keep the existing image route independent. |
+| 7 | LTX 2.5 Distilled | Integrated audio/video is a possible product extension. Existing coverage tracker defers it for memory fit. | Establish an exact checkpoint, reference, component sizes and a feasible peak-memory estimate before implementation. Defer while no credible fit exists. |
+
+## Already covered or requiring a narrower follow-up
+
+- Snowflake Arctic Embed L v2 already has real-weight encoder validation in [embedding validation](../validation/embeddings.md). Check other variants individually.
+- Hunyuan Dense and Inkling 2 Mini have admitted text paths. Check specific variants and backends before opening new work.
+- Muse-Glimmer and LFM3 text are admitted as described above. Their multimodal claims need separate verification.
+- Bonsai 2 uses an experimental PRISM CPU path. Check its gate and independent parity before promoting it.
+- MiniMax H3 Image has its own implementation and verification history. Keep image, video and audio evidence separate.
+- Qwen-VL, Gemma vision, Mistral, Nemotron and established text and speech families already have coverage. Check a specific missing checkpoint or modality before adding a task.
+
+## Parked candidates
+
+- MiniMax M3.1 text and vision need an exact architecture ID, checkpoint and independent reference. Check whether an existing MiniMax descriptor covers the text path. Keep the vision projector and memory assessment separate.
+- GLM-5.3-Flash and DeepSeek V4.1 vision need projector and preprocessing evidence in addition to text admission. Assess fitting checkpoints after the corresponding text paths are verified.
+- Muse Spark and other very large frontier checkpoints need a credible host-fit plan. Record size, runtime reserve and licensing before considering a port.
+- Raon-1 Nano needs a defined task, upstream reference and checkpoint inventory. Assess whether its speech or multimodal components fit the existing runtime.
+- Inkling drafting, GLM sparse acceleration and other backend extensions follow their existing plans after text correctness and performance are established.
+- Additional vision families need a usable projector and independent reference. Avoid claiming all modalities from a text-only admission.
+
+## Completion evidence for each candidate
+
+1. Record exact revision, file hashes, terms, quantization, hardware and context.
+2. Compare the relevant intermediate values or teacher-forced outputs with an independent pinned reference. Include long-context or modality-specific cases where applicable.
+3. Run focused regression tests, record skips and limitations, then measure realistic latency and peak memory. For speed claims use at least three interleaved pairs with equivalent outputs.
+4. Update the owning plan, STATUS and product documentation only for the verified route. Record blockers and move to the next feasible item.
