@@ -2512,3 +2512,42 @@ runs for 7.83 s. Times exclude model loading. Whisper base recovered
 the requested words for Piper and NeuTTS. It heard “beating” for
 “meeting” in the MOSS sample. This single transcription does not
 establish general voice quality.
+## Qwen3-TTS text projection, 28 December 2026
+
+Parallelised independent output rows and projected each distinct token once per
+call. Each dot product retains the original scalar accumulation order. On the
+Ryzen 7 5700G, an opt-in real-weight test projected 64 distinct IDs, comparing
+the original scalar code against the new path in three alternating runs.
+The outputs matched exactly on both checkpoints.
+
+| Checkpoint | Scalar ms | Parallel ms | Median speedup |
+|---|---|---|---|
+| 0.6B Base Q8_0 | 381.4, 388.6, 365.3 | 64.4, 53.1, 46.6 | 7.18x |
+| 1.7B CustomVoice Q8_0 | 414.4, 638.2, 505.7 | 82.6, 52.2, 67.7 | 7.47x |
+
+Run the focused `QwenTtsTextProjectionTests.RealProjectionBenchmark` test
+with `STINGRAY_BENCH_QWEN_TTS` set to the checkpoint path. The 1.7B result
+covers projection only. Full 1.7B synthesis remains gated.
+
+For the 0.6B Base Q8_0 CLI, the prompt “The meeting starts at nine tomorrow
+morning. Please bring your notes.”, seed 42, CPU, produced 4.00 s of speech.
+Three interleaved control/candidate generation times were 4.38/4.27,
+4.30/4.28 and 4.24/4.25 s. Process-wall medians were 5.436/5.477 s.
+The short end-to-end test shows no meaningful speed gain. All six WAV files
+were identical, SHA-256 9BA62F4528A672726F72A308388DD6BD6B53743E0A1744B275236846306AC844.
+
+## Transfer experiments without a demonstrated gain, 28 December 2026
+
+Qwen3-Coder-30B-A3B Q4_K_M CPU routing selection was simplified in an
+experimental build. Three interleaved runs of the same 22-token prompt and
+32-token greedy continuation gave median decode 16.8 t/s for both builds.
+The outputs matched. A separate 64-token profile attributed 55.8% of MoE
+time to gate/up and 35.6% to down sweeps, with 4.4% in routing. The routing
+change was dropped.
+
+F5-TTS Base Vulkan, 16 steps, seed 42, used the same reference and narration
+in three interleaved runs per arm. Sharing timestep modulation between CFG
+streams gave process-wall medians of 18.86 s control and 18.80 s candidate.
+Batching the CPU input embeddings gave 18.73 s control and 18.93 s candidate.
+All WAVs matched. Neither experiment showed a meaningful gain, so both were
+dropped.

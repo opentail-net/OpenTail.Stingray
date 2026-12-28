@@ -104,31 +104,62 @@ public static class QwenTtsTalkerPromptBuilder
     /// <summary>Text embedding lookup, fc1, SiLU, then fc2 to the talker width.</summary>
     public static float[] ProjectTextIds(Weights w, IReadOnlyList<int> ids)
     {
-        int n = ids.Count;
-        var output = new float[n * w.HiddenDim];
-        for (int i = 0; i < n; i++)
+        int count = ids.Count, width = w.HiddenDim;
+        if (count == 0) return [];
+
+        // Project each distinct token once. The batched projection reuses the
+        // projection weights across prompt rows, as in the engine's prefill path.
+        var unique = new Dictionary<int, int>();
+        var rowMap = new int[count];
+        for (int i = 0; i < count; i++)
         {
-            var embed = new float[TextEmbedDim];
-            Array.Copy(w.TextEmbd, (long)ids[i] * TextEmbedDim, embed, 0, TextEmbedDim);
-
-            var h = new float[TextEmbedDim];
-            for (int o = 0; o < TextEmbedDim; o++)
+            if (!unique.TryGetValue(ids[i], out int row))
             {
-                float sum = w.Fc1Bias[o];
-                int wBase = o * TextEmbedDim;
-                for (int k = 0; k < TextEmbedDim; k++) sum += w.Fc1Weight[wBase + k] * embed[k];
-                h[o] = sum / (1f + MathF.Exp(-sum)); // SiLU
+                row = unique.Count;
+                unique.Add(ids[i], row);
             }
-
-            for (int o = 0; o < w.HiddenDim; o++)
-            {
-                float sum = w.Fc2Bias[o];
-                int wBase = o * TextEmbedDim;
-                for (int k = 0; k < TextEmbedDim; k++) sum += w.Fc2Weight[wBase + k] * h[k];
-                output[i * w.HiddenDim + o] = sum;
-            }
+            rowMap[i] = row;
         }
-        return output;
+
+        int n = unique.Count;
+        var embeds = new float[checked(n * TextEmbedDim)];
+        foreach (var (id, row) in unique)
+            Array.Copy(w.TextEmbd, (long)id * TextEmbedDim, embeds, (long)row * TextEmbedDim, TextEmbedDim);
+
+        var hidden = new float[checked(n * TextEmbedDim)];
+        var projected = new float[checked(n * width)];
+        // Parallelise output rows and reuse each weight row across tokens. Keep
+        // the original scalar accumulation order for reproducible speech.
+        float[] fc1 = w.Fc1Weight, bias1 = w.Fc1Bias, fc2 = w.Fc2Weight, bias2 = w.Fc2Bias;
+        Cpu.SimdKernels.ParallelForCapped(0, TextEmbedDim, o =>
+        {
+            int weightOffset = o * TextEmbedDim;
+            for (int row = 0; row < n; row++)
+            {
+                float sum = bias1[o];
+                int inputOffset = row * TextEmbedDim;
+                for (int k = 0; k < TextEmbedDim; k++)
+                    sum += fc1[weightOffset + k] * embeds[inputOffset + k];
+                hidden[inputOffset + o] = sum / (1f + MathF.Exp(-sum));
+            }
+        });
+        Cpu.SimdKernels.ParallelForCapped(0, width, o =>
+        {
+            int weightOffset = o * TextEmbedDim;
+            for (int row = 0; row < n; row++)
+            {
+                float sum = bias2[o];
+                int inputOffset = row * TextEmbedDim;
+                for (int k = 0; k < TextEmbedDim; k++)
+                    sum += fc2[weightOffset + k] * hidden[inputOffset + k];
+                projected[row * width + o] = sum;
+            }
+        });
+
+        var result = new float[checked(count * width)];
+        for (int i = 0; i < count; i++)
+            projected.AsSpan(rowMap[i] * width, width).CopyTo(result.AsSpan(i * width, width));
+        return result;
     }
 
     public static float[] CodecEmbedRow(Weights w, int codecId)

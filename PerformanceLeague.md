@@ -1363,3 +1363,14 @@ pipeline instance. F5's 7-step schedule remains an explicit speed and quality
 tradeoff. The default stays at 16 steps.
 
 The [diffusion owner file](docs/4-performance/diffusion/diffusion-performance.md#local-timing-recheck-2026-12-28) records the checkpoint settings and limitations. Each image result is a single run and serves as a timing lead.
+
+### Qwen3-TTS projection, 28 December 2026
+
+| Checkpoint | Operation | Ryzen 7 5700G result |
+|---|---|---|
+| Qwen3-TTS 0.6B Base Q8_0 | 64-ID text projection | 53.1 ms median, 7.18x over scalar |
+| Qwen3-TTS 1.7B CustomVoice Q8_0 | 64-ID text projection | 67.7 ms median, 7.47x over scalar |
+
+The short 0.6B synthesis test showed no meaningful end-to-end speed change.
+Audio matched the control exactly. The 1.7B measurement covers projection
+only. See the [measurement log](docs/4-performance/PerformanceLeague-LOG.md#qwen3-tts-text-projection-28-december-2026).
