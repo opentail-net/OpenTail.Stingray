@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-12-27**, recording
-**338 option declarations** across 33 command files — the same count the
+**342 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -91,17 +91,20 @@ hoc at each read site rather than in one place.
 |---|---|---|
 | `--backend <NAME>` |  |  |
 | `--cfg-scale <VALUE>` | stable | Stable Audio classifier-free guidance scale. Default 6; use 1 to disable guidance |
-| `--duration <SECONDS>` |  | Length of the sound. Default 5. A song: the most it may take, default 120; it usually ends by itself |
+| `--duration <SECONDS>` |  | Length of sound/music. Default 5 seconds; a song: max duration, default 120 seconds |
 | `--encoder-dir <PATH>` |  |  |
-| `--lyrics <TEXT>` |  | The words of a song, with [verse] and [chorus] on lines of their own (YuE2, ACE-Music). The prompt gives the style |
+| `--lyrics <TEXT>` |  | Lyrics (YuE2, ACE-Music, or ACE-Step Turbo); the prompt describes the style |
 | `--lyrics-file <PATH>` |  | A text file with the lyrics |
 | `--model <PATH>` |  |  |
 | `--output <PATH>` |  |  |
 | `--prompt <TEXT>` |  |  |
+| `--sampler <NAME>` |  | Stable Audio sampler: euler (default) or pingpong (CPU only) |
 | `--score <KIND>` |  | What a song model writes before the music: full (melody and chords), melody or none. Default full |
 | `--score-file <PATH>` |  | A score in ABC notation that the song follows, instead of one that the model writes |
 | `--seed <N>` |  |  |
-| `--steps <N>` |  | Steps from noise to sound. Default 25; a song: 32 with YuE2, 15 with ACE-Music |
+| `--shift <VALUE>` |  | ACE-Step Turbo schedule shift: 1, 2, or 3 (default 1) |
+| `--steps <N>` |  | Steps from noise to sound. Default 25; a song: 32 with YuE2, 15 with ACE-Music; ACE-Step Turbo is fixed at 8 |
+| `--text-encoder <PATH>` |  | ACE-Step Qwen3-Embedding GGUF (auto-found beside the model when available) |
 
 ## CalibrateCommand
 
@@ -212,6 +215,7 @@ hoc at each read site rather than in one place.
 | `--check` |  | Count in the finished picture what the prompt asks a number of (three bottles, two cats) and say where it differs. A Qwen3-VL looks at it: the model's own prompt reader, --qwen-encoder, or one in the folders beside the model, with its mmproj file |
 | `--clip-g` |  | (SD3/3.5) Path to OpenCLIP-bigG encoder safetensors -- when given together with --clip-l and --vae, -m is read as the standalone MMDiT transformer safetensors (the standard diffusers multi-file layout) instead of a single combined checkpoint |
 | `--clip-l` | stable | (FLUX) Path to CLIP-L encoder safetensors |
+| `--clip-skip` |  | (SDXL) Number of final CLIP blocks to skip (1 = current/default penultimate hidden state, 2 = one block earlier) |
 | `--clip-tokenizer` | stable | (FLUX) Path to CLIP tokenizer.json |
 | `--control-image` |  | Path to the picture (PNG or JPEG) that the ControlNet follows: an edge drawing, a depth map or a pose, as the ControlNet was made for; with --canny, any photo |
 | `--control-net` |  | Path to a ControlNet (.safetensors or .gguf), which makes the picture follow --control-image. Stable Diffusion 1.5 only |
@@ -551,7 +555,7 @@ hoc at each read site rather than in one place.
 | `--cosy-flow <PATH>` | stable | CosyVoice 2 flow safetensors. |
 | `--cosy-hift <PATH>` | stable | CosyVoice 2 HiFT safetensors. |
 | `--cosy-speech-tokenizer <PATH>` | stable | CosyVoice 2 speech tokenizer ONNX for reference audio. |
-| `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice. |
+| `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
 | `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 10. |
 | `--output <PATH>` | stable | Output destination path (.wav). Default: speech.wav. |
@@ -562,7 +566,7 @@ hoc at each read site rather than in one place.
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |
 | `--tokenizer <PATH>` |  | Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors). |
 | `--vocab <PATH>` | stable | Custom vocabulary / token file path (F5-TTS vocab.txt). |
-| `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. |
+| `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. |
 | `--voices-dir <PATH>` | stable | Kokoro voice directory containing .bin / .gguf voice vectors. |
 
 ## VerifyGoldensCommand
