@@ -127,6 +127,28 @@ four-input FFN path. This small, inconsistent difference does not establish
 a gain, so the candidate was removed. This experiment did not establish
 full per-position parity or measure complete speculative decoding.
 
+**Greedy verification allocation trial, 2026-12-28:** A candidate avoided
+allocating a full vocabulary array for each verification position, while
+preserving the accepted row for a subsequent change to sampled decoding.
+Three alternating baseline/candidate process pairs generated 32 greedy
+tokens on the 4B checkpoint. Each figure is the median of three warmed runs,
+excluding model load and prefill.
+
+| Pair | Baseline time | Candidate time | Baseline allocation | Candidate allocation |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1994.32 ms | 2032.89 ms | 48,897,688 B | 13,112,872 B |
+| 2 | 1952.49 ms | 1977.00 ms | 48,894,120 B | 13,126,088 B |
+| 3 | 1960.13 ms | 1983.31 ms | 48,911,256 B | 13,108,216 B |
+
+Every run had the same output token hash and accepted 22 of 27 drafts. This
+reduced managed allocation by about 73%, but took 1.2% to 1.9% longer in each
+pair. Allocated bytes do not establish a peak-memory saving. The candidate
+was removed under this plan's speed criterion. A real-weight regression
+checked verification winners, retained rows, rollback, and a greedy-to-sampled
+continuation; 2 tests passed. Mutating the winning index made the test fail.
+These checks are limited to the 4B checkpoint and this implementation.
+
+
 Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
 matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
 Use the real layer-0 FFN gate (Q4_K, 9216 × 2560) and down (Q6_K,
