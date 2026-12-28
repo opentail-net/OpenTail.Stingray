@@ -8,7 +8,8 @@ namespace OpenTail.Stingray.Audio.Whisper;
 /// </summary>
 public sealed class WhisperPipeline : ISpeechToTextPipeline
 {
-    public const int ChunkSamples = 16000 * 30; // 30 seconds = 480,000 samples
+    private const int ChunkSeconds = 30;
+    public const int ChunkSamples = 16000 * ChunkSeconds;
 
     public string Architecture => _config.IsV3
         ? _config.TextLayer switch
@@ -377,44 +378,11 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
         return probs.Length - 1;
     }
 
-    public async IAsyncEnumerable<SpeechSegment> TranscribeStreamAsync(
+    public IAsyncEnumerable<SpeechSegment> TranscribeStreamAsync(
         IAsyncEnumerable<ReadOnlyMemory<float>> audioStream,
         SpeechToTextRequest baseRequest,
-        [EnumeratorCancellation] CancellationToken ct = default)
-    {
-        var buffer = new List<float>();
-        TimeSpan timeOffset = TimeSpan.Zero;
-
-        await foreach (var chunk in audioStream.WithCancellation(ct))
-        {
-            buffer.AddRange(chunk.ToArray());
-
-            if (buffer.Count >= ChunkSamples)
-            {
-                var req = baseRequest with { AudioSamples = buffer.ToArray() };
-                var result = Transcribe(req);
-
-                foreach (var seg in result.Segments)
-                {
-                    yield return seg with { Start = seg.Start + timeOffset, End = seg.End + timeOffset };
-                }
-
-                timeOffset += TimeSpan.FromSeconds((double)ChunkSamples / SampleRate);
-                buffer.RemoveRange(0, ChunkSamples);
-            }
-        }
-
-        if (buffer.Count > 0)
-        {
-            var req = baseRequest with { AudioSamples = buffer.ToArray() };
-            var result = Transcribe(req);
-
-            foreach (var seg in result.Segments)
-            {
-                yield return seg with { Start = seg.Start + timeOffset, End = seg.End + timeOffset };
-            }
-        }
-    }
+        CancellationToken ct = default) =>
+        SpeechStreamWindows.TranscribeAsync(this, audioStream, baseRequest, windowSeconds: ChunkSeconds, ct);
 
     public void Dispose() { }
 }

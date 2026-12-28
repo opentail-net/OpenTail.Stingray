@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Audio.Rvc;
 using OpenTail.Stingray.Core;
 
@@ -135,41 +134,11 @@ public sealed class CitrinetPipeline : ISpeechToTextPipeline
     /// <summary>
     /// Transcribes real-time streaming audio chunks asynchronously.
     /// </summary>
-    public async IAsyncEnumerable<SpeechSegment> TranscribeStreamAsync(
+    public IAsyncEnumerable<SpeechSegment> TranscribeStreamAsync(
         IAsyncEnumerable<ReadOnlyMemory<float>> audioStream,
         SpeechToTextRequest baseRequest,
-        [EnumeratorCancellation] CancellationToken ct = default)
-    {
-        var buffer = new List<float>();
-        int chunkFrames = SampleRate * 2;
-        TimeSpan timeOffset = TimeSpan.Zero;
-
-        await foreach (var chunk in audioStream.WithCancellation(ct))
-        {
-            buffer.AddRange(chunk.ToArray());
-            if (buffer.Count >= chunkFrames)
-            {
-                var req = baseRequest with { AudioSamples = buffer.ToArray() };
-                var res = Transcribe(req);
-                foreach (var seg in res.Segments)
-                {
-                    yield return seg with { Start = seg.Start + timeOffset, End = seg.End + timeOffset };
-                }
-                timeOffset += TimeSpan.FromSeconds((double)chunkFrames / SampleRate);
-                buffer.RemoveRange(0, chunkFrames);
-            }
-        }
-
-        if (buffer.Count > 0)
-        {
-            var req = baseRequest with { AudioSamples = buffer.ToArray() };
-            var res = Transcribe(req);
-            foreach (var seg in res.Segments)
-            {
-                yield return seg with { Start = seg.Start + timeOffset, End = seg.End + timeOffset };
-            }
-        }
-    }
+        CancellationToken ct = default) =>
+        SpeechStreamWindows.TranscribeAsync(this, audioStream, baseRequest, windowSeconds: 2, ct);
 
     public void Dispose()
     {

@@ -1,5 +1,28 @@
 # Correctness items resolved — December 2026
 
+## 32. Streaming ASR window overlap
+
+Citrinet, Parakeet, QwenASR and Whisper used to transcribe the entire
+buffer when it crossed one window, then remove only the first window.
+Their shared streaming reader now transcribes consecutive windows of
+two seconds (30 for Whisper) and flushes the final partial window
+once. Window sizes and offsets use the incoming sample rate. Each
+recognizer still handles resampling in its existing transcription path.
+
+Verified on 2026-12-28 with nine focused tests covering oversized and
+irregular chunks, exact sample order, 16 and 24 kHz inputs, empty and
+partial windows, a silent window and cancellation. Each public streaming
+entry point also matched independent offline transcriptions of the same
+windows on one oversized 24 kHz speech chunk. Text and segment timestamps
+matched exactly, including the tail in each case.
+
+| Checkpoint | Audio fed in one chunk | Segments by window |
+| --- | --- | --- |
+| Citrinet Q8_0 | Two 2-second windows and a 1.75-second tail | 1, 1, 1 |
+| Parakeet TDT v3 Q4_K | Two 2-second windows and a 1.75-second tail | 4, 4, 4 |
+| Qwen3-ASR 0.6B Q4_K | Two 2-second windows and a 1.75-second tail | 1, 1, 1 |
+| Whisper Tiny | One 30-second window and an 8.56-second tail | 2, 2 |
+
 ## 31. External-cache sequential prefill mishandles leading dense layers in MoE models
 
 Commit `93a3e7e0` moved `ForwardCore` onto the shared `ForwardWithCache`
