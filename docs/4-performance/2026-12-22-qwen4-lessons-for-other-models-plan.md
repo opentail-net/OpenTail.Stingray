@@ -2,9 +2,10 @@
 
 > Finished items moved to [../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
 
-Status: **not started, parked until the Qwen4 list is finished** ([levers plan](2026-12-11-qwen4-remaining-levers-plan.md)). Owner,
-2026-12-22: likes the ideas and asked for a plan to come back to. Nothing below has been measured on another model unless a result is
-quoted. Each part stands alone and ends with keep or drop.
+Status: **Part 3 investigation started on 2026-12-28**, after Dmitri asked
+which Qwen4 optimizations could speed up other Qwen checkpoints. Each part
+stands alone and ends with keep or drop. The remaining Qwen4 comparison
+and the owner decision for Part 4 retain their existing gates.
 
 ## Order
 
@@ -76,6 +77,57 @@ Qwen4 calls `MultiTokenMatVec`. The open question is the cost of 2 to 24 tokens,
 - [ ] 3.2 For the largest stage, compare `MatMulBatched` with `MultiTokenMatVec` on real weights in `kernel-bench-cs`. The two may use
   different arithmetic, so check that the outputs are equal first. If they differ, it becomes an owner decision with a perplexity check.
 - [ ] 3.3 Keep only if three alternating pairs of real decoding are faster.
+
+### Qwen3.5 results, 2026-12-28
+
+The historical Qwen3.6-27B test checkpoint was absent at the path in the
+December 1 run. The inspected Qwen3.5 0.8B, 4B and 9B GGUFs had no MTP
+tensors. Part 3.1 needs a local checkpoint with an MTP head and remains open.
+
+Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
+matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
+Use the real layer-0 FFN gate (Q4_K, 9216 × 2560) and down (Q6_K,
+2560 × 9216) weights and deterministic synthetic activations. Batch sizes
+2, 4 and 8 give bit-identical outputs across the three routes. After 32
+warmup calls per route, five alternating-order rounds of 12 calls each
+gave these median milliseconds per call on the Ryzen 7 5700G.
+
+| Tensor | Tokens | Existing verification | Existing prefill | Qwen4 blocked |
+| --- | ---: | ---: | ---: | ---: |
+| FFN gate Q4_K | 2 | 0.497 | 2.674 | 0.536 |
+| FFN gate Q4_K | 4 | 0.563 | 0.592 | 0.612 |
+| FFN gate Q4_K | 8 | 1.143 | 1.089 | 1.108 |
+| FFN down Q6_K | 2 | 0.431 | 0.761 | 0.549 |
+| FFN down Q6_K | 4 | 0.592 | 0.671 | 0.664 |
+| FFN down Q6_K | 8 | 1.132 | 0.994 | 1.011 |
+
+The blocked kernel did not provide a general draft-verification speedup.
+For two-token prefill, the existing verification kernels were faster.
+A separate exploratory CPU run used the normal 4B prompt-prefill entry
+point and raised the quantized prefill floor from one token to three
+inside the test process. Two raw two-token prompts took 136.51 to
+112.51 ms and 183.80 to 137.40 ms (five paired medians, identical logits).
+This changes which matrix kernel handles the two tokens. It does not
+measure checkpoint loading, ordinary chat prompts, or MTP acceptance.
+
+The production change routes only two-input Q4_K and Q6_K projections
+through the existing matrix-vector tier when that tier is enabled. The
+global prefill floor stays at its original setting. In three alternating
+pairs of separate baseline and candidate processes, each figure is the
+median of three calls after one warmup call. Timings exclude checkpoint
+load and the four subsequent decode steps.
+
+| Qwen3.5-4B CPU workload | Baseline median | Candidate median | Change |
+| --- | ---: | ---: | ---: |
+| Fresh two-token input A | 150.78 ms | 132.06 ms | 12.4% less time |
+| Fresh two-token input B | 142.30 ms | 117.41 ms | 17.5% less time |
+| Two-token append to a populated cache | 148.33 ms | 119.01 ms | 19.8% less time |
+| 32-token control | 1024.59 ms | 1073.72 ms | 4.8% more time observed |
+
+Prefill logits and four subsequent greedy decode steps matched bit for
+bit in all four fixtures. The 32-token control takes the same projection
+path in both builds and varied across repeats. The measured gain applies
+to two-token CPU prefill on this checkpoint.
 
 ## 4. Shared block for parallel requests
 

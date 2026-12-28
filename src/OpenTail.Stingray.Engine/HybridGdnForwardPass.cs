@@ -2262,7 +2262,13 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         if (n >= MinBatchForGemmQuant && PackedSgemmF32.CanGemmQuant(w.DType, cols))
             PackedSgemmF32.GemmQuant(output, input, w.DataPtr, w.DType, n, rows, cols);
         else
-            SimdKernels.MatMulBatched(output, w.DataPtr, input, n, rows, cols, w.DType, allowQ8: true);
+        {
+            // For two inputs these quant types are faster through the shared
+            // decode matvec tier, with the same results on Qwen3.5.
+            bool useTwoInputTier = n == 2 && SimdKernels.BatchedMatVecTierEnabled
+                && w.DType is (DType.Q4_K or DType.Q6_K);
+            SimdKernels.MatMulBatched(output, w.DataPtr, input, n, rows, cols, w.DType, allowQ8: !useTwoInputTier);
+        }
     }
 
     /// <summary>Chunked-prefill attention layer: Q-gate / K / V and output projections batched over the
