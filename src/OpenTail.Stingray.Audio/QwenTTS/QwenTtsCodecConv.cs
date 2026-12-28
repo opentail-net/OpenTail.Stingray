@@ -16,9 +16,11 @@ internal static class QwenTtsCodecConv
     private static readonly ConditionalWeakTable<float[], float[]> s_phaseWeights = new();
 
     /// <summary>Causal Conv1d with weight [outCh, kernel, inCh], the output as long as the input.</summary>
-    public static float[][] Causal(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int dilation)
+    public static float[][] Causal(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int dilation, float[][]? residual = null)
     {
         int t = input.Length, cols = kernel * inCh, padLeft = (kernel - 1) * dilation;
+        if (residual is not null && residual.Length != t)
+            throw new ArgumentException("Residual length must match the convolution output.", nameof(residual));
         var output = new float[t][];
         int block = Math.Clamp(PatchFloats / cols, 1, Math.Max(1, t));
         var pool = System.Buffers.ArrayPool<float>.Shared;
@@ -41,6 +43,8 @@ internal static class QwenTtsCodecConv
             {
                 var row = new float[outCh];
                 TensorPrimitives.Add(y.AsSpan(r * outCh, outCh), bias, row);
+                if (residual is not null)
+                    TensorPrimitives.Add(residual[first + r].AsSpan(0, outCh), row, row);
                 output[first + r] = row;
             }
         }

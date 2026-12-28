@@ -2616,3 +2616,21 @@ and final activation/convolution at 0.048 s. Output was 4.48 s. The source
 was restored after timing. The last block was the largest individual block,
 with substantial time in the preceding blocks. Next investigate convolution
 and SnakeBeta costs within the blocks before proposing a change.
+
+### Qwen3-TTS DAC residual fusion
+
+The residual sum now writes into the convolution output row after bias
+addition. This removes a second jagged output allocation and traversal.
+Synthetic tests compare the separate and fused additions bit for bit.
+
+On the Ryzen 7 5700G, a real Q8_0 tokenizer DAC decoded 224 deterministic
+1024-channel latent rows (seed 7). After one warmup per arm, interleaved
+baseline/candidate timings in seconds were 1.8395/1.5353, 1.7694/1.4919,
+and 1.8071/1.5215. Medians were 1.8071 and 1.5215 s, a 15.8% reduction
+in this isolated decode test. Each output matched the baseline numerically.
+The temporary baseline implementation was removed after measurement.
+
+A separate 0.6B Base CPU synthesis with seed 42 produced the same WAV
+SHA-256 as the pre-change smoke
+(52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4).
+Its single generation time is not an end-to-end speed comparison.
