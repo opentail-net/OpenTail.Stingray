@@ -116,6 +116,17 @@ speed comparison. FFN is the largest measured stage at two and four tokens.
 The next investigation is its gate, up and down kernels. The Qwen3.6 profile
 remains open. Temporary instrumentation was removed after measurement.
 
+**Two-token gate/up fusion trial, 2026-12-28:** A candidate shared Q4_K
+input quantization and the worker dispatch for the gate and up projections
+in `DenseFfn2`, retaining the same per-row dot routine. Three alternating
+baseline/candidate process pairs on the 4B checkpoint gave two-token
+medians of 100.13/102.00, 102.22/101.32 and 100.47/98.02 ms. Each process
+median used six warm measurements. The last-token logit hashes matched for
+two- and four-token blocks; the latter is a control because it uses the
+four-input FFN path. This small, inconsistent difference does not establish
+a gain, so the candidate was removed. This experiment did not establish
+full per-position parity or measure complete speculative decoding.
+
 Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
 matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
 Use the real layer-0 FFN gate (Q4_K, 9216 × 2560) and down (Q6_K,
