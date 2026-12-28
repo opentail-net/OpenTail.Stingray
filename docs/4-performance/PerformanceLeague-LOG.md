@@ -2435,3 +2435,50 @@ Qwen2.5-0.5B-Instruct Q4_K_M, `-g 0`, 128 new tokens, long-form prompt (78 promp
 Isolated matvec, Q4_0, parallel `MatVec` against a plain serial loop: 896×896 135 µs vs 93 µs; 128×896 31 µs vs 13 µs; 4864×896 107 µs vs 499 µs. Outputs identical. The serial win for small shapes does not carry over to the engine's Q5_0, Q8_0 and Q6_K kernels at 896 rows.
 
 Profile, current build, 128 tokens: FFN gate+up about 4.2 ms per token (about 34 GB/s), FFN down about 2.7 ms (about 32 GB/s), output head about 3.7 ms (about 39 GB/s), QKV about 1.4 ms on about 18 MB (about 13 GB/s), attention about 0.8 ms. Isolated single-matrix calls at 896×896 run at 5.4 GB/s (Q5_0) and 11.3 GB/s (Q8_0). Isolated Q5_0 dual and single benchmarks disagreed with the engine's own wall clock, so they were not used as evidence.
+
+## Focused performance check 2026-12-28
+
+Baseline source was main at 6ef7c967. CPU tests used the Ryzen 7 5700G with
+64 GB RAM. Models ran serially, with no OpenBLAS enabled. Reference-conditioned
+speech used the text “The meeting starts at nine tomorrow morning. Please bring
+your notes.”, seed 42 and a locally generated Phonon introduction as reference.
+Its transcript was “Hi, this is Phonon on OpenTail. You can use me to turn text
+into speech. Give it a try.”
+
+CosyVoice 2 and F5 used an in-process Release harness. CosyVoice 2 used 10
+ODE steps and a 120-token limit. Each variant ran six times after loading once.
+The first run was excluded from the warm median. Before the cache, generation
+took 14.35, 12.58, 12.38, 11.86, 11.52 and 11.46 s. With the cache it took
+13.64, 10.51, 10.32, 9.94, 10.26 and 10.43 s. The warm medians were 11.86
+and 10.32 s, a 13% reduction. All twelve PCM buffers had the same SHA-256
+`A00E84EE251917462947EF791F3668AFEE1232AE5F742ECE22975E1A980D262B`.
+The cache retains one reference per pipeline and invalidates it when the
+absolute path, file length or modification time changes. A changed transcript is
+still passed to the language model on each request.
+
+F5 ran three times per configuration after loading once. The table in
+PerformanceLeague reports the median of runs 2 and 3.
+F5 Base at 16 steps took 27.78, 23.69 and 24.52 s. At 7 steps it took
+11.85, 10.47 and 10.00 s. The generated audio differed as expected. Whisper
+base transcribed both versions and CosyVoice 2 with the requested words,
+normalizing “nine” to “9”. This checks intelligibility for one sentence and
+does not establish equal voice quality. The 7-step option is available through
+`--nfe 7`; the default was unchanged.
+
+The other speech rows are single CLI-reported generation times. Process wall
+times including startup and model loading were 1.66 s for Phonon, 2.19 s for
+Kokoro, 5.84 s for Qwen, 12.47 s for VibeVoice and 16.05 s for Higgs. Whisper
+base recovered the requested words for each. The Qwen and Phonon runs used the
+current Release build.
+
+Chroma HD used the local prebuilt Release CLI at 1c5eae0b, whose Chroma,
+Vulkan and CPU source was unchanged through 6ef7c967. The run used Q4_K_M,
+T5 FP8, FLUX VAE, seed 42 and the prompt “A red ceramic teapot on a wooden
+table beside a sunlit window, soft shadows, realistic photograph.” The image
+was coherent on inspection. The time includes loading, prompt encoding,
+denoising and decoding. The single run does not measure GPU variability.
+
+Chroma1 HD Flash at 8 steps and CFG 1 used the same prompt, seed, resolution,
+T5, VAE and Vulkan device. The current Release CLI completed in 167.9 s
+including load and decode. Its image was coherent on inspection, with a
+different teapot shape. This is a separate checkpoint and a quality tradeoff.
