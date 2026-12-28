@@ -2634,3 +2634,27 @@ A separate 0.6B Base CPU synthesis with seed 42 produced the same WAV
 SHA-256 as the pre-change smoke
 (52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4).
 Its single generation time is not an end-to-end speed comparison.
+
+
+### Qwen3-TTS wide predictor input projection, 28 December 2026
+
+The 1.7B predictor projects 2048 input values to 1024 output rows before
+each acoustic codebook step. Independent rows now run through the capped
+CPU scheduler for large projections, using the same dot product and bias
+as the serial path. The 0.6B identity projection is unchanged.
+
+On the Ryzen 7 5700G, eight real CustomVoice projections per round took
+38.81, 43.57, 40.39, 39.76, 39.75 ms serial and 6.05, 5.01, 5.85,
+4.73, 5.35 ms parallel. The five rounds alternated order and matched
+exactly. The median isolated speedup was 7.43x. Run
+`QwenTtsPredictorProjectionBenchmarkTests.RealWideProjectionMatchesSerialAndMeasures`
+with `STINGRAY_BENCH_QWEN_TTS_PREDICTOR` pointing to the 1.7B GGUF.
+
+Three interleaved full CPU CustomVoice generations used Serena, seed 42,
+maxFrames 60 and the text from `QwenTtsVariantSmokeTests`. Generation
+times excluding model load were 8.15, 7.70, 8.16 s baseline and 7.48,
+7.43, 7.43 s candidate. Median time fell from 8.15 to 7.43 s (8.8%).
+All six 4.48 s WAV files had SHA-256
+3171be85fb5da5bd666576bc2a6e04caf3908f836ed02eede51525ef53a016dc.
+This is one prompt and one checkpoint on this CPU. It does not measure
+other voices, hardware or concurrent serving.

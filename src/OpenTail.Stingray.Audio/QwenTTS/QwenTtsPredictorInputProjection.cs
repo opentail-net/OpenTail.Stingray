@@ -59,6 +59,16 @@ internal sealed class QwenTtsPredictorInputProjection
             input.CopyTo(output);
             return;
         }
+        if ((long)InputDim * OutputDim >= 1_000_000)
+        {
+            // Independent output rows retain the same dot products as the serial path.
+            float[] row = input.ToArray();
+            float[] result = new float[OutputDim];
+            Cpu.SimdKernels.ParallelForCapped(0, OutputDim, i =>
+                result[i] = TensorPrimitives.Dot(row, _weight.AsSpan(i * InputDim, InputDim)) + _bias![i]);
+            result.CopyTo(output);
+            return;
+        }
         for (int i = 0; i < OutputDim; i++)
             output[i] = TensorPrimitives.Dot(input, _weight.AsSpan(i * InputDim, InputDim)) + _bias![i];
     }
