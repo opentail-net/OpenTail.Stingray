@@ -221,7 +221,7 @@ hoc at each read site rather than in one place.
 | `--control-net` |  | Path to a ControlNet (.safetensors or .gguf), which makes the picture follow --control-image. Stable Diffusion 1.5 only |
 | `--control-strength` |  | ControlNet conditioning scale/strength (default: 1.0) |
 | `--device` | stable | (Z-Image) GPU to use: auto (default), none/cpu, an index (0, 1), or a named device (CUDA0, Vulkan1) |
-| `--enlarge <FACTOR>` |  | SeedVR2 only, as the model or the --upscaler: how many times larger the picture becomes on each side, 1 to 4 (default: 2). 1 keeps the size and only makes details |
+| `--enlarge <FACTOR>` |  | Enlarge each side by this factor (default: 2). Kandinsky Flash takes 1, 2 or 4. SeedVR2 takes 1 to 4 as the model or --upscaler. A factor of 1 keeps the size |
 | `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
 | `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B makes a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size |

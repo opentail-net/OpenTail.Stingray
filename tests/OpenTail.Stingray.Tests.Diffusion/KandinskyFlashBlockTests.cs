@@ -14,7 +14,7 @@ public sealed class KandinskyFlashBlockTests
     private const int FeedForward = 5;
 
     [Fact]
-    public void Forward_MatchesDirectOracleForModulationRoPEAttentionAndGatedResidualOrder()
+    public void Forward_MatchesTorchReferenceForModulationRoPEAttentionAndGatedResidualOrder()
     {
         int attentionDim = Heads * HeadDim;
         var weights = new KandinskyFlashBlockWeights(
@@ -37,6 +37,18 @@ public sealed class KandinskyFlashBlockTests
         Assert.Equal(input.Length, actual.Length);
         Assert.NotEqual(input, actual);
         for (int i = 0; i < actual.Length; i++) Assert.InRange(MathF.Abs(actual[i] - expected[i]), 0f, 2e-5f);
+
+        // Captured with PyTorch 2.11 CPU using the upstream fast.py equations, including
+        // shifted 31x31 edge neighborhoods and scaled-dot-product attention.
+        (int Token, int Channel, float Value)[] reference =
+        [
+            (0, 0, -0.343920320f), (0, 3, 0.269647330f),
+            (1, 1, 0.401762307f), (3, 2, -0.223881572f),
+            (255, 0, 0.427438289f), (511, 3, -0.387262195f),
+            (991, 2, 0.347521394f), (991, 3, 0.041670941f)
+        ];
+        foreach (var (token, channel, value) in reference)
+            Assert.InRange(MathF.Abs(actual[token * Hidden + channel] - value), 0f, 5e-5f);
     }
 
     [Fact]

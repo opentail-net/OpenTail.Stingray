@@ -77,7 +77,7 @@ internal sealed class KandinskyFlashTransformer
     /// unpatchifies the output into a flattened channel-last image grid.
     /// </summary>
     internal KandinskyFlashGrid Forward(ReadOnlySpan<float> embeddedTokens, int tokenHeight, int tokenWidth,
-        float timestep)
+        float timestep, Action<int, int>? blockCompleted = null)
     {
         int tokenCount = checked(tokenHeight * tokenWidth);
         if (tokenHeight <= 0 || tokenWidth <= 0 || embeddedTokens.Length != checked(tokenCount * _hiddenDim))
@@ -98,6 +98,7 @@ internal sealed class KandinskyFlashTransformer
             ReadOnlySpan<float> modulation = layer.ModulationTable.AsSpan(timestepIndex * 6 * _hiddenDim, 6 * _hiddenDim);
             ReadOnlySpan<float> attentionBias = layer.AttentionBiasTable.AsSpan(timestepIndex * _hiddenDim, _hiddenDim);
             output = layer.Block.Forward(output, tokenHeight, tokenWidth, modulation, attentionBias);
+            blockCompleted?.Invoke(blockIndex + 1, LayerCount);
         }
 
         float[] activatedTime = new float[_timeDim];
@@ -187,32 +188,13 @@ internal sealed class KandinskyFlashTransformer
     }
 
     private static float[] Linear(ReadOnlySpan<float> input, ReadOnlySpan<float> weight, ReadOnlySpan<float> bias,
-        int outputDim, int inputDim)
-    {
-        var output = new float[outputDim];
-        for (int channel = 0; channel < outputDim; channel++)
-        {
-            float sum = bias.IsEmpty ? 0f : bias[channel];
-            int weightOffset = channel * inputDim;
-            for (int source = 0; source < inputDim; source++) sum += input[source] * weight[weightOffset + source];
-            output[channel] = sum;
-        }
-        return output;
-    }
+        int outputDim, int inputDim) => Linear(input, weight, bias, 1, inputDim, outputDim);
 
     private static float[] Linear(ReadOnlySpan<float> input, ReadOnlySpan<float> weight, ReadOnlySpan<float> bias,
         int rows, int inputDim, int outputDim)
     {
         var output = new float[checked(rows * outputDim)];
-        for (int row = 0; row < rows; row++)
-        for (int channel = 0; channel < outputDim; channel++)
-        {
-            float sum = bias.IsEmpty ? 0f : bias[channel];
-            int weightOffset = channel * inputDim;
-            int inputOffset = row * inputDim;
-            for (int source = 0; source < inputDim; source++) sum += input[inputOffset + source] * weight[weightOffset + source];
-            output[row * outputDim + channel] = sum;
-        }
+        DiffusionOps.Linear(input, weight, bias, output, rows, inputDim, outputDim);
         return output;
     }
 }

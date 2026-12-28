@@ -8,7 +8,7 @@ public sealed partial class ImageCommand
     private static string? UnusableCheck(Settings s, string modelPath)
     {
         if (!s.Checks) return null;
-        if (s.InitImagePath is not null || s.VideoFrames > 1 || IsSeedVr2(modelPath) || IsWan(modelPath) || IsHunyuanVideo(modelPath))
+        if (s.InitImagePath is not null || s.VideoFrames > 1 || IsSeedVr2(modelPath) || IsKandinskyFlash(modelPath) || IsWan(modelPath) || IsHunyuanVideo(modelPath))
             return "--check counts what a prompt asks for in a picture drawn from that prompt alone, not in an edit or a video.";
         if (s.RedrawWith is { } other && !File.Exists(other)) return $"--redraw-with: model not found: {other}";
         var (reader, eye) = PictureCheck.FindReader(modelPath, s.QwenEncoderPath, s.QwenEyePath);

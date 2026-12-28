@@ -12,14 +12,18 @@ internal static class KandinskyFlashTilePipeline
 
     internal static float[] InferPadded(VaeEncoder encoder, VaeDecoder decoder,
         KandinskyFlashPatchEmbedding embedding, KandinskyFlashTransformer transformer,
-        float[] rgb, int height, int width, int vaeTileSide, double vaeOverlap, float timestep)
+        float[] rgb, int height, int width, int vaeTileSide, double vaeOverlap, float timestep, Action<string>? status = null)
     {
         ValidateTimestep(timestep);
+        status?.Invoke("Encoding with the FLUX VAE");
         float[] lowQuality = KandinskyFlashVae.Encode(encoder, rgb, height, width, vaeTileSide, vaeOverlap);
         int latentHeight = height / VaeStride, latentWidth = width / VaeStride;
+        status?.Invoke("Running the Flash transformer on CPU");
         float[] corrected = PredictLatents(lowQuality, latentHeight, latentWidth, timestep,
             (values, h, w) => embedding.Forward(values, h, w),
-            (tokens, h, w, t) => transformer.Forward(tokens, h, w, t));
+            (tokens, h, w, t) => transformer.Forward(tokens, h, w, t,
+                (block, total) => status?.Invoke($"Flash transformer block {block}/{total}")));
+        status?.Invoke("Decoding with the FLUX VAE");
         return KandinskyFlashVae.Decode(decoder, corrected, latentHeight, latentWidth, vaeTileSide, vaeOverlap);
     }
 

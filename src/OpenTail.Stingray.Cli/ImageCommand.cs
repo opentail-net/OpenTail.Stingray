@@ -52,7 +52,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
             return 1;
         }
 
-        if (string.IsNullOrWhiteSpace(s.Prompt) && !IsSeedVr2(modelPath))
+        if (string.IsNullOrWhiteSpace(s.Prompt) && !IsSeedVr2(modelPath) && !IsKandinskyFlash(modelPath))
         {
             AnsiConsole.ErrorLine("[red]Error:[/] Prompt required. Use [yellow]-p \"your prompt\"[/]");
             return 1;
@@ -100,6 +100,8 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     {
         if (IsSeedVr2(modelPath))
             return RunSeedVr2(s, modelPath, deviceIndex, deviceNone);
+        if (IsKandinskyFlash(modelPath))
+            return RunKandinskyFlash(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux3(modelPath))
             return RunFlux3(s, modelPath, deviceIndex, deviceNone);
         if (IsFlux2(modelPath))
@@ -141,7 +143,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file, in the same order, starts from <c>--init-image</c>.</summary>
     internal static bool ReadsInitImage(string modelPath)
     {
-        if (IsSeedVr2(modelPath)) return true;
+        if (IsSeedVr2(modelPath) || IsKandinskyFlash(modelPath)) return true;
         if (IsFlux3(modelPath)) return false;
         if (IsFlux2(modelPath)) return IsKlein(modelPath);
         if (IsMageFlow(modelPath)) return Diffusion.MageFlow.MageFlowPipeline.IsEditFile(modelPath);
@@ -157,7 +159,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
-    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsSeedVr2(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsSeedVr2(modelPath) && !IsKandinskyFlash(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes several <c>--init-image</c> pictures in one edit.</summary>
     internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsH3Image(modelPath) || IsIdeogram(modelPath) || IsQwenImage21(modelPath));
@@ -174,7 +176,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     internal static string? UnusableOptions(Settings s, string modelPath)
     {
         string name = Path.GetFileName(modelPath);
-        if (s.Enlarge is not null && !IsSeedVr2(modelPath) && s.SeedVr2Path is null) return $"--enlarge works with SeedVR2, as the model or as the --upscaler, not with {name} alone.";
+        if (s.Enlarge is not null && !IsSeedVr2(modelPath) && !IsKandinskyFlash(modelPath) && s.SeedVr2Path is null) return $"--enlarge works with Kandinsky Flash, SeedVR2 as the model, or SeedVR2 as the --upscaler. {name} alone does not support it.";
         if (UnusableEnlarger(s, modelPath) is { } reason) return reason;
         if (UnusableCheck(s, modelPath) is { } uncheckable) return uncheckable;
         if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image take several pictures; {name} starts from one --init-image.";
