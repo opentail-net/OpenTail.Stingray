@@ -129,6 +129,25 @@ bit in all four fixtures. The 32-token control takes the same projection
 path in both builds and varied across repeats. The measured gain applies
 to two-token CPU prefill on this checkpoint.
 
+### Follow-up on Qwen3.5-0.8B, 2026-12-28
+
+The same baseline and candidate executables ran the four fixtures on
+Qwen3.5-0.8B Q4_K_M. All logits matched through four greedy decode steps
+in every run. Three alternating pairs gave these median prefill times:
+
+| Qwen3.5-0.8B CPU workload | Baseline | Unrestricted candidate |
+| --- | ---: | ---: |
+| Fresh two-token input A | 80.72 ms | 62.35 ms |
+| Fresh two-token input B | 44.88 ms | 54.69 ms |
+| Two-token append | 35.13 ms | 26.71 ms |
+| 32-token control | 222.15 ms | 212.27 ms |
+
+Input B regressed in all three pairs, despite the other two-token cases
+improving. Restrict the faster route to the verified 2560-wide model
+shape, which covers the tested 4B checkpoint. Other widths use the
+original prefill dispatch. The final guarded build matched all four
+logit hashes on both checkpoints.
+
 ## 4. Shared block for parallel requests
 
 What the code does today: `HybridGdnForwardPass` has a draft head and implements only `IForwardPass`, so it is not driven by the batching

@@ -2245,7 +2245,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
     /// <summary>output[n, rows] = input[n, cols] · Wᵀ for a chunked-prefill projection. Large batches of a block-quantized
     /// weight take the packed GEMM (FP32 activations, weights dequantized per panel); smaller ones, or dtypes it can't
     /// take, the int8 batched matmul.</summary>
-    private static void BatchedProjection(float* output, in TensorRef w, float* input, int n, int rows, int cols)
+    private void BatchedProjection(float* output, in TensorRef w, float* input, int n, int rows, int cols)
     {
         if (w.Prism is { Inverse: false } p)
         {
@@ -2257,15 +2257,15 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         BatchedProjectionCore(output, w, input, n, rows, cols);
     }
 
-    private static void BatchedProjectionCore(float* output, in TensorRef w, float* input, int n, int rows, int cols)
+    private void BatchedProjectionCore(float* output, in TensorRef w, float* input, int n, int rows, int cols)
     {
         if (n >= MinBatchForGemmQuant && PackedSgemmF32.CanGemmQuant(w.DType, cols))
             PackedSgemmF32.GemmQuant(output, input, w.DataPtr, w.DType, n, rows, cols);
         else
         {
-            // For two inputs these quant types are faster through the shared
-            // decode matvec tier, with the same results on Qwen3.5.
-            bool useTwoInputTier = n == 2 && SimdKernels.BatchedMatVecTierEnabled
+            // The shared matvec tier helps two-token prefill on Qwen3.5-4B
+            // (width 2560). The 0.8B checkpoint regressed on one fixture.
+            bool useTwoInputTier = n == 2 && _embDim == 2560 && SimdKernels.BatchedMatVecTierEnabled
                 && w.DType is (DType.Q4_K or DType.Q6_K);
             SimdKernels.MatMulBatched(output, w.DataPtr, input, n, rows, cols, w.DType, allowQ8: !useTwoInputTier);
         }
