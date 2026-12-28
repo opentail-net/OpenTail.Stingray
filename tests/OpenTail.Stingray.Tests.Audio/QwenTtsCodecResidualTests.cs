@@ -31,6 +31,23 @@ public sealed class QwenTtsCodecResidualTests
     }
 
     [Fact]
+    public void CausalOverwritesAndKeepsDestinationRows()
+    {
+        float[][] input = [[1f], [2f], [4f]];
+        float[][] destination = new float[input.Length][];
+        QwenTtsCodecConv.Causal(input, [2f, 3f], [1f], 1, 1, 2, 1, destination: destination);
+        var firstRows = destination.ToArray();
+        var expected = QwenTtsCodecConv.Causal(input, [4f, -1f], [0.5f], 1, 1, 2, 2);
+        var actual = QwenTtsCodecConv.Causal(input, [4f, -1f], [0.5f], 1, 1, 2, 2, destination: destination);
+        Assert.Same(destination, actual);
+        for (int t = 0; t < input.Length; t++)
+        {
+            Assert.Same(firstRows[t], actual[t]);
+            Assert.Equal(BitConverter.SingleToInt32Bits(expected[t][0]), BitConverter.SingleToInt32Bits(actual[t][0]));
+        }
+    }
+
+    [Fact]
     public void RejectsInputAsResidual()
     {
         float[][] input = [[1f]];

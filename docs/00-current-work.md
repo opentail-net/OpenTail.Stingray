@@ -32,7 +32,7 @@ Items deferred by the owner (for example A4 below, non-finite logits) stay defer
 | Priority | Opportunity | Next check |
 | --- | --- | --- |
 | 1 | Qwen3-TTS acoustic prediction | Profile the 15-step codebook loop for repeated weight reads, allocations and costly output projections. The 1.7B synthesis profile found about 1.96 s in single-token forwards and 0.32 s in input projection. A four-slot cache per table would have hit 10 of 840 codec lookups. Inspect the FFN gate/up and QKV matrix-vector kernels first. |
-| 2 | Qwen3-TTS codec | The seven-tap profile puts 59–63% of the measured stages in matrix multiplication and 10–12% in patch gathering. Bias and output costs are concentrated in the 192- and 96-channel residual blocks. Test reusing their convolution output rows with [the same fixture](4-performance/PerformanceLeague-LOG.md#qwen3-tts-seven-tap-dac-convolution-2026-12-28). Verify longer passages and sustained streaming with real weights. |
+| 2 | Qwen3-TTS codec | Reusing output rows in the 192- and 96-channel residual blocks reduced isolated DAC time by 6.2% and managed allocation volume by 27.7% with bit-identical audio. See the [paired comparison](4-performance/PerformanceLeague-LOG.md#qwen3-tts-dac-residual-output-row-reuse-2026-12-28). Verify longer passages and sustained streaming with real weights after the audio correctness pass. |
 | 3 | Diffusion and video | Follow the [diffusion performance plan](4-performance/diffusion/diffusion-performance.md). Start with measured bottlenecks on checkpoints and hardware that fit, and run one GPU job at a time. |
 | 4 | Model coverage | Return to the [TensorSharp porting plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) after the performance pass. |
 

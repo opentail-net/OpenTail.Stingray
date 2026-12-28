@@ -40,19 +40,24 @@ public static class QwenTtsCodecDac
         var up = CausalConvTranspose1d(snaked, w.ConvTWeightT, w.ConvTBias, inCh, outCh, kernel: 2 * rate, stride: rate);
 
         float[][]? activation = null;
+        // The last two blocks have the longest time axes. Their units can overwrite
+        // the same seven-tap output rows after each one-tap convolution consumes them.
+        float[][]? convOutput = outCh is 192 or 96 ? new float[up.Length][] : null;
         int[] dilations = [1, 3, 9];
         for (int i = 0; i < 3; i++)
         {
             var unit = w.Res[i];
             activation = SnakeBeta(up, unit.Act1Alpha, unit.Act1Beta, output: activation);
-            ResidualUnit(up, activation, unit, outCh, dilations[i]);
+            ResidualUnit(up, activation, unit, outCh, dilations[i], convOutput);
         }
         return up;
     }
 
-    private static void ResidualUnit(float[][] x, float[][] activation, QwenTtsCodecResidualUnitWeights w, int ch, int dilation)
+    private static void ResidualUnit(float[][] x, float[][] activation, QwenTtsCodecResidualUnitWeights w,
+        int ch, int dilation, float[][]? convOutput)
     {
-        var y = CausalConv1d(activation, w.Conv1WeightT, w.Conv1Bias, inCh: ch, outCh: ch, kernel: 7, dilation: dilation);
+        var y = QwenTtsCodecConv.Causal(activation, w.Conv1WeightT, w.Conv1Bias,
+            inCh: ch, outCh: ch, kernel: 7, dilation: dilation, destination: convOutput);
         SnakeBeta(y, w.Act2Alpha, w.Act2Beta, output: y);
         QwenTtsCodecConv.Causal(y, w.Conv2WeightT, w.Conv2Bias,
             inCh: ch, outCh: ch, kernel: 1, dilation: 1, residual: x);

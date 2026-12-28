@@ -17,16 +17,20 @@ internal static class QwenTtsCodecConv
 
     /// <summary>
     /// Causal Conv1d with weight [outCh, kernel, inCh], the output as long as the input.
-    /// An optional residual supplies the output rows and is updated in place. It must not share rows with input.
+    /// An optional residual is updated in place. Alternatively, destination rows can be overwritten
+    /// or allocated on first use. Neither buffer may share rows with input.
     /// </summary>
-    public static float[][] Causal(float[][] input, float[] weightT, float[] bias, int inCh, int outCh, int kernel, int dilation, float[][]? residual = null)
+    public static float[][] Causal(float[][] input, float[] weightT, float[] bias, int inCh, int outCh,
+        int kernel, int dilation, float[][]? residual = null, float[][]? destination = null)
     {
         int t = input.Length, cols = kernel * inCh, padLeft = (kernel - 1) * dilation;
         if (residual is not null && residual.Length != t)
             throw new ArgumentException("Residual length must match the convolution output.", nameof(residual));
         if (ReferenceEquals(input, residual))
             throw new ArgumentException("Residual and convolution input must use different rows.", nameof(residual));
-        var output = residual ?? new float[t][];
+        if (destination is not null && (residual is not null || destination.Length != t || ReferenceEquals(input, destination)))
+            throw new ArgumentException("Destination must be separate from the input and match its length, with no residual.", nameof(destination));
+        var output = residual ?? destination ?? new float[t][];
         int block = Math.Clamp(PatchFloats / cols, 1, Math.Max(1, t));
         var pool = System.Buffers.ArrayPool<float>.Shared;
         float[] patches = pool.Rent(block * cols), y = pool.Rent(block * outCh);
@@ -49,9 +53,8 @@ internal static class QwenTtsCodecConv
                 var product = y.AsSpan(r * outCh, outCh);
                 if (residual is null)
                 {
-                    var row = new float[outCh];
+                    var row = output[first + r] ??= new float[outCh];
                     TensorPrimitives.Add(product, bias, row);
-                    output[first + r] = row;
                 }
                 else
                 {

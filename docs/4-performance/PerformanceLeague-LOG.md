@@ -2820,3 +2820,35 @@ from the uninstrumented baseline. The temporary instrumentation was
 removed. Next, test reusing the seven-tap result rows across residual
 units in the 192- and 96-channel blocks. Compare full DAC time and
 allocation volume with the same fixture before tuning the shared GEMM.
+
+### Qwen3-TTS DAC residual output row reuse, 2026-12-28
+
+Reuse one set of seven-tap output rows across the three residual units
+in each of the 192- and 96-channel decoder blocks. The next activation
+and one-tap convolution consume the result before the next unit
+overwrites it.
+
+Compared with 7f30bb46 on the Ryzen 7 5700G, using the 224-row seeded
+real Q8_0 codec fixture above. Four interleaved pairs alternated run
+order. Each process loaded its own weights, warmed up once and measured
+three decodes. The table reports each process median.
+
+| Pair | Baseline, ms | Reuse, ms |
+| ---: | ---: | ---: |
+| 1 | 1042.52 | 987.81 |
+| 2 | 1089.46 | 970.89 |
+| 3 | 1038.58 | 976.74 |
+| 4 | 1052.73 | 990.81 |
+| Median | 1047.62 | 982.27 |
+
+Median wall time fell by 6.2%, with gains in all four pairs. Median
+managed allocation per decode fell from 531.1 MB to 384.3 MB (27.7%).
+Allocation counts are GC allocation volume. Peak memory was not
+measured. All 24 timed waveforms matched the baseline raw F32 SHA-256
+above bit for bit.
+
+All six focused residual convolution tests passed. The real Q8_0 0.6B
+Base smoke produced 4.48 seconds of audio with the same WAV SHA-256
+`52C43FB634FEE62ED95CE5CD7C3159A55CFFC05F611814D3BCDA4EA0F32967D4`
+as the earlier runs. The CustomVoice and VoiceDesign cases were
+excluded from this check.
