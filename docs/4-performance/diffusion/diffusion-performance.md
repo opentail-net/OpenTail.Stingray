@@ -13,6 +13,47 @@ Completed items from the earlier split remain in [done/094-diffusion-performance
 
 The FLUX.1 DiT gap (Part 2) is also tracked in the [performance pickup](../2026-11-08-performance-plan.md) (rows 2-4). The measurement rules are in [../../reference/performance-measurement-rules.md](../../reference/performance-measurement-rules.md).
 
+## Local timing recheck, 2026-12-28
+
+The following are full-picture runs on the Ryzen 7 5700G with 64 GB RAM and
+the integrated Radeon. Timings include loading, prompt encoding, denoising and
+export. Each row is one run with seed 42. These values supersede estimates for
+the stated configurations only. They are not discrete-GPU predictions.
+
+| Checkpoint | Settings | Wall time | Result |
+|---|---|---:|---|
+| Chroma1 HD Q4_K_M | 512 × 512, 26 steps, CFG 3.5, Vulkan | 529.1 s | Coherent teapot |
+| Chroma1 HD Flash Q4_K_M | 512 × 512, 8 steps, CFG 1, Vulkan | 167.9 s | Coherent teapot with a different shape |
+| AtomicChat Qwen-Image 2.1 encoder | Q5_K_M Turbo denoiser, Q4_K encoder, 512 × 512, 8 steps, Vulkan | 99.5 s | Coherent coastal watercolor |
+| Noct-Q V4 | 512 × 512, 16 steps, CFG 3, Vulkan | 334.8 s | Coherent coastal watercolor |
+
+The Chroma runs used the same teapot prompt, T5 FP8 encoder and FLUX VAE.
+The HD run used the prebuilt Release CLI at 1c5eae0b. Its Chroma, CPU and
+Vulkan code is unchanged through the current baseline. Flash and the Qwen
+runs used the current Release build. The Qwen runs used the pinned Diffusers
+VAE and the matching Qwen3-VL components. The AtomicChat run used the same
+denoiser and encoder combination as the Bullshark card. Both Qwen samples
+remain local pending review of the applicable research terms.
+
+Flash provides a useful faster option for this prompt. Its different
+checkpoint, guidance and step count change the result. No default was changed.
+### C++ reference, Chroma1 Flash
+
+The local stable-diffusion.cpp CLI completed the same Flash checkpoint and
+teapot prompt in 469.9 s of process wall time, against 168.3 s for Stingray.
+The C++ run spent 429.8 s sampling, 28.8 s encoding and 9.5 s decoding.
+Both used 512 × 512, 8 Heun steps, CFG 1, a linear/simple schedule, seed 42,
+the same T5 FP8 and FLUX VAE files, and Vulkan for denoising and decoding.
+C++ used CPU for T5 with 8 threads and CPU random noise. Stingray used its
+Vulkan encoder and its own seeded noise generator. The pictures differed.
+Both show a recognizable teapot. The C++ picture has a spout, while the
+Stingray picture has two handles.
+
+Stingray took about 36% of the C++ wall time in this single pair. Backend
+choices and noise differ, so this is a practical end-to-end comparison on
+this host. It does not establish numerical parity or a general speed ratio.
+The local C++ executable identified itself as master-820-de298c2+.
+
 ---
 
 ## Part 1: umbrella plan
