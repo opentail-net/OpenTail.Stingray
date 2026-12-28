@@ -58,5 +58,11 @@ internal sealed class QwenImage21VaeLayers(IWeightLoader weights)
         Wan.WanVaeDecoder3D.ChannelRmsNorm(x, Read(prefix + ".gamma", ch), ch, 1, h, w, 1e-12f);
 
     // Read for each use: the file is mapped and small beside the pictures' activations.
-    public float[] Read(string name, int length) => Wan.WanClipWeights.ReadForOnePicture(weights, name, length);
+    public float[] Read(string name, int length)
+    {
+        // Diffusers stores 2D kernels where the Wan layout has a singleton time axis.
+        // ReadF32 exposes the same flattened values for either layout.
+        string key = weights.Contains(name) ? name : QwenImage21VaeWeights.DiffusersName(name) ?? name;
+        return Wan.WanClipWeights.ReadForOnePicture(weights, key, length);
+    }
 }

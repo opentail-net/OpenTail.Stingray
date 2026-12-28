@@ -67,3 +67,7 @@ To apply a matching Qwen-Image 2.1 LoRA, add `--lora path/to/adapter.safetensors
 The loader also accepts Qwen-Image 2.1 GGUFs with separate `img_mlp.gate_layer` and `img_mlp.proj` matrices. It applies SiLU to the gate and multiplies by the projection before the output matrix. Fused `gate_up` files remain supported. LoRA targets follow the checkpoint's layout.
 
 Parity hooks: the `STINGRAY_QWENIMAGE21_*` variables in [env-var-inventory.md](../reference/env-var-inventory.md).
+
+### Pinned Diffusers VAE layout
+
+The published Qwen-Image 2.1 VAE may use Diffusers tensor names and 2D kernels. The loader maps these names to the single-picture Wan operations and reads the kernels in their original flattened order. Existing Wan-layout files remain supported. Set STINGRAY_TEST_QWEN21_VAE_DIFFUSERS and STINGRAY_TEST_QWEN21_VAE_WAN to exercise the optional real-weight layout comparison. The test checks deterministic CPU encode and decode equality.
