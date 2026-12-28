@@ -2607,3 +2607,12 @@ instrumentation overhead. The source was restored after profiling.
 DAC dominates the codec time in this run. The next useful experiment is to
 split its convolution and SnakeBeta work by block and compare numerical output
 before retaining any change. These are single-run observations.
+
+### DAC block breakdown
+
+One further 0.6B Base run with the same settings measured DAC pre-convolution
+at 0.023 s, decoder blocks 0 through 3 at 0.275, 0.384, 0.547 and 0.774 s,
+and final activation/convolution at 0.048 s. Output was 4.48 s. The source
+was restored after timing. The last block was the largest individual block,
+with substantial time in the preceding blocks. Next investigate convolution
+and SnakeBeta costs within the blocks before proposing a change.
