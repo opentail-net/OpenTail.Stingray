@@ -2747,3 +2747,31 @@ median allocated bytes per isolated decode fell from 717,345,056 to
 pair results. The retained improvement is lower allocation. All raw
 waveform hashes matched, and the 0.6B Base WAV reproduced its earlier
 checksum.
+
+
+### Qwen3-TTS DAC stage split and short synthesis, 2026-12-28
+
+On revision 18c99ddb, one warmup and three instrumented decodes of the
+same 224-row seeded Q8_0 DAC fixture gave these median CPU times.
+
+| Stage | Median |
+| --- | ---: |
+| Seven-tap causal convolution, including patch gathering | 715.71 ms |
+| Transposed convolution | 149.81 ms |
+| SnakeBeta, including allocation and scheduling | 138.02 ms |
+| One-tap residual convolution | 86.59 ms |
+| Entire instrumented DAC call | 1101.21 ms |
+
+Seven-tap convolution accounts for about 65% of the wall time. Separate
+patch gathering from matrix multiplication before choosing the next
+optimization. All raw waveform hashes matched the uninstrumented build.
+The instrumentation was removed after this run.
+
+The same revision also passed three uninstrumented synthesis runs each
+for 0.6B Base and 1.7B CustomVoice Q8_0 on the Ryzen 7 5700G. The prompt,
+seed 42 and 60-frame cap match the width smoke test. Each run produced
+4.48 seconds of audio. Median generation was 4.35 seconds for Base and
+7.16 seconds for CustomVoice. Median model load plus generation was
+4.99 and 7.95 seconds. All WAV hashes matched the prior builds. These
+figures describe the short offline prompt. Sustained streaming and
+longer passages still need separate measurements.
