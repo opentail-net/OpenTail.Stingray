@@ -127,9 +127,27 @@ public sealed class DiaPipeline : ITextToSpeechPipeline
             (int[][] Codes, bool Ended)? speech = null;
             for (int draw = 0; draw < Draws && speech is not { Ended: true }; draw++)
                 speech = Synthesize(ids, rng, Voice?.Codes ?? [], Math.Min(MaxTokens, MostFrames(piece)));
-            if (speech is { } said) yield return SpeechLevel.Trim(Decode(said.Codes), SampleRate);
+            if (speech is { } said) yield return Unhurried(SpeechLevel.Trim(Decode(said.Codes), SampleRate), piece);
         }
     }
+
+    /// <summary>The pace of calm speech, in characters a second, and the most that a line is slowed towards it, 12 %.</summary>
+    private const float CalmPace = 17f, MostSlowing = 1 / 0.88f;
+
+    /// <summary>
+    /// Dia hurries: most lines come at 19 to 24 characters a second, where Kokoro says them at 17 to 19. Those are made slower at the same pitch; what has a normal pace stays as it is.
+    /// The owner chose 12 % by ear (2026-12-28).
+    /// </summary>
+    internal static float[] Unhurried(float[] speech, string piece)
+    {
+        const float silence = 0.5f; // about what SpeechLevel.Trim leaves around the words
+        int characters = Unspoken.Replace(piece, "").Trim().Length;
+        float seconds = speech.Length / (float)SampleRate - silence;
+        return seconds <= 0 ? speech : SpeechPace.Stretch(speech, SampleRate, Math.Clamp(characters / seconds / CalmPace, 1f, MostSlowing));
+    }
+
+    /// <summary>The speakers' tags and sounds such as <c>(laughs)</c>.</summary>
+    private static readonly Regex Unspoken = new(@"\[S\d\]|\([^)]*\)", RegexOptions.Compiled);
 
     /// <summary>The sound of codes, [codebook][frame].</summary>
     internal float[] Decode(int[][] codes) => DacDecoder.Decode(_dac, codes);

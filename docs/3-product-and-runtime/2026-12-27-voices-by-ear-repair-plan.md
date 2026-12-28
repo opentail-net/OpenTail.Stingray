@@ -319,3 +319,34 @@ Fifteen clips of five texts were made with the final rules, from five words to 1
 ### 5. Parler (2026-12-27)
 
 No frames were lost: it was the 50 ms fade over the last sound. That is gone; the clip gets 5 ms against a click and a short silence. 18 clips, six seeds and three texts (one full of hard last consonants), now end 120 to 280 ms after the last sound, and three streamed ones 140 to 180 ms. One word of 18 clips was heard wrong ("nose" for "notes").
+
+## Second round (2026-12-28): NeuTTS, F5-TTS and Dia's pace
+
+The owner listened to every voice in Bullshark: "NeuTTS feels like it has an error", "F5 TTS has a slight wobble in her voice", "Dia is now great. It just rushes a smallest of touches".
+
+### NeuTTS
+
+- **It could run away.** One take of 68 ("Hello, how are you today?", nine speakers) was 25 s of "ooooo". The loop is the reference's, which has no guard either. Speech that has not ended after 4 s and a quarter of a second for each character is now stopped and drawn again, three times at most. That take (Greta, seed 7) is now 2.3 s long and right.
+- **It waited up to 1.7 s before the first word, and often stopped on the last sound.** Silence is cut to 0.2 s, and the last sound is whole with a short silence after it, as for Dia and Bark.
+- Checked: all nine speakers, seed 7, right by Whisper medium.
+- Still there: now and then it adds a word of its own after the text (one of three introductions). Another seed helps.
+
+### F5-TTS
+
+- **The wobble came from the clip it copied**, 2.2 s of MOSS-TTS-Nano. With 7 s of Kokoro the pitch swings half as much (51 cents against 107, one sentence) and the predicted naturalness goes from 3.34 to 4.43; twice the steps with the old clip gave 3.78. The owner: "worked super well!!!"
+- **A quiet clip is raised to the makers' level** (`target_rms` 0.1 in `utils_infer.py`) before it is copied, and the speech is turned down again, by half at most: the voice of a very quiet clip could hardly be heard before (-45 dB on average, now -24). It is raised before the silence around the words is trimmed. The other way round, the trim cut into quiet speech and the voice came out shrill (3.96).
+- **A long text was squeezed.** Clip and speech together were cut to 2,048 frames (21.8 s), whatever the text. It is now said in pieces that fit, as the makers do. A clip of more than 19 s is refused.
+- Not taken over from the makers: a full stop after a transcript without one, and the slower pace for texts under 10 characters.
+
+| "Wow, that was a wonderful surprise! I can't believe we made it.", 16 steps | Before | Now |
+|---|---|---|
+| Kokoro's clip, seed 42 | 4.43 | 4.50 |
+| The same clip 20 dB quieter, seed 42 | 4.37 | 4.49 |
+| The same, seed 7 | 3.79 | 4.52 |
+| A text of 275 characters: length | 15.3 s | 20.6 s, every word right in both |
+
+
+### Dia
+
+- **Most lines are hurried**, long ones too: 19 to 24 characters a second, where Kokoro takes 17 to 19. They are made slower at the same pitch (`SpeechPace.Stretch`), towards 17 characters a second and by 12% at most. The owner chose 12% by ear out of three.
+- It costs nothing that the score can see: five clips average 4.19 with it and 4.22 without (ffmpeg's `atempo`: 4.22).

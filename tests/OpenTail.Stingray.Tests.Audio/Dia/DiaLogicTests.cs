@@ -96,6 +96,18 @@ public sealed class DiaLogicTests
         Assert.True(DiaPipeline.MostFrames(new string('x', 1000)) > DiaPipeline.DefaultMaxTokens);
     }
 
+    [Theory]
+    [InlineData("[S1] Please bring your notes to the meeting. [S2]", 1.5, 1.136)] // 28 characters a second
+    [InlineData("[S1] Please bring your notes to the meeting. [S2]", 2.15, 1.067)] // 18, a little too fast
+    [InlineData("[S1] Please bring your notes to the meeting. [S2]", 3.0, 1)]
+    [InlineData("[S1] (laughs) Yes. [S2]", 1.5, 1)] // the laugh is no word
+    [InlineData("[S1] Yes. [S2]", 0, 1)]
+    public void OnlyAHurriedLine_IsMadeSlower_AndNeverMoreThanTwelvePercent(string piece, double seconds, double times)
+    {
+        var speech = new float[(int)((seconds + 0.5) * DiaPipeline.SampleRate)];
+        Assert.Equal(times, DiaPipeline.Unhurried(speech, piece).Length / (double)speech.Length, 0.01);
+    }
+
     [Fact]
     public void Constants_MatchTheCheckpointConfig()
     {

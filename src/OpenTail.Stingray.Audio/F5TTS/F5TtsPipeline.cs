@@ -83,102 +83,96 @@ public sealed class F5TtsPipeline : ITextToSpeechPipeline
             return new AudioGenerationResult([], DefaultSampleRate);
         }
 
-        // 1. Reference Audio Conditioning (Voice Cloning)
-        int refFrames = 0;
-        float[]? refMel = null;
-        string fullText = request.Text;
+        // 1. The clip to copy
+        float[] refMel = [];
         string refText = "";
-
+        float softer = 1f;
         if (!string.IsNullOrEmpty(request.ReferenceAudioPath) && File.Exists(request.ReferenceAudioPath))
         {
             float[] refPcm = LoadPcmFromWav(request.ReferenceAudioPath);
-            refMel = _melExtractor.ExtractMel(refPcm);
-            refFrames = refMel.Length / F5MelExtractor.NumMels;
-
+            softer = RaiseQuietReference(refPcm); // before the trim, whose fixed level cuts into quiet speech
+            refMel = _melExtractor.ExtractMel(TrimSilenceEdges(refPcm, DefaultSampleRate));
             refText = request.ReferenceText ?? "";
-            if (!string.IsNullOrEmpty(refText))
-            {
-                if (!refText.EndsWith(' ')) refText += " ";
-                fullText = refText + request.Text;
-            }
+            if (refText.Length > 0 && !refText.EndsWith(' ')) refText += " ";
         }
+        int refFrames = refMel.Length / F5MelExtractor.NumMels;
+        if (refFrames > LongestReference)
+            throw new ArgumentException($"The voice clip has {refFrames * F5VocosVocoder.HopLength / DefaultSampleRate} s of speech. F5-TTS takes at most {LongestReference * F5VocosVocoder.HopLength / DefaultSampleRate} s; 5 to 10 s is best.");
 
-        // 2. Target duration estimation. Real reference formula (utils_infer.py's
-        // infer_batch_process): duration = ref_audio_len + int(ref_audio_len/ref_text_len *
-        // gen_text_len / speed) -- scales the generated length by the REFERENCE clip's own real
-        // speaking pace (frames per UTF-8 byte of its transcript), not a fixed chars-per-second
-        // guess. A flat heuristic under/over-estimates whenever the reference speaker's pace
-        // differs from the guessed rate, clipping the tail of the generated audio when it
-        // under-estimates (confirmed: this was cutting off word endings like "-ing").
-        int genTextBytes = System.Text.Encoding.UTF8.GetByteCount(request.Text);
+        // 2. The text, in pieces that fit beside the clip (the reference's chunk_text)
         float speed = Math.Max(0.2f, request.Speed);
-        int totalFrames;
-        if (refFrames > 0 && !string.IsNullOrEmpty(refText))
-        {
-            int refTextBytes = System.Text.Encoding.UTF8.GetByteCount(refText);
-            int genFrames = refTextBytes > 0 ? (int)(refFrames / (float)refTextBytes * genTextBytes / speed) : 0;
-            totalFrames = refFrames + genFrames;
-        }
-        else
-        {
-            // No reference pace available (text-only synthesis): fall back to the flat heuristic.
-            float genSeconds = Math.Max(1.0f, genTextBytes / 14.0f) / speed;
-            int genFrames = (int)(genSeconds * (DefaultSampleRate / 256.0f));
-            totalFrames = refFrames + genFrames;
-        }
-        totalFrames = Math.Clamp(totalFrames, 32, 2048);
-
-        float[] condMel = new float[totalFrames * F5MelExtractor.NumMels];
-        if (refMel is not null && refFrames > 0)
-        {
-            int copyFrames = Math.Min(refFrames, totalFrames);
-            Array.Copy(refMel, 0, condMel, 0, copyFrames * F5MelExtractor.NumMels);
-        }
-
-        float[] generatedMel;
-        if (_weights is not null && _tokenizer is not null)
-        {
-            int[] tokens = _tokenizer.Encode(fullText);
-            generatedMel = F5FlowMatchingOde.Solve(_weights, condMel, tokens, totalFrames, request.Steps ?? F5FlowMatchingOde.DefaultSteps, seed: request.Seed ?? 42, gpu: _gpu);
-        }
-        else
-        {
-            // Fake/placeholder path (no real weights or vocab file) -- old procedural DiT stand-in.
-            float[] textFeatures = _textEncoder.Encode(fullText, totalFrames);
-            generatedMel = FakeSolveFlowMatchingOde(condMel, textFeatures, totalFrames);
-        }
-
-        // 3. Slice out the generated mel frames (omitting the reference audio prompt if present)
-        float[] targetMel;
-        int targetFrames;
-        if (refFrames > 0 && totalFrames > refFrames)
-        {
-            targetFrames = totalFrames - refFrames;
-            targetMel = new float[targetFrames * F5MelExtractor.NumMels];
-            Array.Copy(generatedMel, refFrames * F5MelExtractor.NumMels, targetMel, 0, targetMel.Length);
-        }
-        else
-        {
-            targetFrames = totalFrames;
-            targetMel = generatedMel;
-        }
-
-        // 4. Vocos Waveform Synthesis (Mel -> 24kHz Audio)
-        float[] audio = _vocosWeights is not null
-            ? VocosVocoder.Decode(_vocosWeights, targetMel, targetFrames)
-            : _vocoder.Synthesize(targetMel, targetFrames);
+        var pieces = TtsStreamingHelper.SplitToFit(request.Text, piece => refFrames + SpeechFrames(piece, refFrames, refText, speed) <= MostFrames);
+        float[] audio = [.. pieces.SelectMany(piece => SpeechLevel.End(Say(piece, refMel, refText, speed, request), DefaultSampleRate))];
+        TensorPrimitives.Multiply(audio, softer, audio);
 
         // Peak normalization with -0.5 dBFS headroom (0.95 peak target) to eliminate clipping / volume topping out.
         WavWriter.NormalizePeakInPlace(audio, threshold: 0.95f, targetPeak: 0.95f);
 
         var result = new AudioGenerationResult(audio, DefaultSampleRate);
-
         if (!string.IsNullOrEmpty(request.OutputPath))
         {
             result.SaveWav(request.OutputPath);
         }
 
         return result;
+    }
+
+    /// <summary>Frames of the clip and the speech together, about 22 s, as in the reference's <c>infer_process</c>.</summary>
+    private const int MostFrames = 2048;
+
+    /// <summary>The longest clip that leaves two seconds for speech.</summary>
+    private const int LongestReference = MostFrames - 188;
+
+    /// <summary>
+    /// Raises a quiet clip to the average level at which the reference copies a voice (<c>target_rms</c> in <c>utils_infer.py</c>), and returns what turns the speech down again.
+    /// That is by as much, but by half at most: otherwise the voice of a very quiet clip could hardly be heard.
+    /// </summary>
+    internal static float RaiseQuietReference(Span<float> pcm)
+    {
+        const float target = 0.1f;
+        float level = pcm.IsEmpty ? 0f : MathF.Sqrt(TensorPrimitives.SumOfSquares(pcm) / pcm.Length);
+        if (level is <= 1e-5f or >= target) return 1f;
+        TensorPrimitives.Multiply(pcm, target / level, pcm);
+        return MathF.Max(level / target, 0.5f);
+    }
+
+    /// <summary>
+    /// Frames that <paramref name="text"/> takes. Real reference formula (utils_infer.py's infer_batch_process): ref_audio_len / ref_text_len * gen_text_len / speed, which scales the length
+    /// by the clip's own speaking pace (frames per UTF-8 byte of its transcript). A fixed pace cut off word endings like "-ing" of slower speakers. Without a transcript it is 14 bytes a second.
+    /// </summary>
+    internal static int SpeechFrames(string text, int refFrames, string refText, float speed)
+    {
+        int bytes = Encoding.UTF8.GetByteCount(text);
+        if (refFrames > 0 && refText.Length > 0) return (int)(refFrames / (float)Encoding.UTF8.GetByteCount(refText) * bytes / speed);
+        return (int)(Math.Max(1.0f, bytes / 14.0f) / speed * (24000 / 256.0f));
+    }
+
+    /// <summary>The speech of one piece, without the clip in front of it.</summary>
+    private float[] Say(string text, float[] refMel, string refText, float speed, AudioGenerationRequest request)
+    {
+        int refFrames = refMel.Length / F5MelExtractor.NumMels;
+        int totalFrames = Math.Clamp(refFrames + SpeechFrames(text, refFrames, refText, speed), 32, MostFrames);
+        var condMel = new float[totalFrames * F5MelExtractor.NumMels];
+        refMel.AsSpan(0, Math.Min(refMel.Length, condMel.Length)).CopyTo(condMel);
+
+        float[] generatedMel;
+        if (_weights is not null && _tokenizer is not null)
+        {
+            int[] tokens = _tokenizer.Encode(refText + text);
+            generatedMel = F5FlowMatchingOde.Solve(_weights, condMel, tokens, totalFrames, request.Steps ?? F5FlowMatchingOde.DefaultSteps, seed: request.Seed ?? 42, gpu: _gpu);
+        }
+        else
+        {
+            // Fake/placeholder path (no real weights or vocab file) -- old procedural DiT stand-in.
+            float[] textFeatures = _textEncoder.Encode(refText + text, totalFrames);
+            generatedMel = FakeSolveFlowMatchingOde(condMel, textFeatures, totalFrames);
+        }
+
+        int from = refFrames < totalFrames ? refFrames : 0;
+        float[] targetMel = generatedMel[(from * F5MelExtractor.NumMels)..];
+        return _vocosWeights is not null
+            ? VocosVocoder.Decode(_vocosWeights, targetMel, totalFrames - from)
+            : _vocoder.Synthesize(targetMel, totalFrames - from);
     }
 
     /// <summary>
@@ -265,7 +259,7 @@ public sealed class F5TtsPipeline : ITextToSpeechPipeline
             var (samples, sr, _) = WavReader.ReadWav(wavPath);
             if (sr != 24000)
                 samples = AudioResampler.Resample(samples, sr, 24000);
-            return TrimSilenceEdges(samples, sr: 24000);
+            return samples;
         }
         catch
         {

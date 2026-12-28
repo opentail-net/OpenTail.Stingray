@@ -35,7 +35,8 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 changes this; measured rows are in [RUNNING.md](../RUNNING.md).
 
 Useful options: `-v` voice, `-s` speed multiplier, `--seed` for repeatable output on the engines
-that sample, and for F5-TTS voice cloning `--ref-audio clip.wav --ref-text "what the clip says"`.
+that sample, and for F5-TTS voice cloning `--ref-audio clip.wav --ref-text "what the clip says"`. Copy a steady
+clip of 5 to 10 seconds: the voice wavers when the clip does.
 `stingray tts --help` has the full list.
 
 ### A conversation

@@ -27,7 +27,9 @@ public sealed class NeuTtsPipeline : ITextToSpeechPipeline
     internal const double TokensPerCharacter = 4.5;
     /// <summary>A piece is not cut any smaller when its speech does not end.</summary>
     private const int ShortestPiece = 40;
-    private const int MinTokens = 50;
+    private const int MinTokens = 50, TokensPerSecond = 50;
+    /// <summary>A piece whose speech does not end is drawn again this many times at most.</summary>
+    private const int Draws = 3;
     private static readonly SamplingParams Sampling = new() { Temperature = 1f, TopK = 50 };
 
     private readonly GgufModel _model;
@@ -111,18 +113,26 @@ public sealed class NeuTtsPipeline : ITextToSpeechPipeline
         var rng = new Random(seed ?? DefaultSeed);
         foreach (string piece in pieces.Where(p => !string.IsNullOrWhiteSpace(p)))
             foreach (int[] codes in TtsStreamingHelper.SayWhole(piece, ShortestPiece, text => Speak(text, speaker, mood, rng, ct)))
-                if (codes.Length > 0) yield return NeuTtsAudioDecoder.Decode(_decoder, codes);
+                if (codes.Length > 0) yield return SpeechLevel.Trim(NeuTtsAudioDecoder.Decode(_decoder, codes), DefaultSampleRate); // the model waits up to 1.7 s and often stops on the last sound
     }
 
-    /// <summary>The speech of one piece, and whether it ended within the model's room.</summary>
+    /// <summary>
+    /// The speech of one piece, and whether it ended. Speech far longer than its text has gone wrong (one take in 68 was 25 s of "ooooo", 2026-12-28), so it is stopped and drawn again.
+    /// </summary>
     private (int[] Codes, bool Ended) Speak(string piece, string speaker, string mood, Random rng, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
         var prompt = Prompt(speaker, mood, piece);
         int room = Context - prompt.TokenIds.Length;
         if (room <= MinTokens) throw new ArgumentException("A part of the text without a space is too long for NeuTTS.");
-        _language.ResetCache();
-        return NeuTtsGenerator.GenerateSpeechCodes(_language, prompt, new NeuTtsGenerationOptions { MaxNewTokens = room, MinTokens = MinTokens, Sampling = Sampling, Rng = rng });
+        var options = new NeuTtsGenerationOptions { MaxNewTokens = SpeechLength.MaxSteps(EnglishNumbers.WriteOut(piece), TokensPerSecond, room), MinTokens = MinTokens, Sampling = Sampling, Rng = rng };
+        (int[] Codes, bool Ended) speech = default;
+        for (int draw = 0; draw < Draws && !speech.Ended; draw++)
+        {
+            ct.ThrowIfCancellationRequested();
+            _language.ResetCache();
+            speech = NeuTtsGenerator.GenerateSpeechCodes(_language, prompt, options);
+        }
+        return speech;
     }
 
     private bool Fits(string speaker, string mood, string text) => Prompt(speaker, mood, text).TokenIds.Length + EnglishNumbers.WriteOut(text).Length * TokensPerCharacter <= Context;

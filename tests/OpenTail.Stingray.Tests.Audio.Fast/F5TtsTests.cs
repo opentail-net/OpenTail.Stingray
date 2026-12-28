@@ -104,4 +104,32 @@ public sealed class F5TtsTests
         Assert.Equal((byte)'V', wav[10]);
         Assert.Equal((byte)'E', wav[11]);
     }
+
+    [Fact]
+    public void AQuietClip_IsRaisedToTheLevelTheMakersCopyAt_AndTheSpeechIsTurnedDownAgain()
+    {
+        float[] Tone(float level) => [.. Enumerable.Range(0, 24000).Select(i => level * MathF.Sqrt(2) * MathF.Sin(2 * MathF.PI * 200 * i / 24000f))];
+        foreach (var (level, turnedDown) in new[] { (0.07f, 0.7f), (0.02f, 0.5f) }) // a very quiet clip does not make very quiet speech
+        {
+            float[] quiet = Tone(level);
+            Assert.Equal(turnedDown, F5TtsPipeline.RaiseQuietReference(quiet), 1e-3f);
+            Assert.Equal(0.1, Math.Sqrt(quiet.Average(x => (double)x * x)), 1e-4);
+        }
+
+        float[] loud = Tone(0.2f), before = [.. loud];
+        Assert.Equal(1f, F5TtsPipeline.RaiseQuietReference(loud));
+        Assert.Equal(before, loud);
+        Assert.Equal(1f, F5TtsPipeline.RaiseQuietReference(new float[100]));
+        Assert.Equal(1f, F5TtsPipeline.RaiseQuietReference([]));
+    }
+
+    [Fact]
+    public void ALongText_IsSaidInPieces_AndNotSqueezedIntoTheModelsRoom()
+    {
+        using var pipeline = new F5TtsPipeline();
+        string sentence = "The tide is turning, and the boats are coming home before the storm. "; // 5 s at 14 bytes a second
+        double Seconds(int sentences) => pipeline.Generate(new AudioGenerationRequest { Text = string.Concat(Enumerable.Repeat(sentence, sentences)) }).Duration.TotalSeconds;
+        double one = Seconds(1);
+        Assert.InRange(Seconds(8), one * 7.5, one * 8.5); // about 40 s; 2,048 frames are 21.8
+    }
 }
