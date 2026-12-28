@@ -84,6 +84,18 @@ The historical Qwen3.6-27B test checkpoint was absent at the path in the
 December 1 run. The inspected Qwen3.5 0.8B, 4B and 9B GGUFs had no MTP
 tensors. Part 3.1 needs a local checkpoint with an MTP head and remains open.
 
+**Checkpoint found, 2026-12-28:** `localweights/Qwen3.5-4B-MTP-Q4_K_M-GGUF`,
+revision `6f136d42f61b623097bc745f6d1ef2df94aaa525`, supplies a 4B Q4_K_M
+checkpoint with an MTP head. The 2.65 GiB download on F: passed the published
+SHA-256 check (`68eec9cd600d0a6436cc9a23b21af9cefe8cef97df7b250b1c5a1134ffb3b10a`).
+Remote scout allowed a CPU run at 4096 context with a 20 GiB budget and estimated
+4.3 GiB peak plus 8 GiB reserve. A 12-token CPU smoke at context 512 with eight
+threads ran both MTP and plain greedy decoding. Their displayed continuations
+matched, and MTP accepted 5 of 6 drafts. This is a functionality smoke, not a
+speed comparison or proof of token-level parity. The next step is to profile
+2, 4 and 8 token checks on this 4B checkpoint; it does not replace the planned
+Qwen3.6 measurement.
+
 Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
 matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
 Use the real layer-0 FFN gate (Q4_K, 9216 × 2560) and down (Q6_K,
