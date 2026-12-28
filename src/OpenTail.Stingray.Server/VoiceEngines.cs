@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.NeuTts;
+using OpenTail.Stingray.Audio.Phonon;
 using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.Whisper;
 using OpenTail.Stingray.Core.Catalog;
@@ -39,7 +40,9 @@ internal static partial class VoiceChoice
 
     /// <summary>Kokoro's default voice; its file is part of the catalog bundle.</summary>
     internal const string DefaultKokoro = "af_heart";
-    internal const string PhononDefault = "phonon-default";
+    /// <summary>What a Phonon voice is called here ("phonon-Zoey"); "phonon-default" is the checkpoint's own.</summary>
+    internal const string PhononPrefix = "phonon-";
+    internal const string PhononDefault = PhononPrefix + PhononPipeline.DefaultVoice;
 
     /// <summary>A Kokoro voice name is part of a file name, so it holds nothing that could name another folder.</summary>
     [GeneratedRegex(@"^[a-z0-9_]{1,40}\z")]
@@ -142,7 +145,8 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper, TtsE
         {
             var voices = VoiceChoice.Installed(PathOf(KokoroSpeech.ModelId), PathOf(VoiceChoice.Piper), File.Exists(speech?.ConfiguredModel("neutts"))).ToList();
             string? phonon = speech?.ConfiguredModel("phonon");
-            if (phonon is not null && (File.Exists(phonon) || Directory.Exists(phonon))) voices.Add(VoiceChoice.PhononDefault);
+            if (phonon is not null && (File.Exists(phonon) || Directory.Exists(phonon)))
+                voices.AddRange(PhononPipeline.VoicesBeside(phonon).Select(name => VoiceChoice.PhononPrefix + name));
             return voices;
         }
     }
@@ -165,10 +169,10 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper, TtsE
             var said = lease.Pipeline.Generate(new AudioGenerationRequest { Text = text, Voice = voice[VoiceChoice.NeuTtsPrefix.Length..], Speed = 1f });
             return new VoiceClip(said.ToWavBytes(), said.Duration.TotalSeconds);
         }
-        if (speech is not null && voice is VoiceChoice.PhononDefault or "default")
+        if (speech is not null && (voice == PhononPipeline.DefaultVoice || voice.StartsWith(VoiceChoice.PhononPrefix, StringComparison.Ordinal)))
         {
             using var lease = speech.Acquire("phonon");
-            var said = lease.Pipeline.Generate(new AudioGenerationRequest { Text = text, Voice = VoiceChoice.PhononDefault, Speed = 1f });
+            var said = lease.Pipeline.Generate(new AudioGenerationRequest { Text = text, Voice = voice == PhononPipeline.DefaultVoice ? voice : voice[VoiceChoice.PhononPrefix.Length..], Speed = 1f });
             return new VoiceClip(said.ToWavBytes(), said.Duration.TotalSeconds);
         }
         using var tts = Open(voice);

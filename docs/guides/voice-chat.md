@@ -43,6 +43,9 @@ session keeps its voice. The default is `af_heart`; without Kokoro it is Piper.
 - **Piper:** `stingray setup piper-lessac` installs one voice, listed as `piper-lessac`. The voice is for research use only; setup shows the terms.
 - **NeuTTS 2E:** set `STINGRAY_TTS_NEUTTS` to its file before the server starts. It adds nine English speakers, `neutts-emily` to `neutts-mateo`. The model loads with the first
   sentence and stays loaded.
+- **Phonon 31M:** set `STINGRAY_TTS_PHONON` to its `model.q8.gguf` before the server starts. Its own voice is listed as `phonon-default`. Every voice file in a folder `voices`
+  beside the model is one more: `voices/Zoey.safetensors` is listed as `phonon-Zoey`. The makers publish 42 English ones (15 American, 15 British, 12 characters) in
+  `gradium/phonon-voices`; the files there are named by an ID, so give each the name you want to call it by.
 
 Bark and the other engines are not offered in a conversation: the answer is spoken one sentence at a time, and only voices that stay the same
 between sentences belong there.

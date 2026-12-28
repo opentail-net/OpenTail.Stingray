@@ -162,7 +162,10 @@ public sealed class VoiceChoiceTests
     [Fact]
     public void Phonon_IsListedAndTheInstalledPipelineStaysLoaded()
     {
-        string model = Path.GetTempFileName();
+        var folder = Directory.CreateTempSubdirectory("stingray-phonon-");
+        string model = Path.Combine(folder.FullName, "model.q8.gguf");
+        File.WriteAllBytes(model, []);
+        File.WriteAllBytes(Path.Combine(folder.CreateSubdirectory("voices").FullName, "Zoey.safetensors"), []);
         try
         {
             var factory = new SpeechModel();
@@ -171,12 +174,12 @@ public sealed class VoiceChoiceTests
             using var registry = new TtsEngineRegistry(factory, Options.Create(options));
             var voices = new CatalogVoiceEngines(null!, registry);
 
-            Assert.Contains("phonon-default", voices.InstalledVoices);
+            Assert.Equal(["phonon-default", "phonon-Zoey"], voices.InstalledVoices.Where(voice => voice.StartsWith("phonon-", StringComparison.Ordinal)));
             Assert.Equal(0.1, voices.Speak("First.", "phonon-default").Seconds, 3);
-            Assert.Equal(0.1, voices.Speak("Second.", "phonon-default").Seconds, 3);
-            Assert.Equal(["load phonon", "phonon-default: First.", "phonon-default: Second."], factory.Did);
+            Assert.Equal(0.1, voices.Speak("Second.", "phonon-Zoey").Seconds, 3);
+            Assert.Equal(["load phonon", "default: First.", "Zoey: Second."], factory.Did);
         }
-        finally { File.Delete(model); }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Theory]

@@ -8,21 +8,45 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
     private const uint Cpu = 0;
     private const string NativeLibrary = "ptts_ffi";
     private static readonly FrameCallback s_callback = CollectFrame;
+    /// <summary>The voice of the checkpoint itself (default-voice.safetensors).</summary>
+    public const string DefaultVoice = "default";
     private readonly object _gate = new();
     private readonly string _defaultVoice;
     private nint _handle;
 
-    private PhononPipeline(nint handle, string defaultVoice)
+    private PhononPipeline(nint handle, IReadOnlyList<string> voices, string defaultVoice)
     {
         _handle = handle;
+        Voices = voices;
         _defaultVoice = defaultVoice;
     }
 
     public string Architecture => "phonon-31m";
     public int DefaultSampleRate => 24_000;
 
+    /// <summary>The voices this checkpoint can speak with, its own first.</summary>
+    public IReadOnlyList<string> Voices { get; }
+
+    /// <summary>
+    /// The voices beside a checkpoint (its folder or a file in it), its own first: the native runtime takes every <c>voices/NAME.safetensors</c> as the voice NAME.
+    /// Read without loading the model.
+    /// </summary>
+    public static IReadOnlyList<string> VoicesBeside(string modelPath)
+    {
+        string directory = File.Exists(modelPath) ? Path.GetDirectoryName(Path.GetFullPath(modelPath))! : modelPath;
+        string voices = Path.Combine(directory, "voices");
+        return !Directory.Exists(voices) ? [DefaultVoice]
+            : [DefaultVoice, .. Directory.EnumerateFiles(voices, "*.safetensors").Select(file => Path.GetFileNameWithoutExtension(file))
+                .Where(name => name != DefaultVoice).Order(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>The voice as the checkpoint spells it, whatever the case it was asked for in.</summary>
+    internal static string FindVoice(string voice, IReadOnlyList<string> voices) =>
+        voices.FirstOrDefault(name => name.Equals(voice, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ArgumentException($"Phonon has no voice '{voice}'. Its voices: {string.Join(", ", voices)}.", nameof(voice));
+
     /// <summary>Loads the English checkpoint directory once and keeps its native model handle alive.</summary>
-    public static PhononPipeline Load(string modelDirectory, string voice = "default")
+    public static PhononPipeline Load(string modelDirectory, string voice = DefaultVoice)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
         if (File.Exists(modelDirectory)) modelDirectory = Path.GetDirectoryName(Path.GetFullPath(modelDirectory))!;
@@ -33,9 +57,11 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
         if (handle == 0) throw new InvalidOperationException($"Phonon could not load '{modelDirectory}': {LastError(0)}");
         try
         {
+            var voices = VoicesBeside(modelDirectory);
+            voice = FindVoice(voice, voices);
             if (!Native.ptts_set_voice(handle, voice))
                 throw new InvalidOperationException($"Phonon could not select voice '{voice}': {LastError(handle)}");
-            return new PhononPipeline(handle, voice);
+            return new PhononPipeline(handle, voices, voice);
         }
         catch
         {
@@ -57,7 +83,7 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
         {
             ObjectDisposedException.ThrowIf(_handle == 0, this);
             if (request.Seed is int seed) Native.ptts_set_seed(_handle, unchecked((ulong)(long)seed));
-            string voice = request.Voice is "af_heart" or "phonon-default" ? _defaultVoice : request.Voice;
+            string voice = request.Voice is "af_heart" or "phonon-default" ? _defaultVoice : FindVoice(request.Voice, Voices);
             if (!Native.ptts_set_voice(_handle, voice))
                 throw new ArgumentException($"Phonon voice '{voice}' is unavailable: {LastError(_handle)}", nameof(request));
 
