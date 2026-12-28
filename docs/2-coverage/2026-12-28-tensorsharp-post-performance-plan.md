@@ -33,6 +33,8 @@ Finish or explicitly record the blockers for the current performance pass. Work 
 
 ## Parked candidates
 
+- MiniMax M3.1 text and vision need an exact architecture ID, checkpoint and independent reference. Check whether an existing MiniMax descriptor covers the text path. Keep the vision projector and memory assessment separate.
+- GLM-5.3-Flash and DeepSeek V4.1 vision need projector and preprocessing evidence in addition to text admission. Assess fitting checkpoints after the corresponding text paths are verified.
 - Muse Spark and other very large frontier checkpoints need a credible host-fit plan. Record size, runtime reserve and licensing before considering a port.
 - Raon-1 Nano needs a defined task, upstream reference and checkpoint inventory. Assess whether its speech or multimodal components fit the existing runtime.
 - Inkling drafting, GLM sparse acceleration and other backend extensions follow their existing plans after text correctness and performance are established.
