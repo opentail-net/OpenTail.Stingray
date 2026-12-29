@@ -294,6 +294,9 @@ public interface IForwardPass : IDisposable, IThreadAffineBackend
     /// </summary>
     bool SupportsBatchVerify => false;
 
+    /// <summary>Whether a verified block can be rolled back with RestoreBatchSnapshot.</summary>
+    bool SupportsBatchRollback => false;
+
     /// <summary>
     /// Batched verification for speculative decoding (issue #207): process
     /// <paramref name="tokens"/> as one packed pass over the current sequence starting at

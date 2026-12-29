@@ -60,9 +60,9 @@ public sealed class DSparkDecoder
             throw new ArgumentException(
                 $"Target vocab ({target.VocabSize}) != draft vocab ({draft.VocabSize}); " +
                 "the DSpark head must be trained for this target model.");
-        if (!target.SupportsPartialRewind)
+        if (!target.SupportsPartialRewind && !target.SupportsBatchRollback)
             throw new ArgumentException(
-                "DSpark requires a target with partial-rewind TruncateTo " +
+                "DSpark requires a target with partial-rewind TruncateTo or batch rollback " +
                 "(rejected draft positions are rolled back mid-sequence).", nameof(target));
         if (!target.SupportsHiddenTaps)
             throw new ArgumentException(
@@ -204,7 +204,7 @@ public sealed class DSparkDecoder
             //    needs per-position argmaxes, so passes with a device-side row
             //    argmax (#219) skip the k×vocab logits download entirely. ──
             _phaseSw.Restart();
-            bool argmaxFast = _target.SupportsBatchVerify && _target.SupportsBatchVerifyArgmax;
+            bool argmaxFast = (_target.SupportsBatchVerify || _target.SupportsBatchRollback) && _target.SupportsBatchVerifyArgmax;
             float[][]? batch = null;
             (int Index, float Value)[]? verifyArgmax = null;
             if (argmaxFast) verifyArgmax = _target.BatchVerifyArgmax(tokens, P);
@@ -229,7 +229,11 @@ public sealed class DSparkDecoder
 
             // ── Roll back the rejected tail; sync the draft's context ──
             _phaseSw.Restart();
-            _target.TruncateTo(newPos);
+            if (_target.SupportsBatchRollback)
+            {
+                if (newPos < P + tokens.Length) _target.RestoreBatchSnapshot(newPos);
+            }
+            else _target.TruncateTo(newPos);
             AppendTapsRange(P, a + 1);
             CommitMs += _phaseSw.Elapsed.TotalMilliseconds;
 
@@ -256,7 +260,7 @@ public sealed class DSparkDecoder
     /// </summary>
     private float[][] VerifyTokens(int[] tokens, int startPos)
     {
-        if (_target.SupportsBatchVerify)
+        if (_target.SupportsBatchVerify || _target.SupportsBatchRollback)
             return _target.BatchVerify(tokens, startPos);
 
         var result = new float[tokens.Length][];

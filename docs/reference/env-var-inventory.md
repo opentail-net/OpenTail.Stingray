@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **433** names** (Qwen4 controls, media tools and ffprobe).
+**Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **434** names** (Qwen4 controls, media tools and ffprobe).
 
 **Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_TTS_PHONON` and `STINGRAY_TTS_PHONON_AUX` (stable), which the server already read for the Phonon voice. Before that 406: removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
 
@@ -266,6 +266,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_Q4_WEIGHTS` | experimental | Select Q4_0 copies of Qwen4 GDN, output, or all supported weights with gdn, output, or all. |
 | `STINGRAY_Q4E_Q4K_REPACK` | experimental | Qwen4 routed gate prefill repacking. 0 disables it, 1 or copy uses a bounded copy cache, and cow uses private GGUF views. |
 | `STINGRAY_Q4E_MTP_MEDIA` | experimental | Set to 1 to enable Qwen4 MTP replay for image and video inputs. |
+| `STINGRAY_Q4E_DSPARK_MEDIA` | experimental | Enable Qwen4 image and video DSpark replay for a compatible trained head. |
 | `STINGRAY_FFPROBE` | expert | Path to the ffprobe executable for video metadata. |
 | `STINGRAY_AUDIO_DIAGNOSTIC_DUMP` | expert | Enables `Generate()` timing-breakdown diagnostic logging in `ChatterboxPipeline`/`ChatterboxDecoder` (`=1`). |
 | `STINGRAY_CFG_TRACE` | diagnostic | `=1` prints classifier-free-guidance trace output to stderr from the CosyVoice 3 flow encoder, DiT model and pipeline (the pipeline reports the frame with the largest deviation). |

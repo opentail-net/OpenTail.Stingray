@@ -55,7 +55,7 @@ public sealed partial class InferenceEngine
     }
 
     private ReadOnlySpan<float> SplicePrefillAudio(int[] tokens, (float[] Soft, int NTok)[] audio,
-        (float[] Soft, int NTok)[]? images, CancellationToken ct, out int endPos)
+        (float[] Soft, int NTok)[]? images, CancellationToken ct, out int endPos, List<int>? replay = null)
     {
         int ai = 0, ii = 0, pos = 0;
         int imageWidth = images is null ? 0 : _genericVisionEmbedder?.EmbeddingDim ?? _visionModel!.EmbeddingLength;
@@ -71,7 +71,10 @@ public sealed partial class InferenceEngine
                     throw new InvalidOperationException("Invalid audio span in rendered prompt.");
                 var (soft, count) = audio[ai++];
                 for (int t = 0; t < count; t++)
+                {
+                    replay?.Add(_audioPlaceholderId);
                     logits = _fwd.ForwardEmbedding(soft.AsSpan(t * _audioWidth, _audioWidth), pos++);
+                }
             }
             else if (images is not null && id == _imgPlaceholderId)
             {
@@ -82,7 +85,11 @@ public sealed partial class InferenceEngine
                     logits = _fwd.ForwardEmbedding(soft.AsSpan(t * imageWidth, imageWidth), pos++);
                 logits = _fwd.Forward(_imgCloseId, pos++);
             }
-            else logits = _fwd.Forward(id, pos++);
+            else
+            {
+                replay?.Add(id);
+                logits = _fwd.Forward(id, pos++);
+            }
         }
         if (ai != audio.Length || ii != (images?.Length ?? 0))
             throw new InvalidOperationException("Media count mismatch.");

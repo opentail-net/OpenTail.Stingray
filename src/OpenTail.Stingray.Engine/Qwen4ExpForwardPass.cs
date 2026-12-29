@@ -111,6 +111,29 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     // Recurrent & State buffers
     private readonly float[] _resHc;             // [hc * embedDim]
     private Qwen4ExpSequenceState _seq = null!; // per-sequence state, see Qwen4ExpSequenceState
+    private HiddenTapBuffer? _taps;
+    private Qwen4ExpSequenceState? _tapSequence;
+
+    // Qwen4's layer output is the complete hyper-connection residual stream.
+    public bool SupportsHiddenTaps => true;
+    public bool SupportsBatchRollback => true;
+    public int HiddenTapDim => _taps?.TapDim ?? 0;
+
+    public void EnableHiddenTaps(ReadOnlySpan<int> layerIds)
+    {
+        var taps = new HiddenTapBuffer(layerIds, _numLayers, _hcDim, _maxSeqLen);
+        _taps?.Dispose();
+        _taps = taps;
+        _tapSequence = _seq;
+    }
+
+    public ReadOnlySpan<float> HiddenTapsAt(int position) => _taps is { } taps ? taps.At(position) : default;
+
+    private void CaptureLayerTap(int layer, int position, ReadOnlySpan<float> residual)
+    {
+        if (_taps is { } taps && ReferenceEquals(_seq, _tapSequence) && taps.SlotOf(layer) is int slot && slot >= 0)
+            residual.CopyTo(taps.RowSlot(position, slot));
+    }
 
     // Scratch buffers
     private readonly float[] _mixed;
@@ -239,6 +262,16 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     }
 
     public ReadOnlySpan<float> Forward(int token, int position) => ForwardCore(token, position, computeLogits: true);
+
+    public bool SupportsEmbeddingInput => true;
+
+    public ReadOnlySpan<float> ForwardEmbedding(ReadOnlySpan<float> embedding, int position)
+    {
+        if (embedding.Length != _embedDim)
+            throw new ArgumentException($"Expected {_embedDim} embedding values.", nameof(embedding));
+        // The PLE projection uses the padding token for precomputed embeddings.
+        return ForwardCore(0, position, computeLogits: true, embedding);
+    }
 
     /// <summary>
     /// Activation format for Q4_K matvecs (STINGRAY_Q4E_Q4K_Q8K=1): ggml's Q8_K, one scale per 256 values, with
@@ -379,14 +412,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         finally { _seq = previous; }
     }
 
-    private ReadOnlySpan<float> ForwardCore(int token, int position, bool computeLogits)
+    private ReadOnlySpan<float> ForwardCore(int token, int position, bool computeLogits, ReadOnlySpan<float> embedding = default)
     {
         using var writing = SimdKernels.ForWriting();
         _dumpActive = _dumpDir != null && position == _dumpPos;
         _seq.TokensProcessed++;
 
         // 1. Embed token
-        EmbedToken(token, _tokEmbdScratch);
+        if (embedding.IsEmpty) EmbedToken(token, _tokEmbdScratch);
+        else embedding.CopyTo(_tokEmbdScratch);
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, "model_input_embed.bin"), _tokEmbdScratch);
         if (PerturbEps != 0f)
         {
@@ -501,6 +535,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // 2g. HC Combine after MoE
             pt = Prof.Now();
             CombineHc(_resHc, _blockOut, _inject);
+            CaptureLayerTap(il, _seq.TokensProcessed - 1, _resHc);
             Prof.Add(Prof.Combine, ref pt);
 
             if (_q4eDebug && position <= 4)
@@ -2454,6 +2489,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             pt = Prof.Now();
 
             CombineMulti(res, block, inj, n);
+            if (_taps is { } taps && taps.SlotOf(il) >= 0)
+                foreach (var segment in segments)
+                {
+                    if (!ReferenceEquals(segment.State, _tapSequence)) continue;
+                    _seq = segment.State;
+                    int start = segment.State.TokensProcessed - segment.Count;
+                    for (int i = 0; i < segment.Count; i++)
+                        CaptureLayerTap(il, start + i, res.AsSpan((segment.Row + i) * H, H));
+                }
             Prof.Add(Prof.Combine, ref pt);
         }
 
@@ -3722,6 +3766,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     HcMix(_resHc, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
                     ExecuteMoe(layer, _mixed, _blockOut);
                     CombineHc(_resHc, _blockOut, _inject);
+                    CaptureLayerTap(il, logicalStart + t, _resHc);
 
                     _resHc.AsSpan(0, hcDim).CopyTo(rt);
                 }
@@ -3782,5 +3827,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     internal int HeadInputSize => _embedDim;
     internal bool CanBatchHead => _tensors.Output.DType == DType.Q8_0 && !_dumpActive;
 
-    public void Dispose() => _repackedGates?.Dispose();
+    public void Dispose()
+    {
+        _taps?.Dispose();
+        _taps = null;
+        _tapSequence = null;
+        _repackedGates?.Dispose();
+    }
 }

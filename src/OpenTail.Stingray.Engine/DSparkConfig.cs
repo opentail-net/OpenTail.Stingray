@@ -33,8 +33,11 @@ public sealed record DSparkConfig
     public required float RopeTheta { get; init; }
     public required int MaxPositionEmbeddings { get; init; }
 
-    /// <summary>Width of one target tap row: tapped layer count × target hidden size.</summary>
-    public int TapDim => TargetLayerIds.Length * HiddenSize;
+    /// <summary>Width of the target's residual stream, when different from the draft hidden size.</summary>
+    public int TargetHiddenSize { get; init; }
+
+    /// <summary>Width of one target tap row: tapped layer count × target residual size.</summary>
+    public int TapDim => checked(TargetLayerIds.Length * (TargetHiddenSize > 0 ? TargetHiddenSize : HiddenSize));
 
     public static DSparkConfig FromJsonFile(string path) => FromJson(File.ReadAllText(path));
 
@@ -64,6 +67,7 @@ public sealed record DSparkConfig
         var cfg = new DSparkConfig
         {
             HiddenSize = I(root, "hidden_size"),
+            TargetHiddenSize = root.TryGetProperty("target_hidden_size", out var targetSize) ? targetSize.GetInt32() : 0,
             HeadDim = I(root, "head_dim"),
             NumHeads = I(root, "num_attention_heads"),
             NumKvHeads = I(root, "num_key_value_heads"),
@@ -90,6 +94,8 @@ public sealed record DSparkConfig
 
     private void Validate(JsonElement root)
     {
+        if (TargetHiddenSize < 0)
+            throw new NotSupportedException("DSpark target_hidden_size must be positive when supplied.");
         if (BlockSize < 1)
             throw new NotSupportedException($"DSpark block_size must be >= 1, got {BlockSize}.");
         if (MaskTokenId < 0 || MaskTokenId >= VocabSize)

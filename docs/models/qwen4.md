@@ -173,7 +173,11 @@ Status: covered by `ServerToolLoopTests` and a live OpenTail Orca lookup of a no
 
 ### Experimental media drafting
 
-Set `STINGRAY_Q4E_MTP_MEDIA=1` to enable MTP for Qwen4 image and video requests. The head replays placeholder tokens against trunk residuals recorded at logical positions. Media requests bypass prefix reuse and conversation snapshots in this mode. DSpark and audio remain unsupported. Short greedy image and video checks matched ordinary decoding; this mode has no established speed advantage.
+Set `STINGRAY_Q4E_MTP_MEDIA=1` to enable MTP for Qwen4 image and video requests. The head replays placeholder tokens against trunk residuals recorded at logical positions. Media requests bypass prefix reuse and conversation snapshots in this mode. Short greedy image and video checks matched ordinary decoding; this mode has no established speed advantage.
+
+`STINGRAY_Q4E_DSPARK_MEDIA=1` enables the corresponding DSpark path when a compatible draft head is attached. Qwen4 taps contain the full hyper-connection residual, so the head must be trained for that width and declare it as `target_hidden_size` in its config. No trained Qwen4 DSpark head has been validated. Synthetic media embeddings and scripted proposals have been checked for greedy parity, including rejection and rollback.
+
+Precomputed audio embeddings can use the same opt-in replay paths when an audio projector is attached. The Qwen4 checkpoint documented here has no audio projector. Real audio input and audio drafting remain unvalidated.
 
 ### Experimental weight reduction
 
