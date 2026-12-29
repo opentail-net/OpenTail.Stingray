@@ -46,6 +46,16 @@ public static class VideoPromptLayout
     public static List<int[]> Chunks(IReadOnlyList<VideoPromptPart> parts) =>
         Segments(parts).Where(s => s.Frames is not null).Select(s => s.Frames!).ToList();
 
+    /// <summary>Count the expanded Qwen prompt tokens, including text, vision markers and soft tokens.</summary>
+    public static int QwenTokenCount(IReadOnlyList<VideoPromptPart> parts, int softTokensPerChunk, Func<string, int> countTextTokens)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(softTokensPerChunk);
+        int count = 0;
+        foreach (var segment in Segments(parts))
+            count = checked(count + (segment.Text is { } text ? countTextTokens(text) : softTokensPerChunk + 2));
+        return count;
+    }
+
     /// <summary>The media in prompt order: text parts as they are, and each temporal chunk.</summary>
     public static List<VideoPromptSegment> Segments(IReadOnlyList<VideoPromptPart> parts)
     {

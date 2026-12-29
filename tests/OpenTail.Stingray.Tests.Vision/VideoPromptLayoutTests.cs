@@ -63,6 +63,15 @@ public sealed class VideoPromptLayoutTests
     }
 
     [Fact]
+    public void QwenTokenCount_IncludesTextMarkersAndEachTemporalChunk()
+    {
+        var parts = VideoPromptLayout.Parts(8, 4f);
+        int textTokens = "Video:".Length + "[0m0.00s]".Length;
+        Assert.Equal(textTokens + 5 * 18, VideoPromptLayout.QwenTokenCount(parts, 16, text => text.Length));
+        Assert.Equal(0, VideoPromptLayout.QwenTokenCount([], 16, text => text.Length));
+    }
+
+    [Fact]
     public void Segments_KeepTextAndChunksInPromptOrder()
     {
         var segments = VideoPromptLayout.Segments(VideoPromptLayout.Parts(8, 4f));

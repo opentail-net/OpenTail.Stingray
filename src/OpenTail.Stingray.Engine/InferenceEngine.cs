@@ -1156,6 +1156,18 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         : imageBlocks is null
                         ? (withPictures ?? tokens).Length
                         : ExpandedImageTokenCount(tokens.Length, imageBlocks);
+                    if (_qwenEncoder is not null && videos is { Count: > 0 } && lfmVideos is null && museVideos is null)
+                    {
+                        int patch = _qwenVision!.PatchSize * 2;
+                        foreach (var video in videos)
+                        {
+                            int grid = video.Side / patch;
+                            int expanded = VideoPromptLayout.QwenTokenCount(
+                                VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps), checked(grid * grid),
+                                text => _tokenizer.Encode(text).Count);
+                            promptTokenCount = checked(promptTokenCount + expanded - 1);
+                        }
+                    }
                     encodeMs = swReq.ElapsedMilliseconds;
                     // A28/A29: a prompt longer than the window is refused before any prefill. Without this, prefill throws on
                     // the first position past MaxSeqLen, which reached the client as a 500. A prompt of exactly MaxSeqLen is

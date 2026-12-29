@@ -42,7 +42,9 @@ Numbers are from the source named in each item. The machine drifts about 10% ove
 
 ## Images with batching
 
-- [ ] **I1 Step 7b.** Text speed against the build before the batching change, and a picture after a document cache loaded from disk. Source: [images plan](../3-product-and-runtime/2026-12-22-qwen4-images-with-batching-plan.md).
+- [x] **I1 Step 7b.** Text speed against the build before the batching change, and a picture after a document cache loaded from disk. Source: [images plan](../3-product-and-runtime/2026-12-22-qwen4-images-with-batching-plan.md).
+
+>   2026-12-29: Three alternating 620-token CPU runs, 12 threads, measured 52.8/47.1/47.1 tok/s before batching (snapshot 888fe6ff) and 53.6/53.0/53.4 on the current build. The snapshots also contain other intervening changes, so this is a build comparison. A 448-token synthetic document was saved to disk, then the server restarted with batching and the vision projector enabled. The subsequent apple image request reported 448 cached tokens and 726 prompt tokens and answered apple. The startup log confirmed the cache loaded.
 
 ## Voice (Qwen4 with a voice)
 
@@ -57,8 +59,10 @@ Each claim behind these items was checked against the code and docs: [the review
 
 Ordered by effort, quickest first; the further down, the longer the work. IDs are stable. The outside review's own order is in [the review notes](2026-12-29-qwen4-open-work-plan-review-notes.md).
 
-- [ ] **R4 Tool-loop defaults.** `ToolMaxSteps = 8` and `ToolResultMaxChars = 16000` (`OpenTailStingrayServerOptions.cs:357, 369`). Confirm or change them now, and revisit once R1 to R3 change how the loop runs. Effort: small (a decision, then a constant or doc change).
-- [ ] **R8 Video token accounting.** `usage.prompt_tokens` counts a Qwen video as one token (`src/OpenTail.Stingray.Engine/InferenceEngine.cs:1149-1158`), while prefill runs every frame. Count the frame tokens, and check the number against the frame layout (`VideoPromptLayout`). Effort: small (count the frame tokens in one place, add a test).
+- [x] **R4 Tool-loop defaults.** `ToolMaxSteps = 8` and `ToolResultMaxChars = 16000` (`OpenTailStingrayServerOptions.cs:357, 369`). Confirm or change them now, and revisit once R1 to R3 change how the loop runs. Effort: small (a decision, then a constant or doc change).
+>   2026-12-29: Keep 8 model turns and 16,000 characters per tool result. The turn cap bounds repeated model calls and the result cap limits context growth while retaining useful tool output. Revisit these defaults after R1–R3 change the loop.
+- [x] **R8 Video token accounting.** `usage.prompt_tokens` counts a Qwen video as one token (`src/OpenTail.Stingray.Engine/InferenceEngine.cs:1149-1158`), while prefill runs every frame. Count the frame tokens, and check the number against the frame layout (`VideoPromptLayout`). Effort: small (count the frame tokens in one place, add a test).
+>   2026-12-29: Qwen prompt accounting now replaces each video placeholder with the layout’s tokenized text, vision markers and soft tokens per temporal chunk. The layout regression covers an eight-frame example and the engine build passed. The expanded count also governs the context limit.
 - [ ] **R1 Concurrent tool calls.** The server tool loop runs the calls of one model turn one after another (`src/OpenTail.Stingray.Server/Endpoints/ServerToolLoop.cs:121-124`). Run independent calls concurrently and keep results in call order. The loop's tests use a fake tool source; add a case where two calls overlap. Effort: medium (run independent calls concurrently, keep result order, add tests).
 - [ ] **R2 Mixed tool calls.** When a turn asks for both server and client tools, the loop hands everything back to the client (`ServerToolLoop.cs:115-117`). Decide: orchestrate both kinds in one loop, or keep this and document it. Effort: medium (a design decision, then loop code).
 - [ ] **R3 Live Orca test.** The loop has been tested only against a fake tool source ([qwen4.md](../models/qwen4.md), tool section). Run it end to end against a live OpenTail Orca server. Effort: medium (set-up work: a live Orca server is needed).
