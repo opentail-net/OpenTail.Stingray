@@ -209,11 +209,12 @@ public static class OpenAiEndpoints
         // model's <|image|> placeholder; the engine splices each image's soft tokens at it.
         var images = new List<byte[]>();
         var videos = new List<OpenTail.Stingray.Engine.QwenVideoInput>();
+        var audio = new List<float[]>();
         try
         {
             if (toolsActive)
             {
-                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking,
+                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking, audio: audio,
                     nativeReasoning: chatTemplate.ReadsReasoningContent && !options.Value.DisableThinking,
                     objectArguments: chatTemplate.RequiresObjectArguments);
                 prompt = chatTemplate.Format(richMessages, enableThinking, tools, templateVars: templateVars);
@@ -221,7 +222,7 @@ public static class OpenAiEndpoints
             }
             else
             {
-                var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking);
+                var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking, audio);
                 prompt = chatTemplate.Format(messages, enableThinking, templateVars: templateVars);
                 canonicalHistoryPrefix = chatTemplate.Format(messages, enableThinking, addGenerationPrompt: false, templateVars: templateVars);
             }
@@ -246,6 +247,12 @@ public static class OpenAiEndpoints
             await ctx.Response.WriteAsync(
                 JsonSerializer.Serialize(new ErrorResponse("invalid_request_error", ex.Message),
                     OpenTailStingrayJsonContext.Default.ErrorResponse), ctx.RequestAborted);
+            return;
+        }
+
+        if (audio.Count > 0 && (!engine.SupportsAudioInput || videos.Count > 0))
+        {
+            await WriteBadRequestAsync(ctx, "This model or request does not support audio input.");
             return;
         }
 
@@ -504,18 +511,18 @@ public static class OpenAiEndpoints
                 await WriteContextLimitAsync(ctx, ex);
                 return;
             }
-            await HandleStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, stops, req.StreamOptions?.IncludeUsage == true, callableTools, opts.StreamToolArguments);
+            await HandleStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, stops, req.StreamOptions?.IncludeUsage == true, callableTools, opts.StreamToolArguments, audio);
         }
         else
         {
-            await HandleNonStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, req.OpentailTiming == true, stops, callableTools);
+            await HandleNonStreaming(ctx, engine, metrics, adapter, toolsActive, prompt, canonicalHistoryPrefix, images, videos, sp, requestId, created, req.OpentailTiming == true, stops, callableTools, audio);
         }
     }
 
     private static async Task HandleNonStreaming(
         HttpContext ctx, IInferenceEngine engine, ServerMetrics metrics, IToolCallAdapter adapter,
         bool toolsActive, string prompt, string? canonicalHistoryPrefix, IReadOnlyList<byte[]> images, IReadOnlyList<OpenTail.Stingray.Engine.QwenVideoInput> videos, SamplingParams sp, string requestId, long created,
-        bool includeTiming = false, string[]? stops = null, OaiTool[]? declaredTools = null)
+        bool includeTiming = false, string[]? stops = null, OaiTool[]? declaredTools = null, IReadOnlyList<float[]>? audio = null)
     {
         using var timing = metrics.BeginServingRequest("openai.chat_completions", engine.ModelId, ctx.RequestAborted);
         var stopMatch = new StopSequenceMatch();
@@ -528,7 +535,7 @@ public static class OpenAiEndpoints
 
         try
         {
-            await foreach (var c in StopSequences.Apply(stops, ct => ImageContent.GenerateMedia(engine, prompt, canonicalHistoryPrefix, images, videos, sp, ct), stopMatch, ctx.RequestAborted))
+            await foreach (var c in StopSequences.Apply(stops, ct => ImageContent.GenerateMedia(engine, prompt, canonicalHistoryPrefix, images, videos, sp, ct, audio), stopMatch, ctx.RequestAborted))
             {
                 if (c.Kind == GenerateChunkKind.Usage)
                 {
@@ -647,7 +654,7 @@ public static class OpenAiEndpoints
     private static async Task HandleStreaming(
         HttpContext ctx, IInferenceEngine engine, ServerMetrics metrics, IToolCallAdapter adapter,
         bool toolsActive, string prompt, string? canonicalHistoryPrefix, IReadOnlyList<byte[]> images, IReadOnlyList<OpenTail.Stingray.Engine.QwenVideoInput> videos, SamplingParams sp, string requestId, long created, string[]? stops = null, bool includeUsage = false, OaiTool[]? declaredTools = null,
-        bool streamToolArguments = false)
+        bool streamToolArguments = false, IReadOnlyList<float[]>? audio = null)
     {
         using var timing = metrics.BeginServingRequest("openai.chat_completions", engine.ModelId, ctx.RequestAborted);
         var stopMatch = new StopSequenceMatch();
@@ -828,7 +835,7 @@ public static class OpenAiEndpoints
         bool truncatedByMaxTokens = false;
         try
         {
-            await foreach (var c in StopSequences.Apply(stops, ct => ImageContent.GenerateMedia(engine, prompt, canonicalHistoryPrefix, images, videos, sp, ct), stopMatch, ctx.RequestAborted))
+            await foreach (var c in StopSequences.Apply(stops, ct => ImageContent.GenerateMedia(engine, prompt, canonicalHistoryPrefix, images, videos, sp, ct, audio), stopMatch, ctx.RequestAborted))
             {
                 // Out-of-band usage chunk (issue #150): not a generated token and carries no
                 // text. The streaming response doesn't emit a usage object (OpenAI gates that
@@ -977,7 +984,7 @@ public static class OpenAiEndpoints
     }
 
     internal static List<(string role, string content)> BuildMessageList(
-        OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking)
+        OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking, List<float[]>? audio = null)
     {
         var list = new List<(string, string)>(messages.Length + 1);
         if (responseFormatType == "json_object")
@@ -985,7 +992,7 @@ public static class OpenAiEndpoints
         foreach (var m in messages)
         {
             var role = m.Role ?? "user";
-            var content = FlattenContent(m.Content, images, videos);
+            var content = FlattenContent(m.Content, images, videos, audio);
             if (role == "assistant")
                 content = preserveThinking
                     ? ChatTemplate.InjectThinking(content, m.ReasoningContent)
@@ -1001,7 +1008,7 @@ public static class OpenAiEndpoints
     /// <paramref name="images"/> (in document order) and replacing each with the model's
     /// <c>&lt;|image|&gt;</c> placeholder (issue #253). Only base64 data URLs are supported.
     /// </summary>
-    private static string FlattenContent(JsonElement? contentEl, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos)
+    private static string FlattenContent(JsonElement? contentEl, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, List<float[]>? audio)
     {
         if (contentEl is null) return "";
         var el = contentEl.Value;
@@ -1019,6 +1026,12 @@ public static class OpenAiEndpoints
             {
                 if (part.TryGetProperty("text", out var tv))
                     sb.Append(tv.GetString());
+            }
+            else if (type == "input_audio")
+            {
+                if (audio is null) throw new ImageContentException("Audio input is unavailable on this route.");
+                audio.Add(AudioContent.FromPart(part, audio));
+                sb.Append(AudioContent.Placeholder);
             }
             else if (type == "video_url")
             {
@@ -1195,14 +1208,14 @@ public static class OpenAiEndpoints
     /// </summary>
     internal static (List<Dictionary<string, object?>> messages, List<object?>? tools)
         BuildRichMessageList(ChatCompletionRequest req, IToolCallAdapter adapter, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking,
-            bool nativeReasoning = false, bool objectArguments = false)
+            bool nativeReasoning = false, bool objectArguments = false, List<float[]>? audio = null)
     {
         var messages = new List<Dictionary<string, object?>>();
 
         foreach (var m in req.Messages!)
         {
             var role = m.Role ?? "user";
-            var content = FlattenContent(m.Content, images, videos);
+            var content = FlattenContent(m.Content, images, videos, audio);
 
             if (role == "tool")
             {

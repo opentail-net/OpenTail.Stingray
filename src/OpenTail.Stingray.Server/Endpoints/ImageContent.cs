@@ -50,8 +50,11 @@ internal static class ImageContent
     /// <summary>A request with a video goes to the engine's video entry point; otherwise images or text as <see cref="Generate"/>.</summary>
     public static IAsyncEnumerable<GenerateChunk> GenerateMedia(
         IInferenceEngine engine, string prompt, string? canonical, IReadOnlyList<byte[]> images,
-        IReadOnlyList<OpenTail.Stingray.Engine.QwenVideoInput> videos, SamplingParams sp, CancellationToken ct)
-        => videos.Count > 0
+        IReadOnlyList<OpenTail.Stingray.Engine.QwenVideoInput> videos, SamplingParams sp, CancellationToken ct,
+        IReadOnlyList<float[]>? audio = null)
+        => audio is { Count: > 0 }
+            ? engine.GenerateAudioChunksAsync(prompt, audio, images, sp, ct)
+            : videos.Count > 0
             ? engine.GenerateVideoChunksAsync(prompt, videos, sp, ct)
             : Generate(engine, prompt, canonical, images, sp, ct);
 

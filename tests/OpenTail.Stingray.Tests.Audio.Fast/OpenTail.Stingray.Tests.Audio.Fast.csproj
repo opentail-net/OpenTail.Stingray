@@ -13,14 +13,17 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- No real model files: these are pure logic / in-memory unit tests, so unlike
-         OpenTail.Stingray.Tests.Audio (which loads real GGUF audio models and must stay
-         serial), this project keeps xUnit's default parallel test execution. -->
+    <!-- Most tests are pure logic / in-memory tests. Optional LFM3 reference checks
+         load the projector when present and skip visibly when it is absent. -->
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OpenTail.Stingray.Audio\OpenTail.Stingray.Audio.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures\Lfm3Audio\llama-reference.json" />
   </ItemGroup>
 
 </Project>

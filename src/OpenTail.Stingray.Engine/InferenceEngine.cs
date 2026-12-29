@@ -19,7 +19,7 @@ namespace OpenTail.Stingray.Engine;
 /// into <see cref="GenerateChunkKind.Thinking"/> and <see cref="GenerateChunkKind.Text"/>
 /// chunks. Boundary tokens themselves are consumed and never appear in chunk text.
 /// </summary>
-public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDisposable
+public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDisposable
 {
     private readonly IForwardPass _fwd;
     private readonly ITokenizer _tokenizer;
@@ -997,7 +997,8 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
         [EnumeratorCancellation] CancellationToken ct,
         string? canonicalHistoryPrefix,
         IReadOnlyList<byte[]>? imageBytes,
-        IReadOnlyList<QwenVideoInput>? videos = null)
+        IReadOnlyList<QwenVideoInput>? videos = null,
+        IReadOnlyList<float[]>? audio = null)
     {
         // The server writes the generic image marker; a Qwen projector needs its own marker sequence around the image pad.
         if (imageBytes is { Count: > 0 } && _qwenPictures is not null)
@@ -1106,6 +1107,13 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     int[]? withPictures = null;
                     PromptPicture[] pictures = [];
                     (float[] Soft, int NTok)[]? imageBlocks = null;
+                    (float[] Soft, int NTok)[]? audioBlocks = null;
+                    if (audio is { Count: > 0 })
+                    {
+                        if (CountTokens(tokens, _audioPlaceholderId) != audio.Count)
+                            throw new InvalidOperationException("Audio count does not match the rendered prompt.");
+                        audioBlocks = ProjectPrefillAudio(audio, ct);
+                    }
                     if (imageBytes is { Count: > 0 } && _qwenPictures is { } reader)
                     {
                         QwenPicturePrompt.CheckCount(tokens, _imgPlaceholderId, imageBytes.Count);
@@ -1126,7 +1134,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                                 $"but {imageBytes.Count} image(s) were supplied.");
                         imageBlocks = ProjectPrefillImages(imageBytes, ct);
                     }
-                    promptTokenCount = imageBlocks is null
+                    promptTokenCount = audioBlocks is not null
+                        ? checked(tokens.Length + audioBlocks.Sum(b => b.NTok - 1) +
+                            (imageBlocks?.Sum(b => b.NTok + 1) ?? 0))
+                        : imageBlocks is null
                         ? (withPictures ?? tokens).Length
                         : ExpandedImageTokenCount(tokens.Length, imageBlocks);
                     encodeMs = swReq.ElapsedMilliseconds;
@@ -1266,7 +1277,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     }
                     // Image input (#253) splices precomputed embeddings during prefill; neither
                     // MTP's PrefillMtp / batched verify nor DSpark's tap replay model that.
-                    if (imageBytes is { Count: > 0 } || videos is { Count: > 0 }) { useMtp = false; useDSpark = false; }
+                    if (imageBytes is { Count: > 0 } || videos is { Count: > 0 } || audioBlocks is not null) { useMtp = false; useDSpark = false; }
 
                     // Grammar-constrained decoding (#374) masks logits per token, which the
                     // batched-verify paths don't model — fall back to per-token decode so the
@@ -1311,7 +1322,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     prefillStartTicks = Stopwatch.GetTimestamp();
                     ReadOnlySpan<float> logits;
 
-                    if (imageBytes is { Count: > 0 } || videos is { Count: > 0 })
+                    if (imageBytes is { Count: > 0 } || videos is { Count: > 0 } || audioBlocks is not null)
                     {
                         // Image input (#253): no prefix reuse but for a Qwen picture (PrefillWithPictures) — project each image and splice its
                         // soft tokens in place of its placeholder during a fresh prefill.
@@ -1334,6 +1345,8 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                             logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens);
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         }
+                        else if (audioBlocks is not null)
+                            logits = SplicePrefillAudio(tokens, audioBlocks, imageBlocks, ct, out startPos);
                         else logits = videos is { Count: > 0 }
                             ? SpliceQwenVideos(tokens, videos, ct, out startPos)
                             : SplicePrefillImages(tokens, imageBlocks!, ct, out startPos);
@@ -1985,7 +1998,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     // cancelled token; skip capture in that case to avoid stale state.
                     // Image requests run fresh each time (no prefix reuse) and their positions
                     // don't correspond to plain token positions, so don't snapshot them.
-                    if (!useCanonicalSnapshot && !ct.IsCancellationRequested && imageBytes is null && videos is null)
+                    if (!useCanonicalSnapshot && !ct.IsCancellationRequested && imageBytes is null && videos is null && audio is null)
                     {
                         _fwd.CaptureSnapshot();
                         var snap = fullSeq.ToArray();
@@ -2008,7 +2021,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         int contLen = _fwd.ContinuationSnapshotLength;
                         _contTokens = contLen > 0 && contLen <= fullSeq.Count ? fullSeq.GetRange(0, contLen).ToArray() : null;
                     }
-                    if (!ct.IsCancellationRequested && (withPictures is not null || (imageBytes is null && videos is null))) BankConversation(fullSeq, supersede: false);
+                    if (!ct.IsCancellationRequested && (withPictures is not null || (imageBytes is null && videos is null && audio is null))) BankConversation(fullSeq, supersede: false);
 
                     channel.Writer.TryWrite(new GenerateChunk(GenerateChunkKind.Stop, "", TruncatedByMaxTokens: hitMaxTokens, Stats: Snapshot()));
                     channel.Writer.TryComplete();
@@ -2193,6 +2206,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
         foreach (var d in _owned)
             d.Dispose();
         _genericVisionEmbedder?.Dispose();
+        _audioOwner?.Dispose();
         _visionModel?.Dispose();
         _qwenVision?.Dispose();
         _gate.Dispose();

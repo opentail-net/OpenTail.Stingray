@@ -17,7 +17,7 @@ This is the execution plan for the LFM3 item ranked second in the [TensorSharp p
 - Image preprocessing and a 14-block vision encoder already exist. The Q8 projector metadata and all 458 tensors are checked, preprocessing matches pinned llama.cpp, and projected-token parity passes.
 - The internal engine image splice answers the red/blue fixture with the same answer as pinned llama.cpp. The focused LFM3 suite passes, including expanded-context rejection before usage is emitted.
 - The real LFM3 chat template needs BOS seeded for template rendering while raw tokenizer encoding keeps `AddBosToken=false`. Thinking defaults off. A server-renderer regression test pins the tested prompt.
-- The CPU image adapter is exposed through the server loader and verified over HTTP. Audio input, native speech generation, video/audio synchronization and streaming interaction remain unimplemented.
+- The CPU image adapter is exposed through the server loader and verified over HTTP. Audio input is verified below. Native speech generation, video/audio synchronization and streaming interaction remain unexposed.
 
 ## Phases and exit gates
 
@@ -31,21 +31,15 @@ The real HTTP test passed with both colors and 194 prompt tokens. A measured rep
 
 ### 2. Audio understanding
 
-The internal 16 kHz mono mel frontend now follows the pinned llama.cpp preprocessing at `ce54623002ad98e7dca6620e43af2a5ca1086a73`. It uses a 400-sample periodic Hann window, 160-sample hop, 128 Slaney mel bins, right padding and a 1e-12 log floor. Seven focused tests pass, including independent NumPy reference values and short-input framing. Encoder parity and public audio input remain pending.
+The 16 kHz mono mel frontend, three-stage downsampler, 17-layer causal audio transformer and final projector are implemented. The CPU Q8 encoder matches llama.cpp reference fixtures for tiny, odd-length noise and chirp clips. Sampled row cosine must be at least 0.995 and all row-norm relative errors at most 3%. The reference fixture came from llama.cpp `d3c3e242c` on Metal via TensorSharp; the local CPU reference is pinned at `ce54623002ad98e7dca6620e43af2a5ca1086a73`.
 
-The internal CPU downsampler now validates and loads the audio convolution and projection tensors from the Q8 projector. Three stride-two stages produce 768-wide encoder rows. Four focused tests pass, including real-projector comparisons with independent NumPy cross-correlations and a dequantized projection. The comparison allows small differences from Q8 activation rounding. The 17 transformer blocks and final projector remain to be implemented and checked against llama.cpp.
+The public CPU chat route accepts base64 16 kHz mono PCM16 WAV `input_audio` parts, with up to four clips and 30 seconds total. Audio spans use the LFM3 vision markers and replace only the audio placeholder. Mixed still images are supported; video with audio remains gated. The engine resets its cache for each media request and disables speculative decoding for that request.
 
-Internal CPU operators for causal short convolution, NeoX rotary positions and grouped sliding-window attention are now in place. Synthetic tests verify causality, gating, head grouping and rotary layout. The 14 focused LFM3 audio tests pass. These operators have yet to be connected to the checkpoint's transformer blocks or validated against llama.cpp.
+Two real HTTP tests passed against the pinned CPU reference. A locally generated Microsoft David Desktop voice says “The quick brown fox jumps over the lazy dog.” Both implementations transcribed that sentence. A 440 Hz synthetic tone was described by the reference as “A low, sustained electronic tone”; the HTTP answer also identified a tone. The measured two-test process took 30.8 seconds and peaked at 2,609 MiB working set. The voice WAV remains local. See the test fixture README for reproduction.
 
-Map the 17-block `lfm3a` encoder and audio preprocessing from the GGUF projector. Establish reference waveforms, sample-rate conversion, chunk and timestamp behavior from the pinned upstream implementation. Cover speech transcription and general audio question answering as separate tasks.
+### 3. Native speech generation — in progress
 
-Acceptance requires intermediate audio-token parity and real-weight text answers against a pinned llama.cpp or official reference, then focused CPU timing and peak-memory measurements. Keep audio output disabled in this phase.
-
-### 3. Native speech generation
-
-Implement the three-block `lfm3a_gen` code generator, eight-block waveform transformer and LiquidCodec decoding path. Verify token framing, speaker/voice controls, sample rate and chunk boundaries. Keep generated-audio validation separate from any external TTS engine.
-
-Acceptance requires codec and waveform comparisons against a pinned independent reference, listening checks, deterministic short-output coverage, and measured real-time factor and peak memory. Do not advertise speech until the complete decoder produces valid audio.
+Internal depthformer, codebook sampler, waveform transformer and streaming ISTFT components are being integrated. See the [speech design](2026-12-29-lfm3-speech-design.md). Fixed-code waveform and depthformer parity, LM hidden-state feedback, end-to-end speech and listening checks remain necessary before exposing speech. Keep generated audio validation separate from external TTS engines.
 
 ### 4. Video and audiovisual synchronization
 

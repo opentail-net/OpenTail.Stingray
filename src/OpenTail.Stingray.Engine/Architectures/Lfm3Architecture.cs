@@ -24,6 +24,7 @@ internal static class Lfm3Architecture
         ThinkingDefaultOff = true,
         ImageProjector = ImageProjectorKind.Lfm3Vl,
         SupportsImageInput = true,
+        SupportsAudioInput = true,
         // GatedSwa supplies the attention output gate and the SWA layer pattern. LFM3 applies RoPE on every layer and does not
         // scale the embedding, and its gate is per head: see GatedSwaPerHeadRopeOnAllLayers.
         ApplyModelSemantics = FamilyModelSemantics.GatedSwaPerHeadRopeOnAllLayers,

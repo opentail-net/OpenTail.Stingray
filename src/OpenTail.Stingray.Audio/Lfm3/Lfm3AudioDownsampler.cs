@@ -7,14 +7,16 @@ internal sealed unsafe class Lfm3AudioDownsampler : IDisposable
 {
     private const int Channels = 256;
     private readonly GgufModel _model;
+    private readonly bool _ownsModel;
     private readonly float[][] _kernels = new float[5][];
     private readonly float[][] _biases = new float[5][];
     private readonly VisionTensorRef _projection;
     private readonly float[] _projectionBias;
 
-    private Lfm3AudioDownsampler(GgufModel model)
+    private Lfm3AudioDownsampler(GgufModel model, bool ownsModel)
     {
         _model = model;
+        _ownsModel = ownsModel;
         if (model.GetMetadata("clip.audio.projector_type", "") != "lfm3a" ||
             !model.GetMetadata("clip.has_audio_encoder", false) ||
             model.GetMetadata("clip.audio.num_mel_bins", 0) != Lfm3MelExtractor.MelBins)
@@ -37,9 +39,12 @@ internal sealed unsafe class Lfm3AudioDownsampler : IDisposable
     internal static Lfm3AudioDownsampler Open(string path)
     {
         var model = GgufModel.Open(path);
-        try { return new Lfm3AudioDownsampler(model); }
+        try { return new Lfm3AudioDownsampler(model, ownsModel: true); }
         catch { model.Dispose(); throw; }
     }
+
+    /// <summary>Borrow the encoder's mapping. The caller retains ownership of the model.</summary>
+    internal static Lfm3AudioDownsampler FromModel(GgufModel model) => new(model, ownsModel: false);
 
     private VisionTensorRef Require(string name, DType dtype, long[] shape)
     {
@@ -127,5 +132,8 @@ internal sealed unsafe class Lfm3AudioDownsampler : IDisposable
         for (int i = 0; i < values.Length; i++) values[i] /= 1f + MathF.Exp(-values[i]);
     }
 
-    public void Dispose() => _model.Dispose();
+    public void Dispose()
+    {
+        if (_ownsModel) _model.Dispose();
+    }
 }

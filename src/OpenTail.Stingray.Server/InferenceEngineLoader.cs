@@ -1,6 +1,7 @@
 #nullable enable
 
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Audio.Lfm3;
 using OpenTail.Stingray.Server.SavedCaches;
 using OpenTail.Stingray.Core.Grammar;
 using OpenTail.Stingray.Cpu;
@@ -145,6 +146,31 @@ public static class InferenceEngineLoader
                 {
                     embedder.Dispose();
                     throw;
+                }
+                if (imageDescriptor?.SupportsAudioInput == true)
+                {
+                    var specials = instance.Tokenizer.SpecialTokens;
+                    if (model.EmbeddingLength != 2048 ||
+                        !specials.TryGetValue("<|vision_start|>", out int open) ||
+                        !specials.TryGetValue("<|vision_end|>", out int close) ||
+                        !specials.TryGetValue("<|audio|>", out int placeholder))
+                        throw new InvalidOperationException("LFM3 audio requires a 2048-wide model and the audio span markers.");
+                    var audioEncoder = Lfm3AudioEncoder.Open(mmprojPath);
+                    try
+                    {
+                        var mel = new Lfm3MelExtractor();
+                        ieVision.EnableAudioInput(samples =>
+                        {
+                            float[] features = mel.Extract(samples, out int frames);
+                            float[] soft = audioEncoder.Forward(features, frames, out int rows);
+                            return (soft, rows);
+                        }, audioEncoder, open, close, placeholder, 2048);
+                    }
+                    catch
+                    {
+                        audioEncoder.Dispose();
+                        throw;
+                    }
                 }
             }
             else if (qwenVision)
@@ -524,6 +550,11 @@ internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInsta
 
     public bool SupportsImageInput => inner.SupportsImageInput;
     public bool SupportsVideoInput => inner.SupportsVideoInput;
+    public bool SupportsAudioInput => inner.SupportsAudioInput;
+
+    public IAsyncEnumerable<GenerateChunk> GenerateAudioChunksAsync(
+        string prompt, IReadOnlyList<float[]> audio, IReadOnlyList<byte[]> images, SamplingParams sp, CancellationToken ct = default)
+        => inner.GenerateAudioChunksAsync(prompt, audio, images, sp, ct);
 
     public IAsyncEnumerable<GenerateChunk> GenerateImageChunksAsync(
         string prompt, IReadOnlyList<byte[]> imageBytes, SamplingParams sp, CancellationToken ct = default)

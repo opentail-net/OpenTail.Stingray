@@ -92,6 +92,15 @@ public interface IInferenceEngine
     /// <summary>Whether the loaded engine can accept video input.</summary>
     bool SupportsVideoInput => false;
 
+    /// <summary>Whether the loaded engine accepts audio content in chat prompts.</summary>
+    bool SupportsAudioInput => false;
+
+    /// <summary>Generate with audio placeholders and optional image placeholders in the same prompt.</summary>
+    IAsyncEnumerable<GenerateChunk> GenerateAudioChunksAsync(
+        string prompt, IReadOnlyList<float[]> audio, IReadOnlyList<byte[]> images,
+        SamplingParams sp, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} does not support audio input.");
+
     /// <summary>
     /// Generate from a pre-formatted prompt that contains the model's <c>&lt;|image|&gt;</c>
     /// placeholder token(s), splicing each image's projected soft-token embeddings in place of
