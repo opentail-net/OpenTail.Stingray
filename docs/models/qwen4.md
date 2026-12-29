@@ -215,7 +215,7 @@ The experimental `STINGRAY_Q4E_VULKAN_QSA=1` runs attention over the selected ke
 
 `STINGRAY_Q4E_VULKAN_INDEXER=1` scores QSA indexer queries on Vulkan and enables selected-key attention. Prefill batches queries against shared K/V uploads. Top-k selection and tie handling remain on the CPU. Bounded buffers fall back to CPU or single-query paths when needed.
 
-`STINGRAY_Q4E_VULKAN_QSA_CACHE=1` retains QSA K/V rows in a 512 MiB least-recently-used device cache. Appended rows upload incrementally. Shortened or replaced sequences invalidate their cached rows. The host remains authoritative for rollback. The combined Vulkan switch also enables this cache.
+`STINGRAY_Q4E_VULKAN_QSA_CACHE=1` retains QSA K/V rows in a 512 MiB least-recently-used device cache. Appended rows upload incrementally. Shortened or replaced sequences invalidate their cached rows. The host remains authoritative for rollback. The combined Vulkan switch also enables this cache. The same switch retains pooled indexer keys in a separate 64 MiB device cache with incremental uploads.
 
 The experimental `STINGRAY_Q4E_VULKAN_HC=1` offloads Q8 hyper-connection normalization, down/up/injection projections, gating, stream collapse and residual injection. Prefill uses 16-token tiles where the weight shapes permit it. Intermediate results still pass through host memory. Unsupported weight types retain the CPU path. The checkpoint smoke test matched the sampled top tokens with logit cosine 0.9852 at prefill and 0.9778–0.9850 over three decode steps. Broader quality and speed validation remain open.
 

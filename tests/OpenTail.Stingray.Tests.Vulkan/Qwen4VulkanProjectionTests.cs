@@ -558,7 +558,7 @@ public sealed class Qwen4VulkanProjectionTests
         try { device = new VulkanBackend(); }
         catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
         using var gpu = device;
-        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
         const int heads = 4, dim = 128, pools = 31, tokens = 5;
         var random = new Random(71);
         float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
@@ -573,6 +573,14 @@ public sealed class Qwen4VulkanProjectionTests
                 float expected = Qwen4ExpQsa.ComputeBlockScore(queries[t + 1]!, keys[p], heads, dim);
                 Assert.InRange(Math.Abs(scores[t * stride + p] - expected), 0, 0.00002f);
             }
+        Assert.Equal(pools - 1, qsa.IndexRowsUploaded);
+        counts[1] = pools;
+        Assert.True(qsa.TryScoreBatch(queries, counts, 1, tokens, keys, heads, dim, out scores, out stride));
+        Assert.Equal(pools, qsa.IndexRowsUploaded);
+        keys[^1] = Data(dim);
+        Assert.True(qsa.TryScoreBatch(queries, counts, 1, tokens, keys, heads, dim, out scores, out stride));
+        Assert.Equal(2 * pools, qsa.IndexRowsUploaded);
+        Assert.InRange(Math.Abs(scores[pools - 1] - Qwen4ExpQsa.ComputeBlockScore(queries[1]!, keys[^1], heads, dim)), 0, 0.00002f);
     }
 
     [Fact]
@@ -799,7 +807,7 @@ public sealed class Qwen4VulkanProjectionTests
         for (int i = 0; i < 2; i++)
             Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
         Assert.True(mixers.RoutedBatchCalls > 0 && gdn.ScanCalls > gdn.StateUploads && gdn.StateUploads > 0
-            && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0 && qsa.KvRowsUploaded > 0
+            && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0 && qsa.KvRowsUploaded > 0 && qsa.IndexRowsUploaded > 0
             && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
     }
 

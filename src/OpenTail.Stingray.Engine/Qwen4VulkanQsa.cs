@@ -26,12 +26,72 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
     private readonly LinkedList<(List<float[]> Rows, KvEntry Entry)> _kvLru = new();
     private long _kvBytes;
     internal long KvRowsUploaded { get; private set; }
+    private const long IndexCacheBudget = 64L * 1024 * 1024;
+    private sealed class IndexEntry(Tensor tensor, int capacity, int width)
+    {
+        public readonly Tensor Tensor = tensor;
+        public readonly int Capacity = capacity, Width = width;
+        public int Count;
+        public float[]? Last;
+    }
+    private readonly Dictionary<List<float[]>, LinkedListNode<(List<float[]> Rows, IndexEntry Entry)>> _indexEntries = [];
+    private readonly LinkedList<(List<float[]> Rows, IndexEntry Entry)> _indexLru = new();
+    private long _indexBytes;
+    internal long IndexRowsUploaded { get; private set; }
     private readonly Lock _gate = new();
     private bool _disposed;
     internal int Calls { get; private set; }
     internal int BatchCalls { get; private set; }
     internal int IndexerCalls { get; private set; }
     internal bool ScoreIndexer => scoreIndexer;
+
+    private bool TryCachedIndexKeys(List<float[]> keys, int count, int width, out Tensor tensor)
+    {
+        tensor = null!;
+        if (!cacheKv || (long)count * width * sizeof(float) > IndexCacheBudget) return false;
+        if (_indexEntries.TryGetValue(keys, out var found) && (found.Value.Entry.Width != width || found.Value.Entry.Capacity < count))
+        {
+            // Use the old width when accounting for a changed shape.
+            var old = found.Value.Entry;
+            _indexEntries.Remove(keys); _indexLru.Remove(found);
+            _indexBytes -= (long)old.Capacity * old.Width * sizeof(float);
+            gpu.Free(old.Tensor);
+            found = null;
+        }
+        if (found is null)
+        {
+            int max = (int)(IndexCacheBudget / (sizeof(float) * (long)width));
+            int capacity = Math.Min(16, max);
+            while (capacity < count) capacity = (int)Math.Min(max, 2L * capacity);
+            long bytes = (long)capacity * width * sizeof(float);
+            while (_indexBytes + bytes > IndexCacheBudget && _indexLru.Last is { } last)
+            {
+                var old = last.Value.Entry;
+                _indexEntries.Remove(last.Value.Rows); _indexLru.RemoveLast();
+                _indexBytes -= (long)old.Capacity * old.Width * sizeof(float);
+                gpu.Free(old.Tensor);
+            }
+            var entry = new IndexEntry(gpu.Allocate(TensorShape.D1(checked(capacity * width)), exact: true), capacity, width);
+            found = _indexLru.AddFirst((keys, entry));
+            _indexEntries.Add(keys, found); _indexBytes += bytes;
+        }
+        else { _indexLru.Remove(found); _indexLru.AddFirst(found); }
+        var e = found.Value.Entry;
+        if (count < e.Count || (e.Count > 0 && !ReferenceEquals(keys[e.Count - 1], e.Last))) e.Count = 0;
+        int added = count - e.Count;
+        if (added > 0)
+        {
+            int size = checked(added * width);
+            if (_keys.Length < size) { _keys = new float[size]; _values = new float[size]; }
+            for (int i = 0; i < added; i++)
+                keys[e.Count + i].AsSpan(0, width).CopyTo(_keys.AsSpan(i * width, width));
+            gpu.UploadInto(e.Tensor, _keys.AsSpan(0, size), checked(e.Count * width));
+            IndexRowsUploaded += added;
+            e.Count = count; e.Last = keys[count - 1];
+        }
+        tensor = e.Tensor;
+        return true;
+    }
 
     // QSA rows are append-only. A changed final row or a shorter sequence invalidates the upload.
     private bool TryCachedKv(List<float[]> keys, List<float[]> values, int count, int width,
@@ -125,15 +185,21 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
             }
             int qWidth = checked(heads * dim), qSize = checked(tokens * qWidth), kSize = checked(maxPools * dim);
             if (_queries.Length < qSize) { _queries = new float[qSize]; _outputs = new float[qSize]; }
-            if (_keys.Length < kSize) { _keys = new float[kSize]; _values = new float[kSize]; }
             for (int t = 0; t < tokens; t++)
                 queries[first + t]!.AsSpan(0, qWidth).CopyTo(_queries.AsSpan(t * qWidth, qWidth));
-            for (int p = 0; p < maxPools; p++)
-                keys[p].AsSpan(0, dim).CopyTo(_keys.AsSpan(p * dim, dim));
             int size = checked(tokens * maxPools);
-            var qt = Ensure(ref _indexQ, qSize); var kt = Ensure(ref _indexK, kSize);
+            Tensor kt;
+            if (!TryCachedIndexKeys(keys, maxPools, dim, out kt))
+            {
+                if (_keys.Length < kSize) { _keys = new float[kSize]; _values = new float[kSize]; }
+                for (int p = 0; p < maxPools; p++)
+                    keys[p].AsSpan(0, dim).CopyTo(_keys.AsSpan(p * dim, dim));
+                kt = Ensure(ref _indexK, kSize);
+                gpu.UploadInto(kt, _keys.AsSpan(0, kSize));
+            }
+            var qt = Ensure(ref _indexQ, qSize);
             var st = Ensure(ref _indexScores, size);
-            gpu.UploadInto(qt, _queries.AsSpan(0, qSize)); gpu.UploadInto(kt, _keys.AsSpan(0, kSize));
+            gpu.UploadInto(qt, _queries.AsSpan(0, qSize));
             gpu.Qwen4IndexerScores(st, qt, kt, heads, dim, maxPools, tokens);
             scores = new float[size];
             gpu.Download(st, scores);
@@ -268,6 +334,8 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
                 _indexQ, _indexK, _indexScores }) if (t != null) gpu.Free(t);
             foreach (var entry in _kvLru) { gpu.Free(entry.Entry.Key); gpu.Free(entry.Entry.Value); }
             _kvLru.Clear(); _kvEntries.Clear(); _kvBytes = 0;
+            foreach (var entry in _indexLru) gpu.Free(entry.Entry.Tensor);
+            _indexLru.Clear(); _indexEntries.Clear(); _indexBytes = 0;
             _q = _k = _v = _out = null;
             _batchQ = _batchK = _batchV = _batchOut = _selectionDevice = null;
             _indexQ = _indexK = _indexScores = null;
