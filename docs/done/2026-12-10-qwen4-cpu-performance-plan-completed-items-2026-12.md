@@ -266,3 +266,18 @@ Finished items moved word for word out of [../4-performance/2026-12-10-qwen4-cpu
 - [x] Decode at long context: the per-token scoring still runs on one thread in decode (one token, 8,192 pools at
   33k). Splitting the pool range across threads is bit-identical. Done as lever C1 (`BuildQsaSelection(parallelScores:
   true)` from 2,048 pools; levers plan 0.1, 7.3 -> 8.1 tok/s at 33k); box closed 2026-12-19 after checking the code.
+
+---
+
+## Appended 2026-12-29
+
+> from: ## Items (superseded: these numbers predate P2 "Where we stand" and its 2026-12-25 reading; box ticked on the move)
+
+- [x] Remaining gap after this round (bartowski, -t 12): prefill 22-28 against 60 tok/s, decode 9.2-9.6 against 10.4.
+  Prefill is compute-bound in the per-row dot kernels.
+  mix (~14 ms, ~24 GB/s) are the only stages clearly below memory speed.
+
+> from: ## Items (done: the decode profile is in the section-by-section list of the plan; P2 E1 and E2 closed the lever question on 2026-12-25)
+
+- [x] GDN mixer and routed MoE decode: profile the parts (projection matvecs against the recurrence and scalar
+  loops) before changing anything.

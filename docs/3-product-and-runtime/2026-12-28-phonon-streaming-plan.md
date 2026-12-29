@@ -1,6 +1,6 @@
 # Phonon speaks while it is still making the sentence
 
-**State: streaming implemented, live timing and listening checks pending** (2026-12-28). The owner: "Make a plan for it. It may be worth it later." Phonon 31M is the owner's first choice of voice. Board card: OT-0204.
+**State: streaming implemented, live timing and listening checks pending** (2026-12-28). **2026-12-29: the owner heard Phonon more than once and called it "100% awesome", but has not confirmed that this was the streaming build.** Item 6 (five turns, talking over an answer twice) is not recorded as done. The owner: "Make a plan for it. It may be worth it later." Phonon 31M is the owner's first choice of voice. Board card: OT-0204.
 Part of [Qwen4 with a voice](2026-12-22-qwen4-voice-plan.md), section 1, "Heard sooner".
 
 **Goal:** in the voice chat (`/voice`, `/v1/realtime`) the first sound of a sentence comes about 0.03 s after Phonon gets its text, instead of when the whole sentence is ready, and the voice stops almost at once
