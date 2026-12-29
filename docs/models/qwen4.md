@@ -207,6 +207,8 @@ The mixer opt-in also offloads eligible GDN input projections during layer-major
 
 The experimental `STINGRAY_Q4E_VULKAN_GDN=1` runs the sigmoid-gated GDN recurrence on Vulkan for decode and prefill. The device also performs causal convolution, SiLU, Q/K normalization and head tiling for eligible layers. The host retains sequence state and convolution history. Speculative captures use the CPU recurrence. Each scan currently uploads and downloads state, so this path is a correctness baseline and may be slow.
 
+`STINGRAY_Q4E_VULKAN_GDN_CACHE=1` retains GDN recurrent state in a 256 MiB device cache. Each call compares the host state with the last downloaded state before reuse, so CPU fallback and snapshot restoration invalidate stale device copies. State is still downloaded for host snapshots. The combined Vulkan switch enables the cache.
+
 The experimental `STINGRAY_Q4E_VULKAN_QSA=1` runs attention over the selected keys on Vulkan. The host still builds the indexer selection, packs compact grouped-query K/V and applies the attention gate. The Vulkan kernel maps query heads to K/V heads directly. The temporary compact K/V is bounded; larger requests fall back to CPU attention. These opt-ins can change logits and need broader quality and performance validation.
 
 `STINGRAY_Q4E_VULKAN_INDEXER=1` scores QSA indexer queries on Vulkan and enables selected-key attention. Prefill batches queries against shared K/V uploads. Top-k selection and tie handling remain on the CPU. Bounded buffers fall back to CPU or single-query paths when needed.

@@ -796,7 +796,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Span<float> resultGpu = stackalloc float[valDim];
             if (gpu.TryPrepareScan(qkv, _seq.GdnConvState[layerIdx], GetTransposedConvWeight(layer, qkvDim),
                 alphaGpu, betaGpu, AsFloatSpan(layer.SsmA), AsFloatSpan(layer.SsmDt), AsFloatSpan(layer.SsmNorm),
-                z, _seq.GdnState[layerIdx], resultGpu, 1, _ssmNGroup, _ssmDtRank, _ssmDState, _ssmDConv, _eps))
+                z, _seq.GdnState[layerIdx], resultGpu, 1, _ssmNGroup, _ssmDtRank, _ssmDState, _ssmDConv, _eps, layerIdx))
             {
                 ProjOut(layer.SsmOut.Value, resultGpu, output);
                 return;
@@ -945,7 +945,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // one-flag difference from the already-verified Qwen 3.5 hybrid model that this shared
         // kernel defaults to.
         if (_vulkanGdn?.TryScan(qTiled, kTiled, v, alpha, beta, ssmA, ssmDt, normWeight, z,
-            gdnState, gdnOut, 1, _ssmDtRank, _ssmDState, _eps) != true)
+            gdnState, gdnOut, 1, _ssmDtRank, _ssmDState, _eps, layerIdx) != true)
             GdnKernels.GdnRecurrenceDecode(
                 qTiled, kTiled, v, alpha, beta, ssmA, ssmDt, normWeight, z,
                 gdnState, gdnOut, _ssmDtRank, _ssmDState, _eps, useSigmoidGate: true);
@@ -2140,7 +2140,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 alphaAll.AsSpan(row0 * hv, n * hv), betaAll.AsSpan(row0 * hv, n * hv),
                 AsFloatSpan(layer.SsmA), AsFloatSpan(layer.SsmDt), AsFloatSpan(layer.SsmNorm),
                 zAll.AsSpan(row0 * valDim, n * valDim), _seq.GdnState[layerIdx],
-                outAll.AsSpan(row0 * valDim, n * valDim), n, _ssmNGroup, hv, _ssmDState, _ssmDConv, _eps))
+                outAll.AsSpan(row0 * valDim, n * valDim), n, _ssmNGroup, hv, _ssmDState, _ssmDConv, _eps, layerIdx))
             return;
         int repeat = _ssmDtRank / Math.Max(1, _ssmNGroup);
         long gt = Prof.Now();
@@ -2246,7 +2246,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         bool ranOnVulkan = segment.Cap is null && _vulkanGdn?.TryScan(qT, kT, vT,
             alphaAll.AsSpan(row0 * hv, n * hv), betaAll.AsSpan(row0 * hv, n * hv), ssmA, ssmDt, normWeight,
             zAll.AsSpan(row0 * valDim, n * valDim), _seq.GdnState[layerIdx],
-            outAll.AsSpan(row0 * valDim, n * valDim), n, hv, _ssmDState, _eps) == true;
+            outAll.AsSpan(row0 * valDim, n * valDim), n, hv, _ssmDState, _eps, layerIdx) == true;
         if (!ranOnVulkan)
             fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
                 GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa + (long)row0 * hv, pb + (long)row0 * hv, ssmA, ssmDt, normWeight,
