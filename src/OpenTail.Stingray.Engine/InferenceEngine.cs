@@ -70,6 +70,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     // Image requests splice projected soft tokens at each placeholder during a fresh
     // (no-prefix-reuse) prefill.
     private GemmaUvVisionEmbedder? _visionEmbedder;
+    // Generic single-block projector adapter for encoder-backed projectors that implement
+    // IVisionEmbedder. Kept separate from the legacy Gemma path, which needs VisionModel
+    // metadata and its specialized preprocessing.
+    private IVisionEmbedder? _genericVisionEmbedder;
     // Qwen-VL projector for the qwen4exp pass (engine-owned); null unless EnableQwenImageInput ran.
     private QwenVlVisionModel? _qwenVision;
     private QwenVlVisionEncoder? _qwenEncoder;
@@ -348,8 +352,47 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     public void EnableImageInput(GemmaUvVisionEmbedder embedder, VisionModel model,
         int openId, int closeId, int placeholderId)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(InferenceEngine));
+        ArgumentNullException.ThrowIfNull(embedder);
+        ArgumentNullException.ThrowIfNull(model);
+        if (_visionEmbedder is not null || _genericVisionEmbedder is not null || _qwenPictures is not null)
+            throw new InvalidOperationException("Another image-input path is already configured.");
         _visionEmbedder = embedder;
         _visionModel = model;
+        _imgOpenId = openId;
+        _imgCloseId = closeId;
+        _imgPlaceholderId = placeholderId;
+    }
+
+    /// <summary>
+    /// Enable image input through a generic single-block projector adapter. The engine takes
+    /// ownership of <paramref name="embedder"/> and inserts its embeddings between the supplied
+    /// marker token ids when it sees the placeholder token. Ownership transfers only on success.
+    /// This internal overload is intended for
+    /// projectors whose preprocessing and encoding are encapsulated by <see cref="IVisionEmbedder"/>.
+    /// </summary>
+    internal void EnableImageInput(IVisionEmbedder embedder, int openId, int closeId, int placeholderId)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(InferenceEngine));
+        ArgumentNullException.ThrowIfNull(embedder);
+        if (!_fwd.SupportsEmbeddingInput)
+            throw new InvalidOperationException($"The {_fwd.GetType().Name} forward pass does not support embedding input.");
+        if (_genericVisionEmbedder is not null || _visionEmbedder is not null || _qwenPictures is not null)
+            throw new InvalidOperationException("Another image-input path is already configured.");
+        if (embedder.EmbeddingDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(embedder), "The vision embedding dimension must be positive.");
+        if (openId == closeId || openId == placeholderId || closeId == placeholderId)
+            throw new ArgumentException("Image open, close, and placeholder token ids must be distinct.");
+        if (openId < 0 || openId >= _fwd.VocabSize)
+            throw new ArgumentOutOfRangeException(nameof(openId), "The image open token id is outside the model vocabulary.");
+        if (closeId < 0 || closeId >= _fwd.VocabSize)
+            throw new ArgumentOutOfRangeException(nameof(closeId), "The image close token id is outside the model vocabulary.");
+        if (placeholderId < 0 || placeholderId >= _fwd.VocabSize)
+            throw new ArgumentOutOfRangeException(nameof(placeholderId), "The image placeholder token id is outside the model vocabulary.");
+
+        _genericVisionEmbedder = embedder;
         _imgOpenId = openId;
         _imgCloseId = closeId;
         _imgPlaceholderId = placeholderId;
@@ -362,7 +405,11 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     /// </summary>
     public void EnableQwenImageInput(QwenVlVisionModel model, int openId, int closeId, int placeholderId)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(InferenceEngine));
         ArgumentNullException.ThrowIfNull(model);
+        if (_visionEmbedder is not null || _genericVisionEmbedder is not null || _qwenPictures is not null)
+            throw new InvalidOperationException("Another image-input path is already configured.");
         if (_fwd is not Qwen4ExpForwardPass)
             throw new InvalidOperationException(
                 $"Qwen image input needs the qwen4exp forward pass, not {_fwd.GetType().Name}.");
@@ -375,6 +422,10 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
 
     internal void EnableQwenPictures(Func<byte[], EncodedPicture> encode, int placeholderId)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(InferenceEngine));
+        if (_visionEmbedder is not null || _genericVisionEmbedder is not null || _qwenPictures is not null)
+            throw new InvalidOperationException("Another image-input path is already configured.");
         _qwenPictures = new PictureReader(encode);
         _imgPlaceholderId = placeholderId;
     }
@@ -414,7 +465,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     }
 
     /// <inheritdoc/>
-    public bool SupportsImageInput => (_visionEmbedder is not null && _fwd.SupportsEmbeddingInput) || _qwenPictures is not null;
+    public bool SupportsImageInput => ((_visionEmbedder is not null || _genericVisionEmbedder is not null) && _fwd.SupportsEmbeddingInput) || _qwenPictures is not null;
 
     /// <summary>
     /// qwen4exp video prefill (Phase 5.3): one <c>&lt;|video_pad|&gt;</c> per video stands for the layout of its frames
@@ -577,19 +628,15 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     }
 
     /// <summary>
-    /// Issue #253 image prefill: project each image to its soft-token block, then walk the
-    /// prompt tokens — emitting ordinary tokens via <see cref="IForwardPass.Forward"/> and
-    /// expanding each <c>&lt;|image|&gt;</c> placeholder to open-marker + per-soft-token
-    /// <see cref="IForwardPass.ForwardEmbedding"/> + close-marker (mirrors the CLI's
-    /// <c>RunImagePrompt</c>). Returns the final prefill logits; <paramref name="endPos"/>
-    /// receives the post-prefill sequence length. Runs on the generation worker thread.
+    /// Project each image to a soft-token block in request order, using the attached generic
+    /// projector adapter or the Gemma-specific projector and preprocessor.
     /// </summary>
-    private ReadOnlySpan<float> SplicePrefillImages(int[] tokens, IReadOnlyList<byte[]> imageBytes,
-        CancellationToken ct, out int endPos)
+    private (float[] Soft, int NTok)[] ProjectPrefillImages(IReadOnlyList<byte[]> imageBytes, CancellationToken ct)
     {
-        var vision = _visionModel!;
-        var embedder = _visionEmbedder!;
-        int embDim = vision.EmbeddingLength;
+        var vision = _visionModel;
+        var embedder = _visionEmbedder;
+        var genericEmbedder = _genericVisionEmbedder;
+        int embDim = genericEmbedder?.EmbeddingDim ?? vision!.EmbeddingLength;
 
         // Project every image up front (decode → preprocess → embed), in request order.
         var blocks = new (float[] Soft, int NTok)[imageBytes.Count];
@@ -600,16 +647,55 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
             int w, h;
             using (var ms = new MemoryStream(imageBytes[i], writable: false))
                 rgb = ImageIO.LoadRgb(ms, out w, out h);
-            var pre = ImagePreprocessor.Preprocess(rgb, w, h, vision);
-            var soft = embedder.Forward(pre.Chw, pre.Height, pre.Width, out int nTok);
+            float[] soft;
+            int nTok;
+            if (genericEmbedder is not null)
+            {
+                soft = genericEmbedder.EmbedImage(rgb, w, h, out nTok);
+                if (nTok <= 0 || soft.Length != checked(nTok * embDim))
+                    throw new InvalidOperationException(
+                        $"Vision embedder returned {soft.Length} values for {nTok} tokens at embedding dimension {embDim}.");
+                if (genericEmbedder.LastSegments is not null || genericEmbedder.LastTokenGrid != (0, 0))
+                    throw new NotSupportedException(
+                        "The generic image splice currently supports a single unsegmented token block without grid positions.");
+            }
+            else
+            {
+                var pre = ImagePreprocessor.Preprocess(rgb, w, h, vision!);
+                soft = embedder!.Forward(pre.Chw, pre.Height, pre.Width, out nTok);
+            }
             blocks[i] = (soft, nTok);
         }
+        return blocks;
+    }
 
+    private static int ExpandedImageTokenCount(int tokenCount, IReadOnlyList<(float[] Soft, int NTok)> blocks)
+    {
+        long expanded = tokenCount;
+        foreach (var block in blocks)
+            expanded += block.NTok + 1L; // replace one placeholder with open + soft tokens + close
+        if (expanded > int.MaxValue)
+            throw new InvalidOperationException("The expanded image prompt exceeds the supported token-count range.");
+        return (int)expanded;
+    }
+
+    /// <summary>
+    /// Issue #253 image prefill: walk the prompt tokens — emitting ordinary tokens via
+    /// <see cref="IForwardPass.Forward"/> and expanding each <c>&lt;|image|&gt;</c> placeholder to
+    /// open-marker + per-soft-token <see cref="IForwardPass.ForwardEmbedding"/> + close-marker.
+    /// Returns the final prefill logits; <paramref name="endPos"/> receives the post-prefill sequence length.
+    /// Runs on the generation worker thread.
+    /// </summary>
+    private ReadOnlySpan<float> SplicePrefillImages(int[] tokens, IReadOnlyList<(float[] Soft, int NTok)> blocks,
+        CancellationToken ct, out int endPos)
+    {
         int placeholders = CountTokens(tokens, _imgPlaceholderId);
-        if (placeholders != imageBytes.Count)
+        if (placeholders != blocks.Count)
             throw new InvalidOperationException(
                 $"Image count mismatch: the rendered prompt has {placeholders} <|image|> placeholder(s) " +
-                $"but {imageBytes.Count} image(s) were supplied.");
+                $"but {blocks.Count} image(s) were supplied.");
+
+        int embDim = _genericVisionEmbedder?.EmbeddingDim ?? _visionModel!.EmbeddingLength;
 
         int pos = 0;
         int imgIdx = 0;
@@ -1016,6 +1102,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                     // A Qwen picture is known by its content from here on: its tokens count, and a saved conversation can hold it.
                     int[]? withPictures = null;
                     PromptPicture[] pictures = [];
+                    (float[] Soft, int NTok)[]? imageBlocks = null;
                     if (imageBytes is { Count: > 0 } && _qwenPictures is { } reader)
                     {
                         QwenPicturePrompt.CheckCount(tokens, _imgPlaceholderId, imageBytes.Count);
@@ -1027,7 +1114,18 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         }
                         (withPictures, pictures) = QwenPicturePrompt.Expand(tokens, _imgPlaceholderId, encoded);
                     }
-                    promptTokenCount = (withPictures ?? tokens).Length;
+                    else if (imageBytes is { Count: > 0 })
+                    {
+                        int placeholders = CountTokens(tokens, _imgPlaceholderId);
+                        if (placeholders != imageBytes.Count)
+                            throw new InvalidOperationException(
+                                $"Image count mismatch: the rendered prompt has {placeholders} <|image|> placeholder(s) " +
+                                $"but {imageBytes.Count} image(s) were supplied.");
+                        imageBlocks = ProjectPrefillImages(imageBytes, ct);
+                    }
+                    promptTokenCount = imageBlocks is null
+                        ? (withPictures ?? tokens).Length
+                        : ExpandedImageTokenCount(tokens.Length, imageBlocks);
                     encodeMs = swReq.ElapsedMilliseconds;
                     // A28/A29: a prompt longer than the window is refused before any prefill. Without this, prefill throws on
                     // the first position past MaxSeqLen, which reached the client as a 500. A prompt of exactly MaxSeqLen is
@@ -1235,7 +1333,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         }
                         else logits = videos is { Count: > 0 }
                             ? SpliceQwenVideos(tokens, videos, ct, out startPos)
-                            : SplicePrefillImages(tokens, imageBytes!, ct, out startPos);
+                            : SplicePrefillImages(tokens, imageBlocks!, ct, out startPos);
                     }
                     else
                     {
@@ -2091,6 +2189,7 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
         _fwd.Dispose();
         foreach (var d in _owned)
             d.Dispose();
+        _genericVisionEmbedder?.Dispose();
         _visionModel?.Dispose();
         _qwenVision?.Dispose();
         _gate.Dispose();

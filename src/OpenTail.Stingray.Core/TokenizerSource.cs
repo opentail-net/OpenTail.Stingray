@@ -82,6 +82,13 @@ public sealed record TokenizerSource
     public bool AddBosToken { get; init; }
 
     /// <summary>
+    /// Seed <see cref="GgufTokenizer.ChatTemplate"/> with the declared BOS string even when
+    /// raw text encoding does not prepend BOS. LFM3 uses the BOS explicitly in its Jinja
+    /// template while declaring <see cref="AddBosToken"/> false.
+    /// </summary>
+    internal bool SeedChatTemplateBos { get; init; }
+
+    /// <summary>
     /// Tokenizer family name (GGUF's <c>tokenizer.ggml.model</c>, or the equivalent for a package).
     /// Selects the SentencePiece-style construction path for <c>llama</c>/<c>gemma*</c>.
     /// </summary>

@@ -45,7 +45,7 @@ records synthesis comparisons and the shared codec table.
 
 ## After the performance pass
 
-The [TensorSharp comparison plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) ranks feasible coverage gaps and records existing ports, verification work and deferred candidates. Follow the current performance queue first.
+The [TensorSharp comparison plan](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md) ranks feasible coverage gaps and records existing ports, verification work and deferred candidates. Follow the current performance queue first. The LFM3 work continues in its linked [Omni completion plan](2-coverage/2026-12-29-lfm3-omni-completion-plan.md), with still-image integration first, then audio understanding, native speech, synchronized video and later streaming interaction.
 
 ## How to use this file
 

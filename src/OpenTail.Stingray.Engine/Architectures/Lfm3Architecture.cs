@@ -21,6 +21,7 @@ internal static class Lfm3Architecture
         Status = AdmissionStatus.Admitted,
         StatusAnchor = "LFM3-Omni-2B text (`lfm3`)",
         EvidenceDoc = "docs/2-coverage/2026-11-24-lfm3-omni-2b-port-plan.md",
+        ThinkingDefaultOff = true,
         // GatedSwa supplies the attention output gate and the SWA layer pattern. LFM3 applies RoPE on every layer and does not
         // scale the embedding, and its gate is per head: see GatedSwaPerHeadRopeOnAllLayers.
         ApplyModelSemantics = FamilyModelSemantics.GatedSwaPerHeadRopeOnAllLayers,

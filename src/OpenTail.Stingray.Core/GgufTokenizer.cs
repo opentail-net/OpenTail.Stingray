@@ -325,6 +325,9 @@ public sealed partial class GgufTokenizer : ITokenizer
             // wikitext against llama-tokenize).
             MergesAreRankPriority = modelFamily == "gemma4",
             ModelFamily = modelFamily,
+            SeedChatTemplateBos = model.Metadata.TryGetValue("tokenizer.chat_template", out var chatTemplateBosObj)
+                && chatTemplateBosObj is string chatTemplateBosSource
+                && chatTemplateBosSource.TrimStart().StartsWith("{{- bos_token -}}", StringComparison.Ordinal),
             TokenizerPre = model.Metadata.TryGetValue("tokenizer.ggml.pre", out var tpObj) ? (string)tpObj : "",
             EogTokenIds = ModelHyperparams.GetIntArray(model.Metadata, "tokenizer.ggml.eog_token_ids") ?? [],
             ChatTemplate = model.Metadata.TryGetValue("tokenizer.chat_template", out var tmpl) && tmpl is string t ? t : null,
@@ -599,8 +602,9 @@ public sealed partial class GgufTokenizer : ITokenizer
         // Seed the BOS string so the template's `{{- bos_token -}}` (Gemma, Llama, …) renders it
         // instead of an empty string — otherwise the prompt ships with no BOS token, which Gemma is
         // sensitive to (the model degenerates). Only when the model actually prepends BOS
-        // (add_bos_token); add_bos_token=false models (e.g. Qwen) keep bos_token empty.
-        string? chatTemplateBos = addBosToken ? bosToken : null;
+        // (add_bos_token), except LFM3 whose template includes BOS while its raw tokenizer does
+        // not prepend it. Other add_bos_token=false models (e.g. Qwen) keep bos_token empty.
+        string? chatTemplateBos = addBosToken || source.SeedChatTemplateBos ? bosToken : null;
         // Unlike BOS, EOS is seeded unconditionally: it is emitted by the template body to close
         // assistant turns, not prepended to the prompt, so add_bos_token has no bearing on it.
         // Mistral and Llama templates close every assistant turn with
