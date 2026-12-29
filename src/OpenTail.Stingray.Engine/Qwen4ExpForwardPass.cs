@@ -23,7 +23,7 @@ namespace OpenTail.Stingray.Engine;
 /// </summary>
 public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversationStateHost
 {
-    private readonly GgufModel _model;
+    private readonly IModelTensorSource _model;
     private readonly Qwen4ExpHyperparams _hp;
     private readonly Qwen4ExpTensorSet _tensors;
     // Dequantized copies of the small "control" tensors AsFloatSpan serves (norm weights, HC
@@ -141,7 +141,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// ContextSize actually bounds memory instead of the native 1M advertising itself.</param>
     /// <param name="mtpHistoryMaxTokens">Cap on recorded MTP trunk hiddens; -1 = default budget
     /// (min(MaxSeqLen, 8192), overridable via STINGRAY_Q4E_MTP_HISTORY_MAX_TOKENS), 0 = record none.</param>
-    public Qwen4ExpForwardPass(GgufModel model, Qwen4ExpHyperparams hp, Qwen4ExpTensorSet tensors,
+    public Qwen4ExpForwardPass(IModelTensorSource model, Qwen4ExpHyperparams hp, Qwen4ExpTensorSet tensors,
         int maxContextLength = 0, int mtpHistoryMaxTokens = -1)
     {
         _model = model;

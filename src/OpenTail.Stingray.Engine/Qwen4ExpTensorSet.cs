@@ -134,7 +134,7 @@ public sealed unsafe class Qwen4ExpTensorSet
     /// <summary>
     /// Resolves all Qwen4Exp tensors from the given GGUF model according to the hyperparameters.
     /// </summary>
-    public static Qwen4ExpTensorSet Load(GgufModel model, Qwen4ExpHyperparams hp, int numLayers)
+    public static Qwen4ExpTensorSet Load(IModelTensorSource model, Qwen4ExpHyperparams hp, int numLayers)
     {
         var tokEmbd = Require(model, "token_embd.weight");
         var output = Find(model, "output.weight") ?? tokEmbd;
@@ -174,7 +174,7 @@ public sealed unsafe class Qwen4ExpTensorSet
     /// Loads the tensors of one transformer block (index <paramref name="il"/>) from <paramref name="model"/>.
     /// <paramref name="hp"/> is needed only for the newer merged layout (row splits); the MTP head passes none.
     /// </summary>
-    internal static Qwen4ExpLayerTensors LoadLayer(GgufModel model, int il, bool isRecr, bool isPle, Qwen4ExpHyperparams? hp = null)
+    internal static Qwen4ExpLayerTensors LoadLayer(IModelTensorSource model, int il, bool isRecr, bool isPle, Qwen4ExpHyperparams? hp = null)
     {
         var layer = new Qwen4ExpLayerTensors
         {
@@ -341,7 +341,7 @@ public sealed unsafe class Qwen4ExpTensorSet
         }
     }
 
-    internal static Qwen4ExpTensorRef Require(GgufModel model, string name)
+    internal static Qwen4ExpTensorRef Require(IModelTensorSource model, string name)
     {
         var tensor = Find(model, name);
         if (tensor == null)
@@ -351,7 +351,7 @@ public sealed unsafe class Qwen4ExpTensorSet
         return tensor.Value;
     }
 
-    internal static Qwen4ExpTensorRef? Find(GgufModel model, string name)
+    internal static Qwen4ExpTensorRef? Find(IModelTensorSource model, string name)
     {
         var info = model.FindTensor(name);
         if (!info.HasValue) return null;
@@ -359,7 +359,7 @@ public sealed unsafe class Qwen4ExpTensorSet
         return new Qwen4ExpTensorRef(name, info.Value, ptr);
     }
 
-    private static Qwen4ExpTensorRef? FindEither(GgufModel model, string newerName, string olderName) =>
+    private static Qwen4ExpTensorRef? FindEither(IModelTensorSource model, string newerName, string olderName) =>
         Find(model, newerName) ?? Find(model, olderName);
 
     // GDN widths as in qwen4exp.cpp load_arch_tensors: key_dim = head_k_dim * n_k_heads, value_dim = head_v_dim * n_v_heads.
@@ -371,7 +371,7 @@ public sealed unsafe class Qwen4ExpTensorSet
     /// [first ; second]; the older layout stores two tensors. Newer names win when the merged tensor exists.
     /// </summary>
     private static (Qwen4ExpTensorRef? First, Qwen4ExpTensorRef? Second) FindPair(
-        GgufModel model, string mergedName, string firstName, string secondName,
+        IModelTensorSource model, string mergedName, string firstName, string secondName,
         Qwen4ExpHyperparams? hp, Func<Qwen4ExpHyperparams, (long First, long Second)> rowsOf)
     {
         var merged = model.FindTensor(mergedName);
@@ -397,7 +397,7 @@ public sealed unsafe class Qwen4ExpTensorSet
     /// A zero-copy view of rows [<paramref name="firstRow"/>, firstRow + rowCount) of a 2-D tensor [cols, rows].
     /// Rows of a GGUF matrix are contiguous, so the view is a byte offset into the merged tensor.
     /// </summary>
-    private static Qwen4ExpTensorRef RowView(GgufModel model, GgufTensorInfo tensor, long firstRow, long rowCount)
+    private static Qwen4ExpTensorRef RowView(IModelTensorSource model, GgufTensorInfo tensor, long firstRow, long rowCount)
     {
         long cols = tensor.Dimensions[0];
         long rowBytes = DTypeInfo.ByteSize(cols, tensor.DType);
