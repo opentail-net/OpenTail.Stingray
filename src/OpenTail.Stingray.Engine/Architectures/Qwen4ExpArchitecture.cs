@@ -26,6 +26,15 @@ internal static class Qwen4ExpArchitecture
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
+        string? reduced = Environment.GetEnvironmentVariable("STINGRAY_Q4E_Q4_WEIGHTS");
+        if (reduced is not null && reduced is not ("" or "0"))
+        {
+            if (reduced is not ("gdn" or "output" or "all"))
+                throw new InvalidOperationException("STINGRAY_Q4E_Q4_WEIGHTS must be gdn, output, all, or 0.");
+            var owner = new Qwen4ExpReducedWeights();
+            ctx.TrackDisposable(owner);
+            tensors = owner.Apply(tensors, reduced is "gdn" or "all", reduced is "output" or "all");
+        }
         var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
         ctx.TrackDisposable(pass);
         AttachInFileMtpHead(pass, model, hp, tensors);

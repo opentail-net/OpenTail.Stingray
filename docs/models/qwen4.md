@@ -174,3 +174,7 @@ Status: covered by `ServerToolLoopTests` and a live OpenTail Orca lookup of a no
 ### Experimental media drafting
 
 Set `STINGRAY_Q4E_MTP_MEDIA=1` to enable MTP for Qwen4 image and video requests. The head replays placeholder tokens against trunk residuals recorded at logical positions. Media requests bypass prefix reuse and conversation snapshots in this mode. DSpark and audio remain unsupported. Short greedy image and video checks matched ordinary decoding; this mode has no established speed advantage.
+
+### Experimental weight reduction
+
+Set `STINGRAY_Q4E_Q4_WEIGHTS` to `gdn`, `output` or `all` to create Q4_0 copies of eligible Q8_0 weights at load time. Other types remain unchanged. This uses additional memory while the original mapping remains open. The default is unchanged. Check perplexity and speed before using the experiment for deployment.

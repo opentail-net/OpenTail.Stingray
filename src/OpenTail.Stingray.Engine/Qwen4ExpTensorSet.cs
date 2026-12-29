@@ -43,6 +43,8 @@ public readonly unsafe struct Qwen4ExpTensorRef
 /// </summary>
 public sealed unsafe class Qwen4ExpLayerTensors
 {
+    internal Qwen4ExpLayerTensors ShallowCopy() => (Qwen4ExpLayerTensors)MemberwiseClone();
+
     public int LayerIndex { get; init; }
     public bool IsRecurrent { get; init; }
     public bool IsPle { get; init; }
