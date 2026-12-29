@@ -161,7 +161,7 @@ public sealed class Lfm3ImageProcessorTests
 
     // Matches the synthetic RGB fixture used by the pinned llama.cpp mtmd probe in
     // TensorSharp InferenceWeb.Tests/Lfm3VisionSynthetic.cs, under that repository's BSD-3-Clause license.
-    private static Lfm3RgbImage ReferenceSyntheticImage(int width, int height, uint seed)
+    internal static Lfm3RgbImage ReferenceSyntheticImage(int width, int height, uint seed)
     {
         var rgb = new byte[checked(width * height * 3)];
         unchecked

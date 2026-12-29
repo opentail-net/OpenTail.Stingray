@@ -123,13 +123,19 @@ public static unsafe class VisionOps
     /// <summary>
     /// Rounds GEMM activations to the precision ggml's CPU dot products use for that weight type
     /// (<c>vec_dot_type</c>), so the batched path agrees with llama.cpp as closely as the per-token path does:
-    /// Q8_0 weights -> activations quantized per 32 (<c>quantize_row_q8_0_ref</c>: d = amax/127 stored as F16,
-    /// q = roundf(x/d)); F16 weights -> activations rounded to F16. Other types keep FP32 activations. Without
-    /// this, the FP32-activation GEMM moved dots.ocr's projector output by 0.08 on a 2.6 value and Kimi-VL's
-    /// sum by 3% (2026-09-27); the per-token SimdKernels path already quantizes Q8_0 activations the same way.
+    /// Q8_0 weights -> activations quantized per 32 with d = amax/127 stored as F16 and caller-selected midpoint
+    /// rounding. The default is the away-from-zero rule in <c>quantize_row_q8_0_ref</c>; x86 vector implementations
+    /// can select nearest-even. F16 weights -> activations rounded to F16. Other types keep FP32 activations. Without
+    /// activation rounding, the GEMM moved dots.ocr's projector output by 0.08 on a 2.6 value and Kimi-VL's sum by
+    /// 3% (2026-09-27).
     /// Returns <paramref name="input"/> itself when no rounding applies.
     /// </summary>
-    private static float[] RoundActivationsLikeGgml(float[] input, int nTokens, int inDim, DType wtype)
+    private static float[] RoundActivationsLikeGgml(
+        float[] input,
+        int nTokens,
+        int inDim,
+        DType wtype,
+        MidpointRounding q8ActivationRounding)
     {
         if (wtype == DType.Q8_0 && inDim % 32 == 0)
         {
@@ -143,7 +149,7 @@ public static unsafe class VisionOps
                 float id = d != 0f ? 1f / d : 0f;
                 float dh = (float)(Half)d;
                 for (int j = 0; j < 32; j++)
-                    r[o + j] = MathF.Round(input[o + j] * id, MidpointRounding.AwayFromZero) * dh;
+                    r[o + j] = MathF.Round(input[o + j] * id, q8ActivationRounding) * dh;
             });
             return r;
         }
@@ -170,13 +176,38 @@ public static unsafe class VisionOps
         int nTokens,
         int inDim,
         int outDim,
-        float[] output)
+        float[] output) =>
+        MatVecAny(input, weight, bias, nTokens, inDim, outDim, output, MidpointRounding.AwayFromZero);
+
+    /// <summary>As the overload above, selecting the Q8_0 activation midpoint rule for packed GEMM.</summary>
+    public static void MatVecAny(
+        float[] input,
+        VisionTensorRef weight,
+        float* bias,
+        int nTokens,
+        int inDim,
+        int outDim,
+        float[] output,
+        MidpointRounding q8ActivationRounding)
     {
-        if (weight.IsValid) MatVecAny(input, weight.Data, weight.Info.DType, bias, nTokens, inDim, outDim, output);
+        if (weight.IsValid) MatVecAny(input, weight.Data, weight.Info.DType, bias, nTokens, inDim, outDim, output, q8ActivationRounding);
     }
 
     /// <summary>As the overload above, for encoders that keep plain pointers to their weights.</summary>
-    public static void MatVecAny(float[] input, byte* data, DType dtype, float* bias, int nTokens, int inDim, int outDim, float[] output)
+    public static void MatVecAny(float[] input, byte* data, DType dtype, float* bias, int nTokens, int inDim, int outDim, float[] output) =>
+        MatVecAny(input, data, dtype, bias, nTokens, inDim, outDim, output, MidpointRounding.AwayFromZero);
+
+    /// <summary>As the overload above, selecting the Q8_0 activation midpoint rule for packed GEMM.</summary>
+    public static void MatVecAny(
+        float[] input,
+        byte* data,
+        DType dtype,
+        float* bias,
+        int nTokens,
+        int inDim,
+        int outDim,
+        float[] output,
+        MidpointRounding q8ActivationRounding)
     {
         // Many tokens: one cache-blocked GEMM that dequantizes each weight panel once (PackedSgemmF32),
         // instead of a full weight pass per token. Measured 2026-09-27 on Step3-VL (47 layers, F16,
@@ -184,7 +215,7 @@ public static unsafe class VisionOps
         if (s_gemm && nTokens >= MinTokensForGemm
             && (PackedSgemmF32.CanGemmStreaming(dtype, inDim) || (dtype == DType.Float32 && PackedSgemmF32.IsSupported)))
         {
-            float[] act = RoundActivationsLikeGgml(input, nTokens, inDim, dtype);
+            float[] act = RoundActivationsLikeGgml(input, nTokens, inDim, dtype, q8ActivationRounding);
             fixed (float* pIn = act)
             fixed (float* pOut = output)
             {
