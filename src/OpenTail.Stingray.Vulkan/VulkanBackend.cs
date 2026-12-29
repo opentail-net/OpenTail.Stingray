@@ -2351,20 +2351,24 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         DispatchOrRecord(_qwen4SelectedGqaPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)], (uint)((heads + 255) / 256), &p);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4SelectedGqaBatchParams { public uint heads, kvHeads, dim, tokens, gated; }
+
     /// <summary>Runs several QSA queries against shared K/V rows and packed selection indices.</summary>
     public void Qwen4SelectedGqaBatch(Tensor output, Tensor q, Tensor k, Tensor v, Tensor selection,
-        int heads, int kvHeads, int dim, int tokens)
+        int heads, int kvHeads, int dim, int tokens, Tensor? gate = null)
     {
         if (heads < 1 || kvHeads < 1 || heads % kvHeads != 0 || dim is < 1 or > 256 || tokens < 1
             || q.ElementCount < (long)tokens * heads * dim || output.ElementCount < (long)tokens * heads * dim
+            || (gate != null && gate.ElementCount < (long)tokens * heads * dim)
             || selection.ElementCount < 2L * tokens || k.ElementCount < (long)kvHeads * dim
             || v.ElementCount < (long)kvHeads * dim)
             throw new ArgumentException("Invalid batched selected GQA shape.");
-        _qwen4SelectedGqaBatchPipeline ??= new ComputePipeline(this, Shaders.Qwen4SelectedGqaBatch, 5,
-            pushConstantSize: sizeof(Qwen4SelectedGqaParams));
-        var p = new Qwen4SelectedGqaParams { heads = (uint)heads, kvHeads = (uint)kvHeads, dim = (uint)dim, count = (uint)tokens };
+        _qwen4SelectedGqaBatchPipeline ??= new ComputePipeline(this, Shaders.Qwen4SelectedGqaBatch, 6,
+            pushConstantSize: sizeof(Qwen4SelectedGqaBatchParams));
+        var p = new Qwen4SelectedGqaBatchParams { heads = (uint)heads, kvHeads = (uint)kvHeads, dim = (uint)dim, tokens = (uint)tokens, gated = gate is null ? 0u : 1u };
         DispatchOrRecord(_qwen4SelectedGqaBatchPipeline,
-            [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output), GetBuffer(selection)],
+            [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output), GetBuffer(selection), GetBuffer(gate ?? q)],
             (uint)(((long)heads * tokens + 255) / 256), &p);
     }
 

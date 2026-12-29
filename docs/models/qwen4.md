@@ -213,7 +213,7 @@ The experimental `STINGRAY_Q4E_VULKAN_GDN=1` runs the sigmoid-gated GDN recurren
 
 The experimental `STINGRAY_Q4E_VULKAN_QSA=1` runs attention over the selected keys on Vulkan. The host still builds the indexer selection, packs compact grouped-query K/V and applies the attention gate. The Vulkan kernel maps query heads to K/V heads directly. The temporary compact K/V is bounded; larger requests fall back to CPU attention. These opt-ins can change logits and need broader quality and performance validation.
 
-`STINGRAY_Q4E_VULKAN_INDEXER=1` scores QSA indexer queries on Vulkan and enables selected-key attention. Prefill batches queries against shared K/V uploads. Top-k selection and tie handling remain on the CPU. Bounded buffers fall back to CPU or single-query paths when needed.
+`STINGRAY_Q4E_VULKAN_INDEXER=1` scores QSA indexer queries on Vulkan and enables selected-key attention. Prefill batches queries against shared K/V uploads. The batched kernel also applies the sigmoid attention gate on device. Top-k selection and tie handling remain on the CPU. Bounded buffers fall back to CPU or single-query paths when needed.
 
 `STINGRAY_Q4E_VULKAN_QSA_CACHE=1` retains QSA K/V rows in a 512 MiB least-recently-used device cache. Appended rows upload incrementally. Shortened or replaced sequences invalidate their cached rows. The host remains authoritative for rollback. The combined Vulkan switch also enables this cache. The same switch retains pooled indexer keys in a separate 64 MiB device cache with incremental uploads.
 

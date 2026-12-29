@@ -1342,19 +1342,21 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             {
                 int count = Math.Min(16, row0 + n - tile);
                 if (_vulkanQsa.TryAttendBatch(qd.Q, qd.Mask, qd.Count, tile, count, keys, vals, heads, kvHeads, headDim,
-                    attnIn.AsSpan(tile * qDim, count * qDim))) continue;
+                    attnIn.AsSpan(tile * qDim, count * qDim), qd.Gate)) continue;
                 for (int t = tile; t < tile + count; t++)
                 {
-                    if (_vulkanQsa.TryAttend(qd.Q[t], keys, vals, qd.Mask[t], qd.Count[t], heads, kvHeads, headDim,
-                        attnIn.AsSpan(t * qDim, qDim))) continue;
-                    for (int kv = 0; kv < kvHeads; kv++)
-                        QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim,
-                            headDim, qd.Count[t], qd.Mask[t], invSqrtD, new float[headsPerKv * maxTokens],
-                            attnIn, t * qDim + kv * headsPerKv * headDim);
+                    if (!_vulkanQsa.TryAttend(qd.Q[t], keys, vals, qd.Mask[t], qd.Count[t], heads, kvHeads, headDim,
+                        attnIn.AsSpan(t * qDim, qDim)))
+                        for (int kv = 0; kv < kvHeads; kv++)
+                            QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim,
+                                headDim, qd.Count[t], qd.Mask[t], invSqrtD, new float[headsPerKv * maxTokens],
+                                attnIn, t * qDim + kv * headsPerKv * headDim);
+                    Qwen4ExpQsa.ApplyAttentionGate(attnIn.AsSpan(t * qDim, qDim), qd.Gate[t]);
                 }
             }
         }
         else
+        {
             Parallel.For(row0 * kvHeads, (row0 + n) * kvHeads, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
             {
                 int t = j / kvHeads, kv = j - t * kvHeads;
@@ -1362,6 +1364,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     invSqrtD, scores, attnIn, t * qDim + kv * headsPerKv * headDim);
                 return scores;
             }, _ => { });
+            for (int t = row0; t < row0 + n; t++)
+                Qwen4ExpQsa.ApplyAttentionGate(attnIn.AsSpan(t * qDim, qDim), qd.Gate[t]);
+        }
         for (int t = row0; t < row0 + n; t++)
         {
             // Only the masks rented above (tokens with an indexer query) go back to the pool.
@@ -1370,7 +1375,6 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 qd.Mask[t] = null;
                 System.Buffers.ArrayPool<bool>.Shared.Return(rented);
             }
-            Qwen4ExpQsa.ApplyAttentionGate(attnIn.AsSpan(t * qDim, qDim), qd.Gate[t]);
         }
     }
 

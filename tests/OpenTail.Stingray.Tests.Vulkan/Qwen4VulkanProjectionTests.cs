@@ -549,6 +549,13 @@ public sealed class Qwen4VulkanProjectionTests
         Assert.True(qsa.TryAttendBatch(queries, masks, counts, 1, tokens, keys, vals, heads, kvHeads, dim, actual));
         Assert.Equal(1, qsa.BatchCalls);
         for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00001f);
+        float[][] gates = Enumerable.Range(0, tokens + 1).Select(_ => Data(heads * dim)).ToArray();
+        gates[1][0] = -100; gates[1][1] = 100;
+        for (int t = 0; t < tokens; t++)
+            Qwen4ExpQsa.ApplyAttentionGate(expected.AsSpan(t * heads * dim, heads * dim), gates[t + 1]);
+        Assert.True(qsa.TryAttendBatch(queries, masks, counts, 1, tokens, keys, vals, heads, kvHeads, dim, actual, gates));
+        for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00001f);
+        Assert.False(qsa.TryAttendBatch(queries, masks, counts, 1, tokens, keys, vals, heads, kvHeads, dim, actual, gates[..2]));
     }
 
     [Fact]

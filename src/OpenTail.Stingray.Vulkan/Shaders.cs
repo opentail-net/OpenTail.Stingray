@@ -16337,7 +16337,8 @@ internal static class Shaders
         layout(binding = 2) readonly buffer V { float v[]; };
         layout(binding = 3) writeonly buffer O { float o[]; };
         layout(binding = 4) readonly buffer Selection { uint selection[]; };
-        layout(push_constant) uniform Params { uint heads; uint kvHeads; uint dim; uint tokens; };
+        layout(binding = 5) readonly buffer Gate { float gate[]; };
+        layout(push_constant) uniform Params { uint heads; uint kvHeads; uint dim; uint tokens; uint gated; };
         void main() {
             uint id = gl_GlobalInvocationID.x, t = id / heads, h = id % heads;
             if (t >= tokens) return;
@@ -16355,7 +16356,7 @@ internal static class Shaders
                 for (uint d = 0; d < dim; d++) acc[d] = acc[d] * correction + p * v[kb+d];
                 m = next;
             }
-            for (uint d = 0; d < dim; d++) o[qb+d] = acc[d] / sum;
+            for (uint d = 0; d < dim; d++) o[qb+d] = (acc[d] / sum) * (gated != 0 ? 1.0 / (1.0 + exp(-gate[qb+d])) : 1.0);
         }
         """;
 

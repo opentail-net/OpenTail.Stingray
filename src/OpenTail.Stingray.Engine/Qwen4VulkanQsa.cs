@@ -8,10 +8,10 @@ namespace OpenTail.Stingray.Engine;
 internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = false, bool cacheKv = false) : IDisposable
 {
     private Tensor? _q, _k, _v, _out;
-    private Tensor? _batchQ, _batchK, _batchV, _batchOut, _selectionDevice;
+    private Tensor? _batchQ, _batchK, _batchV, _batchOut, _selectionDevice, _batchGate;
     private Tensor? _indexQ, _indexK, _indexScores;
     private float[] _keys = [], _values = [];
-    private float[] _queries = [], _outputs = [];
+    private float[] _queries = [], _outputs = [], _gates = [];
     private int[] _selection = [];
     private const long KvCacheBudget = 512L * 1024 * 1024;
     private sealed class KvEntry(Tensor key, Tensor value, int capacity, int width, long bytes)
@@ -211,13 +211,14 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
 
     /// <summary>Runs a bounded tile of prefill queries against one shared cache upload.</summary>
     public bool TryAttendBatch(float[][] queries, bool[]?[] masks, int[] counts, int first, int tokens,
-        List<float[]> keys, List<float[]> values, int heads, int kvHeads, int dim, Span<float> output)
+        List<float[]> keys, List<float[]> values, int heads, int kvHeads, int dim, Span<float> output, float[][]? gates = null)
     {
         if (tokens is < 1 or > 16 || dim is < 1 or > 256 || heads < 1 || kvHeads < 1 || heads % kvHeads != 0
             || first < 0 || first + tokens > queries.Length || first + tokens > masks.Length || first + tokens > counts.Length)
             return false;
         int width = checked(heads * dim), kvWidth = checked(kvHeads * dim);
         if (output.Length < (long)tokens * width) return false;
+        if (gates != null && (first + tokens > gates.Length || Enumerable.Range(first, tokens).Any(t => gates[t] is null || gates[t].Length < width))) return false;
         int maxCount = 0;
         long selectedCount = 0;
         for (int t = first; t < first + tokens; t++)
@@ -272,7 +273,16 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
             var st = Ensure(ref _selectionDevice, selectionSize);
             gpu.UploadInto(qt, _queries.AsSpan(0, qSize));
             gpu.UploadInto(st, MemoryMarshal.Cast<int, float>(_selection.AsSpan(0, selectionSize)));
-            gpu.Qwen4SelectedGqaBatch(ot, qt, kt, vt, st, heads, kvHeads, dim, tokens);
+            Tensor? gate = null;
+            if (gates != null)
+            {
+                if (_gates.Length < qSize) _gates = new float[qSize];
+                for (int t = 0; t < tokens; t++)
+                    gates[first + t].AsSpan(0, width).CopyTo(_gates.AsSpan(t * width, width));
+                gate = Ensure(ref _batchGate, qSize);
+                gpu.UploadInto(gate, _gates.AsSpan(0, qSize));
+            }
+            gpu.Qwen4SelectedGqaBatch(ot, qt, kt, vt, st, heads, kvHeads, dim, tokens, gate);
             gpu.Download(ot, _outputs.AsSpan(0, qSize));
             _outputs.AsSpan(0, qSize).CopyTo(output);
             BatchCalls++;
@@ -330,17 +340,17 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
         {
             if (_disposed) return;
             _disposed = true;
-            foreach (var t in new[] { _q, _k, _v, _out, _batchQ, _batchK, _batchV, _batchOut, _selectionDevice,
+            foreach (var t in new[] { _q, _k, _v, _out, _batchQ, _batchK, _batchV, _batchOut, _selectionDevice, _batchGate,
                 _indexQ, _indexK, _indexScores }) if (t != null) gpu.Free(t);
             foreach (var entry in _kvLru) { gpu.Free(entry.Entry.Key); gpu.Free(entry.Entry.Value); }
             _kvLru.Clear(); _kvEntries.Clear(); _kvBytes = 0;
             foreach (var entry in _indexLru) gpu.Free(entry.Entry.Tensor);
             _indexLru.Clear(); _indexEntries.Clear(); _indexBytes = 0;
             _q = _k = _v = _out = null;
-            _batchQ = _batchK = _batchV = _batchOut = _selectionDevice = null;
+            _batchQ = _batchK = _batchV = _batchOut = _selectionDevice = _batchGate = null;
             _indexQ = _indexK = _indexScores = null;
             _keys = _values = [];
-            _queries = _outputs = [];
+            _queries = _outputs = _gates = [];
             _selection = [];
         }
     }
