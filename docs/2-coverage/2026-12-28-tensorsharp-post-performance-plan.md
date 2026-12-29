@@ -22,6 +22,13 @@ Finish or explicitly record the blockers for the current performance pass. Work 
 | 6 | MiniMax H3 video/audio | [H3 plan](2026-10-03-minimax-h3-port-plan.md) describes the integrated pipeline foundation. Image support has separate evidence. | Check licensing and component fit first. Validate conditioning, video and stereo audio separately, then check a short synchronized clip. Keep the existing image route independent. |
 | 7 | LTX 2.5 Distilled | Integrated audio/video is a possible product extension. Existing coverage tracker defers it for memory fit. | Establish an exact checkpoint, reference, component sizes and a feasible peak-memory estimate before implementation. Defer while no credible fit exists. |
 
+### LFM3-Omni image/audio evidence in progress — 2026-12-29
+
+- The local Q8_0 projector `mmproj-LFM3-Omni-2B-Q8_0.gguf` is 506,842,528 bytes with SHA-256 `8a25f9d1931244429de404fccacfb7fb933970a36aa5688d2f5069f29c6b27b1`, from `LiquidAI/LFM3-Omni-2B-GGUF` revision `d508b88f08a5b4286f2d2805a6a8d69a0ff44c72`.
+- `Lfm3ImageProcessorTests` validates the projector's 57 metadata entries and exact 458-tensor name inventory, with representative tensor shapes and dtypes. The header-only inventory check passed against that local file.
+- The deterministic 100x80 synthetic RGB input produces the exact 288x256x3 float32 CHW SHA-256 `8dcc591b8f27c77bcdc608b9c3f4de76f80ae34e3539639c488d1ea7d159edbf`, matching pinned llama.cpp mtmd checkout `ce54623002ad98e7dca6620e43af2a5ca1086a73`. The 1920x1080 geometry case rounds to 1920x1088, which remains under the projector's 2,097,152-pixel cap.
+- Focused processor tests passed 8/8 on the Ryzen 7 5700G. This verifies preprocessing and checkpoint inventory only. The vision encoder and end-to-end image route remain unverified and must stay unexposed until their reference comparisons pass.
+
 ## Already covered or requiring a narrower follow-up
 
 - Snowflake Arctic Embed L v2 already has real-weight encoder validation in [embedding validation](../validation/embeddings.md). Check other variants individually.
