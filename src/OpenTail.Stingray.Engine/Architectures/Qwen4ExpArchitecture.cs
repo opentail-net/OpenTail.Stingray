@@ -38,7 +38,8 @@ internal static class Qwen4ExpArchitecture
         var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
         bool gpuOutput = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_OUTPUT") == "1";
         bool gpuExperts = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERTS") == "1";
-        if (gpuOutput || gpuExperts)
+        bool gpuMixers = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXERS") == "1";
+        if (gpuOutput || gpuExperts || gpuMixers)
         {
             var gpu = ctx.VulkanBackend ?? new OpenTail.Stingray.Vulkan.VulkanBackend();
             if (ctx.VulkanBackend is null) ctx.TrackDisposable(gpu);
@@ -55,6 +56,14 @@ internal static class Qwen4ExpArchitecture
                 var experts = new Qwen4VulkanExperts(gpu, capacity);
                 ctx.TrackDisposable(experts);
                 pass.AttachVulkanExperts(experts);
+            }
+            if (gpuMixers)
+            {
+                long mib = long.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXER_MIB"), out long n)
+                    ? Math.Clamp(n, 1, 8192) : 512;
+                var mixers = new Qwen4VulkanMixers(gpu, mib * 1024 * 1024);
+                ctx.TrackDisposable(mixers);
+                pass.AttachVulkanMixers(mixers);
             }
         }
         ctx.TrackDisposable(pass);

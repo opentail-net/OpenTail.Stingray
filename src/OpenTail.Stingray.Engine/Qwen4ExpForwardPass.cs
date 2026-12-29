@@ -1690,7 +1690,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private Qwen4VulkanProjection? _vulkanProjection;
     private Qwen4VulkanExperts? _vulkanExperts;
+    private Qwen4VulkanMixers? _vulkanMixers;
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
+    internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
 
     internal void AttachVulkanProjection(Qwen4VulkanProjection projection) => _vulkanProjection = projection;
 
@@ -1922,7 +1924,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             buf.AsSpan(_preT * output.Length, output.Length).CopyTo(output);
             return;
         }
-        MatVec(w, input, output);
+        if (_vulkanMixers?.TryProject(w, input, output) != true) MatVec(w, input, output);
     }
 
     /// <summary>Output projection of a mixer: deferred to one multi-token matvec inside a layer-major chunk.</summary>
@@ -1937,7 +1939,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             output.Clear();
             return;
         }
-        MatVec(w, input, output);
+        if (_vulkanMixers?.TryProject(w, input, output) != true) MatVec(w, input, output);
     }
 
     /// <summary>

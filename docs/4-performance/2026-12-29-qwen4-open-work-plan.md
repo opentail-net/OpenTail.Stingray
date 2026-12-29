@@ -86,7 +86,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 - [ ] **R6 Long context at 64k to 128k.** One run at 112,622 tokens: about 67.5 minutes of prefill (27.8 tokens a second on average; 36 at 64k), 5.03 GB of state, reload in 37.0 s, planted fact answered ([features plan, 7.4](../done/2026-12-12-qwen4-features-plan.md)). Open: (a) prefill speed at long context; (b) repeat the save and reload on default settings, since the first autoload was refused until the 2026-12-18 change; (c) more than one needle before 128k is called reliable. 256k stays declined (owner, 2026-12-17). 1M is not practical on this 64 GB PC. Effort: very large (prefill speed work; each 128k save and reload takes over an hour).
 >   The recorded 112,622-token run took 67.5 minutes of prefill. The owner stopped the earlier long comparison, so no new 64k–128k run was started. Default autoload and multiple-needle reliability remain unverified.
 - [ ] **R13 Vulkan for Qwen4.** Implement and validate Vulkan execution on the available iGPU. Full backend coverage and performance validation remain open. Effort: very large.
->   2026-12-29: Opt-in Vulkan output and routed-expert projections run on the AMD iGPU. Checkpoint relative RMS error was 0.00355 for output and 0.01106 for routed experts; live short generation succeeded. The trunk and prefill remain on CPU.
+>   2026-12-29: Opt-in Vulkan output and routed-expert projections run on the AMD iGPU. Checkpoint relative RMS error was 0.00355 for output and 0.01106 for routed experts; live short generation succeeded. Opt-in attention/GDN decode projections also run on the iGPU, with one-token logit cosine 0.999786 against CPU. Layer-major prefill and other trunk operations remain on CPU.
 
 ## Not scheduled
 

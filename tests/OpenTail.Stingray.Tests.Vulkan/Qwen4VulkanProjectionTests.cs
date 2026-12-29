@@ -8,6 +8,96 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanProjectionTests
 {
     [Fact]
+    public void CheckpointMixerDecodeAgreesWithCpu()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_MIXERS") == "1",
+            "Set STINGRAY_Q4E_TEST_VULKAN_MIXERS=1 for the one-token checkpoint comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        hybrid.AttachVulkanMixers(mixers);
+        int token = GgufTokenizer.FromGgufModel(model).Encode("Hello")[0];
+        float[] expected = cpu.Forward(token, 0).ToArray(), actual = hybrid.Forward(token, 0).ToArray();
+        double dot = 0, xx = 0, yy = 0;
+        for (int i = 0; i < expected.Length; i++)
+        { dot += (double)expected[i] * actual[i]; xx += (double)expected[i] * expected[i]; yy += (double)actual[i] * actual[i]; }
+        double cosine = dot / Math.Sqrt(xx * yy);
+        Console.WriteLine($"Qwen4 Vulkan mixer decode logit cosine {cosine:F6}");
+        Assert.True(double.IsFinite(cosine) && cosine > 0.98);
+    }
+
+    [Fact]
+    public unsafe void MixerCacheProjectsAndEvictsWithinBudget()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int cols = 32, rows = 8;
+        float[] a = new float[cols * rows], b = new float[cols * rows], input = new float[cols], result = new float[rows];
+        for (int i = 0; i < a.Length; i++) { a[i] = (i % 7 - 3) * 0.1f; b[i] = -a[i]; }
+        for (int i = 0; i < cols; i++) input[i] = (i % 5 - 2) * 0.2f;
+        fixed (float* pa = a, pb = b)
+        {
+            var info = new GgufTensorInfo("mixer", 2, [cols, rows], DType.Float32, 0);
+            var wa = new Qwen4ExpTensorRef("a", info, (byte*)pa);
+            var wb = new Qwen4ExpTensorRef("b", info, (byte*)pb);
+            using var cache = new Qwen4VulkanMixers(gpu, a.Length * sizeof(float));
+            foreach (var (w, sign) in new[] { (wa, 1f), (wb, -1f), (wa, 1f) })
+            {
+                Assert.True(cache.TryProject(w, input, result));
+                for (int r = 0; r < rows; r++)
+                {
+                    float expected = 0;
+                    for (int c = 0; c < cols; c++) expected += sign * a[r * cols + c] * input[c];
+                    Assert.InRange(Math.Abs(result[r] - expected), 0, 0.0001f);
+                }
+            }
+            using var tooSmall = new Qwen4VulkanMixers(gpu, 1);
+            Assert.False(tooSmall.TryProject(wa, input, result));
+        }
+    }
+
+    [Fact]
+    public unsafe void CheckpointMixerMatchesCpuWithinQuantizationTolerance()
+    {
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var layer = Qwen4ExpTensorSet.Load(model, hp, layers).Layers[0];
+        var weight = layer.AttnQkv!.Value;
+        Assert.SkipUnless(Qwen4VulkanExperts.Supports(weight.DType), "Unsupported checkpoint mixer dtype.");
+        int cols = (int)weight.Info.Dimensions[0], rows = (int)weight.Info.Dimensions[1];
+        float[] input = new float[cols], expected = new float[rows], actual = new float[rows];
+        for (int i = 0; i < cols; i++) input[i] = (i % 17 - 8) * 0.02f;
+        fixed (float* x = input, y = expected)
+            Qwen4ExpForwardPass.MatVecLlamaNumerics(y, weight.DataPtr, x, rows, cols, weight.DType);
+        using var cache = new Qwen4VulkanMixers(gpu, weight.Info.ByteSize);
+        Assert.True(cache.TryProject(weight, input, actual));
+        double error = 0, norm = 0;
+        for (int i = 0; i < rows; i++) { error += Math.Pow(actual[i] - expected[i], 2); norm += Math.Pow(expected[i], 2); }
+        double relative = Math.Sqrt(error / norm);
+        Console.WriteLine($"Qwen4 mixer {weight.DType}, relative RMS error {relative:F5}");
+        Assert.InRange(relative, 0, 0.05);
+    }
+
+    [Fact]
     public unsafe void FloatProjectionMatchesCpu()
     {
         VulkanBackend? device;
