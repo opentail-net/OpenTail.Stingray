@@ -45,7 +45,7 @@ public sealed class Qwen4SafeTensorsConfigTests(ITestOutputHelper output)
             next = Compare(a.Forward(next, tokens.Length + step), b.Forward(next, tokens.Length + step), $"decode {step}");
     }
 
-    private static bool HasAllShards(string directory)
+    internal static bool HasAllShards(string directory)
     {
         string index = Path.Combine(directory, "model.safetensors.index.json");
         if (!File.Exists(index)) return false;
