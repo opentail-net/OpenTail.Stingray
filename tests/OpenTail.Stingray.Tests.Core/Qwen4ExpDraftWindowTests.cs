@@ -85,6 +85,64 @@ public sealed class Qwen4ExpDraftWindowTests
         Assert.Equal(reference.Draft, restored.Draft);
     }
 
+    [Fact]
+    public void MediaDraftAcceptance_MatchesPlainGreedy()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MEDIA_MTP_METRICS") == "1",
+            "Opt in to the checkpoint media draft acceptance check.");
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] soft = Enumerable.Range(0, 4 * hp.EmbedDim)
+            .Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        const int count = 16;
+
+        foreach (bool picture in new[] { true, false })
+        {
+            int[] replay = picture ? [10, 1, 1, 1, 1, 11] : [10, 0, 0, 11];
+            float[] Prefill()
+            {
+                pass.ResetCache();
+                pass.Forward(10, 0);
+                if (picture)
+                {
+                    pass.ForwardImageChunk(soft, [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 2, 2], [1, 2, 1, 2],
+                        pass.DefaultSequence, recordMtp: true);
+                    pass.DefaultSequence.RopeDelta = -2;
+                }
+                else
+                    for (int i = 0; i < 2; i++) pass.ForwardEmbedding(soft.AsSpan(i * hp.EmbedDim, hp.EmbedDim), i + 1);
+                return pass.Forward(11, replay.Length - 1).ToArray();
+            }
+
+            float[] logits = Prefill();
+            int[] expected = new int[count];
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < count; i++)
+            {
+                expected[i] = Sampler.Greedy(logits);
+                if (i + 1 < count) logits = pass.Forward(expected[i], replay.Length + i).ToArray();
+            }
+            double plainMs = timer.Elapsed.TotalMilliseconds;
+
+            logits = Prefill();
+            timer.Restart();
+            pass.PrefillMtp(replay);
+            double replayMs = timer.Elapsed.TotalMilliseconds;
+            var decoder = new MtpDecoder(pass);
+            decoder.Initialize(replay.Length, logits);
+            List<int> actual = [];
+            timer.Restart();
+            decoder.Decode(count, [], actual.Add, pMin: 1f, draftN: 1);
+            double draftMs = timer.Elapsed.TotalMilliseconds;
+            Assert.Equal(expected, actual.ToArray());
+            Console.WriteLine($"Media={(picture ? "picture" : "audio")} tokens={count} " +
+                $"drafts={decoder.TotalDraftsAccepted}/{decoder.TotalDraftsEmitted} " +
+                $"plainMs={plainMs:F1} replayMs={replayMs:F1} draftMs={draftMs:F1}");
+        }
+    }
+
     // Use the 35B checkpoint with the in-file head, so this exercises both the
     // recurrent state and hidden history used by production copy verification.
     [Fact]
