@@ -80,3 +80,9 @@ documents; later ones are cut the same way. With a reranker, smaller pieces are 
 - Collections are for modest amounts of text: every search reads the whole collection. For more, keep the vectors in your own store.
 - Use the same model for the documents and the query. Vectors from different models are not
   comparable.
+
+### Uploading documents with citations
+
+The collection documents endpoint also accepts `{"name":"report.pdf","data_base64":"..."}` in place of a text document. PDF pages, explicit DOCX page breaks, and XLSX sheets are indexed as separately named documents. Search and chat citations include the page or sheet name. Word pagination without explicit page breaks is not calculated. Spreadsheet formulas use their stored values.
+
+Each upload is limited to 16 MiB and Office archives to 64 MiB expanded. Scanned PDFs need OCR before upload.

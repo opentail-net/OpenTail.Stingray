@@ -4,7 +4,7 @@ using OpenTail.Stingray.Server.Collections;
 namespace OpenTail.Stingray.Server.Endpoints;
 
 /// <summary>One document in <c>POST /v1/collections/{name}/documents</c>.</summary>
-public sealed record CollectionDocumentInput(string? Name, string? Text);
+public sealed record CollectionDocumentInput(string? Name, string? Text, [property: System.Text.Json.Serialization.JsonPropertyName("data_base64")] string? DataBase64 = null);
 
 /// <summary>
 /// Body of <c>POST /v1/collections/{name}/documents</c>. <c>ChunkChars</c> is the size of the pieces the documents are cut into, an eighth of it shared by neighbours.
@@ -200,6 +200,16 @@ public static class CollectionEndpoints
             (null, { } header) => (header.ChunkChars, header.OverlapChars),
             var (chosen, _) => (chosen ?? usual, CollectionChunker.OverlapFor(chosen ?? usual)),
         };
+
+        try
+        {
+            docs = docs.SelectMany(d => CollectionDocumentReader.Expand(d)).Select(d => d!).ToArray();
+        }
+        catch (Exception ex) when (ex is InvalidDataException or FormatException or NotSupportedException)
+        {
+            await WriteErrorAsync(ctx, 400, InvalidRequest, ex.Message);
+            return;
+        }
 
         // Chunk and check every document before any embedding runs.
         var names = new HashSet<string>(StringComparer.Ordinal);
