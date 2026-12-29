@@ -87,6 +87,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 >   The recorded 112,622-token run took 67.5 minutes of prefill. The owner stopped the earlier long comparison, so no new 64k–128k run was started. Default autoload and multiple-needle reliability remain unverified.
 - [ ] **R13 Vulkan for Qwen4.** Implement and validate Vulkan execution on the available iGPU. Full backend coverage and performance validation remain open. Effort: very large.
 >   2026-12-29: Opt-in Vulkan output and routed-expert projections run on the AMD iGPU. Checkpoint relative RMS error was 0.00355 for output and 0.01106 for routed experts; live short generation succeeded. Opt-in attention/GDN decode projections also run on the iGPU, with one-token logit cosine 0.999786 against CPU. Layer-major prefill and other trunk operations remain on CPU.
+>   Shared-expert gate, up and down projections now have an independent Vulkan opt-in. The one-token iGPU checkpoint comparison produced logit cosine 0.999796 against CPU. Prefill and other trunk operations remain on CPU.
 
 ## Not scheduled
 

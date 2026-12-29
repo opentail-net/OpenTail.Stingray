@@ -8,10 +8,15 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanProjectionTests
 {
     [Fact]
-    public void CheckpointMixerDecodeAgreesWithCpu()
+    public void CheckpointMixerDecodeAgreesWithCpu() => CompareCheckpoint(shared: false);
+
+    [Fact]
+    public void CheckpointSharedExpertDecodeAgreesWithCpu() => CompareCheckpoint(shared: true);
+
+    private static void CompareCheckpoint(bool shared)
     {
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_MIXERS") == "1",
-            "Set STINGRAY_Q4E_TEST_VULKAN_MIXERS=1 for the one-token checkpoint comparison.");
+        string setting = shared ? "STINGRAY_Q4E_TEST_VULKAN_SHARED" : "STINGRAY_Q4E_TEST_VULKAN_MIXERS";
+        Assert.SkipUnless(Environment.GetEnvironmentVariable(setting) == "1", $"Set {setting}=1 for the one-token checkpoint comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
         VulkanBackend? device;
@@ -25,14 +30,15 @@ public sealed class Qwen4VulkanProjectionTests
         using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
         using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
-        hybrid.AttachVulkanMixers(mixers);
+        if (shared) hybrid.AttachVulkanShared(mixers);
+        else hybrid.AttachVulkanMixers(mixers);
         int token = GgufTokenizer.FromGgufModel(model).Encode("Hello")[0];
         float[] expected = cpu.Forward(token, 0).ToArray(), actual = hybrid.Forward(token, 0).ToArray();
         double dot = 0, xx = 0, yy = 0;
         for (int i = 0; i < expected.Length; i++)
         { dot += (double)expected[i] * actual[i]; xx += (double)expected[i] * expected[i]; yy += (double)actual[i] * actual[i]; }
         double cosine = dot / Math.Sqrt(xx * yy);
-        Console.WriteLine($"Qwen4 Vulkan mixer decode logit cosine {cosine:F6}");
+        Console.WriteLine($"Qwen4 Vulkan {(shared ? "shared expert" : "mixer")} decode logit cosine {cosine:F6}");
         Assert.True(double.IsFinite(cosine) && cosine > 0.98);
     }
 

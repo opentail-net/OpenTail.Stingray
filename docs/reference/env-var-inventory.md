@@ -1,6 +1,8 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
+**Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **424** names** (Qwen4 controls, media tools and ffprobe).
+
 **Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_TTS_PHONON` and `STINGRAY_TTS_PHONON_AUX` (stable), which the server already read for the Phonon voice. Before that 406: removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
 
 **Reconciled again 2026-12-24 — `KnownEnvironmentVariables.All` now contained **391** names** (added `STINGRAY_FLUX3_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of FLUX.3 Klein; added `STINGRAY_MAGEFLOW_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Mage-Flow.)
@@ -238,6 +240,22 @@ dynamically composed names.
 | `STINGRAY_Q4E_MTP` | expert | `=0` skips attaching Qwen4Exp's in-file MTP head at load (it is otherwise attached when the GGUF has one). |
 | `STINGRAY_Q4E_PREFILL_TOKEN` | diagnostic | `=1` runs Qwen4Exp prefill token by token instead of layer-major, as the reference path for A/B runs. |
 | `STINGRAY_Q4E_PROFILE` | diagnostic | `=1` prints per-stage timings of the Qwen4Exp forward pass (prefill and decode) to stderr. |
+| `STINGRAY_AUDIOGEN_DIR` | stable | AudioGen medium checkpoint directory for the chat sound tool. |
+| `STINGRAY_MUSICGEN_DIR` | stable | MusicGen small checkpoint directory for the chat music tool. |
+| `STINGRAY_VIDEO_MODEL` | stable | LTX-Video checkpoint for the chat video tool. |
+| `STINGRAY_VIDEO_TEXT_ENCODER_DIR` | stable | Matching LTX-Video T5 encoder directory. |
+| `STINGRAY_VIDEO_TOKENIZER` | stable | Matching LTX-Video T5 tokenizer JSON. |
+| `STINGRAY_VIDEO_VAE` | stable | Optional separate LTX-Video VAE checkpoint. |
+| `STINGRAY_Q4E_SAFETENSORS` | experimental | Set to 1 to enable the Qwen4 SafeTensors CPU text loader. |
+| `STINGRAY_Q4E_VULKAN_MIXERS` | experimental | Set to 1 to offload single-token Qwen4 attention and GDN projections to Vulkan. |
+| `STINGRAY_Q4E_VULKAN_MIXER_MIB` | experimental | Qwen4 Vulkan projection cache budget in MiB, default 512. |
+| `STINGRAY_Q4E_VULKAN_SHARED` | experimental | Set to 1 to offload single-token Qwen4 shared expert projections to Vulkan. |
+| `STINGRAY_Q4E_VULKAN_EXPERTS` | experimental | Set to 1 to offload Qwen4 routed expert projections to Vulkan. |
+| `STINGRAY_Q4E_VULKAN_EXPERT_CACHE` | experimental | Maximum cached Qwen4 Vulkan expert projections, default 128. |
+| `STINGRAY_Q4E_VULKAN_OUTPUT` | experimental | Set to 1 to offload the Qwen4 output projection to Vulkan. |
+| `STINGRAY_Q4E_Q4_WEIGHTS` | experimental | Select Q4_0 copies of Qwen4 GDN, output, or all supported weights with gdn, output, or all. |
+| `STINGRAY_Q4E_MTP_MEDIA` | experimental | Set to 1 to enable Qwen4 MTP replay for image and video inputs. |
+| `STINGRAY_FFPROBE` | expert | Path to the ffprobe executable for video metadata. |
 | `STINGRAY_AUDIO_DIAGNOSTIC_DUMP` | expert | Enables `Generate()` timing-breakdown diagnostic logging in `ChatterboxPipeline`/`ChatterboxDecoder` (`=1`). |
 | `STINGRAY_CFG_TRACE` | diagnostic | `=1` prints classifier-free-guidance trace output to stderr from the CosyVoice 3 flow encoder, DiT model and pipeline (the pipeline reports the frame with the largest deviation). |
 | `STINGRAY_COSYVOICE3_TANH_GELU` | experimental | `=1` uses the tanh GELU approximation instead of the exact erf GELU in the CosyVoice 3 DiT feed-forward. Added for A/B listening because two reference implementations disagree; off by default and not to become a default without a listening decision. |

@@ -3,7 +3,7 @@ using OpenTail.Stingray.Vulkan;
 
 namespace OpenTail.Stingray.Engine;
 
-/// <summary>Bounded device cache for Qwen4 attention and GDN projection matrices.</summary>
+/// <summary>Bounded device cache for Qwen4 single-token projection matrices.</summary>
 internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes) : IDisposable
 {
     private readonly Dictionary<(nint Ptr, int Rows, int Cols, DType Type),

@@ -1465,8 +1465,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Span<float> shGate = _moeGateScratch.AsSpan(0, shExpDim);
             Span<float> shUp = _moeUpScratch.AsSpan(0, shExpDim);
 
-            MatVec(layer.FfnGateShexp.Value, input, shGate);
-            MatVec(layer.FfnUpShexp.Value, input, shUp);
+            SharedProj(layer.FfnGateShexp.Value, input, shGate);
+            SharedProj(layer.FfnUpShexp.Value, input, shUp);
 
             // SiLU(gate) * up
             for (int i = 0; i < shExpDim; i++)
@@ -1477,7 +1477,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             }
 
             Span<float> shOut = _shOutScratch;
-            MatVec(layer.FfnDownShexp.Value, shGate, shOut);
+            SharedProj(layer.FfnDownShexp.Value, shGate, shOut);
 
             // Shared expert scale: sigmoid(ffn_gate_inp_shexp . input)
             if (layer.FfnGateInpShexp != null)
@@ -1691,8 +1691,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private Qwen4VulkanProjection? _vulkanProjection;
     private Qwen4VulkanExperts? _vulkanExperts;
     private Qwen4VulkanMixers? _vulkanMixers;
+    private Qwen4VulkanMixers? _vulkanShared;
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
     internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
+    internal void AttachVulkanShared(Qwen4VulkanMixers projections) => _vulkanShared = projections;
+
+    private void SharedProj(Qwen4ExpTensorRef weight, ReadOnlySpan<float> input, Span<float> output)
+    {
+        if (_vulkanShared?.TryProject(weight, input, output) != true) MatVec(weight, input, output);
+    }
 
     internal void AttachVulkanProjection(Qwen4VulkanProjection projection) => _vulkanProjection = projection;
 

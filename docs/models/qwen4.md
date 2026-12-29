@@ -192,3 +192,5 @@ Set `STINGRAY_Q4E_SAFETENSORS=1` to load the official Qwen4 MoE checkpoint direc
 Set `STINGRAY_Q4E_VULKAN_OUTPUT=1` for the output projection or `STINGRAY_Q4E_VULKAN_EXPERTS=1` for routed expert projections. The rest of the model, including prefill, runs on CPU. The expert cache defaults to 128 projections and can be bounded with `STINGRAY_Q4E_VULKAN_EXPERT_CACHE`. These paths passed short iGPU correctness checks; full backend coverage and speed remain unverified.
 
 Set `STINGRAY_Q4E_VULKAN_MIXERS=1` to offload eligible single-token attention and GDN projections. The device cache is bounded by `STINGRAY_Q4E_VULKAN_MIXER_MIB` (512 MiB by default). Layer-major prefill remains on the CPU. A one-token checkpoint comparison on the local iGPU produced a logit cosine of 0.999786 against CPU; end-to-end speed remains unmeasured.
+
+Set `STINGRAY_Q4E_VULKAN_SHARED=1` to offload the shared expert's gate, up and down projections during single-token execution. When enabled alongside mixers, both use the same bounded device cache. Layer-major prefill remains on the CPU.

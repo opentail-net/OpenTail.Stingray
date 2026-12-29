@@ -15,6 +15,17 @@ public static class EnvironmentVariableClasses
 {
     private static readonly FrozenDictionary<string, string> Map = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["STINGRAY_AUDIOGEN_DIR"] = "stable",
+        ["STINGRAY_MUSICGEN_DIR"] = "stable",
+        ["STINGRAY_VIDEO_MODEL"] = "stable",
+        ["STINGRAY_VIDEO_TEXT_ENCODER_DIR"] = "stable",
+        ["STINGRAY_VIDEO_TOKENIZER"] = "stable",
+        ["STINGRAY_VIDEO_VAE"] = "stable",
+        ["STINGRAY_Q4E_SAFETENSORS"] = "experimental",
+        ["STINGRAY_Q4E_VULKAN_MIXERS"] = "experimental",
+        ["STINGRAY_Q4E_VULKAN_MIXER_MIB"] = "experimental",
+        ["STINGRAY_Q4E_VULKAN_SHARED"] = "experimental",
+        ["STINGRAY_FFPROBE"] = "expert",
         ["STINGRAY_ASR_PROFILE"] = "diagnostic",
         ["STINGRAY_CHROMA_DUMP_COND_PATH"] = "diagnostic",
         ["STINGRAY_CHROMA_DUMP_LATENT_PATH"] = "diagnostic",

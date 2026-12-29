@@ -53,6 +53,9 @@ public sealed partial class KnownEnvironmentVariablesTests
         // the lines that follow it (CudaTextKernels.cs). The `#define` line itself is already
         // skipped as a directive; its USES are not, which is how it reached the registry.
         "STINGRAY_ARGMAX_NEG_INF",
+        // Per-request text sentinels, followed by a nonce, are not environment settings.
+        "STINGRAY_MUSE_IMAGE_",
+        "STINGRAY_MUSE_VIDEO_",
     };
 
     [Fact]
