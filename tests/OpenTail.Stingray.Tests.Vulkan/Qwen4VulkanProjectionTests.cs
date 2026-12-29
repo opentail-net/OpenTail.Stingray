@@ -713,6 +713,35 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void PleBatchMatchesSequentialStepsAndHistory()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var ple = new Qwen4VulkanPle(gpu);
+        const int width = 513, hc = 3, full = width * hc, kernel = 3, dilation = 2, slots = 5;
+        var random = new Random(113);
+        float[] Data(int n, float scale) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale).ToArray();
+        var nk = Data(full, 0.2f); var nq = Data(full, 0.2f); var nc = Data(full, 0.2f);
+        var conv = Data(full * kernel, 0.3f);
+        var history = Data(full * slots, 1);
+        foreach (int tokens in new[] { 1, 4, 9, 16 })
+        {
+            var keys = Data(full * tokens, 1); var values = Data(width * tokens, 1);
+            var actual = Data(full * tokens, 1); var expected = (float[])actual.Clone();
+            var actualHist = (float[])history.Clone(); var expectedHist = (float[])history.Clone();
+            for (int t = 0; t < tokens; t++)
+                Assert.True(ple.TryStep(keys.AsSpan(t * full, full), expected.AsSpan(t * full, full),
+                    values.AsSpan(t * width, width), nk, nq, nc, expectedHist, conv, width, hc, kernel, dilation, slots, 1e-6f));
+            Assert.True(ple.TryBatch(keys, actual, values, nk, nq, nc, actualHist, conv, width, hc, kernel, dilation, slots, 1e-6f, tokens));
+            for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00002f);
+            for (int i = 0; i < actualHist.Length; i++) Assert.InRange(Math.Abs(actualHist[i] - expectedHist[i]), 0, 0.00002f);
+        }
+        Assert.Equal(4, ple.BatchCalls);
+    }
+
+    [Fact]
     public void PleStepMatchesCpuAndHistory()
     {
         VulkanBackend? device;
@@ -815,7 +844,7 @@ public sealed class Qwen4VulkanProjectionTests
             Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
         Assert.True(mixers.RoutedBatchCalls > 0 && gdn.ScanCalls > gdn.StateUploads && gdn.StateUploads > 0
             && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0 && qsa.KvRowsUploaded > 0 && qsa.IndexRowsUploaded > 0
-            && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
+            && hc.MixCalls > 0 && ple.StepCalls > 0 && ple.BatchCalls > 0 && router.Calls > 0);
     }
 
     [Fact]

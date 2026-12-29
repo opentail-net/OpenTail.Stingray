@@ -16245,6 +16245,86 @@ internal static class Shaders
         }
         """;
 
+    /// <summary>Computes PLE gates and normalized convolution inputs for a token tile.</summary>
+    internal const string Qwen4PlePrepareBatch = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Key { float key[]; };
+        layout(binding = 1) readonly buffer Residual { float res[]; };
+        layout(binding = 2) readonly buffer Value { float val[]; };
+        layout(binding = 3) readonly buffer Norms { float norm[]; };
+        layout(binding = 4) writeonly buffer Gated { float gated[]; };
+        layout(binding = 5) writeonly buffer Next { float next[]; };
+        layout(push_constant) uniform Params { uint width; uint hc; uint kernel; uint dilation; uint slots; float eps; };
+        shared float sk[256];
+        shared float sq[256];
+        shared float sd[256];
+        void main() {
+            uint group = gl_WorkGroupID.x, c = group % hc, t = group / hc, lane = gl_LocalInvocationID.x;
+            uint full = width * hc, base = c * width, row = t * full;
+            float kk = 0.0, qq = 0.0;
+            for (uint d = lane; d < width; d += 256u) {
+                float k = key[row+base+d], q = res[row+base+d];
+                kk += k*k; qq += q*q;
+            }
+            sk[lane] = kk; sq[lane] = qq; barrier();
+            for (uint step = 128u; step > 0u; step >>= 1u) {
+                if (lane < step) { sk[lane] += sk[lane+step]; sq[lane] += sq[lane+step]; }
+                barrier();
+            }
+            float ik = inversesqrt(sk[0] / float(width) + eps);
+            float iq = inversesqrt(sq[0] / float(width) + eps);
+            float dot = 0.0;
+            for (uint d = lane; d < width; d += 256u)
+                dot += (key[row+base+d] * ik * norm[base+d]) * (res[row+base+d] * iq * norm[full+base+d]);
+            sd[lane] = dot; barrier();
+            for (uint step = 128u; step > 0u; step >>= 1u) {
+                if (lane < step) sd[lane] += sd[lane+step];
+                barrier();
+            }
+            float score = sd[0] * inversesqrt(float(width));
+            float gate = 1.0 / (1.0 + exp(-(score >= 0.0 ? 1.0 : -1.0) * sqrt(max(abs(score), 1e-6))));
+            float vv = 0.0;
+            for (uint d = lane; d < width; d += 256u) { float g = val[t*width+d] * gate; vv += g*g; }
+            sk[lane] = vv; barrier();
+            for (uint step = 128u; step > 0u; step >>= 1u) {
+                if (lane < step) sk[lane] += sk[lane+step];
+                barrier();
+            }
+            float iv = inversesqrt(sk[0] / float(width) + eps);
+            for (uint d = lane; d < width; d += 256u) {
+                uint j = row+base+d;
+                float g = val[t*width+d] * gate;
+                gated[j] = g;
+                next[j] = g * iv * norm[2u*full+base+d];
+            }
+        }
+        """;
+
+    /// <summary>Applies causal PLE convolution using the previous history and prepared token rows.</summary>
+    internal const string Qwen4PleConvolveBatch = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) buffer Residual { float res[]; };
+        layout(binding = 1) readonly buffer Gated { float gated[]; };
+        layout(binding = 2) readonly buffer Next { float next[]; };
+        layout(binding = 3) readonly buffer History { float hist[]; };
+        layout(binding = 4) readonly buffer Conv { float conv[]; };
+        layout(push_constant) uniform Params { uint width; uint hc; uint kernel; uint dilation; uint slots; float eps; uint tokens; };
+        void main() {
+            uint full = width * hc, id = gl_GlobalInvocationID.x;
+            uint t = id / full, j = id % full;
+            if (t >= tokens) return;
+            float acc = 0.0;
+            for (uint k = 0u; k < kernel; k++) {
+                int src = int(t) - int((kernel - 1u - k) * dilation);
+                float v = src >= 0 ? next[uint(src)*full+j] : hist[uint(int(slots)+src)*full+j];
+                acc += v * conv[k*full+j];
+            }
+            res[id] += gated[id] + acc / (1.0 + exp(-acc));
+        }
+        """;
+
     /// <summary>Qwen4 expert softmax, stable top-k selection and selected-weight normalization.</summary>
     internal const string Qwen4MoeRoute = """
         #version 450

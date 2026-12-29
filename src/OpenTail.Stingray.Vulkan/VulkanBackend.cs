@@ -1922,7 +1922,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _qwen4IndexerScoresPipeline;
     private ComputePipeline? _qwen4RouteCombinePipeline;
     private ComputePipeline? _qwen4MoeRoutePipeline;
-    private ComputePipeline? _qwen4PleStepPipeline;
+    private ComputePipeline? _qwen4PleStepPipeline, _qwen4PlePrepareBatchPipeline, _qwen4PleConvolveBatchPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
     private ComputePipeline? _qwen4HcCombinePipeline;
     private ComputePipeline? _gdnRecurrenceDecodePipeline;
@@ -2456,6 +2456,31 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             dilation = (uint)dilation, slots = (uint)slots, eps = eps };
         DispatchOrRecord(_qwen4PleStepPipeline, [GetBuffer(key), GetBuffer(residual), GetBuffer(value), GetBuffer(norms),
             GetBuffer(history), GetBuffer(conv), GetBuffer(next)], (uint)hc, &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4PleBatchParams { public uint width, hc, kernel, dilation, slots; public float eps; public uint tokens; }
+
+    /// <summary>Prepares and applies a bounded causal PLE token tile.</summary>
+    public void Qwen4PleBatch(Tensor key, Tensor residual, Tensor value, Tensor norms, Tensor history,
+        Tensor conv, Tensor gated, Tensor next, int width, int hc, int kernel, int dilation, int slots, float eps, int tokens)
+    {
+        if (width < 1 || hc < 1 || kernel < 1 || dilation < 1 || tokens is < 1 or > 16
+            || slots < checked((kernel - 1) * dilation + 1))
+            throw new ArgumentException("Invalid Qwen4 PLE batch shape.");
+        long full = checked((long)width * hc), batch = checked(full * tokens);
+        if (key.ElementCount < batch || residual.ElementCount < batch || value.ElementCount < (long)width * tokens
+            || norms.ElementCount < 3 * full || history.ElementCount < full * slots || conv.ElementCount < full * kernel
+            || gated.ElementCount < batch || next.ElementCount < batch)
+            throw new ArgumentException("Qwen4 PLE batch buffer size mismatch.");
+        _qwen4PlePrepareBatchPipeline ??= new ComputePipeline(this, Shaders.Qwen4PlePrepareBatch, 6, pushConstantSize: sizeof(Qwen4PleBatchParams));
+        _qwen4PleConvolveBatchPipeline ??= new ComputePipeline(this, Shaders.Qwen4PleConvolveBatch, 5, pushConstantSize: sizeof(Qwen4PleBatchParams));
+        var p = new Qwen4PleBatchParams { width = (uint)width, hc = (uint)hc, kernel = (uint)kernel,
+            dilation = (uint)dilation, slots = (uint)slots, eps = eps, tokens = (uint)tokens };
+        DispatchOrRecord(_qwen4PlePrepareBatchPipeline, [GetBuffer(key), GetBuffer(residual), GetBuffer(value),
+            GetBuffer(norms), GetBuffer(gated), GetBuffer(next)], checked((uint)(hc * tokens)), &p);
+        DispatchOrRecord(_qwen4PleConvolveBatchPipeline, [GetBuffer(residual), GetBuffer(gated), GetBuffer(next),
+            GetBuffer(history), GetBuffer(conv)], checked((uint)((batch + 255) / 256)), &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -6047,6 +6072,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _qwen4RouteCombinePipeline?.Dispose();
         _qwen4MoeRoutePipeline?.Dispose();
         _qwen4PleStepPipeline?.Dispose();
+        _qwen4PlePrepareBatchPipeline?.Dispose();
+        _qwen4PleConvolveBatchPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();
         _qwen4HcCombinePipeline?.Dispose();
         _gdnRecurrenceDecodePipeline?.Dispose();

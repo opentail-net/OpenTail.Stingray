@@ -2403,6 +2403,30 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 foreach (var segment in segments)
                 {
                     _seq = segment.State;
+                    if (_vulkanPle is { } pleGpu && segment.Cap is null && _dumpDir is null
+                        && layer.PleConv1d != null && layer.PleNormKey != null && layer.PleNormQuery != null
+                        && layer.PleNormConv != null)
+                    {
+                        int done = 0;
+                        while (done < segment.Count)
+                        {
+                            int t = segment.Row + done, count = Math.Min(16, segment.Count - done);
+                            if (!pleGpu.TryBatch(keyAll.AsSpan(t * H, count * H), res.AsSpan(t * H, count * H),
+                                valAll.AsSpan(t * E, count * E), AsFloatSpan(layer.PleNormKey),
+                                AsFloatSpan(layer.PleNormQuery), AsFloatSpan(layer.PleNormConv), _seq.PleConvHistory,
+                                GetTransposedPleConv(layer), E, _hc, _pleConvKernel, _pleNgramSize, _pleHistSlots, _eps, count))
+                                break;
+                            _seq.PleTokensSeen += count;
+                            done += count;
+                        }
+                        if (done == segment.Count)
+                        {
+                            res.AsSpan((segment.Row + done - 1) * H, H).CopyTo(_resHc);
+                            continue;
+                        }
+                        // All validated tiles have the same shape, so a rejected first tile uses the scalar path.
+                        if (done != 0) throw new InvalidOperationException("PLE batch shape changed within a segment.");
+                    }
                     for (int i = 0; i < segment.Count; i++)
                     {
                         int t = segment.Row + i;
