@@ -210,11 +210,16 @@ public static class OpenAiEndpoints
         var images = new List<byte[]>();
         var videos = new List<OpenTail.Stingray.Engine.QwenVideoInput>();
         var audio = new List<float[]>();
+        // Muse templates escape control tokens in text. Use request-local plain-text
+        // markers for actual media parts, then restore them after rendering.
+        MusePromptMarkers? museMarkers = engine.SupportsImageInput &&
+            ArchitectureRegistry.Find(chatTemplate.Architecture)?.ImageProjector == ImageProjectorKind.MuseGlimmer
+            ? new MusePromptMarkers() : null;
         try
         {
             if (toolsActive)
             {
-                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking, audio: audio, lfm3Video: engine.UsesLfm3VideoInput,
+                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking, audio: audio, lfm3Video: engine.UsesLfm3VideoInput, museVideo: engine.UsesMuseVideoInput, museMarkers: museMarkers,
                     nativeReasoning: chatTemplate.ReadsReasoningContent && !options.Value.DisableThinking,
                     objectArguments: chatTemplate.RequiresObjectArguments);
                 prompt = chatTemplate.Format(richMessages, enableThinking, tools, templateVars: templateVars);
@@ -222,7 +227,7 @@ public static class OpenAiEndpoints
             }
             else
             {
-                var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking, audio, engine.UsesLfm3VideoInput);
+                var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking, audio, engine.UsesLfm3VideoInput, engine.UsesMuseVideoInput, museMarkers);
                 prompt = chatTemplate.Format(messages, enableThinking, templateVars: templateVars);
                 canonicalHistoryPrefix = chatTemplate.Format(messages, enableThinking, addGenerationPrompt: false, templateVars: templateVars);
             }
@@ -248,6 +253,13 @@ public static class OpenAiEndpoints
                 JsonSerializer.Serialize(new ErrorResponse("invalid_request_error", ex.Message),
                     OpenTailStingrayJsonContext.Default.ErrorResponse), ctx.RequestAborted);
             return;
+        }
+
+        if (museMarkers is not null)
+        {
+            prompt = museMarkers.Restore(prompt);
+            if (canonicalHistoryPrefix is not null)
+                canonicalHistoryPrefix = museMarkers.Restore(canonicalHistoryPrefix);
         }
 
         if (audio.Count > 0 && (!engine.SupportsAudioInput || videos.Count > 0))
@@ -990,7 +1002,7 @@ public static class OpenAiEndpoints
     }
 
     internal static List<(string role, string content)> BuildMessageList(
-        OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking, List<float[]>? audio = null, bool lfm3Video = false)
+        OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking, List<float[]>? audio = null, bool lfm3Video = false, bool museVideo = false, MusePromptMarkers? museMarkers = null)
     {
         var list = new List<(string, string)>(messages.Length + 1);
         if (responseFormatType == "json_object")
@@ -998,7 +1010,7 @@ public static class OpenAiEndpoints
         foreach (var m in messages)
         {
             var role = m.Role ?? "user";
-            var content = FlattenContent(m.Content, images, videos, audio, lfm3Video);
+            var content = FlattenContent(m.Content, images, videos, audio, lfm3Video, museVideo, museMarkers);
             if (role == "assistant")
                 content = preserveThinking
                     ? ChatTemplate.InjectThinking(content, m.ReasoningContent)
@@ -1014,7 +1026,7 @@ public static class OpenAiEndpoints
     /// <paramref name="images"/> (in document order) and replacing each with the model's
     /// <c>&lt;|image|&gt;</c> placeholder (issue #253). Only base64 data URLs are supported.
     /// </summary>
-    private static string FlattenContent(JsonElement? contentEl, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, List<float[]>? audio, bool lfm3Video)
+    private static string FlattenContent(JsonElement? contentEl, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, List<float[]>? audio, bool lfm3Video, bool museVideo, MusePromptMarkers? museMarkers)
     {
         if (contentEl is null) return "";
         var el = contentEl.Value;
@@ -1050,8 +1062,8 @@ public static class OpenAiEndpoints
                 if (string.IsNullOrEmpty(url))
                     throw new ImageContentException($"{type} content part is missing a base64 'video_url'.");
                 VideoContent.CheckCap(videos.Count);
-                videos.Add(VideoContent.FromDataUrl(url, lfm3Video));
-                sb.Append(VideoContent.Placeholder);
+                videos.Add(VideoContent.FromDataUrl(url, lfm3Video, museVideo));
+                sb.Append(museMarkers?.Video ?? VideoContent.Placeholder);
             }
             else if (type is "image_url" or "input_image")
             {
@@ -1065,7 +1077,7 @@ public static class OpenAiEndpoints
                     throw new ImageContentException($"{type} content part is missing a base64 'image_url'.");
                 ImageContent.CheckCap(images.Count);
                 images.Add(ImageContent.FromDataUrl(url));
-                sb.Append(ImageContent.Placeholder);
+                sb.Append(museMarkers?.Image ?? ImageContent.Placeholder);
             }
         }
         return sb.ToString();
@@ -1214,14 +1226,14 @@ public static class OpenAiEndpoints
     /// </summary>
     internal static (List<Dictionary<string, object?>> messages, List<object?>? tools)
         BuildRichMessageList(ChatCompletionRequest req, IToolCallAdapter adapter, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking,
-            bool nativeReasoning = false, bool objectArguments = false, List<float[]>? audio = null, bool lfm3Video = false)
+            bool nativeReasoning = false, bool objectArguments = false, List<float[]>? audio = null, bool lfm3Video = false, bool museVideo = false, MusePromptMarkers? museMarkers = null)
     {
         var messages = new List<Dictionary<string, object?>>();
 
         foreach (var m in req.Messages!)
         {
             var role = m.Role ?? "user";
-            var content = FlattenContent(m.Content, images, videos, audio, lfm3Video);
+            var content = FlattenContent(m.Content, images, videos, audio, lfm3Video, museVideo, museMarkers);
 
             if (role == "tool")
             {

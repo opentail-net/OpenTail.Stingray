@@ -9,6 +9,8 @@ public sealed record QwenVideoInput(IReadOnlyList<float[]> FramesChw, int Side, 
 {
     /// <summary>Optional LFM3 payload. Qwen frames are empty when this is present.</summary>
     public Lfm3VideoInput? Lfm3 { get; init; }
+    /// <summary>Optional Muse-Glimmer 1.5 video payload.</summary>
+    public MuseVideoInput? Muse { get; init; }
 }
 
 /// <summary>Sampled, resized RGB frames and an optional mono 16 kHz soundtrack for LFM3.</summary>
@@ -19,3 +21,7 @@ public sealed record Lfm3VideoInput(
     /// <summary>Maximum sampled frames accepted by the server integration.</summary>
     public const int MaxFrames = 60;
 }
+
+/// <summary>Sampled, resized RGB frames for Muse-Glimmer 1.5 temporal patches.</summary>
+public sealed record MuseVideoInput(int SourceFrames, double SourceFps, int Width, int Height,
+    IReadOnlyList<byte[]> FramesRgb);

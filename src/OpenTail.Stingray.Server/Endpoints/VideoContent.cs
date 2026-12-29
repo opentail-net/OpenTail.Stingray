@@ -25,7 +25,7 @@ internal static class VideoContent
     }
 
     /// <summary>Decodes a base64 MP4 data URL (<c>data:video/mp4;base64,...</c>) into the projector's input.</summary>
-    public static QwenVideoInput FromDataUrl(string url, bool lfm3 = false)
+    public static QwenVideoInput FromDataUrl(string url, bool lfm3 = false, bool muse = false)
     {
         const string prefix = "data:";
         if (!url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -54,6 +54,8 @@ internal static class VideoContent
         {
             string path = Path.Combine(dir, "clip.mp4");
             File.WriteAllBytes(path, bytes);
+            if (muse)
+                return new QwenVideoInput([], 0, 0) { Muse = MuseVideoDecoder.Decode(path, ffmpeg) };
             if (lfm3)
                 return new QwenVideoInput([], 0, 0) { Lfm3 = Lfm3VideoDecoder.Decode(path, ffmpeg) };
             var source = new FfmpegVideoFrameSource(ffmpeg);

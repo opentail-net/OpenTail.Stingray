@@ -128,7 +128,31 @@ public static class InferenceEngineLoader
                     $"(NGpuLayers=-1 when the planner fits every layer in VRAM). The configured pass ({instance.ForwardPass.GetType().Name}) does not support it.");
 
             var mmprojPath = ResolvePath(plan.Modality.MmprojPath, "mmproj projector", "STINGRAY_MMPROJ", "MmprojPath");
-            if (projector == ImageProjectorKind.Lfm3Vl)
+            if (projector == ImageProjectorKind.MuseGlimmer)
+            {
+                var embedder = new MuseGlimmerVisionEmbedder(mmprojPath);
+                try
+                {
+                    var specials = instance.Tokenizer.SpecialTokens;
+                    if (embedder.EmbeddingDim != model.EmbeddingLength ||
+                        !specials.TryGetValue(embedder.ImageOpenMarker, out int open) ||
+                        !specials.TryGetValue(embedder.ImageCloseMarker, out int close) ||
+                        !specials.TryGetValue(embedder.PlaceholderMarker, out int placeholder))
+                        throw new InvalidOperationException("Muse-Glimmer requires matching projection width and image markers.");
+                    ieVision.EnableImageInput(embedder, open, close, placeholder);
+                }
+                catch
+                {
+                    embedder.Dispose();
+                    throw;
+                }
+                if (embedder.SupportsVideo && instance.Tokenizer.SpecialTokens.TryGetValue("<|video|>", out int video) &&
+                    instance.Tokenizer.SpecialTokens.ContainsKey("<|vid_start|>") &&
+                    instance.Tokenizer.SpecialTokens.ContainsKey("<|vid_end|>") &&
+                    instance.Tokenizer.SpecialTokens.ContainsKey("<|vid_frame_separator|>"))
+                    ieVision.EnableMuseVideoInput(video);
+            }
+            else if (projector == ImageProjectorKind.Lfm3Vl)
             {
                 var embedder = new Lfm3VisionEmbedder(mmprojPath);
                 try
@@ -556,6 +580,7 @@ internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInsta
     public bool SupportsImageInput => inner.SupportsImageInput;
     public bool SupportsVideoInput => inner.SupportsVideoInput;
     public bool UsesLfm3VideoInput => inner.UsesLfm3VideoInput;
+    public bool UsesMuseVideoInput => inner.UsesMuseVideoInput;
     public bool SupportsAudioInput => inner.SupportsAudioInput;
 
     public IAsyncEnumerable<GenerateChunk> GenerateAudioChunksAsync(

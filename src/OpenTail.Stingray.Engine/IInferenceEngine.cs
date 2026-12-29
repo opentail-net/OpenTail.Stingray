@@ -93,6 +93,8 @@ public interface IInferenceEngine
     bool SupportsVideoInput => false;
     /// <summary>Whether video requests use the LFM3 frame and soundtrack layout.</summary>
     bool UsesLfm3VideoInput => false;
+    /// <summary>Whether video requests use the Muse-Glimmer 1.5 temporal layout.</summary>
+    bool UsesMuseVideoInput => false;
 
     /// <summary>Whether the loaded engine accepts audio content in chat prompts.</summary>
     bool SupportsAudioInput => false;

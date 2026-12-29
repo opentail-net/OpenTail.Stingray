@@ -27,6 +27,7 @@ public enum ImageProjectorKind
     GemmaUv,
     QwenVl,
     Lfm3Vl,
+    MuseGlimmer,
 }
 
 public enum ForwardPassFamily

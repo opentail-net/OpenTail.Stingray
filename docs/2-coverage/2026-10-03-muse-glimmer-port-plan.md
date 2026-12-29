@@ -121,3 +121,40 @@ Facts are in [research/2026-10-31-coverage-facts.md](research/2026-10-31-coverag
 - **Architecture:** the card describes a ~29.6B dense transformer with a ~1.8B ViT-G/14 perception encoder, which matches the plan's vision-tower deferral.
 
 **Next check:** fetch the model card and the GGUF file list for the licence and the exact sizes.
+
+## CPU vision and 1.5 video, checked 2026-12-29
+
+The 30B and 1.5 30B still-image routes and the 1.5 visual-video route are
+admitted on CPU with their matching projectors. Muse-Glimmer 1.0 video,
+separate audio, GPU execution and DFlash remain outside this admission.
+Video uses bounded MP4 decoding through the operator's ffmpeg/ffprobe and
+samples at approximately 2 fps. It does not encode the soundtrack.
+
+The managed tower uses TensorSharp's BSD-3-Clause preprocessing and temporal
+sampling as a starting point. The pinned llama.cpp CPU reference is
+`ce54623002ad98e7dca6620e43af2a5ca1086a73`, built with BLAS and GPU
+backends disabled. The reproducible harness and fixture hashes are in
+[the vision reference README](../../tests/OpenTail.Stingray.Tests.Vision/Fixtures/MuseGlimmer/README.md).
+
+| Fixture | Relative RMS | Cosine |
+| --- | --- | --- |
+| 30B image, six rows | 5.9740% | 0.99822256 |
+| 1.5 image, six rows | 3.0863% | 0.99955284 |
+| 1.5 video pair, four rows | 3.3610% | 0.99944136 |
+
+The fixtures exercise the projection with synthetic pixels. Both real-weight
+HTTP image requests named red and blue. The 1.5 video HTTP request identified
+the ordered red then blue frames. Thinking was disabled for these short
+acceptance requests. The two image cases passed in 302.1 s, with a combined
+test-process peak of 32.47 GiB. The separate video case passed in 100.8 s,
+peaking at 16.64 GiB. These are single observed test runs on the Ryzen 7
+5700G, including load and inference, and do not establish throughput.
+
+30B: `meta-models/Muse-Glimmer-30B-GGUF@b44f1072cf75e918a1b82a3a17b45c4389b076e7`.
+Text SHA-256 `4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e`;
+projector SHA-256 `f48b452316f9b213758e8659444029b961a24a07f99a1abb2a9f88b06f7c00c6`.
+1.5: `meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da516aa`.
+Text SHA-256 `ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91`;
+projector SHA-256 `7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827`.
+The model cards declare Apache-2.0. Text and image quantizations are recorded
+in the checkpoint inventory and must be paired with the corresponding variant.

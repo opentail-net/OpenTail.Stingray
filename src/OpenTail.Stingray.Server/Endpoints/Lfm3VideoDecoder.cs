@@ -91,7 +91,7 @@ internal static class Lfm3VideoDecoder
         return double.IsFinite(fps);
     }
 
-    private static string? FindProbe(string ffmpeg)
+    internal static string? FindProbe(string ffmpeg)
     {
         string? configured = Environment.GetEnvironmentVariable("STINGRAY_FFPROBE");
         if (!string.IsNullOrWhiteSpace(configured)) return File.Exists(configured) ? configured : null;
@@ -103,7 +103,7 @@ internal static class Lfm3VideoDecoder
         return null;
     }
 
-    private static Task<byte[]> ReadBytes(string exe, string[] args, int max, CancellationToken ct) =>
+    internal static Task<byte[]> ReadBytes(string exe, string[] args, int max, CancellationToken ct) =>
         Run(exe, args, async stream =>
         {
             using var output = new MemoryStream();
@@ -117,7 +117,7 @@ internal static class Lfm3VideoDecoder
             return output.ToArray();
         }, ct);
 
-    private static async Task<T> Run<T>(string exe, string[] args, Func<Stream, Task<T>> read, CancellationToken ct)
+    internal static async Task<T> Run<T>(string exe, string[] args, Func<Stream, Task<T>> read, CancellationToken ct)
     {
         var start = new ProcessStartInfo(exe)
         {
