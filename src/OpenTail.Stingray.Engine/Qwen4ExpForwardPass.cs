@@ -876,9 +876,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // against TensorSharp's GatedDeltaNetRecurrenceManaged, which documents this exact
         // one-flag difference from the already-verified Qwen 3.5 hybrid model that this shared
         // kernel defaults to.
-        GdnKernels.GdnRecurrenceDecode(
-            qTiled, kTiled, v, alpha, beta, ssmA, ssmDt, normWeight, z,
-            gdnState, gdnOut, _ssmDtRank, _ssmDState, _eps, useSigmoidGate: true);
+        if (_vulkanGdn?.TryScan(qTiled, kTiled, v, alpha, beta, ssmA, ssmDt, normWeight, z,
+            gdnState, gdnOut, 1, _ssmDtRank, _ssmDState, _eps) != true)
+            GdnKernels.GdnRecurrenceDecode(
+                qTiled, kTiled, v, alpha, beta, ssmA, ssmDt, normWeight, z,
+                gdnState, gdnOut, _ssmDtRank, _ssmDState, _eps, useSigmoidGate: true);
 
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, $"final_output_{layerIdx}.bin"), gdnOut);
 
@@ -1249,13 +1251,26 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         });
         Array.Clear(attnIn, row0 * qDim, n * qDim);
         int kvHeads = _numHeadsKv;
-        Parallel.For(row0 * kvHeads, (row0 + n) * kvHeads, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
+        if (_vulkanQsa != null)
         {
-            int t = j / kvHeads, kv = j - t * kvHeads;
-            QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim, headDim, qd.Count[t], qd.Mask[t],
-                invSqrtD, scores, attnIn, t * qDim + kv * headsPerKv * headDim);
-            return scores;
-        }, _ => { });
+            for (int t = row0; t < row0 + n; t++)
+            {
+                if (_vulkanQsa.TryAttend(qd.Q[t], keys, vals, qd.Mask[t], qd.Count[t], heads, kvHeads, headDim,
+                    attnIn.AsSpan(t * qDim, qDim))) continue;
+                for (int kv = 0; kv < kvHeads; kv++)
+                    QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim,
+                        headDim, qd.Count[t], qd.Mask[t], invSqrtD, new float[headsPerKv * maxTokens],
+                        attnIn, t * qDim + kv * headsPerKv * headDim);
+            }
+        }
+        else
+            Parallel.For(row0 * kvHeads, (row0 + n) * kvHeads, () => new float[headsPerKv * maxTokens], (j, _, scores) =>
+            {
+                int t = j / kvHeads, kv = j - t * kvHeads;
+                QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim, headDim, qd.Count[t], qd.Mask[t],
+                    invSqrtD, scores, attnIn, t * qDim + kv * headsPerKv * headDim);
+                return scores;
+            }, _ => { });
         for (int t = row0; t < row0 + n; t++)
         {
             // Only the masks rented above (tokens with an indexer query) go back to the pool.
@@ -1428,9 +1443,10 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         var selected = selectedMask;
         var scoresAll = _qsaScores!;
         int headDim = _headDim;
-        SimdKernels.ParallelForCapped(0, _numHeads, h =>
-            QsaAttendHead(qArr.AsSpan(h * headDim, headDim), keys, vals, (h / headsPerKv) * headDim, headDim, numTokens, selected,
-                invSqrtD, scoresAll.AsSpan(h * numTokens, numTokens), outArr.AsSpan(h * headDim, headDim)));
+        if (_vulkanQsa?.TryAttend(qArr, keys, vals, selected, numTokens, _numHeads, _numHeadsKv, headDim, attnOut) != true)
+            SimdKernels.ParallelForCapped(0, _numHeads, h =>
+                QsaAttendHead(qArr.AsSpan(h * headDim, headDim), keys, vals, (h / headsPerKv) * headDim, headDim, numTokens, selected,
+                    invSqrtD, scoresAll.AsSpan(h * numTokens, numTokens), outArr.AsSpan(h * headDim, headDim)));
 
         // Apply sigmoid gate to attention output (qwen4exp.cpp:1028)
         Qwen4ExpQsa.ApplyAttentionGate(attnOut, gate);
@@ -1691,6 +1707,10 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private Qwen4VulkanProjection? _vulkanProjection;
     private Qwen4VulkanExperts? _vulkanExperts;
+    private Qwen4VulkanQsa? _vulkanQsa;
+    internal void AttachVulkanQsa(Qwen4VulkanQsa qsa) => _vulkanQsa = qsa;
+    private Qwen4VulkanGdn? _vulkanGdn;
+    internal void AttachVulkanGdn(Qwen4VulkanGdn gdn) => _vulkanGdn = gdn;
     private Qwen4VulkanMixers? _vulkanMixers;
     private Qwen4VulkanMixers? _vulkanShared;
     private Qwen4VulkanMixers? _vulkanSharedPrefill;
@@ -2111,10 +2131,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             for (int t = 0; t < n - 1; t += capG.Stride)
                 statesAfter[t] = VerifyCapture.Ptr(capG.GdnBuf(t / capG.Stride, layerIdx, _seq.GdnState[layerIdx].Length));
         }
-        fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
-            GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa + (long)row0 * hv, pb + (long)row0 * hv, ssmA, ssmDt, normWeight,
-                pz + (long)row0 * valDim, _seq.GdnState[layerIdx], po + (long)row0 * valDim,
-                hv, _ssmDState, _eps, useSigmoidGate: true, statesAfter);
+        bool ranOnVulkan = segment.Cap is null && _vulkanGdn?.TryScan(qT, kT, vT,
+            alphaAll.AsSpan(row0 * hv, n * hv), betaAll.AsSpan(row0 * hv, n * hv), ssmA, ssmDt, normWeight,
+            zAll.AsSpan(row0 * valDim, n * valDim), _seq.GdnState[layerIdx],
+            outAll.AsSpan(row0 * valDim, n * valDim), n, hv, _ssmDState, _eps) == true;
+        if (!ranOnVulkan)
+            fixed (float* pq = qT, pk = kT, pv = vT, pa = alphaAll, pb = betaAll, pz = zAll, po = outAll)
+                GdnKernels.GdnRecurrenceChunk(n, pq, pk, pv, pa + (long)row0 * hv, pb + (long)row0 * hv, ssmA, ssmDt, normWeight,
+                    pz + (long)row0 * valDim, _seq.GdnState[layerIdx], po + (long)row0 * valDim,
+                    hv, _ssmDState, _eps, useSigmoidGate: true, statesAfter);
         Prof.Add(Prof.GdnRecur, ref gt);
     }
 

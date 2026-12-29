@@ -200,3 +200,7 @@ Set `STINGRAY_Q4E_VULKAN_SHARED_PREFILL=1` to also offload eligible shared-exper
 Set `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL=1` to offload eligible routed experts with two or more tokens per expert. The path gathers tokens on CPU, executes quantized GEMM and activation on Vulkan, then combines results on CPU. It shares the bounded projection cache and can change logits.
 
 The mixer opt-in also offloads eligible GDN input projections during layer-major prefill. A 20-token iGPU checkpoint comparison gave logit cosine 0.983141 and the same top token. Attention and output prefill projections remain on CPU because an exploratory combined run fell below 0.98. This path can change logits; speed and broader quality remain unverified.
+
+The experimental `STINGRAY_Q4E_VULKAN_GDN=1` runs the sigmoid-gated GDN recurrence on Vulkan for decode and prefill. The host retains sequence state and performs convolution, Q/K normalization and head tiling. Speculative captures use the CPU recurrence. Each scan currently uploads and downloads state, so this path is a correctness baseline and may be slow.
+
+The experimental `STINGRAY_Q4E_VULKAN_QSA=1` runs attention over the selected keys on Vulkan. The host still builds the indexer selection, packs grouped-query K/V and applies the attention gate. The temporary expanded K/V is bounded; larger requests fall back to CPU attention. These opt-ins can change logits and need broader quality and performance validation.

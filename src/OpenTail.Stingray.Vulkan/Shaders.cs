@@ -948,6 +948,7 @@ internal static class Shaders
             uint ring_slot_stride;
             uint n_capture;
             uint ring_scan_off;
+            uint sigmoid_gate;
         };
 
         shared float sK[128];
@@ -1024,8 +1025,8 @@ internal static class Shaders
                 float o_normed = o_local * scale * sNormW[j];
 
                 float zv = sZ[j];
-                float silu = zv / (1.0 + exp(-zv));
-                o_data[i * o_stride + h * d + j] = o_normed * silu;
+                float gate = (sigmoid_gate != 0u ? 1.0 : zv) / (1.0 + exp(-zv));
+                o_data[i * o_stride + h * d + j] = o_normed * gate;
                 barrier();                       // position boundary: next step reloads shared
             }
         }

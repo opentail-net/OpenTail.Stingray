@@ -369,4 +369,115 @@ public sealed class Qwen4VulkanProjectionTests
             Assert.InRange(Math.Sqrt(err / norm), 0, 0.01);
         }
     }
+
+    [Fact]
+    public void CheckpointGdnScanSmokeTest() => CompareGdnOrQsa(false);
+
+    [Fact]
+    public void CheckpointQsaSmokeTest() => CompareGdnOrQsa(true);
+
+    private static void CompareGdnOrQsa(bool attention)
+    {
+        string setting = attention ? "STINGRAY_Q4E_TEST_VULKAN_QSA" : "STINGRAY_Q4E_TEST_VULKAN_GDN";
+        Assert.SkipUnless(Environment.GetEnvironmentVariable(setting) == "1", "Opt in to the checkpoint comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var scan = new Qwen4VulkanGdn(gpu);
+        using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 64);
+        using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 64);
+        using var qsa = new Qwen4VulkanQsa(gpu);
+        if (attention) hybrid.AttachVulkanQsa(qsa); else hybrid.AttachVulkanGdn(scan);
+        int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome. "
+            + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(20).ToArray();
+        Assert.Equal(20, tokens.Length);
+        static double Cosine(float[] a, float[] b)
+        {
+            double dot = 0, xx = 0, yy = 0;
+            for (int i = 0; i < a.Length; i++) { dot += (double)a[i] * b[i]; xx += (double)a[i] * a[i]; yy += (double)b[i] * b[i]; }
+            return dot / Math.Sqrt(xx * yy);
+        }
+        float[] expected = cpu.Prefill(tokens).ToArray(), actual = hybrid.Prefill(tokens).ToArray();
+        double prefill = Cosine(expected, actual);
+        Console.WriteLine($"Qwen4 Vulkan prefill cosine {prefill:F6}, argmax {Array.IndexOf(expected, expected.Max())}/{Array.IndexOf(actual, actual.Max())}, calls={(attention ? qsa.Calls : scan.ScanCalls)}");
+        Assert.True(attention ? qsa.Calls > 0 : scan.ScanCalls > 0);
+        Assert.True(double.IsFinite(prefill) && prefill > 0.90);
+        Assert.Equal(Array.IndexOf(expected, expected.Max()), Array.IndexOf(actual, actual.Max()));
+        for (int i = 0; i < 3; i++)
+        {
+            int token = 100 + i;
+            expected = cpu.Forward(token, tokens.Length + i).ToArray();
+            actual = hybrid.Forward(token, tokens.Length + i).ToArray();
+            double cosine = Cosine(expected, actual);
+            Console.WriteLine($"Qwen4 Vulkan decode {i} cosine {cosine:F6}, argmax {Array.IndexOf(expected, expected.Max())}/{Array.IndexOf(actual, actual.Max())}");
+            Assert.True(double.IsFinite(cosine) && cosine > 0.90);
+            Assert.Equal(Array.IndexOf(expected, expected.Max()), Array.IndexOf(actual, actual.Max()));
+        }
+    }
+
+    [Fact]
+    public void GdnSigmoidScanMatchesCpuStateAndOutput()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var scan = new Qwen4VulkanGdn(gpu);
+        const int heads = 2, dim = 128, tokens = 20, width = heads * dim;
+        var random = new Random(17);
+        float[] Data(int n, float scale) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale).ToArray();
+        var q = Data(tokens * width, 0.08f); var k = Data(tokens * width, 0.08f);
+        var v = Data(tokens * width, 0.7f); var z = Data(tokens * width, 3);
+        var alpha = Data(tokens * heads, 1); var beta = Data(tokens * heads, 1);
+        var a = new float[] { -1, -2 }; var dt = new float[] { -1, -1 };
+        var norm = Enumerable.Repeat(1f, dim).ToArray();
+        var state = Data(width * dim, 0.01f); var cpuState = (float[])state.Clone();
+        var expected = new float[tokens * width]; var actual = new float[tokens * width];
+        for (int t = 0; t < tokens; t++)
+            OpenTail.Stingray.Cpu.GdnKernels.GdnRecurrenceDecode(q.AsSpan(t * width, width), k.AsSpan(t * width, width),
+                v.AsSpan(t * width, width), alpha.AsSpan(t * heads, heads), beta.AsSpan(t * heads, heads), a, dt, norm,
+                z.AsSpan(t * width, width), cpuState, expected.AsSpan(t * width, width), heads, dim, 1e-6f, useSigmoidGate: true);
+        Assert.True(scan.TryScan(q, k, v, alpha, beta, a, dt, norm, z, state, actual, tokens, heads, dim, 1e-6f));
+        static double Relative(float[] a, float[] b)
+        {
+            double err = 0, norm = 0;
+            for (int i = 0; i < a.Length; i++) { err += Math.Pow(a[i] - b[i], 2); norm += (double)a[i] * a[i]; }
+            return Math.Sqrt(err / norm);
+        }
+        double outputError = Relative(expected, actual), stateError = Relative(cpuState, state);
+        Console.WriteLine($"GDN sigmoid output relative {outputError:F8}, state relative {stateError:F8}");
+        Assert.InRange(outputError, 0, 0.0001);
+        Assert.InRange(stateError, 0, 0.0001);
+    }
+
+    [Fact]
+    public void QsaGqaSelectionMatchesCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var qsa = new Qwen4VulkanQsa(gpu);
+        const int heads = 4, kvHeads = 2, dim = 128, count = 17;
+        var random = new Random(19);
+        float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+        var q = Data(heads * dim);
+        var keys = Enumerable.Range(0, count).Select(_ => Data(kvHeads * dim)).ToList();
+        var vals = Enumerable.Range(0, count).Select(_ => Data(kvHeads * dim)).ToList();
+        var selected = Enumerable.Range(0, count).Select(i => i % 3 != 0).ToArray();
+        float[] expected = new float[heads * dim], actual = new float[heads * dim], scores = new float[heads * count];
+        for (int kv = 0; kv < kvHeads; kv++)
+            Qwen4ExpForwardPass.QsaAttendKvGroup(q, kv * (heads / kvHeads) * dim, heads / kvHeads,
+                keys, vals, kv * dim, dim, count, selected, 1 / MathF.Sqrt(dim), scores, expected,
+                kv * (heads / kvHeads) * dim);
+        Assert.True(qsa.TryAttend(q, keys, vals, selected, count, heads, kvHeads, dim, actual));
+        for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00001f);
+    }
 }

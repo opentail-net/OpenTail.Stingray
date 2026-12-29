@@ -247,6 +247,10 @@ dynamically composed names.
 | `STINGRAY_VIDEO_TOKENIZER` | stable | Matching LTX-Video T5 tokenizer JSON. |
 | `STINGRAY_VIDEO_VAE` | stable | Optional separate LTX-Video VAE checkpoint. |
 | `STINGRAY_Q4E_SAFETENSORS` | experimental | Set to 1 to enable the Qwen4 SafeTensors CPU text loader. |
+| `STINGRAY_Q4E_VULKAN_GDN` | experimental | Set to 1 to run Qwen4 GDN recurrence scans on Vulkan. |
+| `STINGRAY_Q4E_VULKAN_QSA` | experimental | Set to 1 to run Qwen4 selected-key attention on Vulkan. |
+| `STINGRAY_Q4E_VULKAN_GDN` | experimental | Set to 1 to run Qwen4 GDN recurrence scans on Vulkan. |
+| `STINGRAY_Q4E_VULKAN_QSA` | experimental | Set to 1 to run Qwen4 selected-key attention on Vulkan. |
 | `STINGRAY_Q4E_VULKAN_MIXERS` | experimental | Set to 1 to offload single-token Qwen4 attention and GDN projections to Vulkan. |
 | `STINGRAY_Q4E_VULKAN_MIXER_MIB` | experimental | Qwen4 Vulkan projection cache budget in MiB, default 512. |
 | `STINGRAY_Q4E_VULKAN_SHARED_PREFILL` | experimental | Set to 1 to offload layer-major shared expert projections and activation to Vulkan. |

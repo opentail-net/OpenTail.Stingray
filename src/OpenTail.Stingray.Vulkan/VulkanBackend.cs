@@ -2079,7 +2079,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         public uint hv; public uint d; public float normEps;
         public uint qStride; public uint kStride; public uint vStride; public uint vHeadOff;
         public uint zStride; public uint oStride; public uint nTok;
-        public uint ringSlotStride; public uint nCapture; public uint ringScanOff;
+        public uint ringSlotStride; public uint nCapture; public uint ringScanOff; public uint sigmoidGate;
     }
     // #357 PR1: GDN conv-state ring-capture push constants.
     private struct GdnConvCaptureRingParams { public uint channels; public uint kernelSize; public uint ringSlotStride; public uint ringFloatOffset; public uint nCapture; }
@@ -2549,7 +2549,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         Tensor normWeight, Tensor zAll, Tensor outputAll,
         int numVHeads, int headDim, float normEps,
         int qStride, int kStride, int vStride, int vHeadOff, int zStride, int oStride, int nTok,
-        Tensor? ringScan = null, long ringScanFloatOffset = 0, int ringSlotStride = 0, int nCapture = 0)
+        Tensor? ringScan = null, long ringScanFloatOffset = 0, int ringSlotStride = 0, int nCapture = 0, bool sigmoidGate = false)
     {
         if (headDim != 128)
             throw new ArgumentOutOfRangeException(nameof(headDim), headDim,
@@ -2581,6 +2581,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             ringSlotStride = (uint)ringSlotStride,
             nCapture = capture ? (uint)nCapture : 0u,
             ringScanOff = capture ? (uint)ringScanFloatOffset : 0u,
+            sigmoidGate = sigmoidGate ? 1u : 0u,
         };
         DispatchOrRecord(_gdnRecurrenceScanPipeline,
             [GetBuffer(state), GetBuffer(qAll), GetBuffer(kAll), GetBuffer(vAll),
