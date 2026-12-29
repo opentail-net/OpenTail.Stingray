@@ -240,6 +240,8 @@ internal static class AnthropicServerTools
 
         foreach (byte[] picture in answer.Pictures)
             content.Add(new AContent("image", Source: new AImageSource("base64", DefaultPictureType, Convert.ToBase64String(picture))));
+        foreach (byte[] audio in answer.Audio ?? [])
+            content.Add(new AContent("audio", Source: new AImageSource("base64", "audio/wav", Convert.ToBase64String(audio))));
 
         if (content.Count == 0)
             content.Add(new AContent("text", Text: ""));

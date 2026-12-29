@@ -50,6 +50,8 @@ public static class ServerEnvironmentOverrides
         ApplyString("STINGRAY_MODEL", value => options.ModelPath = value);
         ApplyString("STINGRAY_MMPROJ", value => options.MmprojPath = value);
         ApplyString("STINGRAY_IMAGE_MODEL", value => options.ImageModelPath = value);
+        ApplyString("STINGRAY_MUSICGEN_DIR", value => options.MusicGenDirectory = value);
+        ApplyString("STINGRAY_AUDIOGEN_DIR", value => options.AudioGenDirectory = value);
         // Speech engines the server loads from a checkpoint path (features plan 8.x). Kokoro loads from the model home instead.
         foreach (KeyValuePair<string, (string Model, string Auxiliary)> speech in TtsVariables)
         {

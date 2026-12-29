@@ -1451,7 +1451,8 @@ public sealed record ChatCompletionResponse(
     [property: JsonPropertyName("stingray_sources")] CollectionSourceResponse[]? StingraySources = null,
     // Pictures the built-in image tool made for this answer (features plan 1.1-1.3). Omitted unless a picture was made; the
     // model never sees them. Non-streaming answers only for now.
-    [property: JsonPropertyName("stingray_images")] ChatImageResponse[]? StingrayImages = null);
+    [property: JsonPropertyName("stingray_images")] ChatImageResponse[]? StingrayImages = null,
+    [property: JsonPropertyName("stingray_audio")] ChatAudioResponse[]? StingrayAudio = null);
 
 public sealed record CompletionChoice(int Index, OaiAssistantMessage Message, string? FinishReason);
 public sealed record OaiAssistantMessage(

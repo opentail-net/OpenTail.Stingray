@@ -20,5 +20,6 @@ internal abstract record ServerToolOutcome
         ChatCompletionResponse Last,
         List<ServerToolTraceEntry> Trace,
         ChatUsage Usage,
-        IReadOnlyList<byte[]> Pictures) : ServerToolOutcome;
+        IReadOnlyList<byte[]> Pictures,
+        IReadOnlyList<byte[]>? Audio = null) : ServerToolOutcome;
 }

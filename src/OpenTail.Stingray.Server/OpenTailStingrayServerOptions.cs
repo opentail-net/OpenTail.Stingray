@@ -105,6 +105,12 @@ public sealed class OpenTailStingrayServerOptions
     /// </summary>
     public string? ImageModelPath { get; set; }
 
+    /// <summary>Directory containing musicgen-small.safetensors and t5-base-tokenizer.json for the opt-in audio tool.</summary>
+    public string? MusicGenDirectory { get; set; }
+
+    /// <summary>Directory containing the AudioGen medium LM, codec and T5 assets for the opt-in audio tool.</summary>
+    public string? AudioGenDirectory { get; set; }
+
     /// <summary>
     /// Where pictures are drawn: <c>Vulkan</c>, <c>Cpu</c>, or <c>Auto</c> (default): the graphics card when it has room for the checkpoint and the
     /// chat model runs on the CPU. The two then do not compete for the same cores. Also <c>STINGRAY_IMAGE_BACKEND</c>.

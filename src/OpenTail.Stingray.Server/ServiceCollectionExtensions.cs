@@ -40,6 +40,11 @@ public static class ServiceCollectionExtensions
             var options = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
             return new ServerImageGenerator(options.ImageModelPath, ServerImageGenerator.BackendFor(options));
         });
+        services.TryAddSingleton<ServerAudioGenerator>(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
+            return new ServerAudioGenerator(options.MusicGenDirectory, options.AudioGenDirectory);
+        });
         services.TryAddSingleton<ServerObservableMetrics>(sp => new ServerObservableMetrics(sp));
         services.AddHostedService<ServerObservableMetricsStarter>();
         services.TryAddSingleton<SessionRuntimeRelay>(sp => new SessionRuntimeRelay(
@@ -71,6 +76,9 @@ public static class ServiceCollectionExtensions
             // The built-in image tool (plan 1.1) exists only when an image model is configured; otherwise "builtin" is unknown.
             if (!string.IsNullOrWhiteSpace(toolOpts.ImageModelPath))
                 sources.Add(new BuiltInImageSource(sp.GetRequiredService<ServerImageGenerator>()));
+            bool music = !string.IsNullOrWhiteSpace(toolOpts.MusicGenDirectory);
+            bool sound = !string.IsNullOrWhiteSpace(toolOpts.AudioGenDirectory);
+            if (music || sound) sources.Add(new BuiltInAudioSource(sp.GetRequiredService<ServerAudioGenerator>(), music, sound));
             if (!string.IsNullOrWhiteSpace(toolOpts.McpConfigPath))
                 sources.AddRange(McpConfigFile.Load(toolOpts.McpConfigPath));
             return new ServerToolRegistry(sources);

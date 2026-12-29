@@ -34,6 +34,7 @@ internal static class ServerToolLoop
         // The pictures the built-in image tool makes for this request go into the answer (plan 1.2), and the pictures the user
         // attached are there for the edit tool (plan 6.2). Scoped to the request.
         using var pictures = ImageAttachments.Begin(InputImages(req.Messages));
+        using var audio = AudioAttachments.Begin();
 
         var registry = ctx.RequestServices.GetRequiredService<ServerToolRegistry>();
         IReadOnlyList<IServerToolSource> sources;
@@ -113,7 +114,8 @@ internal static class ServerToolLoop
                 && calls.All(c => c.Function?.Name is { } n && routes.ContainsKey(n));
             if (!runServerCalls)
             {
-                return new ServerToolOutcome.Answer(response, trace, usage.ToUsage(), PicturesMade());
+                return new ServerToolOutcome.Answer(response, trace, usage.ToUsage(), PicturesMade(),
+                    AudioAttachments.Current is { } clips ? [.. clips] : []);
             }
 
             messages.Add(new OaiMessage("assistant", ContentOf(message.Content),
@@ -150,7 +152,7 @@ internal static class ServerToolLoop
                 await ctx.Response.Body.WriteAsync(refused.Body, ctx.RequestAborted);
                 return true;
             case ServerToolOutcome.Answer answer:
-                await WriteAnswerAsync(ctx, answer.Last, answer.Trace, answer.Usage, answer.Pictures,
+                await WriteAnswerAsync(ctx, answer.Last, answer.Trace, answer.Usage, answer.Pictures, answer.Audio ?? [],
                     req.Stream == true, req.StreamOptions?.IncludeUsage == true);
                 return true;
             default:
@@ -270,6 +272,7 @@ internal static class ServerToolLoop
         List<ServerToolTraceEntry> trace,
         ChatUsage usage,
         IReadOnlyList<byte[]> pictures,
+        IReadOnlyList<byte[]> audio,
         bool stream,
         bool includeUsage)
     {
@@ -280,6 +283,9 @@ internal static class ServerToolLoop
             StingraySources = OpenTail.Stingray.Server.Collections.CollectionChat.SourcesFrom(ctx),
             StingrayImages = pictures.Count > 0
                 ? pictures.Select(png => new ChatImageResponse("image/png", Convert.ToBase64String(png))).ToArray()
+                : null,
+            StingrayAudio = audio.Count > 0
+                ? audio.Select(wav => new ChatAudioResponse("audio/wav", Convert.ToBase64String(wav))).ToArray()
                 : null,
         };
 
@@ -313,6 +319,15 @@ internal static class ServerToolLoop
                 string picture = JsonSerializer.Serialize(new ChatImageEvent(i, drawn[i].MimeType, drawn[i].Base64),
                     OpenTailStingrayJsonContext.Default.ChatImageEvent);
                 await ctx.Response.WriteAsync($"event: stingray_image\ndata: {picture}\n\n", ctx.RequestAborted);
+            }
+        }
+        if (answer.StingrayAudio is { Length: > 0 } clips)
+        {
+            for (int i = 0; i < clips.Length; i++)
+            {
+                string clip = JsonSerializer.Serialize(new ChatAudioEvent(i, clips[i].MimeType, clips[i].Base64),
+                    OpenTailStingrayJsonContext.Default.ChatAudioEvent);
+                await ctx.Response.WriteAsync($"event: stingray_audio\ndata: {clip}\n\n", ctx.RequestAborted);
             }
         }
         if (message.ToolCalls.Length > 0)
