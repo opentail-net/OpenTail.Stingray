@@ -863,6 +863,63 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointVulkanJsonPrefillAblation()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_ABLATION") == "1",
+            "Opt in to the checkpoint JSON prefill diagnostic.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var tokens = GgufTokenizer.FromGgufModel(model).Encode("Return a JSON object with the keys name and count.").Take(96).ToArray();
+        Assert.NotEmpty(tokens);
+        float[] reference;
+        using (var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128))
+            reference = cpu.Prefill(tokens).ToArray();
+        using var output = new Qwen4VulkanProjection(gpu, tensors.Output);
+        using var experts = new Qwen4VulkanExperts(gpu);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
+        using var hc = new Qwen4VulkanHc(gpu);
+        using var ple = new Qwen4VulkanPle(gpu);
+        using var router = new Qwen4VulkanRouter(gpu);
+        int cpuTop = Array.IndexOf(reference, reference.Max());
+        foreach (string mode in new[] { "all", "output-only", "no-attention", "no-moe", "no-hc-ple", "no-hc", "no-ple" })
+        {
+            using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+            hybrid.AttachVulkanProjection(output);
+            if (mode != "output-only")
+            {
+                hybrid.AttachVulkanMixers(mixers);
+                if (mode != "no-moe")
+                {
+                    hybrid.AttachVulkanExperts(experts); hybrid.AttachVulkanShared(mixers);
+                    hybrid.AttachVulkanSharedPrefill(mixers); hybrid.AttachVulkanExpertPrefill(mixers);
+                    hybrid.AttachVulkanRouter(router);
+                }
+                if (mode != "no-attention") { hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); }
+                if (mode != "no-hc-ple" && mode != "no-hc") hybrid.AttachVulkanHc(hc);
+                if (mode != "no-hc-ple" && mode != "no-ple") hybrid.AttachVulkanPle(ple);
+            }
+            float[] actual = hybrid.Prefill(tokens).ToArray();
+            double dot = 0, aa = 0, bb = 0;
+            for (int i = 0; i < reference.Length; i++)
+            { dot += (double)reference[i] * actual[i]; aa += (double)reference[i] * reference[i]; bb += (double)actual[i] * actual[i]; }
+            double cosine = dot / Math.Sqrt(aa * bb);
+            int gpuTop = Array.IndexOf(actual, actual.Max());
+            Console.WriteLine($"JSON prefill mode={mode} cosine={cosine:F6} CPU={cpuTop} Vulkan={gpuTop} CPU-gap={reference[cpuTop] - reference[gpuTop]:F6} Vulkan-gap={actual[gpuTop] - actual[cpuTop]:F6}");
+            Assert.True(double.IsFinite(cosine));
+        }
+    }
+
+    [Fact]
     public void CheckpointCombinedVulkanSmokeTest()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_ALL") == "1", "Opt in to combined Vulkan execution.");
