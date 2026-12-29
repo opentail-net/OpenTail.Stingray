@@ -1664,7 +1664,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// completion). Must not be called while a command buffer is being recorded.
     /// </summary>
     public void UploadInto(Tensor dst, ReadOnlySpan<float> data)
+        => UploadInto(dst, data, 0);
+
+    /// <summary>Copies host floats into a device tensor at a float offset.</summary>
+    public void UploadInto(Tensor dst, ReadOnlySpan<float> data, int offset)
     {
+        if (offset < 0 || (long)offset + data.Length > dst.ElementCount)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        if (data.IsEmpty) return;
         ulong byteSize = (ulong)(data.Length * sizeof(float));
         using var staging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
         float* mapped = (float*)staging.Map();
@@ -1675,7 +1682,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
         RefuseBesideUploads();
         _vkd.vkBeginCommandBuffer(cmd, &beginInfo).CheckResult();
-        VkBufferCopy region = new() { size = byteSize };
+        VkBufferCopy region = new() { dstOffset = (ulong)offset * sizeof(float), size = byteSize };
         _vkd.vkCmdCopyBuffer(cmd, staging.Buffer, GetBuffer(dst).Buffer, 1, &region);
         _vkd.vkEndCommandBuffer(cmd).CheckResult();
         VkSubmitInfo submit = new() { commandBufferCount = 1, pCommandBuffers = &cmd };

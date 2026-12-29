@@ -549,6 +549,37 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void QsaDeviceCacheHandlesAppendRollbackAndReplacement()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var cached = new Qwen4VulkanQsa(gpu, cacheKv: true);
+        using var uncached = new Qwen4VulkanQsa(gpu);
+        const int heads = 4, kv = 2, dim = 128;
+        var random = new Random(83);
+        float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+        var keys = Enumerable.Range(0, 3).Select(_ => Data(kv * dim)).ToList();
+        var vals = Enumerable.Range(0, 3).Select(_ => Data(kv * dim)).ToList();
+        float[] query = Data(heads * dim), a = new float[heads * dim], b = new float[heads * dim];
+        void Compare()
+        {
+            Assert.True(cached.TryAttend(query, keys, vals, null, keys.Count, heads, kv, dim, a));
+            Assert.True(uncached.TryAttend(query, keys, vals, null, keys.Count, heads, kv, dim, b));
+            for (int i = 0; i < a.Length; i++) Assert.InRange(Math.Abs(a[i] - b[i]), 0, 0.00001f);
+        }
+        Compare(); Assert.Equal(3, cached.KvRowsUploaded);
+        Compare(); Assert.Equal(3, cached.KvRowsUploaded);
+        for (int i = 0; i < 2; i++) { keys.Add(Data(kv * dim)); vals.Add(Data(kv * dim)); }
+        Compare(); Assert.Equal(5, cached.KvRowsUploaded);
+        keys[4] = Data(kv * dim); vals[4] = Data(kv * dim);
+        Compare(); Assert.Equal(10, cached.KvRowsUploaded);
+        keys.RemoveRange(3, 2); vals.RemoveRange(3, 2);
+        Compare(); Assert.Equal(13, cached.KvRowsUploaded);
+    }
+
+    [Fact]
     public void RoutedScatterAndReductionMatchTopKOrder()
     {
         VulkanBackend? device;
@@ -687,7 +718,7 @@ public sealed class Qwen4VulkanProjectionTests
         using var experts = new Qwen4VulkanExperts(gpu);
         using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
         using var gdn = new Qwen4VulkanGdn(gpu);
-        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
         using var hc = new Qwen4VulkanHc(gpu);
         using var ple = new Qwen4VulkanPle(gpu);
         using var router = new Qwen4VulkanRouter(gpu);
@@ -708,7 +739,7 @@ public sealed class Qwen4VulkanProjectionTests
         Compare(cpu.Prefill(tokens).ToArray(), hybrid.Prefill(tokens).ToArray(), "prefill");
         for (int i = 0; i < 2; i++)
             Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
-        Assert.True(mixers.RoutedBatchCalls > 0 && gdn.ScanCalls > 0 && qsa.Calls > 0 && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0
+        Assert.True(mixers.RoutedBatchCalls > 0 && gdn.ScanCalls > 0 && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0 && qsa.KvRowsUploaded > 0
             && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
     }
 

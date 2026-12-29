@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Runs QSA attention over the selected cache rows using the Vulkan attention kernel.</summary>
-internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = false) : IDisposable
+internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = false, bool cacheKv = false) : IDisposable
 {
     private Tensor? _q, _k, _v, _out;
     private Tensor? _batchQ, _batchK, _batchV, _batchOut, _selectionDevice;
@@ -13,12 +13,90 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
     private float[] _keys = [], _values = [];
     private float[] _queries = [], _outputs = [];
     private int[] _selection = [];
+    private const long KvCacheBudget = 512L * 1024 * 1024;
+    private sealed class KvEntry(Tensor key, Tensor value, int capacity, int width, long bytes)
+    {
+        public readonly Tensor Key = key, Value = value;
+        public readonly int Capacity = capacity, Width = width;
+        public readonly long Bytes = bytes;
+        public int Count;
+        public float[]? LastKey, LastValue;
+    }
+    private readonly Dictionary<List<float[]>, LinkedListNode<(List<float[]> Rows, KvEntry Entry)>> _kvEntries = [];
+    private readonly LinkedList<(List<float[]> Rows, KvEntry Entry)> _kvLru = new();
+    private long _kvBytes;
+    internal long KvRowsUploaded { get; private set; }
     private readonly Lock _gate = new();
     private bool _disposed;
     internal int Calls { get; private set; }
     internal int BatchCalls { get; private set; }
     internal int IndexerCalls { get; private set; }
     internal bool ScoreIndexer => scoreIndexer;
+
+    // QSA rows are append-only. A changed final row or a shorter sequence invalidates the upload.
+    private bool TryCachedKv(List<float[]> keys, List<float[]> values, int count, int width,
+        out Tensor key, out Tensor value)
+    {
+        key = value = null!;
+        if (!cacheKv) return false;
+        int maxRows = (int)Math.Min(16 * 1024 * 1024L / width, KvCacheBudget / (8L * width));
+        if (count > maxRows) return false;
+        void Remove(LinkedListNode<(List<float[]> Rows, KvEntry Entry)> node)
+        {
+            _kvEntries.Remove(node.Value.Rows);
+            _kvLru.Remove(node);
+            var e = node.Value.Entry;
+            _kvBytes -= e.Bytes;
+            gpu.Free(e.Key); gpu.Free(e.Value);
+        }
+        if (_kvEntries.TryGetValue(keys, out var found) && (found.Value.Entry.Width != width || found.Value.Entry.Capacity < count))
+        {
+            Remove(found);
+            found = null;
+        }
+        if (found is null)
+        {
+            int capacity = Math.Min(16, maxRows);
+            while (capacity < count) capacity = (int)Math.Min(maxRows, 2L * capacity);
+            long bytes = 8L * capacity * width;
+            while (_kvBytes + bytes > KvCacheBudget && _kvLru.Last is { } last) Remove(last);
+            Tensor kt = gpu.Allocate(TensorShape.D1(checked(capacity * width)), exact: true);
+            Tensor vt;
+            try { vt = gpu.Allocate(TensorShape.D1(checked(capacity * width)), exact: true); }
+            catch { gpu.Free(kt); throw; }
+            var entry = new KvEntry(kt, vt, capacity, width, bytes);
+            found = _kvLru.AddFirst((keys, entry));
+            _kvEntries.Add(keys, found);
+            _kvBytes += bytes;
+        }
+        else
+        {
+            _kvLru.Remove(found);
+            _kvLru.AddFirst(found);
+        }
+        var e = found.Value.Entry;
+        if (count < e.Count || (e.Count > 0 &&
+            (!ReferenceEquals(keys[e.Count - 1], e.LastKey) || !ReferenceEquals(values[e.Count - 1], e.LastValue))))
+            e.Count = 0;
+        int added = count - e.Count;
+        if (added > 0)
+        {
+            int size = checked(added * width);
+            if (_keys.Length < size) { _keys = new float[size]; _values = new float[size]; }
+            for (int i = 0; i < added; i++)
+            {
+                keys[e.Count + i].AsSpan(0, width).CopyTo(_keys.AsSpan(i * width, width));
+                values[e.Count + i].AsSpan(0, width).CopyTo(_values.AsSpan(i * width, width));
+            }
+            gpu.UploadInto(e.Key, _keys.AsSpan(0, size), checked(e.Count * width));
+            gpu.UploadInto(e.Value, _values.AsSpan(0, size), checked(e.Count * width));
+            KvRowsUploaded += added;
+            e.Count = count;
+            e.LastKey = keys[count - 1]; e.LastValue = values[count - 1];
+        }
+        key = e.Key; value = e.Value;
+        return true;
+    }
 
     /// <summary>Scores a bounded tile of indexer queries. Selection and tie handling remain on the CPU.</summary>
     public bool TryScoreBatch(float[]?[] queries, int[] pools, int first, int tokens,
@@ -112,17 +190,21 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
                 _selection[t] = start;
                 _selection[tokens + t] = at - start;
             }
-            for (int k = 0; k < maxCount; k++)
+            Tensor kt, vt;
+            if (!TryCachedKv(keys, values, maxCount, kvWidth, out kt, out vt))
             {
-                keys[k].AsSpan(0, kvWidth).CopyTo(_keys.AsSpan(k * kvWidth, kvWidth));
-                values[k].AsSpan(0, kvWidth).CopyTo(_values.AsSpan(k * kvWidth, kvWidth));
+                for (int k = 0; k < maxCount; k++)
+                {
+                    keys[k].AsSpan(0, kvWidth).CopyTo(_keys.AsSpan(k * kvWidth, kvWidth));
+                    values[k].AsSpan(0, kvWidth).CopyTo(_values.AsSpan(k * kvWidth, kvWidth));
+                }
+                kt = Ensure(ref _batchK, cacheSize); vt = Ensure(ref _batchV, cacheSize);
+                gpu.UploadInto(kt, _keys.AsSpan(0, cacheSize));
+                gpu.UploadInto(vt, _values.AsSpan(0, cacheSize));
             }
-            var qt = Ensure(ref _batchQ, qSize); var kt = Ensure(ref _batchK, cacheSize);
-            var vt = Ensure(ref _batchV, cacheSize); var ot = Ensure(ref _batchOut, qSize);
+            var qt = Ensure(ref _batchQ, qSize); var ot = Ensure(ref _batchOut, qSize);
             var st = Ensure(ref _selectionDevice, selectionSize);
             gpu.UploadInto(qt, _queries.AsSpan(0, qSize));
-            gpu.UploadInto(kt, _keys.AsSpan(0, cacheSize));
-            gpu.UploadInto(vt, _values.AsSpan(0, cacheSize));
             gpu.UploadInto(st, MemoryMarshal.Cast<int, float>(_selection.AsSpan(0, selectionSize)));
             gpu.Qwen4SelectedGqaBatch(ot, qt, kt, vt, st, heads, kvHeads, dim, tokens);
             gpu.Download(ot, _outputs.AsSpan(0, qSize));
@@ -139,6 +221,8 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
             || count > keys.Count || count > values.Count || (selected != null && selected.Length < count)) return false;
         int width = checked(heads * dim);
         if (query.Length < width || output.Length < width) return false;
+        if (cacheKv && TryAttendBatch([query[..width].ToArray()], [selected], [count], 0, 1,
+            keys, values, heads, kvHeads, dim, output)) return true;
         int picked = 0;
         for (int t = 0; t < count; t++) if (selected is null || selected[t]) picked++;
         // Bound the compact selected cache. Long contexts retain the CPU implementation.
@@ -182,6 +266,8 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu, bool scoreIndexer = fals
             _disposed = true;
             foreach (var t in new[] { _q, _k, _v, _out, _batchQ, _batchK, _batchV, _batchOut, _selectionDevice,
                 _indexQ, _indexK, _indexScores }) if (t != null) gpu.Free(t);
+            foreach (var entry in _kvLru) { gpu.Free(entry.Entry.Key); gpu.Free(entry.Entry.Value); }
+            _kvLru.Clear(); _kvEntries.Clear(); _kvBytes = 0;
             _q = _k = _v = _out = null;
             _batchQ = _batchK = _batchV = _batchOut = _selectionDevice = null;
             _indexQ = _indexK = _indexScores = null;

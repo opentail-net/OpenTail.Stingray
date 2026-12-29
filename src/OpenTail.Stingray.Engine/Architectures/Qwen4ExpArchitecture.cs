@@ -40,6 +40,7 @@ internal static class Qwen4ExpArchitecture
         bool gpuHc = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_HC") == "1";
         bool gpuQsa = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_QSA") == "1";
         bool gpuIndexer = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_INDEXER") == "1";
+        bool gpuQsaCache = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_QSA_CACHE") == "1";
         bool gpuGdn = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_GDN") == "1";
         bool gpuOutput = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_OUTPUT") == "1";
         bool gpuExperts = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERTS") == "1";
@@ -47,7 +48,7 @@ internal static class Qwen4ExpArchitecture
         bool gpuShared = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED") == "1";
         bool gpuSharedPrefill = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED_PREFILL") == "1";
         bool gpuExpertPrefill = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_PREFILL") == "1";
-        if (gpuRouter || gpuPle || gpuHc || gpuQsa || gpuIndexer || gpuGdn || gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
+        if (gpuRouter || gpuPle || gpuHc || gpuQsa || gpuIndexer || gpuQsaCache || gpuGdn || gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
         {
             var gpu = ctx.VulkanBackend ?? new OpenTail.Stingray.Vulkan.VulkanBackend();
             if (ctx.VulkanBackend is null) ctx.TrackDisposable(gpu);
@@ -69,9 +70,9 @@ internal static class Qwen4ExpArchitecture
                 ctx.TrackDisposable(hc);
                 pass.AttachVulkanHc(hc);
             }
-            if (gpuQsa || gpuIndexer)
+            if (gpuQsa || gpuIndexer || gpuQsaCache)
             {
-                var qsa = new Qwen4VulkanQsa(gpu, gpuIndexer);
+                var qsa = new Qwen4VulkanQsa(gpu, gpuIndexer, gpuQsaCache);
                 ctx.TrackDisposable(qsa);
                 pass.AttachVulkanQsa(qsa);
             }
