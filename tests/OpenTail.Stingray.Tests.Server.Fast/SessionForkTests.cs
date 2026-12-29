@@ -54,6 +54,75 @@ public sealed class SessionForkTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
     }
 
+    [Fact]
+    public async Task MultiModelFork_KeepsItsParentsModelAndSurvivesParentDeletion()
+    {
+        var first = new HistorySessions();
+        var second = new HistorySessions();
+        _resources.Add(first);
+        _resources.Add(second);
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.Configure<OpenTailStingrayServerOptions>(options =>
+            {
+                options.Models =
+                [
+                    new NamedModelOptions { Alias = "first", ModelPath = "/models/first.gguf",
+                        EngineFactory = _ => new LoadedEngine(new FakeInferenceEngine("first"), "qwen4exp", null, SessionRuntime: first.Runtime) },
+                    new NamedModelOptions { Alias = "second", ModelPath = "/models/second.gguf",
+                        EngineFactory = _ => new LoadedEngine(new FakeInferenceEngine("second"), "qwen4exp", null, SessionRuntime: second.Runtime) },
+                ];
+            })));
+        _factories.Add(factory);
+        var client = factory.CreateClient();
+        using var created = await client.PostAsJsonAsync("/v1/sessions", new { model = "second" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var body = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        Guid parent = Guid.Parse(body.RootElement.GetProperty("id").GetString()!);
+        await TurnAsync(client, parent, "alpha");
+        Guid branch = await ForkAsync(client, parent);
+        var registry = factory.Services.GetRequiredService<OpenTail.Stingray.Server.SessionModelRegistry>();
+        Assert.True(registry.TryGet(new SessionId(parent), out var parentHandle));
+        Assert.True(registry.TryGet(new SessionId(branch), out var branchHandle));
+        Assert.Same(parentHandle.Runtime, branchHandle.Runtime);
+        using var deleted = await client.DeleteAsync($"/v1/sessions/{parent}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.False(registry.TryGet(new SessionId(parent), out _));
+        Assert.True(registry.TryGet(new SessionId(branch), out _));
+        Assert.NotEmpty(await TurnAsync(client, branch, "beta"));
+    }
+
+    [Fact]
+    public async Task Fork_WithAnOlderCheckpoint_IsRefused()
+    {
+        using var sessions = new HistorySessions();
+        var client = CreateClient(sessions);
+        Guid id = await CreateSessionAsync(client);
+        using var checkpoint = await client.PostAsync($"/v1/sessions/{id}/checkpoints", content: null);
+        checkpoint.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await checkpoint.Content.ReadAsStringAsync());
+        await TurnAsync(client, id, "alpha");
+        using var fork = await client.PostAsJsonAsync($"/v1/sessions/{id}/fork", json.RootElement);
+        Assert.Equal(HttpStatusCode.BadRequest, fork.StatusCode);
+    }
+
+    [Fact]
+    public async Task Rollback_UnknownSessionAndMalformedCheckpoint_AreRefused()
+    {
+        using var sessions = new HistorySessions();
+        var client = CreateClient(sessions);
+        Guid id = await CreateSessionAsync(client);
+        using var checkpoint = await client.PostAsync($"/v1/sessions/{id}/checkpoints", content: null);
+        checkpoint.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await checkpoint.Content.ReadAsStringAsync());
+        var body = new { checkpoint_token = json.RootElement.GetProperty("checkpoint_token").GetString(),
+            committed_revision = json.RootElement.GetProperty("committed_revision").GetInt64() };
+        using var missing = await client.PostAsJsonAsync($"/v1/sessions/{Guid.NewGuid()}/rollback", body);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        using var invalid = await client.PostAsJsonAsync($"/v1/sessions/{id}/rollback",
+            new { checkpoint_token = "invalid!", committed_revision = 0L });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
     private HttpClient CreateClient(IServerSessionRuntime sessions)
     {
         var factory = new WebApplicationFactory<Program>()

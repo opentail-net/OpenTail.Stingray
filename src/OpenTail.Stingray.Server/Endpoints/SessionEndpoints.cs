@@ -364,6 +364,10 @@ public static partial class SessionEndpoints
     /// </summary>
     private static async Task<IResult> Fork(Guid sessionId, HttpContext ctx, IInferenceService inferenceService)
     {
+        // Fork always uses the current state. Reject a body so a checkpoint cannot be silently ignored.
+        if (ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
+            return Results.BadRequest(new ErrorResponse("invalid_request_error", "Fork uses the current state and does not accept a request body."));
+
         if (TryResolveExistingSession(ctx, sessionId, inferenceService, out var route) is { } error)
             return error;
 
