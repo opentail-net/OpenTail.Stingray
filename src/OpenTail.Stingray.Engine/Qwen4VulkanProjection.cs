@@ -12,6 +12,9 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
     private readonly int _cols, _rows;
     private readonly Lock _gate = new();
     private bool _disposed;
+    private Tensor? _batchInput, _batchOutput;
+    private float[] _batchHost = [];
+    internal int BatchCalls { get; private set; }
 
     public Qwen4VulkanProjection(VulkanBackend gpu, Qwen4ExpTensorRef weight)
     {
@@ -46,6 +49,40 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
     }
 
     // Used under the projection cache's lock to keep intermediate activations on the device.
+    /// <summary>Projects a bounded tile of prefill or verification rows.</summary>
+    public bool TryProjectBatch(float[] input, float[] output, int tokens)
+    {
+        if (tokens < 1 || (long)tokens * _cols > input.Length || (long)tokens * _rows > output.Length)
+            return false;
+        if (tokens == 1)
+        {
+            Project(input.AsSpan(0, _cols), output.AsSpan(0, _rows));
+            return true;
+        }
+        if (_dtype == DType.Float16 || (_dtype != DType.Float32 && _cols % 256 != 0)
+            || 16L * _rows > 16 * 1024 * 1024) return false;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            const int tile = 16;
+            _batchInput ??= _gpu.Allocate(TensorShape.D1(checked(tile * _cols)), exact: true);
+            _batchOutput ??= _gpu.Allocate(TensorShape.D1(checked(tile * _rows)), exact: true);
+            if (_batchHost.Length == 0) _batchHost = new float[tile * _cols];
+            for (int at = 0; at < tokens; at += tile)
+            {
+                int count = Math.Min(tile, tokens - at);
+                input.AsSpan(at * _cols, count * _cols).CopyTo(_batchHost);
+                _batchHost.AsSpan(count * _cols).Clear();
+                _gpu.UploadInto(_batchInput, _batchHost);
+                if (_dtype == DType.Float32) _gpu.Sgemm(_batchOutput, _batchInput, _weight, tile, _cols, _rows);
+                else _gpu.SgemmQuant(_batchOutput, _batchInput, _weight, tile, _cols, _rows, _dtype);
+                _gpu.Download(_batchOutput, output.AsSpan(at * _rows, count * _rows));
+            }
+            BatchCalls++;
+            return true;
+        }
+    }
+
     internal Tensor DeviceOutput => _output;
     internal Tensor DeviceWeight => _weight;
     internal DType WeightType => _dtype;
@@ -75,6 +112,8 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            if (_batchInput != null) _gpu.Free(_batchInput);
+            if (_batchOutput != null) _gpu.Free(_batchOutput);
             _gpu.Free(_output);
             _gpu.Free(_input);
             _gpu.Free(_weight);

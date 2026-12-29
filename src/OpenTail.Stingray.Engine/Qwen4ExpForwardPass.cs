@@ -2112,7 +2112,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             GdnMixSegment(layerIdx, layer, pre, outAll, total, segment);
         }
         if (layer.SsmOut is { } ow)
-            DenseMulti(ow.DataPtr, ow.DType, outAll, block, total, Rows(ow), Cols(ow), _readsInFloat);
+            if (_vulkanMixers?.TryProjectBatch(ow, outAll, block, total, Cols(ow), Rows(ow)) != true)
+                DenseMulti(ow.DataPtr, ow.DType, outAll, block, total, Rows(ow), Cols(ow), _readsInFloat);
     }
 
     /// <summary>The conv, norms and recurrence of one sequence's tokens (rows from <c>segment.Row</c>) of a chunk.</summary>
@@ -2424,7 +2425,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             {
                 if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
                 var buf = ChunkBuf(SlotPre0 + pre.Count, n * Rows(r));
-                if (!layer.IsRecurrent || _vulkanMixers?.TryProjectBatch(r, mixed, buf, n, Cols(r), Rows(r)) != true)
+                if (_vulkanMixers?.TryProjectBatch(r, mixed, buf, n, Cols(r), Rows(r)) != true)
                     DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r), _readsInFloat);
                 pre[(nint)r.DataPtr] = buf;
             }
@@ -2500,7 +2501,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             if (layer.AttnOut is { } ow && deferIn.TryGetValue((nint)ow.DataPtr, out var outIn))
             {
                 var outBuf = ChunkBuf(SlotMixerOut, n * E);
-                DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow), _readsInFloat);
+                if (_vulkanMixers?.TryProjectBatch(ow, outIn, outBuf, n, Cols(ow), Rows(ow)) != true)
+                    DenseMulti(ow.DataPtr, ow.DType, outIn, outBuf, n, Rows(ow), Cols(ow), _readsInFloat);
                 for (int t = 0; t < n; t++)
                     if (used[t]) outBuf.AsSpan(t * E, E).CopyTo(block.AsSpan(t * E, E));
             }
@@ -2559,7 +2561,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // keep its hundreds of rows afterwards.
         var outAll = !full || rows <= MaxBatchVerifyTokens ? ChunkBuf(SlotVerify, checked(rows * V)) : new float[(long)rows * V];
         var ow2 = _tensors.Output;
-        DenseMulti(ow2.DataPtr, ow2.DType, headIn, outAll, rows, V, E);
+        if (_vulkanProjection?.TryProjectBatch(headIn, outAll, rows) != true)
+            DenseMulti(ow2.DataPtr, ow2.DType, headIn, outAll, rows, V, E);
         at0 = 0;
         foreach (var segment in segments)
         {
@@ -3852,7 +3855,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (count < 1 || inputs.Length != checked(count * _embedDim)) throw new ArgumentException("Invalid head inputs.");
         var all = new float[checked(count * vocab)];
         var output = _tensors.Output;
-        DenseMulti(output.DataPtr, output.DType, inputs, all, count, vocab, _embedDim);
+        if (_vulkanProjection?.TryProjectBatch(inputs, all, count) != true)
+            DenseMulti(output.DataPtr, output.DType, inputs, all, count, vocab, _embedDim);
         var result = new float[count][];
         for (int i = 0; i < count; i++) result[i] = all.AsSpan(i * vocab, vocab).ToArray();
         return result;

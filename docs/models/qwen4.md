@@ -187,6 +187,8 @@ Set `STINGRAY_Q4E_Q4_WEIGHTS` to `gdn`, `output` or `all` to create Q4_0 copies 
 
 For Qwen4 MTP requests, set `stingray_collection_copy_drafts: true` alongside `stingray_collection` to propose drafts from documents selected by retrieval. The verifier still checks each token. The lookup is request-local, limited to 131,072 characters and 65,536 tokens, and never matches across chunk boundaries. This currently applies to the single-request MTP path.
 
+The output projection also handles batched prefill and verification rows when `STINGRAY_Q4E_VULKAN_OUTPUT=1` is set. Unsupported types and oversized output tiles fall back to CPU.
+
 ### Experimental SafeTensors text loading
 
 Set `STINGRAY_Q4E_SAFETENSORS=1` to load the official Qwen4 MoE checkpoint directory on CPU. The loader maps BF16 weights, translates GDN head ordering and keeps PLE rows in their original shards. Supply the full directory with `config.json`, the shard index, all shards and `tokenizer-compat` assets. The native path currently supports text generation only. The in-file MTP and vision weights are not loaded. Full-checkpoint logit parity remains to be measured.
@@ -195,7 +197,7 @@ Set `STINGRAY_Q4E_SAFETENSORS=1` to load the official Qwen4 MoE checkpoint direc
 
 Set `STINGRAY_Q4E_VULKAN_OUTPUT=1` for the output projection or `STINGRAY_Q4E_VULKAN_EXPERTS=1` for routed expert projections. Other operations run on CPU unless separately enabled. The expert cache defaults to 128 projections and can be bounded with `STINGRAY_Q4E_VULKAN_EXPERT_CACHE`. These paths passed short iGPU correctness checks; full backend coverage and speed remain unverified.
 
-Set `STINGRAY_Q4E_VULKAN_MIXERS=1` to offload eligible single-token attention and GDN projections. The device cache is bounded by `STINGRAY_Q4E_VULKAN_MIXER_MIB` (512 MiB by default). Eligible GDN input projections also use 16-token Vulkan tiles during layer-major prefill. A one-token checkpoint comparison on the local iGPU produced a logit cosine of 0.999786 against CPU; end-to-end speed remains unmeasured.
+Set `STINGRAY_Q4E_VULKAN_MIXERS=1` to offload eligible single-token attention and GDN projections. The device cache is bounded by `STINGRAY_Q4E_VULKAN_MIXER_MIB` (512 MiB by default). Eligible GDN and QSA input and output projections use 16-token Vulkan tiles during layer-major prefill. A one-token checkpoint comparison on the local iGPU produced a logit cosine of 0.999786 against CPU; end-to-end speed remains unmeasured.
 
 Set `STINGRAY_Q4E_VULKAN_SHARED=1` to offload the shared expert's gate, up, activation and down operations during single-token execution. Intermediate activations stay on the device. When enabled alongside mixers, both use the same bounded device cache.
 

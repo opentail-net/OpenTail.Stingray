@@ -261,6 +261,33 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public unsafe void BatchedFloatOutputProjectionMatchesCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int cols = 256, rows = 32, tokens = 17;
+        var random = new Random(101);
+        float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 0.2 - 0.1)).ToArray();
+        float[] weights = Data(cols * rows), input = Data(tokens * cols), output = new float[tokens * rows];
+        fixed (float* ptr = weights)
+        {
+            var info = new GgufTensorInfo("output.weight", 2, [cols, rows], DType.Float32, 0);
+            using var projection = new Qwen4VulkanProjection(gpu, new Qwen4ExpTensorRef(info.Name, info, (byte*)ptr));
+            Assert.True(projection.TryProjectBatch(input, output, tokens));
+            Assert.Equal(1, projection.BatchCalls);
+        }
+        for (int t = 0; t < tokens; t++)
+            for (int r = 0; r < rows; r++)
+            {
+                float expected = 0;
+                for (int c = 0; c < cols; c++) expected += input[t * cols + c] * weights[r * cols + c];
+                Assert.InRange(Math.Abs(output[t * rows + r] - expected), 0, 0.00001f);
+            }
+    }
+
+    [Fact]
     public unsafe void CheckpointOutputMatchesCpuWithinQuantizationTolerance()
     {
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
