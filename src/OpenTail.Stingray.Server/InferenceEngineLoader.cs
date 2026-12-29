@@ -503,6 +503,7 @@ internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInsta
         => inner.GenerateChunksAsync(prompt, sp, ct, canonicalHistoryPrefix);
 
     public bool SupportsImageInput => inner.SupportsImageInput;
+    public bool SupportsVideoInput => inner.SupportsVideoInput;
 
     public IAsyncEnumerable<GenerateChunk> GenerateImageChunksAsync(
         string prompt, IReadOnlyList<byte[]> imageBytes, SamplingParams sp, CancellationToken ct = default)

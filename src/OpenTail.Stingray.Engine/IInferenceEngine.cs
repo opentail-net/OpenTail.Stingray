@@ -89,6 +89,9 @@ public interface IInferenceEngine
     /// </summary>
     bool SupportsImageInput => false;
 
+    /// <summary>Whether the loaded engine can accept video input.</summary>
+    bool SupportsVideoInput => false;
+
     /// <summary>
     /// Generate from a pre-formatted prompt that contains the model's <c>&lt;|image|&gt;</c>
     /// placeholder token(s), splicing each image's projected soft-token embeddings in place of

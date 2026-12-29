@@ -467,6 +467,9 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
     /// <inheritdoc/>
     public bool SupportsImageInput => ((_visionEmbedder is not null || _genericVisionEmbedder is not null) && _fwd.SupportsEmbeddingInput) || _qwenPictures is not null;
 
+    /// <inheritdoc/>
+    public bool SupportsVideoInput => _qwenEncoder is not null;
+
     /// <summary>
     /// qwen4exp video prefill (Phase 5.3): one <c>&lt;|video_pad|&gt;</c> per video stands for the layout of its frames
     /// (<see cref="VideoPromptLayout"/>): text segments are ordinary tokens, and each frame pair is one

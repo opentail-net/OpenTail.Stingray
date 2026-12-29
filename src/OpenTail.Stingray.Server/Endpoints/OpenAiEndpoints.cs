@@ -249,7 +249,17 @@ public static class OpenAiEndpoints
             return;
         }
 
-        if ((images.Count > 0 || videos.Count > 0) && !engine.SupportsImageInput)
+        if (videos.Count > 0 && !engine.SupportsVideoInput)
+        {
+            ctx.Response.StatusCode = 400;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(JsonSerializer.Serialize(
+                new ErrorResponse("invalid_request_error", "This model is not configured for video input."),
+                OpenTailStingrayJsonContext.Default.ErrorResponse), ctx.RequestAborted);
+            return;
+        }
+
+        if (images.Count > 0 && !engine.SupportsImageInput)
         {
             ctx.Response.StatusCode = 400;
             ctx.Response.ContentType = "application/json";
