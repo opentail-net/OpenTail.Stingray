@@ -287,7 +287,7 @@ public sealed record ModelDescription(
             EmbeddingGpuBytes = embBytes,
             OutputGpuBytes = outputBytes,
             ShouldKeepFixedWeightsOnCpu = true, // SafeTensors runs on CPU
-            PerLayerGpuWeightBytes = perLayerCpuBuilder.ToImmutable(),
+            PerLayerGpuWeightBytes = ImmutableArray.CreateRange(new long[hp.NumLayers]),
             PerLayerCpuWeightBytes = perLayerCpuBuilder.MoveToImmutable(),
             TotalGpuWeightBytes = 0,
             TotalCpuWeightBytes = qwen4LayerBytes is null ? embBytes + outputBytes : qwen4Total,

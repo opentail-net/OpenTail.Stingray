@@ -57,6 +57,11 @@ public sealed class Qwen4SafeTensorsSourceTests
                 file.Write((ulong)json.Length); file.Write(json);
                 foreach (var t in tensors) file.Write(t.Data);
             }
+            var description = OpenTail.Stingray.Engine.Planning.ModelDescription.FromPackage(
+                OpenTail.Stingray.Engine.Packaging.SafeTensorsModelPackage.Open(dir));
+            Assert.Contains(description.PlanningFacts.PerLayerCpuWeightBytes, bytes => bytes > 0);
+            Assert.All(description.PlanningFacts.PerLayerGpuWeightBytes, bytes => Assert.Equal(0L, bytes));
+            Assert.Equal(0L, description.PlanningFacts.TotalGpuWeightBytes);
             using var source = Qwen4SafeTensorsSource.Open(dir);
             float[] Read(string name) => MemoryMarshal.Cast<byte, float>(source.GetTensorData(source.FindTensor("blk.0." + name)!.Value)).ToArray();
             Assert.Equal(new float[] { 10, 30, 20, 40 }, Read("ssm_dt.bias"));

@@ -38,13 +38,15 @@ public sealed class MusicGenGenerator
     public float[] Generate(string prompt, float durationSeconds, int seed = 0,
         float guidanceScale = MusicGenConfig.DefaultGuidanceScale,
         int topK = MusicGenConfig.DefaultTopK,
-        float temperature = MusicGenConfig.DefaultTemperature)
+        float temperature = MusicGenConfig.DefaultTemperature, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int frames = Math.Max(1, (int)MathF.Round(durationSeconds * MusicGenConfig.FrameRate));
 
         var promptTokens = _tokenizer.Tokenize(prompt);
         var conditionalHidden = MusicGenTextEncoder.Forward(_textEncoderWeights, promptTokens);
 
+        cancellationToken.ThrowIfCancellationRequested();
         var condCache = new MusicGenTransformer.KvCache();
         MusicGenTransformer.PrepareCrossAttention(_transformerWeights, conditionalHidden, condCache);
 
@@ -69,6 +71,7 @@ public sealed class MusicGenGenerator
 
         for (int step = 0; step < seqLen; step++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var column = DelayPattern.InputColumnForStep(codebooks, step, generatedSoFar, MusicGenConfig.PadTokenId);
 
             // CFG: both branches in one batched step, so the decoder weights stream once per step.
@@ -107,7 +110,8 @@ public sealed class MusicGenGenerator
             }
         }
 
-        return Primitives.EncodecDecoderKernels.Decode(_codecWeights, generated);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Primitives.EncodecDecoderKernels.Decode(_codecWeights, generated, cancellationToken);
     }
 
     private static int ArgMax(float[] logits)

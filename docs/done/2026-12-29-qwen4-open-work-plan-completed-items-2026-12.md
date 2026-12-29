@@ -71,3 +71,8 @@ Completed items moved from the [Qwen4 open work plan](../4-performance/2026-12-2
 - [x] **N3** Music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and spreadsheet documents with page citations.
   2026-12-29: collection uploads now extract PDF pages, explicit DOCX page breaks and XLSX sheets into cited sources. Four extraction tests passed. Media tools and streaming speech remain open. Source: [P2 K](../4-performance/2026-12-11-qwen4-remaining-levers-plan.md).
   2026-12-29: opt-in MusicGen, AudioGen and LTX-Video chat tools return WAV or MP4 attachments in JSON and SSE. Focused tool and Anthropic tests passed using synthetic generation. A WebSocket transcription endpoint streams detected turns to the installed recognizer. A synthetic end-to-end test verifies a partial transcript arrives before the turn ends. The focused voice suite passed with one real-weight test skipped. Real-model streaming latency and media generation remain unverified.
+
+## Review follow-ups
+
+- [x] **R14 Cancel media generation.** Propagate request cancellation through MusicGen, AudioGen, EnCodec, LTX denoising and VAE stages. Generator access is cancellable while waiting and released in a finally block. Two focused tests cancel after generation starts and verify a subsequent request succeeds. Individual compute kernels remain cooperative boundaries.
+- [x] **R15 Reconcile planning and documentation.** CPU-only SafeTensors planning now reports zero per-layer GPU bytes. Updated the Qwen4 status row, shared architecture header and historical review notice. The focused model-description test covers the GPU byte accounting.

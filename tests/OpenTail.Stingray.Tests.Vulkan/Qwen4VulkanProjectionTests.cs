@@ -802,6 +802,67 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointCombinedVulkanGreedyComparison()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_GREEDY") == "1",
+            "Opt in to the multi-prompt Vulkan checkpoint comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var output = new Qwen4VulkanProjection(gpu, tensors.Output);
+        using var experts = new Qwen4VulkanExperts(gpu);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
+        using var hc = new Qwen4VulkanHc(gpu);
+        using var ple = new Qwen4VulkanPle(gpu);
+        using var router = new Qwen4VulkanRouter(gpu);
+        var tokenizer = GgufTokenizer.FromGgufModel(model);
+        List<string> mismatches = [];
+        foreach (string prompt in new[]
+        {
+            "Explain why the sky appears blue.",
+            "Write a C# function that reverses a string.",
+            "Return a JSON object with the keys name and count."
+        })
+        {
+            using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+            using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+            hybrid.AttachVulkanProjection(output); hybrid.AttachVulkanExperts(experts); hybrid.AttachVulkanMixers(mixers);
+            hybrid.AttachVulkanShared(mixers); hybrid.AttachVulkanSharedPrefill(mixers); hybrid.AttachVulkanExpertPrefill(mixers);
+            hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); hybrid.AttachVulkanHc(hc);
+            hybrid.AttachVulkanPle(ple); hybrid.AttachVulkanRouter(router);
+            var tokens = tokenizer.Encode(prompt).Take(96).ToArray();
+            Assert.NotEmpty(tokens);
+            static int ArgMax(ReadOnlySpan<float> logits)
+            {
+                int best = 0;
+                for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[best]) best = i;
+                return best;
+            }
+            int expected = ArgMax(cpu.Prefill(tokens)), actual = ArgMax(hybrid.Prefill(tokens));
+            for (int step = 0; step < 8; step++)
+            {
+                Console.WriteLine($"Vulkan greedy prompt={prompt} step={step} CPU={expected} Vulkan={actual}");
+                if (expected != actual) { mismatches.Add($"\'{prompt}\' step {step}: {expected} vs {actual}"); break; }
+                if (step < 7)
+                {
+                    expected = ArgMax(cpu.Forward(expected, tokens.Length + step));
+                    actual = ArgMax(hybrid.Forward(actual, tokens.Length + step));
+                }
+            }
+        }
+        Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
+    }
+
+    [Fact]
     public void CheckpointCombinedVulkanSmokeTest()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_ALL") == "1", "Opt in to combined Vulkan execution.");

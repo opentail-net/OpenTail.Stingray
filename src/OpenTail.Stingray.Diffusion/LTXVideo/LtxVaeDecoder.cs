@@ -93,8 +93,9 @@ public sealed class LtxVaeDecoder : IDisposable
     /// be numerically reproduced bit-for-bit against a golden dump. Set false only for golden-parity
     /// testing against a reference run that also had noise injection disabled; real inference should
     /// leave this true.</param>
-    public float[] Decode(ReadOnlySpan<float> latents, float decodeTimestep, int f, int h, int w, bool injectNoise = true)
+    public float[] Decode(ReadOnlySpan<float> latents, float decodeTimestep, int f, int h, int w, bool injectNoise = true, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var x = CausalConv3D(latents, "conv_in", LatentChannels, Stages[0].Channels, f, h, w, causalTemporal: false);
         int curC = Stages[0].Channels;
         int curF = f, curH = h, curW = w;
@@ -104,9 +105,10 @@ public sealed class LtxVaeDecoder : IDisposable
 
         foreach (var stage in Stages)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (stage.IsResnetStage)
             {
-                x = ResnetStage(x, stage, scaledTimestep, curF, curH, curW, injectNoise, out curC);
+                x = ResnetStage(x, stage, scaledTimestep, curF, curH, curW, injectNoise, out curC, cancellationToken);
             }
             else
             {
@@ -130,6 +132,7 @@ public sealed class LtxVaeDecoder : IDisposable
 
         DiffusionOps.SiluInPlace(x);
 
+        cancellationToken.ThrowIfCancellationRequested();
         int patchedOutCh = OutChannels * PatchSize * PatchSize;
         x = CausalConv3D(x, "conv_out", curC, patchedOutCh, curF, curH, curW, causalTemporal: false);
 
@@ -138,7 +141,7 @@ public sealed class LtxVaeDecoder : IDisposable
 
     // ── Resnet stage (real "res_x" / UNetMidBlock3D) ────────────────────────────────────────
 
-    private float[] ResnetStage(float[] x, Stage stage, float scaledTimestep, int f, int h, int w, bool injectNoise, out int outC)
+    private float[] ResnetStage(float[] x, Stage stage, float scaledTimestep, int f, int h, int w, bool injectNoise, out int outC, CancellationToken cancellationToken)
     {
         outC = stage.Channels;
         int c = stage.Channels;
@@ -151,6 +154,7 @@ public sealed class LtxVaeDecoder : IDisposable
 
         for (int layer = 0; layer < stage.NumLayers; layer++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             x = ResnetBlock(x, $"{stagePrefix}.res_blocks.{layer}", c, stage.InjectNoise && injectNoise, stageEmbed, f, h, w);
         }
         return x;

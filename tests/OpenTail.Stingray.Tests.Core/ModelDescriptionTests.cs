@@ -281,6 +281,9 @@ public sealed class ModelDescriptionTests : IDisposable
         var desc = ModelDescription.FromPackage(package);
 
         Assert.Equal(ModelFormat.SafeTensors, desc.Semantics.Format);
+        Assert.Equal(desc.PlanningFacts.NumLayers, desc.PlanningFacts.PerLayerGpuWeightBytes.Length);
+        Assert.All(desc.PlanningFacts.PerLayerGpuWeightBytes, bytes => Assert.Equal(0L, bytes));
+        Assert.Equal(0L, desc.PlanningFacts.TotalGpuWeightBytes);
         Assert.Equal(ForwardPassFamily.Dense, desc.Semantics.Family);
         Assert.False(desc.Capabilities.SupportsContinuousBatching);
         Assert.False(desc.Capabilities.SupportsSpeculation);

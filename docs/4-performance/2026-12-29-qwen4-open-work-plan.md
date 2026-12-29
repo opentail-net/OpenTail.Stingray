@@ -82,6 +82,18 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 >   QSA input and output, GDN output, and batched final output projections can now use Vulkan. A 20-token mixer prefill check matched the top token with cosine 0.981269. The combined smoke test scored 0.994228 at prefill and 0.980586/0.984584 at decode, with matching sampled top tokens. PLE prefill now runs gated convolution in bounded device tiles, retaining the scalar path for rollback captures. Sequential history parity, the combined checkpoint test and shader-table checks passed. Full device residency and speed remain open. Pooled indexer keys now use a separate bounded 64 MiB device cache. Append and replacement tests passed, and the combined checkpoint smoke test passed with incremental uploads. Batched QSA attention now applies its sigmoid gate on device. Synthetic gated and ungated tests and the precompiled shader checks passed. Combined checkpoint cosine was 0.994228 at prefill and 0.980605/0.984573 at decode, with matching sampled top tokens.
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
 
+## Review follow-ups (2026-12-29)
+
+The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the latest pasted assessment identified the following remaining checks. Existing items retain their order.
+
+- [ ] **N4 Real media tool workflows.** Exercise Qwen4 tool calls with the installed MusicGen, AudioGen and LTX checkpoints. Verify returned WAV/MP4 attachments and report missing weights or resource limits. Use bounded clips and obtain owner approval for costly runs.
+- **R13** Keep Vulkan opt-in. Add multi-prompt prefill/decode and token-by-token greedy comparisons, then proportionate corpus perplexity and interleaved CPU/Vulkan timing with warm-up and memory measurements. The current combined cosine smoke threshold of 0.80 is only a smoke check. An opt-in three-prompt greedy comparison now checks eight tokens per prompt with STINGRAY_Q4E_TEST_VULKAN_GREEDY=1. It builds successfully and awaits a checkpoint run.
+- **R5** After the queued checkpoint smoke test, validate code, JSON and reasoning prompts, teacher-forced and greedy sequences, PLE shard boundaries, and load time and peak memory. Longer runs remain subject to resource availability.
+- **D2** Keep GDN and combined reduction off by default. Output-only merits broader perplexity testing before any owner default decision.
+- **R9** Verify media prefix reuse and conversation snapshots, measure draft acceptance and latency, and retain the trained DSpark/audio-projector blockers until compatible weights are available.
+
+Completed cancellation and planning-fact fixes are recorded in the [completed record](../done/2026-12-29-qwen4-open-work-plan-completed-items-2026-12.md).
+
 ## Not doing (carried from P2)
 
 - Full discrete-GPU performance validation is unavailable on this workstation. Qwen4 iGPU development remains in scope under R13.

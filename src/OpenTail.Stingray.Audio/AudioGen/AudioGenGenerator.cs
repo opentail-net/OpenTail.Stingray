@@ -51,13 +51,15 @@ public sealed class AudioGenGenerator
     public float[] Generate(string prompt, float durationSeconds, int seed = 0,
         float guidanceScale = AudioGenConfig.DefaultGuidanceScale,
         int topK = AudioGenConfig.DefaultTopK,
-        float temperature = AudioGenConfig.DefaultTemperature)
+        float temperature = AudioGenConfig.DefaultTemperature, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int frames = Math.Max(1, (int)MathF.Round(durationSeconds * AudioGenConfig.FrameRate));
 
         var promptTokens = _tokenizer.Tokenize(prompt);
         var conditionalHidden = Primitives.T5EncoderKernels.Forward(AudioGenTextEncoderWeights.Dims, _textEncoderWeights, promptTokens);
 
+        cancellationToken.ThrowIfCancellationRequested();
         var condCache = new AudioGenTransformer.KvCache();
         AudioGenTransformer.PrepareCrossAttention(_transformerWeights, conditionalHidden, condCache);
 
@@ -82,6 +84,7 @@ public sealed class AudioGenGenerator
 
         for (int step = 0; step < seqLen; step++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var column = MusicGen.DelayPattern.InputColumnForStep(codebooks, step, generatedSoFar, AudioGenConfig.PadTokenId);
 
             // CFG: both branches in one batched step, so the decoder weights stream once per step.
@@ -116,7 +119,8 @@ public sealed class AudioGenGenerator
             }
         }
 
-        return Primitives.EncodecDecoderKernels.Decode(_codecWeights, generated);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Primitives.EncodecDecoderKernels.Decode(_codecWeights, generated, cancellationToken);
     }
 
     private static int ArgMax(float[] logits)

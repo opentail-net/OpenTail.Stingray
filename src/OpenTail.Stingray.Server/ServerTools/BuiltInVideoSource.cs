@@ -9,12 +9,13 @@ namespace OpenTail.Stingray.Server;
 /// <summary>Loads a configured LTX video checkpoint on first use.</summary>
 internal sealed class ServerVideoGenerator(string model, string encoder, string tokenizer, string? vae)
 {
-    private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private LtxVideoPipeline? _pipeline;
 
-    public byte[] Generate(string prompt, int seed)
+    public byte[] Generate(string prompt, int seed, CancellationToken cancellationToken)
     {
-        lock (_gate)
+        _gate.Wait(cancellationToken);
+        try
         {
             if (_pipeline is null)
             {
@@ -31,13 +32,18 @@ internal sealed class ServerVideoGenerator(string model, string encoder, string 
                 _pipeline = LtxVideoPipeline.Load(model, vae, textEncoderDir: encoder, tokenizerJsonPath: tokenizer);
             }
             var frames = _pipeline.GenerateVideo(prompt, BuiltInVideoSource.Width, BuiltInVideoSource.Height,
-                numFrames: BuiltInVideoSource.Frames, seed: seed);
+                numFrames: BuiltInVideoSource.Frames, seed: seed, cancellationToken: cancellationToken);
             var writer = new Mp4Writer(BuiltInVideoSource.Width, BuiltInVideoSource.Height, BuiltInVideoSource.Fps);
-            foreach (var frame in frames) writer.Add(frame);
+            foreach (var frame in frames)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                writer.Add(frame);
+            }
             using var output = new MemoryStream();
             writer.Save(output);
             return output.ToArray();
         }
+        finally { _gate.Release(); }
     }
 }
 
@@ -45,7 +51,7 @@ internal sealed class ServerVideoGenerator(string model, string encoder, string 
 internal sealed class BuiltInVideoSource : IServerToolSource
 {
     internal const int Width = 384, Height = 256, Frames = 25, Fps = 24;
-    private readonly Func<string, int, byte[]> _generate;
+    private readonly Func<string, int, CancellationToken, byte[]> _generate;
     private static readonly JsonElement Schema = JsonDocument.Parse("""
         {"type":"object","properties":{
           "prompt":{"type":"string","description":"Describe the video to generate."},
@@ -53,7 +59,7 @@ internal sealed class BuiltInVideoSource : IServerToolSource
         """).RootElement.Clone();
 
     public BuiltInVideoSource(ServerVideoGenerator generator) : this(generator.Generate) { }
-    internal BuiltInVideoSource(Func<string, int, byte[]> generate) => _generate = generate;
+    internal BuiltInVideoSource(Func<string, int, CancellationToken, byte[]> generate) => _generate = generate;
     public string Name => "video";
     public TimeSpan LongestCall => TimeSpan.FromMinutes(30);
     public Task<IReadOnlyList<ServerToolDefinition>> ListAsync(CancellationToken ct) =>
@@ -69,7 +75,7 @@ internal sealed class BuiltInVideoSource : IServerToolSource
             return "Error: seed must be an integer.";
         if (VideoAttachments.Current is not { } clips) return "Error: no video response collector is active.";
         ct.ThrowIfCancellationRequested();
-        byte[] mp4 = await Task.Run(() => _generate(prompt, seed), ct);
+        byte[] mp4 = await Task.Run(() => _generate(prompt, seed, ct), ct);
         ct.ThrowIfCancellationRequested();
         lock (clips)
         {

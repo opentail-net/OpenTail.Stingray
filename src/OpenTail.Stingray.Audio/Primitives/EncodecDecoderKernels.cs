@@ -129,8 +129,9 @@ public static class EncodecDecoderKernels
     }
 
     /// <summary>Full real decode: N codebook streams -&gt; quantizer sum -&gt; decoder stack -&gt; mono float32 PCM. NOT tanh-clamped (unlike DAC) -- real EnCodec returns the raw final conv output.</summary>
-    public static float[] Decode(EncodecDecoderWeights w, int[][] codes)
+    public static float[] Decode(EncodecDecoderWeights w, int[][] codes, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var z = QuantizerDecode(w, codes);
         int t = codes[0].Length;
         int numStages = w.Ratios.Length;
@@ -143,6 +144,7 @@ public static class EncodecDecoderKernels
         int curT = t;
         for (int i = 0; i < numStages; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             x = Elu(x);
             int outCh = w.ChannelsPerStage[i + 1];
             int ratio = w.Ratios[i];
@@ -152,6 +154,7 @@ public static class EncodecDecoderKernels
             ch = outCh;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         x = Elu(x);
         var pcm2d = FullConv1d(x, ch, 1, curT, w.OutConvWeight, w.OutConvBias, kernel: KernelSize, dilation: 1, padding: 3, w.Causal, w.ReflectPadding);
         return pcm2d; // already [1, curT] == mono PCM

@@ -5,21 +5,12 @@ using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Engine;
 
-// ============================================================================================
-// ALPHA / UNTESTED -- Qwen 3.8 Flash Next ("qwen4exp") forward pass.
-//
-// Status as of 2026-10-03: ported directly from llama.cpp src/models/qwen4exp.cpp
-// (upstream commit bed0a8566) and TensorSharp Models/Qwen4Exp/.
-//
-// Not admitted in ModelCompatibility.cs per CLAUDE.md rule 14. Real checkpoints
-// (~72.5 GB minimum for UD-IQ1_S, ~180B total parameters) do not fit in this machine's 64 GB RAM.
-// Verification is gated on synthetic component and full-stack parity tests.
-// ============================================================================================
-
 /// <summary>
-/// Forward pass executing Qwen 3.8 Flash Next's 48-layer hybrid architecture:
-/// 36 GDN linear attention layers and 12 QSA sparse attention layers wrapped in
-/// 4-stream GatedResidual hyper-connections, with PLE at layer 2 and a 512-expert MoE.
+/// Shared qwen4exp forward pass for Qwen4 and Qwen 3.8 Flash Next checkpoints.
+/// Layer counts, attention layout, expert counts and PLE configuration are read from
+/// checkpoint metadata. Qwen4-35B-A3B uses 40 layers and 256 experts.
+/// CPU/GGUF execution has checkpoint coverage. SafeTensors and Vulkan paths remain
+/// experimental pending the validation tracked in the Qwen4 open work plan.
 /// </summary>
 public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversationStateHost
 {

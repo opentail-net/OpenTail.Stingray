@@ -1,5 +1,7 @@
 # Qwen4 open work: outside review, checked against the code (2026-12-29)
 
+Historical review. Later work and remaining acceptance criteria are tracked in the [current open work plan](2026-12-29-qwen4-open-work-plan.md).
+
 Review notes for [the open work plan](2026-12-29-qwen4-open-work-plan.md). An outside assessment of Qwen4 and the Stingray runtime around it was checked claim by claim, against the source files and docs named below. Verdicts: **Confirmed**, **Partly**, **Stale** (true once, not now), **Not checked**. Nothing here was re-measured; numbers are the ones recorded in the docs.
 
 ## Claim checks

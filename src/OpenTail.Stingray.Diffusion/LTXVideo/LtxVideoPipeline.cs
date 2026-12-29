@@ -123,9 +123,10 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
         int steps = 25,
         float guidance = 4.5f,
         int seed = -1,
-        Action<int, int>? progress = null)
+        Action<int, int>? progress = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         int patchH = Math.Max(1, height / _spatialScale);
         int patchW = Math.Max(1, width / _spatialScale);
@@ -262,6 +263,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
 
         for (int step = 0; step < steps; step++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             float tShifted = shiftedTimesteps[step];
             float dt = tShifted - shiftedTimesteps[step + 1]; // real: current - next lower timestep
             float timestep = tShifted * _transformer.TimestepScale;
@@ -272,6 +274,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
             {
                 // Real classifier-free guidance: `noise_pred = uncond + guidance_scale * (cond -
                 // uncond)` (`pipeline_ltx_video.py`'s real combine step).
+                cancellationToken.ThrowIfCancellationRequested();
                 var vPredUncond = _transformer.Forward(latents, timestep, negativeTextContext, numLatentFrames, patchH, patchW);
                 for (int i = 0; i < vPred.Length; i++)
                     vPred[i] = vPredUncond[i] + guidance * (vPred[i] - vPredUncond[i]);
@@ -322,6 +325,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
             progress?.Invoke(step + 1, steps);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var results = new List<float[]>();
         int spatialSize = patchH * patchW;
 
@@ -369,7 +373,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
             // always-on architecture feature (per-channel StyleGAN-style noise), see
             // LtxVaeDecoder's own doc comment. Empirically disabling it did not fix the visual
             // corruption either, consistent with it not being the (or the only) real cause.
-            var video = _vae.Decode(chFirst, decodeTimestep: 0f, numLatentFrames, patchH, patchW);
+            var video = _vae.Decode(chFirst, decodeTimestep: 0f, numLatentFrames, patchH, patchW, cancellationToken: cancellationToken);
 
             int outF = 8 * (numLatentFrames - 1) + 1; // real `F_out = 8*(F_latent-1)+1` (LtxVaeDecoder.TemporalScale)
             int outH = patchH * LtxVaeDecoder.SpatialScale;
@@ -378,6 +382,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
 
             for (int f = 0; f < outF; f++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var frameRgb = new float[3 * outSpatial];
                 for (int c = 0; c < 3; c++)
                 {
@@ -396,6 +401,7 @@ public sealed class LtxVideoPipeline : IDiffusionPipeline
 
         for (int f = 0; f < numLatentFrames; f++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var frameRgb = new float[3 * height * width];
             for (int y = 0; y < height; y++)
             {

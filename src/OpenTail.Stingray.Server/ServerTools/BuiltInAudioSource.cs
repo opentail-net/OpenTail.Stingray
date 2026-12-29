@@ -13,11 +13,12 @@ internal sealed class ServerAudioGenerator(string? musicDirectory, string? sound
 {
     private MusicGenGenerator? _music;
     private AudioGenGenerator? _sound;
-    private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public byte[] Generate(string kind, string prompt, float seconds, int seed)
+    public byte[] Generate(string kind, string prompt, float seconds, int seed, CancellationToken cancellationToken)
     {
-        lock (_gate)
+        _gate.Wait(cancellationToken);
+        try
         {
             if (kind == BuiltInAudioSource.MusicTool)
             {
@@ -29,7 +30,7 @@ internal sealed class ServerAudioGenerator(string? musicDirectory, string? sound
                         T5Tokenizer.FromFile(Path.Combine(musicDirectory, "t5-base-tokenizer.json")),
                         new MusicGenTransformerWeights(weights), MusicGenEncodecDecoderWeights.Load(weights));
                 }
-                return WavWriter.ToWavBytes(_music.Generate(prompt, seconds, seed), 32000);
+                return WavWriter.ToWavBytes(_music.Generate(prompt, seconds, seed, cancellationToken: cancellationToken), 32000);
             }
             if (kind == BuiltInAudioSource.SoundTool)
             {
@@ -43,10 +44,11 @@ internal sealed class ServerAudioGenerator(string? musicDirectory, string? sound
                         T5Tokenizer.FromFile(Path.Combine(soundDirectory, "t5-large-tokenizer.json")),
                         new AudioGenTransformerWeights(lm), AudioGenEncodecDecoderWeights.Load(codec));
                 }
-                return WavWriter.ToWavBytes(_sound.Generate(prompt, seconds, seed), 16000);
+                return WavWriter.ToWavBytes(_sound.Generate(prompt, seconds, seed, cancellationToken: cancellationToken), 16000);
             }
             throw new ArgumentException("Unknown audio tool.", nameof(kind));
         }
+        finally { _gate.Release(); }
     }
 }
 
@@ -54,7 +56,7 @@ internal sealed class ServerAudioGenerator(string? musicDirectory, string? sound
 internal sealed class BuiltInAudioSource : IServerToolSource
 {
     public const string MusicTool = "generate_music", SoundTool = "generate_sound";
-    private readonly Func<string, string, float, int, byte[]> _generate;
+    private readonly Func<string, string, float, int, CancellationToken, byte[]> _generate;
     private readonly bool _music, _sound;
     private static readonly JsonElement Schema = JsonDocument.Parse("""
         {"type":"object","properties":{
@@ -66,7 +68,7 @@ internal sealed class BuiltInAudioSource : IServerToolSource
     public BuiltInAudioSource(ServerAudioGenerator generator, bool music, bool sound)
         : this(generator.Generate, music, sound) { }
 
-    internal BuiltInAudioSource(Func<string, string, float, int, byte[]> generate, bool music, bool sound)
+    internal BuiltInAudioSource(Func<string, string, float, int, CancellationToken, byte[]> generate, bool music, bool sound)
     { _generate = generate; _music = music; _sound = sound; }
 
     public string Name => "audio";
@@ -92,7 +94,7 @@ internal sealed class BuiltInAudioSource : IServerToolSource
         if (arguments.TryGetProperty("seed", out var s) && (s.ValueKind != JsonValueKind.Number || !s.TryGetInt32(out seed))) return "Error: seed must be an integer.";
         if (AudioAttachments.Current is not { } clips) return "Error: no audio response collector is active.";
         ct.ThrowIfCancellationRequested();
-        byte[] wav = await Task.Run(() => _generate(tool, prompt, seconds, seed), ct);
+        byte[] wav = await Task.Run(() => _generate(tool, prompt, seconds, seed, ct), ct);
         ct.ThrowIfCancellationRequested();
         lock (clips)
         {
