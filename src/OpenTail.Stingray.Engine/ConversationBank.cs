@@ -10,11 +10,18 @@ public interface ISavedConversation : IDisposable
     long Bytes { get; }
 }
 
+/// <summary>Reports how many contiguous positions the draft head has actually cached.</summary>
+public interface IMtpCachePosition
+{
+    /// <summary>Number of cached head positions beginning at zero.</summary>
+    int MtpCacheLength { get; }
+}
+
 /// <summary>
 /// A forward pass whose state can only be returned to at saved positions (recurrent state cannot be rolled back), and that can
 /// hold any number of them, from different conversations.
 /// </summary>
-public interface IConversationStateHost
+public interface IConversationStateHost : IMtpCachePosition
 {
     /// <summary>Saves the state as it stands, with what the MTP head needs to go on from it.</summary>
     ISavedConversation SaveConversation();
@@ -25,8 +32,6 @@ public interface IConversationStateHost
     /// </summary>
     void RestoreConversation(ISavedConversation saved);
 
-    /// <summary>Positions the MTP head's cache holds, from 0. Less than the trunk's when a state was saved before the head replayed the prompt.</summary>
-    int MtpCacheLength { get; }
 }
 
 /// <summary>

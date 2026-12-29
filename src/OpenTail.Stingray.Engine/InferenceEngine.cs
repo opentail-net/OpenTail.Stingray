@@ -1526,9 +1526,12 @@ public sealed class InferenceEngine : IInferenceEngine, IDisposable, IAsyncDispo
                         // A state saved during a prefill holds less of the head's cache than of the trunk's (the head replays
                         // the prompt after the trunk has read all of it), so the replay starts where the head's cache ends.
                         if (!MtpDecoder.HeadCanFollow(_fwd, tokens.Length)) mtpDec.DecodeWithoutHead();
-                        else if (streaming is null && suffixTokens.Length > 0)
-                            PrefillMtpChunked(tokens, _fwd is IConversationStateHost headHost ? Math.Min(prefixLen, headHost.MtpCacheLength) : prefixLen,
-                                tokens.Length, ct);
+                        else if (streaming is null)
+                        {
+                            int replayStart = _fwd is IMtpCachePosition head ? Math.Min(prefixLen, head.MtpCacheLength) : prefixLen;
+                            if (replayStart < tokens.Length)
+                                PrefillMtpChunked(tokens, replayStart, tokens.Length, ct);
+                        }
 
                         var textDecMtp = new Utf8StreamDecoder();
                         var thinkDecMtp = new Utf8StreamDecoder();

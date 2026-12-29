@@ -34,7 +34,7 @@ namespace OpenTail.Stingray.Engine;
 /// - <c>ffn_gate_inp_shexp.weight</c> is a <c>[n_embd]</c> vector → scalar per
 ///   token via dot product → sigmoid → per-channel multiply on shared expert out.
 /// </remarks>
-public sealed unsafe class HybridGdnForwardPass : IForwardPass
+public sealed unsafe class HybridGdnForwardPass : IForwardPass, IMtpCachePosition
 {
     private readonly EngineSettings _settings;
     // TEMPORARY diagnostic instrumentation (2026-08-28) for the qwen35 hybrid-GDN CPU perf
@@ -1175,7 +1175,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
             // _mtpKvCache past `length` without an accompanying MtpTruncateTo; an
             // unconditional soft truncate here makes the invariant explicit
             // instead of caller-tracked.
-            _mtpKvCache?.TruncateTo(length);
+            TruncateMtpCache(length);
             return;
         }
         if (length == 0)
@@ -1191,7 +1191,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
             // view; slots [0..length) survive the rewind.
             _gdnStateCache.RestoreFrom(_snapshotBuf, _snapshotCap);
             _kvCache.TruncateTo(length);
-            _mtpKvCache?.TruncateTo(length);
+            TruncateMtpCache(length);
             if (_hasMtp && _mtpHiddenHistoryLength > length)
                 _mtpHiddenHistoryLength = length;
             return;
@@ -1218,6 +1218,9 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
 
     /// <inheritdoc />
     public bool HasMtpHead => _hasMtp;
+
+    /// <inheritdoc />
+    public int MtpCacheLength => _mtpKvCache?.Length ?? 0;
 
     /// <inheritdoc />
     public ReadOnlySpan<float> LastHidden =>
@@ -1603,7 +1606,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         // trunk so the rollback is atomic — MtpDecoder.DecodeBatched also
         // calls MtpTruncateTo right after, but folding it in here removes
         // the implicit "caller must also rewind MTP" contract.
-        _mtpKvCache?.TruncateTo(lengthAfter);
+        TruncateMtpCache(lengthAfter);
         if (_hasMtp && _mtpHiddenHistoryLength > lengthAfter)
             _mtpHiddenHistoryLength = lengthAfter;
         _batchSnapshotValid = false;
@@ -2569,7 +2572,13 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
     /// <inheritdoc />
     public void MtpTruncateTo(int length)
     {
-        _mtpKvCache?.TruncateTo(length);
+        TruncateMtpCache(length);
+    }
+
+    // A trunk rewind must not manufacture head entries that have never been written.
+    private void TruncateMtpCache(int length)
+    {
+        if (_mtpKvCache is not null) _mtpKvCache.TruncateTo(Math.Min(length, _mtpKvCache.Length));
     }
 
     /// <inheritdoc />

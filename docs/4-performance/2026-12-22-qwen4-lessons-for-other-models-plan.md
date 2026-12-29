@@ -305,6 +305,21 @@ wrong key projection made the regression fail. Core passed 2,010 tests, with
 54 skipped. The available checkpoint is dense; a MoE checkpoint remains
 unverified.
 
+### Hybrid draft-cache prefix reuse correctness, 2026-12-29
+
+A non-MTP turn can leave the draft cache empty while saving a trunk prefix.
+Restoring that prefix previously advanced the draft cache length to the trunk
+length, exposing unwritten or stale entries. A local 4B checkpoint repro showed
+different subsequent draft-logit hashes for cold and reused prefixes.
+
+Hybrid rewinds now only shorten the actual draft cache. Prompt replay starts at
+the earlier of the reused trunk prefix and the actual draft-cache length.
+The same clamp applies to batched verification rollback. A synthetic request
+test covers switching from plain decoding to MTP. A real-weight test covers
+empty, partial and longer draft caches, bitwise equality of subsequent draft
+logits, and batched rollback. Deliberately removing either the replay start
+check or the cache-length clamp made its corresponding test fail.
+
 ## 4. Shared block for parallel requests
 
 What the code does today: `HybridGdnForwardPass` has a draft head and implements only `IForwardPass`, so it is not driven by the batching

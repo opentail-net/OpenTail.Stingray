@@ -437,6 +437,22 @@ public sealed class InferenceEnginePrefixCacheTests
         Assert.Equal((2, 32), fwd.PrefillMtpCalls[0]);
     }
 
+    [Fact]
+    public async Task GenerateAsync_NonMtpSnapshotThenMtp_ReplaysMissingHeadPrefix()
+    {
+        var tokenizer = new MtpLegacyMultiTurnTokenizer();
+        var fwd = new SnapshotMtpForwardPass();
+        using var engine = new InferenceEngine(fwd, tokenizer, "mock", thinkTokenId: -1, endThinkTokenId: -1);
+        await Drain(engine.GenerateAsync("turn1", new SamplingParams { Temperature = 0f, MaxNewTokens = 1, SpecType = SpecType.None }));
+        Assert.Equal(32, fwd.SnapshotLength);
+        Assert.Empty(fwd.PrefillMtpCalls);
+
+        await Drain(engine.GenerateAsync("turn2", new SamplingParams { Temperature = 0f, MaxNewTokens = 1, SpecType = SpecType.Mtp }));
+        Assert.Contains(32, fwd.TruncateCalls);
+        Assert.Single(fwd.PrefillMtpCalls);
+        Assert.Equal((34, 0), fwd.PrefillMtpCalls[0]);
+    }
+
     /// <summary>
     /// A canonical hint that doesn't tokenize to a strict token-prefix of the
     /// generating prompt must be rejected silently and the legacy single-prefill +
@@ -1070,7 +1086,7 @@ public sealed class InferenceEnginePrefixCacheTests
     ///         <c>MtpTruncateTo</c>, and <c>CaptureSnapshot</c> call.</item>
     /// </list>
     /// </summary>
-    private sealed class SnapshotMtpForwardPass : IForwardPass
+    private sealed class SnapshotMtpForwardPass : IForwardPass, IMtpCachePosition
     {
         private readonly float[] _logits;
         private readonly float[] _lastHidden;
@@ -1088,6 +1104,7 @@ public sealed class InferenceEnginePrefixCacheTests
         public bool SupportsPartialRewind => false;
         public bool SupportsSnapshot => true;
         public bool HasMtpHead => true;
+        public int MtpCacheLength => _mtpLength;
         public int VocabSize => 200;
         public int MaxSeqLen => 4096;
         public int SnapshotLength { get; private set; } = -1;
@@ -1126,12 +1143,12 @@ public sealed class InferenceEnginePrefixCacheTests
                 SnapshotLength = -1;
                 return;
             }
-            if (length == _length) return;
+            if (length == _length) { _mtpLength = Math.Min(_mtpLength, length); return; }
             if (length == SnapshotLength && SnapshotLength >= 0)
             {
                 _length = length;
                 // Mirror the real pass: snapshot restore also rewinds MTP KV.
-                _mtpLength = length;
+                _mtpLength = Math.Min(_mtpLength, length);
                 MtpTruncateCalls.Add(length);
                 return;
             }
@@ -1164,7 +1181,7 @@ public sealed class InferenceEnginePrefixCacheTests
         public void MtpTruncateTo(int length)
         {
             MtpTruncateCalls.Add(length);
-            _mtpLength = length;
+            _mtpLength = Math.Min(_mtpLength, length);
         }
 
         public void Dispose() { }
