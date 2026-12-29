@@ -214,7 +214,7 @@ public static class OpenAiEndpoints
         {
             if (toolsActive)
             {
-                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking, audio: audio,
+                var (richMessages, tools) = BuildRichMessageList(req, adapter, images, videos, preserveThinking, audio: audio, lfm3Video: engine.UsesLfm3VideoInput,
                     nativeReasoning: chatTemplate.ReadsReasoningContent && !options.Value.DisableThinking,
                     objectArguments: chatTemplate.RequiresObjectArguments);
                 prompt = chatTemplate.Format(richMessages, enableThinking, tools, templateVars: templateVars);
@@ -222,7 +222,7 @@ public static class OpenAiEndpoints
             }
             else
             {
-                var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking, audio);
+                var messages = BuildMessageList(req.Messages!, req.ResponseFormat?.Type, images, videos, preserveThinking, audio, engine.UsesLfm3VideoInput);
                 prompt = chatTemplate.Format(messages, enableThinking, templateVars: templateVars);
                 canonicalHistoryPrefix = chatTemplate.Format(messages, enableThinking, addGenerationPrompt: false, templateVars: templateVars);
             }
@@ -253,6 +253,12 @@ public static class OpenAiEndpoints
         if (audio.Count > 0 && (!engine.SupportsAudioInput || videos.Count > 0))
         {
             await WriteBadRequestAsync(ctx, "This model or request does not support audio input.");
+            return;
+        }
+
+        if (videos.Count > 0 && (images.Count > 0 || audio.Count > 0))
+        {
+            await WriteBadRequestAsync(ctx, "Video cannot be combined with separate image or audio parts in one request.");
             return;
         }
 
@@ -984,7 +990,7 @@ public static class OpenAiEndpoints
     }
 
     internal static List<(string role, string content)> BuildMessageList(
-        OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking, List<float[]>? audio = null)
+        OaiMessage[] messages, string? responseFormatType, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking, List<float[]>? audio = null, bool lfm3Video = false)
     {
         var list = new List<(string, string)>(messages.Length + 1);
         if (responseFormatType == "json_object")
@@ -992,7 +998,7 @@ public static class OpenAiEndpoints
         foreach (var m in messages)
         {
             var role = m.Role ?? "user";
-            var content = FlattenContent(m.Content, images, videos, audio);
+            var content = FlattenContent(m.Content, images, videos, audio, lfm3Video);
             if (role == "assistant")
                 content = preserveThinking
                     ? ChatTemplate.InjectThinking(content, m.ReasoningContent)
@@ -1008,7 +1014,7 @@ public static class OpenAiEndpoints
     /// <paramref name="images"/> (in document order) and replacing each with the model's
     /// <c>&lt;|image|&gt;</c> placeholder (issue #253). Only base64 data URLs are supported.
     /// </summary>
-    private static string FlattenContent(JsonElement? contentEl, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, List<float[]>? audio)
+    private static string FlattenContent(JsonElement? contentEl, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, List<float[]>? audio, bool lfm3Video)
     {
         if (contentEl is null) return "";
         var el = contentEl.Value;
@@ -1044,7 +1050,7 @@ public static class OpenAiEndpoints
                 if (string.IsNullOrEmpty(url))
                     throw new ImageContentException($"{type} content part is missing a base64 'video_url'.");
                 VideoContent.CheckCap(videos.Count);
-                videos.Add(VideoContent.FromDataUrl(url));
+                videos.Add(VideoContent.FromDataUrl(url, lfm3Video));
                 sb.Append(VideoContent.Placeholder);
             }
             else if (type is "image_url" or "input_image")
@@ -1208,14 +1214,14 @@ public static class OpenAiEndpoints
     /// </summary>
     internal static (List<Dictionary<string, object?>> messages, List<object?>? tools)
         BuildRichMessageList(ChatCompletionRequest req, IToolCallAdapter adapter, List<byte[]> images, List<OpenTail.Stingray.Engine.QwenVideoInput> videos, bool preserveThinking,
-            bool nativeReasoning = false, bool objectArguments = false, List<float[]>? audio = null)
+            bool nativeReasoning = false, bool objectArguments = false, List<float[]>? audio = null, bool lfm3Video = false)
     {
         var messages = new List<Dictionary<string, object?>>();
 
         foreach (var m in req.Messages!)
         {
             var role = m.Role ?? "user";
-            var content = FlattenContent(m.Content, images, videos, audio);
+            var content = FlattenContent(m.Content, images, videos, audio, lfm3Video);
 
             if (role == "tool")
             {

@@ -171,6 +171,11 @@ public static class InferenceEngineLoader
                         audioEncoder.Dispose();
                         throw;
                     }
+                    if (specials.TryGetValue("<|video|>", out int videoPlaceholder))
+                        ieVision.EnableLfm3VideoInput(videoPlaceholder);
+                    using var speechProjector = GgufModel.Open(mmprojPath);
+                    if (instance.ForwardPass is ForwardPass && speechProjector.GetMetadata("clip.gen.audio.projector_type", "") == "lfm3a_gen")
+                        ieVision.Lfm3SpeechProjectorPath = mmprojPath;
                 }
             }
             else if (qwenVision)
@@ -550,6 +555,7 @@ internal sealed class OwnedDisposableEngine(IInferenceEngine inner, RuntimeInsta
 
     public bool SupportsImageInput => inner.SupportsImageInput;
     public bool SupportsVideoInput => inner.SupportsVideoInput;
+    public bool UsesLfm3VideoInput => inner.UsesLfm3VideoInput;
     public bool SupportsAudioInput => inner.SupportsAudioInput;
 
     public IAsyncEnumerable<GenerateChunk> GenerateAudioChunksAsync(

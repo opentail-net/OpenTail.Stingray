@@ -468,7 +468,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     public bool SupportsImageInput => ((_visionEmbedder is not null || _genericVisionEmbedder is not null) && _fwd.SupportsEmbeddingInput) || _qwenPictures is not null;
 
     /// <inheritdoc/>
-    public bool SupportsVideoInput => _qwenEncoder is not null;
+    public bool SupportsVideoInput => _qwenEncoder is not null || UsesLfm3VideoInput;
 
     /// <summary>
     /// qwen4exp video prefill (Phase 5.3): one <c>&lt;|video_pad|&gt;</c> per video stands for the layout of its frames
@@ -983,7 +983,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         SamplingParams sp,
         CancellationToken ct = default)
     {
-        if (_qwenEncoder is null)
+        if (_qwenEncoder is null && !UsesLfm3VideoInput)
             throw new NotSupportedException("Video input needs the Qwen projector (EnableQwenImageInput).");
         ArgumentNullException.ThrowIfNull(videos);
         if (videos.Count == 0)
@@ -1003,6 +1003,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         // The server writes the generic image marker; a Qwen projector needs its own marker sequence around the image pad.
         if (imageBytes is { Count: > 0 } && _qwenPictures is not null)
             prompt = prompt.Replace(QwenPicturePrompt.GenericMarker, QwenPicturePrompt.Markers, StringComparison.Ordinal);
+        if (videos is { Count: > 0 } && UsesLfm3VideoInput)
+            prompt = prompt.Replace(QwenVideoPadMarker, "<|vision_start|><|video|><|vision_end|>", StringComparison.Ordinal);
 
         // Link the caller's token with the engine-shutdown token so Dispose can stop this
         // generation's background worker (issue #132). Everything below uses `ct` — the
@@ -1108,6 +1110,9 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                     PromptPicture[] pictures = [];
                     (float[] Soft, int NTok)[]? imageBlocks = null;
                     (float[] Soft, int NTok)[]? audioBlocks = null;
+                    PreparedLfmVideo[]? lfmVideos = null;
+                    if (videos is { Count: > 0 } && UsesLfm3VideoInput)
+                        lfmVideos = PrepareLfm3Videos(tokens, videos, ct);
                     if (audio is { Count: > 0 })
                     {
                         if (CountTokens(tokens, _audioPlaceholderId) != audio.Count)
@@ -1134,7 +1139,9 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                                 $"but {imageBytes.Count} image(s) were supplied.");
                         imageBlocks = ProjectPrefillImages(imageBytes, ct);
                     }
-                    promptTokenCount = audioBlocks is not null
+                    promptTokenCount = lfmVideos is not null
+                        ? checked(tokens.Length + lfmVideos.Sum(v => v.TokenCount - 1))
+                        : audioBlocks is not null
                         ? checked(tokens.Length + audioBlocks.Sum(b => b.NTok - 1) +
                             (imageBlocks?.Sum(b => b.NTok + 1) ?? 0))
                         : imageBlocks is null
@@ -1345,6 +1352,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                             logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens);
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         }
+                        else if (lfmVideos is not null)
+                            logits = SpliceLfm3Videos(tokens, lfmVideos, ct, out startPos);
                         else if (audioBlocks is not null)
                             logits = SplicePrefillAudio(tokens, audioBlocks, imageBlocks, ct, out startPos);
                         else logits = videos is { Count: > 0 }

@@ -28,6 +28,15 @@ internal sealed class Lfm3VisionEmbedder : IVisionEmbedder
         return _encoder.Forward(chw, resizedWidth, resizedHeight);
     }
 
+    internal float[] EmbedVideoPair(byte[] first, byte[] second, int width, int height, out int tokenCount)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        float[] a = Lfm3ImageProcessor.Normalize(new Lfm3RgbImage(width, height, first));
+        float[] b = Lfm3ImageProcessor.Normalize(new Lfm3RgbImage(width, height, second));
+        tokenCount = Lfm3ImageProcessor.TokenCount(width, height);
+        return _encoder.ForwardPair(a, b, width, height);
+    }
+
     public float[] EmbedImageFile(string filePath, out int tokenCount)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);

@@ -108,20 +108,25 @@ internal sealed unsafe class Lfm3VisionEncoder : IDisposable
 
     /// <summary>Encode a preprocessed, normalized CHW image with sides divisible by 32.</summary>
     public float[] Forward(ReadOnlySpan<float> chw, int width, int height)
+        => ForwardPair(chw, chw, width, height);
+
+    /// <summary>Encode two normalized frames as one temporal patch.</summary>
+    internal float[] ForwardPair(ReadOnlySpan<float> chw, ReadOnlySpan<float> nextChw, int width, int height)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (width < 32 || height < 32 || width % 32 != 0 || height % 32 != 0)
             throw new ArgumentException($"LFM3 preprocessed dimensions must be positive multiples of 32, got {width}x{height}.");
-        if (chw.Length != 3L * width * height)
+        if (chw.Length != 3L * width * height || nextChw.Length != chw.Length)
             throw new ArgumentException($"Expected {3L * width * height} CHW floats for {width}x{height}, got {chw.Length}.", nameof(chw));
 
         int gridWidth = width / 16, gridHeight = height / 16;
         int tokenCount = checked(gridWidth * gridHeight);
         float[] patches = Lfm3ImageProcessor.Patchify(chw.ToArray(), width, height);
+        float[] nextPatches = Lfm3ImageProcessor.Patchify(nextChw.ToArray(), width, height);
         var hidden = new float[tokenCount * EmbeddingLength];
         var second = new float[hidden.Length];
         VisionOps.MatVecAny(patches, _patch0.Data, _patch0.Info.DType, null, tokenCount, PatchLength, EmbeddingLength, hidden);
-        VisionOps.MatVecAny(patches, _patch1.Data, _patch1.Info.DType, null, tokenCount, PatchLength, EmbeddingLength, second);
+        VisionOps.MatVecAny(nextPatches, _patch1.Data, _patch1.Info.DType, null, tokenCount, PatchLength, EmbeddingLength, second);
         TensorPrimitives.Add(hidden, second, hidden);
         RmsNorm(hidden, tokenCount, EmbeddingLength, _embeddingNorm, _eps);
 

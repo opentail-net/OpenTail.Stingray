@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Fixtures\Lfm3Audio\llama-reference.json" />
+    <EmbeddedResource Include="Fixtures\Lfm3Audio\*.f32.gz" />
   </ItemGroup>
 
 </Project>

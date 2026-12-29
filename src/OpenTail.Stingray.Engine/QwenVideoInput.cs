@@ -5,4 +5,17 @@ namespace OpenTail.Stingray.Engine;
 /// each <see cref="Side"/> x <see cref="Side"/>), and the frame rate the frames were sampled at. The host decodes; the engine
 /// only splices, so no decoder runs in the engine.
 /// </summary>
-public sealed record QwenVideoInput(IReadOnlyList<float[]> FramesChw, int Side, float Fps);
+public sealed record QwenVideoInput(IReadOnlyList<float[]> FramesChw, int Side, float Fps)
+{
+    /// <summary>Optional LFM3 payload. Qwen frames are empty when this is present.</summary>
+    public Lfm3VideoInput? Lfm3 { get; init; }
+}
+
+/// <summary>Sampled, resized RGB frames and an optional mono 16 kHz soundtrack for LFM3.</summary>
+public sealed record Lfm3VideoInput(
+    int SourceFrames, double SourceFps, int SourceWidth, int SourceHeight,
+    IReadOnlyList<byte[]> FramesRgb, float[]? Soundtrack)
+{
+    /// <summary>Maximum sampled frames accepted by the server integration.</summary>
+    public const int MaxFrames = 60;
+}

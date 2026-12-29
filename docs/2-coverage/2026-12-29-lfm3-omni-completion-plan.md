@@ -17,7 +17,7 @@ This is the execution plan for the LFM3 item ranked second in the [TensorSharp p
 - Image preprocessing and a 14-block vision encoder already exist. The Q8 projector metadata and all 458 tensors are checked, preprocessing matches pinned llama.cpp, and projected-token parity passes.
 - The internal engine image splice answers the red/blue fixture with the same answer as pinned llama.cpp. The focused LFM3 suite passes, including expanded-context rejection before usage is emitted.
 - The real LFM3 chat template needs BOS seeded for template rendering while raw tokenizer encoding keeps `AddBosToken=false`. Thinking defaults off. A server-renderer regression test pins the tested prompt.
-- The CPU image adapter is exposed through the server loader and verified over HTTP. Audio input is verified below. Native speech generation, video/audio synchronization and streaming interaction remain unexposed.
+- The CPU image, audio, native speech and synchronized video paths are verified below. Live full-duplex interaction remains unexposed.
 
 ## Phases and exit gates
 
@@ -33,19 +33,23 @@ The real HTTP test passed with both colors and 194 prompt tokens. A measured rep
 
 The 16 kHz mono mel frontend, three-stage downsampler, 17-layer causal audio transformer and final projector are implemented. The CPU Q8 encoder matches llama.cpp reference fixtures for tiny, odd-length noise and chirp clips. Sampled row cosine must be at least 0.995 and all row-norm relative errors at most 3%. The reference fixture came from llama.cpp `d3c3e242c` on Metal via TensorSharp; the local CPU reference is pinned at `ce54623002ad98e7dca6620e43af2a5ca1086a73`.
 
-The public CPU chat route accepts base64 16 kHz mono PCM16 WAV `input_audio` parts, with up to four clips and 30 seconds total. Audio spans use the LFM3 vision markers and replace only the audio placeholder. Mixed still images are supported; video with audio remains gated. The engine resets its cache for each media request and disables speculative decoding for that request.
+The public CPU chat route accepts base64 16 kHz mono PCM16 WAV `input_audio` parts, with up to four clips and 30 seconds total. Audio spans use the LFM3 vision markers and replace only the audio placeholder. Mixed still images are supported. Video soundtracks use the separate synchronized path below. The engine resets its cache for each media request and disables speculative decoding for that request.
 
 Two real HTTP tests passed against the pinned CPU reference. A locally generated Microsoft David Desktop voice says “The quick brown fox jumps over the lazy dog.” Both implementations transcribed that sentence. A 440 Hz synthetic tone was described by the reference as “A low, sustained electronic tone”; the HTTP answer also identified a tone. The measured two-test process took 30.8 seconds and peaked at 2,609 MiB working set. The voice WAV remains local. See the test fixture README for reproduction.
 
-### 3. Native speech generation — in progress
+### 3. Native speech generation - verified on CPU
 
-Internal depthformer, codebook sampler, waveform transformer and streaming ISTFT components are being integrated. See the [speech design](2026-12-29-lfm3-speech-design.md). Fixed-code waveform and depthformer parity, LM hidden-state feedback, end-to-end speech and listening checks remain necessary before exposing speech. Keep generated audio validation separate from external TTS engines.
+The depthformer, three-pass code sampler, waveform transformer and incremental ISTFT are implemented. The native HTTP route accepts model lfm3-omni, female or male voice labels, an optional language and seed, and returns 24 kHz mono WAV. The route uses the loaded CPU model and its generation projector. Voice labels do not provide speaker cloning.
 
-### 4. Video and audiovisual synchronization
+Against pinned llama.cpp, the worst masked and partial depthformer logit relative RMS errors were 3.9665% and 3.6708%, with cosine above 0.9992. Fixed-code feedback was bit-identical. Waveform polar and PCM RMS errors were 1.2323% and 3.7813%, and whole versus split decoding was bit-identical. Prompt and synthetic-feedback LM hidden states matched at 4.1816% and 3.4015% relative RMS, with cosine above 0.9991. Token IDs matched exactly. Fixture generation and provenance are in the audio test fixture README.
 
-Extend existing frame preprocessing to real video prompts with timestamps and ordered frame insertion. Add soundtrack input through the verified audio encoder. Test image-only, video-only and synchronized audio/video independently.
+An opt-in real HTTP test generated Hello, world. with seed 42 and transcribed it back through the LFM3 audio-input route after resampling to 16 kHz. The test passed with finite non-silent output. The two-step test took 5.9 seconds including load and transcription on this host. Seeded sampling uses .NET's RNG, so full sampled waveforms are not expected to match C++ bit for bit.
 
-Acceptance requires a short synthetic clip with known frame colors and audio events, timestamp/sequence checks, and a grounded answer against a pinned upstream run. Record the frame sampling policy and latency/memory costs.
+### 4. Video and audiovisual synchronization - verified on CPU
+
+The server accepts a bounded base64 MP4 with local ffmpeg and ffprobe. LFM3 samples up to 60 frames at approximately 2 fps, pairs frames into temporal patches, inserts timestamps, and interleaves rows from the once-encoded soundtrack. The source limit is 30 seconds, 1920x1080 and 120 fps. Separate image or audio parts cannot be combined with a video in the same request. The existing Qwen path remains separate.
+
+Synthetic layout and decoder tests cover frame ordering, timestamp formatting, soundtrack partitioning, bounds and local decoding. An opt-in real HTTP test generated a red-then-blue clip with a 440 Hz soundtrack and verified the answer named the colors in order and identified the sound. The test passed in 9.1 seconds including model loading. The independent temporal-pair numerical comparison is tracked separately.
 
 ### 5. Streaming and full-duplex interaction
 

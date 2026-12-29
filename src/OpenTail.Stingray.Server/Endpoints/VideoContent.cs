@@ -25,7 +25,7 @@ internal static class VideoContent
     }
 
     /// <summary>Decodes a base64 MP4 data URL (<c>data:video/mp4;base64,...</c>) into the projector's input.</summary>
-    public static QwenVideoInput FromDataUrl(string url)
+    public static QwenVideoInput FromDataUrl(string url, bool lfm3 = false)
     {
         const string prefix = "data:";
         if (!url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -39,6 +39,8 @@ internal static class VideoContent
             throw new ImageContentException("only base64-encoded MP4 video is supported.");
 
         byte[] bytes;
+        if (url.Length - comma - 1 > ((32 * 1024 * 1024 + 2) / 3) * 4)
+            throw new ImageContentException("Video payload exceeds the 32 MiB limit.");
         try { bytes = Convert.FromBase64String(url[(comma + 1)..]); }
         catch (FormatException) { throw new ImageContentException("video data is not valid base64."); }
 
@@ -52,6 +54,8 @@ internal static class VideoContent
         {
             string path = Path.Combine(dir, "clip.mp4");
             File.WriteAllBytes(path, bytes);
+            if (lfm3)
+                return new QwenVideoInput([], 0, 0) { Lfm3 = Lfm3VideoDecoder.Decode(path, ffmpeg) };
             var source = new FfmpegVideoFrameSource(ffmpeg);
             var frames = source.ReadFrames(path, Fps, Side, Side).Take(MaxFrames)
                 .Select(f => VideoTemporalPairs.RgbToChw(f, Side, Side)).ToList();

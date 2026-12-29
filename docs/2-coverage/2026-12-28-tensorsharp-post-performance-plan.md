@@ -55,3 +55,7 @@ Finish or explicitly record the blockers for the current performance pass. Work 
 2. Compare the relevant intermediate values or teacher-forced outputs with an independent pinned reference. Include long-context or modality-specific cases where applicable.
 3. Run focused regression tests, record skips and limitations, then measure realistic latency and peak memory. For speed claims use at least three interleaved pairs with equivalent outputs.
 4. Update the owning plan, STATUS and product documentation only for the verified route. Record blockers and move to the next feasible item.
+
+### LFM3 Omni follow-up, 2026-12-29
+
+Native CPU speech and synchronized video HTTP paths now pass focused acceptance tests. Fixed-mask depthformer, fixed-code waveform and LM hidden-state comparisons use pinned llama.cpp fixtures. See the [Omni completion plan](2026-12-29-lfm3-omni-completion-plan.md) for measurements and remaining full-duplex work. Muse-Glimmer and EmbeddingGemma multimodal remain next in the parent queue.

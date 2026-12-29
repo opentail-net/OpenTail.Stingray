@@ -91,6 +91,8 @@ public interface IInferenceEngine
 
     /// <summary>Whether the loaded engine can accept video input.</summary>
     bool SupportsVideoInput => false;
+    /// <summary>Whether video requests use the LFM3 frame and soundtrack layout.</summary>
+    bool UsesLfm3VideoInput => false;
 
     /// <summary>Whether the loaded engine accepts audio content in chat prompts.</summary>
     bool SupportsAudioInput => false;

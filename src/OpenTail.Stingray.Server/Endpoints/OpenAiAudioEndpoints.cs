@@ -69,6 +69,16 @@ public static class OpenAiAudioEndpoints
             // The engine is named by 'model': an engine name, a catalog id, or an OpenAI default name. An unknown name is refused; before
             // this, a substring check sent any unmatched name to Kokoro (features plan 8.x).
             string requested = string.IsNullOrWhiteSpace(req.Model) || IsOpenAiDefaultSpeechModel(req.Model) ? "kokoro" : req.Model;
+            if (Lfm3NativeSpeech.IsModel(req.Model))
+            {
+                await Lfm3NativeSpeech.HandleAsync(ctx, req);
+                return;
+            }
+            if (req.Language is not null)
+            {
+                await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error", "'language' is only supported by native LFM3 speech.");
+                return;
+            }
             string? engine = TtsEngines.Canonical(requested);
             if (engine is null)
             {
@@ -529,6 +539,9 @@ public sealed record SpeechRequest
 
     [JsonPropertyName("response_format")]
     public string? ResponseFormat { get; init; }
+
+    [JsonPropertyName("language")]
+    public string? Language { get; init; }
 
     [JsonPropertyName("speed")]
     public float Speed { get; init; } = 1.0f;
