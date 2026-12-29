@@ -137,6 +137,7 @@ public static class OpenAiAudioEndpoints
                         Voice = engine == "parler" ? "" : voice ?? "",
                         Speed = speed,
                         Seed = req.Seed,
+                        Phonon = req.Phonon,
                         // Parler's voice is its caption: 'instructions' when given, else the voice text.
                         Instructions = engine == "parler" ? (req.Instructions ?? req.Voice) : engine == "qwentts" ? req.Instructions : null,
                         ReferenceAudioPath = referencePath,
@@ -547,6 +548,10 @@ public sealed record SpeechRequest
     /// <summary>Seed for the engines that sample. Refused by the others.</summary>
     [JsonPropertyName("seed")]
     public int? Seed { get; init; }
+
+    /// <summary>Optional Phonon generation controls.</summary>
+    [JsonPropertyName("phonon")]
+    public OpenTail.Stingray.Audio.Phonon.PhononOptions? Phonon { get; init; }
 }
 
 public sealed record TranscriptionResponse

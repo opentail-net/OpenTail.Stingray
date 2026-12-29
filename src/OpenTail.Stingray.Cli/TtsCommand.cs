@@ -96,6 +96,49 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
+        [CommandOption("--temperature <VALUE>")]
+        [Description("Phonon flow noise variance. Zero disables noise; runtime default is 0.3.")]
+        public float? Temperature { get; init; }
+
+        [CommandOption("--duration-delta <VALUE>")]
+        [Description("Phonon speaking-rate conditioning. Negative is faster, positive slower. Try -0.3 or 0.3.")]
+        public float? DurationDelta { get; init; }
+
+        [CommandOption("--phonon-cfg <VALUE>")]
+        [Description("Phonon classifier-free guidance coefficient. 1 disables guidance.")]
+        public float? PhononCfg { get; init; }
+
+        [CommandOption("--phonon-chunk-tokens <N>")]
+        [Description("Maximum text tokens per Phonon synthesis chunk.")]
+        public int? PhononChunkTokens { get; init; }
+
+        [CommandOption("--phonon-normalize <MODE>")]
+        [Description("Phonon text normalization: en (default) or none.")]
+        public string? PhononNormalize { get; init; }
+
+        [CommandOption("--phonon-voice-file <PATH>")]
+        [Description("Register a compatible Phonon voice safetensors file. Use --voice to name it.")]
+        public string? PhononVoiceFile { get; init; }
+
+        [CommandOption("--phonon-eos <VALUE>")]
+        [Description("Phonon end-of-speech logit threshold.")]
+        public float? PhononEos { get; init; }
+        [CommandOption("--phonon-flow-steps <N>")]
+        [Description("Phonon flow decoding steps, 1 to 16. Default is the checkpoint setting.")]
+        public int? PhononFlowSteps { get; init; }
+        [CommandOption("--phonon-min-frames <N>")]
+        [Description("Ignore end-of-speech until this many frames per chunk.")]
+        public int? PhononMinFrames { get; init; }
+        [CommandOption("--phonon-max-frames <N>")]
+        [Description("Maximum generated audio frames per chunk.")]
+        public int? PhononMaxFrames { get; init; }
+        [CommandOption("--phonon-no-sampling")]
+        [Description("Start the Phonon flow from zero noise.")]
+        public bool PhononNoSampling { get; init; }
+        [CommandOption("--phonon-inline-decode")]
+        [Description("Decode Phonon audio on the synthesis thread.")]
+        public bool PhononInlineDecode { get; init; }
+
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
         [Description("Compute backend: auto (default), vulkan, or cpu.")]
         public string Backend { get; init; } = "auto";
@@ -156,6 +199,19 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             return ExitCodes.Usage;
         }
 
+        if ((s.Temperature.HasValue || s.DurationDelta.HasValue || s.PhononCfg.HasValue || s.PhononChunkTokens.HasValue ||
+             s.PhononNormalize is not null || s.PhononVoiceFile is not null || s.PhononEos.HasValue || s.PhononFlowSteps.HasValue ||
+             s.PhononMinFrames.HasValue || s.PhononMaxFrames.HasValue || s.PhononNoSampling || s.PhononInlineDecode) && engine != "phonon")
+        {
+            Console.Error.WriteLine("Phonon controls require --engine phonon.");
+            return ExitCodes.Usage;
+        }
+        if (s.PhononNormalize is not (null or "en" or "none"))
+        {
+            Console.Error.WriteLine("--phonon-normalize must be en or none.");
+            return ExitCodes.Usage;
+        }
+
         bool allowGpu = s.Backend.ToLowerInvariant() is not ("cpu" or "0");
 
         // Explicit opt-in only ("vulkan", not "auto") -- the CFM UNet's real, measured Vulkan
@@ -181,7 +237,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             pipeline = engine switch
             {
                 "kokoro" => LoadKokoro(s),
-                "phonon" => PhononPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(PhononSearch), s.Voice ?? "default"),
+                "phonon" => PhononPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(PhononSearch), s.PhononVoiceFile is null ? s.Voice ?? "default" : "default"),
                 // Accept the voice's .onnx (what people naturally pass) as well as its .onnx.json
                 // config, which piper-voices always ships beside it.
                 "piper" => s.ModelPath is not null
@@ -245,6 +301,12 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
 
         using (pipeline)
         {
+            string? phononVoice = s.Voice;
+            if (pipeline is PhononPipeline phonon && s.PhononVoiceFile is { } voiceFile)
+            {
+                phononVoice ??= Path.GetFileNameWithoutExtension(voiceFile);
+                phonon.RegisterVoice(phononVoice, voiceFile);
+            }
             Console.WriteLine($"{pipeline.Architecture} Native Text-to-Speech");
             Console.WriteLine($"Voice:    {s.Voice ?? (engine == "phonon" ? "default" : "af_heart")}");
             Console.WriteLine($"Speed:    {s.Speed:F2}x");
@@ -267,7 +329,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 // model-provided speaker table is unrelated to the generic af_heart default.
                 Voice = engine == "qwentts" && pipeline is QwenTtsPipeline { ModelType: "voice_design" }
                     ? string.Empty
-                    : engine == "qwentts" ? s.Voice ?? string.Empty : s.Voice ?? "af_heart",
+                    : engine == "qwentts" ? s.Voice ?? string.Empty : engine == "phonon" ? phononVoice ?? "default" : s.Voice ?? "af_heart",
                 // The voice of these three is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
                 // Only when -v is given: no default, so Parler is not captioned "af_heart" by accident.
                 Instructions = engine is "parler" or "omnivoice" or "voxcpm2" ||
@@ -278,6 +340,14 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 ReferenceText = s.ReferenceText,
                 Seed = s.Seed,
                 Steps = s.Nfe,
+                Phonon = engine == "phonon" ? new PhononOptions
+                {
+                    Temperature = s.Temperature, DurationDelta = s.DurationDelta, Guidance = s.PhononCfg,
+                    MaxTokensPerChunk = s.PhononChunkTokens, NormalizeText = s.PhononNormalize is null ? null : s.PhononNormalize == "en",
+                    EosThreshold = s.PhononEos, FlowSteps = s.PhononFlowSteps, MinFramesBeforeEos = s.PhononMinFrames,
+                    MaxAudioFrames = s.PhononMaxFrames, Sample = !s.PhononNoSampling,
+                    InlineDecode = s.PhononInlineDecode,
+                } : null,
             };
 
             var result = pipeline.Generate(req);

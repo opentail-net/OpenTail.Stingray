@@ -1,4 +1,7 @@
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Threading.Channels;
 
 namespace OpenTail.Stingray.Audio.Phonon;
 
@@ -12,6 +15,8 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
     public const string DefaultVoice = "default";
     private readonly object _gate = new();
     private readonly string _defaultVoice;
+    private float? _temperature;
+    private bool _normalize = true;
     private nint _handle;
 
     private PhononPipeline(nint handle, IReadOnlyList<string> voices, string defaultVoice)
@@ -25,7 +30,25 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
     public int DefaultSampleRate => 24_000;
 
     /// <summary>The voices this checkpoint can speak with, its own first.</summary>
-    public IReadOnlyList<string> Voices { get; }
+    public IReadOnlyList<string> Voices { get; private set; }
+
+    public sealed record SpeechTimings(double FirstAudioMilliseconds, double TotalMilliseconds, uint Frames, nuint Samples);
+    public SpeechTimings? LastTimings { get; private set; }
+
+    /// <summary>Register a compatible Phonon voice file without reloading the model.</summary>
+    public void RegisterVoice(string name, string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!File.Exists(path)) throw new FileNotFoundException("Voice file does not exist.", path);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_handle == 0, this);
+            if (!Native.ptts_add_voice(_handle, name, Path.GetFullPath(path)))
+                throw new ArgumentException($"Could not register Phonon voice '{name}': {LastError(_handle)}");
+            Voices = [.. Voices.Where(v => !v.Equals(name, StringComparison.OrdinalIgnoreCase)), name];
+        }
+    }
 
     /// <summary>
     /// The voices beside a checkpoint (its folder or a file in it), its own first: the native runtime takes every <c>voices/NAME.safetensors</c> as the voice NAME.
@@ -77,40 +100,126 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.Text)) return new AudioGenerationResult([], DefaultSampleRate);
-        if (request.Speed != 1f) throw new NotSupportedException("Phonon speed control is not exposed by its native C interface yet.");
         if (request.ReferenceAudioPath is not null || request.ReferenceText is not null)
             throw new NotSupportedException("This Phonon checkpoint does not provide voice cloning.");
         if (request.Instructions is not null) throw new NotSupportedException("Phonon does not accept free-text voice instructions.");
 
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_handle == 0, this);
-            if (request.Seed is int seed) Native.ptts_set_seed(_handle, unchecked((ulong)(long)seed));
-            string voice = request.Voice is "af_heart" or "phonon-default" ? _defaultVoice : FindVoice(request.Voice, Voices);
-            if (!Native.ptts_set_voice(_handle, voice))
-                throw new ArgumentException($"Phonon voice '{voice}' is unavailable: {LastError(_handle)}", nameof(request));
-
+            Prepare(request);
             var samples = new List<float>();
-            GCHandle state = GCHandle.Alloc(samples);
-            try
-            {
-                if (!Native.ptts_speak(_handle, request.Text, s_callback, GCHandle.ToIntPtr(state), out PttsResult result))
-                    throw new InvalidOperationException($"Phonon failed to synthesize speech: {LastError(_handle)}");
-                if (result.Samples != (nuint)samples.Count)
-                    throw new InvalidDataException($"Phonon reported {result.Samples} samples but delivered {samples.Count}.");
-                var output = samples.ToArray();
-                if (request.OutputPath is { Length: > 0 } path) new AudioGenerationResult(output, DefaultSampleRate).SaveWav(path);
-                return new AudioGenerationResult(output, DefaultSampleRate);
-            }
-            finally
-            {
-                state.Free();
-            }
+            Speak(request.Text, frame => { samples.AddRange(frame); return true; });
+            var output = samples.ToArray();
+            if (request.OutputPath is { Length: > 0 } path) new AudioGenerationResult(output, DefaultSampleRate).SaveWav(path);
+            return new AudioGenerationResult(output, DefaultSampleRate);
         }
     }
 
-    public IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, CancellationToken ct = default) =>
-        TtsStreamingHelper.SplitAndGenerateAsync(request, Generate, ct);
+    private void Prepare(AudioGenerationRequest request)
+    {
+        ObjectDisposedException.ThrowIf(_handle == 0, this);
+        if (request.ReferenceAudioPath is not null || request.ReferenceText is not null || request.Instructions is not null)
+            throw new NotSupportedException("Phonon does not support reference audio or free-text instructions with this checkpoint.");
+        var options = request.Phonon ?? new PhononOptions();
+        options.Validate();
+        if (!float.IsFinite(request.Speed) || request.Speed <= 0) throw new ArgumentOutOfRangeException(nameof(request.Speed));
+        if (request.Speed != 1 && options.DurationDelta is not null) throw new ArgumentException("Choose speed or duration delta, one at a time.");
+        float? duration = options.DurationDelta ?? (request.Speed == 1 ? null : 1f / request.Speed - 1f);
+        if (duration is float d && !float.IsFinite(d)) throw new ArgumentOutOfRangeException(nameof(request.Speed));
+        string voice = string.IsNullOrWhiteSpace(request.Voice) || request.Voice is "af_heart" or "phonon-default"
+            ? _defaultVoice : FindVoice(request.Voice, Voices);
+        if (!Native.ptts_set_voice(_handle, voice)) throw new ArgumentException($"Phonon voice '{voice}' is unavailable: {LastError(_handle)}");
+        float temperature = options.Sample ? options.Temperature ?? 0.3f : 0f;
+        if (_temperature != temperature)
+        {
+            if (!Native.ptts_set_temperature(_handle, temperature)) throw new ArgumentException(LastError(_handle));
+            _temperature = temperature;
+        }
+        bool normalize = options.NormalizeText ?? true;
+        if (_normalize != normalize)
+        {
+            if (!Native.ptts_set_language(_handle, normalize ? "en" : "none")) throw new ArgumentException(LastError(_handle));
+            _normalize = normalize;
+        }
+        if (!Native.ptts_set_options(_handle, options.Guidance ?? 1f, (nuint)(options.MaxTokensPerChunk ?? 0), duration.HasValue, duration ?? 0,
+            options.EosThreshold.HasValue, options.EosThreshold ?? 0, (nuint)(options.FlowSteps ?? 0),
+            (nuint)(options.MinFramesBeforeEos ?? 0), (nuint)(options.MaxAudioFrames ?? 0), options.InlineDecode))
+            throw new ArgumentException(LastError(_handle));
+        ulong seed = request.Seed is int s ? unchecked((ulong)(long)s) : BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
+        Native.ptts_set_seed(_handle, seed);
+    }
+
+    private sealed class FrameSink(Func<float[], bool> accept)
+    {
+        public Func<float[], bool> Accept { get; } = accept;
+        public Exception? Error { get; set; }
+        public nuint Samples { get; set; }
+        public bool Stopped { get; set; }
+    }
+
+    private void Speak(string text, Func<float[], bool> accept)
+    {
+        var sink = new FrameSink(accept);
+        GCHandle state = GCHandle.Alloc(sink);
+        try
+        {
+            if (!Native.ptts_speak(_handle, text, s_callback, GCHandle.ToIntPtr(state), out PttsResult result))
+                throw new InvalidOperationException($"Phonon failed to synthesize speech: {LastError(_handle)}");
+            if (sink.Error is not null) throw new InvalidOperationException("Phonon audio callback failed.", sink.Error);
+            if (!sink.Stopped && result.Samples != sink.Samples) throw new InvalidDataException("Phonon sample count mismatch.");
+            LastTimings = new(result.FirstAudioMilliseconds, result.TotalMilliseconds, result.Frames, result.Samples);
+        }
+        finally { state.Free(); }
+    }
+
+    /// <summary>Deliver native audio pieces on the calling thread. Return false from the callback to stop.</summary>
+    public void Speak(AudioGenerationRequest request, Func<float[], bool> accept)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(accept);
+        if (string.IsNullOrWhiteSpace(request.Text)) return;
+        lock (_gate)
+        {
+            Prepare(request);
+            Speak(request.Text, accept);
+        }
+    }
+
+    public async IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.Text)) yield break;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var channel = Channel.CreateBounded<float[]>(new BoundedChannelOptions(4) { SingleReader = true, SingleWriter = true });
+        Task worker = Task.Run(() =>
+        {
+            try
+            {
+                lock (_gate)
+                {
+                    stop.Token.ThrowIfCancellationRequested();
+                    Prepare(request);
+                    Speak(request.Text, frame =>
+                    {
+                        if (stop.IsCancellationRequested) return false;
+                        try { channel.Writer.WriteAsync(frame, stop.Token).AsTask().GetAwaiter().GetResult(); return true; }
+                        catch (OperationCanceledException) { return false; }
+                    });
+                }
+                channel.Writer.TryComplete();
+            }
+            catch (Exception ex) { channel.Writer.TryComplete(ex); }
+        });
+        try
+        {
+            await foreach (var frame in channel.Reader.ReadAllAsync(ct)) yield return frame;
+        }
+        finally
+        {
+            stop.Cancel();
+            await worker.ConfigureAwait(false);
+        }
+    }
 
     public void Dispose()
     {
@@ -124,17 +233,20 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
 
     private static bool CollectFrame(nint pcm, nuint count, nint user)
     {
+        FrameSink? sink = null;
         try
         {
             if (count == 0) return true;
-            var samples = (List<float>?)GCHandle.FromIntPtr(user).Target ?? throw new InvalidOperationException("Missing Phonon sample buffer.");
+            sink = (FrameSink?)GCHandle.FromIntPtr(user).Target ?? throw new InvalidOperationException("Missing Phonon sample buffer.");
             var frame = new float[checked((int)count)];
             Marshal.Copy(pcm, frame, 0, frame.Length);
-            samples.AddRange(frame);
-            return true;
+            sink.Samples += count;
+            sink.Stopped = !sink.Accept(frame);
+            return !sink.Stopped;
         }
-        catch
+        catch (Exception ex)
         {
+            if (sink is not null) sink.Error = ex;
             return false;
         }
     }
@@ -173,6 +285,23 @@ public sealed class PhononPipeline : ITextToSpeechPipeline
 
         [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ptts_set_seed")]
         internal static extern void ptts_set_seed(nint handle, ulong seed);
+
+        [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        internal static extern bool ptts_set_temperature(nint handle, float temperature);
+
+        [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        internal static extern bool ptts_set_options(nint handle, float cfg, nuint tokens, [MarshalAs(UnmanagedType.I1)] bool hasDuration, float duration,
+            [MarshalAs(UnmanagedType.I1)] bool hasEos, float eos, nuint steps, nuint minFrames, nuint maxFrames, [MarshalAs(UnmanagedType.I1)] bool inline);
+
+        [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        internal static extern bool ptts_set_language(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string language);
+
+        [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        internal static extern bool ptts_add_voice(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
 
         [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ptts_last_error")]
         internal static extern nint ptts_last_error(nint handle);

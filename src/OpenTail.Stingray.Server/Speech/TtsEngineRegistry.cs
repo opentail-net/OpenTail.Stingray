@@ -45,8 +45,8 @@ public static class TtsEngineCatalog
     {
         "kokoro" => new(true, true, false, false, false,
             "Named voice packs (kokoro-voice-<name>.gguf beside the model); af_heart by default."),
-        "phonon" => new(true, false, true, false, false,
-            "English, 24 kHz. Its own voice (default) and every voices/NAME.safetensors beside the model, by NAME; no voice cloning, free-text voice instructions, or speed control."),
+        "phonon" => new(true, true, true, false, false,
+            "English, 24 kHz. Its own voice (default) and voices/NAME.safetensors beside the model. Supports speed and Phonon controls. Reference-audio cloning and free-text instructions are unavailable."),
         "piper" => new(false, true, true, false, false,
             "One voice per model file: the model is the voice."),
         "melo" => new(true, true, true, false, false,

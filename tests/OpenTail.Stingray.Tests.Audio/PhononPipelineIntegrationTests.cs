@@ -52,4 +52,36 @@ public sealed class PhononPipelineIntegrationTests
         }
         finally { folder.Delete(recursive: true); }
     }
+
+    [Fact]
+    public async Task ControlsStreamingAndCancellationLeaveThePipelineUsable()
+    {
+        string? model = Environment.GetEnvironmentVariable("STINGRAY_TEST_PHONON_MODEL");
+        Assert.SkipUnless(!string.IsNullOrWhiteSpace(model) && Directory.Exists(model), "Set STINGRAY_TEST_PHONON_MODEL to a local checkpoint directory.");
+        using var pipeline = PhononPipeline.Load(model!);
+        var request = new AudioGenerationRequest
+        {
+            Text = "The next train leaves at 12:30. Please arrive early.", Voice = "default", Seed = 42,
+            Phonon = new() { Temperature = 0.2f, DurationDelta = 0.3f, Guidance = 1, MaxTokensPerChunk = 40, NormalizeText = true,
+                EosThreshold = 3, FlowSteps = 2, MinFramesBeforeEos = 3, MaxAudioFrames = 20, InlineDecode = true },
+        };
+        var audio = pipeline.Generate(request);
+        Assert.Contains(audio.Samples, x => MathF.Abs(x) > 0.01f);
+        Assert.True(pipeline.LastTimings!.FirstAudioMilliseconds > 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => pipeline.Generate(request with { Phonon = new() { Temperature = float.NaN } }));
+        using var stop = new CancellationTokenSource();
+        int frames = 0;
+        await foreach (var frame in pipeline.GenerateStreamAsync(request, stop.Token))
+        {
+            Assert.NotEmpty(frame);
+            frames++;
+            break;
+        }
+        Assert.True(frames > 0);
+        string voice = Path.Combine(model!, "default-voice.safetensors");
+        pipeline.RegisterVoice("test-voice", voice);
+        Assert.Contains("test-voice", pipeline.Voices);
+        var reset = pipeline.Generate(request with { Voice = "test-voice", Seed = null, Phonon = new() { NormalizeText = false } });
+        Assert.NotEmpty(reset.Samples);
+    }
 }

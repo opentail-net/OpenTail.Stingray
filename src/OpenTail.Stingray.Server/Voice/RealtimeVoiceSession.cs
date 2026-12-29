@@ -293,6 +293,31 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                 lock (_lock) _last = spoken;
                 await foreach (string sentence in SentencesAsync(question, stop.Token))
                 {
+                    if (_voices.Streams(voice))
+                    {
+                        bool sent = false;
+                        await foreach (float[] samples in SpeakPiecesAsync(sentence, voice, spoken.Sentences.Count == 0,
+                            sentence[^1] is ',' or ';' or ':', stop.Token))
+                        {
+                            stop.Token.ThrowIfCancellationRequested();
+                            if (!sent)
+                            {
+                                lock (_lock) spoken.Sentences.Add((sentence, spoken.Ms));
+                                var transcript = Where();
+                                transcript["delta"] = spoken.Sentences.Count == 1 ? sentence : " " + sentence;
+                                await SendAsync("response.output_audio_transcript.delta", transcript, stop.Token);
+                                sent = true;
+                            }
+                            foreach (float[] chunk in samples.Chunk(SpeechTurnDetector.Rate / 2))
+                            {
+                                var sound = Where();
+                                sound["delta"] = Pcm(chunk).Single();
+                                await SendAsync("response.output_audio.delta", sound, stop.Token);
+                                lock (_lock) spoken.Ms += chunk.Length * 1000.0 / SpeechTurnDetector.Rate;
+                            }
+                        }
+                        continue;
+                    }
                     var clip = _voices.Speak(sentence, voice);
                     float[] speech = WithoutPauses(Sound(clip.Wav), spoken.Sentences.Count == 0, sentence[^1] is ',' or ';' or ':');
                     stop.Token.ThrowIfCancellationRequested(); // the voice cannot stop inside a sentence, so one that is no longer wanted is dropped here
@@ -338,6 +363,43 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                 await SendAsync("response.output_item.done", new() { ["response_id"] = response, ["output_index"] = 0, ["item"] = Item(status == "completed" ? "completed" : "incomplete") });
                 await SendAsync("response.done", new() { ["response"] = Response(status) });
             }
+        }
+    }
+
+    private async IAsyncEnumerable<float[]> SpeakPiecesAsync(string sentence, string voice, bool trimStart, bool trimEnd,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var channel = Channel.CreateBounded<float[]>(new BoundedChannelOptions(4) { SingleReader = true, SingleWriter = true });
+        Task worker = Task.Run(() =>
+        {
+            try
+            {
+                _voices.Speak(sentence, voice, piece =>
+                {
+                    if (stop.IsCancellationRequested) return false;
+                    try { channel.Writer.WriteAsync(piece, stop.Token).AsTask().GetAwaiter().GetResult(); return true; }
+                    catch (OperationCanceledException) { return false; }
+                });
+                channel.Writer.TryComplete();
+            }
+            catch (Exception ex) { channel.Writer.TryComplete(ex); }
+        });
+        var quiet = new QuietEnds(trimStart, trimEnd);
+        try
+        {
+            await foreach (float[] frame in channel.Reader.ReadAllAsync(ct))
+            {
+                float[] output = quiet.Push(frame);
+                if (output.Length > 0) yield return output;
+            }
+            float[] tail = quiet.Finish();
+            if (tail.Length > 0) yield return tail;
+        }
+        finally
+        {
+            stop.Cancel();
+            await worker.ConfigureAwait(false);
         }
     }
 

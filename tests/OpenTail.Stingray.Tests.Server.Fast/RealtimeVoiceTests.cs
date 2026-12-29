@@ -74,6 +74,25 @@ public sealed class RealtimeVoiceTests
         Assert.Equal(300, RealtimeVoiceSession.WithoutPauses(new float[300], true, true).Length); // silence stays as it is
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void StreamingQuietEnds_PreserveMiddlePauses_RegardlessOfChunkSize(bool start, bool end)
+    {
+        float[] audio = [.. Quiet(300), .. Enumerable.Repeat(0.5f, 2400), .. Quiet(200), .. Enumerable.Repeat(0.3f, 2400), .. Quiet(300)];
+        float[] Run(int size)
+        {
+            var trim = new QuietEnds(start, end);
+            var result = new List<float>();
+            foreach (var part in audio.Chunk(size)) result.AddRange(trim.Push(part));
+            result.AddRange(trim.Finish());
+            return result.ToArray();
+        }
+        Assert.Equal(Run(audio.Length), Run(137));
+        Assert.Equal(4800, Run(137).Count(x => x != 0));
+    }
+
     private sealed class Voices : IVoiceEngines
     {
         public string? HoldAt { get; init; }
@@ -100,6 +119,20 @@ public sealed class RealtimeVoiceTests
                 Release.Wait(TimeSpan.FromSeconds(20));
             }
             return new VoiceClip(WavWriter.ToWavBytes(new float[Rate], Rate), 1.0); // one second a sentence
+        }
+    }
+
+    private sealed class StreamingVoices : IVoiceEngines
+    {
+        public ManualResetEventSlim Stopped { get; } = new();
+        public IReadOnlyList<string> InstalledVoices => ["af_heart"];
+        public string Transcribe(float[] samples, int sampleRate) => "hello";
+        public VoiceClip Speak(string text, string voice) => throw new InvalidOperationException("Expected streaming.");
+        public bool Streams(string voice) => true;
+        public void Speak(string text, string voice, Func<float[], bool> piece)
+        {
+            try { while (piece(Enumerable.Repeat(0.2f, 1920).ToArray())) Thread.Sleep(10); }
+            finally { Stopped.Set(); }
         }
     }
 
@@ -167,6 +200,20 @@ public sealed class RealtimeVoiceTests
         new("test-model") { Steps = [.. replies.Select(r => new[] { (GenerateChunkKind.Text, r) })] };
 
     private static string Word(JsonNode done) => (string)done["response"]!["output"]![0]!["content"]![0]!["transcript"]!;
+
+    [Fact]
+    public async Task StreamingVoice_SendsAudioBeforeCompletion_AndStopsOnCancel()
+    {
+        var voices = new StreamingVoices();
+        using var talk = await Talk.OpenAsync( Replies("A long answer."), voices);
+        await talk.HearAsync(Tone(600), Quiet(700));
+        await talk.UntilAsync("response.output_audio.delta");
+        Assert.False(voices.Stopped.IsSet);
+        await talk.SendAsync("""{"type":"response.cancel"}""");
+        var done = await talk.UntilAsync("response.done");
+        Assert.Equal("cancelled", (string?)done["response"]!["status"]);
+        Assert.True(voices.Stopped.Wait(TimeSpan.FromSeconds(5)));
+    }
 
     [Fact]
     public async Task ASpokenTurn_IsHeardAnsweredAndSpoken_AndTheNextOneRemembersIt()

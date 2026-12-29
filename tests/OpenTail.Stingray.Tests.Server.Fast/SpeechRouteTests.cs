@@ -94,6 +94,22 @@ public sealed class SpeechRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task PhononControlsAreRefusedForOtherEnginesAndInvalidValues()
+    {
+        var (client, factory) = CreateClient();
+        using (client)
+        {
+            var other = await Speak(client, new { model = "kokoro", input = "Hello.", phonon = new { temperature = 0.2 } });
+            Assert.Equal(HttpStatusCode.BadRequest, other.Status);
+            Assert.Contains("require the Phonon engine", MessageOf(other.Body));
+            var invalid = await Speak(client, new { model = "phonon", input = "Hello.", phonon = new { flow_steps = 0 } });
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.Status);
+            var conflict = await Speak(client, new { model = "phonon", input = "Hello.", speed = 1.2, phonon = new { duration_delta = 0.3 } });
+            Assert.Equal(HttpStatusCode.BadRequest, conflict.Status);
+        }
+    }
+
+    [Fact]
     public async Task An_unknown_model_is_refused_with_the_served_list_and_no_engine_is_loaded()
     {
         var (client, factory) = CreateClient();

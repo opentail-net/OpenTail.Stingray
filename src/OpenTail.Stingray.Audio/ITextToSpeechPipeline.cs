@@ -42,6 +42,9 @@ public record AudioGenerationRequest
 
     /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS, VoxCPM2, VibeVoice). Null keeps the engine's default; other engines ignore it.</summary>
     public int? Steps { get; init; }
+
+    /// <summary>Optional Phonon model controls. Other engines do not use these settings.</summary>
+    public Phonon.PhononOptions? Phonon { get; init; }
 }
 
 /// <summary>

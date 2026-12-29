@@ -1,0 +1,313 @@
+diff --git a/ptts-ffi/include/ptts.h b/ptts-ffi/include/ptts.h
+index 089cf0a..5473a5f 100644
+--- a/ptts-ffi/include/ptts.h
++++ b/ptts-ffi/include/ptts.h
+@@ -50,6 +50,9 @@ const char *ptts_languages(const PttsHandle *h);
+ /// Sample at `temperature` from the next ptts_speak on: higher varies more, 0 removes the
+ /// randomness. The default is the model's. False for a negative, infinite or NaN temperature.
+ bool ptts_set_temperature(PttsHandle *h, float temperature);
++/// CPU options. Zero tokens restores the chunk default. Set has_duration to false to restore the duration default.
++bool ptts_set_options(PttsHandle *h, float cfg, size_t tokens, bool has_duration, float duration,
++                      bool has_eos, float eos, size_t steps, size_t min_frames, size_t max_frames, bool inline_decode);
+ /// Seed the sampling from every ptts_speak on until it is set again: on the same device and model,
+ /// the same seed gives the same audio, another seed another take of the same text.
+ void ptts_set_seed(PttsHandle *h, uint64_t seed);
+diff --git a/ptts-ffi/src/cpu.rs b/ptts-ffi/src/cpu.rs
+index 9684469..97df7e8 100644
+--- a/ptts-ffi/src/cpu.rs
++++ b/ptts-ffi/src/cpu.rs
+@@ -23,6 +23,12 @@ pub struct Engine {
+     /// Left `None`, the builder's defaults.
+     temperature: Option<f32>,
+     seed: Option<u64>,
++    cfg_coef: Option<f32>,
++    max_tokens_per_chunk: Option<usize>,
++    duration_delta: Option<f32>,
++    limits: (Option<f32>, Option<usize>),
++    min_frames: usize,
++    max_frames: Option<usize>,
+     /// Applied here rather than by `synth`, which is built with `Normalize::OFF`, so that
+     /// `set_language` can change it without a reload. `Synth` applies it first thing anyway.
+     normalize: Normalize,
+@@ -65,6 +71,12 @@ impl Engine {
+             voice: synth.default_voice(),
+             temperature: None,
+             seed: None,
++            cfg_coef: None,
++            max_tokens_per_chunk: None,
++            duration_delta: None,
++            limits: (None, None),
++            min_frames: 0,
++            max_frames: None,
+             normalize,
+             synth,
+             frame_size,
+@@ -109,6 +121,26 @@ impl Engine {
+         self.seed = Some(seed);
+     }
+
++    pub fn set_options(&mut self, cfg: Option<f32>, tokens: Option<usize>, duration: Option<f32>,
++        eos: Option<f32>, steps: Option<usize>, min_frames: usize, max_frames: Option<usize>, inline: bool) -> Result<(), String> {
++        if self.limits != (eos, steps) {
++            self.synth.set_generation_limits(eos, steps).map_err(|e| e.to_string())?;
++            self.limits = (eos, steps);
++        }
++        if self.duration_delta != duration {
++            let mut conditions = std::collections::HashMap::new();
++            conditions.insert("duration_delta".to_string(), duration.unwrap_or(0.0).to_string());
++            self.synth.set_conditions(conditions).map_err(|e| e.to_string())?;
++            self.duration_delta = duration;
++        }
++        self.cfg_coef = cfg;
++        self.max_tokens_per_chunk = tokens;
++        self.min_frames = min_frames;
++        self.max_frames = max_frames;
++        self.synth.set_inline_decode(inline);
++        Ok(())
++    }
++
+     pub fn speak(
+         &mut self,
+         text: &str,
+@@ -119,6 +151,10 @@ impl Engine {
+             voice: self.voice.clone(),
+             temperature: self.temperature,
+             seed: self.seed,
++            cfg_coef: self.cfg_coef,
++            max_tokens_per_chunk: self.max_tokens_per_chunk,
++            min_frames_before_eos: self.min_frames,
++            max_audio_frames: self.max_frames,
+             ..Default::default()
+         };
+         let text = self.normalize.apply(text);
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+index bf2531f..ff9712a 100644
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -272,6 +272,31 @@ fn check_temperature(temperature: f32) -> Result<(), String> {
+     Ok(())
+ }
+
++/// Set CPU synthesis options. Zero tokens and a false duration flag restore defaults.
++/// Conditions are only recomputed when the duration changes.
++///
++/// # Safety
++/// `h` must come from `ptts_new`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ptts_set_options(
++    h: *mut PttsHandle, cfg: f32, tokens: usize, has_duration: bool, duration: f32,
++    has_eos: bool, eos: f32, steps: usize, min_frames: usize, max_frames: usize, inline: bool,
++) -> bool {
++    let h = unsafe { &mut *h };
++    let r = guarded(|| {
++        if !cfg.is_finite() || cfg < 1.0 || (has_duration && !duration.is_finite()) ||
++            (has_eos && !eos.is_finite()) || steps > 16 || (max_frames > 0 && min_frames > max_frames) {
++            return Err("invalid guidance, duration, EOS threshold, steps or frame limits".into());
++        }
++        #[cfg(not(target_vendor = "apple"))]
++        { h.engine.set_options(Some(cfg), (tokens > 0).then_some(tokens), has_duration.then_some(duration),
++            has_eos.then_some(eos), (steps > 0).then_some(steps), min_frames, (max_frames > 0).then_some(max_frames), inline) }
++        #[cfg(target_vendor = "apple")]
++        { let _ = (h, tokens, steps, min_frames, max_frames, inline); Err("extended options require the CPU runtime".into()) }
++    });
++    setter_result(&mut h.last_error, r)
++}
++
+ /// Seed the sampling from every `ptts_speak` on until it is set again: on the same device and
+ /// model, the same seed gives the same audio, another seed another take of the same text.
+ ///
+diff --git a/ptts-pyo3/src/lib.rs b/ptts-pyo3/src/lib.rs
+index 18d7d46..71d9871 100644
+--- a/ptts-pyo3/src/lib.rs
++++ b/ptts-pyo3/src/lib.rs
+@@ -428,6 +428,7 @@ impl Tts {
+             max_tokens_per_chunk: None,
+             post_process: None,
+             normalize: None,
++            ..Default::default()
+         }
+     }
+
+diff --git a/ptts/src/synth.rs b/ptts/src/synth.rs
+index 76fddf0..c66186b 100644
+--- a/ptts/src/synth.rs
++++ b/ptts/src/synth.rs
+@@ -244,6 +244,8 @@ pub struct SpeechOptions {
+     /// How this request's text is normalized, in place of the [`SynthBuilder`]'s: for a
+     /// checkpoint trained on several languages, the language of this text.
+     pub normalize: Option<Normalize>,
++    pub min_frames_before_eos: usize,
++    pub max_audio_frames: Option<usize>,
+ }
+
+ impl SpeechOptions {
+@@ -294,6 +296,8 @@ struct Defaults {
+     post_process: Vec<ModuleConfig>,
+     /// How text is normalized. See [`SynthBuilder::new`].
+     normalize: Normalize,
++    min_frames_before_eos: usize,
++    max_audio_frames: Option<usize>,
+ }
+
+ /// Merge per-request overrides onto the settings a [`SynthBuilder`] was given.
+@@ -326,6 +330,8 @@ fn resolve(defaults: &Defaults, opts: &SpeechOptions) -> Result<Defaults> {
+         max_tokens_per_chunk: opts.max_tokens_per_chunk.unwrap_or(defaults.max_tokens_per_chunk),
+         post_process: opts.post_process.clone().unwrap_or_else(|| defaults.post_process.clone()),
+         normalize: opts.normalize.unwrap_or(defaults.normalize),
++        min_frames_before_eos: opts.min_frames_before_eos,
++        max_audio_frames: opts.max_audio_frames,
+     })
+ }
+
+@@ -431,6 +437,8 @@ impl<Q: BackendQ> SynthOf<Q> {
+             temperature: settings.temperature,
+             seed: settings.seed,
+             max_tokens_per_chunk: settings.max_tokens_per_chunk,
++            min_frames_before_eos: settings.min_frames_before_eos,
++            max_audio_frames: settings.max_audio_frames,
+             base,
+             cfg_base,
+             seq_budget,
+@@ -778,6 +786,14 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
+         Ok(())
+     }
+
++    fn set_generation_limits(&mut self, eos: Option<f32>, steps: Option<usize>) -> Result<()> {
++        let model = Arc::get_mut(&mut self.model).ok_or_else(|| Error::busy("generation still in flight"))?;
++        model.set_generation_limits(eos.unwrap_or(self.cfg.eos_threshold), steps.unwrap_or(self.cfg.lsd_decode_steps));
++        Ok(())
++    }
++
++    fn set_inline_decode(&mut self, enabled: bool) { self.inline_decode = enabled; }
++
+     fn say(&self, text: &str) -> Result<Vec<f32>> {
+         self.say_with(text, &SpeechOptions::default())
+     }
+@@ -920,6 +936,8 @@ struct SessionOf<Q: BackendQ> {
+     temperature: f32,
+     seed: u64,
+     max_tokens_per_chunk: usize,
++    min_frames_before_eos: usize,
++    max_audio_frames: Option<usize>,
+     base: TTSState<Q>,
+     cfg_base: Option<(f32, TTSState<Q>)>,
+     seq_budget: usize,
+@@ -970,9 +988,13 @@ impl<Q: BackendQ> SessionOf<Q> {
+     /// reaches it through an ephemeral session.
+     fn stream_chunks(
+         &self,
+-        chunks: Vec<Chunk>,
++        mut chunks: Vec<Chunk>,
+         rng: Box<dyn crate::flow_lm::Rng + Send>,
+     ) -> Result<SpeechStream> {
++        if let Some(max) = self.max_audio_frames {
++            for chunk in &mut chunks { chunk.frame_budget = chunk.frame_budget.min(max); }
++        }
++        let min_frames = self.min_frames_before_eos;
+         // `Chunk::seq_budget` reserves PROMPT_SEQ_HEADROOM for a voice prompt whose
+         // real length this session knows, so it over-states what is needed for
+         // a short prompt and under-states it for a long one.
+@@ -1029,7 +1051,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+                 let _in_flight = in_flight;
+                 let result = with_step_graph(&graphs, &base_state, needed, &cfg_base, |graph| {
+                     let (base, cfg) = (&base_state, &cfg_base);
+-                    run_inline(&model, graph, chunks, base, cfg, rng, decoder)
++                    run_inline(&model, graph, chunks, base, cfg, rng, decoder, min_frames)
+                 });
+                 if let Err(e) = result {
+                     let _ = pcm_tx.send(Err(e));
+@@ -1060,7 +1082,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+                 let _in_flight = in_flight;
+                 let result = with_step_graph(&graphs, &base_state, needed, &cfg_base, |graph| {
+                     let (base, cfg) = (&base_state, &cfg_base);
+-                    run_backbone(&model, graph, chunks, base, cfg, rng, &latent_tx, first_rx)
++                    run_backbone(&model, graph, chunks, base, cfg, rng, &latent_tx, first_rx, min_frames)
+                 });
+                 if let Err(e) = result {
+                     let _ = pcm_tx.send(Err(e));
+@@ -1368,6 +1390,7 @@ fn run_backbone<Q: BackendQ>(
+     mut rng: Box<dyn crate::flow_lm::Rng + Send>,
+     latent_tx: &std::sync::mpsc::SyncSender<Frame<Q>>,
+     first_decoded: std::sync::mpsc::Receiver<()>,
++    min_frames: usize,
+ ) -> Result<()> {
+     // Taken after the first frame: only the stream's first audio is worth the wait.
+     let mut first_decoded = Some(first_decoded);
+@@ -1377,7 +1400,7 @@ fn run_backbone<Q: BackendQ>(
+         let mut prev: Option<Tensor<Q::T, Q::B>> = None;
+         let mut eos = EosPolicy::new(chunk.frames_after_eos);
+
+-        for _ in 0..chunk.frame_budget {
++        for step in 0..chunk.frame_budget {
+             let (next, frame_eos) = flow.step(model, prev.as_ref(), &mut rng)?;
+             let is_eos = frame_eos.resolve(model)?;
+             // A closed channel means the consumer went away; stop quietly and
+@@ -1391,7 +1414,7 @@ fn run_backbone<Q: BackendQ>(
+             {
+                 return Ok(());
+             }
+-            if eos.should_stop(is_eos) {
++            if eos.should_stop(step + 1 >= min_frames && is_eos) {
+                 break;
+             }
+             prev = Some(next);
+@@ -1426,6 +1449,7 @@ fn run_inline<Q: BackendQ>(
+     cfg_base: &Option<(f32, TTSState<Q>)>,
+     mut rng: Box<dyn crate::flow_lm::Rng + Send>,
+     mut decoder: Decoder<Q::B>,
++    min_frames: usize,
+ ) -> Result<()> {
+     for chunk in chunks.iter() {
+         let mut flow =
+@@ -1449,7 +1473,7 @@ fn run_inline<Q: BackendQ>(
+                 if !decoder.emit(prev_audio)? {
+                     return Ok(());
+                 }
+-                if eos.should_stop(prev_eos.resolve(model)?) {
++                if eos.should_stop(step >= min_frames && prev_eos.resolve(model)?) {
+                     break;
+                 }
+             }
+@@ -1470,7 +1494,7 @@ fn run_inline<Q: BackendQ>(
+             }
+             // Without guidance the eos logit is read back after the frame's audio, so the frame
+             // waits on the device once instead of twice.
+-            if eos.should_stop(frame_eos.resolve(model)?) {
++            if eos.should_stop(step + 1 >= min_frames && frame_eos.resolve(model)?) {
+                 break;
+             }
+         }
+@@ -1980,6 +2004,8 @@ impl SynthBuilder {
+                 max_tokens_per_chunk: self.max_tokens_per_chunk,
+                 post_process: self.post_process.clone(),
+                 normalize: self.normalize,
++                min_frames_before_eos: 0,
++                max_audio_frames: None,
+             },
+             conditioners,
+             conditions: resolved.default,
+@@ -2145,6 +2171,8 @@ pub trait SynthApi: sealed::Sealed + Send + Sync {
+     ) -> Result<()>;
+
+     fn set_conditions(&mut self, conditions: HashMap<String, String>) -> Result<()>;
++    fn set_generation_limits(&mut self, eos: Option<f32>, steps: Option<usize>) -> Result<()>;
++    fn set_inline_decode(&mut self, enabled: bool);
+
+     /// Synthesize `text` and return the whole waveform, as mono `f32` at
+     /// [`Self::sample_rate`].
+diff --git a/ptts/src/tts_model.rs b/ptts/src/tts_model.rs
+index 68e8266..93dbddb 100644
+--- a/ptts/src/tts_model.rs
++++ b/ptts/src/tts_model.rs
+@@ -391,6 +391,11 @@ impl<Q: BackendQ> TTSModel<Q> {
+         self
+     }
+
++    pub(crate) fn set_generation_limits(&mut self, eos_threshold: f32, steps: usize) {
++        self.eos_threshold = eos_threshold;
++        self.lsd_decode_steps = steps;
++    }
++
+     pub fn sample_rate(&self) -> usize {
+         self.mimi.sample_rate
+     }

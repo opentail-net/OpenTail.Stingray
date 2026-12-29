@@ -1,6 +1,6 @@
 # Phonon speaks while it is still making the sentence
 
-**State: planned, not started** (2026-12-28). The owner: "Make a plan for it. It may be worth it later." Phonon 31M is the owner's first choice of voice. Board card: OT-0204.
+**State: streaming implemented, live timing and listening checks pending** (2026-12-28). The owner: "Make a plan for it. It may be worth it later." Phonon 31M is the owner's first choice of voice. Board card: OT-0204.
 Part of [Qwen4 with a voice](2026-12-22-qwen4-voice-plan.md), section 1, "Heard sooner".
 
 **Goal:** in the voice chat (`/voice`, `/v1/realtime`) the first sound of a sentence comes about 0.03 s after Phonon gets its text, instead of when the whole sentence is ready, and the voice stops almost at once
@@ -58,12 +58,12 @@ Measured on 2026-12-28 by calling the native runtime directly, model loaded, Ryz
 
 - [ ] **0. Is it worth it?** Five questions through `/v1/realtime` with Qwen4, Parakeet and Phonon as they are now, twice: the end of speech, the transcript, Qwen4's first sentence, the first sound. Kokoro on the same
   questions. *Why: it shows how much of the wait is the voice. Under about 0.3 s of it, stop here and write that down.*
-- [ ] **1. `PhononPipeline`:** `Speak(request, Func<float[], bool> piece)` hands on every piece and stops at `false`; `Generate` gathers what `Speak` gives. `GenerateStreamAsync` runs `Speak` on a thread of its own
+- [x] **1. `PhononPipeline`:** `Speak(request, Func<float[], bool> piece)` hands on every piece and stops at `false`; `Generate` gathers what `Speak` gives. `GenerateStreamAsync` runs `Speak` on a thread of its own
   and reads from a channel; leaving the loop early stops the voice. *Why: one way through the native code, so that both have the same checks.*
-- [ ] **2. `IVoiceEngines`:** `void Speak(string text, string voice, Func<float[], bool> piece)`, 24 kHz mono. The default body calls the old `Speak` and gives the whole clip as one piece. `CatalogVoiceEngines`
+- [x] **2. `IVoiceEngines`:** `void Speak(string text, string voice, Func<float[], bool> piece)`, 24 kHz mono. The default body calls the old `Speak` and gives the whole clip as one piece. `CatalogVoiceEngines`
   overrides it for Phonon only, inside its lease. *Why: Kokoro, Piper, NeuTTS and the test doubles stay as they are.*
-- [ ] **3. A small class for the quiet at both ends** (`QuietEnds`, no threads, no clock): pieces in, pieces out, with the rules of the table above. `WithoutPauses` for whole clips goes through it too, so there is one rule.
-- [ ] **4. `RealtimeVoiceSession`:** each sentence is spoken in one `Task.Run` into a channel; the loop sends what arrives. The task is awaited before the next sentence and before the turn ends. *Why: as with the chat task,
+- [x] **3. A small class for the quiet at both ends** (`QuietEnds`, no threads, no clock): pieces in, pieces out, with the rules of the table above. `WithoutPauses` for whole clips goes through it too, so there is one rule.
+- [x] **4. `RealtimeVoiceSession`:** each sentence is spoken in one `Task.Run` into a channel; the loop sends what arrives. The task is awaited before the next sentence and before the turn ends. *Why: as with the chat task,
   nothing of the old turn may run when the next one starts, and the engine's lock must be free.*
 - [ ] **5. Playback without gaps beside Qwen4.** Measure how late pieces come while Qwen4 writes. If one comes late, the first 240 ms are gathered before anything is sent. *Why: a gap in a word is worse than 0.1 s more
   waiting; without a measured gap this is not built.*
@@ -89,3 +89,7 @@ Measured on 2026-12-28 by calling the native runtime directly, model loaded, Ryz
 ## Risk
 
 Medium, and all of it in step 4: threads, the lock and stopping at the right moment. The rest is small. What decides the effort is step 0 and step 5, which need Qwen4 in memory and real-time conversations.
+
+## Implementation evidence
+
+Native streaming, cancellation and model controls are implemented. Focused server tests and checkpoint-backed Phonon tests pass on Windows x64. The Qwen4 live timing comparison, playback gap measurement and owner listening check remain open. See [controls](../guides/phonon-controls.md).

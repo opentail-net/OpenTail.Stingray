@@ -7,6 +7,7 @@ using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.Whisper;
 using OpenTail.Stingray.Core.Catalog;
 using OpenTail.Stingray.Server.Speech;
+using OpenTail.Stingray.Server.Voice;
 
 namespace OpenTail.Stingray.Server;
 
@@ -21,6 +22,19 @@ public interface IVoiceEngines
 
     /// <summary>Speaks the text with the named voice; the WAV and the length of its audio.</summary>
     VoiceClip Speak(string text, string voice);
+
+    /// <summary>Whether this voice can deliver audio before the sentence is complete.</summary>
+    bool Streams(string voice) => false;
+
+    /// <summary>Speak on this thread, stopping when the callback returns false.</summary>
+    void Speak(string text, string voice, Func<float[], bool> piece)
+    {
+        var clip = Speak(text, voice);
+        using var stream = new MemoryStream(clip.Wav);
+        var (samples, rate, _) = WavReader.ReadWav(stream);
+        if (rate != SpeechTurnDetector.Rate) samples = AudioResampler.Resample(samples, rate, SpeechTurnDetector.Rate);
+        piece(samples);
+    }
 
     /// <summary>
     /// The voices <see cref="Speak"/> can use now, the default first; empty when no speech model is installed. Only voices whose speaker stays
@@ -159,6 +173,26 @@ internal sealed class CatalogVoiceEngines(IWhisperPipelineProvider whisper, TtsE
         string model = PathOf(VoiceChoice.Piper) ?? throw new SpeechModelUnavailableException(VoiceChoice.Piper,
             $"The voice '{VoiceChoice.Piper}' is not installed. Run `stingray setup {VoiceChoice.Piper}`.");
         return PiperPipeline.FromConfigFile(model + ".json");
+    }
+
+    public bool Streams(string voice) => speech is not null &&
+        (voice == PhononPipeline.DefaultVoice || voice.StartsWith(VoiceChoice.PhononPrefix, StringComparison.Ordinal));
+
+    public void Speak(string text, string voice, Func<float[], bool> piece)
+    {
+        if (Streams(voice))
+        {
+            using var lease = speech!.Acquire("phonon");
+            var pipeline = (PhononPipeline)lease.Pipeline;
+            pipeline.Speak(new AudioGenerationRequest { Text = text,
+                Voice = voice == PhononPipeline.DefaultVoice ? voice : voice[VoiceChoice.PhononPrefix.Length..] }, piece);
+            return;
+        }
+        var clip = Speak(text, voice);
+        using var stream = new MemoryStream(clip.Wav);
+        var (samples, rate, _) = WavReader.ReadWav(stream);
+        if (rate != SpeechTurnDetector.Rate) samples = AudioResampler.Resample(samples, rate, SpeechTurnDetector.Rate);
+        piece(samples);
     }
 
     public VoiceClip Speak(string text, string voice)

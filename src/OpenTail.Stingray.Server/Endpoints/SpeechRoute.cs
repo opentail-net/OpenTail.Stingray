@@ -26,6 +26,13 @@ internal static class SpeechRoute
     /// </summary>
     internal static string? SpeechRefusal(string engine, TtsEngineCapabilities caps, SpeechRequest req)
     {
+        if (req.Phonon is { } phonon)
+        {
+            if (engine != "phonon") return "'phonon' controls require the Phonon engine.";
+            try { phonon.Validate(); }
+            catch (ArgumentException ex) { return ex.Message; }
+            if (req.Speed != 1 && phonon.DurationDelta is not null) return "Choose speed or duration_delta, one at a time.";
+        }
         if (!string.IsNullOrWhiteSpace(req.Instructions) && !caps.Instructions)
             return $"'instructions' is not supported by '{engine}'. {caps.Note}";
         if (req.ReferenceAudio is not null && !caps.ReferenceAudio)
