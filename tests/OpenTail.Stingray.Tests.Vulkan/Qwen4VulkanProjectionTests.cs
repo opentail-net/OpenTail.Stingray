@@ -43,6 +43,49 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public unsafe void SharedExpertKeepsIntermediatesOnDevice()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int width = 32, hidden = 16;
+        float[] gate = new float[width * hidden], up = new float[width * hidden], down = new float[width * hidden];
+        float[] input = new float[width], actual = new float[width], expected = new float[width], middle = new float[hidden];
+        for (int i = 0; i < gate.Length; i++)
+        {
+            gate[i] = (i % 7 - 3) * 0.03f;
+            up[i] = (i % 11 - 5) * 0.02f;
+            down[i] = (i % 13 - 6) * 0.01f;
+        }
+        for (int i = 0; i < width; i++) input[i] = (i % 5 - 2) * 0.1f;
+        for (int r = 0; r < hidden; r++)
+        {
+            float g = 0, u = 0;
+            for (int c = 0; c < width; c++) { g += gate[r * width + c] * input[c]; u += up[r * width + c] * input[c]; }
+            middle[r] = g / (1 + MathF.Exp(-g)) * u;
+        }
+        for (int r = 0; r < width; r++)
+            for (int c = 0; c < hidden; c++) expected[r] += down[r * hidden + c] * middle[c];
+        fixed (float* g = gate, u = up, d = down)
+        {
+            var gu = new GgufTensorInfo("gate", 2, [width, hidden], DType.Float32, 0);
+            var du = new GgufTensorInfo("down", 2, [hidden, width], DType.Float32, 0);
+            var gw = new Qwen4ExpTensorRef("gate", gu, (byte*)g);
+            var uw = new Qwen4ExpTensorRef("up", gu, (byte*)u);
+            var dw = new Qwen4ExpTensorRef("down", du, (byte*)d);
+            using var small = new Qwen4VulkanMixers(gpu, 1);
+            Assert.False(small.TryShared(gw, uw, dw, input, actual));
+            using var cache = new Qwen4VulkanMixers(gpu, 3L * gate.Length * sizeof(float));
+            for (int repeat = 0; repeat < 2; repeat++)
+            {
+                Assert.True(cache.TryShared(gw, uw, dw, input, actual));
+                for (int i = 0; i < width; i++) Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, 0.00001f);
+            }
+        }
+    }
+
+    [Fact]
     public unsafe void MixerCacheProjectsAndEvictsWithinBudget()
     {
         VulkanBackend? device;

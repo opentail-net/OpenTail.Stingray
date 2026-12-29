@@ -1465,19 +1465,20 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Span<float> shGate = _moeGateScratch.AsSpan(0, shExpDim);
             Span<float> shUp = _moeUpScratch.AsSpan(0, shExpDim);
 
-            SharedProj(layer.FfnGateShexp.Value, input, shGate);
-            SharedProj(layer.FfnUpShexp.Value, input, shUp);
-
-            // SiLU(gate) * up
-            for (int i = 0; i < shExpDim; i++)
-            {
-                float g = shGate[i];
-                float sig = 1.0f / (1.0f + MathF.Exp(-g));
-                shGate[i] = (g * sig) * shUp[i];
-            }
-
             Span<float> shOut = _shOutScratch;
-            SharedProj(layer.FfnDownShexp.Value, shGate, shOut);
+            if (_vulkanShared?.TryShared(layer.FfnGateShexp.Value, layer.FfnUpShexp.Value, layer.FfnDownShexp.Value, input, shOut) != true)
+            {
+                MatVec(layer.FfnGateShexp.Value, input, shGate);
+                MatVec(layer.FfnUpShexp.Value, input, shUp);
+                // SiLU(gate) * up
+                for (int i = 0; i < shExpDim; i++)
+                {
+                    float g = shGate[i];
+                    float sig = 1.0f / (1.0f + MathF.Exp(-g));
+                    shGate[i] = (g * sig) * shUp[i];
+                }
+                MatVec(layer.FfnDownShexp.Value, shGate, shOut);
+            }
 
             // Shared expert scale: sigmoid(ffn_gate_inp_shexp . input)
             if (layer.FfnGateInpShexp != null)
@@ -1695,11 +1696,6 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
     internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
     internal void AttachVulkanShared(Qwen4VulkanMixers projections) => _vulkanShared = projections;
-
-    private void SharedProj(Qwen4ExpTensorRef weight, ReadOnlySpan<float> input, Span<float> output)
-    {
-        if (_vulkanShared?.TryProject(weight, input, output) != true) MatVec(weight, input, output);
-    }
 
     internal void AttachVulkanProjection(Qwen4VulkanProjection projection) => _vulkanProjection = projection;
 

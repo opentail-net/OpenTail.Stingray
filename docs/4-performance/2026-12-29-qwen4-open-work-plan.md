@@ -88,6 +88,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 - [ ] **R13 Vulkan for Qwen4.** Implement and validate Vulkan execution on the available iGPU. Full backend coverage and performance validation remain open. Effort: very large.
 >   2026-12-29: Opt-in Vulkan output and routed-expert projections run on the AMD iGPU. Checkpoint relative RMS error was 0.00355 for output and 0.01106 for routed experts; live short generation succeeded. Opt-in attention/GDN decode projections also run on the iGPU, with one-token logit cosine 0.999786 against CPU. Layer-major prefill and other trunk operations remain on CPU.
 >   Shared-expert gate, up and down projections now have an independent Vulkan opt-in. The one-token iGPU checkpoint comparison produced logit cosine 0.999796 against CPU. Prefill and other trunk operations remain on CPU.
+>   The shared-expert activation and intermediate projections now stay on the device. The one-token iGPU comparison produced cosine 0.999883 against CPU. Prefill remains on CPU.
 
 ## Not scheduled
 

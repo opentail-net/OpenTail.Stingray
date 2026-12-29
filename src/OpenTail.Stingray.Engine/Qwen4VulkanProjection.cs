@@ -45,6 +45,28 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         }
     }
 
+    // Used under the projection cache's lock to keep intermediate activations on the device.
+    internal Tensor DeviceOutput => _output;
+
+    internal void ProjectToDevice(ReadOnlySpan<float> input)
+    {
+        if (input.Length != _cols) throw new ArgumentException("Projection input shape mismatch.");
+        _gpu.UploadInto(_input, input);
+        _gpu.MatMul(_output, _weight, _input, _dtype);
+    }
+
+    internal void ProjectFromDevice(Tensor input)
+    {
+        if (input.ElementCount != _cols) throw new ArgumentException("Projection input shape mismatch.");
+        _gpu.MatMul(_output, _weight, input, _dtype);
+    }
+
+    internal void DownloadOutput(Span<float> output)
+    {
+        if (output.Length != _rows) throw new ArgumentException("Projection output shape mismatch.");
+        _gpu.Download(_output, output);
+    }
+
     public void Dispose()
     {
         lock (_gate)
