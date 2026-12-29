@@ -23,6 +23,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_VIDEO_VAE"] = "stable",
         ["STINGRAY_Q4E_SAFETENSORS"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_QSA"] = "experimental",
+        ["STINGRAY_Q4E_VULKAN_HC"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_GDN"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_MIXERS"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_MIXER_MIB"] = "experimental",

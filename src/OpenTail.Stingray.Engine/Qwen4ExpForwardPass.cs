@@ -273,6 +273,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private void HcMix(ReadOnlySpan<float> res, Qwen4ExpTensorRef? norm, Qwen4ExpTensorRef? down, Qwen4ExpTensorRef? up,
         Qwen4ExpTensorRef? inj, Span<float> mixed, Span<float> inject)
     {
+        if (!HcF32 && _vulkanHc is { } gpu && down is { } gd && up is { } gu
+            && gpu.TryMix(res, AsFloatSpan(norm), gd, gu, inj, mixed, inject, _hc, _embedDim, _hcLowRank, _eps)) return;
         bool stored = !HcF32 && down is { } d && up is { } u
             && Qwen4ExpGatedResidual.IsStoredMixType(d.DType) && Qwen4ExpGatedResidual.IsStoredMixType(u.DType)
             && (inj is not { } i || Qwen4ExpGatedResidual.IsStoredMixType(i.DType));
@@ -451,7 +453,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
             // 2d. HC Combine after Token Mixer
             pt = Prof.Now();
-            Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
+            CombineHc(_resHc, _blockOut, _inject);
             Prof.Add(Prof.Combine, ref pt);
 
             if (_dumpDir != null && position == _dumpPos)
@@ -496,7 +498,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
             // 2g. HC Combine after MoE
             pt = Prof.Now();
-            Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
+            CombineHc(_resHc, _blockOut, _inject);
             Prof.Add(Prof.Combine, ref pt);
 
             if (_q4eDebug && position <= 4)
@@ -1707,6 +1709,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private Qwen4VulkanProjection? _vulkanProjection;
     private Qwen4VulkanExperts? _vulkanExperts;
+    private Qwen4VulkanHc? _vulkanHc;
+    internal void AttachVulkanHc(Qwen4VulkanHc hc) => _vulkanHc = hc;
     private Qwen4VulkanQsa? _vulkanQsa;
     internal void AttachVulkanQsa(Qwen4VulkanQsa qsa) => _vulkanQsa = qsa;
     private Qwen4VulkanGdn? _vulkanGdn;
@@ -2454,11 +2458,18 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         }
     }
 
+    private void CombineHc(Span<float> res, ReadOnlySpan<float> block, ReadOnlySpan<float> inj)
+    {
+        if (_vulkanHc is { } gpu) gpu.Combine(res, block, inj, _hc, _embedDim, 1);
+        else Qwen4ExpGatedResidual.Combine(res, block, inj, _hc, _embedDim);
+    }
+
     /// <summary>Combine for every token of a chunk, the tokens in parallel (each token's arithmetic as in Forward).</summary>
     private void CombineMulti(float[] res, float[] block, float[] inj, int n)
     {
         int E = _embedDim, H = _hcDim, hc = _hc;
-        Parallel.For(0, n, t =>
+        if (_vulkanHc is { } gpu) gpu.Combine(res, block, inj, hc, E, n);
+        else Parallel.For(0, n, t =>
             Qwen4ExpGatedResidual.Combine(res.AsSpan(t * H, H), block.AsSpan(t * E, E), inj.AsSpan(t * hc, hc), hc, E));
     }
 
@@ -2490,6 +2501,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         Qwen4ExpTensorRef? injW, float[] mixed, float[] inject, int n)
     {
         int E = _embedDim, H = _hcDim;
+        if (!HcF32 && _vulkanHc is { } gpu && down is { } gd && up is { } gu
+            && gpu.TryMixBatch(res, AsFloatSpan(norm), gd, gu, injW, mixed, inject, n, _hc, E, _hcLowRank, _eps)) return;
+        if (_vulkanHc != null)
+        {
+            for (int t = 0; t < n; t++)
+                HcMix(res.AsSpan(t * H, H), norm, down, up, injW, mixed.AsSpan(t * E, E),
+                    injW is null ? Span<float>.Empty : inject.AsSpan(t * _hc, _hc));
+            return;
+        }
         bool stored = !HcF32 && down is { } d && up is { } u
             && Qwen4ExpGatedResidual.IsStoredMixType(d.DType) && Qwen4ExpGatedResidual.IsStoredMixType(u.DType)
             && (injW is not { } i || Qwen4ExpGatedResidual.IsStoredMixType(i.DType));
@@ -3649,11 +3669,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     rt.CopyTo(_resHc);
                     blockOut.AsSpan(t * embd, embd).CopyTo(_blockOut);
                     inj.AsSpan(t * _hc, _hc).CopyTo(_inject);
-                    Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
+                    CombineHc(_resHc, _blockOut, _inject);
 
                     HcMix(_resHc, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
                     ExecuteMoe(layer, _mixed, _blockOut);
-                    Qwen4ExpGatedResidual.Combine(_resHc, _blockOut, _inject, _hc, _embedDim);
+                    CombineHc(_resHc, _blockOut, _inject);
 
                     _resHc.AsSpan(0, hcDim).CopyTo(rt);
                 }

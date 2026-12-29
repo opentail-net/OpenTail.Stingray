@@ -16115,4 +16115,67 @@ internal static class Shaders
             }
         }
         """;
+
+    /// <summary>Qwen4 hyper-connection residual injection, with token-major streams.</summary>
+    internal const string Qwen4HcCombine = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) buffer Residual { float res[]; };
+        layout(binding = 1) readonly buffer Block { float block_out[]; };
+        layout(binding = 2) readonly buffer Inject { float inj[]; };
+        layout(push_constant) uniform Params { uint width; uint hc; uint tokens; };
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            if (i >= width * hc * tokens) return;
+            uint t = i / (width * hc);
+            uint c = (i / width) % hc;
+            uint d = i % width;
+            float w = 2.0 / (1.0 + exp(-inj[t * hc + c] / float(hc)));
+            res[i] = res[i] + block_out[t * width + d] * w;
+        }
+        """;
+
+    /// <summary>Qwen4 HC grouped normalization, scaled SiLU and gated stream collapse.</summary>
+    internal const string Qwen4HcTransform = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer X { float x[]; };
+        layout(binding = 1) readonly buffer W { float w[]; };
+        layout(binding = 2) writeonly buffer O { float o[]; };
+        layout(push_constant) uniform Params { uint width; uint hc; uint tokens; uint mode; float eps; };
+        shared float sums[256];
+        void main() {
+            uint lane = gl_LocalInvocationID.x;
+            if (mode == 0u) {
+                uint stream = gl_WorkGroupID.x;
+                if (stream >= tokens * hc) return;
+                uint base = stream * width;
+                float sum = 0.0;
+                for (uint d = lane; d < width; d += 256u) sum += x[base + d] * x[base + d];
+                sums[lane] = sum;
+                barrier();
+                for (uint step = 128u; step > 0u; step >>= 1u) {
+                    if (lane < step) sums[lane] += sums[lane + step];
+                    barrier();
+                }
+                float scale = inversesqrt(sums[0] / float(width) + eps);
+                for (uint d = lane; d < width; d += 256u) o[base + d] = x[base + d] * scale * w[(stream % hc) * width + d];
+            } else {
+                uint i = gl_GlobalInvocationID.x;
+                if (i >= tokens * width) return;
+                if (mode == 1u) {
+                    float v = x[i] / float(hc);
+                    o[i] = v / (1.0 + exp(-v));
+                } else {
+                    uint t = i / width, d = i % width;
+                    float sum = 0.0;
+                    for (uint c = 0u; c < hc; c++) {
+                        uint j = (t * hc + c) * width + d;
+                        sum += x[j] / (1.0 + exp(-w[j]));
+                    }
+                    o[i] = sum / float(hc);
+                }
+            }
+        }
+        """;
 }

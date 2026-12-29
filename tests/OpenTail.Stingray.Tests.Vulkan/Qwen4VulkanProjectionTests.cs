@@ -376,9 +376,12 @@ public sealed class Qwen4VulkanProjectionTests
     [Fact]
     public void CheckpointQsaSmokeTest() => CompareGdnOrQsa(true);
 
-    private static void CompareGdnOrQsa(bool attention)
+    [Fact]
+    public void CheckpointHcSmokeTest() => CompareGdnOrQsa(false, true);
+
+    private static void CompareGdnOrQsa(bool attention, bool hc = false)
     {
-        string setting = attention ? "STINGRAY_Q4E_TEST_VULKAN_QSA" : "STINGRAY_Q4E_TEST_VULKAN_GDN";
+        string setting = hc ? "STINGRAY_Q4E_TEST_VULKAN_HC" : attention ? "STINGRAY_Q4E_TEST_VULKAN_QSA" : "STINGRAY_Q4E_TEST_VULKAN_GDN";
         Assert.SkipUnless(Environment.GetEnvironmentVariable(setting) == "1", "Opt in to the checkpoint comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
@@ -394,7 +397,8 @@ public sealed class Qwen4VulkanProjectionTests
         using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 64);
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 64);
         using var qsa = new Qwen4VulkanQsa(gpu);
-        if (attention) hybrid.AttachVulkanQsa(qsa); else hybrid.AttachVulkanGdn(scan);
+        using var hcOps = new Qwen4VulkanHc(gpu);
+        if (hc) hybrid.AttachVulkanHc(hcOps); else if (attention) hybrid.AttachVulkanQsa(qsa); else hybrid.AttachVulkanGdn(scan);
         int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome. "
             + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(20).ToArray();
         Assert.Equal(20, tokens.Length);
@@ -406,8 +410,8 @@ public sealed class Qwen4VulkanProjectionTests
         }
         float[] expected = cpu.Prefill(tokens).ToArray(), actual = hybrid.Prefill(tokens).ToArray();
         double prefill = Cosine(expected, actual);
-        Console.WriteLine($"Qwen4 Vulkan prefill cosine {prefill:F6}, argmax {Array.IndexOf(expected, expected.Max())}/{Array.IndexOf(actual, actual.Max())}, calls={(attention ? qsa.Calls : scan.ScanCalls)}");
-        Assert.True(attention ? qsa.Calls > 0 : scan.ScanCalls > 0);
+        Console.WriteLine($"Qwen4 Vulkan prefill cosine {prefill:F6}, argmax {Array.IndexOf(expected, expected.Max())}/{Array.IndexOf(actual, actual.Max())}, calls={(hc ? hcOps.CombineCalls : attention ? qsa.Calls : scan.ScanCalls)}");
+        Assert.True(hc ? hcOps.CombineCalls > 0 && hcOps.MixCalls > 0 : attention ? qsa.Calls > 0 : scan.ScanCalls > 0);
         Assert.True(double.IsFinite(prefill) && prefill > 0.90);
         Assert.Equal(Array.IndexOf(expected, expected.Max()), Array.IndexOf(actual, actual.Max()));
         for (int i = 0; i < 3; i++)
@@ -479,5 +483,25 @@ public sealed class Qwen4VulkanProjectionTests
                 kv * (heads / kvHeads) * dim);
         Assert.True(qsa.TryAttend(q, keys, vals, selected, count, heads, kvHeads, dim, actual));
         for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00001f);
+    }
+
+    [Fact]
+    public void HcCombineMatchesCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var hcOps = new Qwen4VulkanHc(gpu);
+        const int tokens = 5, hc = 4, width = 2048;
+        var random = new Random(29);
+        float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+        var actual = Data(tokens * hc * width); var expected = (float[])actual.Clone();
+        var block = Data(tokens * width); var inject = Data(tokens * hc);
+        for (int t = 0; t < tokens; t++)
+            Qwen4ExpGatedResidual.Combine(expected.AsSpan(t * hc * width, hc * width), block.AsSpan(t * width, width),
+                inject.AsSpan(t * hc, hc), hc, width);
+        hcOps.Combine(actual, block, inject, hc, width, tokens);
+        for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.000001f);
     }
 }

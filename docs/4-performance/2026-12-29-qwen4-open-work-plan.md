@@ -97,6 +97,8 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 
 >   Vulkan GDN recurrence and selected-key QSA attention now have separate opt-ins for prefill and decode. The GDN shader supports Qwen4's sigmoid gate. Synthetic GDN output/state relative errors were below 2e-7 and the GQA selection test passed. On a 20-token checkpoint smoke test, GDN logit cosine was 0.9832 at prefill and 0.9643–0.9857 over three decode steps; QSA was 0.9802 and 0.9106–0.9852. All sampled top tokens matched. These are smoke tests, and the logit drift remains a quality concern. Host-side GDN preparation/state transfers, QSA selection/cache packing, hyper-connections, PLE and routing remain to be moved or optimized. TensorSharp's [Qwen4 runtime](https://github.com/zhongkaifu/TensorSharp/blob/main/TensorSharp.Models/Models/Qwen4Exp/Runtime/Qwen4ExpRuntimeModel.cs) confirms the sigmoid gate and graph structure. Its [documented GPU validation](https://github.com/zhongkaifu/TensorSharp/blob/main/docs/models/qwen4.md#L330) covers Metal and CUDA.
 
+>   Q8 hyper-connection mixing and residual injection now have a Vulkan opt-in, including tiled prefill. The iGPU checkpoint smoke test matched sampled top tokens, with logit cosine 0.9852 at prefill and 0.9778–0.9850 over three decode steps. A synthetic residual-injection comparison passed. Intermediate transfers remain on the host; broader quality and speed validation remain open.
+
 ## Not scheduled
 
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).

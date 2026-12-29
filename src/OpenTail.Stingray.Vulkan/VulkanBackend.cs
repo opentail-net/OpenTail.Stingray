@@ -1909,6 +1909,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _gdnConv1dDecodePipeline;
     private ComputePipeline? _gdnL2NormPerHeadPipeline;
     private ComputePipeline? _gdnTileHeadsPipeline;
+    private ComputePipeline? _qwen4HcTransformPipeline;
+    private ComputePipeline? _qwen4HcCombinePipeline;
     private ComputePipeline? _gdnRecurrenceDecodePipeline;
     // #356 PR5a: batched + fused-scan GDN pipelines (for the batched prefill trunk).
     private ComputePipeline? _gdnConv1dDecodeBatchedPipeline;
@@ -2318,6 +2320,40 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         long total = (long)srcHeads * repeat * headDim;
         DispatchOrRecord(_gdnTileHeadsPipeline, [GetBuffer(src), GetBuffer(dst)],
             (uint)((total + 255) / 256), &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4HcTransformParams { public uint width; public uint hc; public uint tokens; public uint mode; public float eps; }
+
+    /// <summary>Runs a grouped norm, scaled SiLU or gated stream collapse for Qwen4.</summary>
+    public unsafe void Qwen4HcTransform(Tensor x, Tensor weight, Tensor output, int width, int hc, int tokens, int mode, float eps)
+    {
+        if (width < 1 || hc < 1 || tokens < 1 || mode is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(mode));
+        long full = checked((long)width * tokens * (mode == 1 ? 1 : hc));
+        long result = mode == 2 ? (long)width * tokens : full;
+        long weights = mode == 0 ? (long)width * hc : mode == 2 ? full : 1;
+        if (x.ElementCount < full || weight.ElementCount < weights || output.ElementCount < result)
+            throw new ArgumentException("Qwen4 HC transform buffer size mismatch.");
+        _qwen4HcTransformPipeline ??= new ComputePipeline(this, Shaders.Qwen4HcTransform, 3, pushConstantSize: sizeof(Qwen4HcTransformParams));
+        var p = new Qwen4HcTransformParams { width = (uint)width, hc = (uint)hc, tokens = (uint)tokens, mode = (uint)mode, eps = eps };
+        uint groups = mode == 0 ? checked((uint)(tokens * hc)) : checked((uint)(((long)tokens * width + 255) / 256));
+        DispatchOrRecord(_qwen4HcTransformPipeline, [GetBuffer(x), GetBuffer(weight), GetBuffer(output)], groups, &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4HcCombineParams { public uint width; public uint hc; public uint tokens; }
+
+    /// <summary>Injects a block output into each Qwen4 residual stream.</summary>
+    public unsafe void Qwen4HcCombine(Tensor residual, Tensor block, Tensor inject, int width, int hc, int tokens)
+    {
+        if (width < 1 || hc < 1 || tokens < 1) throw new ArgumentOutOfRangeException(nameof(width));
+        long elements = checked((long)width * hc * tokens);
+        if (residual.ElementCount < elements || block.ElementCount < (long)width * tokens || inject.ElementCount < (long)hc * tokens)
+            throw new ArgumentException("Qwen4 HC combine buffer size mismatch.");
+        _qwen4HcCombinePipeline ??= new ComputePipeline(this, Shaders.Qwen4HcCombine, 3, pushConstantSize: sizeof(Qwen4HcCombineParams));
+        var p = new Qwen4HcCombineParams { width = (uint)width, hc = (uint)hc, tokens = (uint)tokens };
+        DispatchOrRecord(_qwen4HcCombinePipeline, [GetBuffer(residual), GetBuffer(block), GetBuffer(inject)],
+            (uint)((elements + 255) / 256), &p);
     }
 
     /// <summary>
@@ -5868,6 +5904,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _gdnConv1dDecodePipeline?.Dispose();
         _gdnL2NormPerHeadPipeline?.Dispose();
         _gdnTileHeadsPipeline?.Dispose();
+        _qwen4HcTransformPipeline?.Dispose();
+        _qwen4HcCombinePipeline?.Dispose();
         _gdnRecurrenceDecodePipeline?.Dispose();
         _gdnConv1dDecodeBatchedPipeline?.Dispose();
         _gdnConv1dStateUpdateBatchedPipeline?.Dispose();
