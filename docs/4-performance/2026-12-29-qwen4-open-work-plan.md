@@ -14,7 +14,7 @@ Numbers are from the source named in each item. The machine drifts about 10% ove
 - [ ] **D2 Smaller quantization of the GDN and output weights.** The bit-identical decode levers are used up (P2 E1, closed 2026-12-25). GDN is Q8_0, about 1 GB per token; the output matrix is Q8_0, 0.5 GB. A smaller type trades accuracy for speed, so it needs a perplexity check and the owner's call. Sources: [handover ideas](2026-12-19-qwen4-speed-handover.md), [P1 decode](2026-12-10-qwen4-cpu-performance-plan.md).
 - [ ] **D3 CPU prefill in float (`STINGRAY_CPU_PREFILL_FLOAT=1`).** Built, off by default. It changes numbers. P2 D3 records 66.8 to 68.4 tok/s at 1,309 tokens in float, perplexity 4.8447 against 4.8621 (level), and calls the gain small. The default is the owner's decision. Source: [P2 D3](2026-12-11-qwen4-remaining-levers-plan.md).
 - [ ] **D4 Fresh comparison with llama.cpp.** The one Qwen4 item left in the [current work](../00-current-work.md) that waits for the owner. It includes the llama-server run at 33k and the 3-round Q8_K retest (S7), to be run on a quiet machine. Sources: [P2 H](2026-12-11-qwen4-remaining-levers-plan.md), [current work](../00-current-work.md).
-- [ ] **D5 Which Phonon build the owner heard.** On 2026-12-29 the owner liked Phonon ("100% awesome") but did not say whether it was the streaming build. Needed before V4 can close. Source: [Phonon plan](../3-product-and-runtime/2026-12-28-phonon-streaming-plan.md).
+- [ ] **D5 Which Phonon build the owner heard.** On 2026-12-29 the owner liked Phonon ("100% awesome") and has not heard the streaming build yet (asked 2026-12-29: none so far). Needed before V4 can close. Source: [Phonon plan](../3-product-and-runtime/2026-12-28-phonon-streaming-plan.md).
 
 ## Speed (CPU)
 
