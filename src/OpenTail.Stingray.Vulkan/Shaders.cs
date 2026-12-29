@@ -16300,6 +16300,34 @@ internal static class Shaders
         """;
 
     /// <summary>Qwen4 GDN causal convolution, SiLU, Q/K normalization and head tiling.</summary>
+    internal const string Qwen4SelectedGqa = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Q { float q[]; };
+        layout(binding = 1) readonly buffer K { float k[]; };
+        layout(binding = 2) readonly buffer V { float v[]; };
+        layout(binding = 3) writeonly buffer O { float o[]; };
+        layout(push_constant) uniform Params { uint heads; uint kvHeads; uint dim; uint count; };
+        void main() {
+            uint h = gl_GlobalInvocationID.x;
+            if (h >= heads) return;
+            uint kh = h / (heads / kvHeads), qb = h * dim;
+            float m = -3.402823e38, sum = 0.0, acc[256];
+            for (uint d = 0; d < dim; d++) acc[d] = 0.0;
+            for (uint t = 0; t < count; t++) {
+                uint kb = (t * kvHeads + kh) * dim;
+                float dotp = 0.0;
+                for (uint d = 0; d < dim; d++) dotp += q[qb+d] * k[kb+d];
+                float score = dotp * inversesqrt(float(dim));
+                float next = max(m, score), correction = exp(m-next), p = exp(score-next);
+                sum = sum * correction + p;
+                for (uint d = 0; d < dim; d++) acc[d] = acc[d] * correction + p * v[kb+d];
+                m = next;
+            }
+            for (uint d = 0; d < dim; d++) o[qb+d] = acc[d] / sum;
+        }
+        """;
+
     internal const string Qwen4GdnPrepare = """
         #version 450
         layout(local_size_x = 128) in;

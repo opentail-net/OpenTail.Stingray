@@ -21,9 +21,10 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu) : IDisposable
         if (query.Length < width || output.Length < width) return false;
         int picked = 0;
         for (int t = 0; t < count; t++) if (selected is null || selected[t]) picked++;
-        // Bound the temporary expanded GQA cache. Long contexts retain the CPU implementation.
-        if (picked == 0 || (long)picked * width > 16 * 1024 * 1024) return false;
-        int size = checked(picked * width);
+        // Bound the compact selected cache. Long contexts retain the CPU implementation.
+        int kvWidth = checked(kvHeads * dim);
+        if (picked == 0 || (long)picked * kvWidth > 16 * 1024 * 1024) return false;
+        int size = checked(picked * kvWidth);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -36,21 +37,17 @@ internal sealed class Qwen4VulkanQsa(VulkanBackend gpu) : IDisposable
             var qt = Ensure(ref _q, width); var kt = Ensure(ref _k, size);
             var vt = Ensure(ref _v, size); var ot = Ensure(ref _out, width);
             if (_keys.Length < size) { _keys = new float[size]; _values = new float[size]; }
-            int at = 0, group = heads / kvHeads;
+            int at = 0;
             for (int t = 0; t < count; t++)
             {
                 if (selected != null && !selected[t]) continue;
-                for (int h = 0; h < heads; h++)
-                {
-                    int src = (h / group) * dim, dst = at * width + h * dim;
-                    keys[t].AsSpan(src, dim).CopyTo(_keys.AsSpan(dst, dim));
-                    values[t].AsSpan(src, dim).CopyTo(_values.AsSpan(dst, dim));
-                }
+                keys[t].AsSpan(0, kvWidth).CopyTo(_keys.AsSpan(at * kvWidth, kvWidth));
+                values[t].AsSpan(0, kvWidth).CopyTo(_values.AsSpan(at * kvWidth, kvWidth));
                 at++;
             }
             gpu.UploadInto(qt, query[..width]);
             gpu.UploadInto(kt, _keys.AsSpan(0, size)); gpu.UploadInto(vt, _values.AsSpan(0, size));
-            gpu.MultiHeadAttention(ot, qt, kt, vt, 1, picked, heads, dim);
+            gpu.Qwen4SelectedGqa(ot, qt, kt, vt, heads, kvHeads, dim, picked);
             gpu.Download(ot, output[..width]);
             Calls++;
             return true;

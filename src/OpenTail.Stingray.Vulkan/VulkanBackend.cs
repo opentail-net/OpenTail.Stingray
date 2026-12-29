@@ -1910,6 +1910,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _gdnL2NormPerHeadPipeline;
     private ComputePipeline? _gdnTileHeadsPipeline;
     private ComputePipeline? _qwen4GdnPreparePipeline;
+    private ComputePipeline? _qwen4SelectedGqaPipeline;
     private ComputePipeline? _qwen4MoeRoutePipeline;
     private ComputePipeline? _qwen4PleStepPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
@@ -2323,6 +2324,21 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         long total = (long)srcHeads * repeat * headDim;
         DispatchOrRecord(_gdnTileHeadsPipeline, [GetBuffer(src), GetBuffer(dst)],
             (uint)((total + 255) / 256), &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4SelectedGqaParams { public uint heads; public uint kvHeads; public uint dim; public uint count; }
+
+    /// <summary>Attends to selected compact K/V rows for one query using grouped-query heads.</summary>
+    public void Qwen4SelectedGqa(Tensor output, Tensor q, Tensor k, Tensor v, int heads, int kvHeads, int dim, int count)
+    {
+        if (heads < 1 || kvHeads < 1 || heads % kvHeads != 0 || dim is < 1 or > 256 || count < 1
+            || q.ElementCount < (long)heads * dim || output.ElementCount < (long)heads * dim
+            || k.ElementCount < (long)count * kvHeads * dim || v.ElementCount < (long)count * kvHeads * dim)
+            throw new ArgumentException("Invalid selected GQA shape.");
+        _qwen4SelectedGqaPipeline ??= new ComputePipeline(this, Shaders.Qwen4SelectedGqa, 4, pushConstantSize: sizeof(Qwen4SelectedGqaParams));
+        var p = new Qwen4SelectedGqaParams { heads = (uint)heads, kvHeads = (uint)kvHeads, dim = (uint)dim, count = (uint)count };
+        DispatchOrRecord(_qwen4SelectedGqaPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)], (uint)((heads + 255) / 256), &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -5962,6 +5978,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _gdnL2NormPerHeadPipeline?.Dispose();
         _gdnTileHeadsPipeline?.Dispose();
         _qwen4GdnPreparePipeline?.Dispose();
+        _qwen4SelectedGqaPipeline?.Dispose();
         _qwen4MoeRoutePipeline?.Dispose();
         _qwen4PleStepPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();
