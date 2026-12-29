@@ -49,6 +49,9 @@ public sealed class Gemma4VVisionModel : IDisposable
     /// </summary>
     public required int NMerge { get; init; }
 
+    internal DType LinearType { get; init; }
+    internal DType ProjectionType { get; init; }
+
     /// <summary>Vision input channel mean from the mmproj header.</summary>
     public required float[] ImageMean { get; init; }
 
@@ -110,11 +113,27 @@ public sealed class Gemma4VVisionModel : IDisposable
             // weights in the real mmproj (each carries <name>.input_min/.input_max/.output_min/
             // .output_max scalar tensors). mm.input_projection has none: the clamp is per-block
             // only, not on the final projector.
-            Gemma4VClamp Clamp(string weightName) => new(
-                LoadScalar(Required(weightName + ".input_min")),
-                LoadScalar(Required(weightName + ".input_max")),
-                LoadScalar(Required(weightName + ".output_min")),
-                LoadScalar(Required(weightName + ".output_max")));
+            Gemma4VClamp Clamp(string weightName)
+            {
+                string[] names = [weightName + ".input_min", weightName + ".input_max",
+                    weightName + ".output_min", weightName + ".output_max"];
+                var tensors = names.Select(gguf.FindTensor).ToArray();
+                if (tensors.All(t => t is null))
+                    return new(float.MinValue, float.MaxValue, float.MinValue, float.MaxValue);
+                if (tensors.Any(t => t is null))
+                    throw new InvalidDataException($"Incomplete clamp metadata for {weightName}.");
+                return new(LoadScalar(tensors[0]!.Value), LoadScalar(tensors[1]!.Value),
+                    LoadScalar(tensors[2]!.Value), LoadScalar(tensors[3]!.Value));
+            }
+
+            // Published EmbeddingGemma 2 projectors use Q8_0 linears. E-model
+            // projectors use BF16. Validate the entire inventory against the first
+            // linear's type before exposing the mapped weights.
+            DType linearType = Required("v.blk.0.attn_q.weight").DType;
+            DType projectionType = Required("mm.input_projection.weight").DType;
+            if (linearType is not (DType.BFloat16 or DType.Q8_0) ||
+                projectionType is not (DType.BFloat16 or DType.Q8_0))
+                throw new NotSupportedException("Gemma 4 vision linears require BF16 or Q8_0.");
 
             var blocks = new Gemma4VBlockWeights[blockCount];
             for (var i = 0; i < blocks.Length; i++)
@@ -141,16 +160,16 @@ public sealed class Gemma4VVisionModel : IDisposable
 
                 RequireVector(blocks[i].Ln1, embeddingLength);
                 RequireVector(blocks[i].Ln2, embeddingLength);
-                RequireMatrix(blocks[i].AttnQ, embeddingLength, embeddingLength, DType.BFloat16);
-                RequireMatrix(blocks[i].AttnK, embeddingLength, embeddingLength, DType.BFloat16);
-                RequireMatrix(blocks[i].AttnV, embeddingLength, embeddingLength, DType.BFloat16);
-                RequireMatrix(blocks[i].AttnOut, embeddingLength, embeddingLength, DType.BFloat16);
+                RequireMatrix(blocks[i].AttnQ, embeddingLength, embeddingLength, linearType);
+                RequireMatrix(blocks[i].AttnK, embeddingLength, embeddingLength, linearType);
+                RequireMatrix(blocks[i].AttnV, embeddingLength, embeddingLength, linearType);
+                RequireMatrix(blocks[i].AttnOut, embeddingLength, embeddingLength, linearType);
                 RequireVector(blocks[i].AttnQNorm, embeddingLength / headCount);
                 RequireVector(blocks[i].AttnKNorm, embeddingLength / headCount);
                 RequireVector(blocks[i].AttnPostNorm, embeddingLength);
-                RequireMatrix(blocks[i].FfnGate, embeddingLength, feedForwardLength, DType.BFloat16);
-                RequireMatrix(blocks[i].FfnUp, embeddingLength, feedForwardLength, DType.BFloat16);
-                RequireMatrix(blocks[i].FfnDown, feedForwardLength, embeddingLength, DType.BFloat16);
+                RequireMatrix(blocks[i].FfnGate, embeddingLength, feedForwardLength, linearType);
+                RequireMatrix(blocks[i].FfnUp, embeddingLength, feedForwardLength, linearType);
+                RequireMatrix(blocks[i].FfnDown, feedForwardLength, embeddingLength, linearType);
                 RequireVector(blocks[i].FfnPostNorm, embeddingLength);
             }
 
@@ -159,7 +178,7 @@ public sealed class Gemma4VVisionModel : IDisposable
             var positionEmbedding = Required("v.position_embd.weight");
             RequireShapeAndDType(positionEmbedding, [embeddingLength, -1, 2], DType.Float32);
             var inputProjection = Required("mm.input_projection.weight");
-            RequireMatrix(inputProjection, embeddingLength, projectionDim, DType.BFloat16);
+            RequireMatrix(inputProjection, embeddingLength, projectionDim, projectionType);
 
             return new Gemma4VVisionModel(gguf)
             {
@@ -172,6 +191,8 @@ public sealed class Gemma4VVisionModel : IDisposable
                 HeadCount = headCount,
                 LayerNormEps = layerNormEps,
                 NMerge = nMerge,
+                LinearType = linearType,
+                ProjectionType = projectionType,
                 ImageMean = imageMean,
                 ImageStd = imageStd,
                 PatchEmbedding = patchEmbedding,

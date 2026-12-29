@@ -31,6 +31,7 @@ public sealed unsafe class GemmaEmbedding2Encoder : IDisposable
     private readonly float[] _pleNorm, _outNorm;
     private readonly PackedLinearF32 _pleProjection, _output;
     public int EmbeddingDimensions => _output.OutDim;
+    internal int HiddenSize => _dim;
     // The GGUF records the backbone's rotary range. The embedding model supports 8192 tokens.
     public int MaxSequenceLength { get; }
 
@@ -131,6 +132,39 @@ public sealed unsafe class GemmaEmbedding2Encoder : IDisposable
             fixed (float* dst = x) SimdKernels.DequantRow(_tokens + (long)ids[i] * _tokenStride, dst + i * _dim, _dim, _tokenType);
         }
         TensorPrimitives.Multiply(x, MathF.Sqrt(_dim), x);
+        return EncodePrepared(x, n);
+    }
+
+    /// <summary>Encode token rows and unscaled projected image rows in their original order.</summary>
+    internal float[] EncodeMixed(IReadOnlyList<int> ids, ReadOnlySpan<float> imageRows)
+    {
+        int n = ids.Count;
+        if (n == 0 || n > MaxSequenceLength)
+            throw new ArgumentException($"Input must contain 1 to {MaxSequenceLength} tokens.", nameof(ids));
+        int images = ids.Count(id => id == -1);
+        if (imageRows.Length != checked(images * _dim))
+            throw new ArgumentException("Image rows must match the number of -1 placeholders.", nameof(imageRows));
+        var x = new float[checked(n * _dim)];
+        float scale = MathF.Sqrt(_dim);
+        int image = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var row = x.AsSpan(i * _dim, _dim);
+            int id = ids[i];
+            if (id == -1)
+            {
+                imageRows.Slice(image++ * _dim, _dim).CopyTo(row);
+                continue;
+            }
+            if ((uint)id >= (uint)_vocab) throw new ArgumentException("Token outside vocabulary.", nameof(ids));
+            fixed (float* dst = row) SimdKernels.DequantRow(_tokens + (long)id * _tokenStride, dst, _dim, _tokenType);
+            TensorPrimitives.Multiply(row, scale, row);
+        }
+        return EncodePrepared(x, n);
+    }
+
+    private float[] EncodePrepared(float[] x, int n)
+    {
         int pleWidth = checked(_pleDim * _layers.Length);
         var ple = new float[checked(n * pleWidth)];
         _pleProjection.Forward(x, ple, n);

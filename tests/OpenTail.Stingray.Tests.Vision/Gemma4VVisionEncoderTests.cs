@@ -27,6 +27,7 @@ public class Gemma4VVisionEncoderTests
         // floor((14-3)/3)+1 = 4 per side -> 16 soft tokens.
         Assert.Equal(3, model.NMerge);
         Assert.Equal(16, encoder.TokenCount);
+        Assert.Equal(16, encoder.TokenCountFor(224, 224));
         // 2D-RoPE frequency base: gemma4v-specific hardcoded constant (100), not the paired text
         // model's own rope theta. Locked here so an edit can't silently drift it.
         Assert.Equal(100f, Gemma4VVisionModel.RopeTheta);
@@ -127,4 +128,3 @@ public class Gemma4VVisionEncoderTests
         Assert.Equal(1.2f, Math.Clamp(1.2f, clamp.OutputMin, clamp.OutputMax));
     }
 }
-

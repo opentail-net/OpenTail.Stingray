@@ -129,14 +129,29 @@ public sealed unsafe class Gemma4VVisionEncoder
     /// in [0,1] for this mmproj's declared mean=[0,0,0]/std=[1,1,1]). Returns
     /// <see cref="TokenCount"/> x <c>ProjectionDim</c> soft-token embeddings, row-major.
     /// </summary>
-    public float[] Forward(ReadOnlySpan<float> chw)
-    {
-        _m.EnsureNotDisposed();
-        var plane = _imageSize * _imageSize;
-        if (chw.Length < 3L * plane)
-            throw new ArgumentException($"chw length ({chw.Length}) is too small for a 3x{_imageSize}x{_imageSize} image.");
+    public float[] Forward(ReadOnlySpan<float> chw) => Forward(chw, _imageSize, _imageSize);
 
-        var nPatches = _gridSize * _gridSize;
+    /// <summary>Number of output rows for an aligned rectangular image.</summary>
+    public int TokenCountFor(int width, int height)
+    {
+        if (width < _patch * _nMerge || height < _patch * _nMerge || width % _patch != 0 || height % _patch != 0)
+            throw new ArgumentException("Image dimensions must contain a complete merge and be multiples of patch size.");
+        if (width / _patch > _posSize || height / _patch > _posSize)
+            throw new ArgumentOutOfRangeException(nameof(width), "Image exceeds the learned position tables.");
+        return checked((width / (_patch * _nMerge)) * (height / (_patch * _nMerge)));
+    }
+
+    /// <summary>Encode a normalized CHW image on its actual aligned grid.</summary>
+    public float[] Forward(ReadOnlySpan<float> chw, int width, int height)
+    {
+        _ = TokenCountFor(width, height);
+        _m.EnsureNotDisposed();
+        int gridW = width / _patch, gridH = height / _patch;
+        var plane = checked(width * height);
+        if (chw.Length < 3L * plane)
+            throw new ArgumentException($"chw length ({chw.Length}) is too small for a 3x{height}x{width} image.");
+
+        var nPatches = checked(gridW * gridH);
         var patchVec = _patch * _patch * 3;
 
         // 1. range fix (2*x-1) + im2col: per patch a patchVec vector, order [c*patch*patch + ky*patch + kx]
@@ -145,8 +160,8 @@ public sealed unsafe class Gemma4VVisionEncoder
         var patches = new float[nPatches * patchVec];
         for (var p = 0; p < nPatches; p++)
         {
-            var pr = p / _gridSize;
-            var pc = p % _gridSize;
+            var pr = p / gridW;
+            var pc = p % gridW;
             var baseY = pr * _patch;
             var baseX = pc * _patch;
             var dst = p * patchVec;
@@ -156,7 +171,7 @@ public sealed unsafe class Gemma4VVisionEncoder
                 var cOff = dst + c * _patch * _patch;
                 for (var ky = 0; ky < _patch; ky++)
                 {
-                    var srcRow = cPlane + (baseY + ky) * _imageSize + baseX;
+                    var srcRow = cPlane + (baseY + ky) * width + baseX;
                     var dstRow = cOff + ky * _patch;
                     for (var kx = 0; kx < _patch; kx++)
                         patches[dstRow + kx] = 2f * chw[srcRow + kx] - 1f;
@@ -171,15 +186,15 @@ public sealed unsafe class Gemma4VVisionEncoder
         {
             nint patchesBase = (nint)pPatches, hiddenBase = (nint)pHidden, posBase = (nint)pPos;
             var patchEmbdW = _patchEmbdW;
-            int embd = _embd, gridSize = _gridSize;
+            int embd = _embd, rowWidth = gridW;
             Parallel.For(0, nPatches, p =>
             {
                 float* curP = (float*)patchesBase + (long)p * patchVec;
                 float* curH = (float*)hiddenBase + (long)p * embd;
                 SimdKernels.MatVec(curH, patchEmbdW, curP, embd, patchVec, DType.Float32);
 
-                int pr = p / gridSize;
-                int pc = p % gridSize;
+                int pr = p / rowWidth;
+                int pc = p % rowWidth;
                 float* xRow = (float*)posBase + (long)pc * embd;
                 float* yRow = (float*)posBase + (long)(yBase + pr * embd);
                 for (var c = 0; c < embd; c++)
@@ -212,7 +227,7 @@ public sealed unsafe class Gemma4VVisionEncoder
                     {
                         nint qBase = (nint)pQ, kBase = (nint)pK, vBase = (nint)pV;
                         nint qNormBase = (nint)qNorm, kNormBase = (nint)kNorm;
-                        int embd = _embd, gridSize = _gridSize, heads = _heads, headDim = _headDim;
+                        int embd = _embd, rowWidth = gridW, heads = _heads, headDim = _headDim;
                         int quarterHeadDim = _quarterHeadDim, halfHeadDim = _halfHeadDim;
                         float eps = _eps;
 
@@ -221,8 +236,8 @@ public sealed unsafe class Gemma4VVisionEncoder
                             float* qp = (float*)qBase + (long)p * embd;
                             float* kp = (float*)kBase + (long)p * embd;
                             float* vp = (float*)vBase + (long)p * embd;
-                            int col = p % gridSize;
-                            int row = p / gridSize;
+                            int col = p % rowWidth;
+                            int row = p / rowWidth;
                             for (var h = 0; h < heads; h++)
                             {
                                 float* qh = qp + (long)h * headDim;
@@ -256,7 +271,11 @@ public sealed unsafe class Gemma4VVisionEncoder
                     ClampedProduct(normed, blk.FfnUp, blk.FfnUpClamp, _embd, up);
                     Parallel.For(0, nPatches, p =>
                     {
-                        fixed (float* row = &gate[p * _ffLen]) SimdKernels.GeluQuickInPlace(row, _ffLen);
+                        fixed (float* row = &gate[p * _ffLen])
+                        {
+                            if (_m.LinearType == DType.Q8_0) SimdKernels.GeluInPlace(row, _ffLen);
+                            else SimdKernels.GeluQuickInPlace(row, _ffLen);
+                        }
                         var g = gate.AsSpan(p * _ffLen, _ffLen);
                         TensorPrimitives.Multiply(g, up.AsSpan(p * _ffLen, _ffLen), g);
                     });
@@ -271,21 +290,22 @@ public sealed unsafe class Gemma4VVisionEncoder
         // grid silently drops the trailing patches per axis, matching ggml_pool_2d exactly) ->
         // scale by sqrt(embd) -> unweighted RMSNorm (embedding_pre_projection_norm) -> projection
         // (NOT clamped -- mm.input_projection has no clamp tensors).
-        var outSide = (_gridSize - _nMerge) / _nMerge + 1;
-        var nOut = outSide * outSide;
+        var outW = gridW / _nMerge;
+        var outH = gridH / _nMerge;
+        var nOut = outW * outH;
         var pooled = new float[nOut * _embd];
         var scale = MathF.Sqrt(_embd);
         var kernelArea = (float)(_nMerge * _nMerge);
-        Parallel.For(0, outSide, oy =>
+        Parallel.For(0, outH, oy =>
         {
-            for (var ox = 0; ox < outSide; ox++)
+            for (var ox = 0; ox < outW; ox++)
             {
-                var dst = (oy * outSide + ox) * _embd;
+                var dst = (oy * outW + ox) * _embd;
                 for (var ky = 0; ky < _nMerge; ky++)
                 {
                     for (var kx = 0; kx < _nMerge; kx++)
                     {
-                        var srcPatch = (oy * _nMerge + ky) * _gridSize + (ox * _nMerge + kx);
+                        var srcPatch = (oy * _nMerge + ky) * gridW + (ox * _nMerge + kx);
                         var src = srcPatch * _embd;
                         for (var c = 0; c < _embd; c++)
                             pooled[dst + c] += hidden[src + c];
@@ -308,7 +328,7 @@ public sealed unsafe class Gemma4VVisionEncoder
                 float* curP = (float*)pooledBase + (long)t * embd;
                 float* curR = (float*)resultBase + (long)t * projDim;
                 SimdKernels.PureRmsNorm(curP, curP, embd, eps);
-                SimdKernels.MatVec(curR, mmProjW, curP, projDim, embd, DType.BFloat16);
+                SimdKernels.MatVec(curR, mmProjW, curP, projDim, embd, _m.ProjectionType);
             });
         }
         return result;
@@ -318,12 +338,12 @@ public sealed unsafe class Gemma4VVisionEncoder
     /// One <c>build_mm</c> linear over all patches: input clamped to [InputMin, InputMax], the BF16 product, output clamped to
     /// [OutputMin, OutputMax].
     /// </summary>
-    private static void ClampedProduct(float[] input, byte* weights, in Gemma4VClamp clamp, int inDim, float[] output)
+    private void ClampedProduct(float[] input, byte* weights, in Gemma4VClamp clamp, int inDim, float[] output)
     {
         int n = input.Length / inDim, outDim = output.Length / n;
         var clamped = new float[input.Length];
         TensorPrimitives.Clamp(input, clamp.InputMin, clamp.InputMax, clamped);
-        VisionOps.MatVecAny(clamped, weights, DType.BFloat16, null, n, inDim, outDim, output);
+        VisionOps.MatVecAny(clamped, weights, _m.LinearType, null, n, inDim, outDim, output);
         TensorPrimitives.Clamp(output, clamp.OutputMin, clamp.OutputMax, output);
     }
 

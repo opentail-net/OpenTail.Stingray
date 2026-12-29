@@ -65,4 +65,7 @@
     <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.401" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="EmbeddingGoldens\embeddinggemma2.image.*.f32.gz" />
+  </ItemGroup>
 </Project>
