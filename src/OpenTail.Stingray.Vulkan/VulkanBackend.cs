@@ -1909,6 +1909,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _gdnConv1dDecodePipeline;
     private ComputePipeline? _gdnL2NormPerHeadPipeline;
     private ComputePipeline? _gdnTileHeadsPipeline;
+    private ComputePipeline? _qwen4PleStepPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
     private ComputePipeline? _qwen4HcCombinePipeline;
     private ComputePipeline? _gdnRecurrenceDecodePipeline;
@@ -2320,6 +2321,26 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         long total = (long)srcHeads * repeat * headDim;
         DispatchOrRecord(_gdnTileHeadsPipeline, [GetBuffer(src), GetBuffer(dst)],
             (uint)((total + 255) / 256), &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4PleStepParams { public uint width; public uint hc; public uint kernel; public uint dilation; public uint slots; public float eps; }
+
+    /// <summary>Applies one Qwen4 PLE gate, convolution and residual update.</summary>
+    public unsafe void Qwen4PleStep(Tensor key, Tensor residual, Tensor value, Tensor norms, Tensor history,
+        Tensor conv, Tensor next, int width, int hc, int kernel, int dilation, int slots, float eps)
+    {
+        if (width < 1 || hc < 1 || kernel < 1 || dilation < 1 || slots < checked((kernel - 1) * dilation + 1))
+            throw new ArgumentException("Invalid Qwen4 PLE shape.");
+        long full = checked((long)width * hc);
+        if (key.ElementCount < full || residual.ElementCount < full || value.ElementCount < width
+            || norms.ElementCount < 3 * full || history.ElementCount < full * slots || conv.ElementCount < full * kernel || next.ElementCount < full)
+            throw new ArgumentException("Qwen4 PLE buffer size mismatch.");
+        _qwen4PleStepPipeline ??= new ComputePipeline(this, Shaders.Qwen4PleStep, 7, pushConstantSize: sizeof(Qwen4PleStepParams));
+        var p = new Qwen4PleStepParams { width = (uint)width, hc = (uint)hc, kernel = (uint)kernel,
+            dilation = (uint)dilation, slots = (uint)slots, eps = eps };
+        DispatchOrRecord(_qwen4PleStepPipeline, [GetBuffer(key), GetBuffer(residual), GetBuffer(value), GetBuffer(norms),
+            GetBuffer(history), GetBuffer(conv), GetBuffer(next)], (uint)hc, &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -5904,6 +5925,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _gdnConv1dDecodePipeline?.Dispose();
         _gdnL2NormPerHeadPipeline?.Dispose();
         _gdnTileHeadsPipeline?.Dispose();
+        _qwen4PleStepPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();
         _qwen4HcCombinePipeline?.Dispose();
         _gdnRecurrenceDecodePipeline?.Dispose();

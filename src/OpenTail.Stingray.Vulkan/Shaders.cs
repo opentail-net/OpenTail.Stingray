@@ -16178,4 +16178,70 @@ internal static class Shaders
             }
         }
         """;
+
+    /// <summary>Qwen4 PLE gated, dilated depthwise convolution and residual update.</summary>
+    internal const string Qwen4PleStep = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Key { float key[]; };
+        layout(binding = 1) buffer QueryResidual { float res[]; };
+        layout(binding = 2) readonly buffer Value { float val[]; };
+        layout(binding = 3) readonly buffer Norms { float norm[]; };
+        layout(binding = 4) readonly buffer History { float hist[]; };
+        layout(binding = 5) readonly buffer Conv { float conv[]; };
+        layout(binding = 6) writeonly buffer Next { float next[]; };
+        layout(push_constant) uniform Params { uint width; uint hc; uint kernel; uint dilation; uint slots; float eps; };
+        shared float sk[256];
+        shared float sq[256];
+        shared float sd[256];
+        void main() {
+            uint c = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+            if (c >= hc) return;
+            uint full = width * hc, base = c * width;
+            float kk = 0.0, qq = 0.0;
+            for (uint d = lane; d < width; d += 256u) {
+                float k = key[base+d], q = res[base+d];
+                kk += k*k; qq += q*q;
+            }
+            sk[lane] = kk; sq[lane] = qq; barrier();
+            for (uint step = 128u; step > 0u; step >>= 1u) {
+                if (lane < step) { sk[lane] += sk[lane+step]; sq[lane] += sq[lane+step]; }
+                barrier();
+            }
+            float ik = inversesqrt(sk[0] / float(width) + eps);
+            float iq = inversesqrt(sq[0] / float(width) + eps);
+            float dot = 0.0;
+            for (uint d = lane; d < width; d += 256u)
+                dot += (key[base+d] * ik * norm[base+d]) * (res[base+d] * iq * norm[full+base+d]);
+            sd[lane] = dot; barrier();
+            for (uint step = 128u; step > 0u; step >>= 1u) {
+                if (lane < step) sd[lane] += sd[lane+step];
+                barrier();
+            }
+            float score = sd[0] * inversesqrt(float(width));
+            float gate = 1.0 / (1.0 + exp(-(score >= 0.0 ? 1.0 : -1.0) * sqrt(max(abs(score), 1e-6))));
+            float vv = 0.0;
+            for (uint d = lane; d < width; d += 256u) { float g = val[d] * gate; vv += g*g; }
+            sk[lane] = vv; barrier();
+            for (uint step = 128u; step > 0u; step >>= 1u) {
+                if (lane < step) sk[lane] += sk[lane+step];
+                barrier();
+            }
+            float iv = inversesqrt(sk[0] / float(width) + eps);
+            for (uint d = lane; d < width; d += 256u) {
+                uint j = base+d;
+                float gated = val[d] * gate;
+                float current = gated * iv * norm[2u*full+j];
+                next[j] = current;
+                float acc = 0.0;
+                for (uint k = 0u; k < kernel; k++) {
+                    uint tap = slots - 1u - (kernel - 1u - k) * dilation;
+                    float v = k + 1u == kernel ? current : hist[(tap+1u)*full+j];
+                    acc += v * conv[k*full+j];
+                }
+                float activated = acc / (1.0 + exp(-acc));
+                res[j] += gated + activated;
+            }
+        }
+        """;
 }

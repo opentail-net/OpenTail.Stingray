@@ -34,6 +34,7 @@ internal static class Qwen4ExpArchitecture
             tensors = owner.ApplyConfigured(tensors);
         }
         var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
+        bool gpuPle = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_PLE") == "1";
         bool gpuHc = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_HC") == "1";
         bool gpuQsa = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_QSA") == "1";
         bool gpuGdn = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_GDN") == "1";
@@ -43,10 +44,16 @@ internal static class Qwen4ExpArchitecture
         bool gpuShared = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED") == "1";
         bool gpuSharedPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED_PREFILL") == "1";
         bool gpuExpertPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_PREFILL") == "1";
-        if (gpuHc || gpuQsa || gpuGdn || gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
+        if (gpuPle || gpuHc || gpuQsa || gpuGdn || gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
         {
             var gpu = ctx.VulkanBackend ?? new OpenTail.Stingray.Vulkan.VulkanBackend();
             if (ctx.VulkanBackend is null) ctx.TrackDisposable(gpu);
+            if (gpuPle)
+            {
+                var ple = new Qwen4VulkanPle(gpu);
+                ctx.TrackDisposable(ple);
+                pass.AttachVulkanPle(ple);
+            }
             if (gpuHc)
             {
                 var hc = new Qwen4VulkanHc(gpu);

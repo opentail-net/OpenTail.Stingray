@@ -379,9 +379,12 @@ public sealed class Qwen4VulkanProjectionTests
     [Fact]
     public void CheckpointHcSmokeTest() => CompareGdnOrQsa(false, true);
 
-    private static void CompareGdnOrQsa(bool attention, bool hc = false)
+    [Fact]
+    public void CheckpointPleSmokeTest() => CompareGdnOrQsa(false, ple: true);
+
+    private static void CompareGdnOrQsa(bool attention, bool hc = false, bool ple = false)
     {
-        string setting = hc ? "STINGRAY_Q4E_TEST_VULKAN_HC" : attention ? "STINGRAY_Q4E_TEST_VULKAN_QSA" : "STINGRAY_Q4E_TEST_VULKAN_GDN";
+        string setting = ple ? "STINGRAY_Q4E_TEST_VULKAN_PLE" : hc ? "STINGRAY_Q4E_TEST_VULKAN_HC" : attention ? "STINGRAY_Q4E_TEST_VULKAN_QSA" : "STINGRAY_Q4E_TEST_VULKAN_GDN";
         Assert.SkipUnless(Environment.GetEnvironmentVariable(setting) == "1", "Opt in to the checkpoint comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
@@ -398,7 +401,8 @@ public sealed class Qwen4VulkanProjectionTests
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 64);
         using var qsa = new Qwen4VulkanQsa(gpu);
         using var hcOps = new Qwen4VulkanHc(gpu);
-        if (hc) hybrid.AttachVulkanHc(hcOps); else if (attention) hybrid.AttachVulkanQsa(qsa); else hybrid.AttachVulkanGdn(scan);
+        using var pleOps = new Qwen4VulkanPle(gpu);
+        if (ple) hybrid.AttachVulkanPle(pleOps); else if (hc) hybrid.AttachVulkanHc(hcOps); else if (attention) hybrid.AttachVulkanQsa(qsa); else hybrid.AttachVulkanGdn(scan);
         int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome. "
             + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(20).ToArray();
         Assert.Equal(20, tokens.Length);
@@ -410,8 +414,8 @@ public sealed class Qwen4VulkanProjectionTests
         }
         float[] expected = cpu.Prefill(tokens).ToArray(), actual = hybrid.Prefill(tokens).ToArray();
         double prefill = Cosine(expected, actual);
-        Console.WriteLine($"Qwen4 Vulkan prefill cosine {prefill:F6}, argmax {Array.IndexOf(expected, expected.Max())}/{Array.IndexOf(actual, actual.Max())}, calls={(hc ? hcOps.CombineCalls : attention ? qsa.Calls : scan.ScanCalls)}");
-        Assert.True(hc ? hcOps.CombineCalls > 0 && hcOps.MixCalls > 0 : attention ? qsa.Calls > 0 : scan.ScanCalls > 0);
+        Console.WriteLine($"Qwen4 Vulkan prefill cosine {prefill:F6}, argmax {Array.IndexOf(expected, expected.Max())}/{Array.IndexOf(actual, actual.Max())}, calls={(ple ? pleOps.StepCalls : hc ? hcOps.CombineCalls : attention ? qsa.Calls : scan.ScanCalls)}");
+        Assert.True(ple ? pleOps.StepCalls > 0 && pleOps.ProjectionCalls > 0 : hc ? hcOps.CombineCalls > 0 && hcOps.MixCalls > 0 : attention ? qsa.Calls > 0 : scan.ScanCalls > 0);
         Assert.True(double.IsFinite(prefill) && prefill > 0.90);
         Assert.Equal(Array.IndexOf(expected, expected.Max()), Array.IndexOf(actual, actual.Max()));
         for (int i = 0; i < 3; i++)
@@ -503,5 +507,38 @@ public sealed class Qwen4VulkanProjectionTests
                 inject.AsSpan(t * hc, hc), hc, width);
         hcOps.Combine(actual, block, inject, hc, width, tokens);
         for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.000001f);
+    }
+
+    [Fact]
+    public void PleStepMatchesCpuAndHistory()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var ple = new Qwen4VulkanPle(gpu);
+        const int hc = 4, width = 2048, full = hc * width, kernel = 3, dilation = 2, slots = 5;
+        var random = new Random(31);
+        float[] Data(int n, float scale) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale).ToArray();
+        var key = Data(full, 1); var res = Data(full, 1); var value = Data(width, 1);
+        var nk = Data(full, 0.2f); var nq = Data(full, 0.2f); var nc = Data(full, 0.2f);
+        var history = Data(full * slots, 1); var conv = Data(full * kernel, 0.3f);
+        var expected = (float[])res.Clone(); var expectedHist = (float[])history.Clone();
+        var kn = new float[full]; var qn = new float[full]; var gate = new float[hc]; var gated = new float[full];
+        var next = new float[full]; var convOut = new float[full];
+        for (int t = 0; t < 3; t++)
+        {
+            Qwen4ExpPle.GroupedRmsNorm(key, nk, kn, hc, width, 1e-6f);
+            Qwen4ExpPle.GroupedRmsNorm(expected, nq, qn, hc, width, 1e-6f);
+            Qwen4ExpPle.ComputePleGate(kn, qn, gate, hc, width);
+            for (int c = 0; c < hc; c++) for (int d = 0; d < width; d++) gated[c * width + d] = value[d] * gate[c];
+            Qwen4ExpPle.GroupedRmsNorm(gated, nc, next, hc, width, 1e-6f);
+            expectedHist.AsSpan(full).CopyTo(expectedHist); next.CopyTo(expectedHist.AsSpan((slots - 1) * full));
+            Qwen4ExpPle.StepDilatedConv(expectedHist, conv, convOut, full, kernel, dilation, slots);
+            for (int i = 0; i < full; i++) expected[i] += gated[i] + convOut[i];
+            Assert.True(ple.TryStep(key, res, value, nk, nq, nc, history, conv, width, hc, kernel, dilation, slots, 1e-6f));
+            for (int i = 0; i < full; i++) Assert.InRange(Math.Abs(res[i] - expected[i]), 0, 0.0001f);
+            for (int i = 0; i < history.Length; i++) Assert.InRange(Math.Abs(history[i] - expectedHist[i]), 0, 0.0001f);
+        }
     }
 }

@@ -99,6 +99,8 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 
 >   Q8 hyper-connection mixing and residual injection now have a Vulkan opt-in, including tiled prefill. The iGPU checkpoint smoke test matched sampled top tokens, with logit cosine 0.9852 at prefill and 0.9778–0.9850 over three decode steps. A synthetic residual-injection comparison passed. Intermediate transfers remain on the host; broader quality and speed validation remain open.
 
+>   PLE key/value projections and the gated dilated convolution now have a Vulkan opt-in. Synthetic multi-step history and output checks passed. The iGPU checkpoint smoke test matched sampled top tokens, with cosine 0.9881 at prefill and 0.9543–0.9832 over three decode steps. N-gram gathering and sequence history remain on the host.
+
 ## Not scheduled
 
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).

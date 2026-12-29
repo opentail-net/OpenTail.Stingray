@@ -558,11 +558,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
         // key = ple_key * emb [hcDim]
         Span<float> key = stackalloc float[_hcDim];
-        MatVec(layer.PleKey!.Value, pleEmb, key);
+        if (_vulkanPle?.Project(layer.PleKey!.Value, pleEmb, key) != true) MatVec(layer.PleKey!.Value, pleEmb, key);
 
         // value = ple_value * emb [embedDim]
         Span<float> val = stackalloc float[_embedDim];
-        MatVec(layer.PleValue!.Value, pleEmb, val);
+        if (_vulkanPle?.Project(layer.PleValue!.Value, pleEmb, val) != true) MatVec(layer.PleValue!.Value, pleEmb, val);
 
         ApplyPle(il, position, layer, pleEmb, key, val);
     }
@@ -634,6 +634,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private void ApplyPle(int il, int position, Qwen4ExpLayerTensors layer, ReadOnlySpan<float> pleEmb, ReadOnlySpan<float> key, ReadOnlySpan<float> val)
     {
         bool dump = _dumpDir != null && position == _dumpPos;
+        if (!dump && _vulkanPle is { } gpu && layer.PleConv1d != null && layer.PleNormKey != null
+            && layer.PleNormQuery != null && layer.PleNormConv != null
+            && gpu.TryStep(key, _resHc, val, AsFloatSpan(layer.PleNormKey), AsFloatSpan(layer.PleNormQuery),
+                AsFloatSpan(layer.PleNormConv), _seq.PleConvHistory, GetTransposedPleConv(layer),
+                _embedDim, _hc, _pleConvKernel, _pleNgramSize, _pleHistSlots, _eps))
+        {
+            _seq.PleTokensSeen++;
+            return;
+        }
         // Grouped RMSNorm on key and hidden (resHc)
         Span<float> normKey = stackalloc float[_hcDim];
         Span<float> normQuery = stackalloc float[_hcDim];
@@ -1709,6 +1718,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private Qwen4VulkanProjection? _vulkanProjection;
     private Qwen4VulkanExperts? _vulkanExperts;
+    private Qwen4VulkanPle? _vulkanPle;
+    internal void AttachVulkanPle(Qwen4VulkanPle ple) => _vulkanPle = ple;
     private Qwen4VulkanHc? _vulkanHc;
     internal void AttachVulkanHc(Qwen4VulkanHc hc) => _vulkanHc = hc;
     private Qwen4VulkanQsa? _vulkanQsa;
@@ -2283,8 +2294,10 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 }
                 else emb.AsSpan(0, n * E).CopyTo(pleEmbAll);
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
-                DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw), _readsInFloat);
-                DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw), _readsInFloat);
+                if (_vulkanPle?.ProjectBatch(kw, pleEmbAll, keyAll, n, Cols(kw), Rows(kw)) != true)
+                    DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw), _readsInFloat);
+                if (_vulkanPle?.ProjectBatch(vw, pleEmbAll, valAll, n, Cols(vw), Rows(vw)) != true)
+                    DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw), _readsInFloat);
                 foreach (var segment in segments)
                 {
                     _seq = segment.State;
