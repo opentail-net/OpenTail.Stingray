@@ -93,6 +93,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 >   A short interleaved eight-token teacher-forced comparison took 1574/740 ms on CPU and 1482/1306 ms with shared experts on Vulkan. The hybrid path showed no stable speed gain in this sample. The synthetic device-activation and cache tests passed.
 >   Opt-in layer-major shared-expert prefill now uses Vulkan quantized GEMM and device activation. An eight-token checkpoint comparison exercised 40 layers and gave logit cosine 0.994941. Other prefill operations remain on CPU; the path changes logits and needs broader validation.
 >   Opt-in routed-expert prefill also uses Vulkan GEMM and activation for eligible token groups. A 16-token checkpoint comparison ran 966 batches, gave logit cosine 0.987050 and matched the CPU's top token. CPU routing and combination remain in place. Broader quality and speed validation remain open.
+>   GDN input projections now support opt-in Vulkan prefill in 16-token tiles. A 20-token checkpoint comparison ran 60 projection batches, with logit cosine 0.983141 and matching top token. Individual Q8_0 projection relative RMS errors were 0.0023–0.0026. An exploratory run offloading attention and output projections as well fell to cosine 0.975423, so those remain on CPU. Broader quality and speed validation remain open.
 
 ## Not scheduled
 

@@ -2285,7 +2285,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             {
                 if (w is not { } r || pre.ContainsKey((nint)r.DataPtr)) return;
                 var buf = ChunkBuf(SlotPre0 + pre.Count, n * Rows(r));
-                DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r), _readsInFloat);
+                if (!layer.IsRecurrent || _vulkanMixers?.TryProjectBatch(r, mixed, buf, n, Cols(r), Rows(r)) != true)
+                    DenseMulti(r.DataPtr, r.DType, mixed, buf, n, Rows(r), Cols(r), _readsInFloat);
                 pre[(nint)r.DataPtr] = buf;
             }
             if (layer.IsRecurrent)

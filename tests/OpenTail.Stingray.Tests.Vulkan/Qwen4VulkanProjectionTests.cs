@@ -48,9 +48,12 @@ public sealed class Qwen4VulkanProjectionTests
     [Fact]
     public void CheckpointRoutedPrefillAgreesWithCpu() => ComparePrefill(routed: true);
 
-    private static void ComparePrefill(bool routed)
+    [Fact]
+    public void CheckpointMixerPrefillAgreesWithCpu() => ComparePrefill(routed: false, mixer: true);
+
+    private static void ComparePrefill(bool routed, bool mixer = false)
     {
-        string setting = routed ? "STINGRAY_Q4E_TEST_VULKAN_EXPERT_PREFILL" : "STINGRAY_Q4E_TEST_VULKAN_SHARED_PREFILL";
+        string setting = mixer ? "STINGRAY_Q4E_TEST_VULKAN_MIXER_PREFILL" : routed ? "STINGRAY_Q4E_TEST_VULKAN_EXPERT_PREFILL" : "STINGRAY_Q4E_TEST_VULKAN_SHARED_PREFILL";
         Assert.SkipUnless(Environment.GetEnvironmentVariable(setting) == "1",
             "Opt in to the checkpoint prefill comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
@@ -66,14 +69,15 @@ public sealed class Qwen4VulkanProjectionTests
         using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
         using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
-        if (routed) hybrid.AttachVulkanExpertPrefill(cache);
+        if (mixer) hybrid.AttachVulkanMixers(cache);
+        else if (routed) hybrid.AttachVulkanExpertPrefill(cache);
         else hybrid.AttachVulkanSharedPrefill(cache);
-        int count = routed ? 16 : 8;
+        int count = mixer ? 20 : routed ? 16 : 8;
         int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome. "
             + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(count).ToArray();
         Assert.Equal(count, tokens.Length);
         float[] expected = cpu.Prefill(tokens).ToArray(), actual = hybrid.Prefill(tokens).ToArray();
-        Assert.True(cache.SharedBatchCalls > 0, "No shared expert ran on Vulkan. Types: " +
+        Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
             string.Join(", ", tensors.Layers.Where(l => l.FfnGateShexp.HasValue).Select(l =>
                 $"{l.FfnGateShexp!.Value.DType}/{l.FfnUpShexp!.Value.DType}/{l.FfnDownShexp!.Value.DType}").Distinct()));
         double dot = 0, xx = 0, yy = 0;
@@ -81,7 +85,7 @@ public sealed class Qwen4VulkanProjectionTests
         { dot += (double)expected[i] * actual[i]; xx += (double)expected[i] * expected[i]; yy += (double)actual[i] * actual[i]; }
         double cosine = dot / Math.Sqrt(xx * yy);
         int cpuTop = Array.IndexOf(expected, expected.Max()), gpuTop = Array.IndexOf(actual, actual.Max());
-        Console.WriteLine($"Qwen4 Vulkan {(routed ? "routed" : "shared")} prefill logit cosine {cosine:F6}, batches={cache.SharedBatchCalls}, argmax={cpuTop}/{gpuTop}");
+        Console.WriteLine($"Qwen4 Vulkan {(mixer ? "mixer" : routed ? "routed" : "shared")} prefill logit cosine {cosine:F6}, batches={(mixer ? cache.ProjectionBatchCalls : cache.SharedBatchCalls)}, argmax={cpuTop}/{gpuTop}");
         Assert.True(double.IsFinite(cosine) && cosine > 0.98);
         Assert.Equal(cpuTop, gpuTop);
     }
@@ -334,5 +338,35 @@ public sealed class Qwen4VulkanProjectionTests
         Assert.InRange(relative, 0, 0.05);
         Array.Clear(actual);
         experts.Run(layer, input, actual, [0], [1], inter, separate, g, u, d);
+    }
+    [Fact]
+    public unsafe void CheckpointMixerBatchProjectionNumerics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_MIXER_PREFILL") == "1", "Opt in.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Checkpoint required.");
+        using var gpu = new VulkanBackend();
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        var candidates = tensors.Layers.SelectMany(l => new[] { l.AttnQkv, l.AttnGate, l.SsmAlpha, l.SsmBeta, l.SsmOut, l.AttnQ, l.AttnK, l.AttnV, l.AttnOut })
+            .Where(w => w.HasValue).Select(w => w!.Value).DistinctBy(w => (nint)w.DataPtr).Take(12);
+        int checkedCount = 0;
+        foreach (var w in candidates)
+        {
+            int cols = (int)w.Info.Dimensions[0], rows = (int)w.Info.Dimensions[1], n = 20;
+            float[] x = new float[n * cols], actual = new float[n * rows], expected = new float[n * rows];
+            for (int i = 0; i < x.Length; i++) x[i] = MathF.Sin(i * 0.017f) * 0.03f;
+            if (!cache.TryProjectBatch(w, x, actual, n, cols, rows)) continue;
+            checkedCount++;
+            fixed (float* px = x, py = expected)
+                for (int t = 0; t < n; t++) Qwen4ExpForwardPass.MatVecLlamaNumerics(py + t * rows, w.DataPtr, px + t * cols, rows, cols, w.DType);
+            double err = 0, norm = 0;
+            for (int i = 0; i < actual.Length; i++) { err += Math.Pow(actual[i] - expected[i], 2); norm += Math.Pow(expected[i], 2); }
+            Console.WriteLine($"{w.Name} {w.DType} {cols}x{rows} relative={Math.Sqrt(err / norm):F6}");
+            Assert.InRange(Math.Sqrt(err / norm), 0, 0.01);
+        }
     }
 }
