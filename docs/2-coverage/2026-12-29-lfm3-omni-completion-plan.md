@@ -35,6 +35,8 @@ The internal 16 kHz mono mel frontend now follows the pinned llama.cpp preproces
 
 The internal CPU downsampler now validates and loads the audio convolution and projection tensors from the Q8 projector. Three stride-two stages produce 768-wide encoder rows. Four focused tests pass, including real-projector comparisons with independent NumPy cross-correlations and a dequantized projection. The comparison allows small differences from Q8 activation rounding. The 17 transformer blocks and final projector remain to be implemented and checked against llama.cpp.
 
+Internal CPU operators for causal short convolution, NeoX rotary positions and grouped sliding-window attention are now in place. Synthetic tests verify causality, gating, head grouping and rotary layout. The 14 focused LFM3 audio tests pass. These operators have yet to be connected to the checkpoint's transformer blocks or validated against llama.cpp.
+
 Map the 17-block `lfm3a` encoder and audio preprocessing from the GGUF projector. Establish reference waveforms, sample-rate conversion, chunk and timestamp behavior from the pinned upstream implementation. Cover speech transcription and general audio question answering as separate tasks.
 
 Acceptance requires intermediate audio-token parity and real-weight text answers against a pinned llama.cpp or official reference, then focused CPU timing and peak-memory measurements. Keep audio output disabled in this phase.
