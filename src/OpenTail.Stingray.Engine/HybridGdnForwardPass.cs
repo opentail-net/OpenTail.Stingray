@@ -2361,6 +2361,56 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
     /// <inheritdoc />
     public ReadOnlySpan<float> MtpForward(int token, int position, ReadOnlySpan<float> prevHidden)
     {
+        PrepareMtpInput(token, prevHidden);
+
+        // 6. Attention block
+        MtpAttnBlock(position);
+        // 7. Residual add.
+        SimdKernels.AddInPlace(_hidden, _residual, _embDim);
+
+        // 8. Residual + post_attention_norm.
+        Copy(_residual, _hidden, _embDim);
+        var mtpPostNormW = GetNormWeight(_mtpPostAttnNorm);
+        SimdKernels.RmsNorm(_normBuf, _hidden, mtpPostNormW, _embDim, _hp.RmsNormEps);
+
+        // 9. FFN — MoE (qwen35moe 35B-A3B-MTP) or dense (qwen35 27B-MTP).
+        if (_mtpIsMoE)
+        {
+            MoeFfnCore(
+                _mtpWGateInp,
+                _mtpWGateShexp, _mtpWUpShexp, _mtpWDownShexp,
+                _mtpWGateExps, _mtpWUpExps, _mtpWDownExps,
+                _mtpWGateInpShexpVec);
+        }
+        else
+        {
+            SimdKernels.MatVecDual(
+                _ffnGate, _mtpFfnGate.DataPtr,
+                _ffnUp,   _mtpFfnUp.DataPtr,
+                _normBuf, _intermDim, _embDim,
+                _mtpFfnGate.DType, _mtpFfnUp.DType);
+            SimdKernels.SiLuMul(_ffnGate, _ffnUp, _intermDim);
+            FusedMatVec(_hidden, _mtpFfnDown, _ffnGate, _embDim, _intermDim);
+        }
+
+        // 10. Residual add.
+        SimdKernels.AddInPlace(_hidden, _residual, _embDim);
+
+        // 10b. Capture the MTP block's residual output BEFORE the in-place
+        //      shared-head norm overwrites it (issue #30): multi-token drafting
+        //      chains the head on itself, feeding this as the next draft's
+        //      prevHidden. See IForwardPass.MtpLastHidden.
+        Copy(_mtpSelfHidden, _hidden, _embDim);
+
+        // 11. shared_head_norm (NOT the main output_norm) → output.weight (shared lm_head).
+        SimdKernels.RmsNorm(_hidden, _hidden, _mtpSharedHeadNorm, _embDim, _hp.RmsNormEps);
+        FusedMatVec(_logits, _outputWeight, _hidden, _hp.VocabSize, _embDim);
+
+        return new ReadOnlySpan<float>(_logits, _hp.VocabSize);
+    }
+
+    private void PrepareMtpInput(int token, ReadOnlySpan<float> prevHidden)
+    {
         if (!_hasMtp)
             throw new InvalidOperationException(
                 "MtpForward called on a HybridGdnForwardPass that did not load an MTP head. " +
@@ -2413,53 +2463,25 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
         var mtpAttnNormW = GetNormWeight(_mtpAttnNorm);
         SimdKernels.RmsNorm(_normBuf, _hidden, mtpAttnNormW, _embDim, _hp.RmsNormEps);
 
-        // 6. Attention block (standard gated attention; same shape as a main
-        //    full-attention layer). Inlined to keep the MTP KV cache + per-head
-        //    norm tensors decoupled from the trunk arrays.
-        MtpAttnBlock(position);
+    }
 
-        // 7. Residual add.
-        SimdKernels.AddInPlace(_hidden, _residual, _embDim);
-
-        // 8. Residual + post_attention_norm.
-        Copy(_residual, _hidden, _embDim);
-        var mtpPostNormW = GetNormWeight(_mtpPostAttnNorm);
-        SimdKernels.RmsNorm(_normBuf, _hidden, mtpPostNormW, _embDim, _hp.RmsNormEps);
-
-        // 9. FFN — MoE (qwen35moe 35B-A3B-MTP) or dense (qwen35 27B-MTP).
-        if (_mtpIsMoE)
-        {
-            MoeFfnCore(
-                _mtpWGateInp,
-                _mtpWGateShexp, _mtpWUpShexp, _mtpWDownShexp,
-                _mtpWGateExps, _mtpWUpExps, _mtpWDownExps,
-                _mtpWGateInpShexpVec);
-        }
-        else
-        {
-            SimdKernels.MatVecDual(
-                _ffnGate, _mtpFfnGate.DataPtr,
-                _ffnUp,   _mtpFfnUp.DataPtr,
-                _normBuf, _intermDim, _embDim,
-                _mtpFfnGate.DType, _mtpFfnUp.DType);
-            SimdKernels.SiLuMul(_ffnGate, _ffnUp, _intermDim);
-            FusedMatVec(_hidden, _mtpFfnDown, _ffnGate, _embDim, _intermDim);
-        }
-
-        // 10. Residual add.
-        SimdKernels.AddInPlace(_hidden, _residual, _embDim);
-
-        // 10b. Capture the MTP block's residual output BEFORE the in-place
-        //      shared-head norm overwrites it (issue #30): multi-token drafting
-        //      chains the head on itself, feeding this as the next draft's
-        //      prevHidden. See IForwardPass.MtpLastHidden.
-        Copy(_mtpSelfHidden, _hidden, _embDim);
-
-        // 11. shared_head_norm (NOT the main output_norm) → output.weight (shared lm_head).
-        SimdKernels.RmsNorm(_hidden, _hidden, _mtpSharedHeadNorm, _embDim, _hp.RmsNormEps);
-        FusedMatVec(_logits, _outputWeight, _hidden, _hp.VocabSize, _embDim);
-
-        return new ReadOnlySpan<float>(_logits, _hp.VocabSize);
+    /// <inheritdoc />
+    public void MtpAdvanceCache(int token, int position, ReadOnlySpan<float> prevHidden)
+    {
+        PrepareMtpInput(token, prevHidden);
+        if (_mtpKvCache!.Length != position)
+            throw new InvalidOperationException($"MTP cache length {_mtpKvCache.Length} does not match position {position}.");
+        int kvDim = _numKvHeads * _headDim;
+        FusedMatVec(_k, _mtpWK, _normBuf, kvDim, _embDim);
+        FusedMatVec(_v, _mtpWV, _normBuf, kvDim, _embDim);
+        PerHeadRmsNorm(_k, _mtpKNorm, _numKvHeads, _headDim, _hp.RmsNormEps);
+        float* cos = _ropeCosTable + (long)position * _ropeHalfDim;
+        float* sin = _ropeSinTable + (long)position * _ropeHalfDim;
+        SimdKernels.ApplyRoPECachedNeoxPartial(_k, cos, sin, _numKvHeads, _headDim, _ropeDim);
+        var cache = _mtpKvCache!;
+        cache.ReserveBlock();
+        cache.Append(0, new ReadOnlySpan<float>(_k, kvDim), new ReadOnlySpan<float>(_v, kvDim));
+        cache.IncrementPosition();
     }
 
     /// <summary>
@@ -2553,7 +2575,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
     /// <inheritdoc />
     /// <remarks>
     /// Issue #33 / #106: Walks <paramref name="tokens"/> and calls
-    /// <see cref="MtpForward(int, int, ReadOnlySpan{float})"/> at each prompt position
+    /// <see cref="MtpAdvanceCache(int, int, ReadOnlySpan{float})"/> at each prompt position
     /// so the MTP attention KV cache is populated for positions
     /// [<paramref name="startPos"/>..<paramref name="startPos"/>+N-1]. The previous
     /// hidden <c>h_{startPos+i-1}</c> is read from the absolute-position hidden history
@@ -2592,7 +2614,7 @@ public sealed unsafe class HybridGdnForwardPass : IForwardPass
                 float* prevH = absPos == 0
                     ? zeroHidden!
                     : _mtpPrefillHiddens + (long)(absPos - 1) * _embDim;
-                _ = MtpForward(tokens[i], absPos, new ReadOnlySpan<float>(prevH, _embDim));
+                MtpAdvanceCache(tokens[i], absPos, new ReadOnlySpan<float>(prevH, _embDim));
             }
         }
         finally

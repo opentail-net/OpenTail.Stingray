@@ -270,6 +270,41 @@ flag to the descriptor, all 23 affected architecture and dispatch checks
 passed, as did the final real-weight 9B test. The full suite was not rerun
 after that focused correction.
 
+### Qwen3.5 draft-cache replay, 2026-12-28
+
+Qwen4 avoids producing draft-head logits when it only needs an attention
+cache entry. The CPU hybrid pass now does the same for prompt replay and
+accepted-draft cache refresh, retaining the same key and value projections,
+normalization and position encoding. Full draft steps still run the complete
+head. Cache-only calls reject positions that do not match the cache length.
+
+Three alternating baseline/candidate process pairs used the 4B MTP checkpoint,
+an 18-token prompt, 32 greedy output tokens, eight CPU threads and up to three
+drafts. Each entry is the median of three warmed runs after one warmup. Prompt
+cache time excludes trunk prefill and model load. Decode time starts after
+the prompt cache is ready.
+
+| Pair | Prompt cache baseline | Prompt cache candidate | Decode baseline | Decode candidate |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 288.11 ms | 23.06 ms | 2287.08 ms | 1761.23 ms |
+| 2 | 301.25 ms | 22.24 ms | 2331.55 ms | 1658.12 ms |
+| 3 | 278.11 ms | 21.26 ms | 1994.02 ms | 1721.18 ms |
+
+The cache step was 92–93% shorter and decode was 14–29% shorter for this
+workload. Every run produced the same 32-token hash and accepted 23 of 27
+drafts. Peak process working sets ranged from 3.42 GB to 3.43 GB. CPU use
+before this repeat was approximately 1–8%. An earlier, more variable set
+under machine load also showed the same output and a speedup. These
+measurements describe one CPU checkpoint and prompt, not all Qwen models.
+
+Real-weight checks compared subsequent draft logits bit for bit after full
+and cache-only replay, including nonzero suffixes and truncation followed by
+rewriting. The complete greedy decoder matched full-head replay, including
+a rejected draft. Two focused real-weight tests passed, and a deliberately
+wrong key projection made the regression fail. Core passed 2,010 tests, with
+54 skipped. The available checkpoint is dense; a MoE checkpoint remains
+unverified.
+
 ## 4. Shared block for parallel requests
 
 What the code does today: `HybridGdnForwardPass` has a draft head and implements only `IForwardPass`, so it is not driven by the batching
