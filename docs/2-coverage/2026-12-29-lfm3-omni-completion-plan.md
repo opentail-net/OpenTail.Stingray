@@ -53,9 +53,9 @@ Synthetic layout and decoder tests cover frame ordering, timestamp formatting, s
 
 ### 5. Streaming and full-duplex interaction
 
-Only after audio input and output pass independently, investigate incremental encoder state, interruption and cancellation, turn-taking, text/audio interleaving and full-duplex behavior. Keep this as a later phase because it changes request/session state and must not destabilize ordinary text chat.
+The native CPU route POST /v1/audio/speech/stream emits incremental 24 kHz mono signed PCM16 little-endian. It accepts the same LFM3 voice, language and seed controls as the WAV route. The response starts after the first nonempty chunk and flushes finalized samples. Cancellation drains the engine worker before releasing the model lease. A seeded real HTTP test compares the stream with the WAV output and transcribes the generated speech successfully. A failure after response start terminates the stream.
 
-Acceptance requires repeatable streaming tests for interruption, cancellation, output continuity, audio/text alignment and recovery to a fresh turn. Measure latency and memory under a sustained CPU session.
+Live incremental audio input, interruption, turn-taking and text/audio interleaving remain unverified. Full duplex requires separate session-state and recovery tests. Measure latency and memory under a sustained CPU session before admitting it.
 
 ## Later alternatives
 

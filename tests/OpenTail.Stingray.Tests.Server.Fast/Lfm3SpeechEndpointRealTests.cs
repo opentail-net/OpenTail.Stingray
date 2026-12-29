@@ -49,6 +49,18 @@ public sealed class Lfm3SpeechEndpointRealTests
         if (Environment.GetEnvironmentVariable("STINGRAY_LFM3_SPEECH_WAV") is { Length: > 0 } output)
             await File.WriteAllBytesAsync(output, wav, TestContext.Current.CancellationToken);
 
+        using var streamRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/audio/speech/stream")
+        {
+            Content = JsonContent.Create(new { model = "lfm3-omni", input = "Hello, world.", voice = "female", language = "en", seed = 42 })
+        };
+        using var streamResponse = await client.SendAsync(streamRequest, HttpCompletionOption.ResponseHeadersRead, TestContext.Current.CancellationToken);
+        Assert.True(streamResponse.IsSuccessStatusCode);
+        Assert.Equal("audio/pcm", streamResponse.Content.Headers.ContentType?.MediaType);
+        byte[] pcm = await streamResponse.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(samples.Length * 2, pcm.Length);
+        for (int i = 0; i < samples.Length; i++)
+            Assert.InRange(Math.Abs(BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(i * 2, 2)) / 32768f - samples[i]), 0, 0.0001f);
+
         byte[] asrWav = WavWriter.ToWavBytes(AudioResampler.Resample(samples, 24000, 16000), 16000);
         using var transcription = await client.PostAsJsonAsync("/v1/chat/completions", new
         {

@@ -93,7 +93,7 @@ internal static class Lfm3NativeSpeech
         await ctx.Response.Body.WriteAsync(wav, ctx.RequestAborted);
     }
 
-    private static IEnumerable<float[]> Generate(string path, float[] hidden, Func<float[], float[]> advance,
+    internal static IEnumerable<float[]> Generate(string path, float[] hidden, Func<float[], float[]> advance,
         int? seed, CancellationToken ct)
     {
         using var depthformer = Lfm3SpeechDepthformer.Open(path);
