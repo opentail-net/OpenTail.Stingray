@@ -90,7 +90,7 @@ public sealed class OpenTailStingrayServerOptions
 
     /// <summary>
     /// Optional path to a multimodal projector GGUF (mmproj-*.gguf) enabling image input
-    /// (issue #253). Only Gemma 4 <c>gemma4uv</c> projectors are supported today, and only on a
+    /// (issue #253). Supported projectors include Gemma 4, Qwen4 and LFM3. Image input requires a
     /// backend whose forward pass accepts precomputed-embedding input (CPU, i.e.
     /// <see cref="NGpuLayers"/>=0, or full CUDA offload, <see cref="NGpuLayers"/>=-1 with every
     /// layer fitting VRAM). Set via this property, the <c>STINGRAY_MMPROJ</c> environment variable, or

@@ -1,6 +1,6 @@
 namespace OpenTail.Stingray.Vision;
 
-/// <summary>Internal LFM3 image-to-soft-token adapter. Kept out of public model routing until a full image prompt is verified.</summary>
+/// <summary>LFM3 image-to-soft-token adapter for the verified CPU image input path.</summary>
 internal sealed class Lfm3VisionEmbedder : IVisionEmbedder
 {
     private const int ProjectionLength = 2048;

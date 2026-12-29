@@ -26,6 +26,7 @@ public enum ImageProjectorKind
     None,
     GemmaUv,
     QwenVl,
+    Lfm3Vl,
 }
 
 public enum ForwardPassFamily

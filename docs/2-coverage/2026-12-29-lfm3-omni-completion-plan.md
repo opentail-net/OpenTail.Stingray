@@ -17,15 +17,17 @@ This is the execution plan for the LFM3 item ranked second in the [TensorSharp p
 - Image preprocessing and a 14-block vision encoder already exist. The Q8 projector metadata and all 458 tensors are checked, preprocessing matches pinned llama.cpp, and projected-token parity passes.
 - The internal engine image splice answers the red/blue fixture with the same answer as pinned llama.cpp. The focused LFM3 suite passes, including expanded-context rejection before usage is emitted.
 - The real LFM3 chat template needs BOS seeded for template rendering while raw tokenizer encoding keeps `AddBosToken=false`. Thinking defaults off. A server-renderer regression test pins the tested prompt.
-- The image adapter and server loader are still not exposed. Audio input, native speech generation, video/audio synchronization and streaming interaction remain unimplemented.
+- The CPU image adapter is exposed through the server loader and verified over HTTP. Audio input, native speech generation, video/audio synchronization and streaming interaction remain unimplemented.
 
 ## Phases and exit gates
 
-### 1. Still-image understanding — active
+### 1. Still-image understanding — verified
 
 Integrate the existing image adapter through the server loader with exact projector metadata, width and marker-token validation. Keep the current CPU and single-sequence restrictions. Preserve the server's bare image placeholder so the engine inserts one vision-marker pair.
 
 Acceptance requires a real HTTP image-question test using the pinned Q4 text checkpoint, Q8 projector and red/blue PNG. The response must name both colors and report 194 expanded prompt tokens. Add separate video rejection coverage so an image-capable descriptor cannot send video into the Qwen-only path. Measure elapsed time and peak memory after correctness is established.
+
+The real HTTP test passed with both colors and 194 prompt tokens. A measured repeat took 47.8 seconds including model loading and generation, with a peak process working set of 1,660 MiB. Video requests remain separately capability-gated.
 
 ### 2. Audio understanding
 

@@ -118,16 +118,36 @@ public static class InferenceEngineLoader
             bool qwenVision = projector == ImageProjectorKind.QwenVl;
             if (imageDescriptor?.SupportsImageInput != true && !qwenVision)
                 throw new InvalidOperationException(
-                    "Image input (MmprojPath / STINGRAY_MMPROJ) is only supported for architectures that declare image input (currently Gemma 4, gemma4uv, qwen4exp) " +
+                    "Image input (MmprojPath / STINGRAY_MMPROJ) is only supported for architectures that declare image input (Gemma 4, Qwen4 and LFM3) " +
                     $"text models; this model's architecture is '{targetArch}'.");
             if (!qwenVision && !instance.ForwardPass.SupportsEmbeddingInput)
                 throw new InvalidOperationException(
                     "MmprojPath / STINGRAY_MMPROJ is set but image input requires a forward pass that accepts " +
-                    "precomputed-embedding input: CPU (NGpuLayers=0) or full CUDA offload of a Gemma 4 model " +
+                    "precomputed-embedding input: CPU (NGpuLayers=0) or a supported full CUDA offload " +
                     $"(NGpuLayers=-1 when the planner fits every layer in VRAM). The configured pass ({instance.ForwardPass.GetType().Name}) does not support it.");
 
             var mmprojPath = ResolvePath(plan.Modality.MmprojPath, "mmproj projector", "STINGRAY_MMPROJ", "MmprojPath");
-            if (qwenVision)
+            if (projector == ImageProjectorKind.Lfm3Vl)
+            {
+                var embedder = new Lfm3VisionEmbedder(mmprojPath);
+                try
+                {
+                    if (embedder.EmbeddingDim != model.EmbeddingLength)
+                        throw new InvalidOperationException("LFM3 projector width does not match the text model.");
+                    var specials = instance.Tokenizer.SpecialTokens;
+                    if (!specials.TryGetValue(embedder.ImageOpenMarker, out int open)
+                        || !specials.TryGetValue(embedder.ImageCloseMarker, out int close)
+                        || !specials.TryGetValue(embedder.PlaceholderMarker, out int placeholder))
+                        throw new InvalidOperationException("The LFM3 tokenizer lacks the required vision markers.");
+                    ieVision.EnableImageInput(embedder, open, close, placeholder);
+                }
+                catch
+                {
+                    embedder.Dispose();
+                    throw;
+                }
+            }
+            else if (qwenVision)
             {
                 var specials = instance.Tokenizer.SpecialTokens;
                 if (!specials.TryGetValue("<|vision_start|>", out int qOpen) || !specials.TryGetValue("<|vision_end|>", out int qClose)

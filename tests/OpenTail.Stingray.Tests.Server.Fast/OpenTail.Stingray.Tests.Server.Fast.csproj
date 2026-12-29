@@ -32,6 +32,7 @@
 
   <ItemGroup>
     <Content Include="Corpus\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\OpenTail.Stingray.Tests.Vision\TestData\lfm3-red-blue.png" Link="TestData\lfm3-red-blue.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--
