@@ -1,10 +1,18 @@
 # Speed lessons for other Qwen-family models: open work (2026-12-29)
 
-Open items from the speed lessons, moved out of the [Qwen4 open work plan](2026-12-29-qwen4-open-work-plan.md) on 2026-12-29. The reasoning, the measurements and the results are in the [lessons plan](2026-12-22-qwen4-lessons-for-other-models-plan.md). The owner decisions D4 to D5 (and D6 for Part 1) stay in the open work plan. Closed items are in [the done file](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md).
+Not part of the [Qwen4 open work plan](2026-12-29-qwen4-open-work-plan.md). The reasoning, the measurements and the results are in the [lessons plan](2026-12-22-qwen4-lessons-for-other-models-plan.md). Closed items are in [the done file](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md).
+
+## Owner decisions
+
+- [ ] **LD1 Part 4 go-ahead (shared block for parallel requests).** Needs the Part 3 result first, and the owner's go-ahead. It is a new batched pass for the family, not a small change. Source: [lessons Part 4](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+- [ ] **LD2 Part 1 (hard disks only).** The disk test is done: about 1.7x on the reads on a hard disk; dropped for SSDs. Decide whether hard-disk machines are worth the work. Source: [lessons order table](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+- [ ] **LD3 Pinning the mapped expert pages (`VirtualLock`).** Related to Part 1, untested. Needs the owner's go-ahead. Source: [lessons Part 1](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+
+## Open items
 
 Status: Part 3 investigation started 2026-12-28; its results are recorded in the lessons plan through 2026-12-29. Each part ends with keep or drop.
 
-**Part 1: hard disks only (decide D5 first)**
+**Part 1: hard disks only (decide LD2 first)**
 
 - [ ] **L1.2** If the test passes: one helper that takes the gate, up and down blocks of the chosen experts, called right after routing. Start with `MoeFfn` and `MoeFfnBatched`; active only when the experts were not prefaulted.
 - [ ] **L1.3** Measure with the 2026-11-09 protocol: incompressible ballast, about 8 GB free, Qwen3-Coder-30B-A3B, alternating old and new, three each, equal text hashes. Record GiB read as well as speed.
@@ -23,9 +31,9 @@ Status: Part 3 investigation started 2026-12-28; its results are recorded in the
 - [ ] **L3.2** For the largest stage, compare `MatMulBatched` with `MultiTokenMatVec` on real weights in `kernel-bench-cs`. Check the outputs are equal first; if they differ, it becomes an owner decision with a perplexity check.
 - [ ] **L3.3** Keep only if three alternating pairs of real decoding are faster.
 
-**Part 4: shared block for parallel requests (gated on D4 and Part 3)**
+**Part 4: shared block for parallel requests (gated on LD1 and Part 3)**
 
-- [ ] **L4.1** Owner go-ahead (D4).
+- [ ] **L4.1** Owner go-ahead (LD1).
 - [ ] **L4.2** Write its own plan first: state per sequence, rollback copies, memory accounting, and a row for each case Qwen4 excludes from drafting (`PrepareDrafts`).
 - [ ] **L4.3** Move `StepTogether` in `ContinuousBatchingEngine` behind an interface, since today it is tied to the Qwen4 pass. Sampled drafting then comes with `MtpDecoder`.
 - [ ] **L4.4** Check tokens and logits are bit-identical to each request alone, with unequal lengths and rejected drafts (as `Qwen4ExpSharedBlockTests`), then a timed comparison with two requests.

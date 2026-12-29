@@ -1,6 +1,6 @@
 # Using the Qwen4 speed lessons on other models (plan, 2026-12-22)
 
-> Open items moved to [their own doc](2026-12-29-qwen-family-speed-lessons-open-work.md), moved there on 2026-12-29. Closed items are in [the done file](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md). This file keeps the history and evidence.
+> Open items are in [their own doc](2026-12-29-qwen-family-speed-lessons-open-work.md), moved there on 2026-12-29. Closed items are in [the done file](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md). This file keeps the history and evidence.
 
 Status: **Part 3 investigation started on 2026-12-28**, after Dmitri asked
 which Qwen4 optimizations could speed up other Qwen checkpoints. Each part
