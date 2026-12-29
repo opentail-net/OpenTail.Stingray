@@ -31,7 +31,7 @@ Numbers are from the source named in each item. The machine drifts about 10% ove
 
 ## Correctness and accounting
 
-- [ ] **C1 Image token count in `usage.prompt_tokens`.** It counts an image as one token: 48 against llama.cpp's 117, which counts its 70 image tokens. Accounting only. Source: [P1 coverage](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **C1 Image token count in `usage.prompt_tokens`.** It counted an image as one token: 48 against llama.cpp's 117, which counts its 70 image tokens (2026-12-11). The single-request path now expands image tokens (`InferenceEngine.cs:1158`), so this may be fixed: measure before closing. Accounting only. Source: [P1 coverage](2026-12-10-qwen4-cpu-performance-plan.md).
 - [ ] **C2 Reasoning text drift.** Sometimes differs from llama-server's after the first sentence (numeric drift; same prompt token counts). The tool calls agree. Source: [P1 tool use](2026-12-10-qwen4-cpu-performance-plan.md).
 - [ ] **C3 Responses API tools, live check.** Tested against a fake engine only; the live check is pending (STATUS, Qwen4 row). Source: [STATUS](../STATUS.md).
 
@@ -77,6 +77,24 @@ Source for all of Part 1 to 4: [lessons plan](2026-12-22-qwen4-lessons-for-other
 - [ ] **V2 Stable speaker between sentences, by ear.** Scored 2026-12-23 with CAM++ speaker vectors: Piper 0.90 and Kokoro 0.89 (the two offered here) pass; Chatterbox 0.85, MeloTTS 0.83 and Orpheus 0.81 are steady too; Bark 0.53, QwenTTS 0.53 and OmniVoice 0.50 are not, when no speaker is given. Not yet judged by ear. Source: [voice plan, section 3](../3-product-and-runtime/2026-12-22-qwen4-voice-plan.md).
 - [ ] **V3 Five-question conversation, by ear (voice 5.5).** Measured 2026-12-22 over `/v1/realtime`, two runs: first sound 3.7 to 5.8 s after each question once warm (9.6 s on first use); 3.3 s of gaps in 408 s of speech. Not listened to. Done when it holds a five-turn conversation by ear. Source: [voice plan, section 5](../3-product-and-runtime/2026-12-22-qwen4-voice-plan.md).
 - [ ] **V4 Phonon speaks while the sentence is still being made.** Streaming is built per the Phonon plan. The owner's ear check of that build is pending (D8). The Phonon plan keeps its own open items (0, 5, 6, 7: the five-question check, gaps while Qwen4 writes, five turns with talk-over, and the guide and status). Source: [Phonon plan](../3-product-and-runtime/2026-12-28-phonon-streaming-plan.md).
+
+## Runtime around Qwen4 (outside review, checked 2026-12-29)
+
+Each claim behind these items was checked against the code and docs: [the review notes](2026-12-29-qwen4-open-work-plan-review-notes.md). The review's suggested order is there too; the owner picks the order.
+
+- [ ] **R1 Concurrent tool calls.** The server tool loop runs the calls of one model turn one after another (`src/OpenTail.Stingray.Server/Endpoints/ServerToolLoop.cs:121-124`). Run independent calls concurrently and keep results in call order. The loop's tests use a fake tool source; add a case where two calls overlap.
+- [ ] **R2 Mixed tool calls.** When a turn asks for both server and client tools, the loop hands everything back to the client (`ServerToolLoop.cs:115-117`). Decide: orchestrate both kinds in one loop, or keep this and document it.
+- [ ] **R3 Live Orca test.** The loop has been tested only against a fake tool source ([qwen4.md](../models/qwen4.md), tool section). Run it end to end against a live OpenTail Orca server.
+- [ ] **R4 Tool-loop defaults.** `ToolMaxSteps = 8` and `ToolResultMaxChars = 16000` (`OpenTailStingrayServerOptions.cs:357, 369`). Confirm or change them after R1 to R3.
+- [ ] **R5 Qwen4 from SafeTensors.** The Qwen4 loader requires a GGUF (`src/OpenTail.Stingray.Engine/Architectures/Qwen4ExpArchitecture.cs:25`). Add a SafeTensors path, then check its output against the GGUF path. Not started; no checkpoint chosen.
+- [ ] **R6 Long context at 64k to 128k.** One run at 112,622 tokens: about 67.5 minutes of prefill (27.8 tokens a second on average; 36 at 64k), 5.03 GB of state, reload in 37.0 s, planted fact answered ([features plan, 7.4](../done/2026-12-12-qwen4-features-plan.md)). Open: (a) prefill speed at long context; (b) repeat the save and reload on default settings, since the first autoload was refused until the 2026-12-18 change; (c) more than one needle before 128k is called reliable. 256k stays declined (owner, 2026-12-17). 1M is not practical on this 64 GB PC.
+- [ ] **R7 Video in batching mode.** Video needs `STINGRAY_MAX_BATCH=1` ([qwen4.md](../models/qwen4.md), video note). Images already work with batching. Open: video with batching, or a documented limit that the server enforces.
+- [ ] **R8 Video token accounting.** `usage.prompt_tokens` counts a Qwen video as one token (`src/OpenTail.Stingray.Engine/InferenceEngine.cs:1149-1158`), while prefill runs every frame. Count the frame tokens, and check the number against the frame layout (`VideoPromptLayout`).
+- [ ] **R9 MTP with image, video or audio input.** MTP and DSpark are turned off when a request has any of them (`InferenceEngine.cs:1296`). The [images plan](../3-product-and-runtime/2026-12-22-qwen4-images-with-batching-plan.md) (step 2) gives the reason: the draft head has no hidden rows for picture tokens. Open: a design that keeps drafts for multimodal requests with identical output, measured.
+- [ ] **R10 Session rollback and forks.** Qwen4 keeps a snapshot per turn, and recurrent state rolls back only to saved positions. Not checked: whether forks from older checkpoints are refused, and the multi-model branching and error paths. Test the error paths; decide whether forks from older checkpoints are needed.
+- [ ] **R11 Thinking with a JSON schema.** Refused on chat (`src/OpenTail.Stingray.Server/Endpoints/OpenAiEndpoints.cs:174-180`) and turned off on Responses (`ResponsesEndpoints.cs:130-132`), because the schema holds the output from its first token. Measured 2026-12-17: thinking on gave no output. Open: allow a think block before the constrained answer. Design not started.
+- [ ] **R12 Collections at scale.** A collection is read whole into memory and searched by a linear scan (`Collections/CollectionStore.cs`, `CollectionFile.Nearest`). Decide the target library size, and add an index if it is larger. Reranker architecture support: not checked.
+- [ ] **R13 Vulkan for Qwen4.** No Qwen4 code in the Vulkan project. Not scheduled (see "Not doing"). If reopened, measure on a discrete GPU, since the iGPU does not settle it (CLAUDE.md rule 13).
 
 ## Not scheduled
 

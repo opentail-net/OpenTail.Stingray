@@ -38,7 +38,7 @@ No audio.
 | Several conversations at once | ✓ | `STINGRAY_MAX_BATCH=2` or more; each conversation's state is kept (about 100 MB each) |
 | Save a conversation to disk, restore after a restart | ✓ | sessions API with `EnableSessions` and a `SessionStorageDirectory` |
 | Image generation next to the chat model | ✓ | `STINGRAY_IMAGE_MODEL` = SDXL-Turbo (recommended: fast), another SDXL checkpoint, FLUX.1, Chroma1, Z-Image Turbo, FLUX.2 Klein (4B or 9B), FLUX.3 Klein, Krea-2, Qwen-Image 2.1, MiniMax-H3-Image or Mage-Flow Turbo. SDXL, FLUX.2 Klein, Qwen-Image 2.1, MiniMax-H3-Image and Mage-Flow Edit Turbo (which does nothing else) can edit a picture; all but SDXL follow an instruction ("make the apple green") but take minutes on a CPU. Asked for in the chat beside Qwen4 Q4_K_M, a 768x576 picture on the integrated graphics took 61.0 s with Mage-Flow Turbo, 173.6 s with Qwen-Image 2.1 Turbo, 189.6 s with FLUX.3 Klein and 190.2 s with Krea-2 Turbo, answer included (2026-12-25, 64 GB PC, one run each) |
-| Long context | ✓ | measured to 33k tokens |
+| Long context | ✓ | measured to 128k: one planted-fact run at 112,622 tokens (2026-12-17; prefill about 67.5 minutes, saved state 5.03 GB, correct answer after a restart, reload 37.0 s). 64k also measured. 256k not measured (owner decision, 2026-12-17); 1M would need about 53 GB of state beside the 31 GB model ([features plan, 7.4](../done/2026-12-12-qwen4-features-plan.md)) |
 
 ## Running it
 
