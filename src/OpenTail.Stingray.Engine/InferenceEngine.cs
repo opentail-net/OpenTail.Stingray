@@ -477,7 +477,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     /// logits of the last token; <paramref name="endPos"/> is the next position.
     /// </summary>
     private ReadOnlySpan<float> SpliceQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
-        CancellationToken ct, out int endPos)
+        CancellationToken ct, out int endPos, List<int>? replay = null)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
         var encoder = _qwenEncoder!;
@@ -499,6 +499,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             ct.ThrowIfCancellationRequested();
             if (id != videoPadId)
             {
+                replay?.Add(id);
                 logits = pass.Forward(id, pos++);
                 lastWasVideo = false;
                 continue;
@@ -511,7 +512,11 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             {
                 if (seg.Text is not null)
                 {
-                    foreach (int t in _tokenizer.Encode(seg.Text)) logits = pass.Forward(t, pos++);
+                    foreach (int t in _tokenizer.Encode(seg.Text))
+                    {
+                        replay?.Add(t);
+                        logits = pass.Forward(t, pos++);
+                    }
                     continue;
                 }
 
@@ -520,8 +525,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                 if (nTok != grid * grid)
                     throw new InvalidOperationException($"Qwen video chunk has {nTok} soft tokens, expected {grid * grid}.");
 
+                replay?.Add(visionStartId);
                 logits = pass.Forward(visionStartId, pos++);
-                pos = QwenPicturePrompt.Forward(pass, new EncodedPicture(soft, grid, grid), pos, _imgPlaceholderId, pass.DefaultSequence);
+                if (replay is not null)
+                    for (int i = 0; i < nTok; i++) replay.Add(_imgPlaceholderId);
+                pos = QwenPicturePrompt.Forward(pass, new EncodedPicture(soft, grid, grid), pos, _imgPlaceholderId, pass.DefaultSequence, replay is not null);
+                replay?.Add(visionEndId);
                 logits = pass.Forward(visionEndId, pos++);
             }
             lastWasVideo = true;
@@ -573,12 +582,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     /// this one; the same picture has the same tokens, so a further question about it does not read it again. Returns the logits of the last
     /// token; <paramref name="endPos"/> is the next position.
     /// </summary>
-    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused)
+    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused, bool reuse = true, bool recordMtp = false)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
         var stops = new Queue<int>();
         int at = 0;
-        if (_bank is { } bank)
+        if (reuse && _bank is { } bank)
         {
             if (bank.TakeLongest(sequence) is { } saved)
             {
@@ -607,7 +616,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             if (next < pictures.Length && pictures[next].Start == at)
             {
                 var picture = pictures[next++].Picture;
-                pos = QwenPicturePrompt.Forward(pass, picture, pos, _imgPlaceholderId, pass.DefaultSequence);
+                pos = QwenPicturePrompt.Forward(pass, picture, pos, _imgPlaceholderId, pass.DefaultSequence, recordMtp);
                 at += picture.Count;
             }
             else
@@ -1305,7 +1314,16 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                     }
                     // Image input (#253) splices precomputed embeddings during prefill; neither
                     // MTP's PrefillMtp / batched verify nor DSpark's tap replay model that.
-                    if (imageBytes is { Count: > 0 } || videos is { Count: > 0 } || audioBlocks is not null) { useMtp = false; useDSpark = false; }
+                    // Media MTP is experimental. DSpark still needs aligned tap replay.
+                    bool mediaMtp = useMtp && _fwd is Qwen4ExpForwardPass && audioBlocks is null
+                        && Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_MEDIA") == "1"
+                        && (withPictures is not null || (videos is { Count: > 0 } && _qwenEncoder is not null));
+                    List<int>? videoReplay = mediaMtp && videos is { Count: > 0 } ? [] : null;
+                    if (imageBytes is { Count: > 0 } || videos is { Count: > 0 } || audioBlocks is not null)
+                    {
+                        useMtp = mediaMtp;
+                        useDSpark = false;
+                    }
 
                     // Grammar-constrained decoding (#374) masks logits per token, which the
                     // batched-verify paths don't model — fall back to per-token decode so the
@@ -1370,7 +1388,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         suffixTokens = tokens;
                         if (withPictures is not null)
                         {
-                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens);
+                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens, reuse: !mediaMtp, recordMtp: mediaMtp);
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         }
                         else if (museVideos is not null)
@@ -1380,8 +1398,16 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         else if (audioBlocks is not null)
                             logits = SplicePrefillAudio(tokens, audioBlocks, imageBlocks, ct, out startPos);
                         else logits = videos is { Count: > 0 }
-                            ? SpliceQwenVideos(tokens, videos, ct, out startPos)
+                            ? SpliceQwenVideos(tokens, videos, ct, out startPos, videoReplay)
                             : SplicePrefillImages(tokens, imageBlocks!, ct, out startPos);
+                        if (mediaMtp)
+                        {
+                            // The trunk uses M-RoPE positions after media. Verification uses logical
+                            // token positions and this offset restores the trunk's rotary positions.
+                            int logicalLength = videoReplay?.Count ?? withPictures!.Length;
+                            ((Qwen4ExpForwardPass)_fwd).DefaultSequence.RopeDelta = startPos - logicalLength;
+                            startPos = logicalLength;
+                        }
                     }
                     else
                     {
@@ -1630,7 +1656,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         // !useCanonicalSnapshot rationale. DSpark requires a rewindable
                         // pass, so CaptureSnapshot is a no-op and only the _prevTokens
                         // pairing matters (prefix reuse for the next turn).
-                        if (!useCanonicalSnapshot && !ct.IsCancellationRequested)
+                        if (!mediaMtp && !useCanonicalSnapshot && !ct.IsCancellationRequested)
                         {
                             _fwd.CaptureSnapshot();
                             var snapDs = fullSeq.ToArray();
@@ -1663,20 +1689,24 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         // carries on one token at a time until this budget is spent.
                         int mtpBudget = (int)Math.Min(sp.MaxNewTokens, Math.Max(0L, _fwd.MaxSeqLen - tokens.Length));
                         var mtpDec = new MtpDecoder(_fwd, _settings.Speculation);
-                        mtpDec.Initialize(tokens.Length, logits);
-                        if (MtpDecoder.CopyDraftsByDefault(_fwd)) mtpDec.EnableCopyDrafts(tokens);
+                        int[] mtpTokens = videoReplay?.ToArray() ?? (mediaMtp ? (int[])withPictures!.Clone() : tokens);
+                        if (mediaMtp && withPictures is not null)
+                            foreach (var picture in pictures)
+                                Array.Fill(mtpTokens, _imgPlaceholderId, picture.Start, picture.Picture.Count);
+                        mtpDec.Initialize(mtpTokens.Length, logits);
+                        if (!mediaMtp && MtpDecoder.CopyDraftsByDefault(_fwd)) mtpDec.EnableCopyDrafts(mtpTokens);
 
                         // Issue #33: populate the MTP KV cache for the prompt so the
                         // first decode-step MTP attention sees the full prompt context.
                         // ~1.6%/token overhead — only paid on MTP-enabled runs.
                         // A state saved during a prefill holds less of the head's cache than of the trunk's (the head replays
                         // the prompt after the trunk has read all of it), so the replay starts where the head's cache ends.
-                        if (!MtpDecoder.HeadCanFollow(_fwd, tokens.Length)) mtpDec.DecodeWithoutHead();
+                        if (!MtpDecoder.HeadCanFollow(_fwd, mtpTokens.Length)) mtpDec.DecodeWithoutHead();
                         else if (streaming is null)
                         {
-                            int replayStart = _fwd is IMtpCachePosition head ? Math.Min(prefixLen, head.MtpCacheLength) : prefixLen;
-                            if (replayStart < tokens.Length)
-                                PrefillMtpChunked(tokens, replayStart, tokens.Length, ct);
+                            int replayStart = mediaMtp ? 0 : _fwd is IMtpCachePosition head ? Math.Min(prefixLen, head.MtpCacheLength) : prefixLen;
+                            if (replayStart < mtpTokens.Length)
+                                PrefillMtpChunked(mtpTokens, replayStart, mtpTokens.Length, ct);
                         }
 
                         var textDecMtp = new Utf8StreamDecoder();

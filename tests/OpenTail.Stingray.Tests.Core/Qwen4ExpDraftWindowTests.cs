@@ -27,6 +27,28 @@ public sealed class Qwen4ExpDraftWindowTests
         return pass;
     }
 
+    [Fact]
+    public void PictureResiduals_AreRecordedAtLogicalPositionsForMtpReplay()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] picture = new float[2 * hp.EmbedDim];
+        foreach (bool tokenMajor in new[] { false, true })
+        {
+            pass.ResetCache();
+            pass.ReadPicturesTokenByToken = tokenMajor;
+            pass.Forward(10, 0);
+            pass.ForwardImageChunk(picture, [1, 1], [1, 1], [1, 1], [1, 2], pass.DefaultSequence, recordMtp: true);
+            pass.Forward(11, 3);
+            for (int i = 0; i < 4; i++) Assert.False(pass.HiddenAt(i).IsEmpty);
+            pass.PrefillMtp([10, 1, 1, 11]);
+            Assert.Equal(4, pass.MtpCacheLength);
+            Assert.False(pass.MtpForward(12, 4, pass.LastHidden).IsEmpty);
+        }
+    }
+
     // Use the 35B checkpoint with the in-file head, so this exercises both the
     // recurrent state and hidden history used by production copy verification.
     [Fact]

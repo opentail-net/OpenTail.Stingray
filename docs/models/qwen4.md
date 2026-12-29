@@ -170,3 +170,7 @@ Status: covered by `ServerToolLoopTests` and a live OpenTail Orca lookup of a no
 - A picture already read is known by its content: a further question about it, or the next turn, starts from the saved state while that state is kept (see `STINGRAY_PREFIX_CACHE_MB`). Such a state cannot be saved to disk.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).
+
+### Experimental media drafting
+
+Set `STINGRAY_Q4E_MTP_MEDIA=1` to enable MTP for Qwen4 image and video requests. The head replays placeholder tokens against trunk residuals recorded at logical positions. Media requests bypass prefix reuse and conversation snapshots in this mode. DSpark and audio remain unsupported. Short greedy image and video checks matched ordinary decoding; this mode has no established speed advantage.

@@ -517,7 +517,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         HcMix(_resHc, _tensors.HcHeadNorm, _tensors.HcHeadDown, _tensors.HcHeadUp, null, _mixed, Span<float>.Empty);
         Prof.Add(Prof.Head, ref pt);
 
-        if (_mtpHead != null) RecordMtpHistory(position);
+        if (_mtpHead != null) RecordMtpHistory(_seq.TokensProcessed - 1);
         if (!computeLogits && !_dumpActive) return default; // a dump position still writes result_output
 
         // 4. Output projection to logits
@@ -2113,13 +2113,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private ReadOnlySpan<float> PrefillChunkLayerMajor(IReadOnlyList<int> tokens, int offset, int n, int pos0, bool wantLogits,
         float[][]? logitsPerToken = null, (int Index, float Value)[]? winners = null)
     {
+        int logicalStart = _seq.TokensProcessed;
         var own = new ChunkSegment { State = _seq, Position = pos0, Count = n, Cap = _verifyCap, Logits = logitsPerToken, Winners = winners };
         RunChunk(tokens, offset, n, [own]);
         if (_mtpHead != null)
             for (int t = 0; t < n; t++)
             {
                 _lmRes.AsSpan(t * _hcDim, _hcDim).CopyTo(_resHc);
-                RecordMtpHistory(pos0 + t);
+                RecordMtpHistory(logicalStart + t);
             }
         // The sequence continues from the last token's residual, as after Forward.
         _lmRes.AsSpan((n - 1) * _hcDim, _hcDim).CopyTo(_resHc);
@@ -3480,7 +3481,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     public void ForwardImageChunk(
         ReadOnlySpan<float> embeddings, ReadOnlySpan<int> placeholderTokens,
         ReadOnlySpan<int> posT, ReadOnlySpan<int> posY, ReadOnlySpan<int> posX,
-        Qwen4ExpSequenceState sequence)
+        Qwen4ExpSequenceState sequence, bool recordMtp = false)
     {
         sequence.ThrowIfDisposed();
         int n = placeholderTokens.Length;
@@ -3502,6 +3503,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (pleLayers > 1)
             throw new NotSupportedException("qwen4exp image chunk: more than one PLE layer needs token-major ordering (not implemented).");
 
+        bool recordPicture = recordMtp && _mtpHead != null && ReferenceEquals(sequence, DefaultSequence);
+        int logicalStart = sequence.TokensProcessed;
         var previous = _seq;
         _seq = sequence;
         try
@@ -3510,6 +3513,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             {
                 RunChunk(placeholderTokens.ToArray(), 0, n, [new ChunkSegment { State = sequence, Position = posT[0], Count = n }],
                     new PictureInput(embeddings.ToArray(), posT.ToArray(), posY.ToArray(), posX.ToArray()));
+                if (recordPicture)
+                    for (int t = 0; t < n; t++)
+                    {
+                        _lmRes.AsSpan(t * _hcDim, _hcDim).CopyTo(_resHc);
+                        RecordMtpHistory(logicalStart + t);
+                    }
                 _lmRes.AsSpan((n - 1) * _hcDim, _hcDim).CopyTo(_resHc);
                 return;
             }
@@ -3582,6 +3591,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             }
 
             sequence.TokensProcessed += n;
+            if (recordPicture)
+                for (int t = 0; t < n; t++)
+                {
+                    res.AsSpan(t * hcDim, hcDim).CopyTo(_resHc);
+                    RecordMtpHistory(logicalStart + t);
+                }
+            res.AsSpan((n - 1) * hcDim, hcDim).CopyTo(_resHc);
         }
         finally
         {

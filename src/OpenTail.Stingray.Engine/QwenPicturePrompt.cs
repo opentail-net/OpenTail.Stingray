@@ -112,7 +112,7 @@ internal static class QwenPicturePrompt
     /// One media chunk (a picture, or a video frame pair): M-RoPE positions for its tokens (time = the start position, rows and columns from
     /// the grid) and one <see cref="Qwen4ExpForwardPass.ForwardImageChunk"/> call. Returns the text position after it, max(nx, ny) further on.
     /// </summary>
-    public static int Forward(Qwen4ExpForwardPass pass, EncodedPicture picture, int position, int padId, Qwen4ExpSequenceState sequence)
+    public static int Forward(Qwen4ExpForwardPass pass, EncodedPicture picture, int position, int padId, Qwen4ExpSequenceState sequence, bool recordMtp = false)
     {
         int n = picture.Count;
         var placeholderIds = new int[n];
@@ -126,7 +126,7 @@ internal static class QwenPicturePrompt
             posY[k] = position + k / picture.Nx;
             posX[k] = position + k % picture.Nx;
         }
-        pass.ForwardImageChunk(picture.Soft, placeholderIds, posT, posY, posX, sequence);
+        pass.ForwardImageChunk(picture.Soft, placeholderIds, posT, posY, posX, sequence, recordMtp);
         return position + PositionStep(picture);
     }
 }
