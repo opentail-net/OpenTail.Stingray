@@ -1693,9 +1693,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private Qwen4VulkanExperts? _vulkanExperts;
     private Qwen4VulkanMixers? _vulkanMixers;
     private Qwen4VulkanMixers? _vulkanShared;
+    private Qwen4VulkanMixers? _vulkanSharedPrefill;
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
     internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
     internal void AttachVulkanShared(Qwen4VulkanMixers projections) => _vulkanShared = projections;
+    internal void AttachVulkanSharedPrefill(Qwen4VulkanMixers projections) => _vulkanSharedPrefill = projections;
 
     internal void AttachVulkanProjection(Qwen4VulkanProjection projection) => _vulkanProjection = projection;
 
@@ -2595,18 +2597,21 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             int shExpDim = (int)dW.Info.Dimensions[0];
             EnsureLm(ref _shGate, n * shExpDim); EnsureLm(ref _shUp, n * shExpDim); EnsureLm(ref _shOut, n * E);
             float[] shGate = _shGate!, shUp = _shUp!, shOut = _shOut!;
-            DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E, _readsInFloat);
-            DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E, _readsInFloat);
-            Parallel.For(0, n, t =>
+            if (_vulkanSharedPrefill?.TrySharedBatch(gW, uW, dW, input, shOut, n, E, shExpDim, E) != true)
             {
-                for (int i = t * shExpDim, e = i + shExpDim; i < e; i++)
+                DenseMulti(gW.DataPtr, gW.DType, input, shGate, n, shExpDim, E, _readsInFloat);
+                DenseMulti(uW.DataPtr, uW.DType, input, shUp, n, shExpDim, E, _readsInFloat);
+                Parallel.For(0, n, t =>
                 {
-                    float g = shGate[i];
-                    float sig = 1.0f / (1.0f + MathF.Exp(-g));
-                    shGate[i] = (g * sig) * shUp[i];
-                }
-            });
-            DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim, _readsInFloat);
+                    for (int i = t * shExpDim, e = i + shExpDim; i < e; i++)
+                    {
+                        float g = shGate[i];
+                        float sig = 1.0f / (1.0f + MathF.Exp(-g));
+                        shGate[i] = (g * sig) * shUp[i];
+                    }
+                });
+                DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim, _readsInFloat);
+            }
             float[]? wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp).ToArray() : null;
             Parallel.For(0, n, t =>
             {

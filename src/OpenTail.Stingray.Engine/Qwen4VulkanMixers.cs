@@ -12,6 +12,92 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private readonly Lock _gate = new();
     private long _bytes;
     private bool _disposed;
+    private BatchWorkspace? _batch;
+    internal int SharedBatchCalls { get; private set; }
+
+    private sealed class BatchWorkspace : IDisposable
+    {
+        private readonly VulkanBackend _gpu;
+        private readonly List<Tensor> _owned = [];
+        public Tensor Input { get; }
+        public Tensor Gate { get; }
+        public Tensor Up { get; }
+        public Tensor Output { get; }
+        public float[] HostInput { get; }
+        public float[] HostOutput { get; }
+        public const int Tokens = 16;
+
+        public BatchWorkspace(VulkanBackend gpu, int cols, int hidden, int rows)
+        {
+            _gpu = gpu;
+            Tensor Allocate(int size)
+            {
+                var tensor = gpu.Allocate(TensorShape.D1(size), exact: true);
+                _owned.Add(tensor);
+                return tensor;
+            }
+            try
+            {
+                Input = Allocate(checked(Tokens * cols));
+                Gate = Allocate(checked(Tokens * hidden));
+                Up = Allocate(checked(Tokens * hidden));
+                Output = Allocate(checked(Tokens * rows));
+                HostInput = new float[Tokens * cols];
+                HostOutput = new float[Tokens * rows];
+            }
+            catch { Dispose(); throw; }
+        }
+        public void Dispose()
+        {
+            foreach (var tensor in _owned) _gpu.Free(tensor);
+            _owned.Clear();
+        }
+    }
+
+    private (int Cols, int Hidden, int Rows) _batchShape;
+
+    /// <summary>Runs shared experts in bounded token tiles during layer-major prefill.</summary>
+    public bool TrySharedBatch(Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down,
+        float[] input, float[] output, int tokens, int cols, int hidden, int rows)
+    {
+        static bool Shape(Qwen4ExpTensorRef w, int cols, int rows) =>
+            w.Info.Dimensions.Length == 2 && w.Info.Dimensions[0] == cols && w.Info.Dimensions[1] == rows
+            && w.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K && cols % 256 == 0;
+        if (tokens < 2 || !Shape(gate, cols, hidden) || !Shape(up, cols, hidden) || !Shape(down, hidden, rows)
+            || gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize > capacityBytes
+            || gate.Info.ByteSize > int.MaxValue || up.Info.ByteSize > int.MaxValue || down.Info.ByteSize > int.MaxValue)
+            return false;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var g = GetOrCreate(gate, cols, hidden);
+            var u = GetOrCreate(up, cols, hidden);
+            var d = GetOrCreate(down, hidden, rows);
+            if (_batch is null || _batchShape != (cols, hidden, rows))
+            {
+                _batch?.Dispose();
+                _batch = null;
+                _batch = new BatchWorkspace(gpu, cols, hidden, rows);
+                _batchShape = (cols, hidden, rows);
+            }
+            var batch = _batch;
+            for (int at = 0; at < tokens; at += BatchWorkspace.Tokens)
+            {
+                int count = Math.Min(BatchWorkspace.Tokens, tokens - at);
+                input.AsSpan(at * cols, count * cols).CopyTo(batch.HostInput);
+                if (count < BatchWorkspace.Tokens) batch.HostInput.AsSpan(count * cols).Clear();
+                gpu.UploadInto(batch.Input, batch.HostInput);
+                gpu.SgemmQuant(batch.Gate, batch.Input, g.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, g.WeightType);
+                gpu.SgemmQuant(batch.Up, batch.Input, u.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, u.WeightType);
+                gpu.SiLuMul(batch.Gate, batch.Up);
+                gpu.SgemmQuant(batch.Output, batch.Gate, d.DeviceWeight, BatchWorkspace.Tokens, hidden, rows, d.WeightType);
+                gpu.Download(batch.Output, batch.HostOutput);
+                batch.HostOutput.AsSpan(0, count * rows).CopyTo(output.AsSpan(at * rows));
+            }
+            SharedBatchCalls++;
+            return true;
+        }
+    }
 
     public bool TryProject(Qwen4ExpTensorRef weight, ReadOnlySpan<float> input, Span<float> output)
     {
@@ -88,6 +174,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             if (_disposed) return;
             _disposed = true;
             foreach (var entry in _lru) entry.Projection.Dispose();
+            _batch?.Dispose();
+            _batch = null;
             _lru.Clear();
             _entries.Clear();
             _bytes = 0;

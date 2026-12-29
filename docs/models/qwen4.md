@@ -193,4 +193,6 @@ Set `STINGRAY_Q4E_VULKAN_OUTPUT=1` for the output projection or `STINGRAY_Q4E_VU
 
 Set `STINGRAY_Q4E_VULKAN_MIXERS=1` to offload eligible single-token attention and GDN projections. The device cache is bounded by `STINGRAY_Q4E_VULKAN_MIXER_MIB` (512 MiB by default). Layer-major prefill remains on the CPU. A one-token checkpoint comparison on the local iGPU produced a logit cosine of 0.999786 against CPU; end-to-end speed remains unmeasured.
 
-Set `STINGRAY_Q4E_VULKAN_SHARED=1` to offload the shared expert's gate, up, activation and down operations during single-token execution. Intermediate activations stay on the device. When enabled alongside mixers, both use the same bounded device cache. Layer-major prefill remains on the CPU.
+Set `STINGRAY_Q4E_VULKAN_SHARED=1` to offload the shared expert's gate, up, activation and down operations during single-token execution. Intermediate activations stay on the device. When enabled alongside mixers, both use the same bounded device cache.
+
+Set `STINGRAY_Q4E_VULKAN_SHARED_PREFILL=1` to also offload eligible shared-expert projections and activation during layer-major prefill. This uses 16-token tiles and the same weight cache. Other prefill operations remain on the CPU. The experimental path can change logits.

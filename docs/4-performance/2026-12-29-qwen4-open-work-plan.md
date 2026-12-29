@@ -90,6 +90,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 >   Shared-expert gate, up and down projections now have an independent Vulkan opt-in. The one-token iGPU checkpoint comparison produced logit cosine 0.999796 against CPU. Prefill and other trunk operations remain on CPU.
 >   The shared-expert activation and intermediate projections now stay on the device. The one-token iGPU comparison produced cosine 0.999883 against CPU. Prefill remains on CPU.
 >   A short interleaved eight-token teacher-forced comparison took 1574/740 ms on CPU and 1482/1306 ms with shared experts on Vulkan. The hybrid path showed no stable speed gain in this sample. The synthetic device-activation and cache tests passed.
+>   Opt-in layer-major shared-expert prefill now uses Vulkan quantized GEMM and device activation. An eight-token checkpoint comparison exercised 40 layers and gave logit cosine 0.994941. Other prefill operations remain on CPU; the path changes logits and needs broader validation.
 
 ## Not scheduled
 

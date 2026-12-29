@@ -47,6 +47,8 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
 
     // Used under the projection cache's lock to keep intermediate activations on the device.
     internal Tensor DeviceOutput => _output;
+    internal Tensor DeviceWeight => _weight;
+    internal DType WeightType => _dtype;
 
     internal void ProjectToDevice(ReadOnlySpan<float> input)
     {
