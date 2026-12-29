@@ -1694,10 +1694,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private Qwen4VulkanMixers? _vulkanMixers;
     private Qwen4VulkanMixers? _vulkanShared;
     private Qwen4VulkanMixers? _vulkanSharedPrefill;
+    private Qwen4VulkanMixers? _vulkanExpertPrefill;
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
     internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
     internal void AttachVulkanShared(Qwen4VulkanMixers projections) => _vulkanShared = projections;
     internal void AttachVulkanSharedPrefill(Qwen4VulkanMixers projections) => _vulkanSharedPrefill = projections;
+    internal void AttachVulkanExpertPrefill(Qwen4VulkanMixers projections) => _vulkanExpertPrefill = projections;
 
     internal void AttachVulkanProjection(Qwen4VulkanProjection projection) => _vulkanProjection = projection;
 
@@ -2553,7 +2555,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
-            if (MoeGroupsPrefill && !Q4KQ8K)
+            if (MoeGroupsPrefill && !Q4KQ8K && _vulkanExpertPrefill is null)
                 RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, down, interDim, n);
             else
             Parallel.For(0, usedExperts.Count,
@@ -2564,14 +2566,25 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     int p0 = count[x], cnt = count[x + 1] - p0;
                     for (int i = 0; i < cnt; i++)
                         input.AsSpan(pairOf[p0 + i] / topK * E, E).CopyTo(buf.gathered.AsSpan(i * E, E));
-                    ExpertMulti(gateW, x, 0, buf.gathered, buf.gate, cnt, interDim, parallel: false);
-                    ExpertMulti(upW, x, upOffset, buf.gathered, buf.up, cnt, interDim, parallel: false);
-                    for (int i = 0; i < cnt * interDim; i++)
+                    bool gpu = false;
+                    if (_vulkanExpertPrefill is { } projections && cnt >= 2)
                     {
-                        float g = buf.gate[i];
-                        buf.gate[i] = (g / (1.0f + MathF.Exp(-g))) * buf.up[i];
+                        var g = Qwen4VulkanExperts.Slice(gateW, x, 0, interDim);
+                        var u = Qwen4VulkanExperts.Slice(upW, x, upOffset, interDim);
+                        var d = Qwen4VulkanExperts.Slice(downExps, x, 0, E);
+                        gpu = projections.TrySharedBatch(g, u, d, buf.gathered, buf.down, cnt, E, interDim, E);
                     }
-                    ExpertMulti(downExps, x, 0, buf.gate, buf.down, cnt, E, parallel: false);
+                    if (!gpu)
+                    {
+                        ExpertMulti(gateW, x, 0, buf.gathered, buf.gate, cnt, interDim, parallel: false);
+                        ExpertMulti(upW, x, upOffset, buf.gathered, buf.up, cnt, interDim, parallel: false);
+                        for (int i = 0; i < cnt * interDim; i++)
+                        {
+                            float g = buf.gate[i];
+                            buf.gate[i] = (g / (1.0f + MathF.Exp(-g))) * buf.up[i];
+                        }
+                        ExpertMulti(downExps, x, 0, buf.gate, buf.down, cnt, E, parallel: false);
+                    }
                     buf.down.AsSpan(0, cnt * E).CopyTo(down.AsSpan(p0 * E));
                     return buf;
                 },

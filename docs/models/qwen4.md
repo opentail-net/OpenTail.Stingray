@@ -196,3 +196,5 @@ Set `STINGRAY_Q4E_VULKAN_MIXERS=1` to offload eligible single-token attention an
 Set `STINGRAY_Q4E_VULKAN_SHARED=1` to offload the shared expert's gate, up, activation and down operations during single-token execution. Intermediate activations stay on the device. When enabled alongside mixers, both use the same bounded device cache.
 
 Set `STINGRAY_Q4E_VULKAN_SHARED_PREFILL=1` to also offload eligible shared-expert projections and activation during layer-major prefill. This uses 16-token tiles and the same weight cache. Other prefill operations remain on the CPU. The experimental path can change logits.
+
+Set `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL=1` to offload eligible routed experts with two or more tokens per expert. The path gathers tokens on CPU, executes quantized GEMM and activation on Vulkan, then combines results on CPU. It shares the bounded projection cache and can change logits.

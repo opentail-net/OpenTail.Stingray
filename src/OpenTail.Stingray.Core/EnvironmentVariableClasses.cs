@@ -42,6 +42,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_Q4E_Q4K_Q8K"] = "experimental",
         ["STINGRAY_Q4E_MTP_AUTO"] = "expert",
         ["STINGRAY_Q4E_MTP_COPY"] = "expert",
+        ["STINGRAY_Q4E_VULKAN_EXPERT_PREFILL"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_EXPERTS"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_EXPERT_CACHE"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_OUTPUT"] = "experimental",

@@ -39,7 +39,8 @@ internal static class Qwen4ExpArchitecture
         bool gpuMixers = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXERS") == "1";
         bool gpuShared = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED") == "1";
         bool gpuSharedPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED_PREFILL") == "1";
-        if (gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill)
+        bool gpuExpertPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_PREFILL") == "1";
+        if (gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
         {
             var gpu = ctx.VulkanBackend ?? new OpenTail.Stingray.Vulkan.VulkanBackend();
             if (ctx.VulkanBackend is null) ctx.TrackDisposable(gpu);
@@ -57,7 +58,7 @@ internal static class Qwen4ExpArchitecture
                 ctx.TrackDisposable(experts);
                 pass.AttachVulkanExperts(experts);
             }
-            if (gpuMixers || gpuShared || gpuSharedPrefill)
+            if (gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
             {
                 long mib = long.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXER_MIB"), out long n)
                     ? Math.Clamp(n, 1, 8192) : 512;
@@ -66,6 +67,7 @@ internal static class Qwen4ExpArchitecture
                 if (gpuMixers) pass.AttachVulkanMixers(mixers);
                 if (gpuShared) pass.AttachVulkanShared(mixers);
                 if (gpuSharedPrefill) pass.AttachVulkanSharedPrefill(mixers);
+                if (gpuExpertPrefill) pass.AttachVulkanExpertPrefill(mixers);
             }
         }
         ctx.TrackDisposable(pass);

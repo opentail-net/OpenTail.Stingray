@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **425** names** (Qwen4 controls, media tools and ffprobe).
+**Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **426** names** (Qwen4 controls, media tools and ffprobe).
 
 **Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_TTS_PHONON` and `STINGRAY_TTS_PHONON_AUX` (stable), which the server already read for the Phonon voice. Before that 406: removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
 
@@ -251,6 +251,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_VULKAN_MIXER_MIB` | experimental | Qwen4 Vulkan projection cache budget in MiB, default 512. |
 | `STINGRAY_Q4E_VULKAN_SHARED_PREFILL` | experimental | Set to 1 to offload layer-major shared expert projections and activation to Vulkan. |
 | `STINGRAY_Q4E_VULKAN_SHARED` | experimental | Set to 1 to offload single-token Qwen4 shared expert projections to Vulkan. |
+| `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL` | experimental | Set to 1 to offload eligible layer-major routed expert batches to Vulkan. |
 | `STINGRAY_Q4E_VULKAN_EXPERTS` | experimental | Set to 1 to offload Qwen4 routed expert projections to Vulkan. |
 | `STINGRAY_Q4E_VULKAN_EXPERT_CACHE` | experimental | Maximum cached Qwen4 Vulkan expert projections, default 128. |
 | `STINGRAY_Q4E_VULKAN_OUTPUT` | experimental | Set to 1 to offload the Qwen4 output projection to Vulkan. |
