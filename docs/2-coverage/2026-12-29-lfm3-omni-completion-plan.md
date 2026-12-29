@@ -31,6 +31,8 @@ The real HTTP test passed with both colors and 194 prompt tokens. A measured rep
 
 ### 2. Audio understanding
 
+The internal 16 kHz mono mel frontend now follows the pinned llama.cpp preprocessing at `ce54623002ad98e7dca6620e43af2a5ca1086a73`. It uses a 400-sample periodic Hann window, 160-sample hop, 128 Slaney mel bins, right padding and a 1e-12 log floor. Seven focused tests pass, including independent NumPy reference values and short-input framing. Encoder parity and public audio input remain pending.
+
 Map the 17-block `lfm3a` encoder and audio preprocessing from the GGUF projector. Establish reference waveforms, sample-rate conversion, chunk and timestamp behavior from the pinned upstream implementation. Cover speech transcription and general audio question answering as separate tasks.
 
 Acceptance requires intermediate audio-token parity and real-weight text answers against a pinned llama.cpp or official reference, then focused CPU timing and peak-memory measurements. Keep audio output disabled in this phase.
