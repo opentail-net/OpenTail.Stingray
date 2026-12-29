@@ -5,7 +5,7 @@ using OpenTail.Stingray.Engine.Verification;
 
 namespace OpenTail.Stingray.Tests.Core;
 
-public sealed class Qwen4SafeTensorsConfigTests
+public sealed class Qwen4SafeTensorsConfigTests(ITestOutputHelper output)
 {
     [Fact]
     public void OfficialSafeTensorsLogitsAgreeWithQuantizedGguf()
@@ -24,12 +24,25 @@ public sealed class Qwen4SafeTensorsConfigTests
         using var b = new Qwen4ExpForwardPass(gguf, ggufHp, Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer), maxContextLength: 64);
         var tokens = GgufTokenizer.FromGgufModel(gguf).Encode("Hello, world!").ToArray();
         Assert.NotEmpty(tokens);
-        float[] x = a.Prefill(tokens).ToArray(), y = b.Prefill(tokens).ToArray();
-        Assert.Equal(y.Length, x.Length);
-        double dot = 0, xx = 0, yy = 0;
-        for (int i = 0; i < x.Length; i++) { dot += (double)x[i] * y[i]; xx += (double)x[i] * x[i]; yy += (double)y[i] * y[i]; }
-        double cosine = dot / Math.Sqrt(xx * yy);
-        Assert.True(double.IsFinite(cosine) && cosine > 0.98, $"Logit cosine against Q4_K_M GGUF: {cosine:F6}");
+        int Compare(ReadOnlySpan<float> x, ReadOnlySpan<float> y, string stage)
+        {
+            Assert.Equal(y.Length, x.Length);
+            double dot = 0, xx = 0, yy = 0;
+            int xMax = 0, yMax = 0;
+            for (int i = 0; i < x.Length; i++)
+            {
+                dot += (double)x[i] * y[i]; xx += (double)x[i] * x[i]; yy += (double)y[i] * y[i];
+                if (x[i] > x[xMax]) xMax = i;
+                if (y[i] > y[yMax]) yMax = i;
+            }
+            double cosine = dot / Math.Sqrt(xx * yy);
+            output.WriteLine($"{stage} native/GGUF logit cosine {cosine:F6}, argmax {xMax}/{yMax}");
+            Assert.True(double.IsFinite(cosine) && cosine > 0.98, $"{stage} logit cosine against Q4_K_M GGUF: {cosine:F6}");
+            return yMax;
+        }
+        int next = Compare(a.Prefill(tokens), b.Prefill(tokens), "prefill");
+        for (int step = 0; step < 2; step++)
+            next = Compare(a.Forward(next, tokens.Length + step), b.Forward(next, tokens.Length + step), $"decode {step}");
     }
 
     private static bool HasAllShards(string directory)
