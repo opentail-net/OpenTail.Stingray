@@ -101,6 +101,8 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 
 >   PLE key/value projections and the gated dilated convolution now have a Vulkan opt-in. Synthetic multi-step history and output checks passed. The iGPU checkpoint smoke test matched sampled top tokens, with cosine 0.9881 at prefill and 0.9543–0.9832 over three decode steps. N-gram gathering and sequence history remain on the host.
 
+>   Router projection, softmax and stable top-k selection now have a Vulkan opt-in. Synthetic tie/weight checks passed. The checkpoint smoke test matched sampled top tokens, with cosine 0.9845 at prefill and 0.9690–0.9789 over three decode steps. Expert grouping and result combination remain on the host. A stale projection-buffer free during shared-prefill workspace resizing was also corrected.
+
 ## Not scheduled
 
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).

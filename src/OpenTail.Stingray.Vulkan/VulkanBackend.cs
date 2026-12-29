@@ -1909,6 +1909,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _gdnConv1dDecodePipeline;
     private ComputePipeline? _gdnL2NormPerHeadPipeline;
     private ComputePipeline? _gdnTileHeadsPipeline;
+    private ComputePipeline? _qwen4MoeRoutePipeline;
     private ComputePipeline? _qwen4PleStepPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
     private ComputePipeline? _qwen4HcCombinePipeline;
@@ -2321,6 +2322,21 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         long total = (long)srcHeads * repeat * headDim;
         DispatchOrRecord(_gdnTileHeadsPipeline, [GetBuffer(src), GetBuffer(dst)],
             (uint)((total + 255) / 256), &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4MoeRouteParams { public uint experts; public uint topk; public float scale; }
+
+    /// <summary>Routes Qwen4 tokens with stable expert-index tie breaking.</summary>
+    public unsafe void Qwen4MoeRoute(Tensor logits, Tensor indices, Tensor weights, int experts, int topK, int tokens, float scale)
+    {
+        if (experts is < 1 or > 1024 || topK < 1 || topK > experts || tokens < 1)
+            throw new ArgumentException("Invalid Qwen4 router shape.");
+        if (logits.ElementCount < (long)experts * tokens || indices.ElementCount < (long)topK * tokens || weights.ElementCount < (long)topK * tokens)
+            throw new ArgumentException("Qwen4 router buffer size mismatch.");
+        _qwen4MoeRoutePipeline ??= new ComputePipeline(this, Shaders.Qwen4MoeRoute, 3, pushConstantSize: sizeof(Qwen4MoeRouteParams));
+        var p = new Qwen4MoeRouteParams { experts = (uint)experts, topk = (uint)topK, scale = scale };
+        DispatchOrRecord(_qwen4MoeRoutePipeline, [GetBuffer(logits), GetBuffer(indices), GetBuffer(weights)], (uint)tokens, &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -5925,6 +5941,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _gdnConv1dDecodePipeline?.Dispose();
         _gdnL2NormPerHeadPipeline?.Dispose();
         _gdnTileHeadsPipeline?.Dispose();
+        _qwen4MoeRoutePipeline?.Dispose();
         _qwen4PleStepPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();
         _qwen4HcCombinePipeline?.Dispose();

@@ -63,8 +63,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     public bool TryProjectBatch(Qwen4ExpTensorRef weight, float[] input, float[] output, int tokens, int cols, int rows)
     {
         if (tokens < 2 || weight.Info.Dimensions.Length != 2 || weight.Info.Dimensions[0] != cols
-            || weight.Info.Dimensions[1] != rows || cols % 256 != 0
-            || weight.DType is not (DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K)
+            || weight.Info.Dimensions[1] != rows || (weight.DType != DType.Float32 && cols % 256 != 0)
+            || weight.DType is not (DType.Float32 or DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K)
             || weight.Info.ByteSize > capacityBytes || weight.Info.ByteSize > int.MaxValue)
             return false;
         lock (_gate)
@@ -93,7 +93,9 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
                 input.AsSpan(at * cols, count * cols).CopyTo(_projectionHostInput);
                 _projectionHostInput.AsSpan(count * cols, (tile - count) * cols).Clear();
                 gpu.UploadInto(_projectionInput, _projectionHostInput);
-                gpu.SgemmQuant(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows, projection.WeightType);
+                if (projection.WeightType == DType.Float32)
+                    gpu.Sgemm(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows);
+                else gpu.SgemmQuant(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows, projection.WeightType);
                 gpu.Download(_projectionOutput, _projectionHostOutput);
                 _projectionHostOutput.AsSpan(0, count * rows).CopyTo(output.AsSpan(at * rows));
             }
@@ -122,9 +124,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             var d = GetOrCreate(down, hidden, rows);
             if (_batch is null || _batchShape != (cols, hidden, rows))
             {
-                if (_hasProjectionInput) gpu.Free(_projectionInput);
-            if (_hasProjectionOutput) gpu.Free(_projectionOutput);
-            _batch?.Dispose();
+                _batch?.Dispose();
                 _batch = null;
                 _batch = new BatchWorkspace(gpu, cols, hidden, rows);
                 _batchShape = (cols, hidden, rows);

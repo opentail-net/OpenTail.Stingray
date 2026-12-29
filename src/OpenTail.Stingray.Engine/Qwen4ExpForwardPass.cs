@@ -1552,11 +1552,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
         long rt = Prof.Now();
         Span<float> logits = _routerLogitsScratch.AsSpan(0, numExperts);
-        MatVec(router, input, logits);
-
         Span<int> topIdx = _moeTopIdxScratch.AsSpan(0, topK);
         Span<float> topW = _moeTopWScratch.AsSpan(0, topK);
-        Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx, topW);
+        if (_vulkanRouter?.TryRoute(router, input, logits, topIdx, topW, numExperts, topK, _hp.ExpertWeightsScale) != true)
+        {
+            MatVec(router, input, logits);
+            Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx, topW);
+        }
         Prof.Add(Prof.Router, ref rt);
 
         if (_dumpActive)
@@ -1718,6 +1720,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private Qwen4VulkanProjection? _vulkanProjection;
     private Qwen4VulkanExperts? _vulkanExperts;
+    private Qwen4VulkanRouter? _vulkanRouter;
+    internal void AttachVulkanRouter(Qwen4VulkanRouter router) => _vulkanRouter = router;
     private Qwen4VulkanPle? _vulkanPle;
     internal void AttachVulkanPle(Qwen4VulkanPle ple) => _vulkanPle = ple;
     private Qwen4VulkanHc? _vulkanHc;
@@ -2569,7 +2573,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // Tokens route concurrently, each through the same matvec call as decode (its row split, and so its sums, do
             // not depend on the caller), so the routing is unchanged.
             float wScale = _hp.ExpertWeightsScale;
-            if (router.DType == DType.Float32)
+            if (_vulkanRouter?.TryRouteBatch(router, input, topIdx, topW, n, E, numExperts, topK, wScale) == true) { }
+            else if (router.DType == DType.Float32)
             {
                 // F32 router (bartowski): all tokens in one pass, each logit as the per-token matvec computes it.
                 EnsureLm(ref _routerLogits, n * numExperts);

@@ -16244,4 +16244,58 @@ internal static class Shaders
             }
         }
         """;
+
+    /// <summary>Qwen4 expert softmax, stable top-k selection and selected-weight normalization.</summary>
+    internal const string Qwen4MoeRoute = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Logits { float logits[]; };
+        layout(binding = 1) writeonly buffer Indices { int indices[]; };
+        layout(binding = 2) writeonly buffer Weights { float weights[]; };
+        layout(push_constant) uniform Params { uint experts; uint topk; float scale; };
+        shared float probs[1024];
+        shared float tmp[256];
+        shared uint ids[256];
+        shared float selected;
+        void main() {
+            uint t = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, base = t * experts;
+            float mx = -3.402823e38;
+            for (uint i = lane; i < experts; i += 256u) mx = max(mx, logits[base+i]);
+            tmp[lane] = mx; barrier();
+            for (uint s = 128u; s > 0u; s >>= 1u) { if (lane < s) tmp[lane] = max(tmp[lane], tmp[lane+s]); barrier(); }
+            mx = tmp[0];
+            float sum = 0.0;
+            for (uint i = lane; i < experts; i += 256u) { float p = exp(logits[base+i] - mx); probs[i] = p; sum += p; }
+            tmp[lane] = sum; barrier();
+            for (uint s = 128u; s > 0u; s >>= 1u) { if (lane < s) tmp[lane] += tmp[lane+s]; barrier(); }
+            sum = tmp[0];
+            for (uint i = lane; i < experts; i += 256u) probs[i] /= sum;
+            if (lane == 0u) selected = 0.0;
+            barrier();
+            for (uint k = 0u; k < topk; k++) {
+                float best = -1.0; uint id = 0xffffffffu;
+                for (uint i = lane; i < experts; i += 256u) {
+                    float v = probs[i];
+                    if (v > best || (v == best && i < id)) { best = v; id = i; }
+                }
+                tmp[lane] = best; ids[lane] = id; barrier();
+                for (uint s = 128u; s > 0u; s >>= 1u) {
+                    if (lane < s && (tmp[lane+s] > tmp[lane] || (tmp[lane+s] == tmp[lane] && ids[lane+s] < ids[lane]))) {
+                        tmp[lane] = tmp[lane+s]; ids[lane] = ids[lane+s];
+                    }
+                    barrier();
+                }
+                if (lane == 0u) {
+                    uint winner = ids[0]; float p = probs[winner];
+                    indices[t*topk+k] = int(winner); weights[t*topk+k] = p;
+                    selected += p; probs[winner] = -1.0;
+                }
+                barrier();
+            }
+            if (lane == 0u) {
+                float factor = (selected > 0.0 ? 1.0 / selected : 1.0) * (scale != 0.0 ? scale : 1.0);
+                for (uint k = 0u; k < topk; k++) weights[t*topk+k] *= factor;
+            }
+        }
+        """;
 }
