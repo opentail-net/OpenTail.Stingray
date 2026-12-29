@@ -9,6 +9,15 @@ internal sealed unsafe class Qwen4ExpReducedWeights : IDisposable
     private readonly List<nint> _buffers = [];
     private bool _disposed;
 
+    public Qwen4ExpTensorSet ApplyConfigured(Qwen4ExpTensorSet source)
+    {
+        string? setting = Environment.GetEnvironmentVariable("STINGRAY_Q4E_Q4_WEIGHTS");
+        if (setting is null or "" or "0") return source;
+        if (setting is not ("gdn" or "output" or "all"))
+            throw new InvalidOperationException("STINGRAY_Q4E_Q4_WEIGHTS must be gdn, output, all, or 0.");
+        return Apply(source, setting is "gdn" or "all", setting is "output" or "all");
+    }
+
     public Qwen4ExpTensorSet Apply(Qwen4ExpTensorSet source, bool gdn, bool output)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

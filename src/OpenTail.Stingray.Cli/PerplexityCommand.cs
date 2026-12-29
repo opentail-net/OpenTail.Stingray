@@ -336,6 +336,7 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
         CpuBackend? cpuBackend = null;
         CudaBackend? cudaBackend = null;
         VulkanBackend? vulkanBackend = null;
+        using var qwen4Reduced = new Qwen4ExpReducedWeights();
         IForwardPass fwd;
         string backendLabel;
         if (settings.NGpuLayers == -1 && ArchitectureRegistry.Find(model.Metadata.TryGetValue("general.architecture", out var archValue) ? Convert.ToString(archValue) ?? "" : "") is { } cpuOnlyArch
@@ -440,8 +441,9 @@ public sealed class PerplexityCommand : Command<PerplexityCommand.Settings>
             }
             int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
             var q4hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
-            fwd = new Qwen4ExpForwardPass(model, q4hp, Qwen4ExpTensorSet.Load(model, q4hp, totalLayers));
-            backendLabel = "[blue]CPU[/] (qwen4exp)";
+            var tensors = qwen4Reduced.ApplyConfigured(Qwen4ExpTensorSet.Load(model, q4hp, totalLayers));
+            fwd = new Qwen4ExpForwardPass(model, q4hp, tensors);
+            backendLabel = $"[blue]CPU[/] (qwen4exp, Q4 weights: {Markup.Escape(Environment.GetEnvironmentVariable("STINGRAY_Q4E_Q4_WEIGHTS") ?? "0")})";
         }
         else if (ArchitectureRegistry.Find(Convert.ToString(model.Metadata["general.architecture"])) is { CreateGoldenPass: { } ownPass } family)
         {

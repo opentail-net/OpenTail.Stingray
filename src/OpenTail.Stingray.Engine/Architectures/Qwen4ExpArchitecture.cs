@@ -29,11 +29,9 @@ internal static class Qwen4ExpArchitecture
         string? reduced = Environment.GetEnvironmentVariable("STINGRAY_Q4E_Q4_WEIGHTS");
         if (reduced is not null && reduced is not ("" or "0"))
         {
-            if (reduced is not ("gdn" or "output" or "all"))
-                throw new InvalidOperationException("STINGRAY_Q4E_Q4_WEIGHTS must be gdn, output, all, or 0.");
             var owner = new Qwen4ExpReducedWeights();
             ctx.TrackDisposable(owner);
-            tensors = owner.Apply(tensors, reduced is "gdn" or "all", reduced is "output" or "all");
+            tensors = owner.ApplyConfigured(tensors);
         }
         var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
         bool gpuOutput = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_OUTPUT") == "1";
