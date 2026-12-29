@@ -11,7 +11,7 @@ public sealed class Qwen4SafeTensorsConfigTests
     public void OfficialSafeTensorsLogitsAgreeWithQuantizedGguf()
     {
         string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
-        Assert.SkipUnless(directory is not null && File.Exists(Path.Combine(directory, "model-00033-of-00033.safetensors")),
+        Assert.SkipUnless(directory is not null && HasAllShards(directory),
             "Set STINGRAY_Q4E_TEST_SAFETENSORS to the complete official checkpoint.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
@@ -30,6 +30,36 @@ public sealed class Qwen4SafeTensorsConfigTests
         for (int i = 0; i < x.Length; i++) { dot += (double)x[i] * y[i]; xx += (double)x[i] * x[i]; yy += (double)y[i] * y[i]; }
         double cosine = dot / Math.Sqrt(xx * yy);
         Assert.True(double.IsFinite(cosine) && cosine > 0.98, $"Logit cosine against Q4_K_M GGUF: {cosine:F6}");
+    }
+
+    private static bool HasAllShards(string directory)
+    {
+        string index = Path.Combine(directory, "model.safetensors.index.json");
+        if (!File.Exists(index)) return false;
+        using var json = JsonDocument.Parse(File.ReadAllBytes(index));
+        if (!json.RootElement.TryGetProperty("weight_map", out var map) || map.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("SafeTensors index has no weight map.");
+        var shards = map.EnumerateObject().Select(p => p.Value.GetString()
+            ?? throw new InvalidDataException("Invalid SafeTensors shard name.")).Distinct(StringComparer.Ordinal).ToArray();
+        return shards.Length > 0 && shards.All(name => File.Exists(Path.Combine(directory, name)));
+    }
+
+    [Fact]
+    public void CheckpointReadinessRequiresEveryIndexedShard()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "stingray-shards-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            Assert.False(HasAllShards(directory));
+            File.WriteAllText(Path.Combine(directory, "model.safetensors.index.json"),
+                """{"weight_map":{"a":"first.safetensors","b":"last.safetensors","c":"first.safetensors"}}""");
+            File.WriteAllText(Path.Combine(directory, "last.safetensors"), "");
+            Assert.False(HasAllShards(directory));
+            File.WriteAllText(Path.Combine(directory, "first.safetensors"), "");
+            Assert.True(HasAllShards(directory));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]
