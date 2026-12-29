@@ -212,3 +212,7 @@ The experimental `STINGRAY_Q4E_VULKAN_PLE=1` offloads eligible PLE key/value pro
 The experimental `STINGRAY_Q4E_VULKAN_ROUTER=1` offloads eligible router projections, softmax and stable top-k selection. Expert grouping and result combination remain on the host. Synthetic tests cover ties and normalized weights. The checkpoint smoke test matched sampled top tokens, with logit cosine 0.9845 at prefill and 0.9690–0.9789 over three decode steps.
 
 Set `STINGRAY_Q4E_VULKAN=1` to enable all experimental Qwen4 Vulkan paths together. The combined path remains experimental. On an eight-token iGPU smoke test, prefill cosine was 0.9950, and two decode steps scored 0.9852 and 0.9826. One decode step selected a different top token. Host-side state, selection and data transfers remain, so this is not yet a fully device-resident backend.
+
+### Experimental routed gate repacking
+
+Set `STINGRAY_Q4E_Q4K_REPACK=copy` or `1` for a bounded copy cache, or `cow` for private GGUF views. The default is 0. Both layouts use the same Q4_Kx8 kernel and retain the selected Q8_KS or Q8_K activation scheme. Repacking is lazy, limited to 512 MiB, and applies to routed gate prefill. Copy-on-write never changes the GGUF file and requires a GGUF source. The packed layout uses about 5.6% more bytes than the source slice. The local 620-token test found no stable speed gain, and a 512-target sample gave perplexity 5.782528 against 5.777161 baseline. See the open work plan for timings and limits.

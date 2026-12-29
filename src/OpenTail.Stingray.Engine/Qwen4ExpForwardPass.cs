@@ -24,6 +24,7 @@ namespace OpenTail.Stingray.Engine;
 public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversationStateHost
 {
     private readonly IModelTensorSource _model;
+    private readonly Qwen4RepackedGateCache? _repackedGates;
     private readonly Qwen4ExpHyperparams _hp;
     private readonly Qwen4ExpTensorSet _tensors;
     // Dequantized copies of the small "control" tensors AsFloatSpan serves (norm weights, HC
@@ -145,6 +146,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         int maxContextLength = 0, int mtpHistoryMaxTokens = -1)
     {
         _model = model;
+        _repackedGates = Qwen4RepackedGateCache.FromEnvironment(model);
         _hp = hp;
         _tensors = tensors;
         int native = hp.ContextLength > 0 ? hp.ContextLength : 4096;
@@ -2646,7 +2648,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
-            if (MoeGroupsPrefill && !Q4KQ8K && _vulkanExpertPrefill is null)
+            if (MoeGroupsPrefill && !Q4KQ8K && _vulkanExpertPrefill is null && _repackedGates is null)
                 RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, down, interDim, n);
             else
             Parallel.For(0, usedExperts.Count,
@@ -2667,7 +2669,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     }
                     if (!gpu)
                     {
-                        ExpertMulti(gateW, x, 0, buf.gathered, buf.gate, cnt, interDim, parallel: false);
+                        if (_repackedGates?.TryMultiply(gateW, x, 0, interDim, E, buf.gathered, buf.gate, cnt, Q4KQ8K) != true)
+                            ExpertMulti(gateW, x, 0, buf.gathered, buf.gate, cnt, interDim, parallel: false);
                         ExpertMulti(upW, x, upOffset, buf.gathered, buf.up, cnt, interDim, parallel: false);
                         for (int i = 0; i < cnt * interDim; i++)
                         {
@@ -3779,5 +3782,5 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     internal int HeadInputSize => _embedDim;
     internal bool CanBatchHead => _tensors.Output.DType == DType.Q8_0 && !_dumpActive;
 
-    public void Dispose() { }
+    public void Dispose() => _repackedGates?.Dispose();
 }

@@ -19,6 +19,7 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
 
     // Per-shard memory mapping state (index 0 = first/only shard)
     private readonly MemoryMappedFile[] _shardMmfs;
+    private readonly string[] _shardPaths;
     private readonly MemoryMappedViewAccessor[] _shardAccessors;
     private readonly byte*[] _shardBasePtrs;
     private readonly long[] _shardFileSizes;
@@ -31,6 +32,7 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
     public IReadOnlyList<GgufTensorInfo> Tensors { get; }
 
     private GgufModel(
+        string[] shardPaths,
         MemoryMappedFile[] shardMmfs,
         MemoryMappedViewAccessor[] shardAccessors,
         byte*[] shardBasePtrs,
@@ -41,6 +43,7 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
         IReadOnlyDictionary<string, object> metadata,
         IReadOnlyList<GgufTensorInfo> tensors)
     {
+        _shardPaths = shardPaths;
         _shardMmfs = shardMmfs;
         _shardAccessors = shardAccessors;
         _shardBasePtrs = shardBasePtrs;
@@ -59,7 +62,7 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
     /// </summary>
     public static GgufModel Open(string path)
     {
-        var shardPaths = ResolveShardPaths(path);
+        var shardPaths = ResolveShardPaths(path).Select(Path.GetFullPath).ToArray();
         int shardCount = shardPaths.Length;
 
         var mmfs       = new MemoryMappedFile[shardCount];
@@ -109,7 +112,7 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
             // Report actual version from header
             var finalHeader = new GgufHeader(GgufMagic, shard0.Version, (ulong)allTensors.Count, shard0.KvCount);
 
-            return new GgufModel(mmfs, accessors, basePtrs, fileSizes, dataStarts, tensorInfoEnds, finalHeader, metadata, allTensors);
+            return new GgufModel(shardPaths, mmfs, accessors, basePtrs, fileSizes, dataStarts, tensorInfoEnds, finalHeader, metadata, allTensors);
         }
         catch
         {
@@ -132,6 +135,15 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
     {
         ResolveTensorRange(tensor, out byte* basePtr, out long absoluteOffset, out _);
         return basePtr + absoluteOffset;
+    }
+
+    /// <summary>Maps a tensor slice privately. Writes to the returned view never modify the GGUF file.</summary>
+    public GgufPrivateView MapTensorCopyOnWrite(GgufTensorInfo tensor, long offset, long length)
+    {
+        ResolveTensorRange(tensor, out _, out long absolute, out long size);
+        if (offset < 0 || length <= 0 || offset > size || length > size - offset)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        return new GgufPrivateView(_shardPaths[tensor.ShardIndex], checked(absolute + offset), length);
     }
 
     /// <summary>Absolute byte offset (from the start of the file) where shard 0's tensor-data

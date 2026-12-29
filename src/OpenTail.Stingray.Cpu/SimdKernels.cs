@@ -13058,6 +13058,15 @@ public static unsafe class SimdKernels
             RepackedGemmPath2.TryMatMulBatched(output, packed, input, batchSize, rows, cols))
             return true;
 
+        return TryMatMulBatchedQ4Kx8Q8KS(output, packed, input, batchSize, rows, cols);
+    }
+
+    /// <summary>Repacked Q4_K multiplication using the Q8_KS activation quantization of the row-major path.</summary>
+    public static bool TryMatMulBatchedQ4Kx8Q8KS(float* output, byte* packed, float* input,
+        int batchSize, int rows, int cols)
+    {
+        if (!CanRepackQ4Kx8(rows, cols) || batchSize < 1) return false;
+
         const int MaxChunk = 512;
         if (batchSize > MaxChunk)
         {
@@ -13065,7 +13074,7 @@ public static unsafe class SimdKernels
             for (int start = 0; start < batchSize; start += MaxChunk)
             {
                 int n = Math.Min(MaxChunk, batchSize - start);
-                ok &= TryMatMulBatchedQ4Kx8(output + (long)start * rows, packed,
+                ok &= TryMatMulBatchedQ4Kx8Q8KS(output + (long)start * rows, packed,
                                             input + (long)start * cols, n, rows, cols);
             }
             return ok;
