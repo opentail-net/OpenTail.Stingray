@@ -1,0 +1,114 @@
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Engine;
+using OpenTail.Stingray.Vulkan;
+using OpenTail.Stingray.Engine.Verification;
+
+namespace OpenTail.Stingray.Tests.Vulkan;
+
+public sealed class Qwen4VulkanProjectionTests
+{
+    [Fact]
+    public unsafe void FloatProjectionMatchesCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int cols = 256, rows = 16;
+        float[] weights = new float[cols * rows], input = new float[cols], result = new float[rows];
+        for (int i = 0; i < weights.Length; i++) weights[i] = (i % 19 - 9) * 0.01f;
+        for (int i = 0; i < cols; i++) input[i] = (i % 13 - 6) * 0.1f;
+        fixed (float* ptr = weights)
+        {
+            var info = new GgufTensorInfo("output.weight", 2, [cols, rows], DType.Float32, 0);
+            using var projection = new Qwen4VulkanProjection(gpu, new Qwen4ExpTensorRef(info.Name, info, (byte*)ptr));
+            projection.Project(input, result);
+        }
+        for (int r = 0; r < rows; r++)
+        {
+            float expected = 0;
+            for (int c = 0; c < cols; c++) expected += weights[r * cols + c] * input[c];
+            Assert.InRange(Math.Abs(result[r] - expected), 0, 0.0001f);
+        }
+    }
+
+    [Fact]
+    public unsafe void CheckpointOutputMatchesCpuWithinQuantizationTolerance()
+    {
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        var info = model.FindTensor("output.weight")!.Value;
+        int cols = (int)info.Dimensions[0], rows = (int)info.Dimensions[1];
+        float[] input = new float[cols], expected = new float[rows], actual = new float[rows];
+        for (int i = 0; i < cols; i++) input[i] = (i % 23 - 11) * 0.03f;
+        byte* ptr = model.GetTensorDataPtr(info);
+        fixed (float* x = input, y = expected)
+            Qwen4ExpForwardPass.MatVecLlamaNumerics(y, ptr, x, rows, cols, info.DType);
+        using var projection = new Qwen4VulkanProjection(gpu, new Qwen4ExpTensorRef(info.Name, info, ptr));
+        projection.Project(input, actual);
+        double error = 0, norm = 0;
+        for (int i = 0; i < rows; i++)
+        {
+            Assert.True(float.IsFinite(actual[i]));
+            error += Math.Pow(actual[i] - expected[i], 2);
+            norm += Math.Pow(expected[i], 2);
+        }
+        double relative = Math.Sqrt(error / norm);
+        Console.WriteLine($"Qwen4 output {info.DType}, relative RMS error {relative:F5}");
+        Assert.InRange(relative, 0, 0.03);
+    }
+
+    [Fact]
+    public unsafe void CheckpointRoutedExpertMatchesCpu()
+    {
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var layer = Qwen4ExpTensorSet.Load(model, hp, layers).Layers[0];
+        bool separate = layer.FfnGateExps is not null && layer.FfnUpExps is not null;
+        var gateW = (separate ? layer.FfnGateExps : layer.FfnGateUpExps)!.Value;
+        var upW = (separate ? layer.FfnUpExps : layer.FfnGateUpExps)!.Value;
+        var downW = layer.FfnDownExps!.Value;
+        Assert.SkipUnless(Qwen4VulkanExperts.Supports(gateW.DType) && Qwen4VulkanExperts.Supports(upW.DType)
+            && Qwen4VulkanExperts.Supports(downW.DType), "Unsupported checkpoint expert dtype.");
+        int embed = hp.EmbedDim, inter = (int)gateW.Info.Dimensions[1] / (separate ? 1 : 2);
+        float[] input = new float[embed], gate = new float[inter], up = new float[inter], expected = new float[embed];
+        float[] actual = new float[embed], g = new float[inter], u = new float[inter], d = new float[embed];
+        for (int i = 0; i < embed; i++) input[i] = (i % 17 - 8) * 0.02f;
+        static void Project(Qwen4ExpTensorRef w, int offset, float[] x, float[] y)
+        {
+            long stride = DTypeInfo.ByteSize(w.Info.Dimensions[0], w.DType);
+            fixed (float* px = x, py = y)
+                Qwen4ExpForwardPass.MatVecLlamaNumerics(py, w.DataPtr + offset * stride, px, y.Length, x.Length, w.DType);
+        }
+        Project(gateW, 0, input, gate);
+        Project(upW, separate ? 0 : inter, input, up);
+        for (int i = 0; i < inter; i++) gate[i] = gate[i] / (1 + MathF.Exp(-gate[i])) * up[i];
+        Project(downW, 0, gate, expected);
+        using var experts = new Qwen4VulkanExperts(gpu, 1);
+        experts.Run(layer, input, actual, [0], [1], inter, separate, g, u, d);
+        double error = 0, norm = 0;
+        for (int i = 0; i < embed; i++)
+        {
+            Assert.True(float.IsFinite(actual[i]));
+            error += Math.Pow(actual[i] - expected[i], 2);
+            norm += Math.Pow(expected[i], 2);
+        }
+        double relative = Math.Sqrt(error / norm);
+        Console.WriteLine($"Qwen4 expert {gateW.DType}/{downW.DType}, relative RMS error {relative:F5}");
+        Assert.InRange(relative, 0, 0.05);
+        Array.Clear(actual);
+        experts.Run(layer, input, actual, [0], [1], inter, separate, g, u, d);
+    }
+}

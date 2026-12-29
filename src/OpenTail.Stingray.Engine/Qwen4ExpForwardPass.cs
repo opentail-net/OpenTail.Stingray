@@ -1537,6 +1537,17 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             DumpInts(Path.Combine(_dumpDir!, $"ffn_moe_topk_{il}.bin"), topIdx);
         }
 
+        if (_vulkanExperts is { } gpu && !ExpertF32Experiment
+            && Qwen4VulkanExperts.Supports(downExps.DType)
+            && Qwen4VulkanExperts.Supports((hasSeparate ? layer.FfnGateExps : layer.FfnGateUpExps)!.Value.DType)
+            && (!hasSeparate || Qwen4VulkanExperts.Supports(layer.FfnUpExps!.Value.DType)))
+        {
+            gpu.Run(layer, input, output, topIdx, topW, interDim, hasSeparate,
+                _moeGateScratch.AsSpan(0, interDim), _moeUpScratch.AsSpan(0, interDim), _moeDownScratch.AsSpan(0, _embedDim));
+            Prof.Add(Prof.Experts, ref rt);
+            return;
+        }
+
         if (MoeGrouped && !ExpertF32Experiment && !Q4KQ8K)
         {
             RoutedExpertsGrouped(layer, input, output, topIdx, topW, interDim, hasSeparate, downExps);
@@ -1675,9 +1686,16 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         }
     }
 
+    private Qwen4VulkanProjection? _vulkanProjection;
+    private Qwen4VulkanExperts? _vulkanExperts;
+    internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
+
+    internal void AttachVulkanProjection(Qwen4VulkanProjection projection) => _vulkanProjection = projection;
+
     private void ComputeLogits(ReadOnlySpan<float> input, Span<float> logits)
     {
-        MatVec(_tensors.Output, input, logits);
+        if (_vulkanProjection is { } projection) projection.Project(input, logits);
+        else MatVec(_tensors.Output, input, logits);
     }
 
     private static void MatVec(Qwen4ExpTensorRef tensor, ReadOnlySpan<float> inVec, Span<float> outVec)

@@ -36,6 +36,27 @@ internal static class Qwen4ExpArchitecture
             tensors = owner.Apply(tensors, reduced is "gdn" or "all", reduced is "output" or "all");
         }
         var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
+        bool gpuOutput = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_OUTPUT") == "1";
+        bool gpuExperts = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERTS") == "1";
+        if (gpuOutput || gpuExperts)
+        {
+            var gpu = ctx.VulkanBackend ?? new OpenTail.Stingray.Vulkan.VulkanBackend();
+            if (ctx.VulkanBackend is null) ctx.TrackDisposable(gpu);
+            if (gpuOutput)
+            {
+                var projection = new Qwen4VulkanProjection(gpu, tensors.Output);
+                ctx.TrackDisposable(projection);
+                pass.AttachVulkanProjection(projection);
+            }
+            if (gpuExperts)
+            {
+                int capacity = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_CACHE"), out int n)
+                    ? Math.Clamp(n, 1, 1024) : 128;
+                var experts = new Qwen4VulkanExperts(gpu, capacity);
+                ctx.TrackDisposable(experts);
+                pass.AttachVulkanExperts(experts);
+            }
+        }
         ctx.TrackDisposable(pass);
         AttachInFileMtpHead(pass, model, hp, tensors);
         return pass;
