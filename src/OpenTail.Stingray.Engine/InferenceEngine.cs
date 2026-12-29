@@ -582,6 +582,19 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     /// this one; the same picture has the same tokens, so a further question about it does not read it again. Returns the logits of the last
     /// token; <paramref name="endPos"/> is the next position.
     /// </summary>
+    private IEnumerable<IReadOnlyList<int>> EncodeCopyDocuments(IReadOnlyList<string> documents)
+    {
+        int remaining = 131072;
+        foreach (string document in documents)
+        {
+            if (remaining == 0) yield break;
+            int count = Math.Min(document.Length, remaining);
+            if (count == 0) continue;
+            remaining -= count;
+            yield return _tokenizer.Encode(document[..count]);
+        }
+    }
+
     private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused, bool reuse = true, bool recordMtp = false)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
@@ -1694,7 +1707,11 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                             foreach (var picture in pictures)
                                 Array.Fill(mtpTokens, _imgPlaceholderId, picture.Start, picture.Picture.Count);
                         mtpDec.Initialize(mtpTokens.Length, logits);
-                        if (!mediaMtp && MtpDecoder.CopyDraftsByDefault(_fwd)) mtpDec.EnableCopyDrafts(mtpTokens);
+                        if (!mediaMtp && MtpDecoder.CopyDraftsByDefault(_fwd))
+                        {
+                            var docs = sp.CopyDraftDocuments is null ? null : EncodeCopyDocuments(sp.CopyDraftDocuments);
+                            mtpDec.EnableCopyDrafts(mtpTokens, docs);
+                        }
 
                         // Issue #33: populate the MTP KV cache for the prompt so the
                         // first decode-step MTP attention sees the full prompt context.

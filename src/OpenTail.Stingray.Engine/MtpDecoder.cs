@@ -113,6 +113,7 @@ public sealed class MtpDecoder
     // head's draft, so a step can verify up to MaxBatchVerifyTokens tokens. Only used when the copied text starts with the
     // head's own draft (or, once the probe has switched the head off, on the match alone).
     private PromptLookupDraft? _copy;
+    private DocumentLookupDraft? _documentCopy;
     private int _copyLength = CopyLengthStart;   // copied tokens tried per step: grows when all are accepted, shrinks when few are
     private int _copyRuns;                       // steps in a row whose copied tokens were all accepted at CopyLengthUsual
     private const int CopyLengthStart = 3, CopyLengthMin = 2, CopyLengthUsual = 6, CopyNgramMin = 4, CopyNgramMax = 8;
@@ -128,12 +129,21 @@ public sealed class MtpDecoder
     /// adds the tokens it emits; a token fed by the caller between two <see cref="Decode"/> calls needs <see cref="NoteToken"/>.
     /// Output is unchanged: the verifier still decides every token.
     /// </summary>
-    public void EnableCopyDrafts(IReadOnlyList<int> context)
+    public void EnableCopyDrafts(IReadOnlyList<int> context, IEnumerable<IReadOnlyList<int>>? documents = null)
     {
         _copy = new PromptLookupDraft(CopyNgramMax, CopyNgramMin);
         _copy.Reset(context);
+        _documentCopy = documents is null ? null : new DocumentLookupDraft(documents, CopyNgramMin, CopyNgramMax);
         _copyLength = CopyLengthStart;
         _copyRuns = 0;
+    }
+
+    private int[] ProposeCopy(int limit)
+    {
+        if (_copy is null) return [];
+        int[] local = _copy.Propose(limit);
+        int[] document = _documentCopy?.Propose(_copy.History, limit) ?? [];
+        return document.Length > local.Length ? document : local;
     }
 
     /// <summary>Whether copy drafting is on for this pass: qwen4exp, unless <c>STINGRAY_Q4E_MTP_COPY=0</c>.</summary>
@@ -604,7 +614,7 @@ public sealed class MtpDecoder
 
             // What followed the last tokens the previous time they occurred (empty without a match of CopyNgramMin or more).
             int[] copied = _copy is not null && maxBlock > CopyLengthMin
-                ? _copy.Propose(Math.Min(_copyLength + (headOff ? 0 : 1), maxBlock - 1)) : [];
+                ? ProposeCopy(Math.Min(_copyLength + (headOff ? 0 : 1), maxBlock - 1)) : [];
             if (headOff)
             {
                 if (copied.Length < CopyLengthMin)
@@ -675,7 +685,7 @@ public sealed class MtpDecoder
         bool headOff = _specCommitted && !_specOn;
         NoteToken(current);
         int[] copied = _copy is not null && maxBlock > CopyLengthMin
-            ? _copy.Propose(Math.Min(_copyLength + (headOff ? 0 : 1), maxBlock - 1)) : [];
+            ? ProposeCopy(Math.Min(_copyLength + (headOff ? 0 : 1), maxBlock - 1)) : [];
         if (headOff && copied.Length < CopyLengthMin) copied = [];
         if (_chainHidden.Length != _savedHidden.Length) _chainHidden = new float[_savedHidden.Length];
         _shared = DraftBlock(current, P, headOff ? 1 : 2, headOff, copied, sp.Temperature > 0f ? sp : null, rng, argmaxAllowed: true, _chainHidden);

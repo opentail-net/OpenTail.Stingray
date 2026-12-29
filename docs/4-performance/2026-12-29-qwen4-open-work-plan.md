@@ -92,6 +92,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
 - [ ] **N2** Longer copy drafts from text outside the conversation, such as the documents of a collection. Untested idea. Source: [handover](2026-12-19-qwen4-speed-handover.md).
+  2026-12-29: opt-in request-local collection document lookup implemented with bounded indexing and normal verification. Three lookup tests passed; live acceptance and speed remain unmeasured.
 - [ ] **N3** Music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and spreadsheet documents with page citations. Ideas only. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
 
 ## Not doing (carried from P2)

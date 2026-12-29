@@ -46,6 +46,23 @@ public sealed class CollectionChatTests : IDisposable
     }
 
     [Fact]
+    public async Task CopyDrafts_IncludeOnlyRetrievedDocuments_WhenOptedIn()
+    {
+        var engine = new FakeInferenceEngine("m");
+        var client = CreateServer(engine, new CollectionEndpointTests.FakeCollectionEncoders());
+        await Ingest(client, "lib", ("cats.md", CatsDoc));
+        var response = await client.PostAsJsonAsync("/v1/chat/completions", new
+        {
+            model = "m",
+            messages = new[] { new { role = "user", content = "why do cats purr?" } },
+            stingray_collection = "lib",
+            stingray_collection_copy_drafts = true,
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(CatsDoc, Assert.Single(engine.LastSamplingParams!.CopyDraftDocuments!));
+    }
+
+    [Fact]
     public async Task ChatWithoutTheField_IsUntouched()
     {
         var engine = new FakeInferenceEngine("m");

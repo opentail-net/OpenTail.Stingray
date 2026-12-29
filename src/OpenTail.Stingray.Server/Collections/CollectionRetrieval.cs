@@ -6,7 +6,7 @@ namespace OpenTail.Stingray.Server.Collections;
 public sealed record CollectionHit(string Document, int ChunkIndex, float Score, string Text);
 
 /// <summary>The answer to a query: the hits, and whether a reranker ordered them.</summary>
-public sealed record CollectionAnswer(string Collection, bool Reranked, string EmbeddingModel, IReadOnlyList<CollectionHit> Hits);
+public sealed record CollectionAnswer(string Collection, bool Reranked, string EmbeddingModel, IReadOnlyList<CollectionHit> Hits, IReadOnlyList<string>? CopyDocuments = null);
 
 /// <summary>
 /// The query that <c>POST /v1/collections/{name}/query</c> and a chat with <c>stingray_collection</c> both run: embed the
@@ -26,7 +26,7 @@ public static class CollectionRetrieval
     /// </summary>
     public static async Task<CollectionAnswer?> QueryAsync(
         CollectionStore store, ICollectionEncoders encoders, string name, string query, int topK, int topN, CancellationToken ct,
-        int lexicalPool = 0)
+        int lexicalPool = 0, bool copyDocuments = false)
     {
         CollectionFile? file = await store.ReadAsync(name, ct);
         if (file is null) return null;
@@ -64,6 +64,20 @@ public static class CollectionRetrieval
                 .Select(n => new CollectionHit(n.Chunk.Document, n.Chunk.ChunkIndex, n.Score, n.Chunk.Text))
                 .ToList();
         }
-        return new CollectionAnswer(name, reranked, identity.ModelFile, hits);
+        List<string>? documents = null;
+        if (copyDocuments)
+        {
+            var selected = hits.Select(h => h.Document).Distinct(StringComparer.Ordinal);
+            documents = [];
+            int remaining = 131072;
+            foreach (var chunk in selected.SelectMany(doc => file.Chunks.Where(c => c.Document == doc).OrderBy(c => c.ChunkIndex)))
+            {
+                if (remaining == 0) break;
+                string text = chunk.Text[..Math.Min(chunk.Text.Length, remaining)];
+                if (text.Length > 0) documents.Add(text);
+                remaining -= text.Length;
+            }
+        }
+        return new CollectionAnswer(name, reranked, identity.ModelFile, hits, documents);
     }
 }

@@ -728,6 +728,9 @@ public sealed record SamplingParams
     /// </summary>
     public IReadOnlyList<int>? PreviousTokens { get; init; }
 
+    /// <summary>Optional request-local documents used only to propose verified copy drafts.</summary>
+    public IReadOnlyList<string>? CopyDraftDocuments { get; init; }
+
     /// <summary>
     /// Optional grammar/FSM constraint applied during decoding (issue #374). The engine advances it
     /// with every emitted token and, while it reports <see cref="ITokenConstraint.IsConstraining"/>,

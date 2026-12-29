@@ -16,6 +16,7 @@ public sealed record CollectionSourceResponse(string Collection, string Document
 public static class CollectionChat
 {
     internal const string SourcesItemKey = "stingray.collection_sources";
+    internal const string CopyDocumentsItemKey = "stingray.collection_copy_documents";
 
     /// <summary>
     /// Retrieves the excerpts for the last user message and returns the request with them inserted. Returns null after writing
@@ -54,13 +55,14 @@ public static class CollectionChat
             }
             CollectionAnswer? answer = await CollectionRetrieval.QueryAsync(
                 store, encoders, name, query, CollectionEndpoints.DefaultTopK, topN, ctx.RequestAborted,
-                CollectionEndpoints.DefaultLexicalPool);
+                CollectionEndpoints.DefaultLexicalPool, req.StingrayCollectionCopyDrafts == true);
             if (answer is null)
             {
                 await WriteErrorAsync(ctx, 404, CollectionEndpoints.NotFound, $"There is no collection named '{name}'.");
                 return null;
             }
 
+            if (answer.CopyDocuments is { Count: > 0 } documents) ctx.Items[CopyDocumentsItemKey] = documents;
             ctx.Items[SourcesItemKey] = answer.Hits
                 .Select(h => new CollectionSourceResponse(answer.Collection, h.Document, h.ChunkIndex, h.Score))
                 .ToArray();

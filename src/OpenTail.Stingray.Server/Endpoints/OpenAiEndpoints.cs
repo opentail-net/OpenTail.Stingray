@@ -322,6 +322,10 @@ public static class OpenAiEndpoints
             seed:        req.Seed,
             keepAnswerRoom: chatTemplate.ThinkingLeavesAnswerRoom);
 
+        if (ctx.Items.TryGetValue(CollectionChat.CopyDocumentsItemKey, out var copyDocs)
+            && copyDocs is IReadOnlyList<string> documents)
+            sp = sp with { CopyDraftDocuments = documents };
+
         // Tool-active agentic turn: add the model family's tool-boundary stop (Gemma 4:
         // <|tool_response>) so generation halts the instant the tool calls finish rather than
         // running on into a hallucinated trailing turn. Additive — keeps the EOG set (issue #304).
@@ -1381,7 +1385,8 @@ public sealed record ChatCompletionRequest(
     [property: JsonPropertyName("stingray_tools")] string[]? StingrayTools = null,
     // The collection the answer is drawn from (features plan 5.3), and how many chunks go into the prompt (default 5).
     [property: JsonPropertyName("stingray_collection")] string? StingrayCollection = null,
-    [property: JsonPropertyName("stingray_collection_top_n")] int? StingrayCollectionTopN = null);
+    [property: JsonPropertyName("stingray_collection_top_n")] int? StingrayCollectionTopN = null,
+    [property: JsonPropertyName("stingray_collection_copy_drafts")] bool? StingrayCollectionCopyDrafts = null);
 
 public sealed record StreamOptions([property: JsonPropertyName("include_usage")] bool? IncludeUsage = null);
 

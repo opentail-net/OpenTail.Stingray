@@ -178,3 +178,7 @@ Set `STINGRAY_Q4E_MTP_MEDIA=1` to enable MTP for Qwen4 image and video requests.
 ### Experimental weight reduction
 
 Set `STINGRAY_Q4E_Q4_WEIGHTS` to `gdn`, `output` or `all` to create Q4_0 copies of eligible Q8_0 weights at load time. Other types remain unchanged. This uses additional memory while the original mapping remains open. The default is unchanged. Check perplexity and speed before using the experiment for deployment.
+
+### Collection copy drafts
+
+For Qwen4 MTP requests, set `stingray_collection_copy_drafts: true` alongside `stingray_collection` to propose drafts from documents selected by retrieval. The verifier still checks each token. The lookup is request-local, limited to 131,072 characters and 65,536 tokens, and never matches across chunk boundaries. This currently applies to the single-request MTP path.

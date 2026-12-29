@@ -34,6 +34,8 @@ public sealed class PromptLookupDraft : IPromptLookupDecoder
     /// <summary>Tokens observed so far (prompt + emitted).</summary>
     public int Count => _history.Count;
 
+    internal ReadOnlySpan<int> History => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_history);
+
     /// <summary>Reset the history to a new prompt (start of a generation).</summary>
     public void Reset(IReadOnlyList<int> promptTokens)
     {
