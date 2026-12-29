@@ -10,6 +10,8 @@ internal readonly record struct TurnSettings(float Threshold, int PrefixMs, int 
 
 /// <summary>Someone started talking (<paramref name="Audio"/> is null) or stopped (it holds what was said, with the lead-in). Times count from the first sample.</summary>
 internal readonly record struct TurnEvent(int AtMs, float[]? Audio);
+internal enum TurnStreamKind { Start, Audio, End }
+internal readonly record struct TurnStreamEvent(TurnStreamKind Kind, int AtMs, float[]? Audio = null);
 
 /// <summary>
 /// Cuts a live 24 kHz microphone stream into turns with a voice detector that reads 32 ms of 16 kHz sound at a time (Silero). A turn starts after
@@ -33,7 +35,7 @@ internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
     public bool Speaking { get; private set; }
 
     /// <summary>Adds sound and returns what it brought about, in order.</summary>
-    public List<TurnEvent> Push(ReadOnlySpan<float> samples)
+    public List<TurnEvent> Push(ReadOnlySpan<float> samples, Action<TurnStreamEvent>? stream = null)
     {
         var events = new List<TurnEvent>();
         _waiting.AddRange(samples);
@@ -56,14 +58,21 @@ internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
                 if (_speechFrames < FramesToStart) continue;
                 Speaking = true;
                 _silentFrames = 0;
-                events.Add(new TurnEvent(Math.Max(0, now - Ms(_kept.Count)), null));
+                if (stream is null) events.Add(new TurnEvent(Math.Max(0, now - Ms(_kept.Count)), null));
+                if (stream is not null)
+                {
+                    stream(new(TurnStreamKind.Start, Math.Max(0, now - Ms(_kept.Count))));
+                    stream(new(TurnStreamKind.Audio, now, [.. _kept]));
+                }
                 continue;
             }
+            if (stream is not null) stream(new(TurnStreamKind.Audio, now, frame.ToArray()));
             // Between the two levels nothing changes, so a voice that trails off is not cut in the middle.
             if (p >= Settings.Threshold) _silentFrames = 0;
             else if (p < Settings.Threshold - 0.15f || _silentFrames > 0) _silentFrames++;
             if (Ms(_silentFrames * (long)Frame) < Settings.SilenceMs && Ms(_kept.Count) < LongestTurnMs) continue;
-            events.Add(new TurnEvent(now, [.. _kept]));
+            if (stream is null) events.Add(new TurnEvent(now, [.. _kept]));
+            stream?.Invoke(new(TurnStreamKind.End, now));
             Speaking = false;
             _speechFrames = 0;
             _kept.Clear();
@@ -78,6 +87,17 @@ internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
         _kept.Clear();
         Speaking = false;
         _speechFrames = 0;
+    }
+
+    /// <summary>Ends the current streaming turn at end-of-input, including its remaining samples.</summary>
+    public void FinishStream(Action<TurnStreamEvent> stream)
+    {
+        if (Speaking)
+        {
+            if (_waiting.Count > 0) stream(new(TurnStreamKind.Audio, Ms(_judged), [.. _waiting]));
+            stream(new(TurnStreamKind.End, Ms(_judged + _waiting.Count)));
+        }
+        Clear();
     }
 
     private static int Ms(long samples) => (int)(samples * 1000 / Rate);

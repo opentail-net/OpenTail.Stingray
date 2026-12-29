@@ -22,6 +22,7 @@ public static class OpenAiAudioEndpoints
         app.MapPost("/v1/audio/speech/stream", (Delegate)Lfm3SpeechStreamEndpoint.HandleAsync)
             .WithConcurrencyLimit().WithOperationMetrics("speech_stream", "openai.audio_speech_stream");
         RealtimeEndpoints.Map(app);
+        StreamingTranscriptionEndpoint.Map(app);
 
         // 1. Text-to-Speech (TTS) Endpoint
         app.MapPost("/v1/audio/speech", async (HttpContext ctx) =>

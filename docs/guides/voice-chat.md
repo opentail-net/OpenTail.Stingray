@@ -84,3 +84,8 @@ Your own `instructions` take the place of that: a form field on `/v1/audio/chat`
 - A turn longer than two minutes is cut there.
 - Pages from other websites are refused. Programs are not checked: like the rest of the server, this has no login
   ([before you expose it](serve-an-api.md#before-you-expose-it)).
+## Streaming transcription with turn detection
+
+Connect a WebSocket to `/v1/audio/transcriptions/stream`. Send binary messages containing whole little-endian signed 16-bit mono PCM samples at 24 kHz, up to 65,536 bytes per message. The server uses the installed Silero detector and the same preferred transcription model as voice chat. A missing detector returns HTTP 503.
+
+The server sends JSON messages with a `type` field. `speech.started` and `speech.stopped` identify the turn and its audio time. `transcription.delta` contains a text segment and timestamps, and `transcription.completed` contains the combined text. Segment timing and latency depend on the recognizer. Parakeet uses two-second windows and Whisper uses thirty-second windows. Send the text message `finish` to flush the current turn and receive `session.finished` before closing. Errors are reported as `transcription.error` or `session.error`.
