@@ -1909,6 +1909,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _gdnConv1dDecodePipeline;
     private ComputePipeline? _gdnL2NormPerHeadPipeline;
     private ComputePipeline? _gdnTileHeadsPipeline;
+    private ComputePipeline? _qwen4GdnPreparePipeline;
     private ComputePipeline? _qwen4MoeRoutePipeline;
     private ComputePipeline? _qwen4PleStepPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
@@ -2322,6 +2323,25 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         long total = (long)srcHeads * repeat * headDim;
         DispatchOrRecord(_gdnTileHeadsPipeline, [GetBuffer(src), GetBuffer(dst)],
             (uint)((total + 255) / 256), &p);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Qwen4GdnPrepareParams { public uint groups; public uint heads; public uint kernel; public uint tokens; public float eps; }
+
+    /// <summary>Prepares normalized and tiled Qwen4 GDN inputs on the device.</summary>
+    public unsafe void Qwen4GdnPrepare(Tensor raw, Tensor history, Tensor weights, Tensor q, Tensor k, Tensor v,
+        int groups, int heads, int kernel, int tokens, float eps)
+    {
+        if (groups < 1 || heads < 1 || heads % groups != 0 || kernel < 1 || tokens < 1)
+            throw new ArgumentException("Invalid Qwen4 GDN preparation shape.");
+        long channels = checked((2L * groups + heads) * 128), size = checked((long)tokens * heads * 128);
+        if (raw.ElementCount < channels * tokens || history.ElementCount < channels * (kernel - 1)
+            || weights.ElementCount < channels * kernel || q.ElementCount < size || k.ElementCount < size || v.ElementCount < size)
+            throw new ArgumentException("Qwen4 GDN preparation buffer size mismatch.");
+        _qwen4GdnPreparePipeline ??= new ComputePipeline(this, Shaders.Qwen4GdnPrepare, 6, pushConstantSize: sizeof(Qwen4GdnPrepareParams));
+        var p = new Qwen4GdnPrepareParams { groups = (uint)groups, heads = (uint)heads, kernel = (uint)kernel, tokens = (uint)tokens, eps = eps };
+        DispatchOrRecord(_qwen4GdnPreparePipeline, [GetBuffer(raw), GetBuffer(history), GetBuffer(weights), GetBuffer(q), GetBuffer(k), GetBuffer(v)],
+            checked((uint)(tokens * heads)), &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -5941,6 +5961,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _gdnConv1dDecodePipeline?.Dispose();
         _gdnL2NormPerHeadPipeline?.Dispose();
         _gdnTileHeadsPipeline?.Dispose();
+        _qwen4GdnPreparePipeline?.Dispose();
         _qwen4MoeRoutePipeline?.Dispose();
         _qwen4PleStepPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();

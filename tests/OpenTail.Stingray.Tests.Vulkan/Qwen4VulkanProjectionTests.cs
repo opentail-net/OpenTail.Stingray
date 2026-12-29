@@ -616,4 +616,46 @@ public sealed class Qwen4VulkanProjectionTests
             Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
         Assert.True(gdn.ScanCalls > 0 && qsa.Calls > 0 && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
     }
+
+    [Fact]
+    public void GdnPreparationAndScanMatchesCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var scan = new Qwen4VulkanGdn(gpu);
+        const int groups = 2, heads = 4, dim = 128, kernel = 4, tokens = 5;
+        const int channels = (2 * groups + heads) * dim, width = heads * dim, kd = groups * dim;
+        var random = new Random(53);
+        float[] Data(int n, float scale) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale).ToArray();
+        var raw = Data(tokens * channels, 0.5f); var history = Data((kernel - 1) * channels, 0.1f);
+        var conv = Data(kernel * channels, 0.5f); var alpha = Data(tokens * heads, 1); var beta = Data(tokens * heads, 1);
+        var a = Enumerable.Repeat(-1f, heads).ToArray(); var dt = new float[heads]; var norm = Enumerable.Repeat(1f, dim).ToArray();
+        var z = Data(tokens * width, 1); var state = Data(width * dim, 0.01f); var expectedState = (float[])state.Clone();
+        var expectedHist = (float[])history.Clone(); var expected = new float[tokens * width]; var actual = new float[tokens * width];
+        var post = new float[channels]; var q = new float[width]; var k = new float[width];
+        for (int t = 0; t < tokens; t++)
+        {
+            OpenTail.Stingray.Cpu.GdnKernels.CausalDepthwiseConv1dDecode(raw.AsSpan(t * channels, channels), expectedHist, conv, post, channels, kernel);
+            for (int i = 0; i < channels; i++) post[i] = post[i] / (1 + MathF.Exp(-post[i]));
+            for (int g = 0; g < groups; g++)
+            {
+                var qh = post.AsSpan(g * dim, dim); var kh = post.AsSpan(kd + g * dim, dim);
+                float qs = 0, ks = 0;
+                for (int d = 0; d < dim; d++) { qs += qh[d] * qh[d]; ks += kh[d] * kh[d]; }
+                for (int d = 0; d < dim; d++) { qh[d] /= MathF.Sqrt(qs + 1e-6f); kh[d] /= MathF.Sqrt(ks + 1e-6f); }
+            }
+            OpenTail.Stingray.Cpu.GdnKernels.TileHeads(post.AsSpan(0, kd), q, groups, heads / groups, dim);
+            OpenTail.Stingray.Cpu.GdnKernels.TileHeads(post.AsSpan(kd, kd), k, groups, heads / groups, dim);
+            OpenTail.Stingray.Cpu.GdnKernels.GdnRecurrenceDecode(q, k, post.AsSpan(2 * kd, width),
+                alpha.AsSpan(t * heads, heads), beta.AsSpan(t * heads, heads), a, dt, norm, z.AsSpan(t * width, width),
+                expectedState, expected.AsSpan(t * width, width), heads, dim, 1e-6f, useSigmoidGate: true);
+        }
+        Assert.True(scan.TryPrepareScan(raw, history, conv, alpha, beta, a, dt, norm, z, state, actual,
+            tokens, groups, heads, dim, kernel, 1e-6f));
+        for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00001f);
+        for (int i = 0; i < state.Length; i++) Assert.InRange(Math.Abs(state[i] - expectedState[i]), 0, 0.00001f);
+        Assert.Equal(expectedHist, history);
+    }
 }

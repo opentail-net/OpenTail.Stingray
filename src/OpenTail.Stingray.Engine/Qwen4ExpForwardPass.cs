@@ -746,6 +746,26 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 Console.Error.WriteLine($"[q4e-dbg] linear_attn_qkv_mixed-0 sum={_qkvRawAccum[0]:F6}");
         }
 
+        // The Vulkan path keeps convolution, normalization, tiling and recurrence on the device.
+        if (_vulkanGdn is { } gpu && layer.SsmConv1d != null && !_dumpActive && !_q4eDebug
+            && !SsmOutF32Experiment && layer.SsmOut != null && _ssmDState == 128)
+        {
+            if (!zDone && layer.AttnGate is { } gate) Proj(gate, input, z);
+            Span<float> alphaGpu = stackalloc float[_ssmDtRank];
+            Span<float> betaGpu = stackalloc float[_ssmDtRank];
+            alphaGpu.Clear(); betaGpu.Clear();
+            if (layer.SsmAlpha is { } ag) Proj(ag, input, alphaGpu);
+            if (layer.SsmBeta is { } bg) Proj(bg, input, betaGpu);
+            Span<float> resultGpu = stackalloc float[valDim];
+            if (gpu.TryPrepareScan(qkv, _seq.GdnConvState[layerIdx], GetTransposedConvWeight(layer, qkvDim),
+                alphaGpu, betaGpu, AsFloatSpan(layer.SsmA), AsFloatSpan(layer.SsmDt), AsFloatSpan(layer.SsmNorm),
+                z, _seq.GdnState[layerIdx], resultGpu, 1, _ssmNGroup, _ssmDtRank, _ssmDState, _ssmDConv, _eps))
+            {
+                ProjOut(layer.SsmOut.Value, resultGpu, output);
+                return;
+            }
+        }
+
         // Conv1D over QKV channels
         var convState = _seq.GdnConvState[layerIdx];
         Span<float> qkvPostConv = stackalloc float[qkvDim];
@@ -2049,6 +2069,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         var convState = _seq.GdnConvState[layerIdx];
         bool hasConv = layer.SsmConv1d != null;
         ReadOnlySpan<float> wConvT = hasConv ? GetTransposedConvWeight(layer, qkvDim) : default;
+        if (segment.Cap is null && hasConv && _vulkanGdn is { } gpu
+            && gpu.TryPrepareScan(qkvAll.AsSpan(qkv0, n * qkvDim), convState, wConvT,
+                alphaAll.AsSpan(row0 * hv, n * hv), betaAll.AsSpan(row0 * hv, n * hv),
+                AsFloatSpan(layer.SsmA), AsFloatSpan(layer.SsmDt), AsFloatSpan(layer.SsmNorm),
+                zAll.AsSpan(row0 * valDim, n * valDim), _seq.GdnState[layerIdx],
+                outAll.AsSpan(row0 * valDim, n * valDim), n, _ssmNGroup, hv, _ssmDState, _ssmDConv, _eps))
+            return;
         int repeat = _ssmDtRank / Math.Max(1, _ssmNGroup);
         long gt = Prof.Now();
 

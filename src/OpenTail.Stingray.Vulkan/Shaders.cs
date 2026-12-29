@@ -16298,4 +16298,48 @@ internal static class Shaders
             }
         }
         """;
+
+    /// <summary>Qwen4 GDN causal convolution, SiLU, Q/K normalization and head tiling.</summary>
+    internal const string Qwen4GdnPrepare = """
+        #version 450
+        layout(local_size_x = 128) in;
+        layout(binding = 0) readonly buffer Raw { float raw[]; };
+        layout(binding = 1) readonly buffer History { float hist[]; };
+        layout(binding = 2) readonly buffer Weights { float w[]; };
+        layout(binding = 3) writeonly buffer Q { float q[]; };
+        layout(binding = 4) writeonly buffer K { float k[]; };
+        layout(binding = 5) writeonly buffer V { float v[]; };
+        layout(push_constant) uniform Params { uint groups; uint heads; uint kernel; uint tokens; float eps; };
+        shared float qs[128];
+        shared float ks[128];
+        float conv(int t, uint c, uint channels) {
+            int retained = int(kernel) - 1;
+            float x = raw[uint(t)*channels+c] * w[uint(retained)*channels+c];
+            for (int tap = 0; tap < retained; tap++) {
+                int at = t + tap - retained;
+                float a = at < 0 ? hist[uint(retained+at)*channels+c] : raw[uint(at)*channels+c];
+                x += a * w[uint(tap)*channels+c];
+            }
+            return x / (1.0 + exp(-x));
+        }
+        void main() {
+            uint th = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+            uint t = th / heads, h = th % heads;
+            if (t >= tokens) return;
+            uint channels = (2u*groups+heads)*128u;
+            uint group = h % groups;
+            float qv = conv(int(t), group*128u+lane, channels);
+            float kv = conv(int(t), (groups+group)*128u+lane, channels);
+            float vv = conv(int(t), (2u*groups+h)*128u+lane, channels);
+            qs[lane] = qv*qv; ks[lane] = kv*kv; barrier();
+            for (uint step = 64u; step > 0u; step >>= 1u) {
+                if (lane < step) { qs[lane] += qs[lane+step]; ks[lane] += ks[lane+step]; }
+                barrier();
+            }
+            uint outidx = (t*heads+h)*128u+lane;
+            q[outidx] = qv * inversesqrt(qs[0]+eps);
+            k[outidx] = kv * inversesqrt(ks[0]+eps);
+            v[outidx] = vv;
+        }
+        """;
 }

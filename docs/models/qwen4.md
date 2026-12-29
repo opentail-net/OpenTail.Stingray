@@ -201,7 +201,7 @@ Set `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL=1` to offload eligible routed experts wi
 
 The mixer opt-in also offloads eligible GDN input projections during layer-major prefill. A 20-token iGPU checkpoint comparison gave logit cosine 0.983141 and the same top token. Attention and output prefill projections remain on CPU because an exploratory combined run fell below 0.98. This path can change logits; speed and broader quality remain unverified.
 
-The experimental `STINGRAY_Q4E_VULKAN_GDN=1` runs the sigmoid-gated GDN recurrence on Vulkan for decode and prefill. The host retains sequence state and performs convolution, Q/K normalization and head tiling. Speculative captures use the CPU recurrence. Each scan currently uploads and downloads state, so this path is a correctness baseline and may be slow.
+The experimental `STINGRAY_Q4E_VULKAN_GDN=1` runs the sigmoid-gated GDN recurrence on Vulkan for decode and prefill. The device also performs causal convolution, SiLU, Q/K normalization and head tiling for eligible layers. The host retains sequence state and convolution history. Speculative captures use the CPU recurrence. Each scan currently uploads and downloads state, so this path is a correctness baseline and may be slow.
 
 The experimental `STINGRAY_Q4E_VULKAN_QSA=1` runs attention over the selected keys on Vulkan. The host still builds the indexer selection, packs grouped-query K/V and applies the attention gate. The temporary expanded K/V is bounded; larger requests fall back to CPU attention. These opt-ins can change logits and need broader quality and performance validation.
 
@@ -211,4 +211,4 @@ The experimental `STINGRAY_Q4E_VULKAN_PLE=1` offloads eligible PLE key/value pro
 
 The experimental `STINGRAY_Q4E_VULKAN_ROUTER=1` offloads eligible router projections, softmax and stable top-k selection. Expert grouping and result combination remain on the host. Synthetic tests cover ties and normalized weights. The checkpoint smoke test matched sampled top tokens, with logit cosine 0.9845 at prefill and 0.9690–0.9789 over three decode steps.
 
-Set `STINGRAY_Q4E_VULKAN=1` to enable all experimental Qwen4 Vulkan paths together. The combined path remains experimental. On an eight-token iGPU smoke test, prefill cosine was 0.9955, and two decode steps scored 0.9827 and 0.9863. One decode step selected a different top token. Host-side state, selection and data transfers remain, so this is not yet a fully device-resident backend.
+Set `STINGRAY_Q4E_VULKAN=1` to enable all experimental Qwen4 Vulkan paths together. The combined path remains experimental. On an eight-token iGPU smoke test, prefill cosine was 0.9950, and two decode steps scored 0.9852 and 0.9826. One decode step selected a different top token. Host-side state, selection and data transfers remain, so this is not yet a fully device-resident backend.
