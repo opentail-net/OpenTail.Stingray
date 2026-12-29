@@ -68,7 +68,8 @@ internal static class Qwen4ExpArchitecture
             }
             if (gpuHc)
             {
-                var hc = new Qwen4VulkanHc(gpu);
+                var hc = new Qwen4VulkanHc(gpu, roundQ8Activations:
+                    Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_HC_ROUND") == "1");
                 ctx.TrackDisposable(hc);
                 pass.AttachVulkanHc(hc);
             }

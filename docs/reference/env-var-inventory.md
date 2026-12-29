@@ -248,6 +248,7 @@ dynamically composed names.
 | `STINGRAY_VIDEO_VAE` | stable | Optional separate LTX-Video VAE checkpoint. |
 | `STINGRAY_Q4E_SAFETENSORS` | experimental | Set to 1 to enable the Qwen4 SafeTensors CPU text loader. |
 | `STINGRAY_Q4E_VULKAN_HC` | experimental | Set to 1 to run Qwen4 hyper-connection residual injection on Vulkan. |
+| `STINGRAY_Q4E_VULKAN_HC_ROUND` | experimental | Set to 1 to round Qwen4 Vulkan HC projection activations to Q8_0 as in the CPU path. Requires Vulkan HC. |
 | `STINGRAY_Q4E_VULKAN_GDN` | experimental | Set to 1 to run Qwen4 GDN recurrence scans on Vulkan. |
 | `STINGRAY_Q4E_VULKAN_GDN_CACHE` | experimental | Set to 1 to cache Qwen4 GDN recurrent state on Vulkan. |
 | `STINGRAY_Q4E_VULKAN` | experimental | Enable all experimental Qwen4 Vulkan paths. |

@@ -1,19 +1,49 @@
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Vulkan;
 
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Vulkan hyper-connection residual operations for Qwen4.</summary>
-internal sealed class Qwen4VulkanHc(VulkanBackend gpu) : IDisposable
+internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activations = false) : IDisposable
 {
     private Tensor? _res, _block, _inject, _transformX, _transformW, _transformOut;
     private readonly Qwen4VulkanMixers _projections = new(gpu, 512L * 1024 * 1024);
     private float[] _xn = [], _lo = [], _activated = [], _gates = [];
     private float[] _batchInput = [], _batchMixed = [], _batchInject = [];
+    private float[] _roundedInput = [];
+    private byte[] _quantizedInput = [];
     internal int MixCalls { get; private set; }
     private readonly Lock _gate = new();
     private bool _disposed;
     internal int CombineCalls { get; private set; }
+
+    // CPU Q8_0 matvecs quantize each activation row before the dot product. Preserve that
+    // rounding when requested while leaving the original values available for HC collapse.
+    private ReadOnlySpan<float> ProjectionInput(ReadOnlySpan<float> input, int cols, int tokens)
+    {
+        if (!roundQ8Activations) return input;
+        if (cols % 32 != 0) throw new ArgumentException("Q8_0 activation width must be divisible by 32.");
+        int count = checked(cols * tokens), stride = SimdKernels.Q8_0ScratchBytes(cols);
+        if (_roundedInput.Length < count) _roundedInput = new float[count];
+        if (_quantizedInput.Length < checked(stride * tokens)) _quantizedInput = new byte[stride * tokens];
+        fixed (float* src = input, dst = _roundedInput)
+        fixed (byte* scratch = _quantizedInput)
+        {
+            for (int t = 0; t < tokens; t++)
+            {
+                byte* row = scratch + t * stride;
+                SimdKernels.QuantizeRowToQ8_0(src + t * cols, cols, row);
+                for (int b = 0; b < cols / 32; b++)
+                {
+                    float scale = *(float*)(row + b * 36);
+                    sbyte* values = (sbyte*)(row + b * 36 + 4);
+                    for (int i = 0; i < 32; i++) dst[t * cols + b * 32 + i] = scale * values[i];
+                }
+            }
+        }
+        return _roundedInput.AsSpan(0, count);
+    }
 
     private Tensor Ensure(ref Tensor? tensor, int n)
     {
@@ -53,10 +83,11 @@ internal sealed class Qwen4VulkanHc(VulkanBackend gpu) : IDisposable
             if (_xn.Length < full) { _xn = new float[full]; _gates = new float[full]; }
             if (_lo.Length < rank) { _lo = new float[rank]; _activated = new float[rank]; }
             Transform(residual[..full], norm[..full], _xn.AsSpan(0, full), width, hc, 0, eps);
-            if (!_projections.TryProject(down, _xn.AsSpan(0, full), _lo.AsSpan(0, rank))) return false;
-            if (injectWeight is { } w && !_projections.TryProject(w, _xn.AsSpan(0, full), inject[..hc])) return false;
+            var projectedInput = ProjectionInput(_xn.AsSpan(0, full), full, 1);
+            if (!_projections.TryProject(down, projectedInput, _lo.AsSpan(0, rank))) return false;
+            if (injectWeight is { } w && !_projections.TryProject(w, projectedInput, inject[..hc])) return false;
             Transform(_lo.AsSpan(0, rank), ReadOnlySpan<float>.Empty, _activated.AsSpan(0, rank), rank, hc, 1, eps);
-            if (!_projections.TryProject(up, _activated.AsSpan(0, rank), _gates.AsSpan(0, full))) return false;
+            if (!_projections.TryProject(up, ProjectionInput(_activated.AsSpan(0, rank), rank, 1), _gates.AsSpan(0, full))) return false;
             Transform(_xn.AsSpan(0, full), _gates.AsSpan(0, full), mixed[..width], width, hc, 2, eps);
             MixCalls++;
             return true;
@@ -89,6 +120,11 @@ internal sealed class Qwen4VulkanHc(VulkanBackend gpu) : IDisposable
             Grow(ref _batchInject, checked(capacity * hc));
             bool Project(Qwen4ExpTensorRef w, float[] input, float[] output, int count, int cols, int rows)
             {
+                if (roundQ8Activations)
+                {
+                    ProjectionInput(input.AsSpan(0, count * cols), cols, count);
+                    input = _roundedInput;
+                }
                 if (_projections.TryProjectBatch(w, input, output, count, cols, rows)) return true;
                 for (int t = 0; t < count; t++)
                     if (!_projections.TryProject(w, input.AsSpan(t * cols, cols), output.AsSpan(t * rows, rows))) return false;

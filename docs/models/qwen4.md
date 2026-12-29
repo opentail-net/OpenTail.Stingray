@@ -219,6 +219,8 @@ The experimental `STINGRAY_Q4E_VULKAN_QSA=1` runs attention over the selected ke
 
 The experimental `STINGRAY_Q4E_VULKAN_HC=1` offloads Q8 hyper-connection normalization, down/up/injection projections, gating, stream collapse and residual injection. Prefill uses 16-token tiles where the weight shapes permit it. Intermediate results still pass through host memory. Unsupported weight types retain the CPU path. The checkpoint smoke test matched the sampled top tokens with logit cosine 0.9852 at prefill and 0.9778–0.9850 over three decode steps. Broader quality and speed validation remain open.
 
+Set `STINGRAY_Q4E_VULKAN_HC_ROUND=1` to round HC projection activations to Q8_0 as on CPU. On the iGPU this matched CPU greedy tokens for all eight steps on three prompts, including a JSON prompt that diverged without rounding. Broader quality and performance checks remain open.
+
 The experimental `STINGRAY_Q4E_VULKAN_PLE=1` offloads eligible PLE key/value projections and the gated dilated convolution and residual update. The host still gathers n-gram rows and maintains sequence history. Prefill applies PLE gates and causal convolution in tiles of up to 16 tokens. Rollback captures use the per-token path. The checkpoint smoke test matched sampled top tokens, with logit cosine 0.9881 at prefill and 0.9543–0.9832 over three decode steps. State and projection transfers remain unoptimized.
 
 The experimental `STINGRAY_Q4E_VULKAN_ROUTER=1` offloads eligible router projections, softmax and stable top-k selection. Expert grouping and result combination remain on the host. Synthetic tests cover ties and normalized weights. The checkpoint smoke test matched sampled top tokens, with logit cosine 0.9845 at prefill and 0.9690–0.9789 over three decode steps.

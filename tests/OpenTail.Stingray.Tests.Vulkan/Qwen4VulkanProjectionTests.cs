@@ -821,7 +821,8 @@ public sealed class Qwen4VulkanProjectionTests
         using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
         using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
         using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
-        using var hc = new Qwen4VulkanHc(gpu);
+        using var hc = new Qwen4VulkanHc(gpu, roundQ8Activations:
+            Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_HC_ROUND") == "1");
         using var ple = new Qwen4VulkanPle(gpu);
         using var router = new Qwen4VulkanRouter(gpu);
         var tokenizer = GgufTokenizer.FromGgufModel(model);
@@ -891,7 +892,8 @@ public sealed class Qwen4VulkanProjectionTests
         using var ple = new Qwen4VulkanPle(gpu);
         using var router = new Qwen4VulkanRouter(gpu);
         int cpuTop = Array.IndexOf(reference, reference.Max());
-        foreach (string mode in new[] { "all", "output-only", "no-attention", "no-moe", "no-hc-ple", "no-hc", "no-ple" })
+        using var roundedHc = new Qwen4VulkanHc(gpu, roundQ8Activations: true);
+        foreach (string mode in new[] { "all", "rounded-hc", "output-only", "no-attention", "no-moe", "no-hc-ple", "no-hc", "no-ple" })
         {
             using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
             hybrid.AttachVulkanProjection(output);
@@ -905,7 +907,7 @@ public sealed class Qwen4VulkanProjectionTests
                     hybrid.AttachVulkanRouter(router);
                 }
                 if (mode != "no-attention") { hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); }
-                if (mode != "no-hc-ple" && mode != "no-hc") hybrid.AttachVulkanHc(hc);
+                if (mode != "no-hc-ple" && mode != "no-hc") hybrid.AttachVulkanHc(mode == "rounded-hc" ? roundedHc : hc);
                 if (mode != "no-hc-ple" && mode != "no-ple") hybrid.AttachVulkanPle(ple);
             }
             float[] actual = hybrid.Prefill(tokens).ToArray();
