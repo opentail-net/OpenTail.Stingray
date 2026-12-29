@@ -161,3 +161,19 @@ llama.cpp took 31.5% less time for this short workload. This single launch per s
 limited coverage. Use `run-gdn-comparison.py --speculative` to repeat it. Eligible speculative
 requests currently run individually in Stingray, so this result does not measure shared GDN/MoE
 verification. That remains the main opportunity for concurrent greedy generation.
+
+---
+
+## Appended 2026-12-29 (from 2026-12-19-qwen4-speed-handover.md)
+
+> from: What is left, with the gain I would expect
+
+3. [x] **Compact attention for long context** (on by default since 2026-12-22, levers plan C2). One run at 33k: prompt 43.5 -> 49.6,
+   decode 8.2 -> 8.5 tok/s; perplexity at 8k +0.09%. Needs two or three more long texts before it can be the default.
+4. [x] (Done by 2026-12-25 but for A3, which has little left to save: see P2.) **Prompt reading, small pieces** (P2 D1 to D4, A2, A3): router, shared expert, HC mix, PLE, a small-batch Q4_K tile. The gap
+   to llama.cpp at 620 tokens is about 10 to 13%, and these together are most of it.
+
+> from: What is left, with the gain I would expect
+
+7. [x] **Plain decode**: experts and HC mix are about 5 ms per token above the memory floor together, so 5% at most. **At the floor since 2026-12-25:** 80.2 ms a token
+   against about 80 (P2 E1, E3); with drafts 12.7 to 14.4 tokens a second (P2 B2b).

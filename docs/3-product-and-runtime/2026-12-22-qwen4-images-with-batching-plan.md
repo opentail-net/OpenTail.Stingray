@@ -1,6 +1,6 @@
 # Qwen4: pictures together with batching and saved document caches
 
-> Finished steps moved to [../done/2026-12-22-qwen4-images-with-batching-plan-completed-items-2026-12.md](../done/2026-12-22-qwen4-images-with-batching-plan-completed-items-2026-12.md) on 2026-12-29. This file keeps the open work.
+> Open items moved to [the open work plan](../4-performance/2026-12-29-qwen4-open-work-plan.md) on 2026-12-29. Closed items are in [the done file](../done/2026-12-22-qwen4-images-with-batching-plan-completed-items-2026-12.md). This file keeps the history and evidence.
 
 Goal: `STINGRAY_MMPROJ` works with `STINGRAY_MAX_BATCH` above 1, so one server can read pictures, reuse saved document caches and
 answer several requests. Until now the loader refuses the pair (`InferenceEngineLoader.cs`).
@@ -27,8 +27,6 @@ answer several requests. Until now the loader refuses the pair (`InferenceEngine
 ## Steps
 
 State 2026-12-29: every step is built and tested, and steps 1 to 8 are in the done file. Step 7 ran on the real model on 2026-12-22 (the same words in all seven cases). Step 7b is open.
-
-- [ ] 7b. Not checked: text speed against the build before this change; a picture after a document cache loaded from disk.
 
 ## Not in this plan
 

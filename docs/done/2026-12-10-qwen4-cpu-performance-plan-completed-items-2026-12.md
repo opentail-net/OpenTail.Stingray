@@ -281,3 +281,22 @@ Finished items moved word for word out of [../4-performance/2026-12-10-qwen4-cpu
 
 - [x] GDN mixer and routed MoE decode: profile the parts (projection matvecs against the recurrence and scalar
   loops) before changing anything.
+
+---
+
+## Appended 2026-12-29 (from 2026-12-10-qwen4-cpu-performance-plan.md)
+
+> from: Items
+
+  - [x] Owner decision made into a setting (rule 2026-12-10): `STINGRAY_Q4E_Q4K_Q8K=1` gives Q4_K matvecs with
+    ggml's Q8_K activation (`Q4KQ8KKernels`, an instruction-for-instruction port of ggml_vec_dot_q4_K_q8_K).
+    Speed shows no difference from the default Q8_KS (decode 8.0-8.1 against 8.2), so the default stays Q8_KS.
+    So the routed experts are not limited by the per-32 float FMAs, and the cause of their ~29 ms is still open.
+
+> from: Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
+
+- [x] Images: Qwen4 is multimodal (Qwen/Qwen4-35B-A3B is tagged image-text-to-text). Projector downloaded:
+  `C:\_models\qwen4-bartowski\mmproj-Qwen4-35B-A3B-f16.gguf` (bartowski/Qwen4-35B-A3B-GGUF at beca70cf, 899 MB,
+  `qwen3vl_merger`). Server with `STINGRAY_MMPROJ`, synthetic 320x224 image (red square left, blue right):
+  "The red square is on the left and the blue square is on the right." (llama-server: "The square on the left is red,
+  and the one on the right is blue."); a description prompt gives text identical to llama-server's.

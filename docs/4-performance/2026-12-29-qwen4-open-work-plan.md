@@ -1,0 +1,104 @@
+# Qwen4 open work (plan, 2026-12-29)
+
+One list of everything still open for Qwen4-35B-A3B (`qwen4exp`): CPU speed, accuracy, images, voice, and the speed lessons for other Qwen-family models. It replaces the open items of the six plans below. Each item names its source, so the detail and the evidence stay where they were.
+
+- Closed items: the `docs/done/` files listed under "Source map".
+- Open items as they stood today, verbatim: [the history file](2026-12-29-qwen4-open-work-plan-history.md).
+- Model card: [models/qwen4.md](../models/qwen4.md). Status matrix: [STATUS.md](../STATUS.md).
+
+Numbers are from the source named in each item. The machine drifts about 10% over a day, so re-measure both sides interleaved before you use a figure as a baseline.
+
+## Owner decisions
+
+- [ ] **D1 Repacked Q4_K (A5).** Approved to build on 2026-12-11 ("do that"), default off. Open: a second copy of the routed gate tensors (about a third of the 21 GB file), or a copy-on-write repack (no net growth, but the repacked pages become private memory the OS cannot drop). The owner discarded copy-based expert residency on 2026-11-09 for duplicate memory, so the choice is the owner's before A5 starts. A default change needs prompt speed better in interleaved A/B, perplexity within 0.01 of the Q8KS default, and the owner's agreement. Sources: [P2 A5](2026-12-11-qwen4-remaining-levers-plan.md), [handover item 5](2026-12-19-qwen4-speed-handover.md).
+- [ ] **D2 Smaller quantization of the GDN and output weights.** The bit-identical decode levers are used up (P2 E1, closed 2026-12-25). GDN is Q8_0, about 1 GB per token; the output matrix is Q8_0, 0.5 GB. A smaller type trades accuracy for speed, so it needs a perplexity check and the owner's call. Sources: [handover ideas](2026-12-19-qwen4-speed-handover.md), [P1 decode](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **D3 CPU prefill in float (`STINGRAY_CPU_PREFILL_FLOAT=1`).** Built, off by default. It changes numbers. P2 D3 records 66.8 to 68.4 tok/s at 1,309 tokens in float, perplexity 4.8447 against 4.8621 (level), and calls the gain small. The default is the owner's decision. Source: [P2 D3](2026-12-11-qwen4-remaining-levers-plan.md).
+- [ ] **D4 Part 4 go-ahead (shared block for parallel requests).** Needs the Part 3 result first, and the owner's go-ahead. It is a new batched pass for the family, not a small change. Source: [lessons Part 4](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+- [ ] **D5 Part 1 (hard disks only).** The disk test is done: about 1.7x on the reads on a hard disk; dropped for SSDs. Decide whether hard-disk machines are worth the work. Source: [lessons order table](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+- [ ] **D6 Pinning the mapped expert pages (`VirtualLock`).** Related to Part 1, untested. Needs the owner's go-ahead. Source: [lessons Part 1](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+- [ ] **D7 Fresh comparison with llama.cpp.** The one Qwen4 item left in the [current work](../00-current-work.md) that waits for the owner. It includes the llama-server run at 33k and the 3-round Q8_K retest (S7), to be run on a quiet machine. Sources: [P2 H](2026-12-11-qwen4-remaining-levers-plan.md), [current work](../00-current-work.md).
+- [ ] **D8 Which Phonon build the owner heard.** On 2026-12-29 the owner liked Phonon ("100% awesome") but did not say whether it was the streaming build. Needed before V4 can close. Source: [Phonon plan](../3-product-and-runtime/2026-12-28-phonon-streaming-plan.md).
+
+## Speed (CPU)
+
+- [ ] **S1 Prefill gap to llama.cpp.** 620 tokens 52.4 to 53.3 tok/s against llama.cpp's 59.45 (P2 H, 2026-12-11). 788 tokens 55.8 to 57.2 (P2, 2026-12-25; llama.cpp not run). P1 lists the next steps: an 8-token Q4_K kernel (`DotQ4K_Q8KS_8In`, check its bit-identity test first; P2 does not record it as tried), and tiling the token loop inside row blocks for the routed experts. Q6_K experts were tried in a bench with no clear gain, so the code stays (P2 A). P1 gives no done line for this item; set one before working it. Source: [P1 prefill](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **S2 Routed experts in prompt reading.** 5.0 ms per prompt token at 1,309 tokens after P2 A (2026-12-25); 6.4 and 5.7 at 788 and 3,696 tokens. llama.cpp is about 3.7 ms per token at 512 tokens (unrepacked test). Done when, per P2 A: below 5 ms per prompt token at 620 tokens, or A1 to A5 all measured and recorded. Not met yet: A3 is not tried (S3) and A5 is parked (D1). The Q4_K expert kernel lead from P1 (1.4x llama.cpp unrepacked) sits here too. Source: [P2 A](2026-12-11-qwen4-remaining-levers-plan.md), [P1 experts](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **S3 A3: bit-identical small-batch tile.** Two weight rows times 4 tokens per pass (`DotQ4K_Q8KS_2Row` exists for one token, `_4In` for one row). Each output must equal `DotQ4K_Q8KS` for its row and token. Keep only if A1's bench and an interleaved 620-token A/B both improve. Low priority since 2026-12-25: the four-input Q4_K product was rewritten on 2026-12-22 (31 to 42 GMAC/s on one core), and the rounded inputs are shared by all experts now. Not tried. Source: [P2 A](2026-12-11-qwen4-remaining-levers-plan.md).
+- [ ] **S4 Decode (the owner's "the one thing that really matters", 2026-12-11).** At the memory floor since 2026-12-25 (P2 E1, closed): reading the 3.1 GB a token needs takes about 80 ms. Plain decode is about 9.9 tok/s against llama.cpp's 10.8 (P2 E3 and H, tg128). With drafts, 12.7 to 14.4 tok/s (P2 B2b; Auto on since 2026-12-19). What is left is D2, or more tokens per pass. Source: [P1 decode](2026-12-10-qwen4-cpu-performance-plan.md), [P2 E1](2026-12-11-qwen4-remaining-levers-plan.md).
+- [ ] **S5 Perplexity of the Q4_K Q8_K setting.** `STINGRAY_Q4E_Q4K_Q8K=1` is off by default and gave no speed difference (decode 8.0 to 8.1 against 8.2). Its perplexity on the fixed model (after b81ce026) is not measured. Source: [P1 decode](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **S6 Decode at 33k.** 8.0 tok/s against llama.cpp's 9.0 (P2 H, 2026-12-11), just outside P2 C's "within 10%" line. Compact attention (C2) has been on by default since 2026-12-22 (one run 8.2 to 8.5). Prompt reading at 33k is already ahead of llama-server (45.0 against 38.9, the same day; P1), so that part is closed. Source: [P1 long context](2026-12-10-qwen4-cpu-performance-plan.md), [P2 C](2026-12-11-qwen4-remaining-levers-plan.md).
+- [ ] **S7 Fresh llama-server run at 33k, and the 3-round Q8_K retest.** Stopped when the owner needed the PC; rerun on a quiet machine. Part of D7. Source: [P2 H](2026-12-11-qwen4-remaining-levers-plan.md).
+
+## Correctness and accounting
+
+- [ ] **C1 Image token count in `usage.prompt_tokens`.** It counts an image as one token: 48 against llama.cpp's 117, which counts its 70 image tokens. Accounting only. Source: [P1 coverage](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **C2 Reasoning text drift.** Sometimes differs from llama-server's after the first sentence (numeric drift; same prompt token counts). The tool calls agree. Source: [P1 tool use](2026-12-10-qwen4-cpu-performance-plan.md).
+- [ ] **C3 Responses API tools, live check.** Tested against a fake engine only; the live check is pending (STATUS, Qwen4 row). Source: [STATUS](../STATUS.md).
+
+## Speed lessons for other Qwen-family models
+
+Status: Part 3 investigation started 2026-12-28; its results are recorded in the lessons plan through 2026-12-29. Each part ends with keep or drop.
+
+**Part 1: hard disks only (decide D5 first)**
+
+- [ ] **L1.2** If the test passes: one helper that takes the gate, up and down blocks of the chosen experts, called right after routing. Start with `MoeFfn` and `MoeFfnBatched`; active only when the experts were not prefaulted.
+- [ ] **L1.3** Measure with the 2026-11-09 protocol: incompressible ballast, about 8 GB free, Qwen3-Coder-30B-A3B, alternating old and new, three each, equal text hashes. Record GiB read as well as speed.
+- [ ] **L1.4** Keep if decode or prompt reading under pressure is at least 10% faster and the no-pressure runs are not slower. Then add the other readers.
+- [ ] **L1.5** Record the lowest free RAM. If speed is a near tie and less memory is needed, report it to the owner before dropping it (owner, 2026-12-22).
+
+**Part 2: per-layer embedding tables (Gemma)**
+
+- [ ] **L2.1** Choose a Gemma checkpoint that really has `per_layer_token_embd` (check with `list-tensors`; none is confirmed on this machine) and note the table's size.
+- [ ] **L2.2** Time row reads for a prompt of new tokens, cold and then warm. Stop if the difference is under 2% of prompt time.
+- [ ] **L2.3** Otherwise request all rows of a prompt chunk together, or prefault the table if it is small. Take the simpler one that works.
+
+**Part 3: cheaper small batches (2 to 24 tokens), Qwen3.6 family**
+
+- [ ] **L3.1** Time a check of 2, 4 and 8 tokens against one plain step, with a stage split. For scale, Qwen4 takes about 136 to 142 ms for 2 tokens and 196 ms for 4.
+- [ ] **L3.2** For the largest stage, compare `MatMulBatched` with `MultiTokenMatVec` on real weights in `kernel-bench-cs`. Check the outputs are equal first; if they differ, it becomes an owner decision with a perplexity check.
+- [ ] **L3.3** Keep only if three alternating pairs of real decoding are faster.
+
+**Part 4: shared block for parallel requests (gated on D4 and Part 3)**
+
+- [ ] **L4.1** Owner go-ahead (D4).
+- [ ] **L4.2** Write its own plan first: state per sequence, rollback copies, memory accounting, and a row for each case Qwen4 excludes from drafting (`PrepareDrafts`).
+- [ ] **L4.3** Move `StepTogether` in `ContinuousBatchingEngine` behind an interface, since today it is tied to the Qwen4 pass. Sampled drafting then comes with `MtpDecoder`.
+- [ ] **L4.4** Check tokens and logits are bit-identical to each request alone, with unequal lengths and rejected drafts (as `Qwen4ExpSharedBlockTests`), then a timed comparison with two requests.
+
+Source for all of Part 1 to 4: [lessons plan](2026-12-22-qwen4-lessons-for-other-models-plan.md).
+
+## Images with batching
+
+- [ ] **I1 Step 7b.** Text speed against the build before the batching change, and a picture after a document cache loaded from disk. Source: [images plan](../3-product-and-runtime/2026-12-22-qwen4-images-with-batching-plan.md).
+
+## Voice (Qwen4 with a voice)
+
+- [ ] **V1 Shorter first piece, by ear.** Built 2026-12-22, not listened to: the first piece, and only that one, may end at a comma, semicolon or colon once it has five words. Browser run with SmolLM2 1.7B: first sound 3.9 s after a question with a long first sentence (5.8 s before) and 3.2 s with a short one (3.4 s before). With Qwen4 this is open. Source: [voice plan, section 1](../3-product-and-runtime/2026-12-22-qwen4-voice-plan.md).
+- [ ] **V2 Stable speaker between sentences, by ear.** Scored 2026-12-23 with CAM++ speaker vectors: Piper 0.90 and Kokoro 0.89 (the two offered here) pass; Chatterbox 0.85, MeloTTS 0.83 and Orpheus 0.81 are steady too; Bark 0.53, QwenTTS 0.53 and OmniVoice 0.50 are not, when no speaker is given. Not yet judged by ear. Source: [voice plan, section 3](../3-product-and-runtime/2026-12-22-qwen4-voice-plan.md).
+- [ ] **V3 Five-question conversation, by ear (voice 5.5).** Measured 2026-12-22 over `/v1/realtime`, two runs: first sound 3.7 to 5.8 s after each question once warm (9.6 s on first use); 3.3 s of gaps in 408 s of speech. Not listened to. Done when it holds a five-turn conversation by ear. Source: [voice plan, section 5](../3-product-and-runtime/2026-12-22-qwen4-voice-plan.md).
+- [ ] **V4 Phonon speaks while the sentence is still being made.** Streaming is built per the Phonon plan. The owner's ear check of that build is pending (D8). The Phonon plan keeps its own open items (0, 5, 6, 7: the five-question check, gaps while Qwen4 writes, five turns with talk-over, and the guide and status). Source: [Phonon plan](../3-product-and-runtime/2026-12-28-phonon-streaming-plan.md).
+
+## Not scheduled
+
+- [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
+- [ ] **N2** Longer copy drafts from text outside the conversation, such as the documents of a collection. Untested idea. Source: [handover](2026-12-19-qwen4-speed-handover.md).
+- [ ] **N3** Music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and spreadsheet documents with page citations. Ideas only. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
+
+## Not doing (carried from P2)
+
+- Vulkan on the iGPU: it shares RAM with the CPU on this machine (CLAUDE.md rule 13).
+- OpenBLAS: never (owner directive).
+- More bit-identical expert-kernel micro-tweaks beyond A3 and A4: the 2026-12-11 bench showed ggml's own loop order slower in our code (95 against 160 GMAC/s).
+
+## Source map
+
+| Plan | Open items (live) | Closed items | Evidence and history |
+|---|---|---|---|
+| [CPU performance](2026-12-10-qwen4-cpu-performance-plan.md) | S1, S2, S4, S5, S6, C1, C2 | [done](../done/2026-12-10-qwen4-cpu-performance-plan-completed-items-2026-12.md) | stays |
+| [Remaining levers](2026-12-11-qwen4-remaining-levers-plan.md) | S2, S3, S7, D1, D3, N1, N3 | [done](../done/2026-12-11-qwen4-remaining-levers-plan-completed-items-2026-12.md) | stays |
+| [Speed handover](2026-12-19-qwen4-speed-handover.md) | D1, D2, N2 | [done](../done/2026-12-19-qwen4-speed-handover-completed-items-2026-12.md) | stays |
+| [Speed lessons for other models](2026-12-22-qwen4-lessons-for-other-models-plan.md) | D4, D5, D6, L1.2 to L4.4 | [done](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md) | stays |
+| [Images with batching](../3-product-and-runtime/2026-12-22-qwen4-images-with-batching-plan.md) | I1 | [done](../done/2026-12-22-qwen4-images-with-batching-plan-completed-items-2026-12.md) | stays |
+| [Voice](../3-product-and-runtime/2026-12-22-qwen4-voice-plan.md) | V1, V2, V3 | [done](../done/2026-12-22-qwen4-voice-plan-completed-items-2026-12.md) | stays |
+
+Open items from the six plans are in [the history file](2026-12-29-qwen4-open-work-plan-history.md), verbatim, so nothing is lost.

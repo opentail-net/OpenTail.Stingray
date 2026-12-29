@@ -1,6 +1,6 @@
 # Using the Qwen4 speed lessons on other models (plan, 2026-12-22)
 
-> Finished items moved to [../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
+> Open items moved to [the open work plan](2026-12-29-qwen4-open-work-plan.md) on 2026-12-29. Closed items are in [the done file](../done/2026-12-22-qwen4-lessons-for-other-models-plan-completed-items-2026-12.md). This file keeps the history and evidence.
 
 Status: **Part 3 investigation started on 2026-12-28**, after Dmitri asked
 which Qwen4 optimizations could speed up other Qwen checkpoints. Each part
@@ -45,38 +45,16 @@ a run (2026-11-09).
 drive was already at its limit, asking earlier cannot help. The Qwen4 rows were 88 bytes each, scattered, so waiting dominated; an
 expert is a contiguous block of hundreds of kilobytes. The 20x figure must not be carried over.
 
-- [ ] 1.2 If it passes: one helper that takes the layer's gate, up and down blocks for the chosen experts, called right after routing.
-  Start with `MoeFfn` and `MoeFfnBatched`. Only active when the experts were not prefaulted, so models that fit pay nothing.
-- [ ] 1.3 Measure with the protocol of the 2026-11-09 plan: incompressible ballast, about 8 GB free, Qwen3-Coder-30B-A3B, alternating old
-  and new, three each, equal text hashes. Record GiB read as well as speed.
-- [ ] 1.4 Keep if decode or prompt reading under pressure is at least 10% faster and the no-pressure runs are not slower. Then add the
-  other readers listed above.
-- [ ] 1.5 Memory: record the lowest free RAM. If speed is a near tie but less memory is needed for the same speed, report it to the
-  owner before dropping it (owner, 2026-12-22).
-
-Related and also untested: pinning the mapped expert pages (`VirtualLock`). It needs the owner's go-ahead.
-
 ## 2. Per-layer embedding tables (Gemma)
 
 What the code does today: `BuildPerLayerProjectionsBatched` (`ForwardPass.Helpers.cs`) reads one contiguous row per token.
 `PrefaultWeights` does not list the table, so on the CPU path a token not seen before can wait on the disk.
-
-- [ ] 2.1 Choose a Gemma checkpoint that really has `per_layer_token_embd` (check with `list-tensors`; none has been confirmed on this
-  machine) and note the table's size.
-- [ ] 2.2 Time row reads for a prompt of new tokens, cold and then warm. Stop if the difference is under 2% of prompt time.
-- [ ] 2.3 Otherwise request all rows of a prompt chunk together, or prefault the table if it is small. Take the simpler one that works.
 
 ## 3. Cheaper small batches
 
 What the code does today: `HybridGdnForwardPass` already batches prompt reading (`BatchedProjection`: packed GEMM from 64 tokens,
 `MatMulBatched` below) and shares `MoeBatchedExperts` with `ForwardPass`. So reading weights once per batch is **not** missing there. Only
 Qwen4 calls `MultiTokenMatVec`. The open question is the cost of 2 to 24 tokens, which is what checking drafts needs.
-
-- [ ] 3.1 On a Qwen3.6 model with a draft head, time a check of 2, 4 and 8 tokens against one plain step, with a stage split. For scale, Qwen4
-  takes about 136 to 142 ms for 2 tokens and 196 ms for 4.
-- [ ] 3.2 For the largest stage, compare `MatMulBatched` with `MultiTokenMatVec` on real weights in `kernel-bench-cs`. The two may use
-  different arithmetic, so check that the outputs are equal first. If they differ, it becomes an owner decision with a perplexity check.
-- [ ] 3.3 Keep only if three alternating pairs of real decoding are faster.
 
 ### Qwen3.5 results, 2026-12-28
 
@@ -164,7 +142,6 @@ generated tokens, had warmed median decode times of 2181.04/2139.02,
 managed allocation fell from about 47.3 MB to 33.9 MB, but the time results
 were mixed and allocation is not peak resident memory. The scope was removed
 because a repeatable speed gain was not established.
-
 
 Using the Qwen3.5-4B Q4_K_M GGUF, compare the existing draft-verification
 matrix kernels, the prompt-prefill route and the Qwen4 blocked kernel.
@@ -327,14 +304,6 @@ engine. The CPU `ForwardPass` is, but its `PrefillPackedMulti` refuses MoE model
 (`ForwardPass`, `CudaForwardPass`, `Qwen4ExpBatchedForwardPass`) only Qwen4 drafts.
 
 On Qwen4 the shared block took about 21% less time for two short requests (13.06 to 10.35 s).
-
-- [ ] 4.1 Owner go-ahead, given the result of part 3. This is a new batched pass for the family, not a small change.
-- [ ] 4.2 Write its own plan first: state per sequence, rollback copies, memory accounting, and a row for each case Qwen4 excludes from
-  drafting (`PrepareDrafts`).
-- [ ] 4.3 Move `StepTogether` in `ContinuousBatchingEngine` behind an interface, since today it is tied to the Qwen4 pass. Sampled
-  drafting then comes with `MtpDecoder`.
-- [ ] 4.4 Check: tokens and logits bit-identical to each request alone, with unequal lengths and rejected drafts (as
-  `Qwen4ExpSharedBlockTests`), then a timed comparison with two requests.
 
 ## Method to carry over
 

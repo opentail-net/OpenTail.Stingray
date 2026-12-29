@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B CPU performance plan (2026-12-10)
 
-> Finished items moved to [../done/2026-12-10-qwen4-cpu-performance-plan-completed-items-2026-12.md](../done/2026-12-10-qwen4-cpu-performance-plan-completed-items-2026-12.md) on 2026-12-22, and the superseded and done items below it on 2026-12-29. This file keeps the open work.
+> Open items moved to [the open work plan](2026-12-29-qwen4-open-work-plan.md) on 2026-12-29. Closed items are in [the done file](../done/2026-12-10-qwen4-cpu-performance-plan-completed-items-2026-12.md). This file keeps the history and evidence.
 
 Goal: Qwen4-35B-A3B (`qwen4exp`, Q4_K_M) on CPU at or past llama.cpp speed, without changing its output.
 Owner direction (2026-12-10): performance is the next hill; run the tests in chunks. Qwen 3.8 Flash Next is on the far backlog.
@@ -61,21 +61,6 @@ ahead of llama.cpp are withdrawn.
 
 ## Items
 
-- [ ] Prefill, remaining gap to llama.cpp (59.7 tok/s at -t 12). Prefill-only profile on bartowski (58.5 ms/token):
-  routed MoE 21.3, GDN mixer 14.6, HC mix 11.8, QSA 7.0, shared 2.2. Next: 8-token Q4_K kernel
-  (`DotQ4K_Q8KS_8In`, check its bit-identity test first), Q6_K experts (bartowski has some) in MultiTokenMatVec,
-  and tiling the token loop inside row blocks for the routed experts.
-  Status 2026-12-29: still open. Latest figures: 620 tokens 52.4 to 53.3 tok/s against llama.cpp's 59.45 (P2 H, 2026-12-11); 788 tokens 55.8 to 57.2 (P2, 2026-12-25; llama.cpp not run). P2 A and D cover the small pieces. The Q6_K product was tried in a bench with no clear gain (P2 A). The 8-token Q4_K kernel is not recorded in P2.
-- [ ] Decode, remaining gap (llama.cpp 10.4 tok/s at -t 12). Decode-heavy profile (39-token prompt, 200 generated,
-  about 105 ms per token): routed experts 29.5 (about 1 G Q4_K weights per token, compute-bound in the Q4_K x Q8KS
-  dot: 8 float FMAs per 256-value block against ggml's one), GDN 31 (about 1 GB of Q8_0 per token, near
-  bandwidth), HC mix 17.5, logits 10.7, QSA 10, shared 4.
-  Status 2026-12-29: see the decode item in the section-by-section list below.
-  - [x] Owner decision made into a setting (rule 2026-12-10): `STINGRAY_Q4E_Q4K_Q8K=1` gives Q4_K matvecs with
-    ggml's Q8_K activation (`Q4KQ8KKernels`, an instruction-for-instruction port of ggml_vec_dot_q4_K_q8_K).
-    Speed shows no difference from the default Q8_KS (decode 8.0-8.1 against 8.2), so the default stays Q8_KS.
-    So the routed experts are not limited by the per-32 float FMAs, and the cause of their ~29 ms is still open.
-    - [ ] Its perplexity on the fixed model (after b81ce026) is not measured yet.
 - Finding (2026-12-10, not a task): prefill kernels are compute-bound. `tools/kernel-bench-cs mt-matvec` at 12 threads, in G multiply-adds per
   second: Q8_0 at 128 tokens 151-195; Q4_K x Q8KS at 128 tokens 79-105, and only 56 at 4 tokens (the routed-expert
   case: about 4 tokens per expert per chunk); Q4_K x Q8_K at 4 tokens 69, at 128 tokens 102-130. llama.cpp uses
@@ -118,34 +103,13 @@ llama.cpp's real Q4_K is somewhat faster than shown. ms per prompt token at 512 
   Tests: Qwen4Exp* + MultiTokenMatVec + Q4KQ8K 202 total, 0 failed, 6 skipped; GDN kernel tests 41, 0 failed.
 - Result: 620-token prompt 44.4-44.8 tok/s (from 41.9-42.4), 141-token 36.5 (from 35.4); text md5 unchanged.
   Profile (ms per token): experts 8.4, mixer projections 5.0, mixer core 3.9, HC 3.3, shared 1.0, PLE 0.6.
-- [ ] Next leads: Q4_K expert kernel (1.4x llama.cpp unrepacked; gates are a third of expert work), HC (3.3 vs
-  ~2), the remaining expert skew cost, decode.
-  Status 2026-12-29: HC is closed (P2 D3, 2026-12-25: no bit-identical lever left). Decode is at the memory floor (P2 E1, 2026-12-25). The expert skew cost: P2 A (2026-12-25) says what was left outside the kernels is gone. Still open here: the Q4_K expert kernel, which P2 A3 (not tried, low priority) and A5 (parked by the owner) cover.
   - HC prefill split (temporary timers, 80 mixes, ms per token): down+inject matmul 1.19 (llama.cpp 0.86), up 0.95
     (0.93), gated collapse 0.43, grouped norm 0.25. Tried, no gain, reverted: splitting small matrices into twice as
     many token groups (down unchanged at 733-769 ms).
-- [ ] **Decode (owner, 2026-12-11: "the one thing that really matters").** Start here next time. 9.5-9.9 tok/s at
-  15ab41e7 (39-token prompt, 200 generated, -t 12, quiet machine; text md5 301da1b5) against llama.cpp 10.4 (measured
-  earlier, slower machine state; re-measure both interleaved). Profile, ms per token: GDN mixer 29.3, routed
-  experts 24.7 (router 2.2), HC mix 12.3, logits 10.8, QSA 8.7 (proj 4.5, out 2.0, attend 1.7), shared 4.0, PLE 2.7.
-  Decode reads about 1 GB per token at about 40 GB/s; the experts (about 25 GB/s) and the HC mix are the stages
-  clearly below memory speed. GDN and logits are near it.
-  Status 2026-12-29: the memory floor was measured on 2026-12-25 (P2 E1, closed). Reading the 3.1 GB a token needs takes about 80 ms, and the timed stages take 80.2 ms. Plain decode is about 9.9 tok/s against llama.cpp's 10.8 (P2 E3 and H; tg128). The bit-identical levers are used up. What is left is drafts (P2 B2b; Auto on since 2026-12-19) or a smaller quantization of the GDN and output weights, which changes numbers. That is an owner decision; the 2026-12-19 handover lists it as untried.
 
 ## Qwen4 capability coverage (owner request 2026-12-11: "go through all the gaps")
 
 Owner asked whether Stingray covers everything Qwen4 can do; speed work paused for this.
-
-- [ ] Perf, later: the gap widens with context (prefill 0.57x llama.cpp at 8K, 0.51x at 33K; decode 0.79x, 0.69x).
-  QSA attention and the indexer are the context-dependent parts; profile at 33K before changing anything.
-  Status 2026-12-29: the profile at 33K was done on 2026-12-11 (the long-context section below). The prefill ratios above are superseded: at 33,100 tokens prompt reading went from 25.8 to 45.0 tok/s, against llama-server's 38.9 the same day. Still open: decode at 33K, 8.0 against 9.0 (P2 H, 2026-12-11), just outside P2 C's 10% line. C2 (compact attention) has been on by default since 2026-12-22.
-- [x] Images: Qwen4 is multimodal (Qwen/Qwen4-35B-A3B is tagged image-text-to-text). Projector downloaded:
-  `C:\_models\qwen4-bartowski\mmproj-Qwen4-35B-A3B-f16.gguf` (bartowski/Qwen4-35B-A3B-GGUF at beca70cf, 899 MB,
-  `qwen3vl_merger`). Server with `STINGRAY_MMPROJ`, synthetic 320x224 image (red square left, blue right):
-  "The red square is on the left and the blue square is on the right." (llama-server: "The square on the left is red,
-  and the one on the right is blue."); a description prompt gives text identical to llama-server's.
-  - [ ] `usage.prompt_tokens` counts an image as one token (48 against llama.cpp's 117, which counts its 70 image
-    tokens). Accounting only.
 
 ## Tool use against llama-server (owner request 2026-12-11: "plenty more to check, carry on")
 
@@ -164,9 +128,6 @@ Same bartowski file, temperature 0, both servers side by side; requests in the s
 | Anthropic `tool_choice` `any` / `tool` | not run | refused with 400 | forced call / named tool |
 | 6-turn coding agent loop (fix a failing test) | fixed, 36.5 s | re-prefilled every turn | fixed, 38.9 s, 2,803 prompt tokens reused |
 
-- [ ] Reasoning text sometimes differs from llama-server's after the first sentence (numeric drift, same prompt
-  token counts); the calls agree.
-
 ## Long context: the sparse-attention selection (2026-12-11, evening)
 
 Profile at 33k on the current build (`STINGRAY_Q4E_PROFILE=1`): the QSA mixer took 22 of 39 ms per prompt token,
@@ -176,5 +137,3 @@ chunk. `Qwen4ExpQsa.SelectTopKPools` was a partial selection sort: 512 passes ov
 - Result, CLI, quiet machine, md5 unchanged: 8,200-token prompt 43.6 -> 50.8 tok/s (llama-server 52.4), decode at
   8.2k 8.2 -> 8.4; 33,100-token prompt 25.8 -> 45.0 tok/s (llama-server 38.9), decode at 33k 6.3 -> 7.3 (llama
   9.0). QSA mixer at 33k 22.1 -> 7.1 ms per token.
-- [ ] Expert layers (routed MoE 6.5-7.5 ms per prompt token against llama.cpp's ~3.7): next.
-  Status 2026-12-29: 5.0 ms per prompt token at 1,309 tokens after P2 A (2026-12-25), and 6.4 and 5.7 at 788 and 3,696 tokens (P2, 2026-12-25). The test in P2 A (below 5 ms at 620 tokens, or A1 to A5 all measured) is not met: A3 is not tried and A5 is parked.
