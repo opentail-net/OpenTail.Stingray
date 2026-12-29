@@ -355,6 +355,8 @@ public sealed unsafe class Qwen4ExpTensorSet
 
     internal static Qwen4ExpTensorRef? Find(IModelTensorSource model, string name)
     {
+        if (name == "per_layer_token_embd.weight" && model is IQwen4PleTable ple)
+            return new Qwen4ExpTensorRef(name, ple.PleInfo, null);
         var info = model.FindTensor(name);
         if (!info.HasValue) return null;
         byte* ptr = model.GetTensorDataPtr(info.Value);

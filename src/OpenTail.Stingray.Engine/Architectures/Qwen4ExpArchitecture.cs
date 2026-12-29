@@ -22,7 +22,7 @@ internal static class Qwen4ExpArchitecture
     /// <summary>Loads the qwen4exp trunk, and the MTP head when the file holds one.</summary>
     private static OpenTail.Stingray.Core.IForwardPass BuildForwardPass(ArchitectureLoadContext ctx)
     {
-        var model = ctx.Probe.Gguf ?? throw new InvalidOperationException("qwen4exp needs a GGUF model.");
+        var model = ctx.Probe.TensorSource;
         int totalLayers = (int)Convert.ToInt64(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, totalLayers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, totalLayers);
@@ -58,7 +58,7 @@ internal static class Qwen4ExpArchitecture
             }
         }
         ctx.TrackDisposable(pass);
-        AttachInFileMtpHead(pass, model, hp, tensors);
+        if (ctx.Probe.Gguf is { } gguf) AttachInFileMtpHead(pass, gguf, hp, tensors);
         return pass;
     }
 

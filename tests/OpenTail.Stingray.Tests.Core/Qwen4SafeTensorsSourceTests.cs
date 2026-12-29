@@ -1,0 +1,73 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Engine;
+
+namespace OpenTail.Stingray.Tests.Core;
+
+public sealed class Qwen4SafeTensorsSourceTests
+{
+    [Fact]
+    public unsafe void MapsShardsAndReordersGdnHeads()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "stingray-q4e-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "config.json"), """
+            {"model_type":"qwen4_moe","image_token_id":99,"text_config":{
+              "num_hidden_layers":1,"num_attention_heads":2,"head_dim":2,"linear_num_key_heads":2,
+              "linear_num_value_heads":4,"linear_key_head_dim":2,"linear_value_head_dim":2,
+              "ngram_size":3,"heads_per_ngram":1,"ple_embed_dim":4,"layer_types":["linear_attention"],
+              "indexer_compress_ratio":4,"hidden_size":2,"vocab_size":10,"max_position_embeddings":32,
+              "num_key_value_heads":1,"rms_norm_eps":0.000001,"indexer_n_heads":1,"indexer_head_dim":2,
+              "indexer_budget":2,"full_attention_interval":4,"linear_conv_kernel_dim":2,"hc_count":2,
+              "hc_lowrank":2,"num_experts":2,"num_experts_per_tok":1,"moe_intermediate_size":2,
+              "shared_expert_intermediate_size":2,"rope_parameters":{"partial_rotary_factor":1,
+              "rope_theta":10000,"mrope_section":[1]},"ple_layer_ids":[1],"ple_conv_kernel_size":2,
+              "eos_token_id":9}}
+            """);
+            var tensors = new List<(string Name, string Type, int[] Shape, byte[] Data)>();
+            void Add(string name, string type, int[] shape, byte[] data) => tensors.Add((name, type, shape, data));
+            void Ints(string name, params long[] values) => Add(name, "I64", [values.Length], MemoryMarshal.AsBytes(values.AsSpan()).ToArray());
+            void Floats(string name, int[] shape, params float[] values) => Add(name, "F32", shape, MemoryMarshal.AsBytes(values.AsSpan()).ToArray());
+            const string ple = "model.language_model.layers.0.ple.ple_embedding.";
+            Ints(ple + "layer_multipliers", 1, 2, 3);
+            Ints(ple + "ngram_heads_offsets", 0, 2);
+            Ints(ple + "ngram_heads_vocab_sizes", 2, 2);
+            Floats(ple + "ngram_embedding.shard_0.weight", [2, 2], 1, 2, 3, 4);
+            Floats(ple + "ngram_embedding.shard_1.weight", [2, 2], 5, 6, 7, 8);
+            const string gdn = "model.language_model.layers.0.linear_attn.";
+            Floats(gdn + "dt_bias", [4], 10, 20, 30, 40);
+            Floats(gdn + "in_proj_a.weight", [4, 2], 0, 1, 2, 3, 4, 5, 6, 7);
+            Floats(gdn + "A_log", [4], 0, 1, 2, 3);
+            Floats(gdn + "in_proj_z.weight", [8, 2], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
+            Floats(gdn + "out_proj.weight", [2, 8], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
+            Floats(gdn + "in_proj_qkv.weight", [16, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
+            var header = new List<string>();
+            long offset = 0;
+            foreach (var t in tensors)
+            {
+                header.Add($"\u0022{t.Name}\u0022:{{\u0022dtype\u0022:\u0022{t.Type}\u0022,\u0022shape\u0022:[{string.Join(",", t.Shape)}],\u0022data_offsets\u0022:[{offset},{offset + t.Data.Length}]}}");
+                offset += t.Data.Length;
+            }
+            byte[] json = Encoding.UTF8.GetBytes("{" + string.Join(",", header) + "}");
+            using (var file = new BinaryWriter(File.Create(Path.Combine(dir, "model.safetensors"))))
+            {
+                file.Write((ulong)json.Length); file.Write(json);
+                foreach (var t in tensors) file.Write(t.Data);
+            }
+            using var source = Qwen4SafeTensorsSource.Open(dir);
+            float[] Read(string name) => MemoryMarshal.Cast<byte, float>(source.GetTensorData(source.FindTensor("blk.0." + name)!.Value)).ToArray();
+            Assert.Equal(new float[] { 10, 30, 20, 40 }, Read("ssm_dt.bias"));
+            Assert.Equal(new float[] { 0, 1, 4, 5, 2, 3, 6, 7 }, Read("ssm_alpha.weight"));
+            Assert.Equal(new[] { -1f, -MathF.Exp(2), -MathF.Exp(1), -MathF.Exp(3) }, Read("ssm_a"));
+            Assert.Equal(new float[] { 0,1,2,3,8,9,10,11,4,5,6,7,12,13,14,15 }, Read("attn_gate.weight"));
+            Assert.Equal(new float[] { 0,1,4,5,2,3,6,7,8,9,12,13,10,11,14,15 }, Read("ssm_out.weight"));
+            Assert.Equal(Enumerable.Range(0, 16).Select(i => (float)i), Read("attn_qkv.weight").Take(16));
+            Assert.Equal(new float[] { 5, 6 }, new ReadOnlySpan<float>(source.GetPleRow(2), 2).ToArray());
+            Assert.Throws<ArgumentOutOfRangeException>(() => { source.GetPleRow(4); });
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+}

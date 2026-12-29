@@ -616,14 +616,16 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         byte* table = _tensors.PerLayerTokEmbd!.Value.DataPtr;
         int bytes = PleRowBytes;
         var regions = new List<(nint Ptr, long Bytes)>(rows.Length);
-        foreach (long row in rows) regions.Add(((nint)(table + row * bytes), bytes));
+        foreach (long row in rows)
+            regions.Add(((nint)(_model is IQwen4PleTable segmented ? segmented.GetPleRow(row) : table + row * bytes), bytes));
         MmapPrefault.TryAdvise(regions);
     }
 
     private void DequantPleRow(long row, Span<float> output)
     {
         var table = _tensors.PerLayerTokEmbd!.Value;
-        fixed (float* p = output) SimdKernels.DequantRow(table.DataPtr + row * PleRowBytes, p, _pleHeadDim, table.Info.DType);
+        byte* ptr = _model is IQwen4PleTable segmented ? segmented.GetPleRow(row) : table.DataPtr + row * PleRowBytes;
+        fixed (float* p = output) SimdKernels.DequantRow(ptr, p, _pleHeadDim, table.Info.DType);
     }
 
     /// <summary>The rest of a PLE step for one token, given its key and value projections: gate, conv, residual (_resHc).</summary>

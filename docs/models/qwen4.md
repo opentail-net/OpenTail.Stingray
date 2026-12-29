@@ -182,3 +182,11 @@ Set `STINGRAY_Q4E_Q4_WEIGHTS` to `gdn`, `output` or `all` to create Q4_0 copies 
 ### Collection copy drafts
 
 For Qwen4 MTP requests, set `stingray_collection_copy_drafts: true` alongside `stingray_collection` to propose drafts from documents selected by retrieval. The verifier still checks each token. The lookup is request-local, limited to 131,072 characters and 65,536 tokens, and never matches across chunk boundaries. This currently applies to the single-request MTP path.
+
+### Experimental SafeTensors text loading
+
+Set `STINGRAY_Q4E_SAFETENSORS=1` to load the official Qwen4 MoE checkpoint directory on CPU. The loader maps BF16 weights, translates GDN head ordering and keeps PLE rows in their original shards. Supply the full directory with `config.json`, the shard index, all shards and `tokenizer-compat` assets. The native path currently supports text generation only. The in-file MTP and vision weights are not loaded. Full-checkpoint logit parity remains to be measured.
+
+### Experimental Vulkan projections
+
+Set `STINGRAY_Q4E_VULKAN_OUTPUT=1` for the output projection or `STINGRAY_Q4E_VULKAN_EXPERTS=1` for routed expert projections. The rest of the model, including prefill, runs on CPU. The expert cache defaults to 128 projections and can be bounded with `STINGRAY_Q4E_VULKAN_EXPERT_CACHE`. These paths passed short iGPU correctness checks; full backend coverage and speed remain unverified.

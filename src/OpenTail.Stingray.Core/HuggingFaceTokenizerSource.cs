@@ -31,6 +31,11 @@ public static class HuggingFaceTokenizerSource
         string tokenizerPath = Path.Combine(packageRoot, "tokenizer.json");
         if (!File.Exists(tokenizerPath))
         {
+            string compatibilityPath = Path.Combine(packageRoot, "tokenizer-compat", "tokenizer.json");
+            if (File.Exists(compatibilityPath)) tokenizerPath = compatibilityPath;
+        }
+        if (!File.Exists(tokenizerPath))
+        {
             // A SentencePiece asset is detected and named, but loading one is NOT implemented: the
             // vocabulary lives in a protobuf whose pieces and scores would have to be parsed and
             // normalised before they could reach TokenizerSource. Reporting it distinctly is the
@@ -325,6 +330,10 @@ public static class HuggingFaceTokenizerSource
                 // TokenizerSource defaults rather than blocking the package.
             }
         }
+        string templatePath = Path.Combine(packageRoot, "chat_template.jinja");
+        if (!File.Exists(templatePath)) templatePath = Path.Combine(packageRoot, "tokenizer-compat", "chat_template.jinja");
+        if (chatTemplate is null && File.Exists(templatePath))
+            chatTemplate = File.ReadAllText(templatePath);
         return new TokenizerConfig(bos, eos, unk, pad, addBos, addPrefixSpace, chatTemplate);
     }
 

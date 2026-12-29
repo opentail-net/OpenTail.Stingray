@@ -104,8 +104,13 @@ public sealed class Model : IModel
 
         if (isSafeTensors)
         {
-            var st = SafetensorsTensorSource.Open(parameters.ModelPath);
-            tensorSource = st;
+            if (Qwen4SafeTensorsSource.IsCheckpoint(parameters.ModelPath))
+            {
+                if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_SAFETENSORS") != "1")
+                    throw new NotSupportedException("Qwen4 SafeTensors is experimental. Set STINGRAY_Q4E_SAFETENSORS=1 to enable the CPU text path.");
+                tensorSource = Qwen4SafeTensorsSource.Open(parameters.ModelPath);
+            }
+            else tensorSource = SafetensorsTensorSource.Open(parameters.ModelPath);
         }
         else
         {

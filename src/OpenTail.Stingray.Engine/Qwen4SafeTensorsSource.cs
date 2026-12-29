@@ -1,0 +1,226 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using OpenTail.Stingray.Core;
+
+namespace OpenTail.Stingray.Engine;
+
+/// <summary>Row-addressable PLE table, whose rows may live in separate mapped shards.</summary>
+internal unsafe interface IQwen4PleTable
+{
+    GgufTensorInfo PleInfo { get; }
+    byte* GetPleRow(long row);
+}
+
+/// <summary>Native, memory-mapped Qwen4 MoE checkpoint with canonical runtime tensor names.</summary>
+internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4PleTable, IDisposable
+{
+    private sealed record Binding(Qwen4TensorMapping Map, int[] Shape, DType SourceType);
+    private readonly SafetensorsLoader _loader;
+    private readonly Dictionary<string, GgufTensorInfo> _infos = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Binding> _bindings = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, nint> _copies = new(StringComparer.Ordinal);
+    private readonly List<(long End, nint Pointer)> _pleShards = [];
+    private readonly Lock _gate = new();
+    private readonly int _keyHeads, _valueHeads, _headDim;
+    private bool _disposed;
+    public IReadOnlyList<GgufTensorInfo> Tensors => _infos.Values.ToArray();
+    public IReadOnlyDictionary<string, object> Metadata { get; }
+    public GgufTensorInfo PleInfo { get; }
+
+    public static bool IsCheckpoint(string path)
+    {
+        string config = Path.Combine(path, "config.json");
+        if (!Directory.Exists(path) || !File.Exists(config)) return false;
+        using var json = JsonDocument.Parse(File.ReadAllBytes(config));
+        return json.RootElement.TryGetProperty("model_type", out var type) && type.GetString() == "qwen4_moe";
+    }
+
+    public static Qwen4SafeTensorsSource Open(string directory)
+    {
+        using var config = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "config.json")));
+        var loader = SafetensorsLoader.OpenDirectory(directory);
+        try { return new Qwen4SafeTensorsSource(loader, config.RootElement); }
+        catch { loader.Dispose(); throw; }
+    }
+
+    private Qwen4SafeTensorsSource(SafetensorsLoader loader, JsonElement root)
+    {
+        _loader = loader;
+        var t = root.GetProperty("text_config");
+        _keyHeads = t.GetProperty("linear_num_key_heads").GetInt32();
+        _valueHeads = t.GetProperty("linear_num_value_heads").GetInt32();
+        _headDim = t.GetProperty("linear_value_head_dim").GetInt32();
+        if (_keyHeads <= 0 || _valueHeads % _keyHeads != 0) throw new NotSupportedException("Invalid GDN heads.");
+        int indexRows = checked(t.GetProperty("indexer_n_heads").GetInt32() * t.GetProperty("indexer_head_dim").GetInt32());
+        string[] all = loader.TensorNames.ToArray();
+        string Constant(string suffix) => all.Single(n => n.EndsWith(".ple_embedding." + suffix, StringComparison.Ordinal));
+        long[] ReadIntegers(string name)
+        {
+            if (!loader.TryGetMappedPointer(name, out byte* p, out long bytes, out string type) || type != "I64" || bytes % 8 != 0)
+                throw new InvalidDataException($"Invalid PLE constant {name}.");
+            return new ReadOnlySpan<long>(p, checked((int)(bytes / 8))).ToArray();
+        }
+        Metadata = Qwen4SafeTensorsConfig.Read(root,
+            ReadIntegers(Constant("layer_multipliers")).Select(v => checked((ulong)v)).ToArray(),
+            ReadIntegers(Constant("ngram_heads_offsets")).Select(v => checked((uint)v)).ToArray(),
+            ReadIntegers(Constant("ngram_heads_vocab_sizes")).Select(v => checked((uint)v)).ToArray());
+
+        var shards = new SortedDictionary<int, string>();
+        foreach (string name in all)
+        {
+            const string marker = ".ngram_embedding.shard_";
+            int markerAt = name.IndexOf(marker, StringComparison.Ordinal);
+            if (markerAt >= 0)
+            {
+                string suffix = name[(markerAt + marker.Length)..];
+                if (!suffix.EndsWith(".weight", StringComparison.Ordinal) ||
+                    !int.TryParse(suffix[..^7], out int shard) || !shards.TryAdd(shard, name))
+                    throw new InvalidDataException($"Invalid PLE shard {name}.");
+                continue;
+            }
+            foreach (var map in Qwen4SafeTensorsNames.Map(name, indexRows))
+            {
+                DType sourceType = ParseType(loader.GetDtype(name));
+                int[] shape = loader.GetShape(name);
+                if (shape.Length == 0) throw new InvalidDataException($"Scalar weight {name}.");
+                if (map.FirstRow != 0 || map.RowCount != 0)
+                {
+                    shape = (int[])shape.Clone();
+                    int count = map.RowCount < 0 ? shape[0] - map.FirstRow : map.RowCount;
+                    if (count <= 0 || map.FirstRow + count > shape[0]) throw new InvalidDataException($"Invalid split {name}.");
+                    shape[0] = count;
+                }
+                if (name.EndsWith(".conv1d.weight", StringComparison.Ordinal) && shape.Length == 3 && shape[1] == 1)
+                    shape = [shape[0], shape[2]];
+                if (name.EndsWith(".shared_expert_gate.weight", StringComparison.Ordinal) && shape.Length == 2 && shape[0] == 1)
+                    shape = [shape[1]];
+                DType type = map.Transform is Qwen4TensorTransform.AddOne or Qwen4TensorTransform.NegativeExp
+                    ? DType.Float32 : sourceType;
+                long[] dims = shape.Reverse().Select(v => (long)v).ToArray();
+                if (!_infos.TryAdd(map.Target, new GgufTensorInfo(map.Target, dims.Length, dims, type, 0)))
+                    throw new InvalidDataException($"Duplicate Qwen4 tensor {map.Target}.");
+                _bindings.Add(map.Target, new Binding(map, shape, sourceType));
+            }
+        }
+        if (shards.Count == 0) throw new InvalidDataException("Missing Qwen4 PLE shards.");
+        long rows = 0;
+        int width = 0, expectedIndex = 0;
+        DType pleType = DType.BFloat16;
+        foreach (var (index, name) in shards)
+        {
+            if (index != expectedIndex++) throw new InvalidDataException("Noncontiguous PLE shards.");
+            int[] shape = loader.GetShape(name);
+            DType type = ParseType(loader.GetDtype(name));
+            if (shape.Length != 2 || (width != 0 && (shape[1] != width || type != pleType)))
+                throw new InvalidDataException($"Inconsistent PLE shard {name}.");
+            width = shape[1]; pleType = type;
+            if (!loader.TryGetMappedPointer(name, out byte* ptr, out _, out _)) throw new InvalidDataException(name);
+            rows = checked(rows + shape[0]);
+            _pleShards.Add((rows, (nint)ptr));
+        }
+        PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
+    }
+
+    private static DType ParseType(string type) => type switch
+    {
+        "BF16" => DType.BFloat16, "F16" => DType.Float16, "F32" => DType.Float32,
+        _ => throw new NotSupportedException($"Unsupported Qwen4 weight dtype {type}.")
+    };
+
+    public GgufTensorInfo? FindTensor(string name)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _infos.TryGetValue(name, out var info) ? info : null;
+    }
+
+    public byte* GetPleRow(long row)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (row < 0 || row >= PleInfo.Dimensions[1]) throw new ArgumentOutOfRangeException(nameof(row));
+        int lo = 0, hi = _pleShards.Count - 1;
+        while (lo < hi) { int mid = (lo + hi) / 2; if (row < _pleShards[mid].End) hi = mid; else lo = mid + 1; }
+        long start = lo == 0 ? 0 : _pleShards[lo - 1].End;
+        return (byte*)_pleShards[lo].Pointer + (row - start) * PleInfo.Dimensions[0] * DTypeInfo.BytesPerBlock(PleInfo.DType);
+    }
+
+    public ReadOnlySpan<byte> GetTensorData(GgufTensorInfo tensor) =>
+        new(GetTensorDataPtr(tensor), checked((int)tensor.ByteSize));
+
+    public byte* GetTensorDataPtr(GgufTensorInfo tensor)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var binding = _bindings[tensor.Name];
+        var map = binding.Map;
+        if (!_loader.TryGetMappedPointer(map.Source, out byte* src, out _, out _)) throw new InvalidDataException(map.Source);
+        long rowElements = 1;
+        for (int i = 1; i < binding.Shape.Length; i++) rowElements = checked(rowElements * binding.Shape[i]);
+        int bytes = DTypeInfo.BytesPerBlock(binding.SourceType);
+        src += checked((long)map.FirstRow * rowElements * bytes);
+        bool reorder = _keyHeads != _valueHeads && map.Transform is Qwen4TensorTransform.ValueRows
+            or Qwen4TensorTransform.QkvRows or Qwen4TensorTransform.ValueColumns or Qwen4TensorTransform.ConvChannels
+            or Qwen4TensorTransform.NegativeExp;
+        bool convert = map.Transform is Qwen4TensorTransform.AddOne or Qwen4TensorTransform.NegativeExp;
+        if (!reorder && !convert) return src;
+        lock (_gate)
+        {
+            if (_copies.TryGetValue(tensor.Name, out nint cached)) return (byte*)cached;
+            long count = tensor.ElementCount;
+            int outBytes = convert ? 4 : bytes;
+            byte* dst = (byte*)NativeMemory.Alloc(checked((nuint)(count * outBytes)));
+            try
+            {
+                long SourceIndex(long i)
+                {
+                    if (!reorder) return i;
+                    int per = _valueHeads / _keyHeads;
+                    bool columns = map.Transform == Qwen4TensorTransform.ValueColumns;
+                    long width = columns ? 1 : rowElements;
+                    int dim = map.Transform == Qwen4TensorTransform.NegativeExp ? 1
+                        : map.Transform == Qwen4TensorTransform.ValueRows
+                            ? (binding.Shape[0] == _valueHeads ? 1 : _headDim) : _headDim;
+                    long axis = columns ? i % binding.Shape[^1] : i / width;
+                    long prefix = map.Transform is Qwen4TensorTransform.QkvRows or Qwen4TensorTransform.ConvChannels
+                        ? 2L * _keyHeads * _headDim : 0;
+                    if (axis < prefix) return i;
+                    long a = axis - prefix;
+                    long head = a / dim, lane = a % dim;
+                    long oldHead = (head % _keyHeads) * per + head / _keyHeads;
+                    long oldAxis = prefix + oldHead * dim + lane;
+                    return columns ? i - axis + oldAxis : oldAxis * width + i % width;
+                }
+                for (long i = 0; i < count; i++)
+                {
+                    long si = SourceIndex(i);
+                    if (convert)
+                    {
+                        float value = binding.SourceType switch
+                        {
+                            DType.Float32 => ((float*)src)[si],
+                            DType.Float16 => (float)((Half*)src)[si],
+                            DType.BFloat16 => BitConverter.UInt32BitsToSingle((uint)((ushort*)src)[si] << 16),
+                            _ => throw new InvalidOperationException()
+                        };
+                        ((float*)dst)[i] = map.Transform == Qwen4TensorTransform.AddOne ? value + 1f : -MathF.Exp(value);
+                    }
+                    else if (bytes == 2) ((ushort*)dst)[i] = ((ushort*)src)[si];
+                    else ((uint*)dst)[i] = ((uint*)src)[si];
+                }
+                _copies.Add(tensor.Name, (nint)dst);
+                return dst;
+            }
+            catch { NativeMemory.Free(dst); throw; }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            foreach (nint ptr in _copies.Values) NativeMemory.Free((void*)ptr);
+            _copies.Clear();
+            _loader.Dispose();
+        }
+    }
+}

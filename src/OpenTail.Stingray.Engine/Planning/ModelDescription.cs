@@ -29,7 +29,9 @@ public sealed record ModelDescription(
 
         if (package.Format == ModelFormat.SafeTensors)
         {
-            using var tensorSource = SafetensorsTensorSource.Open(package.PrimaryPath);
+            using IDisposable owned = Qwen4SafeTensorsSource.IsCheckpoint(package.PrimaryPath)
+                ? Qwen4SafeTensorsSource.Open(package.PrimaryPath) : SafetensorsTensorSource.Open(package.PrimaryPath);
+            var tensorSource = (IModelTensorSource)owned;
             return FromTensorSource(package.Identity, package.PrimaryPath, tensorSource, ModelFormat.SafeTensors, package);
         }
 
@@ -218,9 +220,26 @@ public sealed record ModelDescription(
         long outputBytes = output?.ByteSize ?? embBytes;
 
         var perLayerCpuBuilder = ImmutableArray.CreateBuilder<long>(hp.NumLayers);
+        long[]? qwen4LayerBytes = null;
+        long qwen4Total = 0;
+        if (source is Qwen4SafeTensorsSource qwen4)
+        {
+            qwen4LayerBytes = new long[hp.NumLayers];
+            qwen4Total = qwen4.PleInfo.ByteSize;
+            foreach (var tensor in source.Tensors)
+            {
+                qwen4Total += tensor.ByteSize;
+                if (tensor.Name.StartsWith("blk.", StringComparison.Ordinal))
+                {
+                    int dot = tensor.Name.IndexOf('.', 4);
+                    if (dot > 4 && int.TryParse(tensor.Name.AsSpan(4, dot - 4), out int layer) && (uint)layer < (uint)hp.NumLayers)
+                        qwen4LayerBytes[layer] += tensor.ByteSize;
+                }
+            }
+        }
         for (int i = 0; i < hp.NumLayers; i++)
         {
-            perLayerCpuBuilder.Add(0);
+            perLayerCpuBuilder.Add(qwen4LayerBytes?[i] ?? 0);
         }
 
         int headDim = hp.HeadDim;
@@ -271,7 +290,7 @@ public sealed record ModelDescription(
             PerLayerGpuWeightBytes = perLayerCpuBuilder.ToImmutable(),
             PerLayerCpuWeightBytes = perLayerCpuBuilder.MoveToImmutable(),
             TotalGpuWeightBytes = 0,
-            TotalCpuWeightBytes = embBytes + outputBytes,
+            TotalCpuWeightBytes = qwen4LayerBytes is null ? embBytes + outputBytes : qwen4Total,
             ScratchBytes = scratchBytes,
             MoeRoutedExpertGpuBytes = 0,
             TensorNames = tensorNames,
@@ -331,7 +350,8 @@ public sealed record ModelDescription(
 
     private static ModelResourceSummary BuildResourceSummaryFromSource(IModelTensorSource source, ModelHyperparams hp, ModelPlanningFacts facts)
     {
-        long totalWeightBytes = source.Tensors.Sum(t => t.ByteSize);
+        long totalWeightBytes = source.Tensors.Sum(t => t.ByteSize)
+            + (source is IQwen4PleTable ple ? ple.PleInfo.ByteSize : 0);
         long estimatedContextBytes = (long)hp.NumLayers * hp.NumKvHeads * hp.HeadDim * 2 * hp.ContextLength * sizeof(float);
 
         return new ModelResourceSummary(
