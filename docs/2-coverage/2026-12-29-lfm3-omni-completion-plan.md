@@ -49,7 +49,7 @@ An opt-in real HTTP test generated Hello, world. with seed 42 and transcribed it
 
 The server accepts a bounded base64 MP4 with local ffmpeg and ffprobe. LFM3 samples up to 60 frames at approximately 2 fps, pairs frames into temporal patches, inserts timestamps, and interleaves rows from the once-encoded soundtrack. The source limit is 30 seconds, 1920x1080 and 120 fps. Separate image or audio parts cannot be combined with a video in the same request. The existing Qwen path remains separate.
 
-Synthetic layout and decoder tests cover frame ordering, timestamp formatting, soundtrack partitioning, bounds and local decoding. An opt-in real HTTP test generated a red-then-blue clip with a 440 Hz soundtrack and verified the answer named the colors in order and identified the sound. The test passed in 9.1 seconds including model loading. The independent temporal-pair numerical comparison is tracked separately.
+Synthetic layout and decoder tests cover frame ordering, timestamp formatting, soundtrack partitioning, bounds and local decoding. An opt-in real HTTP test generated a red-then-blue clip with a 440 Hz soundtrack and verified the answer named the colors in order and identified the sound. The test passed in 9.1 seconds including model loading. The pinned CPU temporal-pair fixture passed for identical and distinct frames. The distinct-pair sampled relative RMS was 4.10% with worst row cosine 0.99660. Identical native pair and still outputs matched bitwise. The first divergent layer has not been traced, so the source of the distinct-pair drift remains open. Reproduction is in scripts/lfm3-video-reference.
 
 ### 5. Streaming and full-duplex interaction
 
