@@ -43,6 +43,47 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointSharedExpertDecodeTiming()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SHARED_TIMING") == "1",
+            "Opt in to the short interleaved checkpoint timing.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        hybrid.AttachVulkanShared(cache);
+        int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome.").Take(8).ToArray();
+        Assert.Equal(8, tokens.Length);
+        float[] Run(Qwen4ExpForwardPass pass, string label)
+        {
+            pass.ResetCache();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            ReadOnlySpan<float> last = default;
+            for (int i = 0; i < tokens.Length; i++) last = pass.Forward(tokens[i], i);
+            clock.Stop();
+            Console.WriteLine($"QWEN4_SHARED_TIMING {label} tokens={tokens.Length} ms={clock.ElapsedMilliseconds}");
+            return last.ToArray();
+        }
+        float[] expected = Run(cpu, "cpu");
+        float[] actual = Run(hybrid, "vulkan");
+        Run(hybrid, "vulkan");
+        Run(cpu, "cpu");
+        double dot = 0, xx = 0, yy = 0;
+        for (int i = 0; i < expected.Length; i++)
+        { dot += (double)expected[i] * actual[i]; xx += (double)expected[i] * expected[i]; yy += (double)actual[i] * actual[i]; }
+        Assert.True(dot / Math.Sqrt(xx * yy) > 0.98);
+    }
+
+    [Fact]
     public unsafe void SharedExpertKeepsIntermediatesOnDevice()
     {
         VulkanBackend? device;
