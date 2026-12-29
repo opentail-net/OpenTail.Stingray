@@ -111,6 +111,12 @@ public sealed class OpenTailStingrayServerOptions
     /// <summary>Directory containing the AudioGen medium LM, codec and T5 assets for the opt-in audio tool.</summary>
     public string? AudioGenDirectory { get; set; }
 
+    /// <summary>Optional LTX video checkpoint and its matching text encoder and tokenizer.</summary>
+    public string? VideoModelPath { get; set; }
+    public string? VideoTextEncoderDirectory { get; set; }
+    public string? VideoTokenizerPath { get; set; }
+    public string? VideoVaePath { get; set; }
+
     /// <summary>
     /// Where pictures are drawn: <c>Vulkan</c>, <c>Cpu</c>, or <c>Auto</c> (default): the graphics card when it has room for the checkpoint and the
     /// chat model runs on the CPU. The two then do not compete for the same cores. Also <c>STINGRAY_IMAGE_BACKEND</c>.

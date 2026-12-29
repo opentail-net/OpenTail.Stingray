@@ -95,3 +95,7 @@ Streaming (SSE) is enabled for every chat/completion endpoint, and the JSON pipe
 Set `STINGRAY_MUSICGEN_DIR` to a directory containing `musicgen-small.safetensors` and `t5-base-tokenizer.json` to offer `audio__generate_music`. Set `STINGRAY_AUDIOGEN_DIR` to a directory containing `audiogen-medium-lm.safetensors`, `audiogen-medium-encodec16k.safetensors`, `t5-large.safetensors` and `t5-large-tokenizer.json` to offer `audio__generate_sound`.
 
 Select the `audio` source with `"stingray_tools": ["audio"]` or `STINGRAY_SERVER_TOOLS=audio`. Both tools accept a prompt, an optional duration from 1 to 10 seconds, and an optional seed. WAV clips appear in the `stingray_audio` response field or as `stingray_audio` SSE events. Anthropic-compatible responses include audio content blocks as a Stingray extension. Models load on first use and generation is serialized. Cancellation cannot interrupt a generation already executing.
+
+## Video chat tool
+
+Configure `STINGRAY_VIDEO_MODEL` with an LTX-Video checkpoint, `STINGRAY_VIDEO_TEXT_ENCODER_DIR` with its T5 encoder directory, and `STINGRAY_VIDEO_TOKENIZER` with the matching tokenizer JSON. Set `STINGRAY_VIDEO_VAE` when the checkpoint lacks its bundled VAE. Select `video` in `stingray_tools` to offer `video__generate_video`. It returns a 384 × 256, 25-frame MP4 in `stingray_video` or as a matching SSE event. Anthropic-compatible responses include video content blocks as a Stingray extension. Loading is lazy and generation is serialized. Cancellation cannot interrupt a generation already executing.

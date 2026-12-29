@@ -35,6 +35,7 @@ internal static class ServerToolLoop
         // attached are there for the edit tool (plan 6.2). Scoped to the request.
         using var pictures = ImageAttachments.Begin(InputImages(req.Messages));
         using var audio = AudioAttachments.Begin();
+        using var video = VideoAttachments.Begin();
 
         var registry = ctx.RequestServices.GetRequiredService<ServerToolRegistry>();
         IReadOnlyList<IServerToolSource> sources;
@@ -115,7 +116,8 @@ internal static class ServerToolLoop
             if (!runServerCalls)
             {
                 return new ServerToolOutcome.Answer(response, trace, usage.ToUsage(), PicturesMade(),
-                    AudioAttachments.Current is { } clips ? [.. clips] : []);
+                    AudioAttachments.Current is { } clips ? [.. clips] : [],
+                    VideoAttachments.Current is { } videos ? [.. videos] : []);
             }
 
             messages.Add(new OaiMessage("assistant", ContentOf(message.Content),
@@ -152,7 +154,7 @@ internal static class ServerToolLoop
                 await ctx.Response.Body.WriteAsync(refused.Body, ctx.RequestAborted);
                 return true;
             case ServerToolOutcome.Answer answer:
-                await WriteAnswerAsync(ctx, answer.Last, answer.Trace, answer.Usage, answer.Pictures, answer.Audio ?? [],
+                await WriteAnswerAsync(ctx, answer.Last, answer.Trace, answer.Usage, answer.Pictures, answer.Audio ?? [], answer.Video ?? [],
                     req.Stream == true, req.StreamOptions?.IncludeUsage == true);
                 return true;
             default:
@@ -273,6 +275,7 @@ internal static class ServerToolLoop
         ChatUsage usage,
         IReadOnlyList<byte[]> pictures,
         IReadOnlyList<byte[]> audio,
+        IReadOnlyList<byte[]> video,
         bool stream,
         bool includeUsage)
     {
@@ -286,6 +289,9 @@ internal static class ServerToolLoop
                 : null,
             StingrayAudio = audio.Count > 0
                 ? audio.Select(wav => new ChatAudioResponse("audio/wav", Convert.ToBase64String(wav))).ToArray()
+                : null,
+            StingrayVideo = video.Count > 0
+                ? video.Select(mp4 => new ChatVideoResponse("video/mp4", Convert.ToBase64String(mp4))).ToArray()
                 : null,
         };
 
@@ -328,6 +334,15 @@ internal static class ServerToolLoop
                 string clip = JsonSerializer.Serialize(new ChatAudioEvent(i, clips[i].MimeType, clips[i].Base64),
                     OpenTailStingrayJsonContext.Default.ChatAudioEvent);
                 await ctx.Response.WriteAsync($"event: stingray_audio\ndata: {clip}\n\n", ctx.RequestAborted);
+            }
+        }
+        if (answer.StingrayVideo is { Length: > 0 } videos)
+        {
+            for (int i = 0; i < videos.Length; i++)
+            {
+                string clip = JsonSerializer.Serialize(new ChatVideoEvent(i, videos[i].MimeType, videos[i].Base64),
+                    OpenTailStingrayJsonContext.Default.ChatVideoEvent);
+                await ctx.Response.WriteAsync($"event: stingray_video\ndata: {clip}\n\n", ctx.RequestAborted);
             }
         }
         if (message.ToolCalls.Length > 0)

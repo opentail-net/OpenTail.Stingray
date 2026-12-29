@@ -95,7 +95,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
   2026-12-29: opt-in request-local collection document lookup implemented with bounded indexing and normal verification. Three lookup tests passed; live acceptance and speed remain unmeasured.
 - [ ] **N3** Music, sound and video as chat tools; streaming speech recognition with turn detection; PDF, Word and spreadsheet documents with page citations.
   2026-12-29: collection uploads now extract PDF pages, explicit DOCX page breaks and XLSX sheets into cited sources. Four extraction tests passed. Media tools and streaming speech remain open. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
-  2026-12-29: opt-in MusicGen and AudioGen chat tools return WAV attachments in JSON and SSE. Two focused tool tests and seven Anthropic tool tests passed using synthetic generation. Real audio checkpoints were unavailable for an end-to-end generation test. Video tools and streaming speech integration remain open.
+  2026-12-29: opt-in MusicGen and AudioGen chat tools return WAV attachments in JSON and SSE. Two focused tool tests and seven Anthropic tool tests passed using synthetic generation. Real audio checkpoints were unavailable for an end-to-end generation test. LTX-Video now has an opt-in chat tool returning bounded MP4 clips. The server build passed; video checkpoint inference remains unverified. Streaming speech integration remains open.
 
 ## Not doing (carried from P2)
 

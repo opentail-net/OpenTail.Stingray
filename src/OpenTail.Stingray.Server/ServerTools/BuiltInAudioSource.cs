@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.AudioGen;
 using OpenTail.Stingray.Audio.MusicGen;
@@ -118,5 +119,10 @@ internal static class AudioAttachments
     }
 }
 
-public sealed record ChatAudioResponse(string MimeType, string Base64);
-public sealed record ChatAudioEvent(int Index, string MimeType, string Base64);
+public sealed record ChatAudioResponse(
+    [property: JsonPropertyName("mime_type")] string MimeType,
+    [property: JsonPropertyName("base64")] string Base64);
+public sealed record ChatAudioEvent(
+    [property: JsonPropertyName("index")] int Index,
+    [property: JsonPropertyName("mime_type")] string MimeType,
+    [property: JsonPropertyName("base64")] string Base64);

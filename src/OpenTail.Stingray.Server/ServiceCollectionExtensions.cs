@@ -45,6 +45,12 @@ public static class ServiceCollectionExtensions
             var options = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
             return new ServerAudioGenerator(options.MusicGenDirectory, options.AudioGenDirectory);
         });
+        services.TryAddSingleton<ServerVideoGenerator>(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>().Value;
+            return new ServerVideoGenerator(options.VideoModelPath!, options.VideoTextEncoderDirectory!,
+                options.VideoTokenizerPath!, options.VideoVaePath);
+        });
         services.TryAddSingleton<ServerObservableMetrics>(sp => new ServerObservableMetrics(sp));
         services.AddHostedService<ServerObservableMetricsStarter>();
         services.TryAddSingleton<SessionRuntimeRelay>(sp => new SessionRuntimeRelay(
@@ -79,6 +85,10 @@ public static class ServiceCollectionExtensions
             bool music = !string.IsNullOrWhiteSpace(toolOpts.MusicGenDirectory);
             bool sound = !string.IsNullOrWhiteSpace(toolOpts.AudioGenDirectory);
             if (music || sound) sources.Add(new BuiltInAudioSource(sp.GetRequiredService<ServerAudioGenerator>(), music, sound));
+            if (!string.IsNullOrWhiteSpace(toolOpts.VideoModelPath)
+                && !string.IsNullOrWhiteSpace(toolOpts.VideoTextEncoderDirectory)
+                && !string.IsNullOrWhiteSpace(toolOpts.VideoTokenizerPath))
+                sources.Add(new BuiltInVideoSource(sp.GetRequiredService<ServerVideoGenerator>()));
             if (!string.IsNullOrWhiteSpace(toolOpts.McpConfigPath))
                 sources.AddRange(McpConfigFile.Load(toolOpts.McpConfigPath));
             return new ServerToolRegistry(sources);
