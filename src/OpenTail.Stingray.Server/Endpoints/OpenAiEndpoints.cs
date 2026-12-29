@@ -171,16 +171,10 @@ public static class OpenAiEndpoints
         // models default on; an explicit flag always wins. Server-level DisableThinking
         // (STINGRAY_NO_THINKING) forces reasoning off regardless — for agentic clients that never
         // send the per-request flag.
-        // A JSON schema holds the output from its first token, so a thinking block cannot come first (features plan 7.1,
-        // measured 2026-12-17: thinking on gave no output at all). With no flag the server turns thinking off for schema
-        // output; an explicit request for thinking is refused, so the client sees why.
+        // Schema requests default to thinking off. Explicit thinking may use a prompt-primed reasoning block.
         bool schemaOutput = req.ResponseFormat?.Type == "json_schema";
-        if (schemaOutput && ThinkingAskedFor(req))
-        {
-            await WriteBadRequestAsync(ctx, "response_format json_schema needs thinking off: the schema holds the output from its first token. Send \"enable_thinking\": false.");
-            return;
-        }
-        bool enableThinking = ResolveThinking(req, chatTemplate, opts, out var templateVars, schemaOutput);
+        bool schemaWithThinking = schemaOutput && ThinkingAskedFor(req);
+        bool enableThinking = ResolveThinking(req, chatTemplate, opts, out var templateVars, schemaOutput && !schemaWithThinking);
 
         // preserve_thinking (per-request) or STINGRAY_PRESERVE_THINKING (server-wide) keeps prior
         // assistant turns' reasoning in the rendered history instead of the default
@@ -509,6 +503,15 @@ public static class OpenAiEndpoints
             return;
         }
 
+        if (schemaWithThinking && enableThinking && jsonSchemaConstraint is not null)
+        {
+            jsonSchemaConstraint = chatTemplate.AfterReasoning(prompt, jsonSchemaConstraint);
+            if (jsonSchemaConstraint is null)
+            {
+                await WriteBadRequestAsync(ctx, "This chat template cannot open a reasoning block before json_schema output.");
+                return;
+            }
+        }
         // Caller-supplied whole-turn output constraint (issue #423): independent of tool schemas,
         // AND-composed with the tool-argument and json-schema constraints above rather than one
         // overriding the others.

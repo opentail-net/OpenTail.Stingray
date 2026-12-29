@@ -134,7 +134,7 @@ public sealed class ResponsesStructuredOutputTests : IDisposable
     }
 
     [Fact]
-    public async Task ChatSchema_WithThinkingAskedFor_Is400()
+    public async Task ChatSchema_WithThinkingButNoPrimedBlock_Is400()
     {
         var fake = new FakeInferenceEngine("test-model");
         var client = CreateClient(fake, RendererWithVocab());
@@ -149,7 +149,7 @@ public sealed class ResponsesStructuredOutputTests : IDisposable
         });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("needs thinking off", await response.Content.ReadAsStringAsync());
+        Assert.Contains("cannot open a reasoning block", await response.Content.ReadAsStringAsync());
         Assert.Null(fake.LastSamplingParams);
     }
 

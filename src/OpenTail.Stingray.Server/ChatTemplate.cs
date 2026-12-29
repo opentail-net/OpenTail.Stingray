@@ -187,6 +187,14 @@ public sealed class ChatTemplateRenderer
     /// The close token's id when the prompt ends by opening a reasoning block (only whitespace after the open
     /// tag, as a thinking generation prompt does); otherwise -1. A tag elsewhere, such as in user text, does not count.
     /// </summary>
+    /// <summary>Gate a schema on a prompt-primed reasoning block, or return null if the template cannot prime one.</summary>
+    public ITokenConstraint? AfterReasoning(string prompt, ITokenConstraint output)
+    {
+        if (_grammarVocabulary is not { } vocab) return null;
+        int close = ReasoningCloseTokenIfOpen(prompt, vocab);
+        return close < 0 ? null : new AfterReasoningConstraint(output, close);
+    }
+
     private static int ReasoningCloseTokenIfOpen(string prompt, GrammarVocabulary vocab)
     {
         var tail = prompt.AsSpan().TrimEnd();

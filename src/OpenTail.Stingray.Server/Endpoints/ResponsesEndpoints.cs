@@ -129,7 +129,13 @@ public static class ResponsesEndpoints
         // default + the server kill-switch are the whole decision.
         // A text.format json_schema holds the output from its first token, so thinking is off for it (features plan 7.1:
         // thinking on gave no output at all, measured 2026-12-17). /v1/responses has no per-request flag to refuse.
-        bool enableThinking = !chatTemplate.ModelDefaultsThinkingOff && !opts.DisableThinking && !ResponsesStructuredOutput.Requested(req);
+        string? schemaEffort = req.Reasoning is { ValueKind: JsonValueKind.Object } reasoning
+            && reasoning.TryGetProperty("effort", out var effort) && effort.ValueKind == JsonValueKind.String
+            ? effort.GetString() : null;
+        bool schemaThinking = ResponsesStructuredOutput.Requested(req) && schemaEffort is not null
+            && schemaEffort is not ("none" or "minimal" or "off");
+        bool enableThinking = !opts.DisableThinking && (schemaThinking ||
+            (!chatTemplate.ModelDefaultsThinkingOff && !ResponsesStructuredOutput.Requested(req)));
         string prompt;
         try
         {
@@ -151,7 +157,19 @@ public static class ResponsesEndpoints
 
         var (schemaOk, schemaConstraint) = await ResponsesStructuredOutput.TryBuildAsync(ctx, req, chatTemplate);
         if (!schemaOk) return;
-        if (schemaConstraint is not null) sp = sp with { Constraint = schemaConstraint };
+        if (schemaConstraint is not null)
+        {
+            if (schemaThinking && enableThinking)
+            {
+                schemaConstraint = chatTemplate.AfterReasoning(prompt, schemaConstraint);
+                if (schemaConstraint is null)
+                {
+                    await WriteBadRequestAsync(ctx, "This chat template cannot open a reasoning block before json_schema output.");
+                    return;
+                }
+            }
+            sp = sp with { Constraint = schemaConstraint };
+        }
 
         var responseId = $"resp_{Guid.NewGuid():N}";
         var itemId = $"msg_{Guid.NewGuid():N}";
