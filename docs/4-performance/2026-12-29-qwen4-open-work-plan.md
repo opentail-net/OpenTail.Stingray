@@ -112,6 +112,7 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 
 ## Not scheduled
 
+>   2026-12-29: Added tiled QSA attention with shared K/V uploads and opt-in Vulkan indexer scoring. Synthetic scores and attention matched CPU within 0.00002 and 0.00001 respectively. The combined eight-token iGPU smoke test gave cosine 0.9950 at prefill and 0.9852 and 0.9826 at decode. One decode argmax differed. CPU top-k selection, state management and transfers remain, and full device residency and speed are open.
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).
 - [x] **N2** Longer copy drafts from text outside the conversation, such as the documents of a collection. Source: [handover](2026-12-19-qwen4-speed-handover.md).
   2026-12-29: opt-in request-local collection document lookup uses bounded indexing and normal verification. Three lookup tests passed. A real Qwen4 trunk and head with a synthetic document produced identical greedy tokens and accepted 13/15 copied drafts in both runs. Interleaved decode times were 2249/1488 ms without the document and 1303/1077 ms with it. This short copy-heavy fixture does not establish general speed gains.

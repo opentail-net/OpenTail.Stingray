@@ -1911,6 +1911,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _gdnTileHeadsPipeline;
     private ComputePipeline? _qwen4GdnPreparePipeline;
     private ComputePipeline? _qwen4SelectedGqaPipeline;
+    private ComputePipeline? _qwen4SelectedGqaBatchPipeline;
+    private ComputePipeline? _qwen4IndexerScoresPipeline;
     private ComputePipeline? _qwen4MoeRoutePipeline;
     private ComputePipeline? _qwen4PleStepPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
@@ -2339,6 +2341,37 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _qwen4SelectedGqaPipeline ??= new ComputePipeline(this, Shaders.Qwen4SelectedGqa, 4, pushConstantSize: sizeof(Qwen4SelectedGqaParams));
         var p = new Qwen4SelectedGqaParams { heads = (uint)heads, kvHeads = (uint)kvHeads, dim = (uint)dim, count = (uint)count };
         DispatchOrRecord(_qwen4SelectedGqaPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)], (uint)((heads + 255) / 256), &p);
+    }
+
+    /// <summary>Runs several QSA queries against shared K/V rows and packed selection indices.</summary>
+    public void Qwen4SelectedGqaBatch(Tensor output, Tensor q, Tensor k, Tensor v, Tensor selection,
+        int heads, int kvHeads, int dim, int tokens)
+    {
+        if (heads < 1 || kvHeads < 1 || heads % kvHeads != 0 || dim is < 1 or > 256 || tokens < 1
+            || q.ElementCount < (long)tokens * heads * dim || output.ElementCount < (long)tokens * heads * dim
+            || selection.ElementCount < 2L * tokens || k.ElementCount < (long)kvHeads * dim
+            || v.ElementCount < (long)kvHeads * dim)
+            throw new ArgumentException("Invalid batched selected GQA shape.");
+        _qwen4SelectedGqaBatchPipeline ??= new ComputePipeline(this, Shaders.Qwen4SelectedGqaBatch, 5,
+            pushConstantSize: sizeof(Qwen4SelectedGqaParams));
+        var p = new Qwen4SelectedGqaParams { heads = (uint)heads, kvHeads = (uint)kvHeads, dim = (uint)dim, count = (uint)tokens };
+        DispatchOrRecord(_qwen4SelectedGqaBatchPipeline,
+            [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output), GetBuffer(selection)],
+            (uint)(((long)heads * tokens + 255) / 256), &p);
+    }
+
+    /// <summary>Scores QSA indexer queries against pooled keys.</summary>
+    public void Qwen4IndexerScores(Tensor output, Tensor q, Tensor k, int heads, int dim, int pools, int tokens)
+    {
+        if (heads < 1 || dim < 1 || pools < 1 || tokens < 1
+            || q.ElementCount < (long)tokens * heads * dim || k.ElementCount < (long)pools * dim
+            || output.ElementCount < (long)tokens * pools)
+            throw new ArgumentException("Invalid Qwen4 indexer shape.");
+        _qwen4IndexerScoresPipeline ??= new ComputePipeline(this, Shaders.Qwen4IndexerScores, 3,
+            pushConstantSize: sizeof(Qwen4SelectedGqaParams));
+        var p = new Qwen4SelectedGqaParams { heads = (uint)heads, kvHeads = (uint)dim, dim = (uint)pools, count = (uint)tokens };
+        DispatchOrRecord(_qwen4IndexerScoresPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(output)],
+            (uint)(((long)tokens * pools + 255) / 256), &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -5979,6 +6012,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _gdnTileHeadsPipeline?.Dispose();
         _qwen4GdnPreparePipeline?.Dispose();
         _qwen4SelectedGqaPipeline?.Dispose();
+        _qwen4SelectedGqaBatchPipeline?.Dispose();
+        _qwen4IndexerScoresPipeline?.Dispose();
         _qwen4MoeRoutePipeline?.Dispose();
         _qwen4PleStepPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();

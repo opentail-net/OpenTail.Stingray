@@ -1239,7 +1239,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     /// writes only its own buffers and the mask.
     /// </summary>
     private void BuildQsaSelection(List<float[]> pooledKeys, ReadOnlySpan<float> idxQFull, int totalPools, int topKPoolCount, int numTokens,
-        bool[] mask, bool parallelScores = false)
+        bool[] mask, bool parallelScores = false, ReadOnlySpan<float> suppliedScores = default)
     {
         // Pooled buffers, not stackalloc: they grow with the context (a quarter of a token per entry), about 2 MB at the
         // model's 1M context, past a thread's stack.
@@ -1248,7 +1248,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         try
         {
             Span<float> poolScores = poolScoreArray.AsSpan(0, totalPools);
-            if (parallelScores && totalPools >= QsaParallelScorePools)
+            if (suppliedScores.Length >= totalPools)
+                suppliedScores[..totalPools].CopyTo(poolScores);
+            else if (parallelScores && totalPools >= QsaParallelScorePools)
             {
                 // Decode: one query, many pools. Each score is independent, so splitting the range changes nothing.
                 float[] q = idxQFull.ToArray();
@@ -1310,25 +1312,46 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // Deferred sparse selections, all tokens in parallel (each exactly as ExecuteQsaMixer would have made it).
         var pooled = _seq.QsaPooledKeys[layerIdx];
         int topKPools = Math.Max(1, _indexerTopK / Math.Max(1, _indexerKPool));
-        Parallel.For(row0, row0 + n, t =>
+        void Select(int t, ReadOnlySpan<float> scores)
         {
             if (qd.IdxQ[t] is not { } idxQ) return;
             bool[] mask = System.Buffers.ArrayPool<bool>.Shared.Rent(qd.Count[t]);
-            BuildQsaSelection(pooled, idxQ, qd.Pools[t], topKPools, qd.Count[t], mask);
+            BuildQsaSelection(pooled, idxQ, qd.Pools[t], topKPools, qd.Count[t], mask, suppliedScores: scores);
             qd.Mask[t] = mask;
-        });
+        }
+        if (_vulkanQsa is { ScoreIndexer: true } indexer)
+        {
+            for (int tile = row0; tile < row0 + n;)
+            {
+                if (qd.IdxQ[tile] is null) { int t = tile++; Select(t, default); continue; }
+                int first = tile, count = 1;
+                while (count < 16 && first + count < row0 + n && qd.IdxQ[first + count] is not null) count++;
+                tile += count;
+                if (indexer.TryScoreBatch(qd.IdxQ, qd.Pools, first, count, pooled, _indexerHeadCount, _indexerKeyLength,
+                    out float[] scores, out int stride))
+                    Parallel.For(first, first + count, t => Select(t, scores.AsSpan((t - first) * stride, stride)));
+                else Parallel.For(first, first + count, t => Select(t, default));
+            }
+        }
+        else Parallel.For(row0, row0 + n, t => Select(t, default));
         Array.Clear(attnIn, row0 * qDim, n * qDim);
         int kvHeads = _numHeadsKv;
         if (_vulkanQsa != null)
         {
-            for (int t = row0; t < row0 + n; t++)
+            for (int tile = row0; tile < row0 + n; tile += 16)
             {
-                if (_vulkanQsa.TryAttend(qd.Q[t], keys, vals, qd.Mask[t], qd.Count[t], heads, kvHeads, headDim,
-                    attnIn.AsSpan(t * qDim, qDim))) continue;
-                for (int kv = 0; kv < kvHeads; kv++)
-                    QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim,
-                        headDim, qd.Count[t], qd.Mask[t], invSqrtD, new float[headsPerKv * maxTokens],
-                        attnIn, t * qDim + kv * headsPerKv * headDim);
+                int count = Math.Min(16, row0 + n - tile);
+                if (_vulkanQsa.TryAttendBatch(qd.Q, qd.Mask, qd.Count, tile, count, keys, vals, heads, kvHeads, headDim,
+                    attnIn.AsSpan(tile * qDim, count * qDim))) continue;
+                for (int t = tile; t < tile + count; t++)
+                {
+                    if (_vulkanQsa.TryAttend(qd.Q[t], keys, vals, qd.Mask[t], qd.Count[t], heads, kvHeads, headDim,
+                        attnIn.AsSpan(t * qDim, qDim))) continue;
+                    for (int kv = 0; kv < kvHeads; kv++)
+                        QsaAttendKvGroup(qd.Q[t], kv * headsPerKv * headDim, headsPerKv, keys, vals, kv * headDim,
+                            headDim, qd.Count[t], qd.Mask[t], invSqrtD, new float[headsPerKv * maxTokens],
+                            attnIn, t * qDim + kv * headsPerKv * headDim);
+                }
             }
         }
         else
@@ -1480,8 +1503,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 if (_qsaMask is null || _qsaMask.Length < numTokens)
                     _qsaMask = new bool[Math.Max(1024, numTokens + numTokens / 2)];
                 selectedMask = _qsaMask;
-                BuildQsaSelection(_seq.QsaPooledKeys[layerIdx], idxQFull, totalPools, topKPoolCount, numTokens, selectedMask,
-                    parallelScores: true);
+                if (_vulkanQsa is { ScoreIndexer: true } indexer
+                    && indexer.TryScoreBatch([idxQFull.ToArray()], [totalPools], 0, 1, _seq.QsaPooledKeys[layerIdx],
+                        _indexerHeadCount, _indexerKeyLength, out float[] scores, out _))
+                    BuildQsaSelection(_seq.QsaPooledKeys[layerIdx], idxQFull, totalPools, topKPoolCount, numTokens,
+                        selectedMask, suppliedScores: scores);
+                else
+                    BuildQsaSelection(_seq.QsaPooledKeys[layerIdx], idxQFull, totalPools, topKPoolCount, numTokens, selectedMask,
+                        parallelScores: true);
             }
         }
 

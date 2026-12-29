@@ -26,6 +26,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_Q4E_VULKAN_ROUTER"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_PLE"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_QSA"] = "experimental",
+        ["STINGRAY_Q4E_VULKAN_INDEXER"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_HC"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_GDN"] = "experimental",
         ["STINGRAY_Q4E_VULKAN_MIXERS"] = "experimental",

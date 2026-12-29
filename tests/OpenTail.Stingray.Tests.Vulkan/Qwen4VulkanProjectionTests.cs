@@ -494,6 +494,61 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void BatchedQsaSelectionsMatchCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var qsa = new Qwen4VulkanQsa(gpu);
+        const int heads = 8, kvHeads = 2, dim = 128, count = 23, tokens = 5;
+        var random = new Random(47);
+        float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+        float[][] queries = Enumerable.Range(0, tokens + 1).Select(_ => Data(heads * dim)).ToArray();
+        var keys = Enumerable.Range(0, count).Select(_ => Data(kvHeads * dim)).ToList();
+        var vals = Enumerable.Range(0, count).Select(_ => Data(kvHeads * dim)).ToList();
+        bool[]?[] masks = Enumerable.Range(0, tokens + 1)
+            .Select(t => t % 2 == 0 ? null : Enumerable.Range(0, count).Select(k => (k + t) % 3 != 0).ToArray()).ToArray();
+        int[] counts = Enumerable.Range(0, tokens + 1).Select(t => count - t).ToArray();
+        float[] actual = new float[tokens * heads * dim], expected = new float[actual.Length];
+        for (int t = 0; t < tokens; t++)
+        {
+            float[] scores = new float[heads * count];
+            for (int kv = 0; kv < kvHeads; kv++)
+                Qwen4ExpForwardPass.QsaAttendKvGroup(queries[t + 1], kv * (heads / kvHeads) * dim, heads / kvHeads,
+                    keys, vals, kv * dim, dim, counts[t + 1], masks[t + 1], 1 / MathF.Sqrt(dim), scores,
+                    expected, (t * heads + kv * (heads / kvHeads)) * dim);
+        }
+        Assert.True(qsa.TryAttendBatch(queries, masks, counts, 1, tokens, keys, vals, heads, kvHeads, dim, actual));
+        Assert.Equal(1, qsa.BatchCalls);
+        for (int i = 0; i < actual.Length; i++) Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, 0.00001f);
+    }
+
+    [Fact]
+    public void BatchedQsaIndexerScoresMatchCpu()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true);
+        const int heads = 4, dim = 128, pools = 31, tokens = 5;
+        var random = new Random(71);
+        float[] Data(int n) => Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+        float[]?[] queries = Enumerable.Range(0, tokens + 1).Select(_ => Data(heads * dim)).ToArray();
+        var keys = Enumerable.Range(0, pools).Select(_ => Data(dim)).ToList();
+        int[] counts = Enumerable.Range(0, tokens + 1).Select(t => pools - t).ToArray();
+        Assert.True(qsa.TryScoreBatch(queries, counts, 1, tokens, keys, heads, dim, out var scores, out int stride));
+        Assert.Equal(1, qsa.IndexerCalls);
+        for (int t = 0; t < tokens; t++)
+            for (int p = 0; p < counts[t + 1]; p++)
+            {
+                float expected = Qwen4ExpQsa.ComputeBlockScore(queries[t + 1]!, keys[p], heads, dim);
+                Assert.InRange(Math.Abs(scores[t * stride + p] - expected), 0, 0.00002f);
+            }
+    }
+
+    [Fact]
     public void HcCombineMatchesCpu()
     {
         VulkanBackend? device;
@@ -593,7 +648,7 @@ public sealed class Qwen4VulkanProjectionTests
         using var experts = new Qwen4VulkanExperts(gpu);
         using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
         using var gdn = new Qwen4VulkanGdn(gpu);
-        using var qsa = new Qwen4VulkanQsa(gpu);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true);
         using var hc = new Qwen4VulkanHc(gpu);
         using var ple = new Qwen4VulkanPle(gpu);
         using var router = new Qwen4VulkanRouter(gpu);
@@ -614,7 +669,8 @@ public sealed class Qwen4VulkanProjectionTests
         Compare(cpu.Prefill(tokens).ToArray(), hybrid.Prefill(tokens).ToArray(), "prefill");
         for (int i = 0; i < 2; i++)
             Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
-        Assert.True(gdn.ScanCalls > 0 && qsa.Calls > 0 && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
+        Assert.True(gdn.ScanCalls > 0 && qsa.Calls > 0 && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0
+            && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
     }
 
     [Fact]

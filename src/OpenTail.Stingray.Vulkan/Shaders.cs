@@ -16328,6 +16328,59 @@ internal static class Shaders
         }
         """;
 
+    /// <summary>Grouped-query attention over per-query selections of a shared Qwen4 K/V cache.</summary>
+    internal const string Qwen4SelectedGqaBatch = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Q { float q[]; };
+        layout(binding = 1) readonly buffer K { float k[]; };
+        layout(binding = 2) readonly buffer V { float v[]; };
+        layout(binding = 3) writeonly buffer O { float o[]; };
+        layout(binding = 4) readonly buffer Selection { uint selection[]; };
+        layout(push_constant) uniform Params { uint heads; uint kvHeads; uint dim; uint tokens; };
+        void main() {
+            uint id = gl_GlobalInvocationID.x, t = id / heads, h = id % heads;
+            if (t >= tokens) return;
+            uint kh = h / (heads / kvHeads), qb = id * dim;
+            uint start = selection[t], count = selection[tokens+t];
+            float m = -3.402823e38, sum = 0.0, acc[256];
+            for (uint d = 0; d < dim; d++) acc[d] = 0.0;
+            for (uint j = 0; j < count; j++) {
+                uint kb = (selection[start+j] * kvHeads + kh) * dim;
+                float dotp = 0.0;
+                for (uint d = 0; d < dim; d++) dotp += q[qb+d] * k[kb+d];
+                float score = dotp * inversesqrt(float(dim));
+                float next = max(m, score), correction = exp(m-next), p = exp(score-next);
+                sum = sum * correction + p;
+                for (uint d = 0; d < dim; d++) acc[d] = acc[d] * correction + p * v[kb+d];
+                m = next;
+            }
+            for (uint d = 0; d < dim; d++) o[qb+d] = acc[d] / sum;
+        }
+        """;
+
+    /// <summary>Qwen4 QSA indexer scores for a tile of queries and pooled keys.</summary>
+    internal const string Qwen4IndexerScores = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Q { float q[]; };
+        layout(binding = 1) readonly buffer K { float k[]; };
+        layout(binding = 2) writeonly buffer S { float scores[]; };
+        layout(push_constant) uniform Params { uint heads; uint dim; uint pools; uint tokens; };
+        void main() {
+            uint id = gl_GlobalInvocationID.x, t = id / pools, p = id % pools;
+            if (t >= tokens) return;
+            float sum = 0.0;
+            for (uint h = 0; h < heads; h++) {
+                float dotp = 0.0;
+                for (uint d = 0; d < dim; d++)
+                    dotp += q[(t*heads+h)*dim+d] * k[p*dim+d];
+                sum += max(dotp, 0.0);
+            }
+            scores[id] = sum * inversesqrt(float(dim));
+        }
+        """;
+
     internal const string Qwen4GdnPrepare = """
         #version 450
         layout(local_size_x = 128) in;
