@@ -103,6 +103,8 @@ Ordered by effort, quickest first; the further down, the longer the work. IDs ar
 
 >   Router projection, softmax and stable top-k selection now have a Vulkan opt-in. Synthetic tie/weight checks passed. The checkpoint smoke test matched sampled top tokens, with cosine 0.9845 at prefill and 0.9690–0.9789 over three decode steps. Expert grouping and result combination remain on the host. A stale projection-buffer free during shared-prefill workspace resizing was also corrected.
 
+>   The combined opt-in `STINGRAY_Q4E_VULKAN=1` enables the implemented paths together. An eight-token iGPU smoke test gave prefill cosine 0.9955 and decode cosines 0.9827/0.9863. One decode top token differed. Full device residency, quality and performance validation remain open.
+
 ## Not scheduled
 
 - [ ] **N1** Let Qwen4 answer the same 30 collection questions from the collection, to see whether its final answers are right, not only whether the search finds the piece. Owner, 2026-12-25: "not sure I care that much, something for later". Not run. Source: [P2 K](2026-12-11-qwen4-remaining-levers-plan.md).

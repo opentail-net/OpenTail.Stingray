@@ -34,17 +34,18 @@ internal static class Qwen4ExpArchitecture
             tensors = owner.ApplyConfigured(tensors);
         }
         var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: ctx.ContextSize);
-        bool gpuRouter = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTER") == "1";
-        bool gpuPle = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_PLE") == "1";
-        bool gpuHc = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_HC") == "1";
-        bool gpuQsa = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_QSA") == "1";
-        bool gpuGdn = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_GDN") == "1";
-        bool gpuOutput = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_OUTPUT") == "1";
-        bool gpuExperts = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERTS") == "1";
-        bool gpuMixers = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXERS") == "1";
-        bool gpuShared = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED") == "1";
-        bool gpuSharedPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED_PREFILL") == "1";
-        bool gpuExpertPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_PREFILL") == "1";
+        bool allGpu = Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN") == "1";
+        bool gpuRouter = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTER") == "1";
+        bool gpuPle = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_PLE") == "1";
+        bool gpuHc = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_HC") == "1";
+        bool gpuQsa = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_QSA") == "1";
+        bool gpuGdn = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_GDN") == "1";
+        bool gpuOutput = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_OUTPUT") == "1";
+        bool gpuExperts = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERTS") == "1";
+        bool gpuMixers = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXERS") == "1";
+        bool gpuShared = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED") == "1";
+        bool gpuSharedPrefill = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_SHARED_PREFILL") == "1";
+        bool gpuExpertPrefill = allGpu || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_PREFILL") == "1";
         if (gpuRouter || gpuPle || gpuHc || gpuQsa || gpuGdn || gpuOutput || gpuExperts || gpuMixers || gpuShared || gpuSharedPrefill || gpuExpertPrefill)
         {
             var gpu = ctx.VulkanBackend ?? new OpenTail.Stingray.Vulkan.VulkanBackend();

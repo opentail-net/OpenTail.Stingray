@@ -46,6 +46,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_VIDEO_TOKENIZER",
         "STINGRAY_VIDEO_VAE",
         "STINGRAY_Q4E_SAFETENSORS",
+        "STINGRAY_Q4E_VULKAN",
         "STINGRAY_Q4E_VULKAN_ROUTER",
         "STINGRAY_Q4E_VULKAN_PLE",
         "STINGRAY_Q4E_VULKAN_QSA",

@@ -249,6 +249,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_SAFETENSORS` | experimental | Set to 1 to enable the Qwen4 SafeTensors CPU text loader. |
 | `STINGRAY_Q4E_VULKAN_HC` | experimental | Set to 1 to run Qwen4 hyper-connection residual injection on Vulkan. |
 | `STINGRAY_Q4E_VULKAN_GDN` | experimental | Set to 1 to run Qwen4 GDN recurrence scans on Vulkan. |
+| `STINGRAY_Q4E_VULKAN` | experimental | Enable all experimental Qwen4 Vulkan paths. |
 | `STINGRAY_Q4E_VULKAN_ROUTER` | experimental | Set to 1 to run Qwen4 expert routing on Vulkan. |
 | `STINGRAY_Q4E_VULKAN_PLE` | experimental | Set to 1 to run Qwen4 PLE projections and gated convolution on Vulkan. |
 | `STINGRAY_Q4E_VULKAN_QSA` | experimental | Set to 1 to run Qwen4 selected-key attention on Vulkan. |

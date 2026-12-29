@@ -572,4 +572,48 @@ public sealed class Qwen4VulkanProjectionTests
             }
         }
     }
+
+    [Fact]
+    public void CheckpointCombinedVulkanSmokeTest()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_ALL") == "1", "Opt in to combined Vulkan execution.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        using var output = new Qwen4VulkanProjection(gpu, tensors.Output);
+        using var experts = new Qwen4VulkanExperts(gpu);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var gdn = new Qwen4VulkanGdn(gpu);
+        using var qsa = new Qwen4VulkanQsa(gpu);
+        using var hc = new Qwen4VulkanHc(gpu);
+        using var ple = new Qwen4VulkanPle(gpu);
+        using var router = new Qwen4VulkanRouter(gpu);
+        hybrid.AttachVulkanProjection(output); hybrid.AttachVulkanExperts(experts); hybrid.AttachVulkanMixers(mixers);
+        hybrid.AttachVulkanShared(mixers); hybrid.AttachVulkanSharedPrefill(mixers); hybrid.AttachVulkanExpertPrefill(mixers);
+        hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); hybrid.AttachVulkanHc(hc);
+        hybrid.AttachVulkanPle(ple); hybrid.AttachVulkanRouter(router);
+        int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome.").Take(8).ToArray();
+        Assert.Equal(8, tokens.Length);
+        static void Compare(float[] a, float[] b, string stage)
+        {
+            double dot = 0, aa = 0, bb = 0;
+            for (int i = 0; i < a.Length; i++) { dot += (double)a[i] * b[i]; aa += (double)a[i] * a[i]; bb += (double)b[i] * b[i]; }
+            double cosine = dot / Math.Sqrt(aa * bb);
+            Console.WriteLine($"Combined Vulkan {stage} cosine={cosine:F6}, argmax={Array.IndexOf(a, a.Max())}/{Array.IndexOf(b, b.Max())}");
+            Assert.True(double.IsFinite(cosine) && cosine > 0.80);
+        }
+        Compare(cpu.Prefill(tokens).ToArray(), hybrid.Prefill(tokens).ToArray(), "prefill");
+        for (int i = 0; i < 2; i++)
+            Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
+        Assert.True(gdn.ScanCalls > 0 && qsa.Calls > 0 && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
+    }
 }
