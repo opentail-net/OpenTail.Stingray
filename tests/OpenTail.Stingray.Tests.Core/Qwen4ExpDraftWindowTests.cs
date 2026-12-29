@@ -49,6 +49,42 @@ public sealed class Qwen4ExpDraftWindowTests
         }
     }
 
+    [Fact]
+    public void PictureDraftReplay_SurvivesConversationRestoreWithRotaryOffset()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] picture = Enumerable.Range(0, 4 * hp.EmbedDim)
+            .Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        pass.Forward(10, 0);
+        pass.ForwardImageChunk(picture, [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 2, 2], [1, 2, 1, 2],
+            pass.DefaultSequence, recordMtp: true);
+        // Four logical picture tokens occupy two rotary positions.
+        pass.DefaultSequence.RopeDelta = -2;
+        pass.PrefillMtp([10, 1, 1, 1, 1]);
+        using var saved = pass.SaveConversation();
+        Assert.Equal(5, saved.Length);
+
+        (float[] Main, float[] Draft) Continue()
+        {
+            float[] main = pass.Forward(11, 5).ToArray();
+            pass.PrefillMtp([11], 5);
+            float[] draft = pass.MtpForward(12, 6, pass.LastHidden).ToArray();
+            return (main, draft);
+        }
+
+        var reference = Continue();
+        pass.ResetCache();
+        pass.RestoreConversation(saved);
+        Assert.Equal(-2, pass.DefaultSequence.RopeDelta);
+        Assert.Equal(5, pass.MtpCacheLength);
+        var restored = Continue();
+        Assert.Equal(reference.Main, restored.Main);
+        Assert.Equal(reference.Draft, restored.Draft);
+    }
+
     // Use the 35B checkpoint with the in-file head, so this exercises both the
     // recurrent state and hidden history used by production copy verification.
     [Fact]
