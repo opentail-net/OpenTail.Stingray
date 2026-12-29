@@ -157,7 +157,7 @@ truncated result, not as an HTTP error. The response carries `stingray_tool_trac
 arguments, result size, seconds, and an error when there was one). A turn that mixes a server call with a client tool
 call is returned as the model produced it, for the client to handle.
 
-Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run against a live OpenTail Orca server.
+Status: covered by `ServerToolLoopTests` and a live OpenTail Orca lookup of a nonexistent action on 2026-12-29. The model received and reported `not_found`.
 
 ## Limits
 
@@ -166,7 +166,7 @@ Status: tested with a fake tool source in `ServerToolLoopTests`. Not yet run aga
 - The server's image route runs SDXL, Stable Diffusion 3.5, FLUX.1, Z-Image Turbo and FLUX.2 Klein (4B and 9B); SDXL and Klein can edit a picture. A picture to edit may have any ordinary size: it is scaled to at most 1024 pixels and trimmed to multiples of 64.
 - With FLUX.2 Klein 4B on integrated graphics in the same server (Ryzen 5700G, 64 GB, 2026-12-23, one run on a shared PC): the picture route alone takes 54.3 s at 512x512, and 54.1 s while a chat runs; the chat writes 10.8
   tokens per second alone and 8.5 beside a picture. A picture asked for in the chat took 118.9 s the first time, with loading, and 97.7 s after that. The process peaked at 14.3 GB of its own memory. Qwen4 then read the sign in the picture correctly.
-- Video input needs `STINGRAY_MAX_BATCH` at 1. With several requests at once, a text request waits while pictures sent with it are read.
+- Video input needs `STINGRAY_MAX_BATCH` at 1. The continuous batch engine does not advertise video support, so chat rejects video requests with HTTP 400. With several requests at once, a text request waits while pictures sent with it are read.
 - A picture already read is known by its content: a further question about it, or the next turn, starts from the saved state while that state is kept (see `STINGRAY_PREFIX_CACHE_MB`). Such a state cannot be saved to disk.
 - Each retained conversation state is about 100 MB in memory (mostly recurrent state); a saved session at 8.2k tokens
   took 436 MB on disk (measured; it grows with the context).

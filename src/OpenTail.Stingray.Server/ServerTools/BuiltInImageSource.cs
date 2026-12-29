@@ -82,8 +82,11 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         if (secondPass is not null) (width, height) = secondPass.SizeFor(width, height);
         var collected = ImageAttachments.Current;
         if (collected is null) return $"image generated, {width}x{height}." + NotSeenNote;
-        collected.AddRange(pictures);
-        return $"image {collected.Count} generated, {width}x{height}." + NotSeenNote;
+        lock (collected)
+        {
+            collected.AddRange(pictures);
+            return $"image {collected.Count} generated, {width}x{height}." + NotSeenNote;
+        }
     }
 
     /// <summary>
@@ -129,8 +132,11 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         byte[] edited = await images.EditAsync(prompt, rgb, width, height, strength, -1, -1, -1f, ct);
         var collected = ImageAttachments.Current;
         if (collected is null) return $"image edited, {width}x{height}." + NotSeenNote;
-        collected.Add(edited);
-        return $"image {collected.Count} edited, {width}x{height}." + NotSeenNote;
+        lock (collected)
+        {
+            collected.Add(edited);
+            return $"image {collected.Count} edited, {width}x{height}." + NotSeenNote;
+        }
     }
 
     /// <summary>Reads <c>size</c> as <c>WIDTHxHEIGHT</c>; absent means 512x512.</summary>

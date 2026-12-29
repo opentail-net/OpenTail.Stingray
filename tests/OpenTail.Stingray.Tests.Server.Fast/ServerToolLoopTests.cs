@@ -47,9 +47,25 @@ public sealed class ServerToolLoopTests : IDisposable
         }
     }
 
+    private sealed class OverlappingToolSource : IServerToolSource
+    {
+        private readonly TaskCompletionSource _bothStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _started;
+        public string Name => "fake";
+        public Task<IReadOnlyList<ServerToolDefinition>> ListAsync(CancellationToken ct) =>
+            new FakeToolSource("fake").ListAsync(ct);
+
+        public async Task<string> CallAsync(string tool, JsonElement arguments, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref _started) == 2) _bothStarted.TrySetResult();
+            await _bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            return arguments.GetProperty("query").GetString()!;
+        }
+    }
+
     private (HttpClient Client, WebApplicationFactory<Program> Factory) CreateClient(
         FakeInferenceEngine fake,
-        FakeToolSource? source,
+        IServerToolSource? source,
         Action<OpenTailStingrayServerOptions>? configure = null)
     {
         var factory = new WebApplicationFactory<Program>()
@@ -179,6 +195,52 @@ public sealed class ServerToolLoopTests : IDisposable
         Assert.Equal("It is 18 C and cloudy in Paris.", content.ToString());
         Assert.Equal("stop", finishReason);
         Assert.Single(source.Calls);
+    }
+
+    [Fact]
+    public async Task MixedClientAndServerCalls_ReturnsAllWithoutExecutingServerCalls()
+    {
+        var fake = new FakeInferenceEngine("qwen3-coder",
+        [
+            (GenerateChunkKind.Text, LookupCall + "<function=get_weather><parameter=city>Tokyo</parameter></function>"),
+        ]);
+        var source = new FakeToolSource("fake");
+        var (client, _) = CreateClient(fake, source);
+        var tools = new[]
+        {
+            new { type = "function", function = new { name = "get_weather", description = "Weather", parameters = new { type = "object" } } },
+        };
+        using var response = await client.PostAsJsonAsync("/v1/chat/completions", ChatBody(stingrayTools: ["fake"], tools: tools));
+        response.EnsureSuccessStatusCode();
+        var root = ParseRoot(await response.Content.ReadAsStringAsync());
+        Assert.Equal(2, root.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls").GetArrayLength());
+        Assert.Empty(source.Calls);
+        Assert.Single(fake.Prompts);
+    }
+
+    [Fact]
+    public async Task IndependentCalls_OverlapAndKeepModelOrder()
+    {
+        var fake = new FakeInferenceEngine("qwen3-coder")
+        {
+            Steps =
+            [
+                [(GenerateChunkKind.Text, LookupCall + LookupCall.Replace("Paris", "Tokyo", StringComparison.Ordinal))],
+                [(GenerateChunkKind.Text, "Done.")],
+            ],
+        };
+        var (client, _) = CreateClient(fake, new OverlappingToolSource());
+        using var response = await client.PostAsJsonAsync("/v1/chat/completions", ChatBody(stingrayTools: ["fake"]));
+        response.EnsureSuccessStatusCode();
+        var root = ParseRoot(await response.Content.ReadAsStringAsync());
+        var trace = root.GetProperty("stingray_tool_trace");
+        Assert.Equal(2, trace.GetArrayLength());
+        Assert.Contains("Paris", trace[0].GetProperty("arguments").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Tokyo", trace[1].GetProperty("arguments").GetString(), StringComparison.Ordinal);
+        Assert.False(trace[0].TryGetProperty("error", out _));
+        Assert.False(trace[1].TryGetProperty("error", out _));
+        Assert.Contains("Paris", fake.Prompts[1], StringComparison.Ordinal);
+        Assert.Contains("Tokyo", fake.Prompts[1], StringComparison.Ordinal);
     }
 
     [Fact]

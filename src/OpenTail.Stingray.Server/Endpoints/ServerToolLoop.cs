@@ -118,10 +118,12 @@ internal static class ServerToolLoop
 
             messages.Add(new OaiMessage("assistant", ContentOf(message.Content),
                 ToolCalls: calls, ReasoningContent: message.ReasoningContent));
-            foreach (OaiToolCall call in calls)
+            // Calls in one model turn are independent. Keep results and trace in model order.
+            var results = await Task.WhenAll(calls.Select(call => RunServerCallAsync(ctx, call, routes, opts)));
+            for (int i = 0; i < calls.Length; i++)
             {
-                string result = await RunServerCallAsync(ctx, call, routes, opts, trace);
-                messages.Add(new OaiMessage("tool", JsonSerializer.SerializeToElement(result), ToolCallId: call.Id));
+                trace.Add(results[i].Trace);
+                messages.Add(new OaiMessage("tool", JsonSerializer.SerializeToElement(results[i].Text), ToolCallId: calls[i].Id));
             }
         }
     }
@@ -220,12 +222,11 @@ internal static class ServerToolLoop
     /// Runs one server tool call. Every outcome becomes result text for the model: a failure, a timeout or a bad argument
     /// is an <c>Error:</c> result, not an HTTP error. A client disconnect is the one exception, and it propagates.
     /// </summary>
-    private static async Task<string> RunServerCallAsync(
+    private static async Task<(string Text, ServerToolTraceEntry Trace)> RunServerCallAsync(
         HttpContext ctx,
         OaiToolCall call,
         IReadOnlyDictionary<string, (IServerToolSource Source, string Tool)> routes,
-        OpenTailStingrayServerOptions opts,
-        List<ServerToolTraceEntry> trace)
+        OpenTailStingrayServerOptions opts)
     {
         string exposed = call.Function?.Name ?? "";
         string arguments = call.Function?.Arguments ?? "{}";
@@ -257,9 +258,9 @@ internal static class ServerToolLoop
         }
 
         string shown = Truncate(text, opts.ToolResultMaxChars);
-        trace.Add(new ServerToolTraceEntry(exposed, arguments, shown.Length,
-            Math.Round(Stopwatch.GetElapsedTime(started).TotalSeconds, 3), error));
-        return shown;
+        var trace = new ServerToolTraceEntry(exposed, arguments, shown.Length,
+            Math.Round(Stopwatch.GetElapsedTime(started).TotalSeconds, 3), error);
+        return (shown, trace);
     }
 
     /// <summary>Writes the final answer as one JSON object, or as the SSE frames the ordinary streaming path writes.</summary>
