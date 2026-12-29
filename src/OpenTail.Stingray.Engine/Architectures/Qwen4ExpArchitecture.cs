@@ -2,9 +2,10 @@ namespace OpenTail.Stingray.Engine;
 
 internal static class Qwen4ExpArchitecture
 {
+    public const string ArchitectureId = "qwen4exp";
     public static readonly ArchitectureDescriptor Descriptor = new()
     {
-        Id = "qwen4exp",
+        Id = ArchitectureId,
         Status = AdmissionStatus.Admitted,
         EvidenceDoc = "docs/2-coverage/2026-11-08-qwen38-remaining-work-plan.md",
         StatusAnchor = "Qwen 3.8 Flash Next (`qwen4exp`)",

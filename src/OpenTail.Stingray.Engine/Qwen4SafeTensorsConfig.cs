@@ -29,7 +29,7 @@ internal static class Qwen4SafeTensorsConfig
         int ratio = I("indexer_compress_ratio");
         return new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["general.architecture"] = "qwen4exp",
+            ["general.architecture"] = Qwen4ExpArchitecture.ArchitectureId,
             ["qwen4exp.block_count"] = layers,
             ["qwen4exp.embedding_length"] = I("hidden_size"),
             ["qwen4exp.vocab_size"] = I("vocab_size"),

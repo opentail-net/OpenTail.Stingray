@@ -215,7 +215,7 @@ Related and also untested: pinning the mapped expert pages (`VirtualLock`). It n
 
 > from: 1. Heard sooner
 
-- [ ] Hear Phonon while it is still making the sentence: streaming is built per [the Phonon plan](2026-12-28-phonon-streaming-plan.md). The owner's ear check of that build is pending. On 2026-12-29 the owner liked Phonon ("100% awesome") but did not confirm it was the streaming build.
+- [ ] Hear Phonon while it is still making the sentence: streaming is built per [the Phonon plan](../3-product-and-runtime/2026-12-28-phonon-streaming-plan.md). The owner's ear check of that build is pending. On 2026-12-29 the owner liked Phonon ("100% awesome") but did not confirm it was the streaming build.
 
 > from: 3. A steady voice
 
