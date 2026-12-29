@@ -6,6 +6,6 @@ Status: **encoder track done (2026-11-28); open items below.** The completed sec
 
 ## Open items
 
-- [ ] `gemma-embedding2` (`src/models/gemma-embedding2.cpp`, 225 lines): a second variant in the reference. Not started.
+- [x] `gemma-embedding2` CPU text encoder: Q8_0 vectors and token IDs verified against llama.cpp on five inputs, including 587 tokens. Supports 128, 256, 512 and 768 dimensions. [Evidence](../validation/embeddings.md#embeddinggemma-2-cpu-text-2026-12-29).
 - [ ] Not tested: a native F16 checkpoint (the F16 golden uses the Q8_0 values stored as F16); inputs over 461 tokens (the context is 2048).
 - [ ] `docs/models/embeddings-encoders.md` (the catalog) does not list the GGUF encoder families yet (nomic, jina and bert GGUF are not there either). The STATUS row carries the evidence.

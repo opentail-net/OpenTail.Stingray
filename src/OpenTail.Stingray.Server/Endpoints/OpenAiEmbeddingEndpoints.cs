@@ -191,6 +191,11 @@ public static class OpenAiEmbeddingEndpoints
         {
             return null; // nobody is listening
         }
+        catch (NotSupportedException ex) when (req.Dimensions is not null)
+        {
+            await WriteErrorAsync(ctx, 400, ex.Message, ctx.Request.Path.StartsWithSegments("/v1"));
+            return null;
+        }
     }
 
     private static async Task WriteErrorAsync(HttpContext ctx, int status, string message, bool openAiShape)

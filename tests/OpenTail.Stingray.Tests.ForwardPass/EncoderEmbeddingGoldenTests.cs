@@ -66,6 +66,37 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
     [Fact]
     public void GemmaEmbedding_Q8_EmbeddingMatchesTheRecordedReference() => AssertEmbeddingGolden("gemma-embedding.embedding.json", maxAbsDiff: 3.5e-3, minCosine: 0.9995);
 
+    /// <summary>EmbeddingGemma 2 Q8, including a 587-token input beyond the local attention window.</summary>
+    [Fact]
+    public void GemmaEmbedding2_Q8_EmbeddingMatchesTheRecordedReference() =>
+        AssertEmbeddingGolden("gemma-embedding2.embedding.json", maxAbsDiff: 2.2e-3, minCosine: 0.9998);
+
+    [Fact]
+    public void GemmaEmbedding2_Bf16_EmbeddingMatchesTheRecordedReference() =>
+        AssertEmbeddingGolden("gemma-embedding2.bf16.embedding.json", maxAbsDiff: 4e-4, minCosine: 0.999995);
+
+    [Fact]
+    public void GemmaEmbedding2_RequestedDimensionsTruncateAndNormalizeTheFullVector()
+    {
+        string file = "embeddinggemma-2-Q8_0.gguf";
+        string? path = ModelLocator.FindDeep(file);
+        Assert.SkipWhen(path is null, ModelLocator.DescribeMiss([file], ModelLocator.Roots()));
+        using var pipeline = GemmaEmbeddingPipeline.LoadGguf(path!);
+        var request = new EmbeddingRequest { Inputs = ["What causes ocean tides?"], Normalize = false };
+        var full = pipeline.Embed(request).Data[0].Vector;
+        foreach (int size in new[] { 128, 256, 512 })
+        {
+            var raw = pipeline.Embed(request with { Dimensions = size }).Data[0].Vector;
+            Assert.Equal(full[..size], raw);
+            var normalized = pipeline.Embed(request with { Dimensions = size, Normalize = true }).Data[0].Vector;
+            Assert.Equal(size, normalized.Length);
+            Assert.InRange(EmbeddingNormalizer.CosineSimilarity(raw, normalized), 0.99999f, 1.00001f);
+            Assert.InRange(normalized.Sum(x => x * x), 0.99999f, 1.00001f);
+        }
+        Assert.Throws<NotSupportedException>(() => pipeline.Embed(request with { Dimensions = 123 }));
+        Assert.Throws<NotSupportedException>(() => pipeline.Embed(request with { Pooling = PoolingType.Cls }));
+    }
+
     /// <summary>
     /// The same weights as F16 (llama-quantize from the Q8_0 file), against the F16 reference: the arithmetic check. Measured maxAbs 3.4e-5 to 5.2e-5
     /// and cosine 0.9999999 to 1.0 on the four texts (the F16 noise floor, as nomic and jina); the 461-token text exercises the sliding window.
@@ -95,6 +126,7 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
         string arch = root.TryGetProperty("architecture", out var ar) ? ar.GetString() ?? "" : "";
         using var session = GoldenSession.Open(path!, arch);
         var report = new List<string>();
+        var vectors = new Dictionary<string, float[]>();
         foreach (var c in root.GetProperty("cases").EnumerateArray())
         {
             string name = c.GetProperty("name").GetString()!;
@@ -107,6 +139,7 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
                 $"{name}: token ids differ from llama-tokenize. ours [{string.Join(", ", ids)}] expected [{string.Join(", ", expectedIds)}]");
 
             float[] actual = session.Vector(text);
+            vectors.Add(name, actual);
             Assert.Equal(expected.Length, actual.Length);
 
             double maxAbs = 0, dot = 0, normA = 0, normB = 0;
@@ -121,6 +154,12 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
             report.Add($"{name}: tokens={ids.Length} dims={expected.Length} maxAbsDiff={maxAbs:G3} cosine={cosine:F7}");
             Assert.True(maxAbs <= maxAbsDiff && cosine >= minCosine,
                 $"{name}: embedding differs from llama-server (maxAbsDiff {maxAbs:G3} > {maxAbsDiff:G3} or cosine {cosine:F7} < {minCosine}).");
+        }
+        if (arch == "gemma-embedding2" && vectors.TryGetValue("query", out var query) &&
+            vectors.TryGetValue("relevant", out var relevant) && vectors.TryGetValue("unrelated", out var unrelated))
+        {
+            Assert.True(EmbeddingNormalizer.CosineSimilarity(query, relevant) >
+                EmbeddingNormalizer.CosineSimilarity(query, unrelated), "The relevant passage must rank above the unrelated passage.");
         }
         foreach (var line in report) Console.WriteLine(line);
     }
@@ -139,7 +178,7 @@ public sealed class EncoderEmbeddingGoldenTests : HeavyTestBase
 
         public static GoldenSession Open(string path, string arch)
         {
-            if (arch == "gemma-embedding")
+            if (arch is "gemma-embedding" or "gemma-embedding2")
             {
                 var gemma = GemmaEmbeddingPipeline.LoadGguf(path);
                 return new GoldenSession(gemma, gemma.Tokenize);

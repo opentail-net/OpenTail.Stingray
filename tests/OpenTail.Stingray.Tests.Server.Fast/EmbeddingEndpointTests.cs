@@ -178,6 +178,33 @@ public sealed class EmbeddingEndpointTests : IClassFixture<WebApplicationFactory
 
     // ── HTTP against a real encoder (visibly skipped when the checkpoint is absent) ──
 
+    [Fact]
+    public async Task Gemma2_EmitsRequestedMatryoshkaDimensionsOverHttp()
+    {
+        string? model = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep("embeddinggemma-2-Q8_0.gguf");
+        Assert.SkipUnless(model is not null, "EmbeddingGemma 2 Q8_0 GGUF not found.");
+        Environment.SetEnvironmentVariable("STINGRAY_EMBEDDING_MODEL", model);
+        try
+        {
+            using var client = _factory.CreateClient();
+            using var content = new StringContent("{\"input\":\"What causes ocean tides?\",\"dimensions\":256}", Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync("/v1/embeddings", content, TestContext.Current.CancellationToken);
+            string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.True(response.IsSuccessStatusCode, body);
+            var vector = Json(body).GetProperty("data")[0].GetProperty("embedding").EnumerateArray().Select(x => x.GetSingle()).ToArray();
+            Assert.Equal(256, vector.Length);
+            Assert.InRange(Math.Sqrt(vector.Sum(x => (double)x * x)), 0.999, 1.001);
+            using var bad = new StringContent("{\"input\":\"hello\",\"dimensions\":123}", Encoding.UTF8, "application/json");
+            using var rejected = await client.PostAsync("/v1/embeddings", bad, TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STINGRAY_EMBEDDING_MODEL", null);
+            OpenTail.Stingray.Engine.Encoders.EncoderPipelineFactory.UnloadEmbedding(model!);
+        }
+    }
+
     private static string? FindMiniLm() =>
         new[] { @"F:\_models\embed\all-MiniLM-L6-v2-Q8_0.gguf", @"E:\_models\embeddings\minilm-q8.gguf" }
             .FirstOrDefault(File.Exists);

@@ -58,7 +58,7 @@ public static class EncoderPipelineFactory
     {
         if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
         using var m = OpenTail.Stingray.Core.GgufModel.Open(path);
-        return m.Metadata.TryGetValue("general.architecture", out var a) && a as string == "gemma-embedding";
+        return m.Metadata.TryGetValue("general.architecture", out var a) && a as string is "gemma-embedding" or "gemma-embedding2";
     }
 
     /// <summary>True when <paramref name="path"/> is a GGUF whose architecture is <c>modern-bert</c>. It is a cross-encoder reranker

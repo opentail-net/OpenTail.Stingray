@@ -30,11 +30,13 @@ public sealed class GemmaEmbeddingSyntheticTests : IDisposable
     }
 
     [Fact]
-    public void GgufRouting_RecognisesGemmaEmbeddingOnly()
+    public void GgufRouting_RecognisesBothGemmaEmbeddingArchitectures()
     {
         string gemma = WriteHeader("gemma.gguf", "gemma-embedding");
         string nomic = WriteHeader("nomic.gguf", "nomic-bert");
+        string gemma2 = WriteHeader("gemma2.gguf", "gemma-embedding2");
         Assert.True(EncoderPipelineFactory.IsGgufGemmaEmbedding(gemma));
+        Assert.True(EncoderPipelineFactory.IsGgufGemmaEmbedding(gemma2));
         Assert.False(EncoderPipelineFactory.IsGgufGemmaEmbedding(nomic));
         Assert.False(EncoderPipelineFactory.IsGgufBertEncoder(gemma));
     }
@@ -54,6 +56,14 @@ public sealed class GemmaEmbeddingSyntheticTests : IDisposable
         using var m = GgufModel.Open(path);
         var ex = Assert.Throws<InvalidDataException>(() => GemmaEmbeddingEncoder.Load(m));
         Assert.Contains("gemma-embedding.embedding_length", ex.Message);
+    }
+
+    [Fact]
+    public void Gemma2Load_RefusesAnIncompleteHeader()
+    {
+        using var model = GgufModel.Open(WriteHeader("gemma2-nokeys.gguf", "gemma-embedding2"));
+        var ex = Assert.Throws<InvalidDataException>(() => GemmaEmbedding2Encoder.Load(model));
+        Assert.Contains("gemma-embedding2.embedding_length", ex.Message);
     }
 
     /// <summary>Writes a metadata-only GGUF v3 header (no tensors) with <paramref name="arch"/> as <c>general.architecture</c>.</summary>

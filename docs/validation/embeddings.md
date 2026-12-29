@@ -76,3 +76,16 @@ a batch agrees with the single calls (dot product within 1e-4), and unload then 
 - GGUF `nomic-bert` and other non-`bert` encoder architectures; long inputs near the 8192-token limit.
 - Speed: the encoder dequantises weights to F32 at load (a Q8_0 model uses about 4x its file size in RAM).
 - GPU backends.
+
+
+## EmbeddingGemma 2 CPU text (2026-12-29)
+
+The `gemma-embedding2` text route loads through `stingray embed` and the embedding endpoints. It uses bidirectional attention, the per-layer input projection and gates, layer output scales, mean pooling and the final projection. The context is capped at 8192 tokens. Requests can select 128, 256, 512 or 768 dimensions, with L2 normalization after truncation when requested. Image and audio embeddings are unverified and remain outside this route.
+
+The checkpoint is [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF), revision `6ea3e3a309d12a4779cfda98b8c19800d2d5da71`, `embeddinggemma-2-Q8_0.gguf`, 309855456 bytes, SHA-256 `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135`. The conversion card lists Apache 2.0. Review the [base model terms](https://huggingface.co/google/embeddinggemma-2) for use of the underlying weights.
+
+The [TensorSharp comparison](https://github.com/zhongkaifu/TensorSharp/tree/d702de716f28008f0efaf61f431105b81346f298) identified this candidate. Independent goldens use CPU llama.cpp `ce54623002ad98e7dca6620e43af2a5ca1086a73`, `llama-tokenize --ids` and `llama-embedding -ngl 0 -c 1024 -b 1024 -ub 1024 -t 4 --pooling mean --embd-output-format json`. The [fixture](../../tests/OpenTail.Stingray.Tests.ForwardPass/EmbeddingGoldens/gemma-embedding2.embedding.json) records the inputs and vectors.
+
+On the Ryzen 7 5700G, five cases had identical token IDs, cosine 0.9998964 to 0.9999463 and maximum absolute difference 0.00103 to 0.00193. The 587-token case crosses the 512-token local radius. The relevant passage ranked above the unrelated passage. The focused run also checks requested dimensions and the HTTP route. A single CLI run processed the five texts, 653 tokens, in 3.705 s after loading; this is an observation, not a comparative performance claim.
+
+The BF16 checkpoint from the same revision, SHA-256 `68bae29d62fb8c7d23e98d21fd4662753ddd636e6b62b8a70dfe059a9844f216`, was checked on the same five inputs. Cosine was 0.9999961 or higher and maximum absolute difference was 0.000341. [BF16 fixture](../../tests/OpenTail.Stingray.Tests.ForwardPass/EmbeddingGoldens/gemma-embedding2.bf16.embedding.json) records the reference vectors.

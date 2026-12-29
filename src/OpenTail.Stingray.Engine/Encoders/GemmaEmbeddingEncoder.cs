@@ -223,7 +223,7 @@ public sealed unsafe class GemmaEmbeddingEncoder : IDisposable
     }
 
     /// <summary>RMS-normalises each of <paramref name="rows"/> rows of width <paramref name="dim"/>, then scales by <paramref name="w"/>.</summary>
-    private static float[] RmsRows(float[] src, int rows, int dim, float[] w, float eps)
+    internal static float[] RmsRows(float[] src, int rows, int dim, float[]? w, float eps)
     {
         var dst = new float[rows * dim];
         for (int r = 0; r < rows; r++)
@@ -233,7 +233,7 @@ public sealed unsafe class GemmaEmbeddingEncoder : IDisposable
             float inv = 1f / MathF.Sqrt(ms + eps);
             var d = dst.AsSpan(r * dim, dim);
             TensorPrimitives.Multiply(s, inv, d);
-            TensorPrimitives.Multiply(d, w, d);
+            if (w is not null) TensorPrimitives.Multiply(d, w, d);
         }
         return dst;
     }
@@ -253,7 +253,7 @@ public sealed unsafe class GemmaEmbeddingEncoder : IDisposable
     }
 
     /// <summary>NEOX rotary on each head of width <paramref name="hd"/>: pairs (k, k + hd/2), angle = pos · base^(-2k/hd).</summary>
-    private static void Rope(float[] buf, int n, int heads, int hd, float ropeBase)
+    internal static void Rope(float[] buf, int n, int heads, int hd, float ropeBase)
     {
         int half = hd / 2, stride = heads * hd;
         var invFreq = new float[half];
