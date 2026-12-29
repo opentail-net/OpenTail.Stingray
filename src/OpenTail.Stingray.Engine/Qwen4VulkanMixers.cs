@@ -1,5 +1,6 @@
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Vulkan;
+using System.Runtime.InteropServices;
 
 namespace OpenTail.Stingray.Engine;
 
@@ -13,7 +14,10 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private long _bytes;
     private bool _disposed;
     private BatchWorkspace? _batch;
+    private Tensor? _routePairs, _routeIds, _routeWeights, _routeOutput;
+    private readonly int[] _routeTileIds = new int[BatchWorkspace.Tokens];
     internal int SharedBatchCalls { get; private set; }
+    internal int RoutedBatchCalls { get; private set; }
 
     private sealed class BatchWorkspace : IDisposable
     {
@@ -104,6 +108,79 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         }
     }
     private (int Cols, int Hidden, int Rows) _batchShape;
+
+    /// <summary>Runs routed expert tiles and combines their rows on the device in top-k order.</summary>
+    public bool TryRoutedBatch(Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down, int upOffset,
+        List<int> experts, int[] counts, int[] pairOf, float[] weights, float[] input, float[] output,
+        int tokens, int topK, int cols, int hidden)
+    {
+        static bool Type(Qwen4ExpTensorRef w) =>
+            w.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K;
+        if (tokens < 2 || topK < 1 || cols % 256 != 0 || hidden % 256 != 0
+            || !Type(gate) || !Type(up) || !Type(down) || experts.Count == 0
+            || (long)tokens * topK * cols > 16 * 1024 * 1024) return false;
+        int first = experts[0];
+        var g0 = Qwen4VulkanExperts.Slice(gate, first, 0, hidden);
+        var u0 = Qwen4VulkanExperts.Slice(up, first, upOffset, hidden);
+        var d0 = Qwen4VulkanExperts.Slice(down, first, 0, cols);
+        if (g0.Info.ByteSize + u0.Info.ByteSize + d0.Info.ByteSize > capacityBytes
+            || g0.Info.ByteSize > int.MaxValue || u0.Info.ByteSize > int.MaxValue || d0.Info.ByteSize > int.MaxValue)
+            return false;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            void Ensure(ref Tensor? tensor, int size)
+            {
+                if (tensor != null && tensor.ElementCount >= size) return;
+                if (tensor != null) gpu.Free(tensor);
+                tensor = gpu.Allocate(TensorShape.D1(size), exact: true);
+            }
+            if (_batch is null || _batchShape != (cols, hidden, cols))
+            {
+                _batch?.Dispose();
+                _batch = null;
+                _batch = new BatchWorkspace(gpu, cols, hidden, cols);
+                _batchShape = (cols, hidden, cols);
+            }
+            var batch = _batch;
+            Ensure(ref _routePairs, checked(tokens * topK * cols));
+            Ensure(ref _routeIds, BatchWorkspace.Tokens);
+            Ensure(ref _routeWeights, checked(tokens * topK));
+            Ensure(ref _routeOutput, checked(tokens * cols));
+            gpu.UploadInto(_routeWeights!, weights.AsSpan(0, tokens * topK));
+            foreach (int x in experts)
+            {
+                int start = counts[x], total = counts[x + 1] - start;
+                var g = GetOrCreate(Qwen4VulkanExperts.Slice(gate, x, 0, hidden), cols, hidden);
+                var u = GetOrCreate(Qwen4VulkanExperts.Slice(up, x, upOffset, hidden), cols, hidden);
+                var d = GetOrCreate(Qwen4VulkanExperts.Slice(down, x, 0, cols), hidden, cols);
+                for (int at = 0; at < total; at += BatchWorkspace.Tokens)
+                {
+                    int n = Math.Min(BatchWorkspace.Tokens, total - at);
+                    for (int i = 0; i < n; i++)
+                    {
+                        int pair = pairOf[start + at + i];
+                        _routeTileIds[i] = pair;
+                        input.AsSpan(pair / topK * cols, cols).CopyTo(batch.HostInput.AsSpan(i * cols, cols));
+                    }
+                    batch.HostInput.AsSpan(n * cols).Clear();
+                    gpu.UploadInto(batch.Input, batch.HostInput);
+                    gpu.SgemmQuant(batch.Gate, batch.Input, g.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, g.WeightType);
+                    gpu.SgemmQuant(batch.Up, batch.Input, u.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, u.WeightType);
+                    gpu.SiLuMul(batch.Gate, batch.Up);
+                    gpu.SgemmQuant(batch.Output, batch.Gate, d.DeviceWeight, BatchWorkspace.Tokens, hidden, cols, d.WeightType);
+                    gpu.UploadInto(_routeIds!, MemoryMarshal.Cast<int, float>(_routeTileIds.AsSpan(0, n)));
+                    gpu.Qwen4RouteCombine(batch.Output, _routePairs!, _routeIds!, _routeWeights!, _routeOutput!,
+                        cols, n, topK, reduce: false);
+                }
+            }
+            gpu.Qwen4RouteCombine(_routePairs!, _routePairs!, _routeIds!, _routeWeights!, _routeOutput!,
+                cols, tokens, topK, reduce: true);
+            gpu.Download(_routeOutput!, output.AsSpan(0, tokens * cols));
+            RoutedBatchCalls++;
+            return true;
+        }
+    }
 
     /// <summary>Runs shared experts in bounded token tiles during layer-major prefill.</summary>
     public bool TrySharedBatch(Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down,
@@ -227,6 +304,9 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             if (_hasProjectionOutput) gpu.Free(_projectionOutput);
             _batch?.Dispose();
             _batch = null;
+            foreach (var tensor in new[] { _routePairs, _routeIds, _routeWeights, _routeOutput })
+                if (tensor != null) gpu.Free(tensor);
+            _routePairs = _routeIds = _routeWeights = _routeOutput = null;
             _lru.Clear();
             _entries.Clear();
             _bytes = 0;

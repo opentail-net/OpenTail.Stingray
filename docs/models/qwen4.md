@@ -201,7 +201,7 @@ Set `STINGRAY_Q4E_VULKAN_SHARED=1` to offload the shared expert's gate, up, acti
 
 Set `STINGRAY_Q4E_VULKAN_SHARED_PREFILL=1` to also offload eligible shared-expert projections and activation during layer-major prefill. This uses 16-token tiles and the same weight cache. Other prefill operations remain on the CPU unless separately enabled. The experimental path can change logits.
 
-Set `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL=1` to offload eligible routed experts with two or more tokens per expert. The path gathers tokens on CPU, executes quantized GEMM and activation on Vulkan, then combines results on CPU. It shares the bounded projection cache and can change logits.
+Set `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL=1` to offload eligible routed experts with two or more tokens per expert. The path gathers tokens on CPU and executes quantized GEMM and activation on Vulkan. Eligible tiles scatter expert rows and combine them on the device in top-k order. It shares the bounded projection cache and can change logits.
 
 The mixer opt-in also offloads eligible GDN input projections during layer-major prefill. A 20-token iGPU checkpoint comparison gave logit cosine 0.983141 and the same top token. Attention and output prefill projections remain on CPU because an exploratory combined run fell below 0.98. This path can change logits; speed and broader quality remain unverified.
 

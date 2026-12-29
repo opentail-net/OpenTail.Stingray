@@ -77,7 +77,7 @@ public sealed class Qwen4VulkanProjectionTests
             + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(count).ToArray();
         Assert.Equal(count, tokens.Length);
         float[] expected = cpu.Prefill(tokens).ToArray(), actual = hybrid.Prefill(tokens).ToArray();
-        Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
+        Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : routed ? cache.RoutedBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
             string.Join(", ", tensors.Layers.Where(l => l.FfnGateShexp.HasValue).Select(l =>
                 $"{l.FfnGateShexp!.Value.DType}/{l.FfnUpShexp!.Value.DType}/{l.FfnDownShexp!.Value.DType}").Distinct()));
         double dot = 0, xx = 0, yy = 0;
@@ -85,7 +85,7 @@ public sealed class Qwen4VulkanProjectionTests
         { dot += (double)expected[i] * actual[i]; xx += (double)expected[i] * expected[i]; yy += (double)actual[i] * actual[i]; }
         double cosine = dot / Math.Sqrt(xx * yy);
         int cpuTop = Array.IndexOf(expected, expected.Max()), gpuTop = Array.IndexOf(actual, actual.Max());
-        Console.WriteLine($"Qwen4 Vulkan {(mixer ? "mixer" : routed ? "routed" : "shared")} prefill logit cosine {cosine:F6}, batches={(mixer ? cache.ProjectionBatchCalls : cache.SharedBatchCalls)}, argmax={cpuTop}/{gpuTop}");
+        Console.WriteLine($"Qwen4 Vulkan {(mixer ? "mixer" : routed ? "routed" : "shared")} prefill logit cosine {cosine:F6}, batches={(mixer ? cache.ProjectionBatchCalls : routed ? cache.RoutedBatchCalls : cache.SharedBatchCalls)}, argmax={cpuTop}/{gpuTop}");
         Assert.True(double.IsFinite(cosine) && cosine > 0.98);
         Assert.Equal(cpuTop, gpuTop);
     }
@@ -549,6 +549,45 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void RoutedScatterAndReductionMatchTopKOrder()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int tokens = 3, topK = 2, width = 5;
+        var owned = new List<Tensor>();
+        Tensor Buffer(int n) { var t = gpu.Allocate(TensorShape.D1(n), exact: true); owned.Add(t); return t; }
+        try
+        {
+            var input = Buffer(tokens * width); var pairs = Buffer(tokens * topK * width);
+            var ids = Buffer(tokens); var weights = Buffer(tokens * topK); var output = Buffer(tokens * width);
+            float[] w = [0.25f, 0.75f, 0.6f, 0.4f, 0.1f, 0.9f];
+            gpu.UploadInto(weights, w);
+            float[] all = Enumerable.Range(0, tokens * topK * width).Select(i => i * 0.13f - 2).ToArray();
+            foreach (int[] indices in new int[][] { [5, 0, 3], [1, 2, 4] })
+            {
+                float[] rows = new float[tokens * width];
+                for (int t = 0; t < tokens; t++) all.AsSpan(indices[t] * width, width).CopyTo(rows.AsSpan(t * width));
+                gpu.UploadInto(input, rows);
+                gpu.UploadInto(ids, System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(indices.AsSpan()));
+                gpu.Qwen4RouteCombine(input, pairs, ids, weights, output, width, tokens, topK, reduce: false);
+            }
+            gpu.Qwen4RouteCombine(pairs, pairs, ids, weights, output, width, tokens, topK, reduce: true);
+            float[] actual = new float[tokens * width];
+            gpu.Download(output, actual);
+            for (int t = 0; t < tokens; t++)
+                for (int d = 0; d < width; d++)
+                {
+                    float expected = 0;
+                    for (int k = 0; k < topK; k++) expected += all[(t * topK + k) * width + d] * w[t * topK + k];
+                    Assert.InRange(Math.Abs(actual[t * width + d] - expected), 0, 0.000001f);
+                }
+        }
+        finally { foreach (var tensor in owned) gpu.Free(tensor); }
+    }
+
+    [Fact]
     public void HcCombineMatchesCpu()
     {
         VulkanBackend? device;
@@ -669,7 +708,7 @@ public sealed class Qwen4VulkanProjectionTests
         Compare(cpu.Prefill(tokens).ToArray(), hybrid.Prefill(tokens).ToArray(), "prefill");
         for (int i = 0; i < 2; i++)
             Compare(cpu.Forward(100 + i, 8 + i).ToArray(), hybrid.Forward(100 + i, 8 + i).ToArray(), $"decode {i}");
-        Assert.True(gdn.ScanCalls > 0 && qsa.Calls > 0 && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0
+        Assert.True(mixers.RoutedBatchCalls > 0 && gdn.ScanCalls > 0 && qsa.Calls > 0 && qsa.BatchCalls > 0 && qsa.IndexerCalls > 0
             && hc.MixCalls > 0 && ple.StepCalls > 0 && router.Calls > 0);
     }
 

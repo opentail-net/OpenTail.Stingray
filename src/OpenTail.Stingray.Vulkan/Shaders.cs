@@ -16381,6 +16381,29 @@ internal static class Shaders
         }
         """;
 
+    /// <summary>Scatters routed expert rows and reduces them in the original top-k order.</summary>
+    internal const string Qwen4RouteCombine = """
+        #version 450
+        layout(local_size_x = 256) in;
+        layout(binding = 0) readonly buffer Input { float src[]; };
+        layout(binding = 1) buffer Pairs { float pairs[]; };
+        layout(binding = 2) readonly buffer Indices { uint indices[]; };
+        layout(binding = 3) readonly buffer Weights { float weights[]; };
+        layout(binding = 4) writeonly buffer Output { float dst[]; };
+        layout(push_constant) uniform Params { uint width; uint tokens; uint topk; uint mode; };
+        void main() {
+            uint id = gl_GlobalInvocationID.x;
+            if (id >= width*tokens) return;
+            uint t = id / width, d = id % width;
+            if (mode == 0u) pairs[indices[t]*width+d] = src[id];
+            else {
+                float sum = 0.0;
+                for (uint k = 0; k < topk; k++) sum += pairs[(t*topk+k)*width+d] * weights[t*topk+k];
+                dst[id] = sum;
+            }
+        }
+        """;
+
     internal const string Qwen4GdnPrepare = """
         #version 450
         layout(local_size_x = 128) in;

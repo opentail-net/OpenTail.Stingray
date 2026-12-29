@@ -1913,6 +1913,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _qwen4SelectedGqaPipeline;
     private ComputePipeline? _qwen4SelectedGqaBatchPipeline;
     private ComputePipeline? _qwen4IndexerScoresPipeline;
+    private ComputePipeline? _qwen4RouteCombinePipeline;
     private ComputePipeline? _qwen4MoeRoutePipeline;
     private ComputePipeline? _qwen4PleStepPipeline;
     private ComputePipeline? _qwen4HcTransformPipeline;
@@ -2372,6 +2373,24 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         var p = new Qwen4SelectedGqaParams { heads = (uint)heads, kvHeads = (uint)dim, dim = (uint)pools, count = (uint)tokens };
         DispatchOrRecord(_qwen4IndexerScoresPipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(output)],
             (uint)(((long)tokens * pools + 255) / 256), &p);
+    }
+
+    /// <summary>Scatters expert rows or reduces them in token top-k order.</summary>
+    public void Qwen4RouteCombine(Tensor input, Tensor pairs, Tensor indices, Tensor weights, Tensor output,
+        int width, int tokens, int topK, bool reduce)
+    {
+        if (width < 1 || tokens < 1 || topK < 1 || pairs.ElementCount < (long)tokens * width
+            || input.ElementCount < (long)tokens * width || indices.ElementCount < tokens
+            || weights.ElementCount < (long)tokens * topK || output.ElementCount < (long)tokens * width
+            || (reduce && pairs.ElementCount < (long)tokens * topK * width))
+            throw new ArgumentException("Invalid Qwen4 route-combine shape.");
+        _qwen4RouteCombinePipeline ??= new ComputePipeline(this, Shaders.Qwen4RouteCombine, 5,
+            pushConstantSize: sizeof(Qwen4SelectedGqaParams));
+        var p = new Qwen4SelectedGqaParams { heads = (uint)width, kvHeads = (uint)tokens,
+            dim = (uint)topK, count = reduce ? 1u : 0u };
+        DispatchOrRecord(_qwen4RouteCombinePipeline,
+            [GetBuffer(input), GetBuffer(pairs), GetBuffer(indices), GetBuffer(weights), GetBuffer(output)],
+            (uint)(((long)width * tokens + 255) / 256), &p);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -6014,6 +6033,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _qwen4SelectedGqaPipeline?.Dispose();
         _qwen4SelectedGqaBatchPipeline?.Dispose();
         _qwen4IndexerScoresPipeline?.Dispose();
+        _qwen4RouteCombinePipeline?.Dispose();
         _qwen4MoeRoutePipeline?.Dispose();
         _qwen4PleStepPipeline?.Dispose();
         _qwen4HcTransformPipeline?.Dispose();
