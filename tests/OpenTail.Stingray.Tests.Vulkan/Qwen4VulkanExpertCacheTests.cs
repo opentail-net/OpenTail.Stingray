@@ -9,6 +9,50 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanExpertCacheTests
 {
     [Fact]
+    public void CheckpointRoutedInputReuseTiming()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_INPUT_TIMING") == "1",
+            "Opt in to the bounded single-layer routed-input comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var layer = Qwen4ExpTensorSet.Load(model, hp, layers).Layers[19];
+        bool separate = layer.FfnGateExps is not null && layer.FfnUpExps is not null;
+        var gateWeights = (separate ? layer.FfnGateExps : layer.FfnGateUpExps)!.Value;
+        int intermediate = checked((int)gateWeights.Info.Dimensions[1]) / (separate ? 1 : 2);
+        float[] input = Enumerable.Range(0, hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        float[] gate = new float[intermediate], up = new float[intermediate], down = new float[input.Length];
+        float[] output = new float[input.Length];
+        int[] indices = Enumerable.Range(0, 8).ToArray();
+        float[] weights = Enumerable.Repeat(0.125f, 8).ToArray();
+        using var cache = new Qwen4VulkanExperts(gpu, indices.Length);
+        void Run(bool reuse)
+        {
+            Array.Clear(output);
+            cache.Run(layer, input, output, indices, weights, intermediate, separate, gate, up, down, reuse);
+        }
+        Run(false); // populate weights and warm the projection path
+        float[] reference = (float[])output.Clone();
+        Run(true);
+        Assert.Equal(reference, output);
+        const int iterations = 5;
+        foreach (bool reuse in new[] { false, true, true, false })
+        {
+            var clock = Stopwatch.StartNew();
+            for (int i = 0; i < iterations; i++) Run(reuse);
+            clock.Stop();
+            Assert.Equal(reference, output);
+            Console.WriteLine($"Routed input reuse={reuse}: {iterations} iterations, {indices.Length} experts, {clock.Elapsed.TotalMilliseconds:F2} ms.");
+        }
+    }
+
+    [Fact]
     public void CheckpointRoutedInputReuseMatchesSeparateProjections()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_EXPERT_CACHE") == "1",

@@ -103,7 +103,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
 
     public void Run(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output,
         ReadOnlySpan<int> indices, ReadOnlySpan<float> weights, int intermediate, bool separate,
-        Span<float> gate, Span<float> up, Span<float> down)
+        Span<float> gate, Span<float> up, Span<float> down, bool reuseRoutedInput = true)
     {
         lock (_gate)
         {
@@ -126,7 +126,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
                 entry.Down.Project(gate, down);
                 // Down normally uses the transposed shape and a different workspace. A square
                 // projection can overwrite the input, so upload again on the next expert then.
-                inputResident = paired && !entry.Gate.SharesInputWorkspace(entry.Down);
+                inputResident = reuseRoutedInput && paired && !entry.Gate.SharesInputWorkspace(entry.Down);
                 System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(down, weights[k], output, output);
             }
         }
