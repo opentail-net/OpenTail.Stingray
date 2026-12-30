@@ -588,6 +588,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         const int chunkMarker = -1; // internal only, replaced by content keys before prefill
         var flat = new List<int>();
         var pictures = new List<EncodedPicture>();
+        var chunks = new List<(QwenVideoInput Video, int A, int B, int Grid, int Index, int Count, int VideoIndex)>();
         int videoIndex = 0;
         void Text(int token) { flat.Add(token); replay?.Add(token); }
         foreach (int token in tokens)
@@ -597,7 +598,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             var video = videos[videoIndex++];
             int grid = video.Side / _qwenVideoStride;
             var segments = VideoPromptLayout.Segments(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
-            _qwenVideoChunks.Begin(video, segments.Count(s => s.Frames is not null));
+            int count = segments.Count(s => s.Frames is not null);
+            _qwenVideoChunks.Begin(video, count);
             int index = 0;
             foreach (var segment in segments)
             {
@@ -608,17 +610,30 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                     continue;
                 }
                 int a = segment.Frames![0], b = segment.Frames.Length > 1 ? segment.Frames[1] : a;
-                var picture = ProjectQwenVideoChunk(video, a, b, grid, index);
-                pictures.Add(picture with { Key = _qwenVideoChunks.ChunkKey(index++) });
+                // The bank can restore this chunk without projecting it. Its grid and content key
+                // suffice to plan the logical positions before the actual projection is needed.
+                pictures.Add(new EncodedPicture([], grid, grid) { Key = _qwenVideoChunks.ChunkKey(index) });
+                chunks.Add((video, a, b, grid, index++, count, videoIndex - 1));
                 Text(open);
                 flat.Add(chunkMarker);
                 if (replay is not null)
-                    for (int i = 0; i < picture.Count; i++) replay.Add(_imgPlaceholderId);
+                    for (int i = 0; i < grid * grid; i++) replay.Add(_imgPlaceholderId);
                 Text(close);
             }
         }
         var (sequence, placed) = QwenPicturePrompt.Expand(flat, chunkMarker, pictures);
-        return PrefillWithPictures(sequence, placed, ct, out endPos, out reused, recordMtp: recordMtp);
+        int activeVideo = -1;
+        EncodedPicture Project(int pictureIndex)
+        {
+            var chunk = chunks[pictureIndex];
+            if (activeVideo != chunk.VideoIndex)
+            {
+                _qwenVideoChunks.Begin(chunk.Video, chunk.Count);
+                activeVideo = chunk.VideoIndex;
+            }
+            return ProjectQwenVideoChunk(chunk.Video, chunk.A, chunk.B, chunk.Grid, chunk.Index);
+        }
+        return PrefillWithPictures(sequence, placed, ct, out endPos, out reused, recordMtp: recordMtp, projectPicture: Project);
     }
 
     /// <summary>
@@ -675,7 +690,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         }
     }
 
-    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused, bool reuse = true, bool recordMtp = false)
+    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused, bool reuse = true, bool recordMtp = false, Func<int, EncodedPicture>? projectPicture = null)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
         var stops = new Queue<int>();
@@ -713,7 +728,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             ct.ThrowIfCancellationRequested();
             if (next < pictures.Length && pictures[next].Start == at)
             {
-                var picture = pictures[next++].Picture;
+                var picture = projectPicture?.Invoke(next) ?? pictures[next].Picture;
+                next++;
                 pos = QwenPicturePrompt.Forward(pass, picture, pos, _imgPlaceholderId, pass.DefaultSequence, recordMtp);
                 at += picture.Count;
             }

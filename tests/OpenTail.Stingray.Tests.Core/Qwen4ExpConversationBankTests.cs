@@ -217,8 +217,13 @@ public sealed class Qwen4ExpConversationBankTests
         var (thinkId, endThinkId) = tok.ReasoningTokens;
         using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
         engine.EnableQwenPictures(_ => throw new InvalidOperationException(), tok.Encode("<|image_pad|>").Single());
-        engine.EnableQwenVideoProjection(1, (video, _, _) => new EncodedPicture(
-            Enumerable.Range(0, 144 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * (1.3f + video.FramesChw[0][0]))).ToArray(), 12, 12));
+        int projections = 0;
+        engine.EnableQwenVideoProjection(1, (video, _, _) =>
+        {
+            projections++;
+            return new EncodedPicture(Enumerable.Range(0, 144 * hp.EmbedDim)
+                .Select(i => 0.02f * MathF.Sin(i * (1.3f + video.FramesChw[0][0]))).ToArray(), 12, 12);
+        });
         engine.ConversationCacheBytes = 4L << 30;
         var video = new QwenVideoInput([new float[3 * 12 * 12]], 12, 4);
         var changed = new QwenVideoInput([Enumerable.Repeat(1f, 3 * 12 * 12).ToArray()], 12, 4);
@@ -233,7 +238,15 @@ public sealed class Qwen4ExpConversationBankTests
         }
         var first = await Read("Describe the video.", video);
         var warm = await Read("Name the main colour.", video);
+        Assert.Equal(1, projections);
         var different = await Read("Name the main colour.", changed);
+        Assert.Equal(2, projections);
+        // The projection cache now holds the changed video. The trunk snapshot can still
+        // restore the original video without invoking the projector again.
+        var restored = await Read("Name the main colour.", video);
+        Assert.InRange(restored.Reused, 144, long.MaxValue);
+        Assert.Equal(2, projections);
+        Assert.Equal(warm.Text, restored.Text);
         Assert.Equal(0, first.Reused);
         Assert.InRange(warm.Reused, 144, long.MaxValue);
         Assert.True(different.Reused < 144);
