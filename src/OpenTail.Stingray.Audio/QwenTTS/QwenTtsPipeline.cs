@@ -131,11 +131,20 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         }
     }
 
+    internal static void ValidateRequestControls(AudioGenerationRequest request)
+    {
+        if (request.ReferenceAudioPath is not null || request.ReferenceText is not null)
+            throw new ArgumentException("Qwen3-TTS reference-audio cloning is not supported by this pipeline.");
+        if (request.Speed != 1.0f)
+            throw new ArgumentException("Qwen3-TTS speed control is not supported by this pipeline.");
+    }
+
     /// <summary>12.5 frames a second; 2048 is the reference's own limit.</summary>
     private static int MaxFrames(string text) => Primitives.SpeechLength.MaxSteps(text, 12.5, 2048);
 
     public AudioGenerationResult Generate(AudioGenerationRequest request)
     {
+        ValidateRequestControls(request);
         string? speaker = ResolveSpeaker(request.Voice);
         ValidateVariantOptions(request.Instructions, speaker);
         var pcm = Generate(request.Text, maxFrames: MaxFrames(request.Text), seed: request.Seed ?? 42,
@@ -150,6 +159,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
 
     public async IAsyncEnumerable<float[]> GenerateStreamAsync(AudioGenerationRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
     {
+        ValidateRequestControls(request);
         string? speaker = ResolveSpeaker(request.Voice);
         ValidateVariantOptions(request.Instructions, speaker);
         await foreach (var chunk in GenerateStreamAsync(request.Text, chunkFrames: 3, maxFrames: MaxFrames(request.Text), seed: request.Seed ?? 42,
