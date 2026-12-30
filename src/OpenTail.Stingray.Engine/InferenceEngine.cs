@@ -1189,6 +1189,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         int patch = _qwenVision!.PatchSize * 2;
                         foreach (var video in videos)
                         {
+                            video.ValidateQwen(patch);
                             int grid = video.Side / patch;
                             int expanded = VideoPromptLayout.QwenTokenCount(
                                 VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps), checked(grid * grid),
