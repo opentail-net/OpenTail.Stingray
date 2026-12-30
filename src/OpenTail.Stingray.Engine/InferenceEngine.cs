@@ -77,6 +77,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     // Qwen-VL projector for the qwen4exp pass (engine-owned); null unless EnableQwenImageInput ran.
     private QwenVlVisionModel? _qwenVision;
     private QwenVlVisionEncoder? _qwenEncoder;
+    private readonly QwenVideoChunkCache _qwenVideoChunks = new();
     private PictureReader? _qwenPictures;
     // DSpark draft head (PR #413 Phase 6) — attached post-construction by the loader;
     // engine-owned (disposed in DisposeCore before the forward pass it drafts against).
@@ -509,6 +510,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             var video = videos[videoIdx++];
             int grid = video.Side / (_qwenVision!.PatchSize * 2);
             var segments = VideoPromptLayout.Segments(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
+            _qwenVideoChunks.Begin(video, segments.Count(s => s.Frames is not null));
+            int chunkIndex = 0;
             foreach (var seg in segments)
             {
                 if (seg.Text is not null)
@@ -522,15 +525,20 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                 }
 
                 int a = seg.Frames![0], b = seg.Frames.Length > 1 ? seg.Frames[1] : a;
-                float[] soft = encoder.ForwardVideo(video.FramesChw[a], video.FramesChw[b], video.Side, video.Side, out int nTok);
-                if (nTok != grid * grid)
-                    throw new InvalidOperationException($"Qwen video chunk has {nTok} soft tokens, expected {grid * grid}.");
+                var picture = _qwenVideoChunks.GetOrEncode(chunkIndex++, () =>
+                {
+                    float[] soft = encoder.ForwardVideo(video.FramesChw[a], video.FramesChw[b], video.Side, video.Side, out int nTok);
+                    if (nTok != grid * grid)
+                        throw new InvalidOperationException($"Qwen video chunk has {nTok} soft tokens, expected {grid * grid}.");
+                    return new EncodedPicture(soft, grid, grid);
+                });
+                int nTok = picture.Count;
 
                 replay?.Add(visionStartId);
                 logits = pass.Forward(visionStartId, pos++);
                 if (replay is not null)
                     for (int i = 0; i < nTok; i++) replay.Add(_imgPlaceholderId);
-                pos = QwenPicturePrompt.Forward(pass, new EncodedPicture(soft, grid, grid), pos, _imgPlaceholderId, pass.DefaultSequence, recordMtp);
+                pos = QwenPicturePrompt.Forward(pass, picture, pos, _imgPlaceholderId, pass.DefaultSequence, recordMtp);
                 replay?.Add(visionEndId);
                 logits = pass.Forward(visionEndId, pos++);
             }
