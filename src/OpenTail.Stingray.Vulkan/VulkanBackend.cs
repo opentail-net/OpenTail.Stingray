@@ -1757,6 +1757,38 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// </summary>
     public Tensor UploadRaw(ReadOnlySpan<byte> data, TensorShape shape, DType dtype, bool exact = false) => UploadBytes(data, shape, dtype);
 
+    public Tensor UploadRaw(TensorShape shape, DType dtype, long bytes, RawFill fill)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(bytes, 1);
+        var buffer = CreateForUpload(bytes);
+        try
+        {
+            if (buffer.IsHostVisible)
+            {
+                byte* dest = (byte*)buffer.Map();
+                try
+                {
+                    for (long at = 0; at < bytes; at += UploadPart)
+                        fill(at, new Span<byte>(dest + at, (int)Math.Min(UploadPart, bytes - at)));
+                }
+                finally { buffer.Unmap(); }
+            }
+            else
+            {
+                // Bound host staging even for stacked multi-hundred-MB matrices.
+                var part = GC.AllocateUninitializedArray<byte>((int)Math.Min(MaxUploadStaging, bytes));
+                for (long at = 0; at < bytes; at += part.Length)
+                {
+                    int count = (int)Math.Min(part.Length, bytes - at);
+                    fill(at, part.AsSpan(0, count));
+                    WriteThroughStaging(part.AsSpan(0, count), buffer, (ulong)at);
+                }
+            }
+            return Register(buffer, shape, dtype);
+        }
+        catch { buffer.Dispose(); throw; }
+    }
+
     /// <summary>Replaces a complete raw upload buffer after its previous GPU use has finished.</summary>
     public void UploadRawInto(Tensor destination, ReadOnlySpan<byte> data)
     {

@@ -14,6 +14,9 @@ public enum SgemmPrecision
 /// <paramref name="part"/>, which may be device memory: that is very slow.</summary>
 public delegate void HalfFill(long first, Span<Half> part);
 
+/// <summary>Copies raw tensor bytes starting at <paramref name="first"/> into the supplied part.</summary>
+public delegate void RawFill(long first, Span<byte> part);
+
 /// <summary>
 /// Abstraction over a compute device (CPU, Vulkan GPU, etc.).
 /// Implementations perform tensor operations on their respective hardware.
@@ -98,6 +101,14 @@ public interface IComputeBackend : IDisposable
     /// <summary>Upload raw quantized bytes to a device-local GPU buffer.
     /// See <see cref="Allocate"/> for <paramref name="exact"/> semantics.</summary>
     Tensor UploadRaw(ReadOnlySpan<byte> data, TensorShape shape, DType dtype, bool exact = false);
+
+    /// <summary>Uploads a raw tensor in parts. Backends may fill device-visible memory directly.</summary>
+    Tensor UploadRaw(TensorShape shape, DType dtype, long bytes, RawFill fill)
+    {
+        var data = GC.AllocateUninitializedArray<byte>(checked((int)bytes));
+        fill(0, data);
+        return UploadRaw(data, shape, dtype);
+    }
 
     /// <summary>True if the backend supports GPU-side dequantization of Q4_K/Q5_K weights.</summary>
     bool SupportsGpuDequant { get; }

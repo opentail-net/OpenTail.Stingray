@@ -141,14 +141,24 @@ internal static class QuantizedGpuUpload
         var shape = TensorShape.D2(2 * rowsEach, cols);
         if (backend.SupportsQuantizedSgemm && cols % 256 == 0
             && weights.TryGetRaw(upper, out nint a, out long bytes, out DType type, out int rows, out int width) && IsSupported(type) && (rows, width) == (rowsEach, cols)
-            && weights.TryGetRaw(lower, out nint b, out long lowerBytes, out DType lowerType, out _, out _) && (lowerType, lowerBytes) == (type, bytes))
+            && weights.TryGetRaw(lower, out nint b, out long lowerBytes, out DType lowerType, out int lowerRows, out int lowerWidth)
+            && (lowerType, lowerBytes, lowerRows, lowerWidth) == (type, bytes, rowsEach, cols))
         {
-            var stacked = new byte[checked((int)(2 * bytes))];
-            new ReadOnlySpan<byte>((void*)a, (int)bytes).CopyTo(stacked);
-            new ReadOnlySpan<byte>((void*)b, (int)bytes).CopyTo(stacked.AsSpan((int)bytes));
+            var tensor = backend.UploadRaw(shape, type, checked(2 * bytes), (first, part) =>
+            {
+                for (int at = 0; at < part.Length;)
+                {
+                    long offset = first + at;
+                    bool second = offset >= bytes;
+                    long inMatrix = second ? offset - bytes : offset;
+                    int count = (int)Math.Min(bytes - inMatrix, part.Length - at);
+                    new ReadOnlySpan<byte>((byte*)(second ? b : a) + inMatrix, count).CopyTo(part.Slice(at, count));
+                    at += count;
+                }
+            });
             MappedPages.Release((void*)a, bytes);
             MappedPages.Release((void*)b, bytes);
-            return backend.UploadRaw(stacked, shape, type);
+            return tensor;
         }
         if (HalfRows(backend, weights, upper, rowsEach, cols) is { } first && HalfRows(backend, weights, lower, rowsEach, cols) is { } second)
             return UploadHalfRows(backend, [.. first, .. second], cols);

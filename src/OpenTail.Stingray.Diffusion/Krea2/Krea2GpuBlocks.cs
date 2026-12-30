@@ -81,6 +81,10 @@ internal sealed class Krea2GpuBlocks : IDisposable
         int shift1 = d, gate1 = 2 * d, scale2 = 3 * d, shift2 = 4 * d, gate2 = 5 * d;
 
         using var hidden = _ops.Upload(x, TensorShape.D2(rows, d), exact: true);
+        // Vulkan's EndBatch waits for the submitted work. Reuse one host-visible
+        // modulation buffer after each wait instead of allocating/uploading per block.
+        using var pinnedMod = _ops is Vulkan.VulkanBackend
+            ? _ops.AllocatePinned(TensorShape.D1(6 * d)) : null;
         for (int layer = 0; layer < _p.NumLayers; layer++)
         {
             var w = _blocks[layer];
@@ -91,7 +95,9 @@ internal sealed class Krea2GpuBlocks : IDisposable
                 values[scale1 + i] = w.PreNorm[i] * (1f + values[scale1 + i]) - 1f;
                 values[scale2 + i] = w.PostNorm[i] * (1f + values[scale2 + i]) - 1f;
             }
-            using var mod = _ops.Upload(values, TensorShape.D1(values.Length), exact: true);
+            using var uploadedMod = pinnedMod is null ? _ops.Upload(values, TensorShape.D1(values.Length), exact: true) : null;
+            if (pinnedMod is not null) _ops.WritePinned(pinnedMod, values);
+            var mod = pinnedMod ?? uploadedMod!;
 
             void Product(CoreTensor output, CoreTensor input, CoreTensor weight, DeviceLowRank? change, int inDim, int outDim)
             {

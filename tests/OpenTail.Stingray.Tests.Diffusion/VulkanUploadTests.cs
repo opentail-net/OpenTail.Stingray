@@ -9,6 +9,21 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 /// </summary>
 public sealed class VulkanUploadTests
 {
+    [Theory]
+    [InlineData(13)]
+    [InlineData((5 << 20) + 7)]
+    public void RawParts_ArriveInOrder(int bytes)
+    {
+        using var vk = Device();
+        byte[] expected = new byte[bytes];
+        new Random(17).NextBytes(expected);
+        using var tensor = vk.UploadRaw(TensorShape.D1(bytes), DType.Q8_0, bytes,
+            (first, part) => expected.AsSpan((int)first, part.Length).CopyTo(part));
+        byte[] actual = new byte[bytes];
+        vk.DownloadFp8(tensor, actual);
+        Assert.Equal(expected, actual);
+    }
+
     private static VulkanBackend Device()
     {
         try { return new VulkanBackend(); }
