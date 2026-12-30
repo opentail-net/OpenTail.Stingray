@@ -125,7 +125,7 @@ public sealed class Qwen4ExpDraftWindowTests
 
         ReadVideo();
         using var saved = pass.SaveConversation();
-        Assert.False(pass.CanReplayMtpPrefix(saved)); // Automatic video prefix reuse is still disabled.
+        Assert.True(pass.CanReplayMtpPrefix(saved));
         _ = Continue(14);
         pass.ResetCache();
         pass.RestoreConversation(saved);
@@ -204,7 +204,7 @@ public sealed class Qwen4ExpDraftWindowTests
             {
                 pass.DefaultSequence.RopeDelta = -2;
                 using var positioned = pass.SaveConversation();
-                Assert.False(pass.CanReplayMtpPrefix(positioned));
+                Assert.True(pass.CanReplayMtpPrefix(positioned));
                 pass.DefaultSequence.RopeDelta = 0;
                 pass.PrefillMtp([10, 1, 1, 1, 1]);
                 using var afterReplay = pass.SaveConversation();

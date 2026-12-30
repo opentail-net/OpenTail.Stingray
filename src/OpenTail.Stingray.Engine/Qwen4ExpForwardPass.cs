@@ -3036,9 +3036,10 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     // Media prefixes are saved during trunk prefill, before draft replay. A
     // snapshot from a plain media request may lack the picture residuals.
+    // Replay uses the restored rotary delta, as in a cold media prefill.
     internal bool CanReplayMtpPrefix(ISavedConversation saved) =>
         saved is SavedConversation s && s.History.Start == 0 && s.History.Rows.Length >= s.Length
-        && s.State.RopeDelta == 0 && s.State.QsaKeyCache[_numLayers].Count == 0;
+        && s.State.QsaKeyCache[_numLayers].Count == 0;
 
     /// <inheritdoc />
     public int MtpCacheLength => _seq.QsaKeyCache[_numLayers].Count;
