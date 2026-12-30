@@ -71,3 +71,9 @@ Parity hooks: the `STINGRAY_QWENIMAGE21_*` variables in [env-var-inventory.md](.
 ### Pinned Diffusers VAE layout
 
 The published Qwen-Image 2.1 VAE may use Diffusers tensor names and 2D kernels. The loader maps these names to the single-picture Wan operations and reads the kernels in their original flattened order. Existing Wan-layout files remain supported. Set STINGRAY_TEST_QWEN21_VAE_DIFFUSERS and STINGRAY_TEST_QWEN21_VAE_WAN to exercise the optional real-weight layout comparison. The test checks deterministic CPU encode and decode equality.
+
+### ChatR Omni v0.2 compatibility (research only)
+
+The [ChatR quantized component](https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/tree/d0d74a2c0c902631e0865fc589d8ee4a6d52231a) is not a standalone pipeline. Its Q4_K_M transformer was smoke-tested with the Qwen3-VL 8B Q8 encoder, Qwen-Image 2.1 BF16 VAE and its matching eight-step Turbo LoRA. Supply the adapter with `--lora`; the named eight-step adapter selects the fixed Turbo schedule even when the transformer filename does not contain `turbo`.
+
+One 512×512 CPU run (seed 42, eight steps, CFG 1) completed in 462.6 s, with about 6.3 GB observed working set. This establishes compatibility, not upstream sampler parity or general quality. The model is subject to the Qwen Research licence; review the applicable terms before commercial use. No weights or sample are bundled.
