@@ -45,6 +45,32 @@ The Stable Diffusion lineage spans three major architectural generations, all na
   In a GPU run the CPU still reads the prompt, loads and saves, and does one step of turning the result into pixels ([what runs where](../diffusion-samples/README.md#time-and-memory)). Base also takes guidance, which draws every step twice.
 * **Micro-Conditioning:** Injects image dimensions, crop coordinates, and target aspect ratio as conditioning vectors into the cross-attention layers.
 
+### Late SDXL checkpoint checks
+
+The standalone NoobAI XL 1.1 SafeTensors checkpoint selected the SDXL
+pipeline in a 512×512 CPU smoke on 2026-12-30 using
+`--clip-skip 2 --steps 2 --cfg-scale 2 --second-pass 1 --seed 42`.
+Supply the separate CLIP tokenizer with `--clip-tokenizer`. This verifies
+execution, not reference parity or image quality. A follow-up at 25 steps,
+CFG 5.5 and Euler ancestral took 219 s on CPU but produced a distorted,
+non-representative image for the sailboat prompt. Do not consider NoobAI
+quality verified; investigate conditioning and reference parity before admission. The
+[model card](https://huggingface.co/Laxhar/noobai-XL-1.1) lists Fair AI
+Public License terms and marks the model Not-For-All-Audiences; product
+admission and sample redistribution remain under review.
+
+Pony V6 XL also requests CLIP skip 2, but the
+[pinned candidate](https://huggingface.co/LyliaEngine/Pony_Diffusion_V6_XL)
+states additional restrictions on monetized inference despite its
+permissive Hub metadata. It has not been validated locally or admitted.
+Do not treat the metadata as commercial permission.
+
+The locally available [RealVisXL V5.0 Lightning](https://huggingface.co/SG161222/RealVisXL_V5.0_Lightning)
+ran at 512×512, five steps and CFG 2 on CPU on 2026-12-30. This does not
+verify the distinct [V5.0 base](https://huggingface.co/SG161222/RealVisXL_V5.0)
+checkpoint. Both Hub cards identify OpenRAIL++ terms. No quality verdict
+or new distributable sample is claimed by these checks.
+
 ### Generation 3: Stable Diffusion 3 & 3.5 (MMDiT)
 * **Architecture:** Replaces the classic UNet with a Multimodal Diffusion Transformer (MMDiT).
 * **Separate Text & Image Streams:** Blocks maintain distinct attention weights for text representations and image latents before joining them in a shared self-attention layer.
