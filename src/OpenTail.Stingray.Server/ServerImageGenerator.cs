@@ -373,7 +373,7 @@ public sealed class ServerImageGenerator : IDisposable
     {
         var defaults = SdxlCheckpoint.DefaultsFor(model);
         ((SdxlPipeline)pipeline).Generate(prompt, negativePrompt, width, height, steps > 0 ? steps : defaults.Steps, guidance >= 0f ? guidance : defaults.Guidance, seed,
-            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress, secondPass: secondPass, clipSkip: clipSkip);
+            outputPath: file, schedulerType: defaults.Sampler, timestepSpacing: defaults.Spacing, initImageRgb: initRgb, strength: strength, progress: progress, secondPass: secondPass, clipSkip: clipSkip, stepsOffset: defaults.StepsOffset);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

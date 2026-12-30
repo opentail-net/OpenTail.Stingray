@@ -320,7 +320,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
     {
         Generate(
             request.Prompt,
-            negativePrompt: null,
+            negativePrompt: request.NegativePrompt,
             width: request.Width <= 0 ? 1024 : request.Width,
             height: request.Height <= 0 ? 1024 : request.Height,
             steps: request.Steps <= 0 ? 20 : request.Steps,
