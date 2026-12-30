@@ -1,11 +1,69 @@
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Engine;
+using OpenTail.Stingray.Engine.Verification;
 using OpenTail.Stingray.Vulkan;
+using System.Diagnostics;
 
 namespace OpenTail.Stingray.Tests.Vulkan;
 
 public sealed class Qwen4VulkanProjectionScratchTests
 {
+    [Fact]
+    public void CheckpointWeightReloadTiming()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_WEIGHT_UPLOAD_TIMING") == "1",
+            "Opt in to the bounded weight upload comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var down = tensors.Layers[19].FfnDownExps!.Value;
+        Assert.True(Qwen4VulkanExperts.Supports(down.DType));
+        const int count = 16;
+        var weights = Enumerable.Range(0, count).Select(expert =>
+            Qwen4VulkanExperts.Slice(down, expert, 0, checked((int)down.Info.Dimensions[1]))).ToArray();
+        int cols = checked((int)weights[0].Info.Dimensions[0]), rows = checked((int)weights[0].Info.Dimensions[1]);
+        float[] input = Enumerable.Range(0, cols).Select(i => 0.02f * MathF.Sin(i * 0.1f)).ToArray();
+        float[] output = new float[rows];
+        float[]? reference = null;
+        // Warm both paths, then alternate order to limit first-use bias.
+        using (var warm = new Qwen4VulkanProjection(gpu, weights[0]))
+        {
+            warm.Reload(weights[1]);
+            warm.Project(input, output);
+        }
+        foreach (bool reuse in new[] { false, true, true, false })
+        {
+            using var scratch = new Qwen4VulkanProjectionScratch(gpu);
+            var projection = new Qwen4VulkanProjection(gpu, weights[0], scratch);
+            try
+            {
+                var clock = Stopwatch.StartNew();
+                for (int i = 1; i < count; i++)
+                {
+                    if (reuse) projection.Reload(weights[i]);
+                    else
+                    {
+                        projection.Dispose();
+                        projection = new Qwen4VulkanProjection(gpu, weights[i], scratch);
+                    }
+                }
+                clock.Stop();
+                projection.Project(input, output);
+                reference ??= (float[])output.Clone();
+                Assert.Equal(reference, output);
+                Console.WriteLine($"Weight upload reuse={reuse}: {count - 1} replacements, {clock.Elapsed.TotalMilliseconds:F2} ms, dtype {down.DType}, bytes per weight {weights[0].Info.ByteSize}");
+            }
+            finally { projection.Dispose(); }
+        }
+    }
+
     [Fact]
     public unsafe void SharedScratchSurvivesProjectionEviction()
     {
