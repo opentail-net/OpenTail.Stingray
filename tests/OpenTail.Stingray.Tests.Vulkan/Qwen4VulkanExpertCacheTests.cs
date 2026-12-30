@@ -9,6 +9,47 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanExpertCacheTests
 {
     [Fact]
+    public void CheckpointRoutedExpertLongPrompt()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_EXPERT_LONG") == "1",
+            "Opt in to the bounded long-prompt expert cache check.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        int[] prompt = GgufTokenizer.FromGgufModel(model).Encode(
+            "Review the following design for a local document search service. The service indexes files, " +
+            "stores their metadata, and returns relevant passages for a query. A background worker " +
+            "watches for changes and updates the index. Explain how to handle a file that changes " +
+            "while it is being indexed, and describe a test that verifies the final search results " +
+            "remain consistent after a restart. Include the tradeoffs between rebuilding the index " +
+            "and applying incremental updates.").Take(64).ToArray();
+        Assert.Equal(64, prompt.Length);
+        using var cache = new Qwen4VulkanExperts(gpu, 384);
+        using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+        pass.AttachVulkanExperts(cache);
+        var clock = Stopwatch.StartNew();
+        int next = Sampler.Greedy(pass.Prefill(prompt));
+        double prefillMs = clock.Elapsed.TotalMilliseconds;
+        var before = cache.CacheStats;
+        clock.Restart();
+        for (int i = 0; i < 8; i++) next = Sampler.Greedy(pass.Forward(next, prompt.Length + i));
+        clock.Stop();
+        var after = cache.CacheStats;
+        Assert.True(after.Hits + after.Misses > before.Hits + before.Misses);
+        Console.WriteLine($"Expert cache long prompt={prompt.Length} decode=8 capacity=384 prefillMs={prefillMs:F1} " +
+            $"prefillHits={before.Hits} prefillMisses={before.Misses} decodeMs={clock.Elapsed.TotalMilliseconds:F1} " +
+            $"decodeHits={after.Hits - before.Hits} decodeMisses={after.Misses - before.Misses} " +
+            $"decodeEvictions={after.Evictions - before.Evictions} uploadedMiB={(after.UploadedWeightBytes - before.UploadedWeightBytes) / 1048576.0:F1}");
+    }
+
+    [Fact]
     public void CheckpointRoutedExpertCacheReuse()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_EXPERT_CACHE") == "1",
