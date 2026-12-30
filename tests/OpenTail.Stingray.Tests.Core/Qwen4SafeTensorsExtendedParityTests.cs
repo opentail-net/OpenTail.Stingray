@@ -25,6 +25,64 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void JsonNativeVsQuantizedDecodeRoutingDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_ROUTING_DIAGNOSTICS") == "1",
+            "Checkpoint routing diagnostics require explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var gguf = GgufModel.Open(path!);
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+        var nativeHp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+        var ggufHp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
+        using var a = new Qwen4ExpForwardPass(native, nativeHp, Qwen4ExpTensorSet.Load(native, nativeHp, layers), maxContextLength: 512);
+        using var b = new Qwen4ExpForwardPass(gguf, ggufHp, Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer), maxContextLength: 512);
+        Assert.Equal(a.NumLayers, b.NumLayers);
+        var tokenizer = GgufTokenizer.FromGgufModel(gguf);
+        int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
+        int forced = tokenizer.Encode("""{"name":"sample","count":3,"items":[1,2,3]} """).First();
+        Assert.NotEmpty(prompt);
+        a.Prefill(prompt);
+        b.Prefill(prompt);
+        var nativeRoutes = new Dictionary<int, (float[] Logits, int[] Experts)>();
+        var ggufRoutes = new Dictionary<int, (float[] Logits, int[] Experts)>();
+        a.ObserveDecodeRoutes = (layer, logits, experts) => nativeRoutes.Add(layer, (logits.ToArray(), experts.ToArray()));
+        b.ObserveDecodeRoutes = (layer, logits, experts) => ggufRoutes.Add(layer, (logits.ToArray(), experts.ToArray()));
+        a.Forward(forced, prompt.Length);
+        b.Forward(forced, prompt.Length);
+        Assert.Equal(a.NumLayers, nativeRoutes.Count);
+        Assert.Equal(b.NumLayers, ggufRoutes.Count);
+        int changedLayers = 0;
+        for (int layer = 0; layer < a.NumLayers; layer++)
+        {
+            var x = nativeRoutes[layer];
+            var y = ggufRoutes[layer];
+            Assert.Equal(x.Logits.Length, y.Logits.Length);
+            Assert.Equal(x.Experts.Length, y.Experts.Length);
+            Assert.NotEmpty(x.Experts);
+            Assert.Equal(x.Experts.Length, x.Experts.Distinct().Count());
+            Assert.Equal(y.Experts.Length, y.Experts.Distinct().Count());
+            Assert.All(x.Experts.Concat(y.Experts), id => Assert.InRange(id, 0, x.Logits.Length - 1));
+            double dot = 0, xx = 0, yy = 0;
+            for (int i = 0; i < x.Logits.Length; i++)
+            {
+                double u = x.Logits[i], v = y.Logits[i];
+                dot += u * v; xx += u * u; yy += v * v;
+            }
+            double cosine = dot / Math.Sqrt(xx * yy);
+            Assert.True(double.IsFinite(cosine), $"Invalid router logits at layer {layer}.");
+            int shared = x.Experts.Intersect(y.Experts).Count();
+            if (shared != x.Experts.Length) changedLayers++;
+            Console.WriteLine($"Layer {layer}: router cosine {cosine:F6}, shared experts {shared}/{x.Experts.Length}");
+        }
+        Console.WriteLine($"Different expert sets in {changedLayers}/{a.NumLayers} layers at decode step 0.");
+    }
+
+    [Fact]
     public void JsonNativeVsQuantizedLayerDiagnostics()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_LAYER_DIAGNOSTICS") == "1",

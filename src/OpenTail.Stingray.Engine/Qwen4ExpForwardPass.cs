@@ -140,6 +140,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private readonly float[] _vScratch;
     private readonly float[] _attnOutScratch;
     private readonly float[] _routerLogitsScratch;
+    // Single-token diagnostic hook. Spans are valid only during the callback.
+    internal delegate void DecodeRouteObserver(int layer, ReadOnlySpan<float> logits, ReadOnlySpan<int> experts);
+    internal DecodeRouteObserver? ObserveDecodeRoutes { get; set; }
     private readonly int[] _moeTopIdxScratch;
     private readonly float[] _moeTopWScratch;
     private readonly float[] _moeGateScratch;
@@ -1641,6 +1644,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             Qwen4ExpMoeRouting.Route(logits, topK, _hp.ExpertWeightsScale, topIdx, topW);
         }
         Prof.Add(Prof.Router, ref rt);
+        ObserveDecodeRoutes?.Invoke(layer.LayerIndex, logits, topIdx);
 
         if (_dumpActive)
         {
