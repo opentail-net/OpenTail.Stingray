@@ -147,8 +147,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
                 finally { _gpu.EndRecordAndSubmit(); }
                 if (_scratch.BatchDownloads)
                 {
-                    _gpu.ReadFromStaging(first, 0);
-                    _gpu.ReadFromStaging(second, _rows);
+                    _gpu.ReadPairFromStaging(first, second);
                 }
                 else
                 {

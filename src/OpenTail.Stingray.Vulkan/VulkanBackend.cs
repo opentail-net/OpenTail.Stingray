@@ -266,15 +266,19 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _downloadStaging!.Unmap();
     }
 
-    /// <summary>Read a region of a completed paired download.</summary>
-    public void ReadFromStaging(Span<float> dst, int offset)
+    /// <summary>Read both regions of a completed paired download with one mapping.</summary>
+    public void ReadPairFromStaging(Span<float> first, Span<float> second)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ulong end = checked(((ulong)offset + (ulong)dst.Length) * sizeof(float));
+        if (first.Length != second.Length) throw new ArgumentException("Paired downloads must have equal lengths.");
+        ulong end = checked((ulong)first.Length * 2 * sizeof(float));
         if (_downloadStaging is null || end > _downloadStagingSize)
-            throw new ArgumentOutOfRangeException(nameof(dst));
+            throw new ArgumentOutOfRangeException(nameof(first));
         float* mapped = (float*)_downloadStaging.Map();
-        try { new Span<float>(mapped + offset, dst.Length).CopyTo(dst); }
+        try
+        {
+            new ReadOnlySpan<float>(mapped, first.Length).CopyTo(first);
+            new ReadOnlySpan<float>(mapped + first.Length, second.Length).CopyTo(second);
+        }
         finally { _downloadStaging.Unmap(); }
     }
 

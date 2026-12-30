@@ -9,6 +9,29 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanProjectionScratchTests
 {
     [Fact]
+    public void PairedStagingReadsBothOddLengthRegions()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        var first = gpu.Upload([1f, 2f, 3f], TensorShape.D1(3));
+        var second = gpu.Upload([4f, 5f, 6f], TensorShape.D1(3));
+        try
+        {
+            gpu.BeginRecord();
+            try { gpu.RecordDownloadPairToStaging(first, second, 3); }
+            finally { gpu.EndRecordAndSubmit(); }
+            float[] a = [-1, 0, 0, 0, -1], b = [-2, 0, 0, 0, -2];
+            gpu.ReadPairFromStaging(a.AsSpan(1, 3), b.AsSpan(1, 3));
+            Assert.Equal(new float[] { -1, 1, 2, 3, -1 }, a);
+            Assert.Equal(new float[] { -2, 4, 5, 6, -2 }, b);
+            Assert.Throws<ArgumentException>(() => gpu.ReadPairFromStaging(a, b.AsSpan(0, 3)));
+        }
+        finally { gpu.Free(second); gpu.Free(first); }
+    }
+
+    [Fact]
     public unsafe void SharedScratchRetainsRoutedInputAcrossDifferentDownWorkspace()
     {
         VulkanBackend? device;
