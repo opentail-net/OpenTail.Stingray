@@ -66,6 +66,17 @@ Phonon's native sampling is not bit-reproducible from the seed alone.
 
 ### Comparable Qwen3-TTS and Phonon checks
 
+The following local CPU runs used `Hello there. The next train leaves at twelve thirty.`
+and seed 42 on 2026-12-30. Generation times are reported by the CLI, not a
+controlled benchmark. No listening or transcription verdict is implied.
+
+| Checkpoint / conditioning | Clip | Audio / generation |
+| --- | --- | --- |
+| Qwen 0.6B Base, text only | [Base](tts-qwen-base-comparison.wav) | 4.00s / 5.35s |
+| Qwen 1.7B CustomVoice, Serena | [CustomVoice](tts-qwen-custom-comparison.wav) | 3.92s / 8.63s |
+| Qwen 1.7B VoiceDesign, “A calm, warm narrator.” | [VoiceDesign](tts-qwen-design-comparison.wav) | 3.36s / 8.25s |
+| Phonon 31M English, default voice | [Phonon](tts-phonon-comparison.wav) | 3.76s / 0.58s |
+
 Use the same text and seed for a short listening comparison; these commands are a
 recipe, not a claim of identical audio across engines. Supply the paths to your
 own checkpoints. Qwen needs the talker and its adjacent codec GGUF; Phonon needs
