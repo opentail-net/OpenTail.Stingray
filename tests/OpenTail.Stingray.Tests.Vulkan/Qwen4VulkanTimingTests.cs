@@ -9,6 +9,51 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanTimingTests
 {
     [Fact]
+    public void CheckpointCombinedVulkanProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_PROFILE") == "1",
+            "Opt in to the short Vulkan stage profile.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE"));
+        Assert.True(VulkanBackend.GpuProfileEnabled, "Enable STINGRAY_PROFILE_GPU_SPLIT=1 before starting the test host.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome.")
+            .Take(8).ToArray();
+        Assert.Equal(8, tokens.Length);
+        using var output = new Qwen4VulkanProjection(gpu, tensors.Output);
+        using var experts = new Qwen4VulkanExperts(gpu);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
+        using var hc = new Qwen4VulkanHc(gpu, roundQ8Activations: true);
+        using var ple = new Qwen4VulkanPle(gpu);
+        using var router = new Qwen4VulkanRouter(gpu);
+        using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        pass.AttachVulkanProjection(output); pass.AttachVulkanExperts(experts); pass.AttachVulkanMixers(mixers);
+        pass.AttachVulkanShared(mixers); pass.AttachVulkanSharedPrefill(mixers); pass.AttachVulkanExpertPrefill(mixers);
+        pass.AttachVulkanGdn(gdn); pass.AttachVulkanQsa(qsa); pass.AttachVulkanHc(hc);
+        pass.AttachVulkanPle(ple); pass.AttachVulkanRouter(router);
+        VulkanBackend.ResetGpuProfile();
+        var clock = Stopwatch.StartNew();
+        _ = pass.Prefill(tokens[..4]);
+        Console.WriteLine($"Profile prefill wall={clock.Elapsed.TotalMilliseconds:F1}ms");
+        VulkanBackend.PrintGpuProfile("prefill");
+        VulkanBackend.ResetGpuProfile();
+        clock.Restart();
+        for (int i = 4; i < tokens.Length; i++) _ = pass.Forward(tokens[i], i);
+        Console.WriteLine($"Profile decode wall={clock.Elapsed.TotalMilliseconds:F1}ms");
+        VulkanBackend.PrintGpuProfile("decode");
+    }
+
+    [Fact]
     public void CheckpointCombinedVulkanInterleavedTiming()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_TIMING") == "1",
