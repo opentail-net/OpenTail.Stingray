@@ -125,6 +125,15 @@ public sealed class WanVaeDecoder3D : IDisposable
         return latent;
     }
 
+    /// <summary>The scaling's way back for Wan 2.1's 16-channel encoder mean.</summary>
+    internal static float[] Normalize21(float[] z)
+    {
+        int spatial = z.Length / Mean21.Length;
+        var latent = new float[z.Length];
+        for (int i = 0; i < z.Length; i++) latent[i] = (z[i] - Mean21[i / spatial]) / Std21[i / spatial];
+        return latent;
+    }
+
     /// <summary>The way back of <see cref="FromSquares"/>: a picture [3, height, width] to [12, height / 2, width / 2].</summary>
     internal static float[] ToSquares(float[] picture, int height, int width)
     {

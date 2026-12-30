@@ -87,6 +87,10 @@ internal sealed class WanClipLayersOnProcessor(IWeightLoader? weights, bool keep
     public float[] ConvOverTime(float[]? older, float[]? newer, float[] x, string name, int inCh, int outCh, int h, int w) =>
         OverTime(older, newer, x, name, inCh, outCh, h, w, 3);
 
+    /// <summary>A causal three-frame 1x1x1 convolution used to halve Wan VAE encoder time.</summary>
+    public float[] TemporalConvOverTime(float[]? older, float[]? newer, float[] x, string name, int inCh, int outCh, int h, int w) =>
+        OverTime(older, newer, x, name, inCh, outCh, h, w, 1);
+
     public (float[] First, float[] Second) Double(float[]? older, float[]? newer, float[] x, string name, int channels, int h, int w)
     {
         var both = OverTime(older, newer, x, name, channels, 2 * channels, h, w, 1);
