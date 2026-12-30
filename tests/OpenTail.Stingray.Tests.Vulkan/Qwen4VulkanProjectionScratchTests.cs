@@ -87,8 +87,13 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.Equal(1, scratch.WorkspaceCount);
             float[] actual = new float[rows], expected = new float[rows];
             first.Project(input, actual);
-            second.Project(input, actual);
+            float[] firstExpected = (float[])actual.Clone(), secondActual = new float[rows];
+            Assert.True(first.TryProjectPair(second, input, actual, secondActual));
+            Assert.Equal(firstExpected, actual);
             dedicated.Project(input, expected);
+            Assert.Equal(expected, secondActual);
+            Assert.False(first.TryProjectPair(dedicated, input, actual, secondActual));
+            second.Project(input, actual);
             Assert.Equal(expected, actual);
             first.Dispose();
             second.Project(input, actual);

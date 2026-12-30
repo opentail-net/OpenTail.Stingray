@@ -97,6 +97,27 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         }
     }
 
+    /// <summary>Projects the same input through two matrices sharing one scratch workspace.</summary>
+    internal bool TryProjectPair(Qwen4VulkanProjection other, ReadOnlySpan<float> input, Span<float> first, Span<float> second)
+    {
+        if (_scratch is null || !ReferenceEquals(_scratch, other._scratch) || _cols != other._cols || _rows != other._rows)
+            return false;
+        if (input.Length != _cols || first.Length != _rows || second.Length != _rows)
+            throw new ArgumentException("Projection shape mismatch.");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(other._disposed, other);
+            _scratch.EnsureAlive();
+            _gpu.UploadInto(_input, input);
+            _gpu.MatMul(_output, _weight, _input, _dtype);
+            _gpu.Download(_output, first);
+            _gpu.MatMul(_output, other._weight, _input, other._dtype);
+            _gpu.Download(_output, second);
+            return true;
+        }
+    }
+
     internal bool CanReload(Qwen4ExpTensorRef weight) =>
         weight.DType == _dtype && weight.Info.Dimensions.Length == 2
         && weight.Info.Dimensions[0] == _cols && weight.Info.Dimensions[1] == _rows;
