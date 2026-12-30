@@ -24,6 +24,65 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         CompareCheckpoint(8, 2, enforceParity: false);
     }
 
+    [Fact]
+    public void JsonNativeVsQuantizedLayerDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_LAYER_DIAGNOSTICS") == "1",
+            "Layer checkpoint diagnostics require explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var gguf = GgufModel.Open(path!);
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+        var nativeHp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+        var ggufHp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
+        Assert.Equal(nativeHp.NumLayer - nativeHp.NumLayerNextn, ggufHp.NumLayer - ggufHp.NumLayerNextn);
+        using var a = new Qwen4ExpForwardPass(native, nativeHp, Qwen4ExpTensorSet.Load(native, nativeHp, layers), maxContextLength: 512);
+        using var b = new Qwen4ExpForwardPass(gguf, ggufHp, Qwen4ExpTensorSet.Load(gguf, ggufHp, layers), maxContextLength: 512);
+        Assert.Equal(a.NumLayers, b.NumLayers);
+        Assert.True(a.NumLayers > 30);
+        int[] taps = [0, 1, 4, 9, 19, 29, a.NumLayers - 1];
+        a.EnableHiddenTaps(taps);
+        b.EnableHiddenTaps(taps);
+        Assert.Equal(a.HiddenTapDim, b.HiddenTapDim);
+        Assert.True(a.HiddenTapDim > 0 && a.HiddenTapDim % taps.Length == 0);
+        int width = a.HiddenTapDim / taps.Length;
+        var tokenizer = GgufTokenizer.FromGgufModel(gguf);
+        int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
+        int forced = tokenizer.Encode("""{"name":"sample","count":3,"items":[1,2,3]} """).First();
+        Assert.NotEmpty(prompt);
+        a.Prefill(prompt);
+        b.Prefill(prompt);
+        CompareRows(prompt.Length - 1, "prefill");
+        a.Forward(forced, prompt.Length);
+        b.Forward(forced, prompt.Length);
+        CompareRows(prompt.Length, "decode 0");
+
+        void CompareRows(int position, string stage)
+        {
+            var x = a.HiddenTapsAt(position);
+            var y = b.HiddenTapsAt(position);
+            Assert.Equal(a.HiddenTapDim, x.Length);
+            Assert.Equal(x.Length, y.Length);
+            for (int slot = 0; slot < taps.Length; slot++)
+            {
+                double dot = 0, xx = 0, yy = 0, error = 0;
+                for (int i = slot * width; i < (slot + 1) * width; i++)
+                {
+                    double u = x[i], v = y[i];
+                    dot += u * v; xx += u * u; yy += v * v; error += (u - v) * (u - v);
+                }
+                double cosine = dot / Math.Sqrt(xx * yy);
+                double relativeRms = Math.Sqrt(error / xx);
+                Assert.True(double.IsFinite(cosine) && double.IsFinite(relativeRms), $"{stage}, layer {taps[slot]}: invalid residual");
+                Console.WriteLine($"{stage}, layer {taps[slot]}: cosine {cosine:F6}, relative RMS {relativeRms:F6}");
+            }
+        }
+    }
+
     private void CompareCheckpoint(int targets, int greedyTokens, bool enforceParity)
     {
         string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
