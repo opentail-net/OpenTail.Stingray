@@ -8,6 +8,58 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 
 public sealed class Qwen4VulkanExpertCacheTests
 {
+    [Fact]
+    public void CheckpointRoutedInputReuseMatchesSeparateProjections()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_EXPERT_CACHE") == "1",
+            "Opt in to the bounded routed-expert checkpoint check.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var layer = Qwen4ExpTensorSet.Load(model, hp, layers).Layers[19];
+        bool separate = layer.FfnGateExps is not null && layer.FfnUpExps is not null;
+        var gateWeights = (separate ? layer.FfnGateExps : layer.FfnGateUpExps)!.Value;
+        var upWeights = (separate ? layer.FfnUpExps : layer.FfnGateUpExps)!.Value;
+        var downWeights = layer.FfnDownExps!.Value;
+        int intermediate = checked((int)gateWeights.Info.Dimensions[1]) / (separate ? 1 : 2);
+        float[] input = Enumerable.Range(0, hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        float[] gate = new float[intermediate], up = new float[intermediate], down = new float[input.Length];
+        float[] expected = new float[input.Length], actual = new float[input.Length];
+        int[] indices = [0, 1];
+        float[] weights = [0.6f, 0.4f];
+        for (int k = 0; k < indices.Length; k++)
+        {
+            int expert = indices[k];
+            using var g = new Qwen4VulkanProjection(gpu, Qwen4VulkanExperts.Slice(gateWeights, expert, 0, intermediate));
+            using var u = new Qwen4VulkanProjection(gpu, Qwen4VulkanExperts.Slice(upWeights, expert, separate ? 0 : intermediate, intermediate));
+            using var d = new Qwen4VulkanProjection(gpu, Qwen4VulkanExperts.Slice(downWeights, expert, 0, input.Length));
+            g.Project(input, gate);
+            u.Project(input, up);
+            for (int i = 0; i < intermediate; i++)
+            {
+                float value = gate[i];
+                gate[i] = value / (1 + MathF.Exp(-value)) * up[i];
+            }
+            d.Project(gate, down);
+            System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(down, weights[k], expected, expected);
+        }
+        using var cache = new Qwen4VulkanExperts(gpu, 2);
+        cache.Run(layer, input, actual, indices, weights, intermediate, separate, gate, up, down);
+        Assert.Equal(expected, actual);
+        // A different input on a new call must replace the previous resident input.
+        Array.Clear(actual);
+        Array.Clear(expected);
+        Array.Clear(input);
+        cache.Run(layer, input, actual, indices, weights, intermediate, separate, gate, up, down);
+        Assert.All(actual, value => Assert.Equal(0f, value));
+    }
+
     private const string LongPrompt =
         "Review the following design for a local document search service. The service indexes files, " +
         "stores their metadata, and returns relevant passages for a query. A background worker " +

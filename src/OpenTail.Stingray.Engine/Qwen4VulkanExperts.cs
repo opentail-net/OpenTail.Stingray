@@ -108,10 +108,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            bool inputResident = false;
             for (int k = 0; k < indices.Length; k++)
             {
                 Entry entry = Get(layer, indices[k], intermediate, input.Length, separate, indices);
-                if (!entry.Gate.TryProjectPair(entry.Up, input, gate, up))
+                bool paired = entry.Gate.TryProjectPair(entry.Up, input, gate, up, inputAlreadyUploaded: inputResident);
+                if (!paired)
                 {
                     entry.Gate.Project(input, gate);
                     entry.Up.Project(input, up);
@@ -122,6 +124,9 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
                     gate[i] = g / (1 + MathF.Exp(-g)) * up[i];
                 }
                 entry.Down.Project(gate, down);
+                // Down normally uses the transposed shape and a different workspace. A square
+                // projection can overwrite the input, so upload again on the next expert then.
+                inputResident = paired && !entry.Gate.SharesInputWorkspace(entry.Down);
                 System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(down, weights[k], output, output);
             }
         }

@@ -97,19 +97,24 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         }
     }
 
-    /// <summary>Projects the same input through two matrices sharing one scratch workspace.</summary>
-    internal bool TryProjectPair(Qwen4VulkanProjection other, ReadOnlySpan<float> input, Span<float> first, Span<float> second)
+    /// <summary>Whether a projection can overwrite this projection's input workspace.</summary>
+    internal bool SharesInputWorkspace(Qwen4VulkanProjection other) =>
+        _scratch is not null && ReferenceEquals(_scratch, other._scratch) && _cols == other._cols && _rows == other._rows;
+
+    /// <summary>Projects the same input through two matrices sharing one scratch workspace.
+    /// A caller may retain the upload only while no other projection has written to this workspace.</summary>
+    internal bool TryProjectPair(Qwen4VulkanProjection other, ReadOnlySpan<float> input, Span<float> first, Span<float> second,
+        bool inputAlreadyUploaded = false)
     {
-        if (_scratch is null || !ReferenceEquals(_scratch, other._scratch) || _cols != other._cols || _rows != other._rows)
-            return false;
+        if (!SharesInputWorkspace(other)) return false;
         if (input.Length != _cols || first.Length != _rows || second.Length != _rows)
             throw new ArgumentException("Projection shape mismatch.");
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ObjectDisposedException.ThrowIf(other._disposed, other);
-            _scratch.EnsureAlive();
-            _gpu.UploadInto(_input, input);
+            _scratch!.EnsureAlive();
+            if (!inputAlreadyUploaded) _gpu.UploadInto(_input, input);
             _gpu.MatMul(_output, _weight, _input, _dtype);
             _gpu.Download(_output, first);
             _gpu.MatMul(_output, other._weight, _input, other._dtype);

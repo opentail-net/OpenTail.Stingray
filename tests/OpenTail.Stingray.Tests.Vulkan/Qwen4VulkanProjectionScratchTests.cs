@@ -9,6 +9,41 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanProjectionScratchTests
 {
     [Fact]
+    public unsafe void SharedScratchRetainsRoutedInputAcrossDifferentDownWorkspace()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var scratch = new Qwen4VulkanProjectionScratch(gpu);
+        const int cols = 256, rows = 128;
+        float[] weights = Enumerable.Range(0, cols * rows).Select(i => MathF.Sin(i * 0.03f) * 0.1f).ToArray();
+        float[] other = weights.Select(v => -v).ToArray();
+        float[] input = Enumerable.Range(0, cols).Select(i => MathF.Cos(i * 0.07f)).ToArray();
+        var forward = new GgufTensorInfo("forward", 2, [cols, rows], DType.Float32, 0);
+        var reverse = new GgufTensorInfo("reverse", 2, [rows, cols], DType.Float32, 0);
+        fixed (float* p = weights, q = other)
+        {
+            using var first = new Qwen4VulkanProjection(gpu, new("a", forward, (byte*)p), scratch);
+            using var second = new Qwen4VulkanProjection(gpu, new("b", forward, (byte*)q), scratch);
+            using var down = new Qwen4VulkanProjection(gpu, new("d", reverse, (byte*)p), scratch);
+            Assert.True(first.SharesInputWorkspace(second));
+            Assert.False(first.SharesInputWorkspace(down));
+            float[] expected = new float[rows], actual = new float[rows], scratchOut = new float[rows];
+            second.Project(input, expected);
+            Assert.True(first.TryProjectPair(second, input, actual, scratchOut));
+            down.Project(actual, new float[cols]);
+            Assert.True(second.TryProjectPair(first, input, actual, scratchOut, inputAlreadyUploaded: true));
+            Assert.Equal(expected, actual);
+            float[] changed = input.Select(v => -v).ToArray();
+            second.Project(changed, expected);
+            first.Project(input, scratchOut); // leave a different input resident before re-uploading
+            Assert.True(second.TryProjectPair(first, changed, actual, scratchOut));
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Fact]
     public void CheckpointWeightReloadTiming()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_WEIGHT_UPLOAD_TIMING") == "1",
