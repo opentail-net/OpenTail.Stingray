@@ -31,6 +31,22 @@ public sealed class ConversationBankTests
     }
 
     [Fact]
+    public void TakeLongest_SkipsIneligibleStates_AndKeepsThemAvailable()
+    {
+        using var bank = new ConversationBank(1000);
+        State shortPrefix = new(2), usable = new(4), incomplete = new(6);
+        bank.Add(Range(0, 2), shortPrefix, shared: true);
+        bank.Add(Range(0, 4), usable, shared: true);
+        bank.Add(Range(0, 6), incomplete, shared: true);
+
+        Assert.Same(usable, bank.TakeLongest(Range(0, 7), state => !ReferenceEquals(state, incomplete)));
+        Assert.Null(bank.TakeLongest(Range(0, 7), _ => false));
+        Assert.Same(incomplete, bank.TakeLongest(Range(0, 7)));
+        Assert.False(shortPrefix.Disposed || usable.Disposed || incomplete.Disposed);
+        Assert.Equal(3, bank.Count);
+    }
+
+    [Fact]
     public void Add_PastTheBudget_DropsTheLeastRecentlyUsed_AndDisposesIt()
     {
         using var bank = new ConversationBank(25);
