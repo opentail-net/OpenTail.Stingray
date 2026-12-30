@@ -45,6 +45,14 @@ public sealed class Wan22SmallModelTests
         Assert.Equal((dim, channels, channels * 4, feedForward, layers, heads, 128), (model.Dim, model.Channels, model.PatchValues, model.FfnDim, model.NumLayers, model.NumHeads, model.HeadDim));
     }
 
+    [Fact]
+    public void A14BI2VInputChannelsAreNotMistakenForOutputLatents()
+    {
+        var file = new MadeUp().Add("patch_embedding.weight", 128 * 36 * 4).Add("patch_embedding.bias", 128);
+        var error = Assert.Throws<NotSupportedException>(() => new WanModel(file));
+        Assert.Contains("36 input channels", error.Message);
+    }
+
     /// <summary>A patch goes in with its channels outside and comes out with them inside, as the reference has it.</summary>
     [Fact]
     public void PatchesHoldAllChannels()

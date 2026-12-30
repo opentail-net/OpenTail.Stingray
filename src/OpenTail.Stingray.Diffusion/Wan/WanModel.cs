@@ -106,7 +106,12 @@ public sealed class WanModel : IDisposable
             int length = weights.ReadF32(patchKey).Length;
             string biasKey = patchKey.Replace(".weight", ".bias", StringComparison.Ordinal);
             detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length : length / InChannels;
-            channels = length / detectedDim / 4;
+            int patchChannels = length / detectedDim / 4;
+            // A14B I2V concatenates 16 noisy channels, four mask channels and
+            // 16 conditioning channels. These are not 36 output latents.
+            if (patchChannels == 36)
+                throw new NotSupportedException("Wan A14B I2V (36 input channels) requires a separate mask and conditioning path; it is not supported yet.");
+            channels = patchChannels;
         }
 
         int detectedHeads = detectedDim is 1536 or 3072 or 5120 ? detectedDim / HeadSize : defHeads;
