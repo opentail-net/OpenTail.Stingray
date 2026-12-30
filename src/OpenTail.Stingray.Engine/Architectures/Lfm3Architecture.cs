@@ -19,7 +19,7 @@ internal static class Lfm3Architecture
         Traits = new() { Hybrid = OpenTail.Stingray.Core.HybridKind.ShortConv },
         UsesNeoxRope = true,
         Status = AdmissionStatus.Admitted,
-        StatusAnchor = "LFM3-Omni-2B text (`lfm3`)",
+        StatusAnchor = "LFM3-Omni-2B text, image, audio, video and speech (`lfm3`)",
         EvidenceDoc = "docs/2-coverage/2026-11-24-lfm3-omni-2b-port-plan.md",
         ThinkingDefaultOff = true,
         ImageProjector = ImageProjectorKind.Lfm3Vl,

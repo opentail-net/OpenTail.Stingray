@@ -87,9 +87,11 @@ public sealed class ArchitectureCapabilitiesBaselineTests
             string rel = Path.GetRelativePath(Root(), file).Replace('\\', '/');
             if (rel.Contains("/obj/") || rel.Contains("/bin/")) continue;
             if (rel.StartsWith("src/OpenTail.Stingray.Engine/Architectures/", StringComparison.Ordinal)) continue;
-            // Separate registries with their own model families; not LLM architectures.
+            // Separate registries with their own model families; vision projector type strings are
+            // GGUF metadata identifiers, not LLM architecture dispatch.
             if (rel.StartsWith("src/OpenTail.Stingray.Audio/", StringComparison.Ordinal)
-                || rel.StartsWith("src/OpenTail.Stingray.Diffusion/", StringComparison.Ordinal)) continue;
+                || rel.StartsWith("src/OpenTail.Stingray.Diffusion/", StringComparison.Ordinal)
+                || rel.StartsWith("src/OpenTail.Stingray.Vision/", StringComparison.Ordinal)) continue;
 
             int count = 0;
             foreach (var line in File.ReadLines(file))
