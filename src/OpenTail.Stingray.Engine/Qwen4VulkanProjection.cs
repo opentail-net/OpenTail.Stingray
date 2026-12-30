@@ -3,6 +3,47 @@ using OpenTail.Stingray.Vulkan;
 
 namespace OpenTail.Stingray.Engine;
 
+/// <summary>Reusable single-token projection buffers owned by a routed-expert cache.</summary>
+internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu) : IDisposable
+{
+    internal Lock Gate { get; } = new();
+    private readonly Dictionary<(int Cols, int Rows), (Tensor Input, Tensor Output)> _buffers = [];
+    private bool _disposed;
+    internal int WorkspaceCount { get { lock (Gate) return _buffers.Count; } }
+
+    internal void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    internal (Tensor Input, Tensor Output) Get(VulkanBackend backend, int cols, int rows)
+    {
+        lock (Gate)
+        {
+            EnsureAlive();
+            if (!ReferenceEquals(backend, gpu)) throw new ArgumentException("Scratch belongs to a different Vulkan backend.", nameof(backend));
+            if (_buffers.TryGetValue((cols, rows), out var buffers)) return buffers;
+            var input = gpu.Allocate(TensorShape.D1(cols));
+            try
+            {
+                var output = gpu.Allocate(TensorShape.D1(rows));
+                buffers = (input, output);
+                _buffers.Add((cols, rows), buffers);
+                return buffers;
+            }
+            catch { gpu.Free(input); throw; }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (Gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            foreach (var (input, output) in _buffers.Values) { gpu.Free(output); gpu.Free(input); }
+            _buffers.Clear();
+        }
+    }
+}
+
 /// <summary>Vulkan implementation of the Qwen4 output projection. The trunk remains on the CPU.</summary>
 internal sealed unsafe class Qwen4VulkanProjection : IDisposable
 {
@@ -10,15 +51,18 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
     private readonly Tensor _weight, _input, _output;
     private readonly DType _dtype;
     private readonly int _cols, _rows;
-    private readonly Lock _gate = new();
+    private readonly Lock _gate;
+    private readonly Qwen4VulkanProjectionScratch? _scratch;
     private bool _disposed;
     private Tensor? _batchInput, _batchOutput;
     private float[] _batchHost = [];
     internal int BatchCalls { get; private set; }
 
-    public Qwen4VulkanProjection(VulkanBackend gpu, Qwen4ExpTensorRef weight)
+    public Qwen4VulkanProjection(VulkanBackend gpu, Qwen4ExpTensorRef weight, Qwen4VulkanProjectionScratch? scratch = null)
     {
         _gpu = gpu;
+        _scratch = scratch;
+        _gate = scratch?.Gate ?? new Lock();
         _dtype = weight.DType;
         if (_dtype is not (DType.Float32 or DType.Float16 or DType.Q8_0 or DType.Q4_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K))
             throw new NotSupportedException($"Vulkan Qwen4 output projection does not support {_dtype}.");
@@ -29,9 +73,13 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         _weight = gpu.UploadRaw(new ReadOnlySpan<byte>(weight.DataPtr, bytes), TensorShape.D1(bytes), _dtype, exact: true);
         try
         {
-            _input = gpu.Allocate(TensorShape.D1(_cols));
-            try { _output = gpu.Allocate(TensorShape.D1(_rows)); }
-            catch { gpu.Free(_input); throw; }
+            if (scratch is not null) (_input, _output) = scratch.Get(gpu, _cols, _rows);
+            else
+            {
+                _input = gpu.Allocate(TensorShape.D1(_cols));
+                try { _output = gpu.Allocate(TensorShape.D1(_rows)); }
+                catch { gpu.Free(_input); throw; }
+            }
         }
         catch { gpu.Free(_weight); throw; }
     }
@@ -42,6 +90,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            _scratch?.EnsureAlive();
             _gpu.UploadInto(_input, input);
             _gpu.MatMul(_output, _weight, _input, _dtype);
             _gpu.Download(_output, output);
@@ -83,12 +132,13 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         }
     }
 
-    internal Tensor DeviceOutput => _output;
+    internal Tensor DeviceOutput => _scratch is null ? _output : throw new InvalidOperationException("Shared scratch cannot escape the projection.");
     internal Tensor DeviceWeight => _weight;
     internal DType WeightType => _dtype;
 
     internal void ProjectToDevice(ReadOnlySpan<float> input)
     {
+        if (_scratch is not null) throw new InvalidOperationException("Shared scratch cannot escape the projection.");
         if (input.Length != _cols) throw new ArgumentException("Projection input shape mismatch.");
         _gpu.UploadInto(_input, input);
         _gpu.MatMul(_output, _weight, _input, _dtype);
@@ -96,12 +146,14 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
 
     internal void ProjectFromDevice(Tensor input)
     {
+        if (_scratch is not null) throw new InvalidOperationException("Shared scratch cannot escape the projection.");
         if (input.ElementCount != _cols) throw new ArgumentException("Projection input shape mismatch.");
         _gpu.MatMul(_output, _weight, input, _dtype);
     }
 
     internal void DownloadOutput(Span<float> output)
     {
+        if (_scratch is not null) throw new InvalidOperationException("Shared scratch cannot escape the projection.");
         if (output.Length != _rows) throw new ArgumentException("Projection output shape mismatch.");
         _gpu.Download(_output, output);
     }
@@ -114,8 +166,11 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
             _disposed = true;
             if (_batchInput != null) _gpu.Free(_batchInput);
             if (_batchOutput != null) _gpu.Free(_batchOutput);
-            _gpu.Free(_output);
-            _gpu.Free(_input);
+            if (_scratch is null)
+            {
+                _gpu.Free(_output);
+                _gpu.Free(_input);
+            }
             _gpu.Free(_weight);
         }
     }

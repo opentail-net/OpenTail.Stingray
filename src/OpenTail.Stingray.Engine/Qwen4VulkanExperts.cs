@@ -16,6 +16,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
 
     private readonly Dictionary<(int Layer, int Expert), Entry> _entries = [];
     private readonly Qwen4ExpertCachePolicy _policy = new();
+    private readonly Qwen4VulkanProjectionScratch _scratch = new(gpu);
     private readonly Lock _gate = new();
     private bool _disposed;
     private long _hits, _misses, _evictions, _uploadedWeightBytes;
@@ -63,12 +64,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             entry.Dispose();
             _evictions++;
         }
-        var g = new Qwen4VulkanProjection(gpu, gate);
+        var g = new Qwen4VulkanProjection(gpu, gate, _scratch);
         Qwen4VulkanProjection? u = null;
         try
         {
-            u = new Qwen4VulkanProjection(gpu, up);
-            var d = new Qwen4VulkanProjection(gpu, down);
+            u = new Qwen4VulkanProjection(gpu, up, _scratch);
+            var d = new Qwen4VulkanProjection(gpu, down, _scratch);
             var entry = new Entry(g, u, d);
             _entries.Add(key, entry);
             _policy.Add(key);
@@ -110,6 +111,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             foreach (var entry in _entries.Values) entry.Dispose();
             _policy.Clear();
             _entries.Clear();
+            _scratch.Dispose();
         }
     }
 }
