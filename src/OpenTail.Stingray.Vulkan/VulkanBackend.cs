@@ -1304,6 +1304,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     // Cached staging buffer for uploads (avoids per-call alloc/free)
     private GpuBuffer? _uploadStaging;
     private ulong _uploadStagingSize;
+    private readonly Lock _uploadStagingGate = new();
 
     // Real per-dispatch timing split (2026-09-12), gated behind STINGRAY_PROFILE_GPU_SPLIT=1 --
     // added to answer "is Vulkan slow because of GPU arithmetic, or because of the CPU<->GPU
@@ -1444,22 +1445,25 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         finally { t_uploadsBeside = within; }
     }
 
-    private void WriteThroughStaging(ReadOnlySpan<byte> data, GpuBuffer target)
+    private void WriteThroughStaging(ReadOnlySpan<byte> data, GpuBuffer target, ulong targetOffset = 0)
     {
         if (t_uploadsBeside)
         {
-            WriteThroughAsyncStaging(data, target);
+            WriteThroughAsyncStaging(data, target, targetOffset);
             return;
         }
-        for (long at = 0; at < data.Length; at += MaxUploadStaging)
+        lock (_uploadStagingGate)
         {
-            var piece = data.Slice((int)at, (int)Math.Min(MaxUploadStaging, data.Length - at));
-            var staging = EnsureUploadStaging((ulong)piece.Length);
-            var stagingSw = s_profGpuSplit ? System.Diagnostics.Stopwatch.StartNew() : null;
-            piece.CopyTo(new Span<byte>(staging.Map(), piece.Length));
-            staging.Unmap();
-            if (stagingSw is not null) s_profStagingCopyMs += stagingSw.Elapsed.TotalMilliseconds;
-            CopyBuffer(staging, target, (ulong)piece.Length, (ulong)at);
+            for (long at = 0; at < data.Length; at += MaxUploadStaging)
+            {
+                var piece = data.Slice((int)at, (int)Math.Min(MaxUploadStaging, data.Length - at));
+                var staging = EnsureUploadStaging((ulong)piece.Length);
+                var stagingSw = s_profGpuSplit ? System.Diagnostics.Stopwatch.StartNew() : null;
+                piece.CopyTo(new Span<byte>(staging.Map(), piece.Length));
+                staging.Unmap();
+                if (stagingSw is not null) s_profStagingCopyMs += stagingSw.Elapsed.TotalMilliseconds;
+                CopyBuffer(staging, target, (ulong)piece.Length, targetOffset + (ulong)at);
+            }
         }
     }
 
@@ -1494,7 +1498,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         return new Tensor(shape, DType.Float32, handle, this);
     }
 
-    private void WriteThroughAsyncStaging(ReadOnlySpan<byte> data, GpuBuffer target)
+    private void WriteThroughAsyncStaging(ReadOnlySpan<byte> data, GpuBuffer target, ulong targetOffset = 0)
     {
         lock (_asyncCmdLock)
         {
@@ -1514,7 +1518,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
                 VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
                 _vkd.vkBeginCommandBuffer(_asyncCmd, &beginInfo).CheckResult();
-                VkBufferCopy region = new() { dstOffset = (ulong)at, size = (ulong)piece.Length };
+                VkBufferCopy region = new() { dstOffset = targetOffset + (ulong)at, size = (ulong)piece.Length };
                 _vkd.vkCmdCopyBuffer(_asyncCmd, _asyncStaging.Buffer, target.Buffer, 1, &region);
                 _vkd.vkEndCommandBuffer(_asyncCmd).CheckResult();
                 SubmitAndWaitAsync();
@@ -1529,11 +1533,14 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// </summary>
     public void TrimUploadStaging(ulong keepBytes = 16UL << 20)
     {
-        if (_uploadStaging != null && _uploadStagingSize > keepBytes)
+        lock (_uploadStagingGate)
         {
-            _uploadStaging.Dispose();
-            _uploadStaging = null;
-            _uploadStagingSize = 0;
+            if (_uploadStaging != null && _uploadStagingSize > keepBytes)
+            {
+                _uploadStaging.Dispose();
+                _uploadStaging = null;
+                _uploadStagingSize = 0;
+            }
         }
         lock (_asyncCmdLock)
         {
@@ -1672,24 +1679,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         if (offset < 0 || (long)offset + data.Length > dst.ElementCount)
             throw new ArgumentOutOfRangeException(nameof(offset));
         if (data.IsEmpty) return;
-        ulong byteSize = (ulong)(data.Length * sizeof(float));
-        using var staging = GpuBuffer.CreateStaging(this, byteSize, VkBufferUsageFlags.TransferSrc);
-        float* mapped = (float*)staging.Map();
-        data.CopyTo(new Span<float>(mapped, data.Length));
-        staging.Unmap();
-
-        var cmd = _transferCmd;
-        VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
         RefuseBesideUploads();
-        _vkd.vkBeginCommandBuffer(cmd, &beginInfo).CheckResult();
-        VkBufferCopy region = new() { dstOffset = (ulong)offset * sizeof(float), size = byteSize };
-        _vkd.vkCmdCopyBuffer(cmd, staging.Buffer, GetBuffer(dst).Buffer, 1, &region);
-        _vkd.vkEndCommandBuffer(cmd).CheckResult();
-        VkSubmitInfo submit = new() { commandBufferCount = 1, pCommandBuffers = &cmd };
-        var fence = _fence;
-        _vkd.vkResetFences(1, &fence).CheckResult();
-        _vkd.vkQueueSubmit(_computeQueue, 1, &submit, fence).CheckResult();
-        _vkd.vkWaitForFences(1, &fence, true, ulong.MaxValue).CheckResult();
+        WriteThroughStaging(MemoryMarshal.AsBytes(data), GetBuffer(dst), (ulong)offset * sizeof(float));
     }
 
     public void Download(Tensor src, Span<float> dst) => DownloadBytes(src, MemoryMarshal.AsBytes(dst));
@@ -4339,20 +4330,21 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         ulong byteSize = (ulong)((long)elementCount * sizeof(float));
         ulong dstByteOffset = (ulong)(elementOffset * sizeof(float));
 
-        var staging = EnsureUploadStaging(byteSize);
-
-        // Zero the staging window then issue a one-region copy.
-        new Span<byte>(staging.Map(), (int)byteSize).Clear();
-        staging.Unmap();
-
-        var gpuBuf = GetBuffer(dst);
-        VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
         RefuseBesideUploads();
-        _vkd.vkBeginCommandBuffer(_transferCmd, &beginInfo).CheckResult();
-        VkBufferCopy copyRegion = new() { srcOffset = 0, dstOffset = dstByteOffset, size = byteSize };
-        _vkd.vkCmdCopyBuffer(_transferCmd, staging.Buffer, gpuBuf.Buffer, 1, &copyRegion);
-        _vkd.vkEndCommandBuffer(_transferCmd).CheckResult();
-        SubmitAndWait();
+        lock (_uploadStagingGate)
+        {
+            var staging = EnsureUploadStaging(byteSize);
+            // Zero the staging window then issue a one-region copy.
+            new Span<byte>(staging.Map(), (int)byteSize).Clear();
+            staging.Unmap();
+            var gpuBuf = GetBuffer(dst);
+            VkCommandBufferBeginInfo beginInfo = new() { flags = VkCommandBufferUsageFlags.OneTimeSubmit };
+            _vkd.vkBeginCommandBuffer(_transferCmd, &beginInfo).CheckResult();
+            VkBufferCopy copyRegion = new() { srcOffset = 0, dstOffset = dstByteOffset, size = byteSize };
+            _vkd.vkCmdCopyBuffer(_transferCmd, staging.Buffer, gpuBuf.Buffer, 1, &copyRegion);
+            _vkd.vkEndCommandBuffer(_transferCmd).CheckResult();
+            SubmitAndWait();
+        }
     }
 
     // ================================================================
