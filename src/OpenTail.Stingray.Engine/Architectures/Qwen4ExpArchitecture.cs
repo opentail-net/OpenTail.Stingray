@@ -94,7 +94,7 @@ internal static class Qwen4ExpArchitecture
             if (gpuExperts)
             {
                 int capacity = int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_EXPERT_CACHE"), out int n)
-                    ? Math.Clamp(n, 1, 1024) : 128;
+                    ? Math.Clamp(n, 1, 1024) : Qwen4VulkanExperts.DefaultCapacity;
                 var experts = new Qwen4VulkanExperts(gpu, capacity);
                 ctx.TrackDisposable(experts);
                 pass.AttachVulkanExperts(experts);

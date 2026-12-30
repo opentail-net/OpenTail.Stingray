@@ -31,7 +31,7 @@ public sealed class Qwen4VulkanExpertCacheTests
             "remain consistent after a restart. Include the tradeoffs between rebuilding the index " +
             "and applying incremental updates.").Take(64).ToArray();
         Assert.Equal(64, prompt.Length);
-        using var cache = new Qwen4VulkanExperts(gpu, 384);
+        using var cache = new Qwen4VulkanExperts(gpu);
         using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
         pass.AttachVulkanExperts(cache);
         var clock = Stopwatch.StartNew();

@@ -265,7 +265,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_VULKAN_SHARED` | experimental | Set to 1 to offload single-token Qwen4 shared expert projections to Vulkan. |
 | `STINGRAY_Q4E_VULKAN_EXPERT_PREFILL` | experimental | Set to 1 to offload eligible layer-major routed expert batches to Vulkan. |
 | `STINGRAY_Q4E_VULKAN_EXPERTS` | experimental | Set to 1 to offload Qwen4 routed expert projections to Vulkan. |
-| `STINGRAY_Q4E_VULKAN_EXPERT_CACHE` | experimental | Maximum cached Qwen4 Vulkan expert projections, default 128. |
+| `STINGRAY_Q4E_VULKAN_EXPERT_CACHE` | experimental | Maximum cached Qwen4 Vulkan expert entries, default 384. |
 | `STINGRAY_Q4E_VULKAN_OUTPUT` | experimental | Set to 1 to offload the Qwen4 output projection to Vulkan. |
 | `STINGRAY_Q4E_Q4_WEIGHTS` | experimental | Select Q4_0 copies of Qwen4 GDN, output, or all supported weights with gdn, output, or all. |
 | `STINGRAY_Q4E_Q4K_REPACK` | experimental | Qwen4 routed gate prefill repacking. 0 disables it, 1 or copy uses a bounded copy cache, and cow uses private GGUF views. |
