@@ -71,8 +71,15 @@ Do not treat the metadata as commercial permission.
 The locally available [RealVisXL V5.0 Lightning](https://huggingface.co/SG161222/RealVisXL_V5.0_Lightning)
 ran at 512×512, five steps and CFG 2 on CPU on 2026-12-30. This does not
 verify the distinct [V5.0 base](https://huggingface.co/SG161222/RealVisXL_V5.0)
-checkpoint. Both Hub cards identify OpenRAIL++ terms. No quality verdict
-or new distributable sample is claimed by these checks.
+checkpoint. The base checkpoint was previously tested separately at 1024²
+on CPU and Vulkan, and against sd-cli (2026-11-30); see the
+[completed verification](../done/2026-11-30-popular-diffusion-models-plan-completed-items-2026-12.md).
+Those results predate subsequent SDXL conditioning fixes and are not a fresh
+quality verdict. The pinned base FP16 file is `RealVisXL_V5.0_fp16.safetensors`
+at `ac93e0dda1f6d448cae19bbfab8c5e720a5e48bc`, SHA-256
+`6a35a7855770ae9820a3c931d4964c3817b6d9e3c6f9c4dabb5b3a94e5643b80`
+(6,938,065,488 bytes). Both Hub cards identify OpenRAIL++ terms. No new
+distributable sample is claimed by these checks.
 
 ### Generation 3: Stable Diffusion 3 & 3.5 (MMDiT)
 * **Architecture:** Replaces the classic UNet with a Multimodal Diffusion Transformer (MMDiT).
