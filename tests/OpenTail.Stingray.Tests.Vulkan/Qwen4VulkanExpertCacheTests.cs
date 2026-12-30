@@ -14,6 +14,52 @@ public sealed class Qwen4VulkanExpertCacheTests
     [Fact]
     public void CheckpointRoutedPairBatchTiming() => CheckRoutedTiming(compareBatch: true);
 
+    [Fact]
+    public void CheckpointPairedDownloadTiming()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_DOWNLOAD_TIMING") == "1",
+            "Opt in to the bounded paired download comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var layer = Qwen4ExpTensorSet.Load(model, hp, layers).Layers[19];
+        bool separate = layer.FfnGateExps is not null && layer.FfnUpExps is not null;
+        var gateWeights = (separate ? layer.FfnGateExps : layer.FfnGateUpExps)!.Value;
+        var upWeights = (separate ? layer.FfnUpExps : layer.FfnGateUpExps)!.Value;
+        int rows = checked((int)gateWeights.Info.Dimensions[1]) / (separate ? 1 : 2);
+        var gate = Qwen4VulkanExperts.Slice(gateWeights, 0, 0, rows);
+        var up = Qwen4VulkanExperts.Slice(upWeights, 0, separate ? 0 : rows, rows);
+        using var oldScratch = new Qwen4VulkanProjectionScratch(gpu, batchDownloads: false);
+        using var newScratch = new Qwen4VulkanProjectionScratch(gpu);
+        using var oldGate = new Qwen4VulkanProjection(gpu, gate, oldScratch);
+        using var oldUp = new Qwen4VulkanProjection(gpu, up, oldScratch);
+        using var newGate = new Qwen4VulkanProjection(gpu, gate, newScratch);
+        using var newUp = new Qwen4VulkanProjection(gpu, up, newScratch);
+        float[] input = Enumerable.Range(0, hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        float[] first = new float[rows], second = new float[rows];
+        Assert.True(oldGate.TryProjectPair(oldUp, input, first, second));
+        float[] expectedFirst = (float[])first.Clone(), expectedSecond = (float[])second.Clone();
+        const int iterations = 20;
+        foreach (bool combined in new[] { true, false, false, true })
+        {
+            var clock = Stopwatch.StartNew();
+            for (int i = 0; i < iterations; i++)
+                Assert.True(combined
+                    ? newGate.TryProjectPair(newUp, input, first, second)
+                    : oldGate.TryProjectPair(oldUp, input, first, second));
+            clock.Stop();
+            Assert.Equal(expectedFirst, first);
+            Assert.Equal(expectedSecond, second);
+            Console.WriteLine($"Combined downloads={combined}: {iterations} pairs, {clock.Elapsed.TotalMilliseconds:F2} ms.");
+        }
+    }
+
     private static void CheckRoutedTiming(bool compareBatch)
     {
         string variable = compareBatch ? "STINGRAY_Q4E_TEST_VULKAN_PAIR_TIMING" : "STINGRAY_Q4E_TEST_VULKAN_INPUT_TIMING";

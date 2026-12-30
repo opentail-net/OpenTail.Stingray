@@ -29,12 +29,17 @@ public sealed class Qwen4VulkanProjectionScratchTests
             using var down = new Qwen4VulkanProjection(gpu, new("d", reverse, (byte*)p), scratch);
             Assert.True(first.SharesInputWorkspace(second));
             Assert.False(first.SharesInputWorkspace(down));
-            float[] expected = new float[rows], actual = new float[rows], scratchOut = new float[rows];
+            float[] expected = new float[rows], expectedOther = new float[rows];
+            float[] actual = new float[rows], scratchOut = new float[rows];
             second.Project(input, expected);
+            first.Project(input, expectedOther);
             Assert.True(first.TryProjectPair(second, input, actual, scratchOut));
+            Assert.Equal(expectedOther, actual);
+            Assert.Equal(expected, scratchOut);
             down.Project(actual, new float[cols]);
             Assert.True(second.TryProjectPair(first, input, actual, scratchOut, inputAlreadyUploaded: true));
             Assert.Equal(expected, actual);
+            Assert.Equal(expectedOther, scratchOut);
             float[] changed = input.Select(v => -v).ToArray();
             second.Project(changed, expected);
             first.Project(input, scratchOut); // leave a different input resident before re-uploading

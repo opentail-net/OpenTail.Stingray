@@ -4,13 +4,14 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Reusable single-token projection buffers owned by a routed-expert cache.</summary>
-internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batchPairs = true) : IDisposable
+internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batchPairs = true, bool batchDownloads = true) : IDisposable
 {
     internal Lock Gate { get; } = new();
     private readonly Dictionary<(int Cols, int Rows), (Tensor Input, Tensor Output)> _buffers = [];
     private readonly Dictionary<int, Tensor> _pairOutputs = [];
     private bool _disposed;
     internal bool BatchPairs => batchPairs;
+    internal bool BatchDownloads => batchDownloads;
     internal int WorkspaceCount { get { lock (Gate) return _buffers.Count; } }
 
     internal void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
@@ -140,10 +141,20 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
                     _gpu.MatMul(_output, _weight, _input, _dtype);
                     _gpu.MatMul(secondOutput, other._weight, _input, other._dtype);
                     _gpu.RecordComputeToTransferBarrier();
+                    if (_scratch.BatchDownloads)
+                        _gpu.RecordDownloadPairToStaging(_output, secondOutput, _rows);
                 }
                 finally { _gpu.EndRecordAndSubmit(); }
-                _gpu.Download(_output, first);
-                _gpu.Download(secondOutput, second);
+                if (_scratch.BatchDownloads)
+                {
+                    _gpu.ReadFromStaging(first, 0);
+                    _gpu.ReadFromStaging(second, _rows);
+                }
+                else
+                {
+                    _gpu.Download(_output, first);
+                    _gpu.Download(secondOutput, second);
+                }
             }
             else
             {

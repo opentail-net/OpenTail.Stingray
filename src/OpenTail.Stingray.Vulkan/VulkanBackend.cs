@@ -232,12 +232,50 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _vkd.vkCmdCopyBuffer(_transferCmd, gpuBuf.Buffer, _downloadStaging!.Buffer, 1, &copyRegion);
     }
 
+    /// <summary>Record two equally sized downloads into adjacent regions of staging.</summary>
+    public void RecordDownloadPairToStaging(Tensor first, Tensor second, int floatCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(floatCount);
+        ulong byteSize = checked((ulong)floatCount * sizeof(float));
+        var firstBuffer = GetBuffer(first);
+        var secondBuffer = GetBuffer(second);
+        if (byteSize > firstBuffer.Size || byteSize > secondBuffer.Size)
+            throw new ArgumentOutOfRangeException(nameof(floatCount));
+        EnsureDownloadStaging(checked(byteSize * 2));
+
+        VkBufferCopy copyRegion = new() { size = byteSize };
+        _vkd.vkCmdCopyBuffer(_transferCmd, firstBuffer.Buffer, _downloadStaging!.Buffer, 1, &copyRegion);
+        copyRegion.dstOffset = byteSize;
+        _vkd.vkCmdCopyBuffer(_transferCmd, secondBuffer.Buffer, _downloadStaging!.Buffer, 1, &copyRegion);
+
+        VkMemoryBarrier barrier = new()
+        {
+            srcAccessMask = VkAccessFlags.TransferWrite,
+            dstAccessMask = VkAccessFlags.HostRead,
+        };
+        _vkd.vkCmdPipelineBarrier(_transferCmd,
+            VkPipelineStageFlags.Transfer, VkPipelineStageFlags.Host,
+            0, 1, &barrier, 0, null, 0, null);
+    }
+
     /// <summary>CPU map-and-copy from the staging buffer populated by <see cref="RecordDownloadToStaging"/>.</summary>
     public void ReadFromStaging(Span<float> dst)
     {
         float* mapped = (float*)_downloadStaging!.Map();
         new Span<float>(mapped, dst.Length).CopyTo(dst);
         _downloadStaging!.Unmap();
+    }
+
+    /// <summary>Read a region of a completed paired download.</summary>
+    public void ReadFromStaging(Span<float> dst, int offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ulong end = checked(((ulong)offset + (ulong)dst.Length) * sizeof(float));
+        if (_downloadStaging is null || end > _downloadStagingSize)
+            throw new ArgumentOutOfRangeException(nameof(dst));
+        float* mapped = (float*)_downloadStaging.Map();
+        try { new Span<float>(mapped + offset, dst.Length).CopyTo(dst); }
+        finally { _downloadStaging.Unmap(); }
     }
 
     /// <summary>Insert a transfer→compute barrier (copy finished before shader reads).</summary>
