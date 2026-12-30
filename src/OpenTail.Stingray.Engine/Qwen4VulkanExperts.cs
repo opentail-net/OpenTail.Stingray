@@ -14,8 +14,8 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         public void Dispose() { Down.Dispose(); Up.Dispose(); Gate.Dispose(); }
     }
 
-    private readonly Dictionary<(int Layer, int Expert), LinkedListNode<((int, int) Key, Entry Value)>> _entries = [];
-    private readonly LinkedList<((int, int) Key, Entry Value)> _lru = new();
+    private readonly Dictionary<(int Layer, int Expert), Entry> _entries = [];
+    private readonly Qwen4ExpertCachePolicy _policy = new();
     private readonly Lock _gate = new();
     private bool _disposed;
     private long _hits, _misses, _evictions, _uploadedWeightBytes;
@@ -47,9 +47,8 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         if (_entries.TryGetValue(key, out var found))
         {
             _hits++;
-            _lru.Remove(found);
-            _lru.AddFirst(found);
-            return found.Value.Value;
+            _policy.Touch(key);
+            return found;
         }
         _misses++;
         var gate = Slice(separate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value, expert, 0, intermediate);
@@ -57,10 +56,11 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         var down = Slice(layer.FfnDownExps!.Value, expert, 0, embed);
         if (_entries.Count >= Math.Max(1, capacity))
         {
-            var last = SelectVictim(layer.LayerIndex, routed);
-            _entries.Remove(last.Value.Key);
-            _lru.Remove(last);
-            last.Value.Value.Dispose();
+            var victim = _policy.SelectVictim(layer.LayerIndex, routed, layerAware);
+            var entry = _entries[victim];
+            _entries.Remove(victim);
+            _policy.Remove(victim);
+            entry.Dispose();
             _evictions++;
         }
         var g = new Qwen4VulkanProjection(gpu, gate);
@@ -70,28 +70,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             u = new Qwen4VulkanProjection(gpu, up);
             var d = new Qwen4VulkanProjection(gpu, down);
             var entry = new Entry(g, u, d);
-            _entries.Add(key, _lru.AddFirst((key, entry)));
+            _entries.Add(key, entry);
+            _policy.Add(key);
             _uploadedWeightBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
             return entry;
         }
         catch { u?.Dispose(); g.Dispose(); throw; }
-    }
-
-    private LinkedListNode<((int, int) Key, Entry Value)> SelectVictim(int layer, ReadOnlySpan<int> routed)
-    {
-        var oldest = _lru.Last!;
-        if (!layerAware) return oldest;
-        // The current layer will be revisited after the other layers. Evict its
-        // unused experts first, while preserving all experts selected for this call.
-        LinkedListNode<((int, int) Key, Entry Value)>? fallback = null;
-        for (var node = oldest; node is not null; node = node.Previous)
-        {
-            var (candidateLayer, expert) = node.Value.Key;
-            if (candidateLayer == layer && routed.Contains(expert)) continue;
-            fallback ??= node;
-            if (candidateLayer == layer) return node;
-        }
-        return fallback ?? oldest;
     }
 
     public void Run(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output,
@@ -123,8 +107,8 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         {
             if (_disposed) return;
             _disposed = true;
-            foreach (var node in _lru) node.Value.Dispose();
-            _lru.Clear();
+            foreach (var entry in _entries.Values) entry.Dispose();
+            _policy.Clear();
             _entries.Clear();
         }
     }
