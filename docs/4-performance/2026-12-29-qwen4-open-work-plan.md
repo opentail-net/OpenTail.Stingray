@@ -100,6 +100,8 @@ The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the la
 
 >   An ABBA comparison of 320 and 384 entries passed 1/1. Three-token sequences had 457/960 and 507/960 hits, with mean times of 5.76 s and 5.26 s respectively. Both sizes hit all 320 entries on an identical single-token replay. The 320-entry cache saves about 117 MiB of weight storage; 384 retained more reuse on this short sequence.
 
+>   An ABBA comparison of 384 and 420 entries passed 1/1. Both had 507/960 hits and uploaded 836.4 MiB in the three-token sequence. Mean time was 5.48 s and 5.43 s respectively, within the variation of this sample. The 420-entry limit adds about 66 MiB of weight capacity. Keep 384 for this experiment.
+
 - **R5** After the queued checkpoint smoke test, validate code, JSON and reasoning prompts, teacher-forced and greedy sequences, PLE shard boundaries, and load time and peak memory. Longer runs remain subject to resource availability. An opt-in extended comparison now covers 128 teacher-forced tokens and eight independent greedy tokens for each of code, JSON and reasoning prompts, with load time and peak working set. Set STINGRAY_Q4E_TEST_SAFETENSORS_EXTENDED=1 alongside the checkpoint path and use -showLiveOutput. It has compiled but has not been run.
 >   2026-12-30: The official-checkpoint PLE boundary check passed 1/1 with zero skips. It compared the first and last rows of each of 128 PLE shards against their mapped source bytes, covering the addressing of 160,003,584 logical rows and rejecting out-of-range indices. It does not validate every row or extended inference.
 

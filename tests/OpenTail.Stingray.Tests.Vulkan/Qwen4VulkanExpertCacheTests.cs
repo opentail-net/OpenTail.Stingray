@@ -27,7 +27,7 @@ public sealed class Qwen4VulkanExpertCacheTests
         Assert.Equal(3, tokens.Length);
         float[]? reference = null;
         int run = 0;
-        foreach (int capacity in new[] { 320, 384, 384, 320 })
+        foreach (int capacity in new[] { 384, 420, 420, 384 })
         {
             run++;
             using var cache = new Qwen4VulkanExperts(gpu, capacity);
