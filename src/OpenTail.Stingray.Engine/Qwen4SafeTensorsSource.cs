@@ -50,7 +50,8 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         _keyHeads = t.GetProperty("linear_num_key_heads").GetInt32();
         _valueHeads = t.GetProperty("linear_num_value_heads").GetInt32();
         _headDim = t.GetProperty("linear_value_head_dim").GetInt32();
-        if (_keyHeads <= 0 || _valueHeads % _keyHeads != 0) throw new NotSupportedException("Invalid GDN heads.");
+        if (_keyHeads <= 0 || _valueHeads <= 0 || _headDim <= 0 || _valueHeads % _keyHeads != 0)
+            throw new NotSupportedException("Invalid GDN heads.");
         int indexRows = checked(t.GetProperty("indexer_n_heads").GetInt32() * t.GetProperty("indexer_head_dim").GetInt32());
         string[] all = loader.TensorNames.ToArray();
         string Constant(string suffix) => all.Single(n => n.EndsWith(".ple_embedding." + suffix, StringComparison.Ordinal));
@@ -94,6 +95,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                     shape = [shape[0], shape[2]];
                 if (name.EndsWith(".shared_expert_gate.weight", StringComparison.Ordinal) && shape.Length == 2 && shape[0] == 1)
                     shape = [shape[1]];
+                ValidateGdnTransformShape(name, shape, map.Transform);
                 DType type = map.Transform is Qwen4TensorTransform.AddOne or Qwen4TensorTransform.NegativeExp
                     ? DType.Float32 : sourceType;
                 long[] dims = shape.Reverse().Select(v => (long)v).ToArray();
@@ -119,6 +121,21 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             _pleShards.Add((rows, (nint)ptr));
         }
         PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
+    }
+
+    private void ValidateGdnTransformShape(string name, int[] shape, Qwen4TensorTransform transform)
+    {
+        long valueRows = checked((long)_valueHeads * _headDim);
+        long qkvRows = checked(2L * _keyHeads * _headDim + valueRows);
+        bool valid = transform switch
+        {
+            Qwen4TensorTransform.ValueRows => shape[0] == _valueHeads || shape[0] == valueRows,
+            Qwen4TensorTransform.NegativeExp => shape.Length == 1 && shape[0] == _valueHeads,
+            Qwen4TensorTransform.QkvRows or Qwen4TensorTransform.ConvChannels => shape[0] == qkvRows,
+            Qwen4TensorTransform.ValueColumns => shape.Length == 2 && shape[1] == valueRows,
+            _ => true,
+        };
+        if (!valid) throw new InvalidDataException($"Invalid GDN shape for {name} ({transform}).");
     }
 
     private static DType ParseType(string type) => type switch

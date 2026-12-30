@@ -123,6 +123,21 @@ public sealed class Qwen4SafeTensorsSourceTests
                 WriteTensors(Path.Combine(badDir, "model.safetensors"));
                 Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
             }
+            tensors[shard] = original;
+            foreach (var (suffix, shape) in new (string, int[])[]
+            {
+                ("in_proj_z.weight", [7, 2]), ("in_proj_qkv.weight", [15, 2]),
+                ("out_proj.weight", [2, 7]), ("A_log", [3]),
+            })
+            {
+                int index = tensors.FindIndex(t => t.Name == gdn + suffix);
+                var saved = tensors[index];
+                tensors[index] = (saved.Name, saved.Type, shape, new byte[shape.Aggregate(4, (n, d) => n * d)]);
+                WriteTensors(Path.Combine(badDir, "model.safetensors"));
+                var error = Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+                Assert.Contains("Invalid GDN shape", error.Message);
+                tensors[index] = saved;
+            }
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
