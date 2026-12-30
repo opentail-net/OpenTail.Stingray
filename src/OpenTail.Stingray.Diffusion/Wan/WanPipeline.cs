@@ -66,7 +66,7 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <summary>Told how long each part took.</summary>
     public Action<string>? Log { get; set; }
 
-    private WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name)
+    internal WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name)
     {
         (_weights, _converterWeights, _transformer, _vae) = (weights, converterWeights, transformer, vae);
         FewSteps = FewStepsOf(name, Is5B);
@@ -92,7 +92,7 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <param name="prompt">Not read: <paramref name="textContext"/> is what counts, and without it the clip follows nothing. The same goes for <paramref name="negativePrompt"/>.</param>
     /// <param name="numFrames">Pictures: 1, or 4 n + 1.</param>
     /// <param name="textContext">The encoder's rows for the prompt [<see cref="TextRows"/>, 4096].</param>
-    /// <param name="initImageRgb">The picture the clip starts from, [3, height, width] in 0..1. Wan 2.2 5B only.</param>
+    /// <param name="initImageRgb">The picture the clip starts from, [3, height, width] in 0..1. Wan 2.2 5B or A14B I2V.</param>
     /// <param name="highNoiseTransformer">The A14B pair's model for the levels from <paramref name="highNoiseBoundary"/> up. It runs on the processor only.</param>
     public List<float[]> Generate(
         string prompt,
@@ -120,8 +120,12 @@ public sealed class WanPipeline : IDiffusionPipeline
             throw new ArgumentException($"A clip has 4 n + 1 pictures, such as 49 or 121 (got {numFrames})");
         if (FewSteps == WanFewSteps.FastWan && steps != s_fastLevels.Length - 1)
             throw new ArgumentException($"FastWan draws in {s_fastLevels.Length - 1} steps (got {steps})");
-        if (initImageRgb is not null && !Is5B)
-            throw new NotSupportedException("Only Wan 2.2 5B starts from a picture; this Wan model draws from words alone.");
+        if (initImageRgb is not null && !Is5B && !_transformer.RequiresImageConditioning)
+            throw new NotSupportedException("This Wan transformer draws from words alone; a picture requires 5B or A14B I2V.");
+        if (_transformer.RequiresImageConditioning && initImageRgb is null)
+            throw new ArgumentException("Wan A14B I2V requires a start picture.", nameof(initImageRgb));
+        if (highNoiseTransformer is not null && (highNoiseTransformer.InputChannels != _transformer.InputChannels || highNoiseTransformer.Channels != _transformer.Channels))
+            throw new ArgumentException("The high- and low-noise Wan transformers must use the same input and output channels.", nameof(highNoiseTransformer));
 
         int h = height / _vae.SpatialScale, w = width / _vae.SpatialScale, frames = (numFrames - 1) / WanVaeDecoder3D.TemporalScale + 1;
         var clock = Stopwatch.StartNew();
@@ -132,14 +136,22 @@ public sealed class WanPipeline : IDiffusionPipeline
         }
 
         float[]? start = null;
+        float[]? conditioning = null;
         if (initImageRgb is not null)
         {
-            start = new WanPictureEncoder(_converterWeights).Encode(initImageRgb, height, width);
+            if (Is5B)
+                start = new WanPictureEncoder(_converterWeights).Encode(initImageRgb, height, width);
+            else
+            {
+                using var encoder = new WanA14BImageEncoder(_converterWeights);
+                conditioning = WanA14BConditioning.Pack(encoder.Encode(initImageRgb, height, width, numFrames), frames, h, w);
+                if (_transformer.Backend is not null) Log?.Invoke("A14B I2V uses the processor transformer path.");
+            }
             Took("Start picture");
         }
 
         float[] levels = LevelsOf(FewSteps, steps, flowShift);
-        var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, frames, h, w, guidance,
+        var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, conditioning, frames, h, w, guidance,
             textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary);
         Took($"{steps} steps");
 
@@ -174,7 +186,7 @@ public sealed class WanPipeline : IDiffusionPipeline
 
     /// <summary>Follows the transformer from noise to the clip's compressed frames.</summary>
     /// <param name="start">The compressed start picture: it stays the first frame throughout, and the transformer is told that it has no noise.</param>
-    private float[] Denoise(float[] latent, float[] levels, float[]? start, int frames, int h, int w, float guidance, float[] text, float[] negative, int seed,
+    private float[] Denoise(float[] latent, float[] levels, float[]? start, float[]? conditioning, int frames, int h, int w, float guidance, float[] text, float[] negative, int seed,
         Action<int, int>? progress, WanModel? highNoiseTransformer, float highNoiseBoundary)
     {
         int channels = _transformer.Channels, places = h * w, steps = levels.Length - 1, tokens = frames * places / 4;
@@ -183,14 +195,14 @@ public sealed class WanPipeline : IDiffusionPipeline
             for (int c = 0; start is not null && c < channels; c++) start.AsSpan(c * places, places).CopyTo(latent.AsSpan(c * frames * places));
         }
 
-        using var device = highNoiseTransformer is null && _transformer.Backend is IImageOpsBackend ops ? new OnDevice(_transformer, ops, text, guidance > 1f ? negative : null, frames, h, w, start is not null) : null;
+        using var device = conditioning is null && highNoiseTransformer is null && _transformer.Backend is IImageOpsBackend ops ? new OnDevice(_transformer, ops, text, guidance > 1f ? negative : null, frames, h, w, start is not null) : null;
         var crossCaches = new WanCrossAttentionCaches(tokens, text, negative);
         float[] OnProcessor(float level)
         {
             var model = highNoiseTransformer is not null && level >= highNoiseBoundary ? highNoiseTransformer : _transformer;
-            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, crossCaches.For(model, false), start is not null);
+            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, crossCaches.For(model, false), start is not null, conditioning);
             if (guidance <= 1f) return velocity;
-            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, crossCaches.For(model, true), start is not null);
+            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, crossCaches.For(model, true), start is not null, conditioning);
             for (int i = 0; i < velocity.Length; i++) velocity[i] = without[i] + guidance * (velocity[i] - without[i]);
             return velocity;
         }
