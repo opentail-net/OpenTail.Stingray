@@ -44,6 +44,23 @@ public sealed partial class ImageCommand
         [Description("(Wan) Path to the real UMT5 tokenizer.json (Wan-AI/Wan2.1-T2V-1.3B's google/umt5-xxl/tokenizer.json)")]
         public string? Umt5TokenizerPath { get; init; }
 
+        [CommandOption("--high-noise-model <PATH>")]
+        [Description("(Wan A14B) High-noise GGUF expert; -m supplies the low-noise expert")]
+        public string? HighNoiseModelPath { get; init; }
+
+        [CommandOption("--low-noise-lora <PATH>")]
+        [Description("(Wan A14B) LoRA for the low-noise expert; repeatable, pair with --high-noise-lora")]
+        public string[]? LowNoiseLoras { get; init; }
+
+        [CommandOption("--high-noise-lora <PATH>")]
+        [Description("(Wan A14B) LoRA for the high-noise expert; repeatable, pair with --low-noise-lora")]
+        public string[]? HighNoiseLoras { get; init; }
+
+        [CommandOption("--high-noise-boundary <VALUE>")]
+        [Description("(Wan A14B) Noise-level boundary for high/low expert handoff (default: 0.5)")]
+        [DefaultValue(0.5f)]
+        public float HighNoiseBoundary { get; init; } = 0.5f;
+
         [CommandOption("--ngl|--n-gpu-layers|--gpu-layers|-g")]
         [Description("(Z-Image) GPU acceleration: -1 = auto (CUDA→Vulkan→CPU, default), 0 = CPU only")]
         [DefaultValue(-1)]

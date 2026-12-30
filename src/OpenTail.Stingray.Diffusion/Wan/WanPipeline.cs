@@ -31,7 +31,9 @@ public sealed class WanPipeline : IDiffusionPipeline
 
     private readonly IWeightLoader _weights, _converterWeights;
     private readonly WanModel _transformer;
+    private readonly WanModel? _highNoiseTransformer;
     private readonly WanVaeDecoder3D _vae;
+    private readonly float _highNoiseBoundary;
     private bool _disposed;
 
     public string Architecture => "WanVideo";
@@ -41,6 +43,8 @@ public sealed class WanPipeline : IDiffusionPipeline
 
     /// <summary>Wan 2.2 5B, which can start from a picture and makes 24 pictures a second; the other models make 16.</summary>
     public bool Is5B => _transformer.Channels == 48;
+
+    public bool HasHighNoiseTransformer => _highNoiseTransformer is not null;
 
     /// <summary>Width and height must be multiples of this.</summary>
     public int SizeStep => 2 * _vae.SpatialScale;
@@ -66,17 +70,30 @@ public sealed class WanPipeline : IDiffusionPipeline
     /// <summary>Told how long each part took.</summary>
     public Action<string>? Log { get; set; }
 
-    internal WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name)
+    internal WanPipeline(IWeightLoader weights, IWeightLoader converterWeights, WanModel transformer, WanVaeDecoder3D vae, string name,
+        WanModel? highNoiseTransformer = null, float highNoiseBoundary = 0.5f)
     {
-        (_weights, _converterWeights, _transformer, _vae) = (weights, converterWeights, transformer, vae);
+        (_weights, _converterWeights, _transformer, _vae, _highNoiseTransformer, _highNoiseBoundary) = (weights, converterWeights, transformer, vae, highNoiseTransformer, highNoiseBoundary);
+        if (highNoiseTransformer is not null && (highNoiseTransformer.InputChannels != transformer.InputChannels || highNoiseTransformer.Channels != transformer.Channels))
+            throw new ArgumentException("The high- and low-noise Wan transformers must use the same input and output channels.", nameof(highNoiseTransformer));
+        if (!float.IsFinite(highNoiseBoundary) || highNoiseBoundary <= 0f || highNoiseBoundary >= 1f)
+            throw new ArgumentOutOfRangeException(nameof(highNoiseBoundary), "The expert boundary must be strictly between zero and one.");
         FewSteps = FewStepsOf(name, Is5B);
         if (_transformer.Channels != _vae.LatentChannels)
             throw new InvalidOperationException($"This Wan model has {_transformer.Channels} channels, its converter {_vae.LatentChannels}. Wan 2.2 5B needs wan2.2_vae.safetensors, the other models Wan2.1_VAE.safetensors.");
     }
 
-    public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null)
+    public static WanPipeline Load(string modelPath, string? vaePath = null, IComputeBackend? backend = null,
+        string? highNoiseModelPath = null, IReadOnlyList<LoraFile>? lowNoiseLoras = null, IReadOnlyList<LoraFile>? highNoiseLoras = null,
+        float highNoiseBoundary = 0.5f)
     {
         static IWeightLoader Open(string path) => path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
+
+        if ((lowNoiseLoras is { Count: > 0 } || highNoiseLoras is { Count: > 0 })
+            && (highNoiseModelPath is null || lowNoiseLoras is not { Count: > 0 } || highNoiseLoras is not { Count: > 0 }))
+            throw new ArgumentException("Wan expert LoRAs must be provided for both experts together with the high-noise checkpoint.");
+        if (lowNoiseLoras?.Count != highNoiseLoras?.Count)
+            throw new ArgumentException("Provide the same number of low- and high-noise Wan LoRAs so each adapter has a matching expert pair.");
 
         // A supplied converter is part of the requested model. Do not silently use the
         // transformer file in its place when the path is wrong.
@@ -85,7 +102,23 @@ public sealed class WanPipeline : IDiffusionPipeline
 
         var weights = Open(modelPath);
         var converter = !string.IsNullOrWhiteSpace(vaePath) ? Open(vaePath) : weights;
-        return new WanPipeline(weights, converter, new WanModel(weights, prefix: "", backend: backend), new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath));
+        var transformer = new WanModel(weights, prefix: "", backend: backend, loras: lowNoiseLoras);
+        WanModel? highNoiseTransformer = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(highNoiseModelPath))
+                highNoiseTransformer = new WanModel(Open(highNoiseModelPath), prefix: "", backend: backend, loras: highNoiseLoras);
+            else if (highNoiseLoras is [_, ..])
+                throw new ArgumentException("High-noise LoRAs require a high-noise transformer checkpoint.", nameof(highNoiseLoras));
+            return new WanPipeline(weights, converter, transformer, new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath), highNoiseTransformer, highNoiseBoundary);
+        }
+        catch
+        {
+            highNoiseTransformer?.Dispose();
+            transformer.Dispose();
+            if (converter != weights) converter.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The pictures of a clip, each [3, height, width] in 0..1. They are also written to <paramref name="outputPath"/>, if there is one.</summary>
@@ -124,7 +157,9 @@ public sealed class WanPipeline : IDiffusionPipeline
             throw new NotSupportedException("This Wan transformer draws from words alone; a picture requires 5B or A14B I2V.");
         if (_transformer.RequiresImageConditioning && initImageRgb is null)
             throw new ArgumentException("Wan A14B I2V requires a start picture.", nameof(initImageRgb));
-        if (highNoiseTransformer is not null && (highNoiseTransformer.InputChannels != _transformer.InputChannels || highNoiseTransformer.Channels != _transformer.Channels))
+        WanModel? activeHighNoiseTransformer = highNoiseTransformer ?? _highNoiseTransformer;
+        float activeHighNoiseBoundary = highNoiseTransformer is null ? _highNoiseBoundary : highNoiseBoundary;
+        if (activeHighNoiseTransformer is not null && (activeHighNoiseTransformer.InputChannels != _transformer.InputChannels || activeHighNoiseTransformer.Channels != _transformer.Channels))
             throw new ArgumentException("The high- and low-noise Wan transformers must use the same input and output channels.", nameof(highNoiseTransformer));
 
         int h = height / _vae.SpatialScale, w = width / _vae.SpatialScale, frames = (numFrames - 1) / WanVaeDecoder3D.TemporalScale + 1;
@@ -152,7 +187,7 @@ public sealed class WanPipeline : IDiffusionPipeline
 
         float[] levels = LevelsOf(FewSteps, steps, flowShift);
         var latent = Denoise(EulerFlowScheduler.SampleNoise(_transformer.Channels * frames * h * w, seed), levels, start, conditioning, frames, h, w, guidance,
-            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, highNoiseTransformer, highNoiseBoundary);
+            textContext ?? new float[TextRows * WanModel.TextDim], negativeTextContext ?? new float[TextRows * WanModel.TextDim], seed, progress, activeHighNoiseTransformer, activeHighNoiseBoundary);
         Took($"{steps} steps");
 
         // The clip's converter needs the room more than the transformer does, which has nothing left to do.
@@ -284,6 +319,7 @@ public sealed class WanPipeline : IDiffusionPipeline
         if (_disposed) return;
         _disposed = true;
         _transformer.Dispose();
+        if (_highNoiseTransformer is not null && _highNoiseTransformer != _transformer) _highNoiseTransformer.Dispose();
         _vae.Dispose();
         if (_converterWeights != _weights) _converterWeights.Dispose();
         _weights.Dispose();

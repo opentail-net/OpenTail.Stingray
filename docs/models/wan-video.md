@@ -9,10 +9,10 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 | **Provider** | Wan Video Team |
 | **Model Formats** | GGUF (`wan2.1-t2v-1.3B-Q4_K_M.gguf`) & SafeTensors |
 | **Engine Implementations** | `OpenTail.Stingray.Diffusion.Wan.WanPipeline`, `WanVaeDecoder3D` |
-| **Modalities** | Text-to-Video. Image-to-Video with Wan 2.2 5B only (since 2026-12-27) |
+| **Modalities** | Text-to-Video. Image-to-Video with Wan 2.2 5B and an experimental Wan 2.2 A14B paired-expert path |
 | **Architecture** | 3D Spatio-Temporal Diffusion Transformer (3D DiT) |
 | **Video Exporter** | MP4 (H.264), GIF, or one PNG for each picture, by the output's name |
-| **Status & Confidence** | Single pictures with Wan 2.1 are admitted. Clips, and Wan 2.2 5B, work and are checked against their references, but the owner has not judged them ([STATUS](../STATUS.md)) |
+| **Status & Confidence** | Wan 2.1 pictures and Wan 2.2 5B have prior checks. A14B I2V has encoder parity and a real paired-checkpoint CLI smoke test; quality remains experimental ([STATUS](../STATUS.md)) |
 
 ---
 
@@ -46,6 +46,7 @@ Wan 2.1 and 2.2 are cutting-edge open video generation models based on a 3D Spat
 | **FastWan2.2-TI2V-5B** | 5B | sides divisible by 32; 640×352 and larger | 49 (2 s) to 121 (5 s) | `Q8_0` | 5.4 GB, and 1.4 GB for `wan2.2_vae.safetensors` | see the plan |
 | **Wan2.2-TI2V-5B-Turbo** | 5B | the same | 49 (2 s) to 121 (5 s) | `Q8_0` | 5.4 GB, and the same `wan2.2_vae.safetensors` | [hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF](https://huggingface.co/hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF) |
 | **Wan2.1-T2V-14B** | 14.2B | 720p | 16–81 frames | `Q4_K_M` | ~9.2 GB | [Wan-AI/Wan2.1-T2V-14B](https://huggingface.co/Wan-AI/Wan2.1-T2V-14B) *(GGUF: [city96/Wan2.1-T2V-14B-gguf](https://huggingface.co/city96/Wan2.1-T2V-14B-gguf))* |
+| **Wan2.2-I2V-A14B** | 14B × two experts | 480p / 720p | 5+ frames (4 n + 1) | `Q4_K_M` | 9.65 GB per expert, plus 613 MB per LoRA | [QuantStack/Wan2.2-I2V-A14B-GGUF](https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF), with paired LoRAs from [lopi999/Wan2.2-I2V_General-NSFW-LoRA](https://huggingface.co/lopi999/Wan2.2-I2V_General-NSFW-LoRA) |
 
 ---
 
@@ -66,5 +67,25 @@ stingray image \
 ```
 
 Add `--init-image photo.jpg` and the clip begins with that picture, in its shape and with about as many points as `-W` and `-H` ask for. Say in the prompt what should move. The Turbo file is the better one for this. The number of steps follows from the file's name ("fastwan" or "turbo"), so keep it.
+
+### Wan 2.2 A14B Image-to-Video (experimental)
+
+Use the low-noise checkpoint for `-m`, give its matching high-noise checkpoint, and pair each expert with its own LoRA. The A14B VAE/transformer path currently runs on the processor; the example uses a small smoke-test clip, not a recommended quality preset.
+
+```bash
+stingray image \
+  -m models/wan2.2-a14b/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf \
+  --high-noise-model models/wan2.2-a14b/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf \
+  --low-noise-lora models/wan2.2-a14b/NSFW-22-L-e8.safetensors \
+  --high-noise-lora models/wan2.2-a14b/NSFW-22-H-e8.safetensors \
+  --high-noise-boundary 0.8 \
+  --vae models/wan2.1/Wan2.1_VAE.safetensors \
+  --umt5-encoder models/wan2.1/models_t5_umt5-xxl-enc-bf16.safetensors \
+  --umt5-tokenizer models/wan2.1/umt5-tokenizer.json \
+  --init-image start.jpg -p "a cinematic scene, gentle motion" \
+  --frames 5 -W 128 -H 128 --steps 4 --backend cpu -o smoke.mp4
+```
+
+`--lora` is intentionally not used here: the two adapter options must stay paired with their respective experts, with the same number of adapters on each side. The real CLI path has produced a five-picture MP4 with both experts and both adapters on CPU; this confirms loading, conditioning, denoising and export, not visual quality. Larger resolutions and more steps will be substantially slower on CPU.
 
 A clip has 4 n + 1 pictures (49, 81, 121); other numbers are rounded up. The first files the command looks for are the ones beside the model, so `--vae` and the two `umt5` options can be left out there.

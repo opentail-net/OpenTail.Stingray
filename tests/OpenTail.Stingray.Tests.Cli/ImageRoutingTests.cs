@@ -6,6 +6,18 @@ namespace OpenTail.Stingray.Tests.Cli;
 public sealed class ImageRoutingTests
 {
     [Theory]
+    [InlineData("Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", true)]
+    [InlineData("Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf", true)]
+    [InlineData("wan2.2_t2v_low_noise_14B_Q4_K_S.gguf", false)]
+    [InlineData("Wan2.2-TI2V-5B-Turbo-Q8_0.gguf", false)]
+    public void WanA14BI2V_IsTheWanVariantThatAcceptsAStartImage(string file, bool expected)
+    {
+        string path = "F:/models/wan/" + file;
+        Assert.Equal(expected, ImageCommand.IsWanA14BI2V(path));
+        Assert.Equal(expected || ImageCommand.IsWan5B(path), ImageCommand.ReadsInitImage(path));
+    }
+
+    [Theory]
     [InlineData("Krea-2-Turbo-Q4_K_M.gguf", true)]
     [InlineData("krea2_turbo.gguf", true)]
     [InlineData("Krea-2-Base-Q4_K_M.gguf", true)]       // Raw, the undistilled base

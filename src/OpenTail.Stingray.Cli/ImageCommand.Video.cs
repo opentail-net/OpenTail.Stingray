@@ -87,11 +87,20 @@ public sealed partial class ImageCommand
         }
 
         IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+        if (gpu is not null && (s.LowNoiseLoras is [_, ..] || s.HighNoiseLoras is [_, ..]))
+        {
+            gpu.Dispose();
+            return Fail("Wan LoRAs currently run on the processor only; use --backend cpu or --device none.");
+        }
         try
         {
             var sw = Stopwatch.StartNew();
             string? modelDir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
-            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu);
+            using var pipeline = WanPipeline.Load(modelPath, s.VaePath ?? FindForWan(modelDir, "wan2.2_vae.safetensors", "Wan2.1_VAE.safetensors"), gpu,
+                highNoiseModelPath: s.HighNoiseModelPath,
+                lowNoiseLoras: ParseWanLoras(s.LowNoiseLoras),
+                highNoiseLoras: ParseWanLoras(s.HighNoiseLoras),
+                highNoiseBoundary: s.HighNoiseBoundary);
             pipeline.Log = line => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(line)}[/]");
             var defaults = pipeline.Defaults;
             int steps = s.Steps > 0 ? s.Steps : defaults.Steps;
@@ -99,8 +108,10 @@ public sealed partial class ImageCommand
             int frames = Math.Max(1, s.VideoFrames), whole = (frames + 1) / 4 * 4 + 1;
             if (frames != whole) AnsiConsole.MarkupLine($"[yellow]Note:[/] a clip has 4 n + 1 pictures, so {whole} instead of {frames}.");
 
-            AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : "2.1 / 2.2")}{(pipeline.FewSteps == WanFewSteps.None ? "" : ", " + pipeline.FewSteps)}[/]");
+            AnsiConsole.MarkupLine($"[bold]Wan {(pipeline.Is5B ? "2.2 5B" : pipeline.HasHighNoiseTransformer ? "2.2 A14B paired experts" : "2.1 / 2.2")}{(pipeline.FewSteps == WanFewSteps.None ? "" : ", " + pipeline.FewSteps)}[/]");
             AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
+            if (s.HighNoiseModelPath is not null)
+                AnsiConsole.MarkupLine($"[dim]High-noise expert:[/] {Markup.Escape(s.HighNoiseModelPath)} (boundary={s.HighNoiseBoundary:0.###})");
             AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}, {whole} pictures ({(whole - 1f) / pipeline.PicturesPerSecond:0.#} s)  steps={steps}  guidance={guidance}  seed={s.Seed}");
             if (start is not null) AnsiConsole.MarkupLine($"[dim]Starts from:[/] {Markup.Escape(s.InitImagePath!)}");
 
@@ -135,6 +146,10 @@ public sealed partial class ImageCommand
             gpu?.Dispose();
         }
     }
+
+    private static Diffusion.LoraFile[]? ParseWanLoras(string[]? values) => values is [_, ..]
+        ? [.. values.Select(Diffusion.LoraFile.Parse)]
+        : null;
 
     /// <summary>Told by the makers' name for it, TI2V, or by its size. The file itself decides once it is open.</summary>
     internal static bool IsWan5B(string modelPath)

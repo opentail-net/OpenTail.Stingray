@@ -373,6 +373,24 @@ public sealed class InitImageTests : IDisposable
     }
 
     [Fact]
+    public void WanA14BExpertLorasMustBePairedWithTheirHighNoiseCheckpoint()
+    {
+        string low = Path.Combine(_tmp, "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"), high = Path.Combine(_tmp, "Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf");
+        string lowLora = Path.Combine(_tmp, "low.safetensors"), highLora = Path.Combine(_tmp, "high.safetensors");
+        foreach (string path in new[] { low, high, lowLora, highLora }) File.WriteAllBytes(path, []);
+
+        Assert.Contains("--high-noise-model", ImageCommand.UnusableOptions(new() { LowNoiseLoras = [lowLora] }, low)!);
+        Assert.Contains("both --low-noise-lora and --high-noise-lora", ImageCommand.UnusableOptions(
+            new() { HighNoiseModelPath = high, LowNoiseLoras = [lowLora] }, low)!);
+        Assert.Null(ImageCommand.UnusableOptions(new() { HighNoiseModelPath = high, LowNoiseLoras = [lowLora], HighNoiseLoras = [highLora], InitImagePaths = ["start.png"] }, low));
+        Assert.Contains("same number", ImageCommand.UnusableOptions(new() { HighNoiseModelPath = high, LowNoiseLoras = [lowLora, lowLora], HighNoiseLoras = [highLora], InitImagePaths = ["start.png"] }, low)!);
+        Assert.False(ImageCommand.DrawsTwice(low));
+        Assert.Contains("paired --low-noise-lora", ImageCommand.UnusableOptions(new() { Loras = [lowLora], InitImagePaths = ["start.png"] }, low)!);
+        Assert.Contains("Wan A14B I2V needs --init-image", ImageCommand.UnusableOptions(new(),
+            Path.Combine(_tmp, "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"))!);
+    }
+
+    [Fact]
     public void RepeatedInitImage_GivesTwoPicturesOnTheCommandLine()
     {
         // Stable Diffusion 1.5 takes one picture, so its refusal shows that both --init-image were read.

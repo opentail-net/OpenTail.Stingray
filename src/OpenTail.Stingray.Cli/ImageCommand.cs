@@ -74,7 +74,7 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
 
         if (!string.IsNullOrWhiteSpace(s.InitImagePath) && !ReadsInitImage(modelPath))
         {
-            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image, HunyuanVideo and Wan 2.2 5B, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
+            AnsiConsole.ErrorLine($"[red]Error:[/] --init-image works with Stable Diffusion 1.5, SDXL, FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit, MiniMax-H3-Image, HunyuanVideo, Wan 2.2 5B, and Wan 2.2 A14B I2V, not with {Markup.Escape(Path.GetFileName(modelPath))}.");
             return 1;
         }
 
@@ -153,16 +153,24 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
         if (IsQwenImage21(modelPath)) return true;
         if (IsKrea2(modelPath) || IsQwenImage(modelPath) || IsZImage(modelPath) || IsSd3(modelPath)) return false;
         if (IsSdxl(modelPath)) return true;
-        if (IsWan(modelPath)) return IsWan5B(modelPath);
+        if (IsWan(modelPath)) return IsWan5B(modelPath) || IsWanA14BI2V(modelPath);
         if (IsHunyuanVideo(modelPath)) return true;
         return !IsLtxVideo(modelPath) && !IsChroma(modelPath) && IsStableDiffusion(modelPath);
     }
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes <c>--second-pass</c>: those that start from a picture and draw one.</summary>
-    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsSeedVr2(modelPath) && !IsKandinskyFlash(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
+    internal static bool DrawsTwice(string modelPath) => ReadsInitImage(modelPath) && !IsSeedVr2(modelPath) && !IsKandinskyFlash(modelPath) && !IsFlux2(modelPath) && !IsMageFlow(modelPath) && !IsH3Image(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath) && !IsWan(modelPath) && (IsSdxl(modelPath) || !IsHunyuanVideo(modelPath));
 
     /// <summary>Whether the family that <see cref="RunNative"/> picks for this file takes several <c>--init-image</c> pictures in one edit.</summary>
     internal static bool TakesSeveralPictures(string modelPath) => ReadsInitImage(modelPath) && (IsFlux2(modelPath) || IsMageFlow(modelPath) || IsH3Image(modelPath) || IsIdeogram(modelPath) || IsQwenImage21(modelPath));
+
+    internal static bool IsWanA14BI2V(string modelPath)
+    {
+        string name = Path.GetFileName(modelPath);
+        return name.Contains("wan", StringComparison.OrdinalIgnoreCase)
+            && name.Contains("a14b", StringComparison.OrdinalIgnoreCase)
+            && name.Contains("i2v", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static Diffusion.LoraFile[] LorasOf(Settings s) => [.. (s.Loras ?? []).Select(Diffusion.LoraFile.Parse)];
 
@@ -176,12 +184,26 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     internal static string? UnusableOptions(Settings s, string modelPath)
     {
         string name = Path.GetFileName(modelPath);
+        bool hasWanLora = s.LowNoiseLoras is [_, ..] || s.HighNoiseLoras is [_, ..];
+        if (s.HighNoiseModelPath is not null || hasWanLora || s.HighNoiseBoundary != 0.5f)
+        {
+            if (!IsWan(modelPath)) return "--high-noise-model and the Wan expert options work only with Wan models.";
+            if (s.HighNoiseModelPath is { } high && !File.Exists(high)) return $"High-noise Wan model not found: {high}";
+            if (s.HighNoiseBoundary != 0.5f && s.HighNoiseModelPath is null) return "--high-noise-boundary needs --high-noise-model.";
+            if (hasWanLora && s.HighNoiseModelPath is null) return "Wan expert LoRAs need --high-noise-model so each adapter can be applied to its matching expert.";
+            if ((s.LowNoiseLoras is [_, ..]) != (s.HighNoiseLoras is [_, ..])) return "Provide both --low-noise-lora and --high-noise-lora; these adapters are an expert pair.";
+            if ((s.LowNoiseLoras?.Length ?? 0) != (s.HighNoiseLoras?.Length ?? 0)) return "Provide the same number of --low-noise-lora and --high-noise-lora values so every adapter has a matching expert pair.";
+            foreach (string path in (s.LowNoiseLoras ?? []).Concat(s.HighNoiseLoras ?? []))
+                if (!File.Exists(Diffusion.LoraFile.Parse(path).Path)) return $"Wan LoRA not found: {Diffusion.LoraFile.Parse(path).Path}";
+        }
+        if (IsWanA14BI2V(modelPath) && string.IsNullOrWhiteSpace(s.InitImagePath)) return "Wan A14B I2V needs --init-image <path>.";
         if (s.Enlarge is not null && !IsSeedVr2(modelPath) && !IsKandinskyFlash(modelPath) && s.SeedVr2Path is null) return $"--enlarge works with Kandinsky Flash, SeedVR2 as the model, or SeedVR2 as the --upscaler. {name} alone does not support it.";
         if (UnusableEnlarger(s, modelPath) is { } reason) return reason;
         if (UnusableCheck(s, modelPath) is { } uncheckable) return uncheckable;
         if (s.InitImagePaths is [_, _, ..] && !TakesSeveralPictures(modelPath)) return $"Only FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image take several pictures; {name} starts from one --init-image.";
         if (s.Loras is [_, ..])
         {
+            if (IsWan(modelPath)) return "Use the paired --low-noise-lora and --high-noise-lora options for Wan A14B; --lora is not supported for Wan.";
             if (!DrawsTwice(modelPath) && !IsKrea2(modelPath) && !IsMossImage(modelPath) && !IsIdeogram(modelPath) && !IsQwenImage21(modelPath))
                 return $"--lora works with Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image, Ideogram and Qwen-Image 2.1, not with {name}.";
             if (LorasOf(s).FirstOrDefault(l => !File.Exists(l.Path)) is { } missing) return $"LoRA not found: {missing.Path}";
