@@ -16,7 +16,7 @@ public static class SdxlCheckpoint
     private const string SecondTextEncoder = "conditioner.embedders.1.model.transformer.resblocks.0.attn.in_proj_weight";
 
     private static readonly string[] Names =
-        ["sdxl", "sd_xl", "sd-xl", "ssd-1b", "ssd1b", "segmind", "ponyxl", "animagine", "juggernautxl", "juggernaut-xl", "realvisxl", "dreamshaperxl", "dreamshaper-xl", "noobai-xl"];
+        ["sdxl", "sd_xl", "sd-xl", "ssd-1b", "ssd1b", "segmind", "ponyxl", "ponydiffusionv6xl", "animagine", "juggernautxl", "juggernaut-xl", "realvisxl", "dreamshaperxl", "dreamshaper-xl", "noobai-xl"];
 
     /// <summary>By the file's name, and for a .safetensors file that is there also by what is in it: many community models do not say SDXL in their names.</summary>
     public static bool IsSdxl(string path) => IsNamedSdxl(path) || HasSecondTextEncoder(path);

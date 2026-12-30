@@ -11,6 +11,7 @@ public sealed class SdxlCheckpointTests
     [InlineData("sd_xl_turbo_1.0_fp16.safetensors", true)]
     [InlineData("DreamShaperXL_Lightning.safetensors", true)]
     [InlineData("RealVisXL_V5.0_Lightning_fp16.safetensors", true)]
+    [InlineData("ponyDiffusionV6XL_v6StartWithThisOne.safetensors", true)]
     [InlineData("Juggernaut-XL_v9.safetensors", true)]
     [InlineData("dreamshaper_8.safetensors", false)]            // Stable Diffusion 1.5
     [InlineData("v1-5-pruned-emaonly.safetensors", false)]
