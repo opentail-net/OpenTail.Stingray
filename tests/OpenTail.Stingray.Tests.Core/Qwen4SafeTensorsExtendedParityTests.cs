@@ -6,13 +6,26 @@ using OpenTail.Stingray.Engine.Verification;
 namespace OpenTail.Stingray.Tests.Core;
 
 /// <summary>Opt-in, resource-intensive comparison of the native checkpoint and quantized GGUF.</summary>
-public sealed class Qwen4SafeTensorsExtendedParityTests(ITestOutputHelper output)
+public sealed class Qwen4SafeTensorsExtendedParityTests
 {
     [Fact]
     public void ExtendedCheckpointTeacherForcedAndGreedyComparison()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_EXTENDED") == "1",
             "Extended checkpoint comparison requires explicit opt-in.");
+        CompareCheckpoint(128, 8, enforceParity: true);
+    }
+
+    [Fact]
+    public void DomainCheckpointDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_DOMAIN_SMOKE") == "1",
+            "Bounded domain checkpoint comparison requires explicit opt-in.");
+        CompareCheckpoint(8, 2, enforceParity: false);
+    }
+
+    private void CompareCheckpoint(int targets, int greedyTokens, bool enforceParity)
+    {
         string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
         Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
             "Complete official SafeTensors checkpoint required.");
@@ -28,7 +41,7 @@ public sealed class Qwen4SafeTensorsExtendedParityTests(ITestOutputHelper output
         var ggufTensors = Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer);
         using var process = Process.GetCurrentProcess();
         process.Refresh();
-        output.WriteLine($"Mapping and tensor setup: {timer.Elapsed.TotalSeconds:F2}s, working set {process.WorkingSet64 / 1048576} MiB");
+        Console.WriteLine($"Mapping and tensor setup: {timer.Elapsed.TotalSeconds:F2}s, working set {process.WorkingSet64 / 1048576} MiB");
         var tokenizer = GgufTokenizer.FromGgufModel(gguf);
         var cases = new (string Name, string Prompt, string Continuation)[]
         {
@@ -44,12 +57,12 @@ public sealed class Qwen4SafeTensorsExtendedParityTests(ITestOutputHelper output
             using var a = new Qwen4ExpForwardPass(native, nativeHp, nativeTensors, maxContextLength: 512);
             using var b = new Qwen4ExpForwardPass(gguf, ggufHp, ggufTensors, maxContextLength: 512);
             int[] prompt = tokenizer.Encode(item.Prompt).ToArray();
-            int[] forced = tokenizer.Encode(string.Concat(Enumerable.Repeat(item.Continuation, 24))).Take(128).ToArray();
+            int[] forced = tokenizer.Encode(string.Concat(Enumerable.Repeat(item.Continuation, 24))).Take(targets).ToArray();
             Assert.NotEmpty(prompt);
-            Assert.Equal(128, forced.Length);
+            Assert.Equal(targets, forced.Length);
             double minCosine = 1, sumCosine = 0;
-            int matching = 0, comparisons = 0;
-            (int Native, int Gguf) Compare(ReadOnlySpan<float> x, ReadOnlySpan<float> y)
+            int matching = 0, comparisons = 0, belowTarget = 0;
+            (int Native, int Gguf) Compare(ReadOnlySpan<float> x, ReadOnlySpan<float> y, string stage)
             {
                 Assert.Equal(y.Length, x.Length);
                 double dot = 0, xx = 0, yy = 0;
@@ -61,29 +74,35 @@ public sealed class Qwen4SafeTensorsExtendedParityTests(ITestOutputHelper output
                     if (y[i] > y[iy]) iy = i;
                 }
                 double cosine = dot / Math.Sqrt(xx * yy);
-                Assert.True(double.IsFinite(cosine) && cosine > 0.98, $"{item.Name}: logit cosine {cosine:F6}");
+                Assert.True(double.IsFinite(cosine), $"{item.Name}: nonfinite logit cosine");
+                if (cosine <= 0.98)
+                {
+                    belowTarget++;
+                    Console.WriteLine($"{item.Name} {stage}: cosine {cosine:F6}, native/GGUF argmax {ix}/{iy}");
+                    if (enforceParity) Assert.Fail($"{item.Name} {stage}: logit cosine {cosine:F6}");
+                }
                 minCosine = Math.Min(minCosine, cosine); sumCosine += cosine; comparisons++;
                 if (ix == iy) matching++;
                 return (ix, iy);
             }
-            var next = Compare(a.Prefill(prompt), b.Prefill(prompt));
+            var next = Compare(a.Prefill(prompt), b.Prefill(prompt), "prefill");
             for (int i = 0; i < forced.Length; i++)
-                next = Compare(a.Forward(forced[i], prompt.Length + i), b.Forward(forced[i], prompt.Length + i));
-            output.WriteLine($"{item.Name}: {comparisons} teacher-forced comparisons, cosine min/mean {minCosine:F6}/{sumCosine / comparisons:F6}, matching argmax {matching}");
+                next = Compare(a.Forward(forced[i], prompt.Length + i), b.Forward(forced[i], prompt.Length + i), $"decode {i}");
+            Console.WriteLine($"{item.Name}: {comparisons} teacher-forced comparisons, cosine min/mean {minCosine:F6}/{sumCosine / comparisons:F6}, matching argmax {matching}, below target {belowTarget}");
             int greedyMatches = 0;
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < greedyTokens; i++)
             {
                 if (next.Native == next.Gguf) greedyMatches++;
-                if (i < 7)
+                if (i + 1 < greedyTokens)
                 {
                     int position = prompt.Length + forced.Length + i;
                     next = (ArgMax(a.Forward(next.Native, position)), ArgMax(b.Forward(next.Gguf, position)));
                 }
             }
-            output.WriteLine($"{item.Name}: independent greedy tokens matching {greedyMatches}/8");
+            Console.WriteLine($"{item.Name}: independent greedy tokens matching {greedyMatches}/{greedyTokens}");
         }
         process.Refresh();
-        output.WriteLine($"Total {timer.Elapsed.TotalSeconds:F2}s, peak process working set {process.PeakWorkingSet64 / 1048576} MiB");
+        Console.WriteLine($"Total {timer.Elapsed.TotalSeconds:F2}s, peak process working set {process.PeakWorkingSet64 / 1048576} MiB");
     }
 
     private static int ArgMax(ReadOnlySpan<float> logits)
