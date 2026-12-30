@@ -195,11 +195,16 @@ public sealed class Qwen4ExpConversationBankTests
     }
 
     [Fact]
-    public async Task VideoMtp_ReusesIdenticalVideoAndMatchesColdOutput()
+    public Task VideoMtp_ReusesIdenticalVideoAndMatchesColdOutput() => CheckVideoPrefix(SpecType.Mtp);
+
+    [Fact]
+    public Task VideoPlain_ReusesIdenticalVideoAndMatchesColdOutput() => CheckVideoPrefix(SpecType.None);
+
+    private static async Task CheckVideoPrefix(SpecType spec)
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MEDIA_MTP_PREFIX") == "1",
             "Opt in to the checkpoint media MTP prefix check.");
-        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_MEDIA"));
+        if (spec == SpecType.Mtp) Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_MEDIA"));
         string? path = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
         Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
         using var model = GgufModel.Open(path!);
@@ -222,7 +227,7 @@ public sealed class Qwen4ExpConversationBankTests
             long before = engine.PrefillTokensReused;
             var text = new StringBuilder();
             await foreach (var chunk in engine.GenerateVideoChunksAsync(User("<|video_pad|>" + question) + Open, [input],
-                new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1, ThinkingDisabled = true, SpecType = SpecType.Mtp }))
+                new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1, ThinkingDisabled = true, SpecType = spec }))
                 if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
             return (text.ToString(), engine.PrefillTokensReused - before);
         }
