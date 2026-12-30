@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "architecture": "spark2_5",
+  "notes": "Bounded 16-position CPU reference recheck using signed llama.cpp b13815 release; prompt ids from prior parity investigation.",
+  "model": {
+    "fileName": "Spark-X2.6-4B-Q4_K_M.gguf",
+    "sizeBytes": 3543441312,
+    "sha256": "91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9",
+    "source": "XHToken/Spark-X2.6-4B-GGUF"
+  },
+  "reference": {
+    "engine": "llama-server",
+    "build": "1.2.0-dev (build 13815, commit 68ce80193)",
+    "settings": "-ngl 0 -c 1024 -t 4",
+    "sampling": {
+      "temperature": 0,
+      "topK": 1,
+      "seed": 0,
+      "repeatPenalty": 1,
+      "cachePrompt": false
+    },
+    "capturedUtc": "2026-12-30T17:24:05Z"
+  },
+  "cases": [
+    {
+      "name": "owner-parity-recheck",
+      "promptTokens": [
+        1046,
+        11862,
+        314,
+        17349,
+        390
+      ],
+      "tokenizerOracle": "given",
+      "nPredict": 16,
+      "tokens": [
+        19500,
+        27,
+        198,
+        36850,
+        198,
+        198,
+        1046,
+        11862,
+        314,
+        17349,
+        390,
+        19500,
+        27,
+        198,
+        36850,
+        198
+      ],
+      "text": " Paris.\nfc\n\nThe capital of France is Paris.\nfc\n",
+      "mode": "teacherForced",
+      "margins": [
+        3.094,
+        0.7841,
+        0.2006,
+        0.0311,
+        0.5277,
+        0.7508,
+        0.761,
+        3.2183,
+        6.0145,
+        2.1607,
+        5.5003,
+        6.3257,
+        4.4265,
+        1.5779,
+        1.362,
+        6.0399
+      ],
+      "minConfident": 0
+    }
+  ]
+}
