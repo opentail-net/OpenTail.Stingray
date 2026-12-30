@@ -16,6 +16,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private readonly LinkedList<((int, int) Key, Entry Value)> _lru = new();
     private readonly Lock _gate = new();
     private bool _disposed;
+    private long _hits, _misses, _evictions, _uploadedWeightBytes;
+
+    internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats
+    {
+        get { lock (_gate) return (_hits, _misses, _evictions, _uploadedWeightBytes, _entries.Count); }
+    }
 
     internal static bool Supports(DType type) => type is DType.Float32 or DType.Float16 or DType.Q8_0
         or DType.Q4_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K;
@@ -35,10 +41,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         var key = (layer.LayerIndex, expert);
         if (_entries.TryGetValue(key, out var found))
         {
+            _hits++;
             _lru.Remove(found);
             _lru.AddFirst(found);
             return found.Value.Value;
         }
+        _misses++;
         var gate = Slice(separate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value, expert, 0, intermediate);
         var up = Slice(separate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value, expert, separate ? 0 : intermediate, intermediate);
         var down = Slice(layer.FfnDownExps!.Value, expert, 0, embed);
@@ -48,6 +56,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             _entries.Remove(last.Value.Key);
             _lru.RemoveLast();
             last.Value.Value.Dispose();
+            _evictions++;
         }
         var g = new Qwen4VulkanProjection(gpu, gate);
         Qwen4VulkanProjection? u = null;
@@ -57,6 +66,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             var d = new Qwen4VulkanProjection(gpu, down);
             var entry = new Entry(g, u, d);
             _entries.Add(key, _lru.AddFirst((key, entry)));
+            _uploadedWeightBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
             return entry;
         }
         catch { u?.Dispose(); g.Dispose(); throw; }
