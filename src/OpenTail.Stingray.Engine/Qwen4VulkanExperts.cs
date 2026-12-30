@@ -5,7 +5,7 @@ namespace OpenTail.Stingray.Engine;
 
 /// <summary>Bounded Vulkan cache of the three projections for each routed Qwen4 expert.</summary>
 internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity = Qwen4VulkanExperts.DefaultCapacity,
-    bool layerAware = true) : IDisposable
+    bool layerAware = true, bool batchPairs = true) : IDisposable
 {
     internal const int DefaultCapacity = 384;
     private sealed class Entry(Qwen4VulkanProjection gate, Qwen4VulkanProjection up, Qwen4VulkanProjection down) : IDisposable
@@ -22,7 +22,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
 
     private readonly Dictionary<(int Layer, int Expert), Entry> _entries = [];
     private readonly Qwen4ExpertCachePolicy _policy = new();
-    private readonly Qwen4VulkanProjectionScratch _scratch = new(gpu);
+    private readonly Qwen4VulkanProjectionScratch _scratch = new(gpu, batchPairs);
     private readonly Lock _gate = new();
     private bool _disposed;
     private long _hits, _misses, _evictions, _uploadedWeightBytes, _weightBufferReuses;

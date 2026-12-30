@@ -4,14 +4,27 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Reusable single-token projection buffers owned by a routed-expert cache.</summary>
-internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu) : IDisposable
+internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batchPairs = true) : IDisposable
 {
     internal Lock Gate { get; } = new();
     private readonly Dictionary<(int Cols, int Rows), (Tensor Input, Tensor Output)> _buffers = [];
+    private readonly Dictionary<int, Tensor> _pairOutputs = [];
     private bool _disposed;
+    internal bool BatchPairs => batchPairs;
     internal int WorkspaceCount { get { lock (Gate) return _buffers.Count; } }
 
     internal void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    internal Tensor GetPairOutput(int rows)
+    {
+        lock (Gate)
+        {
+            EnsureAlive();
+            if (!_pairOutputs.TryGetValue(rows, out var output))
+                _pairOutputs.Add(rows, output = gpu.Allocate(TensorShape.D1(rows)));
+            return output;
+        }
+    }
 
     internal (Tensor Input, Tensor Output) Get(VulkanBackend backend, int cols, int rows)
     {
@@ -39,7 +52,9 @@ internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu) : IDisposa
             if (_disposed) return;
             _disposed = true;
             foreach (var (input, output) in _buffers.Values) { gpu.Free(output); gpu.Free(input); }
+            foreach (var output in _pairOutputs.Values) gpu.Free(output);
             _buffers.Clear();
+            _pairOutputs.Clear();
         }
     }
 }
@@ -115,10 +130,28 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
             ObjectDisposedException.ThrowIf(other._disposed, other);
             _scratch!.EnsureAlive();
             if (!inputAlreadyUploaded) _gpu.UploadInto(_input, input);
-            _gpu.MatMul(_output, _weight, _input, _dtype);
-            _gpu.Download(_output, first);
-            _gpu.MatMul(_output, other._weight, _input, other._dtype);
-            _gpu.Download(_output, second);
+            if (_scratch.BatchPairs)
+            {
+                Tensor secondOutput = _scratch.GetPairOutput(_rows);
+                // The two dispatches read the same input and write independent outputs.
+                _gpu.BeginRecord();
+                try
+                {
+                    _gpu.MatMul(_output, _weight, _input, _dtype);
+                    _gpu.MatMul(secondOutput, other._weight, _input, other._dtype);
+                    _gpu.RecordComputeToTransferBarrier();
+                }
+                finally { _gpu.EndRecordAndSubmit(); }
+                _gpu.Download(_output, first);
+                _gpu.Download(secondOutput, second);
+            }
+            else
+            {
+                _gpu.MatMul(_output, _weight, _input, _dtype);
+                _gpu.Download(_output, first);
+                _gpu.MatMul(_output, other._weight, _input, other._dtype);
+                _gpu.Download(_output, second);
+            }
             return true;
         }
     }

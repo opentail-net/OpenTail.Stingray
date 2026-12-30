@@ -9,10 +9,15 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanExpertCacheTests
 {
     [Fact]
-    public void CheckpointRoutedInputReuseTiming()
+    public void CheckpointRoutedInputReuseTiming() => CheckRoutedTiming(compareBatch: false);
+
+    [Fact]
+    public void CheckpointRoutedPairBatchTiming() => CheckRoutedTiming(compareBatch: true);
+
+    private static void CheckRoutedTiming(bool compareBatch)
     {
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_INPUT_TIMING") == "1",
-            "Opt in to the bounded single-layer routed-input comparison.");
+        string variable = compareBatch ? "STINGRAY_Q4E_TEST_VULKAN_PAIR_TIMING" : "STINGRAY_Q4E_TEST_VULKAN_INPUT_TIMING";
+        Assert.SkipUnless(Environment.GetEnvironmentVariable(variable) == "1", "Opt in to the bounded single-layer comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
         VulkanBackend? device;
@@ -31,24 +36,26 @@ public sealed class Qwen4VulkanExpertCacheTests
         float[] output = new float[input.Length];
         int[] indices = Enumerable.Range(0, 8).ToArray();
         float[] weights = Enumerable.Repeat(0.125f, 8).ToArray();
-        using var cache = new Qwen4VulkanExperts(gpu, indices.Length);
-        void Run(bool reuse)
+        using var cache = new Qwen4VulkanExperts(gpu, indices.Length, batchPairs: false);
+        using var batched = compareBatch ? new Qwen4VulkanExperts(gpu, indices.Length, batchPairs: true) : null;
+        void Run(bool candidate)
         {
             Array.Clear(output);
-            cache.Run(layer, input, output, indices, weights, intermediate, separate, gate, up, down, reuse);
+            (candidate && batched is not null ? batched : cache).Run(layer, input, output, indices, weights,
+                intermediate, separate, gate, up, down, reuseRoutedInput: compareBatch || candidate);
         }
         Run(false); // populate weights and warm the projection path
         float[] reference = (float[])output.Clone();
         Run(true);
         Assert.Equal(reference, output);
         const int iterations = 5;
-        foreach (bool reuse in new[] { false, true, true, false })
+        foreach (bool candidate in new[] { false, true, true, false })
         {
             var clock = Stopwatch.StartNew();
-            for (int i = 0; i < iterations; i++) Run(reuse);
+            for (int i = 0; i < iterations; i++) Run(candidate);
             clock.Stop();
             Assert.Equal(reference, output);
-            Console.WriteLine($"Routed input reuse={reuse}: {iterations} iterations, {indices.Length} experts, {clock.Elapsed.TotalMilliseconds:F2} ms.");
+            Console.WriteLine($"Routed {(compareBatch ? "pair batching" : "input reuse")}={candidate}: {iterations} iterations, {indices.Length} experts, {clock.Elapsed.TotalMilliseconds:F2} ms.");
         }
     }
 
