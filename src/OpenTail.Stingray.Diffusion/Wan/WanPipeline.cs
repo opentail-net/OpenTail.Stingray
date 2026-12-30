@@ -184,19 +184,13 @@ public sealed class WanPipeline : IDiffusionPipeline
         }
 
         using var device = highNoiseTransformer is null && _transformer.Backend is IImageOpsBackend ops ? new OnDevice(_transformer, ops, text, guidance > 1f ? negative : null, frames, h, w, start is not null) : null;
-        WanWorkspace? forText = null, forNegative = null;
+        var crossCaches = new WanCrossAttentionCaches(tokens, text, negative);
         float[] OnProcessor(float level)
         {
             var model = highNoiseTransformer is not null && level >= highNoiseBoundary ? highNoiseTransformer : _transformer;
-            WanWorkspace Prepare(float[] context)
-            {
-                var made = new WanWorkspace(tokens, _transformer.Dim, _transformer.FfnDim, _transformer.NumLayers);
-                _transformer.PrecomputeCrossKvCache(context, made);
-                return made;
-            }
-            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, forText ??= Prepare(text), start is not null);
+            var velocity = model.Forward(latent, TimeOf(FewSteps, level), text, frames, h, w, crossCaches.For(model, false), start is not null);
             if (guidance <= 1f) return velocity;
-            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, forNegative ??= Prepare(negative), start is not null);
+            var without = model.Forward(latent, TimeOf(FewSteps, level), negative, frames, h, w, crossCaches.For(model, true), start is not null);
             for (int i = 0; i < velocity.Length; i++) velocity[i] = without[i] + guidance * (velocity[i] - without[i]);
             return velocity;
         }
