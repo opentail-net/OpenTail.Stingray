@@ -131,6 +131,36 @@ public sealed class Qwen4ExpDraftWindowTests
     }
 
     [Fact]
+    public void PicturePrefixReuse_RejectsCappedHistoryAndAlreadyReplayedHead()
+    {
+        using var model = OpenModel();
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] picture = new float[4 * hp.EmbedDim];
+
+        foreach (int cap in new[] { 4, 8 })
+        {
+            using var pass = CreatePass(model, history: cap);
+            pass.Forward(10, 0);
+            pass.ForwardImageChunk(picture, [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 2, 2], [1, 2, 1, 2],
+                pass.DefaultSequence, recordMtp: true);
+            using var beforeReplay = pass.SaveConversation();
+            Assert.Equal(cap >= 5, pass.CanReplayMtpPrefix(beforeReplay));
+
+            if (cap >= 5)
+            {
+                pass.DefaultSequence.RopeDelta = -2;
+                using var positioned = pass.SaveConversation();
+                Assert.False(pass.CanReplayMtpPrefix(positioned));
+                pass.DefaultSequence.RopeDelta = 0;
+                pass.PrefillMtp([10, 1, 1, 1, 1]);
+                using var afterReplay = pass.SaveConversation();
+                Assert.False(pass.CanReplayMtpPrefix(afterReplay));
+            }
+        }
+    }
+
+    [Fact]
     public void MediaDraftAcceptance_MatchesPlainGreedy()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MEDIA_MTP_METRICS") == "1",
