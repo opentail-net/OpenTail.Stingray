@@ -6,6 +6,20 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class MiniMaxH3Tests
 {
     [Fact]
+    public void Layout_RejectsInvalidDimensionsIndicesAndShortBuffers()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MiniMaxH3Layout(-1, 0, 1, 2, 2, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MiniMaxH3Layout(0, 0, 0, 2, 2, 0));
+        Assert.Throws<ArgumentException>(() => new MiniMaxH3Layout(0, 0, 1, 3, 2, 0));
+        var layout = new MiniMaxH3Layout(1, 0, 1, 2, 2, 1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => layout.GetModality(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => layout.GetModality(layout.TotalTokens));
+        Assert.Throws<ArgumentOutOfRangeException>(() => layout.GetVideoCoordinates(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => layout.GetVideoCoordinates(layout.NumVideoTokens));
+        Assert.Throws<ArgumentException>(() => layout.UnpackVideoLatent([], []));
+    }
+
+    [Fact]
     public void Config_Dimensions_MatchSpec()
     {
         Assert.Equal(50, MiniMaxH3Config.NumLayers);
