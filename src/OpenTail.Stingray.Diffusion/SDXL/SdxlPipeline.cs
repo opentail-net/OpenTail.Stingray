@@ -45,6 +45,9 @@ public sealed class SdxlPipeline : IDiffusionPipeline
     /// <summary>SDXL base's guidance when none is given: calmer skin and colours than the customary 7.5 (owner, 2026-12-24).</summary>
     public const float DefaultGuidance = 5f;
 
+    /// <summary>Classifier-free guidance is enabled only above one, as in diffusers.</summary>
+    internal static bool UsesGuidance(float guidance) => guidance > 1f;
+
     /// <param name="loras">Add-ons to work into the weights (<see cref="LoraWeights"/>).</param>
     public static SdxlPipeline Load(string modelPath, string? tokenizerPath = null, IComputeBackend? backend = null, IReadOnlyList<LoraFile>? loras = null)
     {
@@ -139,7 +142,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
 
         float[]? uncondContext = null;
         float[]? uncondPooledG = null;
-        if (guidance > 1f)
+        if (UsesGuidance(guidance))
         {
             if (string.IsNullOrEmpty(negativePrompt))
             {
@@ -221,9 +224,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
                 // `uncond + guidance*(cond-uncond)` is the right algebraic reduction AT guidance==1
                 // (below), but guidance==0 doesn't reduce to "use uncond" in the real pipeline -- CFG
                 // being off means the whole cond/uncond blend doesn't happen; it directly runs cond.
-                if (guidance <= 0f)
-                    return _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
-                if (guidance == 1f)
+                if (!UsesGuidance(guidance))
                     return _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
 
                 var condPred = _unet.Forward(scaledLatent, timestep, condContext, condAddEmbeds, latH, latW);
