@@ -22,7 +22,7 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 
 ![Six pictures from the two-second fox clip](../diffusion-samples/wan22-5b-fox-clip.jpg)
 
-Six pictures from the clip made from words. From a picture FastWan has two weaknesses, in the reference program too: the contrast jumps after the first picture, and movements come out larger than asked. Turbo keeps the picture's light and colours, but in a five-second clip it drew a grid of posts on open water, in the reference program too.
+Six pictures from the clip made from words. [Open the full two-second Stingray clip](../diffusion-samples/wan22-5b-fox-from-words-2s.mp4). From a picture FastWan has two weaknesses, in the reference program too: the contrast jumps after the first picture, and movements come out larger than asked. Turbo keeps the picture's light and colours, but in a five-second clip it drew a grid of posts on open water, in the reference program too.
 
 **Backends:** CPU, Vulkan and CUDA (see [STATUS](../STATUS.md)). Measured 2026-10-10 on a Ryzen 5700G iGPU (AMD Radeon, shared memory): single frame, 256×256, 20 steps, Vulkan: 100 s (soft output at that size).
 
