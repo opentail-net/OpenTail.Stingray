@@ -59,6 +59,33 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."** (the
 
 ## How to regenerate
 
+### Comparable Qwen3-TTS and Phonon checks
+
+Use the same text and seed for a short listening comparison; these commands are a
+recipe, not a claim of identical audio across engines. Supply the paths to your
+own checkpoints. Qwen needs the talker and its adjacent codec GGUF; Phonon needs
+the checkpoint directory with its config, tokenizer and default voice. Run one
+engine at a time:
+
+```powershell
+$text = 'Hello there. The next train leaves at twelve thirty.'
+$base = 'C:\models\base-talker.gguf'
+$custom = 'C:\models\customvoice-talker.gguf'
+$design = 'C:\models\voicedesign-talker.gguf'
+$phonon = 'C:\models\phonon-31m-en'
+stingray tts -e qwentts -m $base -t $text --seed 42 -o qwen-base.wav
+stingray tts -e qwentts -m $custom -v Serena -t $text --seed 42 -o qwen-custom.wav
+stingray tts -e qwentts -m $design -v 'A calm, warm narrator.' -t $text --seed 42 -o qwen-design.wav
+stingray tts -e phonon -m $phonon -v default -t $text --seed 42 -o phonon.wav
+```
+
+Replace the example paths before running. Base has no speaker or
+style selection; CustomVoice uses a speaker from the loaded checkpoint;
+VoiceDesign takes a style description, not a speaker name. Phonon uses a
+checkpoint voice or a compatible voice file, not free-text instructions or
+reference-audio cloning. Phonon's seed is not a guarantee of bit-identical audio.
+See [Qwen variants](../models/qwen-audio.md) and [Phonon controls](../guides/phonon-controls.md).
+
 Speech and ASR use the CLI (`-o` sets the output file):
 
 ```powershell
