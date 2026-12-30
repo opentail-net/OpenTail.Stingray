@@ -49,8 +49,13 @@ public sealed class Wan22SmallModelTests
     public void A14BI2VInputChannelsAreNotMistakenForOutputLatents()
     {
         var file = new MadeUp().Add("patch_embedding.weight", 128 * 36 * 4).Add("patch_embedding.bias", 128);
-        var error = Assert.Throws<NotSupportedException>(() => new WanModel(file));
-        Assert.Contains("36 input channels", error.Message);
+        using var model = new WanModel(file);
+        Assert.Equal(36, model.InputChannels);
+        Assert.Equal(16, model.Channels);
+        Assert.Equal(64, model.PatchValues);
+        Assert.True(model.RequiresImageConditioning);
+        var error = Assert.Throws<ArgumentException>(() => model.Forward([], 500f, [], 1, 2, 2));
+        Assert.Contains("conditioning", error.Message);
     }
 
     /// <summary>A patch goes in with its channels outside and comes out with them inside, as the reference has it.</summary>

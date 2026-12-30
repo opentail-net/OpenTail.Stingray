@@ -42,6 +42,9 @@ public sealed class WanModel : IDisposable
 
     /// <summary>Channels of the compressed picture, as this file has them.</summary>
     public int Channels { get; }
+    /// <summary>Input channels of the patch convolution; A14B I2V adds four mask and sixteen image channels.</summary>
+    public int InputChannels { get; }
+    public bool RequiresImageConditioning => InputChannels == 36;
     /// <summary>What one token takes in and gives out: a 2x2 patch of all channels.</summary>
     public int PatchValues => Channels * 4;
     public int NumLayers => _numLayers;
@@ -55,6 +58,7 @@ public sealed class WanModel : IDisposable
 
     public WanGpuWeights GetOrCreateGpuWeights()
     {
+        if (RequiresImageConditioning) throw new NotSupportedException("Wan A14B I2V is not yet supported on the GPU path.");
         if (_backend is null) throw new InvalidOperationException("No compute backend configured for WanModel GPU residency.");
         return _gpuWeightsResident ??= new WanGpuWeights(_backend, _weights, _prefix, _numLayers, _dim, _ffnDim);
     }
@@ -78,7 +82,8 @@ public sealed class WanModel : IDisposable
         _quantizedCache = new QuantizedWeightCache(weights, budgetBytes: 0);
         _prefix = prefix;
         _backend = backend;
-        (_numLayers, _dim, _numHeads, Channels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
+        (_numLayers, _dim, _numHeads, InputChannels) = DetectConfig(weights, prefix, numLayers, dim, numHeads);
+        Channels = RequiresImageConditioning ? 16 : InputChannels;
         _headDim = _dim / _numHeads;
         _ffnDim = TryGetWeightDirect(Resolve("blocks.0.ffn.0.bias"))?.Length ?? (_dim == 1536 ? 8960 : (_dim == 5120 ? 13824 : _dim * 4));
         if (backend is not null)
@@ -107,10 +112,6 @@ public sealed class WanModel : IDisposable
             string biasKey = patchKey.Replace(".weight", ".bias", StringComparison.Ordinal);
             detectedDim = weights.Contains(biasKey) ? weights.ReadF32(biasKey).Length : length / InChannels;
             int patchChannels = length / detectedDim / 4;
-            // A14B I2V concatenates 16 noisy channels, four mask channels and
-            // 16 conditioning channels. These are not 36 output latents.
-            if (patchChannels == 36)
-                throw new NotSupportedException("Wan A14B I2V (36 input channels) requires a separate mask and conditioning path; it is not supported yet.");
             channels = patchChannels;
         }
 
@@ -269,6 +270,7 @@ public sealed class WanModel : IDisposable
         WanGpuWeights gpuWeights,
         IImageOpsBackend imageOps)
     {
+        if (RequiresImageConditioning) throw new NotSupportedException("Wan A14B I2V is not yet supported on the GPU path.");
         int patchH = latH / 2;
         int patchW = latW / 2;
         int numTokens = numFrames * patchH * patchW;
@@ -455,6 +457,7 @@ public sealed class WanModel : IDisposable
         WanGpuWeights gpuWeights,
         IImageOpsBackend imageOps)
     {
+        if (RequiresImageConditioning) throw new NotSupportedException("Wan A14B I2V is not yet supported on the GPU path.");
         int numTokens = (int)inPacked.Shape.Dims[0];
         var visionOps = (IVisionOpsBackend)imageOps;
 
@@ -684,8 +687,15 @@ public sealed class WanModel : IDisposable
         int latH,
         int latW,
         WanWorkspace? ws = null,
-        bool cleanFirstFrame = false)
+        bool cleanFirstFrame = false,
+        float[]? conditioningPatches = null)
     {
+        if (RequiresImageConditioning && conditioningPatches is null)
+            throw new ArgumentException("Wan A14B I2V requires packed image conditioning.", nameof(conditioningPatches));
+        if (RequiresImageConditioning && cleanFirstFrame)
+            throw new ArgumentException("A14B I2V uses concatenated conditioning, not a clean first frame.", nameof(cleanFirstFrame));
+        if (!RequiresImageConditioning && conditioningPatches is not null)
+            throw new ArgumentException("This Wan model does not accept A14B conditioning.", nameof(conditioningPatches));
         int patchH = latH / 2;
         int patchW = latW / 2;
         int numTokens = numFrames * patchH * patchW;
@@ -731,9 +741,13 @@ public sealed class WanModel : IDisposable
 
         // 1. Pack 16-channel video latent into 64-channel patches [numTokens, 64]
         var packed = PackLatents(latent, numFrames, latH, latW, Channels);
+        if (RequiresImageConditioning)
+        {
+            packed = WanA14BConditioning.Join(packed, conditioningPatches!);
+        }
 
         // 2. Patch input projection
-        var x = Linear("patch_embedding", packed, PatchValues, _dim);
+        var x = Linear("patch_embedding", packed, InputChannels * 4, _dim);
         if (debugCrossRef) WriteCrossRefBin(crossRefDir, "wandbg_patchembed", x);
         OnStageCpu?.Invoke("patchembed", (float[])x.Clone());
 
