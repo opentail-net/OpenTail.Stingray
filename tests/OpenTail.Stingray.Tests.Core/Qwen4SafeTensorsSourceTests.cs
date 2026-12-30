@@ -8,6 +8,44 @@ namespace OpenTail.Stingray.Tests.Core;
 public sealed class Qwen4SafeTensorsSourceTests
 {
     [Fact]
+    public unsafe void OfficialPleRowsMatchAtEveryShardBoundary()
+    {
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        using var loader = SafetensorsLoader.OpenDirectory(directory!);
+        using var source = Qwen4SafeTensorsSource.Open(directory!);
+        const string marker = ".ngram_embedding.shard_";
+        var shards = loader.TensorNames.Where(n => n.Contains(marker, StringComparison.Ordinal))
+            .Select(n => (Name: n, Index: int.Parse(n[(n.IndexOf(marker, StringComparison.Ordinal) + marker.Length)..^7])))
+            .OrderBy(s => s.Index).ToArray();
+        Assert.NotEmpty(shards);
+        long start = 0;
+        for (int i = 0; i < shards.Length; i++)
+        {
+            Assert.Equal(i, shards[i].Index);
+            string name = shards[i].Name;
+            int[] shape = loader.GetShape(name);
+            Assert.Equal(2, shape.Length);
+            Assert.True(loader.TryGetMappedPointer(name, out byte* pointer, out long bytes, out _));
+            Assert.True(shape[0] > 0 && bytes % shape[0] == 0);
+            int rowBytes = checked((int)(bytes / shape[0]));
+            Assert.Equal(source.PleInfo.Dimensions[0], (long)shape[1]);
+            foreach (int row in new[] { 0, shape[0] - 1 })
+            {
+                var expected = new ReadOnlySpan<byte>(pointer + (long)row * rowBytes, rowBytes);
+                var actual = new ReadOnlySpan<byte>(source.GetPleRow(start + row), rowBytes);
+                Assert.True(expected.SequenceEqual(actual), $"{name}: row {row}, global {start + row}");
+            }
+            start += shape[0];
+        }
+        Assert.Equal(source.PleInfo.Dimensions[1], start);
+        Assert.Throws<ArgumentOutOfRangeException>(() => { source.GetPleRow(-1); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { source.GetPleRow(start); });
+        Console.WriteLine($"Qwen4 PLE boundaries: {shards.Length} shards, {start} rows verified.");
+    }
+
+    [Fact]
     public unsafe void MapsShardsAndReordersGdnHeads()
     {
         string dir = Path.Combine(Path.GetTempPath(), "stingray-q4e-" + Guid.NewGuid().ToString("N"));
