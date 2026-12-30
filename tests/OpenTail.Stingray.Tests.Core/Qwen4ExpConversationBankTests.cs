@@ -111,12 +111,56 @@ public sealed class Qwen4ExpConversationBankTests
         }
     }
 
-    private static async Task<(string Text, long Reused, int Prompt)> Look(InferenceEngine engine, string history, byte picture)
+    [Fact]
+    public async Task MediaMtp_ReusesOnlyPrefixesWithCompleteDraftHistory()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MEDIA_MTP_PREFIX") == "1",
+            "Opt in to the checkpoint media MTP prefix check.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_MEDIA"));
+        string? path = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, tensors);
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(model, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
+        engine.EnableQwenPictures(bytes => new EncodedPicture(
+            Enumerable.Range(0, 140 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * (1.3f + bytes[0]))).ToArray(), 14, 10),
+            tok.Encode("<|image_pad|>").Single());
+        engine.ConversationCacheBytes = 4L << 30;
+        string first = User("<|image|>What is this?"), second = User("<|image|>Name its main colour.");
+        int throughPicture = tok.Encode("<|im_start|>user\n<|vision_start|>").Count + 140;
+
+        // A plain request did not record picture hiddens for the draft head.
+        await Look(engine, first, 1, SpecType.None, 4);
+        var missingHistory = await Look(engine, second, 1, SpecType.Mtp, 4);
+        Assert.Equal(0, missingHistory.Reused);
+
+        engine.Reset();
+        await Look(engine, first, 1, SpecType.Mtp, 4);
+        var warm = await Look(engine, second, 1, SpecType.Mtp, 4);
+        Assert.Equal(throughPicture, warm.Reused);
+        var different = await Look(engine, second, 2, SpecType.Mtp, 4);
+        Assert.Equal(0, different.Reused);
+
+        engine.ConversationCacheBytes = 0;
+        engine.Reset();
+        var cold = await Look(engine, second, 1, SpecType.Mtp, 4);
+        Assert.Equal(0, cold.Reused);
+        Assert.Equal(cold.Text, warm.Text);
+    }
+
+    private static async Task<(string Text, long Reused, int Prompt)> Look(InferenceEngine engine, string history, byte picture,
+        SpecType spec = SpecType.None, int maxTokens = 12)
     {
         long before = engine.PrefillTokensReused;
         var text = new StringBuilder();
         int prompt = 0;
-        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = 12, RepetitionPenalty = 1f, ThinkingDisabled = true };
+        var sp = new SamplingParams { Temperature = 0f, MaxNewTokens = maxTokens, RepetitionPenalty = 1f, ThinkingDisabled = true, SpecType = spec };
         await foreach (var chunk in engine.GenerateImageChunksAsync(history + Open, [[picture]], sp))
             if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
             else if (chunk.Kind == GenerateChunkKind.Usage) prompt = chunk.PromptTokens;

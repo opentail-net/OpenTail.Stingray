@@ -603,7 +603,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         int at = 0;
         if (reuse && _bank is { } bank)
         {
-            if (bank.TakeLongest(sequence) is { } saved)
+            if (bank.TakeLongest(sequence, recordMtp ? pass.CanReplayMtpPrefix : null) is { } saved)
             {
                 pass.RestoreConversation(saved);
                 _contTokens = null;
@@ -611,6 +611,11 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             }
             // Save what other prompts are likely to share: the system part, what a held conversation has in common, and all up to the last picture.
             int[] starts = [ConversationBank.SystemPartEnd(sequence), bank.LongestCommonStart(sequence), pictures[^1].Start + pictures[^1].Picture.Count];
+            // A picture is read as one block. Never queue a snapshot inside it.
+            for (int i = 0; i < starts.Length; i++)
+                foreach (var picture in pictures)
+                    if (starts[i] > picture.Start && starts[i] < picture.Start + picture.Picture.Count)
+                        starts[i] = picture.Start;
             Array.Sort(starts);
             int from = at;
             foreach (int start in starts)
@@ -1405,7 +1410,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         suffixTokens = tokens;
                         if (withPictures is not null)
                         {
-                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens, reuse: !mediaMtp && !mediaDSpark, recordMtp: mediaMtp);
+                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens, reuse: !mediaDSpark, recordMtp: mediaMtp);
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         }
                         else if (museVideos is not null)

@@ -53,14 +53,14 @@ internal sealed class ConversationBank(long budgetBytes) : IDisposable
     public int Count => _entries.Count;
 
     /// <summary>The longest saved position that is a strict prefix of <paramref name="tokens"/>, now the most recently used; null when none is.</summary>
-    public ISavedConversation? TakeLongest(ReadOnlySpan<int> tokens)
+    public ISavedConversation? TakeLongest(ReadOnlySpan<int> tokens, Func<ISavedConversation, bool>? eligible = null)
     {
         int best = -1;
         for (int i = 0; i < _entries.Count; i++)
         {
             int[] held = _entries[i].Tokens;
             if (held.Length < tokens.Length && (best < 0 || held.Length > _entries[best].Tokens.Length)
-                && tokens[..held.Length].SequenceEqual(held))
+                && tokens[..held.Length].SequenceEqual(held) && (eligible is null || eligible(_entries[i].State)))
                 best = i;
         }
         if (best < 0) return null;
