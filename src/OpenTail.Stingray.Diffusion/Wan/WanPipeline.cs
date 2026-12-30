@@ -78,8 +78,13 @@ public sealed class WanPipeline : IDiffusionPipeline
     {
         static IWeightLoader Open(string path) => path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufWeightLoader.Open(path) : SafetensorsLoader.Open(path);
 
+        // A supplied converter is part of the requested model. Do not silently use the
+        // transformer file in its place when the path is wrong.
+        if (!string.IsNullOrWhiteSpace(vaePath) && !File.Exists(vaePath))
+            throw new FileNotFoundException("The requested Wan VAE converter was not found.", vaePath);
+
         var weights = Open(modelPath);
-        var converter = !string.IsNullOrWhiteSpace(vaePath) && File.Exists(vaePath) ? Open(vaePath) : weights;
+        var converter = !string.IsNullOrWhiteSpace(vaePath) ? Open(vaePath) : weights;
         return new WanPipeline(weights, converter, new WanModel(weights, prefix: "", backend: backend), new WanVaeDecoder3D(converter, backend), Path.GetFileName(modelPath));
     }
 
