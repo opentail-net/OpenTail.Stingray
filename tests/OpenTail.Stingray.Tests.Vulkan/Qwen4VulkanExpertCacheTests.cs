@@ -26,8 +26,10 @@ public sealed class Qwen4VulkanExpertCacheTests
         int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris.").Take(3).ToArray();
         Assert.Equal(3, tokens.Length);
         float[]? reference = null;
-        foreach (int capacity in new[] { 128, 384 })
+        int run = 0;
+        foreach (int capacity in new[] { 384, 500, 500, 384 })
         {
+            run++;
             using var cache = new Qwen4VulkanExperts(gpu, capacity);
             using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
             pass.AttachVulkanExperts(cache);
@@ -48,7 +50,7 @@ public sealed class Qwen4VulkanExpertCacheTests
                     reference ??= logits.ToArray();
                     Assert.True(logits.SequenceEqual(reference), "Cache capacity changed the output logits.");
                 }
-                Console.WriteLine($"Expert cache capacity={capacity} phase={phase} tokens={count} ms={clock.Elapsed.TotalMilliseconds:F1} " +
+                Console.WriteLine($"Expert cache run={run} capacity={capacity} phase={phase} tokens={count} ms={clock.Elapsed.TotalMilliseconds:F1} " +
                     $"hits={after.Hits - before.Hits} misses={after.Misses - before.Misses} evictions={after.Evictions - before.Evictions} " +
                     $"uploadedMiB={(after.UploadedWeightBytes - before.UploadedWeightBytes) / 1048576.0:F1} residentEntries={after.Entries}");
             }
