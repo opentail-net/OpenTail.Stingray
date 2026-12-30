@@ -82,19 +82,21 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(gdn + "in_proj_z.weight", [8, 2], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "out_proj.weight", [2, 8], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "in_proj_qkv.weight", [16, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
-            var header = new List<string>();
-            long offset = 0;
-            foreach (var t in tensors)
+            void WriteTensors(string path)
             {
-                header.Add($"\u0022{t.Name}\u0022:{{\u0022dtype\u0022:\u0022{t.Type}\u0022,\u0022shape\u0022:[{string.Join(",", t.Shape)}],\u0022data_offsets\u0022:[{offset},{offset + t.Data.Length}]}}");
-                offset += t.Data.Length;
-            }
-            byte[] json = Encoding.UTF8.GetBytes("{" + string.Join(",", header) + "}");
-            using (var file = new BinaryWriter(File.Create(Path.Combine(dir, "model.safetensors"))))
-            {
+                var header = new List<string>();
+                long offset = 0;
+                foreach (var t in tensors)
+                {
+                    header.Add($"\u0022{t.Name}\u0022:{{\u0022dtype\u0022:\u0022{t.Type}\u0022,\u0022shape\u0022:[{string.Join(",", t.Shape)}],\u0022data_offsets\u0022:[{offset},{offset + t.Data.Length}]}}");
+                    offset += t.Data.Length;
+                }
+                byte[] json = Encoding.UTF8.GetBytes("{" + string.Join(",", header) + "}");
+                using var file = new BinaryWriter(File.Create(path));
                 file.Write((ulong)json.Length); file.Write(json);
                 foreach (var t in tensors) file.Write(t.Data);
             }
+            WriteTensors(Path.Combine(dir, "model.safetensors"));
             var description = OpenTail.Stingray.Engine.Planning.ModelDescription.FromPackage(
                 OpenTail.Stingray.Engine.Packaging.SafeTensorsModelPackage.Open(dir));
             Assert.Contains(description.PlanningFacts.PerLayerCpuWeightBytes, bytes => bytes > 0);
@@ -110,6 +112,17 @@ public sealed class Qwen4SafeTensorsSourceTests
             Assert.Equal(Enumerable.Range(0, 16).Select(i => (float)i), Read("attn_qkv.weight").Take(16));
             Assert.Equal(new float[] { 5, 6 }, new ReadOnlySpan<float>(source.GetPleRow(2), 2).ToArray());
             Assert.Throws<ArgumentOutOfRangeException>(() => { source.GetPleRow(4); });
+            string badDir = Path.Combine(dir, "empty-shard");
+            Directory.CreateDirectory(badDir);
+            File.Copy(Path.Combine(dir, "config.json"), Path.Combine(badDir, "config.json"));
+            int shard = tensors.FindIndex(t => t.Name == ple + "ngram_embedding.shard_0.weight");
+            var original = tensors[shard];
+            foreach (int[] shape in new[] { new[] { 0, 2 }, new[] { 2, 0 } })
+            {
+                tensors[shard] = (original.Name, original.Type, shape, []);
+                WriteTensors(Path.Combine(badDir, "model.safetensors"));
+                Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+            }
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

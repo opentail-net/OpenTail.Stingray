@@ -111,7 +111,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             if (index != expectedIndex++) throw new InvalidDataException("Noncontiguous PLE shards.");
             int[] shape = loader.GetShape(name);
             DType type = ParseType(loader.GetDtype(name));
-            if (shape.Length != 2 || (width != 0 && (shape[1] != width || type != pleType)))
+            if (shape.Length != 2 || shape[0] <= 0 || shape[1] <= 0 || (width != 0 && (shape[1] != width || type != pleType)))
                 throw new InvalidDataException($"Inconsistent PLE shard {name}.");
             width = shape[1]; pleType = type;
             if (!loader.TryGetMappedPointer(name, out byte* ptr, out _, out _)) throw new InvalidDataException(name);
