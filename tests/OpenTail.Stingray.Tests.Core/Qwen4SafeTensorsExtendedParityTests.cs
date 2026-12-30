@@ -25,7 +25,7 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
-    public void NativeCheckpointPrefillMatchesSequentialDecode()
+    public void NativeCheckpointPrefillAndSnapshotMatchSequentialDecode()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_PREFILL_PARITY") == "1",
             "Native prefill parity requires explicit opt-in.");
@@ -45,8 +45,16 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         Assert.NotEmpty(prompt);
         Assert.Equal(2, forced.Length);
         var expected = new List<float[]> { pass.Prefill(prompt).ToArray() };
+        using var saved = pass.SaveConversation();
         for (int i = 0; i < forced.Length; i++)
             expected.Add(pass.Forward(forced[i], prompt.Length + i).ToArray());
+        // Mutate the PLE history and attention state along a different branch.
+        pass.Forward(forced[1], prompt.Length);
+        pass.RestoreConversation(saved);
+        Compare(pass.Forward(forced[0], prompt.Length), expected[1], "restored decode 0");
+        Compare(pass.Forward(forced[1], prompt.Length + 1), expected[2], "restored decode 1");
+        pass.RestoreConversation(saved);
+        Compare(pass.Forward(forced[0], prompt.Length), expected[1], "second restore");
         pass.ResetCache();
         ReadOnlySpan<float> last = default;
         for (int i = 0; i < prompt.Length; i++) last = pass.Forward(prompt[i], i);
