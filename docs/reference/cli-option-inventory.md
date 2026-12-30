@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-12-27**, recording
-**342 option declarations** across 33 command files — the same count the
+**358 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -224,8 +224,12 @@ hoc at each read site rather than in one place.
 | `--enlarge <FACTOR>` |  | Enlarge each side by this factor (default: 2). Kandinsky Flash takes 1, 2 or 4. SeedVR2 takes 1 to 4 as the model or --upscaler. A factor of 1 keeps the size |
 | `--flux-tokenizer <PATH>` | expert | FLUX.2 Klein tokenizer directory, when stored separately from the checkpoint |
 | `--height` | stable | Output image height in pixels — must be divisible by 16 (default: 512) |
+| `--high-noise-boundary <VALUE>` |  | (Wan A14B) Noise-level boundary for high/low expert handoff (default: 0.5) |
+| `--high-noise-lora <PATH>` |  | (Wan A14B) LoRA for the high-noise expert; repeatable, pair with --low-noise-lora |
+| `--high-noise-model <PATH>` |  | (Wan A14B) High-noise GGUF expert; -m supplies the low-noise expert |
 | `--init-image` |  | Path to a picture (PNG or JPEG) to start from, image-to-image (img2img): Stable Diffusion 1.5, SDXL and HunyuanVideo; Wan 2.2 5B makes a clip that begins with it; FLUX.2 Klein, Qwen-Image 2.1, Mage-Flow Edit and MiniMax-H3-Image change the picture as the prompt asks, and take several: repeat the option. The first picture decides the size |
 | `--lora <PATH>` |  | Add-on file (LoRA, .safetensors) for a style, a subject or fewer steps, made for the same model family. Stable Diffusion 1.5, SDXL, Krea-2, MOSS-Image, Ideogram and Qwen-Image 2.1. Its strength may follow after a colon (style.safetensors:0.8). Repeatable |
+| `--low-noise-lora <PATH>` |  | (Wan A14B) LoRA for the low-noise expert; repeatable, pair with --high-noise-lora |
 | `--mask-image` |  | Path to a black and white picture (PNG or JPEG) of the size of --init-image: only its white part is drawn anew, the rest stays as it is. Stable Diffusion 1.5 and SDXL. To replace something altogether, add --strength 1 |
 | `--model` | stable | Path to diffusion model GGUF or safetensors directory (FLUX.1, Z-Image-Turbo, …) |
 | `--n-gpu-layers` | stable | (Z-Image) GPU acceleration: -1 = auto (CUDA→Vulkan→CPU, default), 0 = CPU only |
@@ -555,15 +559,27 @@ hoc at each read site rather than in one place.
 | `--cosy-flow <PATH>` | stable | CosyVoice 2 flow safetensors. |
 | `--cosy-hift <PATH>` | stable | CosyVoice 2 HiFT safetensors. |
 | `--cosy-speech-tokenizer <PATH>` | stable | CosyVoice 2 speech tokenizer ONNX for reference audio. |
+| `--duration-delta <VALUE>` |  | Phonon speaking-rate conditioning. Negative is faster, positive slower. Try -0.3 or 0.3. |
 | `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
 | `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 10. |
 | `--output <PATH>` | stable | Output destination path (.wav). Default: speech.wav. |
+| `--phonon-cfg <VALUE>` |  | Phonon classifier-free guidance coefficient. 1 disables guidance. |
+| `--phonon-chunk-tokens <N>` |  | Maximum text tokens per Phonon synthesis chunk. |
+| `--phonon-eos <VALUE>` |  | Phonon end-of-speech logit threshold. |
+| `--phonon-flow-steps <N>` |  | Phonon flow decoding steps, 1 to 16. Default is the checkpoint setting. |
+| `--phonon-inline-decode` |  | Decode Phonon audio on the synthesis thread. |
+| `--phonon-max-frames <N>` |  | Maximum generated audio frames per chunk. |
+| `--phonon-min-frames <N>` |  | Ignore end-of-speech until this many frames per chunk. |
+| `--phonon-no-sampling` |  | Start the Phonon flow from zero noise. |
+| `--phonon-normalize <MODE>` |  | Phonon text normalization: en (default) or none. |
+| `--phonon-voice-file <PATH>` |  | Register a compatible Phonon voice safetensors file. Use --voice to name it. |
 | `--prompt <TEXT>` | stable | Input text to synthesize into speech audio. |
 | `--ref-audio <PATH>` | stable | A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts). |
 | `--ref-text <TEXT>` | stable | The words spoken in that clip. f5tts needs them; voxcpm2 copies more closely with them. |
 | `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |
+| `--temperature <VALUE>` |  | Phonon flow noise variance. Zero disables noise; runtime default is 0.3. |
 | `--tokenizer <PATH>` |  | Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors). |
 | `--vocab <PATH>` | stable | Custom vocabulary / token file path (F5-TTS vocab.txt). |
 | `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. |
