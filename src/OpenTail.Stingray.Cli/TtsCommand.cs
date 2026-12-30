@@ -350,7 +350,13 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 } : null,
             };
 
-            var result = pipeline.Generate(req);
+            AudioGenerationResult result;
+            try { result = pipeline.Generate(req); }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine($"Invalid TTS request: {ex.Message}");
+                return ExitCodes.Usage;
+            }
             sw.Stop();
 
             double audioDuration = result.Duration.TotalSeconds;
