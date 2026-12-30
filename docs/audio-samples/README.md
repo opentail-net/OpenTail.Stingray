@@ -42,6 +42,7 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."** (the
 | Kokoro 82M (`af_heart`) | [kokoro-af_heart-sample.wav](kokoro-af_heart-sample.wav) | 2.77s in 2.6s (0.95x, model load included) |
 | MeloTTS (zh/en) | [melotts-zh_en-sample.wav](melotts-zh_en-sample.wav) | 2.91s in 4.9s (1.7x) |
 | Qwen3-TTS 0.6B | [tts-qwen3-tts.wav](tts-qwen3-tts.wav) | 3.92s in 11.2s (2.9x) |
+| Phonon 31M English (2026-12-30, default voice, seed 42) | [tts-phonon-31m-en.wav](tts-phonon-31m-en.wav) | 2.88s in 0.40s (0.14x) |
 | CosyVoice 3 | [tts-cosyvoice3.wav](tts-cosyvoice3.wav) | 4.68s in 20.2s (4.3x) |
 | Orpheus 3B + SNAC | [tts-orpheus.wav](tts-orpheus.wav) | 3.24s in 19.7s (6.1x) |
 | Parler-TTS Mini (2026-12-27, the last sound is whole) | [tts-parler.wav](tts-parler.wav) | 2.73s in 6.3s (2.3x) |
@@ -56,6 +57,10 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."** (the
 | [VibeVoice 1.5B](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md#vibevoice-15b-2026-12-26) (a talk between two people, five turns, seed 1; 2026-12-26) | [vibevoice-two-people.mp3](vibevoice-two-people.mp3) | 28.00s in 104.2s (3.7x, PC in use) |
 
 **Speech-to-text check.** Whisper Base transcribes "Hello from" correctly in every clip, but "OpenTail Stingray" is a coined word that it often mis-hears (for example "Open Tail Stingray" or "OpenTale"). Fish Speech comes back as "Hello from Fish Speech on Open Tail Stingray." and Orpheus as "Hello from Orpheus on OpenTalestingRay.". An earlier run with the plain sentence "Hello world, this is a speech synthesis test." gave a word-exact Whisper transcript for Qwen3-TTS, CosyVoice 3, Orpheus, Parler and Fish Speech (MMS dropped one word), and Parakeet CTC 0.6B agreed on the Qwen3-TTS clip. Those earlier clips were replaced by these ones.
+
+The newly added Phonon clip was not transcribed in this run. Regenerate it with
+`stingray tts -e phonon -m <checkpoint-directory> -t "Hello from Phonon on OpenTail Stingray." --seed 42 -o tts-phonon-31m-en.wav`.
+Phonon's native sampling is not bit-reproducible from the seed alone.
 
 ## How to regenerate
 
