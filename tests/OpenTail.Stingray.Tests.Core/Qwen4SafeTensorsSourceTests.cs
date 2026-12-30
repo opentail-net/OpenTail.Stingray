@@ -42,7 +42,7 @@ public sealed class Qwen4SafeTensorsSourceTests
         Assert.Equal(source.PleInfo.Dimensions[1], start);
         Assert.Throws<ArgumentOutOfRangeException>(() => { source.GetPleRow(-1); });
         Assert.Throws<ArgumentOutOfRangeException>(() => { source.GetPleRow(start); });
-        Console.WriteLine($"Qwen4 PLE boundaries: {shards.Length} shards, {start} rows verified.");
+        Console.WriteLine($"Qwen4 PLE boundaries: {shards.Length} shards, {2 * shards.Length} endpoint rows checked, {start} total rows indexed.");
     }
 
     [Fact]
