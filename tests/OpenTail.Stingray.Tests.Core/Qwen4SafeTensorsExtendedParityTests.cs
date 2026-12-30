@@ -25,7 +25,7 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
-    public void JsonNativeVsQuantizedDecodeRoutingDiagnostics()
+    public unsafe void JsonNativeVsQuantizedDecodeRoutingDiagnostics()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_ROUTING_DIAGNOSTICS") == "1",
             "Checkpoint routing diagnostics require explicit opt-in.");
@@ -39,8 +39,10 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
         var nativeHp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
         var ggufHp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
-        using var a = new Qwen4ExpForwardPass(native, nativeHp, Qwen4ExpTensorSet.Load(native, nativeHp, layers), maxContextLength: 512);
-        using var b = new Qwen4ExpForwardPass(gguf, ggufHp, Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer), maxContextLength: 512);
+        var nativeTensors = Qwen4ExpTensorSet.Load(native, nativeHp, layers);
+        var ggufTensors = Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer);
+        using var a = new Qwen4ExpForwardPass(native, nativeHp, nativeTensors, maxContextLength: 512);
+        using var b = new Qwen4ExpForwardPass(gguf, ggufHp, ggufTensors, maxContextLength: 512);
         Assert.Equal(a.NumLayers, b.NumLayers);
         var tokenizer = GgufTokenizer.FromGgufModel(gguf);
         int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
@@ -48,10 +50,10 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         Assert.NotEmpty(prompt);
         a.Prefill(prompt);
         b.Prefill(prompt);
-        var nativeRoutes = new Dictionary<int, (float[] Logits, int[] Experts)>();
-        var ggufRoutes = new Dictionary<int, (float[] Logits, int[] Experts)>();
-        a.ObserveDecodeRoutes = (layer, logits, experts) => nativeRoutes.Add(layer, (logits.ToArray(), experts.ToArray()));
-        b.ObserveDecodeRoutes = (layer, logits, experts) => ggufRoutes.Add(layer, (logits.ToArray(), experts.ToArray()));
+        var nativeRoutes = new Dictionary<int, (float[] Input, float[] Logits, int[] Experts)>();
+        var ggufRoutes = new Dictionary<int, (float[] Input, float[] Logits, int[] Experts)>();
+        a.ObserveDecodeRoutes = (layer, input, logits, experts) => nativeRoutes.Add(layer, (input.ToArray(), logits.ToArray(), experts.ToArray()));
+        b.ObserveDecodeRoutes = (layer, input, logits, experts) => ggufRoutes.Add(layer, (input.ToArray(), logits.ToArray(), experts.ToArray()));
         a.Forward(forced, prompt.Length);
         b.Forward(forced, prompt.Length);
         Assert.Equal(a.NumLayers, nativeRoutes.Count);
@@ -80,6 +82,31 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             Console.WriteLine($"Layer {layer}: router cosine {cosine:F6}, shared experts {shared}/{x.Experts.Length}");
         }
         Console.WriteLine($"Different expert sets in {changedLayers}/{a.NumLayers} layers at decode step 0.");
+        foreach (int layer in new[] { 10, 19, 29, 31, a.NumLayers - 1 })
+        {
+            var x = nativeRoutes[layer];
+            var y = ggufRoutes[layer];
+            var nr = nativeTensors.Layers[layer].FfnGateInp!.Value;
+            var qr = ggufTensors.Layers[layer].FfnGateInp!.Value;
+            float[] nativeOwn = Project(nr, x.Input, x.Logits.Length);
+            float[] ggufOwn = Project(qr, y.Input, y.Logits.Length);
+            Assert.InRange(nativeOwn.Zip(x.Logits, (u, v) => Math.Abs(u - v)).Max(), 0, 0.0001f);
+            Assert.InRange(ggufOwn.Zip(y.Logits, (u, v) => Math.Abs(u - v)).Max(), 0, 0.0001f);
+            float[] cross = Project(qr, x.Input, y.Logits.Length);
+            int[] crossExperts = new int[x.Experts.Length];
+            Qwen4ExpMoeRouting.Route(cross, crossExperts.Length, 1, crossExperts, new float[crossExperts.Length]);
+            Console.WriteLine($"Layer {layer}: native vs GGUF weights on native input share {x.Experts.Intersect(crossExperts).Count()}/{crossExperts.Length}; GGUF weights with native vs GGUF input share {crossExperts.Intersect(y.Experts).Count()}/{crossExperts.Length}.");
+        }
+
+        static float[] Project(Qwen4ExpTensorRef router, float[] input, int rows)
+        {
+            Assert.Equal((long)input.Length, router.Info.Dimensions[0]);
+            Assert.Equal((long)rows, router.Info.Dimensions[1]);
+            var output = new float[rows];
+            fixed (float* pInput = input, pOutput = output)
+                Qwen4ExpForwardPass.MatVecLlamaNumerics(pOutput, router.DataPtr, pInput, rows, input.Length, router.DType);
+            return output;
+        }
     }
 
     [Fact]
