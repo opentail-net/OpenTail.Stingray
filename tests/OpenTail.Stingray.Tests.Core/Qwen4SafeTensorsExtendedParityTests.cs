@@ -25,6 +25,52 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void NativeCheckpointPrefillMatchesSequentialDecode()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_PREFILL_PARITY") == "1",
+            "Native prefill parity requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "GGUF tokenizer required.");
+        using var gguf = GgufModel.Open(path!);
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+        using var pass = new Qwen4ExpForwardPass(native, hp, Qwen4ExpTensorSet.Load(native, hp, layers), maxContextLength: 512);
+        var tokenizer = GgufTokenizer.FromGgufModel(gguf);
+        int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
+        int[] forced = tokenizer.Encode("""{"name":"sample","count":3}""").Take(2).ToArray();
+        Assert.NotEmpty(prompt);
+        Assert.Equal(2, forced.Length);
+        var expected = new List<float[]> { pass.Prefill(prompt).ToArray() };
+        for (int i = 0; i < forced.Length; i++)
+            expected.Add(pass.Forward(forced[i], prompt.Length + i).ToArray());
+        pass.ResetCache();
+        ReadOnlySpan<float> last = default;
+        for (int i = 0; i < prompt.Length; i++) last = pass.Forward(prompt[i], i);
+        Compare(last, expected[0], "prefill");
+        Compare(pass.Forward(forced[0], prompt.Length), expected[1], "decode 0");
+        Compare(pass.Forward(forced[1], prompt.Length + 1), expected[2], "decode 1");
+
+        static void Compare(ReadOnlySpan<float> actual, ReadOnlySpan<float> expected, string stage)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            double dot = 0, xx = 0, yy = 0, error = 0;
+            for (int i = 0; i < actual.Length; i++)
+            {
+                double x = actual[i], y = expected[i];
+                dot += x * y; xx += x * x; yy += y * y; error += (x - y) * (x - y);
+            }
+            double cosine = dot / Math.Sqrt(xx * yy);
+            double relativeRms = Math.Sqrt(error / yy);
+            Console.WriteLine($"{stage}: cosine {cosine:F8}, relative RMS {relativeRms:F8}");
+            Assert.True(double.IsFinite(cosine) && cosine >= 0.99999, $"{stage}: cosine {cosine:F8}");
+        }
+    }
+
+    [Fact]
     public unsafe void JsonNativeVsQuantizedDecodeRoutingDiagnostics()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_ROUTING_DIAGNOSTICS") == "1",
