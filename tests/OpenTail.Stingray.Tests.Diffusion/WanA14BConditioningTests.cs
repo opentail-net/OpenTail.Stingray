@@ -5,6 +5,22 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class WanA14BConditioningTests
 {
     [Fact]
+    public void PixelsKeepTheFirstPictureAndUseSignedZeroForUnknownFrames()
+    {
+        float[] rgb = [0f, 1f, 0.25f, 0.75f, 0.5f, 0.1f];
+        var clip = WanA14BConditioning.Pixels(rgb, 5, 1, 2);
+        Assert.Equal(30, clip.Length);
+        for (int c = 0; c < 3; c++)
+        {
+            Assert.Equal(rgb[c * 2] * 2f - 1f, clip[c * 10]);
+            Assert.Equal(rgb[c * 2 + 1] * 2f - 1f, clip[c * 10 + 1]);
+            Assert.All(clip.Skip(c * 10 + 2).Take(8), value => Assert.Equal(0f, value));
+        }
+        Assert.Throws<ArgumentException>(() => WanA14BConditioning.Pixels(rgb, 2, 1, 2));
+        Assert.Throws<ArgumentException>(() => WanA14BConditioning.Pixels([], 1, 1, 2));
+    }
+
+    [Fact]
     public void MaskAndImageArePackedPerPatchAfterNoise()
     {
         const int frames = 2, height = 2, width = 4, area = height * width;

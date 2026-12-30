@@ -3,6 +3,19 @@ namespace OpenTail.Stingray.Diffusion.Wan;
 /// <summary>Builds the constant mask and encoded-picture part of an A14B I2V patch input.</summary>
 internal static class WanA14BConditioning
 {
+    /// <summary>Constructs the signed planar clip for the causal VAE: the first picture followed by zero-valued pixels.</summary>
+    public static float[] Pixels(float[] rgb, int frames, int height, int width)
+    {
+        if (frames < 1 || (frames - 1) % 4 != 0 || height < 1 || width < 1)
+            throw new ArgumentException("A conditioning clip needs 4n+1 frames and positive dimensions.");
+        int area = checked(height * width);
+        if (rgb.Length != checked(3 * area)) throw new ArgumentException("Expected one planar RGB picture.", nameof(rgb));
+        var clip = new float[checked(3 * frames * area)];
+        for (int c = 0; c < 3; c++)
+            for (int p = 0; p < area; p++) clip[c * frames * area + p] = rgb[c * area + p] * 2f - 1f;
+        return clip;
+    }
+
     /// <param name="imageLatent">VAE encoding of the full conditioning clip, planar [16, frames, height, width].</param>
     public static float[] Pack(float[] imageLatent, int frames, int height, int width)
     {
