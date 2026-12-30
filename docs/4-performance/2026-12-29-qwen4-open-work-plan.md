@@ -120,6 +120,7 @@ The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the la
 >   Image MTP can now reuse a shared picture prefix when its saved state contains complete trunk history and no draft KV entries. Missing history, capped history and incompatible saved states fall back to fresh prefill. The engine-level checkpoint regression passed 1/1 with zero skips (MCP receipt 5e13a9fcde244741afbe4a875b049ab2), checking reuse, rejection of a plain-picture snapshot without draft history, rejection of a different picture, and matching cold output. DSpark and video reuse remain unchanged.
 >   A separate checkpoint regression passed 1/1 with zero skips (MCP receipt def9f14a18dc4f049b0a73e36f8715f5). It verifies rejection of capped history, a nonzero rotary offset and an already populated draft cache, and acceptance of a complete pre-replay snapshot.
 >   Fast conversation-bank tests passed 6/6 (MCP receipt e92ae2e932fa47c3a11e9f53f17c4f01), including selection of the longest eligible prefix while retaining ineligible entries for other requests.
+>   A two-picture MTP checkpoint regression passed 1/1 with zero skips (MCP receipt 6719d505d0ec437191806e6977c0496e). Changing the second picture reused only the unchanged first-picture prefix; the warm result matched a cold run.
 
 Completed cancellation and planning-fact fixes are recorded in the [completed record](../done/2026-12-29-qwen4-open-work-plan-completed-items-2026-12.md).
 
