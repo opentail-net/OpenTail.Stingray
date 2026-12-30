@@ -2564,8 +2564,13 @@ cosine 0.999885 and RMS ratio 1.000056. Waveform cosine is phase-sensitive;
 the mel-spectrum and loudness checks show the output content/level stayed
 close, but this is not a substitute for listening. Vocos alone was also
 benchmarked at 512 frames: Vulkan was 25% slower despite exact parity, so that
-unhelpful path was discarded. The measured speed path is the existing explicit
-`--backend vulkan` DiT route; CPU remains the default.
+unhelpful path was discarded. F5-TTS now tries the measured Vulkan DiT route by
+default; `--backend cpu` (or `--gpu 0`) explicitly keeps the CPU path. If Vulkan
+cannot initialize, the CLI reports that and falls back to CPU. Other TTS engines
+retain their existing backend defaults. The earlier 25 December 9.6-second
+voice-cloning run recorded 46.2 s Vulkan vs. 43.5 s CPU; that is not directly
+comparable to this no-reference 4.8-second run, so a matched reference-audio
+benchmark remains useful before treating 1.65x as universal.
 
 Reproduce with the focused real-weight tests
 `F5GpuResidencyParityTests` and `F5TtsRealWeightsTests` in

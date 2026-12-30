@@ -70,6 +70,15 @@ public sealed class TtsCommandTests
     }
 
     [Fact]
+    public void F5TtsDefaultsToVulkanButExplicitCpuIsRespected()
+    {
+        Assert.Equal("vulkan", TtsCommand.EffectiveBackendSelection("f5tts", "auto"));
+        Assert.Equal("cpu", TtsCommand.EffectiveBackendSelection("f5tts", "cpu"));
+        Assert.Equal("vulkan", TtsCommand.EffectiveBackendSelection("f5tts", "vulkan"));
+        Assert.Equal("auto", TtsCommand.EffectiveBackendSelection("kokoro", "auto"));
+    }
+
+    [Fact]
     public void MissingText_IsAUsageError()
     {
         var (exit, _, err) = Run("-e", "kokoro");
