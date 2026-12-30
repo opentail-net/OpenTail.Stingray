@@ -45,6 +45,7 @@ public sealed class WanModel : IDisposable
     /// <summary>Input channels of the patch convolution; A14B I2V adds four mask and sixteen image channels.</summary>
     public int InputChannels { get; }
     public bool RequiresImageConditioning => InputChannels == 36;
+    private readonly LowRankPairs? _addOns;
     /// <summary>What one token takes in and gives out: a 2x2 patch of all channels.</summary>
     public int PatchValues => Channels * 4;
     public int NumLayers => _numLayers;
@@ -76,7 +77,7 @@ public sealed class WanModel : IDisposable
     public Action<int, float[]>? OnBlockOutputGpu { get; set; }
     public Action<string>? OnProfileLog { get; set; }
 
-    public WanModel(IWeightLoader weights, string prefix = "", int numLayers = 30, int dim = 1536, int numHeads = 12, IComputeBackend? backend = null)
+    public WanModel(IWeightLoader weights, string prefix = "", int numLayers = 30, int dim = 1536, int numHeads = 12, IComputeBackend? backend = null, IReadOnlyList<LoraFile>? loras = null)
     {
         _weights = weights;
         _quantizedCache = new QuantizedWeightCache(weights, budgetBytes: 0);
@@ -86,8 +87,30 @@ public sealed class WanModel : IDisposable
         Channels = RequiresImageConditioning ? 16 : InputChannels;
         _headDim = _dim / _numHeads;
         _ffnDim = TryGetWeightDirect(Resolve("blocks.0.ffn.0.bias"))?.Length ?? (_dim == 1536 ? 8960 : (_dim == 5120 ? 13824 : _dim * 4));
+        if (loras is [_, ..])
+        {
+            if (backend is not null) throw new NotSupportedException("Wan LoRA currently requires the processor path.");
+            _addOns = new LowRankPairs(loras, LoraLayers());
+        }
         if (backend is not null)
             _gpuWeights = new Dictionary<string, CoreTensor>(StringComparer.Ordinal);
+    }
+
+    internal IEnumerable<LoraLayer> LoraLayers()
+    {
+        for (int i = 0; i < _numLayers; i++)
+        {
+            string p = $"blocks.{i}.";
+            foreach (string attention in new[] { "self_attn", "cross_attn" })
+                foreach (string part in new[] { "q", "k", "v", "o" })
+                {
+                    string diff = part == "o" ? "to_out.0" : "to_" + part;
+                    string diffAttention = attention == "self_attn" ? "attn1" : "attn2";
+                    yield return new(p + attention + "." + part, $"transformer_blocks.{i}.{diffAttention}.{diff}", _dim, _dim);
+                }
+            yield return new(p + "ffn.0", $"transformer_blocks.{i}.ffn.net.0.proj", _ffnDim, _dim);
+            yield return new(p + "ffn.2", $"transformer_blocks.{i}.ffn.net.2", _dim, _ffnDim);
+        }
     }
 
     private static (int numLayers, int dim, int numHeads, int channels) DetectConfig(IWeightLoader weights, string prefix, int defLayers, int defDim, int defHeads)
@@ -1206,7 +1229,7 @@ public sealed class WanModel : IDisposable
         return res;
     }
 
-    private void Linear(string name, float[] x, Span<float> output, int inDim, int outDim)
+    internal void Linear(string name, float[] x, Span<float> output, int inDim, int outDim)
     {
         string wName = Resolve($"{name}.weight");
         string bName = Resolve($"{name}.bias");
@@ -1214,6 +1237,7 @@ public sealed class WanModel : IDisposable
         int rows = x.Length / inDim;
         // The inputs as they are: rounding them to 8 bits moved two steps of Wan 2.2 14B Q4_K_S by 6.5% (2026-12-25).
         _quantizedCache.Linear(wName, x, b ?? ReadOnlySpan<float>.Empty, output, rows, inDim, outDim);
+        _addOns?.AddTo(output[..(rows * outDim)], name, x, rows);
     }
 
     private float[]? TryGetWeightDirect(string fullName)
@@ -1341,6 +1365,7 @@ public sealed class WanModel : IDisposable
                 _gpuWeights.Clear();
             }
             _quantizedCache.Dispose();
+            _addOns?.Dispose();
             _weights.Dispose();
         }
     }

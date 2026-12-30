@@ -117,14 +117,15 @@ public sealed class LowRankPairs : IDisposable
     }
 
     /// <summary>Adds the change of a layer to its product, on the processor: y [n, rows] += Up (Down x [n, columns]).</summary>
-    internal void AddTo(float[] y, string layer, float[] x, int n)
+    internal void AddTo(Span<float> y, string layer, ReadOnlySpan<float> x, int n)
     {
         if (!_onProcessor.TryGetValue(layer, out var pair))
         {
             if (Read(layer) is not { } read) return;
             _onProcessor[layer] = pair = read;
         }
-        var low = DiffusionOps.Linear(x, pair.Down, null, n, pair.Down.Length / pair.Rank, pair.Rank);
+        var low = new float[n * pair.Rank];
+        DiffusionOps.Linear(x, pair.Down, ReadOnlySpan<float>.Empty, low, n, pair.Down.Length / pair.Rank, pair.Rank);
         TensorPrimitives.Add(y, DiffusionOps.Linear(low, pair.Up, null, n, pair.Rank, pair.Up.Length / pair.Rank), y);
     }
 
