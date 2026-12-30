@@ -47,6 +47,11 @@ The Stable Diffusion lineage spans three major architectural generations, all na
 
 ### Late SDXL checkpoint checks
 
+Candidate order (not the recommended-model list): NoobAI XL 1.1, Pony
+Diffusion V6 XL, then RealVisXL V5.0 base. The Lightning variant is separate.
+These entries describe the file-based SDXL path, not automatic installation
+or permission to redistribute weights. The checks and limits follow below.
+
 The standalone NoobAI XL 1.1 SafeTensors checkpoint selected the SDXL
 pipeline in a 512×512 CPU smoke on 2026-12-30 using
 `--clip-skip 2 --steps 2 --cfg-scale 2 --second-pass 1 --seed 42`.
@@ -55,8 +60,8 @@ execution, not reference parity or image quality. A follow-up at 25 steps,
 CFG 5.5 and Euler ancestral took 219 s on CPU but produced a distorted,
 non-representative image for the sailboat prompt. Do not consider NoobAI
 quality verified. A follow-up matched the pinned scheduler's leading spacing
-and offset 1 (225.5 s), but the result was still distorted. The CLI now
-selects that schedule for the named 1.1 checkpoint; conditioning and
+and offset 1 (225.5 s), but the result was still distorted. The CLI, server
+and Studio worker now select that schedule for the named 1.1 checkpoint; conditioning and
 reference parity remain unverified before admission. The
 [model card](https://huggingface.co/Laxhar/noobai-XL-1.1) lists Fair AI
 Public License terms and marks the model Not-For-All-Audiences; product
