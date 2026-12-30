@@ -35,6 +35,12 @@ public sealed class MiniMaxH3Layout
         int videoWidth,
         int audioFrames)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(numTextTokens);
+        ArgumentOutOfRangeException.ThrowIfNegative(numVisualCondTokens);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(videoFrames);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(videoHeight);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(videoWidth);
+        ArgumentOutOfRangeException.ThrowIfNegative(audioFrames);
         if (videoHeight % MiniMaxH3Config.PatchHeight != 0)
             throw new ArgumentException($"Video height {videoHeight} must be divisible by {MiniMaxH3Config.PatchHeight}.");
         if (videoWidth % MiniMaxH3Config.PatchWidth != 0)
@@ -45,7 +51,7 @@ public sealed class MiniMaxH3Layout
         VideoFrames = videoFrames;
         VideoHeight = videoHeight;
         VideoWidth = videoWidth;
-        NumVideoTokens = videoFrames * VideoPatchH * VideoPatchW;
+        NumVideoTokens = checked(videoFrames * VideoPatchH * VideoPatchW);
 
         AudioFrames = audioFrames;
         NumAudioTokens = audioFrames;
@@ -56,6 +62,7 @@ public sealed class MiniMaxH3Layout
     /// </summary>
     public MiniMaxH3Modality GetModality(int tokenIndex)
     {
+        if (tokenIndex < 0) throw new ArgumentOutOfRangeException(nameof(tokenIndex));
         if (tokenIndex < VideoTargetStart) return MiniMaxH3Modality.Context;
         if (tokenIndex < AudioTargetStart) return MiniMaxH3Modality.Video;
         if (tokenIndex < TotalTokens) return MiniMaxH3Modality.Audio;
@@ -119,6 +126,9 @@ public sealed class MiniMaxH3Layout
     /// </summary>
     public void UnpackVideoLatent(ReadOnlySpan<float> patchTokens, Span<float> videoLatentTCHW)
     {
+        int expectedLatent = checked(VideoFrames * MiniMaxH3Config.VideoLatentChannels * VideoHeight * VideoWidth);
+        if (videoLatentTCHW.Length < expectedLatent || patchTokens.Length < checked(NumVideoTokens * MiniMaxH3Config.VideoPatchDim))
+            throw new ArgumentException("Video latent or patch token buffer is too short.");
         int cDim = MiniMaxH3Config.VideoLatentChannels; // 24
         int patchDim = MiniMaxH3Config.VideoPatchDim; // 96
         int patchH = VideoPatchH;
@@ -185,6 +195,7 @@ public sealed class MiniMaxH3Layout
     /// </summary>
     public (int T, int Hp, int Wp) GetVideoCoordinates(int videoTokenIndex)
     {
+        if ((uint)videoTokenIndex >= (uint)NumVideoTokens) throw new ArgumentOutOfRangeException(nameof(videoTokenIndex));
         int patchW = VideoPatchW;
         int patchH = VideoPatchH;
         int spatialTokens = patchH * patchW;
