@@ -35,6 +35,13 @@ public sealed class Qwen4VulkanProjectionScratchTests
             first.Dispose();
             second.Project(input, actual);
             Assert.Equal(expected, actual);
+            second.Reload(a);
+            second.Project(input, actual);
+            using var reference = new Qwen4VulkanProjection(gpu, a);
+            reference.Project(input, expected);
+            Assert.Equal(expected, actual);
+            var wrong = new Qwen4ExpTensorRef("wrong", info with { Dimensions = [rows, cols] }, (byte*)p);
+            Assert.Throws<ArgumentException>(() => second.Reload(wrong));
             Assert.Throws<InvalidOperationException>(() => { _ = second.DeviceOutput; });
             Assert.Equal(1, scratch.WorkspaceCount);
             scratch.Dispose();

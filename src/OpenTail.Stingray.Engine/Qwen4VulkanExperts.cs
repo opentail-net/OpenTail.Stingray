@@ -11,6 +11,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private sealed class Entry(Qwen4VulkanProjection gate, Qwen4VulkanProjection up, Qwen4VulkanProjection down) : IDisposable
     {
         public readonly Qwen4VulkanProjection Gate = gate, Up = up, Down = down;
+        public bool CanReload(Qwen4ExpTensorRef g, Qwen4ExpTensorRef u, Qwen4ExpTensorRef d) =>
+            Gate.CanReload(g) && Up.CanReload(u) && Down.CanReload(d);
+        public void Reload(Qwen4ExpTensorRef g, Qwen4ExpTensorRef u, Qwen4ExpTensorRef d)
+        {
+            Gate.Reload(g); Up.Reload(u); Down.Reload(d);
+        }
         public void Dispose() { Down.Dispose(); Up.Dispose(); Gate.Dispose(); }
     }
 
@@ -19,8 +25,9 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private readonly Qwen4VulkanProjectionScratch _scratch = new(gpu);
     private readonly Lock _gate = new();
     private bool _disposed;
-    private long _hits, _misses, _evictions, _uploadedWeightBytes;
+    private long _hits, _misses, _evictions, _uploadedWeightBytes, _weightBufferReuses;
     internal Action<int, int>? TraceExpert { get; init; }
+    internal long WeightBufferReuses { get { lock (_gate) return _weightBufferReuses; } }
 
     internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats
     {
@@ -55,14 +62,29 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         var gate = Slice(separate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value, expert, 0, intermediate);
         var up = Slice(separate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value, expert, separate ? 0 : intermediate, intermediate);
         var down = Slice(layer.FfnDownExps!.Value, expert, 0, embed);
+        Entry? reusable = null;
         if (_entries.Count >= Math.Max(1, capacity))
         {
             var victim = _policy.SelectVictim(layer.LayerIndex, routed, layerAware);
             var entry = _entries[victim];
             _entries.Remove(victim);
             _policy.Remove(victim);
-            entry.Dispose();
+            if (entry.CanReload(gate, up, down)) reusable = entry;
+            else entry.Dispose();
             _evictions++;
+        }
+        if (reusable is not null)
+        {
+            try
+            {
+                reusable.Reload(gate, up, down);
+                _entries.Add(key, reusable);
+                _policy.Add(key);
+                _weightBufferReuses++;
+                _uploadedWeightBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
+                return reusable;
+            }
+            catch { reusable.Dispose(); throw; }
         }
         var g = new Qwen4VulkanProjection(gpu, gate, _scratch);
         Qwen4VulkanProjection? u = null;

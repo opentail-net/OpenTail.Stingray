@@ -97,6 +97,22 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         }
     }
 
+    internal bool CanReload(Qwen4ExpTensorRef weight) =>
+        weight.DType == _dtype && weight.Info.Dimensions.Length == 2
+        && weight.Info.Dimensions[0] == _cols && weight.Info.Dimensions[1] == _rows;
+
+    /// <summary>Replaces an idle projection's weights without reallocating its device buffer.</summary>
+    internal void Reload(Qwen4ExpTensorRef weight)
+    {
+        if (!CanReload(weight)) throw new ArgumentException("Projection weight shape or type differs.", nameof(weight));
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _scratch?.EnsureAlive();
+            _gpu.UploadRawInto(_weight, new ReadOnlySpan<byte>(weight.DataPtr, checked((int)weight.Info.ByteSize)));
+        }
+    }
+
     // Used under the projection cache's lock to keep intermediate activations on the device.
     /// <summary>Projects a bounded tile of prefill or verification rows.</summary>
     public bool TryProjectBatch(float[] input, float[] output, int tokens)

@@ -1724,6 +1724,27 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// </summary>
     public Tensor UploadRaw(ReadOnlySpan<byte> data, TensorShape shape, DType dtype, bool exact = false) => UploadBytes(data, shape, dtype);
 
+    /// <summary>Replaces a complete raw upload buffer after its previous GPU use has finished.</summary>
+    public void UploadRawInto(Tensor destination, ReadOnlySpan<byte> data)
+    {
+        if (_recording || _recordingImageBatch || t_uploadsBeside)
+            throw new InvalidOperationException("Raw buffer replacement requires an idle command stream.");
+        var buffer = GetBuffer(destination);
+        if ((((ulong)data.Length + 3) & ~3UL) != buffer.Size || data.IsEmpty)
+            throw new ArgumentException("Raw upload must match the buffer size.", nameof(data));
+        if (buffer.IsHostVisible)
+        {
+            byte* mapped = (byte*)buffer.Map();
+            try
+            {
+                data.CopyTo(new Span<byte>(mapped, data.Length));
+                new Span<byte>(mapped + data.Length, checked((int)(buffer.Size - (ulong)data.Length))).Clear();
+            }
+            finally { buffer.Unmap(); }
+        }
+        else WriteThroughStaging(data, buffer);
+    }
+
     public VkFence Fence => _fence;
 
     public void Synchronize()

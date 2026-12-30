@@ -215,6 +215,7 @@ public sealed class Qwen4VulkanExpertCacheTests
                 Assert.True(after.Hits + after.Misses > before.Hits + before.Misses);
                 Assert.InRange(after.Entries, 1, capacity);
                 Assert.Equal(after.Misses - after.Evictions, (long)after.Entries);
+                Assert.Equal(after.Evictions, cache.WeightBufferReuses);
                 if (count == 3)
                 {
                     reference ??= logits.ToArray();
