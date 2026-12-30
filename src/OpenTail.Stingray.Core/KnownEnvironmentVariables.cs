@@ -53,6 +53,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_Q4E_VULKAN_INDEXER",
         "STINGRAY_Q4E_VULKAN_QSA_CACHE",
         "STINGRAY_Q4E_VULKAN_HC",
+        "STINGRAY_Q4E_VULKAN_HC_ROUND",
         "STINGRAY_Q4E_VULKAN_GDN",
         "STINGRAY_Q4E_VULKAN_GDN_CACHE",
         "STINGRAY_Q4E_VULKAN_MIXERS",
