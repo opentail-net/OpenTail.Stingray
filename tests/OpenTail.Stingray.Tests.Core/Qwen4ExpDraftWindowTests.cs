@@ -86,6 +86,51 @@ public sealed class Qwen4ExpDraftWindowTests
     }
 
     [Fact]
+    public void PicturePrefixSavedBeforeHeadReplay_CanResumeDifferentTextAndRebuildDraftCache()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] picture = Enumerable.Range(0, 4 * hp.EmbedDim)
+            .Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+
+        void ReadPicture()
+        {
+            pass.Forward(10, 0);
+            pass.ForwardImageChunk(picture, [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 2, 2], [1, 2, 1, 2],
+                pass.DefaultSequence, recordMtp: true);
+            pass.DefaultSequence.RopeDelta = -2;
+        }
+
+        (float[] Main, float[] Draft) Continue(int token)
+        {
+            float[] main = pass.Forward(token, 5).ToArray();
+            // A shared prefix can be saved during trunk prefill, before the head has read it.
+            Assert.Equal(0, pass.MtpCacheLength);
+            pass.PrefillMtp([10, 1, 1, 1, 1, token]);
+            Assert.Equal(6, pass.MtpCacheLength);
+            return (main, pass.MtpForward(12, 6, pass.LastHidden).ToArray());
+        }
+
+        ReadPicture();
+        using var saved = pass.SaveConversation();
+        Assert.Equal(5, saved.Length);
+        _ = Continue(11);
+
+        pass.ResetCache();
+        pass.RestoreConversation(saved);
+        Assert.Equal(-2, pass.DefaultSequence.RopeDelta);
+        var restored = Continue(13);
+
+        pass.ResetCache();
+        ReadPicture();
+        var cold = Continue(13);
+        Assert.Equal(cold.Main, restored.Main);
+        Assert.Equal(cold.Draft, restored.Draft);
+    }
+
+    [Fact]
     public void MediaDraftAcceptance_MatchesPlainGreedy()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MEDIA_MTP_METRICS") == "1",
