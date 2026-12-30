@@ -140,9 +140,15 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public bool PhononInlineDecode { get; init; }
 
         [CommandOption("-g|--gpu|--backend <BACKEND>")]
-        [Description("Compute backend: auto (default), vulkan, or cpu.")]
+        [Description("Compute backend: auto (default; F5-TTS tries Vulkan), vulkan, or cpu.")]
         public string Backend { get; init; } = "auto";
     }
+
+    internal static string EffectiveBackendSelection(string engine, string requestedBackend) =>
+        engine.Equals("f5tts", StringComparison.OrdinalIgnoreCase) &&
+        requestedBackend.Equals("auto", StringComparison.OrdinalIgnoreCase)
+            ? "vulkan"
+            : requestedBackend;
 
     // Default checkpoint locations, searched when --model is not given. Preference order matters: for Fish Speech the
     // Q8_0 file comes first because its Fast-AR stage is essentially the original model while Q4_K_M is a materially
@@ -212,14 +218,14 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             return ExitCodes.Usage;
         }
 
-        bool allowGpu = s.Backend.ToLowerInvariant() is not ("cpu" or "0");
+        string backendSelection = EffectiveBackendSelection(engine, s.Backend);
+        bool allowGpu = backendSelection.ToLowerInvariant() is not ("cpu" or "0");
 
-        // Explicit opt-in only ("vulkan", not "auto") -- the CFM UNet's real, measured Vulkan
-        // perf is a mixed bag (small attention-width matmuls lose to CPU, the wider FFN matmul
-        // wins), so don't silently default existing users onto an unproven-net path the way
-        // "auto" does for other engines' allowGpu. Left as an explicit --backend vulkan choice.
+        // F5-TTS's measured real-weight end-to-end path is faster on Vulkan with near-identical
+        // mel output. Try Vulkan by default for F5 only; callers can force CPU with --backend cpu.
+        // Other engines retain their existing auto policy.
         Core.IComputeBackend? gpuBackend = null;
-        if (s.Backend.ToLowerInvariant() == "vulkan")
+        if (backendSelection.ToLowerInvariant() == "vulkan")
         {
             try
             {
@@ -231,6 +237,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
             }
         }
 
+        using var gpuBackendLifetime = gpuBackend as IDisposable;
         ITextToSpeechPipeline pipeline;
         try
         {

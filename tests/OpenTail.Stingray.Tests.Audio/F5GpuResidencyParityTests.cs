@@ -180,4 +180,58 @@ public sealed class F5GpuResidencyParityTests
         double cpuMsPerCall = swCpu.Elapsed.TotalMilliseconds / reps;
         Console.WriteLine($"[F5 GPU Residency Benchmark] t={t} frames, {reps} reps: GPU={gpuMsPerCall:F1}ms/call, CPU={cpuMsPerCall:F1}ms/call, speedup={cpuMsPerCall / gpuMsPerCall:F2}x");
     }
+
+    [Fact]
+    public void Benchmark_FullFlowMatchingGpu_Vs_Cpu_RealTiming()
+    {
+        string? modelPath = FindModelPath(ModelFileName);
+        if (modelPath is null) Assert.Skip("modelPath not found (checkpoint or fixture missing).");
+        using var vulkan = TryCreateVulkan();
+        if (vulkan is null) Assert.Skip("vulkan not found (checkpoint or fixture missing).");
+        using var weights = new F5TtsWeights(modelPath);
+
+        const int t = 200;
+        var cond = new float[t * F5TtsWeights.MelDim];
+        var rng = new Random(42);
+        for (int i = 0; i < cond.Length; i++) cond[i] = (float)(rng.NextDouble() * 0.1);
+        int[] text = [10, 25, 3, 40, 7, 2, 15, 9, 33, 21];
+        using var gpu = new F5GpuModel(vulkan, weights);
+
+        // Warm JIT/shaders and uploads at the measured shape, but exclude the first result.
+        _ = F5FlowMatchingOde.Solve(weights, cond, text, t, steps: 1, seed: 42);
+        _ = F5FlowMatchingOde.Solve(weights, cond, text, t, steps: 1, seed: 42, gpu: gpu);
+
+        const int reps = 3;
+        var cpuTimes = new double[reps];
+        var gpuTimes = new double[reps];
+        float[]? cpu = null;
+        float[]? gpuOutput = null;
+        for (int i = 0; i < reps; i++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            cpu = F5FlowMatchingOde.Solve(weights, cond, text, t, seed: 42);
+            sw.Stop();
+            cpuTimes[i] = sw.Elapsed.TotalMilliseconds;
+
+            sw.Restart();
+            gpuOutput = F5FlowMatchingOde.Solve(weights, cond, text, t, seed: 42, gpu: gpu);
+            sw.Stop();
+            gpuTimes[i] = sw.Elapsed.TotalMilliseconds;
+        }
+
+        double dot = 0, normCpu = 0, normGpu = 0;
+        Assert.NotNull(cpu);
+        Assert.NotNull(gpuOutput);
+        for (int i = 0; i < cpu.Length; i++)
+        {
+            dot += (double)cpu[i] * gpuOutput[i];
+            normCpu += (double)cpu[i] * cpu[i];
+            normGpu += (double)gpuOutput[i] * gpuOutput[i];
+        }
+        double cosine = dot / (Math.Sqrt(normCpu) * Math.Sqrt(normGpu));
+        Array.Sort(cpuTimes);
+        Array.Sort(gpuTimes);
+        Console.WriteLine($"[F5 full ODE benchmark] {t} frames, 16 steps, median of {reps}: CPU={cpuTimes[1]:F0}ms, GPU={gpuTimes[1]:F0}ms, speedup={cpuTimes[1] / gpuTimes[1]:F2}x, cosine={cosine:F6}");
+        Assert.True(cosine > 0.98, $"Full ODE CPU/GPU parity cosine {cosine} too low.");
+    }
 }
