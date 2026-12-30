@@ -86,6 +86,59 @@ public sealed class Qwen4ExpDraftWindowTests
     }
 
     [Fact]
+    public void VideoFramePairDraftReplay_RestoresLogicalAndRotaryPositions()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] first = Enumerable.Range(0, 4 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        float[] second = first.Select(v => -v).ToArray();
+        int[] replay = [10, 1, 1, 1, 1, 11, 12, 1, 1, 1, 1, 13];
+
+        void ReadVideo()
+        {
+            int position = 0;
+            void Text(int token) => pass.Forward(token, position++);
+            void FramePair(float[] soft)
+            {
+                position = QwenPicturePrompt.Forward(pass, new EncodedPicture(soft, 2, 2),
+                    position, 1, pass.DefaultSequence, recordMtp: true);
+            }
+            Text(10);
+            FramePair(first);
+            Text(11);
+            Text(12);
+            FramePair(second);
+            Text(13);
+            Assert.Equal(replay.Length - 4, position);
+            pass.DefaultSequence.RopeDelta = position - replay.Length;
+        }
+
+        (float[] Main, float[] Draft) Continue(int token)
+        {
+            float[] main = pass.Forward(token, replay.Length).ToArray();
+            pass.PrefillMtp([.. replay, token]);
+            Assert.Equal(replay.Length + 1, pass.MtpCacheLength);
+            return (main, pass.MtpForward(15, replay.Length + 1, pass.LastHidden).ToArray());
+        }
+
+        ReadVideo();
+        using var saved = pass.SaveConversation();
+        Assert.False(pass.CanReplayMtpPrefix(saved)); // Automatic video prefix reuse is still disabled.
+        _ = Continue(14);
+        pass.ResetCache();
+        pass.RestoreConversation(saved);
+        Assert.Equal(-4, pass.DefaultSequence.RopeDelta);
+        var restored = Continue(16);
+        pass.ResetCache();
+        ReadVideo();
+        var cold = Continue(16);
+        Assert.Equal(cold.Main, restored.Main);
+        Assert.Equal(cold.Draft, restored.Draft);
+    }
+
+    [Fact]
     public void PicturePrefixSavedBeforeHeadReplay_CanResumeDifferentTextAndRebuildDraftCache()
     {
         using var model = OpenModel();
