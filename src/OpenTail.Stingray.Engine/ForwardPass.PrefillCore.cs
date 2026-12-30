@@ -798,6 +798,7 @@ if (LayerDump.Enabled && layer == 0)
             float* lastHidden = batchHidden + (long)(N - 1) * _embDim;
             ApplyFinalNorm(lastHidden, lastHidden);
             Copy(_hidden, lastHidden, _embDim);
+            if (SkipOutputProjection) return ReadOnlySpan<float>.Empty;
             ProjectLogits(lastHidden);
             if (_hp.LogitScale != 1f)
                 SimdKernels.ScaleInPlace(_logits, _hp.LogitScale, _hp.VocabSize);
@@ -1040,6 +1041,7 @@ if (LayerDump.Enabled && layer == 0)
             float* lastHidden = batchHidden + (long)(N - 1) * _embDim;
             var outNormW = GetNormWeight(_outputNorm);
             SimdKernels.RmsNorm(lastHidden, lastHidden, outNormW, _embDim, _hp.RmsNormEps);
+            if (SkipOutputProjection) return ReadOnlySpan<float>.Empty;
             ProjectLogits(lastHidden);
 
             return new ReadOnlySpan<float>(_logits, _hp.VocabSize);

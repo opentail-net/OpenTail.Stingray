@@ -33,6 +33,32 @@ public sealed class FlintSinkForwardTests : IDisposable
     }
 
     [Fact]
+    public void SkipOutputProjection_PreservesPrefillTapsAndExplicitLogits()
+    {
+        string path = Build("skip.gguf", sinkValue: null);
+        using var model = GgufModel.Open(path);
+        var hp = ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
+        using var backend = new CpuBackend();
+        using var normal = new Engine.ForwardPass(model, backend, hp);
+        using var skipped = new Engine.ForwardPass(model, backend, hp) { SkipOutputProjection = true };
+        normal.EnableHiddenTaps([0, 1]);
+        skipped.EnableHiddenTaps([0, 1]);
+        int[] tokens = [3, 7, 1, 9];
+        Assert.Equal(Vocab, normal.Prefill(tokens).Length);
+        Assert.True(skipped.Prefill(tokens).IsEmpty);
+        for (int i = 0; i < tokens.Length; i++)
+            Assert.Equal(normal.HiddenTapsAt(i).ToArray(), skipped.HiddenTapsAt(i).ToArray());
+        using var explicitLogits = new Engine.ForwardPass(model, backend, hp) { SkipOutputProjection = true };
+        int count = 0;
+        explicitLogits.PrefillWithPerPositionLogits(tokens, 0, (position, logits) =>
+        {
+            Assert.Equal(Vocab, logits.Length);
+            Assert.Equal(count++, position);
+        });
+        Assert.Equal(tokens.Length, count);
+    }
+
+    [Fact]
     public void SinkVeryLarge_ChangesTheLogits()
     {
         string plain = Build("plain2.gguf", sinkValue: null);
