@@ -4,7 +4,8 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Bounded Vulkan cache of the three projections for each routed Qwen4 expert.</summary>
-internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity = Qwen4VulkanExperts.DefaultCapacity) : IDisposable
+internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity = Qwen4VulkanExperts.DefaultCapacity,
+    bool layerAware = true) : IDisposable
 {
     internal const int DefaultCapacity = 384;
     private sealed class Entry(Qwen4VulkanProjection gate, Qwen4VulkanProjection up, Qwen4VulkanProjection down) : IDisposable
@@ -18,6 +19,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private readonly Lock _gate = new();
     private bool _disposed;
     private long _hits, _misses, _evictions, _uploadedWeightBytes;
+    internal Action<int, int>? TraceExpert { get; init; }
 
     internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats
     {
@@ -37,8 +39,10 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         return new Qwen4ExpTensorRef(tensor.Name, info, ptr);
     }
 
-    private Entry Get(Qwen4ExpLayerTensors layer, int expert, int intermediate, int embed, bool separate)
+    private Entry Get(Qwen4ExpLayerTensors layer, int expert, int intermediate, int embed, bool separate,
+        ReadOnlySpan<int> routed)
     {
+        TraceExpert?.Invoke(layer.LayerIndex, expert);
         var key = (layer.LayerIndex, expert);
         if (_entries.TryGetValue(key, out var found))
         {
@@ -53,9 +57,9 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         var down = Slice(layer.FfnDownExps!.Value, expert, 0, embed);
         if (_entries.Count >= Math.Max(1, capacity))
         {
-            var last = _lru.Last!;
+            var last = SelectVictim(layer.LayerIndex, routed);
             _entries.Remove(last.Value.Key);
-            _lru.RemoveLast();
+            _lru.Remove(last);
             last.Value.Value.Dispose();
             _evictions++;
         }
@@ -73,6 +77,23 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         catch { u?.Dispose(); g.Dispose(); throw; }
     }
 
+    private LinkedListNode<((int, int) Key, Entry Value)> SelectVictim(int layer, ReadOnlySpan<int> routed)
+    {
+        var oldest = _lru.Last!;
+        if (!layerAware) return oldest;
+        // The current layer will be revisited after the other layers. Evict its
+        // unused experts first, while preserving all experts selected for this call.
+        LinkedListNode<((int, int) Key, Entry Value)>? fallback = null;
+        for (var node = oldest; node is not null; node = node.Previous)
+        {
+            var (candidateLayer, expert) = node.Value.Key;
+            if (candidateLayer == layer && routed.Contains(expert)) continue;
+            fallback ??= node;
+            if (candidateLayer == layer) return node;
+        }
+        return fallback ?? oldest;
+    }
+
     public void Run(Qwen4ExpLayerTensors layer, ReadOnlySpan<float> input, Span<float> output,
         ReadOnlySpan<int> indices, ReadOnlySpan<float> weights, int intermediate, bool separate,
         Span<float> gate, Span<float> up, Span<float> down)
@@ -82,7 +103,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             ObjectDisposedException.ThrowIf(_disposed, this);
             for (int k = 0; k < indices.Length; k++)
             {
-                Entry entry = Get(layer, indices[k], intermediate, input.Length, separate);
+                Entry entry = Get(layer, indices[k], intermediate, input.Length, separate, indices);
                 entry.Gate.Project(input, gate);
                 entry.Up.Project(input, up);
                 for (int i = 0; i < intermediate; i++)
