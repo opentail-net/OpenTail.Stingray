@@ -4,6 +4,17 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class SchedulerTests
 {
     [Fact]
+    public void LeadingSpacing_UsesIntegerRatioAndOffset()
+    {
+        var scheduler = new EulerDiscreteScheduler(25, timestepSpacing: TimestepSpacing.Leading, stepsOffset: 1);
+        Assert.Equal(961f, scheduler.Timesteps[0]);
+        Assert.Equal(921f, scheduler.Timesteps[1]);
+        Assert.Equal(1f, scheduler.Timesteps[^1]);
+        Assert.Equal(scheduler.AlphasCumprod[961], 1f / (1f + scheduler.Sigmas[0] * scheduler.Sigmas[0]), 5);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EulerDiscreteScheduler(1000, timestepSpacing: TimestepSpacing.Leading, stepsOffset: 1));
+    }
+
+    [Fact]
     public void EulerDiscreteScheduler_BuildsCorrectSchedule()
     {
         var scheduler = new EulerDiscreteScheduler(numInferenceSteps: 20);

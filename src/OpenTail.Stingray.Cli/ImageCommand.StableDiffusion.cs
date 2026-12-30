@@ -233,7 +233,8 @@ public sealed partial class ImageCommand
                         log: s.Verbose ? msg => AnsiConsole.MarkupLine($"[dim]{Markup.Escape(msg)}[/]") : null,
                         secondPass: secondPass,
                         mask: mask,
-                        clipSkip: s.ClipSkip);
+                        clipSkip: s.ClipSkip,
+                        stepsOffset: defaults.StepsOffset);
                 });
             if (gpu is VulkanBackend)
             {

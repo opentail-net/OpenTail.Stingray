@@ -99,7 +99,8 @@ public sealed class SdxlPipeline : IDiffusionPipeline
         Action<string>? log = null,
         SecondPass? secondPass = null,
         InpaintMask? mask = null,
-        int clipSkip = 1)
+        int clipSkip = 1,
+        int stepsOffset = 0)
     {
         if (width % 8 != 0 || height % 8 != 0)
             throw new ArgumentException($"Width and height must be divisible by 8 (got {width}x{height})");
@@ -173,7 +174,7 @@ public sealed class SdxlPipeline : IDiffusionPipeline
             stageSw?.Restart();
 
             // 3. Scheduler & Noise
-            var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing);
+            var scheduler = new EulerDiscreteScheduler(steps, schedulerType: schedulerType, timestepSpacing: timestepSpacing, stepsOffset: stepsOffset);
             int startStep = 0;
             float[] latent;
             Action<float[], float[], float>? hold = null;

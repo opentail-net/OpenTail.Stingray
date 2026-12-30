@@ -49,6 +49,21 @@ public sealed class SdxlCheckpointTests
     }
 
     [Fact]
+    public void NoobAi11_UsesItsPublishedLeadingSchedule()
+    {
+        var defaults = SdxlCheckpoint.DefaultsFor("NoobAI-XL-v1.1.safetensors");
+        Assert.True(SdxlCheckpoint.IsNamedSdxl("NoobAI-XL-v1.1.safetensors"));
+        Assert.Equal(25, defaults.Steps);
+        Assert.Equal(5.5f, defaults.Guidance);
+        Assert.Equal(DiffusionSchedulerType.EulerAncestral, defaults.Sampler);
+        Assert.Equal(TimestepSpacing.Leading, defaults.Spacing);
+        var scheduler = new EulerDiscreteScheduler(defaults.Steps, defaults.Sampler, timestepSpacing: defaults.Spacing, stepsOffset: defaults.StepsOffset);
+        Assert.Equal(961f, scheduler.Timesteps[0]);
+        Assert.Equal(1f, scheduler.Timesteps[^1]);
+        Assert.Equal(0f, scheduler.Sigmas[^1]);
+    }
+
+    [Fact]
     public void Defaults_FewStepsForTheDistilledOnes()
     {
         Assert.Equal(new SdxlDefaults(4, 0f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Trailing), SdxlCheckpoint.DefaultsFor("sd_xl_turbo_1.0_fp16.safetensors"));

@@ -7,7 +7,7 @@ namespace OpenTail.Stingray.Diffusion.SDXL;
 /// <paramref name="SecondPassStrength"/> is how much a second pass draws anew.
 /// </summary>
 public readonly record struct SdxlDefaults(int Steps, float Guidance, DiffusionSchedulerType Sampler, TimestepSpacing Spacing,
-    float SecondPassStrength = SecondPass.DefaultStrength);
+    float SecondPassStrength = SecondPass.DefaultStrength, int StepsOffset = 0);
 
 /// <summary>Tells SDXL checkpoints from others, and what each kind of them wants. The command line and the server both ask here.</summary>
 public static class SdxlCheckpoint
@@ -16,7 +16,7 @@ public static class SdxlCheckpoint
     private const string SecondTextEncoder = "conditioner.embedders.1.model.transformer.resblocks.0.attn.in_proj_weight";
 
     private static readonly string[] Names =
-        ["sdxl", "sd_xl", "sd-xl", "ssd-1b", "ssd1b", "segmind", "ponyxl", "animagine", "juggernautxl", "juggernaut-xl", "realvisxl", "dreamshaperxl", "dreamshaper-xl"];
+        ["sdxl", "sd_xl", "sd-xl", "ssd-1b", "ssd1b", "segmind", "ponyxl", "animagine", "juggernautxl", "juggernaut-xl", "realvisxl", "dreamshaperxl", "dreamshaper-xl", "noobai-xl"];
 
     /// <summary>By the file's name, and for a .safetensors file that is there also by what is in it: many community models do not say SDXL in their names.</summary>
     public static bool IsSdxl(string path) => IsNamedSdxl(path) || HasSecondTextEncoder(path);
@@ -31,6 +31,9 @@ public static class SdxlCheckpoint
     public static SdxlDefaults DefaultsFor(string path)
     {
         string name = NameOf(path);
+        // NoobAI XL 1.1's pinned scheduler config uses leading spacing and offset 1.
+        if (name.Contains("noobai-xl-v1.1", StringComparison.Ordinal))
+            return new(25, 5.5f, DiffusionSchedulerType.EulerAncestral, TimestepSpacing.Leading, StepsOffset: 1);
         // Four steps from the last timestep down, no guidance, and the ancestral sampler as in stable-diffusion.cpp: plain Euler leaves hard outlines and a
         // painted look in so few steps (compared on SDXL-Turbo, 2026-12-22).
         if (name.Contains("turbo", StringComparison.Ordinal) || name.Contains("lcm", StringComparison.Ordinal))

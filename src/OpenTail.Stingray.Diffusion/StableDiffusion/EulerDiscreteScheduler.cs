@@ -51,7 +51,7 @@ public sealed class EulerDiscreteScheduler
     private readonly DiffusionSchedulerType _schedulerType;
     private readonly float[] _allSigmas;
 
-    public EulerDiscreteScheduler(int numInferenceSteps = 20, DiffusionSchedulerType schedulerType = DiffusionSchedulerType.Euler, float betaStart = 0.00085f, float betaEnd = 0.012f, int trainSteps = 1000, TimestepSpacing timestepSpacing = TimestepSpacing.Linspace)
+    public EulerDiscreteScheduler(int numInferenceSteps = 20, DiffusionSchedulerType schedulerType = DiffusionSchedulerType.Euler, float betaStart = 0.00085f, float betaEnd = 0.012f, int trainSteps = 1000, TimestepSpacing timestepSpacing = TimestepSpacing.Linspace, int stepsOffset = 0)
     {
         NumSteps = numInferenceSteps;
         _schedulerType = schedulerType;
@@ -112,7 +112,21 @@ public sealed class EulerDiscreteScheduler
         // this is the real root cause of SDXL-Turbo's 1-2 step "textured noise" output surviving
         // the earlier divide-by-zero fix. "trailing" naturally has no divide-by-zero at steps=1
         // (its ratio divides by numInferenceSteps, not numInferenceSteps-1).
-        if (timestepSpacing == TimestepSpacing.Trailing)
+        if (timestepSpacing == TimestepSpacing.Leading)
+        {
+            // Diffusers uses integer division and adds steps_offset after reversing.
+            if (numInferenceSteps < 1 || numInferenceSteps > trainSteps || stepsOffset < 0 ||
+                (long)(numInferenceSteps - 1) * (trainSteps / numInferenceSteps) + stepsOffset >= trainSteps)
+                throw new ArgumentOutOfRangeException(nameof(stepsOffset), "Leading timesteps must be within the training schedule.");
+            int ratio = trainSteps / numInferenceSteps;
+            for (int i = 0; i < numInferenceSteps; i++)
+            {
+                int t = (numInferenceSteps - 1 - i) * ratio + stepsOffset;
+                Timesteps[i] = t;
+                InterpolateSigma(t, allSigmas, trainSteps, out Sigmas[i]);
+            }
+        }
+        else if (timestepSpacing == TimestepSpacing.Trailing)
         {
             // diffusers: step_ratio = num_train_timesteps / num_inference_steps (float division);
             // timesteps = round(arange(num_train_timesteps, 0, -step_ratio)) - 1
