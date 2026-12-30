@@ -19,6 +19,7 @@ public sealed class Krea2Model : IDisposable
     private readonly IComputeBackend? _device;
     private readonly LowRankPairs? _addOns;
     private Krea2GpuBlocks? _gpuBlocks;
+    private (int Text, int Height, int Width, float[] Cos, float[] Sin)? _rope;
 
     /// <summary>Sees the hidden states [tokens, hidden] after each block on the processor, to compare with a reference.</summary>
     public Action<int, float[]>? BlockOutput { get; set; }
@@ -99,7 +100,7 @@ public sealed class Krea2Model : IDisposable
         }
         else
         {
-            var rope = QwenImage21RoPE.Build(Positions(nText, h, w), _p.AxesDim, _p.RopeTheta);
+            var rope = RopeFor(nText, h, w);
             for (int layer = 0; layer < _p.NumLayers; layer++)
             {
                 string block = $"blocks.{layer}.";
@@ -249,6 +250,16 @@ public sealed class Krea2Model : IDisposable
         var scale = (float[])_reader.Get(name).Clone();
         TensorPrimitives.Add(scale, 1f, scale);
         return scale;
+    }
+
+    /// <summary>Reuse the CPU's position tables across denoising steps for the same geometry.</summary>
+    internal (float[] Cos, float[] Sin) RopeFor(int text, int height, int width)
+    {
+        if (_rope is { } cached && (cached.Text, cached.Height, cached.Width) == (text, height, width))
+            return (cached.Cos, cached.Sin);
+        var (cos, sin) = QwenImage21RoPE.Build(Positions(text, height, width), _p.AxesDim, _p.RopeTheta);
+        _rope = (text, height, width, cos, sin);
+        return (cos, sin);
     }
 
     /// <summary>[tokens * 3] positions: every text token at 0, 0, 0; picture tokens at (0, row, column).</summary>

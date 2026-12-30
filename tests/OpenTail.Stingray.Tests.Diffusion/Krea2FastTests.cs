@@ -9,6 +9,21 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 /// <summary>Krea-2 with small made-up weights: sizes, norms, modulation, text fusion, positions, patches, schedule and template.</summary>
 public sealed class Krea2FastTests
 {
+    [Fact]
+    public void RopeTablesReuseOnlyIdenticalGeometry()
+    {
+        using var model = new Krea2Model(TinyWeights());
+        var first = model.RopeFor(2, 2, 3);
+        var again = model.RopeFor(2, 2, 3);
+        Assert.Same(first.Cos, again.Cos);
+        Assert.Same(first.Sin, again.Sin);
+        var other = model.RopeFor(2, 3, 2);
+        Assert.NotSame(first.Cos, other.Cos);
+        var expected = QwenImage21RoPE.Build(Krea2Model.Positions(2, 3, 2), Krea2Params.FromWeights(TinyWeights()).AxesDim, 1000f);
+        Assert.Equal(expected.Cos, other.Cos);
+        Assert.Equal(expected.Sin, other.Sin);
+    }
+
     private sealed class FakeWeights : IWeightLoader
     {
         public readonly Dictionary<string, float[]> Tensors = new(StringComparer.Ordinal);
