@@ -2552,6 +2552,26 @@ Batching the CPU input embeddings gave 18.73 s control and 18.93 s candidate.
 All WAVs matched. Neither experiment showed a meaningful gain, so both were
 dropped.
 
+## F5-TTS Vulkan speed and output check, 30 December 2026
+
+Real F5-TTS Base weights, 16 denoising steps, fixed seed 42, 200 mel frames.
+The full flow-matching solver (three-run median) took 8.33 s on CPU and 3.70 s
+on Vulkan (2.25x); CPU/Vulkan generated-mel cosine similarity was 0.999999.
+A separate real-pipeline run used the same 68-character, no-reference prompt
+and three runs per backend: CPU 12.67 s, Vulkan 7.68 s (1.65x). The final
+waveforms had cosine 0.935213, while their re-extracted F5 mel spectra had
+cosine 0.999885 and RMS ratio 1.000056. Waveform cosine is phase-sensitive;
+the mel-spectrum and loudness checks show the output content/level stayed
+close, but this is not a substitute for listening. Vocos alone was also
+benchmarked at 512 frames: Vulkan was 25% slower despite exact parity, so that
+unhelpful path was discarded. The measured speed path is the existing explicit
+`--backend vulkan` DiT route; CPU remains the default.
+
+Reproduce with the focused real-weight tests
+`F5GpuResidencyParityTests` and `F5TtsRealWeightsTests` in
+`tests/OpenTail.Stingray.Tests.Audio`. Set `STINGRAY_RUN_HEAVY_TESTS=1`; no
+audio files are written.
+
 
 ## Qwen3-TTS width verification, 2026-12-28
 
