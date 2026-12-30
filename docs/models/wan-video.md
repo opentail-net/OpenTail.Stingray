@@ -12,7 +12,7 @@ Related: [flux](flux.md), [stable-diffusion](stable-diffusion.md). Verification:
 | **Modalities** | Text-to-Video. Image-to-Video with Wan 2.2 5B and an experimental Wan 2.2 A14B paired-expert path |
 | **Architecture** | 3D Spatio-Temporal Diffusion Transformer (3D DiT) |
 | **Video Exporter** | MP4 (H.264), GIF, or one PNG for each picture, by the output's name |
-| **Status & Confidence** | Wan 2.1 pictures and Wan 2.2 5B have prior checks. A14B I2V has encoder parity and a real paired-checkpoint CLI smoke test; quality remains experimental ([STATUS](../STATUS.md)) |
+| **Status & Confidence** | Wan 2.1 pictures and Wan 2.2 5B have prior checks. A14B I2V has encoder parity and a real paired-checkpoint CLI smoke test, but the owner judged the 64×32 smoke clip visually unsatisfactory; further visual-quality work is intentionally deferred ([STATUS](../STATUS.md)) |
 
 ---
 
@@ -87,5 +87,7 @@ stingray image \
 ```
 
 `--lora` is intentionally not used here: the two adapter options must stay paired with their respective experts, with the same number of adapters on each side. The real CLI path has produced a five-picture MP4 with both experts and both adapters on CPU; this confirms loading, conditioning, denoising and export, not visual quality. Larger resolutions and more steps will be substantially slower on CPU.
+
+The 64×32, five-frame CPU smoke clip was reviewed by the owner and did not look right. Do not treat successful MP4 export as a quality pass. No more quality investigation is currently planned.
 
 A clip has 4 n + 1 pictures (49, 81, 121); other numbers are rounded up. The first files the command looks for are the ones beside the model, so `--vae` and the two `umt5` options can be left out there.
