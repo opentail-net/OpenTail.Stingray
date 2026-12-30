@@ -76,7 +76,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     private IVisionEmbedder? _genericVisionEmbedder;
     // Qwen-VL projector for the qwen4exp pass (engine-owned); null unless EnableQwenImageInput ran.
     private QwenVlVisionModel? _qwenVision;
-    private QwenVlVisionEncoder? _qwenEncoder;
+    private Func<QwenVideoInput, int, int, EncodedPicture>? _qwenVideoProject;
+    private int _qwenVideoStride;
     private readonly QwenVideoChunkCache _qwenVideoChunks = new();
     private PictureReader? _qwenPictures;
     // DSpark draft head (PR #413 Phase 6) — attached post-construction by the loader;
@@ -415,10 +416,27 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             throw new InvalidOperationException(
                 $"Qwen image input needs the qwen4exp forward pass, not {_fwd.GetType().Name}.");
         _qwenVision = model;
-        var encoder = _qwenEncoder = new QwenVlVisionEncoder(model);
+        var encoder = new QwenVlVisionEncoder(model);
+        EnableQwenVideoProjection(model.PatchSize * 2, (video, a, b) =>
+        {
+            float[] soft = encoder.ForwardVideo(video.FramesChw[a], video.FramesChw[b], video.Side, video.Side, out int count);
+            int grid = video.Side / (model.PatchSize * 2);
+            if (count != grid * grid)
+                throw new InvalidOperationException($"Qwen video chunk has {count} soft tokens, expected {grid * grid}.");
+            return new EncodedPicture(soft, grid, grid);
+        });
         EnableQwenPictures(bytes => QwenPicturePrompt.Encode(encoder, bytes), placeholderId);
         _imgOpenId = openId;
         _imgCloseId = closeId;
+    }
+
+    internal void EnableQwenVideoProjection(int stride, Func<QwenVideoInput, int, int, EncodedPicture> project)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stride);
+        ArgumentNullException.ThrowIfNull(project);
+        if (_qwenVideoProject is not null) throw new InvalidOperationException("Qwen video projection is already configured.");
+        _qwenVideoStride = stride;
+        _qwenVideoProject = project;
     }
 
     internal void EnableQwenPictures(Func<byte[], EncodedPicture> encode, int placeholderId)
@@ -470,7 +488,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     public bool SupportsImageInput => ((_visionEmbedder is not null || _genericVisionEmbedder is not null) && _fwd.SupportsEmbeddingInput) || _qwenPictures is not null;
 
     /// <inheritdoc/>
-    public bool SupportsVideoInput => _qwenEncoder is not null || UsesLfm3VideoInput || UsesMuseVideoInput;
+    public bool SupportsVideoInput => _qwenVideoProject is not null || UsesLfm3VideoInput || UsesMuseVideoInput;
 
     /// <summary>
     /// qwen4exp video prefill (Phase 5.3): one <c>&lt;|video_pad|&gt;</c> per video stands for the layout of its frames
@@ -479,10 +497,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     /// logits of the last token; <paramref name="endPos"/> is the next position.
     /// </summary>
     private ReadOnlySpan<float> SpliceQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
-        CancellationToken ct, out int endPos, List<int>? replay = null, bool recordMtp = false)
+        CancellationToken ct, out int endPos, out int reused, List<int>? replay = null, bool recordMtp = false)
     {
+        reused = 0;
+        if (_bank is not null && (replay is null || recordMtp))
+            return PrefillCachedQwenVideos(tokens, videos, ct, out endPos, out reused, replay, recordMtp);
         var pass = (Qwen4ExpForwardPass)_fwd;
-        var encoder = _qwenEncoder!;
         int videoPadId = SingleTokenId(QwenVideoPadMarker);
         int visionStartId = SingleTokenId("<|vision_start|>");
         int visionEndId = SingleTokenId("<|vision_end|>");
@@ -508,7 +528,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             }
 
             var video = videos[videoIdx++];
-            int grid = video.Side / (_qwenVision!.PatchSize * 2);
+            int grid = video.Side / _qwenVideoStride;
             var segments = VideoPromptLayout.Segments(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
             _qwenVideoChunks.Begin(video, segments.Count(s => s.Frames is not null));
             int chunkIndex = 0;
@@ -525,13 +545,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                 }
 
                 int a = seg.Frames![0], b = seg.Frames.Length > 1 ? seg.Frames[1] : a;
-                var picture = _qwenVideoChunks.GetOrEncode(chunkIndex++, () =>
-                {
-                    float[] soft = encoder.ForwardVideo(video.FramesChw[a], video.FramesChw[b], video.Side, video.Side, out int nTok);
-                    if (nTok != grid * grid)
-                        throw new InvalidOperationException($"Qwen video chunk has {nTok} soft tokens, expected {grid * grid}.");
-                    return new EncodedPicture(soft, grid, grid);
-                });
+                var picture = ProjectQwenVideoChunk(video, a, b, grid, chunkIndex++);
                 int nTok = picture.Count;
 
                 replay?.Add(visionStartId);
@@ -548,6 +562,63 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             throw new InvalidOperationException("The prompt must have text after the last video.");
         endPos = pos;
         return logits;
+    }
+
+    private EncodedPicture ProjectQwenVideoChunk(QwenVideoInput video, int a, int b, int grid, int index) =>
+        _qwenVideoChunks.GetOrEncode(index, () =>
+        {
+            var picture = _qwenVideoProject!(video, a, b);
+            if (picture.Nx != grid || picture.Ny != grid)
+                throw new InvalidOperationException($"Qwen video chunk grid does not match {grid}x{grid}.");
+            return picture;
+        });
+
+    // Use the picture prefill path's logical token keys and rotary-position accounting for video chunks.
+    // DSpark remains on the streaming splice until its snapshot eligibility is defined.
+    private ReadOnlySpan<float> PrefillCachedQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
+        CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp)
+    {
+        int videoPad = SingleTokenId(QwenVideoPadMarker);
+        int open = SingleTokenId("<|vision_start|>"), close = SingleTokenId("<|vision_end|>");
+        if (CountTokens(tokens, videoPad) != videos.Count)
+            throw new InvalidOperationException("The number of video placeholders must match the supplied videos.");
+        if (tokens.Length > 0 && tokens[^1] == videoPad)
+            throw new InvalidOperationException("The prompt must have text after the last video.");
+
+        const int chunkMarker = -1; // internal only, replaced by content keys before prefill
+        var flat = new List<int>();
+        var pictures = new List<EncodedPicture>();
+        int videoIndex = 0;
+        void Text(int token) { flat.Add(token); replay?.Add(token); }
+        foreach (int token in tokens)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (token != videoPad) { Text(token); continue; }
+            var video = videos[videoIndex++];
+            int grid = video.Side / _qwenVideoStride;
+            var segments = VideoPromptLayout.Segments(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
+            _qwenVideoChunks.Begin(video, segments.Count(s => s.Frames is not null));
+            int index = 0;
+            foreach (var segment in segments)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (segment.Text is { } text)
+                {
+                    foreach (int t in _tokenizer.Encode(text)) Text(t);
+                    continue;
+                }
+                int a = segment.Frames![0], b = segment.Frames.Length > 1 ? segment.Frames[1] : a;
+                var picture = ProjectQwenVideoChunk(video, a, b, grid, index);
+                pictures.Add(picture with { Key = _qwenVideoChunks.ChunkKey(index++) });
+                Text(open);
+                flat.Add(chunkMarker);
+                if (replay is not null)
+                    for (int i = 0; i < picture.Count; i++) replay.Add(_imgPlaceholderId);
+                Text(close);
+            }
+        }
+        var (sequence, placed) = QwenPicturePrompt.Expand(flat, chunkMarker, pictures);
+        return PrefillWithPictures(sequence, placed, ct, out endPos, out reused, recordMtp: recordMtp);
     }
 
     /// <summary>
@@ -1019,7 +1090,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         SamplingParams sp,
         CancellationToken ct = default)
     {
-        if (_qwenEncoder is null && !UsesLfm3VideoInput && !UsesMuseVideoInput)
+        if (_qwenVideoProject is null && !UsesLfm3VideoInput && !UsesMuseVideoInput)
             throw new NotSupportedException("Video input needs the Qwen projector (EnableQwenImageInput).");
         ArgumentNullException.ThrowIfNull(videos);
         if (videos.Count == 0)
@@ -1192,9 +1263,9 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         : imageBlocks is null
                         ? (withPictures ?? tokens).Length
                         : ExpandedImageTokenCount(tokens.Length, imageBlocks);
-                    if (_qwenEncoder is not null && videos is { Count: > 0 } && lfmVideos is null && museVideos is null)
+                    if (_qwenVideoProject is not null && videos is { Count: > 0 } && lfmVideos is null && museVideos is null)
                     {
-                        int patch = _qwenVision!.PatchSize * 2;
+                        int patch = _qwenVideoStride;
                         foreach (var video in videos)
                         {
                             video.ValidateQwen(patch);
@@ -1344,10 +1415,10 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                     bool audioReplayable = audioBlocks is not null && imageBlocks is null;
                     bool mediaMtp = useMtp && _fwd is Qwen4ExpForwardPass
                         && Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_MEDIA") == "1"
-                        && (audioReplayable || withPictures is not null || (videos is { Count: > 0 } && _qwenEncoder is not null));
+                        && (audioReplayable || withPictures is not null || (videos is { Count: > 0 } && _qwenVideoProject is not null));
                     bool mediaDSpark = useDSpark && _fwd is Qwen4ExpForwardPass
                         && Environment.GetEnvironmentVariable("STINGRAY_Q4E_DSPARK_MEDIA") == "1"
-                        && (audioReplayable || withPictures is not null || (videos is { Count: > 0 } && _qwenEncoder is not null));
+                        && (audioReplayable || withPictures is not null || (videos is { Count: > 0 } && _qwenVideoProject is not null));
                     List<int>? videoReplay = (mediaMtp || mediaDSpark) && videos is { Count: > 0 } ? [] : null;
                     List<int>? audioReplay = (mediaMtp || mediaDSpark) && audioReplayable ? [] : null;
                     if (imageBytes is { Count: > 0 } || videos is { Count: > 0 } || audioBlocks is not null)
@@ -1429,8 +1500,10 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         else if (audioBlocks is not null)
                             logits = SplicePrefillAudio(tokens, audioBlocks, imageBlocks, ct, out startPos, audioReplay);
                         else logits = videos is { Count: > 0 }
-                            ? SpliceQwenVideos(tokens, videos, ct, out startPos, videoReplay, recordMtp: mediaMtp)
+                            ? SpliceQwenVideos(tokens, videos, ct, out startPos, out reusedTokens, videoReplay, recordMtp: mediaMtp)
                             : SplicePrefillImages(tokens, imageBlocks!, ct, out startPos);
+                        if (videos is { Count: > 0 } && _qwenVideoProject is not null && lfmVideos is null && museVideos is null)
+                            Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         if (mediaMtp || mediaDSpark)
                         {
                             // The trunk uses M-RoPE positions after media. Verification uses logical

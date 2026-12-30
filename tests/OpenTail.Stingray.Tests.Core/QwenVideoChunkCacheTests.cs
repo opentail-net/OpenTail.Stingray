@@ -47,4 +47,18 @@ public sealed class QwenVideoChunkCacheTests
         cache.GetOrEncode(1, Encode);
         Assert.Equal(3, calls);
     }
+
+    [Fact]
+    public void ChunkKeysIncludeVideoContentAndChunkOrdinal()
+    {
+        var cache = new QwenVideoChunkCache();
+        cache.Begin(new QwenVideoInput([[1], [2]], 1, 4), 2);
+        int[] first = cache.ChunkKey(0), second = cache.ChunkKey(1);
+        Assert.All(first, id => Assert.True(id < 0));
+        Assert.NotEqual(first, second);
+        cache.Begin(new QwenVideoInput([[1], [2]], 1, 4), 2);
+        Assert.Equal(first, cache.ChunkKey(0));
+        cache.Begin(new QwenVideoInput([[1], [3]], 1, 4), 2);
+        Assert.NotEqual(first, cache.ChunkKey(0));
+    }
 }

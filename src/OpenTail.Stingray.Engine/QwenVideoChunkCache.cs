@@ -42,4 +42,19 @@ internal sealed class QwenVideoChunkCache(long budgetBytes = 64L * 1024 * 1024)
         }
         return picture;
     }
+
+    /// <summary>A content key for one chunk in the current video, outside the tokenizer's ID range.</summary>
+    public int[] ChunkKey(int index)
+    {
+        if (_key is null || (uint)index >= (uint)_chunks.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData("qwen-video-chunk-v1"u8);
+        hash.AppendData(_key);
+        Span<byte> ordinal = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(ordinal, index);
+        hash.AppendData(ordinal);
+        int[] key = MemoryMarshal.Cast<byte, int>(hash.GetHashAndReset()).ToArray();
+        for (int i = 0; i < key.Length; i++) key[i] |= int.MinValue;
+        return key;
+    }
 }
