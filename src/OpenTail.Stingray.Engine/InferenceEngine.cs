@@ -497,11 +497,11 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     /// logits of the last token; <paramref name="endPos"/> is the next position.
     /// </summary>
     private ReadOnlySpan<float> SpliceQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
-        CancellationToken ct, out int endPos, out int reused, List<int>? replay = null, bool recordMtp = false)
+        CancellationToken ct, out int endPos, out int reused, List<int>? replay = null, bool recordMtp = false, bool recordDSpark = false)
     {
         reused = 0;
-        if (_bank is not null && (replay is null || recordMtp))
-            return PrefillCachedQwenVideos(tokens, videos, ct, out endPos, out reused, replay, recordMtp);
+        if (_bank is not null && (replay is null || recordMtp || recordDSpark))
+            return PrefillCachedQwenVideos(tokens, videos, ct, out endPos, out reused, replay, recordMtp, recordDSpark);
         var pass = (Qwen4ExpForwardPass)_fwd;
         int videoPadId = SingleTokenId(QwenVideoPadMarker);
         int visionStartId = SingleTokenId("<|vision_start|>");
@@ -574,9 +574,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         });
 
     // Use the picture prefill path's logical token keys and rotary-position accounting for video chunks.
-    // DSpark video remains on the streaming splice until its snapshot eligibility is defined.
     private ReadOnlySpan<float> PrefillCachedQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
-        CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp)
+        CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp, bool recordDSpark)
     {
         int videoPad = SingleTokenId(QwenVideoPadMarker);
         int open = SingleTokenId("<|vision_start|>"), close = SingleTokenId("<|vision_end|>");
@@ -632,7 +631,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             }
             return ProjectQwenVideoChunk(chunk.Video, chunk.A, chunk.B, chunk.Grid, chunk.Index);
         }
-        return PrefillWithPictures(sequence, placed, ct, out endPos, out reused, recordMtp: recordMtp, projectPicture: Project);
+        return PrefillWithPictures(sequence, placed, ct, out endPos, out reused, recordMtp: recordMtp, projectPicture: Project, recordDSpark: recordDSpark);
     }
 
     /// <summary>
@@ -1530,7 +1529,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         else if (audioBlocks is not null)
                             logits = SplicePrefillAudio(tokens, audioBlocks, imageBlocks, ct, out startPos, audioReplay);
                         else logits = videos is { Count: > 0 }
-                            ? SpliceQwenVideos(tokens, videos, ct, out startPos, out reusedTokens, videoReplay, recordMtp: mediaMtp)
+                            ? SpliceQwenVideos(tokens, videos, ct, out startPos, out reusedTokens, videoReplay, recordMtp: mediaMtp, recordDSpark: mediaDSpark)
                             : SplicePrefillImages(tokens, imageBlocks!, ct, out startPos);
                         if (videos is { Count: > 0 } && _qwenVideoProject is not null && lfmVideos is null && museVideos is null)
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);

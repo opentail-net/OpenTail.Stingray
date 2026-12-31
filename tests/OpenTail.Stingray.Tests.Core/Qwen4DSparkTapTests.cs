@@ -254,6 +254,58 @@ public sealed class Qwen4DSparkTapTests
     }
 
     [Fact]
+    public async Task CheckpointVideoDSparkRestoresChunkTaps()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_VIDEO_PREFIX") == "1",
+            "Opt in to the synthetic DSpark video prefix check.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_DSPARK_MEDIA"));
+        string? path = Qwen4ExpTestSupport.TrunkPath();
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, Qwen4ExpTensorSet.Load(model, hp, layers));
+        pass.EnableHiddenTaps([0, 3]);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
+        var draft = new RecordingDraft(pass.HiddenTapDim, pass.VocabSize) { CaptureRows = true };
+        engine.AttachDSparkDraft(draft);
+        engine.EnableQwenPictures(_ => throw new InvalidOperationException(), tok.Encode("<|image_pad|>").Single());
+        engine.EnableQwenVideoProjection(1, (video, a, b) => new EncodedPicture(
+            Enumerable.Range(0, 144 * hp.EmbedDim)
+                .Select(i => 0.02f * MathF.Sin(i * (1.3f + video.FramesChw[a][0] + video.FramesChw[b][0]))).ToArray(), 12, 12));
+        engine.ConversationCacheBytes = 4L << 30;
+        float[] Frame(float value) => Enumerable.Repeat(value, 3 * 12 * 12).ToArray();
+        async Task<(string Text, long Reused, float[] Taps)> Read(float first, float last)
+        {
+            long before = engine.PrefillTokensReused;
+            var text = new System.Text.StringBuilder();
+            var video = new QwenVideoInput([Frame(first), Frame(first), Frame(last)], 12, 4);
+            const string prompt = "<|im_start|>user\n<|video_pad|> Describe the video.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+            var sp = new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1,
+                ThinkingDisabled = true, SpecType = SpecType.DSpark };
+            await foreach (var chunk in engine.GenerateVideoChunksAsync(prompt, [video], sp))
+                if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+            return (text.ToString(), engine.PrefillTokensReused - before, draft.FirstProposalRows ?? []);
+        }
+        var initial = await Read(0, 0);
+        await Read(0, 1); // Establish the shared first temporal chunk boundary.
+        var warm = await Read(0, 2);
+        Assert.Equal(0, initial.Reused);
+        Assert.InRange(warm.Reused, 144, long.MaxValue);
+        var changed = await Read(1, 2);
+        Assert.True(changed.Reused < 144);
+        engine.ConversationCacheBytes = 0;
+        engine.Reset();
+        var cold = await Read(0, 2);
+        Assert.Equal(0, cold.Reused);
+        Assert.Equal(cold.Text, warm.Text);
+        Assert.NotEmpty(warm.Taps);
+        Assert.True(Relative(cold.Taps, warm.Taps) < 0.0001);
+    }
+
+    [Fact]
     public void CheckpointTapsMatchSequentialAndBatchRollback()
     {
         string? path = Qwen4ExpTestSupport.TrunkPath();
