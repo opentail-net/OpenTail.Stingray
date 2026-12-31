@@ -1,4 +1,4 @@
-# Faster attention for SDXL and Stable Diffusion 3.5 (2026-12-31)
+# Faster attention for SDXL, Stable Diffusion 3.5 and Stable Diffusion 1.5 (2026-12-31)
 
 `AttentionAhead64` in `Shaders.cs`. The attention kernel of 2026-12-24 (T1i in the [picture plan](2026-12-23-picture-model-comparison-plan.md)) covered heads of 128 values only. SDXL and SD 3.5 Medium have heads of 64 and
 stayed on `MultiHeadAttentionTiled64_FP16`, at 0.27 to 0.29 TFLOP/s. All SDXL checkpoints use it: base, Turbo, Lightning, Pony, NoobAI, Illustrious.
@@ -29,6 +29,37 @@ The kernels for heads of 128 and 256 compute what they did.
 `STINGRAY_ATTN64_LEGACY=1` brings the old kernel back for comparisons.
 
 Tests: `VulkanAttention128Tests` 22 of 22 (8 new, heads of 64), `SdxlUNetGpuParityTests` 6 of 6, `Sd3ConformanceTests` 4 of 4, `VulkanShaderTests` 108 of 108, `VulkanPrecompiledShaderTests` 3 of 3, `ImageCommandSmokeTests` 6 of 6.
+
+## Stable Diffusion 1.5: heads of 40, 80 and 160 values
+
+`FlashAttention40`, `80` and `160` in `Shaders.cs`: the fp32 kernel with each head filled up with zeros to 64, 128 or 256 values. The half-precision kernel would have been 4e-4 to 7e-4 off here, where the old kernels were exact to 1e-6,
+so it is not used. The new ones agree with double precision to 7e-7.
+
+| | Before | After |
+|---|---|---|
+| SD 1.5, 512x512, 20 steps, whole picture on the GPU (files in memory) | 54.0, 53.9 s | 47.1 s |
+| The same picture on the CPU | - | 129.6 s |
+| One pass of the network | 1234 ms | 1069 ms |
+| - of that, self-attention | 494.5 ms | 328.7 ms |
+| One attention with 4096 rows, 8 heads of 40 | 96.5 ms | 48.6 ms |
+| One attention with 1024 rows, 8 heads of 80 | 20.2 ms | 6.9 ms |
+| One attention with 256 rows, 8 heads of 160 | 4.9 ms | 1.8 ms |
+
+The first new run (54.1 s) also read the checkpoint from the disk and is not counted. Mean difference between the pictures 0.1 of 255, at most 17. Inside the network the saving for 4096 rows is 24 ms a block, not the 48 ms of the kernel
+on its own. Why is open.
+
+Tests: `VulkanAttention128Tests` 31 of 31 (9 new), `Sd15GpuParityTests` and `ControlNetTests` 5 of 5, `VulkanShaderTests` and `VulkanPrecompiledShaderTests` 111 of 111.
+
+## Longer runs and the C++ engine
+
+| | Time |
+|---|---|
+| SD 3.5 Medium, 512x512, 20 steps | 76.3 s (115.8 s earlier in December) |
+| NoobAI (SDXL), 1024x1024, 25 steps, guidance 5.5 | 309 s |
+| DreamShaper XL Lightning, 1024x1024, 5 steps, guidance 2: Stingray | 71.8 s |
+| The same with stable-diffusion.cpp `addada6`, Vulkan, same PC | 166 s with the files read from the disk, 155 s without |
+
+One checkpoint and one size: no general claim about the two engines follows from it.
 
 ## Also found
 

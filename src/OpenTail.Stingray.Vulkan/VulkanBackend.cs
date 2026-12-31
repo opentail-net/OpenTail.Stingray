@@ -2061,13 +2061,10 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private static readonly string s_mhaHead40Variant = Environment.GetEnvironmentVariable("STINGRAY_MHA40_VARIANT") ?? "2";
     private ComputePipeline? _multiHeadAttentionTiled80Pipeline;
     private ComputePipeline? _multiHeadAttentionTiled128Pipeline;
-    private ComputePipeline? _flashAttention128Pipeline;
-    private ComputePipeline? _packHeads128Pipeline;         // Shaders.PackHeads128 (AttentionAhead)
-    private ComputePipeline? _attentionAhead128Pipeline;    // Shaders.AttentionAhead128 (AttentionAhead)
-    private ComputePipeline? _flashAttention256Pipeline, _packHeads256Pipeline, _attentionAhead256Pipeline;   // the same three for heads of 256
-    private ComputePipeline? _flashAttention64Pipeline, _packHeads64Pipeline, _attentionAhead64Pipeline;      // and for heads of 64
+    // For each head size: Shaders.PackHeads*, AttentionAhead* and FlashAttention*, made when first used.
+    private readonly Dictionary<int, ComputePipeline> _packHeadsPipelines = [], _attentionAheadPipelines = [], _flashAttentionPipelines = [];
 
-    /// <summary><c>STINGRAY_ATTN64_LEGACY=1</c>: heads of 64 values on MultiHeadAttentionTiled64_FP16 again, the kernel before AttentionAhead64 (for comparisons).</summary>
+    /// <summary><c>STINGRAY_ATTN64_LEGACY=1</c>: heads of 40, 64, 80 and 160 values on the MultiHeadAttentionTiled kernels again, as before AttentionAhead64 (for comparisons).</summary>
     private static bool UseLegacyAttention64 => Environment.GetEnvironmentVariable("STINGRAY_ATTN64_LEGACY") == "1";
 
     /// <summary><c>STINGRAY_ATTN128_LEGACY=1</c> routes headDim=128 back to the old
@@ -5103,18 +5100,16 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// are left to the fp32 kernel, in a second dispatch that is over at once where there are none.</summary>
     private void AttentionAhead(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim)
     {
-        ComputePipeline pack = headDim switch
-        {
-            64 => _packHeads64Pipeline ??= new ComputePipeline(this, Shaders.PackHeads64, 3, pushConstantSize: sizeof(PackHeadsParams)),
-            256 => _packHeads256Pipeline ??= new ComputePipeline(this, Shaders.PackHeads256, 3, pushConstantSize: sizeof(PackHeadsParams)),
-            _ => _packHeads128Pipeline ??= new ComputePipeline(this, Shaders.PackHeads128, 3, pushConstantSize: sizeof(PackHeadsParams)),
-        };
-        ComputePipeline attend = headDim switch
-        {
-            64 => _attentionAhead64Pipeline ??= new ComputePipeline(this, Shaders.AttentionAhead64, 8, pushConstantSize: sizeof(AttentionAheadParams)),
-            256 => _attentionAhead256Pipeline ??= new ComputePipeline(this, Shaders.AttentionAhead256, 8, pushConstantSize: sizeof(AttentionAheadParams)),
-            _ => _attentionAhead128Pipeline ??= new ComputePipeline(this, Shaders.AttentionAhead128, 8, pushConstantSize: sizeof(AttentionAheadParams)),
-        };
+        if (!_packHeadsPipelines.TryGetValue(headDim, out var pack))
+            _packHeadsPipelines[headDim] = pack = new ComputePipeline(this, headDim switch
+            {
+                64 => Shaders.PackHeads64, 128 => Shaders.PackHeads128, _ => Shaders.PackHeads256,
+            }, 3, pushConstantSize: sizeof(PackHeadsParams));
+        if (!_attentionAheadPipelines.TryGetValue(headDim, out var attend))
+            _attentionAheadPipelines[headDim] = attend = new ComputePipeline(this, headDim switch
+            {
+                64 => Shaders.AttentionAhead64, 128 => Shaders.AttentionAhead128, _ => Shaders.AttentionAhead256,
+            }, 8, pushConstantSize: sizeof(AttentionAheadParams));
         int packed = 1024 / headDim, tile = headDim == 256 ? 32 : 64;   // rows per group of threads
         (Tensor Packed, Tensor Lengths) Pack(Tensor from, int rows, float factor)
         {
@@ -5140,12 +5135,12 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <param name="flags">The tiles to do, as AttentionAhead* marks them; null for all.</param>
     private void FlashAttention(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim, Tensor? flags)
     {
-        ComputePipeline pipeline = headDim switch
-        {
-            64 => _flashAttention64Pipeline ??= new ComputePipeline(this, Shaders.FlashAttention64, 5, pushConstantSize: sizeof(FlashAttention128Params)),
-            256 => _flashAttention256Pipeline ??= new ComputePipeline(this, Shaders.FlashAttention256, 5, pushConstantSize: sizeof(FlashAttention128Params)),
-            _ => _flashAttention128Pipeline ??= new ComputePipeline(this, Shaders.FlashAttention128, 5, pushConstantSize: sizeof(FlashAttention128Params)),
-        };
+        if (!_flashAttentionPipelines.TryGetValue(headDim, out var pipeline))
+            _flashAttentionPipelines[headDim] = pipeline = new ComputePipeline(this, headDim switch
+            {
+                40 => Shaders.FlashAttention40, 64 => Shaders.FlashAttention64, 80 => Shaders.FlashAttention80, 128 => Shaders.FlashAttention128, 160 => Shaders.FlashAttention160,
+                _ => Shaders.FlashAttention256,
+            }, 5, pushConstantSize: sizeof(FlashAttention128Params));
         var p = new FlashAttention128Params { qSeq = (uint)qRows, kvSeq = (uint)kRows, numHeads = (uint)heads, scale = 1f / MathF.Sqrt(headDim), onlyFlagged = flags is null ? 0u : 1u };
         // Without flags they are not read; any buffer fills their place.
         DispatchOrRecord(pipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output), GetBuffer(flags ?? q)], (p.qSeq + 63) / 64, &p, 1u, p.numHeads);
@@ -5160,6 +5155,16 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
     public void MultiHeadAttentionTiled(Tensor output, Tensor q, Tensor k, Tensor v, int qSeq, int kvSeq, int numHeads, int headDim)
     {
+        if (!UseLegacyAttention64)
+        {
+            if (headDim == 64 && TryAttentionAhead(output, q, k, v, qSeq, kvSeq, numHeads, headDim)) return;
+            // SD 1.5. Its kernels were exact, so the fp32 one takes their place (Shaders.FlashAttention40). Its sums need subgroups of 16.
+            if (headDim is 40 or 80 or 160 && MinSubgroupSize >= 16 && q.DType == DType.Float32 && k.DType == DType.Float32 && v.DType == DType.Float32)
+            {
+                FlashAttention(output, q, k, v, qSeq, kvSeq, numHeads, headDim, flags: null);
+                return;
+            }
+        }
         if (headDim == 40)
         {
             var p = new MultiHeadAttentionTiledParams { qSeq = (uint)qSeq, kvSeq = (uint)kvSeq, numHeads = (uint)numHeads, scale = 1f / MathF.Sqrt(headDim) };
@@ -5181,7 +5186,6 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
         else if (headDim == 64)
         {
-            if (!UseLegacyAttention64 && TryAttentionAhead(output, q, k, v, qSeq, kvSeq, numHeads, headDim)) return;
             var p = new MultiHeadAttentionTiledParams { qSeq = (uint)qSeq, kvSeq = (uint)kvSeq, numHeads = (uint)numHeads, scale = 1f / MathF.Sqrt(headDim) };
             uint groupsX = (uint)((qSeq + 31) / 32);
 
@@ -6259,15 +6263,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _multiHeadAttentionTiled40Br32SmPipeline?.Dispose();
         _multiHeadAttentionTiled80Pipeline?.Dispose();
         _multiHeadAttentionTiled128Pipeline?.Dispose();
-        _flashAttention128Pipeline?.Dispose();
-        _packHeads128Pipeline?.Dispose();
-        _attentionAhead128Pipeline?.Dispose();
-        _flashAttention256Pipeline?.Dispose();
-        _packHeads256Pipeline?.Dispose();
-        _attentionAhead256Pipeline?.Dispose();
-        _flashAttention64Pipeline?.Dispose();
-        _packHeads64Pipeline?.Dispose();
-        _attentionAhead64Pipeline?.Dispose();
+        foreach (var pipelines in new[] { _packHeadsPipelines, _attentionAheadPipelines, _flashAttentionPipelines })
+            foreach (var attention in pipelines.Values) attention.Dispose();
         _multiHeadAttentionTiled128FP16Pipeline?.Dispose();
         _adalnModulateDualPipeline?.Dispose();
         _scaleGateAddDualPipeline?.Dispose();

@@ -10951,14 +10951,25 @@ internal static class Shaders
     /// <summary><see cref="FlashAttention128"/> for heads of 256 values.</summary>
     internal const string FlashAttention256 = "#version 450\n#define DIM 256u\n" + FlashAttention;
 
+    // Stable Diffusion 1.5's heads of 40, 80 and 160 values, filled up with zeros to the next size. The same numbers as MultiHeadAttentionTiled40Br32Sm, 80 and 160 (within 1e-6) in less
+    // time, Radeon 5700G, 8 heads (2026-12-31): 4096 rows of 40 values 96.5 -> 48.6 ms, 1024 of 80 20.2 -> 6.9, 256 of 160 4.9 -> 1.8. In half precision, like the other sizes, it would be
+    // 38, 5.0 and 1.3 ms and 4e-4 to 7e-4 off: not worth it here.
+    internal const string FlashAttention40 = "#version 450\n#define DIM 64u\n#define WIDTH 40u\n" + FlashAttention;
+    internal const string FlashAttention80 = "#version 450\n#define DIM 128u\n#define WIDTH 80u\n" + FlashAttention;
+    internal const string FlashAttention160 = "#version 450\n#define DIM 256u\n#define WIDTH 160u\n" + FlashAttention;
+
     private const string FlashAttention = """
         #extension GL_EXT_control_flow_attributes : enable
         #extension GL_KHR_shader_subgroup_basic   : require
         #extension GL_KHR_shader_subgroup_shuffle : require
 
+        #ifndef WIDTH
+        #define WIDTH DIM   // values that a head really has; the rest of DIM counts as 0
+        #endif
         #define BR 64
         #define BC 64
         const uint VECS = DIM / 4u, KEYS = 1024u / VECS;   // vec4 per head and row; rows of values that fit into buf
+        const uint GIVEN = WIDTH / 4u;                     // vec4 per head and row in the buffers
         const float NEG_INF = -3.402823466e+38;
 
         layout(std430, binding = 0) readonly  buffer QVec { vec4 q_vec[]; };
@@ -11010,8 +11021,8 @@ internal static class Shaders
             const uint tx = tid & 15u;   // key group (scores) / dim group (output)
             const uint ty = tid >> 4;    // row group: rows ty*4..ty*4+3
             const uint qBase = gl_WorkGroupID.x * BR;
-            const uint headVecOff = gl_WorkGroupID.z * VECS;
-            const uint dimVec = p.numHeads * VECS;
+            const uint headVecOff = gl_WorkGroupID.z * GIVEN;
+            const uint dimVec = p.numHeads * GIVEN;
 
             // Load helpers: 64 rows x 8 vec4 (one 32-float d-chunk) = 512 vec4, 2 per thread.
             const uint ldRow0 = tid >> 3, ldRow1 = ldRow0 + 32u, ldC = tid & 7u;
@@ -11028,10 +11039,11 @@ internal static class Shaders
                     uint gq0 = qBase + ldRow0, gq1 = qBase + ldRow1;
                     uint gk0 = kvBase + ldRow0, gk1 = kvBase + ldRow1;
                     uint col = headVecOff + dc * 8u + ldC;
-                    vec4 q0 = gq0 < p.qSeq  ? q_vec[gq0 * dimVec + col] : vec4(0.0);
-                    vec4 q1 = gq1 < p.qSeq  ? q_vec[gq1 * dimVec + col] : vec4(0.0);
-                    vec4 k0 = gk0 < p.kvSeq ? k_vec[gk0 * dimVec + col] : vec4(0.0);
-                    vec4 k1 = gk1 < p.kvSeq ? k_vec[gk1 * dimVec + col] : vec4(0.0);
+                    bool given = DIM == WIDTH || dc * 8u + ldC < GIVEN;
+                    vec4 q0 = given && gq0 < p.qSeq  ? q_vec[gq0 * dimVec + col] : vec4(0.0);
+                    vec4 q1 = given && gq1 < p.qSeq  ? q_vec[gq1 * dimVec + col] : vec4(0.0);
+                    vec4 k0 = given && gk0 < p.kvSeq ? k_vec[gk0 * dimVec + col] : vec4(0.0);
+                    vec4 k1 = given && gk1 < p.kvSeq ? k_vec[gk1 * dimVec + col] : vec4(0.0);
                     barrier(); // previous users of buf are done
                     uint d0 = ldC * 4u;
                     [[unroll]] for (uint c = 0u; c < 4u; ++c) {
@@ -11073,7 +11085,7 @@ internal static class Shaders
                     [[unroll]] for (uint r = 0u; r < 4u; ++r) {
                         uint idx = tid + r * 256u;
                         uint gk = kvBase + kc * KEYS + idx / VECS;
-                        vv[r] = gk < p.kvSeq ? v_vec[gk * dimVec + headVecOff + idx % VECS] : vec4(0.0);
+                        vv[r] = gk < p.kvSeq && (DIM == WIDTH || idx % VECS < GIVEN) ? v_vec[gk * dimVec + headVecOff + idx % VECS] : vec4(0.0);
                     }
                     barrier(); // S-phase / previous chunk reads of buf done; p_lds writes visible
                     [[unroll]] for (uint r = 0u; r < 4u; ++r) buf[tid + r * 256u] = vv[r];
@@ -11093,7 +11105,7 @@ internal static class Shaders
                 if (row < p.qSeq) {
                     float invL = l[i] > 0.0 ? 1.0 / l[i] : 0.0;
                     uint o = row * dimVec + headVecOff;
-                    [[unroll]] for (uint a = 0u; a < DIM / 64u; ++a) o_vec[o + a * 16u + tx] = acc[i][a] * invL;
+                    [[unroll]] for (uint a = 0u; a < DIM / 64u; ++a) if (DIM == WIDTH || a * 16u + tx < GIVEN) o_vec[o + a * 16u + tx] = acc[i][a] * invL;
                 }
             }
         }

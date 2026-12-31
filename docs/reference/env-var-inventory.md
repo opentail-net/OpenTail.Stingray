@@ -686,7 +686,7 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_ATTN128_LEGACY` | expert | `=1` routes head dimension 128 back to the older `MultiHeadAttentionTiled128` kernel instead of the newer one (A/B comparison and fallback). |
-| `STINGRAY_ATTN64_LEGACY` | expert | `=1` routes head dimension 64 (SDXL, SD 3.5 Medium) back to the older `MultiHeadAttentionTiled64_FP16` kernel instead of `AttentionAhead64` (A/B comparison). |
+| `STINGRAY_ATTN64_LEGACY` | expert | `=1` routes head dimensions 64 (SDXL, SD 3.5 Medium), 40, 80 and 160 (SD 1.5) back to the older `MultiHeadAttentionTiled` kernels instead of `AttentionAhead64` and `FlashAttention40` to `160` (A/B comparison). |
 | `STINGRAY_FORCE_MHA64_F32` | expert | `=1` forces the head-dimension-64 attention kernel to the FP32 variant even when the device has shader float16/int8 and 16-bit storage (A/B comparison and fallback). |
 | `STINGRAY_VK_MATVEC_V2` | expert | `=0` restores the original one-byte-per-lane Q8_0 and Q4_0 mat-vec kernels instead of the default newer ones (rollback switch). |
 | `STINGRAY_VK_MXFP4_V2` | expert | `=0` selects the original MXFP4 mat-vec shader instead of the default V2 shader (rollback switch). |
