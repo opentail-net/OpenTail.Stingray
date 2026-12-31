@@ -574,7 +574,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         });
 
     // Use the picture prefill path's logical token keys and rotary-position accounting for video chunks.
-    // DSpark remains on the streaming splice until its snapshot eligibility is defined.
+    // DSpark video remains on the streaming splice until its snapshot eligibility is defined.
     private ReadOnlySpan<float> PrefillCachedQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
         CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp)
     {
@@ -1513,9 +1513,9 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         else if (lfmVideos is not null)
                             logits = SpliceLfm3Videos(tokens, lfmVideos, ct, out startPos);
                         else if (audioBlocks is not null && imageBlocks is null && _fwd is Qwen4ExpForwardPass
-                            && _bank is not null && !mediaDSpark && audioBlocks.All(a => a.NTok >= 8))
+                            && _bank is not null && audioBlocks.All(a => a.NTok >= 8))
                         {
-                            logits = PrefillCachedQwenAudio(tokens, audioBlocks, ct, out startPos, out reusedTokens, audioReplay, mediaMtp);
+                            logits = PrefillCachedQwenAudio(tokens, audioBlocks, ct, out startPos, out reusedTokens, audioReplay, mediaMtp, mediaDSpark);
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         }
                         else if (audioBlocks is not null)

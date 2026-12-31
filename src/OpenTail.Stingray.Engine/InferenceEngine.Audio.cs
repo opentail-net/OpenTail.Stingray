@@ -57,7 +57,7 @@ public sealed partial class InferenceEngine
     // Qwen audio uses linear positions. Bank only complete audio spans, keyed by the
     // projected values, so a changed clip cannot reuse another clip's trunk state.
     private ReadOnlySpan<float> PrefillCachedQwenAudio(int[] tokens, (float[] Soft, int NTok)[] audio,
-        CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp)
+        CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp, bool recordDSpark)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
         var bank = _bank!;
@@ -94,11 +94,13 @@ public sealed partial class InferenceEngine
 
         bool Eligible(ISavedConversation state) =>
             !spans.Any(s => state.Length > s.Start && state.Length < s.Start + s.Count)
-            && (!recordMtp || pass.CanReplayMtpPrefix(state));
+            && (!recordMtp || pass.CanReplayMtpPrefix(state))
+            && (!recordDSpark || pass.CanReplayDSparkPrefix(state));
         int at = 0;
         if (bank.TakeLongest(keys, Eligible) is { } saved)
         {
-            pass.RestoreConversation(saved);
+            if (recordDSpark) pass.RestoreConversationWithTaps(saved);
+            else pass.RestoreConversation(saved);
             _contTokens = null;
             at = saved.Length;
         }
@@ -117,8 +119,16 @@ public sealed partial class InferenceEngine
                     ct.ThrowIfCancellationRequested();
                     pass.AdvanceEmbedding(span.Soft.AsSpan(t * _audioWidth, _audioWidth), at++);
                 }
-                if (at >= ConversationBank.MinSharedTokens && at < keys.Length && !bank.Holds(keys.AsSpan(0, at)))
-                    bank.Add(keys[..at], pass.SaveConversation(), shared: true);
+                if (at >= ConversationBank.MinSharedTokens && at < keys.Length
+                    && (recordDSpark || !bank.Holds(keys.AsSpan(0, at))))
+                {
+                    if (recordDSpark)
+                    {
+                        if (pass.SaveConversationWithTaps(bank.BudgetBytes) is { } state)
+                            bank.Add(keys[..at], state, shared: true);
+                    }
+                    else bank.Add(keys[..at], pass.SaveConversation(), shared: true);
+                }
             }
             else
             {

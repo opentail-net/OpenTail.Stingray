@@ -3052,10 +3052,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     /// <summary>The trunk and head state at one position, and the trunk hiddens up to it. Attention rows and hiddens are shared by
     /// reference: they are only ever appended as fresh arrays.</summary>
-    private sealed class SavedConversation(Qwen4ExpSequenceState state, HiddenWindow history, long bytes) : ISavedConversation
+    private sealed class SavedConversation(Qwen4ExpSequenceState state, HiddenWindow history, long bytes, HiddenTapBuffer? tapOwner = null, float[]? tapRows = null) : ISavedConversation
     {
         public Qwen4ExpSequenceState State { get; } = state;
         public HiddenWindow History { get; } = history;
+        public HiddenTapBuffer? TapOwner { get; } = tapOwner;
+        public float[]? TapRows { get; } = tapRows;
         public int Length => State.TokensProcessed;
         public long Bytes { get; } = bytes;
         public void Dispose() => State.Dispose();
@@ -3082,6 +3084,38 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         return new SavedConversation(state, history, bytes);
     }
 
+    // A DSpark prefix must restore the target taps as well as the trunk state.
+    // Tap arrays are charged to the bank and tied to this exact tap configuration.
+    internal bool CanReplayDSparkPrefix(ISavedConversation saved) =>
+        _taps is not null && ReferenceEquals(_seq, _tapSequence)
+        && saved is SavedConversation s && ReferenceEquals(s.TapOwner, _taps)
+        && s.TapRows is not null;
+
+    internal ISavedConversation? SaveConversationWithTaps(long budget)
+    {
+        if (_taps is not { } taps || !ReferenceEquals(_seq, _tapSequence)) return null;
+        var saved = (SavedConversation)SaveConversation();
+        long count = (long)saved.Length * taps.TapDim;
+        long extra = count * sizeof(float);
+        if (count > Array.MaxLength || extra > budget || saved.Bytes > budget - extra)
+        {
+            saved.Dispose();
+            return null;
+        }
+        var rows = new float[(int)count];
+        for (int pos = 0; pos < saved.Length; pos++)
+        {
+            var row = taps.At(pos);
+            if (row.Length != taps.TapDim)
+            {
+                saved.Dispose();
+                return null;
+            }
+            row.CopyTo(rows.AsSpan(pos * taps.TapDim, taps.TapDim));
+        }
+        return new SavedConversation(saved.State, saved.History, saved.Bytes + extra, taps, rows);
+    }
+
     /// <inheritdoc />
     public void RestoreConversation(ISavedConversation saved)
     {
@@ -3093,6 +3127,16 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         _continuationSnapshot?.Dispose();
         _continuationSnapshot = null;
         _snapshotWindow = _continuationWindow = default;
+    }
+
+    internal void RestoreConversationWithTaps(ISavedConversation saved)
+    {
+        if (!CanReplayDSparkPrefix(saved) || saved is not SavedConversation s || s.TapRows is not { } rows || _taps is not { } taps)
+            throw new ArgumentException("The state has no taps for this forward pass.", nameof(saved));
+        RestoreConversation(saved);
+        for (int pos = 0; pos < s.Length; pos++)
+            for (int slot = 0; slot < taps.TapCount; slot++)
+                rows.AsSpan(pos * taps.TapDim + slot * _hcDim, _hcDim).CopyTo(taps.RowSlot(pos, slot));
     }
 
     /// <summary>The state that <see cref="Forward(int, int)"/> writes to. <c>ResetCache</c> clears it in place, so it stays valid.</summary>
