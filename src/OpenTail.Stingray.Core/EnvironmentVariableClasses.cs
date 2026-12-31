@@ -371,6 +371,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_TQ"] = "expert",
         ["STINGRAY_TQ_MODE"] = "expert",
         ["STINGRAY_ATTN128_LEGACY"] = "expert",
+        ["STINGRAY_ATTN64_LEGACY"] = "expert",
         ["STINGRAY_FORCE_MHA64_F32"] = "expert",
         ["STINGRAY_VK_MATVEC_V2"] = "expert",
         ["STINGRAY_VK_MXFP4_V2"] = "expert",

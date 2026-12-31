@@ -10945,6 +10945,9 @@ internal static class Shaders
     /// </summary>
     internal const string FlashAttention128 = "#version 450\n#define DIM 128u\n" + FlashAttention;
 
+    /// <summary><see cref="FlashAttention128"/> for heads of 64 values.</summary>
+    internal const string FlashAttention64 = "#version 450\n#define DIM 64u\n" + FlashAttention;
+
     /// <summary><see cref="FlashAttention128"/> for heads of 256 values.</summary>
     internal const string FlashAttention256 = "#version 450\n#define DIM 256u\n" + FlashAttention;
 
@@ -11000,7 +11003,7 @@ internal static class Shaders
         void main() {
             if (p.onlyFlagged == 1u) {
                 // Tiles of that kernel are 64 queries, or 32 where a head has 256 values.
-                const uint each = DIM / 128u, tiles = (p.qSeq + 64u / each - 1u) / (64u / each), first = gl_WorkGroupID.x * each, at = gl_WorkGroupID.z * tiles;
+                const uint each = max(DIM / 128u, 1u), tiles = (p.qSeq + 64u / each - 1u) / (64u / each), first = gl_WorkGroupID.x * each, at = gl_WorkGroupID.z * tiles;
                 if (flagged[at + first] == 0u && (each == 1u || flagged[at + min(first + 1u, tiles - 1u)] == 0u)) return;
             }
             const uint tid = gl_LocalInvocationIndex;
@@ -11100,6 +11103,9 @@ internal static class Shaders
     // scale, for the queries). Eight rows of one head per group, which also writes the square of the longest one's length. Dispatch (ceil(rows / 8), heads).
     internal const string PackHeads128 = "#version 450\n#define DIM 128u\n" + PackHeads;
 
+    // The same for heads of 64 values, sixteen rows per group.
+    internal const string PackHeads64 = "#version 450\n#define DIM 64u\n" + PackHeads;
+
     // The same for heads of 256 values, four rows per group.
     internal const string PackHeads256 = "#version 450\n#define DIM 256u\n" + PackHeads;
 
@@ -11156,6 +11162,14 @@ internal static class Shaders
     /// </summary>
     internal const string AttentionAhead256 = "#version 450\n#define DIM 256u\n" + AttentionAhead;
 
+    /// <summary>
+    /// <see cref="AttentionAhead128"/> for heads of 64 values (SDXL, Stable Diffusion 3.5 Medium), over the output of <see cref="PackHeads64"/>: a tile has 64 queries, all
+    /// values of 64 keys fill the shared memory at once, and a thread owns four outputs of each of its queries. Sums and softmax are fp32 (WIDE_SUMS): as exact as the kernel it
+    /// replaces (relative error 3.8e-4 both; with the short half-precision sums of the wider heads 7.6e-4). Radeon 5700G, against MultiHeadAttentionTiled64_FP16, with the packing
+    /// (2026-12-31): 4096 rows of 10 heads 149 -> 57 ms, 1024 rows of 20 heads 19.6 -> 8.1. Dispatch (ceil(qRows / 64), heads).
+    /// </summary>
+    internal const string AttentionAhead64 = "#version 450\n#define DIM 64u\n#define WIDE_SUMS\n" + AttentionAhead;
+
     private const string AttentionAhead = """
         #extension GL_EXT_control_flow_attributes : enable
         #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -11174,9 +11188,17 @@ internal static class Shaders
         layout(binding = 7) readonly  buffer VLengthBuf { float vLongest[]; };
         // A row has VECS vec4. A tile has QUERIES queries and 64 keys, which come into stage in PHASES parts: SPAN values of every key for each half of a head,
         // or all values of KEYS keys.
-        const uint VECS = DIM / 4u, HALVES = DIM / 128u, QUERIES = 64u / HALVES, SPAN = 64u / HALVES, KEYS = 1024u / VECS, PHASES = 2u * HALVES;
+        const uint VECS = DIM / 4u, HALVES = max(DIM / 128u, 1u), QUERIES = 64u / HALVES, SPAN = 64u / HALVES, KEYS = 1024u / VECS, PHASES = 64u / KEYS;
+        const uint OUTS = min(VECS / 16u, 2u);   // vec4 of an output that a thread owns
+        #ifdef WIDE_SUMS
+        #define SUM4 vec4
+        #define SUM4_OF(a, b, c, d) vec4(a, b, c, d)
+        #else
+        #define SUM4 f16vec4
+        #define SUM4_OF(a, b, c, d) f16vec4(float16_t(a), float16_t(b), float16_t(c), float16_t(d))
+        #endif
         shared f16vec4 qTile[DIM][QUERIES / 4u];   // [value][group of 4 queries]
-        shared f16vec4 pTile[64][QUERIES / 4u];    // softmax: [key][group of 4 queries]
+        shared SUM4 pTile[64][QUERIES / 4u];       // softmax: [key][group of 4 queries]
         shared f16vec4 stage[1024];                // keys as [value (64)][group of 4 keys], or values as [key (KEYS)][VECS]
         const float NONE = -3.402823466e+38;
         const float VALUES = 16.0;       // the values come divided by this
@@ -11219,14 +11241,14 @@ internal static class Shaders
             part = tid & 3u;
             uint tx = tid & 15u;                  // group of 4 keys, for the scores
             uint side = (tid >> 4) % HALVES;      // half of the head, for the scores
-            uint out_ = tid % (16u * HALVES);     // group of 8 values, for the outputs
+            uint out_ = tid % (16u * HALVES);     // group of 4 OUTS values, for the outputs
             uint ty = tid / (16u * HALVES);       // group of 4 queries
             uint head = gl_WorkGroupID.y, qBase = gl_WorkGroupID.x * QUERIES, last = (pc.kRows - 1u) >> 6;
 
             // Too large for half precision? The longest of all threads go through shared memory, which has no room left but in stage.
             const uint EACH = 256u / VECS;   // rows of which PackHeads gives the longest
             uint qGroups = (pc.qRows + EACH - 1u) / EACH, kGroups = (pc.kRows + EACH - 1u) / EACH;
-            float qMost = qLongest[head * qGroups + min(gl_WorkGroupID.x * 8u + (tid & 7u), qGroups - 1u)], kMost = 0.0, vMost = 0.0;
+            float qMost = qLongest[head * qGroups + min(gl_WorkGroupID.x * (QUERIES / EACH) + tid % (QUERIES / EACH), qGroups - 1u)], kMost = 0.0, vMost = 0.0;
             for (uint i = tid; i < kGroups; i += 256u) { kMost = max(kMost, kLongest[head * kGroups + i]); vMost = max(vMost, vLongest[head * kGroups + i]); }
             vec4 lengths = min(sqrt(maxOf(vec4(qMost, kMost, vMost, 0.0))), 65504.0);
             if (tx == 0u) stage[tid >> 4] = f16vec4(lengths);
@@ -11242,14 +11264,14 @@ internal static class Shaders
             uint qRow = tid / (4u * HALVES), qPart = tid % (4u * HALVES);
             bool isRow = qBase + qRow < pc.qRows;
             uint qAt = (head * pc.qRows + min(qBase + qRow, pc.qRows - 1u)) * VECS;
-            [[unroll]] for (uint s = 0u; s < 4u; s++) [[unroll]] for (uint e = 0u; e < 2u; e++) {
+            [[unroll]] for (uint s = 0u; s < VECS / (8u * HALVES); s++) [[unroll]] for (uint e = 0u; e < 2u; e++) {
                 uint d = s * 8u * HALVES + qPart * 2u + e;
                 f16vec4 v = isRow ? q_data[qAt + d] : f16vec4(0.0);
                 [[unroll]] for (uint c = 0u; c < 4u; c++) qTile[d * 4u + c][qRow >> 2][qRow & 3u] = v[c];
             }
 
-            vec4 acc[4][2], top = vec4(NONE), total = vec4(0.0);   // outputs so far; largest score and sum of exp(score - top) of each query
-            [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] = vec4(0.0); acc[i][1] = vec4(0.0); }
+            vec4 acc[4][OUTS], top = vec4(NONE), total = vec4(0.0);   // outputs so far; largest score and sum of exp(score - top) of each query
+            [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint o = 0u; o < OUTS; o++) acc[i][o] = vec4(0.0);
             fetchKeys(head, 0u);
             barrier();
             for (uint t = 0u; t <= last; t++) {
@@ -11264,11 +11286,11 @@ internal static class Shaders
                     barrier();
                     if (hf == PHASES - 1u) fetchValues(head, t);
                     [[unroll]] for (uint run = 0u; run < SPAN; run += 8u) {
-                        f16vec4 h[4];
-                        [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = f16vec4(0.0);
+                        SUM4 h[4];
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = SUM4(0.0);
                         [[unroll]] for (uint d = run; d < run + 8u; d++) {
-                            f16vec4 q = qTile[side * 128u + hf * SPAN + d][ty], k = stage[(side * 32u + d) * 16u + tx];
-                            [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = fma(f16vec4(q[i]), k, h[i]);
+                            SUM4 q = SUM4(qTile[side * 128u + hf * SPAN + d][ty]), k = SUM4(stage[(side * 32u + d) * 16u + tx]);
+                            [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = fma(SUM4(q[i]), k, h[i]);
                         }
                         [[unroll]] for (uint i = 0u; i < 4u; i++) score[i] += vec4(h[i]);
                     }
@@ -11288,13 +11310,12 @@ internal static class Shaders
                 [[unroll]] for (uint i = 0u; i < 4u; i++) {
                     score[i] = mix(vec4(0.0), exp(score[i] - newTop[i]), isKey);
                     sums[i] = score[i].x + score[i].y + score[i].z + score[i].w;
-                    acc[i][0] *= older[i];
-                    acc[i][1] *= older[i];
+                    [[unroll]] for (uint o = 0u; o < OUTS; o++) acc[i][o] *= older[i];
                 }
                 total = total * older + sumOf(sums);
                 top = newTop;
                 [[unroll]] for (uint j = 0u; j < 4u; j++) if (HALVES == 1u || (j >> 1) == side)
-                    pTile[tx * 4u + j][ty] = f16vec4(float16_t(score[0][j]), float16_t(score[1][j]), float16_t(score[2][j]), float16_t(score[3][j]));
+                    pTile[tx * 4u + j][ty] = SUM4_OF(score[0][j], score[1][j], score[2][j], score[3][j]);
 
                 // Outputs, KEYS of the 64 keys at a time.
                 [[unroll]] for (uint hf = 0u; hf < PHASES; hf++) {
@@ -11306,23 +11327,23 @@ internal static class Shaders
                     barrier();
                     if (hf == PHASES - 1u) fetchKeys(head, min(t + 1u, last));
                     [[unroll]] for (uint run = 0u; run < KEYS; run += 2u) {
-                        f16vec4 h[4][2];
-                        [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = f16vec4(0.0); h[i][1] = f16vec4(0.0); }
+                        SUM4 h[4][OUTS];
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint o = 0u; o < OUTS; o++) h[i][o] = SUM4(0.0);
                         [[unroll]] for (uint k = run; k < run + 2u; k++) {
-                            f16vec4 p = pTile[hf * KEYS + k][ty], v0 = stage[k * VECS + out_ * 2u], v1 = stage[k * VECS + out_ * 2u + 1u];
-                            [[unroll]] for (uint i = 0u; i < 4u; i++) { h[i][0] = fma(f16vec4(p[i]), v0, h[i][0]); h[i][1] = fma(f16vec4(p[i]), v1, h[i][1]); }
+                            SUM4 p = pTile[hf * KEYS + k][ty], v[OUTS];
+                            [[unroll]] for (uint o = 0u; o < OUTS; o++) v[o] = SUM4(stage[k * VECS + out_ * OUTS + o]);
+                            [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint o = 0u; o < OUTS; o++) h[i][o] = fma(SUM4(p[i]), v[o], h[i][o]);
                         }
-                        [[unroll]] for (uint i = 0u; i < 4u; i++) { acc[i][0] += vec4(h[i][0]); acc[i][1] += vec4(h[i][1]); }
+                        [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint o = 0u; o < OUTS; o++) acc[i][o] += vec4(h[i][o]);
                     }
                     barrier();
                 }
             }
 
             [[unroll]] for (uint i = 0u; i < 4u; i++) {
-                uint row = qBase + ty * 4u + i, o = (row * pc.heads + head) * VECS + out_ * 2u;
+                uint row = qBase + ty * 4u + i, at = (row * pc.heads + head) * VECS + out_ * OUTS;
                 if (row >= pc.qRows) continue;
-                o_data[o] = acc[i][0] * (VALUES / total[i]);
-                o_data[o + 1u] = acc[i][1] * (VALUES / total[i]);
+                [[unroll]] for (uint o = 0u; o < OUTS; o++) o_data[at + o] = acc[i][o] * (VALUES / total[i]);
             }
         }
         """;

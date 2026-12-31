@@ -38,6 +38,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_ACT_SOA_CPA",
         "STINGRAY_ASR_PROFILE",
         "STINGRAY_ATTN128_LEGACY",
+        "STINGRAY_ATTN64_LEGACY",
         "STINGRAY_ATTN_WAVE_BUDGET_MB",
         "STINGRAY_AUDIOGEN_DIR",
         "STINGRAY_MUSICGEN_DIR",

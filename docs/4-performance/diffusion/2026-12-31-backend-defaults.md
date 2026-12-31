@@ -58,6 +58,8 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 
 ## SDXL, where the time goes (2026-12-31, provisional, busy PC)
 
+> **Later the same day:** the attention was a gap of its own, and is closed: SDXL is about a fifth faster ([heads of 64 values](2026-12-31-attention-64-wide-heads.md)). The conclusion below that only kernel work with a small gain was left is out of date.
+
 One run, NoobAI-XL 1.1, 768 x 768, eight steps, one pass, Vulkan, with `STINGRAY_PROFILE_GPU_SPLIT=1` and `STINGRAY_PROFILE_VAE=1`: total 79.8 s.
 - Submit and wait for the GPU: 63.8 s over 138 submits (the GPU is the cost, not the processor).
 - Buffers created: 2,014 (10.6 GB), creating and freeing them 7.5 s over all threads. Most of these are the model's weights, uploaded once per process (live memory at the end is 5.0 GB, with 1,815 live tensors). Intermediates are few, so this is a fixed cost for a fresh process.

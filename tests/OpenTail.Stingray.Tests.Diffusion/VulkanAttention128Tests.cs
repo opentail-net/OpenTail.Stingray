@@ -5,7 +5,7 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Tests.Diffusion;
 
 /// <summary>
-/// Attention for heads of 128 and 256 values on the graphics device, as every transformer of the picture models uses it, against the same formula on the processor.
+/// Attention for heads of 64 (SDXL, SD 3.5 Medium), 128 and 256 values on the graphics device, as the picture models use it, against the same formula on the processor.
 /// Tiles are 64 queries by 64 keys, or 32 by 64 for the wide heads: whole ones, partial ones, one row, and more keys than queries. "Peak" is roughly the largest score: with 60 nearly all
 /// the weight goes to a few keys, which is where half precision would show first. "Huge": the first head's scores are about 3,400 and only a little apart for the
 /// first 64 queries, as in Krea-2's first layer; half precision cannot tell those apart, so such tiles must take the fp32 kernel and the others must not suffer.
@@ -27,6 +27,14 @@ public sealed class VulkanAttention128Tests
     [InlineData(200, 449, 5, 60f, false, 256)]
     [InlineData(200, 449, 5, 2f, true, 256)]
     [InlineData(271, 271, 18, 2f, true, 256)]
+    [InlineData(128, 128, 3, 2f, false, 64)]
+    [InlineData(130, 67, 2, 2f, false, 64)]
+    [InlineData(1, 300, 2, 2f, false, 64)]
+    [InlineData(65, 1, 2, 2f, false, 64)]
+    [InlineData(1024, 77, 20, 2f, false, 64)]
+    [InlineData(200, 449, 5, 60f, false, 64)]
+    [InlineData(200, 449, 5, 2f, true, 64)]
+    [InlineData(64, 70, 1, 2f, true, 64)]
     public void Attention_MatchesTheProcessor(int queries, int keys, int heads, float peak, bool huge = false, int headDim = 128)
     {
         VulkanBackend vk;

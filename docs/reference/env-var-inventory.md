@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **443** names** (added `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; `STINGRAY_Q4E_VULKAN_CPU_PREFILL` and `STINGRAY_Q4E_VULKAN_HC_ROUND` (experimental) were read in code but unregistered; the rows for `STINGRAY_KREA2_BATCH`, `STINGRAY_PROFILE_KREA2` and `STINGRAY_VULKAN_JOINT_GQA` were missing).
+**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **444** names** (added `STINGRAY_ATTN64_LEGACY` (expert): the older attention kernel for heads of 64 values; `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; `STINGRAY_Q4E_VULKAN_CPU_PREFILL` and `STINGRAY_Q4E_VULKAN_HC_ROUND` (experimental) were read in code but unregistered; the rows for `STINGRAY_KREA2_BATCH`, `STINGRAY_PROFILE_KREA2` and `STINGRAY_VULKAN_JOINT_GQA` were missing).
 
 **Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **437** names** (Qwen4 controls, media tools and ffprobe).
 
@@ -686,6 +686,7 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_ATTN128_LEGACY` | expert | `=1` routes head dimension 128 back to the older `MultiHeadAttentionTiled128` kernel instead of the newer one (A/B comparison and fallback). |
+| `STINGRAY_ATTN64_LEGACY` | expert | `=1` routes head dimension 64 (SDXL, SD 3.5 Medium) back to the older `MultiHeadAttentionTiled64_FP16` kernel instead of `AttentionAhead64` (A/B comparison). |
 | `STINGRAY_FORCE_MHA64_F32` | expert | `=1` forces the head-dimension-64 attention kernel to the FP32 variant even when the device has shader float16/int8 and 16-bit storage (A/B comparison and fallback). |
 | `STINGRAY_VK_MATVEC_V2` | expert | `=0` restores the original one-byte-per-lane Q8_0 and Q4_0 mat-vec kernels instead of the default newer ones (rollback switch). |
 | `STINGRAY_VK_MXFP4_V2` | expert | `=0` selects the original MXFP4 mat-vec shader instead of the default V2 shader (rollback switch). |

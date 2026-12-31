@@ -2,6 +2,9 @@
 
 Measured on this machine (AMD integrated GPU shared with other work, so the timings are directional; each product timing is the best of three runs). The owner approved speed work on Krea-2 Turbo and Klein; this file records the Qwen-Image 2.1 Turbo measurements that came out of the diffusion survey.
 
+> **Corrected later on 2026-12-31.** Two things below are wrong. (1) The denoising time of 92.4 s also holds reading the prompt through all blocks on the processor and loading the weights, so "11.5 s a step" is not the time of a step.
+> (2) The MLP up product is twice as wide as assumed (2 x 12288, the gate and the values), so a block has about 447 GFLOP of products, not 344, and the check "9.2 s a step" is too low. The table of single products stands.
+
 ## One render, stage by stage
 
 `stingray image`, `qwen-image-2.1-turbo-Q5_K_M.gguf`, 512 x 512, 8 steps, guidance off, seed 43, `--backend vulkan`. Stage times from a temporary timer added to the pipeline (removed again; the committed code is unchanged):
