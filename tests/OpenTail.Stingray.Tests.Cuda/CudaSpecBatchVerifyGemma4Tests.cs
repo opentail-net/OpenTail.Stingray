@@ -211,7 +211,7 @@ public sealed class CudaSpecBatchVerifyGemma4Tests
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
         using var fwd = NewFwd(model, gpu, hp, ctx: 512, kvDtype: "q8_0");
-        if (!fwd.SupportsBatchVerify) return;   // q8 KV geometry unsupported on this build → skip
+        Assert.SkipUnless(fwd.SupportsBatchVerify, "q8 KV geometry is unsupported on this build");
 
         // q8 KV is lossy → a slightly looser maxAbs than the fp32-KV path; argmax stays stable.
         AssertParity(fwd, GemmaPrompt, k: 4, "Gemma4 q8-KV verify", maxAbsTol: 2.0f);
@@ -234,7 +234,7 @@ public sealed class CudaSpecBatchVerifyGemma4Tests
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-        if (hp.SlidingWindowSize <= 0) return;   // no SWA layers → nothing to wrap
+        Assert.SkipUnless(hp.SlidingWindowSize > 0, "no sliding-window layers, so there is nothing to wrap");
 
         // SwaRingSize = min(ctx, window + SwaRingHeadroom>=4096). Pick a ctx comfortably above
         // window+4096 and a prefill length past the ring so the SWA cache has wrapped.
@@ -243,8 +243,8 @@ public sealed class CudaSpecBatchVerifyGemma4Tests
         int prefillLen = ring + 512;
 
         using var fwd = NewFwd(model, gpu, hp, ctx: ctx);
-        if (!fwd.SupportsBatchVerify) return;
-        if (prefillLen + 8 >= fwd.MaxSeqLen) return;   // model can't seat the wrap → skip
+        Assert.SkipUnless(fwd.SupportsBatchVerify, "batched verify is not supported on this build for this model");
+        Assert.SkipUnless(prefillLen + 8 < fwd.MaxSeqLen, "the model context cannot seat the wrap");
 
         // Long synthetic context → looser maxAbs (deeper fp16 accumulation over thousands of
         // positions); the point is argmax-stable correctness on the WRAPPED ring.
@@ -320,7 +320,7 @@ public sealed class CudaSpecBatchVerifyGemma4Tests
 
         using var draftModel = GgufModel.Open(draftPath);
         var draftHp = ArchitectureModelResolver.ResolveHyperparams(draftModel);
-        if (targetHp.VocabSize != draftHp.VocabSize) return;   // different tokenizer → not a draft
+        Assert.SkipUnless(targetHp.VocabSize == draftHp.VocabSize, "target and draft use different tokenizers, so this is not a draft pair");
 
         var prompt = GemmaPrompt;
 

@@ -95,7 +95,7 @@ public sealed class Gemma4CudaBatchedDecodeBench
     [Fact]
     public void Gemma4_E4B_Decode_Throughput_Batched()
     {
-        if (!BenchEnabled) return;
+        Assert.SkipUnless(BenchEnabled, "set STINGRAY_BENCH_BATCH=1 to run");
         using var gpu = TryCreate();
         Assert.SkipUnless(gpu is not null, "no CUDA device in this environment");
         var path = FindModelPath();

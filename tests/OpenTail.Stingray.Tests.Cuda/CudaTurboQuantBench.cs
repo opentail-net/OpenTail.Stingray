@@ -66,9 +66,9 @@ public sealed class CudaTurboQuantBench
     [Fact]
     public void Estimate_Context()
     {
-        if (!BenchEnabled) { _out.WriteLine("Set STINGRAY_BENCH_CUDA_TQ=1 to run; skipping."); return; }
+        Assert.SkipUnless(BenchEnabled, "set STINGRAY_BENCH_CUDA_TQ=1 to run");
         var path = FindModelPath();
-        if (path is null) { _out.WriteLine($"{ModelFile} not found; skipping."); return; }
+        Assert.SkipUnless(path is not null, $"{ModelFile} not found");
 
         using var model = GgufModel.Open(path);
         var hp = OpenTail.Stingray.Engine.ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
@@ -104,9 +104,9 @@ public sealed class CudaTurboQuantBench
 
     private void MeasureVulkan(int prefillTokens, int decodeTokens, bool enableTq)
     {
-        if (!BenchEnabled) { _out.WriteLine("Set STINGRAY_BENCH_CUDA_TQ=1 to run; skipping."); return; }
+        Assert.SkipUnless(BenchEnabled, "set STINGRAY_BENCH_CUDA_TQ=1 to run");
         var path = FindModelPath();
-        if (path is null) { _out.WriteLine($"{ModelFile} not found; skipping."); return; }
+        Assert.SkipUnless(path is not null, $"{ModelFile} not found");
 
         using var model = GgufModel.Open(path);
         var hp = OpenTail.Stingray.Engine.ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
@@ -157,10 +157,10 @@ public sealed class CudaTurboQuantBench
 
     private void Measure(bool enableTq, int prefillTokens, int decodeTokens)
     {
-        if (!BenchEnabled) { _out.WriteLine("Set STINGRAY_BENCH_CUDA_TQ=1 to run; skipping."); return; }
-        if (!CudaTestGpu.IsAvailable) { _out.WriteLine("CUDA unavailable; skipping."); return; }
+        Assert.SkipUnless(BenchEnabled, "set STINGRAY_BENCH_CUDA_TQ=1 to run");
+        Assert.SkipUnless(CudaTestGpu.IsAvailable, "no CUDA device in this environment");
         var path = FindModelPath();
-        if (path is null) { _out.WriteLine($"{ModelFile} not found; skipping."); return; }
+        Assert.SkipUnless(path is not null, $"{ModelFile} not found");
 
         using var model = GgufModel.Open(path);
         var hp = OpenTail.Stingray.Engine.ArchitectureModelResolver.ResolveHyperparams(model.Metadata);

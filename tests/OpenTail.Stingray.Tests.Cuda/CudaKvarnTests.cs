@@ -462,13 +462,11 @@ public sealed unsafe class CudaKvarnTests(ITestOutputHelper output)
             // A capture-time regression that only breaks the KVarN graphs (e.g. a new
             // untrackable kernel arg) silently drops the whole 5b perf win — that must
             // fail here, not soft-skip. Only a driver that refused capture outright
-            // (GraphCaptureSupported latched false during the run) downgrades this to
-            // a direct-vs-direct comparison.
+            // (GraphCaptureSupported latched false during the run) makes this a skip.
             Assert.False(captureSupported,
                 "KVarN graphs did not engage although the device supports graph capture — capture regression.");
-            output.WriteLine("CUDA graph capture unavailable on this device — parity trivially direct-vs-direct.");
-            return;
         }
+        Assert.SkipUnless(graphsEngaged, "CUDA graph capture is unavailable on this device, so the graph-versus-direct comparison did not run");
 
         int argmaxMismatches = 0;
         for (int pos = 0; pos < Steps; pos++)

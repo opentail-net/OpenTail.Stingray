@@ -96,7 +96,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return; // batched path only applies to CPU MoE
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture"); // batched path only applies to CPU MoE
             var tokenizer = GgufTokenizer.FromGgufModel(model);
 
             var placement = new LayerPlacement(
@@ -197,7 +197,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return; // grouped routed-expert path is CPU-MoE only
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture"); // grouped routed-expert path is CPU-MoE only
             var tokenizer = GgufTokenizer.FromGgufModel(model);
 
             var placement = new LayerPlacement(
@@ -236,7 +236,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
 
             var perTok = RunVerify(false);
             var batched = RunVerify(true);
-            if (perTok.Length == 0 || batched.Length == 0) return; // verify unsupported here
+            Assert.SkipUnless(perTok.Length > 0 && batched.Length > 0, "this path could not run on this machine"); // verify unsupported here
 
             Assert.Equal(perTok.Length, batched.Length);
             for (int t = 0; t < perTok.Length; t++)
@@ -320,8 +320,8 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return;
-            if (hp.ContextLength < 4400) return; // need room past the 4096 window
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
+            Assert.SkipUnless(hp.ContextLength >= 4400, "needs a context of at least 4400 tokens"); // need room past the 4096 window
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var tokens = LongPrompt(tokenizer, 4200);
             Assert.True(tokens.Count > 4096, $"Prompt only {tokens.Count} tokens; need >4096.");
@@ -389,7 +389,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return;
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -460,7 +460,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return;
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -531,7 +531,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (hp.IsMoE) return; // dense-only path
+            Assert.SkipUnless(!hp.IsMoE, "dense-only path; this fixture is mixture-of-experts"); // dense-only path
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -602,7 +602,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (hp.IsMoE) return; // dense-only path
+            Assert.SkipUnless(!hp.IsMoE, "dense-only path; this fixture is mixture-of-experts"); // dense-only path
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -674,7 +674,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (hp.IsMoE) return; // dense-only path
+            Assert.SkipUnless(!hp.IsMoE, "dense-only path; this fixture is mixture-of-experts"); // dense-only path
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -759,7 +759,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (hp.IsMoE) return;
+            Assert.SkipUnless(!hp.IsMoE, "dense-only path; this fixture is mixture-of-experts");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -829,7 +829,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (hp.IsMoE) return;
+            Assert.SkipUnless(!hp.IsMoE, "dense-only path; this fixture is mixture-of-experts");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -918,8 +918,8 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return;
-            if (hp.ContextLength < 4400) return; // need room past the 4096 window
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
+            Assert.SkipUnless(hp.ContextLength >= 4400, "needs a context of at least 4400 tokens"); // need room past the 4096 window
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var tokens = LongPrompt(tokenizer, 4200);
             Assert.True(tokens.Count > 4096, $"Prompt only {tokens.Count} tokens; need >4096.");
@@ -1001,7 +1001,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return;
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var placement = new LayerPlacement(
                 GpuLayers: hp.NumLayers, CpuLayers: 0, GpuWeightBytes: 0, GpuKvBytes: 0,
@@ -1034,7 +1034,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
 
             float[] seq = RunOrNull(false);
             float[] bat = RunOrNull(true);
-            if (seq.Length == 0 || bat.Length == 0) return; // couldn't exercise SLRU here
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "this path could not run on this machine"); // couldn't exercise SLRU here
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = -1;
@@ -1079,7 +1079,7 @@ public sealed class CudaHybridGdnBatchedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return;
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
 
             var placement = new LayerPlacement(

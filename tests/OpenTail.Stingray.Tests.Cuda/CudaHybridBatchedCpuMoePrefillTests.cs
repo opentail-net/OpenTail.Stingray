@@ -147,11 +147,7 @@ public sealed class CudaHybridBatchedCpuMoePrefillTests : IDisposable
 
             float[] seq = Run(false);
             float[] bat = Run(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);
@@ -222,11 +218,7 @@ public sealed class CudaHybridBatchedCpuMoePrefillTests : IDisposable
 
             float[] seq = Run(false);
             float[] bat = Run(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             int firstDiff = FirstBitDiff(seq, bat);
             Assert.True(firstDiff < 0,
@@ -295,11 +287,7 @@ public sealed class CudaHybridBatchedCpuMoePrefillTests : IDisposable
 
             float[] f32 = Run("0");
             float[] q8k = Run("1");
-            if (f32.Length == 0 || q8k.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(f32.Length > 0 && q8k.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(f32.Length, q8k.Length);
             float maxAbs = 0f;

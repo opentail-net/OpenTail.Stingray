@@ -109,7 +109,7 @@ public sealed class CudaHybridGdnChunkedPrefillTests : IDisposable
         {
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (!hp.IsMoE) return; // exercise the CPU-MoE GDN-hybrid prefill trunk
+            Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture"); // exercise the CPU-MoE GDN-hybrid prefill trunk
             var tokenizer = GgufTokenizer.FromGgufModel(model);
 
             var placement = new LayerPlacement(

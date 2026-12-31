@@ -61,7 +61,7 @@ public sealed class CudaExpertSlotManagerTests
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-        if (!hp.IsMoE) return;
+        Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
 
         var dtypes = new Dictionary<nint, DType>();
         using var slots = new CudaExpertSlotManager(gpu, model, hp, slotCapacity: 4, dtypes);
@@ -126,7 +126,7 @@ public sealed class CudaExpertSlotManagerTests
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-        if (!hp.IsMoE) return;
+        Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
 
         const int cap = 4;
         var dtypes = new Dictionary<nint, DType>();
@@ -194,7 +194,7 @@ public sealed class CudaExpertSlotManagerTests
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-        if (!hp.IsMoE) return;
+        Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
 
         var dtypes = new Dictionary<nint, DType>();
         using var slots = new CudaExpertSlotManager(gpu, model, hp, slotCapacity: 1, dtypes);
@@ -232,7 +232,7 @@ public sealed class CudaExpertSlotManagerTests
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-        if (!hp.IsMoE) return;
+        Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
 
         var dtypes = new Dictionary<nint, DType>();
         using var slots = new CudaExpertSlotManager(gpu, model, hp, slotCapacity: 4, dtypes);

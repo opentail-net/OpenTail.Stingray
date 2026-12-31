@@ -252,7 +252,7 @@ public sealed class CudaAsyncUploadTests
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-        if (!hp.IsMoE) return;
+        Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture");
 
         // Two slot managers, same expert: one loaded sync via GetOrLoad, the
         // other preloaded async then accessed via GetOrLoad.

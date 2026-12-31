@@ -160,11 +160,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq = Run(false);
             float[] bat = Run(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);
@@ -232,11 +228,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] matvec  = Run(false);   // byte-exact GEMM-N matvec
             float[] compute = Run(true);    // default-on MMQ/GEMM compute routing
-            if (matvec.Length == 0 || compute.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(matvec.Length > 0 && compute.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(matvec.Length, compute.Length);
 
@@ -330,11 +322,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] matvec  = Run(false);   // byte-exact GEMM-N matvec, CPU embed
             float[] compute = Run(true);    // default-on MMQ/GEMM compute routing, CPU embed
-            if (matvec.Length == 0 || compute.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(matvec.Length > 0 && compute.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(matvec.Length, compute.Length);
 
@@ -419,11 +407,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq = RunTwoChunks(false);
             float[] bat = RunTwoChunks(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);
@@ -470,7 +454,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
             Environment.SetEnvironmentVariable("STINGRAY_SPLIT_DECODE", "0"); // read at pass construction; see doc comment
             using var model = GgufModel.Open(path);
             var hp = ArchitectureModelResolver.ResolveHyperparams(model);
-            if (hp.ContextLength < 4400) { _out.WriteLine("SKIP: ctx < 4400"); return; }
+            Assert.SkipUnless(hp.ContextLength >= 4400, "needs a context of at least 4400 tokens");
             var tokenizer = GgufTokenizer.FromGgufModel(model);
             var tokens = LongPrompt(tokenizer, 4200);
             Assert.True(tokens.Count > 4096, $"Prompt only {tokens.Count} tokens; need >4096.");
@@ -493,11 +477,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq  = Run(false, null);   // per-position SDPA (reference)
             float[] wave = Run(true, "8");      // batched wave SDPA, forced multi-wave
-            if (seq.Length == 0 || wave.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box (large ctx).");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && wave.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, wave.Length);
             int firstDiff = FirstBitDiff(seq, wave);
@@ -572,11 +552,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq = Run(false);
             float[] bat = Run(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);
@@ -646,11 +622,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq = RunTwoChunks(false);
             float[] bat = RunTwoChunks(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);
@@ -722,11 +694,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq = Run(false);
             float[] bat = Run(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);
@@ -797,11 +765,7 @@ public sealed class CudaHybridBatchedPrefillTests : IDisposable
 
             float[] seq = Run(false);
             float[] bat = Run(true);
-            if (seq.Length == 0 || bat.Length == 0)
-            {
-                _out.WriteLine("SKIP: construction OOM'd on this box.");
-                return;
-            }
+            Assert.SkipUnless(seq.Length > 0 && bat.Length > 0, "construction ran out of memory on this box");
 
             Assert.Equal(seq.Length, bat.Length);
             int firstDiff = FirstBitDiff(seq, bat);

@@ -127,7 +127,7 @@ public sealed class CudaHybridKvDtypeTests : IDisposable
             (single, singleArgmax) = RunPrefillDecode(gpu, path, kvDtype, prompt, steps, ctx, forced: null, splitDecode: "0");
             (split, _) = RunPrefillDecode(gpu, path, kvDtype, prompt, steps, ctx, forced: singleArgmax, splitDecode: "1");
         }
-        catch (InvalidOperationException) { _out.WriteLine("SKIP: construction OOM'd"); return; }
+        catch (InvalidOperationException) { throw GpuTestSkip.Because("construction ran out of memory on this box"); }
 
         for (int p = 0; p <= steps; p++)
         {
@@ -169,7 +169,7 @@ public sealed class CudaHybridKvDtypeTests : IDisposable
             (f32, f32Argmax) = RunPrefillDecode(gpu, path, "fp32", prompt, steps, ctx, forced: null);
             (kv, _) = RunPrefillDecode(gpu, path, kvDtype, prompt, steps, ctx, forced: f32Argmax);
         }
-        catch (InvalidOperationException) { _out.WriteLine("SKIP: construction OOM'd"); return; }
+        catch (InvalidOperationException) { throw GpuTestSkip.Because("construction ran out of memory on this box"); }
         // NOTE: q8_0 is supported for both test models (kvDim % 32 == 0: OLMoE 16×128, Coder 4×128),
         // so a NotSupportedException here is a real regression — let it FAIL, don't skip.
 
@@ -217,7 +217,7 @@ public sealed class CudaHybridKvDtypeTests : IDisposable
         const int steps = 6;
         int[] argmax; float[][] logits;
         try { (logits, argmax) = RunPrefillDecode(gpu, path, kvDtype, prompt, steps, ctx, forced: null); }
-        catch (InvalidOperationException) { _out.WriteLine("SKIP: construction OOM'd"); return; }
+        catch (InvalidOperationException) { throw GpuTestSkip.Because("construction ran out of memory on this box"); }
 
         for (int p = 0; p <= steps; p++)
             for (int i = 0; i < logits[p].Length; i++)

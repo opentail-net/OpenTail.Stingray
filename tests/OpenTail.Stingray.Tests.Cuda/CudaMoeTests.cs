@@ -66,7 +66,7 @@ public sealed class CudaMoeTests
 
         using var model = GgufModel.Open(path);
         var hp = OpenTail.Stingray.Engine.ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
-        if (!hp.IsMoE) return; // Defensive — finder should only return MoE models.
+        Assert.SkipUnless(hp.IsMoE, "needs a mixture-of-experts fixture"); // Defensive — finder should only return MoE models.
 
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         using var fwd = new CudaForwardPass(model, gpu, hp);

@@ -196,13 +196,13 @@ public sealed class CudaHybridGdnSnapKvTests
             {
                 fwd = new CudaHybridGdnForwardPass(model, gpu, hp, placement);
             }
-            catch (NotSupportedException) { return; }   // unsupported config — skip
-            catch (InvalidOperationException) { return; } // VRAM / construction — skip
+            catch (NotSupportedException) { throw GpuTestSkip.Because("this configuration is not supported on this build"); }
+            catch (InvalidOperationException) { throw GpuTestSkip.Because("device memory or construction failed on this box"); }
 
             using (fwd)
             {
                 // Model must ship an MTP head for this path to be exercised.
-                if (!fwd.HasMtpHead) return;
+                Assert.SkipUnless(fwd.HasMtpHead, "this model ships no MTP head, so the path is not exercised");
 
                 var tokens = LongPrompt(tokenizer, promptTargetLen);
                 Assert.True(tokens.Length >= budget + SnapKvSelector.DefaultWindow,

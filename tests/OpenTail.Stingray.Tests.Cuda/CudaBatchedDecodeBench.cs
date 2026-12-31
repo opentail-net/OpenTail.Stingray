@@ -73,7 +73,7 @@ public sealed class CudaBatchedDecodeBench
     [Fact]
     public void Decode_Throughput_SingleUser_vs_Batched()
     {
-        if (!BenchEnabled) return;
+        Assert.SkipUnless(BenchEnabled, "set STINGRAY_BENCH_BATCH=1 to run");
         using var gpu = TryCreate();
         Assert.SkipUnless(gpu is not null, "no CUDA device in this environment");
         var path = FindModelPath();
@@ -182,7 +182,7 @@ public sealed class CudaBatchedDecodeBench
     [Fact]
     public void Decode_Throughput_SnapKvEvicted_Ragged_vs_PerSeq()
     {
-        if (!BenchEnabled) return;
+        Assert.SkipUnless(BenchEnabled, "set STINGRAY_BENCH_BATCH=1 to run");
         using var gpu = TryCreate();
         Assert.SkipUnless(gpu is not null, "no CUDA device in this environment");
         var path = FindModelPath();

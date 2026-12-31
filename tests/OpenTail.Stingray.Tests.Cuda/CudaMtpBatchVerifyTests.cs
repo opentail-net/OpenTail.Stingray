@@ -157,7 +157,7 @@ public sealed class CudaMtpBatchVerifyTests
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         using var fwd = CreatePass(model, gpu, hp);
-        if (!fwd.SupportsBatchVerify || fwd.MaxBatchVerifyTokens < 4) return;
+        Assert.SkipUnless(fwd.SupportsBatchVerify && fwd.MaxBatchVerifyTokens >= 4, "batched verify is not supported on this build for this model");
 
         var prompt = tokenizer.Encode("Water boils at one hundred degrees and freezes at").ToArray();
         int P = prompt.Length;
@@ -209,7 +209,7 @@ public sealed class CudaMtpBatchVerifyTests
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         using var fwd = CreatePass(model, gpu, hp);
-        if (!fwd.SupportsBatchVerify || fwd.MaxBatchVerifyTokens < 4) return;
+        Assert.SkipUnless(fwd.SupportsBatchVerify && fwd.MaxBatchVerifyTokens >= 4, "batched verify is not supported on this build for this model");
 
         var prompt = tokenizer.Encode(
             "Write a Python function that sorts a list using the quicksort algorithm:").ToArray();

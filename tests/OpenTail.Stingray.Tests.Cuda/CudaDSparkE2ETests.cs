@@ -79,7 +79,9 @@ public sealed class CudaDSparkE2ETests
     [Fact]
     public void CudaTaps_MatchCpuTaps_OnPrefill()
     {
-        if (FindModels() is not var (ggufPath, headDir) || ggufPath is null) return;
+        var models = FindModels();
+        Assert.SkipUnless(models is not null, "Qwen3-4B or its DSpark head not found, or STINGRAY_SKIP_E2E=1");
+        var (ggufPath, headDir) = models!.Value;
         using var cuda = TryCreate();
         Assert.SkipUnless(cuda is not null, "no CUDA device in this environment");
 
@@ -123,7 +125,9 @@ public sealed class CudaDSparkE2ETests
     [Fact]
     public void DSpark_CudaTarget_CudaDraft_GreedyParity_E2E()
     {
-        if (FindModels() is not var (ggufPath, headDir) || ggufPath is null) return;
+        var models = FindModels();
+        Assert.SkipUnless(models is not null, "Qwen3-4B or its DSpark head not found, or STINGRAY_SKIP_E2E=1");
+        var (ggufPath, headDir) = models!.Value;
         using var cuda = TryCreate();
         Assert.SkipUnless(cuda is not null, "no CUDA device in this environment");
 
@@ -168,7 +172,9 @@ public sealed class CudaDSparkE2ETests
     [Fact]
     public void DSpark_CudaTarget_CpuDraft_GreedyParity_E2E()
     {
-        if (FindModels() is not var (ggufPath, headDir) || ggufPath is null) return;
+        var models = FindModels();
+        Assert.SkipUnless(models is not null, "Qwen3-4B or its DSpark head not found, or STINGRAY_SKIP_E2E=1");
+        var (ggufPath, headDir) = models!.Value;
         using var cuda = TryCreate();
         Assert.SkipUnless(cuda is not null, "no CUDA device in this environment");
 

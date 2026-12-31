@@ -103,7 +103,7 @@ public sealed class VulkanHybridGdnE2ETests
 
         // Probe Vulkan availability up front so we don't run the (expensive) CUDA oracle for nothing.
         using (var probe = TryCreateVulkan())
-            Assert.SkipUnless(probe is not null, "model fixture not present in this environment");
+            Assert.SkipUnless(probe is not null, "no Vulkan device in this environment");
 
         // fp32 KV on the CUDA oracle removes the KV-dtype confound (Vulkan pass is fp32-KV).
         string? prevKvDtype = Environment.GetEnvironmentVariable("STINGRAY_KV_DTYPE");
@@ -149,7 +149,7 @@ public sealed class VulkanHybridGdnE2ETests
             {
                 VulkanBackend gpu;
                 try { gpu = new VulkanBackend(); }
-                catch { return; }
+                catch (Exception ex) { throw GpuTestSkip.Because($"no Vulkan device: {ex.Message}"); }
                 using (gpu)
                 {
                     VulkanHybridGdnForwardPass vfwd;
@@ -159,7 +159,7 @@ public sealed class VulkanHybridGdnE2ETests
                     }
                     catch (VkException ex) when (ex.Result == VkResult.ErrorOutOfDeviceMemory)
                     {
-                        return; // device can't fit the dense GDN trunk — graceful skip
+                        throw GpuTestSkip.Because("device cannot fit the dense GDN trunk");
                     }
                     using (vfwd)
                     {
@@ -218,7 +218,7 @@ public sealed class VulkanHybridGdnE2ETests
         var path = FindDenseModelPath();
         Assert.SkipUnless(path is not null, "model fixture not present in this environment");
         using (var probe = TryCreateVulkan())
-            Assert.SkipUnless(probe is not null, "model fixture not present in this environment");
+            Assert.SkipUnless(probe is not null, "no Vulkan device in this environment");
 
         using var model = GgufModel.Open(path);
         var hp = ArchitectureModelResolver.ResolveHyperparams(model);
@@ -274,9 +274,9 @@ public sealed class VulkanHybridGdnE2ETests
         }
 
         int[] batched = RunWithGate("1");
-        if (batched.Length == 0) return;               // OOM / Vulkan-gone → skip
+        Assert.SkipUnless(batched.Length > 0, "out of memory, or the Vulkan device is gone");
         int[] sequential = RunWithGate("0");
-        if (sequential.Length == 0) return;            // OOM / Vulkan-gone → skip
+        Assert.SkipUnless(sequential.Length > 0, "out of memory, or the Vulkan device is gone");
 
         for (int i = 0; i < DecodeSteps; i++)
             Assert.True(batched[i] == sequential[i],
@@ -302,8 +302,8 @@ public sealed class VulkanHybridGdnE2ETests
         Assert.SkipUnless(path is not null, "model fixture not present in this environment");
         using (var probe = TryCreateVulkan())
         {
-            Assert.SkipUnless(probe is not null, "model fixture not present in this environment");
-            if (!probe.SupportsGdnChunkedPrefill) return;          // device shared-mem too small
+            Assert.SkipUnless(probe is not null, "no Vulkan device in this environment");
+            Assert.SkipUnless(probe.SupportsGdnChunkedPrefill, "device shared memory is too small for chunked GDN prefill");
         }
 
         using var model = GgufModel.Open(path);
@@ -356,9 +356,9 @@ public sealed class VulkanHybridGdnE2ETests
         }
 
         int[] chunked = RunWithChunked("1");
-        if (chunked.Length == 0) return;
+        Assert.SkipUnless(chunked.Length > 0, "the chunked run produced no output (out of memory, or Vulkan gone)");
         int[] fused = RunWithChunked("0");
-        if (fused.Length == 0) return;
+        Assert.SkipUnless(fused.Length > 0, "the fused run produced no output (out of memory, or Vulkan gone)");
 
         for (int i = 0; i < DecodeSteps; i++)
             Assert.True(chunked[i] == fused[i],
@@ -383,7 +383,7 @@ public sealed class VulkanHybridGdnE2ETests
         Assert.SkipUnless(path is not null, "model fixture not present in this environment");
 
         using (var probe = TryCreateVulkan())
-            Assert.SkipUnless(probe is not null, "model fixture not present in this environment");
+            Assert.SkipUnless(probe is not null, "no Vulkan device in this environment");
 
         // Remove confounds: fp32 KV on both backends + force CPU-MoE on both so the routed-
         // expert placement matches (the auto-heuristic would pick CPU-MoE on a 12 GB card
@@ -432,7 +432,7 @@ public sealed class VulkanHybridGdnE2ETests
             {
                 VulkanBackend gpu;
                 try { gpu = new VulkanBackend(); }
-                catch { return; }
+                catch (Exception ex) { throw GpuTestSkip.Because($"no Vulkan device: {ex.Message}"); }
                 using (gpu)
                 {
                     VulkanHybridGdnForwardPass vfwd;
@@ -442,7 +442,7 @@ public sealed class VulkanHybridGdnE2ETests
                     }
                     catch (VkException ex) when (ex.Result == VkResult.ErrorOutOfDeviceMemory)
                     {
-                        return; // device can't fit the GDN trunk + shared experts — graceful skip
+                        throw GpuTestSkip.Because("device cannot fit the GDN trunk with shared experts");
                     }
                     using (vfwd)
                     {
