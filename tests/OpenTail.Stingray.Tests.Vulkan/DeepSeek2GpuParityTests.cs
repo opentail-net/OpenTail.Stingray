@@ -29,17 +29,30 @@ public sealed class DeepSeek2GpuParityTests : HeavyTestBase
 
         var cpu = new List<float[]>();
         var forced = new int[steps];
-        using (var backend = new CpuBackend())
-        using (var fwd = new Engine.ForwardPass(model, backend, hp, maxContextLength: 512))
+        // The reference prefills one token at a time, as the GPU does (DeepSeek2GpuForwardPass.Prefill is a per-token loop). The CPU's
+        // batched int8 prefill, on by default (ADR-0003), groups activations differently: with it, the prefill cosine was 0.979140 and two
+        // decode argmaxes flipped; one token at a time it is 0.998673 and no argmax flips (2026-12-31). The flag is restored afterwards,
+        // as in ContinuousBatchingTests.
+        bool batchedPrefill = SimdKernels.Q8PrefillEnabled;
+        SimdKernels.Q8PrefillEnabled = false;
+        try
         {
-            var l = fwd.Prefill(prompt).ToArray();
-            cpu.Add(l);
-            for (int s = 0; s < steps; s++)
+            using (var backend = new CpuBackend())
+            using (var fwd = new Engine.ForwardPass(model, backend, hp, maxContextLength: 512))
             {
-                forced[s] = Argmax(l);
-                l = fwd.Forward(forced[s], prompt.Length + s).ToArray();
+                var l = fwd.Prefill(prompt).ToArray();
                 cpu.Add(l);
+                for (int s = 0; s < steps; s++)
+                {
+                    forced[s] = Argmax(l);
+                    l = fwd.Forward(forced[s], prompt.Length + s).ToArray();
+                    cpu.Add(l);
+                }
             }
+        }
+        finally
+        {
+            SimdKernels.Q8PrefillEnabled = batchedPrefill;
         }
 
         var gpuLogits = new List<float[]>();
