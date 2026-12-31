@@ -120,6 +120,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     public ReadOnlySpan<float> HiddenTapsAt(int position) => _taps is { } taps ? taps.At(position) : default;
 
+    public void CopyHiddenTapsTo(int startPos, int count, Span<float> destination)
+    {
+        if (_taps is not { } taps) throw new InvalidOperationException("Hidden taps are not enabled.");
+        taps.CopyRangeTo(startPos, count, destination);
+    }
+
     private void CaptureLayerTap(int layer, int position, ReadOnlySpan<float> residual)
     {
         if (_taps is { } taps && ReferenceEquals(_seq, _tapSequence) && taps.SlotOf(layer) is int slot && slot >= 0)

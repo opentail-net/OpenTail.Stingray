@@ -100,6 +100,10 @@ public sealed class Qwen4DSparkTapTests
                     taps.RowSlot(pos, slot)[lane] = pos * 100 + slot * 10 + lane;
         float[] saved = new float[positions * taps.TapDim];
         taps.CopyPrefixTo(saved, positions);
+        float[] range = new float[7 * taps.TapDim];
+        taps.CopyRangeTo(253, 7, range);
+        Assert.True(range.AsSpan().SequenceEqual(saved.AsSpan(253 * taps.TapDim, range.Length)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => taps.CopyRangeTo(positions - 2, 7, range));
         using var restored = new HiddenTapBuffer([0, 2], 3, 4, 1024);
         restored.RestorePrefix(saved, positions);
         for (int pos = 0; pos < positions; pos++)

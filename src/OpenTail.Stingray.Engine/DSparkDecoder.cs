@@ -288,15 +288,7 @@ public sealed class DSparkDecoder
         while (done < count)
         {
             int rows = Math.Min(ChunkRows, count - done);
-            for (int r = 0; r < rows; r++)
-            {
-                var tap = _target.HiddenTapsAt(startPos + done + r);
-                if (tap.Length != tapDim)
-                    throw new InvalidOperationException(
-                        $"Missing hidden tap for position {startPos + done + r} " +
-                        $"(got {tap.Length} floats, expected {tapDim}).");
-                tap.CopyTo(_tapScratch.AsSpan(r * tapDim, tapDim));
-            }
+            _target.CopyHiddenTapsTo(startPos + done, rows, _tapScratch.AsSpan(0, rows * tapDim));
             _draft.AppendContext(_tapScratch.AsSpan(0, rows * tapDim), startPos + done, rows);
             done += rows;
         }

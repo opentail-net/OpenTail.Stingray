@@ -73,12 +73,20 @@ internal sealed unsafe class HiddenTapBuffer : IDisposable
         return new Span<float>(_buf + ((long)position * TapCount + slot) * _embDim, _embDim);
     }
 
+    /// <summary>Copies captured rows from the contiguous position/slot layout.</summary>
+    public void CopyRangeTo(int startPos, int count, Span<float> destination)
+    {
+        if (startPos < 0 || count < 0 || (long)startPos + count > _highWater
+            || destination.Length != checked(count * TapDim))
+            throw new ArgumentOutOfRangeException(nameof(count));
+        if (count != 0)
+            new ReadOnlySpan<float>(_buf + (long)startPos * TapDim, destination.Length).CopyTo(destination);
+    }
+
     /// <summary>Copies a captured prefix in its contiguous position/slot layout.</summary>
     public void CopyPrefixTo(Span<float> destination, int positions)
     {
-        if (positions < 0 || positions > _highWater || destination.Length != checked(positions * TapDim))
-            throw new ArgumentOutOfRangeException(nameof(positions));
-        new ReadOnlySpan<float>(_buf, destination.Length).CopyTo(destination);
+        CopyRangeTo(0, positions, destination);
     }
 
     /// <summary>Restores a captured prefix, growing the buffer once if needed.</summary>

@@ -458,5 +458,19 @@ public interface IForwardPass : IDisposable, IThreadAffineBackend
     /// forward/prefill/verify call that reaches the same position.
     /// </summary>
     ReadOnlySpan<float> HiddenTapsAt(int position) => default;
+
+    /// <summary>Copies a contiguous range of captured tap rows into a caller-owned buffer.</summary>
+    void CopyHiddenTapsTo(int startPos, int count, Span<float> destination)
+    {
+        if (startPos < 0 || count < 0 || HiddenTapDim <= 0 || destination.Length != checked(count * HiddenTapDim))
+            throw new ArgumentOutOfRangeException(nameof(count));
+        for (int r = 0; r < count; r++)
+        {
+            var tap = HiddenTapsAt(checked(startPos + r));
+            if (tap.Length != HiddenTapDim)
+                throw new InvalidOperationException($"Missing hidden tap for position {startPos + r}.");
+            tap.CopyTo(destination.Slice(r * HiddenTapDim, HiddenTapDim));
+        }
+    }
 }
 
