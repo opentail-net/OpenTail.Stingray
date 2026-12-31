@@ -86,7 +86,9 @@ public sealed partial class ImageCommand
             start = Planar(Vision.EditPicture.Cover(rgb, w, h, width, height), width * height);
         }
 
-        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+        // Vulkan by default (2026-12-31): Wan 2.1 1.3B, one picture at 256 x 256, 20 steps, seed 42: Vulkan 1 min 10 s against CPU 1 min 41 s on a busy PC,
+        // the same picture (mean difference 0.28 of 255). Wan 5B and 14B are not measured here; the add-on (LoRA) route stays on the processor below.
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
         if (gpu is not null && (s.LowNoiseLoras is [_, ..] || s.HighNoiseLoras is [_, ..]))
         {
             gpu.Dispose();

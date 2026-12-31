@@ -10,7 +10,8 @@ public sealed partial class ImageCommand
         int steps = s.Steps > 0 ? s.Steps : 20;
         float guidance = s.CfgScale >= 0 ? s.CfgScale : 2.5f;
 
-        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+        // Vulkan by default (2026-12-31): 256 x 256, 8 steps, seed 42, Q3_K_S: Vulkan 1 min 53 s against CPU 4 min 33 s on a busy PC, same picture (mean difference 0.14 of 255).
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
 
         AnsiConsole.MarkupLine("[bold]Qwen Image (60-layer MM-DiT + Qwen2.5-VL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
