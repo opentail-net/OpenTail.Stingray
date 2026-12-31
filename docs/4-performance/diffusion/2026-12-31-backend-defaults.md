@@ -13,6 +13,7 @@ The PC was busy during these runs, so the timings are provisional and directiona
 | Wan 2.2 TI2V-5B Turbo (one picture, 256 x 256) | 256 x 256, 4 steps, seed 42 | 43.0 s | 30.7 s first run, 12.9 s second run | yes, mean difference 2.03 of 255; both smeared. 256 is too small for this model, see the 512 row | not decided at this size |
 | Wan 2.2 TI2V-5B Turbo (one picture, 512 x 512) | 512 x 512, 4 steps, seed 42, one frame, with loading | 44.1 s | 27.9 s | yes, mean difference 0.24 of 255; a clean grapefruit-like still on both | CPU (unchanged) |
 | HunyuanVideo 720 fp8 (one picture) | 256 x 256, 4 steps, seed 42 | 79.0 s | 132.2 s | yes, mean difference 0.15 of 255; both pictures saturated noise, so output is wrong on both | Vulkan (changed) |
+| LTX-Video 2B v0.9.1 (768 x 512, nine frames, 8 steps, seed 42, the route's default size) | Vulkan 14.7 s | CPU 28.6 s | yes, mean difference 0.24 of 255 | Vulkan (confirmed at the real default size) |
 | LTX-Video 2B v0.9.1 (512 x 320, nine frames, 8 steps, seed 42) | Vulkan 10.2 s | CPU 15.3 s | yes, mean difference 0.15 of 255; both abstract (placeholder text conditioning, no `ltx-t5` folder beside the model) | Vulkan (changed) |
 | LTX-Video 2B v0.9.1 (256 x 256, nine frames, 8 steps, seed 42) | Vulkan 17.2 s | CPU 10.5 s | yes, mean difference 0.24 of 255 | CPU at this size only; the route's default is 768 x 512 with 25 frames, so Vulkan is the default |
 | NoobAI-XL 1.1 (SDXL) | 768 x 768, 25 steps | clean | clean (not timed) | n/a | Vulkan (already) |
