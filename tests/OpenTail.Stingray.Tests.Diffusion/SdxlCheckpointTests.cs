@@ -80,6 +80,20 @@ public sealed class SdxlCheckpointTests
         Assert.Equal(0.25f, pass.Strength);
     }
 
+    // 2026-12-31: a non-square full-model picture with its short side below 768 is drawn once with the short side at 768 (512 x 768 came out fried).
+    [Theory]
+    [InlineData("NoobAI-XL-v1.1.safetensors", 512, 768, 768, 1152)]
+    [InlineData("sd_xl_base_1.0.safetensors", 448, 640, 768, 1096)]
+    [InlineData("sd_xl_base_1.0.safetensors", 768, 1152, 768, 1152)]
+    [InlineData("sd_xl_base_1.0.safetensors", 1024, 512, 1024, 512)]
+    [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 512, 768, 512, 768)]
+    public void DefaultPasses_NonSquareIsDrawnOnceWithShortSideAt768(string file, int width, int height, int drawWidth, int drawHeight)
+    {
+        var (w, h, pass) = SdxlCheckpoint.DefaultPasses(file, width, height);
+        Assert.Equal((drawWidth, drawHeight), (w, h));
+        Assert.Null(pass);
+    }
+
     [Fact]
     public void Defaults_FewStepsForTheDistilledOnes()
     {

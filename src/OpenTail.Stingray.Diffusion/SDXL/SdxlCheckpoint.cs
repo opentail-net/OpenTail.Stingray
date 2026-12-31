@@ -64,9 +64,18 @@ public static class SdxlCheckpoint
     public static (int Width, int Height, SecondPass? SecondPass) DefaultPasses(string path, int width, int height)
     {
         var pass = DefaultSecondPass(path, width, height);
-        if (pass is null || PrefersTwoPasses(path) || width != height || width >= FullModelTwoPassBase) return (width, height, pass);
-        return (FullModelTwoPassBase, FullModelTwoPassBase, pass with { Factor = pass.Factor * width / FullModelTwoPassBase });
+        if (PrefersTwoPasses(path) || Math.Min(width, height) >= FullModelTwoPassBase) return (width, height, pass);
+        if (width == height)
+            return pass is null ? (width, height, null)
+                : (FullModelTwoPassBase, FullModelTwoPassBase, pass with { Factor = pass.Factor * width / FullModelTwoPassBase });
+        // Not square (2026-12-31: NoobAI at 512 x 768 in one pass came out fried, 768 x 1152 in one pass is clean): the short side goes to 768, the picture
+        // is drawn once, and only when the result stays within 1024 x 1024; larger shapes keep the old rule.
+        double scale = FullModelTwoPassBase / (double)Math.Min(width, height);
+        int drawWidth = RoundToEight(width * scale), drawHeight = RoundToEight(height * scale);
+        return (long)drawWidth * drawHeight <= 1024L * 1024 ? (drawWidth, drawHeight, null) : (width, height, pass);
     }
+
+    private static int RoundToEight(double side) => (int)(Math.Round(side / 8.0) * 8);
 
     /// <summary>
     /// Whether 1024 x 1024 comes out sooner, and no worse, from 512 x 512 and a second pass than at once: Stability's SDXL-Turbo, which was trained at 512 x 512, and the

@@ -207,9 +207,10 @@ public sealed partial class ImageCommand
         internal Diffusion.SecondPass? SecondPassForSdxl(string modelPath, int width, int height) => SdxlPasses(modelPath, width, height).SecondPass;
 
         /// <summary>The size the first pass of an SDXL picture is drawn at, and its second pass: as <see cref="SecondPassForSdxl"/>, with full SDXL models' own first-pass size.</summary>
-        internal (int Width, int Height, Diffusion.SecondPass? SecondPass) SdxlPasses(string modelPath, int width, int height)
+        internal (int Width, int Height, Diffusion.SecondPass? SecondPass) SdxlPasses(string modelPath, int width, int height, bool masked = false)
         {
-            if (SecondPassFactor is not null || InitImagePath is not null || Upscaler is not null)
+            // A mask needs the picture at the size that was asked for, so the defaults do not apply to it.
+            if (masked || SecondPassFactor is not null || InitImagePath is not null || Upscaler is not null)
             {
                 var asked = SecondPass;
                 return (width, height, asked is null ? null : asked with { Strength = SecondPassStrength ?? Diffusion.SDXL.SdxlCheckpoint.DefaultsFor(modelPath).SecondPassStrength });

@@ -181,7 +181,7 @@ public sealed partial class ImageCommand
         if (s.ClipSkip < 1 || s.ClipSkip > 11)
             return Fail("--clip-skip must be from 1 to 11 for SDXL.");
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage) || !TryLoadMask(s, width, height, out var mask)) return 1;
-        var (drawWidth, drawHeight, secondPass) = s.SdxlPasses(modelPath, width, height);
+        var (drawWidth, drawHeight, secondPass) = s.SdxlPasses(modelPath, width, height, masked: mask is not null);
 
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 

@@ -17,6 +17,9 @@ Reported from Bullshark's gallery: NoobAI-XL 1.1 pictures with channel splits, h
 | Vulkan, image-to-image | clean 1024 picture, strength 0.25 | clean (VAE encode is fine) | 2 min 05 s |
 | Vulkan, 768 then second pass | 768 base, factor 1.3333 (1024 out) | clean | 5 min 13 s |
 | Vulkan, default request after the fix | 512 requested, no pass flags | 768 base, 1024 out, clean | 5 min 16 s |
+| Vulkan, single pass | 512 x 768 (the old default for this shape) | recognisable, still over-processed texture | 134 s |
+| Vulkan, single pass | 768 x 1152 | clean | 318.6 s |
+| Vulkan, default request after the non-square fix | 512 x 768 requested, no pass flags | 768 x 1152 single pass, clean (same picture as the explicit run) | 318.6 s |
 
 The Dec 24 binary gave a different, still poor, picture; it differs in more than the sampling path, so it does not settle the question.
 
@@ -32,6 +35,6 @@ Not the cause: the NoobAI leading timestep offset (Dec 30). With the accepted fo
 
 ## Open
 
-- Non-square small requests (for example 512 x 768) still use the 512 base. Not measured.
-- 640 x 640 and similar sizes get no second pass and are drawn once. Not measured.
-- Pictures with a mask and the default second pass conflict in `Generate`; the mask path is unchanged.
+- Non-square requests with a short side below 768 are drawn once with the short side at 768 (same aspect, area up to 1024 x 1024). Larger shapes, for example 1024 x 512, keep the old rule.
+- 640 x 640 and similar squares get no second pass and are drawn once at their own size, as before. Not measured.
+- Pictures with a mask no longer get the default passes: they are drawn once at the requested size, so the mask still fits. Before this, a small square mask request would have hit the `Generate` check that refuses a second pass with a mask (read from the code, not run).
