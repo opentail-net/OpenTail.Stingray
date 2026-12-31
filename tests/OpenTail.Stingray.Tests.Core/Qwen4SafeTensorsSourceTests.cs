@@ -46,6 +46,55 @@ public sealed class Qwen4SafeTensorsSourceTests
     }
 
     [Fact]
+    public unsafe void OfficialGdnQkvBlockCopyProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_GDN_COPY_PROFILE") == "1",
+            "Single-tensor reorder profiling requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        using var loader = SafetensorsLoader.OpenDirectory(directory!);
+        using var source = Qwen4SafeTensorsSource.Open(directory!);
+        int keys = Convert.ToInt32(source.Metadata["qwen4exp.ssm.group_count"]);
+        int values = Convert.ToInt32(source.Metadata["qwen4exp.ssm.time_step_rank"]);
+        int dim = Convert.ToInt32(source.Metadata["qwen4exp.ssm.state_size"]);
+        Assert.True(keys > 0 && values > keys && values % keys == 0 && dim > 0);
+        const string name = "model.language_model.layers.0.linear_attn.in_proj_qkv.weight";
+        Assert.True(loader.TryGetMappedPointer(name, out byte* src, out long bytes, out _));
+        var tensor = source.FindTensor("blk.0.attn_qkv.weight")!.Value;
+        int elementBytes = DTypeInfo.BytesPerBlock(tensor.DType);
+        Assert.Equal(1, DTypeInfo.BlockSize(tensor.DType));
+        int cols = loader.GetShape(name)[1], prefixRows = 2 * keys * dim, per = values / keys;
+        long count = bytes / elementBytes;
+        byte* reference = (byte*)NativeMemory.Alloc(checked((nuint)bytes));
+        try
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            byte* actual = source.GetTensorDataPtr(tensor);
+            double blockMs = timer.Elapsed.TotalMilliseconds;
+            timer.Restart();
+            for (long i = 0; i < count; i++)
+            {
+                long row = i / cols, lane = i % cols;
+                long oldRow = row;
+                if (row >= prefixRows)
+                {
+                    long head = (row - prefixRows) / dim, within = (row - prefixRows) % dim;
+                    oldRow = prefixRows + ((head % keys) * per + head / keys) * dim + within;
+                }
+                long from = oldRow * cols + lane;
+                if (elementBytes == 2) ((ushort*)reference)[i] = ((ushort*)src)[from];
+                else ((uint*)reference)[i] = ((uint*)src)[from];
+            }
+            double scalarMs = timer.Elapsed.TotalMilliseconds;
+            Assert.True(new ReadOnlySpan<byte>(reference, checked((int)bytes))
+                .SequenceEqual(new ReadOnlySpan<byte>(actual, checked((int)bytes))));
+            Console.WriteLine($"GDN layer 0 QKV {bytes / 1048576} MiB: block copy {blockMs:F2} ms, scalar reference {scalarMs:F2} ms; one warm-source pass each.");
+        }
+        finally { NativeMemory.Free(reference); }
+    }
+
+    [Fact]
     public unsafe void OfficialGdnReorderMatchesSourceHeadBlocks()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_GDN_REORDER") == "1",
