@@ -21,7 +21,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
     private readonly Dictionary<string, nint> _copies = new(StringComparer.Ordinal);
     private readonly List<(long End, nint Pointer)> _pleShards = [];
     private readonly Lock _gate = new();
-    private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel;
+    private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel, _experts, _moeWidth, _sharedWidth;
     private bool _disposed;
     public IReadOnlyList<GgufTensorInfo> Tensors => _infos.Values.ToArray();
     public IReadOnlyDictionary<string, object> Metadata { get; }
@@ -54,6 +54,9 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         _convKernel = t.GetProperty("linear_conv_kernel_dim").GetInt32();
         _hcWidth = checked(_hiddenSize * t.GetProperty("hc_count").GetInt32());
         _pleConvKernel = t.GetProperty("ple_conv_kernel_size").GetInt32();
+        _experts = t.GetProperty("num_experts").GetInt32();
+        _moeWidth = t.GetProperty("moe_intermediate_size").GetInt32();
+        _sharedWidth = t.GetProperty("shared_expert_intermediate_size").GetInt32();
         if (_keyHeads <= 0 || _valueHeads <= 0 || _headDim <= 0 || _hiddenSize <= 0 || _convKernel <= 0
             || _hcWidth <= 0 || _pleConvKernel <= 0 || _valueHeads % _keyHeads != 0)
             throw new NotSupportedException("Invalid GDN heads.");
@@ -102,6 +105,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                     shape = [shape[1]];
                 ValidateGdnTransformShape(name, shape, map.Transform);
                 ValidatePleShape(name, shape);
+                ValidateMoeShape(name, shape);
                 DType type = map.Transform is Qwen4TensorTransform.AddOne or Qwen4TensorTransform.NegativeExp
                     ? DType.Float32 : sourceType;
                 long[] dims = shape.Reverse().Select(v => (long)v).ToArray();
@@ -133,6 +137,25 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             if (vocabSizes[h] == 0 || (ulong)offsets[h] + vocabSizes[h] > (ulong)rows)
                 throw new InvalidDataException($"PLE head {h} range exceeds the {rows} available rows or has zero vocabulary.");
         PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
+    }
+
+    private void ValidateMoeShape(string name, int[] shape)
+    {
+        if (!name.Contains(".mlp.", StringComparison.Ordinal)) return;
+        bool Matrix(int rows, int cols) => shape.Length == 2 && shape[0] == rows && shape[1] == cols;
+        bool valid = name[(name.LastIndexOf(".mlp.", StringComparison.Ordinal) + 5)..] switch
+        {
+            "gate.weight" => _experts > 0 && Matrix(_experts, _hiddenSize),
+            "experts.gate_up_proj" => _experts > 0 && _moeWidth > 0 && shape.Length == 3
+                && shape[0] == _experts && shape[1] == 2L * _moeWidth && shape[2] == _hiddenSize,
+            "experts.down_proj" => _experts > 0 && _moeWidth > 0 && shape.Length == 3
+                && shape[0] == _experts && shape[1] == _hiddenSize && shape[2] == _moeWidth,
+            "shared_expert_gate.weight" => shape.Length == 1 && shape[0] == _hiddenSize,
+            "shared_expert.gate_proj.weight" or "shared_expert.up_proj.weight" => _sharedWidth > 0 && Matrix(_sharedWidth, _hiddenSize),
+            "shared_expert.down_proj.weight" => _sharedWidth > 0 && Matrix(_hiddenSize, _sharedWidth),
+            _ => true,
+        };
+        if (!valid) throw new InvalidDataException($"Invalid MoE shape for {name}: [{string.Join(", ", shape)}].");
     }
 
     // The forward pass reads these weights using configured dimensions.
