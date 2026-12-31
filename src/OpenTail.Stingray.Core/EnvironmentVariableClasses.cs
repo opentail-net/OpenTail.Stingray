@@ -263,6 +263,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_PROBE_POS"] = "diagnostic",
         ["STINGRAY_PROFILE_DECODE"] = "diagnostic",
         ["STINGRAY_PROFILE_KREA2"] = "diagnostic",
+        ["STINGRAY_PROFILE_FLUX2"] = "diagnostic",
         ["STINGRAY_PROFILE_PREFILL"] = "diagnostic",
         ["STINGRAY_PROFILE_VULKAN_UPLOADS"] = "diagnostic",
         ["STINGRAY_Q3K_DEQUANT_GEMM"] = "experimental",

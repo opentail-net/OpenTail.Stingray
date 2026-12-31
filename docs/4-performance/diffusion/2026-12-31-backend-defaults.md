@@ -46,7 +46,7 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 
 **FLUX.2 Klein 4B** (512 x 512, Vulkan, seed 42, four steps): 46.2 s, 35.9 s, 49.2 s wall time across runs; one step 17.0 s and two steps 23.4 s in the same session. From those, a fixed cost of roughly 10 to 17 s and a per-step cost of roughly 6 to 10 s.
 - The per-step cost is the quantised and FP16 matrix products of the 4B transformer. This iGPU is matrix-product bound, so the remaining gain there is kernel work, not defaults.
-- The fixed cost includes the Qwen3-4B text encoder, which runs on the processor (`Flux2KleinTextEncoder`) over all 512 positions. The DiT consumes the padding positions too, so trimming them would change the output. Moving that encoder's matrix products to Vulkan is the candidate; it needs a parity check and was not done.
+- Stage timings (`STINGRAY_PROFILE_FLUX2=1`, added 2026-12-31), one run, 512 x 512, four steps, Vulkan, busy PC, total 48.5 s: text encode and setup 6.5 s, denoising 35.8 s (four steps, the first including the GPU upload of the transformer), VAE decode 5.6 s. The Qwen3-4B text encoder runs on the processor over all 512 positions; the DiT needs the padding positions, so trimming them would change the output. Moving the encoder to Vulkan could save at most about 6 s of 48 s, so it is not the next item. The 5.6 s VAE decode is the next thing to look at, not started.
 
 **Krea-2 Turbo changes and where they apply**
 - Vocabulary projection skipped in prefill (`abc7bc44`): in the shared prefill, so every text encoder that uses it already has it.

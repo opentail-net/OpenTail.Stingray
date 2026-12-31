@@ -224,6 +224,15 @@ public sealed class Flux2Pipeline : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(request);
+
+        // Opt-in wall-clock stages (STINGRAY_PROFILE_FLUX2=1), as for Krea-2; no prompt or image data is logged.
+        var clock = Environment.GetEnvironmentVariable("STINGRAY_PROFILE_FLUX2") == "1" ? System.Diagnostics.Stopwatch.StartNew() : null;
+        void Mark(string stage)
+        {
+            if (clock is null) return;
+            Console.Error.WriteLine($"[FLUX.2 profile] {stage}: {clock.Elapsed.TotalSeconds:F3}s");
+            clock.Restart();
+        }
         if (request.ReferenceImagesRgb is { Count: > 0 } references)
         {
             if (_vaeWeights is null && _vaePath is null)
@@ -352,6 +361,7 @@ public sealed class Flux2Pipeline : IDisposable
         // 5. Flow-Matching Integration Loop -- real FLUX.2 schedule (docs/087, confirmed 2026-09-18
         //    against examples/flux2/src/flux2/sampling.py's real get_schedule/compute_empirical_mu/
         //    generalized_time_snr_shift).
+        Mark("text encode and setup");
         int steps = Math.Max(1, request.Steps);
         int imageSeqLen = nTargetTokens;
         var timesteps = Flux2Schedule.GetSchedule(steps, imageSeqLen);
@@ -399,6 +409,8 @@ public sealed class Flux2Pipeline : IDisposable
             if (latentGpu is not null) _ditBackend!.Download(latentGpu, targetLatent);
         }
 
+        Mark("denoise");
+
         // 6. Decode Latent to RGB -- real VAE (Flux2Vae + VaeDecoder, docs/087) when real weights
         //    are loaded; synthetic channel-repeat fallback for the structural-only constructor.
         int pixelCount = request.Width * request.Height;
@@ -426,6 +438,8 @@ public sealed class Flux2Pipeline : IDisposable
             for (int p = 0; p < pixelCount * 3; p++)
                 rgb[p] = Math.Clamp(targetLatent[p % targetLatent.Length] * 0.5f + 0.5f, 0f, 1f);
         }
+
+        Mark("vae decode");
 
         // 7. Save Image
         if (!string.IsNullOrEmpty(request.OutputPath))

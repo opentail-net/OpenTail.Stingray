@@ -338,6 +338,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_PROBE_POS",
         "STINGRAY_PROFILE_DECODE",
         "STINGRAY_PROFILE_KREA2",
+        "STINGRAY_PROFILE_FLUX2",
         "STINGRAY_PROFILE_GPU_SPLIT",
         "STINGRAY_PROFILE_PREFILL",
         "STINGRAY_PROFILE_TOKENIZE",
