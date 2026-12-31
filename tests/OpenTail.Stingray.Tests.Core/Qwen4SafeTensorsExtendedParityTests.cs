@@ -108,6 +108,57 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void JsonNativeVsQuantizedDecodeStageDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_STAGE_DIAGNOSTICS") == "1",
+            "Checkpoint stage diagnostics require explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var gguf = GgufModel.Open(path!);
+        var tokenizer = GgufTokenizer.FromGgufModel(gguf);
+        int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
+        int forced = tokenizer.Encode("""{"name":"sample","count":3,"items":[1,2,3]} """).First();
+        Assert.NotEmpty(prompt);
+        var ggufStages = Capture(gguf, Qwen4ExpHyperparams.FromMetadata(gguf.Metadata,
+            Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"])));
+        GC.Collect();
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        var nativeStages = Capture(native, Qwen4ExpHyperparams.FromMetadata(native.Metadata,
+            Convert.ToInt32(native.Metadata["qwen4exp.block_count"])));
+        Assert.Equal(31, nativeStages.Count);
+        Assert.Equal(nativeStages.Keys, ggufStages.Keys);
+        foreach (var (key, x) in nativeStages)
+        {
+            var y = ggufStages[key];
+            Assert.Equal(x.Length, y.Length);
+            double dot = 0, xx = 0, yy = 0, error = 0;
+            for (int i = 0; i < x.Length; i++)
+            {
+                double u = x[i], v = y[i];
+                dot += u * v; xx += u * u; yy += v * v; error += (u - v) * (u - v);
+            }
+            double cosine = dot / Math.Sqrt(xx * yy);
+            double relativeRms = Math.Sqrt(error / xx);
+            Assert.True(double.IsFinite(cosine) && double.IsFinite(relativeRms), $"Invalid stage {key}.");
+            Console.WriteLine($"Layer {key.Layer}, {key.Stage}: cosine {cosine:F8}, relative RMS {relativeRms:F8}");
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        Dictionary<(int Layer, string Stage), float[]> Capture(IModelTensorSource source, Qwen4ExpHyperparams hp)
+        {
+            using var pass = new Qwen4ExpForwardPass(source, hp, Qwen4ExpTensorSet.Load(source, hp, hp.NumLayer), maxContextLength: 512);
+            pass.Prefill(prompt);
+            var stages = new Dictionary<(int, string), float[]>();
+            pass.ObserveDecodeStages = (layer, stage, values) => stages.Add((layer, stage), values.ToArray());
+            pass.Forward(forced, prompt.Length);
+            return stages;
+        }
+    }
+
+    [Fact]
     public unsafe void JsonNativeVsQuantizedDecodeRoutingDiagnostics()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_ROUTING_DIAGNOSTICS") == "1",

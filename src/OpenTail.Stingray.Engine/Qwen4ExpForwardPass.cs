@@ -149,6 +149,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     // Single-token diagnostic hook. Spans are valid only during the callback.
     internal delegate void DecodeRouteObserver(int layer, ReadOnlySpan<float> input, ReadOnlySpan<float> logits, ReadOnlySpan<int> experts);
     internal DecodeRouteObserver? ObserveDecodeRoutes { get; set; }
+    // Diagnostic spans are valid only during the callback.
+    internal delegate void DecodeStageObserver(int layer, string stage, ReadOnlySpan<float> values);
+    internal DecodeStageObserver? ObserveDecodeStages { get; set; }
     private readonly int[] _moeTopIdxScratch;
     private readonly float[] _moeTopWScratch;
     private readonly float[] _moeGateScratch;
@@ -423,6 +426,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (embedding.IsEmpty) EmbedToken(token, _tokEmbdScratch);
         else embedding.CopyTo(_tokEmbdScratch);
         if (_dumpActive) DumpFloats(Path.Combine(_dumpDir!, "model_input_embed.bin"), _tokEmbdScratch);
+        var observeStages = ObserveDecodeStages;
+        observeStages?.Invoke(-1, "embedding", _tokEmbdScratch);
         if (PerturbEps != 0f)
         {
             // Noise probe (Phase 0.2): deterministic relative perturbation of the embedding.
@@ -447,6 +452,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         for (int il = 0; il < _numLayers; il++)
         {
             var layer = _tensors.Layers[il];
+            var observe = il is 0 or 10 or 19 or 29 or 39 ? observeStages : null;
 
             // 2a. PLE if present at this layer
             if (layer.IsPle && layer.PleKey != null && layer.PleValue != null)
@@ -458,6 +464,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // 2b. HC Mix before Token Mixer
             HcMix(_resHc, layer.HcAttnNorm, layer.HcAttnDown, layer.HcAttnUp, layer.HcAttnInject, _mixed, _inject);
             Prof.Add(Prof.Mix, ref pt);
+            observe?.Invoke(il, "attention mix", _mixed);
 
             if (il == 0 && Environment.GetEnvironmentVariable("STINGRAY_Q4E_DEBUG") == "1")
             {
@@ -477,6 +484,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 Prof.Add(Prof.Qsa, ref pt);
             }
 
+            observe?.Invoke(il, "token mixer", _blockOut);
             if (_q4eDebug && il == 0 && position <= 4)
             {
                 double s = 0; foreach (var v in _blockOut) s += v;
@@ -491,6 +499,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // 2d. HC Combine after Token Mixer
             pt = Prof.Now();
             CombineHc(_resHc, _blockOut, _inject);
+            observe?.Invoke(il, "attention residual", _resHc);
             Prof.Add(Prof.Combine, ref pt);
 
             if (_dumpDir != null && position == _dumpPos)
@@ -507,6 +516,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // 2e. HC Mix before MoE
             pt = Prof.Now();
             HcMix(_resHc, layer.HcFfnNorm, layer.HcFfnDown, layer.HcFfnUp, layer.HcFfnInject, _mixed, _inject);
+            observe?.Invoke(il, "ffn mix", _mixed);
             Prof.Add(Prof.Mix, ref pt);
 
             if (_q4eDebug && il == 0 && position <= 4)
@@ -521,6 +531,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
             // 2f. MoE (routed + shared expert)
             ExecuteMoe(layer, _mixed, _blockOut);
+            observe?.Invoke(il, "moe", _blockOut);
 
             if (_dumpDir != null && position == _dumpPos)
                 DumpFloats(Path.Combine(_dumpDir, $"ffn_out_{il}.bin"), _blockOut);
@@ -536,6 +547,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             // 2g. HC Combine after MoE
             pt = Prof.Now();
             CombineHc(_resHc, _blockOut, _inject);
+            observe?.Invoke(il, "output residual", _resHc);
             CaptureLayerTap(il, _seq.TokensProcessed - 1, _resHc);
             Prof.Add(Prof.Combine, ref pt);
 
