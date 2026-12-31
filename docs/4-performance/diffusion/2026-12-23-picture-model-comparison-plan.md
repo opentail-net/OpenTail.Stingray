@@ -203,7 +203,7 @@ judge by; Q4_K_M stays for comparison. Every picture is by our code on the chip,
     With 256 rows (a 256x256 picture) unpacking once is slower for all but Q6_K's widest matrix, where the two are level. So `UnpackOnceFrom` decides by type and row length, from 5 tiles for Q6_K to 20 for Q8_0.
     Tried and dropped: writing the unpacked weights in a different order (no difference).
   - [ ] The same picture before and after, Q5_K_M and Q6_K: time, memory, and the difference between the pictures.
-- [ ] K8. If K2 to K5 hold: name it as the recommended file on the model pages and in the guides, and ask the owner which larger and smaller files may go.
+- [~] K8. If K2 to K5 hold: name it as the recommended file on the model pages and in the guides, and ask the owner which larger and smaller files may go. **Recommendation, 2026-12-31 (for the owner to decide; nothing is deleted or renamed):** keep `qwen-image-2.1-turbo-Q5_K_M.gguf` as the recommended file. Reasons so far: it passes the bottles and the pianist as well as Q4_K_M; at 512 it and Q4_K_M are equal on seed 43; at 1024 with friends (seed 42) it shows all six faces where Q4_K_M shows five. Q4_K_M is kept as the smaller alternative: it is 1.1 GB smaller in device memory (4163 MB against 5379 MB measured) and equal at 512 on the two seeds tried. Questions for the owner: (1) may Q4_K_M stay as the smaller option? (2) the larger files Q6_K and Q8_0 are not on this PC; do you want them downloaded to test K5 and K3 properly? (3) the scarves prompt is not in the repository, so the scarves at 1024 (K5) still need the owner's wording.
 
 ## The friends prompt for every approved model
 
