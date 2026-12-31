@@ -9,6 +9,35 @@ namespace OpenTail.Stingray.Tests.Core;
 public sealed class Qwen4SafeTensorsExtendedParityTests
 {
     [Fact]
+    public void NativeCheckpointLoadFootprint()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_LOAD_PROFILE") == "1",
+            "Checkpoint load profiling requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        using var process = Process.GetCurrentProcess();
+        process.Refresh();
+        long initialWorkingSet = process.WorkingSet64;
+        long initialAllocated = GC.GetTotalAllocatedBytes(precise: true);
+        var timer = Stopwatch.StartNew();
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        double sourceSeconds = timer.Elapsed.TotalSeconds;
+        process.Refresh();
+        long sourceWorkingSet = process.WorkingSet64;
+        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(native, hp, layers);
+        double setupSeconds = timer.Elapsed.TotalSeconds - sourceSeconds;
+        process.Refresh();
+        Assert.Equal(layers, tensors.Layers.Count);
+        Console.WriteLine($"Native source open: {sourceSeconds:F2}s, working set {sourceWorkingSet / 1048576} MiB");
+        Console.WriteLine($"Tensor setup: {setupSeconds:F2}s, working set {process.WorkingSet64 / 1048576} MiB");
+        Console.WriteLine($"Initial working set {initialWorkingSet / 1048576} MiB, peak process working set {process.PeakWorkingSet64 / 1048576} MiB, " +
+            $"managed allocations {(GC.GetTotalAllocatedBytes(precise: true) - initialAllocated) / 1048576} MiB, {layers} layers");
+    }
+
+    [Fact]
     public void ExtendedCheckpointTeacherForcedAndGreedyComparison()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_EXTENDED") == "1",
