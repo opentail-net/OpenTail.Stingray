@@ -131,6 +131,9 @@ public sealed class Qwen4SafeTensorsSourceTests
                 ("out_proj.weight", [2, 7]), ("A_log", [3]),
                 ("in_proj_z.weight", [8]), ("in_proj_qkv.weight", [16, 1, 2]),
                 ("dt_bias", [4, 1]), ("conv1d.weight", [16, 2, 2]),
+                ("in_proj_z.weight", [4, 2]), ("in_proj_z.weight", [8, 3]),
+                ("in_proj_a.weight", [8, 2]), ("in_proj_qkv.weight", [16, 3]),
+                ("out_proj.weight", [3, 8]), ("conv1d.weight", [16, 1, 3]),
             })
             {
                 int index = tensors.FindIndex(t => t.Name == gdn + suffix);
