@@ -3102,17 +3102,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             saved.Dispose();
             return null;
         }
-        var rows = new float[(int)count];
-        for (int pos = 0; pos < saved.Length; pos++)
+        if (saved.Length > taps.CapturedPositions)
         {
-            var row = taps.At(pos);
-            if (row.Length != taps.TapDim)
-            {
-                saved.Dispose();
-                return null;
-            }
-            row.CopyTo(rows.AsSpan(pos * taps.TapDim, taps.TapDim));
+            saved.Dispose();
+            return null;
         }
+        var rows = new float[(int)count];
+        taps.CopyPrefixTo(rows, saved.Length);
         return new SavedConversation(saved.State, saved.History, saved.Bytes + extra, taps, rows);
     }
 
@@ -3134,9 +3130,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (!CanReplayDSparkPrefix(saved) || saved is not SavedConversation s || s.TapRows is not { } rows || _taps is not { } taps)
             throw new ArgumentException("The state has no taps for this forward pass.", nameof(saved));
         RestoreConversation(saved);
-        for (int pos = 0; pos < s.Length; pos++)
-            for (int slot = 0; slot < taps.TapCount; slot++)
-                rows.AsSpan(pos * taps.TapDim + slot * _hcDim, _hcDim).CopyTo(taps.RowSlot(pos, slot));
+        taps.RestorePrefix(rows, s.Length);
     }
 
     /// <summary>The state that <see cref="Forward(int, int)"/> writes to. <c>ResetCache</c> clears it in place, so it stays valid.</summary>

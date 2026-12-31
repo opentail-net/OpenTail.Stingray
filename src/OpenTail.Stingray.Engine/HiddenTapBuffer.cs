@@ -26,6 +26,9 @@ internal sealed unsafe class HiddenTapBuffer : IDisposable
     /// <summary>Floats per row: TapCount × embDim.</summary>
     public int TapDim => TapCount * _embDim;
 
+    /// <summary>Number of positions written since allocation.</summary>
+    public int CapturedPositions => _highWater;
+
     public HiddenTapBuffer(ReadOnlySpan<int> layerIds, int numLayers, int embDim, int contextCap)
     {
         if (layerIds.Length == 0)
@@ -68,6 +71,25 @@ internal sealed unsafe class HiddenTapBuffer : IDisposable
         EnsureCapacity(position);
         if (position >= _highWater) _highWater = position + 1;
         return new Span<float>(_buf + ((long)position * TapCount + slot) * _embDim, _embDim);
+    }
+
+    /// <summary>Copies a captured prefix in its contiguous position/slot layout.</summary>
+    public void CopyPrefixTo(Span<float> destination, int positions)
+    {
+        if (positions < 0 || positions > _highWater || destination.Length != checked(positions * TapDim))
+            throw new ArgumentOutOfRangeException(nameof(positions));
+        new ReadOnlySpan<float>(_buf, destination.Length).CopyTo(destination);
+    }
+
+    /// <summary>Restores a captured prefix, growing the buffer once if needed.</summary>
+    public void RestorePrefix(ReadOnlySpan<float> rows, int positions)
+    {
+        if (positions < 0 || rows.Length != checked(positions * TapDim))
+            throw new ArgumentOutOfRangeException(nameof(positions));
+        if (positions == 0) return;
+        EnsureCapacity(positions - 1);
+        rows.CopyTo(new Span<float>(_buf, rows.Length));
+        _highWater = Math.Max(_highWater, positions);
     }
 
     private void EnsureCapacity(int position)

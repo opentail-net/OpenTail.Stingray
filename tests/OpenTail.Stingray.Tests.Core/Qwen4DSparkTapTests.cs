@@ -90,6 +90,25 @@ public sealed class Qwen4DSparkTapTests
     }
 
     [Fact]
+    public void HiddenTapPrefixCopyPreservesAllSlotsAcrossGrowth()
+    {
+        using var taps = new HiddenTapBuffer([0, 2], 3, 4, 1024);
+        const int positions = 300;
+        for (int pos = 0; pos < positions; pos++)
+            for (int slot = 0; slot < taps.TapCount; slot++)
+                for (int lane = 0; lane < 4; lane++)
+                    taps.RowSlot(pos, slot)[lane] = pos * 100 + slot * 10 + lane;
+        float[] saved = new float[positions * taps.TapDim];
+        taps.CopyPrefixTo(saved, positions);
+        using var restored = new HiddenTapBuffer([0, 2], 3, 4, 1024);
+        restored.RestorePrefix(saved, positions);
+        for (int pos = 0; pos < positions; pos++)
+            Assert.True(taps.At(pos).SequenceEqual(restored.At(pos)), $"position {pos}");
+        Assert.Throws<ArgumentOutOfRangeException>(() => taps.CopyPrefixTo(saved, positions + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => restored.RestorePrefix(saved, positions - 1));
+    }
+
+    [Fact]
     public async Task CheckpointEngineMediaDSparkConsumesLogicalTapsAndMatchesPlain()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_MEDIA_ENGINE") == "1",
