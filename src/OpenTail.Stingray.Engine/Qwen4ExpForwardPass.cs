@@ -394,15 +394,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         if (tokens.Count == 0) return default;
         var previous = _seq;
         _seq = sequence;
-        try
-        {
-            if (CanPrefillLayerMajor(tokens.Count))
-                return PrefillLayerMajor(tokens, startPos, wantLogits);
-            for (int i = 0; i < tokens.Count - 1; i++)
-                ForwardCore(tokens[i], startPos + i, computeLogits: false);
-            var last = ForwardCore(tokens[^1], startPos + tokens.Count - 1, computeLogits: wantLogits);
-            return wantLogits ? last.ToArray() : default;
-        }
+        try { return PrefillCore(tokens, startPos, wantLogits); }
         finally { _seq = previous; }
     }
 
@@ -1980,14 +1972,40 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         return cap;
     }
 
-    public ReadOnlySpan<float> Prefill(IReadOnlyList<int> tokens, int startPos = 0)
+    // Optional CPU prefill leaves the host sequence state ready for Vulkan decode.
+    // The device caches validate host state on first use and after restores.
+    internal bool CpuPrefillWithVulkan { get; set; } =
+        Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_CPU_PREFILL") == "1";
+
+    public ReadOnlySpan<float> Prefill(IReadOnlyList<int> tokens, int startPos = 0) =>
+        PrefillCore(tokens, startPos, wantLogits: true);
+
+    private ReadOnlySpan<float> PrefillCore(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
     {
         if (tokens.Count == 0) return default;
+        if (!CpuPrefillWithVulkan) return PrefillCoreImpl(tokens, startPos, wantLogits);
+
+        var saved = (_vulkanProjection, _vulkanExperts, _vulkanRouter, _vulkanPle, _vulkanHc,
+            _vulkanQsa, _vulkanGdn, _vulkanMixers, _vulkanShared, _vulkanSharedPrefill, _vulkanExpertPrefill);
+        _vulkanProjection = null; _vulkanExperts = null; _vulkanRouter = null; _vulkanPle = null;
+        _vulkanHc = null; _vulkanQsa = null; _vulkanGdn = null; _vulkanMixers = null;
+        _vulkanShared = null; _vulkanSharedPrefill = null; _vulkanExpertPrefill = null;
+        try { return PrefillCoreImpl(tokens, startPos, wantLogits); }
+        finally
+        {
+            (_vulkanProjection, _vulkanExperts, _vulkanRouter, _vulkanPle, _vulkanHc,
+                _vulkanQsa, _vulkanGdn, _vulkanMixers, _vulkanShared, _vulkanSharedPrefill, _vulkanExpertPrefill) = saved;
+        }
+    }
+
+    private ReadOnlySpan<float> PrefillCoreImpl(IReadOnlyList<int> tokens, int startPos, bool wantLogits)
+    {
         if (CanPrefillLayerMajor(tokens.Count))
-            return PrefillLayerMajor(tokens, startPos, wantLogits: true);
+            return PrefillLayerMajor(tokens, startPos, wantLogits);
         for (int i = 0; i < tokens.Count - 1; i++)
             ForwardCore(tokens[i], startPos + i, computeLogits: false);
-        return ForwardCore(tokens[^1], startPos + tokens.Count - 1, computeLogits: true).ToArray();
+        var last = ForwardCore(tokens[^1], startPos + tokens.Count - 1, computeLogits: wantLogits);
+        return wantLogits ? last.ToArray() : default;
     }
 
     // ── Layer-major prefill ────────────────────────────────────────────────────────────────────────────────

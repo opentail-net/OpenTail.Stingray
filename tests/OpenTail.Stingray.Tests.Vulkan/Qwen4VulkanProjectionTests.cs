@@ -864,6 +864,79 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointCpuPrefillVulkanDecodeComparison()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_CPU_PREFILL") == "1",
+            "Opt in to the checkpoint CPU-prefill/Vulkan-decode comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var tokens = GgufTokenizer.FromGgufModel(model).Encode("Return a JSON object with the keys name and count.").Take(96).ToArray();
+        Assert.NotEmpty(tokens);
+        using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+        using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+        static int ArgMax(ReadOnlySpan<float> logits)
+        {
+            int best = 0;
+            for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[best]) best = i;
+            return best;
+        }
+
+        int expected = ArgMax(cpu.Prefill(tokens));
+        hybrid.CpuPrefillWithVulkan = true;
+
+        // Attach device paths before prefill to verify the opt-in routing and hydration.
+        using var output = new Qwen4VulkanProjection(gpu, tensors.Output);
+        using var experts = new Qwen4VulkanExperts(gpu);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
+        using var hc = new Qwen4VulkanHc(gpu, roundQ8Activations: true);
+        using var ple = new Qwen4VulkanPle(gpu);
+        using var router = new Qwen4VulkanRouter(gpu);
+        hybrid.AttachVulkanProjection(output); hybrid.AttachVulkanExperts(experts); hybrid.AttachVulkanMixers(mixers);
+        hybrid.AttachVulkanShared(mixers); hybrid.AttachVulkanSharedPrefill(mixers); hybrid.AttachVulkanExpertPrefill(mixers);
+        hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); hybrid.AttachVulkanHc(hc);
+        hybrid.AttachVulkanPle(ple); hybrid.AttachVulkanRouter(router);
+        int actual = ArgMax(hybrid.Prefill(tokens));
+        Assert.Equal(expected, actual);
+        Assert.Equal(0, gdn.StateUploads);
+        Assert.Equal(0L, qsa.KvRowsUploaded);
+        for (int step = 0; step < 4; step++)
+        {
+            expected = ArgMax(cpu.Forward(expected, tokens.Length + step));
+            actual = ArgMax(hybrid.Forward(actual, tokens.Length + step));
+            Console.WriteLine($"CPU-prefill/Vulkan-decode step={step} CPU={expected} Vulkan={actual}");
+            Assert.Equal(expected, actual);
+        }
+        Assert.True(gdn.StateUploads > 0 && qsa.KvRowsUploaded > 0);
+
+        // Sequence-prefill also supports chunked continuation without logits.
+        using var cpuSequence = cpu.CreateSequenceState();
+        using var hybridSequence = hybrid.CreateSequenceState();
+        int split = Math.Min(2, tokens.Length - 1);
+        Assert.True(split > 0);
+        var prefix = tokens[..split];
+        var suffix = tokens[split..];
+        Assert.True(cpu.PrefillSequence(prefix, 0, cpuSequence, wantLogits: false).IsEmpty);
+        Assert.True(hybrid.PrefillSequence(prefix, 0, hybridSequence, wantLogits: false).IsEmpty);
+        expected = ArgMax(cpu.PrefillSequence(suffix, split, cpuSequence, wantLogits: true));
+        actual = ArgMax(hybrid.PrefillSequence(suffix, split, hybridSequence, wantLogits: true));
+        Assert.Equal(expected, actual);
+        expected = ArgMax(cpu.Forward(expected, tokens.Length, cpuSequence));
+        actual = ArgMax(hybrid.Forward(actual, tokens.Length, hybridSequence));
+        Assert.Equal(expected, actual);
+        Console.WriteLine($"CPU-prefill/Vulkan-decode sequence CPU={expected} Vulkan={actual}");
+    }
+
+    [Fact]
     public void CheckpointVulkanJsonPrefillAblation()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_ABLATION") == "1",
