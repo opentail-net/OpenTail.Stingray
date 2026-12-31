@@ -46,6 +46,67 @@ public sealed class Qwen4SafeTensorsSourceTests
     }
 
     [Fact]
+    public unsafe void OfficialGdnReorderMatchesSourceHeadBlocks()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_GDN_REORDER") == "1",
+            "Official checkpoint reorder verification requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        using var loader = SafetensorsLoader.OpenDirectory(directory!);
+        using var source = Qwen4SafeTensorsSource.Open(directory!);
+        int keys = Convert.ToInt32(source.Metadata["qwen4exp.ssm.group_count"]);
+        int values = Convert.ToInt32(source.Metadata["qwen4exp.ssm.time_step_rank"]);
+        int dim = Convert.ToInt32(source.Metadata["qwen4exp.ssm.state_size"]);
+        Assert.True(keys > 0 && values > keys && values % keys == 0 && dim > 0);
+        int per = values / keys;
+        const string prefix = "model.language_model.layers.0.linear_attn.";
+        void Rows(string original, string mapped, int skip, int lanes)
+        {
+            string name = prefix + original;
+            Assert.True(loader.TryGetMappedPointer(name, out byte* src, out long bytes, out _));
+            int[] shape = loader.GetShape(name);
+            long rowBytes = bytes / shape[0];
+            Assert.Equal(0, bytes % shape[0]);
+            var tensor = source.FindTensor("blk.0." + mapped)!.Value;
+            byte* dst = source.GetTensorDataPtr(tensor);
+            for (int head = 0; head < values; head++)
+            {
+                int oldHead = (head % keys) * per + head / keys;
+                int size = checked((int)(lanes * rowBytes));
+                var expected = new ReadOnlySpan<byte>(src + (skip + oldHead * lanes) * rowBytes, size);
+                var actual = new ReadOnlySpan<byte>(dst + (skip + head * lanes) * rowBytes, size);
+                Assert.True(expected.SequenceEqual(actual), $"{original}, head {head}");
+            }
+            if (skip > 0)
+                Assert.True(new ReadOnlySpan<byte>(src, checked((int)(skip * rowBytes)))
+                    .SequenceEqual(new ReadOnlySpan<byte>(dst, checked((int)(skip * rowBytes)))));
+        }
+        int prefixRows = 2 * keys * dim;
+        Rows("in_proj_qkv.weight", "attn_qkv.weight", prefixRows, dim);
+        Rows("conv1d.weight", "ssm_conv1d.weight", prefixRows, dim);
+        Rows("in_proj_z.weight", "attn_gate.weight", 0, dim);
+        Rows("in_proj_b.weight", "ssm_beta.weight", 0, 1);
+        Rows("in_proj_a.weight", "ssm_alpha.weight", 0, 1);
+
+        Assert.True(loader.TryGetMappedPointer(prefix + "out_proj.weight", out byte* outSrc, out long outBytes, out _));
+        var outTensor = source.FindTensor("blk.0.ssm_out.weight")!.Value;
+        byte* outDst = source.GetTensorDataPtr(outTensor);
+        int elementBytes = DTypeInfo.BytesPerBlock(outTensor.DType);
+        int columns = values * dim, rowSize = checked(columns * elementBytes);
+        Assert.Equal(0, outBytes % rowSize);
+        for (int row = 0; row < outBytes / rowSize; row++)
+            for (int head = 0; head < values; head++)
+            {
+                int oldHead = (head % keys) * per + head / keys;
+                var expected = new ReadOnlySpan<byte>(outSrc + (long)row * rowSize + oldHead * dim * elementBytes, dim * elementBytes);
+                var actual = new ReadOnlySpan<byte>(outDst + (long)row * rowSize + head * dim * elementBytes, dim * elementBytes);
+                Assert.True(expected.SequenceEqual(actual), $"out_proj row {row}, head {head}");
+            }
+        Console.WriteLine($"Official GDN layer 0: {values} value heads, all reordered rows and output columns checked.");
+    }
+
+    [Fact]
     public unsafe void MapsShardsAndReordersGdnHeads()
     {
         string dir = Path.Combine(Path.GetTempPath(), "stingray-q4e-" + Guid.NewGuid().ToString("N"));
