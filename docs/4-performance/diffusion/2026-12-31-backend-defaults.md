@@ -67,3 +67,7 @@ Tried and not kept: returning freed buffers to the device pool outside image bat
 
 Ceiling: the 2026-10-10 GEMM log in `docs/4-performance/gpu/vulkan-gemm/vulkan-gemm.md` puts the reference at 1,189 GFLOP/s on the 1024 x 3072 x 12288 product and ours at about 980 (79 ms). Large shapes are close to the reference, so the remaining SDXL headroom is kernel work with a small expected gain, not a default to change. Not started.
 
+## Kernel headroom check (2026-12-31)
+
+The existing `SdxlConvLadderBenchmarkTests` (heavy, opt-in) reports the UNet's 3 x 3 implicit-GEMM convolutions at the same order as the matrix products (its comment: 640 to 1,000 GFLOP/s against the GEMM ladder's range). So the UNet's convolutions are not a separate, low-efficiency path, and a convolution rewrite has no obvious gap to close. Not run again here; the comment in that test records the numbers.
+
