@@ -108,6 +108,76 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void JsonNativeVsQuantizedFixedInputMoeDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_FIXED_MOE") == "1",
+            "Fixed-input MoE diagnostics require explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var gguf = GgufModel.Open(path!);
+        var tokenizer = GgufTokenizer.FromGgufModel(gguf);
+        int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
+        int forced = tokenizer.Encode("""{"name":"sample","count":3,"items":[1,2,3]} """).First();
+        Assert.NotEmpty(prompt);
+        var samples = CaptureNative();
+        GC.Collect();
+        var hp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
+        var tensors = Qwen4ExpTensorSet.Load(gguf, hp, hp.NumLayer);
+        using var pass = new Qwen4ExpForwardPass(gguf, hp, tensors, maxContextLength: 512);
+        foreach (int layer in new[] { 0, 19, 29 })
+        {
+            var sample = samples[layer];
+            int[]? experts = null;
+            pass.ObserveDecodeRoutes = (index, input, logits, selected) =>
+            {
+                Assert.Equal(layer, index);
+                experts = selected.ToArray();
+            };
+            var output = new float[sample.Output.Length];
+            pass.ExecuteMoe(tensors.Layers[layer], sample.Input, output);
+            Assert.NotNull(experts);
+            int shared = sample.Experts.Intersect(experts!).Count();
+            double dot = 0, xx = 0, yy = 0, error = 0;
+            for (int i = 0; i < output.Length; i++)
+            {
+                double u = sample.Output[i], v = output[i];
+                dot += u * v; xx += u * u; yy += v * v; error += (u - v) * (u - v);
+            }
+            double cosine = dot / Math.Sqrt(xx * yy), relativeRms = Math.Sqrt(error / xx);
+            Assert.True(double.IsFinite(cosine) && double.IsFinite(relativeRms), $"Invalid MoE output at layer {layer}.");
+            Console.WriteLine($"Layer {layer}, identical native input: expert overlap {shared}/{sample.Experts.Length}, cosine {cosine:F8}, relative RMS {relativeRms:F8}");
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        Dictionary<int, (float[] Input, float[] Output, int[] Experts)> CaptureNative()
+        {
+            using var native = Qwen4SafeTensorsSource.Open(directory!);
+            var hp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, Convert.ToInt32(native.Metadata["qwen4exp.block_count"]));
+            using var pass = new Qwen4ExpForwardPass(native, hp, Qwen4ExpTensorSet.Load(native, hp, hp.NumLayer), maxContextLength: 512);
+            pass.Prefill(prompt);
+            int[] layers = [0, 19, 29];
+            var inputs = new Dictionary<int, float[]>();
+            var outputs = new Dictionary<int, float[]>();
+            var experts = new Dictionary<int, int[]>();
+            pass.ObserveDecodeStages = (layer, stage, values) =>
+            {
+                if (!layers.Contains(layer)) return;
+                if (stage == "ffn mix") inputs.Add(layer, values.ToArray());
+                if (stage == "moe") outputs.Add(layer, values.ToArray());
+            };
+            pass.ObserveDecodeRoutes = (layer, input, logits, selected) =>
+            {
+                if (layers.Contains(layer)) experts.Add(layer, selected.ToArray());
+            };
+            pass.Forward(forced, prompt.Length);
+            return layers.ToDictionary(layer => layer, layer => (inputs[layer], outputs[layer], experts[layer]));
+        }
+    }
+
+    [Fact]
     public void JsonNativeVsQuantizedDecodeStageDiagnostics()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_STAGE_DIAGNOSTICS") == "1",
