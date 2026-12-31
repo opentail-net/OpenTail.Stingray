@@ -1879,28 +1879,29 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private ReadOnlySpan<float> AsFloatSpan(Qwen4ExpTensorRef? tensorRef)
     {
-        if (tensorRef is not { } t) return default;
-        int count = (int)t.Info.ElementCount;
-        // Confirmed by crashing on a real checkpoint (2026-11-07): this used to cast every tensor
-        // as Float32 with no dtype check at all. Qwen4Exp's real GGUF stores these small control
-        // tensors (hc_attn/ffn_down/up/norm etc.) as Q8_0, so (float*)t.DataPtr with
-        // Info.ElementCount read as float-count massively overran the actual (much smaller,
-        // quantized) buffer -> a native AccessViolationException reading garbage/protected memory
-        // inside Qwen4ExpGatedResidual.Mix. Fixed to dequantize via the same Dequantize.ToFloat32
-        // path the rest of the engine uses, cached per tensor pointer since these weights never
-        // change across calls (see _dequantCache's own doc comment for why this is safe here).
-        if (t.DType == DType.Float32)
-            return new ReadOnlySpan<float>((float*)t.DataPtr, count);
+        if (tensorRef is not { } tensor) return default;
+        // Quantized control tensors must be decoded using their actual dtype.
+        if (tensor.DType == DType.Float32)
+            return new ReadOnlySpan<float>((float*)tensor.DataPtr, checked((int)tensor.Info.ElementCount));
+        return GetManagedFloatWeights(tensor);
+    }
 
-        nint key = (nint)t.DataPtr;
-        if (!_dequantCache.TryGetValue(key, out var cached))
+    // Parallel prefill workers need a managed array. Cache the copy for F32 as well as
+    // dequantized tensors so each chunk does not copy the same shared-expert gate.
+    internal float[] GetManagedFloatWeights(Qwen4ExpTensorRef tensor)
+    {
+        nint key = (nint)tensor.DataPtr;
+        if (_dequantCache.TryGetValue(key, out var cached)) return cached;
+        int count = checked((int)tensor.Info.ElementCount);
+        cached = new float[count];
+        if (tensor.DType == DType.Float32)
+            new ReadOnlySpan<float>((float*)tensor.DataPtr, count).CopyTo(cached);
+        else
         {
-            cached = new float[count];
-            long byteSize = DTypeInfo.ByteSize(count, t.DType);
-            var src = new ReadOnlySpan<byte>(t.DataPtr, checked((int)byteSize));
-            Dequantize.ToFloat32(src, cached, t.DType, count);
-            _dequantCache[key] = cached;
+            long byteSize = DTypeInfo.ByteSize(count, tensor.DType);
+            Dequantize.ToFloat32(new ReadOnlySpan<byte>(tensor.DataPtr, checked((int)byteSize)), cached, tensor.DType, count);
         }
+        _dequantCache[key] = cached;
         return cached;
     }
 
@@ -2855,7 +2856,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 });
                 DenseMulti(dW.DataPtr, dW.DType, shGate, shOut, n, E, shExpDim, _readsInFloat);
             }
-            float[]? wShexp = layer.FfnGateInpShexp != null ? AsFloatSpan(layer.FfnGateInpShexp).ToArray() : null;
+            float[]? wShexp = layer.FfnGateInpShexp is { } gateInp ? GetManagedFloatWeights(gateInp) : null;
             Parallel.For(0, n, t =>
             {
                 var so = shOut.AsSpan(t * E, E);

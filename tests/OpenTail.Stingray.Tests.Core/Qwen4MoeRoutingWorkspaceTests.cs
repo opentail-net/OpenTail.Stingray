@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Engine;
 using OpenTail.Stingray.Engine.Verification;
 
@@ -42,7 +43,7 @@ public sealed class Qwen4MoeRoutingWorkspaceTests
         Assert.Equal(new[] { 1 }, workspace.UsedExperts);
     }
     [Fact]
-    public void CheckpointLayerMajorPrefillMatchesSequentialDecode()
+    public unsafe void CheckpointLayerMajorPrefillMatchesSequentialDecode()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MOE_WORKSPACE_PARITY") == "1",
             "Checkpoint workspace parity requires explicit opt-in.");
@@ -50,7 +51,25 @@ public sealed class Qwen4MoeRoutingWorkspaceTests
         Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
         using var model = GgufModel.Open(path!);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, Convert.ToInt32(model.Metadata["qwen4exp.block_count"]));
-        using var pass = new Qwen4ExpForwardPass(model, hp, Qwen4ExpTensorSet.Load(model, hp, hp.NumLayer), maxContextLength: 128);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, hp.NumLayer);
+        using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 128);
+        var gate = tensors.Layers[0].FfnGateInpShexp!.Value;
+        var managedGate = pass.GetManagedFloatWeights(gate);
+        Assert.Equal(gate.Info.ElementCount, (long)managedGate.Length);
+        Assert.Same(managedGate, pass.GetManagedFloatWeights(gate));
+        var reference = new float[managedGate.Length];
+        int bytes = checked((int)DTypeInfo.ByteSize(gate.Info.ElementCount, gate.DType));
+        Dequantize.ToFloat32(new ReadOnlySpan<byte>(gate.DataPtr, bytes), reference, gate.DType, reference.Length);
+        Assert.Equal(reference, managedGate);
+        float[] source = [1, -2, 3, 4];
+        fixed (float* ptr = source)
+        {
+            var info = gate.Info with { DType = DType.Float32, NDimensions = 1, Dimensions = [source.Length] };
+            var tensor = new Qwen4ExpTensorRef("synthetic", info, (byte*)ptr);
+            var copy = pass.GetManagedFloatWeights(tensor);
+            Assert.Equal(source, copy);
+            Assert.Same(copy, pass.GetManagedFloatWeights(tensor));
+        }
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         int[] prompt = tokenizer.Encode("Explain how a local document search index stays consistent.").ToArray();
         Assert.True(prompt.Length >= 2);
