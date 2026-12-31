@@ -3923,6 +3923,21 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         headDim <= FlashAttentionMaxHeadDim && numQueries <= FlashAttentionMaxQueries && numQueries >= 1;
 
     private ComputePipeline? _flashPrefillGqa128Pipeline, _flashPrefillGqa64Pipeline, _flashPrefillGqa256Pipeline;
+    private ComputePipeline? _jointGqa128Pipeline;
+
+    public bool SupportsJointGqa(int heads, int kvHeads, int headDim) =>
+        Environment.GetEnvironmentVariable("STINGRAY_VULKAN_JOINT_GQA") == "1" &&
+        headDim == 128 && kvHeads > 0 && heads >= kvHeads && heads % kvHeads == 0 && MinSubgroupSize >= 16;
+
+    public void JointGqa(Tensor output, Tensor q, Tensor k, Tensor v, int rows, int heads, int kvHeads, int headDim)
+    {
+        if (!SupportsJointGqa(heads, kvHeads, headDim)) throw new NotSupportedException("Unsupported joint GQA shape.");
+        _jointGqa128Pipeline ??= new ComputePipeline(this, Shaders.FlashJointGqa128, 4, pushConstantSize: sizeof(FlashPrefillGqaParams));
+        var p = new FlashPrefillGqaParams { qSeq = (uint)rows, kvSeq = (uint)rows, numHeads = (uint)heads,
+            numKvHeads = (uint)kvHeads, scale = 1f / MathF.Sqrt(headDim), basePos = 0 };
+        DispatchOrRecord(_jointGqa128Pipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)],
+            (uint)((rows + 63) / 64), &p, 1u, (uint)heads);
+    }
     private struct FlashPrefillGqaParams { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; public uint numKvHeads; public uint basePos; }
 
     /// <summary>Env switch <c>STINGRAY_VULKAN_FLASH_PREFILL</c>=0 disables <see cref="AttentionFlashPrefillGqa"/>.</summary>
@@ -5608,6 +5623,19 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         Sgemm(C, gated, B, M, K, N, inputRowOffsetElements);
     }
 
+    private ComputePipeline? _headNormRopePipeline;
+    private struct HeadNormRopeParams { public uint tokens, heads, dim; public float eps; }
+
+    public void HeadNormRope(Tensor x, Tensor scale, Tensor cos, Tensor sin, int tokens, int heads, int dim, float eps)
+    {
+        if (tokens < 1 || heads < 1 || dim < 2 || dim % 2 != 0) throw new ArgumentOutOfRangeException(nameof(dim));
+        _headNormRopePipeline ??= new ComputePipeline(this, Shaders.HeadNormRope, 4, pushConstantSize: sizeof(HeadNormRopeParams));
+        var p = new HeadNormRopeParams { tokens = (uint)tokens, heads = (uint)heads, dim = (uint)dim, eps = eps };
+        uint groups = checked((uint)(tokens * heads));
+        DispatchOrRecord(_headNormRopePipeline, [GetBuffer(x), GetBuffer(scale), GetBuffer(cos), GetBuffer(sin)],
+            Math.Min(groups, RowsPerGroupAxis), &p, (groups + RowsPerGroupAxis - 1) / RowsPerGroupAxis);
+    }
+
     public void QKNorm(Tensor q, Tensor k, Tensor qScale, Tensor kScale, int nTokens, int numHeads, int headDim, float eps = 1e-5f)
         => QKNorm(q, k, qScale, kScale, nTokens, numHeads, headDim, eps, 0);
 
@@ -6107,6 +6135,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _attentionBatchedPipeline?.Dispose();
         _attentionBatchedFlashPipeline?.Dispose();
         _flashPrefillGqa128Pipeline?.Dispose();
+        _jointGqa128Pipeline?.Dispose();
         _flashPrefillGqa64Pipeline?.Dispose();
         _flashPrefillGqa256Pipeline?.Dispose();
         _attentionBatchedFlashBf16Pipeline?.Dispose();
@@ -6235,6 +6264,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _situGateMulPipeline?.Dispose();
         _moveRowsPipeline?.Dispose();
         _qkNormPipeline?.Dispose();
+        _headNormRopePipeline?.Dispose();
         _rope3dPipeline?.Dispose();
         _flux2DRoPEPipeline?.Dispose();
         _flux2QkvNormRopePipeline?.Dispose();

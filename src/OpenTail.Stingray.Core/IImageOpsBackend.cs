@@ -12,6 +12,13 @@ namespace OpenTail.Stingray.Core;
 /// </summary>
 public interface IImageOpsBackend : IComputeBackend
 {
+    /// <summary>Whether full, non-causal grouped-query attention is available for this shape.</summary>
+    bool SupportsJointGqa(int heads, int kvHeads, int headDim) => false;
+
+    /// <summary>Full attention over all keys, with each group of query heads sharing one KV head.</summary>
+    void JointGqa(Tensor output, Tensor q, Tensor k, Tensor v, int rows, int heads, int kvHeads, int headDim)
+        => throw new NotSupportedException();
+
     /// <summary>
     /// 2D convolution (stride=1, same padding by default).
     /// input  [inCh, H, W], weight [outCh, inCh, k, k], bias [outCh]

@@ -6,6 +6,10 @@ namespace OpenTail.Stingray.Core;
 /// </summary>
 public interface IVisionOpsBackend : IComputeBackend
 {
+    /// <summary>Fused per-head RMS normalization, learned scale and adjacent-pair rotary embedding.</summary>
+    void HeadNormRope(Tensor x, Tensor scale, Tensor cos, Tensor sin, int tokens, int heads, int dim, float eps)
+        => throw new NotSupportedException();
+
     /// <summary>
     /// PixelShuffle 2x2 spatial downsampler for vision token grids:
     /// Merges 2x2 spatial patch tokens [gridY, gridX, inDim] -> [gridY/2, gridX/2, 4*inDim].

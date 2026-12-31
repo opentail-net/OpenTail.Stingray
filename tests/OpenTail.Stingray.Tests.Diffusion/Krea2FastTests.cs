@@ -24,6 +24,17 @@ public sealed class Krea2FastTests
         Assert.Equal(expected.Sin, other.Sin);
     }
 
+    [Fact]
+    public void WorkingMemoryAccountsForResolutionAndGroupedKeys()
+    {
+        var p = new Krea2Params();
+        long small = Krea2GpuBlocks.WorkingBytes(p, 1024, true);
+        long large = Krea2GpuBlocks.WorkingBytes(p, 4096, true);
+        long expanded = Krea2GpuBlocks.WorkingBytes(p, 4096, false);
+        Assert.Equal(4 * small, large);
+        Assert.Equal(4096L * 2 * p.HiddenSize * sizeof(float), expanded - large);
+    }
+
     private sealed class FakeWeights : IWeightLoader
     {
         public readonly Dictionary<string, float[]> Tensors = new(StringComparer.Ordinal);

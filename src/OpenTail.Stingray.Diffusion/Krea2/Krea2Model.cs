@@ -26,12 +26,14 @@ public sealed class Krea2Model : IDisposable
 
     /// <param name="device">Runs the blocks of every step there when their weights fit.</param>
     /// <param name="loras">Add-ons, whose files are read until this object is disposed.</param>
-    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null)
+    public Krea2Model(IWeightLoader weights, Krea2Params? parameters = null, IComputeBackend? device = null, IReadOnlyList<LoraFile>? loras = null,
+        int imageTokens = 0, int textStateLength = 0)
     {
         _p = parameters ?? Krea2Params.FromWeights(weights);
         _p.Validate();
         _weights = weights;
-        _device = Krea2GpuBlocks.FitsOn(device, weights, _p) ? device : null;
+        int rows = checked(imageTokens + textStateLength / (_p.TextLayers * _p.TextDim));
+        _device = Krea2GpuBlocks.FitsOn(device, weights, _p, rows) ? device : null;
         _reader = new CachedWeightReader(weights, "");
         // Budget 0: no unpacked or repacked copy of any matrix is kept.
         _linear = new QuantizedWeightCache(weights, budgetBytes: 0);
@@ -96,7 +98,7 @@ public sealed class Krea2Model : IDisposable
         if (_device is not null)
         {
             _gpuBlocks ??= new Krea2GpuBlocks(_device, _weights, _p, _addOns);
-            _gpuBlocks.Run(x, nText, h, w, layer => BlockModulation(layer, shared));
+            _gpuBlocks.Run(x, nText, h, w, (layer, dest) => BlockModulation(layer, shared, dest));
         }
         else
         {
@@ -130,9 +132,15 @@ public sealed class Krea2Model : IDisposable
     /// <summary>scale1, shift1, gate1, scale2, shift2, gate2: the shared time modulation plus this block's offset.</summary>
     private float[] BlockModulation(int layer, float[] shared)
     {
-        var mod = (float[])_reader.Get($"blocks.{layer}.mod.lin").Clone();
-        TensorPrimitives.Add(mod, shared, mod);
+        var mod = new float[shared.Length];
+        BlockModulation(layer, shared, mod);
         return mod;
+    }
+
+    private void BlockModulation(int layer, float[] shared, float[] mod)
+    {
+        _reader.Get($"blocks.{layer}.mod.lin").CopyTo(mod, 0);
+        TensorPrimitives.Add(mod, shared, mod);
     }
 
     /// <summary>

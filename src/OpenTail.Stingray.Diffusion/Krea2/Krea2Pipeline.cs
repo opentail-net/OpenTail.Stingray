@@ -119,15 +119,26 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         float scale = guidance >= 0f ? guidance : RawGuidance;
         bool guided = IsRaw && scale > 1f;
 
+        // Opt-in wall-clock stages, including loads; no prompt or image data is logged.
+        bool profile = Environment.GetEnvironmentVariable("STINGRAY_PROFILE_KREA2") == "1";
+        var clock = profile ? System.Diagnostics.Stopwatch.StartNew() : null;
+        void Mark(string stage)
+        {
+            if (clock is null) return;
+            Console.Error.WriteLine($"[Krea2 profile] {stage}: {clock.Elapsed.TotalSeconds:F3}s");
+            clock.Restart();
+        }
         using var ahead = ModelReadAhead.Start((_encoderPath, null), (_transformerPath, null), (_vaePath, null));
         status?.Invoke("Encoding the prompt");
         var states = Krea2TextConditioning.Encode(_encoderPath, guided ? [prompt, negativePrompt ?? ""] : [prompt]);
+        Mark("text encode");
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_COND_PATH", states[0]);
 
         float[] latent;
         status?.Invoke("Loading the transformer");
         using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new Krea2Model(weights, device: _device, loras: _loras))
+        using (var model = new Krea2Model(weights, device: _device, loras: _loras,
+            imageTokens: checked(h / Krea2Params.PatchSize * (w / Krea2Params.PatchSize)), textStateLength: states[0].Length))
         {
             latent = EulerFlowScheduler.SampleNoise(model.Params.LatentChannels * h * w, seed);
             DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
@@ -135,14 +146,18 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
             // The prompt's part of the transformer does not change between steps, so each prompt is projected once.
             var context = model.ProjectText(states[0]);
             var negative = guided ? model.ProjectText(states[1]) : null;
+            Mark("transformer setup and text projection");
             status?.Invoke(DiffusionBackendResolver.Denoising(_device, model.RunsOnDevice));
+            int step = 0;
             latent = EulerFlowScheduler.FromLevels(sigmas).Denoise(latent, (x, sigma) =>
             {
                 var velocity = model.Forward(x, h, w, sigma, context);
                 if (negative is not null) DiffusionOps.Guide(velocity, model.Forward(x, h, w, sigma, negative), scale);
+                Mark($"denoise {++step}");
                 return velocity;
             }, progress);
         }
+        Mark("transformer release");
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_LATENT_PATH", latent);
 
         status?.Invoke("Decoding");
@@ -150,7 +165,9 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         using (var weights = SafetensorsLoader.Open(_vaePath))
         using (var vae = new Wan.WanVaeDecoder3D(weights, _device))
             pixels = vae.Decode(latent, 1, h, w)[0];
+        Mark("decode");
         PictureOutput.Save(outputPath, pixels, width, height, upscaler, upscaleBlend);
+        Mark("save");
     }
 
     /// <summary>The request's guidance of 1 means nobody set it, so the model's own default applies.</summary>

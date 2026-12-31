@@ -11,6 +11,21 @@ the processor. No stage has been compared with stable-diffusion.cpp, whose Krea-
 **6 steps are the default since 2026-12-23**: over seven pictures at 512x512 (two seeds of six friends, a handshake, a fisherman's sign, a pianist's hands, a menu, an anime scene) no loss was seen against 8, in 186 to 189 s
 instead of 242 to 249 s, with loading. `--steps 4` takes 130 to 136 s: hands, faces and letters still hold, fine texture does not.
 
+### Defaults and timing evidence
+
+The CLI defaults to `--backend auto`: Krea tries Vulkan, falling back to CPU if unavailable. `--backend cpu` forces CPU. The default is Turbo, six steps, no CFG; Raw uses 52 steps and CFG 4.5. Historical 512×512 six-step timing with loading: Vulkan 98.4 s, CPU 278.3 s (2026-12-24, Ryzen 5700G). These are machine-specific, not guarantees.
+
+2026-12-31 exploratory Vulkan runs, Q4_K_M, six steps, seed 42027, same detailed portrait prompt, wall time and peak process working set (GiB). Provisional single runs, not controlled benchmark averages:
+
+| Resolution | Standard | Experiment | Outcome |
+|---|---:|---:|---|
+| 512×512 | 118.7 s / 7.69 GiB | joint GQA 124.4 s / 7.61 GiB | Slower; opt in only |
+| 1024×1024 | 460.5 s / 9.39 GiB | joint GQA 554 s / 9.00 GiB | Slower; opt in only |
+| 512×512 | 124.1 s / 7.73 GiB | two-block batch 117.2 s / 7.68 GiB | Identical pixels; provisional |
+| 1024×1024 | 453.2 s / 9.46 GiB | two-block batch 457.2 s / 9.34 GiB | Identical pixels; no speed win |
+
+`STINGRAY_VULKAN_JOINT_GQA=1` enables the experimental attention path; `STINGRAY_KREA2_BATCH=2` batches two blocks. Both default off/one respectively. Joint GQA's 1024px pixel MAE was 0.10 on a 0–255 scale; it is not bit-identical. `STINGRAY_PROFILE_KREA2=1` prints stage wall times without prompt contents. An FP16 down-projection cache experiment took 125 s / 12.97 GiB versus 126.1 s / 7.62 GiB at 512px; it was not worth the memory and is not retained. The experimental conversion failed a synthetic indexing check, so its timing is not quality-validated and must not be used as a speed claim.
+
 **Add-ons (LoRA), since 2026-12-24:** `--lora file.safetensors`, one or more, each with its strength after a colon. Checked by eye with Krea's own soft watercolour add-on
 ([with and without](../diffusion-samples/README.md#steering-a-picture)); no number was compared with a reference.
 
