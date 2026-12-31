@@ -8,9 +8,10 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     bool layerAware = true, bool batchPairs = true) : IDisposable
 {
     internal const int DefaultCapacity = 384;
-    private sealed class Entry(Qwen4VulkanProjection gate, Qwen4VulkanProjection up, Qwen4VulkanProjection down) : IDisposable
+    private sealed class Entry(Qwen4VulkanProjection gate, Qwen4VulkanProjection up, Qwen4VulkanProjection down, long weightBytes) : IDisposable
     {
         public readonly Qwen4VulkanProjection Gate = gate, Up = up, Down = down;
+        public readonly long WeightBytes = weightBytes;
         public bool CanReload(Qwen4ExpTensorRef g, Qwen4ExpTensorRef u, Qwen4ExpTensorRef d) =>
             Gate.CanReload(g) && Up.CanReload(u) && Down.CanReload(d);
         public void Reload(Qwen4ExpTensorRef g, Qwen4ExpTensorRef u, Qwen4ExpTensorRef d)
@@ -28,6 +29,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private long _hits, _misses, _evictions, _uploadedWeightBytes, _weightBufferReuses;
     internal Action<int, int>? TraceExpert { get; init; }
     internal long WeightBufferReuses { get { lock (_gate) return _weightBufferReuses; } }
+
+    /// <summary>Logical bytes of resident expert weights, excluding scratch and driver overhead.</summary>
+    internal long ResidentWeightBytes
+    {
+        get { lock (_gate) return _entries.Values.Sum(entry => entry.WeightBytes); }
+    }
 
     internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats
     {
@@ -86,13 +93,14 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             }
             catch { reusable.Dispose(); throw; }
         }
+        long weightBytes = checked(gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize);
         var g = new Qwen4VulkanProjection(gpu, gate, _scratch);
         Qwen4VulkanProjection? u = null;
         try
         {
             u = new Qwen4VulkanProjection(gpu, up, _scratch);
             var d = new Qwen4VulkanProjection(gpu, down, _scratch);
-            var entry = new Entry(g, u, d);
+            var entry = new Entry(g, u, d, weightBytes);
             _entries.Add(key, entry);
             _policy.Add(key);
             _uploadedWeightBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;

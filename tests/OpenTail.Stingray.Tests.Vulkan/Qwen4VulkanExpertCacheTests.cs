@@ -128,7 +128,8 @@ public sealed class Qwen4VulkanExpertCacheTests
         using var model = GgufModel.Open(path!);
         int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
-        var layer = Qwen4ExpTensorSet.Load(model, hp, layers).Layers[19];
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var layer = tensors.Layers[19];
         bool separate = layer.FfnGateExps is not null && layer.FfnUpExps is not null;
         var gateWeights = (separate ? layer.FfnGateExps : layer.FfnGateUpExps)!.Value;
         var upWeights = (separate ? layer.FfnUpExps : layer.FfnGateUpExps)!.Value;
@@ -156,8 +157,34 @@ public sealed class Qwen4VulkanExpertCacheTests
             System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(down, weights[k], expected, expected);
         }
         using var cache = new Qwen4VulkanExperts(gpu, 2);
+        long ExpertBytes(int expert) =>
+            Qwen4VulkanExperts.Slice(gateWeights, expert, 0, intermediate).Info.ByteSize
+            + Qwen4VulkanExperts.Slice(upWeights, expert, separate ? 0 : intermediate, intermediate).Info.ByteSize
+            + Qwen4VulkanExperts.Slice(downWeights, expert, 0, input.Length).Info.ByteSize;
+        Assert.Equal(0, cache.ResidentWeightBytes);
         cache.Run(layer, input, actual, indices, weights, intermediate, separate, gate, up, down);
         Assert.Equal(expected, actual);
+        Assert.Equal(ExpertBytes(0) + ExpertBytes(1), cache.ResidentWeightBytes);
+        cache.Run(layer, input, actual, [2], [1f], intermediate, separate, gate, up, down);
+        Assert.Equal(ExpertBytes(2) + ExpertBytes(1), cache.ResidentWeightBytes);
+        Console.WriteLine($"Routed layer 19: {ExpertBytes(0) / 1048576.0:F2} MiB per expert, " +
+            $"{cache.ResidentWeightBytes / 1048576.0:F2} MiB resident for two entries (weights only).");
+        var sizes = new List<long>();
+        foreach (var l in tensors.Layers.Take(hp.NumLayer - hp.NumLayerNextn))
+        {
+            if (l.FfnDownExps is null) continue;
+            bool split = l.FfnGateExps is not null && l.FfnUpExps is not null;
+            var g = (split ? l.FfnGateExps : l.FfnGateUpExps)!.Value;
+            var u = (split ? l.FfnUpExps : l.FfnGateUpExps)!.Value;
+            var d = l.FfnDownExps!.Value;
+            int rows = checked((int)g.Info.Dimensions[1]) / (split ? 1 : 2);
+            sizes.Add(Qwen4VulkanExperts.Slice(g, 0, 0, rows).Info.ByteSize
+                + Qwen4VulkanExperts.Slice(u, 0, split ? 0 : rows, rows).Info.ByteSize
+                + Qwen4VulkanExperts.Slice(d, 0, 0, hp.EmbedDim).Info.ByteSize);
+        }
+        Console.WriteLine($"Across {sizes.Count} layers, expert weight size {sizes.Min() / 1048576.0:F2}–" +
+            $"{sizes.Max() / 1048576.0:F2} MiB; 384 entries span {384 * sizes.Min() / 1048576.0:F1}–" +
+            $"{384 * sizes.Max() / 1048576.0:F1} MiB of logical weights.");
         // A different input on a new call must replace the previous resident input.
         Array.Clear(actual);
         Array.Clear(expected);
