@@ -8690,6 +8690,62 @@ internal static class Shaders
         }
 
         """ + HalfInputsBody;
+    internal const string HalfInputsSigmoidGate = HalfInputsHead + """
+        layout(binding = 2) readonly buffer GateBuf { vec4 gateData[]; };
+        vec4 load(uint row, uint x, uint n) { return inData[row * n + x] * (1.0 / (1.0 + exp(-gateData[row * n + x]))); }
+
+        """ + HalfInputsBody;
+
+    // ScaleGateAdd, AdaLNModulate with an RMS norm and HalfInputs in one pass over the rows, with the same order of additions, so the same numbers:
+    // 4.9 -> 3.1 ms for 1052 rows of 6144 on a Radeon 5700G. One workgroup per row (y counts blocks of 32768 rows); dim and offsets are multiples of 4.
+    internal const string AddNormHalf = """
+        #version 450
+        #extension GL_EXT_control_flow_attributes : enable
+        #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+        #extension GL_EXT_shader_16bit_storage : enable
+        layout(local_size_x = 64) in;
+
+        layout(binding = 0) buffer XBuf { vec4 xData[]; };
+        layout(binding = 1) readonly buffer ChangeBuf { vec4 changeData[]; };
+        layout(binding = 2) readonly buffer ModBuf { vec4 modData[]; };
+        layout(binding = 3) writeonly buffer OutputBuf { f16vec4 outData[]; };
+
+        layout(push_constant) uniform Params {
+            uint rows;
+            uint dim;
+            float eps;
+            uint gateOffset;
+            uint shiftOffset;
+            uint scaleOffset;
+        };
+
+        shared vec4 sums[64];
+
+        void main() {
+            uint tid = gl_LocalInvocationID.x, row = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+            if (row >= rows) return;
+            uint wide = dim >> 2, off = row * wide;
+            vec4 sq = vec4(0.0);
+            for (uint i = tid; i < wide; i += 64u) {
+                vec4 v = xData[off + i] + changeData[off + i] * modData[(gateOffset >> 2) + i];
+                xData[off + i] = v;
+                sq += v * v;
+            }
+            sums[tid] = sq;
+            barrier();
+            [[unroll]] for (uint s = 32u; s > 0u; s >>= 1u) {
+                if (tid < s) sums[tid] += sums[tid + s];
+                barrier();
+            }
+            vec2 p = sums[0].xy + sums[0].zw;
+            float invStd = inversesqrt((p.x + p.y) / float(dim) + eps);
+            for (uint i = tid; i < wide; i += 64u) {
+                vec4 v = (xData[off + i] * invStd) * (1.0 + modData[(scaleOffset >> 2) + i]) + modData[(shiftOffset >> 2) + i];
+                v = clamp(v * (1.0 / 128.0), -65504.0, 65504.0);
+                outData[off + i] = f16vec4(float16_t(v.x), float16_t(v.y), float16_t(v.z), float16_t(v.w));
+            }
+        }
+        """;
 
 
     /// <summary>

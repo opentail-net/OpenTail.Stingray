@@ -19,7 +19,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | **The editor: changing a picture with words** (approved for that 2026-12-24). Natural light, counts and places things correctly | 83.3 to 83.9 s; an edit 118.7 s (before 2026-12-31) | 237.1 s; an edit 285.7 s | 7.7 GB; an edit 14.6 GB |
-| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 98.4 s | 278.3 s | 8.5 GB |
+| ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 90.0 to 90.5 s | 278.3 s | 7.4 GB |
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
 | ✅ **Mage-Flow Turbo**, as a **quick preview** | A first look at an idea: faces, hands, writing, light and loose watercolour. **It does not count** ([why it is on the list, and what it gets wrong](#mage-flow-turbo-a-quick-preview); approved 2026-12-25) | 15.2 to 19.0 s | 34.3 to 41.1 s | 8.3 GB |
 | ✅ **Mage-Flow Edit Turbo**, the **quick editor** | Changing a picture with words in half a minute: colours, signs, seasons, backgrounds, style. Careful with numbers of things ([examples](#changing-a-picture-with-words); approved 2026-12-25) | an edit 33.3 s | an edit 74.0 s | 8.7 GB |
@@ -288,7 +288,7 @@ the disk and takes longer.
 | FLUX.2 Klein 9B Q4_K_M | 4 | **69.8 s** | 79% | 190.2 s | 9.1 GB | 9.2 GB |
 | Qwen-Image 2.1 Turbo Q5_K_M (GPU 2026-12-31) | 8 | **83.3 and 83.9 s** | 87% (before) | 237.1 s | 7.7 GB | 8.3 GB |
 | FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |
-| Krea-2 Turbo Q4_K_M | 6 | **98.4 s** | 94% | 278.3 s | 8.5 GB | 7.5 GB |
+| Krea-2 Turbo Q4_K_M (GPU 2026-12-31) | 6 | **90.0 to 90.5 s** (3 runs) | 94% (before) | 278.3 s | 7.4 GB | 7.5 GB |
 | The same at **1024x1024** (2026-12-25, quiet PC; [the fisherman](compare/fisherman-krea-2-1024.jpg)) | 6 | 426.7 and 433.3 s (4 steps 288.2 s, 8 steps 565.1 s) | 96 to 98% | not timed | 9.5 GB | - |
 | Stable Diffusion 3.5 Medium Q4_K_M | 20 | **115.8 s** | 84% | 178.9 s | 6.9 GB | 14.1 GB |
 | SDXL base 1.0, two passes, **1024x1024** | 20 and 5 | 174 s (one run, files downloading beside it) | - | not timed | 12.3 GB | - |

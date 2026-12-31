@@ -1922,6 +1922,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _sgemmAheadQ4KRadeonPipeline;  // Wider row strips for Krea-2 projections on AMD Cezanne
     private ComputePipeline? _halfInputsPipeline;           // Shaders.HalfInputs (DispatchAhead)
     private ComputePipeline? _halfInputsSiluGatePipeline;   // Shaders.HalfInputsSiluGate (DispatchAhead)
+    private ComputePipeline? _halfInputsSigmoidGatePipeline;   // Shaders.HalfInputsSigmoidGate (SgemmSigmoidGate)
+    private ComputePipeline? _addNormHalfPipeline;   // Shaders.AddNormHalf (AddNormSgemm)
     private ComputePipeline? _sgemmBf16WPipeline;
     private ComputePipeline? _sgemmFp8WPipeline;
     private ComputePipeline? _sgemmSiluGateF16Pipeline;
@@ -4581,11 +4583,54 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         foreach (var (output, weights, n) in products)
         {
             var p = new SgemmParams { M = (uint)M, N = (uint)n, K = (uint)K };
-            // As Sgemm chooses: a few rows have kernels of their own.
-            if (A.DType == DType.Float32 && M > 16 && LoadsAhead(weights.DType, p)) ProductAhead(output, inputs ??= HalvedInputs(A, p, siluGate: false), weights, p);
+            if (A.DType == DType.Float32 && TakesHalvedInputs(weights.DType, p)) ProductAhead(output, inputs ??= HalvedInputs(A, p, siluGate: false), weights, p);
             else Sgemm(output, A, weights, M, K, n);
         }
         if (inputs is not null) Free(inputs);
+    }
+
+    // As Sgemm chooses: a few rows have kernels of their own.
+    private bool TakesHalvedInputs(DType weights, SgemmParams p) => p.M > 16 && LoadsAhead(weights, p);
+
+    /// <inheritdoc />
+    public void SgemmSigmoidGate(Tensor C, Tensor A, Tensor gate, Tensor B, int M, int K, int N)
+    {
+        var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K };
+        if (!TakesHalvedInputs(B.DType, p))
+        {
+            SigmoidMulInPlace(A, gate);
+            Sgemm(C, A, B, M, K, N);
+            return;
+        }
+        var inputs = Allocate(TensorShape.D2(M, K), DType.Float16);
+        _halfInputsSigmoidGatePipeline ??= new ComputePipeline(this, Shaders.HalfInputsSigmoidGate, 3, pushConstantSize: sizeof(SgemmParams));
+        DispatchPerElement(_halfInputsSigmoidGatePipeline, [GetBuffer(A), GetBuffer(inputs), GetBuffer(gate)], &p, M, K / 4);
+        ProductAhead(C, inputs, B, p);
+        Free(inputs);
+    }
+
+    private struct AddNormHalfParams { public uint rows; public uint dim; public float eps; public uint gateOffset; public uint shiftOffset; public uint scaleOffset; }
+
+    /// <inheritdoc />
+    public void AddNormSgemm(Tensor x, Tensor change, Tensor normed, Tensor mod, int rows, int dim, int gateOffset, int shiftOffset, int scaleOffset, float eps,
+        ReadOnlySpan<(Tensor C, Tensor B, int N)> products)
+    {
+        bool halved = (gateOffset | shiftOffset | scaleOffset) % 4 == 0;
+        foreach (var (_, weights, n) in products) halved &= TakesHalvedInputs(weights.DType, new SgemmParams { M = (uint)rows, N = (uint)n, K = (uint)dim });
+        if (!halved)
+        {
+            ScaleGateAdd(x, change, mod, rows, dim, gateOffset);
+            AdaLNModulate(normed, x, mod, rows, dim, shiftOffset, scaleOffset, isRmsNorm: true, eps);
+            SgemmEach(normed, rows, dim, products);
+            return;
+        }
+        var inputs = Allocate(TensorShape.D2(rows, dim), DType.Float16);
+        _addNormHalfPipeline ??= new ComputePipeline(this, Shaders.AddNormHalf, 4, pushConstantSize: sizeof(AddNormHalfParams));
+        var a = new AddNormHalfParams { rows = (uint)rows, dim = (uint)dim, eps = eps, gateOffset = (uint)gateOffset, shiftOffset = (uint)shiftOffset, scaleOffset = (uint)scaleOffset };
+        DispatchOrRecord(_addNormHalfPipeline, [GetBuffer(x), GetBuffer(change), GetBuffer(mod), GetBuffer(inputs)], Math.Min((uint)rows, RowsPerGroupAxis), &a,
+            ((uint)rows + RowsPerGroupAxis - 1u) / RowsPerGroupAxis);
+        foreach (var (output, weights, n) in products) ProductAhead(output, inputs, weights, new SgemmParams { M = (uint)rows, N = (uint)n, K = (uint)dim });
+        Free(inputs);
     }
 
     private unsafe Tensor HalvedInputs(Tensor A, SgemmParams p, bool siluGate)
@@ -6261,6 +6306,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _sgemmAheadQ4KRadeonPipeline?.Dispose();
         _halfInputsPipeline?.Dispose();
         _halfInputsSiluGatePipeline?.Dispose();
+        _halfInputsSigmoidGatePipeline?.Dispose();
+        _addNormHalfPipeline?.Dispose();
         _sgemmBf16WPipeline?.Dispose();
         _sgemmFp8WPipeline?.Dispose();
         foreach (var qp in _quantGemmPipelines.Values) qp.Dispose();

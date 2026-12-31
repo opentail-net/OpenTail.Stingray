@@ -153,6 +153,27 @@ public interface IVisionOpsBackend : IComputeBackend
     void SgemmSiluGate(Tensor C, Tensor A, Tensor B, int M, int K, int N, int inputRowOffsetElements = 0)
         => throw new NotSupportedException();
 
+    /// <summary>C[M, N] = (A * sigmoid(gate)) x B[N, K]^T, with A and its gate [M, K]. A may hold the gated values afterwards.</summary>
+    void SgemmSigmoidGate(Tensor C, Tensor A, Tensor gate, Tensor B, int M, int K, int N)
+    {
+        SigmoidMulInPlace(A, gate);
+        Sgemm(C, A, B, M, K, N);
+    }
+
+    /// <summary>
+    /// The end of one part of a block and the start of the next: x += change * gate, then products of RMSNorm(x) * (1 + scale) + shift, each C [rows, N] with weights
+    /// [N, dim]. Gate, scale and shift are [dim] each, at their offsets in <paramref name="mod"/>. The numbers are those of <see cref="ScaleGateAdd(Tensor, Tensor, Tensor, int, int, int)"/>,
+    /// <see cref="AdaLNModulate(Tensor, Tensor, Tensor, int, int, int, int, bool, float)"/> and <see cref="IComputeBackend.SgemmEach"/> one after another.
+    /// </summary>
+    /// <param name="normed">[rows, dim], room for the normalised rows. Whether they are in it afterwards is up to the backend.</param>
+    void AddNormSgemm(Tensor x, Tensor change, Tensor normed, Tensor mod, int rows, int dim, int gateOffset, int shiftOffset, int scaleOffset, float eps,
+        ReadOnlySpan<(Tensor C, Tensor B, int N)> products)
+    {
+        ScaleGateAdd(x, change, mod, rows, dim, gateOffset);
+        AdaLNModulate(normed, x, mod, rows, dim, shiftOffset, scaleOffset, isRmsNorm: true, eps);
+        SgemmEach(normed, rows, dim, products);
+    }
+
     /// <summary>
     /// Per-head QK Normalization in VRAM:
     /// q_h = RMSNorm(q_h) * qScale, k_h = RMSNorm(k_h) * kScale

@@ -46,7 +46,8 @@ The same for the other models (a product in Q4_K throughout, though some of thei
   - The picture is decoded while the transformer's memory is given back (`ReleaseBeside`, integrated graphics only): both together 3.0 -> 2.1 to 2.4 s.
   - A prompt reader that is used once no longer touches all its weights first: 2.32 to 2.50 -> 2.08 and 2.16 s. Also in Mage-Flow, MiniMax-H3, Qwen-Image 2.1, Ideogram and MOSS.
   - **Together with item 4: 95.2 -> 91.4 s**, 7.5 -> 7.4 GB at the peak, and the same picture byte for byte. Qwen-Image 2.1: 84.4 -> 83.6 s and 8.4 -> 7.7 GB, FLUX.3 98.5 -> 98.2 s, both byte for byte the same as without these changes.
-- [ ] **4c. Krea-2: adding a part's result, the next norm and the conversion in one step; the attention's gate in the conversion.** Prototype, every number the same: 4.92 -> 3.14 ms (twice a block) and 3.15 -> 1.73 ms at 1052 rows. About 0.8 s a picture (estimate).
+- [x] **4c. Krea-2: adding a part's result, the next norm and the conversion in one step (`AddNormSgemm`); the attention's gate in the conversion (`SgemmSigmoidGate`).** 4.92 -> 3.14 ms (twice a block) and 3.15 -> 1.73 ms.
+  **91.2, 91.3 and 91.2 -> 90.0, 90.5 and 90.5 s**, a step 14.26 -> 14.13 s, the same picture byte for byte. Pictures with an add-on keep the separate steps.
 - [x] **5. Norm and rotation in one step for the blocks that still take two** (MiniMax-H3-Image, Ideogram 4.6, MOSS-Image, FLUX.3 Klein, Qwen-Image 2.1, SeedVR2): measured, **not worth it**. About 1 of 170 to 360 ms a block.
 - [x] **6. The models that were not covered yet**: timed the same way, see the second table. Their blocks are close to the best rate too. What is left there: Ideogram's attention, and Radiance's pixel head, half of which runs on the processor.
 - [ ] **7. Reading the prompt on the graphics chip** for Klein 4B and Klein 9B. (FLUX.3 already reads one filling row only and repeats it, so it has little to gain.) About 3 of 37.7 s and 7 of 72.7 s (estimates). The most work of the list. Go on only if the picture is as close to the
@@ -66,7 +67,7 @@ Every item: the old and the new program in turn, at least two runs each, files i
 | Stable Diffusion 3.5 | yes, faster | - |
 | Z-Image | yes, faster | - |
 | FLUX.1, Chroma1 HD, Flash and Base | yes, faster | - |
-| Krea-2 | yes, faster | item 4c |
+| Krea-2 | yes, faster | - |
 | FLUX.2 Klein 4B and 9B | yes | items 7 and 8 |
 | Qwen-Image 2.1 Turbo | [products and attention](2026-12-31-qwen21-turbo-q5-time-breakdown.md) | - |
 | FLUX.3 Klein | yes (97 s, 16 steps) | - |
@@ -83,5 +84,6 @@ Every item: the old and the new program in turn, at least two runs each, files i
 - **Bigger tiles for the matrix product** (128x128, 64x256, 128x256 outputs instead of 64x128): the same at best (1.94 against 1.95 TFLOP/s), otherwise 5 to 60% slower. The present tile stays.
 - **Another share of the product per thread** than 4 rows by 8 columns: 8x8 and 4x16 run at 1.27 to 1.76 TFLOP/s against 1.87 to 2.04, 8x16 at 0.3; tiles with 64 threads at 0.7 to 1.0. The present share stays.
 - **Norm and gated sum reading four numbers at a time** instead of one: no faster, both already run at the memory's speed (35 to 42 GB/s).
+- **Keeping compiled GPU programs between runs**: the driver already does. Seventeen programs take 1040 ms the very first time and 7 ms in every later process. So the first run after an update is about a second slower.
 - **Skipping the empty part of the last tile** (Krea-2's 1052 rows fill 16 tiles of 64 and 28 rows of a 17th): 20% slower (41 -> 50 ms), with the threads laid out either way. The test inside the loop costs more than the empty rows.
 - **The processor's own product** has little left: 0.62 to 0.72 TFLOP/s, where the same loop with everything in the caches reaches 0.81.

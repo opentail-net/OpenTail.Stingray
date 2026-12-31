@@ -72,4 +72,58 @@ public sealed class Krea2SharedKeysGpuTests : HeavyTestBase
         foreach (var (want, got) in new[] { (Down(q), Down(q1)), (Down(k), Down(k1)) })
             for (int i = 0; i < want.Length; i++) Assert.True(MathF.Abs(want[i] - got[i]) < 2e-6f, $"{i}: {want[i]} in two steps, {got[i]} in one");
     }
+
+    /// <summary>The combined steps of a block against the separate ones, to the last bit: with kernels that take their inputs in half precision, and with those that do not.</summary>
+    [Theory]
+    [InlineData(9, DType.Q4_K)]
+    [InlineData(130, DType.Q4_K)]
+    [InlineData(1052, DType.Q4_K)]
+    [InlineData(130, DType.Float16)]
+    [InlineData(130, DType.Float32)]
+    public void CombinedSteps_GiveTheSameNumbersAsSeparateOnes(int rows, DType weightType)
+    {
+        VulkanBackend vk;
+        try { vk = new VulkanBackend(); } catch { Assert.Skip("No Vulkan device."); return; }
+        using var _ = vk;
+        const int dim = 768, wide = 136, narrow = 64;
+        const float eps = 1e-5f;
+        var rng = new Random(42);
+        float[] Values(int count, float size = 1f) { var a = new float[count]; for (int i = 0; i < count; i++) a[i] = (rng.NextSingle() * 2 - 1) * size; return a; }
+        Tensor Up(float[] a) => vk.Upload(a, TensorShape.D1(a.Length), exact: true);
+        Tensor Empty(int width) => vk.Allocate(TensorShape.D2(rows, width));
+        float[] Down(Tensor x) { var a = new float[x.ElementCount]; vk.Download(x, a); return a; }
+        Tensor Weights(int n)
+        {
+            if (weightType == DType.Float32) return vk.Upload(Values(n * dim, 0.05f), TensorShape.D2(n, dim), exact: true);
+            if (weightType == DType.Float16) return vk.UploadHalf(Array.ConvertAll(Values(n * dim, 0.05f), v => (Half)v), TensorShape.D2(n, dim));
+            var (bytes, halves) = VulkanSgemmQuantEntryTests.Layout(weightType);
+            var raw = new byte[n * (dim / 256) * bytes];
+            rng.NextBytes(raw);
+            for (int b = 0; b < raw.Length; b += bytes)
+                foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = 0x14; }   // fp16 2^-10
+            return vk.UploadRaw(raw, TensorShape.D2(n, dim), weightType);
+        }
+
+        var start = Values(rows * dim, 30f);
+        using var x = Up(start); using var x1 = Up(start);
+        using var change = Up(Values(rows * dim)); using var mod = Up(Values(3 * dim)); using var normed = Empty(dim); using var normed1 = Empty(dim);
+        using var w1 = Weights(wide); using var w2 = Weights(narrow);
+        using var a = Empty(wide); using var b = Empty(narrow); using var a1 = Empty(wide); using var b1 = Empty(narrow);
+        vk.ScaleGateAdd(x, change, mod, rows, dim, 2 * dim);
+        vk.AdaLNModulate(normed, x, mod, rows, dim, 0, dim, isRmsNorm: true, eps);
+        vk.Sgemm(a, normed, w1, rows, dim, wide);
+        vk.Sgemm(b, normed, w2, rows, dim, narrow);
+        vk.AddNormSgemm(x1, change, normed1, mod, rows, dim, 2 * dim, 0, dim, eps, [(a1, w1, wide), (b1, w2, narrow)]);
+        Assert.Equal(Down(x), Down(x1));
+        Assert.Equal(Down(a), Down(a1));
+        Assert.Equal(Down(b), Down(b1));
+        Assert.Contains(Down(a1), v => v != 0f);
+
+        var before = Values(rows * dim);
+        using var y = Up(before); using var y1 = Up(before); using var gate = Up(Values(rows * dim, 4f));
+        vk.SigmoidMulInPlace(y, gate);
+        vk.Sgemm(a, y, w1, rows, dim, wide);
+        vk.SgemmSigmoidGate(a1, y1, gate, w1, rows, dim, wide);
+        Assert.Equal(Down(a), Down(a1));
+    }
 }

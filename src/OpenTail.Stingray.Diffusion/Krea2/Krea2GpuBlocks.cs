@@ -93,7 +93,8 @@ internal sealed class Krea2GpuBlocks : IDisposable
         int d = _p.HiddenSize, rows = x.Length / d, heads = _p.NumHeads, kvHeads = _p.NumKvHeads, headDim = _p.HeadDim, kv = kvHeads * headDim, mlp = _p.MlpHidden;
         var b = BuffersFor(text, height, width);
         const int scale1 = 0;
-        int shift1 = d, gate1 = 2 * d, scale2 = 3 * d, shift2 = 4 * d, gate2 = 5 * d;
+        // A block ends with adding its feed-forward's result. The next block does that, in one step with its own first norm, so it also takes that gate.
+        int shift1 = d, gate1 = 2 * d, scale2 = 3 * d, shift2 = 4 * d, gate2 = 5 * d, gateBefore = 6 * d;
 
         using var hidden = _ops.Upload(x, TensorShape.D2(rows, d), exact: true);
         // Vulkan can submit several blocks together. Each in-flight block needs
@@ -101,8 +102,8 @@ internal sealed class Krea2GpuBlocks : IDisposable
         int batch = _ops is Vulkan.VulkanBackend && int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_KREA2_BATCH"), out int requested)
             ? Math.Clamp(requested, 1, 4) : 1;
         CoreTensor[] pinned = _ops is Vulkan.VulkanBackend
-            ? Enumerable.Range(0, batch).Select(_ => _ops.AllocatePinned(TensorShape.D1(6 * d))).ToArray() : [];
-        var values = new float[6 * d];
+            ? Enumerable.Range(0, batch).Select(_ => _ops.AllocatePinned(TensorShape.D1(7 * d))).ToArray() : [];
+        var values = new float[7 * d];
         try
         {
             for (int first = 0; first < _p.NumLayers; first += batch)
@@ -111,6 +112,7 @@ internal sealed class Krea2GpuBlocks : IDisposable
                 void Fill(int layer)
                 {
                     var weight = _blocks[layer];
+                    values.AsSpan(gate2, d).CopyTo(values.AsSpan(gateBefore));
                     modulation(layer, values);
                     for (int i = 0; i < d; i++)
                     {
@@ -146,8 +148,20 @@ internal sealed class Krea2GpuBlocks : IDisposable
                         if (change is not null) change.AddTo(_ops, output, input, rows, inDim, outDim, b.AddOns!.Low, outDim == d ? b.AddOns.Hidden : outDim == kv ? b.AddOns.Narrow : b.AddOns.GateUp);
                     }
 
-                    _ops.AdaLNModulate(b.Normed, hidden, mod, rows, d, shift1, scale1, isRmsNorm: true, _p.Eps);
-                    _ops.SgemmEach(b.Normed, rows, d, [(b.Q, w.Q, d), (b.NarrowK, w.K, kv), (b.NarrowV, w.V, kv), (b.Gate, w.Gate, d)]);
+                    // An add-on also needs the normalised rows themselves, which the combined step does not write.
+                    void AddNormProducts(bool add, int gate, int shift, int scale, ReadOnlySpan<(CoreTensor C, CoreTensor B, int N)> products)
+                    {
+                        if (add && w.AddOns is null)
+                        {
+                            _ops.AddNormSgemm(hidden, b.Out, b.Normed, mod, rows, d, gate, shift, scale, _p.Eps, products);
+                            return;
+                        }
+                        if (add) _ops.ScaleGateAdd(hidden, b.Out, mod, rows, d, gate);
+                        _ops.AdaLNModulate(b.Normed, hidden, mod, rows, d, shift, scale, isRmsNorm: true, _p.Eps);
+                        _ops.SgemmEach(b.Normed, rows, d, products);
+                    }
+
+                    AddNormProducts(layer > 0, gateBefore, shift1, scale1, [(b.Q, w.Q, d), (b.NarrowK, w.K, kv), (b.NarrowV, w.V, kv), (b.Gate, w.Gate, d)]);
                     Change(b.Q, b.Normed, w.AddOns?.Q, d, d);
                     Change(b.NarrowK, b.Normed, w.AddOns?.K, d, kv);
                     Change(b.NarrowV, b.Normed, w.AddOns?.V, d, kv);
@@ -166,12 +180,18 @@ internal sealed class Krea2GpuBlocks : IDisposable
                         _ops.Flux2DRoPE(b.Q, b.K, b.Cos, b.Sin, 0, rows, heads, headDim);
                         _images.MultiHeadAttentionTiled(b.Attention, b.Q, b.K, b.V, rows, rows, heads, headDim);
                     }
-                    _ops.SigmoidMulInPlace(b.Attention, b.Gate);
-                    Product(b.Out, b.Attention, w.Out, w.AddOns?.Out, d, d);
-                    _ops.ScaleGateAdd(hidden, b.Out, mod, rows, d, gate1);
+                    if (w.AddOns?.Out is { } changeOut)
+                    {
+                        _ops.SigmoidMulInPlace(b.Attention, b.Gate);
+                        Product(b.Out, b.Attention, w.Out, changeOut, d, d);
+                    }
+                    else
+                    {
+                        _ops.SgemmSigmoidGate(b.Out, b.Attention, b.Gate, w.Out, rows, d, d);
+                    }
 
-                    _ops.AdaLNModulate(b.Normed, hidden, mod, rows, d, shift2, scale2, isRmsNorm: true, _p.Eps);
-                    Product(b.GateUp, b.Normed, w.GateUp, w.AddOns?.GateUp, d, 2 * mlp);
+                    AddNormProducts(true, gate1, shift2, scale2, [(b.GateUp, w.GateUp, 2 * mlp)]);
+                    Change(b.GateUp, b.Normed, w.AddOns?.GateUp, d, 2 * mlp);
                     if (w.AddOns?.Down is { } down)
                     {
                         _ops.SiluGateMul(b.AddOns!.Gated, b.GateUp, rows, mlp);
@@ -181,7 +201,7 @@ internal sealed class Krea2GpuBlocks : IDisposable
                     {
                         _ops.SgemmSiluGate(b.Out, b.GateUp, w.Down, rows, mlp, d);
                     }
-                    _ops.ScaleGateAdd(hidden, b.Out, mod, rows, d, gate2);
+                    if (layer == _p.NumLayers - 1) _ops.ScaleGateAdd(hidden, b.Out, mod, rows, d, gate2);
                 }
             }
         }

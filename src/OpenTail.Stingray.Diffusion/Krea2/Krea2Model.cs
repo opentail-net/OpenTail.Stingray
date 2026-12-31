@@ -142,7 +142,7 @@ public sealed class Krea2Model : IDisposable
     private void BlockModulation(int layer, float[] shared, float[] mod)
     {
         _reader.Get($"blocks.{layer}.mod.lin").CopyTo(mod, 0);
-        TensorPrimitives.Add(mod, shared, mod);
+        TensorPrimitives.Add(mod.AsSpan(0, shared.Length), shared, mod);
     }
 
     /// <summary>
