@@ -493,6 +493,7 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
                     return native.Greedy[step + 1];
                 }, (token, pos) => ArgMax(b.Forward(token, pos)));
             Console.WriteLine($"{item.Name}: independent greedy tokens matching {greedyMatches}/{greedyTokens}, first difference {firstDifference}");
+            RequireGreedyParity(item.Name, greedyTokens, greedyMatches, firstDifference, enforceParity);
         }
         process.Refresh();
         Console.WriteLine($"Total {timer.Elapsed.TotalSeconds:F2}s, peak process working set {process.PeakWorkingSet64 / 1048576} MiB");
@@ -522,6 +523,20 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             }
             return results;
         }
+    }
+
+    private static void RequireGreedyParity(string name, int count, int matches, int firstDifference, bool enforce)
+    {
+        if (enforce && matches != count)
+            Assert.Fail($"{name}: greedy token mismatch at {firstDifference}, matched {matches}/{count}.");
+    }
+
+    [Fact]
+    public void StrictGreedyParityRejectsMismatchWhileDiagnosticsReportIt()
+    {
+        RequireGreedyParity("code", 2, 2, -1, enforce: true);
+        RequireGreedyParity("code", 2, 0, 0, enforce: false);
+        Assert.Throws<Xunit.Sdk.FailException>(() => RequireGreedyParity("code", 2, 0, 0, enforce: true));
     }
 
     private static (int Matches, int FirstDifference) CompareGreedy(int count, (int Native, int Gguf) next,
