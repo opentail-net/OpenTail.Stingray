@@ -60,6 +60,7 @@ public sealed class VulkanCpuLogitParityTests : HeavyTestBase
         int cpuArgmax = Argmax(cpu), vulkanArgmax = Argmax(vulkan);
         double cos = Cosine(cpu, vulkan);
         float maxAbs = MaxAbs(cpu, vulkan);
+        Console.WriteLine($"[vulkan-cpu-logit] cos {cos:F6} argmax CPU {cpuArgmax} Vulkan {vulkanArgmax} maxAbs {maxAbs:F4}");
 
         // Exact argmax equality is the WRONG contract across backends, and asserting it was a
         // mistake in the first version of this test. When the top two candidates are near-tied, any
@@ -78,6 +79,9 @@ public sealed class VulkanCpuLogitParityTests : HeavyTestBase
                 $"range of {range:F4} ({gap / range:P2}). A genuine disagreement, not FP tie-breaking. " +
                 $"(cos={cos:F8}, maxAbs={maxAbs:F4})");
         }
+        // The reference is the CPU's default prefill. The 'exact-F32' wording of the older measurement below does not describe it.
+        // For this dense Q4_K model the reference mode does not matter: with STINGRAY_CPU_PREFILL_Q8=0 and with the default, the CPU logits are
+        // identical (cos 0.999340 against Vulkan, argmax 198 on both, 2026-12-31).
         // Measured across prompt lengths 1/2/8/32/128 on real text: Vulkan vs exact-F32 CPU ranged
         // 0.9976-0.9994, and this single-sentence prompt sits at 0.992. 0.99 covers the observed
         // spread. Note the CPU's own int8-vs-F32 paths disagree by a similar margin, so this is the

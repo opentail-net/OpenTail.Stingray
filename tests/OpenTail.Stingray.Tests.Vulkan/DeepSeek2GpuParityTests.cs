@@ -29,10 +29,11 @@ public sealed class DeepSeek2GpuParityTests : HeavyTestBase
 
         var cpu = new List<float[]>();
         var forced = new int[steps];
-        // The reference prefills one token at a time, as the GPU does (DeepSeek2GpuForwardPass.Prefill is a per-token loop). The CPU's
-        // batched int8 prefill, on by default (ADR-0003), groups activations differently: with it, the prefill cosine was 0.979140 and two
-        // decode argmaxes flipped; one token at a time it is 0.998673 and no argmax flips (2026-12-31). The flag is restored afterwards,
-        // as in ContinuousBatchingTests.
+        // The reference prefills one token at a time, as the GPU does (DeepSeek2GpuForwardPass.Prefill is a per-token loop). With the CPU's
+        // batched prefill, on by default (ADR-0003), the prefill cosine was 0.979140 and two decode argmaxes flipped; one token at a time it is
+        // 0.998673 and no argmax flips (2026-12-31). The same switch leaves the SmolLM2 logits identical (VulkanCpuLogitParityTests), so the
+        // difference is specific to this MoE model; the batched MoE expert path is the likely cause, not verified. The flag is restored
+        // afterwards, as in ContinuousBatchingTests.
         bool batchedPrefill = SimdKernels.Q8PrefillEnabled;
         SimdKernels.Q8PrefillEnabled = false;
         try
