@@ -139,14 +139,19 @@ internal sealed class Krea2GpuBlocks : IDisposable
                     void Product(CoreTensor output, CoreTensor input, CoreTensor weight, DeviceLowRank? change, int inDim, int outDim)
                     {
                         _ops.Sgemm(output, input, weight, rows, inDim, outDim);
+                        Change(output, input, change, inDim, outDim);
+                    }
+                    void Change(CoreTensor output, CoreTensor input, DeviceLowRank? change, int inDim, int outDim)
+                    {
                         if (change is not null) change.AddTo(_ops, output, input, rows, inDim, outDim, b.AddOns!.Low, outDim == d ? b.AddOns.Hidden : outDim == kv ? b.AddOns.Narrow : b.AddOns.GateUp);
                     }
 
                     _ops.AdaLNModulate(b.Normed, hidden, mod, rows, d, shift1, scale1, isRmsNorm: true, _p.Eps);
-                    Product(b.Q, b.Normed, w.Q, w.AddOns?.Q, d, d);
-                    Product(b.NarrowK, b.Normed, w.K, w.AddOns?.K, d, kv);
-                    Product(b.NarrowV, b.Normed, w.V, w.AddOns?.V, d, kv);
-                    Product(b.Gate, b.Normed, w.Gate, w.AddOns?.Gate, d, d);
+                    _ops.SgemmEach(b.Normed, rows, d, [(b.Q, w.Q, d), (b.NarrowK, w.K, kv), (b.NarrowV, w.V, kv), (b.Gate, w.Gate, d)]);
+                    Change(b.Q, b.Normed, w.AddOns?.Q, d, d);
+                    Change(b.NarrowK, b.Normed, w.AddOns?.K, d, kv);
+                    Change(b.NarrowV, b.Normed, w.AddOns?.V, d, kv);
+                    Change(b.Gate, b.Normed, w.AddOns?.Gate, d, d);
                     if (_images.SupportsJointGqa(heads, kvHeads, headDim))
                     {
                         _ops.HeadNormRope(b.Q, w.NormQ, b.Cos, b.Sin, rows, heads, headDim, _p.Eps);

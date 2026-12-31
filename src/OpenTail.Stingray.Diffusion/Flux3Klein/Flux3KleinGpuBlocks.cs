@@ -151,18 +151,15 @@ internal sealed class Flux3KleinGpuBlocks : IDisposable
         _images.BeginBatch();
         foreach (var s in stages)
             _ops.AdaLNModulate(b.Normed, x, s.Mod, s.Rows, d, shiftOffset: 0, scaleOffset: d, isRmsNorm: false, eps: _p.Eps, startToken: s.Start);
-        _ops.Sgemm(b.Q, b.Normed, w.Q, rows, d, d);
+        _ops.SgemmEach(b.Normed, rows, d, [(b.Q, w.Q, d), (b.K, w.K, d), (b.V, w.V, d), (b.GateUp, w.In, 2 * mlp)]);
         if (w.QLr is { } ql) LowRankAdd(b.Q, b.Normed, ql, rows, d, d, b);
-        _ops.Sgemm(b.K, b.Normed, w.K, rows, d, d);
         if (w.KLr is { } kl) LowRankAdd(b.K, b.Normed, kl, rows, d, d, b);
-        _ops.Sgemm(b.V, b.Normed, w.V, rows, d, d);
         if (w.VLr is { } vl) LowRankAdd(b.V, b.Normed, vl, rows, d, d, b);
         _ops.QKNorm(b.Q, b.K, w.NormQ, w.NormK, rows, heads, headDim, _p.Eps);
         _ops.Flux2DRoPE(b.Q, b.K, cos, sin, 0, rows, heads, headDim);
         _images.MultiHeadAttentionTiled(b.Attention, b.Q, b.K, b.V, rows, rows, heads, headDim);
         _ops.Sgemm(b.Out, b.Attention, w.Out, rows, d, d);
         if (w.OutLr is { } ol) LowRankAdd(b.Out, b.Attention, ol, rows, d, d, b);
-        _ops.Sgemm(b.GateUp, b.Normed, w.In, rows, d, 2 * mlp);
         if (w.InLr is { } il) LowRankAdd(b.GateUp, b.Normed, il, rows, d, 2 * mlp, b);
         if (w.DownLr is { } dl)
         {

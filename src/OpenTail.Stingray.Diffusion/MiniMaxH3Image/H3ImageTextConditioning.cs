@@ -40,7 +40,7 @@ public static class H3ImageTextConditioning
             if (tokens.Length == 0) throw new ArgumentException("MiniMax-H3-Image needs a prompt.", nameof(prompt));
             starts = QwenImage21TextConditioning.PictureStarts(tokenizer, tokens, places);
             using var backend = new CpuBackend();
-            using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: Math.Max(4096, tokens.Length + 1));
+            using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: Math.Max(4096, tokens.Length + 1), prefault: false);
             if (!forward.SupportsHiddenTaps) throw new NotSupportedException("MiniMax-H3-Image needs a forward pass with hidden-state taps.");
             forward.EnableHiddenTaps(TapLayers);
             QwenImage21TextConditioning.Read(forward, tokens, starts, pictures);

@@ -13,12 +13,12 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | | Good for | GPU time, 512x512 | CPU time | Peak memory, GPU |
 |---|---|---|---|---|
 | ✅ **FLUX.2 Klein 4B** | Everyday pictures, and quick changes to a picture with words | 38.0 s | 97.1 s | 10.2 GB |
-| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 40.2 s | 96.8 s | 6.4 GB |
+| ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 38.1 to 38.6 s | 96.8 s | 6.4 GB |
 | ✅ **SDXL-Turbo** | Quick pictures at 1024x1024, drawn in two passes; hands are its weak point | 36.0 to 36.9 s (one pass at 512x512: 11.3 to 12.6 s) | 79.7 s (one pass: 30.7 to 32.9 s) | 12.5 GB (9.1) |
 | ✅ **DreamShaper XL Lightning** | People and groups at 1024x1024, drawn in two passes; do not rely on it for writing (approved 2026-12-24) | 53.4 to 53.8 s | 126.8 s | 12.5 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
 | ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
-| ✅ **Qwen-Image 2.1 Turbo** | **The editor: changing a picture with words** (approved for that 2026-12-24). Natural light, counts and places things correctly | 86.0 s; an edit 118.7 s | 237.1 s; an edit 285.7 s | 8.4 GB; an edit 14.6 GB |
+| ✅ **Qwen-Image 2.1 Turbo** | **The editor: changing a picture with words** (approved for that 2026-12-24). Natural light, counts and places things correctly | 83.3 to 83.9 s; an edit 118.7 s (before 2026-12-31) | 237.1 s; an edit 285.7 s | 7.7 GB; an edit 14.6 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 98.4 s | 278.3 s | 8.5 GB |
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
 | ✅ **Mage-Flow Turbo**, as a **quick preview** | A first look at an idea: faces, hands, writing, light and loose watercolour. **It does not count** ([why it is on the list, and what it gets wrong](#mage-flow-turbo-a-quick-preview); approved 2026-12-25) | 15.2 to 19.0 s | 34.3 to 41.1 s | 8.3 GB |
@@ -27,7 +27,7 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 | ✅ **Ideogram 4.6** with a 2-step add-on, for **signs, menus and posters** | Lettering with a designer's layout. Weak at the number and ages of people ([pictures](#ideogram-46-for-signs-menus-and-posters); approved 2026-12-25) | 33.3 to 34.9 s | not timed | 8.4 GB |
 | ✅ **SeedVR2**, the **enlarger** | Makes any picture twice as large and sharper; does not repair a warped face ([side by side](#seedvr2-makes-a-picture-larger); approved 2026-12-25) | 35.7 to 36.5 s to 1024x1024 | not timed | 9.4 GB |
 
-Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24 with the files already in memory and
+Times are whole runs with loading, on the integrated graphics of a Ryzen 5700G, measured on 2026-12-24, or later where the table below says so, with the files already in memory and
 on an otherwise quiet PC (details under [Time and memory](#time-and-memory)). The first run after a restart also has to read the files from disk.
 
 FLUX.1-schnell, SDXL base 1.0, RealVisXL 5.0, Stable Diffusion 1.5, the full (not Turbo) Qwen-Image 2.1 and [MiniMax-H3-Image](#minimax-h3-image-for-compatibility) (2026-12-25)
@@ -271,21 +271,22 @@ the disk and takes longer.
 | The same at **1024x1024** (2026-12-24, files downloading beside it) | 4 | 48.2 and 48.8 s | 80% | not timed | 9.2 GB | - |
 | MiniMax-H3-Image Q4_K_M (2026-12-25) | 6 | **51.9 to 52.7 s** (5 prompts) | 84 to 85% | 126.7 s | 12.9 GB | 12.4 GB |
 | The same at **1024x1024** (2026-12-25) | 6 | 160.1 and 160.2 s (2 prompts) | 95% | not timed | 13.1 GB | - |
-| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M | 4 | **40.2 s** | 87% | 96.8 s (2026-12-25) | 6.4 GB | 6.9 GB |
+| Z-Image-Turbo Q4_0, text encoder Z-Image-AbliteratedV1 Q5_K_M (GPU 2026-12-31) | 4 | **38.1 and 38.6 s** | 87% (before) | 96.8 s (2026-12-25) | 6.4 GB | 6.9 GB |
 | MOSS-Image Q4_K_M with its 8-step add-on (2026-12-25) | 8 | **70.6 to 84.3 s** (4 prompts) | not noted | not timed | 5.7 GB | - |
 | The same at **1024x1024** (2026-12-25, one run) | 8 | 322.9 s | not noted | not timed | 5.8 GB | - |
 | Ideogram 4.6 Q4_K_M with a 2-step add-on (2026-12-25) | 2 | **33.3 to 34.9 s** | not noted | not timed | 8.4 GB | - |
 | The same at **1024x1024** (2026-12-25) | 2 | 146.8 and 147.9 s | not noted | not timed | 8.4 GB | - |
 | Chroma1 Flash Q4_K_M (2026-12-26, busy PC) | 8 | 155.7 to 178.1 s (6 prompts) | 86 to 90% | 381.4 s | 6.6 GB | 5.9 GB |
+| The same, quiet PC (2026-12-31, one prompt) | 8 | **144.5 s** | not noted | not timed | - | - |
 | The same at **1024x1024** (2026-12-26, one run) | 8 | 708.5 s | 97% | not timed | 7.4 GB | - |
 | Chroma1 HD Q4_K_M (2026-12-26, busy PC) | 26 | 515.4 to 566.8 s (6 prompts) | 89 to 94% | not timed | 6.5 GB | - |
 | Chroma1 Radiance Q4_K_L (2026-12-26, busy PC) | 28 | 639.9 to 685.5 s (4 prompts) | 83 to 88% | not timed | 8.5 GB | - |
 | SeedVR2 3B, half precision: 512x512 made **1024x1024** (2026-12-25) | 1 | **35.7 to 36.5 s** | not noted | not timed | 9.4 GB | - |
-| Stable Diffusion 1.5, full precision | 20 | **55.9 s** | 94% | 136.3 s | 4.9 GB | 9.7 GB |
+| Stable Diffusion 1.5, full precision (times 2026-12-31) | 20 | **47.1 s** | 94% (before) | 129.6 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
 | FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 158.2 and 163.4 s (2026-12-25; about 45 s less until then, with rounded inputs, further from the GPU's picture) | 9.3 GB | 24.1 GB |
 | FLUX.2 Klein 9B Q4_K_M | 4 | **69.8 s** | 79% | 190.2 s | 9.1 GB | 9.2 GB |
-| Qwen-Image 2.1 Turbo Q5_K_M | 8 | **86.0 s** | 87% | 237.1 s | 8.4 GB | 8.3 GB |
+| Qwen-Image 2.1 Turbo Q5_K_M (GPU 2026-12-31) | 8 | **83.3 and 83.9 s** | 87% (before) | 237.1 s | 7.7 GB | 8.3 GB |
 | FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |
 | Krea-2 Turbo Q4_K_M | 6 | **98.4 s** | 94% | 278.3 s | 8.5 GB | 7.5 GB |
 | The same at **1024x1024** (2026-12-25, quiet PC; [the fisherman](compare/fisherman-krea-2-1024.jpg)) | 6 | 426.7 and 433.3 s (4 steps 288.2 s, 8 steps 565.1 s) | 96 to 98% | not timed | 9.5 GB | - |

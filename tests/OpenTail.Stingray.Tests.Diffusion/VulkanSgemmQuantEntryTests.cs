@@ -192,27 +192,33 @@ public sealed class VulkanSgemmQuantEntryTests
         }
     }
 
-    /// <summary>Q4_K weights through the kernels that load ahead (Shaders.SgemmAheadQ4K) and their SiLU-gated form, at the edges of the tiles: rows and
+    /// <summary>Weights that the kernels which load ahead read packed (Shaders.SgemmAheadQ4K, SgemmAheadQ40) and their SiLU-gated form, at the edges of the tiles: rows and
     /// columns past the last full tile, a row offset into the activations, and spare floats after the product, which must keep their marker.</summary>
     [Theory]
-    [InlineData(17, 256, 1, 0)]
-    [InlineData(64, 768, 128, 0)]
-    [InlineData(65, 256, 129, 0)]
-    [InlineData(300, 768, 700, 0)]
-    [InlineData(300, 512, 127, 3)]
-    [InlineData(577, 256, 260, 0)]
-    public void Q4K_MatchesFullPrecisionAtEveryEdge(int m, int k, int n, int rowOffset)
+    [InlineData(DType.Q4_K, 17, 256, 1, 0)]
+    [InlineData(DType.Q4_0, 17, 256, 1, 0)]
+    [InlineData(DType.Q4_K, 64, 768, 128, 0)]
+    [InlineData(DType.Q4_0, 64, 768, 128, 0)]
+    [InlineData(DType.Q4_K, 65, 256, 129, 0)]
+    [InlineData(DType.Q4_0, 65, 256, 129, 0)]
+    [InlineData(DType.Q4_K, 300, 768, 700, 0)]
+    [InlineData(DType.Q4_0, 300, 768, 700, 0)]
+    [InlineData(DType.Q4_K, 300, 512, 127, 3)]
+    [InlineData(DType.Q4_0, 300, 512, 127, 3)]
+    [InlineData(DType.Q4_K, 577, 256, 260, 0)]
+    [InlineData(DType.Q4_0, 577, 256, 260, 0)]
+    public void PackedWeights_MatchFullPrecisionAtEveryEdge(DType dtype, int m, int k, int n, int rowOffset)
     {
         using var vk = TryCreateVulkan();
         Assert.SkipUnless(vk != null, "no Vulkan device");
         Assert.SkipUnless(vk!.HasShaderFloat16Int8 && vk.Has16BitStorage, "needs shaderFloat16 and 16-bit storage");
-        var (bytes, halves) = Layout(DType.Q4_K);
+        var (bytes, halves) = Layout(dtype);
         var rnd = new Random(m * 31 + k * 7 + n + rowOffset);
         var raw = new byte[n * (k / 256) * bytes];
         rnd.NextBytes(raw);
         for (int b = 0; b < raw.Length; b += bytes)
             foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = 0x3C; }   // fp16 1.0
-        using var weights = vk.UploadRaw(raw, TensorShape.D2(n, k), DType.Q4_K);
+        using var weights = vk.UploadRaw(raw, TensorShape.D2(n, k), dtype);
         // The rows before the offset are other rows of the same activations: the product must skip them.
         var act = new float[(rowOffset + m) * k];
         for (int i = 0; i < act.Length; i++) act[i] = rnd.NextSingle() - 0.5f;
@@ -288,5 +294,45 @@ public sealed class VulkanSgemmQuantEntryTests
         double error = 0, total = 0;
         for (int i = 0; i < e.Length; i++) { error += Math.Pow((double)e[i] - reference[i], 2); total += (double)reference[i] * reference[i]; }
         Assert.True(Math.Sqrt(error / total) < 2e-3, $"{dtype}: tiled product is {Math.Sqrt(error / total):E2} from full precision");
+    }
+
+    /// <summary>Several products of one input at once are the products one by one, whatever kernels their weights and rows go to.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    [InlineData(130)]
+    public void ProductsOfOneInput_AreTheSameAsOneByOne(int m)
+    {
+        using var vk = TryCreateVulkan();
+        Assert.SkipUnless(vk != null, "no Vulkan device");
+        const int k = 512;
+        var rng = new Random(5);
+        var x = new float[m * k];
+        for (int i = 0; i < x.Length; i++) x[i] = rng.NextSingle() * 2 - 1;
+        var input = vk!.Upload(x, TensorShape.D2(m, k), exact: true);
+        var weights = new List<(Tensor Weights, int N)>();
+        foreach (var (dtype, n) in new[] { (DType.Q4_K, 256), (DType.Q6_K, 64), (DType.Q4_0, 200), (DType.Q4_K, 40) })
+        {
+            var (bytes, halves) = Layout(dtype);
+            var raw = new byte[n * (k / 256) * bytes];
+            rng.NextBytes(raw);
+            for (int b = 0; b < raw.Length; b += bytes)
+                foreach (int h in halves) { raw[b + h] = 0x00; raw[b + h + 1] = 0x14; }   // fp16 2^-10
+            weights.Add((vk.UploadRaw(raw, TensorShape.D2(n, k), dtype), n));
+        }
+        var one = weights.Select(w => vk.Allocate(TensorShape.D2(m, w.N))).ToArray();
+        var each = weights.Select(w => vk.Allocate(TensorShape.D2(m, w.N))).ToArray();
+        for (int i = 0; i < one.Length; i++) vk.Sgemm(one[i], input, weights[i].Weights, m, k, weights[i].N);
+        vk.SgemmEach(input, m, k, weights.Select((w, i) => (each[i], w.Weights, w.N)).ToArray());
+        for (int i = 0; i < one.Length; i++)
+        {
+            float[] want = new float[m * weights[i].N], got = new float[want.Length];
+            vk.Download(one[i], want);
+            vk.Download(each[i], got);
+            Assert.Equal(want, got);
+            Assert.All(got, v => Assert.True(float.IsFinite(v)));
+            Assert.Contains(got, v => v != 0f);
+        }
+        foreach (var t in one.Concat(each).Concat(weights.Select(w => w.Weights)).Append(input)) vk.Free(t);
     }
 }

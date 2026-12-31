@@ -41,33 +41,33 @@ public sealed class ZImageGpuWeights : IDisposable
         public CoreTensor OutW { get; }
         public CoreTensor FfnNorm1W { get; }
         public CoreTensor FfnNorm2W { get; }
-        public CoreTensor W1 { get; }
-        public CoreTensor W3 { get; }
+        /// <summary>w1 (the gate) above w3, [2 * ffnHidden, dim]: one product gives both halves of the gated feed-forward.</summary>
+        public CoreTensor GateUpW { get; }
         public CoreTensor W2 { get; }
 
-        public BlockWeights(IComputeBackend backend, Func<string, float[]> getWeight, string prefix, int dim, int headDim, int ffnHidden, int adalnEmbedDim, RawWeightSource? raw = null)
+        public BlockWeights(IComputeBackend backend, IWeightLoader weights, string prefix, int dim, int headDim, int ffnHidden, int adalnEmbedDim)
         {
             _backend = backend;
+            float[] getWeight(string name) => weights.ReadF32(name);
 
-            AdaLnModW = UploadWeight(backend, raw, $"{prefix}.adaLN_modulation.0.weight", getWeight, TensorShape.D2(4 * dim, adalnEmbedDim));
+            AdaLnModW = UploadWeight(backend, weights, $"{prefix}.adaLN_modulation.0.weight", TensorShape.D2(4 * dim, adalnEmbedDim));
             AdaLnModB = backend.Upload(getWeight($"{prefix}.adaLN_modulation.0.bias"), TensorShape.D1(4 * dim), exact: true);
 
             AttnNorm1WHost = getWeight($"{prefix}.attention_norm1.weight");
             AttnNorm1W = backend.Upload(AttnNorm1WHost, TensorShape.D1(dim), exact: true);
             AttnNorm2W = backend.Upload(getWeight($"{prefix}.attention_norm2.weight"), TensorShape.D1(dim), exact: true);
 
-            QkvW = UploadWeight(backend, raw, $"{prefix}.attention.qkv.weight", getWeight, TensorShape.D2(3 * dim, dim));
+            QkvW = UploadWeight(backend, weights, $"{prefix}.attention.qkv.weight", TensorShape.D2(3 * dim, dim));
             QNormW = backend.Upload(getWeight($"{prefix}.attention.q_norm.weight"), TensorShape.D1(headDim), exact: true);
             KNormW = backend.Upload(getWeight($"{prefix}.attention.k_norm.weight"), TensorShape.D1(headDim), exact: true);
-            OutW = UploadWeight(backend, raw, $"{prefix}.attention.out.weight", getWeight, TensorShape.D2(dim, dim));
+            OutW = UploadWeight(backend, weights, $"{prefix}.attention.out.weight", TensorShape.D2(dim, dim));
 
             FfnNorm1WHost = getWeight($"{prefix}.ffn_norm1.weight");
             FfnNorm1W = backend.Upload(FfnNorm1WHost, TensorShape.D1(dim), exact: true);
             FfnNorm2W = backend.Upload(getWeight($"{prefix}.ffn_norm2.weight"), TensorShape.D1(dim), exact: true);
 
-            W1 = UploadWeight(backend, raw, $"{prefix}.feed_forward.w1.weight", getWeight, TensorShape.D2(ffnHidden, dim));
-            W3 = UploadWeight(backend, raw, $"{prefix}.feed_forward.w3.weight", getWeight, TensorShape.D2(ffnHidden, dim));
-            W2 = UploadWeight(backend, raw, $"{prefix}.feed_forward.w2.weight", getWeight, TensorShape.D2(dim, ffnHidden));
+            GateUpW = UploadStacked(backend, weights, $"{prefix}.feed_forward.w1.weight", $"{prefix}.feed_forward.w3.weight", ffnHidden, dim);
+            W2 = UploadWeight(backend, weights, $"{prefix}.feed_forward.w2.weight", TensorShape.D2(dim, ffnHidden));
         }
 
         public void Dispose()
@@ -76,45 +76,29 @@ public sealed class ZImageGpuWeights : IDisposable
             _backend.Free(AttnNorm1W); _backend.Free(AttnNorm2W);
             _backend.Free(QkvW); _backend.Free(QNormW); _backend.Free(KNormW); _backend.Free(OutW);
             _backend.Free(FfnNorm1W); _backend.Free(FfnNorm2W);
-            _backend.Free(W1); _backend.Free(W3); _backend.Free(W2);
+            _backend.Free(GateUpW); _backend.Free(W2);
         }
     }
 
     public BlockWeights[] Layers { get; }
 
-    /// <summary>Block-quantized weights stay so on the GPU (see <see cref="QuantizedGpuUpload"/>): 3.1 GB for the Q4_0 file instead of 11 GB of
-    /// FP16. STINGRAY_ZIMAGE_GPU_FP16=1 forces the FP16 path.</summary>
-    private static CoreTensor UploadWeight(IComputeBackend backend, RawWeightSource? raw, string name, Func<string, float[]> getWeight, TensorShape shape)
-        => QuantizedGpuUpload.TryUpload(backend, raw, name, shape, "STINGRAY_ZIMAGE_GPU_FP16")
-           ?? UploadWeight(backend, getWeight(name), shape);
+    // Matrices stay as the file packs them (see QuantizedGpuUpload): 3.1 GB for the Q4_0 file instead of 11 GB in half precision. STINGRAY_ZIMAGE_GPU_FP16=1
+    // unpacks them all.
+    private static CoreTensor UploadWeight(IComputeBackend backend, IWeightLoader weights, string name, TensorShape shape)
+        => Unpacked ? QuantizedGpuUpload.UploadFloats(backend, weights.ReadF32(name), shape) : QuantizedGpuUpload.UploadMatrix(backend, weights, name, shape);
 
-    private static CoreTensor UploadWeight(IComputeBackend backend, float[] f32Data, TensorShape shape)
-    {
-        if (backend.BestSgemmPrecision == SgemmPrecision.Fp16)
-        {
-            var half = new Half[f32Data.Length];
-            System.Numerics.Tensors.TensorPrimitives.ConvertToHalf(f32Data, half);
-            return backend.UploadHalf(half, shape);
-        }
-        if (backend.BestSgemmPrecision == SgemmPrecision.Bf16)
-        {
-            var bf16 = new ushort[f32Data.Length];
-            for (int i = 0; i < f32Data.Length; i++)
-            {
-                uint bits = BitConverter.SingleToUInt32Bits(f32Data[i]);
-                bf16[i] = (ushort)(bits >> 16);
-            }
-            return backend.UploadBf16(bf16, shape);
-        }
-        return backend.Upload(f32Data, shape, exact: true);
-    }
+    private static CoreTensor UploadStacked(IComputeBackend backend, IWeightLoader weights, string upper, string lower, int rowsEach, int cols)
+        => Unpacked ? QuantizedGpuUpload.UploadFloats(backend, [.. weights.ReadF32(upper), .. weights.ReadF32(lower)], TensorShape.D2(2 * rowsEach, cols))
+            : QuantizedGpuUpload.UploadStacked(backend, weights, upper, lower, rowsEach, cols);
 
-    public ZImageGpuWeights(IComputeBackend backend, Func<string, float[]> getWeight, int numLayers, int dim, int headDim, int ffnHidden, int adalnEmbedDim, RawWeightSource? raw = null, string group = "layers")
+    private static bool Unpacked => Environment.GetEnvironmentVariable("STINGRAY_ZIMAGE_GPU_FP16") == "1";
+
+    public ZImageGpuWeights(IComputeBackend backend, IWeightLoader weights, int numLayers, int dim, int headDim, int ffnHidden, int adalnEmbedDim, string group = "layers")
     {
         _backend = backend;
         Layers = new BlockWeights[numLayers];
         for (int i = 0; i < numLayers; i++)
-            Layers[i] = new BlockWeights(backend, getWeight, $"{group}.{i}", dim, headDim, ffnHidden, adalnEmbedDim, raw);
+            Layers[i] = new BlockWeights(backend, weights, $"{group}.{i}", dim, headDim, ffnHidden, adalnEmbedDim);
     }
 
     public void Dispose()

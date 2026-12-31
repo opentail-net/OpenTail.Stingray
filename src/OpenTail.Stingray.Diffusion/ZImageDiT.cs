@@ -251,7 +251,7 @@ public sealed class ZImageDiT : IDisposable
             try
             {
                 // Not through W: its cache would keep 22 GB of FP32 copies that nothing reads again.
-                onGpu ??= new GpuBlocks(new ZImageGpuWeights(_backend, _st.ReadF32, count, _p.Dim, _p.HeadDim, _p.FfnHidden, _p.AdalnEmbedDim, _st.TryGetRaw, group));
+                onGpu ??= new GpuBlocks(new ZImageGpuWeights(_backend, _st, count, _p.Dim, _p.HeadDim, _p.FfnHidden, _p.AdalnEmbedDim, group));
                 RunBlocksGpu(imageOps, onGpu, x, nTok, freqs, adaln);
                 return;
             }
@@ -438,9 +438,7 @@ public sealed class ZImageDiT : IDisposable
     /// <paramref name="imageOps"/> against <paramref name="ws"/>'s preallocated device buffers and
     /// <paramref name="bw"/>'s persistent VRAM-resident weights. This is a real "sandwich norm"
     /// structure (RMSNorm both before AND after each sub-block, unlike FLUX/Wan/F5's pre-norm-only
-    /// convention) — see this method's own step comments for exactly how each piece is composed
-    /// from existing, already-proven GPU kernels (no new shaders needed except `SiLuMul`, already
-    /// existed on `VulkanBackend` but was newly exposed on the interface for this work).
+    /// convention), put together from kernels that FLUX.2 uses too.
     /// The whole block goes to the GPU as one submission.
     /// </summary>
     public void ApplyBlockGpu(ZImageGpuWeights.BlockWeights bw, ZImageGpuWorkspace ws, int nTok, Core.Tensor adalnGpu, Core.IImageOpsBackend imageOps)
@@ -458,13 +456,9 @@ public sealed class ZImageDiT : IDisposable
         int headDim = _p.HeadDim;
         int ffnHidden = _p.FfnHidden;
 
-        // 1. Attention sub-block: pre-norm+scale (RMSNorm, zero shift -- Z-Image has none) ->
-        // fused QKV -> per-HEAD QK-norm (reusing RmsNormBatched by reinterpreting the [t,dim]
-        // buffer as [t*nHeads,headDim] rows -- Z-Image's real QK-norm scope is per-head, NOT
-        // Wan's full-row convention, confirmed via ApplyPerHeadRmsNorm's own CPU implementation)
-        // -> RoPE (Flux2DRoPE, applies to ALL heads uniformly, matching Z-Image's own convention,
-        // no partial-head quirk like F5) -> attention -> O-proj -> POST-norm (RMSNorm on the raw
-        // branch output) -> gated residual.
+        // 1. Attention: RMS norm and scale (Z-Image has no shift), Q, K and V in one product, then their split, the norm of each head's queries and keys
+        // (one gamma[headDim] for all heads, as in ApplyPerHeadRmsNorm) and the rotation in one kernel, attention, output product, RMS norm again,
+        // gated residual.
         imageOps.BeginBatch();
         try
         {
@@ -473,17 +467,7 @@ public sealed class ZImageDiT : IDisposable
             imageOps.Sgemm(ws.Qkv, ws.Normed, bw.QkvW, nTok, dim, 3 * dim);
             DiffusionOps.TsMark(imageOps, "qkv");
 
-            // Split fused QKV into separate Q/K/V buffers -- reuse FLUX's own existing kernel
-            // (real, already-proven op, exactly this shape: [nTok,3*dim] -> three [nTok,dim]).
-            visionOps.FluxUnpackQkv(ws.Qkv, ws.Q, ws.K, ws.V, nTok, dim, dstTokenOffset: 0);
-
-            // Per-head QK-norm: reinterpret [nTok,dim] as [nTok*nHeads,headDim] rows -- the SAME
-            // real gamma[headDim] is shared across all heads/tokens (matches ApplyPerHeadRmsNorm's
-            // own single [headDim]-wide weight, not a per-head-distinct one).
-            visionOps.RmsNormBatched(ws.Q, ws.Q, bw.QNormW, headDim, nTok * nHeads, eps: _p.NormEps);
-            visionOps.RmsNormBatched(ws.K, ws.K, bw.KNormW, headDim, nTok * nHeads, eps: _p.NormEps);
-
-            visionOps.Flux2DRoPE(ws.Q, ws.K, ws.RopeCos, ws.RopeSin, startToken: 0, tokenCount: nTok, numHeads: nHeads, headDim: headDim);
+            visionOps.Flux2QkvNormRope(ws.Qkv, ws.Q, ws.K, ws.V, ws.RopeCos, ws.RopeSin, bw.QNormW, bw.KNormW, nTok, nHeads, headDim, dstTokenOffset: 0, eps: _p.NormEps);
             DiffusionOps.TsMark(imageOps, "split+norm+rope");
 
             imageOps.MultiHeadAttentionTiled(ws.AttnOut, ws.Q, ws.K, ws.V, nTok, nTok, nHeads, headDim);
@@ -497,11 +481,9 @@ public sealed class ZImageDiT : IDisposable
             // 2. FFN sub-block: same sandwich pattern. w2(silu(w1(x)) * w3(x)) -- SiLU-gated, NOT
             // GELU-gated (F5/CosyVoice3's own convention does not apply here).
             visionOps.AdaLNModulate(ws.Normed, ws.X, ws.Zeros, scaleMlpGpu, nTok, dim, isRmsNorm: true, eps: _p.NormEps);
-            imageOps.Sgemm(ws.FfnGate, ws.Normed, bw.W1, nTok, dim, ffnHidden);
-            imageOps.Sgemm(ws.FfnUp, ws.Normed, bw.W3, nTok, dim, ffnHidden);
+            imageOps.Sgemm(ws.FfnGateUp, ws.Normed, bw.GateUpW, nTok, dim, 2 * ffnHidden);
             DiffusionOps.TsMark(imageOps, "w1+w3");
-            imageOps.SiLuMul(ws.FfnGate, ws.FfnUp);
-            imageOps.Sgemm(ws.FfnOut, ws.FfnGate, bw.W2, nTok, ffnHidden, dim);
+            visionOps.SgemmSiluGate(ws.FfnOut, ws.FfnGateUp, bw.W2, nTok, ffnHidden, dim);
             DiffusionOps.TsMark(imageOps, "silu+w2");
 
             visionOps.RmsNormBatched(ws.FfnOut, ws.FfnOut, bw.FfnNorm2W, dim, nTok, eps: _p.NormEps);

@@ -106,6 +106,10 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
         void Product(CoreTensor output, CoreTensor input, Layer layer, int inDim, int outDim)
         {
             _ops.Sgemm(output, input, layer.Weight, rows, inDim, outDim);
+            Finish(output, input, layer, inDim, outDim);
+        }
+        void Finish(CoreTensor output, CoreTensor input, Layer layer, int inDim, int outDim)
+        {
             AddBias(output, layer, outDim);
             if (layer.Change is not { } change) return;
             _low ??= _ops.Allocate(TensorShape.D2(rows, _maxRank));
@@ -140,9 +144,10 @@ internal sealed class GatedBlocksOnDevice : IGatedBlocks
 
             submissions.Begin();
             Normed(0);
-            Product(b.Q, b.Normed, w.Q, d, inner);
-            Product(b.K, b.Normed, w.K, d, inner);
-            Product(b.V, b.Normed, w.V, d, inner);
+            _ops.SgemmEach(b.Normed, rows, d, [(b.Q, w.Q.Weight, inner), (b.K, w.K.Weight, inner), (b.V, w.V.Weight, inner)]);
+            Finish(b.Q, b.Normed, w.Q, d, inner);
+            Finish(b.K, b.Normed, w.K, d, inner);
+            Finish(b.V, b.Normed, w.V, d, inner);
             submissions.Next();
             _ops.QKNorm(b.Q, b.K, w.NormQ, w.NormK, rows, heads, headDim, _shape.Eps);
             _ops.Flux2DRoPE(b.Q, b.K, cos, sin, 0, rows, heads, headDim);

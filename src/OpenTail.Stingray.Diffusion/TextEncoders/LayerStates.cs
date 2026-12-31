@@ -23,7 +23,7 @@ internal static class LayerStates
         {
             var (tokens, dropped) = prompt;
             // Only intermediate states are used for image conditioning, never vocabulary logits.
-            using var reader = new Engine.ForwardPass(file, processor, sizes, maxContextLength: Math.Max(4096, tokens.Length + 1))
+            using var reader = new Engine.ForwardPass(file, processor, sizes, maxContextLength: Math.Max(4096, tokens.Length + 1), prefault: false)
                 { SkipOutputProjection = true };
             if (!reader.SupportsHiddenTaps) throw new NotSupportedException($"{model} needs a forward pass with hidden-state taps.");
             reader.EnableHiddenTaps(layers);

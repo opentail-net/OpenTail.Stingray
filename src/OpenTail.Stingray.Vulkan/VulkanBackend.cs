@@ -1292,7 +1292,8 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         if (!_buffers.TryRemove(tensor.Handle, out var buf)) return;
         TrackFree(buf.Size);
-        if (!_recordingImageBatch) buf.Dispose();
+        // What a thread beside the device's work gives back is in no command, and is not wanted again.
+        if (!_recordingImageBatch || t_uploadsBeside) buf.Dispose();
         else ReturnToDevicePool(buf);
     }
 
@@ -1468,7 +1469,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     /// <summary>The command buffers of the device's work belong to the thread that computes.</summary>
     internal static void RefuseBesideUploads()
     {
-        if (t_uploadsBeside) throw new InvalidOperationException("Only uploads run beside the device's work.");
+        if (t_uploadsBeside) throw new InvalidOperationException("Only uploads and releases run beside the device's work.");
     }
 
     /// <summary>Integrated graphics only: there an upload is a write to shared memory, which needs nothing of the device's queue. The rare copy, when shared memory has
@@ -1917,6 +1918,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _sgemmF16Pipeline;
     private ComputePipeline? _sgemmAheadF16Pipeline;        // Shaders.SgemmAheadF16 (DispatchAhead)
     private ComputePipeline? _sgemmAheadQ4KPipeline;        // Shaders.SgemmAheadQ4K (DispatchAhead)
+    private ComputePipeline? _sgemmAheadQ40Pipeline;        // Shaders.SgemmAheadQ40 (DispatchAhead)
     private ComputePipeline? _sgemmAheadQ4KRadeonPipeline;  // Wider row strips for Krea-2 projections on AMD Cezanne
     private ComputePipeline? _halfInputsPipeline;           // Shaders.HalfInputs (DispatchAhead)
     private ComputePipeline? _halfInputsSiluGatePipeline;   // Shaders.HalfInputsSiluGate (DispatchAhead)
@@ -1981,7 +1983,6 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             (QuantGemmKind.SiluGateHalf, DType.Q5_K) => Shaders.SgemmSiluGateQ5KHalf,
             (QuantGemmKind.SiluGateHalf, DType.Q6_K) => Shaders.SgemmSiluGateQ6KHalf,
             (QuantGemmKind.SiluGateHalf, DType.Q8_0) => Shaders.SgemmSiluGateQ80Half,
-            (QuantGemmKind.Unpack, DType.Q4_0) => Shaders.UnpackHalfQ40,
             (QuantGemmKind.Unpack, DType.Q3_K) => Shaders.UnpackHalfQ3K,
             (QuantGemmKind.Unpack, DType.Q5_K) => Shaders.UnpackHalfQ5K,
             (QuantGemmKind.Unpack, DType.Q6_K) => Shaders.UnpackHalfQ6K,
@@ -2106,6 +2107,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _flux2QkvNormRopePipeline;
     private ComputePipeline? _flux2SingleUnpackNormRopePipeline;
     private ComputePipeline? _flux2SingleConcatAttnMlpPipeline;
+    private ComputePipeline? _fluxQkvBiasNormRopePipeline;
+    private ComputePipeline? _fluxSingleConcatBiasGeluPipeline;
+    private ComputePipeline? _biasGeluInPlacePipeline;
     private ComputePipeline? _fluxUnpackQkvPipeline;
     private ComputePipeline? _diffUnpack5Pipeline;
     private ComputePipeline? _diffUnpack2Pipeline;
@@ -2231,6 +2235,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private struct Flux2DRoPEParams { public uint startToken; public uint tokenCount; public uint numHeads; public uint headDim; }
     private struct Flux2QkvNormRopeParams { public uint nTokens; public uint numHeads; public uint headDim; public uint dim; public uint dstTokenOffset; public float eps; }
     private struct Flux2SingleUnpackNormRopeParams { public uint nTokens; public uint numHeads; public uint headDim; public uint dim; public uint rowStride; public float eps; }
+    private struct FluxQkvBiasNormRopeParams { public uint nTokens; public uint numHeads; public uint headDim; public uint dim; public uint rowStride; public uint dstTokenOffset; public float eps; }
+    private struct FluxSingleConcatBiasGeluParams { public uint nSeq; public uint dim; public uint mlpHidden; }
+    private struct BiasGeluParams { public uint rows; public uint dim; }
     private struct Flux2SingleConcatAttnMlpParams { public uint nSeq; public uint dim; public uint mlpHidden; public uint rowStride; }
     private struct FluxUnpackQkvParams { public uint nTokens; public uint dim; public uint dstTokenOffset; }
     private struct FluxUnpackSingleLin1Params { public uint nSeq; public uint dim; }
@@ -3922,21 +3929,18 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         headDim <= FlashAttentionMaxHeadDim && numQueries <= FlashAttentionMaxQueries && numQueries >= 1;
 
     private ComputePipeline? _flashPrefillGqa128Pipeline, _flashPrefillGqa64Pipeline, _flashPrefillGqa256Pipeline;
-    private ComputePipeline? _jointGqa128Pipeline;
 
+    /// <inheritdoc />
     public bool SupportsJointGqa(int heads, int kvHeads, int headDim) =>
-        Environment.GetEnvironmentVariable("STINGRAY_VULKAN_JOINT_GQA") == "1" &&
-        headDim == 128 && kvHeads > 0 && heads >= kvHeads && heads % kvHeads == 0 && MinSubgroupSize >= 16;
+        !UseLegacyAttention128 && headDim == 128 && kvHeads > 0 && heads % kvHeads == 0 && MinSubgroupSize >= 16;
 
+    /// <inheritdoc />
     public void JointGqa(Tensor output, Tensor q, Tensor k, Tensor v, int rows, int heads, int kvHeads, int headDim)
     {
-        if (!SupportsJointGqa(heads, kvHeads, headDim)) throw new NotSupportedException("Unsupported joint GQA shape.");
-        _jointGqa128Pipeline ??= new ComputePipeline(this, Shaders.FlashJointGqa128, 4, pushConstantSize: sizeof(FlashPrefillGqaParams));
-        var p = new FlashPrefillGqaParams { qSeq = (uint)rows, kvSeq = (uint)rows, numHeads = (uint)heads,
-            numKvHeads = (uint)kvHeads, scale = 1f / MathF.Sqrt(headDim), basePos = 0 };
-        DispatchOrRecord(_jointGqa128Pipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output)],
-            (uint)((rows + 63) / 64), &p, 1u, (uint)heads);
+        if (!SupportsJointGqa(heads, kvHeads, headDim)) throw new NotSupportedException($"No attention in which {heads} heads of {headDim} values share {kvHeads}.");
+        TryFlashAttention(output, q, k, v, rows, rows, heads, headDim, share: heads / kvHeads);
     }
+
     private struct FlashPrefillGqaParams { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; public uint numKvHeads; public uint basePos; }
 
     /// <summary>Env switch <c>STINGRAY_VULKAN_FLASH_PREFILL</c>=0 disables <see cref="AttentionFlashPrefillGqa"/>.</summary>
@@ -4530,30 +4534,29 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
     /// <summary>
     /// The number of 64-row tiles from which it is faster to unpack packed weights once into a half-precision buffer (DispatchAhead) than to leave them packed.
-    /// Q4_K is not listed: its kernels read the packed weights as they are (Shaders.SgemmAheadQ4K), so it is never unpacked.
+    /// Q4_K and Q4_0 are not listed: their kernels read the packed weights as they are (Shaders.SgemmAheadQ4K, SgemmAheadQ40), so they are never unpacked.
     /// Measured on Vega 8 with rows of 4096 and 12288 weights and 64 to 1056 rows of inputs (2026-12-24): the first tile count that was clearly faster, never 1, as a single
-    /// row counts as a whole tile. At 1056 rows unpacking halves the time of Q8_0 (44 to 22 ms) and Q6_K, and takes a fifth off Q4_0's.
+    /// row counts as a whole tile. At 1056 rows unpacking halves the time of Q8_0 (44 to 22 ms) and Q6_K.
     /// </summary>
     private static uint UnpackOnceFrom(DType weights, uint rowLength) => (weights, rowLength > 8192) switch
     {
         (DType.Q8_0, true) => 3,
         (_, true) or (DType.Q6_K or DType.Q8_0, _) => 2,
-        (DType.Q3_K or DType.Q5_K, _) => 4,
-        _ => 6,
+        _ => 4,
     };
 
     // Free keeps a buffer alive until the device is done with it, except in a plain recording.
     private bool CanFreeScratch => !_recording || _recordingImageBatch;
 
     /// <summary>
-    /// Whether a product runs on the kernels that load ahead (Shaders.SgemmAhead*): half precision, a scratch buffer for the inputs, and fp16 or Q4_K weights,
-    /// or other packed weights with enough rows to unpack them first.
+    /// Whether a product runs on the kernels that load ahead (Shaders.SgemmAhead*): half precision, a scratch buffer for the inputs, and fp16, Q4_K or Q4_0
+    /// weights, or other packed weights with enough rows to unpack them first.
     /// </summary>
     private bool LoadsAhead(DType weights, SgemmParams p)
         => HasShaderFloat16Int8 && Has16BitStorage && CanFreeScratch && p.aOffset % 4 == 0 && weights switch
         {
             DType.Float16 => p.K % 32 == 0,
-            DType.Q4_K => p.K % 256 == 0,
+            DType.Q4_K or DType.Q4_0 => p.K % 256 == 0,
             _ => IsQuantGemmDType(weights) && p.K % 256 == 0 && (p.M + 63u) / 64u >= UnpackOnceFrom(weights, p.K),
         };
 
@@ -4564,16 +4567,41 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
     // Inputs to half precision (through the gate, if there is one), weights unpacked unless the kernel reads them as they are, then the product.
     // Dispatch of the product: (ceil(N / 128), ceil(M / 64)).
-    private unsafe void DispatchAhead(Tensor C, Tensor A, Tensor B, SgemmParams p, bool siluGate)
+    private void DispatchAhead(Tensor C, Tensor A, Tensor B, SgemmParams p, bool siluGate)
+    {
+        var inputs = HalvedInputs(A, p, siluGate);
+        ProductAhead(C, inputs, B, p);
+        Free(inputs);
+    }
+
+    /// <inheritdoc />
+    public void SgemmEach(Tensor A, int M, int K, ReadOnlySpan<(Tensor C, Tensor B, int N)> products)
+    {
+        Tensor? inputs = null;   // the same for all products of the kernels that load ahead
+        foreach (var (output, weights, n) in products)
+        {
+            var p = new SgemmParams { M = (uint)M, N = (uint)n, K = (uint)K };
+            // As Sgemm chooses: a few rows have kernels of their own.
+            if (A.DType == DType.Float32 && M > 16 && LoadsAhead(weights.DType, p)) ProductAhead(output, inputs ??= HalvedInputs(A, p, siluGate: false), weights, p);
+            else Sgemm(output, A, weights, M, K, n);
+        }
+        if (inputs is not null) Free(inputs);
+    }
+
+    private unsafe Tensor HalvedInputs(Tensor A, SgemmParams p, bool siluGate)
     {
         var inputs = Allocate(TensorShape.D2((int)p.M, (int)p.K), DType.Float16);
         ComputePipeline halve = siluGate
             ? (_halfInputsSiluGatePipeline ??= new ComputePipeline(this, Shaders.HalfInputsSiluGate, 2, pushConstantSize: sizeof(SgemmParams)))
             : (_halfInputsPipeline ??= new ComputePipeline(this, Shaders.HalfInputs, 2, pushConstantSize: sizeof(SgemmParams)));
         DispatchPerElement(halve, [GetBuffer(A), GetBuffer(inputs)], &p, (int)p.M, (int)p.K / 4);
+        return inputs;
+    }
 
+    private unsafe void ProductAhead(Tensor C, Tensor inputs, Tensor B, SgemmParams p)
+    {
         Tensor? unpacked = null;
-        if (B.DType is not (DType.Float16 or DType.Q4_K))
+        if (B.DType is not (DType.Float16 or DType.Q4_K or DType.Q4_0))
         {
             unpacked = Allocate(TensorShape.D2((int)p.N, (int)p.K), DType.Float16);
             DispatchOrRecord(QuantGemmPipeline(QuantGemmKind.Unpack, B.DType), [GetBuffer(unpacked), GetBuffer(B)], (p.K + 2047u) / 2048u, &p, p.N);
@@ -4583,11 +4611,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             DType.Q4_K when UsesCezanneQ4KSchedule(_deviceProperties.vendorID, _deviceProperties.deviceID, p.M, p.K, p.N) =>
                 _sgemmAheadQ4KRadeonPipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ4KRadeon, 3, pushConstantSize: sizeof(SgemmParams)),
             DType.Q4_K => _sgemmAheadQ4KPipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ4K, 3, pushConstantSize: sizeof(SgemmParams)),
+            DType.Q4_0 => _sgemmAheadQ40Pipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ40, 3, pushConstantSize: sizeof(SgemmParams)),
             _ => _sgemmAheadF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmAheadF16, 3, pushConstantSize: sizeof(SgemmParams)),
         };
         DispatchOrRecord(product, [GetBuffer(inputs), GetBuffer(unpacked ?? B), GetBuffer(C)], (p.N + 127u) / 128u, &p, (p.M + 63u) / 64u);
         if (unpacked is not null) Free(unpacked);
-        Free(inputs);
     }
 
     // Block-quantized weights: the kernels that load ahead where they apply (LoadsAhead), else half precision where the device has shaderFloat16,
@@ -5071,34 +5099,35 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     }
 
     private struct PackHeadsParams { public uint rows; public uint heads; public float factor; }
-    private struct AttentionAheadParams { public uint qRows; public uint kRows; public uint heads; }
-    private struct FlashAttention128Params { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; public uint onlyFlagged; }
+    private struct AttentionAheadParams { public uint qRows; public uint kRows; public uint heads; public uint share; }
+    private struct FlashAttention128Params { public uint qSeq; public uint kvSeq; public uint numHeads; public float scale; public uint onlyFlagged; public uint share; }
 
     /// <summary>
     /// Attention for heads of 128 or 256 values with an online softmax over tiles of 64 keys (Shaders.FlashAttention*, AttentionAhead*), in half precision where the device
     /// has it. Its sums use subgroup shuffles, so it needs a known subgroup size: false where that is too small.
     /// </summary>
-    private bool TryFlashAttention(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim)
+    private bool TryFlashAttention(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim, int share = 1)
     {
         if (MinSubgroupSize < 16) return false;
-        if (!TryAttentionAhead(output, q, k, v, qRows, kRows, heads, headDim))
-            FlashAttention(output, q, k, v, qRows, kRows, heads, headDim, flags: null);
+        if (!TryAttentionAhead(output, q, k, v, qRows, kRows, heads, headDim, share))
+            FlashAttention(output, q, k, v, qRows, kRows, heads, headDim, flags: null, share);
         return true;
     }
 
     /// <summary>The half-precision kernel, for heads of 64, 128 or 256 values: false, with nothing done, where the device or the inputs do not allow it.</summary>
-    private bool TryAttentionAhead(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim)
+    private bool TryAttentionAhead(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim, int share = 1)
     {
         // Half a head per 16 threads: those of 256 values need 32 threads that see each other.
         if (MinSubgroupSize < Math.Max(16, headDim / 8) || !HasShaderFloat16Int8 || !Has16BitStorage || !CanFreeScratch
             || q.DType != DType.Float32 || k.DType != DType.Float32 || v.DType != DType.Float32) return false;
-        AttentionAhead(output, q, k, v, qRows, kRows, heads, headDim);
+        AttentionAhead(output, q, k, v, qRows, kRows, heads, headDim, share);
         return true;
     }
 
     /// <summary>In half precision: queries, keys and values are packed by head into scratch buffers first. Tiles whose scores or values are too large for half precision
     /// are left to the fp32 kernel, in a second dispatch that is over at once where there are none.</summary>
-    private void AttentionAhead(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim)
+    /// <param name="share">The query heads for each head of keys and values: more than 1 where a model has fewer of those.</param>
+    private void AttentionAhead(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim, int share)
     {
         if (!_packHeadsPipelines.TryGetValue(headDim, out var pack))
             _packHeadsPipelines[headDim] = pack = new ComputePipeline(this, headDim switch
@@ -5111,7 +5140,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 64 => Shaders.AttentionAhead64, 128 => Shaders.AttentionAhead128, _ => Shaders.AttentionAhead256,
             }, 8, pushConstantSize: sizeof(AttentionAheadParams));
         int packed = 1024 / headDim, tile = headDim == 256 ? 32 : 64;   // rows per group of threads
-        (Tensor Packed, Tensor Lengths) Pack(Tensor from, int rows, float factor)
+        (Tensor Packed, Tensor Lengths) Pack(Tensor from, int rows, int heads, float factor)
         {
             int groups = (rows + packed - 1) / packed;
             Tensor result = Allocate(TensorShape.D2(rows, heads * headDim), DType.Float16), lengths = Allocate(TensorShape.D1(groups * heads));
@@ -5121,19 +5150,19 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         }
 
         int tiles = (qRows + tile - 1) / tile;
-        var (queries, queryLengths) = Pack(q, qRows, 1f / MathF.Sqrt(headDim));
-        var (keys, keyLengths) = Pack(k, kRows, 1f);
-        var (values, valueLengths) = Pack(v, kRows, 1f / 16);   // VALUES in the shader
+        var (queries, queryLengths) = Pack(q, qRows, heads, 1f / MathF.Sqrt(headDim));
+        var (keys, keyLengths) = Pack(k, kRows, heads / share, 1f);
+        var (values, valueLengths) = Pack(v, kRows, heads / share, 1f / 16);   // VALUES in the shader
         var flags = Allocate(TensorShape.D1(tiles * heads));
-        var p = new AttentionAheadParams { qRows = (uint)qRows, kRows = (uint)kRows, heads = (uint)heads };
+        var p = new AttentionAheadParams { qRows = (uint)qRows, kRows = (uint)kRows, heads = (uint)heads, share = (uint)share };
         DispatchOrRecord(attend, [GetBuffer(queries), GetBuffer(keys), GetBuffer(values), GetBuffer(output), GetBuffer(queryLengths), GetBuffer(keyLengths),
             GetBuffer(flags), GetBuffer(valueLengths)], (uint)tiles, &p, (uint)heads);
-        FlashAttention(output, q, k, v, qRows, kRows, heads, headDim, flags);
+        FlashAttention(output, q, k, v, qRows, kRows, heads, headDim, flags, share);
         foreach (var scratch in (ReadOnlySpan<Tensor>)[queries, queryLengths, keys, keyLengths, values, valueLengths, flags]) Free(scratch);
     }
 
     /// <param name="flags">The tiles to do, as AttentionAhead* marks them; null for all.</param>
-    private void FlashAttention(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim, Tensor? flags)
+    private void FlashAttention(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads, int headDim, Tensor? flags, int share = 1)
     {
         if (!_flashAttentionPipelines.TryGetValue(headDim, out var pipeline))
             _flashAttentionPipelines[headDim] = pipeline = new ComputePipeline(this, headDim switch
@@ -5141,7 +5170,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 40 => Shaders.FlashAttention40, 64 => Shaders.FlashAttention64, 80 => Shaders.FlashAttention80, 128 => Shaders.FlashAttention128, 160 => Shaders.FlashAttention160,
                 _ => Shaders.FlashAttention256,
             }, 5, pushConstantSize: sizeof(FlashAttention128Params));
-        var p = new FlashAttention128Params { qSeq = (uint)qRows, kvSeq = (uint)kRows, numHeads = (uint)heads, scale = 1f / MathF.Sqrt(headDim), onlyFlagged = flags is null ? 0u : 1u };
+        var p = new FlashAttention128Params { qSeq = (uint)qRows, kvSeq = (uint)kRows, numHeads = (uint)heads, scale = 1f / MathF.Sqrt(headDim), onlyFlagged = flags is null ? 0u : 1u, share = (uint)share };
         // Without flags they are not read; any buffer fills their place.
         DispatchOrRecord(pipeline, [GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(output), GetBuffer(flags ?? q)], (p.qSeq + 63) / 64, &p, 1u, p.numHeads);
     }
@@ -5883,6 +5912,38 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             groups, &p);
     }
 
+    /// <inheritdoc />
+    public void FluxQkvBiasNormRope(Tensor product, Tensor bias, Tensor q, Tensor k, Tensor v, Tensor cos, Tensor sin, Tensor qScale, Tensor kScale,
+                                    int nTokens, int numHeads, int headDim, int rowStride, int dstTokenOffset, float eps)
+    {
+        if (headDim != 128) throw new NotSupportedException($"FluxQkvBiasNormRope is written for heads of 128 values, not {headDim}.");
+        _fluxQkvBiasNormRopePipeline ??= new ComputePipeline(this, Shaders.FluxQkvBiasNormRope, 9, pushConstantSize: sizeof(FluxQkvBiasNormRopeParams));
+        var p = new FluxQkvBiasNormRopeParams
+        {
+            nTokens = (uint)nTokens, numHeads = (uint)numHeads, headDim = (uint)headDim, dim = (uint)(numHeads * headDim), rowStride = (uint)rowStride, dstTokenOffset = (uint)dstTokenOffset, eps = eps,
+        };
+        DispatchOrRecord(_fluxQkvBiasNormRopePipeline,
+            [GetBuffer(product), GetBuffer(q), GetBuffer(k), GetBuffer(v), GetBuffer(cos), GetBuffer(sin), GetBuffer(qScale), GetBuffer(kScale), GetBuffer(bias)],
+            (uint)(nTokens * numHeads), &p);
+    }
+
+    /// <inheritdoc />
+    public void FluxSingleConcatBiasGelu(Tensor attnOut, Tensor product, Tensor bias, Tensor combined, int nSeq, int dim, int mlpHidden)
+    {
+        _fluxSingleConcatBiasGeluPipeline ??= new ComputePipeline(this, Shaders.FluxSingleConcatBiasGelu, 4, pushConstantSize: sizeof(FluxSingleConcatBiasGeluParams));
+        var p = new FluxSingleConcatBiasGeluParams { nSeq = (uint)nSeq, dim = (uint)dim, mlpHidden = (uint)mlpHidden };
+        DispatchOrRecord(_fluxSingleConcatBiasGeluPipeline, [GetBuffer(attnOut), GetBuffer(product), GetBuffer(bias), GetBuffer(combined)],
+            ((uint)(nSeq * (dim + mlpHidden)) / 4 + 255u) / 256u, &p);
+    }
+
+    /// <inheritdoc />
+    public void BiasGeluInPlace(Tensor x, Tensor bias, int rows, int dim)
+    {
+        _biasGeluInPlacePipeline ??= new ComputePipeline(this, Shaders.BiasGeluInPlace, 2, pushConstantSize: sizeof(BiasGeluParams));
+        var p = new BiasGeluParams { rows = (uint)rows, dim = (uint)dim };
+        DispatchOrRecord(_biasGeluInPlacePipeline, [GetBuffer(x), GetBuffer(bias)], ((uint)(rows * dim) / 4 + 255u) / 256u, &p);
+    }
+
     public void FluxUnpackQkv(Tensor qkv, Tensor q, Tensor k, Tensor v, int nTokens, int dim, int dstTokenOffset)
     {
         _fluxUnpackQkvPipeline ??= new ComputePipeline(this, Shaders.FluxUnpackQkv, 4, pushConstantSize: sizeof(FluxUnpackQkvParams));
@@ -6166,7 +6227,6 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _attentionBatchedPipeline?.Dispose();
         _attentionBatchedFlashPipeline?.Dispose();
         _flashPrefillGqa128Pipeline?.Dispose();
-        _jointGqa128Pipeline?.Dispose();
         _flashPrefillGqa64Pipeline?.Dispose();
         _flashPrefillGqa256Pipeline?.Dispose();
         _attentionBatchedFlashBf16Pipeline?.Dispose();
@@ -6197,6 +6257,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _sgemmF16Pipeline?.Dispose();
         _sgemmAheadF16Pipeline?.Dispose();
         _sgemmAheadQ4KPipeline?.Dispose();
+        _sgemmAheadQ40Pipeline?.Dispose();
         _sgemmAheadQ4KRadeonPipeline?.Dispose();
         _halfInputsPipeline?.Dispose();
         _halfInputsSiluGatePipeline?.Dispose();
@@ -6298,6 +6359,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _flux2QkvNormRopePipeline?.Dispose();
         _flux2SingleUnpackNormRopePipeline?.Dispose();
         _flux2SingleConcatAttnMlpPipeline?.Dispose();
+        _fluxQkvBiasNormRopePipeline?.Dispose();
+        _fluxSingleConcatBiasGeluPipeline?.Dispose();
+        _biasGeluInPlacePipeline?.Dispose();
         _fluxUnpackQkvPipeline?.Dispose();
         _diffUnpack5Pipeline?.Dispose();
         _diffUnpack2Pipeline?.Dispose();

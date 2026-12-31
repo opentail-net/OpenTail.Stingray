@@ -121,7 +121,7 @@ public sealed class ZImageGpuParityTests : HeavyTestBase
         var ropeSin = new float[t * halfHead];
         for (int i = 0; i < t * halfHead; i++) { ropeCos[i] = freqsInterleaved[i * 2]; ropeSin[i] = freqsInterleaved[i * 2 + 1]; }
 
-        using var gpuWeights = new ZImageGpuWeights(vulkan, loader.ReadF32, 1, dim, headDim, realFfnHidden, adalnEmbedDim);
+        using var gpuWeights = new ZImageGpuWeights(vulkan, loader, 1, dim, headDim, realFfnHidden, adalnEmbedDim);
         using var ws = new ZImageGpuWorkspace(vulkan, t, dim, realFfnHidden, ropeCos, ropeSin, headDim);
         using var xGpu = vulkan.Upload(x, TensorShape.D2(t, dim), exact: true);
         vulkan.ScaleInPlace(ws.X, 0f);

@@ -10,46 +10,6 @@ namespace OpenTail.Stingray.Tests.Diffusion;
 public sealed class VulkanUploadTests
 {
     [Theory]
-    [InlineData(7)]
-    [InlineData(65)]
-    public void JointGqaAndFusedNormRope_MatchExpandedAttention(int rows)
-    {
-        using var vk = Device();
-        const int heads = 4, kvHeads = 2, dim = 128;
-        if (!vk.SupportsJointGqa(heads, kvHeads, dim)) Assert.Skip("Joint GQA requires subgroup size >= 16.");
-        var rng = new Random(42);
-        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => (float)(rng.NextDouble() * 2 - 1))];
-        var qValues = Values(rows * heads * dim);
-        var kValues = Values(rows * kvHeads * dim);
-        using var q = vk.Upload(qValues, TensorShape.D2(rows, heads * dim));
-        using var k = vk.Upload(kValues, TensorShape.D2(rows, kvHeads * dim));
-        using var v = vk.Upload(Values(rows * kvHeads * dim), TensorShape.D2(rows, kvHeads * dim));
-        using var qRef = vk.Upload(qValues, TensorShape.D2(rows, heads * dim));
-        using var kRef = vk.Allocate(TensorShape.D2(rows, heads * dim));
-        using var vRef = vk.Allocate(TensorShape.D2(rows, heads * dim));
-        using var qs = vk.Upload(Values(dim), TensorShape.D1(dim));
-        using var ks = vk.Upload(Values(dim), TensorShape.D1(dim));
-        using var cos = vk.Upload(Values(rows * dim / 2), TensorShape.D1(rows * dim / 2));
-        using var sin = vk.Upload(Values(rows * dim / 2), TensorShape.D1(rows * dim / 2));
-        using var actual = vk.Allocate(TensorShape.D2(rows, heads * dim));
-        using var expected = vk.Allocate(TensorShape.D2(rows, heads * dim));
-        vk.RepeatInterleaveHeads(kRef, k, rows, kvHeads, heads / kvHeads, dim);
-        vk.RepeatInterleaveHeads(vRef, v, rows, kvHeads, heads / kvHeads, dim);
-        vk.QKNorm(qRef, kRef, qs, ks, rows, heads, dim);
-        vk.Flux2DRoPE(qRef, kRef, cos, sin, 0, rows, heads, dim);
-        vk.MultiHeadAttentionTiled(expected, qRef, kRef, vRef, rows, rows, heads, dim);
-        vk.HeadNormRope(q, qs, cos, sin, rows, heads, dim, 1e-5f);
-        vk.HeadNormRope(k, ks, cos, sin, rows, kvHeads, dim, 1e-5f);
-        vk.JointGqa(actual, q, k, v, rows, heads, kvHeads, dim);
-        var a = new float[rows * heads * dim];
-        var b = new float[a.Length];
-        vk.Download(actual, a);
-        vk.Download(expected, b);
-        float max = a.Zip(b, (x, y) => MathF.Abs(x - y)).Max();
-        Assert.True(max < 0.003f, $"Maximum difference {max}");
-    }
-
-    [Theory]
     [InlineData(13)]
     [InlineData((5 << 20) + 7)]
     public void RawParts_ArriveInOrder(int bytes)

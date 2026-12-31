@@ -21,8 +21,7 @@ public sealed class ZImageGpuWorkspace : IDisposable
     public CoreTensor V { get; }
     public CoreTensor AttnOut { get; }
     public CoreTensor AttnProj { get; }
-    public CoreTensor FfnGate { get; }
-    public CoreTensor FfnUp { get; }
+    public CoreTensor FfnGateUp { get; }
     public CoreTensor FfnOut { get; }
     public CoreTensor Zeros { get; }
     public CoreTensor RopeCos { get; }
@@ -40,8 +39,7 @@ public sealed class ZImageGpuWorkspace : IDisposable
         V = backend.Allocate(TensorShape.D2(t, dim));
         AttnOut = backend.Allocate(TensorShape.D2(t, dim));
         AttnProj = backend.Allocate(TensorShape.D2(t, dim));
-        FfnGate = backend.Allocate(TensorShape.D2(t, ffnHidden));
-        FfnUp = backend.Allocate(TensorShape.D2(t, ffnHidden));
+        FfnGateUp = backend.Allocate(TensorShape.D2(t, 2 * ffnHidden));
         FfnOut = backend.Allocate(TensorShape.D2(t, dim));
 
         // Z-Image's real AdaLN convention has NO shift term at all (unlike FLUX/Wan's shift+scale)
@@ -69,8 +67,7 @@ public sealed class ZImageGpuWorkspace : IDisposable
         _backend.Free(V);
         _backend.Free(AttnOut);
         _backend.Free(AttnProj);
-        _backend.Free(FfnGate);
-        _backend.Free(FfnUp);
+        _backend.Free(FfnGateUp);
         _backend.Free(FfnOut);
         _backend.Free(Zeros);
         _backend.Free(RopeCos);

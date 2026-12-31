@@ -121,7 +121,7 @@ public static class QwenImage21TextConditioning
         using var backend = new Cpu.CpuBackend();
         return [.. prompts.Select(prompt =>
         {
-            using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096 + pictures.Sum(p => p.Tokens));
+            using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096 + pictures.Sum(p => p.Tokens), prefault: false);
             return Encode(forward, tokenizer, hp.NumLayers, prompt, pictures);
         })];
     }

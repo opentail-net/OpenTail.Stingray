@@ -306,20 +306,14 @@ public sealed class FluxDiT : IDisposable
 
         // QKV projections
         visionOps.Sgemm(ws.QkvTxt, ws.NormedTxt, bw.TxtAttnQkv, nTxt, d, d * 3);
-        imageOps.AddRowBroadcastInPlace(ws.QkvTxt, bw.TxtAttnQkvBias, nTxt, d * 3);
         if (dbg) DebugHook!.Invoke("d0_QkvTxt", ws.QkvTxt, nTxt * d * 3);
-        visionOps.FluxUnpackQkv(ws.QkvTxt, ws.Q, ws.K, ws.V, nTxt, d, dstTokenOffset: 0);
-        if (dbg) DebugHook!.Invoke("d0_Q_afterTxtUnpack", ws.Q, nSeq * d);
-        visionOps.QKNorm(ws.Q, ws.K, bw.TxtQkNormQScale, bw.TxtQkNormKScale, nTxt, nh, hd, eps: _p.QkNormEps, startToken: 0);
-        if (dbg) DebugHook!.Invoke("d0_Q_afterTxtQKNorm", ws.Q, nSeq * d);
-
         visionOps.Sgemm(ws.QkvImg, ws.NormedImg, bw.ImgAttnQkv, nImg, d, d * 3);
-        imageOps.AddRowBroadcastInPlace(ws.QkvImg, bw.ImgAttnQkvBias, nImg, d * 3);
-        visionOps.FluxUnpackQkv(ws.QkvImg, ws.Q, ws.K, ws.V, nImg, d, dstTokenOffset: nTxt);
-        visionOps.QKNorm(ws.Q, ws.K, bw.ImgQkNormQScale, bw.ImgQkNormKScale, nImg, nh, hd, eps: _p.QkNormEps, startToken: nTxt);
 
-        // 2D RoPE; the text's turns are none unless the model numbers its words
-        visionOps.Flux2DRoPE(ws.Q, ws.K, ws.RopeCos, ws.RopeSin, startToken: 0, tokenCount: nSeq, nh, hd);
+        // Bias, norm and 2D RoPE; the text's turns are none unless the model numbers its words
+        visionOps.FluxQkvBiasNormRope(ws.QkvTxt, bw.TxtAttnQkvBias, ws.Q, ws.K, ws.V, ws.RopeCos, ws.RopeSin, bw.TxtQkNormQScale, bw.TxtQkNormKScale,
+            nTxt, nh, hd, rowStride: d * 3, dstTokenOffset: 0, eps: _p.QkNormEps);
+        visionOps.FluxQkvBiasNormRope(ws.QkvImg, bw.ImgAttnQkvBias, ws.Q, ws.K, ws.V, ws.RopeCos, ws.RopeSin, bw.ImgQkNormQScale, bw.ImgQkNormKScale,
+            nImg, nh, hd, rowStride: d * 3, dstTokenOffset: nTxt, eps: _p.QkNormEps);
         if (dbg) DebugHook!.Invoke("d0_Q_afterRoPE", ws.Q, nSeq * d);
 
         // Joint multi-head attention (tiled flash-attention for headDim=128)
@@ -339,9 +333,7 @@ public sealed class FluxDiT : IDisposable
         if (dbg) DebugHook!.Invoke("d0_NormedTxt_mlp", ws.NormedTxt, nTxt * d);
         visionOps.Sgemm(ws.MlpBuf, ws.NormedTxt, bw.TxtMlp0Weight, nTxt, d, d * 4);
         if (dbg) DebugHook!.Invoke("d0_MlpBuf_afterSgemm0", ws.MlpBuf, nTxt * d * 4);
-        imageOps.AddRowBroadcastInPlace(ws.MlpBuf, bw.TxtMlp0Bias, nTxt, d * 4);
-        if (dbg) DebugHook!.Invoke("d0_MlpBuf_afterBias0", ws.MlpBuf, nTxt * d * 4);
-        visionOps.VisionGeluInPlace(ws.MlpBuf);
+        visionOps.BiasGeluInPlace(ws.MlpBuf, bw.TxtMlp0Bias, nTxt, d * 4);
         if (dbg) DebugHook!.Invoke("d0_MlpBuf_afterGelu", ws.MlpBuf, nTxt * d * 4);
         visionOps.Sgemm(ws.OutTxt, ws.MlpBuf, bw.TxtMlp2Weight, nTxt, d * 4, d);
         if (dbg) DebugHook!.Invoke("d0_OutTxt_afterMlp2", ws.OutTxt, nTxt * d);
@@ -351,16 +343,14 @@ public sealed class FluxDiT : IDisposable
         if (dbg) DebugHook!.Invoke("d0_TxtHidden_afterMlpResidual", ws.TxtHidden, nTxt * d);
 
         // Img proj + residual
-        visionOps.FluxSliceImg(ws.AttnOut, ws.NormedImg, nTxt, nImg, d);
-        visionOps.Sgemm(ws.OutImg, ws.NormedImg, bw.ImgAttnProjWeight, nImg, d, d);
+        visionOps.Sgemm(ws.OutImg, ws.AttnOut, bw.ImgAttnProjWeight, nImg, d, d, inputRowOffsetElements: nTxt * d);
         imageOps.AddRowBroadcastInPlace(ws.OutImg, bw.ImgAttnProjBias, nImg, d);
         visionOps.ScaleGateAdd(ws.ImgHidden, ws.OutImg, imgMod, nImg, d, gateOffset: img + 2 * d);
 
         // Img MLP
         visionOps.AdaLNModulate(ws.NormedImg, ws.ImgHidden, imgMod, nImg, d, shiftOffset: img + 3 * d, scaleOffset: img + 4 * d, isRmsNorm: !s_fluxLayerNorm, eps: 1e-6f);
         visionOps.Sgemm(ws.MlpBuf, ws.NormedImg, bw.ImgMlp0Weight, nImg, d, d * 4);
-        imageOps.AddRowBroadcastInPlace(ws.MlpBuf, bw.ImgMlp0Bias, nImg, d * 4);
-        visionOps.VisionGeluInPlace(ws.MlpBuf);
+        visionOps.BiasGeluInPlace(ws.MlpBuf, bw.ImgMlp0Bias, nImg, d * 4);
         visionOps.Sgemm(ws.OutImg, ws.MlpBuf, bw.ImgMlp2Weight, nImg, d * 4, d);
         imageOps.AddRowBroadcastInPlace(ws.OutImg, bw.ImgMlp2Bias, nImg, d);
         visionOps.ScaleGateAdd(ws.ImgHidden, ws.OutImg, imgMod, nImg, d, gateOffset: img + 5 * d);
@@ -387,25 +377,16 @@ public sealed class FluxDiT : IDisposable
 
         // Fused linear1 into ws.Lin1 [nSeq, 7d]
         visionOps.Sgemm(ws.Lin1, ws.NormedSeq, bw.Linear1Weight, nSeq, d, d * 7);
-        imageOps.AddRowBroadcastInPlace(ws.Lin1, bw.Linear1Bias, nSeq, d * 7);
 
-        // Unpack lin1 into Q, K, V and MLP
-        visionOps.FluxUnpackSingleLin1(ws.Lin1, ws.Q, ws.K, ws.V, ws.MlpBuf, nSeq, d);
-
-        // QK norm
-        visionOps.QKNorm(ws.Q, ws.K, bw.QkNormQScale, bw.QkNormKScale, nSeq, nh, hd, eps: _p.QkNormEps, startToken: 0);
-
-        // 2D RoPE on full sequence
-        visionOps.Flux2DRoPE(ws.Q, ws.K, ws.RopeCos, ws.RopeSin, startToken: 0, tokenCount: nSeq, nh, hd);
+        // Q, K and V, normed and turned
+        visionOps.FluxQkvBiasNormRope(ws.Lin1, bw.Linear1Bias, ws.Q, ws.K, ws.V, ws.RopeCos, ws.RopeSin, bw.QkNormQScale, bw.QkNormKScale,
+            nSeq, nh, hd, rowStride: d * 7, dstTokenOffset: 0, eps: _p.QkNormEps);
 
         // Self-attention into ws.AttnOut [nSeq, d] (tiled flash-attention for headDim=128)
         imageOps.MultiHeadAttentionTiled(ws.AttnOut, ws.Q, ws.K, ws.V, nSeq, nSeq, nh, hd);
 
-        // GELU on MLP portion
-        visionOps.VisionGeluInPlace(ws.MlpBuf);
-
-        // Concat AttnOut [nSeq, d] and Mlp [nSeq, 4d] per-token into ws.Combined [nSeq, 5d]
-        visionOps.FluxConcatAttnMlp(ws.AttnOut, ws.MlpBuf, ws.Combined, nSeq, d);
+        // The attention's output [nSeq, d] and the MLP's half of lin1 [nSeq, 4d], per token in ws.Combined [nSeq, 5d]
+        visionOps.FluxSingleConcatBiasGelu(ws.AttnOut, ws.Lin1, bw.Linear1Bias, ws.Combined, nSeq, d, d * 4);
 
         // linear2: ws.Combined [nSeq, 5d] -> ws.AttnOut [nSeq, d]
         visionOps.Sgemm(ws.AttnOut, ws.Combined, bw.Linear2Weight, nSeq, d * 5, d);

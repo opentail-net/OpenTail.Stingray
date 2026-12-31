@@ -229,6 +229,25 @@ public interface IVisionOpsBackend : IComputeBackend
         => throw new NotSupportedException();
 
     /// <summary>
+    /// FLUX.1 and Chroma: bias, split into Q, K and V, RMS norm per head of Q and K, and rotation, in one. <paramref name="product"/> [nTokens, rowStride] begins with Q, K and V;
+    /// row t goes to row <paramref name="dstTokenOffset"/> + t, and takes that row's turn. Heads of 128 values.
+    /// </summary>
+    void FluxQkvBiasNormRope(Tensor product, Tensor bias, Tensor q, Tensor k, Tensor v, Tensor cos, Tensor sin, Tensor qScale, Tensor kScale,
+                             int nTokens, int numHeads, int headDim, int rowStride, int dstTokenOffset, float eps)
+        => throw new NotSupportedException();
+
+    /// <summary>
+    /// FLUX.1 and Chroma: [attention's output; GELU(MLP half of <paramref name="product"/> + bias)] in <paramref name="combined"/> [nSeq, dim + mlpHidden].
+    /// <paramref name="product"/> is [nSeq, 3 * dim + mlpHidden], and both sizes are multiples of four.
+    /// </summary>
+    void FluxSingleConcatBiasGelu(Tensor attnOut, Tensor product, Tensor bias, Tensor combined, int nSeq, int dim, int mlpHidden)
+        => throw new NotSupportedException();
+
+    /// <summary>x = GELU(x + bias) for each row of <paramref name="dim"/> values, a multiple of four (tanh approximation, as <see cref="VisionGeluInPlace"/>).</summary>
+    void BiasGeluInPlace(Tensor x, Tensor bias, int rows, int dim)
+        => throw new NotSupportedException();
+
+    /// <summary>
     /// Unpack fused QKV [nTokens, 3*dim] into separate Q, K, V buffers [nSeq, dim] at dstTokenOffset.
     /// </summary>
     void FluxUnpackQkv(Tensor qkv, Tensor q, Tensor k, Tensor v, int nTokens, int dim, int dstTokenOffset)

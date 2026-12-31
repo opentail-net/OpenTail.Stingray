@@ -8478,11 +8478,14 @@ internal static class Shaders
     private const string UnpackHalfBody = """
         void main() {
             uint row = gl_WorkGroupID.y, first = gl_WorkGroupID.x * 2048u + gl_LocalInvocationID.x * 4u;
-            for (uint k = first; k < min(first + 2048u, pc.K); k += 256u) o_vec4[(row * pc.K + k) >> 2] = f16vec4(dq4(row, k));
+            for (uint k = first; k < min(first + 2048u, pc.K); k += 256u) {
+                // Scalar conversions: written straight to a buffer, f16vec4(vec4) rounds towards zero on the Radeon 5700G (as in HalfInputs).
+                vec4 v = dq4(row, k);
+                o_vec4[(row * pc.K + k) >> 2] = f16vec4(float16_t(v.x), float16_t(v.y), float16_t(v.z), float16_t(v.w));
+            }
         }
         """;
 
-    internal const string UnpackHalfQ40 = UnpackHalfHead + SgemmQ40Decode + UnpackHalfBody;
     internal const string UnpackHalfQ3K = UnpackHalfHead + SgemmQ3KDecode + UnpackHalfBody;
     internal const string UnpackHalfQ5K = UnpackHalfHead + SgemmQ5KDecode + UnpackHalfBody;
     internal const string UnpackHalfQ6K = UnpackHalfHead + SgemmQ6KDecode + UnpackHalfBody;
@@ -8540,6 +8543,33 @@ internal static class Shaders
                 uint q = (fetchedNibbles[i] >> ((part & 1u) * 4u)) & 0x0F0F0F0Fu;
                 v[i] = f16vec4(d.x * vec4(q & 255u, (q >> 8) & 255u, (q >> 16) & 255u, q >> 24) - d.y);
             }
+        }
+
+        """;
+
+    // A Q4_0 block is 18 bytes for the 32 weights of one step: d, then 16 bytes with the first 16 weights in the low halves. It starts at an even byte of
+    // some 16 and always ends within the next 16.
+    private const string SgemmAheadQ40Weights = """
+        layout(binding = 1) readonly buffer BufB { uvec4 b_data[]; };
+        uvec4 fetchedFirst, fetchedNext;
+        uint fetchedAt;
+        void fetchWeights(uint row, uint k) {
+            uint at = (row * (pc.K >> 5) + (k >> 5)) * 18u;
+            fetchedAt = at & 15u;
+            fetchedFirst = b_data[at >> 4];
+            fetchedNext = b_data[(at >> 4) + 1u];
+        }
+        void unpackWeights(uint k, out f16vec4 v[4]) {
+            // The block's words to the front: by two, then by one, then by half a word.
+            uvec4 a = fetchedFirst, b = fetchedNext;
+            if ((fetchedAt & 8u) != 0u) { a = uvec4(a.zw, b.xy); b.xy = b.zw; }
+            if ((fetchedAt & 4u) != 0u) { a = uvec4(a.yzw, b.x); b.x = b.y; }
+            bool odd = (fetchedAt & 2u) != 0u;
+            float d = unpackHalf2x16(odd ? a.x >> 16 : a.x).x;
+            uvec4 next = uvec4(a.yzw, b.x), q = odd ? next : (a >> 16) | (next << 16);
+            q = (q >> ((gl_LocalInvocationIndex & 1u) * 4u)) & 0x0F0F0F0Fu;
+            [[unroll]] for (uint i = 0u; i < 4u; i++)
+                v[i] = f16vec4(d * (vec4(q[i] & 255u, (q[i] >> 8) & 255u, (q[i] >> 16) & 255u, q[i] >> 24) - 8.0));
         }
 
         """;
@@ -8625,6 +8655,7 @@ internal static class Shaders
     private const string SgemmAheadBody = SgemmAheadBodyStart + "\n" + SgemmAheadStrip4 + "\n" + SgemmAheadBodyEnd;
     internal const string SgemmAheadF16 = SgemmAheadHead + SgemmAheadF16Weights + SgemmAheadBody;
     internal const string SgemmAheadQ4K = SgemmAheadHead + SgemmAheadQ4KWeights + SgemmAheadBody;
+    internal const string SgemmAheadQ40 = SgemmAheadHead + SgemmAheadQ40Weights + SgemmAheadBody;
     internal const string SgemmAheadQ4KRadeon = SgemmAheadHead + SgemmAheadQ4KWeights + SgemmAheadBodyStart + "\n" + SgemmAheadStrip32 + "\n" + SgemmAheadBodyEnd;
 
     // The inputs of the kernels above: fp32 [M, K] to half precision divided by 128 (see SgemmTileHalf), from aOffset on (a multiple of 4). With the gate,
@@ -10983,6 +11014,7 @@ internal static class Shaders
             uint numHeads;
             float scale;
             uint onlyFlagged;
+            uint share;        // query heads for each head of keys and values
         } p;
 
         layout(std430, binding = 4) readonly buffer Flags { uint flagged[]; };   // [head][tile of AttentionAhead]
@@ -11023,6 +11055,7 @@ internal static class Shaders
             const uint qBase = gl_WorkGroupID.x * BR;
             const uint headVecOff = gl_WorkGroupID.z * GIVEN;
             const uint dimVec = p.numHeads * GIVEN;
+            const uint kvVecOff = gl_WorkGroupID.z / p.share * GIVEN, kvDimVec = p.numHeads / p.share * GIVEN;
 
             // Load helpers: 64 rows x 8 vec4 (one 32-float d-chunk) = 512 vec4, 2 per thread.
             const uint ldRow0 = tid >> 3, ldRow1 = ldRow0 + 32u, ldC = tid & 7u;
@@ -11038,12 +11071,12 @@ internal static class Shaders
                 [[unroll]] for (uint dc = 0u; dc < DIM / 32u; ++dc) {
                     uint gq0 = qBase + ldRow0, gq1 = qBase + ldRow1;
                     uint gk0 = kvBase + ldRow0, gk1 = kvBase + ldRow1;
-                    uint col = headVecOff + dc * 8u + ldC;
+                    uint col = headVecOff + dc * 8u + ldC, kvCol = kvVecOff + dc * 8u + ldC;
                     bool given = DIM == WIDTH || dc * 8u + ldC < GIVEN;
                     vec4 q0 = given && gq0 < p.qSeq  ? q_vec[gq0 * dimVec + col] : vec4(0.0);
                     vec4 q1 = given && gq1 < p.qSeq  ? q_vec[gq1 * dimVec + col] : vec4(0.0);
-                    vec4 k0 = given && gk0 < p.kvSeq ? k_vec[gk0 * dimVec + col] : vec4(0.0);
-                    vec4 k1 = given && gk1 < p.kvSeq ? k_vec[gk1 * dimVec + col] : vec4(0.0);
+                    vec4 k0 = given && gk0 < p.kvSeq ? k_vec[gk0 * kvDimVec + kvCol] : vec4(0.0);
+                    vec4 k1 = given && gk1 < p.kvSeq ? k_vec[gk1 * kvDimVec + kvCol] : vec4(0.0);
                     barrier(); // previous users of buf are done
                     uint d0 = ldC * 4u;
                     [[unroll]] for (uint c = 0u; c < 4u; ++c) {
@@ -11085,7 +11118,7 @@ internal static class Shaders
                     [[unroll]] for (uint r = 0u; r < 4u; ++r) {
                         uint idx = tid + r * 256u;
                         uint gk = kvBase + kc * KEYS + idx / VECS;
-                        vv[r] = gk < p.kvSeq && (DIM == WIDTH || idx % VECS < GIVEN) ? v_vec[gk * dimVec + headVecOff + idx % VECS] : vec4(0.0);
+                        vv[r] = gk < p.kvSeq && (DIM == WIDTH || idx % VECS < GIVEN) ? v_vec[gk * kvDimVec + kvVecOff + idx % VECS] : vec4(0.0);
                     }
                     barrier(); // S-phase / previous chunk reads of buf done; p_lds writes visible
                     [[unroll]] for (uint r = 0u; r < 4u; ++r) buf[tid + r * 256u] = vv[r];
@@ -11189,7 +11222,7 @@ internal static class Shaders
         #extension GL_KHR_shader_subgroup_basic : require
         #extension GL_KHR_shader_subgroup_shuffle : require
         layout(local_size_x = 256) in;
-        layout(push_constant) uniform PC { uint qRows; uint kRows; uint heads; } pc;
+        layout(push_constant) uniform PC { uint qRows; uint kRows; uint heads; uint share; } pc;   // share: query heads for each head of keys and values
         layout(binding = 0) readonly  buffer QBuf { f16vec4 q_data[]; };
         layout(binding = 1) readonly  buffer KBuf { f16vec4 k_data[]; };
         layout(binding = 2) readonly  buffer VBuf { f16vec4 v_data[]; };
@@ -11255,13 +11288,13 @@ internal static class Shaders
             uint side = (tid >> 4) % HALVES;      // half of the head, for the scores
             uint out_ = tid % (16u * HALVES);     // group of 4 OUTS values, for the outputs
             uint ty = tid / (16u * HALVES);       // group of 4 queries
-            uint head = gl_WorkGroupID.y, qBase = gl_WorkGroupID.x * QUERIES, last = (pc.kRows - 1u) >> 6;
+            uint head = gl_WorkGroupID.y, kvHead = head / pc.share, qBase = gl_WorkGroupID.x * QUERIES, last = (pc.kRows - 1u) >> 6;
 
             // Too large for half precision? The longest of all threads go through shared memory, which has no room left but in stage.
             const uint EACH = 256u / VECS;   // rows of which PackHeads gives the longest
             uint qGroups = (pc.qRows + EACH - 1u) / EACH, kGroups = (pc.kRows + EACH - 1u) / EACH;
             float qMost = qLongest[head * qGroups + min(gl_WorkGroupID.x * (QUERIES / EACH) + tid % (QUERIES / EACH), qGroups - 1u)], kMost = 0.0, vMost = 0.0;
-            for (uint i = tid; i < kGroups; i += 256u) { kMost = max(kMost, kLongest[head * kGroups + i]); vMost = max(vMost, vLongest[head * kGroups + i]); }
+            for (uint i = tid; i < kGroups; i += 256u) { kMost = max(kMost, kLongest[kvHead * kGroups + i]); vMost = max(vMost, vLongest[kvHead * kGroups + i]); }
             vec4 lengths = min(sqrt(maxOf(vec4(qMost, kMost, vMost, 0.0))), 65504.0);
             if (tx == 0u) stage[tid >> 4] = f16vec4(lengths);
             barrier();
@@ -11284,7 +11317,7 @@ internal static class Shaders
 
             vec4 acc[4][OUTS], top = vec4(NONE), total = vec4(0.0);   // outputs so far; largest score and sum of exp(score - top) of each query
             [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint o = 0u; o < OUTS; o++) acc[i][o] = vec4(0.0);
-            fetchKeys(head, 0u);
+            fetchKeys(kvHead, 0u);
             barrier();
             for (uint t = 0u; t <= last; t++) {
                 // Scores, 64 values at a time.
@@ -11296,7 +11329,7 @@ internal static class Shaders
                         [[unroll]] for (uint c = 0u; c < 4u; c++) stage[(s * 32u + (part * 2u + e) * 4u + c) * 16u + (r >> 2)][r & 3u] = v[c];
                     }
                     barrier();
-                    if (hf == PHASES - 1u) fetchValues(head, t);
+                    if (hf == PHASES - 1u) fetchValues(kvHead, t);
                     [[unroll]] for (uint run = 0u; run < SPAN; run += 8u) {
                         SUM4 h[4];
                         [[unroll]] for (uint i = 0u; i < 4u; i++) h[i] = SUM4(0.0);
@@ -11337,7 +11370,7 @@ internal static class Shaders
                         stage[at + 1u] = vNext[s * 2u + 1u];
                     }
                     barrier();
-                    if (hf == PHASES - 1u) fetchKeys(head, min(t + 1u, last));
+                    if (hf == PHASES - 1u) fetchKeys(kvHead, min(t + 1u, last));
                     [[unroll]] for (uint run = 0u; run < KEYS; run += 2u) {
                         SUM4 h[4][OUTS];
                         [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint o = 0u; o < OUTS; o++) h[i][o] = SUM4(0.0);
@@ -11468,157 +11501,6 @@ internal static class Shaders
                 [[unroll]] for (uint i = 0u; i < 4u; ++i) {
                     // causal: this row (query) sits at absolute position basePos + row
                     bvec4 keyOk = lessThan(keyIdx, uvec4(min(p.kvSeq, p.basePos + qBase + ty * 4u + i + 1u)));
-                    vec4 si = mix(vec4(NEG_INF), s[i] * p.scale, keyOk);
-                    float mNew = max(m[i], groupMax(max(max(si.x, si.y), max(si.z, si.w))));
-                    float alpha = exp(m[i] - mNew);
-                    vec4 pi = mix(vec4(0.0), exp(si - mNew), keyOk);
-                    l[i] = l[i] * alpha + groupSum(pi.x + pi.y + pi.z + pi.w);
-                    m[i] = mNew;
-                    acc0[i] *= alpha; acc1[i] *= alpha;
-                    s[i] = pi;
-                }
-                [[unroll]] for (uint j = 0u; j < 4u; ++j)
-                    p_lds[(tx * 4u + j) * 16u + ty] = vec4(s[0][j], s[1][j], s[2][j], s[3][j]);
-
-                // ---- O += P V over 2 key-chunks of 32 ----
-                [[unroll]] for (uint kc = 0u; kc < 2u; ++kc) {
-                    // 32 keys x 32 vec4 = 1024 vec4, 4 per thread.
-                    vec4 vv[4];
-                    [[unroll]] for (uint r = 0u; r < 4u; ++r) {
-                        uint idx = tid + r * 256u;
-                        uint gk = kvBase + kc * 32u + (idx >> 5);
-                        vv[r] = gk < p.kvSeq ? v_vec[gk * kvDimVec + kvHeadOff + (idx & 31u)] : vec4(0.0);
-                    }
-                    barrier(); // S-phase / previous chunk reads of buf done; p_lds writes visible
-                    [[unroll]] for (uint r = 0u; r < 4u; ++r) buf[tid + r * 256u] = vv[r];
-                    barrier();
-                    [[unroll]] for (uint k = 0u; k < 32u; ++k) {
-                        vec4 pv = p_lds[(kc * 32u + k) * 16u + ty];
-                        vec4 v0 = buf[k * 32u + tx];
-                        vec4 v1 = buf[k * 32u + 16u + tx];
-                        acc0[0] += pv.x * v0; acc1[0] += pv.x * v1;
-                        acc0[1] += pv.y * v0; acc1[1] += pv.y * v1;
-                        acc0[2] += pv.z * v0; acc1[2] += pv.z * v1;
-                        acc0[3] += pv.w * v0; acc1[3] += pv.w * v1;
-                    }
-                }
-            }
-
-            [[unroll]] for (uint i = 0u; i < 4u; ++i) {
-                uint row = qBase + ty * 4u + i;
-                if (row < p.qSeq) {
-                    float invL = l[i] > 0.0 ? 1.0 / l[i] : 0.0;
-                    uint o = row * dimVec + headVecOff;
-                    o_vec[o + tx] = acc0[i] * invL;
-                    o_vec[o + 16u + tx] = acc1[i] * invL;
-                }
-            }
-        }
-        """;
-
-    /// <summary>Non-causal joint attention with grouped KV heads. All text and image tokens attend to each other.</summary>
-    internal const string FlashJointGqa128 = """
-        #version 450
-        #extension GL_EXT_control_flow_attributes : enable
-        #extension GL_KHR_shader_subgroup_basic   : require
-        #extension GL_KHR_shader_subgroup_shuffle : require
-
-        #define BR 64
-        #define BC 64
-        const float NEG_INF = -3.402823466e+38;
-
-        layout(std430, binding = 0) readonly  buffer QVec { vec4 q_vec[]; };
-        layout(std430, binding = 1) readonly  buffer KVec { vec4 k_vec[]; };
-        layout(std430, binding = 2) readonly  buffer VVec { vec4 v_vec[]; };
-        layout(std430, binding = 3) writeonly buffer OVec { vec4 o_vec[]; };
-
-        layout(push_constant) uniform Params {
-            uint qSeq;
-            uint kvSeq;
-            uint numHeads;
-            float scale;
-            uint numKvHeads;
-            uint basePos;
-        } p;
-
-        // p_lds[key * 16 + rowGroup] = P for rows rowGroup*4..+3 at that key.
-        shared vec4 p_lds[BC * 16];
-        // Phase S: [0,512) = Q d-chunk as [d][rowGroup], [512,1024) = K d-chunk as [d][keyGroup].
-        // Phase PV: V key-chunk as [key(32)][dimVec(32)].
-        shared vec4 buf[1024];
-
-        layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
-
-        float groupMax(float x) {
-            x = max(x, subgroupShuffleXor(x, 1u));
-            x = max(x, subgroupShuffleXor(x, 2u));
-            x = max(x, subgroupShuffleXor(x, 4u));
-            x = max(x, subgroupShuffleXor(x, 8u));
-            return x;
-        }
-
-        float groupSum(float x) {
-            x += subgroupShuffleXor(x, 1u);
-            x += subgroupShuffleXor(x, 2u);
-            x += subgroupShuffleXor(x, 4u);
-            x += subgroupShuffleXor(x, 8u);
-            return x;
-        }
-
-        void main() {
-            const uint tid = gl_LocalInvocationIndex;
-            const uint tx = tid & 15u;   // key group (scores) / dim group (output)
-            const uint ty = tid >> 4;    // row group: rows ty*4..ty*4+3
-            const uint qBase = gl_WorkGroupID.x * BR;
-            const uint headVecOff = gl_WorkGroupID.z * 32u;
-            const uint dimVec = p.numHeads * 32u;
-            const uint kvDimVec = p.numKvHeads * 32u;
-            const uint kvHeadOff = (gl_WorkGroupID.z / (p.numHeads / p.numKvHeads)) * 32u;
-            const uint kvEnd = p.kvSeq;
-
-            // Load helpers: 64 rows x 8 vec4 (one 32-float d-chunk) = 512 vec4, 2 per thread.
-            const uint ldRow0 = tid >> 3, ldRow1 = ldRow0 + 32u, ldC = tid & 7u;
-
-            vec4 acc0[4], acc1[4];
-            float m[4], l[4];
-            [[unroll]] for (uint i = 0u; i < 4u; ++i) { acc0[i] = vec4(0.0); acc1[i] = vec4(0.0); m[i] = NEG_INF; l[i] = 0.0; }
-
-            for (uint kvBase = 0u; kvBase < kvEnd; kvBase += BC) {
-                // ---- S = Q K^T over 4 d-chunks of 32 ----
-                vec4 s[4];
-                [[unroll]] for (uint i = 0u; i < 4u; ++i) s[i] = vec4(0.0);
-                [[unroll]] for (uint dc = 0u; dc < 4u; ++dc) {
-                    uint gq0 = qBase + ldRow0, gq1 = qBase + ldRow1;
-                    uint gk0 = kvBase + ldRow0, gk1 = kvBase + ldRow1;
-                    uint col = headVecOff + dc * 8u + ldC;
-                    vec4 q0 = gq0 < p.qSeq  ? q_vec[gq0 * dimVec + col] : vec4(0.0);
-                    vec4 q1 = gq1 < p.qSeq  ? q_vec[gq1 * dimVec + col] : vec4(0.0);
-                    vec4 k0 = gk0 < p.kvSeq ? k_vec[gk0 * kvDimVec + kvHeadOff + dc * 8u + ldC] : vec4(0.0);
-                    vec4 k1 = gk1 < p.kvSeq ? k_vec[gk1 * kvDimVec + kvHeadOff + dc * 8u + ldC] : vec4(0.0);
-                    barrier(); // previous users of buf are done
-                    uint d0 = ldC * 4u;
-                    [[unroll]] for (uint c = 0u; c < 4u; ++c) {
-                        buf[(d0 + c) * 16u + (ldRow0 >> 2)][ldRow0 & 3u] = q0[c];
-                        buf[(d0 + c) * 16u + (ldRow1 >> 2)][ldRow1 & 3u] = q1[c];
-                        buf[512u + (d0 + c) * 16u + (ldRow0 >> 2)][ldRow0 & 3u] = k0[c];
-                        buf[512u + (d0 + c) * 16u + (ldRow1 >> 2)][ldRow1 & 3u] = k1[c];
-                    }
-                    barrier();
-                    [[unroll]] for (uint d = 0u; d < 32u; ++d) {
-                        vec4 qv = buf[d * 16u + ty];
-                        vec4 kv = buf[512u + d * 16u + tx];
-                        s[0] += qv.x * kv; s[1] += qv.y * kv; s[2] += qv.z * kv; s[3] += qv.w * kv;
-                    }
-                }
-
-                // ---- online softmax (rows ty*4+i, keys tx*4+j) ----
-                // Boolean mix is an exact select; the float form may lower to a + t*(b-a), which
-                // cancels catastrophically against NEG_INF and destroys every score.
-                uvec4 keyIdx = uvec4(kvBase + tx * 4u) + uvec4(0u, 1u, 2u, 3u);
-
-                [[unroll]] for (uint i = 0u; i < 4u; ++i) {
-                    // causal: this row (query) sits at absolute position basePos + row
-                    bvec4 keyOk = lessThan(keyIdx, uvec4(p.kvSeq));
                     vec4 si = mix(vec4(NEG_INF), s[i] * p.scale, keyOk);
                     float mNew = max(m[i], groupMax(max(max(si.x, si.y), max(si.z, si.w))));
                     float alpha = exp(m[i] - mNew);
@@ -15355,6 +15237,169 @@ internal static class Shaders
             qData[dstOff + d1] = q0n * s + q1n * c;
             kData[dstOff + d0] = k0n * c - k1n * s;
             kData[dstOff + d1] = k0n * s + k1n * c;
+        }
+        """;
+
+    /// <summary>
+    /// What stands between FLUX.1's (and Chroma's) product and its attention, in one pass: bias, split into Q, K and V, RMS norm per head of Q and K, and rotation.
+    /// The product's rows [nTokens, rowStride] begin with Q, K and V: rowStride is 3 * dim in a double block and 7 * dim in a single one, whose MLP follows.
+    /// Row t goes to row dstTokenOffset + t.
+    /// </summary>
+    internal const string FluxQkvBiasNormRope = """
+        #version 450
+        layout(local_size_x = 64) in;
+
+        layout(binding = 0) readonly buffer Lin1Buf   { float lin1Data[]; };
+        layout(binding = 1) writeonly buffer QBuf     { float qData[]; };
+        layout(binding = 2) writeonly buffer KBuf     { float kData[]; };
+        layout(binding = 3) writeonly buffer VBuf     { float vData[]; };
+        layout(binding = 4) readonly buffer CosBuf    { float cosData[]; };
+        layout(binding = 5) readonly buffer SinBuf    { float sinData[]; };
+        layout(binding = 6) readonly buffer QScaleBuf { float qScaleData[]; };
+        layout(binding = 7) readonly buffer KScaleBuf { float kScaleData[]; };
+        layout(binding = 8) readonly buffer BiasBuf   { float biasData[]; };
+
+        layout(push_constant) uniform Params {
+            uint nTokens;
+            uint numHeads;
+            uint headDim;
+            uint dim;
+            uint rowStride;
+            uint dstTokenOffset;
+            float eps;
+        };
+
+        shared float s_sq_q[64];
+        shared float s_sq_k[64];
+
+        void main() {
+            uint workgroupId = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+            if (workgroupId >= nTokens * numHeads) return;
+
+            uint t = workgroupId / numHeads;
+            uint h = workgroupId % numHeads;
+            uint tid = gl_LocalInvocationID.x; // 0..63
+
+            uint d0 = tid * 2u;
+            uint d1 = d0 + 1u;
+            uint hOff = h * headDim;
+
+            // Source offsets in lin1 [nTokens, rowStride]
+            uint srcRow = t * rowStride;
+            uint srcOffQ = srcRow + hOff;
+            uint srcOffK = srcRow + dim + hOff;
+            uint srcOffV = srcRow + dim * 2u + hOff;
+
+            // Dest offsets in [nSeq, dim]
+            uint dstRow = (dstTokenOffset + t) * dim;
+            uint dstOff = dstRow + hOff;
+
+            // 1. V only gets its bias
+            vData[dstOff + d0] = lin1Data[srcOffV + d0] + biasData[dim * 2u + hOff + d0];
+            vData[dstOff + d1] = lin1Data[srcOffV + d1] + biasData[dim * 2u + hOff + d1];
+
+            // 2. Load Q and K, accumulate local squared sum
+            float q0 = lin1Data[srcOffQ + d0] + biasData[hOff + d0];
+            float q1 = lin1Data[srcOffQ + d1] + biasData[hOff + d1];
+            float k0 = lin1Data[srcOffK + d0] + biasData[dim + hOff + d0];
+            float k1 = lin1Data[srcOffK + d1] + biasData[dim + hOff + d1];
+
+            s_sq_q[tid] = q0 * q0 + q1 * q1;
+            s_sq_k[tid] = k0 * k0 + k1 * k1;
+            barrier();
+
+            // 3. Parallel reduction in LDS over 64 threads (headDim = 128)
+            for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+                if (tid < stride) {
+                    s_sq_q[tid] += s_sq_q[tid + stride];
+                    s_sq_k[tid] += s_sq_k[tid + stride];
+                }
+                barrier();
+            }
+
+            // 4. RMS normalizer
+            float invStdQ = inversesqrt(s_sq_q[0] / float(headDim) + eps);
+            float invStdK = inversesqrt(s_sq_k[0] / float(headDim) + eps);
+
+            float gq0 = qScaleData[d0];
+            float gq1 = qScaleData[d1];
+            float gk0 = kScaleData[d0];
+            float gk1 = kScaleData[d1];
+
+            float q0n = q0 * invStdQ * gq0;
+            float q1n = q1 * invStdQ * gq1;
+            float k0n = k0 * invStdK * gk0;
+            float k1n = k1 * invStdK * gk1;
+
+            // 5. RoPE rotation using compact [nSeq, headDim/2] freq tables
+            uint nPairs = headDim / 2u;
+            uint freqOff = (dstTokenOffset + t) * nPairs + tid;
+            float c = cosData[freqOff];
+            float s = sinData[freqOff];
+
+            qData[dstOff + d0] = q0n * c - q1n * s;
+            qData[dstOff + d1] = q0n * s + q1n * c;
+            kData[dstOff + d0] = k0n * c - k1n * s;
+            kData[dstOff + d1] = k0n * s + k1n * c;
+        }
+        """;
+
+    /// <summary>
+    /// The input of a FLUX.1 single block's second product [nSeq, dim + mlpHidden]: the attention's output, then the MLP's half of the first product
+    /// [nSeq, 3 * dim + mlpHidden] with its bias and GELU (the clamp is <see cref="VisionGelu"/>'s).
+    /// </summary>
+    internal const string FluxSingleConcatBiasGelu = """
+        #version 450
+        layout(local_size_x = 256) in;
+
+        layout(binding = 0) readonly buffer AttnBuf { vec4 attnVec[]; };
+        layout(binding = 1) readonly buffer Lin1Buf { vec4 lin1Vec[]; };
+        layout(binding = 2) readonly buffer BiasBuf { vec4 biasVec[]; };
+        layout(binding = 3) writeonly buffer OutBuf { vec4 outVec[]; };
+
+        layout(push_constant) uniform Params {
+            uint nSeq;
+            uint dim;
+            uint mlpHidden;
+        };
+
+        void main() {
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+            uint attn = dim >> 2, row = (dim + mlpHidden) >> 2;
+            if (idx >= nSeq * row) return;
+
+            uint t = idx / row, c = idx % row;
+            if (c < attn) {
+                outVec[idx] = attnVec[t * attn + c];
+            } else {
+                uint m = 2u * attn + c;   // after Q, K and V: 3 * attn + (c - attn)
+                vec4 v = lin1Vec[t * (2u * attn + row) + m] + biasVec[m];
+                vec4 inner = clamp(0.79788456 * (v + 0.044715 * v * v * v), vec4(-20.0), vec4(20.0));
+                outVec[idx] = 0.5 * v * (1.0 + tanh(inner));
+            }
+        }
+        """;
+
+    /// <summary>A bias, then GELU, in place: x [n / dim, dim].</summary>
+    internal const string BiasGeluInPlace = """
+        #version 450
+        layout(local_size_x = 256) in;
+
+        layout(binding = 0) buffer Data { vec4 data[]; };
+        layout(binding = 1) readonly buffer BiasBuf { vec4 biasVec[]; };
+
+        layout(push_constant) uniform Params {
+            uint rows;
+            uint dim;
+        };
+
+        void main() {
+            uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+            uint row = dim >> 2;
+            if (idx >= rows * row) return;
+            vec4 v = data[idx] + biasVec[idx % row];
+            vec4 inner = clamp(0.79788456 * (v + 0.044715 * v * v * v), vec4(-20.0), vec4(20.0));
+            data[idx] = 0.5 * v * (1.0 + tanh(inner));
         }
         """;
 

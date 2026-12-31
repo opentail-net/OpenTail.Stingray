@@ -134,30 +134,27 @@ public sealed partial class Krea2Pipeline : IDiffusionPipeline
         Mark("text encode");
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_COND_PATH", states[0]);
 
-        float[] latent;
         status?.Invoke("Loading the transformer");
-        using (var weights = GgufWeightLoader.Open(_transformerPath))
-        using (var model = new Krea2Model(weights, device: _device, loras: _loras,
-            imageTokens: checked(h / Krea2Params.PatchSize * (w / Krea2Params.PatchSize)), textStateLength: states[0].Length))
-        {
-            latent = EulerFlowScheduler.SampleNoise(model.Params.LatentChannels * h * w, seed);
-            DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
+        using var network = new ReleaseBeside(_device);
+        var model = network.Own(new Krea2Model(network.Own(GgufWeightLoader.Open(_transformerPath)), device: _device, loras: _loras,
+            imageTokens: checked(h / Krea2Params.PatchSize * (w / Krea2Params.PatchSize)), textStateLength: states[0].Length));
+        var latent = EulerFlowScheduler.SampleNoise(model.Params.LatentChannels * h * w, seed);
+        DiffusionParityHooks.TryLoadNoise("STINGRAY_KREA2_INJECT_NOISE_PATH", latent);
 
-            // The prompt's part of the transformer does not change between steps, so each prompt is projected once.
-            var context = model.ProjectText(states[0]);
-            var negative = guided ? model.ProjectText(states[1]) : null;
-            Mark("transformer setup and text projection");
-            status?.Invoke(DiffusionBackendResolver.Denoising(_device, model.RunsOnDevice));
-            int step = 0;
-            latent = EulerFlowScheduler.FromLevels(sigmas).Denoise(latent, (x, sigma) =>
-            {
-                var velocity = model.Forward(x, h, w, sigma, context);
-                if (negative is not null) DiffusionOps.Guide(velocity, model.Forward(x, h, w, sigma, negative), scale);
-                Mark($"denoise {++step}");
-                return velocity;
-            }, progress);
-        }
-        Mark("transformer release");
+        // The prompt's part of the transformer does not change between steps, so each prompt is projected once.
+        var context = model.ProjectText(states[0]);
+        var negative = guided ? model.ProjectText(states[1]) : null;
+        Mark("transformer setup and text projection");
+        status?.Invoke(DiffusionBackendResolver.Denoising(_device, model.RunsOnDevice));
+        int step = 0;
+        latent = EulerFlowScheduler.FromLevels(sigmas).Denoise(latent, (x, sigma) =>
+        {
+            var velocity = model.Forward(x, h, w, sigma, context);
+            if (negative is not null) DiffusionOps.Guide(velocity, model.Forward(x, h, w, sigma, negative), scale);
+            Mark($"denoise {++step}");
+            return velocity;
+        }, progress);
+        network.Start();
         DiffusionParityHooks.DumpToFile("STINGRAY_KREA2_DUMP_LATENT_PATH", latent);
 
         status?.Invoke("Decoding");

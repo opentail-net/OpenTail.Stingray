@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **444** names** (added `STINGRAY_ATTN64_LEGACY` (expert): the older attention kernel for heads of 64 values; `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; `STINGRAY_Q4E_VULKAN_CPU_PREFILL` and `STINGRAY_Q4E_VULKAN_HC_ROUND` (experimental) were read in code but unregistered; the rows for `STINGRAY_KREA2_BATCH`, `STINGRAY_PROFILE_KREA2` and `STINGRAY_VULKAN_JOINT_GQA` were missing).
+**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **443** names** (removed `STINGRAY_VULKAN_JOINT_GQA`: attention with shared keys is now always used where it can be, with the usual kernel. Before that 444: added `STINGRAY_ATTN64_LEGACY` (expert): the older attention kernel for heads of 64 values; `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; `STINGRAY_Q4E_VULKAN_CPU_PREFILL` and `STINGRAY_Q4E_VULKAN_HC_ROUND` (experimental) were read in code but unregistered; the rows for `STINGRAY_KREA2_BATCH` and `STINGRAY_PROFILE_KREA2` were missing).
 
 **Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **437** names** (Qwen4 controls, media tools and ffprobe).
 
@@ -296,7 +296,6 @@ dynamically composed names.
 | `STINGRAY_SILERO_VAD_PATH` | stable | Path to the Silero VAD ONNX model. If the file exists it is loaded first; otherwise the default search runs (the working directory and the application directory, walking up their parents). |
 | `STINGRAY_TTS_PROFILE` | diagnostic | `=1` collects and prints per-stage timing of the VibeVoice TTS generation loop. |
 | `STINGRAY_TTS_TRACE` | diagnostic | Set to any value (even empty) to print the VibeVoice TTS control logits (speech start, end and diffusion, and the end-of-sequence logit) at every generation step to stdout. |
-| `STINGRAY_VULKAN_JOINT_GQA` | expert | `=1` enables the experimental joint grouped-query attention kernel on Vulkan for head dim 128. Slower in measurements (provisional, 2026-12-31), so it stays opt-in. |
 | `STINGRAY_XTTS_LAYER_TRACE` | diagnostic | `=1` prints a per-layer trace of the XTTS GPT trunk. |
 | `STINGRAY_XTTS_TRACE` | diagnostic | `=1` prints XTTS pipeline trace output, including the latent-length to output-sample-count arithmetic. |
 

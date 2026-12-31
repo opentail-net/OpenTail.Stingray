@@ -62,7 +62,7 @@ public static class MageFlowTextConditioning
         if (hp.EmbeddingDim != width) throw new NotSupportedException($"Mage-Flow reads its prompt with Qwen3-VL 4B, whose states are {width} wide; this encoder's are {hp.EmbeddingDim}.");
         var tokenizer = GgufTokenizer.FromGgufModel(model);
         using var backend = new Cpu.CpuBackend();
-        using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096 + pictures.Sum(p => p.Tokens));
+        using var forward = new Engine.ForwardPass(model, backend, hp, maxContextLength: 4096 + pictures.Sum(p => p.Tokens), prefault: false);
         int[] places = [.. pictures.Select(p => p.Tokens)];
         var (tokens, dropped) = Tokenize(text => [.. tokenizer.Encode(text)], prompt, places);
         var states = QwenImage21TextConditioning.LastLayer(forward, hp.NumLayers, tokens, dropped, QwenImage21TextConditioning.PictureStarts(tokenizer, tokens, places), pictures);

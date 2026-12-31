@@ -379,7 +379,6 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_VK_QGEMM_SMALLM"] = "expert",
         ["STINGRAY_VULKAN_DP4A"] = "experimental",
         ["STINGRAY_VULKAN_FLASH_PREFILL"] = "expert",
-        ["STINGRAY_VULKAN_JOINT_GQA"] = "expert",
         ["STINGRAY_VULKAN_MM_PATH"] = "experimental",
         ["STINGRAY_VULKAN_MM_STATS"] = "diagnostic",
         ["STINGRAY_VULKAN_PATH2"] = "experimental",

@@ -375,4 +375,75 @@ public sealed class FluxGpuParityTests : HeavyTestBase
             backend.Free(cGpu);
         }
     }
+
+    /// <summary>The fused steps of a block against the separate ones that they replace. Rows are many enough for the dispatch to be folded, and few enough for one group.</summary>
+    [Theory]
+    [InlineData(3, 2, 0)]
+    [InlineData(37, 24, 5)]
+    [InlineData(1536, 24, 0)]
+    public void FusedSteps_MatchTheSeparateOnes(int rows, int heads, int before)
+    {
+        using var backend = TryCreateVulkan();
+        if (backend is null) Assert.Skip("backend not found (checkpoint or fixture missing).");
+        const int headDim = 128, pairs = 64;
+        const float eps = 1e-6f;
+        int d = heads * headDim, all = before + rows;
+        var rng = new Random(rows);
+        float[] Random(int count, float size) { var a = new float[count]; for (int i = 0; i < count; i++) a[i] = (rng.NextSingle() * 2 - 1) * size; return a; }
+        Tensor Up(float[] a, int r) => backend.Upload(a, TensorShape.D2(r, a.Length / r), exact: true);
+        Tensor Empty(int r, int c) => backend.Allocate(TensorShape.D2(r, c));
+        float[] Down(Tensor x) { var a = new float[x.ElementCount]; backend.Download(x, a); return a; }
+        void Close(Tensor want, Tensor got)
+        {
+            var (a, b) = (Down(want), Down(got));
+            for (int i = 0; i < a.Length; i++) Assert.True(MathF.Abs(a[i] - b[i]) <= 2e-6f * MathF.Max(1f, MathF.Abs(a[i])), $"{i}: {a[i]} by the separate steps, {b[i]} fused");
+        }
+
+        var turns = Random(all * pairs, MathF.PI);
+        using var cos = Up(Array.ConvertAll(turns, MathF.Cos), all);
+        using var sin = Up(Array.ConvertAll(turns, MathF.Sin), all);
+        using var qScale = Up(Random(headDim, 2f), 1);
+        using var kScale = Up(Random(headDim, 2f), 1);
+
+        // A single block's product holds the MLP's input after Q, K and V.
+        var product = Random(rows * 7 * d, 6f);
+        var bias = Random(7 * d, 1f);
+        using var lin1 = Up(product, rows);
+        using var biased = Up(product, rows);
+        using var lin1Bias = Up(bias, 1);
+        using var q = Empty(rows, d); using var k = Empty(rows, d); using var v = Empty(rows, d); using var mlp = Empty(rows, 4 * d);
+        using var q1 = Empty(rows, d); using var k1 = Empty(rows, d); using var v1 = Empty(rows, d);
+        backend.AddRowBroadcastInPlace(biased, lin1Bias, rows, 7 * d);
+        backend.FluxUnpackSingleLin1(biased, q, k, v, mlp, rows, d);
+        backend.QKNorm(q, k, qScale, kScale, rows, heads, headDim, eps, 0);
+        backend.Flux2DRoPE(q, k, cos, sin, 0, rows, heads, headDim);
+        backend.FluxQkvBiasNormRope(lin1, lin1Bias, q1, k1, v1, cos, sin, qScale, kScale, rows, heads, headDim, rowStride: 7 * d, dstTokenOffset: 0, eps);
+        Close(q, q1); Close(k, k1); Close(v, v1);
+
+        using var combined = Empty(rows, 5 * d); using var combined1 = Empty(rows, 5 * d);
+        backend.VisionGeluInPlace(mlp);
+        backend.FluxConcatAttnMlp(v, mlp, combined, rows, d);
+        backend.FluxSingleConcatBiasGelu(v, lin1, lin1Bias, combined1, rows, d, 4 * d);
+        Close(combined, combined1);
+
+        // A double block's product is Q, K and V alone, and goes behind the rows of the text.
+        var three = Random(rows * 3 * d, 6f);
+        using var qkv = Up(three, rows); using var qkvBiased = Up(three, rows); using var qkvBias = Up(Random(3 * d, 1f), 1);
+        var there = Random(all * d, 1f);
+        using var q2 = Up(there, all); using var k2 = Up(there, all); using var v2 = Up(there, all);
+        using var q3 = Up(there, all); using var k3 = Up(there, all); using var v3 = Up(there, all);
+        backend.AddRowBroadcastInPlace(qkvBiased, qkvBias, rows, 3 * d);
+        backend.FluxUnpackQkv(qkvBiased, q2, k2, v2, rows, d, dstTokenOffset: before);
+        backend.QKNorm(q2, k2, qScale, kScale, rows, heads, headDim, eps, before);
+        backend.Flux2DRoPE(q2, k2, cos, sin, 0, all, heads, headDim);   // as in the model: all rows at once, each with its own turn
+        if (before > 0) backend.Flux2DRoPE(q3, k3, cos, sin, 0, before, heads, headDim);
+        backend.FluxQkvBiasNormRope(qkv, qkvBias, q3, k3, v3, cos, sin, qScale, kScale, rows, heads, headDim, rowStride: 3 * d, dstTokenOffset: before, eps);
+        Close(q2, q3); Close(k2, k3); Close(v2, v3);
+
+        using var up = Up(three, rows); using var up1 = Up(three, rows);
+        backend.AddRowBroadcastInPlace(up, qkvBias, rows, 3 * d);
+        backend.VisionGeluInPlace(up);
+        backend.BiasGeluInPlace(up1, qkvBias, rows, 3 * d);
+        Close(up, up1);
+    }
 }

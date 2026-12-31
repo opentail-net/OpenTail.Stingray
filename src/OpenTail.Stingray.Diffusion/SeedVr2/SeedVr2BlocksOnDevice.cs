@@ -87,9 +87,7 @@ internal sealed class SeedVr2BlocksOnDevice : ISeedVr2Blocks
                     var (rows, w) = (kinds[kind], weights[kind % weights.Length]);
                     var (cos, sin) = kind == Picture ? turns[block % 2] : textTurns;
                     _ops.AdaLNModulate(rows.Normed, rows.Hidden, values[kind], rows.Count, d, 0, d, isRmsNorm: true, SeedVr2Shape.Eps);
-                    _ops.Sgemm(rows.Q, rows.Normed, w.Q, rows.Count, d, d);
-                    _ops.Sgemm(rows.K, rows.Normed, w.K, rows.Count, d, d);
-                    _ops.Sgemm(rows.V, rows.Normed, w.V, rows.Count, d, d);
+                    _ops.SgemmEach(rows.Normed, rows.Count, d, [(rows.Q, w.Q, d), (rows.K, w.K, d), (rows.V, w.V, d)]);
                     _ops.QKNorm(rows.Q, rows.K, w.NormQ, w.NormK, rows.Count, heads, HeadDim, SeedVr2Shape.Eps);
                     _ops.Flux2DRoPE(rows.Q, rows.K, cos, sin, 0, rows.Count, heads, HeadDim);
                 }

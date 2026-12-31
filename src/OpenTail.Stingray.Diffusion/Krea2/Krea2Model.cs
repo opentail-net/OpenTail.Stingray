@@ -97,8 +97,7 @@ public sealed class Krea2Model : IDisposable
 
         if (_device is not null)
         {
-            _gpuBlocks ??= new Krea2GpuBlocks(_device, _weights, _p, _addOns);
-            _gpuBlocks.Run(x, nText, h, w, (layer, dest) => BlockModulation(layer, shared, dest));
+            BlocksOn(_device).Run(x, nText, h, w, (layer, dest) => BlockModulation(layer, shared, dest));
         }
         else
         {
@@ -129,6 +128,9 @@ public sealed class Krea2Model : IDisposable
         return EulerFlowScheduler.UnpackLatent(Affine("last.linear", picture, nImg, d, c * patch * patch), c, latentHeight, latentWidth, patch);
     }
 
+    /// <summary>The blocks on the device. Where it takes uploads beside other work, they are still being uploaded when this returns.</summary>
+    private Krea2GpuBlocks BlocksOn(IComputeBackend device) => _gpuBlocks ??= new Krea2GpuBlocks(device, _weights, _p, _addOns);
+
     /// <summary>scale1, shift1, gate1, scale2, shift2, gate2: the shared time modulation plus this block's offset.</summary>
     private float[] BlockModulation(int layer, float[] shared)
     {
@@ -151,6 +153,7 @@ public sealed class Krea2Model : IDisposable
     public float[] ProjectText(float[] textStates)
     {
         int dim = _p.TextDim, d = _p.HiddenSize;
+        if (_device is not null) BlocksOn(_device);   // uploaded while the processor works here
         var x = FuseLayers(textStates);
         int tokens = x.Length / dim;
         for (int i = 0; i < 2; i++) FusionBlock($"txtfusion.refiner_blocks.{i}.", x, tokens, range: null);

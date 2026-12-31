@@ -121,6 +121,10 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
             int inDim, int outDim, CoreTensor? changeBuffer)
         {
             _ops.Sgemm(output, input, weight, rows, inDim, outDim);
+            Change(output, input, change, inDim, outDim, changeBuffer);
+        }
+        void Change(CoreTensor output, CoreTensor input, DeviceLowRank? change, int inDim, int outDim, CoreTensor? changeBuffer)
+        {
             if (change is not null) change.AddTo(_device, output, input, rows, inDim, outDim, _low!, changeBuffer!);
         }
         long promptAt = (long)rows * d * sizeof(float), promptBytes = (long)_prompt.Tokens * d * sizeof(float);
@@ -130,9 +134,10 @@ internal sealed class QwenImage21GpuBlocks : IDisposable
             // One submission per block: long enough to keep the device busy, short enough for a desktop that shares it.
             _images.BeginBatch();
             _ops.AdaLNModulate(_normed, hidden, mod, rows, d, shift, scale1, isRmsNorm: false, _p.Eps);
-            Product(_q, _normed, w.Q, w.AddOns?.Q, d, d, _changeHidden);
-            Product(_k, _normed, w.K, w.AddOns?.K, d, d, _changeHidden);
-            Product(_v, _normed, w.V, w.AddOns?.V, d, d, _changeHidden);
+            _ops.SgemmEach(_normed, rows, d, [(_q, w.Q, d), (_k, w.K, d), (_v, w.V, d)]);
+            Change(_q, _normed, w.AddOns?.Q, d, d, _changeHidden);
+            Change(_k, _normed, w.AddOns?.K, d, d, _changeHidden);
+            Change(_v, _normed, w.AddOns?.V, d, d, _changeHidden);
             _ops.QKNorm(_q, _k, w.NormQ, w.NormK, rows, _p.NumHeads, _p.HeadDim, _p.Eps);
             _ops.Flux2DRoPE(_q, _k, _cos, _sin, 0, rows, _p.NumHeads, _p.HeadDim);
             _ops.RecordComputeCopyRegion(_k, promptAt, _promptKeys[layer], 0, promptBytes);

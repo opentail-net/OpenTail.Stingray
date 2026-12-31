@@ -80,7 +80,7 @@ public interface IComputeBackend : IDisposable
     bool CanUploadBeside => false;
 
     /// <summary>Runs <paramref name="uploads"/> on the calling thread while another thread may be computing on this device. Only where
-    /// <see cref="CanUploadBeside"/>, and only uploads: anything that computes on the device would disturb the other thread.</summary>
+    /// <see cref="CanUploadBeside"/>, and only uploads, or giving back tensors that no work under way uses: anything that computes on the device would disturb the other thread.</summary>
     void UploadBeside(Action uploads) => throw new NotSupportedException();
 
     /// <summary>Copy fp16 data back from a Float16 tensor on the backend device.</summary>
@@ -164,6 +164,13 @@ public interface IComputeBackend : IDisposable
             Sgemm(C, A, B, M, K, N);
         else
             throw new NotSupportedException("inputRowOffsetElements != 0 not supported on this backend");
+    }
+
+    /// <summary>Several products of one input A [M, K], each C [M, N] = A x B^T: the numbers of one <see cref="Sgemm(Tensor, Tensor, Tensor, int, int, int)"/> each,
+    /// but a backend may prepare the input only once. No output may be the input.</summary>
+    void SgemmEach(Tensor A, int M, int K, ReadOnlySpan<(Tensor C, Tensor B, int N)> products)
+    {
+        foreach (var (output, weights, n) in products) Sgemm(output, A, weights, M, K, n);
     }
 
     /// <summary>

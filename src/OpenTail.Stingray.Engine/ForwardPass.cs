@@ -437,9 +437,11 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     private readonly float* _pleX;            // [PleWidth] inner scratch
     private readonly float* _pleY;            // [embDim] inner scratch
 
+    /// <param name="prefault">False for a pass that reads one prompt and is thrown away: it meets each weight once or twice, so touching them all first
+    /// only costs time (0.3 to 0.4 s for the 2.6 GiB of Qwen3-VL 4B on a Ryzen 5700G).</param>
     public ForwardPass(IModelTensorSource model, IComputeBackend backend, ModelHyperparams hp,
         int maxContextLength = 0, long prefillDequantCacheBytes = long.MinValue,
-        EngineSettings? settings = null)
+        EngineSettings? settings = null, bool prefault = true)
     {
         _settings = settings ?? EngineSettings.FromEnvironment();
         _model = model;
@@ -1187,7 +1189,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         _dequantCacheCovers = _dequantCacheEnabled && fullF32Bytes > 0
             && _dequantCacheBudgetBytes >= fullF32Bytes;
 
-        PrefaultWeights();
+        if (prefault) PrefaultWeights();
     }
 
     /// <summary>
