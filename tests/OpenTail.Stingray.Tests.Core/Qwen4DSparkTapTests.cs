@@ -90,6 +90,42 @@ public sealed class Qwen4DSparkTapTests
     }
 
     [Fact]
+    public void HiddenTapRangeCopyProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_TAP_COPY_PROFILE") == "1",
+            "Synthetic tap-copy profiling requires explicit opt-in.");
+        const int positions = 128, width = 8192;
+        using var taps = new HiddenTapBuffer([0, 2, 4, 6], 7, width, positions);
+        for (int pos = 0; pos < positions; pos++)
+            for (int slot = 0; slot < taps.TapCount; slot++)
+                taps.RowSlot(pos, slot).Fill(pos + slot * 0.25f);
+        float[] rowCopy = new float[positions * taps.TapDim], rangeCopy = new float[rowCopy.Length];
+        void CopyRows()
+        {
+            for (int pos = 0; pos < positions; pos++)
+                taps.At(pos).CopyTo(rowCopy.AsSpan(pos * taps.TapDim, taps.TapDim));
+        }
+        void CopyRange() => taps.CopyRangeTo(0, positions, rangeCopy);
+        CopyRows();
+        CopyRange();
+        double Measure(Action copy)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            copy();
+            return System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        List<double> rows = [], ranges = [];
+        for (int i = 0; i < 4; i++)
+        {
+            if (i % 2 == 0) { rows.Add(Measure(CopyRows)); ranges.Add(Measure(CopyRange)); }
+            else { ranges.Add(Measure(CopyRange)); rows.Add(Measure(CopyRows)); }
+        }
+        Assert.True(rowCopy.AsSpan().SequenceEqual(rangeCopy));
+        Console.WriteLine($"Synthetic {rowCopy.Length * sizeof(float) / 1048576} MiB taps: row copies " +
+            $"{rows.Average():F3} ms, contiguous copies {ranges.Average():F3} ms (four alternating passes).");
+    }
+
+    [Fact]
     public void HiddenTapPrefixCopyPreservesAllSlotsAcrossGrowth()
     {
         using var taps = new HiddenTapBuffer([0, 2], 3, 4, 1024);
