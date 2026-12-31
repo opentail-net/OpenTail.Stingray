@@ -267,6 +267,15 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         return ForwardCore(0, position, computeLogits: true, embedding);
     }
 
+    // Audio soft tokens are followed by a closing marker. Their output logits
+    // are unused, while the trunk state and MTP history still need to advance.
+    internal void AdvanceEmbedding(ReadOnlySpan<float> embedding, int position)
+    {
+        if (embedding.Length != _embedDim)
+            throw new ArgumentException($"Expected {_embedDim} embedding values.", nameof(embedding));
+        ForwardCore(0, position, computeLogits: false, embedding);
+    }
+
     /// <summary>
     /// Activation format for Q4_K matvecs (STINGRAY_Q4E_Q4K_Q8K=1): ggml's Q8_K, one scale per 256 values, with
     /// <see cref="Q4KQ8KKernels"/> (llama.cpp's arithmetic). Default: Stingray's Q8_KS, one float scale per 32 values.

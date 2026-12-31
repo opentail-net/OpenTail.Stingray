@@ -115,7 +115,7 @@ public sealed partial class InferenceEngine
                 for (int t = 0; t < span.Count; t++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    logits = pass.ForwardEmbedding(span.Soft.AsSpan(t * _audioWidth, _audioWidth), at++);
+                    pass.AdvanceEmbedding(span.Soft.AsSpan(t * _audioWidth, _audioWidth), at++);
                 }
                 if (at >= ConversationBank.MinSharedTokens && at < keys.Length && !bank.Holds(keys.AsSpan(0, at)))
                     bank.Add(keys[..at], pass.SaveConversation(), shared: true);
