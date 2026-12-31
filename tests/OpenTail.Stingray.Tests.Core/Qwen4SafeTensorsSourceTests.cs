@@ -187,6 +187,7 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(ple + "ngram_embedding.shard_1.weight", [2, 2], 5, 6, 7, 8);
             const string gdn = "model.language_model.layers.0.linear_attn.";
             Floats(gdn + "dt_bias", [4], 10, 20, 30, 40);
+            Floats(gdn + "norm.weight", [2], 1, 1);
             Floats(gdn + "in_proj_a.weight", [4, 2], 0, 1, 2, 3, 4, 5, 6, 7);
             Floats(gdn + "A_log", [4], 0, 1, 2, 3);
             Floats(gdn + "in_proj_z.weight", [8, 2], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
@@ -377,6 +378,7 @@ public sealed class Qwen4SafeTensorsSourceTests
                 ("in_proj_z.weight", [4, 2]), ("in_proj_z.weight", [8, 3]),
                 ("in_proj_a.weight", [8, 2]), ("in_proj_qkv.weight", [16, 3]),
                 ("out_proj.weight", [3, 8]), ("conv1d.weight", [16, 1, 3]),
+                ("norm.weight", [4]), ("norm.weight", [2, 1]),
             })
             {
                 int index = tensors.FindIndex(t => t.Name == gdn + suffix);

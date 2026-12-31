@@ -247,6 +247,8 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         long qkvRows = checked(2L * _keyHeads * _headDim + valueRows);
         bool valid = transform switch
         {
+            _ when name.EndsWith(".linear_attn.norm.weight", StringComparison.Ordinal)
+                => shape.Length == 1 && shape[0] == _headDim,
             Qwen4TensorTransform.ValueRows when name.EndsWith(".dt_bias", StringComparison.Ordinal)
                 => shape.Length == 1 && shape[0] == _valueHeads,
             Qwen4TensorTransform.ValueRows when name.EndsWith(".in_proj_z.weight", StringComparison.Ordinal)
