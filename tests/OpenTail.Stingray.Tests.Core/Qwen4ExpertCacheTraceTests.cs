@@ -41,12 +41,50 @@ public sealed class Qwen4ExpertCacheTraceTests
         return new(hits, misses, evictions, uploaded);
     }
 
+    // Diagnostic candidate: prefer the current layer, then evict its least
+    // frequently used unprotected expert. Age counts every four decode steps.
+    private static Counts SimulateAgedFrequency(IReadOnlyList<Route> routes, long[] layerBytes, int capacity, int warmSteps)
+    {
+        var resident = new HashSet<(int Layer, int Expert)>();
+        var history = new Dictionary<(int Layer, int Expert), (int Frequency, long Last)>();
+        long hits = 0, misses = 0, evictions = 0, uploaded = 0, tick = 0;
+        int previousStep = -1;
+        foreach (var route in routes)
+        {
+            if (route.Step != previousStep && route.Step > 0 && route.Step % 4 == 0)
+                foreach (var key in history.Keys.ToArray())
+                    history[key] = (history[key].Frequency / 2, history[key].Last);
+            previousStep = route.Step;
+            bool count = route.Step >= warmSteps;
+            foreach (int expert in route.Experts)
+            {
+                var key = (route.Layer, expert);
+                var prior = history.GetValueOrDefault(key);
+                history[key] = (prior.Frequency + 1, ++tick);
+                if (resident.Contains(key)) { if (count) hits++; continue; }
+                if (count) { misses++; uploaded += layerBytes[route.Layer]; }
+                if (resident.Count == capacity)
+                {
+                    // Protect the current route whenever another entry can be evicted.
+                    var victim = resident.OrderBy(k => k.Layer == route.Layer && route.Experts.Contains(k.Expert) ? 1 : 0)
+                        .ThenBy(k => k.Layer == route.Layer ? 0 : 1)
+                        .ThenBy(k => history[k].Frequency).ThenBy(k => history[k].Last).First();
+                    resident.Remove(victim);
+                    if (count) evictions++;
+                }
+                resident.Add(key);
+            }
+        }
+        return new(hits, misses, evictions, uploaded);
+    }
+
     [Fact]
     public void SimulationCountsWarmAndMeasuredAccesses()
     {
         Route[] routes = [new(0, 0, [0, 1]), new(1, 0, [1, 2]), new(2, 0, [2])];
         var counts = Simulate(routes, [10], 2, layerAware: true, warmSteps: 1);
         Assert.Equal(new Counts(2, 1, 1, 10), counts);
+        Assert.Equal(new Counts(2, 1, 1, 10), SimulateAgedFrequency(routes, [10], 2, warmSteps: 1));
     }
 
     [Fact]
@@ -81,6 +119,13 @@ public sealed class Qwen4ExpertCacheTraceTests
                 + (t.FfnGateUpExps?.Info.ByteSize ?? (t.FfnGateExps!.Value.Info.ByteSize + t.FfnUpExps!.Value.Info.ByteSize));
             Assert.Equal(0, total % hp.ExpertCount);
             layerBytes[layer] = total / hp.ExpertCount;
+        }
+        foreach (int capacity in new[] { 384, 500 })
+        {
+            var counts = SimulateAgedFrequency(routes, layerBytes, capacity, warmSteps: 4);
+            Assert.Equal(routes.Where(r => r.Step >= 4).Sum(r => (long)r.Experts.Length), counts.Hits + counts.Misses);
+            Console.WriteLine($"CPU trace capacity={capacity} agedFrequency=true hits={counts.Hits} " +
+                $"misses={counts.Misses} evictions={counts.Evictions} uploadedMiB={counts.UploadedBytes / 1048576.0:F1}");
         }
         foreach (int capacity in new[] { 320, 384, 420, 500 })
             foreach (bool layerAware in new[] { false, true })
