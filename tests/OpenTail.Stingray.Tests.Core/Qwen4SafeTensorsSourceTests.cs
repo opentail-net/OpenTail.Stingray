@@ -83,6 +83,16 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(gdn + "out_proj.weight", [2, 8], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "in_proj_qkv.weight", [16, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
             Floats(gdn + "conv1d.weight", [16, 1, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
+            const string attn = "model.language_model.layers.0.self_attn.";
+            Floats(attn + "q_proj.weight", [8, 2], new float[16]);
+            Floats(attn + "k_proj.weight", [2, 2], new float[4]);
+            Floats(attn + "v_proj.weight", [2, 2], new float[4]);
+            Floats(attn + "o_proj.weight", [2, 4], new float[8]);
+            Floats(attn + "q_norm.weight", [2], new float[2]);
+            Floats(attn + "k_norm.weight", [2], new float[2]);
+            Floats(attn + "indexer.index_qk_proj.weight", [4, 2], new float[8]);
+            Floats(attn + "indexer.q_layernorm.weight", [2], new float[2]);
+            Floats(attn + "indexer.k_layernorm.weight", [2], new float[2]);
             const string mlp = "model.language_model.layers.0.mlp.";
             Floats(mlp + "gate.weight", [2, 2], new float[4]);
             Floats(mlp + "experts.gate_up_proj", [2, 4, 2], new float[16]);
@@ -155,6 +165,22 @@ public sealed class Qwen4SafeTensorsSourceTests
             Assert.Contains("PLE head", rangeError.Message);
             tensors[shard] = original;
             tensors[otherShard] = otherOriginal;
+            foreach (var (suffix, shape) in new (string, int[])[]
+            {
+                ("q_proj.weight", [4, 2]), ("k_proj.weight", [2, 3]), ("v_proj.weight", [1, 2]),
+                ("o_proj.weight", [2, 2]), ("q_norm.weight", [1]), ("k_norm.weight", [2, 1]),
+                ("indexer.index_qk_proj.weight", [5, 2]), ("indexer.q_layernorm.weight", [1]),
+                ("indexer.k_layernorm.weight", [2, 1]),
+            })
+            {
+                int index = tensors.FindIndex(t => t.Name == attn + suffix);
+                var saved = tensors[index];
+                tensors[index] = (saved.Name, saved.Type, shape, new byte[shape.Aggregate(4, (n, d) => n * d)]);
+                WriteTensors(Path.Combine(badDir, "model.safetensors"));
+                var error = Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+                Assert.Contains("Invalid attention shape", error.Message);
+                tensors[index] = saved;
+            }
             foreach (var (suffix, shape) in new (string, int[])[]
             {
                 ("gate.weight", [3, 2]), ("experts.gate_up_proj", [2, 3, 2]),

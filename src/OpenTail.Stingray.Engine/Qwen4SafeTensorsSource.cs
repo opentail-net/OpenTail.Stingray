@@ -21,7 +21,8 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
     private readonly Dictionary<string, nint> _copies = new(StringComparer.Ordinal);
     private readonly List<(long End, nint Pointer)> _pleShards = [];
     private readonly Lock _gate = new();
-    private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel, _experts, _moeWidth, _sharedWidth;
+    private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel, _experts, _moeWidth, _sharedWidth,
+        _attnHeads, _kvHeads, _attnHeadDim, _indexHeads, _indexDim;
     private bool _disposed;
     public IReadOnlyList<GgufTensorInfo> Tensors => _infos.Values.ToArray();
     public IReadOnlyDictionary<string, object> Metadata { get; }
@@ -57,6 +58,11 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         _experts = t.GetProperty("num_experts").GetInt32();
         _moeWidth = t.GetProperty("moe_intermediate_size").GetInt32();
         _sharedWidth = t.GetProperty("shared_expert_intermediate_size").GetInt32();
+        _attnHeads = t.GetProperty("num_attention_heads").GetInt32();
+        _kvHeads = t.GetProperty("num_key_value_heads").GetInt32();
+        _attnHeadDim = t.GetProperty("head_dim").GetInt32();
+        _indexHeads = t.GetProperty("indexer_n_heads").GetInt32();
+        _indexDim = t.GetProperty("indexer_head_dim").GetInt32();
         if (_keyHeads <= 0 || _valueHeads <= 0 || _headDim <= 0 || _hiddenSize <= 0 || _convKernel <= 0
             || _hcWidth <= 0 || _pleConvKernel <= 0 || _valueHeads % _keyHeads != 0)
             throw new NotSupportedException("Invalid GDN heads.");
@@ -91,6 +97,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             {
                 DType sourceType = ParseType(loader.GetDtype(name));
                 int[] shape = loader.GetShape(name);
+                ValidateAttentionShape(name, shape);
                 if (shape.Length == 0) throw new InvalidDataException($"Scalar weight {name}.");
                 if (map.FirstRow != 0 || map.RowCount != 0)
                 {
@@ -137,6 +144,26 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             if (vocabSizes[h] == 0 || (ulong)offsets[h] + vocabSizes[h] > (ulong)rows)
                 throw new InvalidDataException($"PLE head {h} range exceeds the {rows} available rows or has zero vocabulary.");
         PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
+    }
+
+    private void ValidateAttentionShape(string name, int[] shape)
+    {
+        if (!name.Contains(".self_attn.", StringComparison.Ordinal)) return;
+        bool Matrix(long rows, long cols) => shape.Length == 2 && shape[0] == rows && shape[1] == cols;
+        bool Vector(int width) => width > 0 && shape.Length == 1 && shape[0] == width;
+        long q = (long)_attnHeads * _attnHeadDim, kv = (long)_kvHeads * _attnHeadDim;
+        long indexQ = (long)_indexHeads * _indexDim;
+        bool valid = name[(name.LastIndexOf(".self_attn.", StringComparison.Ordinal) + 11)..] switch
+        {
+            "q_proj.weight" => q > 0 && Matrix(2 * q, _hiddenSize),
+            "k_proj.weight" or "v_proj.weight" => kv > 0 && Matrix(kv, _hiddenSize),
+            "o_proj.weight" => q > 0 && Matrix(_hiddenSize, q),
+            "q_norm.weight" or "k_norm.weight" => Vector(_attnHeadDim),
+            "indexer.index_qk_proj.weight" => indexQ > 0 && _indexDim > 0 && Matrix(indexQ + _indexDim, _hiddenSize),
+            "indexer.q_layernorm.weight" or "indexer.k_layernorm.weight" => Vector(_indexDim),
+            _ => true,
+        };
+        if (!valid) throw new InvalidDataException($"Invalid attention shape for {name}: [{string.Join(", ", shape)}].");
     }
 
     private void ValidateMoeShape(string name, int[] shape)
