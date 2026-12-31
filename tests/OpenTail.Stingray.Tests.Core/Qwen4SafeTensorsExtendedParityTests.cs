@@ -54,6 +54,14 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void CodeCheckpointFirstTokenDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_TOP_TOKEN") == "1",
+            "First-token checkpoint diagnostics require explicit opt-in.");
+        CompareCheckpoint(0, 1, enforceParity: false, onlyCase: "code");
+    }
+
+    [Fact]
     public void NativeCheckpointPrefillAndSnapshotMatchSequentialDecode()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_PREFILL_PARITY") == "1",
@@ -383,7 +391,7 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         }
     }
 
-    private void CompareCheckpoint(int targets, int greedyTokens, bool enforceParity)
+    private void CompareCheckpoint(int targets, int greedyTokens, bool enforceParity, string? onlyCase = null)
     {
         string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
         Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
@@ -402,6 +410,11 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             ("reasoning", "A train travels 60 km per hour for three hours. Explain the distance.",
                 "The distance equals speed multiplied by time. Multiplying sixty by three gives one hundred eighty kilometers. ")
         };
+        if (onlyCase is not null)
+        {
+            cases = cases.Where(item => item.Name == onlyCase).ToArray();
+            Assert.Single(cases);
+        }
         var inputs = cases.Select(item =>
         {
             int[] prompt = tokenizer.Encode(item.Prompt).ToArray();
@@ -438,6 +451,22 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
                 }
                 double cosine = dot / Math.Sqrt(xx * yy);
                 Assert.True(double.IsFinite(cosine), $"{item.Name}: nonfinite logit cosine");
+                if (stage == "prefill" && ix != iy)
+                {
+                    int nativeRankInGguf = 1, ggufRankInNative = 1;
+                    float nativeSecond = float.NegativeInfinity, ggufSecond = float.NegativeInfinity;
+                    for (int i = 0; i < x.Length; i++)
+                    {
+                        if (y[i] > y[ix]) nativeRankInGguf++;
+                        if (x[i] > x[iy]) ggufRankInNative++;
+                        if (i != ix) nativeSecond = Math.Max(nativeSecond, x[i]);
+                        if (i != iy) ggufSecond = Math.Max(ggufSecond, y[i]);
+                    }
+                    Console.WriteLine($"{item.Name} prefill top tokens: native {ix}, GGUF {iy}; " +
+                        $"cross ranks {nativeRankInGguf}/{ggufRankInNative}, " +
+                        $"native logits {x[ix]:F5}/{x[iy]:F5}, GGUF logits {y[ix]:F5}/{y[iy]:F5}, " +
+                        $"top-two margins {x[ix] - nativeSecond:F5}/{y[iy] - ggufSecond:F5}");
+                }
                 if (cosine <= 0.98)
                 {
                     belowTarget++;
