@@ -223,8 +223,11 @@ public sealed partial class ImageCommand
         if (tokenizerJsonPath is not null && !File.Exists(tokenizerJsonPath)) tokenizerJsonPath = null;
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        // Vulkan by default (2026-12-31). This route used to pass no backend at all, so --backend vulkan was ignored and the picture always ran on the processor.
+        using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
+        AnsiConsole.MarkupLine($"[dim]Compute:[/] {Markup.Escape(gpu?.Name ?? "CPU")}");
         using var pipeline = OpenTail.Stingray.Diffusion.LTXVideo.LtxVideoPipeline.Load(
-            modelPath, textEncoderDir: textEncoderDir, tokenizerJsonPath: tokenizerJsonPath);
+            modelPath, backend: gpu, textEncoderDir: textEncoderDir, tokenizerJsonPath: tokenizerJsonPath);
 
         var req = new OpenTail.Stingray.Diffusion.ImageGenerationRequest
         {

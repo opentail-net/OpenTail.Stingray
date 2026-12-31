@@ -12,6 +12,8 @@ The PC was busy during these runs, so the timings are provisional and directiona
 | Wan 2.1 1.3B (one picture) | 256 x 256, 20 steps, seed 42 | 1 min 10 s | 1 min 41 s | yes, mean difference 0.28 of 255 | Vulkan (changed) |
 | Wan 2.2 TI2V-5B Turbo (one picture) | 256 x 256, 4 steps, seed 42 | 43.0 s | 30.7 s first run, 12.9 s second run | yes, mean difference 2.03 of 255; both pictures are the same smeared image, so the output itself is wrong on both | CPU (unchanged) |
 | HunyuanVideo 720 fp8 (one picture) | 256 x 256, 4 steps, seed 42 | 79.0 s | 132.2 s | yes, mean difference 0.15 of 255; both pictures saturated noise, so output is wrong on both | Vulkan (changed) |
+| LTX-Video 2B v0.9.1 (512 x 320, nine frames, 8 steps, seed 42) | Vulkan 10.2 s | CPU 15.3 s | yes, mean difference 0.15 of 255; both abstract (placeholder text conditioning, no `ltx-t5` folder beside the model) | Vulkan (changed) |
+| LTX-Video 2B v0.9.1 (256 x 256, nine frames, 8 steps, seed 42) | Vulkan 17.2 s | CPU 10.5 s | yes, mean difference 0.24 of 255 | CPU at this size only; the route's default is 768 x 512 with 25 frames, so Vulkan is the default |
 | NoobAI-XL 1.1 (SDXL) | 768 x 768, 25 steps | clean | clean (not timed) | n/a | Vulkan (already) |
 | FLUX.2 Klein 4B / 9B | 512 x 512, 4 steps (docs, 2026-12-24) | 38.0 s / 69.8 s | 97.1 s / 190.2 s | n/a | Vulkan (already) |
 
@@ -25,6 +27,7 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 - **Wan 14B:** unchanged. Its default is an owner decision (see the stopped Wan 2.2 work), so it was not measured or switched here.
 - **Wan 2.2 5B load:** the folder's `umt5-xxl-bf16-renamed.safetensors` fails to load (`token_embedding.weight` not found) on both backends; the converted `diffusion/wan2.1/models_t5_umt5-xxl-enc-bf16.safetensors` loads. Open: check which encoder the 5B is meant to use.
 - **HunyuanVideo** (`RunHunyuanVideo`): Vulkan by default (79 s against 132 s, same picture). The picture is saturated noise on both backends, at 4 steps and at the default 20 steps, so the output is broken (see Open).
+- **LTX-Video** (`RunLtxVideo`): the route passed no backend, so `--backend vulkan` was ignored and every picture ran on the processor. It now takes the card: Vulkan by default. The small 256 x 256 run was faster on the processor, but the route's real size is far larger, and 512 x 320 was faster on Vulkan.
 - **FLUX.2 dev** (`VulkanIfAsked` without `byDefault`): stays on the processor. The checkpoint is not on disk. The only measurement (2026-09) showed the GPU path 1.49 times slower than the processor, before the later Vulkan GEMM work. Open: measure once the checkpoint is present.
 - **Dead code removed from the help text:** the `slowOnIntegrated` branch of `PickBackend` has no caller that sets it to true, so nothing changes there.
 
