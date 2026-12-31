@@ -392,15 +392,6 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
         var timer = Stopwatch.StartNew();
         using var gguf = GgufModel.Open(path!);
-        using var native = Qwen4SafeTensorsSource.Open(directory!);
-        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
-        var nativeHp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
-        var ggufHp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
-        var nativeTensors = Qwen4ExpTensorSet.Load(native, nativeHp, layers);
-        var ggufTensors = Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer);
-        using var process = Process.GetCurrentProcess();
-        process.Refresh();
-        Console.WriteLine($"Mapping and tensor setup: {timer.Elapsed.TotalSeconds:F2}s, working set {process.WorkingSet64 / 1048576} MiB");
         var tokenizer = GgufTokenizer.FromGgufModel(gguf);
         var cases = new (string Name, string Prompt, string Continuation)[]
         {
@@ -411,14 +402,27 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             ("reasoning", "A train travels 60 km per hour for three hours. Explain the distance.",
                 "The distance equals speed multiplied by time. Multiplying sixty by three gives one hundred eighty kilometers. ")
         };
-        foreach (var item in cases)
+        var inputs = cases.Select(item =>
         {
-            using var a = new Qwen4ExpForwardPass(native, nativeHp, nativeTensors, maxContextLength: 512);
-            using var b = new Qwen4ExpForwardPass(gguf, ggufHp, ggufTensors, maxContextLength: 512);
             int[] prompt = tokenizer.Encode(item.Prompt).ToArray();
             int[] forced = tokenizer.Encode(string.Concat(Enumerable.Repeat(item.Continuation, 24))).Take(targets).ToArray();
             Assert.NotEmpty(prompt);
             Assert.Equal(targets, forced.Length);
+            return (item.Name, Prompt: prompt, Forced: forced);
+        }).ToArray();
+
+        // Keep only native logits and greedy token IDs while the GGUF checkpoint runs.
+        // This avoids simultaneously faulting in both sets of model weights.
+        var nativeResults = CaptureNative();
+        GC.Collect();
+        var ggufHp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
+        var ggufTensors = Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer);
+        using var process = Process.GetCurrentProcess();
+        for (int c = 0; c < inputs.Length; c++)
+        {
+            var item = inputs[c];
+            var native = nativeResults[c];
+            using var b = new Qwen4ExpForwardPass(gguf, ggufHp, ggufTensors, maxContextLength: 512);
             double minCosine = 1, sumCosine = 0;
             int matching = 0, comparisons = 0, belowTarget = 0;
             (int Native, int Gguf) Compare(ReadOnlySpan<float> x, ReadOnlySpan<float> y, string stage)
@@ -444,21 +448,51 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
                 if (ix == iy) matching++;
                 return (ix, iy);
             }
-            var next = Compare(a.Prefill(prompt), b.Prefill(prompt), "prefill");
-            for (int i = 0; i < forced.Length; i++)
-                next = Compare(a.Forward(forced[i], prompt.Length + i), b.Forward(forced[i], prompt.Length + i), $"decode {i}");
+            var prefill = Compare(native.Logits[0], b.Prefill(item.Prompt), "prefill");
+            for (int i = 0; i < item.Forced.Length; i++)
+                Compare(native.Logits[i + 1], b.Forward(item.Forced[i], item.Prompt.Length + i), $"decode {i}");
             Console.WriteLine($"{item.Name}: {comparisons} teacher-forced comparisons, cosine min/mean {minCosine:F6}/{sumCosine / comparisons:F6}, matching argmax {matching}, below target {belowTarget}");
-            // Start greedy generation from the original prompt, independently of the
-            // teacher-forced continuation and of the other model's generated tokens.
-            a.ResetCache();
             b.ResetCache();
-            var greedyStart = (ArgMax(a.Prefill(prompt)), ArgMax(b.Prefill(prompt)));
-            var (greedyMatches, firstDifference) = CompareGreedy(greedyTokens, greedyStart, prompt.Length,
-                (token, pos) => ArgMax(a.Forward(token, pos)), (token, pos) => ArgMax(b.Forward(token, pos)));
+            var greedyStart = (native.Greedy[0], ArgMax(b.Prefill(item.Prompt)));
+            Assert.Equal(prefill.Native, greedyStart.Item1);
+            Assert.Equal(prefill.Gguf, greedyStart.Item2);
+            var (greedyMatches, firstDifference) = CompareGreedy(greedyTokens, greedyStart, item.Prompt.Length,
+                (token, pos) =>
+                {
+                    int step = pos - item.Prompt.Length;
+                    Assert.Equal(native.Greedy[step], token);
+                    return native.Greedy[step + 1];
+                }, (token, pos) => ArgMax(b.Forward(token, pos)));
             Console.WriteLine($"{item.Name}: independent greedy tokens matching {greedyMatches}/{greedyTokens}, first difference {firstDifference}");
         }
         process.Refresh();
         Console.WriteLine($"Total {timer.Elapsed.TotalSeconds:F2}s, peak process working set {process.PeakWorkingSet64 / 1048576} MiB");
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        (float[][] Logits, int[] Greedy)[] CaptureNative()
+        {
+            using var native = Qwen4SafeTensorsSource.Open(directory!);
+            int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+            var hp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+            var tensors = Qwen4ExpTensorSet.Load(native, hp, layers);
+            var results = new (float[][] Logits, int[] Greedy)[inputs.Length];
+            for (int c = 0; c < inputs.Length; c++)
+            {
+                var item = inputs[c];
+                using var pass = new Qwen4ExpForwardPass(native, hp, tensors, maxContextLength: 512);
+                var logits = new float[item.Forced.Length + 1][];
+                logits[0] = pass.Prefill(item.Prompt).ToArray();
+                for (int i = 0; i < item.Forced.Length; i++)
+                    logits[i + 1] = pass.Forward(item.Forced[i], item.Prompt.Length + i).ToArray();
+                pass.ResetCache();
+                var greedy = new int[greedyTokens];
+                greedy[0] = ArgMax(pass.Prefill(item.Prompt));
+                for (int i = 1; i < greedy.Length; i++)
+                    greedy[i] = ArgMax(pass.Forward(greedy[i - 1], item.Prompt.Length + i - 1));
+                results[c] = (logits, greedy);
+            }
+            return results;
+        }
     }
 
     private static (int Matches, int FirstDifference) CompareGreedy(int count, (int Native, int Gguf) next,
