@@ -328,7 +328,29 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                     long oldAxis = prefix + oldHead * dim + lane;
                     return columns ? i - axis + oldAxis : oldAxis * width + i % width;
                 }
-                for (long i = 0; i < count; i++)
+                // Head reordering preserves contiguous rows, or contiguous head lanes
+                // within each row for the output projection. Copy those blocks directly.
+                if (!convert && reorder)
+                {
+                    if (map.Transform == Qwen4TensorTransform.ValueColumns)
+                    {
+                        int columns = binding.Shape[^1];
+                        for (long row = 0; row < count / columns; row++)
+                            for (int col = 0; col < columns; col += _headDim)
+                            {
+                                long i = row * columns + col;
+                                NativeMemory.Copy(src + SourceIndex(i) * bytes, dst + i * bytes,
+                                    checked((nuint)((long)_headDim * bytes)));
+                            }
+                    }
+                    else
+                    {
+                        for (long i = 0; i < count; i += rowElements)
+                            NativeMemory.Copy(src + SourceIndex(i) * bytes, dst + i * bytes,
+                                checked((nuint)(rowElements * bytes)));
+                    }
+                }
+                else for (long i = 0; i < count; i++)
                 {
                     long si = SourceIndex(i);
                     if (convert)
