@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Engine;
@@ -60,6 +61,83 @@ public sealed class Qwen4MoeRoutingWorkspaceTests
         workspace.PrepareGroups(4);
         Assert.Equal(8, workspace.GroupOutputs.Length);
         Assert.NotSame(outputs, workspace.GroupOutputs);
+    }
+
+    [Fact]
+    public void ProfileRoutingWorkspaceAgainstPreviousAllocations()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MOE_WORKSPACE_PROFILE") == "1",
+            "Synthetic routing allocation profile requires explicit opt-in.");
+        const int tokens = 64, topK = 8, experts = 512, iterations = 400;
+        var random = new Random(419);
+        var routes = new int[40][];
+        for (int layer = 0; layer < routes.Length; layer++)
+        {
+            routes[layer] = new int[tokens * topK];
+            for (int t = 0; t < tokens; t++)
+            {
+                int start = random.Next(experts), stride = random.Next(experts / 2) * 2 + 1;
+                for (int k = 0; k < topK; k++) routes[layer][t * topK + k] = (start + k * stride) % experts;
+            }
+        }
+        var weights = Enumerable.Repeat(0.125f, tokens * topK).ToArray();
+        var workspace = new Qwen4MoeRoutingWorkspace();
+        int Run(bool reuse, int iterations)
+        {
+            int checksum = 0;
+            for (int i = 0; i < iterations; i++)
+            {
+                int[] route = routes[i % routes.Length];
+                if (reuse)
+                {
+                    workspace.Prepare(tokens, topK, experts);
+                    route.CopyTo(workspace.TopIndices, 0);
+                    weights.CopyTo(workspace.TopWeights, 0);
+                    workspace.Bucketize(topK);
+                    checksum += workspace.Pairs[17] + workspace.Places[23] + workspace.Tokens[31] + workspace.MaxCount;
+                }
+                else
+                {
+                    int[] indices = route.ToArray();
+                    float[] topWeights = weights.ToArray();
+                    var counts = new int[experts + 1];
+                    foreach (int expert in indices) counts[expert + 1]++;
+                    for (int x = 0; x < experts; x++) counts[x + 1] += counts[x];
+                    var pairs = new int[indices.Length];
+                    var fill = (int[])counts.Clone();
+                    for (int p = 0; p < indices.Length; p++) pairs[fill[indices[p]]++] = p;
+                    var used = new List<int>();
+                    int max = 0;
+                    for (int x = 0; x < experts; x++)
+                    {
+                        int count = counts[x + 1] - counts[x];
+                        if (count == 0) continue;
+                        used.Add(x);
+                        max = Math.Max(max, count);
+                    }
+                    var places = new int[pairs.Length];
+                    var tokenOf = new int[pairs.Length];
+                    for (int q = 0; q < pairs.Length; q++) { places[pairs[q]] = q; tokenOf[q] = pairs[q] / topK; }
+                    checksum += pairs[17] + places[23] + tokenOf[31] + max;
+                    GC.KeepAlive(topWeights);
+                }
+            }
+            return checksum;
+        }
+        Assert.Equal(Run(false, 10), Run(true, 10));
+        long oldTicks = 0, newTicks = 0, oldBytes = 0, newBytes = 0;
+        foreach (bool reuse in new[] { false, true, true, false })
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread(), start = Stopwatch.GetTimestamp();
+            int checksum = Run(reuse, iterations);
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(Run(false, iterations), checksum);
+            if (reuse) { newTicks += elapsed; newBytes += allocated; }
+            else { oldTicks += elapsed; oldBytes += allocated; }
+        }
+        Console.WriteLine($"Routing buckets, {iterations * 2} iterations per path: previous {Stopwatch.GetElapsedTime(0, oldTicks).TotalMilliseconds:F2} ms / {oldBytes} bytes, reused {Stopwatch.GetElapsedTime(0, newTicks).TotalMilliseconds:F2} ms / {newBytes} bytes.");
+        Assert.True(newBytes < oldBytes / 10);
     }
 
     [Fact]
