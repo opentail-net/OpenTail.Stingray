@@ -1512,6 +1512,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                             logits = SpliceMuseVideos(tokens, museVideos, ct, out startPos);
                         else if (lfmVideos is not null)
                             logits = SpliceLfm3Videos(tokens, lfmVideos, ct, out startPos);
+                        else if (audioBlocks is not null && imageBlocks is null && _fwd is Qwen4ExpForwardPass
+                            && _bank is not null && !mediaDSpark && audioBlocks.All(a => a.NTok >= 8))
+                        {
+                            logits = PrefillCachedQwenAudio(tokens, audioBlocks, ct, out startPos, out reusedTokens, audioReplay, mediaMtp);
+                            Interlocked.Add(ref _prefillTokensReused, reusedTokens);
+                        }
                         else if (audioBlocks is not null)
                             logits = SplicePrefillAudio(tokens, audioBlocks, imageBlocks, ct, out startPos, audioReplay);
                         else logits = videos is { Count: > 0 }

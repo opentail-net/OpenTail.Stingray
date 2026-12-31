@@ -54,6 +54,93 @@ public sealed partial class InferenceEngine
         return blocks;
     }
 
+    // Qwen audio uses linear positions. Bank only complete audio spans, keyed by the
+    // projected values, so a changed clip cannot reuse another clip's trunk state.
+    private ReadOnlySpan<float> PrefillCachedQwenAudio(int[] tokens, (float[] Soft, int NTok)[] audio,
+        CancellationToken ct, out int endPos, out int reused, List<int>? replay, bool recordMtp)
+    {
+        var pass = (Qwen4ExpForwardPass)_fwd;
+        var bank = _bank!;
+        var logical = new List<int>(tokens.Length + audio.Sum(a => a.NTok - 1));
+        var spans = new List<(int Start, float[] Soft, int Count)>(audio.Length);
+        int index = 0;
+        foreach (int token in tokens)
+        {
+            if (token != _audioPlaceholderId) { logical.Add(token); continue; }
+            var (soft, count) = audio[index++];
+            int start = logical.Count;
+            spans.Add((start, soft, count));
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+                System.Security.Cryptography.HashAlgorithmName.SHA256);
+            hash.AppendData("qwen4-audio-soft-v1"u8);
+            hash.AppendData(BitConverter.GetBytes(count));
+            hash.AppendData(BitConverter.GetBytes(_audioWidth));
+            hash.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(soft.AsSpan()));
+            int[] key = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(hash.GetHashAndReset()).ToArray();
+            for (int k = 0; k < key.Length; k++) key[k] |= int.MinValue;
+            for (int k = 0; k < count; k++) logical.Add(key[k % key.Length]);
+        }
+        int[] keys = logical.ToArray();
+        // Reject malformed spans before restoring any state.
+        int ai = 0;
+        for (int i = 0; i < tokens.Length; i++)
+            if (tokens[i] == _audioPlaceholderId)
+            {
+                if (i == 0 || i + 1 >= tokens.Length || tokens[i - 1] != _audioOpenId || tokens[i + 1] != _audioCloseId)
+                    throw new InvalidOperationException("Invalid audio span in rendered prompt.");
+                ai++;
+            }
+        if (ai != audio.Length) throw new InvalidOperationException("Audio count mismatch.");
+
+        bool Eligible(ISavedConversation state) =>
+            !spans.Any(s => state.Length > s.Start && state.Length < s.Start + s.Count)
+            && (!recordMtp || pass.CanReplayMtpPrefix(state));
+        int at = 0;
+        if (bank.TakeLongest(keys, Eligible) is { } saved)
+        {
+            pass.RestoreConversation(saved);
+            _contTokens = null;
+            at = saved.Length;
+        }
+        reused = at;
+        int next = 0;
+        while (next < spans.Count && spans[next].Start < at) next++;
+        ReadOnlySpan<float> logits = default;
+        while (at < keys.Length)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (next < spans.Count && spans[next].Start == at)
+            {
+                var span = spans[next++];
+                for (int t = 0; t < span.Count; t++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    logits = pass.ForwardEmbedding(span.Soft.AsSpan(t * _audioWidth, _audioWidth), at++);
+                }
+                if (at >= ConversationBank.MinSharedTokens && at < keys.Length && !bank.Holds(keys.AsSpan(0, at)))
+                    bank.Add(keys[..at], pass.SaveConversation(), shared: true);
+            }
+            else
+            {
+                int end = next < spans.Count ? spans[next].Start : keys.Length;
+                int count = Math.Min(end - at, Qwen4ExpForwardPass.PrefillChunk);
+                logits = pass.Prefill(new ArraySegment<int>(keys, at, count), at);
+                at += count;
+            }
+        }
+        if (replay is not null)
+        {
+            int spanIndex = 0;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                while (spanIndex < spans.Count && i >= spans[spanIndex].Start + spans[spanIndex].Count) spanIndex++;
+                replay.Add(spanIndex < spans.Count && i >= spans[spanIndex].Start ? _audioPlaceholderId : keys[i]);
+            }
+        }
+        endPos = keys.Length;
+        return logits;
+    }
+
     private ReadOnlySpan<float> SplicePrefillAudio(int[] tokens, (float[] Soft, int NTok)[] audio,
         (float[] Soft, int NTok)[]? images, CancellationToken ct, out int endPos, List<int>? replay = null)
     {

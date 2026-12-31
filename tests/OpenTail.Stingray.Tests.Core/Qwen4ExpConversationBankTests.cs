@@ -195,6 +195,53 @@ public sealed class Qwen4ExpConversationBankTests
     }
 
     [Fact]
+    public async Task AudioMtp_ReusesCompleteClipAndRejectsChangedClip()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_AUDIO_PREFIX") == "1",
+            "Opt in to the synthetic audio prefix checkpoint check.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_MTP_MEDIA"));
+        string? path = ModelLocator.FindDeep(Qwen4ExpTestSupport.TrunkFileName);
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, tensors);
+        pass.AttachMtpHead(Qwen4ExpMtpHead.Load(model, tensors, pass.NumLayers, hp.EmbedDim, hp.HyperConnectionCount, hp));
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
+        engine.EnableAudioInput(samples => (
+            Enumerable.Range(0, 8 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * (1.3f + samples[0]))).ToArray(), 8),
+            new MemoryStream(), tok.Encode("<|vision_start|>").Single(), tok.Encode("<|vision_end|>").Single(),
+            tok.Encode("<|image_pad|>").Single(), hp.EmbedDim);
+        engine.ConversationCacheBytes = 4L << 30;
+        async Task<(string Text, long Reused)> Read(string question, float sample)
+        {
+            long before = engine.PrefillTokensReused;
+            var text = new StringBuilder();
+            string prompt = System() + User("<|vision_start|><|image_pad|><|vision_end|>" + question) + Open;
+            var sp = new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1,
+                ThinkingDisabled = true, SpecType = SpecType.Mtp };
+            await foreach (var chunk in engine.GenerateAudioChunksAsync(prompt, [[sample]], [], sp))
+                if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+            return (text.ToString(), engine.PrefillTokensReused - before);
+        }
+        var first = await Read("Describe the clip.", 0);
+        var warm = await Read("What do you hear?", 0);
+        var changed = await Read("What do you hear?", 1);
+        Assert.Equal(0, first.Reused);
+        Assert.True(warm.Reused > 128);
+        Assert.True(changed.Reused < warm.Reused);
+        engine.ConversationCacheBytes = 0;
+        engine.Reset();
+        var coldWarm = await Read("What do you hear?", 0);
+        var coldChanged = await Read("What do you hear?", 1);
+        Assert.Equal(coldWarm.Text, warm.Text);
+        Assert.Equal(coldChanged.Text, changed.Text);
+    }
+
+    [Fact]
     public Task VideoMtp_ReusesIdenticalVideoAndMatchesColdOutput() => CheckVideoPrefix(SpecType.Mtp);
 
     [Fact]
