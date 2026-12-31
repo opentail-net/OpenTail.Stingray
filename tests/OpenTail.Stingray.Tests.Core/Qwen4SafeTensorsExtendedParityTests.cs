@@ -287,20 +287,44 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             for (int i = 0; i < forced.Length; i++)
                 next = Compare(a.Forward(forced[i], prompt.Length + i), b.Forward(forced[i], prompt.Length + i), $"decode {i}");
             Console.WriteLine($"{item.Name}: {comparisons} teacher-forced comparisons, cosine min/mean {minCosine:F6}/{sumCosine / comparisons:F6}, matching argmax {matching}, below target {belowTarget}");
-            int greedyMatches = 0;
-            for (int i = 0; i < greedyTokens; i++)
-            {
-                if (next.Native == next.Gguf) greedyMatches++;
-                if (i + 1 < greedyTokens)
-                {
-                    int position = prompt.Length + forced.Length + i;
-                    next = (ArgMax(a.Forward(next.Native, position)), ArgMax(b.Forward(next.Gguf, position)));
-                }
-            }
-            Console.WriteLine($"{item.Name}: independent greedy tokens matching {greedyMatches}/{greedyTokens}");
+            // Start greedy generation from the original prompt, independently of the
+            // teacher-forced continuation and of the other model's generated tokens.
+            a.ResetCache();
+            b.ResetCache();
+            var greedyStart = (ArgMax(a.Prefill(prompt)), ArgMax(b.Prefill(prompt)));
+            var (greedyMatches, firstDifference) = CompareGreedy(greedyTokens, greedyStart, prompt.Length,
+                (token, pos) => ArgMax(a.Forward(token, pos)), (token, pos) => ArgMax(b.Forward(token, pos)));
+            Console.WriteLine($"{item.Name}: independent greedy tokens matching {greedyMatches}/{greedyTokens}, first difference {firstDifference}");
         }
         process.Refresh();
         Console.WriteLine($"Total {timer.Elapsed.TotalSeconds:F2}s, peak process working set {process.PeakWorkingSet64 / 1048576} MiB");
+    }
+
+    private static (int Matches, int FirstDifference) CompareGreedy(int count, (int Native, int Gguf) next,
+        int position, Func<int, int, int> nativeStep, Func<int, int, int> ggufStep)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        int matches = 0, firstDifference = -1;
+        for (int i = 0; i < count; i++)
+        {
+            if (next.Native == next.Gguf) matches++;
+            else if (firstDifference < 0) firstDifference = i;
+            if (i + 1 < count)
+                next = (nativeStep(next.Native, position + i), ggufStep(next.Gguf, position + i));
+        }
+        return (matches, firstDifference);
+    }
+
+    [Fact]
+    public void GreedyComparisonAdvancesEachModelFromItsOwnTokens()
+    {
+        List<(int Token, int Position)> native = [], gguf = [];
+        var result = CompareGreedy(4, (1, 5), 20,
+            (token, pos) => { native.Add((token, pos)); return token + 1; },
+            (token, pos) => { gguf.Add((token, pos)); return token + 2; });
+        Assert.Equal((0, 0), result);
+        Assert.Equal(new[] { (1, 20), (2, 21), (3, 22) }, native.ToArray());
+        Assert.Equal(new[] { (5, 20), (7, 21), (9, 22) }, gguf.ToArray());
     }
 
     private static int ArgMax(ReadOnlySpan<float> logits)
