@@ -13,6 +13,23 @@ internal sealed class Qwen4MoeRoutingWorkspace
     internal List<int> UsedExperts { get; } = [];
     internal int MaxCount { get; private set; }
 
+    // Pointer values are populated and used only while the caller pins its buffers.
+    internal nint[] GroupOutputs { get; private set; } = [];
+    internal nint[] GroupWeights { get; private set; } = [];
+    internal nint[] GroupInputs { get; private set; } = [];
+    internal int[] GroupLengths { get; private set; } = [];
+
+    internal void PrepareGroups(int groups)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(groups, 1);
+        int size = checked(2 * groups);
+        if (GroupOutputs.Length >= size) return;
+        GroupOutputs = new nint[size];
+        GroupWeights = new nint[size];
+        GroupInputs = new nint[size];
+        GroupLengths = new int[size];
+    }
+
     internal void Prepare(int tokens, int topK, int experts)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(tokens, 1);

@@ -2895,7 +2895,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
         long gateRowBytes = RowBytes(gateW), upRowBytes = RowBytes(upW), downRowBytes = RowBytes(downW);
         int gateRows = (int)gateW.Info.Dimensions[1], upRows = (int)upW.Info.Dimensions[1], downRows = (int)downW.Info.Dimensions[1];
-        var outs = new nint[2 * u]; var ws = new nint[2 * u]; var ins = new nint[2 * u]; var toks = new int[2 * u];
+        _moeRouting.PrepareGroups(u);
+        var outs = _moeRouting.GroupOutputs; var ws = _moeRouting.GroupWeights;
+        var ins = _moeRouting.GroupInputs; var toks = _moeRouting.GroupLengths;
         Prof.Add(Prof.ExChoose, ref xt);
         fixed (int* pTokenOf = tokenOf)
         fixed (float* pInput = input, pGate = gate, pUp = up, pDown = down)

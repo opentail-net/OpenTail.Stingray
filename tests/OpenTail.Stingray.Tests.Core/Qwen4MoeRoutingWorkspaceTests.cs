@@ -43,6 +43,26 @@ public sealed class Qwen4MoeRoutingWorkspaceTests
         Assert.Equal(new[] { 1 }, workspace.UsedExperts);
     }
     [Fact]
+    public void GroupBuffersGrowAndAreReusedForSmallerBatches()
+    {
+        var workspace = new Qwen4MoeRoutingWorkspace();
+        workspace.PrepareGroups(3);
+        var outputs = workspace.GroupOutputs;
+        var weights = workspace.GroupWeights;
+        var inputs = workspace.GroupInputs;
+        var lengths = workspace.GroupLengths;
+        Assert.Equal(6, outputs.Length);
+        workspace.PrepareGroups(2);
+        Assert.Same(outputs, workspace.GroupOutputs);
+        Assert.Same(weights, workspace.GroupWeights);
+        Assert.Same(inputs, workspace.GroupInputs);
+        Assert.Same(lengths, workspace.GroupLengths);
+        workspace.PrepareGroups(4);
+        Assert.Equal(8, workspace.GroupOutputs.Length);
+        Assert.NotSame(outputs, workspace.GroupOutputs);
+    }
+
+    [Fact]
     public unsafe void CheckpointLayerMajorPrefillMatchesSequentialDecode()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MOE_WORKSPACE_PARITY") == "1",
