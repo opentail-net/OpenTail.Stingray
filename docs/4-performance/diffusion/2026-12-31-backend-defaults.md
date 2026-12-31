@@ -22,8 +22,9 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 - **First Qwen-Image** (`QwenImage`): Vulkan by default. Same picture on both backends, and Vulkan was about 2.4 times faster in the provisional run.
 - **Wan** (`RunWan`): Vulkan by default for the 1.3B model only (file name contains `1.3b`). Wan 2.2 TI2V-5B was faster on the processor here, so it stays there. The 14B models are not measured and stay on the processor. The add-on (LoRA) route still uses the processor, as before.
 - **Wan 2.2 TI2V-5B output:** a text-to-picture with one frame gives the same smeared, abstract image on both backends. The backend is not the cause. Open: check whether the 5B is meant for this route at all (the notes say clips work, pictures from a start image were the better case).
+- **Wan 14B:** unchanged. Its default is an owner decision (see the stopped Wan 2.2 work), so it was not measured or switched here.
 - **Wan 2.2 5B load:** the folder's `umt5-xxl-bf16-renamed.safetensors` fails to load (`token_embedding.weight` not found) on both backends; the converted `diffusion/wan2.1/models_t5_umt5-xxl-enc-bf16.safetensors` loads. Open: check which encoder the 5B is meant to use.
-- **HunyuanVideo** (`RunHunyuanVideo`): Vulkan by default (79 s against 132 s, same picture). The picture is saturated noise on both backends at 4 steps and CFG 6 (the route's default is 20 steps), so the output needs its own check.
+- **HunyuanVideo** (`RunHunyuanVideo`): Vulkan by default (79 s against 132 s, same picture). The picture is saturated noise on both backends, at 4 steps and at the default 20 steps, so the output is broken (see Open).
 - **FLUX.2 dev** (`VulkanIfAsked` without `byDefault`): stays on the processor. The checkpoint is not on disk. The only measurement (2026-09) showed the GPU path 1.49 times slower than the processor, before the later Vulkan GEMM work. Open: measure once the checkpoint is present.
 - **Dead code removed from the help text:** the `slowOnIntegrated` branch of `PickBackend` has no caller that sets it to true, so nothing changes there.
 
@@ -33,7 +34,7 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 
 ## Open
 
-- HunyuanVideo output: check the picture at its default 20 steps; the 4-step pictures are noise on both backends.
+- HunyuanVideo output is broken: at its default 20 steps and CFG 6 on Vulkan (177 s) the picture is still saturated noise, as at 4 steps on both backends. STATUS.md recorded a recognisable apple on 2026-09-24, so this looks like a regression from later shared changes. Not chased: video is low priority for the owner except Wan 2.2.
 - FLUX.2 dev: measure when its checkpoint is present.
 - Measure Wan 2.2 5B and 14B on both backends. Both stay on the processor until then.
 
