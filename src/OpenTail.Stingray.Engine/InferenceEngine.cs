@@ -689,16 +689,19 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         }
     }
 
-    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused, bool reuse = true, bool recordMtp = false, Func<int, EncodedPicture>? projectPicture = null)
+    private ReadOnlySpan<float> PrefillWithPictures(int[] sequence, PromptPicture[] pictures, CancellationToken ct, out int endPos, out int reused, bool reuse = true, bool recordMtp = false, Func<int, EncodedPicture>? projectPicture = null, bool recordDSpark = false)
     {
         var pass = (Qwen4ExpForwardPass)_fwd;
         var stops = new Queue<int>();
         int at = 0;
         if (reuse && _bank is { } bank)
         {
-            if (bank.TakeLongest(sequence, recordMtp ? pass.CanReplayMtpPrefix : null) is { } saved)
+            bool Eligible(ISavedConversation state) =>
+                (!recordMtp || pass.CanReplayMtpPrefix(state)) && (!recordDSpark || pass.CanReplayDSparkPrefix(state));
+            if (bank.TakeLongest(sequence, Eligible) is { } saved)
             {
-                pass.RestoreConversation(saved);
+                if (recordDSpark) pass.RestoreConversationWithTaps(saved);
+                else pass.RestoreConversation(saved);
                 _contTokens = null;
                 at = saved.Length;
             }
@@ -713,7 +716,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             int from = at;
             foreach (int start in starts)
             {
-                if (start < from + ConversationBank.MinSharedTokens || start >= sequence.Length || bank.Holds(sequence.AsSpan(0, start))) continue;
+                if (start < from + ConversationBank.MinSharedTokens || start >= sequence.Length
+                    || (!recordDSpark && bank.Holds(sequence.AsSpan(0, start)))) continue;
                 stops.Enqueue(from = start);
             }
         }
@@ -745,7 +749,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             if (stops.TryPeek(out int reached) && reached == at)
             {
                 stops.Dequeue();
-                _bank!.Add(sequence[..at], pass.SaveConversation(), shared: true);
+                if (recordDSpark)
+                {
+                    if (pass.SaveConversationWithTaps(_bank!.BudgetBytes) is { } state)
+                        _bank.Add(sequence[..at], state, shared: true);
+                }
+                else _bank!.Add(sequence[..at], pass.SaveConversation(), shared: true);
             }
         }
         endPos = pos;
@@ -1505,7 +1514,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         suffixTokens = tokens;
                         if (withPictures is not null)
                         {
-                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens, reuse: !mediaDSpark, recordMtp: mediaMtp);
+                            logits = PrefillWithPictures(withPictures, pictures, ct, out startPos, out reusedTokens, recordMtp: mediaMtp, recordDSpark: mediaDSpark);
                             Interlocked.Add(ref _prefillTokensReused, reusedTokens);
                         }
                         else if (museVideos is not null)

@@ -202,6 +202,58 @@ public sealed class Qwen4DSparkTapTests
     }
 
     [Fact]
+    public async Task CheckpointPictureDSparkRestoresPrefixTaps()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_PICTURE_PREFIX") == "1",
+            "Opt in to the synthetic DSpark picture prefix check.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_DSPARK_MEDIA"));
+        string? path = Qwen4ExpTestSupport.TrunkPath();
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, Qwen4ExpTensorSet.Load(model, hp, layers));
+        pass.EnableHiddenTaps([0, 3]);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
+        var draft = new RecordingDraft(pass.HiddenTapDim, pass.VocabSize) { CaptureRows = true };
+        engine.AttachDSparkDraft(draft);
+        engine.EnableQwenPictures(bytes =>
+        {
+            int nx = bytes[0] == 1 ? 14 : 2, ny = bytes[0] == 1 ? 10 : 2;
+            return new EncodedPicture(Enumerable.Range(0, nx * ny * hp.EmbedDim)
+                .Select(i => 0.02f * MathF.Sin(i * (1.3f + bytes[0]))).ToArray(), nx, ny);
+        }, tok.Encode("<|image_pad|>").Single());
+        engine.ConversationCacheBytes = 4L << 30;
+        async Task<(string Text, long Reused, float[] Taps)> Read(byte first, byte second)
+        {
+            long before = engine.PrefillTokensReused;
+            var text = new System.Text.StringBuilder();
+            const string prompt = "<|im_start|>user\n<|image|>Compare with <|image|>What differs?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+            var sp = new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1,
+                ThinkingDisabled = true, SpecType = SpecType.DSpark };
+            await foreach (var chunk in engine.GenerateImageChunksAsync(prompt, [[first], [second]], sp))
+                if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+            return (text.ToString(), engine.PrefillTokensReused - before, draft.FirstProposalRows ?? []);
+        }
+        var initial = await Read(1, 2);
+        await Read(1, 3); // Establish a snapshot at the shared first-picture boundary.
+        var warm = await Read(1, 4);
+        Assert.Equal(0, initial.Reused);
+        Assert.InRange(warm.Reused, 140, long.MaxValue);
+        var changed = await Read(5, 4);
+        Assert.True(changed.Reused < 140);
+        engine.ConversationCacheBytes = 0;
+        engine.Reset();
+        var cold = await Read(1, 4);
+        Assert.Equal(0, cold.Reused);
+        Assert.Equal(cold.Text, warm.Text);
+        Assert.NotEmpty(warm.Taps);
+        Assert.True(Relative(cold.Taps, warm.Taps) < 0.0001);
+    }
+
+    [Fact]
     public void CheckpointTapsMatchSequentialAndBatchRollback()
     {
         string? path = Qwen4ExpTestSupport.TrunkPath();
