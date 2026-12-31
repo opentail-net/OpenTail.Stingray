@@ -82,6 +82,7 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(gdn + "in_proj_z.weight", [8, 2], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "out_proj.weight", [2, 8], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "in_proj_qkv.weight", [16, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
+            Floats(gdn + "conv1d.weight", [16, 1, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
             void WriteTensors(string path)
             {
                 var header = new List<string>();
@@ -128,6 +129,8 @@ public sealed class Qwen4SafeTensorsSourceTests
             {
                 ("in_proj_z.weight", [7, 2]), ("in_proj_qkv.weight", [15, 2]),
                 ("out_proj.weight", [2, 7]), ("A_log", [3]),
+                ("in_proj_z.weight", [8]), ("in_proj_qkv.weight", [16, 1, 2]),
+                ("dt_bias", [4, 1]), ("conv1d.weight", [16, 2, 2]),
             })
             {
                 int index = tensors.FindIndex(t => t.Name == gdn + suffix);

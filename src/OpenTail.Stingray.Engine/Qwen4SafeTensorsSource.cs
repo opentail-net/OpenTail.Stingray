@@ -129,9 +129,10 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         long qkvRows = checked(2L * _keyHeads * _headDim + valueRows);
         bool valid = transform switch
         {
-            Qwen4TensorTransform.ValueRows => shape[0] == _valueHeads || shape[0] == valueRows,
+            Qwen4TensorTransform.ValueRows => shape.Length == (name.EndsWith(".dt_bias", StringComparison.Ordinal) ? 1 : 2)
+                && (shape[0] == _valueHeads || shape[0] == valueRows),
             Qwen4TensorTransform.NegativeExp => shape.Length == 1 && shape[0] == _valueHeads,
-            Qwen4TensorTransform.QkvRows or Qwen4TensorTransform.ConvChannels => shape[0] == qkvRows,
+            Qwen4TensorTransform.QkvRows or Qwen4TensorTransform.ConvChannels => shape.Length == 2 && shape[0] == qkvRows,
             Qwen4TensorTransform.ValueColumns => shape.Length == 2 && shape[1] == valueRows,
             _ => true,
         };
