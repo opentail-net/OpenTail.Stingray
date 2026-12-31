@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **441** names** (added `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; the count was taken from the registry, and the other names added since 2026-12-29 still need rows).
+**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **443** names** (added `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; `STINGRAY_Q4E_VULKAN_CPU_PREFILL` and `STINGRAY_Q4E_VULKAN_HC_ROUND` (experimental) were read in code but unregistered; the rows for `STINGRAY_KREA2_BATCH`, `STINGRAY_PROFILE_KREA2` and `STINGRAY_VULKAN_JOINT_GQA` were missing).
 
 **Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **437** names** (Qwen4 controls, media tools and ffprobe).
 
@@ -218,7 +218,9 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_ASR_PROFILE` | diagnostic | `=1` prints the prefill and decode wall time (and the raw decoded text) of the VibeVoice ASR generator to stdout. |
+| `STINGRAY_KREA2_BATCH` | expert | `=2` to `=4` (clamped to 1 to 4, default 1): draw that many Krea-2 blocks in one Vulkan submission. Measured as an opt-in only (provisional, 2026-12-31): 124.1 s to 117.2 s at 512 with identical pixels, and no gain at 1024. |
 | `STINGRAY_LAYER_DUMP_DIR` | diagnostic | Directory to which the Gemma prefill path writes raw float32 tensors named after llama.cpp graph tensors (`inp_scaled`, `attn_out-N`, `l_out-N`, `result_norm`, `result_output`, layer-0 detail), for cross-engine comparison. Off by default; reads computed values only. |
+| `STINGRAY_PROFILE_KREA2` | diagnostic | Diagnostic (`=1`): wall-clock stages of a Krea-2 picture on stderr, loads included. No prompt or image data is logged. |
 | `STINGRAY_Q4E_DEBUG` | diagnostic | `=1` prints per-layer and final-logits sums from the Qwen4Exp (qwen4exp, "ported, not verified") forward pass to stderr, for diffing against a reference (llama.cpp eval-callback / TensorSharp) layer by layer while hunting a numerical bug. |
 | `STINGRAY_Q4E_DUMP_DIR` | diagnostic | Directory to which the Qwen4Exp forward pass writes raw per-op tensor dumps for one position (with `STINGRAY_Q4E_DUMP_POS`), for offline comparison with the pinned llama.cpp reference. |
 | `STINGRAY_Q4E_DUMP_POS` | diagnostic | Token position whose tensors `STINGRAY_Q4E_DUMP_DIR` dumps. Unset means no dump. |
@@ -244,6 +246,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_PROFILE` | diagnostic | `=1` prints per-stage Qwen4Exp timings to stderr and, when used, Vulkan routed-expert cache statistics on disposal. Resident bytes cover weights only. |
 | `STINGRAY_AUDIOGEN_DIR` | stable | AudioGen medium checkpoint directory for the chat sound tool. |
 | `STINGRAY_MUSICGEN_DIR` | stable | MusicGen small checkpoint directory for the chat music tool. |
+| `STINGRAY_Q4E_VULKAN_CPU_PREFILL` | experimental | `=1` runs Qwen4 prefill on the processor and leaves the host sequence state ready for Vulkan decode. The device caches check the host state on first use and after restores. |
 | `STINGRAY_VIDEO_MODEL` | stable | LTX-Video checkpoint for the chat video tool. |
 | `STINGRAY_VIDEO_TEXT_ENCODER_DIR` | stable | Matching LTX-Video T5 encoder directory. |
 | `STINGRAY_VIDEO_TOKENIZER` | stable | Matching LTX-Video T5 tokenizer JSON. |
@@ -293,6 +296,7 @@ dynamically composed names.
 | `STINGRAY_SILERO_VAD_PATH` | stable | Path to the Silero VAD ONNX model. If the file exists it is loaded first; otherwise the default search runs (the working directory and the application directory, walking up their parents). |
 | `STINGRAY_TTS_PROFILE` | diagnostic | `=1` collects and prints per-stage timing of the VibeVoice TTS generation loop. |
 | `STINGRAY_TTS_TRACE` | diagnostic | Set to any value (even empty) to print the VibeVoice TTS control logits (speech start, end and diffusion, and the end-of-sequence logit) at every generation step to stdout. |
+| `STINGRAY_VULKAN_JOINT_GQA` | expert | `=1` enables the experimental joint grouped-query attention kernel on Vulkan for head dim 128. Slower in measurements (provisional, 2026-12-31), so it stays opt-in. |
 | `STINGRAY_XTTS_LAYER_TRACE` | diagnostic | `=1` prints a per-layer trace of the XTTS GPT trunk. |
 | `STINGRAY_XTTS_TRACE` | diagnostic | `=1` prints XTTS pipeline trace output, including the latent-length to output-sample-count arithmetic. |
 

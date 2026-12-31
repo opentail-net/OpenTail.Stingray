@@ -31,6 +31,8 @@ src/OpenTail.Stingray.Server/OpenTailStingrayServerOptions.cs|1
 src/OpenTail.Stingray.Vision/Exaone4VisionModel.cs|1
 src/OpenTail.Stingray.Vision/Gemma3VisionModel.cs|1
 src/OpenTail.Stingray.Vision/Llama4VisionModel.cs|1
+src/OpenTail.Stingray.Vision/MuseGlimmerVisionEmbedder.cs|1
+src/OpenTail.Stingray.Vision/MuseGlimmerVisionEncoder.cs|1
 src/OpenTail.Stingray.Vision/PaddleOcrVisionModel.cs|1
 src/OpenTail.Stingray.Vision/QwenVlVisionModel.cs|2
 src/OpenTail.Stingray.Vision/UnifiedVisionPipeline.cs|10
