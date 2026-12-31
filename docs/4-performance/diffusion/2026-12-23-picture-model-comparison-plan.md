@@ -165,13 +165,15 @@ What is inside each Turbo file, by share of its bytes (read from the file header
 judge by; Q4_K_M stays for comparison. Every picture is by our code on the chip, 512x512, 8 steps, unless a line says otherwise.
 
 - [x] K1. The file is whole: its sha256 is the published one.
-- [ ] K2. All eight hard prompts, the fisherman, the bottles and the pianist, seed 42, each looked at beside Q4_K_M. Small things count, such as nails and eyes, and the prompts do not ask for them.
+- [ ] K2. All eight hard prompts, the fisherman, the bottles and the pianist, seed 42, each looked at beside Q4_K_M. (2026-12-31: bottles and pianist added; the scarves and the friends were already done.) Small things count, such as nails and eyes, and the prompts do not ask for them.
 
   | Prompt, seed | Q5_K_M | Beside Q4_K_M | Time (PC in use) |
   |---|---|---|---|
   | Fisherman, 42 | pass ([both](../../diffusion-samples/compare/fisherman-qwen-image-2.1-q4_k_m-against-q5_k_m.jpg)) | equal | 177.6 s |
   | Scarves, 42 | doubt: real hands, no handshake | better | 183.9 s, first run |
   | Scarves, 43 | **pass**, a real handshake ([Q4_K_M, Q5_K_M, Q6_K](../../diffusion-samples/compare/hard-scarves-qwen-image-2.1-seed43.jpg)) | slightly better: a clear thumb and nail, which Q4_K_M smears. Q6_K the same as Q5_K_M | 170.0 s (Q4_K_M 166.0 s, Q6_K 181.5 s) |
+  | Bottles, 42 (2026-12-31) | pass: three bottles left, two lemons right, blue table, white wall, both | equal | 88.0 s (Q4_K_M 84.9 s) |
+  | Pianist, 42 (2026-12-31) | pass by eye: near hand with its fingers, far hand plausible, both; Q5_K_M a little more detail in the far hand and the sleeve, not a difference that decides | equal | 89.2 s (Q4_K_M 85.7 s) |
   | Friends, 42 | fail: the third woman's eyelids are smudged, seen by the owner ([enlarged](../../diffusion-samples/compare/hard-friends-qwen-image-2.1-enlarged.jpg)) | better: Q4_K_M smears three of six faces, Q5_K_S none | 182.6 s |
 
   Most of the sizes tried fail on some small part, each on another one, Q8_0 included. A likely cause: the model works in blocks of 16 pixels, and at 512x512 an eye in the friends picture is about 10 pixels wide. K5 tests that.
