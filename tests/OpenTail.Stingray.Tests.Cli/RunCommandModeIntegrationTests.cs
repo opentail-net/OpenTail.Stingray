@@ -40,7 +40,9 @@ public sealed class RunCommandModeIntegrationTests : IDisposable
     private static string RequireModel(params string[] candidates)
     {
         RequireHeavy();
-        string? p = Find(candidates);
+        // The repo's models folder first, then the model folders on every drive (the shared locator), by file name.
+        string? p = Find(candidates)
+            ?? OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(candidates.Select(c => Path.GetFileName(c)).ToArray());
         Assert.SkipUnless(p is not null, $"model not present on this machine: {candidates[0]}");
         return p!;
     }
