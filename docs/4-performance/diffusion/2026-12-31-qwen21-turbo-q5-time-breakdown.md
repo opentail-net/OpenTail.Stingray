@@ -55,6 +55,6 @@ So in a batch, Q5_K is about 8 to 11 percent behind Q4_K on the two wide shapes,
 
 ## Open
 
-- Q5_K kernel: no change kept. The one candidate that is faster (a direct packed kernel, 2 to 4 percent on two shapes) changes the output by about 8.6e-4 relative and would need a dispatch change; not pursued without your decision on that tolerance.
+- Q5_K kernel: no change kept. The faster direct packed kernel (2 to 4 percent on two shapes) changes the output by about 8.6e-4 relative. Owner decision, 2026-12-31: not accepted; the kernel is not wired in.
 - Attention kernel: about 5 s at most of 105 s; not started.
 - Prompt encoding at 6 s and VAE decode at 5 s are the other fixed costs; not started.
