@@ -60,8 +60,11 @@ public sealed partial class ImageCommand
             var sw = Stopwatch.StartNew();
             using var upscaler = s.UpscalerPath is null ? null : RRDBNet.Load(s.UpscalerPath, null);
             using var gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
+            if (gpu is VulkanBackend) VulkanBackend.ResetGpuProfile();
             using var pipeline = load(gpu);
-            return Draw(s, sw, output, (progress, status) => generate(pipeline, upscaler, progress, status));
+            int code = Draw(s, sw, output, (progress, status) => generate(pipeline, upscaler, progress, status));
+            VulkanBackend.PrintGpuMemoryProfile("picture route");   // diagnostic only: STINGRAY_PROFILE_GPU_SPLIT=1
+            return code;
         }
         catch (Exception ex)
         {

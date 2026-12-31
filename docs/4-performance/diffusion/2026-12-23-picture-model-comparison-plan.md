@@ -179,7 +179,7 @@ judge by; Q4_K_M stays for comparison. Every picture is by our code on the chip,
 - [ ] K4. Against stable-diffusion.cpp with the same file: friends, scarves and the fisherman. Are our small details as good?
 - [ ] K5. 1024x1024: the scarves and the friends. Time, memory, and whether hands and faces are better than at 512.
 - [ ] K6. Fair times on a quiet PC: Q4_K_M, Q5_K_M and Q6_K in turn, twice each. So far one run in a PC in use: 183.9 s, the first run of the file.
-- [ ] K7. Memory: 11.6 GB, because its Q6 and Q8 weights (38% of the file) are unpacked to half precision on the chip. Multiply them as stored instead, as is done for Q3 to Q5.
+- [x] K7. Memory (checked 2026-12-31: the premise is out of date). The Q6 and Q8 weights are no longer unpacked on the chip: the device peak follows the file size. 512 x 512, 8 steps, fisherman, seed 42, Vulkan, the process's own sampler and the device profile (`STINGRAY_PROFILE_GPU_SPLIT=1`): Q5_K_M 5379 MB device peak (file 5.39 GB), process working set 8566 MB, 89 s wall; Q4_K_M 4163 MB device peak (file 4.2 GB). The 11.6 GB above predates the raw uploads. No code change.
 
   What it must satisfy: `Sgemm`, `SgemmSiluGate` and `SgemmQuant` take a packed weight matrix and give the product of its exact values (full precision up to 16 rows; within 2e-3 above, where activations and weights are
   half precision, as for Q4_K today). `QuantizedGpuUpload.IsSupported` decides for every picture model, so SD 3.5, FLUX, Z-Image, Krea-2 and Qwen-Image files with Q6 or Q8 parts change too. Only the Vulkan backend reports `SupportsQuantizedSgemm`.
