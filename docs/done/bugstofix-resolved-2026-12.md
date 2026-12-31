@@ -84,6 +84,8 @@ stream; a stream ending on a window boundary; invalid rate or window refused.
 Full `OpenTail.Stingray.Tests.Audio` default run: 875 total, 0 failed, 482
 skipped (model-gated).
 
+Audit, 2026-12-31: the other streaming iterators do not share the defect. Paraformer, SenseVoice, Voxtral and Wav2Vec2 CTC buffer the whole stream and transcribe it once, so their single segment is already on the stream's timeline. Citrinet, Parakeet, Qwen ASR and Whisper use `SpeechStreamWindows.TranscribeAsync`, which adds each window's start to its times (its tests cover that). So none of the ten streaming iterators can restart times at zero, and none repeats words through windowing. A repeated-word report (handover of 2026-12-23) would then come from a model decoding a short window, and it is not reproduced.
+
 ## 34. Legacy `QwenTtsDacDecoder` presents synthetic output as codec decoding
 
 The class builds its waveform from code-derived harmonic formulas and never
