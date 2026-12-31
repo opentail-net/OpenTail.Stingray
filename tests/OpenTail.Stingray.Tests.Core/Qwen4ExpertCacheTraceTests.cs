@@ -78,6 +78,40 @@ public sealed class Qwen4ExpertCacheTraceTests
         return new(hits, misses, evictions, uploaded);
     }
 
+    // Test-only approximation of next use by layer position. Within a layer, use recency.
+    private static Counts SimulateNextLayer(IReadOnlyList<Route> routes, long[] layerBytes, int capacity, int warmSteps)
+    {
+        var resident = new Dictionary<(int Layer, int Expert), long>();
+        long hits = 0, misses = 0, evictions = 0, uploaded = 0, tick = 0;
+        foreach (var route in routes)
+        {
+            bool count = route.Step >= warmSteps;
+            foreach (int expert in route.Experts)
+            {
+                var key = (route.Layer, expert);
+                if (resident.ContainsKey(key))
+                {
+                    resident[key] = ++tick;
+                    if (count) hits++;
+                    continue;
+                }
+                if (count) { misses++; uploaded += layerBytes[route.Layer]; }
+                if (resident.Count == capacity)
+                {
+                    var victim = resident.Keys
+                        .OrderBy(k => k.Layer == route.Layer && route.Experts.Contains(k.Expert) ? 1 : 0)
+                        .ThenByDescending(k => k.Layer == route.Layer ? layerBytes.Length :
+                            (k.Layer - route.Layer + layerBytes.Length) % layerBytes.Length)
+                        .ThenBy(k => resident[k]).First();
+                    resident.Remove(victim);
+                    if (count) evictions++;
+                }
+                resident.Add(key, ++tick);
+            }
+        }
+        return new(hits, misses, evictions, uploaded);
+    }
+
     [Fact]
     public void SimulationCountsWarmAndMeasuredAccesses()
     {
@@ -85,6 +119,7 @@ public sealed class Qwen4ExpertCacheTraceTests
         var counts = Simulate(routes, [10], 2, layerAware: true, warmSteps: 1);
         Assert.Equal(new Counts(2, 1, 1, 10), counts);
         Assert.Equal(new Counts(2, 1, 1, 10), SimulateAgedFrequency(routes, [10], 2, warmSteps: 1));
+        Assert.Equal(new Counts(2, 1, 1, 10), SimulateNextLayer(routes, [10], 2, warmSteps: 1));
     }
 
     [Fact]
@@ -120,6 +155,14 @@ public sealed class Qwen4ExpertCacheTraceTests
             Assert.Equal(0, total % hp.ExpertCount);
             layerBytes[layer] = total / hp.ExpertCount;
         }
+        foreach (int capacity in new[] { 384, 500 })
+        {
+            var counts = SimulateNextLayer(routes, layerBytes, capacity, warmSteps: 4);
+            Assert.Equal(routes.Where(r => r.Step >= 4).Sum(r => (long)r.Experts.Length), counts.Hits + counts.Misses);
+            Console.WriteLine($"CPU trace capacity={capacity} nextLayer=true hits={counts.Hits} " +
+                $"misses={counts.Misses} evictions={counts.Evictions} uploadedMiB={counts.UploadedBytes / 1048576.0:F1}");
+        }
+
         foreach (int capacity in new[] { 384, 500 })
         {
             var counts = SimulateAgedFrequency(routes, layerBytes, capacity, warmSteps: 4);
