@@ -83,6 +83,13 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(gdn + "out_proj.weight", [2, 8], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "in_proj_qkv.weight", [16, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
             Floats(gdn + "conv1d.weight", [16, 1, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
+            const string pleLayer = "model.language_model.layers.0.ple.";
+            Floats(pleLayer + "key_proj.weight", [4, 2], new float[8]);
+            Floats(pleLayer + "value_proj.weight", [2, 2], new float[4]);
+            Floats(pleLayer + "norm_key.weight", [4], new float[4]);
+            Floats(pleLayer + "norm_query.weight", [4], new float[4]);
+            Floats(pleLayer + "norm_conv.weight", [4], new float[4]);
+            Floats(pleLayer + "conv1d.weight", [4, 1, 2], new float[8]);
             void WriteTensors(string path)
             {
                 var header = new List<string>();
@@ -140,6 +147,21 @@ public sealed class Qwen4SafeTensorsSourceTests
             Assert.Contains("PLE head", rangeError.Message);
             tensors[shard] = original;
             tensors[otherShard] = otherOriginal;
+            foreach (var (suffix, shape) in new (string, int[])[]
+            {
+                ("key_proj.weight", [4, 3]), ("value_proj.weight", [2, 3]),
+                ("norm_key.weight", [2]), ("norm_query.weight", [4, 1]),
+                ("norm_conv.weight", [3]), ("conv1d.weight", [4, 1, 3]),
+            })
+            {
+                int index = tensors.FindIndex(t => t.Name == pleLayer + suffix);
+                var saved = tensors[index];
+                tensors[index] = (saved.Name, saved.Type, shape, new byte[shape.Aggregate(4, (n, d) => n * d)]);
+                WriteTensors(Path.Combine(badDir, "model.safetensors"));
+                var error = Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+                Assert.Contains("Invalid PLE shape", error.Message);
+                tensors[index] = saved;
+            }
             foreach (var (suffix, shape) in new (string, int[])[]
             {
                 ("in_proj_z.weight", [7, 2]), ("in_proj_qkv.weight", [15, 2]),

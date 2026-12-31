@@ -21,7 +21,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
     private readonly Dictionary<string, nint> _copies = new(StringComparer.Ordinal);
     private readonly List<(long End, nint Pointer)> _pleShards = [];
     private readonly Lock _gate = new();
-    private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel;
+    private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel;
     private bool _disposed;
     public IReadOnlyList<GgufTensorInfo> Tensors => _infos.Values.ToArray();
     public IReadOnlyDictionary<string, object> Metadata { get; }
@@ -52,8 +52,10 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         _headDim = t.GetProperty("linear_value_head_dim").GetInt32();
         _hiddenSize = t.GetProperty("hidden_size").GetInt32();
         _convKernel = t.GetProperty("linear_conv_kernel_dim").GetInt32();
+        _hcWidth = checked(_hiddenSize * t.GetProperty("hc_count").GetInt32());
+        _pleConvKernel = t.GetProperty("ple_conv_kernel_size").GetInt32();
         if (_keyHeads <= 0 || _valueHeads <= 0 || _headDim <= 0 || _hiddenSize <= 0 || _convKernel <= 0
-            || _valueHeads % _keyHeads != 0)
+            || _hcWidth <= 0 || _pleConvKernel <= 0 || _valueHeads % _keyHeads != 0)
             throw new NotSupportedException("Invalid GDN heads.");
         int indexRows = checked(t.GetProperty("indexer_n_heads").GetInt32() * t.GetProperty("indexer_head_dim").GetInt32());
         string[] all = loader.TensorNames.ToArray();
@@ -99,6 +101,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                 if (name.EndsWith(".shared_expert_gate.weight", StringComparison.Ordinal) && shape.Length == 2 && shape[0] == 1)
                     shape = [shape[1]];
                 ValidateGdnTransformShape(name, shape, map.Transform);
+                ValidatePleShape(name, shape);
                 DType type = map.Transform is Qwen4TensorTransform.AddOne or Qwen4TensorTransform.NegativeExp
                     ? DType.Float32 : sourceType;
                 long[] dims = shape.Reverse().Select(v => (long)v).ToArray();
@@ -130,6 +133,22 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             if (vocabSizes[h] == 0 || (ulong)offsets[h] + vocabSizes[h] > (ulong)rows)
                 throw new InvalidDataException($"PLE head {h} range exceeds the {rows} available rows or has zero vocabulary.");
         PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
+    }
+
+    // The forward pass reads these weights using configured dimensions.
+    // Check mapped shapes before any pointer-based projection or normalization.
+    private void ValidatePleShape(string name, int[] shape)
+    {
+        if (!name.Contains(".ple.", StringComparison.Ordinal)) return;
+        bool valid = name[(name.LastIndexOf(".ple.", StringComparison.Ordinal) + 5)..] switch
+        {
+            "key_proj.weight" => shape.Length == 2 && shape[0] == _hcWidth && shape[1] == _hiddenSize,
+            "value_proj.weight" => shape.Length == 2 && shape[0] == _hiddenSize && shape[1] == _hiddenSize,
+            "norm_key.weight" or "norm_query.weight" or "norm_conv.weight" => shape.Length == 1 && shape[0] == _hcWidth,
+            "conv1d.weight" => shape.Length == 2 && shape[0] == _hcWidth && shape[1] == _pleConvKernel,
+            _ => true,
+        };
+        if (!valid) throw new InvalidDataException($"Invalid PLE shape for {name}: [{string.Join(", ", shape)}].");
     }
 
     private void ValidateGdnTransformShape(string name, int[] shape, Qwen4TensorTransform transform)
