@@ -83,6 +83,13 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(gdn + "out_proj.weight", [2, 8], Enumerable.Range(0, 16).Select(i => (float)i).ToArray());
             Floats(gdn + "in_proj_qkv.weight", [16, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
             Floats(gdn + "conv1d.weight", [16, 1, 2], Enumerable.Range(0, 32).Select(i => (float)i).ToArray());
+            const string global = "model.language_model.";
+            const string hc = global + "hyper_connection_mixer.";
+            Floats("lm_head.weight", [10, 2], new float[20]);
+            Floats(global + "embed_tokens.weight", [10, 2], new float[20]);
+            Floats(hc + "hc_norm.weight", [4], new float[4]);
+            Floats(hc + "input_mix_weight_down.weight", [2, 4], new float[8]);
+            Floats(hc + "input_mix_weight_up.weight", [4, 2], new float[8]);
             const string attn = "model.language_model.layers.0.self_attn.";
             Floats(attn + "q_proj.weight", [8, 2], new float[16]);
             Floats(attn + "k_proj.weight", [2, 2], new float[4]);
@@ -165,6 +172,21 @@ public sealed class Qwen4SafeTensorsSourceTests
             Assert.Contains("PLE head", rangeError.Message);
             tensors[shard] = original;
             tensors[otherShard] = otherOriginal;
+            foreach (var (name, shape) in new (string, int[])[]
+            {
+                ("lm_head.weight", [9, 2]), (global + "embed_tokens.weight", [10, 3]),
+                (hc + "hc_norm.weight", [2]), (hc + "input_mix_weight_down.weight", [4, 2]),
+                (hc + "input_mix_weight_up.weight", [2, 4]),
+            })
+            {
+                int index = tensors.FindIndex(t => t.Name == name);
+                var saved = tensors[index];
+                tensors[index] = (saved.Name, saved.Type, shape, new byte[shape.Aggregate(4, (n, d) => n * d)]);
+                WriteTensors(Path.Combine(badDir, "model.safetensors"));
+                var error = Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+                Assert.Contains("Invalid global shape", error.Message);
+                tensors[index] = saved;
+            }
             foreach (var (suffix, shape) in new (string, int[])[]
             {
                 ("q_proj.weight", [4, 2]), ("k_proj.weight", [2, 3]), ("v_proj.weight", [1, 2]),
