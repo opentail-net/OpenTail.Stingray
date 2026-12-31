@@ -28,6 +28,33 @@ public sealed class Qwen4ExpDraftWindowTests
     }
 
     [Fact]
+    public void AudioAdvanceWithoutLogits_PreservesTrunkAndDraftHistory()
+    {
+        using var model = OpenModel();
+        using var pass = CreatePass(model);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        float[] audio = Enumerable.Range(0, 2 * hp.EmbedDim)
+            .Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        pass.Forward(10, 0);
+        pass.ForwardEmbedding(audio.AsSpan(0, hp.EmbedDim), 1);
+        pass.ForwardEmbedding(audio.AsSpan(hp.EmbedDim), 2);
+        float[] expected = pass.Forward(11, 3).ToArray();
+        float[][] history = Enumerable.Range(0, 4).Select(i => pass.HiddenAt(i).ToArray()).ToArray();
+        pass.PrefillMtp([10, 0, 0, 11]);
+        float[] draft = pass.MtpForward(12, 4, pass.LastHidden).ToArray();
+
+        pass.ResetCache();
+        pass.Forward(10, 0);
+        pass.AdvanceEmbedding(audio.AsSpan(0, hp.EmbedDim), 1);
+        pass.AdvanceEmbedding(audio.AsSpan(hp.EmbedDim), 2);
+        Assert.True(pass.Forward(11, 3).SequenceEqual(expected));
+        for (int i = 0; i < history.Length; i++) Assert.True(pass.HiddenAt(i).SequenceEqual(history[i]));
+        pass.PrefillMtp([10, 0, 0, 11]);
+        Assert.True(pass.MtpForward(12, 4, pass.LastHidden).SequenceEqual(draft));
+    }
+
+    [Fact]
     public void PictureResiduals_AreRecordedAtLogicalPositionsForMtpReplay()
     {
         using var model = OpenModel();

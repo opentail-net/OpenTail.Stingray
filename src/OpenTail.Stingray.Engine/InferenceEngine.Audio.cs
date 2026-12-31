@@ -160,7 +160,10 @@ public sealed partial class InferenceEngine
                 for (int t = 0; t < count; t++)
                 {
                     replay?.Add(_audioPlaceholderId);
-                    logits = _fwd.ForwardEmbedding(soft.AsSpan(t * _audioWidth, _audioWidth), pos++);
+                    var embedding = soft.AsSpan(t * _audioWidth, _audioWidth);
+                    // A validated audio span always has a closing marker after it.
+                    if (_fwd is Qwen4ExpForwardPass qwen) qwen.AdvanceEmbedding(embedding, pos++);
+                    else logits = _fwd.ForwardEmbedding(embedding, pos++);
                 }
             }
             else if (images is not null && id == _imgPlaceholderId)
