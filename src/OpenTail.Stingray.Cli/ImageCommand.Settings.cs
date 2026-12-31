@@ -204,11 +204,18 @@ public sealed partial class ImageCommand
             SecondPassFactor is { } factor and not 1f ? new Diffusion.SecondPass(factor, SecondPassStrength ?? Diffusion.SecondPass.DefaultStrength) : null;
 
         /// <summary>The second pass of an SDXL picture: the one asked for, else the default. A picture to start with, or an upscaler, already says how large the result is.</summary>
-        internal Diffusion.SecondPass? SecondPassForSdxl(string modelPath, int width, int height)
+        internal Diffusion.SecondPass? SecondPassForSdxl(string modelPath, int width, int height) => SdxlPasses(modelPath, width, height).SecondPass;
+
+        /// <summary>The size the first pass of an SDXL picture is drawn at, and its second pass: as <see cref="SecondPassForSdxl"/>, with full SDXL models' own first-pass size.</summary>
+        internal (int Width, int Height, Diffusion.SecondPass? SecondPass) SdxlPasses(string modelPath, int width, int height)
         {
-            var pass = SecondPassFactor is not null || InitImagePath is not null || Upscaler is not null ? SecondPass
-                : Diffusion.SDXL.SdxlCheckpoint.DefaultSecondPass(modelPath, width, height);
-            return pass is null ? null : pass with { Strength = SecondPassStrength ?? Diffusion.SDXL.SdxlCheckpoint.DefaultsFor(modelPath).SecondPassStrength };
+            if (SecondPassFactor is not null || InitImagePath is not null || Upscaler is not null)
+            {
+                var asked = SecondPass;
+                return (width, height, asked is null ? null : asked with { Strength = SecondPassStrength ?? Diffusion.SDXL.SdxlCheckpoint.DefaultsFor(modelPath).SecondPassStrength });
+            }
+            var (drawWidth, drawHeight, pass) = Diffusion.SDXL.SdxlCheckpoint.DefaultPasses(modelPath, width, height);
+            return (drawWidth, drawHeight, pass is null ? null : pass with { Strength = SecondPassStrength ?? Diffusion.SDXL.SdxlCheckpoint.DefaultsFor(modelPath).SecondPassStrength });
         }
 
         [CommandOption("--sampler")]

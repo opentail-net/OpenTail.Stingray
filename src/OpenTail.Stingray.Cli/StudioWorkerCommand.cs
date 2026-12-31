@@ -73,10 +73,12 @@ public sealed class StudioWorkerCommand : Command<StudioWorkerCommand.Settings>
                     if (pipeline is SdxlPipeline sdxl)
                     {
                         var defaults = SdxlCheckpoint.DefaultsFor(settings.Model);
-                        sdxl.Generate(request.Prompt, width: width, height: height, steps: request.Steps, guidance: defaults.Guidance,
+                        (int Width, int Height, OpenTail.Stingray.Diffusion.SecondPass? SecondPass) passes = image is null
+                            ? SdxlCheckpoint.DefaultPasses(settings.Model, width, height) : (width, height, null);
+                        sdxl.Generate(request.Prompt, width: passes.Width, height: passes.Height, steps: request.Steps, guidance: defaults.Guidance,
                             seed: request.Seed, schedulerType: defaults.Sampler, outputPath: request.Output, progress: Progress,
                             initImageRgb: image, timestepSpacing: defaults.Spacing, stepsOffset: defaults.StepsOffset,
-                            secondPass: image is null ? SdxlCheckpoint.DefaultSecondPass(settings.Model, width, height) : null);
+                            secondPass: passes.SecondPass);
                     }
                     else ((Flux2Pipeline)pipeline).Generate(new Flux2GenerationRequest
                     {

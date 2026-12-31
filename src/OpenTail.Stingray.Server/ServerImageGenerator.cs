@@ -165,13 +165,16 @@ public sealed class ServerImageGenerator : IDisposable
     /// How to draw a picture of <paramref name="width"/> x <paramref name="height"/> when nothing is said about a second pass. SDXL-Turbo and the
     /// Lightning models draw about 1024 x 1024 at half the size and make up the rest in a second pass; the picture has the size that was asked for. All others are drawn once.
     /// </summary>
-    internal (int Width, int Height, SecondPass? SecondPass) UsualPasses(int width, int height) =>
-        FamilyOf(_modelPath) == Family.Sdxl && SdxlCheckpoint.PrefersTwoPasses(_modelPath!) && width % 64 == 0 && height % 64 == 0
-            && (long)width * height is > 768L * 768 and <= 1024L * 1024
+    internal (int Width, int Height, SecondPass? SecondPass) UsualPasses(int width, int height)
+    {
+        if (FamilyOf(_modelPath) == Family.Sdxl && !SdxlCheckpoint.PrefersTwoPasses(_modelPath!)) return SdxlCheckpoint.DefaultPasses(_modelPath!, width, height);
+        return FamilyOf(_modelPath) == Family.Sdxl && width % 64 == 0 && height % 64 == 0 && (long)width * height is > 768L * 768 and <= 1024L * 1024
             ? (width / 2, height / 2, SdxlCheckpoint.DefaultSecondPass(_modelPath!, width / 2, height / 2)) : (width, height, null);
+    }
 
-    /// <summary>The second pass of a picture from the chat, whose size only says how large to begin: as with <c>stingray image</c>.</summary>
-    internal SecondPass? UsualSecondPass(int width, int height) => FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultSecondPass(_modelPath!, width, height) : null;
+    /// <summary>The size a picture from the chat is first drawn at, and its second pass: as with <c>stingray image</c>, whose size only says how large to begin.</summary>
+    internal (int Width, int Height, SecondPass? SecondPass) UsualSecondPass(int width, int height) =>
+        FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultPasses(_modelPath!, width, height) : (width, height, null);
 
     /// <summary>How much a second pass draws anew when only its factor is given.</summary>
     internal float UsualStrength => FamilyOf(_modelPath) == Family.Sdxl ? SdxlCheckpoint.DefaultsFor(_modelPath!).SecondPassStrength : SecondPass.DefaultStrength;

@@ -52,10 +52,25 @@ public sealed class ServerImageSecondPassTests : IDisposable
     [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 512, true)]
     [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 1024, false)]
     [InlineData("flux1-schnell-Q4_K_S.gguf", 512, false)]
+    [InlineData("sd_xl_base_1.0.safetensors", 512, true)]
+    [InlineData("sd_xl_base_1.0.safetensors", 1024, false)]
     public void ChatPictures_AreDrawnTwice_WhenSmall(string file, int side, bool twice)
     {
         using var generator = new ServerImageGenerator(ModelFile(file));
-        Assert.Equal(twice, generator.UsualSecondPass(side, side) is not null);
+        Assert.Equal(twice, generator.UsualSecondPass(side, side).SecondPass is not null);
+    }
+
+    // A full SDXL model's square picture below 768 is first drawn at 768 (512 came out fried, 768 does not), and the second pass gives the same final size.
+    [Theory]
+    [InlineData("sd_xl_base_1.0.safetensors", 512, 768, 1024)]
+    [InlineData("sd_xl_base_1.0.safetensors", 448, 768, 896)]
+    [InlineData("sd_xl_turbo_1.0_fp16.safetensors", 512, 512, 1024)]
+    public void ChatPictures_SmallFullSdxl_StartsFrom768(string file, int side, int draw, int final)
+    {
+        using var generator = new ServerImageGenerator(ModelFile(file));
+        var (w, h, second) = generator.UsualSecondPass(side, side);
+        Assert.Equal((draw, draw), (w, h));
+        Assert.Equal((final, final), second!.SizeFor(w, h));
     }
 
     private string ModelFile(string name)

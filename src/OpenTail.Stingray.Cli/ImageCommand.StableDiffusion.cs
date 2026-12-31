@@ -181,13 +181,13 @@ public sealed partial class ImageCommand
         if (s.ClipSkip < 1 || s.ClipSkip > 11)
             return Fail("--clip-skip must be from 1 to 11 for SDXL.");
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage) || !TryLoadMask(s, width, height, out var mask)) return 1;
-        var secondPass = s.SecondPassForSdxl(modelPath, width, height);
+        var (drawWidth, drawHeight, secondPass) = s.SdxlPasses(modelPath, width, height);
 
         IComputeBackend? gpu = PickBackend(s, deviceIndex, deviceNone);
 
         AnsiConsole.MarkupLine("[bold]Stable Diffusion XL (SDXL)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");
-        AnsiConsole.MarkupLine($"[dim]Size:[/]     {DescribeSize(secondPass, width, height, asked: s.SecondPassFactor is not null)}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
+        AnsiConsole.MarkupLine($"[dim]Size:[/]     {DescribeSize(secondPass, drawWidth, drawHeight, asked: s.SecondPassFactor is not null)}  steps={steps}  guidance={guidance}  seed={s.Seed}  sampler={schedulerType}");
         if (gpu is not null)
             AnsiConsole.MarkupLine($"[dim]Compute:[/]  [green]{Markup.Escape(gpu.Name)}[/]");
         else
@@ -217,8 +217,8 @@ public sealed partial class ImageCommand
                     pipeline.Generate(
                         prompt: s.Prompt!,
                         negativePrompt: s.NegativePrompt,
-                        width: width,
-                        height: height,
+                        width: drawWidth,
+                        height: drawHeight,
                         steps: steps,
                         guidance: guidance,
                         seed: s.Seed,

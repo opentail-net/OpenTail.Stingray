@@ -52,6 +52,22 @@ public static class SdxlCheckpoint
     public static SecondPass? DefaultSecondPass(string path, int width, int height) =>
         4L * width * height <= 1024L * 1024 ? new SecondPass(2f, DefaultsFor(path).SecondPassStrength) : null;
 
+    /// <summary>The side that a full SDXL model draws its first pass at, when the picture is smaller: 768 is clean, 512 is not.</summary>
+    public const int FullModelTwoPassBase = 768;
+
+    /// <summary>
+    /// The first pass and the second pass of a picture when nothing is said about passes. Full SDXL models (NoobAI-XL 1.1, Pony, RealVis, base SDXL) drew a square
+    /// 512 x 512 base fried, on the card and on the processor alike, and the second pass kept that look (2026-12-31: NoobAI at 512, with 25 steps and with 12;
+    /// at 768 and at 1024 in one pass the same settings are clean). For them a square picture below 768 starts at 768 and the second pass takes it to the same
+    /// final size. SDXL-Turbo and the Lightning models keep the 512 base, which they were made for; non-square pictures keep the old rule (open, not measured).
+    /// </summary>
+    public static (int Width, int Height, SecondPass? SecondPass) DefaultPasses(string path, int width, int height)
+    {
+        var pass = DefaultSecondPass(path, width, height);
+        if (pass is null || PrefersTwoPasses(path) || width != height || width >= FullModelTwoPassBase) return (width, height, pass);
+        return (FullModelTwoPassBase, FullModelTwoPassBase, pass with { Factor = pass.Factor * width / FullModelTwoPassBase });
+    }
+
     /// <summary>
     /// Whether 1024 x 1024 comes out sooner, and no worse, from 512 x 512 and a second pass than at once: Stability's SDXL-Turbo, which was trained at 512 x 512, and the
     /// Lightning models, which hold their composition there.

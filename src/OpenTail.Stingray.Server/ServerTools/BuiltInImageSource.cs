@@ -77,9 +77,9 @@ public sealed class BuiltInImageSource(ServerImageGenerator images) : IServerToo
         int seed = arguments.TryGetProperty("seed", out var s) && s.TryGetInt32(out int seedValue) ? seedValue : -1;
 
         // No image model configured, or one that cannot run: throws, and the tool loop turns that into the tool's error result.
-        var secondPass = images.UsualSecondPass(width, height);
-        var pictures = await images.GenerateAsync(prompt, null, width, height, 1, seed, steps: -1, guidance: -1f, ct, secondPass);
-        if (secondPass is not null) (width, height) = secondPass.SizeFor(width, height);
+        var (drawWidth, drawHeight, secondPass) = images.UsualSecondPass(width, height);
+        var pictures = await images.GenerateAsync(prompt, null, drawWidth, drawHeight, 1, seed, steps: -1, guidance: -1f, ct, secondPass);
+        if (secondPass is not null) (width, height) = secondPass.SizeFor(drawWidth, drawHeight);
         var collected = ImageAttachments.Current;
         if (collected is null) return $"image generated, {width}x{height}." + NotSeenNote;
         lock (collected)
