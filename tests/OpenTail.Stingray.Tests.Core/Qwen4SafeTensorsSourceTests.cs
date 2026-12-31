@@ -125,6 +125,21 @@ public sealed class Qwen4SafeTensorsSourceTests
                 Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
             }
             tensors[shard] = original;
+            int otherShard = tensors.FindIndex(t => t.Name == ple + "ngram_embedding.shard_1.weight");
+            var otherOriginal = tensors[otherShard];
+            // Both shards agree with each other, but disagree with the configured head width.
+            tensors[shard] = (original.Name, original.Type, [2, 3], new byte[24]);
+            tensors[otherShard] = (otherOriginal.Name, otherOriginal.Type, [2, 3], new byte[24]);
+            WriteTensors(Path.Combine(badDir, "model.safetensors"));
+            var widthError = Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+            Assert.Contains("PLE shard width", widthError.Message);
+            tensors[shard] = (original.Name, original.Type, [1, 2], new byte[8]);
+            tensors[otherShard] = (otherOriginal.Name, otherOriginal.Type, [1, 2], new byte[8]);
+            WriteTensors(Path.Combine(badDir, "model.safetensors"));
+            var rangeError = Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(badDir));
+            Assert.Contains("PLE head", rangeError.Message);
+            tensors[shard] = original;
+            tensors[otherShard] = otherOriginal;
             foreach (var (suffix, shape) in new (string, int[])[]
             {
                 ("in_proj_z.weight", [7, 2]), ("in_proj_qkv.weight", [15, 2]),

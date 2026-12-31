@@ -64,10 +64,10 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                 throw new InvalidDataException($"Invalid PLE constant {name}.");
             return new ReadOnlySpan<long>(p, checked((int)(bytes / 8))).ToArray();
         }
+        uint[] offsets = ReadIntegers(Constant("ngram_heads_offsets")).Select(v => checked((uint)v)).ToArray();
+        uint[] vocabSizes = ReadIntegers(Constant("ngram_heads_vocab_sizes")).Select(v => checked((uint)v)).ToArray();
         Metadata = Qwen4SafeTensorsConfig.Read(root,
-            ReadIntegers(Constant("layer_multipliers")).Select(v => checked((ulong)v)).ToArray(),
-            ReadIntegers(Constant("ngram_heads_offsets")).Select(v => checked((uint)v)).ToArray(),
-            ReadIntegers(Constant("ngram_heads_vocab_sizes")).Select(v => checked((uint)v)).ToArray());
+            ReadIntegers(Constant("layer_multipliers")).Select(v => checked((ulong)v)).ToArray(), offsets, vocabSizes);
 
         var shards = new SortedDictionary<int, string>();
         foreach (string name in all)
@@ -123,6 +123,12 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             rows = checked(rows + shape[0]);
             _pleShards.Add((rows, (nint)ptr));
         }
+        int expectedWidth = (int)Metadata["qwen4exp.embedding_length_per_layer_input"];
+        if (width != expectedWidth)
+            throw new InvalidDataException($"PLE shard width {width} does not match configured head width {expectedWidth}.");
+        for (int h = 0; h < offsets.Length; h++)
+            if (vocabSizes[h] == 0 || (ulong)offsets[h] + vocabSizes[h] > (ulong)rows)
+                throw new InvalidDataException($"PLE head {h} range exceeds the {rows} available rows or has zero vocabulary.");
         PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
     }
 
