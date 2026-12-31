@@ -1917,6 +1917,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _sgemmF16Pipeline;
     private ComputePipeline? _sgemmAheadF16Pipeline;        // Shaders.SgemmAheadF16 (DispatchAhead)
     private ComputePipeline? _sgemmAheadQ4KPipeline;        // Shaders.SgemmAheadQ4K (DispatchAhead)
+    private ComputePipeline? _sgemmAheadQ4KRadeonPipeline;  // Wider row strips for Krea-2 projections on AMD Cezanne
     private ComputePipeline? _halfInputsPipeline;           // Shaders.HalfInputs (DispatchAhead)
     private ComputePipeline? _halfInputsSiluGatePipeline;   // Shaders.HalfInputsSiluGate (DispatchAhead)
     private ComputePipeline? _sgemmBf16WPipeline;
@@ -4555,6 +4556,11 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             _ => IsQuantGemmDType(weights) && p.K % 256 == 0 && (p.M + 63u) / 64u >= UnpackOnceFrom(weights, p.K),
         };
 
+    // The tuned schedule was measured on Cezanne with Krea-2's 512 and 1024 image shapes.
+    internal static bool UsesCezanneQ4KSchedule(uint vendorId, uint deviceId, uint m, uint k, uint n)
+        => vendorId == 0x1002 && deviceId == 0x1638 && m is >= 1024 and <= 4352
+            && ((k == 6144 && n is 1536 or 6144 or 32768) || (k == 16384 && n == 6144));
+
     // Inputs to half precision (through the gate, if there is one), weights unpacked unless the kernel reads them as they are, then the product.
     // Dispatch of the product: (ceil(N / 128), ceil(M / 64)).
     private unsafe void DispatchAhead(Tensor C, Tensor A, Tensor B, SgemmParams p, bool siluGate)
@@ -4571,9 +4577,13 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
             unpacked = Allocate(TensorShape.D2((int)p.N, (int)p.K), DType.Float16);
             DispatchOrRecord(QuantGemmPipeline(QuantGemmKind.Unpack, B.DType), [GetBuffer(unpacked), GetBuffer(B)], (p.K + 2047u) / 2048u, &p, p.N);
         }
-        ComputePipeline product = B.DType == DType.Q4_K
-            ? (_sgemmAheadQ4KPipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ4K, 3, pushConstantSize: sizeof(SgemmParams)))
-            : (_sgemmAheadF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmAheadF16, 3, pushConstantSize: sizeof(SgemmParams)));
+        ComputePipeline product = B.DType switch
+        {
+            DType.Q4_K when UsesCezanneQ4KSchedule(_deviceProperties.vendorID, _deviceProperties.deviceID, p.M, p.K, p.N) =>
+                _sgemmAheadQ4KRadeonPipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ4KRadeon, 3, pushConstantSize: sizeof(SgemmParams)),
+            DType.Q4_K => _sgemmAheadQ4KPipeline ??= new ComputePipeline(this, Shaders.SgemmAheadQ4K, 3, pushConstantSize: sizeof(SgemmParams)),
+            _ => _sgemmAheadF16Pipeline ??= new ComputePipeline(this, Shaders.SgemmAheadF16, 3, pushConstantSize: sizeof(SgemmParams)),
+        };
         DispatchOrRecord(product, [GetBuffer(inputs), GetBuffer(unpacked ?? B), GetBuffer(C)], (p.N + 127u) / 128u, &p, (p.M + 63u) / 64u);
         if (unpacked is not null) Free(unpacked);
         Free(inputs);
@@ -6163,6 +6173,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _sgemmF16Pipeline?.Dispose();
         _sgemmAheadF16Pipeline?.Dispose();
         _sgemmAheadQ4KPipeline?.Dispose();
+        _sgemmAheadQ4KRadeonPipeline?.Dispose();
         _halfInputsPipeline?.Dispose();
         _halfInputsSiluGatePipeline?.Dispose();
         _sgemmBf16WPipeline?.Dispose();

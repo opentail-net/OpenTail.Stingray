@@ -8544,7 +8544,7 @@ internal static class Shaders
 
         """;
 
-    private const string SgemmAheadBody = """
+    private const string SgemmAheadBodyStart = """
         // Per step a thread reads 8 activations of one row and 16 weights of one row, and puts them into the tiles once the sums are done.
         f16vec4 a0, a1;
         void fetch(uint aRow, uint bRow, uint t) {
@@ -8566,10 +8566,23 @@ internal static class Shaders
         void main() {
             uint tx = gl_LocalInvocationID.x;   // 0..15: group of 4 activation rows
             uint ty = gl_LocalInvocationID.y;   // 0..15: group of 8 weight rows
+        """;
+
+    private const string SgemmAheadStrip4 = """
             // Strips of four row tiles; within a strip, column by column.
             uint at = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x, stripSize = gl_NumWorkGroups.x * 4u;
             uint strip = at / stripSize, inStrip = at % stripSize, high = min(4u, gl_NumWorkGroups.y - strip * 4u);
             uint row_base = (strip * 4u + inStrip % high) * 64u, col_base = (inStrip / high) * 128u;
+        """;
+
+    private const string SgemmAheadStrip32 = """
+            // Wider strips let neighboring workgroups reuse more of Krea-2's packed weights.
+            uint at = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x, stripSize = gl_NumWorkGroups.x * 32u;
+            uint strip = at / stripSize, inStrip = at % stripSize, high = min(32u, gl_NumWorkGroups.y - strip * 32u);
+            uint row_base = (strip * 32u + inStrip % high) * 64u, col_base = (inStrip / high) * 128u;
+        """;
+
+    private const string SgemmAheadBodyEnd = """
             // Rows past the end read the last one and count as 0.
             uint aRow = row_base + (gl_LocalInvocationIndex >> 2), bRow = col_base + (gl_LocalInvocationIndex >> 1);
             bool aIn = aRow < pc.M, bIn = bRow < pc.N;
@@ -8609,8 +8622,10 @@ internal static class Shaders
         }
         """;
 
+    private const string SgemmAheadBody = SgemmAheadBodyStart + "\n" + SgemmAheadStrip4 + "\n" + SgemmAheadBodyEnd;
     internal const string SgemmAheadF16 = SgemmAheadHead + SgemmAheadF16Weights + SgemmAheadBody;
     internal const string SgemmAheadQ4K = SgemmAheadHead + SgemmAheadQ4KWeights + SgemmAheadBody;
+    internal const string SgemmAheadQ4KRadeon = SgemmAheadHead + SgemmAheadQ4KWeights + SgemmAheadBodyStart + "\n" + SgemmAheadStrip32 + "\n" + SgemmAheadBodyEnd;
 
     // The inputs of the kernels above: fp32 [M, K] to half precision divided by 128 (see SgemmTileHalf), from aOffset on (a multiple of 4). With the gate,
     // rows of 2 K become silu(first half) * second half. Four values per invocation; dispatched by DispatchPerElement.

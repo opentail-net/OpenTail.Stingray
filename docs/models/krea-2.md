@@ -15,6 +15,8 @@ instead of 242 to 249 s, with loading. `--steps 4` takes 130 to 136 s: hands, fa
 
 The CLI defaults to `--backend auto`: Krea tries Vulkan, falling back to CPU if unavailable. `--backend cpu` forces CPU. The default is Turbo, six steps, no CFG; Raw uses 52 steps and CFG 4.5. Historical 512×512 six-step timing with loading: Vulkan 98.4 s, CPU 278.3 s (2026-12-24, Ryzen 5700G). These are machine-specific, not guarantees.
 
+On AMD Cezanne (PCI `1002:1638`), the Vulkan Q4_K GEMM uses 32-row-tile strips for the measured Krea-2 projection shapes. The strip controls the order of the workgroups. Six-step Turbo renders at seed 42027 produced byte-identical PNGs. Full 512×512 renders took 98.2–99.7 s with the previous schedule and 94.8 s with the new schedule. At 1024×1024 the times were 430.2 and 417.2 s. Alternating both shaders in the same render reduced warmed denoising step times by 4.7% and 3.5%, respectively, on the Ryzen 7 5700G.
+
 2026-12-31 exploratory Vulkan runs, Q4_K_M, six steps, seed 42027, same detailed portrait prompt, wall time and peak process working set (GiB). Provisional single runs, not controlled benchmark averages:
 
 | Resolution | Standard | Experiment | Outcome |

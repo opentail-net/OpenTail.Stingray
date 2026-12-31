@@ -24,6 +24,19 @@ namespace OpenTail.Stingray.Tests.Vulkan.Fast;
 /// </remarks>
 public sealed class VulkanMatMulPathTests
 {
+    [Theory]
+    [InlineData(0x1002u, 0x1638u, 1056u, 6144u, 32768u, true)]
+    [InlineData(0x1002u, 0x1638u, 4128u, 16384u, 6144u, true)]
+    [InlineData(0x1002u, 0x1638u, 4128u, 6144u, 1536u, true)]
+    [InlineData(0x1002u, 0x164eu, 1056u, 6144u, 32768u, false)]
+    [InlineData(0x10deu, 0x1638u, 1056u, 6144u, 32768u, false)]
+    [InlineData(0x1002u, 0x1638u, 80u, 6144u, 32768u, false)]
+    [InlineData(0x1002u, 0x1638u, 4608u, 6144u, 32768u, false)]
+    [InlineData(0x1002u, 0x1638u, 1056u, 6144u, 24576u, false)]
+    public void CezanneQ4KSchedule_MatchesBenchmarkedDeviceAndProjectionShapes(
+        uint vendorId, uint deviceId, uint rows, uint inputWidth, uint outputWidth, bool expected)
+        => Assert.Equal(expected, VulkanBackend.UsesCezanneQ4KSchedule(vendorId, deviceId, rows, inputWidth, outputWidth));
+
     /// <summary>Restores path + stats-enable + counters, whatever a test did to them.</summary>
     private static Restore Scoped()
     {
