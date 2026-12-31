@@ -22,7 +22,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
     private readonly List<(long End, nint Pointer)> _pleShards = [];
     private readonly Lock _gate = new();
     private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel, _experts, _moeWidth, _sharedWidth,
-        _attnHeads, _kvHeads, _attnHeadDim, _indexHeads, _indexDim, _vocab, _hcRank;
+        _attnHeads, _kvHeads, _attnHeadDim, _indexHeads, _indexDim, _vocab, _hcRank, _hcCount;
     private bool _disposed;
     public IReadOnlyList<GgufTensorInfo> Tensors => _infos.Values.ToArray();
     public IReadOnlyDictionary<string, object> Metadata { get; }
@@ -65,6 +65,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
         _indexDim = t.GetProperty("indexer_head_dim").GetInt32();
         _vocab = t.GetProperty("vocab_size").GetInt32();
         _hcRank = t.GetProperty("hc_lowrank").GetInt32();
+        _hcCount = t.GetProperty("hc_count").GetInt32();
         if (_keyHeads <= 0 || _valueHeads <= 0 || _headDim <= 0 || _hiddenSize <= 0 || _convKernel <= 0
             || _hcWidth <= 0 || _pleConvKernel <= 0 || _valueHeads % _keyHeads != 0)
             throw new NotSupportedException("Invalid GDN heads.");
@@ -100,6 +101,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                 DType sourceType = ParseType(loader.GetDtype(name));
                 int[] shape = loader.GetShape(name);
                 ValidateGlobalShape(name, shape);
+                ValidateHyperConnectionShape(name, shape);
                 ValidateAttentionShape(name, shape);
                 if (shape.Length == 0) throw new InvalidDataException($"Scalar weight {name}.");
                 if (map.FirstRow != 0 || map.RowCount != 0)
@@ -147,6 +149,23 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             if (vocabSizes[h] == 0 || (ulong)offsets[h] + vocabSizes[h] > (ulong)rows)
                 throw new InvalidDataException($"PLE head {h} range exceeds the {rows} available rows or has zero vocabulary.");
         PleInfo = new GgufTensorInfo("per_layer_token_embd.weight", 2, [width, rows], pleType, 0);
+    }
+
+    private void ValidateHyperConnectionShape(string name, int[] shape)
+    {
+        int marker = name.LastIndexOf("_hyper_connection.", StringComparison.Ordinal);
+        if (marker < 0) return;
+        string kind = name[(marker + "_hyper_connection.".Length)..];
+        bool Matrix(int rows, int cols) => shape.Length == 2 && shape[0] == rows && shape[1] == cols;
+        bool valid = kind switch
+        {
+            "hc_norm.weight" => shape.Length == 1 && shape[0] == _hcWidth,
+            "input_mix_weight_down.weight" => Matrix(_hcRank, _hcWidth),
+            "input_mix_weight_up.weight" => Matrix(_hcWidth, _hcRank),
+            "block_inject_weight.weight" => Matrix(_hcCount, _hcWidth),
+            _ => true,
+        };
+        if (!valid) throw new InvalidDataException($"Invalid hyper-connection shape for {name}: [{string.Join(", ", shape)}].");
     }
 
     private void ValidateGlobalShape(string name, int[] shape)
