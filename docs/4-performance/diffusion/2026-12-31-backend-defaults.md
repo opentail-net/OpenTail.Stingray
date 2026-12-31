@@ -10,7 +10,8 @@ The PC was busy during these runs, so the timings are provisional and directiona
 |---|---|---|---|---|---|
 | Qwen-Image Q3_K_S (first Qwen-Image) | 256 x 256, 8 steps, CFG 4, seed 42 | 1 min 53 s | 4 min 33 s | yes, mean difference 0.14 of 255 | Vulkan (changed) |
 | Wan 2.1 1.3B (one picture) | 256 x 256, 20 steps, seed 42 | 1 min 10 s | 1 min 41 s | yes, mean difference 0.28 of 255 | Vulkan (changed) |
-| Wan 2.2 TI2V-5B Turbo (one picture) | 256 x 256, 4 steps, seed 42 | 43.0 s | 30.7 s first run, 12.9 s second run | yes, mean difference 2.03 of 255; both pictures are the same smeared image, so the output itself is wrong on both | CPU (unchanged) |
+| Wan 2.2 TI2V-5B Turbo (one picture, 256 x 256) | 256 x 256, 4 steps, seed 42 | 43.0 s | 30.7 s first run, 12.9 s second run | yes, mean difference 2.03 of 255; both smeared. 256 is too small for this model, see the 512 row | not decided at this size |
+| Wan 2.2 TI2V-5B Turbo (one picture, 512 x 512) | 512 x 512, 4 steps, seed 42, one frame, with loading | 44.1 s | 27.9 s | yes, mean difference 0.24 of 255; a clean grapefruit-like still on both | CPU (unchanged) |
 | HunyuanVideo 720 fp8 (one picture) | 256 x 256, 4 steps, seed 42 | 79.0 s | 132.2 s | yes, mean difference 0.15 of 255; both pictures saturated noise, so output is wrong on both | Vulkan (changed) |
 | LTX-Video 2B v0.9.1 (512 x 320, nine frames, 8 steps, seed 42) | Vulkan 10.2 s | CPU 15.3 s | yes, mean difference 0.15 of 255; both abstract (placeholder text conditioning, no `ltx-t5` folder beside the model) | Vulkan (changed) |
 | LTX-Video 2B v0.9.1 (256 x 256, nine frames, 8 steps, seed 42) | Vulkan 17.2 s | CPU 10.5 s | yes, mean difference 0.24 of 255 | CPU at this size only; the route's default is 768 x 512 with 25 frames, so Vulkan is the default |
@@ -23,9 +24,9 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 
 - **First Qwen-Image** (`QwenImage`): Vulkan by default. Same picture on both backends, and Vulkan was about 2.4 times faster in the provisional run.
 - **Wan** (`RunWan`): Vulkan by default for the 1.3B model only (file name contains `1.3b`). Wan 2.2 TI2V-5B was faster on the processor here, so it stays there. The 14B models are not measured and stay on the processor. The add-on (LoRA) route still uses the processor, as before.
-- **Wan 2.2 TI2V-5B output:** a text-to-picture with one frame gives the same smeared, abstract image on both backends. The backend is not the cause. Open: check whether the 5B is meant for this route at all (the notes say clips work, pictures from a start image were the better case).
+- **Wan 2.2 TI2V-5B output:** 256 x 256 gives a smeared picture on both backends, and five frames at 256 do too. 512 x 512 gives a clean picture, so the smear was a size problem, not a fault. The 5B default stays on the processor: at 512 the processor took 27.9 s against 44.1 s on Vulkan (the processor ran first, which if anything favours the card, so the gap is not a cold-cache effect).
 - **Wan 14B:** unchanged. Its default is an owner decision (see the stopped Wan 2.2 work), so it was not measured or switched here.
-- **Wan 2.2 5B load:** the folder's `umt5-xxl-bf16-renamed.safetensors` fails to load (`token_embedding.weight` not found) on both backends; the converted `diffusion/wan2.1/models_t5_umt5-xxl-enc-bf16.safetensors` loads. Open: check which encoder the 5B is meant to use.
+- **Wan 2.2 5B encoder:** the folder's `umt5-xxl-bf16-renamed.safetensors` uses Hugging Face T5 tensor names (`encoder.block.N...`); the Wan loader expects its own layout (`blocks.N.attn...`), so it does not load. The converted `diffusion/wan2.1/models_t5_umt5-xxl-enc-bf16.safetensors` loads and was used for every 5B run. Open: a name mapping in the loader, or pass the converted file by default; not done.
 - **HunyuanVideo** (`RunHunyuanVideo`): Vulkan by default (79 s against 132 s, same picture). The picture is saturated noise on both backends, at 4 steps and at the default 20 steps, so the output is broken (see Open).
 - **LTX-Video** (`RunLtxVideo`): the route passed no backend, so `--backend vulkan` was ignored and every picture ran on the processor. It now takes the card: Vulkan by default. The small 256 x 256 run was faster on the processor, but the route's real size is far larger, and 512 x 320 was faster on Vulkan.
 - **FLUX.2 dev** (`VulkanIfAsked` without `byDefault`): stays on the processor. The checkpoint is not on disk. The only measurement (2026-09) showed the GPU path 1.49 times slower than the processor, before the later Vulkan GEMM work. Open: measure once the checkpoint is present.
@@ -39,7 +40,7 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 
 - HunyuanVideo output is broken: at its default 20 steps and CFG 6 on Vulkan (177 s) the picture is still saturated noise, as at 4 steps on both backends. STATUS.md recorded a recognisable apple on 2026-09-24, so this looks like a regression from later shared changes. Not chased: video is low priority for the owner except Wan 2.2.
 - FLUX.2 dev: measure when its checkpoint is present.
-- Measure Wan 2.2 5B and 14B on both backends. Both stay on the processor until then.
+- Measure Wan 2.2 5B and 14B on both backends at 512 or larger. Both stay on the processor until then.
 
 ## Performance review by model (provisional, busy PC)
 
