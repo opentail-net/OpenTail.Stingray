@@ -15,7 +15,9 @@ public sealed partial class ImageCommand
         int width = s.Width, height = s.Height;
         if (!TryLoadInitImage(s.InitImagePath, ref width, ref height, out float[]? initImage)) return 1;
 
-        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone);
+        // Vulkan by default (2026-12-31): one picture at 256 x 256, 4 steps, seed 42: Vulkan 79 s against CPU 132 s on a busy PC, the same picture (mean
+        // difference 0.15 of 255). The picture itself is saturated noise on both backends with these settings; that is an open output question, not a backend one.
+        IComputeBackend? gpu = VulkanIfAsked(s, deviceIndex, deviceNone, byDefault: true);
 
         AnsiConsole.MarkupLine("[bold]HunyuanVideo Video Diffusion (DiT + Dual Text Conditioning)[/]");
         AnsiConsole.MarkupLine($"[dim]Model:[/]    {Markup.Escape(modelPath)}");

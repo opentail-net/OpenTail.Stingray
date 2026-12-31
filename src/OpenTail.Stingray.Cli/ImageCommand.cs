@@ -263,9 +263,9 @@ public sealed partial class ImageCommand : Command<ImageCommand.Settings>
     }
 
     /// <summary>
-    /// For the families that stay on the processor unless a card is asked for with <c>--backend vulkan</c> or <c>--device</c>: FLUX.2 dev and HunyuanVideo
-    /// (not measured since the shared speed work). They used to look at <c>--device</c> alone, so <c>--backend vulkan</c> drew on the processor without a word (2026-12-23).
-    /// <paramref name="byDefault"/> is for FLUX.2 Klein, FLUX.3 Klein, Krea-2, Qwen-Image (first and 2.1), Wan, and the other families that take the card unasked.
+    /// For the families that stay on the processor unless a card is asked for with <c>--backend vulkan</c> or <c>--device</c>: FLUX.2 dev (no checkpoint to
+    /// measure here). They used to look at <c>--device</c> alone, so <c>--backend vulkan</c> drew on the processor without a word (2026-12-23).
+    /// <paramref name="byDefault"/> is for FLUX.2 Klein, FLUX.3 Klein, Krea-2, Qwen-Image (first and 2.1), Wan 1.3B, HunyuanVideo, and the other families that take the card unasked.
     /// </summary>
     private static VulkanBackend? VulkanIfAsked(Settings s, int deviceIndex, bool deviceNone, bool byDefault = false)
     {
