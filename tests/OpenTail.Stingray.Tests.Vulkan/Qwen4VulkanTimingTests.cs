@@ -89,8 +89,9 @@ public sealed class Qwen4VulkanTimingTests
 
         const int prefix = 4;
         using var process = Process.GetCurrentProcess();
-        void Run(Qwen4ExpForwardPass pass, string label)
+        void Run(Qwen4ExpForwardPass pass, string label, bool cpuPrefill = false)
         {
+            pass.CpuPrefillWithVulkan = cpuPrefill;
             pass.ResetCache();
             process.Refresh();
             long workingBefore = process.WorkingSet64;
@@ -111,10 +112,14 @@ public sealed class Qwen4VulkanTimingTests
                 $"workingAfterMiB={process.WorkingSet64 / 1048576.0:F1} processPeakMiB={process.PeakWorkingSet64 / 1048576.0:F1}");
         }
 
+        bool measureCpuPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_CPU_PREFILL_TIMING") == "1";
         Run(cpu, "cpu-warmup");
         Run(hybrid, "vulkan-warmup");
+        if (measureCpuPrefill) Run(hybrid, "cpu-prefill-vulkan-decode-warmup", cpuPrefill: true);
         Run(cpu, "cpu-1");
         Run(hybrid, "vulkan-1");
+        if (measureCpuPrefill) Run(hybrid, "cpu-prefill-vulkan-decode-1", cpuPrefill: true);
+        if (measureCpuPrefill) Run(hybrid, "cpu-prefill-vulkan-decode-2", cpuPrefill: true);
         Run(hybrid, "vulkan-2");
         Run(cpu, "cpu-2");
     }
