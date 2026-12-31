@@ -200,7 +200,10 @@ public sealed class Qwen4ExpConversationBankTests
     [Fact]
     public Task VideoPlain_ReusesIdenticalVideoAndMatchesColdOutput() => CheckVideoPrefix(SpecType.None);
 
-    private static async Task CheckVideoPrefix(SpecType spec)
+    [Fact]
+    public Task VideoMtp_ChangedLaterFrameReusesEarlierChunk() => CheckVideoPrefix(SpecType.Mtp, changeTail: true);
+
+    private static async Task CheckVideoPrefix(SpecType spec, bool changeTail = false)
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MEDIA_MTP_PREFIX") == "1",
             "Opt in to the checkpoint media MTP prefix check.");
@@ -218,14 +221,15 @@ public sealed class Qwen4ExpConversationBankTests
         using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
         engine.EnableQwenPictures(_ => throw new InvalidOperationException(), tok.Encode("<|image_pad|>").Single());
         int projections = 0;
-        engine.EnableQwenVideoProjection(1, (video, _, _) =>
+        engine.EnableQwenVideoProjection(1, (video, a, b) =>
         {
             projections++;
             return new EncodedPicture(Enumerable.Range(0, 144 * hp.EmbedDim)
-                .Select(i => 0.02f * MathF.Sin(i * (1.3f + video.FramesChw[0][0]))).ToArray(), 12, 12);
+                .Select(i => 0.02f * MathF.Sin(i * (1.3f + video.FramesChw[a][0] + video.FramesChw[b][0]))).ToArray(), 12, 12);
         });
         engine.ConversationCacheBytes = 4L << 30;
-        var video = new QwenVideoInput([new float[3 * 12 * 12]], 12, 4);
+        float[] Frame(float value) => Enumerable.Repeat(value, 3 * 12 * 12).ToArray();
+        var video = new QwenVideoInput(changeTail ? [Frame(0), Frame(0), Frame(0)] : [Frame(0)], 12, 4);
         var changed = new QwenVideoInput([Enumerable.Repeat(1f, 3 * 12 * 12).ToArray()], 12, 4);
         async Task<(string Text, long Reused)> Read(string question, QwenVideoInput input)
         {
@@ -235,6 +239,23 @@ public sealed class Qwen4ExpConversationBankTests
                 new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1, ThinkingDisabled = true, SpecType = spec }))
                 if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
             return (text.ToString(), engine.PrefillTokensReused - before);
+        }
+        if (changeTail)
+        {
+            var second = new QwenVideoInput([Frame(0), Frame(0), Frame(1)], 12, 4);
+            var third = new QwenVideoInput([Frame(0), Frame(0), Frame(2)], 12, 4);
+            await Read("Describe the video.", video);
+            await Read("Name the main colour.", second); // establish the shared boundary
+            int before = projections;
+            var reused = await Read("Name the main colour.", third);
+            Assert.InRange(reused.Reused, 144, long.MaxValue);
+            Assert.Equal(before + 1, projections);
+            engine.ConversationCacheBytes = 0;
+            engine.Reset();
+            var coldResult = await Read("Name the main colour.", third);
+            Assert.Equal(0, coldResult.Reused);
+            Assert.Equal(coldResult.Text, reused.Text);
+            return;
         }
         var first = await Read("Describe the video.", video);
         var warm = await Read("Name the main colour.", video);

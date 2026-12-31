@@ -43,16 +43,28 @@ internal sealed class QwenVideoChunkCache(long budgetBytes = 64L * 1024 * 1024)
         return picture;
     }
 
-    /// <summary>A content key for one chunk in the current video, outside the tokenizer's ID range.</summary>
-    public int[] ChunkKey(int index)
+    /// <summary>A content key for one chunk, outside the tokenizer's ID range.</summary>
+    public int[] ChunkKey(QwenVideoInput video, int index, ReadOnlySpan<int> frames)
     {
         if (_key is null || (uint)index >= (uint)_chunks.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        if (frames.Length is < 1 or > 2) throw new ArgumentException("A chunk needs one or two frames.", nameof(frames));
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData("qwen-video-chunk-v1"u8);
-        hash.AppendData(_key);
-        Span<byte> ordinal = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(ordinal, index);
-        hash.AppendData(ordinal);
+        hash.AppendData("qwen-video-chunk-v2"u8);
+        Span<byte> header = stackalloc byte[16];
+        BinaryPrimitives.WriteInt32LittleEndian(header, video.Side);
+        BinaryPrimitives.WriteInt32LittleEndian(header[4..], BitConverter.SingleToInt32Bits(video.Fps));
+        BinaryPrimitives.WriteInt32LittleEndian(header[8..], index);
+        BinaryPrimitives.WriteInt32LittleEndian(header[12..], frames.Length);
+        hash.AppendData(header);
+        Span<byte> frameHeader = stackalloc byte[8];
+        foreach (int frameIndex in frames)
+        {
+            float[] frame = video.FramesChw[frameIndex];
+            BinaryPrimitives.WriteInt32LittleEndian(frameHeader, frameIndex);
+            BinaryPrimitives.WriteInt32LittleEndian(frameHeader[4..], frame.Length);
+            hash.AppendData(frameHeader);
+            hash.AppendData(MemoryMarshal.AsBytes(frame.AsSpan()));
+        }
         int[] key = MemoryMarshal.Cast<byte, int>(hash.GetHashAndReset()).ToArray();
         for (int i = 0; i < key.Length; i++) key[i] |= int.MinValue;
         return key;

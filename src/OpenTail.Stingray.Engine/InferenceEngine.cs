@@ -612,7 +612,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                 int a = segment.Frames![0], b = segment.Frames.Length > 1 ? segment.Frames[1] : a;
                 // The bank can restore this chunk without projecting it. Its grid and content key
                 // suffice to plan the logical positions before the actual projection is needed.
-                pictures.Add(new EncodedPicture([], grid, grid) { Key = _qwenVideoChunks.ChunkKey(index) });
+                pictures.Add(new EncodedPicture([], grid, grid) { Key = _qwenVideoChunks.ChunkKey(video, index, segment.Frames!) });
                 chunks.Add((video, a, b, grid, index++, count, videoIndex - 1));
                 Text(open);
                 flat.Add(chunkMarker);
