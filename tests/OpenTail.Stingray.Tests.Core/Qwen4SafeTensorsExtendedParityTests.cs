@@ -118,29 +118,39 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
         using var gguf = GgufModel.Open(path!);
-        using var native = Qwen4SafeTensorsSource.Open(directory!);
-        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
-        var nativeHp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
-        var ggufHp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
-        var nativeTensors = Qwen4ExpTensorSet.Load(native, nativeHp, layers);
-        var ggufTensors = Qwen4ExpTensorSet.Load(gguf, ggufHp, ggufHp.NumLayer);
-        using var a = new Qwen4ExpForwardPass(native, nativeHp, nativeTensors, maxContextLength: 512);
-        using var b = new Qwen4ExpForwardPass(gguf, ggufHp, ggufTensors, maxContextLength: 512);
-        Assert.Equal(a.NumLayers, b.NumLayers);
         var tokenizer = GgufTokenizer.FromGgufModel(gguf);
         int[] prompt = tokenizer.Encode("Produce a JSON report with a name and a count.").ToArray();
         int forced = tokenizer.Encode("""{"name":"sample","count":3,"items":[1,2,3]} """).First();
         Assert.NotEmpty(prompt);
-        a.Prefill(prompt);
-        b.Prefill(prompt);
+        var (ggufRoutes, ggufLayers) = CaptureGgufRoutes();
+        // Release the first forward pass before loading the second checkpoint.
+        GC.Collect();
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+        var nativeHp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+        var nativeTensors = Qwen4ExpTensorSet.Load(native, nativeHp, layers);
+        using var a = new Qwen4ExpForwardPass(native, nativeHp, nativeTensors, maxContextLength: 512);
+        Assert.Equal(a.NumLayers, ggufLayers);
         var nativeRoutes = new Dictionary<int, (float[] Input, float[] Logits, int[] Experts)>();
-        var ggufRoutes = new Dictionary<int, (float[] Input, float[] Logits, int[] Experts)>();
         a.ObserveDecodeRoutes = (layer, input, logits, experts) => nativeRoutes.Add(layer, (input.ToArray(), logits.ToArray(), experts.ToArray()));
-        b.ObserveDecodeRoutes = (layer, input, logits, experts) => ggufRoutes.Add(layer, (input.ToArray(), logits.ToArray(), experts.ToArray()));
+        a.Prefill(prompt);
         a.Forward(forced, prompt.Length);
-        b.Forward(forced, prompt.Length);
         Assert.Equal(a.NumLayers, nativeRoutes.Count);
-        Assert.Equal(b.NumLayers, ggufRoutes.Count);
+        Assert.Equal(ggufLayers, ggufRoutes.Count);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        (Dictionary<int, (float[] Input, float[] Logits, int[] Experts)> Routes, int Layers) CaptureGgufRoutes()
+        {
+            var hp = Qwen4ExpHyperparams.FromMetadata(gguf.Metadata, Convert.ToInt32(gguf.Metadata["qwen4exp.block_count"]));
+            var tensors = Qwen4ExpTensorSet.Load(gguf, hp, hp.NumLayer);
+            using var pass = new Qwen4ExpForwardPass(gguf, hp, tensors, maxContextLength: 512);
+            var routes = new Dictionary<int, (float[] Input, float[] Logits, int[] Experts)>();
+            pass.ObserveDecodeRoutes = (layer, input, logits, experts) => routes.Add(layer, (input.ToArray(), logits.ToArray(), experts.ToArray()));
+            pass.Prefill(prompt);
+            pass.Forward(forced, prompt.Length);
+            return (routes, pass.NumLayers);
+        }
+
         int changedLayers = 0;
         for (int layer = 0; layer < a.NumLayers; layer++)
         {
@@ -170,7 +180,8 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             var x = nativeRoutes[layer];
             var y = ggufRoutes[layer];
             var nr = nativeTensors.Layers[layer].FfnGateInp!.Value;
-            var qr = ggufTensors.Layers[layer].FfnGateInp!.Value;
+            var info = gguf.FindTensor($"blk.{layer}.ffn_gate_inp.weight")!.Value;
+            var qr = new Qwen4ExpTensorRef(info.Name, info, gguf.GetTensorDataPtr(info));
             float[] nativeOwn = Project(nr, x.Input, x.Logits.Length);
             float[] ggufOwn = Project(qr, y.Input, y.Logits.Length);
             Assert.InRange(nativeOwn.Zip(x.Logits, (u, v) => Math.Abs(u - v)).Max(), 0, 0.0001f);
