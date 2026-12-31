@@ -55,3 +55,15 @@ The Qwen-Image Vulkan run and the Qwen-Image CPU run are from this session. The 
 - Stacked quantised uploads streamed (`994e8ecf`): in the shared `QuantizedGpuUpload`, so every model that uses it already has it.
 - Rotary tables reused across steps (`781b4737`): Krea-only. Other transformers (Flux2, Flux3, Flux3-Klein, Qwen-Image 2.1) rebuild their tables in the forward pass. The table build is small next to the products, so it was not changed.
 - Cezanne GEMM row strips (`c0e92e15`): gated to Krea's own matrix shapes (K 6144 or 16384 with N 1536, 6144 or 32768). Krea's measured gain was about 4%. Other models would need their own shape tuning.
+
+## SDXL, where the time goes (2026-12-31, provisional, busy PC)
+
+One run, NoobAI-XL 1.1, 768 x 768, eight steps, one pass, Vulkan, with `STINGRAY_PROFILE_GPU_SPLIT=1` and `STINGRAY_PROFILE_VAE=1`: total 79.8 s.
+- Submit and wait for the GPU: 63.8 s over 138 submits (the GPU is the cost, not the processor).
+- Buffers created: 2,014 (10.6 GB), creating and freeing them 7.5 s over all threads. Most of these are the model's weights, uploaded once per process (live memory at the end is 5.0 GB, with 1,815 live tensors). Intermediates are few, so this is a fixed cost for a fresh process.
+- VAE decode: 8.5 s (stages 0.6, 2.0, 3.5 and 1.6 s; attention on the processor 0.4 s). It already runs on the card, through the resident decoder, so this is convolution compute.
+
+Tried and not kept: returning freed buffers to the device pool outside image batches. Buffer creation barely changed (2,014 to 1,977), the time moved from 7.5 s to 6.4 s, and the total from 79.8 s to 71.9 s, which is inside the noise. Reverted (the change was never committed).
+
+Ceiling: the 2026-10-10 GEMM log in `docs/4-performance/gpu/vulkan-gemm/vulkan-gemm.md` puts the reference at 1,189 GFLOP/s on the 1024 x 3072 x 12288 product and ours at about 980 (79 ms). Large shapes are close to the reference, so the remaining SDXL headroom is kernel work with a small expected gain, not a default to change. Not started.
+
