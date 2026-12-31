@@ -167,6 +167,12 @@ public sealed class Qwen4VulkanExpertCacheTests
         Assert.Equal(ExpertBytes(0) + ExpertBytes(1), cache.ResidentWeightBytes);
         cache.Run(layer, input, actual, [2], [1f], intermediate, separate, gate, up, down);
         Assert.Equal(ExpertBytes(2) + ExpertBytes(1), cache.ResidentWeightBytes);
+        using var profile = new StringWriter();
+        cache.WriteProfile(profile);
+        Assert.Contains($"residentWeightBytes={cache.ResidentWeightBytes}", profile.ToString());
+        Assert.Contains("entries=2", profile.ToString());
+        Assert.Contains("evictions=1", profile.ToString());
+        Assert.Contains("bufferReuses=1", profile.ToString());
         Console.WriteLine($"Routed layer 19: {ExpertBytes(0) / 1048576.0:F2} MiB per expert, " +
             $"{cache.ResidentWeightBytes / 1048576.0:F2} MiB resident for two entries (weights only).");
         var sizes = new List<long>();

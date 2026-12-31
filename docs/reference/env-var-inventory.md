@@ -239,7 +239,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_QSA_COMPACT` | expert | Qwen4: the sparse attention runs over the selected tokens only (softmax over about 2k instead of the whole context). On by default since 2026-12-22; `=0` turns it off (last bits differ). |
 | `STINGRAY_Q4E_MTP` | expert | `=0` skips attaching Qwen4Exp's in-file MTP head at load (it is otherwise attached when the GGUF has one). |
 | `STINGRAY_Q4E_PREFILL_TOKEN` | diagnostic | `=1` runs Qwen4Exp prefill token by token instead of layer-major, as the reference path for A/B runs. |
-| `STINGRAY_Q4E_PROFILE` | diagnostic | `=1` prints per-stage timings of the Qwen4Exp forward pass (prefill and decode) to stderr. |
+| `STINGRAY_Q4E_PROFILE` | diagnostic | `=1` prints per-stage Qwen4Exp timings to stderr and, when used, Vulkan routed-expert cache statistics on disposal. Resident bytes cover weights only. |
 | `STINGRAY_AUDIOGEN_DIR` | stable | AudioGen medium checkpoint directory for the chat sound tool. |
 | `STINGRAY_MUSICGEN_DIR` | stable | MusicGen small checkpoint directory for the chat music tool. |
 | `STINGRAY_VIDEO_MODEL` | stable | LTX-Video checkpoint for the chat video tool. |

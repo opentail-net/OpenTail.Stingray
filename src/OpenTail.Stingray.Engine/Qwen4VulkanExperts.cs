@@ -36,6 +36,19 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         get { lock (_gate) return _entries.Values.Sum(entry => entry.WeightBytes); }
     }
 
+    internal void WriteProfile(TextWriter writer)
+    {
+        lock (_gate) WriteProfileLocked(writer);
+    }
+
+    private void WriteProfileLocked(TextWriter writer)
+    {
+        long resident = _entries.Values.Sum(entry => entry.WeightBytes);
+        writer.WriteLine($"[q4e-vulkan-experts] entries={_entries.Count} hits={_hits} misses={_misses} " +
+            $"evictions={_evictions} bufferReuses={_weightBufferReuses} residentWeightBytes={resident} " +
+            $"uploadedWeightBytes={_uploadedWeightBytes} (weights only)");
+    }
+
     internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats
     {
         get { lock (_gate) return (_hits, _misses, _evictions, _uploadedWeightBytes, _entries.Count); }
@@ -146,6 +159,8 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         {
             if (_disposed) return;
             _disposed = true;
+            if (_misses > 0 && Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1")
+                WriteProfileLocked(Console.Error);
             foreach (var entry in _entries.Values) entry.Dispose();
             _policy.Clear();
             _entries.Clear();
