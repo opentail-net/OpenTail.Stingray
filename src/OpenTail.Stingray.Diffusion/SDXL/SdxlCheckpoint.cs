@@ -59,17 +59,16 @@ public static class SdxlCheckpoint
     /// The first pass and the second pass of a picture when nothing is said about passes. Full SDXL models (NoobAI-XL 1.1, Pony, RealVis, base SDXL) drew a square
     /// 512 x 512 base fried, on the card and on the processor alike, and the second pass kept that look (2026-12-31: NoobAI at 512, with 25 steps and with 12;
     /// at 768 and at 1024 in one pass the same settings are clean). For them a square picture below 768 starts at 768 and the second pass takes it to the same
-    /// final size. SDXL-Turbo and the Lightning models keep the 512 base, which they were made for; non-square pictures keep the old rule (open, not measured).
+    /// final size. SDXL-Turbo and the Lightning models keep the 512 base, which they were made for. A small picture with no second pass is drawn once with its short side at 768 (see the code).
     /// </summary>
     public static (int Width, int Height, SecondPass? SecondPass) DefaultPasses(string path, int width, int height)
     {
         var pass = DefaultSecondPass(path, width, height);
         if (PrefersTwoPasses(path) || Math.Min(width, height) >= FullModelTwoPassBase) return (width, height, pass);
-        if (width == height)
-            return pass is null ? (width, height, null)
-                : (FullModelTwoPassBase, FullModelTwoPassBase, pass with { Factor = pass.Factor * width / FullModelTwoPassBase });
-        // Not square (2026-12-31: NoobAI at 512 x 768 in one pass came out fried, 768 x 1152 in one pass is clean): the short side goes to 768, the picture
-        // is drawn once, and only when the result stays within 1024 x 1024; larger shapes keep the old rule.
+        if (width == height && pass is not null)
+            return (FullModelTwoPassBase, FullModelTwoPassBase, pass with { Factor = pass.Factor * width / FullModelTwoPassBase });
+        // A picture whose short side is below 768 and that gets no second pass (2026-12-31: NoobAI at 512 x 768 and at 640 x 640 in one pass came out fried;
+        // 768 x 1152 and 768 x 768 in one pass are clean) is drawn once with the short side at 768, aspect kept, when the result stays within 1024 x 1024.
         double scale = FullModelTwoPassBase / (double)Math.Min(width, height);
         int drawWidth = RoundToEight(width * scale), drawHeight = RoundToEight(height * scale);
         return (long)drawWidth * drawHeight <= 1024L * 1024 ? (drawWidth, drawHeight, null) : (width, height, pass);
