@@ -8,6 +8,7 @@ The PC was busy during these runs, so the timings are provisional and directiona
 
 | Model | Settings | Vulkan | CPU | Same picture? | Default now |
 |---|---|---|---|---|---|
+| Qwen-Image Q3_K_S (first Qwen-Image), larger size | 512 x 512, 8 steps, CFG 4, seed 42 | 213.6 s (3 min 36 s with loading) | 644.0 s (10 min 46 s with loading) | yes, mean difference 0.38 of 255; a clean apple on both | Vulkan (confirmed at 512, about 3x) |
 | Qwen-Image Q3_K_S (first Qwen-Image) | 256 x 256, 8 steps, CFG 4, seed 42 | 1 min 53 s | 4 min 33 s | yes, mean difference 0.14 of 255 | Vulkan (changed) |
 | Wan 2.1 1.3B (one picture) | 256 x 256, 20 steps, seed 42 | 1 min 10 s | 1 min 41 s | yes, mean difference 0.28 of 255 | Vulkan (changed) |
 | Wan 2.2 TI2V-5B Turbo (one picture, 256 x 256) | 256 x 256, 4 steps, seed 42 | 43.0 s | 30.7 s first run, 12.9 s second run | yes, mean difference 2.03 of 255; both smeared. 256 is too small for this model, see the 512 row | not decided at this size |
