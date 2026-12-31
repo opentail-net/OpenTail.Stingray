@@ -24,7 +24,7 @@ Joint attention, one block, `MultiHeadAttentionTiled` alone (1024 queries, 1280 
 
 Products of one block (Q, K, V, O at 4096 x 4096, MLP up 4096 x 12288, MLP down 12288 x 4096), F16 weights: 198 ms, 1736 GFLOP/s.
 
-With the real Q5_K weights the same products take longer (best of three, `QwenImage21QuantProductBenchmarkTests`):
+With the real Q5_K weights the same products take longer when each one is run on its own (best of three, `QwenImage21QuantProductBenchmarkTests`, single submissions):
 
 | Product [1024 rows] x [K x N] | Q4_K ms | Q5_K ms | F16 ms |
 |---|---|---|---|
@@ -32,19 +32,29 @@ With the real Q5_K weights the same products take longer (best of three, `QwenIm
 | 1024 x 4096 x 12288 | 53.5 | 72.4 | 59.0 |
 | 1024 x 12288 x 4096 | 64.6 | 70.9 | 57.0 |
 
-Per block: products with Q5_K about 245 ms, with F16 about 196 ms, attention about 42 ms.
+Those single-call figures overstate the cost in a render. The render batches each block, and inside a batch the Q5_K weights' scratch buffer is reused. A follow-up measurement (four products per submission, medians, separate runs) gives:
 
-Check against the render: 32 blocks x (245 + 42) ms = 9.2 s a step, plus the small per-block operations (norms, rotary, gates, activations), which account for the rest of the 11.5 s a step. So the Q5_K products are the largest single cost, and they run about 30 percent slower than the Q4_K products on the same shapes.
+| Product | Q4_K ms | Q5_K ms (now) |
+|---|---|---|
+| 1024 x 4096 x 4096 | 17.4 | 18.8 to 19.0 |
+| 1024 x 4096 x 12288 | 50.7 | 55.9 to 56.1 |
+| 1024 x 12288 x 4096 | 59.9 to 60.2 | 56.3 to 56.5 |
+
+So in a batch, Q5_K is about 8 to 11 percent behind Q4_K on the two wide shapes, and level on the third. The single-call gap is mostly the fresh scratch buffer that each unbatched call allocates, not the decode.
 
 ## What this does and does not say
 
 - Attention is about 10 percent of the denoising time. Doubling its speed would save about 5 s of 105 s.
-- The Q5_K product is about 30 percent slower than Q4_K on the two wide shapes. If it matched Q4_K, the denoising loop would save about 12 s (about 12 percent of the picture). This is the largest measured lever for this model.
-- The kernel difference is in the Q5_K decode: a Q5 block has the high bits in a separate array, so each group of values needs an extra word read and extra integer work. Whether that is what limits the kernel is a hypothesis until a change measures it.
+- Q5_K against Q4_K in a batch: about 8 to 11 percent on the two wide shapes. An estimate for the whole render, extrapolated from the per-tensor split of the Q5_K_M file (Q5_K covers most attention, `gate_up` and `out` tensors; the rest are Q6_K or Q8_0), is about 3 s of 105 s at most. That estimate has not been measured in a render.
+- Tried, not kept (subagent, 2026-12-31, provisional timings on the shared iGPU):
+  - An unpack that reads 16 weights per thread with bit-operations: bit-identical output, no measurable gain.
+  - The same with 4 weights per thread: no gain.
+  - A direct packed Q5_K kernel in the style of the Q4_K one: 0.5 and 2.2 ms faster on the first two shapes, 3 to 4 ms slower on the third. Its output differs from the current one by about 8.6e-4 relative, which is above the 1e-4 limit set for this check. It also needs a change to the backend's dispatch, so it was not wired in.
 - The earlier estimate that the Qwen-Image block copies its attention output into slices does not apply to the 2.1 Turbo path. That copy exists in the earlier Qwen-Image model (`QwenImage/QwenImageModel.cs`), not in `QwenImage21/`.
+- New parity coverage: `QwenQ5ProductParityTests` (Tests.Vulkan) checks Q5_K products on all the paths the picture takes (1 row, up to 16 rows, the small and half-precision tiles, and the 1024-row unpack path) against a double-precision reference. 5 of 5 passed on this machine, 2026-12-31.
 
 ## Open
 
-- Q5_K decode optimisation (a shader change, `scripts/gen-spirv.ps1` to regenerate the table). Keep only if the products get measurably faster on all three shapes and the parity checks pass.
-- Attention kernel: about 5 s at most; not started.
+- Q5_K kernel: no change kept. The one candidate that is faster (a direct packed kernel, 2 to 4 percent on two shapes) changes the output by about 8.6e-4 relative and would need a dispatch change; not pursued without your decision on that tolerance.
+- Attention kernel: about 5 s at most of 105 s; not started.
 - Prompt encoding at 6 s and VAE decode at 5 s are the other fixed costs; not started.
