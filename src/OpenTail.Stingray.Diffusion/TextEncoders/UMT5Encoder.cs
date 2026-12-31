@@ -100,16 +100,59 @@ public sealed class UMT5Encoder : IDisposable
 
     public UMT5Encoder(string path)
     {
-        _st = SafetensorsLoader.Open(path);
+        var file = SafetensorsLoader.Open(path);
+        AddWanNames(file);
+        _st = file;
         _ownsLoader = true;
         _products = new QuantizedWeightCache(_st, budgetBytes: 0);
     }
 
     public UMT5Encoder(IWeightLoader loader, bool ownsLoader = false)
     {
+        if (loader is SafetensorsLoader file) AddWanNames(file);
         _st = loader;
         _ownsLoader = ownsLoader;
         _products = new QuantizedWeightCache(_st, budgetBytes: 0);
+    }
+
+    /// <summary>
+    /// The name this encoder reads a tensor of a Hugging Face checkpoint by (the Wan naming, as in its real keys above), or null for a name it does not read.
+    /// The Wan 2.2 folder's own encoder file uses the Hugging Face names. Checked on 2026-12-31: that file and the converted Wan 2.1 file hold the same 242
+    /// tensors, and each pair is byte for byte the same.
+    /// </summary>
+    internal static string? WanNameOf(string huggingFace)
+    {
+        if (huggingFace == "shared.weight") return "token_embedding.weight";
+        if (huggingFace == "encoder.final_layer_norm.weight") return "norm.weight";
+        const string block = "encoder.block.";
+        if (!huggingFace.StartsWith(block, StringComparison.Ordinal)) return null;
+        int dot = huggingFace.IndexOf('.', block.Length);
+        if (dot < 0) return null;
+        string index = huggingFace[block.Length..dot], rest = huggingFace[(dot + 1)..];
+        if (!int.TryParse(index, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)) return null;
+        string? name = rest switch
+        {
+            "layer.0.SelfAttention.q.weight" => "attn.q.weight",
+            "layer.0.SelfAttention.k.weight" => "attn.k.weight",
+            "layer.0.SelfAttention.v.weight" => "attn.v.weight",
+            "layer.0.SelfAttention.o.weight" => "attn.o.weight",
+            "layer.0.SelfAttention.relative_attention_bias.weight" => "pos_embedding.embedding.weight",
+            "layer.0.layer_norm.weight" => "norm1.weight",
+            "layer.1.layer_norm.weight" => "norm2.weight",
+            "layer.1.DenseReluDense.wi_0.weight" => "ffn.gate.0.weight",
+            "layer.1.DenseReluDense.wi_1.weight" => "ffn.fc1.weight",
+            "layer.1.DenseReluDense.wo.weight" => "ffn.fc2.weight",
+            _ => null,
+        };
+        return name is null ? null : $"blocks.{index}.{name}";
+    }
+
+    /// <summary>Gives a checkpoint with Hugging Face names the names this encoder reads, when it lacks the Wan ones. The same data, no copy.</summary>
+    private static void AddWanNames(SafetensorsLoader file)
+    {
+        if (file.Contains("token_embedding.weight") || !file.Contains("shared.weight")) return;
+        foreach (string name in file.TensorNames.ToArray())
+            if (WanNameOf(name) is { } wan) file.AddAlias(wan, name);
     }
 
     public static UMT5Encoder FromLoader(IWeightLoader loader) => new(loader, ownsLoader: false);

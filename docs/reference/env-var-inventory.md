@@ -1,6 +1,8 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
+**Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **441** names** (added `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; the count was taken from the registry, and the other names added since 2026-12-29 still need rows).
+
 **Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **437** names** (Qwen4 controls, media tools and ffprobe).
 
 **Reconciled again 2026-12-27 — `KnownEnvironmentVariables.All` now contains **408** names** (added `STINGRAY_TTS_PHONON` and `STINGRAY_TTS_PHONON_AUX` (stable), which the server already read for the Phonon voice. Before that 406: removed `STINGRAY_WAN_SIGN` and `STINGRAY_WAN_DEBUG_VELOCITY` with the code that read them. Before that, on 2026-12-26, 408: added `STINGRAY_CHROMA_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of Chroma1. Before that 405: `STINGRAY_GATED_BATCHED_PREFILL` (experimental), `STINGRAY_TTS_HIGGS`, `STINGRAY_TTS_MOSS`, `STINGRAY_TTS_NEUTTS`, `STINGRAY_TTS_VIBEVOICE`, `STINGRAY_TTS_VOXCPM2` and the `_AUX` of each; on 2026-12-25 added `STINGRAY_H3IMAGE_DUMP_COND_PATH` / `_DUMP_LATENT_PATH` / `_INJECT_NOISE_PATH` (diagnostic): parity hooks of MiniMax-H3-Image.)
@@ -536,6 +538,7 @@ dynamically composed names.
 | `STINGRAY_PROBE_LOGITS` | diagnostic | Diagnostic (`=1`): per-layer logit probe in the CPU hybrid-GDN pass. Projects each trunk-layer residual through output_norm and lm_head and prints the rank and logit of the ids in `STINGRAY_PROBE_IDS`. |
 | `STINGRAY_PROBE_POS` | diagnostic | Diagnostic: limit the logit probe to token position `<n>` (otherwise every position, which is unmanageable). |
 | `STINGRAY_PROFILE_DECODE` | diagnostic | Diagnostic (`=1`): temporary decode profiler in the CPU hybrid-GDN pass, split by Gdn, Attention, Moe and GdnRecurrence. Reported by the run command. |
+| `STINGRAY_PROFILE_FLUX2` | diagnostic | Diagnostic (`=1`): wall-clock stages of one FLUX.2 picture (text encode and setup, denoising, VAE decode) on stderr, as for Krea-2. No prompt or image data. |
 | `STINGRAY_PROFILE_PREFILL` | diagnostic | Diagnostic (`=1`): per-category prefill timers (QkvProj, Attention, OutProj, Ffn, RmsNorm, RoPE, GdnBlock, MoeFfn, GdnRecurrence) and the routed-expert stage timing. |
 | `STINGRAY_PROFILE_VULKAN_UPLOADS` | diagnostic | `=1` times the stages of uploading each weight tensor in the Vulkan hybrid Gated-DeltaNet pass (host conversion and GPU upload). Changes timing slightly; do not use such a run for benchmark comparisons. |
 | `STINGRAY_Q3K_DEQUANT_GEMM` | experimental | `=0` sends prefill-scale Q3_K routed MoE experts in the CUDA hybrid-GDN pass through the per-token-re-reading GEMM-N instead of the dequant, fp16, cuBLAS GEMM (weights read once, argmax-stable). Default on. |

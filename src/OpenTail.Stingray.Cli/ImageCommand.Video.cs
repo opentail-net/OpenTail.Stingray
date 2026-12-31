@@ -121,7 +121,8 @@ public sealed partial class ImageCommand
             AnsiConsole.MarkupLine($"[dim]Size:[/]     {width}×{height}, {whole} pictures ({(whole - 1f) / pipeline.PicturesPerSecond:0.#} s)  steps={steps}  guidance={guidance}  seed={s.Seed}");
             if (start is not null) AnsiConsole.MarkupLine($"[dim]Starts from:[/] {Markup.Escape(s.InitImagePath!)}");
 
-            string? encoderPath = s.Umt5EncoderPath ?? FindForWan(modelDir, "models_t5_umt5-xxl-enc-bf16.safetensors");
+            // The Wan 2.2 folder's own file (Hugging Face names, which the encoder maps; 2026-12-31) is found beside the model as well.
+            string? encoderPath = s.Umt5EncoderPath ?? FindForWan(modelDir, "models_t5_umt5-xxl-enc-bf16.safetensors", "umt5-xxl-bf16-renamed.safetensors");
             string? tokenizerPath = s.Umt5TokenizerPath ?? FindForWan(modelDir, "umt5-tokenizer.json");
             if (encoderPath is null || tokenizerPath is null)
                 return Fail("Wan needs its text encoder: --umt5-encoder models_t5_umt5-xxl-enc-bf16.safetensors and --umt5-tokenizer umt5-tokenizer.json, or both beside the model.");

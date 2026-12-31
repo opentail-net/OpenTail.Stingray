@@ -307,6 +307,16 @@ public sealed class SafetensorsLoader : IWeightLoader
 
     public bool Contains(string name) => _tensors.ContainsKey(name);
 
+    /// <summary>
+    /// Makes the tensor <paramref name="name"/> also answer to <paramref name="alias"/>: the same data, with no copy, for a file whose names are
+    /// another naming of the model's (Hugging Face names for Wan's UMT5, for one). Does nothing if <paramref name="alias"/> already exists or
+    /// <paramref name="name"/> is not in the file.
+    /// </summary>
+    public void AddAlias(string alias, string name)
+    {
+        if (!_tensors.ContainsKey(alias) && _tensors.TryGetValue(name, out var info)) _tensors[alias] = info;
+    }
+
     /// <summary>The names of the tensors, without those that only serve to unpack a weight beside them.</summary>
     public IEnumerable<string> TensorNames => _hasPacked ? _tensors.Keys.Where(name => !IsCompanion(name)) : _tensors.Keys;
 
