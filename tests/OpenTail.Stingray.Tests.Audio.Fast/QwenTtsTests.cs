@@ -68,6 +68,8 @@ public sealed class QwenTtsTests
         }
     }
 
+    // The legacy decoder is obsolete on purpose (item 34): this test checks that its synthetic output has the expected shape, nothing more.
+#pragma warning disable CS0618
     [Fact]
     public void QwenTtsDacDecoder_Decode_Synthesizes24kHzAudioWaveform()
     {
@@ -91,4 +93,6 @@ public sealed class QwenTtsTests
             Assert.InRange(audio[i], -1.0f, 1.0f);
         }
     }
+
+#pragma warning restore CS0618
 }

@@ -66,3 +66,30 @@ comparison was outside this verification.
 **Limits recorded:** the CI criterion (absolute and relative difference both above 1e-3) was not reproduced in 6000 rows, before or after the fix. The CI failure (rel 1.4e-3 on a small output) needs cancellation between large terms, which is rare. The fix removes the extra error that made the scalar path most likely to fail that criterion; the cross-path test is unchanged, and the new regression test compares each path with the exact value. The earlier nondeterministic seed (`string.GetHashCode()`) was already fixed.
 
 **Files:** `src/OpenTail.Stingray.Cpu/SimdKernels.cs` (`DotIq4Xs_Q8K_Scalar`); `tests/OpenTail.Stingray.Tests.ForwardPass.Fast/IqExactReference.cs`, `IqScalarAccuracyTests.cs`, `IqAvx2SeedScanProbeTests.cs`.
+
+## 33. FunASR streaming timestamps restart at zero
+
+Streaming windows were transcribed in buffer-relative time, so each
+window's segment started at 0 and the next window's segment also started
+at 0. Only the segment ID advanced. `FunAsrPipeline.StreamWindowsAsync` now
+places each window's first segment on the stream's timeline: the samples
+transcribed before the window, including windows that had no speech, are
+added to its times. The window is two seconds of the stream's own rate
+(it was 16000 x 2 samples whatever the rate).
+
+Five tests in `FunAsrStreamWindowTimingTests` (no model weights, fake
+transcriber): two full windows and a trailing partial window at 16 kHz; a
+silent window that does not move the later segment back to zero; a 48 kHz
+stream; a stream ending on a window boundary; invalid rate or window refused.
+Full `OpenTail.Stingray.Tests.Audio` default run: 875 total, 0 failed, 482
+skipped (model-gated).
+
+## 34. Legacy `QwenTtsDacDecoder` presents synthetic output as codec decoding
+
+The class builds its waveform from code-derived harmonic formulas and never
+reads checkpoint weights. Its documentation now says so, the class is marked
+`[Obsolete]` as a warning (not an error), and the message points to
+`QwenTtsPipeline`, which runs the real codec. Existing code still compiles.
+The one fast test that calls it is marked as checking synthetic output on
+purpose. `OpenTail.Stingray.Tests.Audio.Fast` QwenTTS class: 4 passed.
+

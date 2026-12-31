@@ -1,6 +1,6 @@
 # Correctness backlog — open items only
 
-Last updated 2026-12-28. See [December resolutions](../done/bugstofix-resolved-2026-12.md) for items 30–32 and 35. **Open items only.** When an item closes, move its entry (and its plan, if any) to
+Last updated 2026-12-31. See [December resolutions](../done/bugstofix-resolved-2026-12.md) for items 30–32 and 35. **Open items only.** When an item closes, move its entry (and its plan, if any) to
 [../done/](../done) — everything closed so far is in
 [../done/bugstofix-resolved-2026-11.md](../done/bugstofix-resolved-2026-11.md),
 [../done/bugstofix-resolved-2026-10.md](../done/bugstofix-resolved-2026-10.md) and
@@ -13,10 +13,8 @@ State key: 🔴 open defect · 🟡 open investigation · 🔵 blocked on an ass
 | --- | --- | --- | --- | --- |
 | 15 | LLaVA-NeXT AnyRes (residual) | ⚪ | 2026-11-18: still no local defect isolated. The 2026-10-18 geometry suite (16/16) and llama.cpp b10306 `mtmd-image.cpp` review agree on view selection and row-major slicing. The 2026-11-01 real-image run matched at 256×256; the 512×512 AnyRes divergence was a 0.006-nat near-tie. Pixel/per-view parity remains unverified because the available mtmd debug `preproc` reports geometry only, with no per-view pixels or embeddings. No reproducible numerical mismatch is available to fix. | Plan: `../done/15-llava-next-anyres-parity-plan.md` (Resolution) |
 | 28 | CUDA tests that return early when CUDA is absent or the config is unsupported, reporting a pass (CLAUDE.md rule 12) | 🔵 | Needs a CUDA machine to see the real run. This machine has no CUDA, so these guards cannot be checked here. Convert the hardware-gated early returns to `Assert.SkipUnless` with the reason. The `CudaHybrid*` files print `SKIP:` and return; `CudaDSparkE2ETests` and `CudaHybridGdnSnapKvTests` return on an environment variable or a caught exception. | 2026-11-29: found by a final sweep of the tracked tests after the model-file guards (item 27) were converted. |
-| 33 | FunASR streaming timestamps restart at zero | 🔴 | Offset segments by the samples already consumed, including windows that return no speech. Cover two full windows and a trailing partial window. | Confirmed by source on 2026-12-28. The iterator changes only the segment ID while `Transcribe` reports times relative to the supplied buffer. |
-| 34 | Legacy public `QwenTtsDacDecoder` presents synthetic output as codec decoding | 🔴 | Make the API and its documentation explicit about the synthetic output. Preserve compatibility when deciding how to deprecate or replace it. | Confirmed by source on 2026-12-28. The legacy type uses code-derived harmonics without checkpoint weights. `QwenTtsPipeline` uses the separate real codec. |
 
-(Items 19, 20, 21, 22, 23, 24 and 25 are closed; see the resolved files.)
+(Items 19, 20, 21, 22, 23, 24, 25, 33 and 34 are closed; see the resolved files.)
 
 ## Tracked items
 

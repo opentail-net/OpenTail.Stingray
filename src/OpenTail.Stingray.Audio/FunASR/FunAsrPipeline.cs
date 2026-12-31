@@ -150,33 +150,60 @@ public sealed class FunAsrPipeline : ISpeechToTextPipeline
         SpeechToTextRequest baseRequest,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        // Two seconds in the stream's own rate. The window used to be 16000 * 2 samples whatever the rate, which is two seconds only at 16 kHz.
+        int streamRate = baseRequest.SampleRate;
+        await foreach (var segment in StreamWindowsAsync(audioStream, streamRate, streamRate * 2,
+            samples => Transcribe(baseRequest with { AudioSamples = samples }), ct))
+        {
+            yield return segment;
+        }
+    }
+
+    /// <summary>
+    /// Cuts the stream into windows of <paramref name="windowSamples"/> samples, transcribes each window and then the trailing partial one, and places each
+    /// window's first segment on the stream's timeline. The samples before a window count whether or not those windows had speech, so a silent window does
+    /// not move the later times back to zero (item 33 of the correctness backlog).
+    /// </summary>
+    internal static async IAsyncEnumerable<SpeechSegment> StreamWindowsAsync(
+        IAsyncEnumerable<ReadOnlyMemory<float>> audioStream,
+        int streamRate,
+        int windowSamples,
+        Func<float[], SpeechToTextResult> transcribe,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        if (streamRate <= 0) throw new ArgumentOutOfRangeException(nameof(streamRate), streamRate, "The sample rate must be positive.");
+        if (windowSamples <= 0) throw new ArgumentOutOfRangeException(nameof(windowSamples), windowSamples, "A window needs samples.");
+
         var buffer = new List<float>();
+        long consumed = 0;   // samples of the stream before the window in the buffer
         int segmentId = 0;
 
         await foreach (var chunk in audioStream.WithCancellation(ct))
         {
             buffer.AddRange(chunk.ToArray());
-            if (buffer.Count >= SampleRate * 2) // 2-second streaming window
+            if (buffer.Count >= windowSamples)
             {
-                var req = baseRequest with { AudioSamples = [.. buffer] };
-                var res = Transcribe(req);
+                var res = transcribe([.. buffer]);
                 if (res.Segments.Count > 0)
-                {
-                    yield return res.Segments[0] with { Id = segmentId++ };
-                }
+                    yield return Placed(res.Segments[0], consumed, streamRate, segmentId++);
+                consumed += buffer.Count;
                 buffer.Clear();
             }
         }
 
         if (buffer.Count > 0)
         {
-            var req = baseRequest with { AudioSamples = [.. buffer] };
-            var res = Transcribe(req);
+            var res = transcribe([.. buffer]);
             if (res.Segments.Count > 0)
-            {
-                yield return res.Segments[0] with { Id = segmentId++ };
-            }
+                yield return Placed(res.Segments[0], consumed, streamRate, segmentId++);
         }
+    }
+
+    /// <summary>A window's segment with its times moved by the window's start in the stream.</summary>
+    private static SpeechSegment Placed(SpeechSegment segment, long windowStart, int streamRate, int id)
+    {
+        TimeSpan offset = TimeSpan.FromSeconds((double)windowStart / streamRate);
+        return segment with { Id = id, Start = offset + segment.Start, End = offset + segment.End };
     }
 
     public void Dispose()

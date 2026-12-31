@@ -15,8 +15,11 @@ public sealed record QwenTtsDacConfig
 }
 
 /// <summary>
-/// 12Hz Descript Audio Codec (DAC v2) neural decoder with SnakeBeta non-linearities and 1920x causal transposed conv upsampling.
+/// Legacy SYNTHETIC decoder (item 34 of docs/1-correctness/bugstofix.md). Despite its name it does not decode the 12Hz codec: it builds its waveform from
+/// code-derived harmonic formulas and never reads checkpoint weights. Speech from Qwen3-TTS comes from <see cref="QwenTtsPipeline"/>, which runs the real codec.
+/// Kept for compatibility only; its output is not speech.
 /// </summary>
+[Obsolete("QwenTtsDacDecoder produces synthetic waveforms from code-derived formulas, not codec decoding. Use QwenTtsPipeline, which runs the real codec. Kept so existing code still compiles.", error: false)]
 public sealed class QwenTtsDacDecoder : IDisposable
 {
     public QwenTtsDacConfig Config { get; }
