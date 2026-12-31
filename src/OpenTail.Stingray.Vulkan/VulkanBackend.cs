@@ -1305,10 +1305,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     {
         ulong byteSize = (ulong)(shape.ElementCount * DTypeInfo.BytesPerElement(dtype));
         var gpuBuf = GpuBuffer.CreatePinned(this, byteSize, VkBufferUsageFlags.StorageBuffer);
-
-        var handle = (nint)Interlocked.Increment(ref _nextHandle);
-        _buffers[handle] = gpuBuf;
-        return new Tensor(shape, dtype, handle, this);
+        return Register(gpuBuf, shape, dtype);
     }
 
     /// <summary>Unmap a previously mapped pinned tensor.</summary>

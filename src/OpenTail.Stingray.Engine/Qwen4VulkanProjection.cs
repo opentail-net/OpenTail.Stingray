@@ -4,7 +4,8 @@ using OpenTail.Stingray.Vulkan;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Reusable single-token projection buffers owned by a routed-expert cache.</summary>
-internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batchPairs = true, bool batchDownloads = true) : IDisposable
+internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batchPairs = true, bool batchDownloads = true,
+    bool pinInputs = true) : IDisposable
 {
     internal Lock Gate { get; } = new();
     private readonly Dictionary<(int Cols, int Rows), (Tensor Input, Tensor Output)> _buffers = [];
@@ -12,6 +13,7 @@ internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batch
     private bool _disposed;
     internal bool BatchPairs => batchPairs;
     internal bool BatchDownloads => batchDownloads;
+    internal bool PinnedInputs => pinInputs && gpu.IsIntegratedGpu;
     internal int WorkspaceCount { get { lock (Gate) return _buffers.Count; } }
 
     internal void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
@@ -34,7 +36,7 @@ internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batch
             EnsureAlive();
             if (!ReferenceEquals(backend, gpu)) throw new ArgumentException("Scratch belongs to a different Vulkan backend.", nameof(backend));
             if (_buffers.TryGetValue((cols, rows), out var buffers)) return buffers;
-            var input = gpu.Allocate(TensorShape.D1(cols));
+            var input = PinnedInputs ? gpu.AllocatePinned(TensorShape.D1(cols)) : gpu.Allocate(TensorShape.D1(cols));
             try
             {
                 var output = gpu.Allocate(TensorShape.D1(rows));
@@ -100,6 +102,14 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         catch { gpu.Free(_weight); throw; }
     }
 
+    private void UploadInput(ReadOnlySpan<float> input)
+    {
+        // Shared scratch is used under its lock, and each projection waits for GPU completion.
+        // On an iGPU the pinned input can be written directly without a transfer submission.
+        if (_scratch?.PinnedInputs == true) _gpu.WritePinned(_input, input);
+        else _gpu.UploadInto(_input, input);
+    }
+
     public void Project(ReadOnlySpan<float> input, Span<float> output)
     {
         if (input.Length != _cols || output.Length != _rows) throw new ArgumentException("Projection shape mismatch.");
@@ -107,7 +117,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _scratch?.EnsureAlive();
-            _gpu.UploadInto(_input, input);
+            UploadInput(input);
             _gpu.MatMul(_output, _weight, _input, _dtype);
             _gpu.Download(_output, output);
         }
@@ -130,7 +140,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             ObjectDisposedException.ThrowIf(other._disposed, other);
             _scratch!.EnsureAlive();
-            if (!inputAlreadyUploaded) _gpu.UploadInto(_input, input);
+            if (!inputAlreadyUploaded) UploadInput(input);
             if (_scratch.BatchPairs)
             {
                 Tensor secondOutput = _scratch.GetPairOutput(_rows);

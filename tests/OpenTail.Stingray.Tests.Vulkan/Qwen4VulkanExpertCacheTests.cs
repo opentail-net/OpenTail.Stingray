@@ -15,16 +15,22 @@ public sealed class Qwen4VulkanExpertCacheTests
     public void CheckpointRoutedPairBatchTiming() => CheckRoutedTiming(compareBatch: true);
 
     [Fact]
-    public void CheckpointPairedDownloadTiming()
+    public void CheckpointPairedDownloadTiming() => CheckPairedTiming(comparePinned: false);
+
+    [Fact]
+    public void CheckpointPinnedInputTiming() => CheckPairedTiming(comparePinned: true);
+
+    private static void CheckPairedTiming(bool comparePinned)
     {
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_DOWNLOAD_TIMING") == "1",
-            "Opt in to the bounded paired download comparison.");
+        string variable = comparePinned ? "STINGRAY_Q4E_TEST_VULKAN_PINNED_INPUT_TIMING" : "STINGRAY_Q4E_TEST_VULKAN_DOWNLOAD_TIMING";
+        Assert.SkipUnless(Environment.GetEnvironmentVariable(variable) == "1", "Opt in to the bounded paired projection comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
         Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
         VulkanBackend? device;
         try { device = new VulkanBackend(); }
         catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
         using var gpu = device;
+        if (comparePinned) Assert.SkipUnless(gpu.IsIntegratedGpu, "Pinned input comparison requires an iGPU.");
         using var model = GgufModel.Open(path!);
         int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
@@ -35,7 +41,7 @@ public sealed class Qwen4VulkanExpertCacheTests
         int rows = checked((int)gateWeights.Info.Dimensions[1]) / (separate ? 1 : 2);
         var gate = Qwen4VulkanExperts.Slice(gateWeights, 0, 0, rows);
         var up = Qwen4VulkanExperts.Slice(upWeights, 0, separate ? 0 : rows, rows);
-        using var oldScratch = new Qwen4VulkanProjectionScratch(gpu, batchDownloads: false);
+        using var oldScratch = new Qwen4VulkanProjectionScratch(gpu, batchDownloads: comparePinned, pinInputs: !comparePinned);
         using var newScratch = new Qwen4VulkanProjectionScratch(gpu);
         using var oldGate = new Qwen4VulkanProjection(gpu, gate, oldScratch);
         using var oldUp = new Qwen4VulkanProjection(gpu, up, oldScratch);
@@ -45,7 +51,10 @@ public sealed class Qwen4VulkanExpertCacheTests
         float[] first = new float[rows], second = new float[rows];
         Assert.True(oldGate.TryProjectPair(oldUp, input, first, second));
         float[] expectedFirst = (float[])first.Clone(), expectedSecond = (float[])second.Clone();
-        const int iterations = 20;
+        Assert.True(newGate.TryProjectPair(newUp, input, first, second));
+        Assert.Equal(expectedFirst, first);
+        Assert.Equal(expectedSecond, second);
+        int iterations = comparePinned ? 100 : 20;
         foreach (bool combined in new[] { true, false, false, true })
         {
             var clock = Stopwatch.StartNew();
@@ -56,7 +65,7 @@ public sealed class Qwen4VulkanExpertCacheTests
             clock.Stop();
             Assert.Equal(expectedFirst, first);
             Assert.Equal(expectedSecond, second);
-            Console.WriteLine($"Combined downloads={combined}: {iterations} pairs, {clock.Elapsed.TotalMilliseconds:F2} ms.");
+            Console.WriteLine($"{(comparePinned ? "Pinned input" : "Combined downloads")}={combined}: {iterations} pairs, {clock.Elapsed.TotalMilliseconds:F2} ms.");
         }
     }
 
