@@ -47,6 +47,96 @@ public sealed class Qwen4DSparkTapTests
         return Math.Sqrt(error / norm);
     }
 
+    private sealed class RecordingDraft(int tapDim, int vocabSize) : IDSparkDraft
+    {
+        public int BlockSize => 2;
+        public int VocabSize => vocabSize;
+        public int TapDim => tapDim;
+        public int MaxContext => 4096;
+        public int ContextLength { get; private set; }
+        public int Proposals { get; private set; }
+        public int InitialRows { get; private set; }
+        public void AppendContext(ReadOnlySpan<float> taps, int startPos, int count)
+        {
+            Assert.Equal(ContextLength, startPos);
+            Assert.Equal(count * TapDim, taps.Length);
+            for (int row = 0; row < count; row++)
+            {
+                bool nonzero = false;
+                foreach (float value in taps.Slice(row * TapDim, TapDim))
+                {
+                    if (!float.IsFinite(value)) throw new InvalidOperationException("Nonfinite tap.");
+                    nonzero |= value != 0;
+                }
+                Assert.True(nonzero, $"Empty tap row at {startPos + row}.");
+            }
+            ContextLength += count;
+            InitialRows = Math.Max(InitialRows, ContextLength);
+        }
+        public DSparkProposal ProposeBlock(int anchorToken, int anchorPos)
+        {
+            Assert.Equal(ContextLength, anchorPos);
+            Proposals++;
+            return new([0, 0], [1, 1]);
+        }
+        public void TruncateContext(int length) => ContextLength = length;
+        public void ResetContext() { ContextLength = 0; InitialRows = 0; }
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task CheckpointEngineMediaDSparkConsumesLogicalTapsAndMatchesPlain()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_MEDIA_ENGINE") == "1",
+            "Opt in to the synthetic DSpark media engine check.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_DSPARK_MEDIA"));
+        string? path = Qwen4ExpTestSupport.TrunkPath();
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, Qwen4ExpTensorSet.Load(model, hp, layers));
+        pass.EnableHiddenTaps([0, 3]);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
+        var draft = new RecordingDraft(pass.HiddenTapDim, pass.VocabSize);
+        engine.AttachDSparkDraft(draft);
+        engine.EnableQwenPictures(bytes => new EncodedPicture(
+            Enumerable.Range(0, 4 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray(), 2, 2),
+            tok.Encode("<|image_pad|>").Single());
+        engine.EnableAudioInput(samples => (
+            Enumerable.Range(0, 4 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray(), 4),
+            new MemoryStream(), tok.Encode("<|vision_start|>").Single(), tok.Encode("<|vision_end|>").Single(),
+            tok.Encode("<|image_pad|>").Single(), hp.EmbedDim);
+        engine.ConversationCacheBytes = 4L << 30;
+        async Task<(string Text, int Prompt)> Read(bool audio, SpecType spec)
+        {
+            var sp = new SamplingParams { Temperature = 0, MaxNewTokens = 4, RepetitionPenalty = 1,
+                ThinkingDisabled = true, SpecType = spec };
+            string prompt = audio ? "<|vision_start|><|image_pad|><|vision_end|> Describe this."
+                : "<|image|> Describe this.";
+            var chunks = audio ? engine.GenerateAudioChunksAsync(prompt, [[0]], [], sp)
+                : engine.GenerateImageChunksAsync(prompt, [[1]], sp);
+            var text = new System.Text.StringBuilder();
+            int count = 0;
+            await foreach (var chunk in chunks)
+                if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+                else if (chunk.Kind == GenerateChunkKind.Usage) count = chunk.PromptTokens;
+            return (text.ToString(), count);
+        }
+        foreach (bool audio in new[] { false, true })
+        {
+            var plain = await Read(audio, SpecType.None);
+            int before = draft.Proposals;
+            var speculative = await Read(audio, SpecType.DSpark);
+            Assert.Equal(plain.Text, speculative.Text);
+            Assert.Equal(plain.Prompt, speculative.Prompt);
+            Assert.True(draft.Proposals > before);
+            Assert.InRange(draft.InitialRows, speculative.Prompt, speculative.Prompt + 4);
+        }
+    }
+
     [Fact]
     public void CheckpointTapsMatchSequentialAndBatchRollback()
     {
