@@ -45,7 +45,8 @@ public sealed class QwenVideoChunkCacheTests
         cache.Begin(video);
         cache.GetOrEncode(0, Encode);
         cache.GetOrEncode(1, Encode);
-        Assert.Equal(3, calls);
+        // With room for one chunk, each alternating access evicts the other.
+        Assert.Equal(4, calls);
     }
 
     [Fact]
@@ -83,5 +84,28 @@ public sealed class QwenVideoChunkCacheTests
         Assert.Same(first.Soft, cache.GetOrEncode(0, Encode).Soft);
         Assert.NotSame(second.Soft, cache.GetOrEncode(1, Encode).Soft);
         Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public void ReusesAlternatingVideosAndEvictsLeastRecentlyUsedWithinBudget()
+    {
+        var cache = new QwenVideoChunkCache(2 * sizeof(float));
+        var a = new QwenVideoInput([[1]], 1, 4);
+        var b = new QwenVideoInput([[2]], 1, 4);
+        var c = new QwenVideoInput([[3]], 1, 4);
+        int calls = 0;
+        EncodedPicture Encode() => new([++calls], 1, 1);
+        EncodedPicture Read(QwenVideoInput video)
+        {
+            cache.Begin(video);
+            return cache.GetOrEncode(0, Encode);
+        }
+        var firstA = Read(a);
+        var firstB = Read(b);
+        Assert.Same(firstA.Soft, Read(a).Soft);
+        Read(c); // B is the least recently used.
+        Assert.Same(firstA.Soft, Read(a).Soft);
+        Assert.NotSame(firstB.Soft, Read(b).Soft);
+        Assert.Equal(4, calls);
     }
 }

@@ -5,39 +5,51 @@ using OpenTail.Stingray.Vision;
 
 namespace OpenTail.Stingray.Engine;
 
-/// <summary>Retains matching projected chunks across consecutive videos, within a soft-token byte budget.
+/// <summary>Retains recently used projected chunks across videos, within a soft-token byte budget.
 /// The engine serializes requests while this cache is in use.</summary>
 internal sealed class QwenVideoChunkCache(long budgetBytes = 64L * 1024 * 1024)
 {
     private int[][] _keys = [];
-    private EncodedPicture?[] _chunks = [];
+    private sealed class ChunkKeyComparer : IEqualityComparer<int[]>
+    {
+        public bool Equals(int[]? x, int[]? y) =>
+            ReferenceEquals(x, y) || (x is not null && y is not null && x.AsSpan().SequenceEqual(y));
+        public int GetHashCode(int[] key) => HashCode.Combine(key[0], key[1]);
+    }
+    private sealed record Entry(int[] Key, EncodedPicture Picture, long Bytes);
+    private readonly Dictionary<int[], LinkedListNode<Entry>> _entries = new(new ChunkKeyComparer());
+    private readonly LinkedList<Entry> _recent = new();
     private long _bytes;
 
     public void Begin(QwenVideoInput video)
     {
         var frames = VideoPromptLayout.Chunks(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
         int[][] keys = frames.Select((indices, index) => CreateChunkKey(video, index, indices)).ToArray();
-        var chunks = new EncodedPicture?[keys.Length];
-        long bytes = 0;
-        for (int i = 0; i < Math.Min(keys.Length, _keys.Length); i++)
-        {
-            if (!keys[i].AsSpan().SequenceEqual(_keys[i]) || _chunks[i] is not { } picture) continue;
-            chunks[i] = picture;
-            bytes += (long)picture.Soft.Length * sizeof(float);
-        }
         _keys = keys;
-        _chunks = chunks;
-        _bytes = bytes;
     }
 
     public EncodedPicture GetOrEncode(int index, Func<EncodedPicture> encode)
     {
-        if (_chunks[index] is { } cached) return cached;
+        int[] key = _keys[index];
+        if (_entries.TryGetValue(key, out var node))
+        {
+            _recent.Remove(node);
+            _recent.AddFirst(node);
+            return node.Value.Picture;
+        }
         EncodedPicture picture = encode();
         long size = (long)picture.Soft.Length * sizeof(float);
-        if (size <= Math.Max(0, budgetBytes) - _bytes)
+        long budget = Math.Max(0, budgetBytes);
+        if (size > 0 && size <= budget)
         {
-            _chunks[index] = picture;
+            while (size > budget - _bytes && _recent.Last is { } oldest)
+            {
+                _recent.RemoveLast();
+                _entries.Remove(oldest.Value.Key);
+                _bytes -= oldest.Value.Bytes;
+            }
+            var added = _recent.AddFirst(new Entry(key, picture, size));
+            _entries.Add(key, added);
             _bytes += size;
         }
         return picture;
