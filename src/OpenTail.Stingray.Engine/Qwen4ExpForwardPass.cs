@@ -2080,7 +2080,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         }
     }
 
-    private bool CanPrefillLayerMajor(int count)
+    internal bool CanPrefillLayerMajor(int count)
     {
         if (PrefillTokenByToken || count < 2 || _dumpDir != null || _q4eDebug || PerturbEps != 0f
             || SsmOutF32Experiment || ExpertF32Experiment)
@@ -2305,6 +2305,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
     private float[]? _qsaScores, _gdnQkvz;
     private bool[]? _qsaMask;   // decode's sparse selection, rebuilt per layer; its head loop is done before the next one
+    private readonly Qwen4MoeRoutingWorkspace _moeRouting = new();
     private float[]? _routerLogits;
     private float[]? _exGate, _exUp, _exDown, _shGate, _shUp, _shOut;
     private float[]? _lmRes, _lmEmb, _lmMixed, _lmInj, _lmBlock, _lmXn, _lmLo, _lmGate, _lmRound;
@@ -2741,8 +2742,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 ? (int)layer.FfnGateExps!.Value.Info.Dimensions[1]
                 : (int)layer.FfnGateUpExps!.Value.Info.Dimensions[1] / 2;
 
-            var topIdx = new int[n * topK];
-            var topW = new float[n * topK];
+            _moeRouting.Prepare(n, topK, numExperts);
+            var topIdx = _moeRouting.TopIndices;
+            var topW = _moeRouting.TopWeights;
             // Tokens route concurrently, each through the same matvec call as decode (its row split, and so its sums, do
             // not depend on the caller), so the routing is unchanged.
             float wScale = _hp.ExpertWeightsScale;
@@ -2768,26 +2770,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             long rs = pt;
             Prof.Add(Prof.Router, ref rs);
 
-            // Bucket (token, slot) pairs by expert, in token order.
-            var count = new int[numExperts + 1];
-            for (int p = 0; p < n * topK; p++) count[topIdx[p] + 1]++;
-            for (int x = 0; x < numExperts; x++) count[x + 1] += count[x];
-            var pairOf = new int[n * topK];
-            var fill = (int[])count.Clone();
-            for (int p = 0; p < n * topK; p++) pairOf[fill[topIdx[p]]++] = p;
-
-            // Experts run in parallel, each one's matvecs on its own worker. With a few tokens per expert, one fork/join per
-            // small matvec cost more than the work (the same finding as MoeBatchedExperts). Each expert computes exactly what
-            // it would serially and writes disjoint rows of downOut, so results are unchanged.
-            var usedExperts = new List<int>();
-            int maxCnt = 0;
-            for (int x = 0; x < numExperts; x++)
-            {
-                int cnt = count[x + 1] - count[x];
-                if (cnt == 0) continue;
-                usedExperts.Add(x);
-                maxCnt = Math.Max(maxCnt, cnt);
-            }
+            // Bucket pairs in token order and reuse the routing buffers across layers.
+            _moeRouting.Bucketize(topK);
+            var count = _moeRouting.Counts;
+            var pairOf = _moeRouting.Pairs;
+            var usedExperts = _moeRouting.UsedExperts;
+            int maxCnt = _moeRouting.MaxCount;
             var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
@@ -2833,8 +2821,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     _ => { });
 
                 long ct = Prof.Now();
-                var placeOf = new int[n * topK];
-                for (int q = 0; q < placeOf.Length; q++) placeOf[pairOf[q]] = q;
+                var placeOf = _moeRouting.Places;
                 Parallel.For(0, n, t =>
                 {
                     var o = output.AsSpan(t * E, E);
@@ -2903,8 +2890,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         // in the model the grouped kernels ran 1.25-1.7x slower than the same calls on reused buffers in the bench).
         EnsureLm(ref _exGate, pairs * interDim); EnsureLm(ref _exUp, pairs * interDim);
         float[] gate = _exGate!, up = _exUp!;
-        var tokenOf = new int[pairs];
-        for (int q = 0; q < pairs; q++) tokenOf[q] = pairOf[q] / topK;
+        var tokenOf = _moeRouting.Tokens;
 
         long gateRowBytes = RowBytes(gateW), upRowBytes = RowBytes(upW), downRowBytes = RowBytes(downW);
         int gateRows = (int)gateW.Info.Dimensions[1], upRows = (int)upW.Info.Dimensions[1], downRows = (int)downW.Info.Dimensions[1];
