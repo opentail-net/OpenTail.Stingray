@@ -22,6 +22,8 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 18 are done, the audio.cpp ones with its version of 31 December: ours faster on 14 (since 2027-01-01 Chatterbox Turbo, 0.85 to 1.0, was 1.4 to 1.7; MOSS Nano, 0.16 to 0.19, was 0.5; XTTS-v2, 0.58 to 0.67, was 2.6 to 2.9; VoxCPM2, 1.85 to 1.88, was 2.6 to 2.7), level on Higgs, behind on Bark Small and Orpheus.
 > [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
+> **Our recognisers against the C++ programs (owner, 2027-01-01):** the [transcription leaderboard](4-performance/audio/transcription-leaderboard.md) is kept up to date: words off, time and memory for ours and theirs, what goes in and out, and a log. A new recogniser gets its row there when it is added.
+
 ## Focus (2026-12-22)
 
 New here, or picking the work up again: read the [handover of 2026-12-23](2026-12-23-handover.md) first.

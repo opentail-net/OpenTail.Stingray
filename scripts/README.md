@@ -103,6 +103,7 @@ over the historical A/B scripts below.
 | `bench-allrows-mtp.ps1` | Maintained | Re-measures the MTP rows. |
 | `bench-vs-llamacpp.ps1` | Maintained | CPU prefill/decode comparison: Stingray vs llama.cpp vs the pre-rebrand SharpInference snapshot. |
 | `bench-cpp.ps1` | Maintained | C++ reference benchmarks (audio.cpp, whisper.cpp) against our figures. |
+| `bench-transcription.ps1` | Maintained | Words off, time and memory of every speech recogniser, ours and the C++ program in turn, for the [transcription leaderboard](../docs/4-performance/audio/transcription-leaderboard.md). |
 | `bench-audio.ps1` | Maintained | Audio engine benchmarks. |
 | `bench-image.ps1` | Maintained | Image generation benchmark. |
 | `run-cpu-baseline.ps1` | Maintained | Reproduces the CPU performance-baseline method: best of three interleaved rounds, greedy, `-g 0`. |

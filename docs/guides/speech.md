@@ -88,6 +88,8 @@ stingray setup cohere-transcribe-2-nano        # once, 0.9 GB
 stingray transcribe speech.wav -m cohere-transcribe-2-nano -l en
 ```
 
+Which one makes the fewest mistakes, and how long each takes: the [transcription leaderboard](../4-performance/audio/transcription-leaderboard.md).
+
 `-m` picks the model: Whisper `tiny` (default), `base`, `small`, `medium`, `large-v3`, `turbo`;
 or `parakeet`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
 

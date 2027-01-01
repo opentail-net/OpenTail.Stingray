@@ -314,6 +314,8 @@ XTTS-v2 2.93× → 2.64×. **Regression found:** Kokoro's and MeloTTS's streamin
 F5-TTS changed on 2026-12-25 and has not been measured again with this sentence: a 9.6 s one takes 4.5 times its length on the processor (about 10 before),
 and 2.0 times on the graphics chip with `--nfe 7`.
 
+Speech recognisers side by side, ours and the C++ programs: [transcription leaderboard](4-performance/audio/transcription-leaderboard.md).
+
 Raw run data: [docs/tts-benchmark-log.txt](tts-benchmark-log.txt). Our speed beside the C++ programs, voice by voice (2027-01-01): [table](4-performance/audio/2027-01-01-voices-ours-and-cpp.md).
 
 ---
