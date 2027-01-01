@@ -123,7 +123,7 @@ public sealed unsafe partial class ForwardPass
         // HotSessionGreedyReplayTests catches. The other conditions (control/degenerate prompts,
         // unsupported MoE) are unrelated numerical-safety cases and still take the sequential path.
         if (IsAllControlTokenPrompt(tokens) || IsSingleDistinctTokenPrompt(tokens)
-            || (_hp.IsMoE && !MoeBatchedPrefillSupported))
+            || (_hp.IsMoE && !MoeBatchedPrefillSupported) || _usesUnweightedNorm || !RecurrentBatchedPrefillApplies)
             return PrefillWithCacheSequential(tokens, cache, startPos);
         return PrefillCore(tokens, cache, startPos);
     }
@@ -178,6 +178,41 @@ public sealed unsafe partial class ForwardPass
         fixed (float* p = rows) return BatchForward(null, p, positions, caches);
     }
 
+    /// <summary>
+    /// Whether the two trunks that several requests share (<see cref="BatchForward"/>, <see cref="PrefillPackedMulti"/>) compute this model. They are
+    /// the plain Llama layer: RMS norm before each block, one rotation, a gated feed-forward, two additions. A model with anything else is read and
+    /// answered one request at a time within the batch, by the trunks that know every branch. Until 2027-01-01 it went through the shared ones too,
+    /// which gave wrong words without an error. A new branch in <see cref="RunTrunk"/> needs a line here.
+    /// </summary>
+    private bool SharedTrunkFits => _sharedTrunkFits ??=
+        _hp is { EmbeddingScale: 1f, ResidualScale: 1f, LogitScale: 1f, FinalLogitSoftcap: <= 0f, AttnTempScale: 0f, AttentionChunkSize: <= 0 }
+        && _hp is { InputEmbeddingRmsNorm: false, HasPerLayerTokenEmbd: false, UseParallelResidual: false, QkNormAfterRope: false, AttentionKEqV: false, LayerKvHeads: null }
+        && !_usesLayerNorm && !_usesUnweightedNorm && !_hasNormBias && !_hasFfnBias && !_isMla && !HasNonAttentionLayers && !_m2Parallel
+        && _postAttnNorm is null && _postFfwNorm is null && _layerOutputScale is null && _attnGate is null && _isSwaLayer is null
+        && _layerHeadDim is null && _layerNumHeads is null && _layerIntermDim is null && _layerKvSrc is null && !_ropeWidthPerLayer && _ropeDim == _headDim
+        && _attnNorm.All(t => t.DataPtr is not null) && _ffnNorm.All(t => t.DataPtr is not null) && _wGate.All(t => t.DataPtr is not null);
+    private bool? _sharedTrunkFits;
+
+    /// <summary>A learned norm on Q and K comes before the rotation (Qwen3); the plain one comes after it, on the layers that rotate (Llama 4).</summary>
+    private void RotateAndNormQk(float* q, float* k, int layer, int pos, bool rotate)
+    {
+        if (_hasQkNorm && !_hp.UseL2QkNorm) ApplyQkNorm(q, k, layer);
+        if (!rotate) return;
+        ApplyRope(q, pos, _numHeads);
+        ApplyRope(k, pos, _numKvHeads);
+        if (!_hasQkNorm || !_hp.UseL2QkNorm) return;
+        PerHeadPureRmsNorm(q, _numHeads, _headDim, _hp.RmsNormEps);
+        PerHeadPureRmsNorm(k, _numKvHeads, _headDim, _hp.RmsNormEps);
+    }
+
+    /// <summary>One step from a ready-made row instead of a token, against the given cache.</summary>
+    private ReadOnlySpan<float> ForwardRow(float* row, int position, PagedKvCache cache)
+    {
+        _currentPos = position;
+        Copy(_hidden, row, _embDim);
+        return RunTrunk(position, traceToken: -1, 0, cache);
+    }
+
     private float[][] BatchForward(int[]? tokens, float* rows, int[] positions, PagedKvCache[] caches)
     {
         if (_tqKvCache != null)
@@ -192,6 +227,16 @@ public sealed unsafe partial class ForwardPass
                 "BatchForwardMulti does not support the attention output gate / embedding norm (muse-glimmer) yet.");
         int N = positions.Length;
         if (N == 0) return Array.Empty<float[]>();
+        if (!SharedTrunkFits)
+        {
+            var each = new float[N][];
+            for (int n = 0; n < N; n++)
+            {
+                caches[n].TruncateTo(positions[n]);
+                each[n] = (tokens is null ? ForwardRow(rows + (long)n * _embDim, positions[n], caches[n]) : ForwardCore(tokens[n], positions[n], caches[n])).ToArray();
+            }
+            return each;
+        }
         int qDim = _numHeads * _headDim;
         int kvDim = _numKvHeads * _headDim;
         bool profDecodeB = DecodeProfileTimers.Enabled;
@@ -273,23 +318,7 @@ public sealed unsafe partial class ForwardPass
                         int pos = positions[n];
                         // Soft-reset this layer's position so the Append lands at pos
                         caches[n].TruncateTo(pos);
-                        if (useRoPE)
-                        {
-                            ApplyRope(qn, pos, _numHeads);
-                            ApplyRope(kn, pos, _numKvHeads);
-                        }
-                        if (_hasQkNorm)
-                        {
-                            if (_hp.UseL2QkNorm)
-                            {
-                                PerHeadPureRmsNorm(qn, _numHeads, _headDim, _hp.RmsNormEps);
-                                PerHeadPureRmsNorm(kn, _numKvHeads, _headDim, _hp.RmsNormEps);
-                            }
-                            else
-                            {
-                                ApplyQkNorm(qn, kn, layer);
-                            }
-                        }
+                        RotateAndNormQk(qn, kn, layer, pos, useRoPE);
                         caches[n].Append(layer,
                             new ReadOnlySpan<float>(kn, kvDim),
                             new ReadOnlySpan<float>(vn, kvDim));
@@ -447,6 +476,17 @@ public sealed unsafe partial class ForwardPass
             return fallback;
         }
 
+        if (!SharedTrunkFits)
+        {
+            var each = new float[]?[S];
+            for (int s = 0; s < S; s++)
+            {
+                ReadOnlySpan<float> logits = PrefillWithCache(chunks[s].ToArray(), caches[s], startPos[s]);
+                if (wantLogits[s]) each[s] = logits.ToArray();
+            }
+            return each;
+        }
+
         // Packed offsets: sequence s owns packed rows [off[s], off[s+1]).
         var off = new int[S + 1];
         for (int s = 0; s < S; s++)
@@ -530,20 +570,7 @@ public sealed unsafe partial class ForwardPass
                             float* kn = batchK + (long)n * kvDim;
                             float* vn = batchV + (long)n * kvDim;
 
-                            if (_hasQkNorm && !_hp.UseL2QkNorm)
-                            {
-                                ApplyQkNorm(qn, kn, layer);
-                            }
-                            if (useRoPE)
-                            {
-                                ApplyRope(qn, pos, _numHeads);
-                                ApplyRope(kn, pos, _numKvHeads);
-                            }
-                            if (_hasQkNorm && _hp.UseL2QkNorm && useRoPE)
-                            {
-                                PerHeadPureRmsNorm(qn, _numHeads, _headDim, _hp.RmsNormEps);
-                                PerHeadPureRmsNorm(kn, _numKvHeads, _headDim, _hp.RmsNormEps);
-                            }
+                            RotateAndNormQk(qn, kn, layer, pos, useRoPE);
 
                             caches[s].Append(layer,
                                 new ReadOnlySpan<float>(kn, kvDim),
