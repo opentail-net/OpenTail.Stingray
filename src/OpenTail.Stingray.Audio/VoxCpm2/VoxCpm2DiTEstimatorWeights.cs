@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
+
 namespace OpenTail.Stingray.Audio.VoxCpm2;
 
 /// <summary>Real weights for VoxCPM2's DiT estimator (the flow-matching velocity-field network),
@@ -24,6 +28,24 @@ public sealed class VoxCpm2DiTEstimatorWeights
     public required float[] OutProjWeight { get; init; } // [featDim, hiddenDim]
     public required float[] OutProjBias { get; init; }
 
+    private readonly ConcurrentDictionary<(float Time, float Delta), float[]> _timeRows = new();
+
+    /// <summary>The row that tells the network the time. Every patch goes through the same few times, so each is worked out once. Not to be changed.</summary>
+    internal float[] TimeRow(float time, float delta) => _timeRows.GetOrAdd((time, delta), at =>
+    {
+        var row = Embed(at.Time, TimeMlp1Weight, TimeMlp1Bias, TimeMlp2Weight, TimeMlp2Bias);
+        TensorPrimitives.Add(row, Embed(at.Delta, DeltaTimeMlp1Weight, DeltaTimeMlp1Bias, DeltaTimeMlp2Weight, DeltaTimeMlp2Bias), row);
+        return row;
+    });
+
+    private static float[] Embed(float value, float[] weight1, float[] bias1, float[] weight2, float[] bias2)
+    {
+        const int size = VoxCpm2MiniCpmBidirectionalStack.HiddenDim;
+        float[] row = VoxCpm2MiniCpmBidirectionalStack.Linear(VoxCpm2DiTEstimator.SinusoidalTimeEmbedding(value, size), weight1, bias1, size, size);
+        DenseKernels.SiluInPlace(row);
+        return VoxCpm2MiniCpmBidirectionalStack.Linear(row, weight2, bias2, size, size);
+    }
+
     public static VoxCpm2DiTEstimatorWeights Load(int numLayers, AudioCppPackedTensorSource source)
     {
         Func<string, float[]> get = source.GetTensor;
@@ -31,8 +53,7 @@ public sealed class VoxCpm2DiTEstimatorWeights
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_decoder.estimator.decoder.layers.{i}.";
-            // Unpacked, unlike the patch encoder's: kept as stored they save 0.6 GB, but a patch took 7% longer (290 against 271 ms, 2026-12-26).
-            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name));
+            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name), (name, outDim, inDim) => source.GetMatrix(p + name, outDim, inDim));
         }
 
         return new VoxCpm2DiTEstimatorWeights

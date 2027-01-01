@@ -36,6 +36,8 @@ The file is audio.cpp's `voxcpm2-q8_0.gguf` (3.0 GB). Ryzen 7 5700G, processor o
 | Copying a clip through the server, first request | 5.4 s | 26.4 s with loading | exact |
 | Four sentences, one at a time | 17.8 s | first sound after 7.6 s, all after 59.4 s | exact |
 
+**Faster since 2027-01-01:** 1.9 times the length of the speech, 2 to 2.5 when copying a clip, and 4.7 GB at its highest. The times here are older. [What changed](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md#voxcpm2).
+
 - **The voice is really copied:** a speaker recogniser (CAM++) finds copies and their clip 0.87 to 0.91 alike; a different voice scores 0.34.
 - **Sentence by sentence** the speaker stays (0.79 on average, 0.69 at the lowest) and the joins have no step in the wave.
 - **Reading a clip was slow** and is now eight times as fast: 5 seconds of clip in 0.57 s instead of 4.7 s, by giving the shared convolution kernel a stride. The result differs by

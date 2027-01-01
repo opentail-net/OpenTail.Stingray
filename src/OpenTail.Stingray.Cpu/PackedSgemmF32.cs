@@ -323,6 +323,97 @@ public static unsafe class PackedSgemmF32
             rented => System.Buffers.ArrayPool<float>.Shared.Return(rented));
     }
 
+    // ── Q8_0 in panels ──────────────────────────────────────────────────────
+
+    private const int Q8Columns = 32, Q8BlockBytes = 34;
+
+    /// <summary>A piece of a Q8_0 panel: the 16 rows' scales for 32 inputs, as floats, then 16 values for each of these inputs.</summary>
+    private const int Q8PieceBytes = Nr * sizeof(float) + Q8Columns * Nr;
+
+    /// <summary>
+    /// Q8_0 weights, [n, k] in rows, laid out for <see cref="GemmQ8"/>: the panels of <see cref="PackWeights"/>, still in 8 bits, in 1.125 bytes a value instead of 4. Free with
+    /// <see cref="NativeMemory.AlignedFree"/>.
+    /// </summary>
+    public static byte* PackQ8(byte* blocks, int n, int k)
+    {
+        if (k % Q8Columns != 0) throw new ArgumentException($"Q8_0 rows are whole blocks of {Q8Columns}, not {k}.", nameof(k));
+        int panels = (n + Nr - 1) / Nr, pieces = k / Q8Columns;
+        var packed = (byte*)NativeMemory.AlignedAlloc((nuint)((long)panels * pieces * Q8PieceBytes), 64);
+        Parallel.For(0, panels, p =>
+        {
+            byte* to = packed + (long)p * pieces * Q8PieceBytes;
+            new Span<byte>(to, pieces * Q8PieceBytes).Clear();
+            for (int row = p * Nr; row < Math.Min(n, (p + 1) * Nr); row++)
+                for (int piece = 0; piece < pieces; piece++)
+                {
+                    byte* from = blocks + ((long)row * pieces + piece) * Q8BlockBytes, at = to + piece * Q8PieceBytes;
+                    ((float*)at)[row % Nr] = HalfConv.ToFloat(*(ushort*)from);
+                    for (int c = 0; c < Q8Columns; c++) at[Nr * sizeof(float) + c * Nr + row % Nr] = from[2 + c];
+                }
+        });
+        return packed;
+    }
+
+    /// <summary>
+    /// <see cref="Gemm"/> with the weights of <see cref="PackQ8"/>, bit for bit what the same weights give as floats. Each piece of a panel becomes floats in the L1 cache and then meets all rows, and
+    /// a panel is read from its start to its end. For some tens of rows, where reading float weights from memory takes longer than multiplying with them.
+    /// </summary>
+    public static void GemmQ8(float* output, float* input, byte* packed, float* bias, int m, int n, int k)
+    {
+        if (!IsSupported) throw new PlatformNotSupportedException("PackedSgemmF32 requires AVX2 and FMA.");
+        if (m <= 0 || n <= 0) return;
+        int panels = (n + Nr - 1) / Nr, each = Math.Clamp(panels / (2 * SimdKernels.CpuThreads), 1, NcPanels);
+        long panelBytes = (long)(k / Q8Columns) * Q8PieceBytes;
+        nint o = (nint)output, x = (nint)input, w = (nint)packed, b = (nint)bias;
+        SimdKernels.TakeTurns((panels + each - 1) / each,
+            static () => System.Buffers.ArrayPool<float>.Shared.Rent(Kc * Nr + Nr),
+            (task, rented) =>
+            {
+                fixed (float* start = rented)
+                {
+                    float* floats = (float*)(((nint)start + 63) & ~63);
+                    for (int p = task * each; p < Math.Min(panels, (task + 1) * each); p++)
+                    {
+                        int c0 = p * Nr, valid = Math.Min(Nr, n - c0);
+                        byte* panel = (byte*)w + p * panelBytes;
+                        for (int k0 = 0; k0 < k; k0 += Kc)
+                        {
+                            int kc = Math.Min(Kc, k - k0);
+                            panel = UnpackQ8(panel, floats, kc);
+                            Panel((float*)x + k0, k, floats, kc, (float*)o + c0, n, m, valid, k0 > 0);
+                        }
+                        if (b == 0) continue;
+                        var shift = new ReadOnlySpan<float>((float*)b + c0, valid);
+                        for (int r = 0; r < m; r++)
+                        {
+                            var row = new Span<float>((float*)o + (long)r * n + c0, valid);
+                            System.Numerics.Tensors.TensorPrimitives.Add(row, shift, row);
+                        }
+                    }
+                }
+            },
+            static rented => System.Buffers.ArrayPool<float>.Shared.Return(rented));
+    }
+
+    /// <summary>The next <paramref name="kc"/> inputs of a panel as floats; returns where the rest begins.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static byte* UnpackQ8(byte* panel, float* to, int kc)
+    {
+        for (int k = 0; k < kc; k += Q8Columns)
+        {
+            var low = Avx.LoadVector256((float*)panel);
+            var high = Avx.LoadVector256((float*)panel + 8);
+            sbyte* values = (sbyte*)panel + Nr * sizeof(float);
+            for (int c = 0; c < Q8Columns; c++, values += Nr, to += Nr)
+            {
+                Avx.StoreAligned(to, Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(values)), low));
+                Avx.StoreAligned(to + 8, Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(values + 8)), high));
+            }
+            panel += Q8PieceBytes;
+        }
+        return panel;
+    }
+
     /// <summary>Writes 8 rows of <paramref name="kc"/> floats, <see cref="Kc"/> apart, as columns of a panel <see cref="Nr"/> wide.</summary>
     private static void Interleave8(float* rows, float* panel, int kc)
     {

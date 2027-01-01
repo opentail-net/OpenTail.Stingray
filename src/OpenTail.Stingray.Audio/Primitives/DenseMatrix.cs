@@ -103,8 +103,13 @@ public sealed class DenseMatrix
     public static DenseMatrix FromFile(GgufModel file, string name, int outDim, int inDim)
     {
         ArgumentNullException.ThrowIfNull(file);
-        GgufTensorInfo place = file.FindTensor(name) ?? throw new InvalidDataException($"The file has no tensor '{name}'.");
-        if (place.ElementCount != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{name}' has {place.ElementCount} values instead of {outDim} x {inDim}.");
+        return FromFile(file, file.FindTensor(name) ?? throw new InvalidDataException($"The file has no tensor '{name}'."), outDim, inDim);
+    }
+
+    /// <inheritdoc cref="FromFile(GgufModel, string, int, int)"/>
+    public static DenseMatrix FromFile(GgufModel file, GgufTensorInfo place, int outDim, int inDim)
+    {
+        if (place.ElementCount != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{place.Name}' has {place.ElementCount} values instead of {outDim} x {inDim}.");
         if (AsStored(place.DType, inDim) is { } precision) return new DenseMatrix(outDim, inDim, precision, file, place);
         var data = new float[place.ElementCount];
         Dequantize.ToFloat32(file.GetTensorData(place), data, place.DType, place.ElementCount);

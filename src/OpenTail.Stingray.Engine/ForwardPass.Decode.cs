@@ -96,7 +96,8 @@ public sealed unsafe partial class ForwardPass
     /// trunk where it applies (register M-RoPE images first, as for ForwardEmbedding); configurations the batched trunk
     /// excludes take the per-row path.
     /// </summary>
-    public ReadOnlySpan<float> PrefillEmbeddings(ReadOnlySpan<float> rows, int count, int startPos)
+    /// <param name="states">Left out, or room for every row's state after the final norm (<see cref="LastHidden"/> of each step). No logits are worked out then.</param>
+    public ReadOnlySpan<float> PrefillEmbeddings(ReadOnlySpan<float> rows, int count, int startPos, Span<float> states = default)
     {
         if (count <= 0 || rows.Length % count != 0) throw new ArgumentException("rows must hold count equal-width rows.");
         int width = rows.Length / count;
@@ -105,17 +106,29 @@ public sealed unsafe partial class ForwardPass
             throw new ArgumentException($"embedding width {width} != model embedding dim {_embDim}" +
                 (nDs > 0 ? $" (or {_embDim * (1 + nDs)} with {nDs} deepstack slices)." : "."));
 
+        if (!states.IsEmpty && states.Length != count * _embDim) throw new ArgumentException($"states must hold {count} x {_embDim} values.", nameof(states));
+
         bool batched = CanPrefillEmbeddingsWithCache(count);
         if (!batched)
         {
             ReadOnlySpan<float> logits = default;
             for (int i = 0; i < count; i++)
+            {
                 logits = ForwardEmbedding(rows.Slice(i * width, width), startPos + i);
-            return logits;
+                if (!states.IsEmpty) LastHidden.CopyTo(states[(i * _embDim)..]);
+            }
+            return states.IsEmpty ? logits : default;
         }
         fixed (float* p = rows)
-            return PrefillCore(new int[count], _kvCache, startPos,
+            return PrefillCore(new int[count], _kvCache, startPos, outAllHiddenStates: states,
                 embeddingRows: p, embeddingWidth: width);
+    }
+
+    /// <summary>A token's row of the embedding table, as <see cref="PrefillEmbeddings"/> takes it: to read words and other rows in one go.</summary>
+    public void TokenEmbedding(int token, Span<float> row)
+    {
+        if (row.Length != _embDim) throw new ArgumentException($"row must hold {_embDim} values.", nameof(row));
+        fixed (float* to = row) EmbedTokenInto(token, to);
     }
 
     /// <summary>

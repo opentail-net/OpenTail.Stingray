@@ -60,18 +60,7 @@ public static class VoxCpm2DiTEstimator
             condProj[i] = VoxCpm2MiniCpmBidirectionalStack.Linear(cond[i], w.CondProjWeight, w.CondProjBias, FeatDim, HiddenDim);
         }
 
-        var time = SinusoidalTimeEmbedding(timestep, HiddenDim);
-        time = VoxCpm2MiniCpmBidirectionalStack.Linear(time, w.TimeMlp1Weight, w.TimeMlp1Bias, HiddenDim, HiddenDim);
-        VoxCpm2MiniCpmBidirectionalStack.SiluInPlace(time);
-        time = VoxCpm2MiniCpmBidirectionalStack.Linear(time, w.TimeMlp2Weight, w.TimeMlp2Bias, HiddenDim, HiddenDim);
-
-        var dt = SinusoidalTimeEmbedding(deltaTimestep, HiddenDim);
-        dt = VoxCpm2MiniCpmBidirectionalStack.Linear(dt, w.DeltaTimeMlp1Weight, w.DeltaTimeMlp1Bias, HiddenDim, HiddenDim);
-        VoxCpm2MiniCpmBidirectionalStack.SiluInPlace(dt);
-        dt = VoxCpm2MiniCpmBidirectionalStack.Linear(dt, w.DeltaTimeMlp2Weight, w.DeltaTimeMlp2Bias, HiddenDim, HiddenDim);
-
-        var timeRow = new float[HiddenDim];
-        for (int i = 0; i < HiddenDim; i++) timeRow[i] = time[i] + dt[i];
+        float[] timeRow = w.TimeRow(timestep, deltaTimestep);
 
         int seqLen = 2 + 1 + PatchSize + PatchSize;
         var hidden = new float[mus.Length * seqLen][];

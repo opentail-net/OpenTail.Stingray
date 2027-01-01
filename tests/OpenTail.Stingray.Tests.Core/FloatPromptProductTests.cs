@@ -84,6 +84,36 @@ public sealed unsafe class FloatPromptProductTests
         }
     }
 
+    /// <summary>Q8_0 weights kept in 8 bits in the order of the kernel, against a float copy of them: also where neither the outputs nor the inputs fill whole panels.</summary>
+    [Theory]
+    [InlineData(200, 1024)]
+    [InlineData(70, 288)]
+    [InlineData(5, 32)]
+    public void Layer_InQ8_GivesTheBitsOfTheUnpackedOne(int n, int k)
+    {
+        byte[] weights = Weights(DType.Q8_0, n * k);
+        var plain = new float[n * k];
+        Dequantize.ToFloat32(weights, plain, DType.Q8_0, plain.Length);
+        var random = new Random(8);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() - 0.5f)];
+        float[] bias = Values(n), input = Values(100 * k);
+        foreach (float[]? shift in new[] { null, bias })
+        {
+            using var inQ8 = PackedLinearF32.InQ8(weights, shift, n, k);
+            using var asFloats = new PackedLinearF32(plain, shift, n, k);
+            Assert.Equal((n, k), (inQ8.OutDim, inQ8.InDim));
+            foreach (int m in new[] { 1, 5, 22, 100 })
+            {
+                float[] expected = new float[m * n], actual = new float[m * n + 1];
+                actual[^1] = float.NaN;
+                asFloats.Forward(input, expected, m);
+                inQ8.Forward(input, actual, m);
+                Assert.True(expected.AsSpan().SequenceEqual(actual.AsSpan(0, m * n)), $"{m} rows");
+                Assert.True(float.IsNaN(actual[^1]), $"{m} rows: written past the end");
+            }
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

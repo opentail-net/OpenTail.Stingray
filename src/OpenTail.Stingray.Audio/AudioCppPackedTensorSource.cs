@@ -46,12 +46,14 @@ public class AudioCppPackedTensorSource
         Cpu.Dequantize.ToFloat32(new ReadOnlySpan<byte>(GetRawDataPtr(realName) + row * bytes, (int)bytes), values, info.DType, values.Length);
     }
 
-    /// <summary>A linear layer whose weights stay as they are stored, unless that is FP32: a quarter of the memory of a FP32 copy with Q8_0, half with F16 and BF16, and the same FP32 arithmetic.</summary>
+    /// <summary>A linear layer whose weights keep the size they are stored in, unless that is FP32: a quarter of the memory of a FP32 copy with Q8_0, half with F16 and BF16, and the same FP32 arithmetic.</summary>
     public unsafe Cpu.PackedLinearF32 GetMatrix(string realName, int outDim, int inDim)
     {
         var info = GetRawInfo(realName);
         if (info.ElementCount != (long)outDim * inDim)
             throw new InvalidDataException($"audio.cpp packed GGUF tensor '{realName}' has {info.ElementCount} values, not {outDim} x {inDim}.");
+        if (info.DType == DType.Q8_0 && Cpu.PackedSgemmF32.CanGemmQuant(info.DType, inDim))
+            return Cpu.PackedLinearF32.InQ8(new ReadOnlySpan<byte>(GetRawDataPtr(realName), checked((int)(outDim * DTypeInfo.ByteSize(inDim, info.DType)))), null, outDim, inDim);
         return Cpu.PackedSgemmF32.CanGemmStreaming(info.DType, inDim)
             ? Cpu.PackedLinearF32.Stored(info.DType, [((nint)GetRawDataPtr(realName), outDim)], null, inDim)
             : new Cpu.PackedLinearF32(GetTensor(realName), null, outDim, inDim);
@@ -61,6 +63,9 @@ public class AudioCppPackedTensorSource
     public Primitives.DenseMatrix GetStepMatrix(string realName, int outDim, int inDim) => GetRawInfo(realName).DType == DType.Q8_0 && inDim % 32 == 0
         ? Primitives.DenseMatrix.FromStored(GetRawBytes(realName), DType.Q8_0, outDim, inDim)
         : Primitives.DenseMatrix.Create(GetTensor(realName), outDim, inDim, Primitives.DensePrecision.Float32);
+
+    /// <summary>The same without a copy of the 8-bit weights, for a pipeline that keeps the file open.</summary>
+    public Primitives.DenseMatrix GetStepMatrixInFile(string realName, int outDim, int inDim) => Primitives.DenseMatrix.FromFile(_model, GetRawInfo(realName), outDim, inDim);
 
     public bool HasTensor(string realName) => _byRealName.ContainsKey(realName);
 

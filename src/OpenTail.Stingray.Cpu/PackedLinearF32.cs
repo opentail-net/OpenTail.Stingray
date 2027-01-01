@@ -15,6 +15,7 @@ public sealed unsafe class PackedLinearF32 : IDisposable
 {
     private float* _packed;
     private byte* _stored;
+    private byte* _q8;
     private readonly DType _storedType;
     private readonly float[]? _plain;
 
@@ -63,13 +64,33 @@ public sealed unsafe class PackedLinearF32 : IDisposable
         return new PackedLinearF32(type, stored, bias, outDim, inDim);
     }
 
+    private PackedLinearF32(byte* q8, float[]? bias, int outDim, int inDim)
+    {
+        _q8 = q8;
+        (Bias, OutDim, InDim) = (bias, outDim, inDim);
+    }
+
+    /// <summary>
+    /// A layer whose Q8_0 weights stay in 8 bits but in the order the kernel reads them (<see cref="PackedSgemmF32.GemmQ8"/>): the same bits as with a float copy, in 1.125 bytes a weight instead of 4. For a
+    /// network that meets some tens of rows at a time.
+    /// </summary>
+    /// <param name="blocks">The rows one after the other, as in the file. They are copied.</param>
+    public static PackedLinearF32 InQ8(ReadOnlySpan<byte> blocks, float[]? bias, int outDim, int inDim)
+    {
+        if (!PackedSgemmF32.CanGemmQuant(DType.Q8_0, inDim)) throw new NotSupportedException($"PackedLinearF32: Q8_0 weights of {inDim} inputs cannot stay in 8 bits.");
+        if (blocks.Length != outDim * DTypeInfo.ByteSize(inDim, DType.Q8_0))
+            throw new ArgumentException($"PackedLinearF32: {blocks.Length} bytes are not {outDim}x{inDim} values in Q8_0.", nameof(blocks));
+        if (bias is not null && bias.Length != outDim) throw new ArgumentException($"PackedLinearF32: bias has {bias.Length} floats, expected {outDim}.", nameof(bias));
+        fixed (byte* from = blocks) return new PackedLinearF32(PackedSgemmF32.PackQ8(from, outDim, inDim), bias, outDim, inDim);
+    }
+
     /// <summary>output[m, OutDim] = input[m, InDim] @ W^T (+ bias).</summary>
     public void Forward(ReadOnlySpan<float> input, Span<float> output, int m)
     {
         if (m <= 0) return;
         if (input.Length < (long)m * InDim || output.Length < (long)m * OutDim)
             throw new ArgumentException("PackedLinearF32.Forward: input/output span too small.");
-        ObjectDisposedException.ThrowIf(_packed == null && _stored == null && _plain is null, this);
+        ObjectDisposedException.ThrowIf(_packed == null && _stored == null && _q8 == null && _plain is null, this);
         fixed (float* xp = input, yp = output, bp = Bias)
         {
             if (_packed != null)
@@ -78,6 +99,12 @@ public sealed unsafe class PackedLinearF32 : IDisposable
                 // The finalizer frees _packed. Without this, `this` is unreachable once _packed has been read, so a GC
                 // during the parallel GEMM could free the panels it is still reading (use after free: garbage, NaN or an
                 // access violation in RunTile) whenever the caller holds no other reference.
+                GC.KeepAlive(this);
+                return;
+            }
+            if (_q8 != null)
+            {
+                PackedSgemmF32.GemmQ8(yp, xp, _q8, bp, m, OutDim, InDim);
                 GC.KeepAlive(this);
                 return;
             }
@@ -121,7 +148,9 @@ public sealed unsafe class PackedLinearF32 : IDisposable
     {
         if (_packed != null) NativeMemory.AlignedFree(_packed);
         if (_stored != null) NativeMemory.AlignedFree(_stored);
+        if (_q8 != null) NativeMemory.AlignedFree(_q8);
         _packed = null;
         _stored = null;
+        _q8 = null;
     }
 }

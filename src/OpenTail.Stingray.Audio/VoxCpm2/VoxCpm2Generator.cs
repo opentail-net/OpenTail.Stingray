@@ -1,4 +1,4 @@
-using OpenTail.Stingray.Cpu;
+using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Audio.VoxCpm2;
 
@@ -16,22 +16,18 @@ namespace OpenTail.Stingray.Audio.VoxCpm2;
 /// every position is exact, not an approximation): `masked_fsq` and `masked_current` are
 /// identically zero at every step, so `lm_hidden_t = base_hidden_t` (raw post-final-norm
 /// `base_lm` hidden, no FSQ contribution) and `residual_input_t = fusion_concat_proj(concat(
-/// base_hidden_t, zeros))` at every step -- exactly reproducible by running `base_lm` one text
-/// token at a time (`IForwardPass.Prefill([token], startPos: i)`, capturing `LastHidden` each
-/// step) and feeding each step's `[baseHidden_t, zero_2048]` concatenation through the real
-/// `fusion_concat_proj` into `residual_lm.Step`, WITHOUT needing a from-scratch port of
-/// `VoxCPM2PromptPrefillRuntime`'s own ggml graph. The seed `lm_hidden`/`residual_hidden` for
-/// `generate_once`'s loop are simply `base_hidden`/`residual_lm.Step`'s output at the LAST text
+/// base_hidden_t, zeros))` at every step. Both networks read all rows in one go
+/// (`ForwardPass.PrefillEmbeddings` with the state of every row, then `residual_lm.Run`), which gives
+/// what one row at a time gives. The seed `lm_hidden`/`residual_hidden` for
+/// `generate_once`'s loop are simply `base_hidden`/`residual_lm.Run`'s output at the LAST text
 /// position (real `SliceModule({1, steps-1, 1})`), and the initial CFM `prefix_cond` is the real
 /// all-zero patch (every prefill row's `feature` is `zero_patch` in this reference-audio-free
 /// case, so `prefix_cond`'s last real assignment before the loop is unconditionally zero).</para>
 ///
 /// <para><b>Real per-iteration algorithm</b> (`generate_once`, lines ~1568-1607, not guessed):
-/// each iteration's FIRST <see cref="VoxCpm2StepProjection.Run"/> call uses a CONSTANT ZERO
-/// vector for `currentEmbed` (`zero_hidden` in the reference) -- the real just-generated patch
-/// embedding is only threaded into the SECOND `Run` call at the bottom of the SAME iteration,
-/// whose `FsqHidden`/`ResidualInput` outputs seed the NEXT iteration's `lm_hidden`/
-/// `residual_hidden`. Getting this backwards would silently produce wrong DiT conditioning.</para>
+/// each iteration makes the patch from <see cref="VoxCpm2StepProjection.Conditions"/> of the two states, and only then does
+/// the patch's embedding go through `base_lm` and, with the rounded state, into `residual_lm`: both seed the NEXT iteration.
+/// Getting this backwards would silently produce wrong DiT conditioning.</para>
 /// </summary>
 public static class VoxCpm2Generator
 {
@@ -51,11 +47,11 @@ public static class VoxCpm2Generator
 
     /// <summary>
     /// Runs the real text-prefill + per-frame `generate_once` loop. `baseLmFwd` must be a fresh
-    /// (just-constructed, empty-KV-cache) <see cref="IForwardPass"/> over VoxCPM2's `base_lm`;
+    /// (just-constructed, empty-KV-cache) <see cref="ForwardPass"/> over VoxCPM2's `base_lm`;
     /// `residualLm` must be freshly `Reset()`.
     /// </summary>
     public static Result Generate(
-        IForwardPass baseLmFwd,
+        ForwardPass baseLmFwd,
         VoxCpm2ResidualLm residualLm,
         VoxCpm2StepProjectionWeights projWeights,
         VoxCpm2DiTEstimatorWeights ditWeights,
@@ -100,18 +96,17 @@ public static class VoxCpm2Generator
     ///
     /// <para>Real per-row formula (traced from the reference's actual graph, not approximated):
     /// at every row, `base_hidden = base_lm(row's embedding)`; `fsq = FSQ(base_hidden)` (the SAME
-    /// bottleneck <see cref="VoxCpm2StepProjection.Run"/> already computes, reused here via its
-    /// `FsqHidden` output on a throwaway call); `lm_hidden = row.IsAudio ? fsq : base_hidden`
+    /// bottleneck, <see cref="VoxCpm2StepProjection.Round"/>); `lm_hidden = row.IsAudio ? fsq : base_hidden`
     /// (TEXT rows keep the raw hidden state, AUDIO rows are FSQ-quantized); `masked_current =
     /// row.IsAudio ? row.AudioEmbedding : zero`; `residual_input = fusion_concat_proj(concat(
-    /// lm_hidden, masked_current))`; `residual_hidden = residual_lm.Step(residual_input)`. The
+    /// lm_hidden, masked_current))`; `residual_hidden = residual_lm(residual_input)`. The
     /// loop's seed `lm_hidden`/`residual_hidden` are the LAST row's values; the initial CFM
     /// `prefix_cond` is the LAST row's real feature (`zero_patch` for a text row, the real raw
     /// audio patch for an audio row -- matches the reference's own unconditional
     /// `prefix_cond = row.feature` assignment on every row).</para>
     /// </summary>
     public static Result GenerateWithPrompt(
-        IForwardPass baseLmFwd,
+        ForwardPass baseLmFwd,
         VoxCpm2ResidualLm residualLm,
         VoxCpm2StepProjectionWeights projWeights,
         VoxCpm2DiTEstimatorWeights ditWeights,
@@ -128,54 +123,40 @@ public static class VoxCpm2Generator
         var zeroHidden = new float[HiddenDim];
         var zeroPatch = new float[PatchSize][];
         for (int p = 0; p < PatchSize; p++) zeroPatch[p] = new float[FeatDim];
-        int latentDim = projWeights.FsqInProjBias.Length;
 
-        var lmHidden = zeroHidden;
-        var residualHidden = zeroHidden;
-        var prefixCond = zeroPatch;
-
+        // Everything known goes through each network in one go: the weights are read from memory once instead of once per row.
+        var embeddings = new float[rows.Count * HiddenDim];
         for (int i = 0; i < rows.Count; i++)
         {
-            var row = rows[i];
-            float[] baseHidden;
-            if (row.IsAudio)
-            {
-                baseLmFwd.ForwardEmbedding(row.AudioEmbedding!, i);
-                baseHidden = baseLmFwd.LastHidden.ToArray();
-            }
-            else
-            {
-                baseLmFwd.Prefill([row.TextToken!.Value], startPos: i);
-                baseHidden = baseLmFwd.LastHidden.ToArray();
-            }
-
-            lmHidden = !row.IsAudio ? baseHidden : VoxCpm2StepProjection.Run(projWeights, baseHidden, zeroHidden, zeroHidden,
-                HiddenDim, DitHiddenDim, latentDim, scalarQuantizationScale: 1000).FsqHidden;
-
-            var maskedCurrent = row.IsAudio ? row.AudioEmbedding! : zeroHidden;
-            var concat = new float[HiddenDim * 2];
-            Array.Copy(lmHidden, concat, HiddenDim);
-            Array.Copy(maskedCurrent, 0, concat, HiddenDim, HiddenDim);
-            var residualInput = Linear(concat, projWeights.FusionConcatProjWeight, projWeights.FusionConcatProjBias, HiddenDim * 2, HiddenDim);
-            residualHidden = residualLm.Step(residualInput);
-
-            prefixCond = row.IsAudio ? row.AudioFeature! : zeroPatch;
+            var row = embeddings.AsSpan(i * HiddenDim, HiddenDim);
+            if (rows[i].IsAudio) rows[i].AudioEmbedding.CopyTo(row);
+            else baseLmFwd.TokenEmbedding(rows[i].TextToken!.Value, row);
         }
+        var states = new float[embeddings.Length];
+        baseLmFwd.PrefillEmbeddings(embeddings, rows.Count, 0, states);
+
+        var lmHidden = zeroHidden;
+        var residualInputs = new float[embeddings.Length];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            float[] state = states[(i * HiddenDim)..((i + 1) * HiddenDim)];
+            lmHidden = rows[i].IsAudio ? VoxCpm2StepProjection.Round(projWeights, state) : state;
+            VoxCpm2StepProjection.ResidualInput(projWeights, lmHidden, rows[i].AudioEmbedding ?? zeroHidden).CopyTo(residualInputs, i * HiddenDim);
+        }
+        float[] residualHidden = residualLm.Run(residualInputs, rows.Count);
+        float[][] prefixCond = rows[^1].AudioFeature ?? zeroPatch;
 
         var patches = new List<float[][]>();
         bool stoppedEarly = false;
         int position = rows.Count;
         for (int index = 0; index < maxPatches; index++)
         {
-            var projected = VoxCpm2StepProjection.Run(projWeights, lmHidden, residualHidden, zeroHidden,
-                HiddenDim, DitHiddenDim, latentDim, scalarQuantizationScale: 1000);
-            var mu = new float[2][] { projected.CurrentLmDitHidden, projected.ResidualDitHidden };
-
+            var mu = VoxCpm2StepProjection.Conditions(projWeights, lmHidden, residualHidden);
             var patch = VoxCpm2CfmSolver.GeneratePatch(ditWeights, mu, prefixCond, cfmTimesteps, cfgValue, meanMode: false, noiseRng);
             patches.Add(patch);
             prefixCond = patch;
 
-            if (index > minTokens && StopClass(projected.CurrentStopLogits) == 1)
+            if (index > minTokens && StopClass(VoxCpm2StepProjection.StopLogits(projWeights, lmHidden)) == 1)
             {
                 stoppedEarly = true;
                 break;
@@ -183,11 +164,8 @@ public static class VoxCpm2Generator
 
             var currEmbed = VoxCpm2LocalEncoder.EncodePatch(encoderWeights, patch, HiddenDim);
             baseLmFwd.ForwardEmbedding(currEmbed, position++);
-            var nextLm = baseLmFwd.LastHidden.ToArray();
-            var nextProjected = VoxCpm2StepProjection.Run(projWeights, nextLm, residualHidden, currEmbed,
-                HiddenDim, DitHiddenDim, latentDim, scalarQuantizationScale: 1000);
-            lmHidden = nextProjected.FsqHidden;
-            residualHidden = residualLm.Step(nextProjected.ResidualInput);
+            lmHidden = VoxCpm2StepProjection.Round(projWeights, baseLmFwd.LastHidden.ToArray());
+            residualHidden = residualLm.Step(VoxCpm2StepProjection.ResidualInput(projWeights, lmHidden, currEmbed));
         }
 
         return new Result([.. patches], stoppedEarly);
@@ -195,24 +173,4 @@ public static class VoxCpm2Generator
 
     /// <summary>Real `stop_class`: argmax of the real 2-logit stop head.</summary>
     private static int StopClass(float[] stopLogits) => stopLogits[1] > stopLogits[0] ? 1 : 0;
-
-    private static unsafe float[] Linear(float[] input, float[] weight, float[] bias, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        fixed (float* outPtr = output, wPtr = weight, inPtr = input)
-        {
-            if (bias.Length > 0)
-            {
-                fixed (float* bPtr = bias)
-                {
-                    SimdKernels.MatVecF32(outPtr, wPtr, bPtr, inPtr, outDim, inDim);
-                }
-            }
-            else
-            {
-                SimdKernels.MatVecF32(outPtr, wPtr, null, inPtr, outDim, inDim);
-            }
-        }
-        return output;
-    }
 }

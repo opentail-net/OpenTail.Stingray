@@ -50,7 +50,7 @@ public sealed partial class VoxCpm2Pipeline : ITextToSpeechPipeline
         _tokenizer = VoxCpm2TextTokenizer.LoadFromPackedGguf(model);
         var language = new VoxCpm2LlmTensorSource(source, numLayers: 28, hiddenDim: VoxCpm2Generator.HiddenDim, numHeads: 16, numKvHeads: 2, headDim: 128, ffDim: 6144,
             vocabSize: 73448, ropeTheta: 10000f, rmsNormEps: 1e-5f, embeddingScale: 1f, residualScale: 1f, logitScale: 1f);
-        _language = new ForwardPass(language, _backend, ArchitectureModelResolver.ResolveHyperparams(language.Metadata));
+        _language = new ForwardPass(language, _backend, ArchitectureModelResolver.ResolveHyperparams(language.Metadata)) { SkipOutputProjection = true }; // only its states are read
         _residual = VoxCpm2ResidualLm.Load(source);
         _projection = VoxCpm2StepProjectionWeights.Load(source.GetTensor);
         _estimator = VoxCpm2DiTEstimatorWeights.Load(numLayers: 12, source);

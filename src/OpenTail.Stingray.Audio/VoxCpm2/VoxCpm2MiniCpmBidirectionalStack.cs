@@ -1,6 +1,5 @@
 using System.Numerics.Tensors;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Cpu;
 
@@ -43,8 +42,6 @@ public static class VoxCpm2MiniCpmBidirectionalStack
 
         int qOut = NumHeads * HeadDim;
         int kvOut = NumKvHeads * HeadDim;
-        int kvRepeats = NumHeads / NumKvHeads;
-        float scale = 1f / MathF.Sqrt(HeadDim);
 
         var current = new float[rows * HiddenDim];
         for (int t = 0; t < rows; t++)
@@ -60,12 +57,10 @@ public static class VoxCpm2MiniCpmBidirectionalStack
         var gate = new float[rows * FfnDim];
         var up = new float[rows * FfnDim];
         var down = new float[rows * HiddenDim];
-        float* scores = stackalloc float[seqLen];
 
         fixed (float* cosPtr = cos, sinPtr = sin,
                currentPtr = current, normedPtr = normed,
-               qPtr = q, kPtr = k, vPtr = v,
-               contextPtr = context, attnOutPtr = attnOut,
+               attnOutPtr = attnOut,
                ffnNormedPtr = ffnNormed, gatePtr = gate, upPtr = up, downPtr = down,
                finalNormPtr = finalNorm)
         {
@@ -85,52 +80,13 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                     // 3. RoPE
                     for (int t = 0; t < rows; t++)
                     {
-                        ApplyRopeNeox(qPtr + t * qOut, NumHeads, HeadDim, cosPtr, sinPtr, t % seqLen, halfDim);
-                        ApplyRopeNeox(kPtr + t * kvOut, NumKvHeads, HeadDim, cosPtr, sinPtr, t % seqLen, halfDim);
+                        int at = t % seqLen * halfDim;
+                        for (int h = 0; h < NumHeads; h++) Rotate(q.AsSpan(t * qOut + h * HeadDim, HeadDim), cos.AsSpan(at, halfDim), sin.AsSpan(at, halfDim));
+                        for (int h = 0; h < NumKvHeads; h++) Rotate(k.AsSpan(t * kvOut + h * HeadDim, HeadDim), cos.AsSpan(at, halfDim), sin.AsSpan(at, halfDim));
                     }
 
                     // 4. Attention
-                    for (int ti = 0; ti < rows; ti++)
-                    {
-                        int first = ti - ti % seqLen; // a row attends to its own sequence only
-                        float* ctxTi = contextPtr + ti * qOut;
-                        new Span<float>(ctxTi, qOut).Clear();
-                        for (int h = 0; h < NumHeads; h++)
-                        {
-                            int hOff = h * HeadDim;
-                            int kvHOff = (h / kvRepeats) * HeadDim;
-                            float* qHead = qPtr + ti * qOut + hOff;
-                            for (int tj = 0; tj < seqLen; tj++)
-                            {
-                                float* kHead = kPtr + (first + tj) * kvOut + kvHOff;
-                                scores[tj] = SimdKernels.DotF32(qHead, kHead, HeadDim) * scale;
-                            }
-                            DenseKernels.SoftmaxInPlace(new Span<float>(scores, seqLen));
-
-                            float* ctxHead = ctxTi + hOff;
-                            for (int tj = 0; tj < seqLen; tj++)
-                            {
-                                float p = scores[tj];
-                                float* vHead = vPtr + (first + tj) * kvOut + kvHOff;
-                                if (Avx2.IsSupported && Fma.IsSupported)
-                                {
-                                    var vp = Vector256.Create(p);
-                                    for (int d = 0; d < HeadDim; d += 8)
-                                    {
-                                        var vc = Avx.LoadVector256(ctxHead + d);
-                                        var vv = Avx.LoadVector256(vHead + d);
-                                        vc = Fma.MultiplyAdd(vp, vv, vc);
-                                        Avx.Store(ctxHead + d, vc);
-                                    }
-                                }
-                                else
-                                {
-                                    for (int d = 0; d < HeadDim; d++)
-                                        ctxHead[d] += p * vHead[d];
-                                }
-                            }
-                        }
-                    }
+                    Parallel.For(0, rows, row => Attend(q, k, v, context, row, seqLen));
 
                     // 5. O Projection (Batched GEMM)
                     layer.O.Forward(context, attnOut, rows);
@@ -175,21 +131,35 @@ public static class VoxCpm2MiniCpmBidirectionalStack
         return output;
     }
 
-    private static unsafe void ApplyRopeNeox(float* x, int numHeads, int headDim, float* cos, float* sin, int position, int halfDim)
+    /// <summary>One row's attention to the rows of its own sequence.</summary>
+    private static unsafe void Attend(float[] q, float[] k, float[] v, float[] context, int row, int seqLen)
     {
-        int cosBase = position * halfDim;
-        for (int h = 0; h < numHeads; h++)
-        {
-            float* head = x + h * headDim;
-            for (int i = 0; i < halfDim; i++)
+        const int qOut = NumHeads * HeadDim, kvOut = NumKvHeads * HeadDim, sharing = NumHeads / NumKvHeads;
+        float scale = 1f / MathF.Sqrt(HeadDim);
+        Span<float> scores = stackalloc float[seqLen];
+        int first = row - row % seqLen;
+        context.AsSpan(row * qOut, qOut).Clear();
+        fixed (float* qRow = &q[row * qOut], kFirst = &k[first * kvOut], vFirst = &v[first * kvOut])
+            for (int h = 0; h < NumHeads; h++)
             {
-                float c = cos[cosBase + i];
-                float s = sin[cosBase + i];
-                float x0 = head[i];
-                float x1 = head[i + halfDim];
-                head[i] = x0 * c - x1 * s;
-                head[i + halfDim] = x0 * s + x1 * c;
+                int kvHead = h / sharing * HeadDim;
+                for (int other = 0; other < seqLen; other++) scores[other] = SimdKernels.DotF32(qRow + h * HeadDim, kFirst + other * kvOut + kvHead, HeadDim) * scale;
+                DenseKernels.SoftmaxInPlace(scores);
+                var sum = context.AsSpan(row * qOut + h * HeadDim, HeadDim);
+                for (int other = 0; other < seqLen; other++)
+                    TensorPrimitives.FusedMultiplyAdd(new ReadOnlySpan<float>(vFirst + other * kvOut + kvHead, HeadDim), scores[other], sum, sum);
             }
+    }
+
+    /// <summary>Turns a head's values in pairs, each of the first half with its counterpart in the second.</summary>
+    private static void Rotate(Span<float> head, ReadOnlySpan<float> cos, ReadOnlySpan<float> sin)
+    {
+        int half = head.Length / 2;
+        for (int i = 0; i < half; i += Vector256<float>.Count)
+        {
+            Vector256<float> c = Vector256.Create(cos[i..]), s = Vector256.Create(sin[i..]), x0 = Vector256.Create<float>(head[i..]), x1 = Vector256.Create<float>(head[(half + i)..]);
+            (x0 * c - x1 * s).CopyTo(head[i..]);
+            (x0 * s + x1 * c).CopyTo(head[(half + i)..]);
         }
     }
 
@@ -229,6 +199,4 @@ public static class VoxCpm2MiniCpmBidirectionalStack
         }
         return output;
     }
-
-    internal static void SiluInPlace(float[] x) => DenseKernels.SiluInPlace(x);
 }

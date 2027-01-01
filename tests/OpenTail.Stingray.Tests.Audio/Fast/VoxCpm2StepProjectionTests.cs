@@ -28,41 +28,33 @@ public sealed class VoxCpm2StepProjectionTests
     }
 
     [Fact]
-    public void Run_ProducesFiniteOutput_WithExpectedShapes()
+    public void EachPart_HasItsShape_AndIsFinite()
     {
         const int hiddenDim = 16, ditHiddenDim = 24, latentDim = 4;
         var rng = new Random(1);
         var w = MakeWeights(rng, hiddenDim, ditHiddenDim, latentDim);
+        float[] state = [.. Enumerable.Range(0, hiddenDim).Select(_ => (float)(rng.NextDouble() * 2 - 1))], other = [.. state.Reverse()];
 
-        float[] Rand(int n) => Enumerable.Range(0, n).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray();
-        var output = VoxCpm2StepProjection.Run(w, Rand(hiddenDim), Rand(hiddenDim), Rand(hiddenDim), hiddenDim, ditHiddenDim, latentDim, scalarQuantizationScale: 8);
-
-        Assert.Equal(hiddenDim, output.FsqHidden.Length);
-        Assert.Equal(hiddenDim, output.CurrentResidualInput.Length);
-        Assert.Equal(hiddenDim, output.ResidualInput.Length);
-        Assert.Equal(ditHiddenDim, output.CurrentLmDitHidden.Length);
-        Assert.Equal(ditHiddenDim, output.FsqLmDitHidden.Length);
-        Assert.Equal(ditHiddenDim, output.ResidualDitHidden.Length);
-        Assert.Equal(2, output.CurrentStopLogits.Length);
-        Assert.Equal(2, output.FsqStopLogits.Length);
-
-        foreach (var arr in new[] { output.FsqHidden, output.CurrentResidualInput, output.ResidualInput, output.CurrentLmDitHidden, output.FsqLmDitHidden, output.ResidualDitHidden, output.CurrentStopLogits, output.FsqStopLogits })
-            Assert.All(arr, v => Assert.True(float.IsFinite(v)));
+        float[][] conditions = VoxCpm2StepProjection.Conditions(w, state, other);
+        Assert.Equal(2, conditions.Length);
+        Assert.All(conditions, row => Assert.Equal(ditHiddenDim, row.Length));
+        float[] rounded = VoxCpm2StepProjection.Round(w, state), input = VoxCpm2StepProjection.ResidualInput(w, rounded, other), stop = VoxCpm2StepProjection.StopLogits(w, state);
+        Assert.Equal(hiddenDim, rounded.Length);
+        Assert.Equal(hiddenDim, input.Length);
+        Assert.Equal(2, stop.Length);
+        Assert.All([.. conditions, rounded, input, stop], row => Assert.All(row, v => Assert.True(float.IsFinite(v))));
     }
 
+    /// <summary>With matrices that only copy, the rounded values themselves come out: whole steps of a level, whatever the size of the state.</summary>
     [Fact]
-    public void Fsq_QuantizesToDiscreteLevels()
+    public void Round_GivesWholeLevels()
     {
-        const int hiddenDim = 8, ditHiddenDim = 8, latentDim = 4;
-        var rng = new Random(2);
-        var w = MakeWeights(rng, hiddenDim, ditHiddenDim, latentDim);
-        float[] input = Enumerable.Range(0, hiddenDim).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray();
-
-        var a = VoxCpm2StepProjection.Run(w, input, input, input, hiddenDim, ditHiddenDim, latentDim, scalarQuantizationScale: 8);
-        // Slightly perturbing lmHidden by less than a quantization step should still round to the
-        // same FSQ bucket for at least some latent dims -- verify determinism instead (same input
-        // -> same fsq output), a real, checkable invariant of the round-based quantizer.
-        var b = VoxCpm2StepProjection.Run(w, input, input, input, hiddenDim, ditHiddenDim, latentDim, scalarQuantizationScale: 8);
-        Assert.Equal(a.FsqHidden, b.FsqHidden);
+        const int size = 4, levels = 8;
+        var w = MakeWeights(new Random(2), size, size, size);
+        for (int i = 0; i < size * size; i++) w.FsqInProjWeight[i] = w.FsqOutProjWeight[i] = i % (size + 1) == 0 ? 1 : 0;
+        Array.Clear(w.FsqInProjBias);
+        Array.Clear(w.FsqOutProjBias);
+        float[] rounded = VoxCpm2StepProjection.Round(w, [0.3f, -0.9f, 20f, 0.01f], levels);
+        Assert.Equal([2f / 8, -6f / 8, 1f, 0f], rounded); // tanh 0.291, -0.716, 1 and 0.01, in eighths
     }
 }

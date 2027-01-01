@@ -29,5 +29,13 @@ public sealed class VoxCpm2ResidualLmRealWeightsTests : HeavyTestBase
             Assert.Equal(VoxCpm2ResidualLm.HiddenDim, hidden.Length);
             Assert.All(hidden, v => Assert.True(float.IsFinite(v)));
         }
+
+        // Rows read together give the last one's state, as one after another.
+        float[][] rows = [.. Enumerable.Range(0, 5).Select(_ => RandEmbedding())];
+        lm.Reset();
+        float[] last = [];
+        foreach (float[] row in rows) last = lm.Step(row);
+        lm.Reset();
+        Assert.Equal(last, lm.Run([.. rows.SelectMany(row => row)], rows.Length));
     }
 }

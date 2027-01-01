@@ -33,20 +33,7 @@ public sealed class VoxCpm2ResidualLm
     public const int NumLayers = 8;
     public const float RmsNormEps = 1e-5f;
 
-    /// <summary>A weight matrix: Q8_0 where it lies in the mapped checkpoint, or a FP32 copy of any other type.</summary>
-    private readonly unsafe struct Matrix(AudioCppPackedTensorSource source, string name, int rows, int columns)
-    {
-        private readonly bool _inPlace = source.GetRawInfo(name).DType == DType.Q8_0 && columns % 32 == 0;
-        private readonly float[]? _copy = source.GetRawInfo(name).DType == DType.Q8_0 && columns % 32 == 0 ? null : source.GetTensor(name);
-
-        public void Multiply(float* output, float* input)
-        {
-            if (_inPlace) { SimdKernels.MatVecQ8_0(output, source.GetRawDataPtr(name), input, rows, columns); return; }
-            fixed (float* weight = _copy) SimdKernels.MatVecF32(output, weight, null, input, rows, columns);
-        }
-    }
-
-    private sealed record Layer(float[] InputNorm, Matrix Q, Matrix K, Matrix V, Matrix O, float[] PostNorm, Matrix Gate, Matrix Up, Matrix Down);
+    private sealed record Layer(float[] InputNorm, DenseMatrix Q, DenseMatrix K, DenseMatrix V, DenseMatrix O, float[] PostNorm, DenseMatrix Gate, DenseMatrix Up, DenseMatrix Down);
 
     private readonly Layer[] _layers;
     private readonly float[] _finalNorm;
@@ -67,7 +54,7 @@ public sealed class VoxCpm2ResidualLm
         for (int i = 0; i < NumLayers; i++)
         {
             string p = $"weights/residual_lm.layers.{i}.";
-            Matrix Weight(string name, int rows, int columns) => new(source, p + name + ".weight", rows, columns);
+            DenseMatrix Weight(string name, int rows, int columns) => source.GetStepMatrixInFile(p + name + ".weight", rows, columns);
             layers[i] = new Layer(
                 source.GetTensor(p + "input_layernorm.weight"),
                 Weight("self_attn.q_proj", qOut, HiddenDim), Weight("self_attn.k_proj", kvOut, HiddenDim),
@@ -88,86 +75,47 @@ public sealed class VoxCpm2ResidualLm
         }
     }
 
-    /// <summary>Appends one embedding as the next causal position and returns the post-final-norm
-    /// hidden state at that position (real `run_step(...).hidden`). No RoPE applied anywhere
-    /// (`no_rope=true` for this model).</summary>
-    public unsafe float[] Step(float[] embedding)
+    /// <summary>Appends one row as the next position and returns the state there, after the final norm. There is no rotation by position anywhere (`no_rope=true` for this model).</summary>
+    public float[] Step(float[] row) => Run(row, 1);
+
+    /// <summary>The same for <paramref name="rows"/> rows, laid one after another: each sees those before it. Returns the last one's state.</summary>
+    public float[] Run(float[] input, int rows)
     {
-        if (embedding.Length != HiddenDim) throw new ArgumentException($"Expected length {HiddenDim}.", nameof(embedding));
-
-        int qOut = NumHeads * HeadDim;
-        int kvOut = NumKvHeads * HeadDim;
-
-        var hidden = (float[])embedding.Clone();
-        var normed = new float[HiddenDim];
-        var q = new float[qOut];
-        var context = new float[qOut];
-        var attnOut = new float[HiddenDim];
-        var x = new float[HiddenDim];
-        var ffnNormed = new float[HiddenDim];
-        var gate = new float[FfnDim];
-        var up = new float[FfnDim];
-        var down = new float[HiddenDim];
-        var output = new float[HiddenDim];
-
-        fixed (float* hiddenPtr = hidden, normedPtr = normed,
-               qPtr = q, contextPtr = context, attnOutPtr = attnOut,
-               xPtr = x, ffnNormedPtr = ffnNormed, gatePtr = gate, upPtr = up, downPtr = down,
-               finalNormPtr = _finalNorm, outputPtr = output)
+        if (rows < 1 || input.Length != rows * HiddenDim) throw new ArgumentException($"{input.Length} values are not {rows} rows of {HiddenDim}.", nameof(input));
+        const int qOut = NumHeads * HeadDim, kvOut = NumKvHeads * HeadDim;
+        float[] hidden = [.. input], normed = new float[hidden.Length], change = new float[hidden.Length];
+        float[] q = new float[rows * qOut], k = new float[rows * kvOut], v = new float[rows * kvOut], context = new float[rows * qOut];
+        float[] gate = new float[rows * FfnDim], up = new float[rows * FfnDim];
+        for (int l = 0; l < NumLayers; l++)
         {
-            for (int l = 0; l < NumLayers; l++)
+            Layer layer = _layers[l];
+            Norm(hidden, normed, layer.InputNorm);
+            layer.Q.ApplyRows(normed, q, rows);
+            layer.K.ApplyRows(normed, k, rows);
+            layer.V.ApplyRows(normed, v, rows);
+            for (int r = 0; r < rows; r++)
             {
-                var layer = _layers[l];
-                var k = new float[kvOut];
-                var v = new float[kvOut];
-
-                fixed (float* inNormPtr = layer.InputNorm, postNormPtr = layer.PostNorm, kPtr = k, vPtr = v)
-                {
-                    // 1. Input Norm
-                    SimdKernels.RmsNorm(normedPtr, hiddenPtr, inNormPtr, HiddenDim, RmsNormEps);
-
-                    // 2. Q, K, V Projections
-                    layer.Q.Multiply(qPtr, normedPtr);
-                    layer.K.Multiply(kPtr, normedPtr);
-                    layer.V.Multiply(vPtr, normedPtr);
-
-                    // 3. Attention
-                    _cache[l].Append(k, v);
-                    _cache[l].Attend(q, context, 0);
-
-                    // 4. O Projection
-                    layer.O.Multiply(attnOutPtr, contextPtr);
-
-                    // 5. Residual Add
-                    TensorPrimitives.Add(new ReadOnlySpan<float>(hiddenPtr, HiddenDim),
-                                         new ReadOnlySpan<float>(attnOutPtr, HiddenDim),
-                                         new Span<float>(xPtr, HiddenDim));
-
-                    // 6. Post Norm
-                    SimdKernels.RmsNorm(ffnNormedPtr, xPtr, postNormPtr, HiddenDim, RmsNormEps);
-
-                    // 7. Gate & Up Projections
-                    layer.Gate.Multiply(gatePtr, ffnNormedPtr);
-                    layer.Up.Multiply(upPtr, ffnNormedPtr);
-
-                    // 8. Fused SiLU(gate) * up
-                    SimdKernels.SiLuMul(gatePtr, upPtr, FfnDim);
-
-                    // 9. Down Projection
-                    layer.Down.Multiply(downPtr, gatePtr);
-
-                    // 10. Residual Add
-                    TensorPrimitives.Add(new ReadOnlySpan<float>(xPtr, HiddenDim),
-                                         new ReadOnlySpan<float>(downPtr, HiddenDim),
-                                         new Span<float>(hiddenPtr, HiddenDim));
-                }
+                _cache[l].Append(k.AsSpan(r * kvOut, kvOut), v.AsSpan(r * kvOut, kvOut));
+                _cache[l].Attend(q, context, r * qOut);
             }
+            layer.O.ApplyRows(context, change, rows);
+            TensorPrimitives.Add(hidden, change, hidden);
 
-            // Final RmsNorm
-            SimdKernels.RmsNorm(outputPtr, hiddenPtr, finalNormPtr, HiddenDim, RmsNormEps);
+            Norm(hidden, normed, layer.PostNorm);
+            layer.Gate.ApplyRows(normed, gate, rows);
+            layer.Up.ApplyRows(normed, up, rows);
+            unsafe { fixed (float* g = gate, u = up) SimdKernels.SiLuMul(g, u, gate.Length); }
+            layer.Down.ApplyRows(gate, change, rows);
+            TensorPrimitives.Add(hidden, change, hidden);
         }
+        float[] last = hidden[^HiddenDim..], state = new float[HiddenDim];
+        Norm(last, state, _finalNorm);
+        return state;
+    }
 
-        return output;
+    private static unsafe void Norm(float[] x, float[] y, float[] weight)
+    {
+        fixed (float* from = x, to = y, w = weight)
+            for (int at = 0; at < x.Length; at += HiddenDim) SimdKernels.RmsNorm(to + at, from + at, w, HiddenDim, RmsNormEps);
     }
 }
-

@@ -63,7 +63,7 @@ public sealed class VoxCpm2LocalEncoderWeights
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_encoder.encoder.layers.{i}.";
-            // Five rows at a time: kept as stored they are faster (19 against 24 ms, 2026-12-26) and take 0.6 GB less.
+            // Five rows at a time: in 8 bits they are faster than as floats (9 against 24 ms a patch, 2027-01-01) and take 0.6 GB less.
             layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name), (name, outDim, inDim) => source.GetMatrix(p + name, outDim, inDim));
         }
 

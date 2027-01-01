@@ -58,6 +58,31 @@ public sealed class FlintSinkForwardTests : IDisposable
         Assert.Equal(tokens.Length, count);
     }
 
+    /// <summary>Rows read in one go give the state of each, as one step after another does, and leave the cache ready for the next step.</summary>
+    [Fact]
+    public void PrefillEmbeddings_GivesTheStateOfEveryRow()
+    {
+        using var model = GgufModel.Open(Build("states.gguf", sinkValue: null));
+        var hp = ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
+        using var backend = new CpuBackend();
+        using var steps = new Engine.ForwardPass(model, backend, hp);
+        using var together = new Engine.ForwardPass(model, backend, hp) { SkipOutputProjection = true };
+        int[] tokens = [3, 7, 1, 9, 2];
+        int rows = tokens.Length - 1;
+        float[] embeddings = new float[rows * Hidden], states = new float[rows * Hidden];
+        for (int i = 0; i < rows; i++) together.TokenEmbedding(tokens[i], embeddings.AsSpan(i * Hidden, Hidden));
+        Assert.True(together.PrefillEmbeddings(embeddings, rows, 0, states).IsEmpty);
+        for (int i = 0; i < rows; i++)
+        {
+            steps.Forward(tokens[i], i);
+            for (int d = 0; d < Hidden; d++) Assert.Equal(steps.LastHidden[d], states[i * Hidden + d], 1e-4f);
+        }
+        steps.Forward(tokens[rows], rows);
+        together.Forward(tokens[rows], rows);
+        for (int d = 0; d < Hidden; d++) Assert.Equal(steps.LastHidden[d], together.LastHidden[d], 1e-4f);
+        Assert.Throws<ArgumentException>(() => together.PrefillEmbeddings(embeddings, rows, 0, new float[Hidden]));
+    }
+
     [Fact]
     public void SinkVeryLarge_ChangesTheLogits()
     {

@@ -46,7 +46,7 @@ public sealed class VibeVoicePipeline : ITextToSpeechPipeline
         _context = Math.Min(Context, _weights.MaxPositions);
         var hp = ArchitectureModelResolver.ResolveHyperparams(_weights.Language.Metadata);
         _positive = new ForwardPass(_weights.Language, _backend, hp, _context) { PromptsInFloat = true };
-        _negative = new ForwardPass(_weights.Language, _backend, hp, _context);
+        _negative = new ForwardPass(_weights.Language, _backend, hp, _context) { SkipOutputProjection = true }; // only its states are read
     }
 
     /// <summary>Loads the packed GGUF (audio.cpp's <c>vibevoice-1.5b-q8_0.gguf</c> or <c>vibevoice-7b-q8_0.gguf</c>).</summary>
