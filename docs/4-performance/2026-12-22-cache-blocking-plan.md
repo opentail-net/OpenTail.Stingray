@@ -110,7 +110,7 @@ rounding to the nearest where the driver offers it. The numbers are right now, a
   - [x] Leftover rows in the shared FP32 product (2026-12-26): it takes six rows at a time and did the rest one by one. Now two to five go together, with the same bits.
     Four runs each by turns, medians: 4 rows 28 to 67% faster, 5 rows 28 to 89%, 11 rows 27 to 38%, 22 rows 9 to 19%; 6, 96 and 600 rows unchanged. Every model
     whose number of rows is no multiple of six gains a little.
-  - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25, before the faster audio stages.
+  - [ ] OmniVoice: the language model runs on full-size weights. 31 s against 16-17 s for audio.cpp on 2026-09-25; **15.1 s against 17.2-19.0 s on 2027-01-01**, the same test, after the shared changes since.
   - [x] RVC: 9.2-9.7 s to 7.5 s, level with audio.cpp (7.7 s); it was 19.8 s in September, and shared changes since then had already halved it.
   - [x] VITS voices (Piper, MeloTTS, MMS-TTS, RVC): their relative attention is on the shared one (2026-12-23): 1,400 frames 850-990 → 7-9 ms a call. Time small kernels with `DOTNET_TieredCompilation=0`: before .NET has optimised them, vector calls looked 10 times slower than they are.
   - [x] QwenASR's audio encoder and Kokoro's text encoder keep one packed copy of each layer (2026-12-23): 30 s of sound 980-1,030 → 740 ms with 0.7 GB less; Kokoro 125 → 78 ms.
