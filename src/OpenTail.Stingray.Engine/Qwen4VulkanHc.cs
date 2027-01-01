@@ -20,9 +20,16 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
 
     // CPU Q8_0 matvecs quantize each activation row before the dot product. Preserve that
     // rounding when requested while leaving the original values available for HC collapse.
-    private ReadOnlySpan<float> ProjectionInput(ReadOnlySpan<float> input, int cols, int tokens)
+    private ReadOnlySpan<float> ProjectionInput(ReadOnlySpan<float> input, int cols, int tokens, DType type)
     {
-        if (!roundQ8Activations) return input;
+        if (type == DType.BFloat16)
+        {
+            int n = checked(cols * tokens);
+            if (_roundedInput.Length < n) _roundedInput = new float[n];
+            for (int i = 0; i < n; i++) _roundedInput[i] = Qwen4ExpGatedResidual.RoundToBf16(input[i]);
+            return _roundedInput.AsSpan(0, n);
+        }
+        if (!roundQ8Activations || type != DType.Q8_0) return input;
         if (cols % 32 != 0) throw new ArgumentException("Q8_0 activation width must be divisible by 32.");
         int count = checked(cols * tokens), stride = SimdKernels.Q8_0ScratchBytes(cols);
         if (_roundedInput.Length < count) _roundedInput = new float[count];
@@ -71,7 +78,7 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
     {
         int full = checked(hc * width);
         static bool Shape(Qwen4ExpTensorRef w, int cols, int rows) =>
-            w.DType == DType.Q8_0 && w.Info.Dimensions.Length == 2
+            w.DType is DType.Q8_0 or DType.BFloat16 && w.Info.Dimensions.Length == 2
             && w.Info.Dimensions[0] == cols && w.Info.Dimensions[1] == rows
             && w.Info.ByteSize <= 512L * 1024 * 1024;
         if (hc < 1 || width < 1 || rank < 1 || residual.Length < full || norm.Length < full || mixed.Length < width
@@ -83,11 +90,12 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
             if (_xn.Length < full) { _xn = new float[full]; _gates = new float[full]; }
             if (_lo.Length < rank) { _lo = new float[rank]; _activated = new float[rank]; }
             Transform(residual[..full], norm[..full], _xn.AsSpan(0, full), width, hc, 0, eps);
-            var projectedInput = ProjectionInput(_xn.AsSpan(0, full), full, 1);
+            var projectedInput = ProjectionInput(_xn.AsSpan(0, full), full, 1, down.DType);
             if (!_projections.TryProject(down, projectedInput, _lo.AsSpan(0, rank))) return false;
-            if (injectWeight is { } w && !_projections.TryProject(w, projectedInput, inject[..hc])) return false;
+            if (injectWeight is { } w && !_projections.TryProject(w,
+                ProjectionInput(_xn.AsSpan(0, full), full, 1, w.DType), inject[..hc])) return false;
             Transform(_lo.AsSpan(0, rank), ReadOnlySpan<float>.Empty, _activated.AsSpan(0, rank), rank, hc, 1, eps);
-            if (!_projections.TryProject(up, ProjectionInput(_activated.AsSpan(0, rank), rank, 1), _gates.AsSpan(0, full))) return false;
+            if (!_projections.TryProject(up, ProjectionInput(_activated.AsSpan(0, rank), rank, 1, up.DType), _gates.AsSpan(0, full))) return false;
             Transform(_xn.AsSpan(0, full), _gates.AsSpan(0, full), mixed[..width], width, hc, 2, eps);
             MixCalls++;
             return true;
@@ -100,7 +108,7 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
         int tokens, int hc, int width, int rank, float eps)
     {
         static bool Shape(Qwen4ExpTensorRef w, int cols, int rows) =>
-            w.DType == DType.Q8_0 && w.Info.Dimensions.Length == 2
+            w.DType is DType.Q8_0 or DType.BFloat16 && w.Info.Dimensions.Length == 2
             && w.Info.Dimensions[0] == cols && w.Info.Dimensions[1] == rows
             && w.Info.ByteSize <= 512L * 1024 * 1024;
         if (tokens < 2 || hc < 1 || width < 1 || rank < 1) return false;
@@ -120,9 +128,9 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
             Grow(ref _batchInject, checked(capacity * hc));
             bool Project(Qwen4ExpTensorRef w, float[] input, float[] output, int count, int cols, int rows)
             {
-                if (roundQ8Activations)
+                if (w.DType == DType.BFloat16 || (roundQ8Activations && w.DType == DType.Q8_0))
                 {
-                    ProjectionInput(input.AsSpan(0, count * cols), cols, count);
+                    ProjectionInput(input.AsSpan(0, count * cols), cols, count, w.DType);
                     input = _roundedInput;
                 }
                 if (_projections.TryProjectBatch(w, input, output, count, cols, rows)) return true;
