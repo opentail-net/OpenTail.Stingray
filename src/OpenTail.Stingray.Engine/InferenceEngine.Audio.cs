@@ -127,7 +127,8 @@ public sealed partial class InferenceEngine
                         if (pass.SaveConversationWithTaps(bank.BudgetBytes) is { } state)
                             bank.Add(keys[..at], state, shared: true);
                     }
-                    else bank.Add(keys[..at], pass.SaveConversation(), shared: true);
+                    else if (pass.SaveConversationWithinBudget(bank.BudgetBytes) is { } state)
+                        bank.Add(keys[..at], state, shared: true);
                 }
             }
             else

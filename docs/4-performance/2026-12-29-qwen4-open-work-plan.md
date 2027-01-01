@@ -253,6 +253,8 @@ The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the la
 
 >   2027-01-01: DSpark snapshot saves now check the charged trunk, history, draft and tap bytes before cloning the state. An over-budget entry returns without making the trunk snapshot. The checkpoint tap regression checks exact-budget acceptance and one-byte-short rejection; it passed 1/1 with zero skips (MCP receipt bed87094fd944562b14a80bd77791eaa). Allocation savings have not been timed.
 
+>   2027-01-01: Plain Qwen conversation-bank saves now check the charged state size before cloning, including picture, video and audio prefix saves. The focused checkpoint regression checks exact-budget acceptance and one-byte-short rejection for plain and tap snapshots. It passed 1/1 with zero skips (MCP receipt 386e6540d0cf415ab87fd13d7ebf39a0). Allocation savings have not been timed.
+
 Completed cancellation and planning-fact fixes are recorded in the [completed record](../done/2026-12-29-qwen4-open-work-plan-completed-items-2026-12.md).
 
 ## Not doing (carried from P2)

@@ -438,6 +438,13 @@ public sealed class Qwen4DSparkTapTests
             Assert.Equal(saved.Bytes, exact!.Bytes);
             Assert.Null(pass.SaveConversationWithTaps(saved.Bytes - 1));
         }
+        using (var plain = pass.SaveConversation())
+        {
+            using var exact = pass.SaveConversationWithinBudget(plain.Bytes);
+            Assert.NotNull(exact);
+            Assert.Equal(plain.Bytes, exact!.Bytes);
+            Assert.Null(pass.SaveConversationWithinBudget(plain.Bytes - 1));
+        }
         pass.ResetCache();
         pass.BatchVerify(tokens, 0);
         for (int i = 0; i < tokens.Length; i++)

@@ -3098,6 +3098,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         FixedStateBytesPerSequence + PerTokenStateBytes * tokens + (long)historyRows * _hcDim * sizeof(float)
         + DraftCacheBytesPerToken * draftTokens;
 
+    internal ISavedConversation? SaveConversationWithinBudget(long budget) =>
+        ConversationBytes(_seq.TokensProcessed, _mtpHistory.Count, MtpCacheLength) <= budget ? SaveConversation() : null;
+
     // A DSpark prefix must restore the target taps as well as the trunk state.
     // Tap arrays are charged to the bank and tied to this exact tap configuration.
     internal bool CanReplayDSparkPrefix(ISavedConversation saved) =>

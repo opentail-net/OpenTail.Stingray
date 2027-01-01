@@ -751,7 +751,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                     if (pass.SaveConversationWithTaps(_bank!.BudgetBytes) is { } state)
                         _bank.Add(sequence[..at], state, shared: true);
                 }
-                else _bank!.Add(sequence[..at], pass.SaveConversation(), shared: true);
+                else if (pass.SaveConversationWithinBudget(_bank!.BudgetBytes) is { } state)
+                    _bank.Add(sequence[..at], state, shared: true);
             }
         }
         endPos = pos;
@@ -1034,7 +1035,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     private ISavedConversation? SaveTextBankState()
     {
         if (_bank is null || _fwd is not IConversationStateHost host) return null;
-        if (_dspark is null) return host.SaveConversation();
+        if (_dspark is null)
+            return host is Qwen4ExpForwardPass plain ? plain.SaveConversationWithinBudget(_bank.BudgetBytes) : host.SaveConversation();
         return _fwd is Qwen4ExpForwardPass qwen ? qwen.SaveConversationWithTaps(_bank.BudgetBytes) : null;
     }
 
