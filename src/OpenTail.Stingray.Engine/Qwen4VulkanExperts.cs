@@ -1,5 +1,6 @@
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Vulkan;
+using System.Diagnostics;
 
 namespace OpenTail.Stingray.Engine;
 
@@ -27,6 +28,13 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private readonly Lock _gate = new();
     private bool _disposed;
     private long _hits, _misses, _evictions, _uploadedWeightBytes, _weightBufferReuses;
+    private long _allocationTicks, _reloadTicks;
+    private static readonly bool ProfileEnabled = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
+    internal (double AllocationMs, double ReloadMs) WeightSetupTimes
+    {
+        get { lock (_gate) return (Stopwatch.GetElapsedTime(0, _allocationTicks).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(0, _reloadTicks).TotalMilliseconds); }
+    }
     internal Action<int, int>? TraceExpert { get; init; }
     internal long WeightBufferReuses { get { lock (_gate) return _weightBufferReuses; } }
 
@@ -44,9 +52,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
     private void WriteProfileLocked(TextWriter writer)
     {
         long resident = _entries.Values.Sum(entry => entry.WeightBytes);
+        double allocationMs = Stopwatch.GetElapsedTime(0, _allocationTicks).TotalMilliseconds;
+        double reloadMs = Stopwatch.GetElapsedTime(0, _reloadTicks).TotalMilliseconds;
         writer.WriteLine($"[q4e-vulkan-experts] entries={_entries.Count} hits={_hits} misses={_misses} " +
             $"evictions={_evictions} bufferReuses={_weightBufferReuses} residentWeightBytes={resident} " +
-            $"uploadedWeightBytes={_uploadedWeightBytes} (weights only)");
+            $"uploadedWeightBytes={_uploadedWeightBytes} allocationSetupMs={allocationMs:F1} reloadSetupMs={reloadMs:F1} " +
+            "(weights only; setup includes upload)");
     }
 
     internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats
@@ -97,7 +108,9 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         {
             try
             {
+                long started = ProfileEnabled ? Stopwatch.GetTimestamp() : 0;
                 reusable.Reload(gate, up, down);
+                if (ProfileEnabled) _reloadTicks += Stopwatch.GetTimestamp() - started;
                 _entries.Add(key, reusable);
                 _policy.Add(key);
                 _weightBufferReuses++;
@@ -107,6 +120,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             catch { reusable.Dispose(); throw; }
         }
         long weightBytes = checked(gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize);
+        long allocationStarted = ProfileEnabled ? Stopwatch.GetTimestamp() : 0;
         var g = new Qwen4VulkanProjection(gpu, gate, _scratch);
         Qwen4VulkanProjection? u = null;
         try
@@ -117,6 +131,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             _entries.Add(key, entry);
             _policy.Add(key);
             _uploadedWeightBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
+            if (ProfileEnabled) _allocationTicks += Stopwatch.GetTimestamp() - allocationStarted;
             return entry;
         }
         catch { u?.Dispose(); g.Dispose(); throw; }
@@ -159,7 +174,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         {
             if (_disposed) return;
             _disposed = true;
-            if (_misses > 0 && Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1")
+            if (_misses > 0 && ProfileEnabled)
                 WriteProfileLocked(Console.Error);
             foreach (var entry in _entries.Values) entry.Dispose();
             _policy.Clear();

@@ -9,6 +9,53 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanExpertCacheTests
 {
     [Fact]
+    public unsafe void ExpertProfileSeparatesAllocationAndReload()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int cols = 32, hidden = 16, count = 2;
+        static ushort[] Weights(int size, float phase) => Enumerable.Range(0, size)
+            .Select(i => (ushort)(BitConverter.SingleToUInt32Bits(0.1f * MathF.Sin(i * 0.19f + phase)) >> 16)).ToArray();
+        ushort[] gate = Weights(count * hidden * cols, 0), up = Weights(count * hidden * cols, 1),
+            down = Weights(count * cols * hidden, 2);
+        fixed (ushort* g = gate, u = up, d = down)
+        {
+            var gi = new GgufTensorInfo("gate", 3, [cols, hidden, count], DType.BFloat16, 0);
+            var di = new GgufTensorInfo("down", 3, [hidden, cols, count], DType.BFloat16, 0);
+            var layer = new Qwen4ExpLayerTensors { LayerIndex = 0, IsRecurrent = false, IsPle = false,
+                FfnGateExps = new("gate", gi, (byte*)g), FfnUpExps = new("up", gi, (byte*)u),
+                FfnDownExps = new("down", di, (byte*)d) };
+            using var cache = new Qwen4VulkanExperts(gpu, 1);
+            float[] input = Enumerable.Range(0, cols).Select(i => MathF.Cos(i * 0.13f)).ToArray();
+            float[] output = new float[cols], a = new float[hidden], b = new float[hidden], c = new float[cols];
+            void Run(int expert)
+            {
+                Array.Clear(output);
+                cache.Run(layer, input, output, [expert], [1f], hidden, true, a, b, c);
+            }
+            Run(0);
+            Run(1);
+            float[] expected = (float[])output.Clone();
+            var beforeHit = cache.WeightSetupTimes;
+            Run(1);
+            Assert.Equal(expected, output);
+            Assert.Equal(beforeHit, cache.WeightSetupTimes);
+            Assert.Equal(1, cache.WeightBufferReuses);
+            if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1")
+            {
+                Assert.True(beforeHit.AllocationMs > 0);
+                Assert.True(beforeHit.ReloadMs > 0);
+            }
+            using var profile = new StringWriter();
+            cache.WriteProfile(profile);
+            Assert.Contains("allocationSetupMs=", profile.ToString());
+            Assert.Contains("reloadSetupMs=", profile.ToString());
+        }
+    }
+
+    [Fact]
     public void CheckpointRoutedInputReuseTiming() => CheckRoutedTiming(compareBatch: false);
 
     [Fact]
