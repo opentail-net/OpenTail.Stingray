@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Numerics;
+using System.Numerics.Tensors;
 using System.Threading.Tasks;
 
 namespace OpenTail.Stingray.Audio.Primitives;
@@ -88,6 +89,49 @@ internal static unsafe class SpectralKernels
                 pOut[k] = real * real + imag * imag;
             }
         }
+    }
+
+    /// <summary>
+    /// The spectrogram of NVIDIA's listeners: pre-emphasis, frames around every <paramref name="hop"/>-th sample with silence beyond both ends, the power of each frequency (or its root), the sums
+    /// over the bands of the model's own filterbank, and log(x + 2^-24). Fills the first <paramref name="frames"/> rows of <paramref name="mel"/> [frames, bands].
+    /// </summary>
+    /// <param name="window">As long as a frame.</param>
+    /// <param name="filterbank">[bands, frame / 2 + 1].</param>
+    public static void LogMel(ReadOnlySpan<float> pcm, float[] mel, int frames, float[] window, float[] filterbank, int hop, float preemphasis, bool root = false)
+    {
+        if (frames <= 0) return;
+        int size = window.Length, bins = size / 2 + 1, bands = filterbank.Length / bins;
+        var padded = new float[pcm.Length + size];
+        pcm.CopyTo(padded.AsSpan(size / 2));
+        for (int i = 1; i < pcm.Length; i++) padded[size / 2 + i] = pcm[i] - preemphasis * pcm[i - 1];
+        var reach = new (int From, int To)[bands]; // most of a band's weights are 0
+        for (int m = 0; m < bands; m++)
+        {
+            var row = filterbank.AsSpan(m * bins, bins);
+            int from = row.IndexOfAnyExcept(0f);
+            reach[m] = from < 0 ? (0, 0) : (from, row.LastIndexOfAnyExcept(0f) + 1);
+        }
+        Parallel.For(0, frames, () => (Frame: new float[size], Power: new float[bins]), (t, _, room) =>
+        {
+            TensorPrimitives.Multiply(padded.AsSpan(t * hop, size), window, room.Frame);
+            ComputePowerSpectrum(room.Frame, room.Power);
+            if (root) TensorPrimitives.Sqrt(room.Power, room.Power);
+            for (int m = 0; m < bands; m++)
+            {
+                float energy = 0;
+                for (int k = reach[m].From; k < reach[m].To; k++) energy += room.Power[k] * filterbank[m * bins + k];
+                mel[t * bands + m] = MathF.Log(energy + 1f / (1 << 24));
+            }
+            return room;
+        }, _ => { });
+    }
+
+    /// <summary><paramref name="window"/> in the middle of a frame of <paramref name="size"/> samples, zeros around it.</summary>
+    public static float[] InTheMiddle(ReadOnlySpan<float> window, int size)
+    {
+        var frame = new float[size];
+        window.CopyTo(frame.AsSpan((size - window.Length) / 2));
+        return frame;
     }
 
     /// <summary>

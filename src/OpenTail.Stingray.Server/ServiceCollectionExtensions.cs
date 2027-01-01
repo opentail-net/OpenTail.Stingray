@@ -143,6 +143,7 @@ public static class ServiceCollectionExtensions
 
         // The Whisper pipeline behind /v1/audio/transcriptions and /translations: the installed catalog model, loaded on first use.
         services.TryAddSingleton<IWhisperPipelineProvider>(_ => new InstalledWhisperPipelineProvider());
+        services.TryAddSingleton(sp => new SpeakerDiarizers(sp.GetRequiredService<IOptions<OpenTailStingrayServerOptions>>()));
         services.TryAddSingleton(_ => new VoiceConversations());
         services.TryAddSingleton<Voice.VoiceDetectors>();
         services.TryAddSingleton<IVoiceEngines>(sp => new CatalogVoiceEngines(sp.GetRequiredService<IWhisperPipelineProvider>(), sp.GetRequiredService<OpenTail.Stingray.Server.Speech.TtsEngineRegistry>()));

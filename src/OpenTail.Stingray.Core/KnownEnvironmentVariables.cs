@@ -433,6 +433,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_SERVER_TOOLS",
         "STINGRAY_SPLIT_DECODE_GROUPED",
         "STINGRAY_STREAM_TOOL_ARGUMENTS",
+        "STINGRAY_STT_SPEAKERS",
         "STINGRAY_T5_DUMP_PREFIX",
         "STINGRAY_TOOL_GRAMMAR",
         "STINGRAY_TOOL_MAX_STEPS",

@@ -10,7 +10,7 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 
 > **THE ORDER (owner, 2027-01-01). Finish a step before the next; everything else waits.**
 > 1. [x] **Speed, for the voices of MOSS Nano's shape** (done 2027-01-01): Bark Small, Kyutai, XTTS-v2, Chatterbox Turbo, VoxCPM2, MusicGen, AudioGen. [What to look for, and the results](4-performance/audio/2027-01-01-voices-ours-and-cpp.md#what-the-gaps-show).
-> 2. [ ] **Five new speech models:** [x] Chatterbox, the original (2027-01-01), [x] ZONOS3 Mini (2027-01-01), [x] Supertonic 3 (2027-01-01), [ ] Nemotron 3 Diarization, [ ] Cohere Transcribe 2. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
+> 2. [ ] **Five new speech models:** [x] Chatterbox, the original (2027-01-01), [x] ZONOS3 Mini (2027-01-01), [x] Supertonic 3 (2027-01-01), [x] Nemotron 3 Diarization (2027-01-01), [ ] Cohere Transcribe 2. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
 > 3. [x] **The two known speech recognition mistakes** (items 33 and 34, FunASR's stream times first): fixed on 2026-12-31 already (`e7094d38`), [what was done](done/bugstofix-resolved-2026-12.md).
 >
 > 4. [ ] **The TensorSharp models** (owner, 2027-01-01, after the five): [what is left, ranked](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md). Proposed start: the families that are written and need only more evidence, in the [older plan's table](2-coverage/2026-10-02-tensorsharp-takeaways-plan.md#ported-not-verified-fill-in-as-ported) (SmallThinker, MiniCPM3, Ring-mini 2.0, Ling-3.0-tiny, Laguna, Spark-X).

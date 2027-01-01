@@ -111,6 +111,9 @@ public sealed class OpenTailStingrayServerOptions
     /// <summary>Directory containing the AudioGen medium LM, codec and T5 assets for the opt-in audio tool.</summary>
     public string? AudioGenDirectory { get; set; }
 
+    /// <summary>The Nemotron 3 Diarization <c>.gguf</c> that names the speakers for <c>speakers=true</c> on <c>/v1/audio/transcriptions</c>; null leaves that off.</summary>
+    public string? SpeakerModelPath { get; set; }
+
     /// <summary>Optional LTX video checkpoint and its matching text encoder and tokenizer.</summary>
     public string? VideoModelPath { get; set; }
     public string? VideoTextEncoderDirectory { get; set; }

@@ -43,6 +43,14 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         [Description("Decoding temperature (0.0 for greedy argmax). Default: 0.0.")]
         [DefaultValue(0.0f)]
         public float Temperature { get; init; } = 0.0f;
+
+        [CommandOption("--speakers")]
+        [Description("Say who speaks each segment (A, B and so on), for up to eight people. Needs the Nemotron 3 Diarization model.")]
+        public bool Speakers { get; init; }
+
+        [CommandOption("--speakers-model <PATH>")]
+        [Description("The model for --speakers, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models.")]
+        public string? SpeakersModel { get; init; }
     }
 
     protected override int Execute(Settings s, CancellationToken cancellation)
@@ -75,7 +83,9 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
             Task = "transcribe",
             NoTimestamps = s.NoTimestamps,
             UseVad = s.UseVad,
-            Temperature = s.Temperature
+            Temperature = s.Temperature,
+            Speakers = s.Speakers,
+            SpeakersModel = s.SpeakersModel,
         };
 
         return new SttCommand().ExecuteInternal(sttSettings, cancellation);

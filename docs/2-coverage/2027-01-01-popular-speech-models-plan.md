@@ -40,11 +40,11 @@ One model at a time, each finished (checked, wired, timed, tidied) before the ne
 - [ ] `TranscribeStreamAsync` gives segments while sound arrives.
 - [ ] `SttCommand`, the server's transcription route and all its formats (json, text, srt, verbose_json, vtt).
 
-**Diarization (2)** has no contract yet. Proposed:
+**Diarization (2)**, built on 2027-01-01:
 
-- [ ] `ISpeakerDiarizer`: 16 kHz samples in, a list of turns out (start, end, speaker number, overlaps allowed). It stays separate from the transcribers, so that it works with every one of them.
-- [ ] `SpeechSegment` gets `string? Speaker`, null when nobody asked. A segment gets the speaker who talks longest within it.
-- [ ] CLI `stingray stt --speakers`, server `verbose_json` with a speaker for each segment; the other formats stay as they are unless it is asked for.
+- [x] `ISpeakerDiarizer`: samples in, a list of turns out (start, end, speaker number, overlaps allowed). It stays separate from the transcribers, so that it works with every one of them.
+- [x] `SpeechSegment` gets `string? Speaker`, null when nobody asked. A segment gets the speaker who talks longest within it, or else the nearest within half a second (`SpeakerNames`).
+- [x] CLI `stingray diarize`, and `--speakers` for `stt` and `transcribe`; server `speakers=true` for `json` and `verbose_json`. The other formats and `stream` refuse it.
 
 ## The same steps for each model
 
@@ -102,11 +102,13 @@ What it is: a 128-band spectrogram, 8 frames stacked, a transformer with 31 laye
 | Upsampling and head | small, new |
 | Speaker memory (scores, silence frames, choosing what to keep) | no: about 460 lines in audio.cpp, all rules and order |
 
-- [ ] 2.1 Network on one piece of sound: probabilities equal to the reference.
-- [ ] 2.2 Speaker memory over many pieces, compared piece by piece: the kept frames must be the same ones.
-- [ ] 2.3 Turns from probabilities (threshold 0.5, shortest turn, padding), and the contract above.
-- [ ] 2.4 Real check: a recording of several people with known turns, and the error rate against audio.cpp's. The recording is *to choose*.
-- [ ] 2.5 Together with Parakeet and Whisper: a transcript that says who spoke.
+- [x] 2.1 Network on the reference's own 24 pieces: cosine 0.999998 or better, no chance differs by more than 0.013. The spectrogram agrees to 9 millionths. audio.cpp rounds the input of each product to bfloat16 and we do not; with and without that rounding our turns are the same, all 56,295 stretches of 10 ms.
+- [x] 2.2 Speaker memory over the 24 pieces: identical after each, value for value.
+- [x] 2.3 Turns: 99.8% of the speaking time is the same as audio.cpp's (222 turns, 216). Almost all of the difference is in two of the 24 pieces, where a chance stays close to one half for a few seconds.
+- [x] 2.4 Check against known turns: a meeting of 644 s put together from six synthetic voices, 150 turns, some overlapping. Error 7.2% (missed 4.3, false 1.3, wrong person 1.6), audio.cpp 7.1% (4.5, 1.3, 1.3). 10.7 to 11.3 s, audio.cpp 16.1 to 17.3 s (three runs each in turn, provisional), 0.80 and 0.76 GB.
+- [ ] 2.4b The same on a recording of real people with known turns. None is at hand.
+- [x] 2.5 Together with Parakeet v3: of 1,935 words 1,878 went to the right person, 48 to another (most of them in three sentences that the model gives to someone else) and 9, at the edge of a turn, to nobody; these now go to the nearest speaker. Whisper gives longer segments and was not scored.
+- [x] 2.6 One spectrogram (`SpectralKernels.LogMel`) for Parakeet, Nemotron ASR and this model. Parakeet's text of the meeting is the same as before, 1,935 words.
 
 Risk: a small difference in the memory grows over a long recording, so short clips prove little. The check needs at least ten minutes.
 

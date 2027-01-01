@@ -1,7 +1,7 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **448** names** (added `STINGRAY_TTS_ZONOS` and `STINGRAY_TTS_ZONOS_AUX`, the files of ZONOS3 Mini, and `STINGRAY_TTS_SUPERTONIC` and `STINGRAY_TTS_SUPERTONIC_AUX`, those of Supertonic 3; all stable).
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **449** names** (added `STINGRAY_STT_SPEAKERS`, the model that names the speakers of a recording, `STINGRAY_TTS_ZONOS` and `STINGRAY_TTS_ZONOS_AUX`, the files of ZONOS3 Mini, and `STINGRAY_TTS_SUPERTONIC` and `STINGRAY_TTS_SUPERTONIC_AUX`, those of Supertonic 3; all stable).
 
 **Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` then contained **444** names** (added `STINGRAY_AUDIOCRAFT_Q8` (expert): the precision of the decoder of MusicGen and AudioGen. `16` in `STINGRAY_TTS_BARK_Q8` and `STINGRAY_TTS_XTTS_Q8` means 16-bit floats now, no longer bfloat16, and they are Bark's default; Kyutai's large network is Q8_0 by default.)
 
@@ -667,6 +667,7 @@ dynamically composed names.
 | `STINGRAY_TTS_HIGGS` | stable | Checkpoint path for the `higgs` speech engine (the packed `higgs-audio-v3-tts-4b-q8_0.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-26. |
 | `STINGRAY_TTS_HIGGS_AUX` | stable | Optional companion file for the `higgs` speech engine, for an engine that takes one; Higgs Audio takes none. Added 2026-12-26. |
 | `STINGRAY_TTS_VIBEVOICE` | stable | Checkpoint path for the `vibevoice` speech engine (the packed `vibevoice-1.5b-q8_0.gguf` or `vibevoice-7b-q8_0.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-26. |
+| `STINGRAY_STT_SPEAKERS` | stable | The Nemotron 3 Diarization file (`nemotron-3-diarization-bf16.gguf`) that names the speakers when a request to `/v1/audio/transcriptions` has `speakers=true`. Unset: such a request is answered with 503. The CLI takes the file with `--speakers-model`. Added 2027-01-01. |
 | `STINGRAY_TTS_SUPERTONIC` | stable | Checkpoint path for the `supertonic` speech engine (Supertonic 3's `supertonic-3-orig.gguf`, or its folder) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
 | `STINGRAY_TTS_SUPERTONIC_AUX` | stable | Optional companion file for the `supertonic` speech engine, for an engine that takes one; Supertonic 3 has everything in one file. Added 2027-01-01. |
 | `STINGRAY_TTS_ZONOS` | stable | Checkpoint path for the `zonos` speech engine (ZONOS3 Mini's folder, or its `backbone-ptq.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |

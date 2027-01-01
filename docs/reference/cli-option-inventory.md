@@ -2,8 +2,8 @@
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
-`[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-12-27**, recording
-**359 option declarations** across 33 command files — the same count the
+`[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-12-27**, seven rows added by hand on 2027-01-01, recording
+**366 option declarations** across 34 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -14,7 +14,7 @@ that were already blank; they need the classification pass described below. 2026
 `SetupCommand` added, docs/103 item 16; 2026-10-01: `GgufTransplantCommand` (6 rows, classified `expert`; docs/1-correctness/08); the script's attribute regex now also matches named arguments such as
 `Positional = true`. 2026-10-05, reconciled by hand because the generator needs PowerShell: `CalibrateCommand` added (4 rows, unclassified: `--no-gpu`, `--no-save`, `--seconds`, `--tokens`), and the `SttCommand --model` description refreshed to include `citrinet`.)
 
-2026-12-27: `AudioCommand --cfg-scale` added for Stable Audio guidance comparisons and classified `stable`.
+2026-12-27: `AudioCommand --cfg-scale` added for Stable Audio guidance comparisons and classified `stable`. 2027-01-01: `DiarizeCommand` (3 rows), and `--speakers` and `--speakers-model` of `SttCommand` and `TranscribeCommand`.
 
 The tables below are no longer hand-maintained. Regenerate with the script rather than editing rows
 by hand; `-Check` exits non-zero when they are stale.
@@ -158,6 +158,14 @@ hoc at each read site rather than in one place.
 | Option | Class | Description |
 |---|---|---|
 | `--show` | stable | Print the recognised settings that are set, with value (redacted where sensitive), source and class |
+
+## DiarizeCommand
+
+| Option | Class | Description |
+|---|---|---|
+| `--input <PATH>` | stable | The recording, a WAV file. |
+| `--model <PATH>` | stable | The Nemotron 3 Diarization model, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models. |
+| `--output <PATH>` | stable | Optional output file for the turns in the RTTM format, which other diarization tools read. |
 
 ## DoctorCommand
 
@@ -522,6 +530,8 @@ hoc at each read site rather than in one place.
 | `--model-file <PATH>` | stable | Path to a whisper.cpp GGML .bin checkpoint with real weights, a voxtral model directory, or a SenseVoice / Paraformer .onnx file. If omitted, searched for under ./models. |
 | `--no-timestamps` | stable | Disable timestamp-aligned subtitle segment generation. |
 | `--output <PATH>` | stable | Optional output file path to write the transcribed text or subtitle segments. |
+| `--speakers` | stable | Say who speaks each segment (A, B and so on), for up to eight people. Needs the Nemotron 3 Diarization model. |
+| `--speakers-model <PATH>` | stable | The model for --speakers, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models. |
 | `--task <TASK>` | stable | ASR task: 'transcribe' (default) or 'translate' (translate to English). |
 | `--temperature <TEMP>` | stable | Decoding temperature (0.0 for greedy argmax). Default: 0.0. |
 | `--vad` | stable | Enable Silero VAD neural speech boundary detection and silence filtering. |
@@ -547,6 +557,8 @@ hoc at each read site rather than in one place.
 | `--model-file <PATH>` |  | Direct path to a Whisper checkpoint (.bin / GGML) or a parakeet-*.gguf. |
 | `--no-timestamps` |  | Disable timestamp-aligned subtitle segment generation. |
 | `--output <PATH>` |  | Optional output file path to write transcribed text. |
+| `--speakers` |  | Say who speaks each segment (A, B and so on), for up to eight people. Needs the Nemotron 3 Diarization model. |
+| `--speakers-model <PATH>` |  | The model for --speakers, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models. |
 | `--temperature <TEMP>` |  | Decoding temperature (0.0 for greedy argmax). Default: 0.0. |
 | `--vad` |  | Enable Silero VAD neural speech boundary detection. |
 

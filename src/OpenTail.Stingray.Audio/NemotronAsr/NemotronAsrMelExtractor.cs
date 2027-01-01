@@ -23,17 +23,13 @@ public sealed class NemotronAsrMelExtractor
     public const int WinLength = 400; // 25ms @ 16kHz
     public const int HopLength = 160;  // 10ms @ 16kHz
     private const float Preemph = 0.97f;
-    private const float LogZeroGuard = 1f / (1 << 24);
 
     private readonly float[] _window; // NFft-length, WinLength samples centered with (NFft-WinLength)/2 zero-pad each side
     private readonly float[] _melFb;  // [NumMels, NFft/2+1], row-major (fb[m * n_freqs + k])
 
     public NemotronAsrMelExtractor(float[] melFilterbank)
     {
-        var rawWindow = MakeHannWindow(WinLength);
-        _window = new float[NFft];
-        int lpad = (NFft - WinLength) / 2;
-        rawWindow.CopyTo(_window.AsSpan(lpad));
+        _window = SpectralKernels.InTheMiddle(MakeHannWindow(WinLength), NFft);
         _melFb = melFilterbank;
     }
 
@@ -62,46 +58,10 @@ public sealed class NemotronAsrMelExtractor
         int nSamples = pcm.Length;
         if (nSamples == 0) return ([], 0, 0);
 
-        var processed = new float[nSamples];
-        pcm.CopyTo(processed);
-        for (int i = nSamples - 1; i > 0; i--)
-            processed[i] -= Preemph * processed[i - 1];
-
-        int pad = NFft / 2;
-        var padded = new float[pad + nSamples + pad];
-        processed.CopyTo(padded.AsSpan(pad));
-
-        int frames = (padded.Length - NFft) / HopLength + 1;
-        if (frames <= 0) return ([], 0, 0);
-
-        int validFrames = Math.Clamp(nSamples / HopLength, 0, frames);
-
+        int validFrames = nSamples / HopLength, frames = validFrames + 1;
         var mel = new float[frames * NumMels];
-        var frame = new float[NFft];
-        var powerSpectrum = new float[NFft / 2 + 1];
-
-        for (int f = 0; f < frames; f++)
-        {
-            int start = f * HopLength;
-            for (int i = 0; i < NFft; i++)
-                frame[i] = padded[start + i] * _window[i];
-
-            SpectralKernels.ComputePowerSpectrum(frame, powerSpectrum);
-            // Reference uses the magnitude spectrum (sqrt of power) fed into the mel filterbank.
-            for (int k = 0; k < powerSpectrum.Length; k++)
-                powerSpectrum[k] = MathF.Sqrt(powerSpectrum[k]);
-
-            for (int m = 0; m < NumMels; m++)
-            {
-                float energy = 0f;
-                int fbBase = m * powerSpectrum.Length;
-                for (int k = 0; k < powerSpectrum.Length; k++)
-                    energy += powerSpectrum[k] * _melFb[fbBase + k];
-
-                mel[f * NumMels + m] = f < validFrames ? MathF.Log(energy + LogZeroGuard) : 0f;
-            }
-        }
-
+        // Reference uses the magnitude spectrum (sqrt of power) fed into the mel filterbank.
+        SpectralKernels.LogMel(pcm, mel, validFrames, _window, _melFb, HopLength, Preemph, root: true);
         return (mel, frames, validFrames);
     }
 }

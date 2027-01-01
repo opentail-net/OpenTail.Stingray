@@ -54,6 +54,7 @@ public static class ServerEnvironmentOverrides
         ApplyString("STINGRAY_IMAGE_MODEL", value => options.ImageModelPath = value);
         ApplyString("STINGRAY_MUSICGEN_DIR", value => options.MusicGenDirectory = value);
         ApplyString("STINGRAY_AUDIOGEN_DIR", value => options.AudioGenDirectory = value);
+        ApplyString("STINGRAY_STT_SPEAKERS", value => options.SpeakerModelPath = value);
         ApplyString("STINGRAY_VIDEO_MODEL", value => options.VideoModelPath = value);
         ApplyString("STINGRAY_VIDEO_TEXT_ENCODER_DIR", value => options.VideoTextEncoderDirectory = value);
         ApplyString("STINGRAY_VIDEO_TOKENIZER", value => options.VideoTokenizerPath = value);

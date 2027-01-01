@@ -104,6 +104,26 @@ memory stays about the same however long it is; the word times are those of the 
 
 **Audio format:** the input is a 16 kHz WAV. Convert other formats first (for example with ffmpeg).
 
+### Who said it
+
+With Nemotron 3 Diarization (`nemotron-3-diarization-bf16.gguf`, 0.2 GB, from
+[audio-cpp/Nemotron-3-Diarization-GGUF](https://huggingface.co/audio-cpp/Nemotron-3-Diarization-GGUF)) a transcript
+names up to eight speakers, A for the one who spoke first. It works with every recogniser that gives
+times; Parakeet, which times each word, is the best partner.
+
+```powershell
+stingray stt -m parakeet --model-file parakeet-tdt-0.6b-v3-q4_k.gguf -i meeting.wav --speakers --speakers-model nemotron-3-diarization-bf16.gguf
+stingray diarize meeting.wav -m nemotron-3-diarization-bf16.gguf -o meeting.rttm   # only who speaks when
+```
+
+```
+[00:00.31 --> 00:06.31] A: There was a flood in the spring, and the lower road was closed for a week.
+[00:06.39 --> 00:10.71] B: The last time we asked for a rough figure, it took them four months.
+```
+
+On the server, set `STINGRAY_STT_SPEAKERS` to the file and send `speakers=true` with a request to
+`/v1/audio/transcriptions`: each segment of the `json` and `verbose_json` answers then has a `speaker`.
+
 ## Close the loop
 
 Generate with Piper, then transcribe with Whisper. They agree word for word on the test clip, which

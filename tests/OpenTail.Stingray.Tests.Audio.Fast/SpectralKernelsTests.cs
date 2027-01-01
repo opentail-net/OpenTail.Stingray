@@ -94,4 +94,36 @@ public sealed class SpectralKernelsTests
         TestContext.Current.TestOutputHelper?.WriteLine($"{nFft}: plain sum {Math.Sqrt(plainError):E2}, product {Math.Sqrt(productError):E2}");
         Assert.True(productError <= 1.1 * plainError, $"product {productError:E2}, plain sum {plainError:E2}");
     }
+
+    /// <summary>Each value is the sum over a band of the frame's power (or its root), with silence beyond both ends; rows past the frames asked for stay as they were.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LogMel_IsTheSumOverEachBand(bool root)
+    {
+        const int size = 16, hop = 5, bins = size / 2 + 1, bands = 3, frames = 4;
+        float[] pcm = Noise(22, 3), window = SpectralKernels.InTheMiddle(SpectralKernels.CreateSymmetricHannWindow(10), size), mel = [.. Enumerable.Repeat(7f, (frames + 1) * bands)];
+        var bank = new float[bands * bins]; // the last band has no weights at all
+        (bank[2], bank[3], bank[bins], bank[bins + 8]) = (0.5f, 1f, 2f, 3f);
+        SpectralKernels.LogMel(pcm, mel, frames, window, bank, hop, 0.97f, root);
+        for (int t = 0; t < frames; t++)
+        {
+            var frame = new float[size];
+            for (int i = 0; i < size; i++)
+                if (t * hop + i - size / 2 is var at && at >= 0 && at < pcm.Length) frame[i] = window[i] * (pcm[at] - (at > 0 ? 0.97f * pcm[at - 1] : 0));
+            var power = new float[bins];
+            SpectralKernels.ComputePowerSpectrum(frame, power);
+            if (root) for (int k = 0; k < bins; k++) power[k] = MathF.Sqrt(power[k]);
+            for (int m = 0; m < bands; m++)
+            {
+                float energy = 0;
+                for (int k = 0; k < bins; k++) energy += power[k] * bank[m * bins + k];
+                Assert.Equal(MathF.Log(energy + 1f / (1 << 24)), mel[t * bands + m], 1e-5f);
+            }
+        }
+        Assert.All(mel[(frames * bands)..], value => Assert.Equal(7f, value));
+    }
+
+    [Fact]
+    public void InTheMiddle_PutsZerosOnBothSides() => Assert.Equal([0, 0, 1, 2, 3, 0, 0, 0], SpectralKernels.InTheMiddle([1, 2, 3], 8));
 }

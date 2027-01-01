@@ -230,6 +230,7 @@ public static class OpenAiAudioEndpoints
         string responseFormat = "json";
         bool useVad = false;
         bool stream = false;
+        bool speakers = false;
 
         // Client mistakes are 400s that name the problem, not unhandled exceptions: a body that is not WAV audio used to surface as a 500
         // (InvalidDataException), and an unparseable temperature, an unknown response_format or a non-boolean flag was silently replaced by a default.
@@ -279,6 +280,9 @@ public static class OpenAiAudioEndpoints
                 if (bool.TryParse(streamText, out bool streamFlag)) stream = streamFlag;
                 else invalid ??= $"stream must be true or false (got '{streamText}')";
             }
+
+            string? speakersText = form["speakers"].FirstOrDefault();
+            if (speakersText is not null && !bool.TryParse(speakersText, out speakers)) invalid ??= $"speakers must be true or false (got '{speakersText}')";
         }
         else
         {
@@ -311,12 +315,15 @@ public static class OpenAiAudioEndpoints
                 if (bool.TryParse(streamVal, out bool s)) stream = s;
                 else invalid ??= $"stream must be true or false (got '{streamVal}')";
             }
+            if (ctx.Request.Query.TryGetValue("speakers", out var speakersVal) && !bool.TryParse(speakersVal, out speakers)) invalid ??= $"speakers must be true or false (got '{speakersVal}')";
         }
 
         invalid ??= RequestParameterValidation.ValidateLanguageCode(language);
         invalid ??= ValidateTranscriptionModel(model, task);
         if (invalid is null && !s_speechToTextFormats.Contains(responseFormat))
             invalid = $"response_format must be one of json, text, srt, verbose_json, vtt (got '{responseFormat}')";
+        if (speakers && (stream || !responseFormat.EndsWith("json", StringComparison.OrdinalIgnoreCase)))
+            invalid ??= "speakers needs the whole recording and a response_format that can name them: json or verbose_json, without stream";
         if (invalid is not null)
         {
             ctx.Response.StatusCode = 400;
@@ -338,8 +345,10 @@ public static class OpenAiAudioEndpoints
         // Real weights, as `stingray transcribe` uses. A valid model that is not installed is a 503 that says how to install it; it used to be a
         // weightless placeholder pipeline whose "transcript" bore no relation to the audio.
         ISpeechToTextPipeline created;
+        ISpeakerDiarizer? diarizer = null;
         try
         {
+            if (speakers) diarizer = ctx.RequestServices.GetRequiredService<SpeakerDiarizers>().Get();
             created = ctx.RequestServices.GetRequiredService<IWhisperPipelineProvider>().Create(model);
         }
         catch (TranscriptionModelUnavailableException ex)
@@ -405,6 +414,7 @@ public static class OpenAiAudioEndpoints
         }
 
         var result = pipeline.Transcribe(req);
+        var said = diarizer is null ? result.Segments : SpeakerNames.Name(result.Segments, diarizer.Diarize(samples, sampleRate, ctx.RequestAborted));
 
         // Subtitle and text response formats
         switch (responseFormat.ToLowerInvariant())
@@ -434,7 +444,7 @@ public static class OpenAiAudioEndpoints
                     Language = result.Language,
                     Duration = (float)result.Duration.TotalSeconds,
                     Text = result.Text,
-                    Segments = result.Segments.Select(s => new VerboseSegmentResponse
+                    Segments = said.Select(s => new VerboseSegmentResponse
                     {
                         Id = s.Id,
                         Start = (float)s.Start.TotalSeconds,
@@ -443,7 +453,8 @@ public static class OpenAiAudioEndpoints
                         Tokens = s.Tokens,
                         AvgLogprob = -0.15f,
                         CompressionRatio = 1.0f,
-                        NoSpeechProb = 0.01f
+                        NoSpeechProb = 0.01f,
+                        Speaker = s.Speaker
                     }).ToList()
                 };
                 ctx.Response.StatusCode = 200;
@@ -457,12 +468,13 @@ public static class OpenAiAudioEndpoints
                     Text = result.Text,
                     Language = result.Language,
                     Duration = (float)result.Duration.TotalSeconds,
-                    Segments = result.Segments.Select(s => new SegmentResponse
+                    Segments = said.Select(s => new SegmentResponse
                     {
                         Id = s.Id,
                         Start = (float)s.Start.TotalSeconds,
                         End = (float)s.End.TotalSeconds,
-                        Text = s.Text
+                        Text = s.Text,
+                        Speaker = s.Speaker
                     }).ToList()
                 };
                 ctx.Response.StatusCode = 200;
@@ -612,6 +624,11 @@ public sealed record SegmentResponse
 
     [JsonPropertyName("text")]
     public string Text { get; init; } = string.Empty;
+
+    /// <summary>Who says it (A, B and so on); only there when the request has <c>speakers=true</c>.</summary>
+    [JsonPropertyName("speaker")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Speaker { get; init; }
 }
 
 public sealed record VerboseSegmentResponse
@@ -639,4 +656,9 @@ public sealed record VerboseSegmentResponse
 
     [JsonPropertyName("no_speech_prob")]
     public float NoSpeechProb { get; init; } = 0.0f;
+
+    /// <summary>Who says it (A, B and so on); only there when the request has <c>speakers=true</c>.</summary>
+    [JsonPropertyName("speaker")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Speaker { get; init; }
 }

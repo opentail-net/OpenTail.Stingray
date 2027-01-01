@@ -349,6 +349,7 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_TTS_HIGGS_AUX"] = "stable",
         ["STINGRAY_TTS_VIBEVOICE"] = "stable",
         ["STINGRAY_TTS_VIBEVOICE_AUX"] = "stable",
+        ["STINGRAY_STT_SPEAKERS"] = "stable",
         ["STINGRAY_TTS_SUPERTONIC"] = "stable",
         ["STINGRAY_TTS_SUPERTONIC_AUX"] = "stable",
         ["STINGRAY_TTS_ZONOS"] = "stable",

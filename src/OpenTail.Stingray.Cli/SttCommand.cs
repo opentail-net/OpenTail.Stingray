@@ -43,6 +43,14 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         [CommandOption("-o|--output <PATH>")]
         [Description("Optional output file path to write the transcribed text or subtitle segments.")]
         public string? OutputPath { get; init; }
+
+        [CommandOption("--speakers")]
+        [Description("Say who speaks each segment (A, B and so on), for up to eight people. Needs the Nemotron 3 Diarization model.")]
+        public bool Speakers { get; init; }
+
+        [CommandOption("--speakers-model <PATH>")]
+        [Description("The model for --speakers, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models.")]
+        public string? SpeakersModel { get; init; }
     }
 
     internal int ExecuteInternal(Settings s, CancellationToken cancellation = default) => Execute(s, cancellation);
@@ -60,6 +68,14 @@ public sealed class SttCommand : Command<SttCommand.Settings>
             Console.Error.WriteLine($"Error: Audio file not found: {Path.GetFullPath(s.InputPath)}");
             return 1;
         }
+
+        if (s.Speakers && s.NoTimestamps)
+        {
+            Console.Error.WriteLine("Error: --speakers needs the times of the segments, so it does not go with --no-timestamps.");
+            return 1;
+        }
+        using var diarizer = s.Speakers ? DiarizeCommand.Open(s.SpeakersModel) : null;
+        if (s.Speakers && diarizer is null) return 1;
 
         SpeechTask task = s.Task.Equals("translate", StringComparison.OrdinalIgnoreCase)
             ? SpeechTask.Translate
@@ -211,6 +227,8 @@ public sealed class SttCommand : Command<SttCommand.Settings>
 
         var sw = Stopwatch.StartNew();
         var result = pipeline.Transcribe(request);
+        var segments = result.Segments;
+        if (diarizer is not null) segments = SpeakerNames.Join(SpeakerNames.Name(segments, diarizer.Diarize(samples, sampleRate, cancellation)));
         sw.Stop();
 
         Console.WriteLine("\rProcessing complete!                ");
@@ -219,13 +237,13 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         Console.WriteLine(result.Text);
         Console.WriteLine("----------------------------");
 
-        if (result.Segments.Count > 0)
+        if (segments.Count > 0)
         {
             Console.WriteLine();
             Console.WriteLine("Timestamped Segments:");
-            foreach (var seg in result.Segments)
+            foreach (var seg in segments)
             {
-                Console.WriteLine($"  [{seg.Start:mm\\:ss\\.ff} --> {seg.End:mm\\:ss\\.ff}] {seg.Text}");
+                Console.WriteLine($"  [{Clock(seg.Start)} --> {Clock(seg.End)}] {(seg.Speaker is null ? "" : seg.Speaker + ": ")}{seg.Text}");
             }
         }
 
@@ -237,13 +255,16 @@ public sealed class SttCommand : Command<SttCommand.Settings>
 
         if (!string.IsNullOrEmpty(s.OutputPath))
         {
-            File.WriteAllText(s.OutputPath, result.Text);
+            File.WriteAllText(s.OutputPath, diarizer is null ? result.Text : string.Concat(segments.Select(seg => $"{seg.Speaker ?? "?"}: {seg.Text}\n")));
             Console.WriteLine($"Saved output to: {Path.GetFullPath(s.OutputPath)}");
         }
 
         return 0;
         }
     }
+
+    /// <summary>Minutes and seconds, with the hours in front when there are any.</summary>
+    internal static string Clock(TimeSpan time) => time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss\.ff" : @"mm\:ss\.ff", System.Globalization.CultureInfo.InvariantCulture);
 
     private static string? FindDefaultGgmlFile(string variant)
     {
@@ -271,7 +292,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
 
     /// <summary>First <paramref name="fileName"/> under ./models or ./models/_models, walking up from the current
     /// directory.</summary>
-    private static string? FindModelsFile(string fileName)
+    internal static string? FindModelsFile(string fileName)
     {
         var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
         for (int i = 0; i < 8 && dir is not null; i++)

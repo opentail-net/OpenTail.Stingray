@@ -53,6 +53,9 @@ public sealed record SpeechSegment
     public required string Text { get; init; }
     public int[] Tokens { get; init; } = [];
     public float Probability { get; init; } = 1.0f;
+
+    /// <summary>Who says it (A, B and so on), or null when nobody asked or nobody is heard. See <see cref="SpeakerNames"/>.</summary>
+    public string? Speaker { get; init; }
 }
 
 public sealed class SpeechToTextResult

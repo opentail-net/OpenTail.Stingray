@@ -6,7 +6,7 @@ namespace OpenTail.Stingray.Audio.Primitives;
 /// <summary>
 /// The transformer inside a speech codec, over whole utterances [t, dim]: norm, causal sliding-window attention with RoPE, LayerScale, norm, feed-forward,
 /// LayerScale. With RMSNorm and SwiGLU in QwenTTS (half-split RoPE, separate q, k and v) and Fish Speech (interleaved RoPE, fused qkv), with LayerNorm
-/// and GELU in MOSS-TTS-Nano (interleaved, fused).
+/// and GELU in MOSS-TTS-Nano (interleaved, fused) and, seeing everything and without LayerScale, in Nemotron 3 Diarization (half-split, fused).
 /// </summary>
 internal static class CodecTransformerKernels
 {
@@ -15,8 +15,8 @@ internal static class CodecTransformerKernels
         float[] FfnNorm, float[] Gate, float[] Up, float[] Down, float[] FfnScale);
 
     /// <summary>One layer's weights with LayerNorm and GELU; <see cref="Q"/> holds q, k and v fused.</summary>
-    internal readonly record struct GeluLayerWeights(float[] AttnNorm, float[] AttnNormBias, DenseMatrix Q, DenseMatrix O, float[] AttnScale,
-        float[] FfnNorm, float[] FfnNormBias, DenseMatrix Up, DenseMatrix Down, float[] FfnScale);
+    internal readonly record struct GeluLayerWeights(float[] AttnNorm, float[] AttnNormBias, DenseMatrix Q, DenseMatrix O, float[]? AttnScale,
+        float[] FfnNorm, float[] FfnNormBias, DenseMatrix Up, DenseMatrix Down, float[]? FfnScale, float[]? OBias = null, float[]? UpBias = null, float[]? DownBias = null);
 
     /// <summary>
     /// The memory for what layers write in between, made once for all layers of a decoder: a layer over a thousand rows writes 50 MB, and new memory costs about as much as the arithmetic on it.
@@ -28,7 +28,7 @@ internal static class CodecTransformerKernels
         public readonly float[] Normed = new float[narrow], Result = new float[narrow], Query = new float[narrow], Key = new float[narrow], Value = new float[narrow], Seen = new float[narrow], Wide = new float[wide];
     }
 
-    /// <summary>One layer over <paramref name="x"/> [t, dim], in place. A token sees itself and the <paramref name="window"/> - 1 tokens before it.</summary>
+    /// <summary>One layer over <paramref name="x"/> [t, dim], in place. A token sees itself and the <paramref name="window"/> - 1 tokens before it, or with 0 all tokens.</summary>
     internal static void GeluLayer(float[] x, int t, in GeluLayerWeights w, int heads, int headDim, int window, float eps, in Rope rope, Room room)
     {
         int dim = w.AttnNorm.Length, ffn = w.Up.OutDim, width = heads * headDim;
@@ -38,12 +38,15 @@ internal static class CodecTransformerKernels
         Split(wide, q, k, v, t, width);
         Attend(q, k, v, seen, t, heads, headDim, window, rope);
         w.O.ApplyRows(seen, result, t);
+        AddToRows(result, w.OBias, t);
         AddScaledRows(x, result, w.AttnScale, t);
 
         RowKernels.LayerNormRows(x, normed, t, dim, w.FfnNorm, w.FfnNormBias, eps);
         w.Up.ApplyRows(normed, wide, t);
+        AddToRows(wide, w.UpBias, t);
         SimdKernels.ParallelForCapped(0, t, i => ErfGelu.InPlace(wide.AsSpan(i * ffn, ffn)));
         w.Down.ApplyRows(wide, result, t);
+        AddToRows(result, w.DownBias, t);
         AddScaledRows(x, result, w.FfnScale, t);
     }
 
@@ -90,7 +93,7 @@ internal static class CodecTransformerKernels
         rope.Apply(q, t, heads);
         rope.Apply(k, t, heads);
 
-        PackedAttention.Run(q, k, v, output, t, t, heads, headDim, range: i => (Math.Max(0, i - window + 1), i + 1));
+        PackedAttention.Run(q, k, v, output, t, t, heads, headDim, range: window == 0 ? null : i => (Math.Max(0, i - window + 1), i + 1));
     }
 
     internal static float[] Linear(float[] x, DenseMatrix weight, int rows)
@@ -107,9 +110,25 @@ internal static class CodecTransformerKernels
         return y;
     }
 
-    /// <summary>x += y * scale, with one scale per channel (LayerScale).</summary>
-    private static void AddScaledRows(float[] x, float[] y, float[] scale, int rows)
+    /// <summary>Adds the same values to every row.</summary>
+    internal static void AddToRows(float[] x, float[]? values, int rows)
     {
+        if (values is null) return;
+        for (int i = 0; i < rows; i++)
+        {
+            var row = x.AsSpan(i * values.Length, values.Length);
+            TensorPrimitives.Add(row, values, row);
+        }
+    }
+
+    /// <summary>x += y * scale, with one scale per channel (LayerScale), or none.</summary>
+    private static void AddScaledRows(float[] x, float[] y, float[]? scale, int rows)
+    {
+        if (scale is null)
+        {
+            TensorPrimitives.Add(x, y.AsSpan(0, x.Length), x);
+            return;
+        }
         for (int i = 0; i < rows; i++)
         {
             var row = x.AsSpan(i * scale.Length, scale.Length);

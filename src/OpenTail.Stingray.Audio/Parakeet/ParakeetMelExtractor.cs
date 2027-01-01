@@ -26,7 +26,6 @@ public sealed class ParakeetMelExtractor
     public const int WinLength = 400; // 25ms @ 16kHz
     public const int HopLength = 160;  // 10ms @ 16kHz
     private const float Preemph = 0.97f;
-    private const float LogEps = 1f / (1 << 24);
 
     private readonly float[] _window; // n_fft-length, win_length samples centered with (n_fft-win_length)/2 zero-pad each side
     private readonly float[] _melFb;  // [NumMels, NFft/2+1], row-major (fb[m * n_freqs + k])
@@ -38,10 +37,7 @@ public sealed class ParakeetMelExtractor
     /// <summary>Constructs from the checkpoint's own real shipped tensors (preferred -- see <see cref="FromWeights"/>).</summary>
     public ParakeetMelExtractor(float[] rawWindow, float[] melFilterbank)
     {
-        _window = new float[NFft];
-        int lpad = (NFft - WinLength) / 2;
-        int wn = Math.Min(rawWindow.Length, WinLength);
-        for (int i = 0; i < wn; i++) _window[lpad + i] = rawWindow[i];
+        _window = SpectralKernels.InTheMiddle(rawWindow.AsSpan(0, WinLength), NFft);
         _melFb = melFilterbank;
         MelCount = melFilterbank.Length / (NFft / 2 + 1);
     }
@@ -57,43 +53,11 @@ public sealed class ParakeetMelExtractor
         int nSamples = pcm.Length;
         if (nSamples == 0) return [];
 
-        // 1. Global pre-emphasis (before center-padding, matches NeMo: first sample preserved as-is).
-        var preemph = new float[nSamples];
-        preemph[0] = pcm[0];
-        for (int i = 1; i < nSamples; i++) preemph[i] = pcm[i] - Preemph * pcm[i - 1];
-
-        // 2. Zero center-pad by n_fft/2 on both sides.
-        int pad = NFft / 2;
-        var padded = new float[pad + nSamples + pad];
-        preemph.CopyTo(padded.AsSpan(pad));
-
-        int t = (padded.Length - NFft) / HopLength + 1;
-        if (t <= 0) return [];
-
+        int t = nSamples / HopLength + 1;
         var mel = new float[t * MelCount];
-        var frame = new float[NFft];
-        var powerSpectrum = new float[NFft / 2 + 1];
+        SpectralKernels.LogMel(pcm, mel, t, _window, _melFb, HopLength, Preemph);
 
-        for (int f = 0; f < t; f++)
-        {
-            int start = f * HopLength;
-            for (int i = 0; i < NFft; i++)
-                frame[i] = padded[start + i] * _window[i];
-
-            SpectralKernels.ComputePowerSpectrum(frame, powerSpectrum);
-
-            for (int m = 0; m < MelCount; m++)
-            {
-                float energy = 0f;
-                int fbBase = m * powerSpectrum.Length;
-                for (int k = 0; k < powerSpectrum.Length; k++)
-                    energy += powerSpectrum[k] * _melFb[fbBase + k];
-
-                mel[f * MelCount + m] = MathF.Log(energy + LogEps);
-            }
-        }
-
-        // 3. Per-feature (per-mel-band) Z-normalization across time, Bessel-corrected variance.
+        // Per-feature (per-mel-band) Z-normalization across time, Bessel-corrected variance.
         int denom = t > 1 ? t - 1 : 1;
         for (int m = 0; m < MelCount; m++)
         {

@@ -114,6 +114,8 @@ app.Configure(config =>
         .WithDescription("Generate music or sound from a prompt with Stable Audio 3 Small, or a song with lyrics with YuE2.");
     config.AddCommand<SttCommand>("stt")
         .WithDescription("Transcribe or translate speech audio into text and timestamps using native OpenAI Whisper.");
+    config.AddCommand<DiarizeCommand>("diarize")
+        .WithDescription("Find out who speaks when in a recording of up to eight people (Nemotron 3 Diarization). `stt --speakers` puts the names to the words.");
     config.AddCommand<EmbedCommand>("embed")
         .WithDescription("Generate dense semantic vector embeddings for text with pooling and Matryoshka support.");
     config.AddCommand<RerankCommand>("rerank")
