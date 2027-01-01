@@ -6,7 +6,7 @@ namespace OpenTail.Stingray.Engine;
 /// <summary>Qwen4 PLE projections and gated dilated convolution on Vulkan.</summary>
 internal sealed class Qwen4VulkanPle(VulkanBackend gpu) : IDisposable
 {
-    private readonly Qwen4VulkanMixers _projections = new(gpu, 512L * 1024 * 1024);
+    private readonly Qwen4VulkanMixers _projections = new(gpu, 512L * 1024 * 1024, shareProjectionScratch: true);
     private readonly Dictionary<string, Tensor> _buffers = [];
     private readonly Lock _gate = new();
     private float[] _norms = [], _next = [];
