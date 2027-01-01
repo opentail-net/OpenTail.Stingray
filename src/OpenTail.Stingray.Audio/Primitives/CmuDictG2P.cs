@@ -29,23 +29,23 @@ public static partial class CmuDictG2P
 {
     [GeneratedRegex(@"(\s+|[.,!?;:""“”()\[\]{}—–…*`])")] private static partial Regex Breaks();
 
-    // Lazy, not a plain field initializer: Load() reaches into VowelIpa/ConsonantIpaTable below,
-    // and C# runs field initializers in textual declaration order within the static constructor --
-    // a plain `= Load()` here (declared first) would run before those tables' own initializers,
-    // reading them as null. Lazy<T> defers Load() until first real use, after the whole type (and
-    // therefore every field) has finished initializing.
-    private static readonly Lazy<(Dictionary<string, string> Ipa, Dictionary<string, string[]> Arpabet)> DictLazy = new(Load);
+    /// <summary>Word to ARPABET as in the file. A word is turned into sounds when it is asked for: doing so for all 126,000 took most of the time of a short sentence.</summary>
+    private static readonly Lazy<Dictionary<string, string>> s_words = new(Load);
 
     /// <summary>Real IPA lookup: dictionary word -> already-stress-marked IPA string (e.g. "hello" -> "h AH0 L OW1" -> "həlˈoʊ"). Returns false for words not in cmudict.</summary>
     public static bool TryLookup(string word, out string ipa)
     {
-        return DictLazy.Value.Ipa.TryGetValue(word.ToLowerInvariant(), out ipa!);
+        bool found = s_words.Value.TryGetValue(word.ToLowerInvariant(), out string? arpabet);
+        ipa = found ? ArpabetToIpa(arpabet!) : null!;
+        return found;
     }
 
     /// <summary>Real ARPABET lookup: dictionary word -> array of lowercased ARPAbet phonemes without stress digits (e.g. "hello" -> ["hh", "ah", "l", "ow"]). Returns false for words not in cmudict.</summary>
     public static bool TryLookupArpabet(string word, out string[] phones)
     {
-        return DictLazy.Value.Arpabet.TryGetValue(word.ToLowerInvariant(), out phones!);
+        bool found = s_words.Value.TryGetValue(word.ToLowerInvariant(), out string? arpabet);
+        phones = found ? [.. arpabet!.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(phone => phone.TrimEnd('0', '1', '2').ToLowerInvariant())] : null!;
+        return found;
     }
 
     /// <summary>
@@ -84,14 +84,13 @@ public static partial class CmuDictG2P
             return true;
         }
         if (bare.Length is < 2 or > 5 || !bare.All(char.IsAsciiLetterUpper)) return false;
-        ipa = string.Concat(bare.Select(letter => letter == 'A' ? ArpabetToIpa("EY1") : DictLazy.Value.Ipa[char.ToLowerInvariant(letter).ToString()]));
+        ipa = string.Concat(bare.Select(letter => letter == 'A' ? ArpabetToIpa("EY1") : ArpabetToIpa(s_words.Value[char.ToLowerInvariant(letter).ToString()])));
         return true;
     }
 
-    private static (Dictionary<string, string> Ipa, Dictionary<string, string[]> Arpabet) Load()
+    private static Dictionary<string, string> Load()
     {
-        var ipaDict = new Dictionary<string, string>(140_000, StringComparer.Ordinal);
-        var arpabetDict = new Dictionary<string, string[]>(140_000, StringComparer.Ordinal);
+        var words = new Dictionary<string, string>(140_000, StringComparer.Ordinal);
 
         var asm = typeof(CmuDictG2P).Assembly;
         using var raw = asm.GetManifestResourceStream("OpenTail.Stingray.Audio.Primitives.cmudict.dict.gz")
@@ -113,21 +112,11 @@ public static partial class CmuDictG2P
             int paren = word.IndexOf('(');
             if (paren >= 0) continue;
 
-            string arpabet = line[(sp + 1)..];
-            ipaDict[word] = ArpabetToIpa(arpabet);
-
-            var rawTokens = arpabet.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var cleanTokens = new string[rawTokens.Length];
-            for (int i = 0; i < rawTokens.Length; i++)
-            {
-                string p = rawTokens[i];
-                if (p.Length > 0 && char.IsDigit(p[^1])) p = p[..^1];
-                cleanTokens[i] = p.ToLowerInvariant();
-            }
-            arpabetDict[word] = cleanTokens;
+            int remark = line.IndexOf('#', sp); // "AO1 L B AO0 R G # place, danish"
+            words[word] = (remark < 0 ? line[(sp + 1)..] : line[(sp + 1)..remark]).TrimEnd();
         }
 
-        return (ipaDict, arpabetDict);
+        return words;
     }
 
     /// <summary>

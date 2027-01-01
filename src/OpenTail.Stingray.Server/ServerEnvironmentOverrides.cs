@@ -22,6 +22,8 @@ public static class ServerEnvironmentOverrides
             ["melo"] = ("STINGRAY_TTS_MELO", "STINGRAY_TTS_MELO_AUX"),
             ["chatterbox"] = ("STINGRAY_TTS_CHATTERBOX", "STINGRAY_TTS_CHATTERBOX_AUX"),
             ["f5tts"] = ("STINGRAY_TTS_F5TTS", "STINGRAY_TTS_F5TTS_AUX"),
+            ["kitten"] = ("STINGRAY_TTS_KITTEN", "STINGRAY_TTS_KITTEN_AUX"),
+            ["maya1"] = ("STINGRAY_TTS_MAYA1", "STINGRAY_TTS_MAYA1_AUX"),
             ["orpheus"] = ("STINGRAY_TTS_ORPHEUS", "STINGRAY_TTS_ORPHEUS_AUX"),
             ["parler"] = ("STINGRAY_TTS_PARLER", "STINGRAY_TTS_PARLER_AUX"),
             ["fishspeech"] = ("STINGRAY_TTS_FISHSPEECH", "STINGRAY_TTS_FISHSPEECH_AUX"),

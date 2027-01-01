@@ -1,6 +1,6 @@
 # The easiest models to bring over from audio.cpp
 
-Asked for by the owner on 2027-01-01: which models of audio.cpp are nearly the same as one we already run? This is step 5 of [the current work](../00-current-work.md), after the TensorSharp models.
+Asked for by the owner on 2027-01-01: which models of audio.cpp are nearly the same as one we already run? This is step 4 of [the current work](../00-current-work.md), before the TensorSharp models.
 
 Source: audio.cpp at `4b3ff2cc`, read only; nothing was built or run for this list. Downloads (30 days) and likes are from Hugging Face on 2027-01-01. "Checked" means that the claim was read a second time in both code bases or in the model's own files. The whole list of models that audio.cpp has and we don't is in the [coverage page](2027-01-01-audio-cpp-coverage.md).
 
@@ -27,13 +27,16 @@ The last two are cheap but hardly anybody uses them, so they come last.
 
 For every model: read its own config and tensor names first; match the reference step by step; then the words (a recogniser reads the voice, or the error count on the known recordings); one fair timing against audio.cpp; a test on the real files; the coverage page, STATUS and, for a recogniser, the [leaderboard](../4-performance/audio/transcription-leaderboard.md).
 
-- [ ] 1. Maya1. First: token ids of a prompt against audio.cpp (`src/models/maya1/tokenizer.cpp:42-53`), then the sound codes at temperature 0.
-- [ ] 2. Kitten TTS Mini 0.8. First: the sizes in its file against Kokoro's, and its eSpeak front end.
-- [ ] 3. Smart Turn v3. First: the encoder's tensor names against our Whisper reader, and what the output number means. It would suit a voice assistant that must know when to answer.
+- [x] 1. **Maya1** (2027-01-01): `-e maya1`, `Maya1Pipeline`. The ids of a prompt are those of llama.cpp; of 84 sound tokens of llama.cpp, 78 are also our likeliest, and the other six are at most 0.08 behind ours (near ties). Both test sentences with two seeds word for word, as with audio.cpp. 7.2 to 7.8 s of work for a second of speech with 4-bit weights (the other runs had a build beside them), audio.cpp 12.3 to 13.5 with the 8-bit weights that it offers.
+- [x] 2. **Kitten TTS Mini 0.8** (2027-01-01): `-e kitten`, `KittenPipeline`, on Kokoro's network. Against the makers' ONNX file, with its 8-bit operators in floating point: text encoder within 0.00005 of 18, all 78 lengths the same, pitch within 0.0001 of 168, finished sound 0.9986 alike (its random noise is the rest). All eight voices on three texts: 24 of 24 clips word for word. eSpeak is not needed: `EspeakEnglish` writes its phonemes from our dictionary.
+  - Found on the way: audio.cpp's version doubles the inner frequencies of the last step and starts the overtones at random places, which the makers' network does not; ours follows the makers.
+  - Speed, in turn with audio.cpp: 9.6 s of speech in 1.6 to 1.9 s against 2.4 to 2.7 (one of its runs 4.2), 3.0 s in 0.72 to 0.78 s against 0.78 to 0.91.
+  - **Kokoro gained from it, with the same samples to the last bit**: a short sentence 1.00 to 1.05 s before, 0.69 to 0.71 after; 7.4 s of speech 2.07 to 2.13 before, 1.82 to 1.83 after. The layers of the sound part are packed once (`PackedConv1d`) and not in every call, the harmonics are worked out side by side, and the dictionary turns a word into sounds only when it is asked for. A remark in the dictionary ("# place, danish") is no longer pronounced, which also helps Piper and MeloTTS.
+- [x] 3. **Smart Turn v3.2** (2027-01-01): `SmartTurn` on Whisper's encoder. Two clips cut off at six places each: within 0.002 of the makers' network with the 32-bit weights. Their published 8-bit file is far from its own 32-bit weights at some cuts (0.75 against 0.08), so we use the 32-bit file (32 MB). An answer takes about 0.1 s on a busy processor. It serves the [voice chat](../guides/voice-chat.md) as `semantic_vad`: a finished sentence is answered after 0.2 s of silence and not 0.5, and a pause in the middle of one is waited for. No command of its own, and not timed against audio.cpp.
 - [ ] 4. Phonon-2. First: `src/community_models/parakeet_tdt/routing.cpp:46-49` and how the listed words change the search. The word list could then serve Parakeet too.
 - [ ] 5. VibeVoice ASR, streaming.
 - [ ] 6. VibeVoice ASR BitNet.
-- [ ] 7. NeuTTS Mini 1.
+- [ ] 7. NeuTTS Mini 1. The voice encoder for copying a voice was refused by Hugging Face (error 401, 2027-01-01); the model itself is here.
 - [ ] 8. VoxCPM 1.
 - [ ] 9. Kale TTS 1 Base.
 - [ ] 10. NVIDIA Conformer-CTC Small.

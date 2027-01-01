@@ -3,7 +3,8 @@ using OpenTail.Stingray.Audio;
 namespace OpenTail.Stingray.Server.Voice;
 
 /// <summary>When a turn ends and how sure the detector must be. The defaults are those of the OpenAI Realtime API's <c>server_vad</c>.</summary>
-internal readonly record struct TurnSettings(float Threshold, int PrefixMs, int SilenceMs)
+/// <param name="AskAfterMs">0, or the silence after which Smart Turn is asked whether the speaker has finished (<c>semantic_vad</c>); if not, the turn goes on until <paramref name="SilenceMs"/>.</param>
+internal readonly record struct TurnSettings(float Threshold, int PrefixMs, int SilenceMs, int AskAfterMs = 0)
 {
     public static readonly TurnSettings Default = new(0.5f, 300, 500);
 }
@@ -15,9 +16,11 @@ internal readonly record struct TurnStreamEvent(TurnStreamKind Kind, int AtMs, f
 
 /// <summary>
 /// Cuts a live 24 kHz microphone stream into turns with a voice detector that reads 32 ms of 16 kHz sound at a time (Silero). A turn starts after
-/// three speech frames in a row, so a click does not start one, and ends after <see cref="TurnSettings.SilenceMs"/> without speech.
+/// three speech frames in a row, so a click does not start one, and ends after <see cref="TurnSettings.SilenceMs"/> without speech, or sooner when
+/// <paramref name="finished"/> hears that the speaker is done.
 /// </summary>
-internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
+/// <param name="finished">The probability that the speaker has finished, from the turn so far at 16 kHz.</param>
+internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability, Func<float[], float>? finished = null)
 {
     internal const int Rate = 24000, Frame = 768;
     private const int Context = 96, FramesToStart = 3;
@@ -33,6 +36,7 @@ internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
 
     public TurnSettings Settings { get; set; } = TurnSettings.Default;
     public bool Speaking { get; private set; }
+    public bool HearsTheEnd => finished is not null;
 
     /// <summary>Adds sound and returns what it brought about, in order.</summary>
     public List<TurnEvent> Push(ReadOnlySpan<float> samples, Action<TurnStreamEvent>? stream = null)
@@ -70,7 +74,8 @@ internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
             // Between the two levels nothing changes, so a voice that trails off is not cut in the middle.
             if (p >= Settings.Threshold) _silentFrames = 0;
             else if (p < Settings.Threshold - 0.15f || _silentFrames > 0) _silentFrames++;
-            if (Ms(_silentFrames * (long)Frame) < Settings.SilenceMs && Ms(_kept.Count) < LongestTurnMs) continue;
+            int silence = Ms(_silentFrames * (long)Frame);
+            if (silence < Settings.SilenceMs && Ms(_kept.Count) < LongestTurnMs && !(silence >= Settings.AskAfterMs && silence - Ms(Frame) < Settings.AskAfterMs && Finished())) continue;
             if (stream is null) events.Add(new TurnEvent(now, [.. _kept]));
             stream?.Invoke(new(TurnStreamKind.End, now));
             Speaking = false;
@@ -98,6 +103,14 @@ internal sealed class SpeechTurnDetector(Func<float[], float> speechProbability)
             stream(new(TurnStreamKind.End, Ms(_judged + _waiting.Count)));
         }
         Clear();
+    }
+
+    /// <summary>Asked once in every pause. The last 8 seconds are all that Smart Turn listens to.</summary>
+    private bool Finished()
+    {
+        if (finished is null) return false;
+        var said = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_kept);
+        return finished(AudioResampler.Resample(said.Length > 8 * Rate ? said[^(8 * Rate)..] : said, Rate, 16000)) > 0.5f;
     }
 
     private static int Ms(long samples) => (int)(samples * 1000 / Rate);

@@ -166,17 +166,15 @@ public static class HifiGanKernels
     /// The same convolution as a matrix product, a few output times at a go. The loop above streams a whole row through memory for every single
     /// weight, which gets slow once a row outgrows the cache (about 2 s of sound in a vocoder's last stage). Here each block gathers its inputs as
     /// <c>[time, tap, channel]</c>, so a tap is one copy, and everything it touches stays in the cache. The weights are repacked on every call:
-    /// that is cheap beside the product, and keeping a packed copy would double the memory of the model.
+    /// that is cheap beside the product of a long sound, and keeping a packed copy as well would double the memory of the model. A layer with many channels and few times keeps
+    /// only the packed copy instead, in a <see cref="PackedConv1d"/>.
     /// </summary>
     private static unsafe void Conv1dGemm(float[] input, int inCh, int t, float[] weight, float[]? bias, int outCh, int kernel, int stride, int dilation, int pad, int outT, float[] output)
     {
-        const int rows = 48;
         const int nr = PackedSgemmF32.Nr;
         int patch = inCh * kernel;
-        var pool = System.Buffers.ArrayPool<float>.Shared;
         // The kernel reads the weights with aligned loads, which an array does not promise.
         nint packed = (nint)NativeMemory.AlignedAlloc((nuint)(PackedSgemmF32.PackedFloats(outCh, patch) * sizeof(float)), 64);
-        float[] byTime = pool.Rent(inCh * t);
         try
         {
             Parallel.For(0, (outCh + nr - 1) / nr, p =>
@@ -191,37 +189,49 @@ public static class HifiGanKernels
                         for (int k = 0; k < kernel; k++) panel[(k * inCh + ic) * nr + j] = taps[k];
                     }
             });
-            Parallel.For(0, (t + rows - 1) / rows, b =>
+            Conv1dInBlocks(input, inCh, t, outCh, kernel, stride, dilation, pad, outT, output, (patches, y, m) =>
             {
-                int t0 = b * rows, t1 = Math.Min(t, t0 + rows);
-                for (int ic = 0; ic < inCh; ic++)
-                    for (int ti = t0, src = ic * t; ti < t1; ti++) byTime[ti * inCh + ic] = input[src + ti];
-            });
-            Parallel.For(0, (outT + rows - 1) / rows, b =>
-            {
-                int t0 = b * rows, m = Math.Min(outT, t0 + rows) - t0;
-                float[] patches = pool.Rent(m * patch), y = pool.Rent(m * outCh);
-                for (int r = 0; r < m; r++)
-                    for (int k = 0; k < kernel; k++)
-                    {
-                        int from = (t0 + r) * stride + k * dilation - pad;
-                        var tap = patches.AsSpan(r * patch + k * inCh, inCh);
-                        if ((uint)from < (uint)t) byTime.AsSpan(from * inCh, inCh).CopyTo(tap);
-                        else tap.Clear();
-                    }
-                fixed (float* pY = y, pX = patches, pB = bias)
-                    PackedSgemmF32.GemmSerial(pY, pX, (float*)packed, pB, m, outCh, patch);
-                for (int oc = 0; oc < outCh; oc++)
-                    for (int r = 0, dst = oc * outT + t0; r < m; r++) output[dst + r] = y[r * outCh + oc];
-                pool.Return(patches);
-                pool.Return(y);
+                fixed (float* pY = y, pX = patches, pB = bias) PackedSgemmF32.GemmSerial(pY, pX, (float*)packed, pB, m, outCh, patch);
             });
         }
-        finally
+        finally { NativeMemory.AlignedFree((void*)packed); }
+    }
+
+    /// <summary>
+    /// A convolution in blocks of 48 output times, side by side: <paramref name="product"/> gets the inputs of a block as [time, tap, channel], where its outputs go as [time, channel], and
+    /// how many times there are.
+    /// </summary>
+    internal static void Conv1dInBlocks(float[] input, int inCh, int t, int outCh, int kernel, int stride, int dilation, int pad, int outT, float[] output, Action<float[], float[], int> product)
+    {
+        const int rows = 48;
+        int patch = inCh * kernel;
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        float[] byTime = pool.Rent(inCh * t);
+        Parallel.For(0, (t + rows - 1) / rows, b =>
         {
-            NativeMemory.AlignedFree((void*)packed);
-            pool.Return(byTime);
-        }
+            int t0 = b * rows, t1 = Math.Min(t, t0 + rows);
+            for (int ic = 0; ic < inCh; ic++)
+                for (int ti = t0, src = ic * t; ti < t1; ti++) byTime[ti * inCh + ic] = input[src + ti];
+        });
+        Parallel.For(0, (outT + rows - 1) / rows, b =>
+        {
+            int t0 = b * rows, m = Math.Min(outT, t0 + rows) - t0;
+            float[] patches = pool.Rent(m * patch), y = pool.Rent(m * outCh);
+            for (int r = 0; r < m; r++)
+                for (int k = 0; k < kernel; k++)
+                {
+                    int from = (t0 + r) * stride + k * dilation - pad;
+                    var tap = patches.AsSpan(r * patch + k * inCh, inCh);
+                    if ((uint)from < (uint)t) byTime.AsSpan(from * inCh, inCh).CopyTo(tap);
+                    else tap.Clear();
+                }
+            product(patches, y, m);
+            for (int oc = 0; oc < outCh; oc++)
+                for (int r = 0, dst = oc * outT + t0; r < m; r++) output[dst + r] = y[r * outCh + oc];
+            pool.Return(patches);
+            pool.Return(y);
+        });
+        pool.Return(byTime);
     }
 
     /// <summary>output[dstBase+ti] += weight * input[srcBase+ti+shift] for all ti where the shifted

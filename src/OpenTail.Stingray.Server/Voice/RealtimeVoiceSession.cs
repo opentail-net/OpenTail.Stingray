@@ -17,7 +17,7 @@ namespace OpenTail.Stingray.Server.Voice;
 /// sound comes in, the detector finds the turns, each turn is transcribed and answered by the chat model, and the answer goes out sentence by sentence.
 /// Talking over an answer stops it. The conversation lives as long as the connection.
 /// </summary>
-internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider services, Func<float[], float>? detector, CancellationToken aborted)
+internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider services, Func<float[], float>? detector, Func<float[], float>? turnEnd, CancellationToken aborted)
 {
     private const int LongestMessage = 20 * 1024 * 1024;
 
@@ -31,13 +31,14 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
     private CancellationToken Closed => _session.Token;
 
     private readonly IVoiceEngines _voices = services.GetRequiredService<IVoiceEngines>();
-    private readonly SpeechTurnDetector? _turns = detector is null ? null : new SpeechTurnDetector(detector);
+    private readonly SpeechTurnDetector? _turns = detector is null ? null : new SpeechTurnDetector(detector, turnEnd);
     private readonly SemaphoreSlim _sending = new(1, 1);
     private readonly List<(string Item, VoiceExchange Turn)> _said = [];
     private readonly List<float> _manual = []; // sound collected while turn detection is off
     private readonly object _lock = new();
 
     private string _instructions = AudioChatEndpoints.DefaultInstructions, _voice = "";
+    private string _eagerness = "auto";
     private bool _detecting = detector is not null, _answerTurns = true, _interruptible = true;
     private string? _question;                 // asked, not answered yet
     private Task _work = Task.CompletedTask;   // turns run one after the other
@@ -481,19 +482,32 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
             _detecting = false;
             return;
         }
-        if (Text(detection, "type") is { } type && type != "server_vad") throw new InvalidDataException($"The turn detection '{type}' is not supported; use server_vad.");
+        string? type = Text(detection, "type");
+        if (type is not (null or "server_vad" or "semantic_vad")) throw new InvalidDataException($"The turn detection '{type}' is not supported; use server_vad or semantic_vad.");
         if (_turns is null) throw new InvalidDataException(NoDetector);
         var now = _turns.Settings;
+        bool wasSemantic = now.AskAfterMs > 0, semantic = type is null ? wasSemantic : type == "semantic_vad";
+        if (semantic && !_turns.HearsTheEnd) throw new InvalidDataException(NoTurnEnd);
+        string eagerness = Text(detection, "eagerness") ?? _eagerness;
+        // How long someone may pause in the middle of a sentence: the limits of the OpenAI API.
+        int patience = eagerness switch { "low" => 8000, "medium" or "auto" => 4000, "high" => 2000, _ => throw new InvalidDataException($"The eagerness '{eagerness}' is not supported; use low, medium, high or auto.") };
+        _eagerness = eagerness;
         _turns.Settings = new TurnSettings(
             Math.Clamp(Number(detection, "threshold", now.Threshold), 0.05f, 0.99f),
             (int)Math.Clamp(Number(detection, "prefix_padding_ms", now.PrefixMs), 0, 2000),
-            (int)Math.Clamp(Number(detection, "silence_duration_ms", now.SilenceMs), 100, 5000));
+            semantic ? patience : (int)Math.Clamp(Number(detection, "silence_duration_ms", wasSemantic ? TurnSettings.Default.SilenceMs : now.SilenceMs), 100, 5000),
+            semantic ? AskAfterMs : 0);
         if (detection.TryGetProperty("create_response", out var create)) _answerTurns = create.GetBoolean();
         if (detection.TryGetProperty("interrupt_response", out var interrupt)) _interruptible = interrupt.GetBoolean();
         _detecting = true;
     }
 
     internal const string NoDetector = "Turn detection needs the Silero voice detector (silero_vad.onnx). Put it in the models folder or set STINGRAY_SILERO_VAD_PATH.";
+
+    internal const string NoTurnEnd = "The turn detection semantic_vad needs Smart Turn (smart-turn-v3.2-f32.gguf). Put it in the models folder or set STINGRAY_SMART_TURN_PATH.";
+
+    /// <summary>A pause between two words is shorter than this, so Smart Turn is not asked in every one of them.</summary>
+    private const int AskAfterMs = 200;
 
     private static void CheckFormat(JsonElement side)
     {
@@ -516,7 +530,12 @@ internal sealed class RealtimeVoiceSession(WebSocket socket, IServiceProvider se
                 ["input"] = new JsonObject
                 {
                     ["format"] = Format(),
-                    ["turn_detection"] = !_detecting ? null : new JsonObject
+                    ["turn_detection_types"] = _turns is null ? [] : _turns.HearsTheEnd ? ["server_vad", "semantic_vad"] : new JsonArray("server_vad"), // ours: what this server can do
+                    ["turn_detection"] = !_detecting ? null : settings.AskAfterMs > 0 ? new JsonObject
+                    {
+                        ["type"] = "semantic_vad", ["eagerness"] = _eagerness, ["create_response"] = _answerTurns, ["interrupt_response"] = _interruptible,
+                    }
+                    : new JsonObject
                     {
                         ["type"] = "server_vad", ["threshold"] = settings.Threshold, ["prefix_padding_ms"] = settings.PrefixMs,
                         ["silence_duration_ms"] = settings.SilenceMs, ["create_response"] = _answerTurns, ["interrupt_response"] = _interruptible,

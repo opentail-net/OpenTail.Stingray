@@ -177,31 +177,14 @@ public sealed class RvcSynthesizerWeights
     {
         var g = get($"{prefix}.weight_g").Get();
         var v = get($"{prefix}.weight_v").Get();
-        return new RvcConv1d(FoldWeightNormDim0(g, v), get($"{prefix}.bias").Get());
+        return new RvcConv1d(WeightNorm.Fold(g, v), get($"{prefix}.bias").Get());
     }
 
     private static RvcConvTranspose1d LoadWeightNormConvTranspose1d(Func<string, Tensor> get, string prefix)
     {
         var g = get($"{prefix}.weight_g").Get();
         var v = get($"{prefix}.weight_v").Get();
-        return new RvcConvTranspose1d(FoldWeightNormDim0(g, v), get($"{prefix}.bias").Get());
-    }
-
-    private static float[] FoldWeightNormDim0(float[] g, float[] v)
-    {
-        int dim0 = g.Length;
-        int rest = v.Length / dim0;
-        var output = new float[v.Length];
-        for (int row = 0; row < dim0; row++)
-        {
-            double sumSq = 0;
-            int offset = row * rest;
-            for (int i = 0; i < rest; i++) sumSq += (double)v[offset + i] * v[offset + i];
-            double norm = Math.Sqrt(sumSq);
-            float scale = (float)(g[row] / norm);
-            for (int i = 0; i < rest; i++) output[offset + i] = v[offset + i] * scale;
-        }
-        return output;
+        return new RvcConvTranspose1d(WeightNorm.Fold(g, v), get($"{prefix}.bias").Get());
     }
 }
 

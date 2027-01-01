@@ -78,7 +78,9 @@ function hush() {
   for (const [id, seconds] of heard) send({ type: 'conversation.item.truncate', item_id: id, content_index: 0, audio_end_ms: Math.round(seconds * 1000) });
 }
 const handle = {
-  'session.created': e => { if (!e.session.audio.input.turn_detection) { stop(); fail('The server has no voice detector, so it cannot hear when you stop talking.'); } else chooseVoice(); },
+  'session.created': e => { if (!e.session.audio.input.turn_detection) { stop(); fail('The server has no voice detector, so it cannot hear when you stop talking.'); return; }
+    if (e.session.audio.input.turn_detection_types?.includes('semantic_vad')) send({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: { type: 'semantic_vad' } } } } });
+    chooseVoice(); },
   'input_audio_buffer.speech_started': () => { hush(); say('You are talking'); },
   'input_audio_buffer.speech_stopped': () => say('Thinking'),
   'conversation.item.input_audio_transcription.completed': e => e.transcript ? line('user', e.transcript) : say('Listening'),

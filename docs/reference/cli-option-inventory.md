@@ -572,7 +572,7 @@ hoc at each read site rather than in one place.
 | `--cosy-hift <PATH>` | stable | CosyVoice 2 HiFT safetensors. |
 | `--cosy-speech-tokenizer <PATH>` | stable | CosyVoice 2 speech tokenizer ONNX for reference audio. |
 | `--duration-delta <VALUE>` |  | Phonon speaking-rate conditioning. Negative is faster, positive slower. Try -0.3 or 0.3. |
-| `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic. |
+| `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten. |
 | `--language <CODE>` | stable | The language of the text, for the original Chatterbox: ar, da, de, el, en (default), es, fi, fr, he, hi, it, ja, ko, ms, nl, no, pl, pt, ru, sv, sw, tr or zh. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
 | `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, of vibevoice, default 10, and of supertonic, default 8. |
@@ -590,12 +590,12 @@ hoc at each read site rather than in one place.
 | `--prompt <TEXT>` | stable | Input text to synthesize into speech audio. |
 | `--ref-audio <PATH>` | stable | A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, zonos, cosyvoice, xtts, and the original chatterbox). |
 | `--ref-text <TEXT>` | stable | The words spoken in that clip. f5tts needs them; voxcpm2 copies more closely with them. |
-| `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
+| `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, piper, melo, chatterbox, orpheus, f5tts, maya1) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |
 | `--temperature <VALUE>` |  | Phonon flow noise variance. Zero disables noise; runtime default is 0.3. |
 | `--tokenizer <PATH>` |  | Companion file for engines that need one: Parler-TTS (tokenizer.json), Fish Speech (a tokenizer folder), or Dia (the DAC codec .safetensors, such as parler-tts-mini-v1.safetensors). |
 | `--vocab <PATH>` | stable | Custom vocabulary / token file path (F5-TTS vocab.txt). |
-| `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5. |
+| `--voice <VOICE>` | stable | Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice, voxcpm2 and maya1 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For kitten Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki or Leo (default). For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5. |
 | `--voices-dir <PATH>` | stable | Kokoro voice directory containing .bin / .gguf voice vectors. |
 
 ## VerifyGoldensCommand

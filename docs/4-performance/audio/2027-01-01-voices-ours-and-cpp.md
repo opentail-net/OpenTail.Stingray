@@ -7,7 +7,7 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | Voice | Ours | C++ | Who is ahead | C++ program | C++ runs |
 |---|---|---|---|---|---|
 | NeuTTS 2E | 0.68 | 1.88 and 1.83 | **ours, 2.7 to 2.8 times** | audio.cpp | 8.0 s for 4.24 s, 8.0 s for 4.40 s |
-| Kokoro 82M, Q8_0 | 0.34 | 0.97 and 1.04 | **ours, 2.9 to 3.1 times** | CrispASR | 4.8 s for 4.90 s, 5.0 s for 4.78 s |
+| Kokoro 82M, Q8_0 | **0.25 for 7.4 s of speech, 0.34 to 0.35 for 2.0 s** (2027-01-01; 0.28 to 0.29 and 0.49 to 0.52 that morning, the same samples) | 0.97 and 1.04 | **ours, about 3 to 4 times** | CrispASR | 4.8 s for 4.90 s, 5.0 s for 4.78 s |
 | Piper (lessac, medium) | 0.23 | 0.51 and 0.51 | **ours, 2.2 times** | CrispASR | 2.1 s for 4.11 s, 1.9 s for 3.70 s; its spoken AI notice left out; words garbled |
 | VibeVoice 1.5B, Q8_0 | **1.93 to 2.07** (2027-01-01; 2.38 to 2.47 that morning) | 4.76 and 4.24 | **ours, 2.0 to 2.5 times** | audio.cpp | 17.8 s for 3.73 s, 20.9 s for 4.93 s (seed 1); both clips have wrong words |
 | Fish Speech S2 Pro, Q8_0 | 5.5 | 9.1 | **ours, 1.7 times** | s2.cpp | 36.0 s for 3.95 s, one sentence |
@@ -23,8 +23,11 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | ZONOS3 Mini, Q4_0 experts | **0.17 to 0.25** in the native build that users download (2027-01-01, new); 0.20 to 0.52 in the build of the other rows | 0.24 to 0.28 (0.23 to 0.28 in the rounds before) | **ours, 1.3 to 1.5 times** | audio.cpp | 9 runs each, in turn: 12 s of speech 0.174 against 0.244, 6 s 0.179 against 0.265, 3 s 0.217 against 0.273; the other build 0.208, 0.273 and 0.415, because .NET compiles while it runs. Memory 1.10 to 1.23 GB against 1.43 to 1.44 |
 | XTTS-v2, Q8_0 | **0.58 to 0.67** (2027-01-01; 2.56 and 2.88 that morning) | 0.88 to 0.94 | **ours, 1.3 to 1.6 times** | audio.cpp | 4 runs, in turn with ours: 3.0 and 3.3 s for 3.48 s, 3.6 and 3.6 s for 3.85 s |
 | Bark Small | **2.96 and 2.98** (2027-01-01; 4.07 to 4.77 that morning), 16-bit floats | 2.77 and 2.77, Q8_0 | **C++, about 1.07 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
-| Phonon 31M, Q8 | 0.19 to 0.24 (2027-01-01, new, provisional) | 0.33 to 0.41 | **1.6 to 2 times as fast, but not our own code**: our engine calls the makers' native library | audio.cpp | 2 sentences, 2 runs each, in turn with ours: 1.38 to 1.82 s for 4.08 and 4.40 s, ours 0.83 to 1.07 s for 4.32 and 4.40 s |
-| F5-TTS, 16 steps, copying a clip of 4.2 s | 9.5 (2027-01-01, new, provisional) | 14.3 | **ours, 1.5 times** | audio.cpp | one run each, the same files: 76.4 s for 5.34 s, ours 34.9 s for 3.67 s. Its F5 does not start on Windows; two lines were added in our test copy |
+| Phonon 31M, Q8 | 0.154 to 0.177 (2027-01-01) | 0.168 to 0.179 | about level, ours slightly ahead; **not our own code**: our engine calls the makers' native library | audio.cpp | 2 sentences, 3 seeds each, in turn with ours: 0.69 to 0.83 s for 4.08 to 4.64 s, ours 0.67 to 0.78 s for 4.16 to 4.56 s; all 12 clips word for word. A first round on a busy computer had 0.19 to 0.24 against 0.33 to 0.41 |
+| F5-TTS, 16 steps, copying a clip of 4.2 s | 6.5 and 9.6 (2027-01-01) | 10.3 and 15.1 | **ours, 1.6 times** | audio.cpp | 2 sentences, in turn with ours, the same files; **its two clips are not our sentences** (73 words off of 23), ours are word for word. Its F5 does not start on Windows; two lines were added in our test copy. A first round had 14.3 against 9.5 |
+| Qwen3-TTS 1.7B, Q8_0 | 1.81 and 2.11 (2027-01-01) | 1.90 and 1.94 | level | audio.cpp | 2 sentences, in turn with ours: 8.1 s for 4.16 s, 12.6 s for 6.64 s, word for word; ours 8.5 s for 4.00 s, 13.2 s for 7.28 s with 3 of 23 words misheard |
+| Kitten TTS Mini 0.8 | **0.17 to 0.19 for 9.6 s of speech, 0.24 to 0.26 for 3.0 s** (2027-01-01, new, the native build) | 0.25 to 0.28 (one run 0.44) and 0.26 to 0.31 | **ours, 1.1 to 1.6 times**, least on short sentences | audio.cpp | 6 runs each, in turn with ours, the same 32-bit file. It was given its phonemes, because eSpeak is not on this computer |
+| Maya1 3B | 7.2 to 7.8, Q4_K_M (2027-01-01, new, the native build) | 12.3 to 13.5, Q8_0 | ours, but with smaller weights: **not the same work** | audio.cpp | 4 runs, in turn with ours: 45.0 to 65.5 s for 3.67 to 4.86 s, word for word like ours. It offers no 4-bit file; two of our runs (9.4 and 14.3) had a build beside them |
 
 **The original Chatterbox depends on both lengths**, because the clip it copies goes through every pass with the speech (2027-01-01, ours):
 
@@ -34,17 +37,17 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | Copies a clip of 2.8 s | not measured | 1.87 to 1.94 | 1.60 |
 | Copies a clip of 11 s, reading it included | not measured | 2.83 to 3.04 | not measured |
 
-Not measured yet: Qwen3-TTS, Parler, Dia. **No C++ program for Kyutai TTS 1.6B and CosyVoice 2**: audio.cpp, CrispASR, TTS.cpp and cosyvoice.cpp do not have them (they have Kyutai's Pocket TTS and CosyVoice 3).
+Not measured yet: Dia (ours 6.8 and 9.1). **Parler has no fair comparison**: CrispASR made 33 s of other words in 780 s from a sentence that takes ours 7.7 s (3.6 s of speech, 2.1). **No C++ program for Kyutai TTS 1.6B and CosyVoice 2**: audio.cpp, CrispASR, TTS.cpp and cosyvoice.cpp do not have them (they have Kyutai's Pocket TTS and CosyVoice 3).
 
 <a id="music"></a>
 ## Music and sounds
 
-Ten seconds of music, processor only, 2027-01-01. **Provisional**: other heavy work ran on the computer, for both alike but not equally at every moment. The clean runs are to follow.
+Ten seconds of music, processor only, 2027-01-01, in turn. Builds and tests ran on the computer at times, so a difference below a fifth means little.
 
 | Model | Ours | audio.cpp | Who is ahead |
 |---|---|---|---|
-| Stable Audio 3 Small Music, 8 steps, 16-bit weights | 33 to 35 s in all; a step 1.6 s, the sound from the latent 14.1 s. **That last stage takes 1.5 to 2.0 s since this day** (the whole run with it is still to be timed) | 29 to 31 s in all; a step 2.9 s, the sound 5.0 s | C++ before the change; ours after it, by these stage times |
-| ACE-Step 1.5 Turbo, 8 steps | 62.5 s after loading: steps 32.0, sound 26.2, text 3.4 | 98.4 s after loading: steps 46.2, sound 19.5, the rest mostly its planner, which ours does not have | ours on the steps, **C++ on the sound from the latent** |
+| Stable Audio 3 Small Music, 8 steps, 16-bit weights | **9.1, 9.2 and 13.8 s** with loading (14.5, 14.7 and 25.5 s with the last stage as it was that morning) | 12.3, 12.6 and 14.2 s with loading | **ours, about 1.3 times**, since the last stage was made faster; level in the disturbed round |
+| ACE-Step 1.5 Turbo, 8 steps | **23.1 and 23.5 s** after loading (the last stage 9.0 s) | 98.9 and 98.9 s after loading, 28 and 49 s of it in its planner, which ours does not have; the last stage 9.5 s | **ours, 2.1 to 3.1 times** without its planner |
 | MusicGen Small, 8 bits | 1.2 to 1.3 s for a second of music (measured alone, 3 s of it, [details](#musicgen)) | 10.9 (54.5 s for 5 s) | **ours, by far**; to be repeated in turn |
 
 **Why Stable Audio's last stage was slow, and what changed:** the small model's decoder took one block of 34 steps after the other, with the tanh and the last convolution value by value on one thread. Now all steps go through a layer at once (`SameAutoencoder`, one class for the small and the medium model, 312 lines where there were 944). The same latent of 173 steps: 11.0 to 12.1 s before, 1.5 to 2.0 s after; the encoder 1.4 to 2.1 before, 0.36 to 0.47 after; the medium model's decoder (random weights, its file is not here) 5.4 before, 3.7 after. The golden tests against the reference pass. On a random latent the two differ by 0.019 at most (cosine 0.999998), which is rounding in a sensitive network: changing that latent by a millionth moves the old decoder's sound by 0.009, and a more exact tanh moves it by 0.072.

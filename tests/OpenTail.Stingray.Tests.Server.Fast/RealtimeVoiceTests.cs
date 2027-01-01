@@ -47,6 +47,45 @@ public sealed class RealtimeVoiceTests
     }
 
     [Fact]
+    public void WithSmartTurn_AFinishedSentence_EndsAtOnce_AndAnUnfinishedOne_IsWaitedFor()
+    {
+        var asked = new List<int>();
+        bool done = false;
+        var detector = new SpeechTurnDetector(Loudness, said => { asked.Add(said.Length); return done ? 0.9f : 0.1f; }) { Settings = TurnSettings.Default with { SilenceMs = 4000, AskAfterMs = 200 } };
+        Assert.Single(detector.Push([.. Quiet(1000), .. Tone(600), .. Quiet(1500)])); // not finished: no end after 1.5 s
+        Assert.InRange(Assert.Single(asked), 16000 * 1.05, 16000 * 1.25);              // asked once, with the turn so far at 16 kHz: lead-in, tone, 0.2 s
+        done = true;
+        var ended = Assert.Single(detector.Push([.. Tone(600), .. Quiet(600)]));
+        Assert.InRange(ended.AtMs, 3900, 3980); // 0.2 s after the second tone, which ends at 3700 ms
+        Assert.Equal(2, asked.Count);
+
+        done = false;
+        asked.Clear();
+        Assert.Equal(2, detector.Push([.. Tone(9000), .. Quiet(4200)]).Count); // never finished: the longest wait ends it
+        Assert.Equal(8 * 16000, Assert.Single(asked));                          // it listens to the last 8 seconds
+    }
+
+    /// <summary>The real models on a tracked clip: the whole sentence ends the turn soon after it, the first two seconds of it do not.</summary>
+    [Fact]
+    public void RealSmartTurn_EndsAFinishedSentenceSoon_AndWaitsForAnUnfinishedOne()
+    {
+        var models = new VoiceDetectors();
+        var (voice, turnEnd) = (models.Open(), models.OpenTurnEnd());
+        Assert.SkipWhen(voice is null || turnEnd is null, "silero_vad.onnx or smart-turn-v3.2-f32.gguf is not on this computer.");
+        string root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "OpenTail.Stingray.slnx"))) root = Path.GetDirectoryName(root)!;
+        var (samples, rate, _) = WavReader.ReadWav(Path.Combine(root, "docs", "audio-samples", "tts-mms.wav"));
+        float[] sentence = AudioResampler.Resample(samples, rate, Rate);
+        int? EndOf(float[] said)
+        {
+            var detector = new SpeechTurnDetector(models.Open()!, turnEnd) { Settings = TurnSettings.Default with { SilenceMs = 4000, AskAfterMs = 200 } };
+            return detector.Push([.. said, .. Quiet(1500)]).Where(e => e.Audio is not null).Select(e => (int?)(e.AtMs - said.Length * 1000 / Rate)).SingleOrDefault();
+        }
+        Assert.InRange(EndOf(sentence) ?? 9999, -300, 400); // the clip ends with a little silence of its own
+        Assert.Null(EndOf(sentence[..(2 * Rate)]));
+    }
+
+    [Fact]
     public void SomeoneWhoNeverPauses_IsCutAtTheLimit()
     {
         var detector = new SpeechTurnDetector(_ => 0.9f);
@@ -56,9 +95,10 @@ public sealed class RealtimeVoiceTests
 
     // ---- the connection ----
 
-    private sealed class Detectors(bool installed) : VoiceDetectors
+    private sealed class Detectors(bool installed, bool smartTurn) : VoiceDetectors
     {
         public override Func<float[], float>? Open() => installed ? Loudness : null;
+        public override Func<float[], float>? OpenTurnEnd() => smartTurn ? _ => 0.9f : null;
     }
 
     [Theory]
@@ -140,20 +180,20 @@ public sealed class RealtimeVoiceTests
     {
         public List<JsonNode> Seen { get; } = [];
 
-        public static async Task<Talk> OpenAsync(FakeInferenceEngine engine, IVoiceEngines voices, bool detector = true)
+        public static async Task<Talk> OpenAsync(FakeInferenceEngine engine, IVoiceEngines voices, bool detector = true, bool smartTurn = false)
         {
-            var factory = Server(engine, voices, detector);
+            var factory = Server(engine, voices, detector, smartTurn);
             var talk = new Talk(factory, await factory.Server.CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/v1/realtime"), default));
             await talk.UntilAsync("session.created");
             return talk;
         }
 
-        public static WebApplicationFactory<Program> Server(FakeInferenceEngine engine, IVoiceEngines voices, bool detector = true) =>
+        public static WebApplicationFactory<Program> Server(FakeInferenceEngine engine, IVoiceEngines voices, bool detector = true, bool smartTurn = false) =>
             new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureServices(s =>
             {
                 s.AddSingleton<IInferenceEngine>(engine);
                 s.AddSingleton(voices);
-                s.AddSingleton<VoiceDetectors>(new Detectors(detector));
+                s.AddSingleton<VoiceDetectors>(new Detectors(detector, smartTurn));
             }));
 
         public Task SendAsync(string json) => socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, default);
@@ -412,6 +452,24 @@ public sealed class RealtimeVoiceTests
         Assert.Contains(says, (string)(await talk.UntilAsync("error"))["error"]!["message"]!);
         await talk.SendAsync("""{"type":"input_audio_buffer.clear"}""");
         await talk.UntilAsync("input_audio_buffer.cleared");
+    }
+
+    [Fact]
+    public async Task SemanticTurns_NeedSmartTurn_AndAreDescribedAsTheyWereAskedFor()
+    {
+        const string ask = """{"type":"session.update","session":{"type":"realtime","audio":{"input":{"turn_detection":{"type":"semantic_vad","eagerness":"high"}}}}}""";
+        using (var without = await Talk.OpenAsync(Replies("Hi."), new Voices()))
+        {
+            await without.SendAsync(ask);
+            Assert.Contains("smart-turn", (string)(await without.UntilAsync("error"))["error"]!["message"]!);
+        }
+        using var talk = await Talk.OpenAsync(Replies("Hi."), new Voices(), smartTurn: true);
+        await talk.SendAsync(ask);
+        var detection = (await talk.UntilAsync("session.updated"))["session"]!["audio"]!["input"]!["turn_detection"]!;
+        Assert.Equal(("semantic_vad", "high"), ((string)detection["type"]!, (string)detection["eagerness"]!));
+        await talk.SendAsync("""{"type":"session.update","session":{"type":"realtime","audio":{"input":{"turn_detection":{"type":"server_vad"}}}}}""");
+        detection = (await talk.UntilAsync("session.updated"))["session"]!["audio"]!["input"]!["turn_detection"]!;
+        Assert.Equal(("server_vad", 500), ((string)detection["type"]!, (int)detection["silence_duration_ms"]!));
     }
 
     private static string Choose(string voice) =>

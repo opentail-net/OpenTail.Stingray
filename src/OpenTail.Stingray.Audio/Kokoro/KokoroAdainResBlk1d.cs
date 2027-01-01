@@ -28,16 +28,16 @@ public static class KokoroAdainResBlk1d
             xt = DepthwiseConvTranspose1d(xt, w.PoolWeight, w.PoolBias!, dimIn, t, kernel: 3, stride: 2, padding: 1, outputPadding: 1);
             poolT = t * 2;
         }
-        xt = HifiGanKernels.Conv1dSamePad(xt, dimIn, poolT, w.Conv1Weight, w.Conv1Bias, dimOut, kernel: 3);
+        xt = w.Conv1.Forward(xt, poolT);
         xt = AdaIn1d(xt, style, w.Adain2Weight, w.Adain2Bias, dimOut, styleDim, poolT);
         HifiGanKernels.LeakyReluInPlace(xt, LeakyReluSlope);
-        xt = HifiGanKernels.Conv1dSamePad(xt, dimOut, poolT, w.Conv2Weight, w.Conv2Bias, dimOut, kernel: 3);
+        xt = w.Conv2.Forward(xt, poolT);
 
         // _shortcut(x)
         float[] xs = w.PoolWeight is not null ? NearestUpsample2x(x, dimIn, t) : x;
         int shortcutT = w.PoolWeight is not null ? t * 2 : t;
-        if (w.Conv1x1Weight is not null)
-            xs = HifiGanKernels.Conv1dSamePad(xs, dimIn, shortcutT, w.Conv1x1Weight, bias: null, dimOut, kernel: 1);
+        if (w.Conv1x1 is { } across)
+            xs = across.Forward(xs, shortcutT);
 
         float invSqrt2 = 1f / MathF.Sqrt(2f);
         var output = new float[dimOut * poolT];

@@ -83,7 +83,7 @@ public sealed class VoxCpm2AudioVaeDecoderWeights
             int storedIn = depthwise ? 1 : inChannels;
             var v = get($"{prefix}.weight_v"); // [outChannels, storedIn, kernel]
             var g = get($"{prefix}.weight_g"); // [outChannels]
-            var weight = ReconstructWeightNorm(g, v, dim0: outChannels, dim1: storedIn, kernel: kernel);
+            var weight = WeightNorm.Fold(g, v);
             return new VoxCpm2Conv1dWeights
             {
                 Weight = weight,
@@ -99,7 +99,7 @@ public sealed class VoxCpm2AudioVaeDecoderWeights
         {
             var v = get($"{prefix}.weight_v"); // [inChannels, outChannels, kernel]
             var g = get($"{prefix}.weight_g"); // [inChannels]
-            var weight = ReconstructWeightNorm(g, v, dim0: inChannels, dim1: outChannels, kernel: kernel);
+            var weight = WeightNorm.Fold(g, v);
             return new VoxCpm2ConvTranspose1dWeights
             {
                 Weight = weight,
@@ -218,23 +218,5 @@ public sealed class VoxCpm2AudioVaeDecoderWeights
             EncoderBlocks = encoderBlocks,
             EncoderFcMu = encoderFcMu,
         };
-    }
-
-    /// <summary>Real PyTorch `weight_norm(dim=0)` reconstruction: `weight = v * (g / ||v||)`, norm
-    /// computed per `dim0` slice across the remaining `dim1*kernel` elements (double precision,
-    /// matching the reference's `fold_weight_norm` exactly).</summary>
-    private static float[] ReconstructWeightNorm(float[] g, float[] v, int dim0, int dim1, int kernel)
-    {
-        var weight = new float[dim0 * dim1 * kernel];
-        int rest = dim1 * kernel;
-        for (int d0 = 0; d0 < dim0; d0++)
-        {
-            int baseIdx = d0 * rest;
-            double normSq = 0;
-            for (int i = 0; i < rest; i++) normSq += (double)v[baseIdx + i] * v[baseIdx + i];
-            float scale = (float)(g[d0] / Math.Sqrt(normSq));
-            for (int i = 0; i < rest; i++) weight[baseIdx + i] = v[baseIdx + i] * scale;
-        }
-        return weight;
     }
 }

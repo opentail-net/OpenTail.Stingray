@@ -39,31 +39,27 @@ public sealed class MossTtsAudioCodecQuantizerWeights
 
     public MossTtsAudioCodecQuantizerWeights(AudioCppPackedTensorSource source)
     {
-        float[] outputWeight = ReconstructWeightNorm(
+        float[] outputWeight = WeightNorm.Fold(
             source.GetTensor("audio_tokenizer_weights/quantizer.output_proj.parametrizations.weight.original0"),
-            source.GetTensor("audio_tokenizer_weights/quantizer.output_proj.parametrizations.weight.original1"),
-            outChannels: CodeDim, inChannels: RvqDim);
+            source.GetTensor("audio_tokenizer_weights/quantizer.output_proj.parametrizations.weight.original1"));
         OutputBias = source.GetTensor("audio_tokenizer_weights/quantizer.output_proj.bias");
 
-        InputWeight = ReconstructWeightNorm(
+        InputWeight = WeightNorm.Fold(
             source.GetTensor("audio_tokenizer_weights/quantizer.input_proj.parametrizations.weight.original0"),
-            source.GetTensor("audio_tokenizer_weights/quantizer.input_proj.parametrizations.weight.original1"),
-            outChannels: RvqDim, inChannels: CodeDim);
+            source.GetTensor("audio_tokenizer_weights/quantizer.input_proj.parametrizations.weight.original1"));
         InputBias = source.GetTensor("audio_tokenizer_weights/quantizer.input_proj.bias");
 
         for (int q = 0; q < NumQuantizers; q++)
         {
             string p = $"audio_tokenizer_weights/quantizer.quantizers.{q}";
             float[] codebookTable = source.GetTensor($"{p}.codebook.weight"); // [CodebookSize, CodebookDim]
-            float[] outWeight = ReconstructWeightNorm(
+            float[] outWeight = WeightNorm.Fold(
                 source.GetTensor($"{p}.out_proj.parametrizations.weight.original0"),
-                source.GetTensor($"{p}.out_proj.parametrizations.weight.original1"),
-                outChannels: RvqDim, inChannels: CodebookDim);
+                source.GetTensor($"{p}.out_proj.parametrizations.weight.original1"));
             float[] outBias = source.GetTensor($"{p}.out_proj.bias"); // [RvqDim]
-            float[] inWeight = ReconstructWeightNorm(
+            float[] inWeight = WeightNorm.Fold(
                 source.GetTensor($"{p}.in_proj.parametrizations.weight.original0"),
-                source.GetTensor($"{p}.in_proj.parametrizations.weight.original1"),
-                outChannels: CodebookDim, inChannels: RvqDim);
+                source.GetTensor($"{p}.in_proj.parametrizations.weight.original1"));
             float[] inBias = source.GetTensor($"{p}.in_proj.bias"); // [CodebookDim]
 
             CodebookTable[q] = codebookTable;
@@ -117,23 +113,6 @@ public sealed class MossTtsAudioCodecQuantizerWeights
             }
             LatentTables[q] = latentTable;
         }
-    }
-
-    /// <summary>Real PyTorch `weight_norm(dim=0)` reconstruction: `weight = v * (g / ||v||)`, norm
-    /// per output channel (dim 0) -- matches `reconstruct_weight_norm` in the reference exactly
-    /// (including its double-precision norm accumulation).</summary>
-    internal static float[] ReconstructWeightNorm(float[] g, float[] v, int outChannels, int inChannels)
-    {
-        var weight = new float[outChannels * inChannels];
-        for (int o = 0; o < outChannels; o++)
-        {
-            double normSq = 0;
-            int offset = o * inChannels;
-            for (int k = 0; k < inChannels; k++) normSq += (double)v[offset + k] * v[offset + k];
-            float scale = (float)(g[o] / Math.Sqrt(normSq));
-            for (int k = 0; k < inChannels; k++) weight[offset + k] = v[offset + k] * scale;
-        }
-        return weight;
     }
 
     /// <summary>Dequantizes one frame's codes directly into `CodeDim` latent floats.</summary>

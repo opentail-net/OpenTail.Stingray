@@ -7,6 +7,7 @@ using OpenTail.Stingray.Audio.CosyVoice;
 using OpenTail.Stingray.Audio.Dia;
 using OpenTail.Stingray.Audio.F5TTS;
 using OpenTail.Stingray.Audio.FishSpeech;
+using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.Kyutai;
 using OpenTail.Stingray.Audio.MeloTTS;
 using OpenTail.Stingray.Audio.MmsTts;
@@ -61,6 +62,10 @@ public static class TtsEngineCatalog
             "Voice cloning from a reference clip: send the clip and its exact transcript (reference_text). No named voices."),
         "orpheus" => new(true, false, true, false, false,
             "Named voices (tara is the default). Emotion tags such as <laugh> in the text are passed through to the model."),
+        "kitten" => new(true, true, false, false, false,
+            "English, 24 kHz. Voices: Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki and Leo (default)."),
+        "maya1" => new(false, false, true, false, true,
+            "English. The voice is made from a description of it (instructions): age, accent, pitch, timbre and pace. Sounds such as <laugh>, <sigh> and <whisper> may stand in the text."),
         "parler" => new(false, false, true, false, true,
             "Voice is a free-text caption (instructions): speaker, pitch, pace and recording. Named speakers are written into the caption."),
         "fishspeech" => new(false, false, true, false, false,
@@ -127,6 +132,8 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
         "chatterbox" => ChatterboxMultilingualPipeline.LoadEither(modelPath),
         "f5tts" => F5TtsPipeline.Load(modelPath, auxiliaryPath),
         "orpheus" => OrpheusPipeline.Load(modelPath),
+        "kitten" => KittenPipeline.Load(modelPath),
+        "maya1" => Maya1Pipeline.Load(modelPath),
         "parler" => ParlerFullPipeline.Load(modelPath, auxiliaryPath),
         "fishspeech" => FishSpeechFullPipeline.Load(modelPath, auxiliaryPath),
         "cosyvoice" => modelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)

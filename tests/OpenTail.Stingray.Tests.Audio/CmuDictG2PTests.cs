@@ -90,4 +90,11 @@ public sealed class CmuDictG2PTests
         Assert.Equal(new OpenTail.Stingray.Audio.Kokoro.KokoroPhonemizer().TextToPhonemes(words), new OpenTail.Stingray.Audio.Kokoro.KokoroPhonemizer().TextToPhonemes(digits));
         Assert.Equal(new OpenTail.Stingray.Audio.MeloTTS.MeloPhonemizer().Phonemize(words).Phones, new OpenTail.Stingray.Audio.MeloTTS.MeloPhonemizer().Phonemize(digits).Phones);
     }
+
+    [Fact]
+    public void A_remark_in_the_dictionary_is_not_pronounced()
+    {
+        Assert.True(CmuDictG2P.TryLookupArpabet("aalborg", out string[] phones)); // "AO1 L B AO0 R G # place, danish"
+        Assert.Equal(["ao", "l", "b", "ao", "r", "g"], phones);
+    }
 }

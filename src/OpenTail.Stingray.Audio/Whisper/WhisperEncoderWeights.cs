@@ -22,18 +22,22 @@ public sealed class WhisperEncoderWeights
     public WhisperEncoderLayerWeights[] Layers { get; }
 
     public WhisperEncoderWeights(WhisperGgmlModel model)
+        : this(model.AudioLayer, model.GetTensor, (name, outputs, inputs) => WhisperLinearWeight.FromTensor(model, name, outputs, inputs)) { }
+
+    /// <summary>The same encoder in another model's file.</summary>
+    internal WhisperEncoderWeights(int layers, Func<string, float[]> read, Func<string, int, int, WhisperLinearWeight> linear)
     {
-        PositionalEmbedding = model.GetTensor("encoder.positional_embedding");
-        Conv1Weight = model.GetTensor("encoder.conv1.weight");
-        Conv1Bias = model.GetTensor("encoder.conv1.bias");
-        Conv2Weight = model.GetTensor("encoder.conv2.weight");
-        Conv2Bias = model.GetTensor("encoder.conv2.bias");
-        LnPostWeight = model.GetTensor("encoder.ln_post.weight");
-        LnPostBias = model.GetTensor("encoder.ln_post.bias");
+        PositionalEmbedding = read("encoder.positional_embedding");
+        Conv1Weight = read("encoder.conv1.weight");
+        Conv1Bias = read("encoder.conv1.bias");
+        Conv2Weight = read("encoder.conv2.weight");
+        Conv2Bias = read("encoder.conv2.bias");
+        LnPostWeight = read("encoder.ln_post.weight");
+        LnPostBias = read("encoder.ln_post.bias");
 
         int dModel = Conv2Bias.Length;
 
-        Layers = new WhisperEncoderLayerWeights[model.AudioLayer];
+        Layers = new WhisperEncoderLayerWeights[layers];
         for (int i = 0; i < Layers.Length; i++)
         {
             string qName = $"encoder.blocks.{i}.attn.query.weight";
@@ -45,21 +49,21 @@ public sealed class WhisperEncoderWeights
 
             Layers[i] = new WhisperEncoderLayerWeights
             {
-                AttnLnWeight = model.GetTensor($"encoder.blocks.{i}.attn_ln.weight"),
-                AttnLnBias = model.GetTensor($"encoder.blocks.{i}.attn_ln.bias"),
-                QueryWeight = WhisperLinearWeight.FromTensor(model, qName, dModel, dModel),
-                QueryBias = model.GetTensor($"encoder.blocks.{i}.attn.query.bias"),
-                KeyWeight = WhisperLinearWeight.FromTensor(model, kName, dModel, dModel),
-                ValueWeight = WhisperLinearWeight.FromTensor(model, vName, dModel, dModel),
-                ValueBias = model.GetTensor($"encoder.blocks.{i}.attn.value.bias"),
-                OutWeight = WhisperLinearWeight.FromTensor(model, oName, dModel, dModel),
-                OutBias = model.GetTensor($"encoder.blocks.{i}.attn.out.bias"),
-                MlpLnWeight = model.GetTensor($"encoder.blocks.{i}.mlp_ln.weight"),
-                MlpLnBias = model.GetTensor($"encoder.blocks.{i}.mlp_ln.bias"),
-                Mlp0Weight = WhisperLinearWeight.FromTensor(model, m0Name, dModel * 4, dModel),
-                Mlp0Bias = model.GetTensor($"encoder.blocks.{i}.mlp.0.bias"),
-                Mlp2Weight = WhisperLinearWeight.FromTensor(model, m2Name, dModel, dModel * 4),
-                Mlp2Bias = model.GetTensor($"encoder.blocks.{i}.mlp.2.bias"),
+                AttnLnWeight = read($"encoder.blocks.{i}.attn_ln.weight"),
+                AttnLnBias = read($"encoder.blocks.{i}.attn_ln.bias"),
+                QueryWeight = linear(qName, dModel, dModel),
+                QueryBias = read($"encoder.blocks.{i}.attn.query.bias"),
+                KeyWeight = linear(kName, dModel, dModel),
+                ValueWeight = linear(vName, dModel, dModel),
+                ValueBias = read($"encoder.blocks.{i}.attn.value.bias"),
+                OutWeight = linear(oName, dModel, dModel),
+                OutBias = read($"encoder.blocks.{i}.attn.out.bias"),
+                MlpLnWeight = read($"encoder.blocks.{i}.mlp_ln.weight"),
+                MlpLnBias = read($"encoder.blocks.{i}.mlp_ln.bias"),
+                Mlp0Weight = linear(m0Name, dModel * 4, dModel),
+                Mlp0Bias = read($"encoder.blocks.{i}.mlp.0.bias"),
+                Mlp2Weight = linear(m2Name, dModel, dModel * 4),
+                Mlp2Bias = read($"encoder.blocks.{i}.mlp.2.bias"),
             };
         }
     }

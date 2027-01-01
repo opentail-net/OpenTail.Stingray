@@ -9,6 +9,7 @@
 | Hearing you | Parakeet v3 (418 MB), or whisper-base without it | `stingray setup parakeet-v3` |
 | Speaking | Kokoro | `stingray setup speak` |
 | Noticing when you stop talking | Silero VAD, `silero_vad.onnx` (2 MB) | put it in `models/`, or set `STINGRAY_SILERO_VAD_PATH` |
+| Hearing whether you have finished or only pause (optional) | Smart Turn v3.2, `smart-turn-v3.2-f32.gguf` (32 MB, `audio-cpp/audio.cpp-gguf` on Hugging Face) | put it in `models/`, or set `STINGRAY_SMART_TURN_PATH` |
 
 ## From a browser
 
@@ -61,14 +62,14 @@ host names you accept.
 | You send | What it does |
 |---|---|
 | `input_audio_buffer.append` | microphone sound, as it comes |
-| `session.update` | `instructions`, the voice ([above](#choosing-a-voice)), and `turn_detection` (`threshold` 0.5, `prefix_padding_ms` 300, `silence_duration_ms` 500, `create_response`, `interrupt_response`), or `null` to decide the turns yourself |
+| `session.update` | `instructions`, the voice ([above](#choosing-a-voice)), and `turn_detection` (`threshold` 0.5, `prefix_padding_ms` 300, `silence_duration_ms` 500, `create_response`, `interrupt_response`), or `null` to decide the turns yourself. With Smart Turn installed, `turn_detection` can be `{"type": "semantic_vad", "eagerness": "auto"}`: a finished sentence ends the turn after 0.2 s of silence, an unfinished one is waited for, up to 2 s (`high`), 4 s (`medium`, `auto`) or 8 s (`low`). The page `/voice` uses it when it can |
 | `input_audio_buffer.commit`, `response.create` | end the turn and ask for the answer, when turn detection is off |
 | `conversation.item.create`, `response.create` | ask in writing |
 | `conversation.item.truncate` | how much of the answer was played before it was cut off; the rest is forgotten |
 | `response.cancel`, `input_audio_buffer.clear` | stop the answer; drop the sound collected so far |
 
 It sends back the turn events, the transcript of what you said, and the answer as text and sound, sentence by sentence. Not supported: tools,
-pictures, answers in text only, other sound formats and `semantic_vad`. The OpenAI client libraries have not been tried.
+pictures, answers in text only and other sound formats. The OpenAI client libraries have not been tried.
 
 For one question and one answer without a connection, use `POST /v1/audio/chat`: send a WAV as `file` or a typed question as `text`, `stream=true`
 to get each sentence as it is ready, and the same `conversation_id` to go on with a conversation.

@@ -35,11 +35,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic.")]
+        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5.")]
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice, voxcpm2 and maya1 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For kitten Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki or Leo (default). For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5.")]
         public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
@@ -99,7 +99,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public int? Nfe { get; init; }
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, piper, melo, chatterbox, orpheus, f5tts, maya1) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("--temperature <VALUE>")]
@@ -171,6 +171,12 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         ["models/s2-pro-q8_0.gguf", "models/s2-pro-q4_k_m.gguf"]);
     private static readonly ModelSearch OrpheusSearch = new("Orpheus", "an Orpheus .gguf checkpoint", "models/orpheus-3b-0.1-ft.Q4_K_M.gguf",
         ["models/orpheus-3b-0.1-ft.Q4_K_M.gguf", "models/orpheus-3b.gguf"]);
+
+    private static readonly ModelSearch Maya1Search = new("Maya1", "a Maya1 .gguf checkpoint", "models/maya1-q4_k_m.gguf",
+        ["models/maya1-q4_k_m.gguf", "models/maya1/maya1-q4_k_m.gguf", "models/maya1-q8_0.gguf"]);
+
+    private static readonly ModelSearch KittenSearch = new("Kitten TTS Mini", "the packed Kitten TTS .gguf checkpoint", "models/kitten-tts-mini-0.8-orig.gguf",
+        ["models/kitten-tts-mini-0.8-orig.gguf", "models/kitten-tts-mini-0.8/kitten-tts-mini-0.8-orig.gguf"]);
     private static readonly ModelSearch VoxCpm2Search = new("VoxCPM2", "the packed VoxCPM2 .gguf checkpoint", "models/voxcpm2-q8_0.gguf",
         ["models/voxcpm2-q8_0.gguf", "models/voxcpm2/VoxCPM2-GGUF/voxcpm2-q8_0.gguf"]);
     private static readonly ModelSearch NeuTtsSearch = new("NeuTTS", "the packed NeuTTS 2E .gguf checkpoint", "models/neutts-2e-orig.gguf",
@@ -273,6 +279,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "qwentts" => QwenTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(QwenTtsSearch)),
                 "fishspeech" => FishSpeechFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(FishSpeechSearch), s.TokenizerPath),
                 "orpheus" => OrpheusPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(OrpheusSearch), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
+                "kitten" => KittenPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(KittenSearch)),
+                "maya1" => Maya1Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(Maya1Search), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
                 "mms" => MmsTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MmsTtsSearch)),
                 "xtts" => XttsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(XttsSearch)),
                 // OmniVoice is a checkpoint folder (model.safetensors, audio_tokenizer/, tokenizer.json), so -m names the folder.
@@ -344,9 +352,9 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 Voice = engine == "qwentts" && pipeline is QwenTtsPipeline { ModelType: "voice_design" }
                     ? string.Empty
                     : engine == "qwentts" ? s.Voice ?? string.Empty : engine == "phonon" ? phononVoice ?? "default" : s.Voice ?? "af_heart",
-                // The voice of these three is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
+                // The voice of these four is a caption: the -v text is the instruction, not a preset name (see ParlerFullPipeline.Generate).
                 // Only when -v is given: no default, so Parler is not captioned "af_heart" by accident.
-                Instructions = engine is "parler" or "omnivoice" or "voxcpm2" ||
+                Instructions = engine is "parler" or "omnivoice" or "voxcpm2" or "maya1" ||
                     engine == "qwentts" && pipeline is QwenTtsPipeline { ModelType: "voice_design" } ? s.Voice : null,
                 Speed = s.Speed,
                 OutputPath = s.OutputPath,

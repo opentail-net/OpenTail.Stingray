@@ -1,7 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **449** names** (added `STINGRAY_STT_SPEAKERS`, the model that names the speakers of a recording, `STINGRAY_TTS_ZONOS` and `STINGRAY_TTS_ZONOS_AUX`, the files of ZONOS3 Mini, and `STINGRAY_TTS_SUPERTONIC` and `STINGRAY_TTS_SUPERTONIC_AUX`, those of Supertonic 3; all stable).
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **455** names** (added `STINGRAY_Q4E_VULKAN_ROUTED_DEVICE_ACT`, an experiment of Qwen4 on Vulkan, and `STINGRAY_TTS_MAYA1`, `STINGRAY_TTS_MAYA1_AUX`, `STINGRAY_TTS_KITTEN` and `STINGRAY_TTS_KITTEN_AUX`, the files of Maya1 and Kitten TTS Mini, and `STINGRAY_SMART_TURN_PATH`, the model that hears whether a speaker has finished; all stable).
+
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` then contained **449** names** (added `STINGRAY_STT_SPEAKERS`, the model that names the speakers of a recording, `STINGRAY_TTS_ZONOS` and `STINGRAY_TTS_ZONOS_AUX`, the files of ZONOS3 Mini, and `STINGRAY_TTS_SUPERTONIC` and `STINGRAY_TTS_SUPERTONIC_AUX`, those of Supertonic 3; all stable).
 
 **Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` then contained **444** names** (added `STINGRAY_AUDIOCRAFT_Q8` (expert): the precision of the decoder of MusicGen and AudioGen. `16` in `STINGRAY_TTS_BARK_Q8` and `STINGRAY_TTS_XTTS_Q8` means 16-bit floats now, no longer bfloat16, and they are Bark's default; Kyutai's large network is Q8_0 by default.)
 
@@ -283,6 +285,7 @@ dynamically composed names.
 | `STINGRAY_Q4E_Q4K_REPACK` | experimental | Qwen4 routed gate prefill repacking. 0 disables it, 1 or copy uses a bounded copy cache, and cow uses private GGUF views. |
 | `STINGRAY_Q4E_MTP_MEDIA` | experimental | Set to 1 to enable Qwen4 MTP replay for image and video inputs. |
 | `STINGRAY_Q4E_DSPARK_MEDIA` | experimental | Enable Qwen4 image and video DSpark replay for a compatible trained head. |
+| `STINGRAY_Q4E_VULKAN_ROUTED_DEVICE_ACT` | experimental | Set to 1 to keep the gate and up outputs of Qwen4's routed experts, and their activation, on Vulkan through the down projection. Off by default ([results](../4-performance/2026-12-29-qwen4-open-work-plan.md)). Added 2027-01-01. |
 | `STINGRAY_FFPROBE` | expert | Path to the ffprobe executable for video metadata. |
 | `STINGRAY_AUDIO_DIAGNOSTIC_DUMP` | expert | Enables `Generate()` timing-breakdown diagnostic logging in `ChatterboxPipeline`/`ChatterboxDecoder` (`=1`). |
 | `STINGRAY_CFG_TRACE` | diagnostic | `=1` prints classifier-free-guidance trace output to stderr from the CosyVoice 3 flow encoder, DiT model and pipeline (the pipeline reports the frame with the largest deviation). |
@@ -301,6 +304,7 @@ dynamically composed names.
 | `STINGRAY_RVC_PROFILE` | diagnostic | `=1` prints stage timings of the RVC voice-conversion pipeline and its RMVPE pitch encoder. |
 | `STINGRAY_RVC_TRACE` | diagnostic | `=1` enables trace output from the RVC RMVPE pitch encoder. |
 | `STINGRAY_SILERO_VAD_PATH` | stable | Path to the Silero VAD ONNX model. If the file exists it is loaded first; otherwise the default search runs (the working directory and the application directory, walking up their parents). |
+| `STINGRAY_SMART_TURN_PATH` | stable | Path to Smart Turn (`smart-turn-v3.2-f32.gguf`), which the voice chat needs for `semantic_vad`. If the file exists it is used; otherwise the models folders are searched. Added 2027-01-01. |
 | `STINGRAY_TTS_PROFILE` | diagnostic | `=1` collects and prints per-stage timing of the VibeVoice TTS generation loop. |
 | `STINGRAY_TTS_TRACE` | diagnostic | Set to any value (even empty) to print the VibeVoice TTS control logits (speech start, end and diffusion, and the end-of-sequence logit) at every generation step to stdout. |
 | `STINGRAY_XTTS_TRACE` | diagnostic | `=1` prints XTTS pipeline trace output: the seconds spent on the voice, the codes and the sound, and the latent-length to output-sample-count arithmetic. |
@@ -670,6 +674,10 @@ dynamically composed names.
 | `STINGRAY_STT_SPEAKERS` | stable | The Nemotron 3 Diarization file (`nemotron-3-diarization-bf16.gguf`) that names the speakers when a request to `/v1/audio/transcriptions` has `speakers=true`. Unset: such a request is answered with 503. The CLI takes the file with `--speakers-model`. Added 2027-01-01. |
 | `STINGRAY_TTS_SUPERTONIC` | stable | Checkpoint path for the `supertonic` speech engine (Supertonic 3's `supertonic-3-orig.gguf`, or its folder) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
 | `STINGRAY_TTS_SUPERTONIC_AUX` | stable | Optional companion file for the `supertonic` speech engine, for an engine that takes one; Supertonic 3 has everything in one file. Added 2027-01-01. |
+| `STINGRAY_TTS_MAYA1` | stable | Checkpoint path for the `maya1` speech engine (Maya1's `.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
+| `STINGRAY_TTS_MAYA1_AUX` | stable | Optional companion file for the `maya1` speech engine, for an engine that takes one; Maya1 looks for `snac-24khz.gguf` beside its model. Added 2027-01-01. |
+| `STINGRAY_TTS_KITTEN` | stable | Checkpoint path for the `kitten` speech engine (Kitten TTS Mini's `kitten-tts-mini-0.8-orig.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
+| `STINGRAY_TTS_KITTEN_AUX` | stable | Optional companion file for the `kitten` speech engine, for an engine that takes one; Kitten TTS Mini has everything in one file. Added 2027-01-01. |
 | `STINGRAY_TTS_ZONOS` | stable | Checkpoint path for the `zonos` speech engine (ZONOS3 Mini's folder, or its `backbone-ptq.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
 | `STINGRAY_TTS_ZONOS_AUX` | stable | Optional companion file for the `zonos` speech engine, for an engine that takes one; ZONOS3 finds its other files beside the first. Added 2027-01-01. |
 | `STINGRAY_TTS_VIBEVOICE_AUX` | stable | Optional companion file for the `vibevoice` speech engine, for an engine that takes one; VibeVoice takes none. Added 2026-12-26. |

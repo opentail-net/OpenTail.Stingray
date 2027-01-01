@@ -15,6 +15,7 @@ public sealed class KokoroModel : IDisposable
     public int SampleRate { get; } = 24000;
 
     private readonly KokoroWeights? _weights;
+    internal KokoroWeights? Weights => _weights;
 
     /// <summary>True when a real trained speaker voice table was loaded from a voice GGUF (see <see cref="Load"/>'s <c>voicePath</c>), as opposed to the procedural placeholder presets in <see cref="KokoroVoices"/>.</summary>
     public bool HasRealVoiceStyle => _weights?.VoiceTable is not null;

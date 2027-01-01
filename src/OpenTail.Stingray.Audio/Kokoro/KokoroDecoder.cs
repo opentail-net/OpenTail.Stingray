@@ -111,12 +111,11 @@ public static class KokoroDecoder
     {
         int[] upsampleRates   = kw.UpsampleRates;        // [10, 6]
         int[] upsampleKernels = kw.UpsampleKernelSizes;  // [20, 12]
-        int[] resblockKernels = kw.ResblockKernelSizes;  // [3, 7, 11]
         int[] resblockDils    = kw.ResblockDilations;    // [1,3,5, 1,3,5, 1,3,5]
         int genNFft  = kw.IstftNFft;  // 20
         int genHop   = kw.IstftHopSize; // 5
         int numUp    = upsampleRates.Length;   // 2
-        int numKernels = resblockKernels.Length; // 3
+        int numKernels = kw.ResblockKernelSizes.Length; // 3
 
         // One F0 value covers prod(upsampleRates)*genHop = 300 samples
         int hop = genHop;
@@ -163,10 +162,8 @@ public static class KokoroDecoder
                 xSourceT = stftFrames;
             }
 
-            // noise_res[i]: AdaINResBlock1 (Snake1D activated). Reference (istftnet.py Generator.__init__):
-            // kernel_size=7 for every stage except the last, which uses kernel_size=11.
-            int noiseResKernel = (i + 1 < numUp) ? 7 : 11;
-            xSource  = AdaINResBlock1Forward(gw.NoiseRes[i], xSource, chOut, xSourceT, s, styleDim, noiseResKernel);
+            // noise_res[i]: AdaINResBlock1 (Snake1D activated)
+            xSource  = AdaINResBlock1Forward(gw.NoiseRes[i], xSource, chOut, xSourceT, s, styleDim);
             xSourceT = xSource.Length / chOut;
 
             // ups[i]: ConvTranspose1d(chIn, chOut, k=upsampleKernels[i], stride=upsampleRates[i], pad=(k-u)/2)
@@ -190,9 +187,7 @@ public static class KokoroDecoder
             for (int j = 0; j < numKernels; j++)
             {
                 int rbIdx = i * numKernels + j;
-                // resblockKernelSizes (reference: [3, 7, 11]) selects j's kernel size; dilations
-                // are [1,3,5] for every (stage, kernel) pair per the reference's HiFi-GAN defaults.
-                var rbOut = AdaINResBlock1Forward(gw.ResBlocks[rbIdx], x, chOut, curT, s, styleDim, resblockKernels[j]);
+                var rbOut = AdaINResBlock1Forward(gw.ResBlocks[rbIdx], x, chOut, curT, s, styleDim);
                 if (xs == null) xs = rbOut;
                 else TensorPrimitives.Add(xs, rbOut, xs);
             }
@@ -215,7 +210,7 @@ public static class KokoroDecoder
         System.Numerics.Tensors.TensorPrimitives.Exp(x.AsSpan(0, specCh * outT), spec);
         System.Numerics.Tensors.TensorPrimitives.Sin(x.AsSpan(specCh * outT, phaseCh * outT), phase);
 
-        return InverseSTFT(spec, phase, specCh, outT, genNFft, genHop);
+        return InverseSTFT(spec, phase, specCh, outT, genNFft, genHop, kw.PlainSynthesis);
     }
 
     // -----------------------------------------------------------------------
@@ -224,24 +219,18 @@ public static class KokoroDecoder
     //                            xt=n2(xt,s); xt=Snake(xt,a2); xt=c2(xt); x=xt+x
     // -----------------------------------------------------------------------
 
-    // kernel is the resblock's kernel_size (istftnet.py AdainResBlock1: 3, 7, or 11 depending on
-    // which resblock/noise_res this is -- see Generator.__init__). Dilations are always [1,3,5]
-    // for convs1 (per the reference's HiFi-GAN defaults) and always 1 for convs2.
-    private static float[] AdaINResBlock1Forward(ResBlockWeights w, float[] x, int ch, int t, float[] s, int styleDim, int kernel)
+    private static float[] AdaINResBlock1Forward(ResBlockWeights w, float[] x, int ch, int t, float[] s, int styleDim)
     {
         var cur = (float[])x.Clone();
-        int[] dilatDilations = [1, 3, 5];
         for (int i = 0; i < 3; i++)
         {
-            int dil = dilatDilations[i];
-
             float[] xt = KokoroAdainResBlk1d.AdaIn1d(cur, s, w.Adain1Weight[i], w.Adain1Bias[i], ch, styleDim, t);
             HifiGanKernels.SnakeInPlace(xt, w.Alpha1[i], ch, t);
-            xt = HifiGanKernels.Conv1dDilated(xt, ch, t, w.Convs1Weight[i], w.Convs1Bias[i], ch, kernel, dilation: dil);
+            xt = w.Convs1[i].Forward(xt, t);
 
             xt = KokoroAdainResBlk1d.AdaIn1d(xt, s, w.Adain2Weight[i], w.Adain2Bias[i], ch, styleDim, t);
             HifiGanKernels.SnakeInPlace(xt, w.Alpha2[i], ch, t);
-            xt = HifiGanKernels.Conv1dDilated(xt, ch, t, w.Convs2Weight[i], w.Convs2Bias[i], ch, kernel, dilation: 1);
+            xt = w.Convs2[i].Forward(xt, t);
 
             System.Numerics.Tensors.TensorPrimitives.Add(cur, xt, cur);
         }
@@ -271,25 +260,35 @@ public static class KokoroDecoder
                 turns[j * dim + h] = sum += (step - Math.Floor(step)) * hop;
             }
         }
+        // The random numbers come from one row, so that the sound does not depend on the number of threads; what is made of them is worked out side by side.
+        const int together = 64;
         var rng = new Random(0);
-        for (int n = 0; n < len; n++)
+        var chance = new float[Math.Min(together, f0.Length) * hop * dim * 2];
+        for (int first = 0; first < f0.Length; first += together)
         {
-            double at = Math.Clamp((n + 0.5) / hop - 0.5, 0, f0.Length - 1);
-            int j0 = (int)at, j1 = Math.Min(j0 + 1, f0.Length - 1);
-            bool voiced = f0[n / hop] > voicedThreshold;
-            float noiseAmp = voiced ? noiseStd : sineAmp / 3f;
-            for (int h = 0; h < dim; h++)
+            int count = Math.Min(together, f0.Length - first), start = first * hop;
+            for (int i = 0; i < count * hop * dim * 2; i++) chance[i] = (float)rng.NextDouble();
+            Parallel.For(first, first + count, j =>
             {
-                float u1 = MathF.Max(1e-7f, (float)rng.NextDouble());
-                float u2 = (float)rng.NextDouble();
-                float value = MathF.Sqrt(-2f * MathF.Log(u1)) * MathF.Cos(2f * MathF.PI * u2) * noiseAmp;
-                if (voiced)
+                bool voiced = f0[j] > voicedThreshold;
+                float noiseAmp = voiced ? noiseStd : sineAmp / 3f;
+                for (int n = j * hop; n < (j + 1) * hop; n++)
                 {
-                    double from = turns[j0 * dim + h], phase = from + (turns[j1 * dim + h] - from) * (at - j0);
-                    value += MathF.Sin((float)((phase - Math.Floor(phase)) * 2 * Math.PI)) * sineAmp;
+                    double at = Math.Clamp((n + 0.5) / hop - 0.5, 0, f0.Length - 1);
+                    int j0 = (int)at, j1 = Math.Min(j0 + 1, f0.Length - 1);
+                    for (int h = 0; h < dim; h++)
+                    {
+                        int drawn = ((n - start) * dim + h) * 2;
+                        float value = MathF.Sqrt(-2f * MathF.Log(MathF.Max(1e-7f, chance[drawn]))) * MathF.Cos(2f * MathF.PI * chance[drawn + 1]) * noiseAmp;
+                        if (voiced)
+                        {
+                            double from = turns[j0 * dim + h], phase = from + (turns[j1 * dim + h] - from) * (at - j0);
+                            value += MathF.Sin((float)((phase - Math.Floor(phase)) * 2 * Math.PI)) * sineAmp;
+                        }
+                        harSource[n * dim + h] = value;
+                    }
                 }
-                harSource[n * dim + h] = value;
-            }
+            });
         }
         return harSource;
     }
@@ -363,7 +362,7 @@ public static class KokoroDecoder
         return (cos, sin);
     }
 
-    private static float[] InverseSTFT(float[] spec, float[] phase, int specBins, int frames, int nFft, int hopLen)
+    private static float[] InverseSTFT(float[] spec, float[] phase, int specBins, int frames, int nFft, int hopLen, bool plain)
     {
         // spec[c,f] = magnitude, phase[c,f] = phase angle
         // Reconstruct X[k,f] = spec*exp(i*phase), then IDFT, overlap-add with Hann window
@@ -383,7 +382,7 @@ public static class KokoroDecoder
             for (int k = 0; k < specBins; k++)
             {
                 var (sp, cp) = MathF.SinCos(phase[k * frames + f]);
-                float mag = spec[k * frames + f] * (k > 0 && k < specBins - 1 ? 2f : 1f) / nFft; // the inner bins stand for their mirror image too
+                float mag = spec[k * frames + f] * (!plain && k > 0 && k < specBins - 1 ? 2f : 1f) / nFft; // the inner bins stand for their mirror image too
                 float re = mag * cp, im = mag * sp;
                 for (int n = 0; n < nFft; n++) frame[n] += re * cos[k * nFft + n] - im * sin[k * nFft + n];
             }
@@ -393,7 +392,7 @@ public static class KokoroDecoder
                 norm[start + n]   += window[n] * window[n];
             }
         }
-        for (int i = 0; i < outputLen; i++)
+        for (int i = 0; i < outputLen && !plain; i++)
             if (norm[i] > 1e-8f) output[i] /= norm[i];
 
         return output[(nFft / 2)..^(nFft / 2)]; // the centred transform's padding

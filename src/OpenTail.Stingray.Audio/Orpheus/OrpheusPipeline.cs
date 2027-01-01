@@ -30,9 +30,9 @@ namespace OpenTail.Stingray.Audio.Orpheus;
 /// slots 1&amp;4 -&gt; codes_1 (mid), slots 2/3/5/6 -&gt; codes_2 (fine).</item>
 /// </list>
 /// </summary>
-public sealed class OrpheusPipeline : ITextToSpeechPipeline
+public class OrpheusPipeline : ITextToSpeechPipeline
 {
-    public string Architecture => "Orpheus-TTS";
+    public virtual string Architecture => "Orpheus-TTS";
     public int SampleRate => 24000;
     public int DefaultSampleRate => 24000;
 
@@ -53,16 +53,24 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
     /// <summary>Loads the talker and, unless a path is given, the SNAC decoder beside it. For the device see the constructor.</summary>
     public static OrpheusPipeline Load(string modelPath, string? snacGgufPath = null, int ctxSize = 2048, bool allowGpu = true, bool allowIntegratedGpu = false)
     {
-        string dir = Path.GetDirectoryName(modelPath) ?? "models";
-        snacGgufPath ??= Path.Combine(dir, "snac-24khz.gguf");
-        if (!File.Exists(snacGgufPath))
-        {
-            snacGgufPath = Path.Combine(dir, "snac_24khz.gguf");
-        }
+        if (snacGgufPath is null || !File.Exists(snacGgufPath)) snacGgufPath = SnacBeside(modelPath);
         return new OrpheusPipeline(modelPath, snacGgufPath, ctxSize: ctxSize, allowGpu: allowGpu, allowIntegratedGpu: allowIntegratedGpu);
     }
 
-    public AudioGenerationResult Generate(AudioGenerationRequest request)
+    /// <summary>The SNAC decoder in the talker's folder, under either of its two names.</summary>
+    private protected static string SnacBeside(string modelPath)
+    {
+        string dir = Path.GetDirectoryName(modelPath) ?? "models", file = Path.Combine(dir, "snac-24khz.gguf");
+        return File.Exists(file) ? file : Path.Combine(dir, "snac_24khz.gguf");
+    }
+
+    internal IForwardPass Talker => _fwd;
+    private protected GgufTokenizer Tokenizer => _tokenizer;
+    private protected int ContextSize => _contextSize;
+
+    private protected float[] Speak(int[][] codes) => codes[0].Length == 0 ? [] : SnacDecoder.Decode(_snacWeights, codes);
+
+    public virtual AudioGenerationResult Generate(AudioGenerationRequest request)
     {
         string voice = string.IsNullOrWhiteSpace(request.Voice) || request.Voice == "af_heart" ? "tara" : request.Voice;
         var pcm = Synthesize(request.Text, voice, Primitives.SpeechLength.MaxSteps(request.Text, 7 * 24000.0 / 2048, 1900), seed: request.Seed ?? 42);
@@ -100,12 +108,12 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
                     var cuda = CudaBackend.Create();
                     backend = cuda;
                     fwd = new CudaForwardPass(_model, cuda, hp, maxContextLength: ctxSize);
-                    Console.WriteLine($"[Orpheus] GPU Acceleration Enabled: CUDA ({cuda.Name}).");
+                    Console.WriteLine($"[{Architecture}] GPU Acceleration Enabled: CUDA ({cuda.Name}).");
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Orpheus] CUDA initialization failed ({ex.Message}), trying Vulkan.");
+                Console.WriteLine($"[{Architecture}] CUDA initialization failed ({ex.Message}), trying Vulkan.");
                 backend?.Dispose();
                 backend = null;
                 fwd = null;
@@ -119,19 +127,19 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
                     var vulkan = new OpenTail.Stingray.Vulkan.VulkanBackend();
                     if (vulkan.IsIntegratedGpu && !allowIntegratedGpu)
                     {
-                        Console.WriteLine($"[Orpheus] Using the processor: {vulkan.Name} shares its memory and is slower for this model.");
+                        Console.WriteLine($"[{Architecture}] Using the processor: {vulkan.Name} shares its memory and is slower for this model.");
                         vulkan.Dispose();
                     }
                     else
                     {
                         backend = vulkan;
                         fwd = new OpenTail.Stingray.Engine.GpuForwardPass(_model, vulkan, hp, maxContextLength: ctxSize);
-                        Console.WriteLine($"[Orpheus] GPU Acceleration Enabled: Vulkan ({vulkan.Name}).");
+                        Console.WriteLine($"[{Architecture}] GPU Acceleration Enabled: Vulkan ({vulkan.Name}).");
                     }
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[Orpheus] Vulkan GPU unavailable ({ex.Message}), using CPU backend.");
+                    Console.WriteLine($"[{Architecture}] Vulkan GPU unavailable ({ex.Message}), using CPU backend.");
                     backend?.Dispose();
                     backend = null;
                     fwd = null;
@@ -154,7 +162,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
     }
 
     /// <summary>Builds the real prompt token sequence for the given voice + text.</summary>
-    public List<int> BuildPrompt(string text, string voice)
+    public virtual List<int> BuildPrompt(string text, string voice)
     {
         var encoded = _tokenizer.Encode($"{voice}: {text}");
         var prompt = new List<int>(encoded.Count + 6) { 128259, 128000 };
@@ -167,7 +175,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
     /// Runs the talker autoregressively (reference defaults: temp=0.6, top_p=0.8, repetition_penalty=1.1, stop=128258),
     /// then de-interleaves the generated token ids into 3 SNAC codebook streams.
     /// </summary>
-    public int[][] GenerateCodes(string text, string voice = "tara", int maxTokens = 1200, float temperature = 0.6f, float topP = 0.8f, float repetitionPenalty = 1.1f, int seed = 42)
+    public virtual int[][] GenerateCodes(string text, string voice = "tara", int maxTokens = 1200, float temperature = 0.6f, float topP = 0.8f, float repetitionPenalty = 1.1f, int seed = 42)
     {
         var prompt = BuildPrompt(text, voice);
         maxTokens = Math.Min(maxTokens, _contextSize - prompt.Count - 1);
@@ -398,6 +406,7 @@ public sealed class OrpheusPipeline : ITextToSpeechPipeline
 
     public void Dispose()
     {
+        GC.SuppressFinalize(this);
         _fwd.Dispose();
         _backend?.Dispose();
         _model.Dispose();

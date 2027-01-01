@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Kokoro;
@@ -76,12 +77,31 @@ public sealed class KokoroWeights : IDisposable
     // --- Decoder (AdaIN ResBlock stack + iSTFTNet generator) ---
     public DecoderWeights Decoder { get; }
 
-    public KokoroWeights(string modelPath, string? voicePath = null)
-    {
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"Kokoro model file not found: {modelPath}");
+    /// <summary>The last step of Kitten TTS's published network: the inner frequencies count once, not twice, and the sum of the overlapping windows is not divided out.</summary>
+    internal bool PlainSynthesis { get; }
 
-        Model = GgufModel.Open(modelPath);
+    private readonly Func<string, float[]?> _read;
+
+    public KokoroWeights(string modelPath, string? voicePath = null)
+        : this(File.Exists(modelPath) ? GgufModel.Open(modelPath) : throw new FileNotFoundException($"Kokoro model file not found: {modelPath}"), null, [3, 7, 11], false)
+    {
+        if (voicePath != null && File.Exists(voicePath))
+        {
+            VoiceModel = GgufModel.Open(voicePath);
+            if (VoiceModel.Tensors.Count > 0)
+            {
+                var t = VoiceModel.Tensors[0];
+                VoiceTable = DequantTensor(VoiceModel, t);
+            }
+        }
+    }
+
+    /// <summary>The same network from a file that names its weights differently: <paramref name="read"/> gets a name from this class and returns the values, or null when there are none.</summary>
+    internal KokoroWeights(GgufModel model, Func<string, float[]?>? read, int[] resblockKernels, bool plainSynthesis)
+    {
+        Model = model;
+        _read = read ?? (name => Model.FindTensor(name) is { } info ? DequantTensor(Model, info) : null);
+        PlainSynthesis = plainSynthesis;
 
         HiddenDim = GetInt("kokoro.hidden_dim", 512);
         StyleDim = GetInt("kokoro.style_dim", 128);
@@ -97,7 +117,7 @@ public sealed class KokoroWeights : IDisposable
         IstftHopSize = GetInt("kokoro.istft.hop_size", 5);
         UpsampleRates = GetIntArray("kokoro.istft.upsample_rates", [10, 6]);
         UpsampleKernelSizes = GetIntArray("kokoro.istft.upsample_kernel_sizes", [20, 12]);
-        ResblockKernelSizes = GetIntArray("kokoro.istft.resblock_kernel_sizes", [3, 7, 11]);
+        ResblockKernelSizes = GetIntArray("kokoro.istft.resblock_kernel_sizes", resblockKernels);
         ResblockDilations = GetIntArray("kokoro.istft.resblock_dilation_sizes", [1, 3, 5, 1, 3, 5, 1, 3, 5]);
 
         BertEmbeddingSize = GetInt("kokoro.plbert.embedding_size", 128);
@@ -113,16 +133,6 @@ public sealed class KokoroWeights : IDisposable
         TextEncoder = new TextEncoderWeights(this);
         Predictor = new ProsodyPredictorWeights(this);
         Decoder = new DecoderWeights(this);
-
-        if (voicePath != null && File.Exists(voicePath))
-        {
-            VoiceModel = GgufModel.Open(voicePath);
-            if (VoiceModel.Tensors.Count > 0)
-            {
-                var t = VoiceModel.Tensors[0];
-                VoiceTable = DequantTensor(VoiceModel, t);
-            }
-        }
     }
 
     private int GetInt(string key, int fallback) =>
@@ -148,18 +158,10 @@ public sealed class KokoroWeights : IDisposable
     }
 
     /// <summary>Loads and dequantizes a required tensor by exact GGUF name to a flat float[] in file storage order.</summary>
-    public float[] GetTensor(string name)
-    {
-        var info = Model.FindTensor(name) ?? throw new InvalidDataException($"Kokoro GGUF missing required tensor '{name}'.");
-        return DequantTensor(Model, info);
-    }
+    public float[] GetTensor(string name) => _read(name) ?? throw new InvalidDataException($"Kokoro GGUF missing required tensor '{name}'.");
 
     /// <summary>Loads and dequantizes an optional tensor by exact GGUF name; returns null if absent.</summary>
-    public float[]? TryGetTensor(string name)
-    {
-        var info = Model.FindTensor(name);
-        return info is null ? null : DequantTensor(Model, info.Value);
-    }
+    public float[]? TryGetTensor(string name) => _read(name);
 
     private static float[] DequantTensor(GgufModel model, GgufTensorInfo info)
     {
@@ -202,8 +204,6 @@ public sealed class BertWeights
     public float[] FfnLnWeight { get; }
     public float[] FfnLnBias { get; }
 
-    public float[] PoolerWeight { get; }
-    public float[] PoolerBias { get; }
 
     public BertWeights(KokoroWeights w)
     {
@@ -225,9 +225,6 @@ public sealed class BertWeights
         FfnDown = w.GetLinear("bert.ffn_down");
         FfnLnWeight = w.GetTensor("bert.ffn_ln.weight");
         FfnLnBias = w.GetTensor("bert.ffn_ln.bias");
-
-        PoolerWeight = w.GetTensor("bert.pooler.weight");
-        PoolerBias = w.GetTensor("bert.pooler.bias");
     }
 }
 
@@ -285,17 +282,29 @@ public sealed class TextEncoderWeights
 
 public sealed class AdainResBlk1dWeights
 {
-    public required float[] Conv1Weight;
-    public required float[] Conv1Bias;
-    public required float[] Conv2Weight;
-    public required float[] Conv2Bias;
-    public required float[] Adain1Weight;
-    public required float[] Adain1Bias;
-    public required float[] Adain2Weight;
-    public required float[] Adain2Bias;
-    public float[]? Conv1x1Weight;   // present only on upsampling blocks (block index 1)
-    public float[]? PoolWeight;      // present only on upsampling blocks (block index 1)
-    public float[]? PoolBias;
+    public PackedConv1d Conv1 { get; }
+    public PackedConv1d Conv2 { get; }
+    public PackedConv1d? Conv1x1 { get; } // when the number of channels changes
+    public float[] Adain1Weight { get; }
+    public float[] Adain1Bias { get; }
+    public float[] Adain2Weight { get; }
+    public float[] Adain2Bias { get; }
+    public float[]? PoolWeight { get; } // only in a block that doubles the time
+    public float[]? PoolBias { get; }
+
+    public AdainResBlk1dWeights(KokoroWeights w, string prefix)
+    {
+        float[] bias1 = w.GetTensor($"{prefix}.conv1.bias"), bias2 = w.GetTensor($"{prefix}.conv2.bias");
+        Conv1 = new(w.GetTensor($"{prefix}.conv1.weight"), bias1, bias1.Length, kernel: 3);
+        Conv2 = new(w.GetTensor($"{prefix}.conv2.weight"), bias2, bias2.Length, kernel: 3);
+        if (w.TryGetTensor($"{prefix}.conv1x1.weight") is { } across) Conv1x1 = new(across, null, bias1.Length, kernel: 1);
+        Adain1Weight = w.GetTensor($"{prefix}.adain1.weight");
+        Adain1Bias = w.GetTensor($"{prefix}.adain1.bias");
+        Adain2Weight = w.GetTensor($"{prefix}.adain2.weight");
+        Adain2Bias = w.GetTensor($"{prefix}.adain2.bias");
+        PoolWeight = w.TryGetTensor($"{prefix}.pool.weight");
+        PoolBias = w.TryGetTensor($"{prefix}.pool.bias");
+    }
 }
 
 public sealed class BiLstmWeights
@@ -389,29 +398,8 @@ public sealed class ProsodyPredictorWeights
         NProjBias = w.GetTensor("pred.N_proj.bias");
     }
 
-    internal static AdainResBlk1dWeights[] LoadAdainStack(KokoroWeights w, string prefix, int n)
-    {
-        var blocks = new AdainResBlk1dWeights[n];
-        for (int i = 0; i < n; i++)
-        {
-            string p = $"{prefix}.{i}";
-            blocks[i] = new AdainResBlk1dWeights
-            {
-                Conv1Weight = w.GetTensor($"{p}.conv1.weight"),
-                Conv1Bias = w.GetTensor($"{p}.conv1.bias"),
-                Conv2Weight = w.GetTensor($"{p}.conv2.weight"),
-                Conv2Bias = w.GetTensor($"{p}.conv2.bias"),
-                Adain1Weight = w.GetTensor($"{p}.adain1.weight"),
-                Adain1Bias = w.GetTensor($"{p}.adain1.bias"),
-                Adain2Weight = w.GetTensor($"{p}.adain2.weight"),
-                Adain2Bias = w.GetTensor($"{p}.adain2.bias"),
-                Conv1x1Weight = w.TryGetTensor($"{p}.conv1x1.weight"),
-                PoolWeight = w.TryGetTensor($"{p}.pool.weight"),
-                PoolBias = w.TryGetTensor($"{p}.pool.bias"),
-            };
-        }
-        return blocks;
-    }
+    internal static AdainResBlk1dWeights[] LoadAdainStack(KokoroWeights w, string prefix, int n) =>
+        [.. Enumerable.Range(0, n).Select(i => new AdainResBlk1dWeights(w, $"{prefix}.{i}"))];
 }
 
 /// <summary>
@@ -446,20 +434,7 @@ public sealed class DecoderWeights
         AsrResWeight = w.GetTensor("dec.asr_res.weight");
         AsrResBias = w.GetTensor("dec.asr_res.bias");
 
-        Encode = new AdainResBlk1dWeights
-        {
-            Conv1Weight = w.GetTensor("dec.encode.conv1.weight"),
-            Conv1Bias = w.GetTensor("dec.encode.conv1.bias"),
-            Conv2Weight = w.GetTensor("dec.encode.conv2.weight"),
-            Conv2Bias = w.GetTensor("dec.encode.conv2.bias"),
-            Adain1Weight = w.GetTensor("dec.encode.adain1.weight"),
-            Adain1Bias = w.GetTensor("dec.encode.adain1.bias"),
-            Adain2Weight = w.GetTensor("dec.encode.adain2.weight"),
-            Adain2Bias = w.GetTensor("dec.encode.adain2.bias"),
-            Conv1x1Weight = w.TryGetTensor("dec.encode.conv1x1.weight"),
-            PoolWeight = w.TryGetTensor("dec.encode.pool.weight"),
-            PoolBias = w.TryGetTensor("dec.encode.pool.bias"),
-        };
+        Encode = new(w, "dec.encode");
 
         Decode = ProsodyPredictorWeights.LoadAdainStack(w, "dec.decode", DecodeStackSize);
 
@@ -532,11 +507,11 @@ public sealed class GeneratorWeights
 /// <summary>istftnet.py AdainResBlock1: 3 dilated conv pairs, each preceded by AdaIN1d + Snake1D activation.</summary>
 public sealed class ResBlockWeights
 {
-    public float[][] Convs1Weight { get; } // 3 dilated convs
-    public float[][] Convs1Bias { get; }
-    public float[][] Convs2Weight { get; } // 3 non-dilated convs
-    public float[][] Convs2Bias { get; }
-    public float[][] Adain1Weight { get; } // per-conv AdaIN modulation (3 each): nn.Linear(style_dim, channels*2)
+    private static readonly int[] s_dilations = [1, 3, 5];
+
+    public PackedConv1d[] Convs1 { get; } // dilated
+    public PackedConv1d[] Convs2 { get; }
+    public float[][] Adain1Weight { get; } // per-conv AdaIN modulation: nn.Linear(style_dim, channels*2)
     public float[][] Adain1Bias { get; }
     public float[][] Adain2Weight { get; }
     public float[][] Adain2Bias { get; }
@@ -545,28 +520,20 @@ public sealed class ResBlockWeights
 
     public ResBlockWeights(KokoroWeights w, string prefix)
     {
-        Convs1Weight = new float[3][];
-        Convs1Bias = new float[3][];
-        Convs2Weight = new float[3][];
-        Convs2Bias = new float[3][];
-        Adain1Weight = new float[3][];
-        Adain1Bias = new float[3][];
-        Adain2Weight = new float[3][];
-        Adain2Bias = new float[3][];
-        Alpha1 = new float[3][];
-        Alpha2 = new float[3][];
-        for (int i = 0; i < 3; i++)
+        Convs1 = [.. s_dilations.Select((dilation, i) => Conv("convs1", i, dilation))];
+        Convs2 = [.. s_dilations.Select((_, i) => Conv("convs2", i, 1))];
+        Adain1Weight = Each("adain1.{0}.weight");
+        Adain1Bias = Each("adain1.{0}.bias");
+        Adain2Weight = Each("adain2.{0}.weight");
+        Adain2Bias = Each("adain2.{0}.bias");
+        Alpha1 = Each("alpha1.{0}");
+        Alpha2 = Each("alpha2.{0}");
+
+        float[][] Each(string name) => [.. Enumerable.Range(0, s_dilations.Length).Select(i => w.GetTensor($"{prefix}.{name.Replace("{0}", i.ToString())}"))];
+        PackedConv1d Conv(string name, int i, int dilation)
         {
-            Convs1Weight[i] = w.GetTensor($"{prefix}.convs1.{i}.weight");
-            Convs1Bias[i] = w.GetTensor($"{prefix}.convs1.{i}.bias");
-            Convs2Weight[i] = w.GetTensor($"{prefix}.convs2.{i}.weight");
-            Convs2Bias[i] = w.GetTensor($"{prefix}.convs2.{i}.bias");
-            Adain1Weight[i] = w.GetTensor($"{prefix}.adain1.{i}.weight");
-            Adain1Bias[i] = w.GetTensor($"{prefix}.adain1.{i}.bias");
-            Adain2Weight[i] = w.GetTensor($"{prefix}.adain2.{i}.weight");
-            Adain2Bias[i] = w.GetTensor($"{prefix}.adain2.{i}.bias");
-            Alpha1[i] = w.GetTensor($"{prefix}.alpha1.{i}");
-            Alpha2[i] = w.GetTensor($"{prefix}.alpha2.{i}");
+            float[] weight = w.GetTensor($"{prefix}.{name}.{i}.weight"), bias = w.GetTensor($"{prefix}.{name}.{i}.bias");
+            return new(weight, bias, bias.Length, weight.Length / bias.Length / bias.Length, dilation); // as many channels out as in
         }
     }
 }

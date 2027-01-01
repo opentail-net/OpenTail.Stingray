@@ -41,7 +41,7 @@ public sealed class WhisperEncoder
 
         _positionalEmbeddings = weights?.PositionalEmbedding ?? GenerateSinusoidalPositionalEmbeddings(config.AudioCtx, _dModel);
 
-        int maxFrames = Math.Max(config.AudioCtx, 1500);
+        int maxFrames = config.AudioCtx;
         int maxConv1 = maxFrames * 2;
         _workConv1 = new float[_dModel * maxConv1];
         _workConv2 = new float[_dModel * maxFrames];

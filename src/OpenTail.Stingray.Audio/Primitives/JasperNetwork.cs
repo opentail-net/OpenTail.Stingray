@@ -160,19 +160,10 @@ public sealed class JasperNetwork
             int channels = mix.Bias.Length;
             if (each is not null)
             {
-                _each = TapsFirst(each, 1);
+                _each = PackedConv1d.TapsFirst(each, 1, kernel);
                 _mix = new(mix.Weight, mix.Bias, channels, inputs);
             }
-            else _mix = new(kernel == 1 ? mix.Weight : TapsFirst(mix.Weight, channels), mix.Bias, channels, inputs * kernel);
-
-            float[] TapsFirst(float[] weight, int outputs)
-            {
-                var turned = new float[weight.Length];
-                for (int o = 0, of = 0; o < outputs; o++, of += inputs * kernel)
-                    for (int i = 0; i < inputs; i++)
-                        for (int tap = 0; tap < kernel; tap++) turned[of + tap * inputs + i] = weight[of + i * kernel + tap];
-                return turned;
-            }
+            else _mix = new(PackedConv1d.TapsFirst(mix.Weight, channels, kernel), mix.Bias, channels, inputs * kernel);
         }
 
         /// <summary>[<paramref name="frames"/>, inputs] to [rows, channels], and how many rows that is.</summary>

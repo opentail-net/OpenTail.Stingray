@@ -28,6 +28,8 @@ public sealed class WhisperLinearWeight
         _inDim = inDim;
     }
 
+    internal static WhisperLinearWeight FromArray(float[] weight, int outDim, int inDim) => new(null, weight, outDim, inDim);
+
     /// <summary>
     /// Builds from a Whisper ggml/GGUF model tensor: uses the real F16C path when the tensor's
     /// on-disk dtype was F16 and the native shim is available, otherwise falls back to the

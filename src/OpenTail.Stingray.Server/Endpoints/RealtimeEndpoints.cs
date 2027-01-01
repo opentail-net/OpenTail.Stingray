@@ -34,9 +34,9 @@ internal static class RealtimeEndpoints
             return;
         }
         bool offered = ctx.WebSockets.WebSocketRequestedProtocols.Contains("realtime"); // what browser clients of the OpenAI API offer
-        var detector = ctx.RequestServices.GetRequiredService<VoiceDetectors>().Open();
+        var detectors = ctx.RequestServices.GetRequiredService<VoiceDetectors>();
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync(offered ? "realtime" : null);
-        await new RealtimeVoiceSession(socket, ctx.RequestServices, detector, ctx.RequestAborted).RunAsync();
+        await new RealtimeVoiceSession(socket, ctx.RequestServices, detectors.Open(), detectors.OpenTurnEnd(), ctx.RequestAborted).RunAsync();
         if (socket.State == System.Net.WebSockets.WebSocketState.CloseReceived)
             await socket.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
     }
