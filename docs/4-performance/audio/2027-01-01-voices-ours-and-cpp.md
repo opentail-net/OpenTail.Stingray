@@ -32,7 +32,8 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 
 ## What the gaps show
 
-- **Bark Small.** CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB. The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
+- **Bark Small.** Our own 8-bit mode (`STINGRAY_TTS_BARK_Q8=1`, off by default) takes 2.87 (34.5 s for 11.99 s, its second sentence missing) and 3.27 (16.8 s for 5.13 s), against 4.07 and 4.52 in full precision and CrispASR's 2.77.
+  CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB (3.4 GB in the 8-bit mode). The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
   7 s of loading, 11.2 to 12.7 s in all. From any other folder our own code runs: 0.6 s of loading, 5.9 to 6.6 s in all (CrispASR 8.0 to 9.9 s). The table has our own code.
 - **Orpheus, choice of device.** On this computer the processor is about 12% faster than the integrated graphics that we choose by default.

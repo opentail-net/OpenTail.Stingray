@@ -160,6 +160,10 @@ On the test machine below (measured 2026-10-11), the voice generated 2.7 seconds
 seconds, and Whisper transcribed it back word for word. Short sentences with ordinary words come back
 exactly; proper nouns and brand names often do not (it heard "OpenTail Stingray" as "Benail Tina").
 
+### How fast the voices are
+
+On our test machine most voices speak faster with Stingray than with the C++ programs we tried, and two are slower: [the table, voice by voice](docs/STATUS.md#our-voices-against-the-c-programs-2027-01-01).
+
 ### Voices, cloning and steering
 
 Checked on 2026-12-18: Whisper transcribes each output back to the sentence. Kokoro (`af_heart`), F5-TTS and OmniVoice came back exact. Chatterbox (`resemble_default`) came back exact. Orpheus (`tara`) and MeloTTS (`EN-US`) came back with word errors. Voice cloning from your own recording: F5-TTS takes a short reference clip and its exact transcript, as `--ref-audio` and `--ref-text` on the CLI, or `reference_audio` and `reference_text` on the server. The server's `GET /v1/audio/engines` lists what each engine takes. The per-engine table, the controls, what does not work yet (CosyVoice 2 is refused, Parler is unverified), and the popular models we do not cover are in [docs/reference/tts-voices-and-controls.md](docs/reference/tts-voices-and-controls.md).
