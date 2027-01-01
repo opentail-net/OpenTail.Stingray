@@ -238,6 +238,78 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void NativeVsGgufGdnProjectionLayout()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_GDN_LAYOUT") == "1",
+            "Checkpoint GDN projection comparison requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        using var gguf = GgufModel.Open(path!);
+        int compared = 0;
+        double worstCosine = 1, worstRelative = 0;
+        foreach (int layer in new[] { 0, 10, 20, 38 })
+        foreach (string suffix in new[] { "attn_qkv.weight", "attn_gate.weight", "ssm_out.weight", "ssm_beta.weight", "ssm_alpha.weight" })
+        {
+            string name = $"blk.{layer}.{suffix}";
+            var n = native.FindTensor(name);
+            if (n is null) continue;
+            // The GGUF may combine QKV/gate and beta/alpha into contiguous row pairs.
+            var direct = gguf.FindTensor(name);
+            string mergedName = suffix switch
+            {
+                "attn_qkv.weight" or "attn_gate.weight" => $"blk.{layer}.attn_qkv_gate.weight",
+                "ssm_beta.weight" or "ssm_alpha.weight" => $"blk.{layer}.ssm_beta_alpha.weight",
+                _ => name
+            };
+            var g = direct ?? gguf.FindTensor(mergedName) ?? throw new InvalidDataException(name);
+            long firstRow = 0;
+            if (direct is null)
+            {
+                string firstName = suffix == "attn_gate.weight" ? $"blk.{layer}.attn_qkv.weight"
+                    : $"blk.{layer}.ssm_beta.weight";
+                if (suffix is "attn_gate.weight" or "ssm_alpha.weight")
+                    firstRow = (native.FindTensor(firstName) ?? throw new InvalidDataException(firstName)).Dimensions[1];
+            }
+            Assert.Equal(n.Value.Dimensions[0], g.Dimensions[0]);
+            Assert.True(firstRow + n.Value.Dimensions[1] <= g.Dimensions[1]);
+            if (direct is not null) Assert.Equal(n.Value.Dimensions, g.Dimensions);
+            Assert.Equal(2, n.Value.Dimensions.Length);
+            int cols = checked((int)n.Value.Dimensions[0]);
+            int rows = checked((int)n.Value.Dimensions[1]);
+            int nativeStride = checked((int)DTypeInfo.ByteSize(cols, n.Value.DType));
+            int ggufStride = checked((int)DTypeInfo.ByteSize(cols, g.DType));
+            var nativeData = native.GetTensorData(n.Value);
+            var ggufData = gguf.GetTensorData(g).Slice(checked((int)(firstRow * ggufStride)));
+            float[] x = new float[cols], y = new float[cols];
+            for (int sample = 0; sample < 8; sample++)
+            {
+                int row = (int)((long)sample * (rows - 1) / 7);
+                Dequantize.ToFloat32(nativeData.Slice(checked(row * nativeStride), nativeStride), x, n.Value.DType, cols);
+                Dequantize.ToFloat32(ggufData.Slice(checked(row * ggufStride), ggufStride), y, g.DType, cols);
+                double dot = 0, xx = 0, yy = 0, error = 0;
+                for (int i = 0; i < cols; i++)
+                {
+                    double u = x[i], v = y[i], d = u - v;
+                    dot += u * v; xx += u * u; yy += v * v; error += d * d;
+                }
+                double cosine = dot / Math.Sqrt(xx * yy);
+                double relative = Math.Sqrt(error / xx);
+                Assert.True(double.IsFinite(cosine) && cosine >= 0.99 && double.IsFinite(relative) && relative <= 0.10,
+                    $"{name} row {row} ({n.Value.DType}/{g.DType}): cosine {cosine:G6}, relative RMS {relative:G6}.");
+                worstCosine = Math.Min(worstCosine, cosine);
+                worstRelative = Math.Max(worstRelative, relative);
+            }
+            compared++;
+        }
+        Assert.True(compared >= 10, $"Only {compared} GDN projections compared.");
+        Console.WriteLine($"Compared {compared} GDN projections, eight rows each: minimum cosine {worstCosine:G6}, maximum relative RMS {worstRelative:G6}.");
+    }
+
+    [Fact]
     public void NativeVsGgufControlTensorLayout()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_CONTROL_LAYOUT") == "1",
