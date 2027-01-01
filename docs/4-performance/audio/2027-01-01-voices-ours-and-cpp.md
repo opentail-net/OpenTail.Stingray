@@ -43,6 +43,7 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 
 ## How it was measured
 
+- **The audio.cpp times come from its version of 5 September 2026 (`5e64ee6`), 1,294 changes behind the one of 31 December. They will be taken again with the new one.**
 - **The sentences** are those of the Nautilus voice cards: "The meeting starts at nine tomorrow morning. Please bring your notes." (narration) and "Wow, that was a wonderful surprise! I can't believe we made it."
   (expression). VoxCPM2 and OmniVoice were compared on a sentence of their own, see the [log](../PerformanceLeague-LOG.md).
 - **C++:** `examples/audio.cpp`, revision `5e64ee6`, `audiocpp_cli --backend cpu --threads 8 --metrics`, its own `wall_ms`, the same model file as ours, seed 42. One run a sentence.

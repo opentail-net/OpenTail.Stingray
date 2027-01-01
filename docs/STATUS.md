@@ -271,7 +271,9 @@ loading the model; lower is better. How it was measured, every run, and what the
 
 \* Ours measured on 2027-01-01. The other times of ours are from December 2026 and were not taken on the same day as the C++ ones; differences below a fifth mean little.
 
-Still to measure: Qwen3-TTS, F5-TTS, Parler, Dia, CosyVoice 2, Kyutai, Phonon.
+**The audio.cpp times come from its version of 5 September 2026 (`5e64ee6`), 1,294 changes behind the one of 31 December. They will be taken again with the new one.**
+
+Still to measure: Qwen3-TTS, F5-TTS, Parler, Dia, CosyVoice 2, Kyutai, Phonon. What audio.cpp covers beside us: [the comparison](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
 ## TTS engine benchmarks
 

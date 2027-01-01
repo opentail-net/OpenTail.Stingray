@@ -9,7 +9,7 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > **Completed sections moved (2026-11-25).** Sections A1, A6–A10, A16–A20, A22–A27, A31, B1, B2 and B4 were finished and have moved to [done/00-current-work-completed-items-2026-11.md](done/00-current-work-completed-items-2026-11.md). A5, A15, A28, A29 and A30 followed on 2026-12-22. A21 and A32 stay here.
 
 > **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 14 are done: ours faster on 10, level on Higgs, behind on Bark Small and Orpheus.
-> [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md).
+> [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
 ## Focus (2026-12-22)
 
