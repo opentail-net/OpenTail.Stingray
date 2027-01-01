@@ -52,6 +52,18 @@ public sealed class Qwen4VulkanExpertCacheTests
             cache.WriteProfile(profile);
             Assert.Contains("allocationSetupMs=", profile.ToString());
             Assert.Contains("reloadSetupMs=", profile.ToString());
+            using var fused = new Qwen4VulkanExperts(gpu, 2, deviceActivation: true);
+            foreach (float scale in new[] { 1f, 0.3f })
+            {
+                for (int i = 0; i < input.Length; i++) input[i] = scale * MathF.Cos(i * 0.13f);
+                Array.Clear(output);
+                cache.Run(layer, input, output, [0, 1], [0.6f, 0.4f], hidden, true, a, b, c);
+                float[] reference = (float[])output.Clone();
+                Array.Clear(output);
+                fused.Run(layer, input, output, [0, 1], [0.6f, 0.4f], hidden, true, a, b, c);
+                for (int i = 0; i < output.Length; i++)
+                    Assert.InRange(Math.Abs(output[i] - reference[i]), 0, 0.00002f);
+            }
         }
     }
 
@@ -211,6 +223,21 @@ public sealed class Qwen4VulkanExpertCacheTests
         Assert.Equal(0, cache.ResidentWeightBytes);
         cache.Run(layer, input, actual, indices, weights, intermediate, separate, gate, up, down);
         Assert.Equal(expected, actual);
+        using (var fused = new Qwen4VulkanExperts(gpu, 2, deviceActivation: true))
+        {
+            float[] result = new float[input.Length];
+            fused.Run(layer, input, result, indices, weights, intermediate, separate, gate, up, down);
+            double error = 0, energy = 0;
+            for (int i = 0; i < result.Length; i++)
+            {
+                double delta = result[i] - expected[i];
+                error += delta * delta;
+                energy += (double)expected[i] * expected[i];
+            }
+            double relative = Math.Sqrt(error / energy);
+            Assert.True(double.IsFinite(relative) && relative < 0.005, $"Device activation relative RMS {relative:G6}.");
+            Console.WriteLine($"Routed device activation relative RMS: {relative:G6}.");
+        }
         Assert.Equal(ExpertBytes(0) + ExpertBytes(1), cache.ResidentWeightBytes);
         cache.Run(layer, input, actual, [2], [1f], intermediate, separate, gate, up, down);
         Assert.Equal(ExpertBytes(2) + ExpertBytes(1), cache.ResidentWeightBytes);

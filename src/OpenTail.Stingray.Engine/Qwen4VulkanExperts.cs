@@ -6,7 +6,7 @@ namespace OpenTail.Stingray.Engine;
 
 /// <summary>Bounded Vulkan cache of the three projections for each routed Qwen4 expert.</summary>
 internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity = Qwen4VulkanExperts.DefaultCapacity,
-    bool layerAware = true, bool batchPairs = true) : IDisposable
+    bool layerAware = true, bool batchPairs = true, bool deviceActivation = false) : IDisposable
 {
     internal const int DefaultCapacity = 384;
     private sealed class Entry(Qwen4VulkanProjection gate, Qwen4VulkanProjection up, Qwen4VulkanProjection down, long weightBytes) : IDisposable
@@ -148,6 +148,12 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
             for (int k = 0; k < indices.Length; k++)
             {
                 Entry entry = Get(layer, indices[k], intermediate, input.Length, separate, indices);
+                if (deviceActivation && entry.Gate.TryRoutedDeviceActivation(entry.Up, entry.Down, input, down, inputResident))
+                {
+                    inputResident = reuseRoutedInput;
+                    System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(down, weights[k], output, output);
+                    continue;
+                }
                 bool paired = entry.Gate.TryProjectPair(entry.Up, input, gate, up, inputAlreadyUploaded: inputResident);
                 if (!paired)
                 {

@@ -176,6 +176,39 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         }
     }
 
+    /// <summary>Runs routed gate, up, activation and down without downloading the intermediate rows.</summary>
+    internal bool TryRoutedDeviceActivation(Qwen4VulkanProjection up, Qwen4VulkanProjection down,
+        ReadOnlySpan<float> input, Span<float> output, bool inputAlreadyUploaded)
+    {
+        if (_scratch is not { BatchPairs: true } || !SharesInputWorkspace(up)
+            || !ReferenceEquals(_scratch, down._scratch) || _cols == _rows
+            || down._cols != _rows || down._rows != _cols) return false;
+        if (input.Length != _cols || output.Length != _cols) throw new ArgumentException("Projection shape mismatch.");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(up._disposed, up);
+            ObjectDisposedException.ThrowIf(down._disposed, down);
+            _scratch.EnsureAlive();
+            if (!inputAlreadyUploaded) UploadInput(input);
+            Tensor upOutput = _scratch.GetPairOutput(_rows);
+            _gpu.BeginRecord();
+            try
+            {
+                _gpu.MatMul(_output, _weight, _input, _dtype);
+                _gpu.MatMul(upOutput, up._weight, _input, up._dtype);
+                _gpu.RecordBarrier();
+                _gpu.SiLuMul(_output, upOutput, _rows);
+                _gpu.RecordBarrier();
+                _gpu.MatMul(down._output, down._weight, _output, down._dtype);
+                _gpu.RecordComputeToTransferBarrier();
+            }
+            finally { _gpu.EndRecordAndSubmit(); }
+            _gpu.Download(down._output, output);
+            return true;
+        }
+    }
+
     internal bool CanReload(Qwen4ExpTensorRef weight) =>
         weight.DType == _dtype && weight.Info.Dimensions.Length == 2
         && weight.Info.Dimensions[0] == _cols && weight.Info.Dimensions[1] == _rows;
