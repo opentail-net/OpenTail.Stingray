@@ -14,12 +14,12 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private readonly Lock _gate = new();
     private long _bytes;
     private long _hits, _misses, _evictions, _uploadedBytes, _setupTicks;
-    private long _routedAllocations, _routedReloads, _routedHits, _routedUploadedBytes, _routedSetupTicks;
+    private long _routedAllocations, _routedReloads, _routedHits, _routedUploadedBytes, _routedSetupTicks, _routedResidentBytes;
     private (nint Gate, nint Up, nint Down)? _routedKey;
     private RoutedWeights? _routedWeights;
-    internal (long Allocations, long Reloads, long UploadedBytes, long Hits) RoutedUploadStats
+    internal (long Allocations, long Reloads, long UploadedBytes, long Hits, long ResidentBytes) RoutedUploadStats
     {
-        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes, _routedHits); }
+        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes, _routedHits, _routedResidentBytes); }
     }
 
     private sealed class RoutedWeights(Qwen4VulkanProjection gate, Qwen4VulkanProjection up,
@@ -51,13 +51,14 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         if (_routedWeights is { } slot && slot.Gate.CanReload(gate) && slot.Up.CanReload(up) && slot.Down.CanReload(down))
         {
             try { slot.Gate.Reload(gate); slot.Up.Reload(up); slot.Down.Reload(down); }
-            catch { slot.Dispose(); _routedWeights = null; throw; }
+            catch { slot.Dispose(); _routedWeights = null; _routedResidentBytes = 0; throw; }
             _routedReloads++;
         }
         else
         {
             _routedWeights?.Dispose();
             _routedWeights = null;
+            _routedResidentBytes = 0;
             var g = new Qwen4VulkanProjection(gpu, gate, _scratch);
             Qwen4VulkanProjection? u = null;
             try
@@ -67,6 +68,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             }
             catch { u?.Dispose(); g.Dispose(); throw; }
             _routedAllocations++;
+            _routedResidentBytes = gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
         }
         _routedUploadedBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
         _routedKey = key;
@@ -90,6 +92,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         writer.WriteLine($"[q4e-vulkan-{profileName}] hits={_hits} misses={_misses} evictions={_evictions} " +
             $"residentWeightBytes={_bytes} uploadedWeightBytes={_uploadedBytes} weightSetupMs={ms:F1} " +
             $"routedAllocations={_routedAllocations} routedReloads={_routedReloads} routedHits={_routedHits} routedUploadedBytes={_routedUploadedBytes} " +
+            $"routedResidentWeightBytes={_routedResidentBytes} totalResidentWeightBytes={_bytes + _routedResidentBytes} " +
             $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
             $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");
@@ -468,6 +471,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             foreach (var entry in _lru) entry.Projection.Dispose();
             _routedWeights?.Dispose();
             _routedWeights = null;
+            _routedResidentBytes = 0;
             _scratch?.Dispose();
             if (_hasProjectionInput) gpu.Free(_projectionInput);
             if (_hasProjectionOutput) gpu.Free(_projectionOutput);
