@@ -3089,12 +3089,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     public ISavedConversation SaveConversation()
     {
         var state = _seq.Snapshot();
-        int n = state.TokensProcessed;
         var history = SaveWindow();
-        long bytes = FixedStateBytesPerSequence + PerTokenStateBytes * n + (long)history.Rows.Length * _hcDim * sizeof(float)
-            + DraftCacheBytesPerToken * MtpCacheLength;
+        long bytes = ConversationBytes(state.TokensProcessed, history.Rows.Length, MtpCacheLength);
         return new SavedConversation(state, history, bytes);
     }
+
+    private long ConversationBytes(int tokens, int historyRows, int draftTokens) =>
+        FixedStateBytesPerSequence + PerTokenStateBytes * tokens + (long)historyRows * _hcDim * sizeof(float)
+        + DraftCacheBytesPerToken * draftTokens;
 
     // A DSpark prefix must restore the target taps as well as the trunk state.
     // Tap arrays are charged to the bank and tied to this exact tap configuration.
@@ -3106,19 +3108,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     internal ISavedConversation? SaveConversationWithTaps(long budget)
     {
         if (_taps is not { } taps || !ReferenceEquals(_seq, _tapSequence)) return null;
-        var saved = (SavedConversation)SaveConversation();
-        long count = (long)saved.Length * taps.TapDim;
+        int length = _seq.TokensProcessed;
+        long count = (long)length * taps.TapDim;
+        if (count > Array.MaxLength || length > taps.CapturedPositions) return null;
         long extra = count * sizeof(float);
-        if (count > Array.MaxLength || extra > budget || saved.Bytes > budget - extra)
-        {
-            saved.Dispose();
-            return null;
-        }
-        if (saved.Length > taps.CapturedPositions)
-        {
-            saved.Dispose();
-            return null;
-        }
+        // Reject before cloning the trunk state and hidden history when the bank cannot hold it.
+        if (extra > budget || ConversationBytes(length, _mtpHistory.Count, MtpCacheLength) > budget - extra) return null;
+        var saved = (SavedConversation)SaveConversation();
         var rows = new float[(int)count];
         taps.CopyPrefixTo(rows, saved.Length);
         return new SavedConversation(saved.State, saved.History, saved.Bytes + extra, taps, rows);

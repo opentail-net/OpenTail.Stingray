@@ -430,6 +430,14 @@ public sealed class Qwen4DSparkTapTests
             expected[i] = pass.HiddenTapsAt(i).ToArray();
             Assert.Equal(pass.HiddenTapDim, expected[i].Length);
         }
+        using (var saved = pass.SaveConversationWithTaps(long.MaxValue))
+        {
+            Assert.NotNull(saved);
+            using var exact = pass.SaveConversationWithTaps(saved!.Bytes);
+            Assert.NotNull(exact);
+            Assert.Equal(saved.Bytes, exact!.Bytes);
+            Assert.Null(pass.SaveConversationWithTaps(saved.Bytes - 1));
+        }
         pass.ResetCache();
         pass.BatchVerify(tokens, 0);
         for (int i = 0; i < tokens.Length; i++)
